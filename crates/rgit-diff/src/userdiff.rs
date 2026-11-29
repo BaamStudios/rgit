@@ -370,4 +370,30 @@ mod tests {
                 .unwrap();
         }
     }
+
+    /// PHP tokens as git forms them (longest alternative wins).
+    #[test]
+    fn php_words() {
+        let php = BUILTINS.iter().find(|b| b.name == "php").unwrap();
+        let re = php.word_regex();
+        let words = |s: &str| -> Vec<String> {
+            re.find_iter(s.as_bytes())
+                .map(|m| String::from_utf8_lossy(m.as_bytes()).into_owned())
+                .collect()
+        };
+        assert_eq!(words("($var) $ var"), ["(", "$", "var", ")", "$", "var"]);
+        assert_eq!(
+            words("a-2 e+1 ex+1 0e5+1 0x1f.5 1_0"),
+            [
+                "a", "-2", "e+1", "ex", "+1", "0e5+1", "0x1f", ".5", "1", "_0"
+            ]
+        );
+        assert_eq!(
+            words("a.=b a<<=b a!==b a??b a=>b a->b a===b"),
+            [
+                "a", ".=", "b", "a", "<<=", "b", "a", "!=", "=", "b", "a", "?", "?", "b", "a", "=",
+                ">", "b", "a", "->", "b", "a", "===", "b"
+            ]
+        );
+    }
 }
