@@ -371,6 +371,7 @@ fn checkout_result(
         }
         Err(e) => return Err(unpack_failed(e)),
     };
+    crate::sparse_index::unpacked();
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;
     let applied = plan.apply(repo.odb(), &wt, &conv);
     crate::sparse::print_warnings(&applied.sparse_warnings, true);
