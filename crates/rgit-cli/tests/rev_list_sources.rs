@@ -110,6 +110,14 @@ fn sources_and_output_options() {
         &["rev-list", "-z", "--objects", "HEAD~1..HEAD"],
         &["rev-list", "-z", "--left-right", "HEAD...side"],
         &["rev-list", "-z", "--oneline", "HEAD"],
+        // No revisions: the usage, except with the `--objects` family.
+        &["rev-list", "--", "a"],
+        &["rev-list", "--tree-objects"],
+        &["rev-list", "--objects"],
+        &["rev-list", "--objects", "--count"],
+        &["rev-list", "--objects-edge", "--not"],
+        &["rev-list", "--verify-objects", "-n1"],
+        &["rev-list", "--objects", "--ignore-missing", "--", "a"],
     ] {
         fx.compare(args).checks(Check::OUTPUT).run();
     }
