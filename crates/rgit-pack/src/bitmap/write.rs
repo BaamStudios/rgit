@@ -445,8 +445,10 @@ pub fn serialize(
     out.extend_from_slice(&(entries.len() as u32).to_be_bytes());
     out.extend_from_slice(checksum);
 
+    // Only the objects of this pack (layer) are typed here; those of the
+    // layers below are in their own files.
     let mut types: [Bitmap; 4] = Default::default();
-    for (bit, (_, k)) in objs.objects.iter().enumerate() {
+    for (bit, (_, k)) in objs.objects.iter().enumerate().skip(objs.base) {
         types[type_slot(*k)].set(bit);
     }
     for t in &types {
@@ -500,9 +502,11 @@ pub fn serialize(
     }
 
     if opts.hash_cache {
-        let mut cache = vec![0u32; n];
-        for bit in 0..n {
-            cache[index_pos[bit] as usize] = name_hashes.get(bit).copied().unwrap_or(0);
+        // By position within this pack (layer).
+        let base = objs.base;
+        let mut cache = vec![0u32; n - base];
+        for bit in base..n {
+            cache[index_pos[bit] as usize - base] = name_hashes.get(bit).copied().unwrap_or(0);
         }
         for h in cache {
             out.extend_from_slice(&h.to_be_bytes());
@@ -525,6 +529,11 @@ pub struct Objects<'a> {
     pub index_pos: &'a [u32],
     /// Checksum of the pack (MIDX).
     pub checksum: &'a [u8],
+    /// Number of objects of the layers below an incremental MIDX layer
+    /// (0 otherwise). They come first, at bits and positions `0..base`;
+    /// commit bitmaps cover them, the type bitmaps and the name-hash cache
+    /// only the objects from `base` on.
+    pub base: usize,
 }
 
 /// Where the name hashes come from.
@@ -767,6 +776,7 @@ pub fn write_pack_bitmap<S: ObjectSource + ?Sized>(
         objects: &objects,
         index_pos: &index_pos,
         checksum: idx.pack_checksum(),
+        base: 0,
     };
     write_bitmap(
         source,

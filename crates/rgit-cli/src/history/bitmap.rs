@@ -321,8 +321,10 @@ pub fn test_bitmap(
     let Some(index) = crate::bitmaps::open(store.local_packs()) else {
         return Err(Die::Fatal(msg::FAILED_TO_LOAD.into()));
     };
-    let n = index.num_entries();
-    eprintln!("{}", msg::test_header(n));
+    eprintln!(
+        "{}",
+        msg::test_header(index.num_tip_entries(), index.num_entries())
+    );
     let (tip, _) = tips[0];
     let stored: Option<Arc<Bitmap>> = match index.commit_bitmap(&tip) {
         Ok(b) => b,
@@ -347,6 +349,10 @@ pub fn test_bitmap(
             .unwrap_or_default()
             .to_owned();
         eprintln!("{}", msg::test_located_pack(&name));
+    } else if index.is_chain()
+        && let Some(m) = index.commit_midx(&tip)
+    {
+        eprintln!("{}", msg::test_located_layer(&m.checksum().to_hex()));
     } else if let Some(m) = index.midx() {
         eprintln!("{}", msg::test_located_midx(&m.checksum().to_hex()));
     }

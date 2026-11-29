@@ -524,3 +524,135 @@ fn maximal_commits_follow_first_parents() {
     let got = bitmap_commit_counts(&fx, Path::new(env!("CARGO_BIN_EXE_rgit")));
     assert_eq!(want, got);
 }
+
+/// The files of an incremental MIDX chain (`multi-pack-index.d`), sorted.
+fn chain_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let d = dir.join(".git/objects/pack/multi-pack-index.d");
+    let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(&d)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .map(|n| {
+            let data = std::fs::read(d.join(&n)).unwrap();
+            (n, data)
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// `.idx` names in `dir`, sorted.
+fn idx_names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".idx"))
+        .collect();
+    v.sort();
+    v
+}
+
+/// `multi-pack-index write --bitmap --incremental --stdin-packs` with
+/// `bin` in `dir`, reading `input`.
+fn write_layer(fx: &Fixture, bin: &Path, dir: &Path, input: &str) {
+    use std::io::Write;
+    let mut child = Command::new(bin)
+        .current_dir(dir)
+        .args([
+            "multi-pack-index",
+            "write",
+            "--bitmap",
+            "--incremental",
+            "--stdin-packs",
+        ])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", fx.home_dir())
+        .env("XDG_CONFIG_HOME", fx.home_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn incremental_midx_bitmaps_are_byte_identical() {
+    let fx = history(12);
+    if fx.is_skipped() {
+        return;
+    }
+    let mut fx = fx.git(["repack", "-adq"]);
+    let pack_dir = fx.work_dir().join(".git/objects/pack");
+    let first = idx_names(&pack_dir);
+    for c in 0..4 {
+        fx = fx
+            .write(format!("n{c}.txt"), format!("n {c}\n"))
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", &format!("n{c}")])
+            .tick()
+            .git(["repack", "-dq"]);
+    }
+    // Distinct whole-second modification times: the oldest pack of a layer
+    // is its preferred one.
+    let mut packs: Vec<_> = std::fs::read_dir(&pack_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "pack"))
+        .collect();
+    packs.sort();
+    for (i, p) in packs.iter().enumerate() {
+        let t =
+            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 - 100 * i as u64);
+        std::fs::File::open(p).unwrap().set_modified(t).unwrap();
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("git"), tmp.path().join("rgit"));
+    copy_dir(&fx.work_dir(), &a);
+    copy_dir(&fx.work_dir(), &b);
+    let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
+    // Layer one: the first pack; layer two: the others.
+    for input in [first.join("\n"), idx_names(&pack_dir).join("\n")] {
+        write_layer(&fx, fx.reference_git(), &a, &input);
+        write_layer(&fx, rgit, &b, &input);
+    }
+    let (fa, fb) = (chain_files(&a), chain_files(&b));
+    assert_eq!(
+        fa.iter().map(|f| &f.0).collect::<Vec<_>>(),
+        fb.iter().map(|f| &f.0).collect::<Vec<_>>()
+    );
+    assert_eq!(fa.iter().filter(|f| f.0.ends_with(".bitmap")).count(), 2);
+    for ((name, x), (_, y)) in fa.iter().zip(&fb) {
+        assert!(x == y, "{name} differs");
+    }
+    // Both read the chain rgit wrote: commits of either layer check out.
+    let count = ["rev-list", "--count", "--objects", "--all"];
+    let want = run(&fx, fx.reference_git(), &a, &count).stdout;
+    for bin in [fx.reference_git(), rgit] {
+        for rev in ["HEAD", "HEAD~4"] {
+            let out = run(&fx, bin, &b, &["rev-list", "--test-bitmap", rev]);
+            assert!(
+                out.status.success(),
+                "{rev}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let mut args = vec!["rev-list", "--use-bitmap-index"];
+        args.extend(&count[1..]);
+        assert_eq!(run(&fx, bin, &b, &args).stdout, want);
+    }
+}

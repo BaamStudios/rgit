@@ -164,6 +164,15 @@ pub fn report(e: &BitmapError) {
 pub fn open(set: &rgit_pack::PackSet) -> Option<BitmapIndex> {
     let packs: Vec<Arc<Pack>> = set.packs();
     if let Some(chain) = set.midx()
+        && chain.is_incremental()
+    {
+        return match open_chain(set, chain, &packs) {
+            Ok(Some(b)) => Some(b),
+            Ok(None) => open_pack_bitmaps(&packs),
+            Err(()) => None,
+        };
+    }
+    if let Some(chain) = set.midx()
         && !chain.is_incremental()
     {
         let mut errors = Vec::new();
@@ -219,6 +228,67 @@ pub fn open(set: &rgit_pack::PackSet) -> Option<BitmapIndex> {
         }
     }
     open_pack_bitmaps(&packs)
+}
+
+/// The bitmap of an incremental MIDX chain: the files of all layers read
+/// together. `Ok(None)`: the newest layer has no bitmap (pack bitmaps may
+/// be used); `Err`: there is no usable bitmap (reported).
+fn open_chain(
+    set: &rgit_pack::PackSet,
+    chain: &rgit_pack::midx::MidxChain,
+    packs: &[Arc<Pack>],
+) -> Result<Option<BitmapIndex>, ()> {
+    let dir = set.dir().join(rgit_pack::midx::CHAIN_DIR);
+    let tip = chain.tip().checksum();
+    if !rgit_pack::bitmap::midx_bitmap_path(&dir, &tip).exists() {
+        return Ok(None);
+    }
+    let base_missing = chain
+        .layers()
+        .iter()
+        .any(|l| !rgit_pack::bitmap::midx_bitmap_path(&dir, &l.checksum()).exists());
+    if base_missing {
+        eprintln!("warning: {}", rgit_pack::bitmap::messages::NO_BASE_BITMAP);
+        return Err(());
+    }
+    // A layer listing a pack that is gone: the packs are used instead.
+    let missing = chain.layers().iter().any(|l| {
+        l.pack_names().iter().any(|n| {
+            let idx = set.dir().join(n);
+            !packs.iter().any(|p| p.index().path() == idx)
+        })
+    });
+    if missing {
+        return Ok(None);
+    }
+    let mut layers = Vec::with_capacity(chain.layers().len());
+    for l in chain.layers() {
+        let mut errors = Vec::new();
+        match rgit_pack::midx::MultiPackIndex::open(l.path(), set.hash_kind(), &mut errors) {
+            Ok(Some(m)) => layers.push(m),
+            _ => return Ok(None),
+        }
+    }
+    let read_ridx = std::env::var("GIT_TEST_MIDX_READ_RIDX").map_or(true, |v| v != "0");
+    match BitmapIndex::open_midx_layers(set.dir(), &dir, layers, packs, read_ridx) {
+        Ok(Some(b)) => {
+            if let Some(src) = b.revindex_source() {
+                rgit_trace::trace2::data("load_midx_revindex", "source", src, true);
+            }
+            rgit_trace::trace2::data(
+                "bitmap",
+                "opened bitmap file",
+                &b.path().display().to_string(),
+                true,
+            );
+            Ok(Some(b))
+        }
+        Ok(None) => Ok(None),
+        Err(e) => {
+            report(&e);
+            Err(())
+        }
+    }
 }
 
 /// The first pack (by name) with a usable `.bitmap`.
@@ -321,9 +391,24 @@ pub fn read_refs_snapshot(
     Ok(out)
 }
 
+/// The MIDX layer a bitmap is written for: a new layer of an incremental
+/// chain (its checksum) and the layers below it (base first).
+pub struct ChainLayer<'a> {
+    /// Checksum of the new layer.
+    pub layer: ObjectId,
+    /// Checksums of the layers below, base first.
+    pub base: &'a [ObjectId],
+}
+
 /// Write the `.bitmap` of the MIDX just written to `pack_dir` (`write
-/// --bitmap`). The candidates are the commits reachable from the refs (or
-/// the snapshot), in walk order; name hashes come from `hashes`.
+/// --bitmap`), or of the new incremental layer `chain`. The candidates are
+/// the commits of that MIDX (layer) reachable from the refs (or the
+/// snapshot), in walk order; name hashes come from `hashes`.
+///
+/// A layer's bitmap continues the pseudo-pack order of the layers below
+/// (`Documentation/technical/multi-pack-index.adoc`): its commit bitmaps
+/// cover their objects too, its type bitmaps and name hashes only its own.
+#[allow(clippy::too_many_arguments)]
 pub fn write_for_midx(
     ctx: &Context,
     setup: &rgit_repo::Setup,
@@ -331,53 +416,97 @@ pub fn write_for_midx(
     pack_dir: &Path,
     hashes: &std::collections::HashMap<ObjectId, u32>,
     snapshot: Option<&[(ObjectId, bool)]>,
+    chain: Option<ChainLayer<'_>>,
 ) -> Result<(), Die> {
     let hash = setup.format.object_format;
-    let mut errors = Vec::new();
-    let Some(midx) = rgit_pack::midx::MultiPackIndex::open(
-        pack_dir.join(rgit_pack::midx::FILE_NAME),
-        hash,
-        &mut errors,
-    )
-    .map_err(|e| Die::Fatal(e.0))?
-    else {
-        return Ok(());
+    let chain_dir = pack_dir.join(rgit_pack::midx::CHAIN_DIR);
+    // The MIDX files, base first; the last one gets the bitmap.
+    let paths: Vec<std::path::PathBuf> = match &chain {
+        None => vec![pack_dir.join(rgit_pack::midx::FILE_NAME)],
+        Some(c) => c
+            .base
+            .iter()
+            .chain([&c.layer])
+            .map(|h| rgit_pack::midx::layer_path(pack_dir, h))
+            .collect(),
     };
-    let Some(order) = midx.reverse_index() else {
-        return Ok(());
+    let out_dir = if chain.is_some() {
+        chain_dir.as_path()
+    } else {
+        pack_dir
     };
-    if order.is_empty() {
+    let mut layers = Vec::with_capacity(paths.len());
+    for p in &paths {
+        let mut errors = Vec::new();
+        let Some(m) = rgit_pack::midx::MultiPackIndex::open(p, hash, &mut errors)
+            .map_err(|e| Die::Fatal(e.0))?
+        else {
+            return Ok(());
+        };
+        layers.push(m);
+    }
+    // The pseudo-pack order of every layer (global positions).
+    let mut orders = Vec::with_capacity(layers.len());
+    for m in &layers {
+        let order = m.reverse_index().or_else(|| {
+            rgit_pack::bitmap::read_midx_rev(
+                &rgit_pack::bitmap::midx_rev_path(out_dir, &m.checksum()),
+                m,
+            )
+        });
+        let Some(order) = order else {
+            return Ok(());
+        };
+        orders.push(order);
+    }
+    let midx = layers.last().expect("one layer at least");
+    let base: u32 = layers[..layers.len() - 1]
+        .iter()
+        .map(rgit_pack::midx::MultiPackIndex::len)
+        .sum();
+    if midx.is_empty() {
         eprintln!("warning: {}", msg::MIDX_EMPTY);
         return Ok(());
     }
     let set = rgit_pack::PackSet::open(pack_dir, hash);
     let all_packs = set.packs();
-    let packs: Vec<Option<Arc<Pack>>> = midx
-        .pack_names()
-        .iter()
-        .map(|n| {
-            let idx = pack_dir.join(n);
-            all_packs.iter().find(|p| p.index().path() == idx).cloned()
-        })
-        .collect();
-    let mut objects = Vec::with_capacity(order.len());
+    let mut objects = Vec::new();
+    let mut index_pos: Vec<u32> = Vec::new();
     let mut commits_in: HashSet<ObjectId> = HashSet::new();
-    for &pos in &order {
-        let id = midx.id_at(pos);
-        let pid = midx.pack_id(pos).map_err(Die::Fatal)?;
-        let off = midx.offset(pos).map_err(Die::Fatal)?;
-        let pack = packs
-            .get(pid as usize)
-            .cloned()
-            .flatten()
-            .ok_or_else(|| Die::Fatal(format!("could not load pack {pid}")))?;
-        let (kind, _) = pack
-            .object_info(off)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-        if kind == rgit_object::ObjectKind::Commit {
-            commits_in.insert(id);
+    let mut layer_base = 0u32;
+    let last = layers.len() - 1;
+    for (li, (m, order)) in layers.iter().zip(&orders).enumerate() {
+        let packs: Vec<Option<Arc<Pack>>> = m
+            .pack_names()
+            .iter()
+            .map(|n| {
+                let idx = pack_dir.join(n);
+                all_packs.iter().find(|p| p.index().path() == idx).cloned()
+            })
+            .collect();
+        for &global in order {
+            let pos = global
+                .checked_sub(layer_base)
+                .filter(|p| *p < m.len())
+                .ok_or_else(|| Die::Fatal(rgit_pack::bitmap::messages::MIDX_NO_REVINDEX.into()))?;
+            let id = m.id_at(pos);
+            let pid = m.pack_id(pos).map_err(Die::Fatal)?;
+            let off = m.offset(pos).map_err(Die::Fatal)?;
+            let pack = packs
+                .get(pid as usize)
+                .cloned()
+                .flatten()
+                .ok_or_else(|| Die::Fatal(format!("could not load pack {pid}")))?;
+            let (kind, _) = pack
+                .object_info(off)
+                .map_err(|e| Die::Fatal(e.to_string()))?;
+            if li == last && kind == rgit_object::ObjectKind::Commit {
+                commits_in.insert(id);
+            }
+            objects.push((id, kind));
+            index_pos.push(global);
         }
-        objects.push((id, kind));
+        layer_base += m.len();
     }
     let mut preferred = preferred_tips(setup, config);
     let args: Vec<String> = match snapshot {
@@ -410,8 +539,9 @@ pub fn write_for_midx(
     let midx_sum = midx.checksum();
     let objs = bw::Objects {
         objects: &objects,
-        index_pos: &order,
+        index_pos: &index_pos,
         checksum: midx_sum.as_bytes(),
+        base: base as usize,
     };
     let store = crate::repo_objects::Repo::open(ctx, setup.clone())?;
     let opts = options(config);
@@ -426,10 +556,24 @@ pub fn write_for_midx(
     ) {
         Ok(w) => w,
         Err(BuildError::Missing(id)) => {
-            // Without its bitmap the new MIDX is not kept.
+            // Without its bitmap the new MIDX (layer) is not kept.
             eprintln!("warning: {}", msg::no_full_closure(&id.to_hex()));
-            let _ = std::fs::remove_file(pack_dir.join(rgit_pack::midx::FILE_NAME));
-            let _ = std::fs::remove_file(rgit_pack::bitmap::midx_rev_path(pack_dir, &midx_sum));
+            match &chain {
+                None => {
+                    let _ = std::fs::remove_file(pack_dir.join(rgit_pack::midx::FILE_NAME));
+                }
+                Some(c) => {
+                    let listed = rgit_pack::midx::read_chain_file(pack_dir, hash)
+                        .is_some_and(|l| l.last() == Some(&c.layer));
+                    if listed && !c.base.is_empty() {
+                        let _ = rgit_pack::midx::write::write_chain(pack_dir, c.base);
+                    } else if listed {
+                        let _ = std::fs::remove_file(chain_dir.join(rgit_pack::midx::CHAIN_FILE));
+                    }
+                    let _ = std::fs::remove_file(rgit_pack::midx::layer_path(pack_dir, &c.layer));
+                }
+            }
+            let _ = std::fs::remove_file(rgit_pack::bitmap::midx_rev_path(out_dir, &midx_sum));
             return Err(Die::Error(msg::MIDX_WRITE_FAILED.into(), 255));
         }
         Err(e) => return Err(Die::Fatal(e.to_string())),
@@ -438,7 +582,7 @@ pub fn write_for_midx(
         let _r = rgit_trace::trace2::region("pack-bitmap-write", "writing_lookup_table", true);
     }
     write_file(
-        &rgit_pack::bitmap::midx_bitmap_path(pack_dir, &midx.checksum()),
+        &rgit_pack::bitmap::midx_bitmap_path(out_dir, &midx_sum),
         &written.bytes,
     )
 }

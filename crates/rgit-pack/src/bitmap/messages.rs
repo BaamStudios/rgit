@@ -12,6 +12,7 @@ pub const SHORT_LOOKUP_TABLE: &str = "corrupted bitmap index file (too short to 
 pub const FAILED_TO_LOAD: &str = "failed to load bitmap index (corrupted?)";
 pub const CORRUPTED_PACK_INDEX: &str = "corrupted bitmap pack index";
 pub const LOOKUP_OUT_OF_INDEX: &str = "corrupt bitmap lookup table: triplet position out of index";
+pub const NO_BASE_BITMAP: &str = "could not open bitmap for base MIDX";
 pub const MIDX_NO_REVINDEX: &str = "could not open MIDX reverse index";
 
 pub const EWAH_EOF_BIT_SIZE: &str = "eof before bit size";

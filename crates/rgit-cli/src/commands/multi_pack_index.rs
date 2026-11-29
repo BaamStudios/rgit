@@ -5,8 +5,8 @@
 //! `expire`, `repack` and `compact`. The file format is in
 //! `rgit_pack::midx`.
 //!
-//! Multi-pack bitmaps (#23) are not written: `--bitmap` and
-//! `--refs-snapshot` are accepted, and the MIDX is written without a bitmap.
+//! `--bitmap` also writes the reachability bitmap of the MIDX, or of the
+//! new layer of an incremental chain (`rgit_pack::bitmap`).
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::{BufRead, Write};
@@ -231,7 +231,7 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         )?),
         None => None,
     };
-    let hashes = if opts.bitmap && !opts.incremental {
+    let hashes = if opts.bitmap {
         crate::bitmaps::existing_name_hashes(&target.pack_dir(), target.kind)
     } else {
         Default::default()
@@ -239,9 +239,12 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     let outcome = mw::write(&target.pack_dir(), &target.pack_display(), target.kind, &opts)
         .map_err(map_write_error)?;
     if opts.bitmap
-        && !opts.incremental
-        && outcome.written.is_some()
+        && let Some(sum) = outcome.written
     {
+        let chain = opts.incremental.then(|| crate::bitmaps::ChainLayer {
+            layer: sum,
+            base: &outcome.base_layers,
+        });
         crate::bitmaps::write_for_midx(
             ctx,
             &setup,
@@ -249,6 +252,7 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
             &target.pack_dir(),
             &hashes,
             snapshot.as_deref(),
+            chain,
         )?;
     }
     if opts.no_chain_file
