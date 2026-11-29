@@ -134,6 +134,10 @@ pub fn unrecognized_argument(arg: &str) -> String {
     format!("unrecognized argument: {arg}")
 }
 
+pub const BAD_DEFAULT_ARGUMENT: &str = "bad --default argument";
+
+pub const BROKEN_CURRENT_BRANCH: &str = "your current branch appears to be broken";
+
 pub fn unborn_branch(branch: &str) -> String {
     format!("your current branch '{branch}' does not have any commits yet")
 }
@@ -150,6 +154,26 @@ pub fn hash_mismatch(id: &str) -> String {
 /// `--verify-objects`: a loose object cannot be read.
 pub fn loose_object_corrupt(id: &str, path: &str) -> String {
     format!("loose object {id} (stored in {path}) is corrupt")
+}
+
+pub fn object_is_not(id: &str, is: &str, not: &str) -> String {
+    format!("object {id} is a {is}, not a {not}")
+}
+
+pub fn bad_tag_pointer(id: &str, tag: &str) -> String {
+    format!("bad tag pointer to {id} in {tag}")
+}
+
+pub fn entry_not_of_mode(name: &str, tree: &str, mode: &str) -> String {
+    format!("entry '{name}' in tree {tree} has {mode} mode, but is not a {mode}")
+}
+
+pub fn object_not_a_tree(id: &str) -> String {
+    format!("Object {id} not a tree")
+}
+
+pub fn object_not_a_commit(id: &str) -> String {
+    format!("Object {id} not a commit")
 }
 
 pub fn could_not_read(id: &str) -> String {

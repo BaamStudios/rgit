@@ -16,7 +16,9 @@
 //!   files are searched for its source (identical content first, then the
 //!   most similar file with at least 50 % similarity, renames before
 //!   copies); the parent then tracks the source's path. Every other parent
-//!   tracks the same path. A commit no rename passed a path to tracks the
+//!   tracks the same path, so both sides of a merge follow their own
+//!   renames. A commit no child passed a path to (as it was not shown
+//!   before it) tracks the
 //!   source of the last rename found in a commit that is not a merge (so
 //!   `--reverse` and `--skip` lose track, as in git);
 //! - a pathspec with wildcards is not followed: commits that change a
@@ -147,6 +149,9 @@ impl Follow {
                     self.tracked.entry(*p).or_insert(source);
                 }
             }
+            // Every other parent tracks the same path (on both sides of a
+            // merge, each side follows its own renames).
+            self.tracked.entry(*p).or_insert_with(|| path.clone());
         }
         Ok(differs && parents.len() == 1)
     }

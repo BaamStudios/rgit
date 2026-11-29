@@ -72,6 +72,17 @@ impl GrepOptions {
     }
 }
 
+/// The text a highlight is looked for in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// A line of the message (`--grep`).
+    Message,
+    /// The author's `Name <email>` (`--author`).
+    Author,
+    /// The committer's `Name <email>` (`--committer`).
+    Committer,
+}
+
 /// Compiled text filters.
 #[derive(Debug, Clone)]
 pub struct CommitGrep {
@@ -141,6 +152,39 @@ impl CommitGrep {
         } else {
             self.message.iter().any(hit)
         }
+    }
+
+    /// The ranges of `text` the patterns of `field` match, for colouring
+    /// them (as observed from `git log --color`): from the start, the
+    /// earliest match of any pattern (the longest of those starting at
+    /// the same place), then the next one after it; an empty match ends
+    /// the search. Nothing is highlighted with `--invert-grep`.
+    pub fn highlights(&self, field: Field, text: &[u8]) -> Vec<(usize, usize)> {
+        let pats = match field {
+            Field::Message => &self.message,
+            Field::Author => &self.author,
+            Field::Committer => &self.committer,
+        };
+        let mut out = Vec::new();
+        if self.invert || pats.is_empty() {
+            return out;
+        }
+        let mut at = 0;
+        while at <= text.len() {
+            let best = pats
+                .iter()
+                .filter_map(|re| re.find_at(text, at))
+                .map(|m| (m.start(), m.end()))
+                .min_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+            match best {
+                Some((s, e)) if e > s => {
+                    out.push((s, e));
+                    at = e;
+                }
+                _ => break,
+            }
+        }
+        out
     }
 }
 

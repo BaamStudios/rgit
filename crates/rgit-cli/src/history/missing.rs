@@ -237,6 +237,10 @@ impl TreeSource for Trees<'_, '_> {
                 self.missing.borrow_mut().missing(id, "tree", Some(path))?;
                 Ok(None)
             }
+            Ok(Some(_)) => {
+                crate::argv::errln(&format!("error: {}", msg::object_not_a_tree(&id.to_hex())));
+                Err(Die::Fatal(msg::bad_tree_object(&id.to_hex())))
+            }
             _ => Err(Die::Fatal(msg::bad_tree_object(&id.to_hex()))),
         }
     }
@@ -266,6 +270,32 @@ impl TreeSource for Trees<'_, '_> {
                 Ok(None)
             }
         }
+    }
+
+    fn unexpected_kind(
+        &mut self,
+        id: &ObjectId,
+        named: ItemKind,
+        wanted: ItemKind,
+        entry: Option<(&ObjectId, &[u8])>,
+    ) -> Option<Die> {
+        let kind_name = |k: ItemKind| match k {
+            ItemKind::Tree => "tree",
+            _ => "blob",
+        };
+        let hex = id.to_hex();
+        crate::argv::errln(&format!(
+            "error: {}",
+            msg::object_is_not(&hex, kind_name(named), kind_name(wanted))
+        ));
+        Some(Die::Fatal(match entry {
+            Some((tree, name)) => msg::entry_not_of_mode(
+                &String::from_utf8_lossy(name),
+                &tree.to_hex(),
+                kind_name(wanted),
+            ),
+            None => msg::bad_tree_object(&hex),
+        }))
     }
 }
 

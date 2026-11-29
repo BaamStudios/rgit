@@ -438,6 +438,11 @@ impl<S: CommitSource> Walk<S> {
     }
 
     /// The commit source.
+    pub fn source(&self) -> &S {
+        &self.source
+    }
+
+    /// The commit source.
     pub fn source_mut(&mut self) -> &mut S {
         &mut self.source
     }

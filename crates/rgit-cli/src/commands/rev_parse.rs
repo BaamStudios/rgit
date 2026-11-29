@@ -24,7 +24,6 @@ mod parseopt;
 /// rev-parse options that are not implemented yet; they fail instead of
 /// being passed through as unknown flags.
 const NOT_YET: &[&str] = &[
-    "--exclude-hidden",
     "--output-object-format",
 ];
 
@@ -149,6 +148,9 @@ struct State<'r, 'a> {
     revs_count: usize,
     verified: Option<(ObjectId, bool, String)>,
     excludes: Vec<String>,
+    /// `--exclude-hidden=<section>` for the next `--all` or `--glob`.
+    exclude_hidden: Option<String>,
+    config: &'r rgit_config::ConfigSet,
 }
 
 /// How an argument loop step ends.
@@ -197,6 +199,20 @@ impl State<'_, '_> {
         crate::argv::errln(&format!("fatal: {msg}"));
         self.flush();
         Die::Exit(rgit_options::EXIT_FATAL)
+    }
+
+    /// `--exclude-hidden` does not combine with `--branches`, `--tags`
+    /// and `--remotes`: an error and exit status 255.
+    fn check_hidden(&mut self, option: &str) -> Step {
+        if self.exclude_hidden.is_none() {
+            return Ok(());
+        }
+        self.flush();
+        crate::argv::errln(&format!(
+            "error: {}",
+            messages::rev_list::cannot_be_used_together("--exclude-hidden", option)
+        ));
+        Err(Die::Exit(255))
     }
 
     fn die_no_single_rev(&mut self) -> Die {
@@ -387,7 +403,14 @@ impl State<'_, '_> {
             return Err(self.rev_error(RevError::Lookup(e)));
         }
         let excludes = std::mem::take(&mut self.excludes);
+        let hidden = self
+            .exclude_hidden
+            .take()
+            .map(|s| crate::history::tips::Hidden::from_config(self.config, &s));
         for (name, oid) in found {
+            if hidden.as_ref().is_some_and(|h| h.hides(&name)) {
+                continue;
+            }
             if let Some(g) = &glob {
                 if !wildmatch(g.as_bytes(), name.as_bytes(), WildmatchFlags::NONE) {
                     continue;
@@ -648,9 +671,18 @@ impl State<'_, '_> {
                 }
             }
             "--all" => self.show_refs("refs/", None, false)?,
-            "--branches" => self.show_refs("refs/heads/", None, true)?,
-            "--tags" => self.show_refs("refs/tags/", None, true)?,
-            "--remotes" => self.show_refs("refs/remotes/", None, true)?,
+            "--branches" => {
+                self.check_hidden("--branches")?;
+                self.show_refs("refs/heads/", None, true)?
+            }
+            "--tags" => {
+                self.check_hidden("--tags")?;
+                self.show_refs("refs/tags/", None, true)?
+            }
+            "--remotes" => {
+                self.check_hidden("--remotes")?;
+                self.show_refs("refs/remotes/", None, true)?
+            }
             "--bisect" => self.show_bisect_refs()?,
             _ => {
                 let date = [
@@ -682,11 +714,24 @@ impl State<'_, '_> {
                     };
                     self.abbrev_ref = Some(strict);
                 } else if let Some(p) = arg.strip_prefix("--branches=") {
+                    self.check_hidden("--branches")?;
                     self.show_refs("refs/heads/", Some(p), true)?;
                 } else if let Some(p) = arg.strip_prefix("--tags=") {
+                    self.check_hidden("--tags")?;
                     self.show_refs("refs/tags/", Some(p), true)?;
                 } else if let Some(p) = arg.strip_prefix("--remotes=") {
+                    self.check_hidden("--remotes")?;
                     self.show_refs("refs/remotes/", Some(p), true)?;
+                } else if let Some(section) = arg.strip_prefix("--exclude-hidden=") {
+                    if !matches!(section, "fetch" | "receive" | "uploadpack") {
+                        let m = messages::rev_list::unsupported_hidden_section(section);
+                        return Err(self.die(m));
+                    }
+                    if self.exclude_hidden.is_some() {
+                        let m = messages::rev_list::EXCLUDE_HIDDEN_TWICE.to_string();
+                        return Err(self.die(m));
+                    }
+                    self.exclude_hidden = Some(section.to_string());
                 } else if let Some(p) = arg.strip_prefix("--glob=") {
                     self.show_refs("refs/", Some(p), false)?;
                 } else if let Some(p) = arg.strip_prefix("--exclude=") {
@@ -950,6 +995,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         revs_count: 0,
         verified: None,
         excludes: Vec::new(),
+        exclude_hidden: None,
+        config: &config,
     };
     st.run(args)
 }
