@@ -82,7 +82,7 @@ advice_table! {
     PushNonFfCurrent => "pushNonFFCurrent", // push
     PushNonFfMatching => "pushNonFFMatching", // push
     PushRefNeedsUpdate => "pushRefNeedsUpdate", // not emitted yet
-    PushRepoLooksLikeRef => "pushRepoLooksLikeRef", // not emitted yet
+    PushRepoLooksLikeRef => "pushRepoLooksLikeRef", // push
     PushUnqualifiedRefname => "pushUnqualifiedRefname", // push
     PushUpdateRejected => "pushUpdateRejected", // not emitted yet
     RebaseTodoError => "rebaseTodoError", // rebase

@@ -94,7 +94,13 @@ fn describe(r: &PushRef, style: &Style<'_>) -> (char, String, Option<String>) {
 fn line(r: &PushRef, style: &Style<'_>) -> String {
     let (flag, summary, reason) = describe(r, style);
     let reason = reason.map(|m| format!(" ({m})")).unwrap_or_default();
-    let src = r.new.and(r.src.as_deref());
+    // A deletion rejected here (not by the remote) shows `(delete)` as
+    // its source, like git.
+    let src = if r.new.is_none() && summary == "[rejected]" {
+        Some("(delete)")
+    } else {
+        r.new.and(r.src.as_deref())
+    };
     if style.porcelain {
         format!("{flag}\t{}:{}\t{summary}{reason}", src.unwrap_or(""), r.dst)
     } else {
@@ -224,5 +230,15 @@ mod tests {
         };
         let r = pref("x", "refs/heads/side", Some(1), None, Status::Ok);
         assert_eq!(line(&r, &porcelain), "-\t:refs/heads/side\t[deleted]");
+        // A deletion rejected locally shows `(delete)` as its source.
+        let r = pref("x", "refs/heads/foo", Some(1), None, Status::AtomicFailed);
+        assert_eq!(
+            line(&r, &porcelain),
+            "!\t(delete):refs/heads/foo\t[rejected] (atomic push failed)"
+        );
+        assert_eq!(
+            line(&r, &style),
+            " ! [rejected]        (delete) -> foo (atomic push failed)"
+        );
     }
 }

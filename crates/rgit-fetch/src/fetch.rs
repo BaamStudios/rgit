@@ -358,6 +358,18 @@ pub fn fetch(
     if cmdline {
         for e in &mut entries {
             e.for_merge = true;
+            // A command-line refspec storing into a ref the configured
+            // refspecs fill from another remote ref.
+            let Some(local) = &e.local else { continue };
+            if let Some(usual) = remote.fetch.map_dst(local) {
+                if usual != e.remote {
+                    result.warnings.push(messages::usually_tracks(
+                        local.as_ref(),
+                        usual.as_ref(),
+                        e.remote.as_ref(),
+                    ));
+                }
+            }
         }
     } else if !merge_refs.is_empty() {
         // `branch.<name>.merge` may be a short name (`two`): it names the

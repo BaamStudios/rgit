@@ -589,6 +589,16 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         }
         rest.extend(lines);
     }
+    // A value-less `fetch.negotiationAlgorithm` fails before anything else.
+    if let Some(e) = config.get("fetch.negotiationalgorithm") {
+        if e.value.is_none() {
+            eprintln!("error: {}", msg::missing_value("fetch.negotiationalgorithm"));
+            return Err(Die::Fatal(crate::revisions::unable_to_parse(
+                "fetch.negotiationalgorithm",
+                e,
+            )));
+        }
+    }
     let output = match config.get("fetch.output") {
         None => None,
         Some(e) => match e.value.as_ref().map(|v| v.to_str_lossy().into_owned()) {
