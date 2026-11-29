@@ -1732,6 +1732,7 @@ pub(crate) fn two_way(
         }
         Err(e) => return Err(Fail::Die(unpack_failed(e))),
     };
+    crate::sparse_index::unpacked();
     // Attributes (filters, eol) come from the new index, so that a
     // `.gitattributes` the commit brings applies to its own files.
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;

@@ -288,6 +288,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 }
                 e => unpack_failed(e),
             })?;
+        if update {
+            crate::sparse_index::unpacked();
+        }
         if let Merge::OneWay(t) = &merge {
             if opts.reset && check_cache_tree() {
                 let listed = rgit_unpack::tree_entries(repo.odb(), t).map_err(unpack_failed)?;

@@ -629,6 +629,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 crate::sparse_index::expand(&repo, &mut index)?;
             }
         }
+        // git expands when an entry it replaces lies in a sparse directory.
+        crate::sparse_index::expand_if_differs_within(&repo, &index, tree, pathspec.as_ref());
         // Sparse directory entries stay when the tree has them as they are.
         crate::sparse_index::expand_unless_same(&repo, &mut index, tree)?;
         reset_index(&repo, &mut index, tree.as_ref(), &wanted, intent_to_add.get())?;
@@ -754,6 +756,7 @@ fn reset_worktree(
         }
         Err(e) => return Err(unpack_failed(e)),
     };
+    crate::sparse_index::unpacked();
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;
     let applied = match &updater {
         Some(u) => plan.apply_submodules(repo.odb(), &wt, &conv, false, u, mode == HARD),
