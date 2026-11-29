@@ -163,6 +163,9 @@ pub fn run(
         result.and_not(&h);
     }
     rgit_trace::trace2::data_int("bitmap", "bitmap/hits", 1, true);
+    // Pseudo-merge bitmaps are not read: none satisfied, none cascaded.
+    rgit_trace::trace2::data_int("bitmap", "pseudo_merges_satisfied", 0, true);
+    rgit_trace::trace2::data_int("bitmap", "pseudo_merges_cascades", 0, true);
     let reached = result.clone();
     if let Some(rules) = filter_rules(opts)? {
         // The objects named on the command line stay unless

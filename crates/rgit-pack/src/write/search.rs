@@ -26,6 +26,7 @@ use rgit_hash::ObjectId;
 use rgit_progress::Progress;
 
 use super::encode::{DeltaIndex, create_delta};
+use super::island::Islands;
 use super::pack::check_id;
 use super::{ObjectSource, WriteError};
 use crate::{DeltaBaseCache, ObjectKind, Pack};
@@ -67,7 +68,7 @@ impl<S: ObjectSource + ?Sized> Reader<'_, S> {
 }
 
 /// Delta search settings (see [`WriteOptions`](super::WriteOptions)).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct SearchOptions {
     pub window: usize,
     pub window_memory: u64,
@@ -77,6 +78,8 @@ pub(crate) struct SearchOptions {
     pub level: Compression,
     /// Length of an object id: a `REF_DELTA` costs that much more.
     pub id_len: usize,
+    /// Delta islands: a base must be in all islands of its delta.
+    pub islands: Option<Arc<Islands>>,
 }
 
 impl SearchOptions {
@@ -114,6 +117,8 @@ pub(crate) struct Candidate {
     pub below: u32,
     /// Only a base (thin pack bases): never stored in the pack.
     pub base_only: bool,
+    /// Island set ([`Islands`], 0: none).
+    pub island: u32,
 }
 
 /// A delta found by the search.
@@ -157,12 +162,17 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
     cands.retain(|c| c.size <= opts.big_file_threshold);
     // Thin bases come first in their group: they cost nothing to keep and
     // are the only bases the newest objects can have.
+    // With islands, objects of more islands come first: they may be
+    // bases for the objects of fewer islands, not the other way round.
+    let weight =
+        |c: &Candidate| std::cmp::Reverse(opts.islands.as_ref().map_or(0, |i| i.weight(c.island)));
     cands.sort_by(|a, b| {
         (
             a.group,
             a.kind.pack_type(),
             a.name_hash,
             !a.base_only,
+            weight(a),
             std::cmp::Reverse(a.size),
             a.pos,
         )
@@ -171,6 +181,7 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
                 b.kind.pack_type(),
                 b.name_hash,
                 !b.base_only,
+                weight(b),
                 std::cmp::Reverse(b.size),
                 b.pos,
             ))
@@ -317,17 +328,25 @@ fn best_delta(
     // give a proportionally smaller delta, because reading the result
     // costs every delta below it and the chain cannot grow much further;
     // shallow bases keep chains short and branching.
-    let mut best_cost = usize::MAX;
+    // The best so far as `(length, depth_left)`, compared exactly (cross
+    // multiplied): rounding would hide that a shallower base gives a delta
+    // as short as a deeper one.
+    let mut best_cost: Option<(usize, usize)> = None;
     let m = opts.max_depth as usize;
     for slot in (0..window.len()).rev() {
         let w = &mut window[slot];
         if w.cand.kind != cand.kind || w.depth + 1 + cand.below > opts.max_depth {
             continue;
         }
+        if let Some(islands) = &opts.islands {
+            if !w.cand.base_only && !islands.allowed(cand.island, w.cand.island) {
+                continue;
+            }
+        }
         let depth_left = (opts.max_depth - w.depth) as usize;
         let mut max = limit * depth_left / m;
-        if best_cost != usize::MAX {
-            max = max.min((best_cost * depth_left / m).saturating_sub(1));
+        if let Some((len, left)) = best_cost {
+            max = max.min((len * depth_left).saturating_sub(1) / left);
         }
         let base_len = w.data.len();
         // The delta contains at least the size difference as literals.
@@ -336,7 +355,7 @@ fn best_delta(
         }
         let index = w.index.get_or_insert_with(|| DeltaIndex::new(&w.data));
         if let Some(d) = create_delta(&w.data, index, target, max) {
-            best_cost = d.len() * m / depth_left;
+            best_cost = Some((d.len(), depth_left));
             best = Some((slot, d));
         }
     }
@@ -359,6 +378,7 @@ mod tests {
             fixed_depth: None,
             below: 0,
             base_only: false,
+            island: 0,
         }
     }
 

@@ -18,6 +18,7 @@
 //!   also use objects the reader has as bases (`--thin`).
 //! - [`path_groups`]: the objects grouped by path for the delta search
 //!   (`--path-walk`).
+//! - [`Islands`]: delta islands (`--delta-islands`).
 //! - [`PackSummary::indexed`]: the `.idx`/`.rev` content for a written
 //!   pack.
 //! - [`PackStream`]: the raw writer (header, entries, trailer) for callers
@@ -32,6 +33,7 @@ mod entry;
 mod error;
 mod filter;
 mod filter_state;
+mod island;
 pub mod messages;
 mod output;
 mod pack;
@@ -44,6 +46,7 @@ pub use encode::delta;
 pub use error::{SourceError, WriteError};
 pub use filter::{FilterError, ObjectFilter};
 pub use filter_state::{FilterState, SparsePatterns, Verdict};
+pub use island::Islands;
 pub use output::PackStream;
 pub use pack::{
     DEFAULT_BIG_FILE_THRESHOLD, DEFAULT_DEPTH, DEFAULT_WINDOW, MAX_DEPTH, PackSummary,

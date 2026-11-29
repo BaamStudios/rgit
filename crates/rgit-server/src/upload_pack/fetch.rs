@@ -44,6 +44,9 @@ struct Request {
     sideband_all: bool,
     shallow: ShallowRequest,
     filter: Option<ObjectFilter>,
+    /// `packfile-uris <protocols>`: the client takes parts of the pack
+    /// from URIs of these protocols.
+    uri_protocols: Vec<String>,
 }
 
 pub(crate) fn oid(repo: &Repository<'_>, hex: &str) -> Option<ObjectId> {
@@ -175,6 +178,13 @@ impl Request {
                     let filter =
                         ObjectFilter::parse(spec).map_err(|e| Error::fatal(e.to_string()))?;
                     req.filter = Some(filter);
+                }
+                ("packfile-uris", Some(protocols)) if s.settings.blob_packfile_uris => {
+                    req.uri_protocols = protocols
+                        .split(',')
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_owned)
+                        .collect();
                 }
                 ("want-ref", Some(name)) if s.settings.allow_ref_in_want => {
                     let Some(id) = refs.resolve(name) else {
@@ -455,8 +465,12 @@ fn respond<R: Read, W: Write>(
         }
         s.out.delim()?;
     }
-    s.out.line("packfile")?;
-    s.out.writer.flush_io()?;
+    // With packfile URIs the section header waits for the URIs that
+    // pack-objects prints before the pack.
+    if req.uri_protocols.is_empty() {
+        s.out.line("packfile")?;
+        s.out.writer.flush_io()?;
+    }
 
     let mut tips = req.wants.clone();
     let mut seen: HashSet<ObjectId> = tips.iter().copied().collect();
@@ -477,6 +491,7 @@ fn respond<R: Read, W: Write>(
         filter: req.filter.as_ref().map(ObjectFilter::to_spec),
         allow_promisor: s.promisor_accepted,
         band: Some(rgit_protocol::sideband::SidebandMode::Large),
+        uri_protocols: req.uri_protocols.clone(),
     };
     pack::send(s, &pack)?;
     s.out.flush()

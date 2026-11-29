@@ -59,6 +59,11 @@ pub(crate) struct PackRequest {
     /// or (protocol v0 without `side-band`) as it is, with the progress
     /// on our standard error.
     pub band: Option<SidebandMode>,
+    /// `packfile-uris`: protocols the client takes pack URIs for. The
+    /// child prints `<pack-hash> <uri>` lines before the pack; they go
+    /// out as a `packfile-uris` section before the `packfile` section,
+    /// whose header is then written here.
+    pub uri_protocols: Vec<String>,
 }
 
 impl PackRequest {
@@ -99,6 +104,9 @@ impl PackRequest {
         );
         if let Some(spec) = &self.filter {
             args.push(format!("--filter={spec}").into());
+        }
+        for p in &self.uri_protocols {
+            args.push(format!("--uri-protocol={p}").into());
         }
         args
     }
@@ -206,6 +214,11 @@ pub(crate) fn send<R: Read, W: Write>(
     // Only the sideband has room for a packet without data.
     let keep_alive = keep_alive.filter(|_| mode.is_some());
     let mut held: Option<u8> = None;
+    // Until the pack starts: the child's output so far, and its progress
+    // (nothing goes out before the section headers).
+    let mut uris_pending = !request.uri_protocols.is_empty();
+    let mut head: Vec<u8> = Vec::new();
+    let mut early_progress: Vec<Vec<u8>> = Vec::new();
     let mut open = 2;
     let mut write_error: Option<Error> = None;
     while open > 0 {
@@ -228,12 +241,35 @@ pub(crate) fn send<R: Read, W: Write>(
             }
             continue;
         }
-        let w = &mut s.out.writer;
-        let written = match event {
+        let written: Result<()> = match event {
             Some(Event::Closed) => {
                 open -= 1;
                 Ok(())
             }
+            Some(Event::Pack(data)) if uris_pending => {
+                head.extend_from_slice(&data);
+                match split_uris(&head) {
+                    None => Ok(()),
+                    Some((lines, start)) => {
+                        uris_pending = false;
+                        let rest = head.split_off(start);
+                        let mut res = send_uri_sections(&mut s.out, &lines);
+                        for p in early_progress.drain(..) {
+                            res = res.and_then(|()| {
+                                Ok(relay(&mut s.out.writer, mode, BAND_PROGRESS, &p)?)
+                            });
+                        }
+                        let mut rest = rest;
+                        held = rest.pop();
+                        res.and_then(|()| Ok(relay(&mut s.out.writer, mode, BAND_DATA, &rest)?))
+                    }
+                }
+            }
+            Some(Event::Progress(data)) if uris_pending => {
+                early_progress.push(data);
+                Ok(())
+            }
+            None if uris_pending => Ok(()),
             Some(Event::Pack(mut data)) => {
                 // Keep the last byte until the child's exit status is
                 // known.
@@ -242,15 +278,17 @@ pub(crate) fn send<R: Read, W: Write>(
                 chunk.extend(held.take());
                 chunk.extend_from_slice(&data);
                 held = last;
-                relay(w, mode, BAND_DATA, &chunk)
+                Ok(relay(&mut s.out.writer, mode, BAND_DATA, &chunk)?)
             }
-            Some(Event::Progress(data)) => relay(w, mode, BAND_PROGRESS, &data),
+            Some(Event::Progress(data)) => {
+                Ok(relay(&mut s.out.writer, mode, BAND_PROGRESS, &data)?)
+            }
             // Quiet for a while: an empty data packet.
-            None => w.write_data(&[BAND_DATA]),
+            None => Ok(s.out.writer.write_data(&[BAND_DATA])?),
         }
-        .and_then(|()| w.flush_io());
+        .and_then(|()| Ok(s.out.writer.flush_io()?));
         if let Err(e) = written {
-            write_error = Some(e.into());
+            write_error = Some(e);
             let _ = child.kill();
         }
     }
@@ -272,6 +310,39 @@ pub(crate) fn send<R: Read, W: Write>(
         relay(&mut s.out.writer, mode, BAND_DATA, &[last])?;
     }
     Ok(())
+}
+
+/// The `<pack-hash> <uri>` lines at the start of `head` and where the
+/// pack starts, once its signature is there.
+fn split_uris(head: &[u8]) -> Option<(Vec<String>, usize)> {
+    let mut lines = Vec::new();
+    let mut at = 0;
+    loop {
+        let rest = &head[at..];
+        if rest.len() < 4 {
+            return None;
+        }
+        if rest.starts_with(b"PACK") {
+            return Some((lines, at));
+        }
+        let end = rest.iter().position(|&b| b == b'\n')?;
+        lines.push(String::from_utf8_lossy(&rest[..end]).into_owned());
+        at += end + 1;
+    }
+}
+
+/// The `packfile-uris` section (when there are URIs) and the header of
+/// the `packfile` section.
+fn send_uri_sections<W: Write>(out: &mut super::serve::Output<W>, lines: &[String]) -> Result<()> {
+    if !lines.is_empty() {
+        out.line("packfile-uris")?;
+        for l in lines {
+            out.line(l)?;
+        }
+        out.delim()?;
+    }
+    out.line("packfile")?;
+    Ok(out.writer.flush_io()?)
 }
 
 /// Send `data` on `band`; without a sideband the pack goes out as it is
@@ -326,6 +397,7 @@ mod tests {
             filter: None,
             allow_promisor: false,
             band: Some(SidebandMode::Large),
+            uri_protocols: Vec::new(),
         };
         assert_eq!(
             strings(&req.arguments()),
@@ -357,6 +429,7 @@ mod tests {
             filter: Some("blob:limit=1024".into()),
             allow_promisor: true,
             band: Some(SidebandMode::Large),
+            uri_protocols: Vec::new(),
         };
         assert_eq!(
             strings(&req.arguments()),
