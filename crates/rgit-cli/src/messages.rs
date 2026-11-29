@@ -316,6 +316,16 @@ pub fn option_after_path(arg: &str) -> String {
     format!("option '{arg}' must come before non-option arguments")
 }
 
+/// `rev-parse --resolve-git-dir` with a path that is no repository.
+pub fn not_a_gitdir(path: &str) -> String {
+    format!("not a gitdir '{path}'")
+}
+
+/// `rev-parse --path-format=<bad>`.
+pub fn unknown_path_format(value: &str) -> String {
+    format!("unknown argument to --path-format: {value}")
+}
+
 pub fn option_requires_argument(opt: &str) -> String {
     format!("{opt} requires an argument")
 }

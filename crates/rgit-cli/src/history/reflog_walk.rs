@@ -98,7 +98,7 @@ pub(super) fn run_reflogs<S: CommitSource<Error = ObjectId>>(
     }
     let mut walks = Vec::new();
     for arg in &args {
-        let source = crate::commands::reflog::walk_source(p.repo.setup, arg)?;
+        let source = crate::commands::reflog::walk_source(p.repo.setup, arg, p.repo.resolver)?;
         let next = source.start;
         walks.push(ReflogWalk { source, next });
     }

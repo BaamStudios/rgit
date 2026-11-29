@@ -24,10 +24,6 @@ mod parseopt;
 /// rev-parse options that are not implemented yet; they fail instead of
 /// being passed through as unknown flags.
 const NOT_YET: &[&str] = &[
-    "--prefix",
-    "--resolve-git-dir",
-    "--path-format",
-    "--show-superproject-working-tree",
     "--exclude-hidden",
     "--output-object-format",
 ];
@@ -126,8 +122,15 @@ fn is_rev_flag(arg: &str) -> bool {
 }
 
 struct State<'r, 'a> {
-    resolver: &'r Resolver<'a>,
+    resolver: Resolver<'a>,
     setup: &'r Setup,
+    /// `--prefix`: where paths are taken from (with git's slash, if any);
+    /// file arguments are shown with it.
+    prefix: Option<String>,
+    /// `--path-format`: absolute (`true`) or relative paths.
+    path_format: Option<bool>,
+    /// For looking for a superproject.
+    command_line: rgit_config::CommandLine,
     out: Vec<u8>,
     filter: u8,
     verify: bool,
@@ -275,8 +278,19 @@ impl State<'_, '_> {
 
     /// Show a non-revision argument (`show_file`); false if filtered out.
     fn show_file(&mut self, arg: &str) -> bool {
+        self.show_file_as(arg, true)
+    }
+
+    /// [`State::show_file`]; `prefixed`: a path, shown with `--prefix`.
+    fn show_file_as(&mut self, arg: &str, prefixed: bool) -> bool {
         if self.filter & (DO_NONFLAGS | DO_NOREV) == (DO_NONFLAGS | DO_NOREV) {
-            self.emit(arg);
+            match &self.prefix {
+                Some(p) if prefixed && !arg.starts_with('/') => {
+                    let shown = format!("{p}{arg}");
+                    self.emit(&shown);
+                }
+                _ => self.emit(arg),
+            }
             return true;
         }
         false
@@ -313,12 +327,10 @@ impl State<'_, '_> {
         if has_wildcard(arg) {
             return true;
         }
-        let prefix = self
-            .setup
-            .prefix
-            .as_ref()
-            .map(Path::new)
-            .unwrap_or(Path::new(""));
+        let prefix = match &self.prefix {
+            Some(p) => Path::new(p.as_str()),
+            None => self.setup.prefix.as_deref().map(Path::new).unwrap_or(Path::new("")),
+        };
         std::fs::symlink_metadata(top.join(prefix).join(arg)).is_ok()
     }
 
@@ -449,13 +461,31 @@ impl State<'_, '_> {
         }
     }
 
+    /// A path as shown (relative to the original directory, or
+    /// absolute) in the `--path-format` asked for.
+    fn format_path(&self, shown: String) -> String {
+        let Some(absolute) = self.path_format else {
+            return shown;
+        };
+        let base = &self.setup.original_cwd;
+        let abs = rgit_repo::path::real_path_lossy(Path::new(&shown), base);
+        if absolute {
+            return abs.display().to_string();
+        }
+        relative_path(&abs, &rgit_repo::path::real_path_lossy(base, base))
+    }
+
     /// The location options handled before revisions were supported.
     fn location_option(&mut self, arg: &str) -> Option<Step> {
         let setup = self.setup;
         let line = match arg {
-            "--git-dir" => git_dir(setup),
+            "--git-dir" => self.format_path(git_dir(setup)),
             "--absolute-git-dir" => setup.absolute_git_dir().display().to_string(),
-            "--git-common-dir" => git_common_dir(setup),
+            "--git-common-dir" => self.format_path(git_common_dir(setup)),
+            "--show-superproject-working-tree" => match superproject_working_tree(setup, &self.command_line) {
+                Some(p) => self.format_path(p.display().to_string()),
+                None => return Some(Ok(())),
+            },
             // The shared index of a split index; nothing otherwise.
             "--shared-index-path" => {
                 let path = setup.cwd.join(rgit_index::index_path(&setup.git_dir));
@@ -466,26 +496,33 @@ impl State<'_, '_> {
                     Some(&setup.git_dir),
                 );
                 match index.ok().as_ref().and_then(|i| i.shared_index()) {
-                    Some(id) if !id.is_null() => from_original_cwd(
+                    Some(id) if !id.is_null() => self.format_path(from_original_cwd(
                         setup,
                         &setup.git_dir.join(rgit_index::shared_index_name(id)),
-                    ),
+                    )),
                     _ => return Some(Ok(())),
                 }
             }
             "--show-toplevel" => match &setup.work_tree {
-                Some(wt) => wt.display().to_string(),
+                Some(wt) => self.format_path(wt.display().to_string()),
                 None => {
                     let d = repo::die(rgit_repo::Error::NoWorkTree);
                     self.flush();
                     return Some(Err(d));
                 }
             },
-            "--show-prefix" => setup
-                .prefix
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            "--show-prefix" => match &self.prefix {
+                Some(p) => p.clone(),
+                None => setup
+                    .prefix
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            },
+            "--show-cdup" if self.prefix.is_some() => {
+                let depth = self.prefix.as_deref().unwrap_or_default().split('/').filter(|c| !c.is_empty()).count();
+                "../".repeat(depth)
+            }
             "--show-cdup" => match show_cdup(setup) {
                 Some(l) => l,
                 None => return Some(Ok(())),
@@ -534,8 +571,40 @@ impl State<'_, '_> {
             let Some(p) = args.get(*i) else {
                 return Err(self.die(messages::option_requires_argument("--git-path")));
             };
-            let line = git_path(self.setup, p);
+            let line = self.format_path(git_path(self.setup, p));
             let _ = writeln!(self.out, "{line}");
+            return Ok(true);
+        }
+        if arg == "--resolve-git-dir" {
+            *i += 1;
+            let Some(p) = args.get(*i) else {
+                return Err(self.die(messages::option_requires_argument("--resolve-git-dir")));
+            };
+            let Some(dir) = resolve_git_dir(p, &self.setup.cwd) else {
+                return Err(self.die(messages::not_a_gitdir(p)));
+            };
+            let line = self.format_path(dir);
+            let _ = writeln!(self.out, "{line}");
+            return Ok(true);
+        }
+        if arg == "--path-format" {
+            return Err(self.die(messages::option_requires_argument("--path-format")));
+        }
+        if let Some(v) = arg.strip_prefix("--path-format=") {
+            self.path_format = Some(match v {
+                "absolute" => true,
+                "relative" => false,
+                _ => return Err(self.die(messages::unknown_path_format(v))),
+            });
+            return Ok(true);
+        }
+        if arg == "--prefix" {
+            *i += 1;
+            let Some(p) = args.get(*i) else {
+                return Err(self.die(messages::option_requires_argument("--prefix")));
+            };
+            self.prefix = Some(p.clone());
+            self.resolver.set_prefix(p);
             return Ok(true);
         }
         if arg == "--local-env-vars" {
@@ -722,12 +791,12 @@ impl State<'_, '_> {
                         self.show_default()?;
                     }
                     if self.filter & (DO_FLAGS | DO_REVS) != 0 {
-                        self.show_file(arg);
+                        self.show_file_as(arg, false);
                     }
                 } else if arg == "--end-of-options" {
                     self.end_of_options = true;
                     if self.filter & (DO_FLAGS | DO_REVS) != 0 {
-                        self.show_file(arg);
+                        self.show_file_as(arg, false);
                     }
                 } else if !self.option(args, &mut i)? {
                     self.show_flag(arg);
@@ -804,7 +873,35 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         args = &args[1..];
     }
-    let setup = repo::setup(ctx, Mode::RequiredQuiet)?;
+    // Leading `--resolve-git-dir <path>` need no repository.
+    let mut early = Vec::new();
+    while args.first().map(String::as_str) == Some("--resolve-git-dir") {
+        let Some(p) = args.get(1) else {
+            crate::argv::errln(&format!("fatal: {}", messages::option_requires_argument("--resolve-git-dir")));
+            return Err(Die::Exit(rgit_options::EXIT_FATAL));
+        };
+        let cwd = rgit_fs::path::current_dir().unwrap_or_default();
+        let Some(dir) = resolve_git_dir(p, &cwd) else {
+            crate::argv::errln(&format!("fatal: {}", messages::not_a_gitdir(p)));
+            let _ = std::io::stdout().write_all(&early);
+            return Err(Die::Exit(rgit_options::EXIT_FATAL));
+        };
+        let _ = writeln!(early, "{dir}");
+        args = &args[2..];
+    }
+    if args.is_empty() && !early.is_empty() {
+        let _ = std::io::stdout().write_all(&early);
+        return Ok(0);
+    }
+    let setup = match repo::setup(ctx, Mode::RequiredQuiet) {
+        Ok(s) => s,
+        Err(e) => {
+            // Standard output reaches the terminal at exit.
+            let code = e.emit();
+            let _ = std::io::stdout().write_all(&early);
+            return Err(Die::Exit(code));
+        }
+    };
     let kind = setup.format.object_format;
     let config = revisions::load_config(ctx, &setup)?;
     let opts = revisions::options(ctx, &config, kind)?;
@@ -831,9 +928,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let resolver = Resolver::new(repo, opts);
     let mut st = State {
-        resolver: &resolver,
+        resolver,
         setup: &setup,
-        out: Vec::new(),
+        prefix: None,
+        path_format: None,
+        command_line: repo::command_line(ctx),
+        out: early,
         filter: DO_REVS | DO_NOREV | DO_FLAGS | DO_NONFLAGS,
         verify: false,
         quiet: false,
@@ -987,4 +1087,70 @@ fn show_cdup(setup: &Setup) -> Option<String> {
         None if setup.original_cwd == wt => Some(String::new()),
         None => Some(wt.display().to_string()),
     }
+}
+
+/// `--resolve-git-dir <path>`: the repository `path` (relative to `cwd`)
+/// is, or the one the `.git` file `path` points to.
+fn resolve_git_dir(path: &str, cwd: &Path) -> Option<String> {
+    let ov = rgit_repo::layout::LayoutOverrides::default();
+    let p = Path::new(path);
+    if rgit_repo::path::absolute(p, cwd).is_file() {
+        return rgit_repo::layout::read_gitfile(p, cwd, &ov)
+            .ok()
+            .map(|d| d.display().to_string());
+    }
+    rgit_repo::layout::is_git_directory(&rgit_repo::path::absolute(p, cwd), cwd, &ov)
+        .then(|| path.to_string())
+}
+
+/// `path` relative to the directory `base` (both absolute and resolved):
+/// `./` for `base` itself, `../` for the directories above it.
+fn relative_path(path: &Path, base: &Path) -> String {
+    let a: Vec<_> = path.components().collect();
+    let b: Vec<_> = base.components().collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut out = "../".repeat(b.len() - common);
+    let rest: Vec<String> = a[common..]
+        .iter()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    out.push_str(&rest.join("/"));
+    if out.is_empty() {
+        out.push_str("./");
+    }
+    out
+}
+
+/// `--show-superproject-working-tree`: the work tree of the repository
+/// above this work tree that has it as a submodule (a gitlink in its
+/// index, at any stage).
+fn superproject_working_tree(setup: &Setup, command_line: &rgit_config::CommandLine) -> Option<std::path::PathBuf> {
+    let top = rgit_repo::path::real_path_lossy(setup.work_tree.as_deref()?, &setup.cwd);
+    let parent = top.parent()?;
+    let mut opts = rgit_repo::SetupOptions::from_process().ok()?;
+    opts.cwd = parent.to_path_buf();
+    opts.git_dir = None;
+    opts.work_tree = None;
+    opts.common_dir = None;
+    opts.object_dir = None;
+    let env = rgit_config::SystemEnv::default();
+    let mut protected = rgit_repo::StandardProtectedConfig::new(&env, command_line.clone());
+    let sup = rgit_repo::discover(&opts, &mut protected).ok()?.ok()?;
+    let sup_top = rgit_repo::path::real_path_lossy(sup.work_tree.as_deref()?, &sup.cwd);
+    let rel = top.strip_prefix(&sup_top).ok()?;
+    let rel = rgit_fs::path::to_slash(rel.to_path_buf());
+    let git_dir = rgit_repo::path::absolute(&sup.git_dir, &sup.cwd);
+    let index = rgit_index::Index::read_file_in(
+        rgit_index::index_path(&git_dir),
+        sup.format.object_format,
+        &rgit_index::ReadOptions::default(),
+        Some(&git_dir),
+    )
+    .ok()?;
+    let rel = rgit_bstr::to_bytes(&rel.to_string_lossy()).into_owned();
+    index
+        .entries_for_path(&rel)
+        .iter()
+        .any(|e| e.mode.is_gitlink())
+        .then_some(sup_top)
 }

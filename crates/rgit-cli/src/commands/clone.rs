@@ -1645,6 +1645,12 @@ fn update_submodules(ctx: &Context, opts: &Options, root: &Path) -> CmdResult {
     if opts.jobs >= 0 {
         args.push(format!("--jobs={}", opts.jobs));
     }
+    // The submodules get the reference format asked for.
+    match opts.ref_format {
+        Some(rgit_repo::RefStorage::Files) => args.push("--ref-format=files".into()),
+        Some(rgit_repo::RefStorage::Reftable) => args.push("--ref-format=reftable".into()),
+        None => {}
+    }
     let mut cmd = std::process::Command::new(exe);
     let env = ctx.child_env();
     cmd.envs(

@@ -416,6 +416,21 @@ impl Revs {
         self.with_resolver(|r| r.resolve_with(name, flags).ok())
     }
 
+    /// [`Revs::resolve`] preferring objects of the kind `hint` names when
+    /// a short object id is ambiguous.
+    pub fn resolve_hinted(
+        &self,
+        name: &str,
+        hint: rgit_revwalk::revision::Hint,
+    ) -> Option<ObjectId> {
+        let flags = Flags {
+            quiet: true,
+            hint,
+            ..Flags::default()
+        };
+        self.with_resolver(|r| r.resolve_with(name, flags).ok())
+    }
+
     /// Run `f` with a revision parser over this repository.
     pub fn with_resolver<T>(&self, f: impl FnOnce(&Resolver<'_>) -> T) -> T {
         let cfg = revisions::Config(&self.config);

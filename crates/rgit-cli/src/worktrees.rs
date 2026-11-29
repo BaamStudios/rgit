@@ -186,6 +186,24 @@ pub fn main_is_bare(setup: &Setup, config: &rgit_config::ConfigSet) -> bool {
     if setup.git_dir == setup.common_dir {
         return setup.is_bare();
     }
+    // With `extensions.worktreeConfig` the main worktree's own
+    // `config.worktree` may say so (git-worktree(1), CONFIGURATION FILE).
+    if setup.format.worktree_config {
+        let file = setup.common_dir.join("config.worktree");
+        if let Ok(data) = std::fs::read(&file) {
+            let own = rgit_config::parse_bytes(
+                &data,
+                rgit_config::Origin::File(file),
+                rgit_config::Scope::Worktree,
+            );
+            if let Some(bare) = own
+                .ok()
+                .and_then(|set| set.bool("core.bare").ok().flatten())
+            {
+                return bare;
+            }
+        }
+    }
     config.bool("core.bare").ok().flatten().unwrap_or(false)
 }
 

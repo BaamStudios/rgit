@@ -72,9 +72,38 @@ pub struct Gitmodules {
 }
 
 impl Gitmodules {
-    /// The value of `submodule.<name>.<key>`.
+    /// The value of `submodule.<name>.<key>`; a `path` or `url` that
+    /// would be taken for an option is ignored.
     pub fn get(&self, name: &str, key: &str) -> Option<String> {
         get_string(&self.config, &format!("submodule.{name}.{key}"))
+            .filter(|v| !(matches!(key, "path" | "url") && rgit_submodule::looks_like_option(v.as_bytes())))
+    }
+
+    /// Warn (once per process) about `path` and `url` values that would
+    /// be taken for options.
+    fn warn_option_like(&self) {
+        static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        for name in self.config.subsections("submodule") {
+            let name = name.to_str_lossy().into_owned();
+            for key in ["path", "url"] {
+                let Some(v) = get_string(&self.config, &format!("submodule.{name}.{key}")) else {
+                    continue;
+                };
+                if !rgit_submodule::looks_like_option(v.as_bytes()) {
+                    continue;
+                }
+                let text = rgit_submodule::messages::looks_like_option(
+                    name.as_bytes().as_bstr(),
+                    key,
+                    v.as_bytes().as_bstr(),
+                );
+                let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+                if !warned.contains(&text) {
+                    eprintln!("warning: {text}");
+                    warned.push(text);
+                }
+            }
+        }
     }
 
     /// The name of the submodule at `path` (the last entry wins).
@@ -157,7 +186,9 @@ impl Super {
         let config = data
             .and_then(|d| rgit_config::parse_bytes(&d, Origin::File(file), Scope::Submodule).ok())
             .unwrap_or_default();
-        Gitmodules { config }
+        let gm = Gitmodules { config };
+        gm.warn_option_like();
+        gm
     }
 
     fn blob(&mut self, name: &str) -> Option<Vec<u8>> {
