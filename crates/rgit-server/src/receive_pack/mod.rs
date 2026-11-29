@@ -237,9 +237,9 @@ pub trait Backend {
         let _ = cert;
         None
     }
-    /// Checks a nonce from a push certificate: `Some(slop)` if this
-    /// repository issued it `slop` seconds ago.
-    fn nonce_age(&mut self, nonce: &str) -> Option<i64> {
+    /// Checks a nonce from a push certificate: `Some(stamp)` if this
+    /// repository issued it, at time `stamp` (seconds since the epoch).
+    fn nonce_stamp(&mut self, nonce: &str) -> Option<i64> {
         let _ = nonce;
         None
     }
@@ -247,6 +247,27 @@ pub trait Backend {
     /// after a push that changed something.
     fn after_push(&mut self, auto_gc: bool, update_server_info: bool, sink: &dyn Sink) {
         let _ = (auto_gc, update_server_info, sink);
+    }
+}
+
+/// `GIT_PUSH_CERT_NONCE_STATUS` (git-receive-pack(1)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NonceStatus {
+    Missing,
+    Bad,
+    Ok,
+    /// Issued in another session, this many seconds earlier.
+    Slop(i64),
+}
+
+impl NonceStatus {
+    fn name(self) -> &'static str {
+        match self {
+            NonceStatus::Missing => "MISSING",
+            NonceStatus::Bad => "BAD",
+            NonceStatus::Ok => "OK",
+            NonceStatus::Slop(_) => "SLOP",
+        }
     }
 }
 
@@ -709,6 +730,42 @@ impl<B: Backend, W: Write + Send> Push<'_, B, W> {
         Ok(cert)
     }
 
+    /// The nonce the hooks see as `GIT_PUSH_CERT_NONCE` and its status,
+    /// for a push certificate sent with `sent` when this session asked for
+    /// `ours` (git-receive-pack(1) "GIT_PUSH_CERT_NONCE_STATUS",
+    /// git-config(1) `receive.certNonceSlop`). Behaviour observed from git
+    /// 2.56.0 over stateless HTTP, where every request issues a nonce of
+    /// its own second:
+    ///
+    /// - a nonce this repository issued in another session is `SLOP`, with
+    ///   the difference of the sessions' time stamps (ours minus the sent
+    ///   one), and the hooks see our nonce;
+    /// - within `receive.certNonceSlop` seconds it is `OK` instead, and the
+    ///   hooks see the sent nonce;
+    /// - a nonce this repository did not issue is `BAD`.
+    fn nonce_status(&mut self, ours: &str, sent: Option<&str>) -> (String, NonceStatus) {
+        let Some(sent) = sent else {
+            return (ours.to_string(), NonceStatus::Missing);
+        };
+        if sent == ours {
+            return (ours.to_string(), NonceStatus::Ok);
+        }
+        let Some(stamp) = self.backend.nonce_stamp(sent) else {
+            return (ours.to_string(), NonceStatus::Bad);
+        };
+        let our_stamp = ours
+            .split_once('-')
+            .and_then(|(s, _)| s.parse::<i64>().ok())
+            .unwrap_or(stamp);
+        let slop = our_stamp - stamp;
+        let limit = self.settings.cert_nonce_slop;
+        if limit > 0 && slop.abs() <= limit {
+            (sent.to_string(), NonceStatus::Ok)
+        } else {
+            (ours.to_string(), NonceStatus::Slop(slop))
+        }
+    }
+
     /// Stores a certificate and prepares the `GIT_PUSH_CERT*` variables.
     fn check_cert(&mut self, cert: &[u8]) {
         let Some(info) = self.backend.store_push_cert(cert) else {
@@ -733,28 +790,15 @@ impl<B: Backend, W: Write + Send> Push<'_, B, W> {
             .find_map(|l| l.strip_prefix(b"nonce "))
             .map(|n| String::from_utf8_lossy(n).into_owned());
         if let Some(ours) = &self.opts.push_cert_nonce {
-            env.push(("GIT_PUSH_CERT_NONCE".to_string(), ours.clone()));
-            let status = match &sent_nonce {
-                None => "MISSING".to_string(),
-                Some(n) if n == ours => "OK".to_string(),
-                Some(n) => match self.backend.nonce_age(n) {
-                    Some(age) => {
-                        if self.settings.cert_nonce_slop > 0
-                            && age.abs() <= self.settings.cert_nonce_slop
-                        {
-                            env.pop();
-                            env.push(("GIT_PUSH_CERT_NONCE".to_string(), n.clone()));
-                            env.push(("GIT_PUSH_CERT_NONCE_SLOP".to_string(), age.to_string()));
-                            "SLOP".to_string()
-                        } else {
-                            env.push(("GIT_PUSH_CERT_NONCE_SLOP".to_string(), age.to_string()));
-                            "BAD".to_string()
-                        }
-                    }
-                    None => "BAD".to_string(),
-                },
-            };
-            env.push(("GIT_PUSH_CERT_NONCE_STATUS".to_string(), status));
+            let (nonce, status) = self.nonce_status(ours, sent_nonce.as_deref());
+            env.push(("GIT_PUSH_CERT_NONCE".to_string(), nonce));
+            if let NonceStatus::Slop(slop) = status {
+                env.push(("GIT_PUSH_CERT_NONCE_SLOP".to_string(), slop.to_string()));
+            }
+            env.push((
+                "GIT_PUSH_CERT_NONCE_STATUS".to_string(),
+                status.name().to_string(),
+            ));
         } else if let Some(n) = &sent_nonce {
             env.push(("GIT_PUSH_CERT_NONCE".to_string(), n.clone()));
             env.push((

@@ -76,6 +76,10 @@ pub struct Repo {
     /// [`Repo::read_index`] added or removed the untracked cache
     /// (`core.untrackedCache`), so the index wants to be written.
     pub untracked_toggled: std::cell::Cell<bool>,
+    /// [`Repo::read_index`] converted a full index to a sparse one or
+    /// expanded a sparse one (`index.sparse`), so the index wants to be
+    /// written.
+    pub sparse_converted: std::cell::Cell<bool>,
     /// [`Repo::read_index`] changed the file system monitor data (a new
     /// token, the extension added or dropped), so the index wants to be
     /// written.
@@ -146,6 +150,7 @@ impl Repo {
             converter: OnceCell::new(),
             trees: RefCell::new(crate::objects::Recent::new(4096, 16 << 20)),
             untracked_toggled: std::cell::Cell::new(false),
+            sparse_converted: std::cell::Cell::new(false),
             fsmonitor_changed: std::cell::Cell::new(false),
         };
         crate::sparse_index::install(&repo);
@@ -166,6 +171,7 @@ impl Repo {
             converter: OnceCell::new(),
             trees: RefCell::new(crate::objects::Recent::new(4096, 16 << 20)),
             untracked_toggled: std::cell::Cell::new(false),
+            sparse_converted: std::cell::Cell::new(false),
             fsmonitor_changed: std::cell::Cell::new(false),
         };
         crate::sparse_index::install(&repo);
@@ -183,6 +189,7 @@ impl Repo {
             converter: OnceCell::new(),
             trees: RefCell::new(crate::objects::Recent::new(4096, 16 << 20)),
             untracked_toggled: std::cell::Cell::new(false),
+            sparse_converted: std::cell::Cell::new(false),
             fsmonitor_changed: std::cell::Cell::new(false),
         };
         crate::sparse_index::install(&repo);
@@ -401,7 +408,9 @@ impl Repo {
         ) {
             self.untracked_toggled.set(true);
         }
-        crate::sparse_index::after_read(&mut index);
+        if crate::sparse_index::after_read(&mut index) {
+            self.sparse_converted.set(true);
+        }
         crate::fsmonitor::after_read(self, &mut index);
         // Skip-worktree entries whose files are present after all
         // (config/sparse.adoc, sparse.expectFilesOutsideOfPatterns).
