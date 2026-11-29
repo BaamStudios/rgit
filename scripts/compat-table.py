@@ -251,6 +251,28 @@ def read_tsv(path):
     return rows
 
 
+def case_lookup(ref, rows):
+    """A function from a reference case (number, description) to its row in
+    `rows`, another pass of the same script.
+
+    Cases are matched by number. Scripts that generate their cases from the
+    binary under test (t1517 loops over `git --list-cmds=main`) have a
+    different number of cases per pass; there a case is matched by its
+    description when that occurs once (descriptions may name the pass's
+    directory, so they only count when the numbering is off).
+    """
+    if not rows or len(rows) == len(ref):
+        return lambda num, desc: rows.get(num)
+    seen = Counter(f[4] for f in rows.values())
+    unique = {f[4]: f for f in rows.values() if seen[f[4]] == 1}
+
+    def lookup(num, desc):
+        f = rows.get(num)
+        return f if f is not None and f[4] == desc else unique.get(desc)
+
+    return lookup
+
+
 def meta_state(path):
     if not path.exists():
         return None
@@ -274,17 +296,20 @@ def read_results(root):
             continue
         fb = read_tsv(root / "fallback" / f"{script}.tsv")
         st = read_tsv(root / "strict" / f"{script}.tsv")
+        fb_case, st_case = case_lookup(ref, fb), case_lookup(ref, st)
         for num, f in sorted(ref.items()):
             if f[1] != "pass":
                 continue
             used = set()
-            if num in fb:
-                fw, routed = fb[num][2], fb[num][3]
+            fbf = fb_case(num, f[4])
+            if fbf is not None:
+                fw, routed = fbf[2], fbf[3]
                 if fw != "-":
                     used.update(x for x in fw.split(",") if x)
                 if routed != "-":
                     used.update(r.split()[0] for r in routed.split("; ") if r.split())
-            passed = num in st and st[num][1] == "pass"
+            stf = st_case(num, f[4])
+            passed = stf is not None and stf[1] == "pass"
             cases.append((script, num, passed, used))
     return scripts, cases
 

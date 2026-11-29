@@ -889,6 +889,17 @@ impl Options {
                         o.grep.author.push(v);
                     } else if let Some(v) = long(a, "--committer", &mut i)? {
                         o.grep.committer.push(v);
+                    } else if a == "--grep-reflog" || a.starts_with("--grep-reflog=") {
+                        let v = match a.strip_prefix("--grep-reflog=") {
+                            Some(v) => v.to_string(),
+                            None => {
+                                i += 1;
+                                argv.get(i).cloned().ok_or_else(|| {
+                                    Die::Fatal(msg::requires_value("--grep-reflog"))
+                                })?
+                            }
+                        };
+                        o.grep.reflog.push(v);
                     } else if let Some(v) = long(a, "--grep", &mut i)? {
                         o.grep.message.push(v);
                     } else if let Some(v) = a
@@ -993,6 +1004,9 @@ impl Options {
 
     /// Options that cannot be combined.
     fn check(&mut self, cmd: Command) -> Result<(), Die> {
+        if !self.grep.reflog.is_empty() && !self.walk_reflogs {
+            return Err(Die::Fatal(msg::GREP_REFLOG_NEEDS_WALK.to_string()));
+        }
         if cmd == Command::RevList
             && self.zero
             && (self.left_right
