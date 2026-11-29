@@ -211,6 +211,15 @@ fn compile(pattern: &str, syntax: Syntax, icase: bool) -> Result<Regex, &'static
         Syntax::Basic => translate(pattern, false)?,
         Syntax::Extended => translate(pattern, true)?,
     };
+    // Bytes of an argument that are not UTF-8 come as the private use
+    // characters U+10FF00 + byte (rgit_bstr); they match that byte.
+    let text: String = text
+        .chars()
+        .map(|c| match u32::from(c) {
+            n @ 0x10FF00..=0x10FFFF => format!("\\x{:02X}", n - 0x10FF00),
+            _ => c.to_string(),
+        })
+        .collect();
     RegexBuilder::new(&text)
         .case_insensitive(icase)
         .unicode(false)

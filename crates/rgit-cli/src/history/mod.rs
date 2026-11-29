@@ -183,6 +183,9 @@ struct Commits<'r, 'a> {
     line_log: Option<std::rc::Rc<line_log::LineLog>>,
     /// `--missing`, `--exclude-promisor-objects`: commits passed over.
     missing: Option<missing::Shared>,
+    /// `--encoding`: the messages are matched in this encoding (else the
+    /// output encoding of the configuration).
+    encoding: Option<Vec<u8>>,
 }
 
 /// `log -S/-G/--find-object/--diff-filter`: only commits whose diff keeps
@@ -357,7 +360,15 @@ impl CommitSource for Commits<'_, '_> {
         let Some(grep) = &self.grep else {
             return Ok(true);
         };
-        let (_, raw) = self.repo.read_commit(id).ok_or(*id)?;
+        let (commit, mut raw) = self.repo.read_commit(id).ok_or(*id)?;
+        // The patterns match the message as it is shown.
+        let output = match &self.encoding {
+            Some(e) => e.clone(),
+            None => recode::output_encoding(self.repo.config),
+        };
+        if let Some(converted) = recode::reencode(&raw, commit.encoding(), &output) {
+            raw = converted;
+        }
         Ok(match &self.mailmap {
             Some(mm) => grep.matches(&mm.rewrite_object(ObjectKind::Commit, &raw)),
             None => grep.matches(&raw),
@@ -857,6 +868,7 @@ pub fn walk_export(ctx: &Context, args: &[String]) -> Result<ExportWalk, Die> {
             diff_limit: None,
             line_log: None,
             missing: None,
+            encoding: None,
         },
         walk_opts,
     );
@@ -957,6 +969,7 @@ pub fn walk_backfill(ctx: &Context, args: &[String], edges: bool) -> Result<Back
             diff_limit: None,
             line_log: None,
             missing: None,
+            encoding: None,
         },
         walk_opts,
     );
@@ -1105,6 +1118,7 @@ fn walk_args(ctx: &Context, args: &[String]) -> Result<Walked, Die> {
             diff_limit: None,
             line_log: None,
             missing: None,
+            encoding: None,
         },
         walk_opts,
     );
@@ -1215,6 +1229,7 @@ pub fn walk_formatted(
             diff_limit: None,
             line_log: None,
             missing: None,
+            encoding: None,
         },
         opts.walk.clone(),
     );
@@ -2864,6 +2879,7 @@ fn show_commit(
         diff_limit: None,
         line_log: None,
         missing: None,
+        encoding: None,
     };
     let mut walk = Walk::new(commits, opts);
     walk.push(id, false).map_err(walk_error)?;
@@ -3337,6 +3353,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
             diff_limit,
             line_log: line_log.clone(),
             missing: Some(tracker.clone()),
+            encoding: opts.encoding.as_ref().map(|e| e.as_bytes().to_vec()),
         },
         walk_opts,
     );

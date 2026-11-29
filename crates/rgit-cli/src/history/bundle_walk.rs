@@ -215,6 +215,7 @@ pub fn bundle_walk(
             diff_limit: None,
             line_log: None,
             missing: None,
+            encoding: None,
         },
         walk_opts,
     );
