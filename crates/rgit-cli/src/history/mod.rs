@@ -2748,6 +2748,12 @@ fn show_objects(
     let repo = p.repo;
     let opts = p.opts;
     let mut shown = std::collections::HashSet::new();
+    // `--grep`, `--author`, `--committer` leave commits out.
+    let grep = if opts.grep.is_empty() {
+        None
+    } else {
+        Some(CommitGrep::new(&opts.grep).map_err(Die::Fatal)?)
+    };
     // Ref sets (`--all`, `--tags`, ...) stand for the objects their refs
     // point to, in ref order.
     let mut items: Vec<(String, ObjectId)> = Vec::new();
@@ -2803,7 +2809,7 @@ fn show_objects(
             let (kind, data) = repo.objects.read(&id).ok().flatten().ok_or_else(bad)?;
             match kind {
                 ObjectKind::Commit => {
-                    if shown.insert(id) {
+                    if shown.insert(id) && grep.as_ref().is_none_or(|g| grep_keeps(p, g, &data)) {
                         show_commit(p, &id, &mut paths, limit)?;
                     }
                 }
@@ -2847,6 +2853,22 @@ fn show_objects(
     }
     p.flush();
     Ok(0)
+}
+
+/// Whether the raw commit `raw` passes the text filters of `show`, its
+/// message in the output encoding.
+fn grep_keeps(p: &Printer<'_, '_>, grep: &CommitGrep, raw: &[u8]) -> bool {
+    let encoding = Commit::parse(p.repo.objects.hash_kind(), raw)
+        .ok()
+        .and_then(|c| c.encoding().map(<[u8]>::to_vec));
+    let raw = recode::reencode(raw, encoding.as_deref(), &p.encoding).unwrap_or_else(|| raw.to_vec());
+    // `--author` and `--committer` see the identities as shown.
+    match &p.style.mailmap {
+        Some(mm) if !p.opts.grep.author.is_empty() || !p.opts.grep.committer.is_empty() => {
+            grep.matches(&mm.rewrite_object(ObjectKind::Commit, &raw))
+        }
+        _ => grep.matches(&raw),
+    }
 }
 
 /// One commit of `show`; with paths a commit that does not change them
