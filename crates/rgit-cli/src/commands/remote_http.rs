@@ -118,7 +118,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         } else if let Some(args) = cmd.strip_prefix("get ") {
             // `get <url> <path>`: download a file (a bundle URI).
             let (file_url, path) = args.split_once(' ').unwrap_or((args, ""));
-            let failed = || Die::Fatal(format!("failed to download file at URL '{file_url}'"));
+            let failed = || Die::Fatal(crate::messages::dumb_http::download_failed(file_url));
             let data = rgit_http::download(file_url, &settings).map_err(|_| failed())?;
             let tmp = format!("{path}.temp");
             std::fs::write(&tmp, &data).map_err(|_| failed())?;
@@ -221,7 +221,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             writeln!(out).map_err(|e| fatal(&e))?;
         } else {
-            return Err(Die::Error(format!("remote-curl: unknown command '{cmd}' from git"), 1));
+            return Err(Die::Error(crate::messages::dumb_http::unknown_command(cmd), 1));
         }
         out.flush().map_err(|e| fatal(&e))?;
     }

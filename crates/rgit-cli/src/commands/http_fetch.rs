@@ -21,7 +21,7 @@ use rgit_transport::{IpVersion, Settings};
 use crate::prelude::*;
 use crate::repo;
 
-const USAGE: &str = "usage: git http-fetch [-c] [-t] [-a] [-v] [--recover] [-w ref] [--stdin | --packfile=hash | commit-id] url";
+const USAGE: &str = crate::messages::dumb_http::HTTP_FETCH_USAGE;
 
 #[derive(Default)]
 struct Args {
