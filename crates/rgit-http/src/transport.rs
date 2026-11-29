@@ -16,8 +16,9 @@ use rgit_transport::credential as cred;
 use rgit_transport::{ConnectOptions, Connection, Error as TError, Result as TResult, Transport};
 
 use crate::auth::{Credential, CredentialProvider};
+use crate::dumb::DumbHttp;
 use crate::options::HttpOptions;
-use crate::smart::{RpcBody, Service, SmartHttp};
+use crate::smart::{Discovery, RpcBody, Service, SmartHttp};
 use crate::url::Url;
 
 /// Choose the transport for `url`: smart HTTP for `http://` and
@@ -64,6 +65,27 @@ pub fn target_for(
         return helper::start_target(spec, ctx, &settings.base_env).map(Some);
     }
     Ok(transport_for(url, settings)?.map(Target::Transport))
+}
+
+/// A session for the repository at `url` with the `http.*` settings,
+/// remote proxy and credential helpers of `settings`, as
+/// [`transport_for`] sets it up.
+pub(crate) fn session_for(
+    url: &str,
+    settings: &rgit_transport::Settings<'_>,
+) -> crate::Result<SmartHttp<'static>> {
+    let parsed = Url::parse(url)?;
+    let mut opts = HttpOptions::load(settings.config, &parsed, settings.env)?;
+    apply_remote_proxy(&mut opts, settings.config, url, settings.env);
+    for w in &opts.warnings {
+        eprintln!("warning: {w}");
+    }
+    let credentials = SystemCredentials {
+        config: settings.config.clone(),
+        base_env: settings.base_env.clone(),
+        helper_caps: (false, false),
+    };
+    Ok(SmartHttp::new(url, opts)?.with_credentials(credentials))
 }
 
 /// Download the file at the `http://` or `https://` URL `url` (a bundle
@@ -284,6 +306,8 @@ pub struct HttpTransport {
     url: String,
     opts: HttpOptions,
     provider: Option<Box<dyn CredentialProvider + Send>>,
+    /// The session of a discovery that found a dumb server.
+    dumb: Option<DumbHttp>,
 }
 
 impl HttpTransport {
@@ -293,6 +317,7 @@ impl HttpTransport {
             url: url.into(),
             opts,
             provider: None,
+            dumb: None,
         }
     }
 
@@ -335,13 +360,25 @@ impl Transport for HttpTransport {
                 response: Box::new(io::empty()),
             }));
         }
-        let adv = session.discover(service).map_err(other)?;
+        let adv = match session.discover_any(service).map_err(other)? {
+            Discovery::Smart(adv) => adv,
+            Discovery::Dumb(info_refs) => {
+                let msg = crate::messages::dumb_not_supported(&session.display_url());
+                self.dumb = Some(DumbHttp::new(session, info_refs));
+                return Err(TError::Other(msg));
+            }
+        };
         Ok(Box::new(HttpConnection {
             session,
             service,
             request: Vec::new(),
             response: Box::new(io::Cursor::new(adv.data)),
         }))
+    }
+    fn take_dumb(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
+        self.dumb
+            .take()
+            .map(|d| Box::new(d) as Box<dyn std::any::Any + Send>)
     }
 }
 

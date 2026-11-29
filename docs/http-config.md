@@ -35,7 +35,7 @@ behaviour described.
 | `http.schannelCheckRevoke`, `http.schannelUseSSLCAInfo` | checked | Windows Schannel options; no Schannel backend. |
 | `http.pinnedPubkey` | yes | `sha256//<base64>` (several separated by `;`) or a PEM/DER public key file; a mismatch fails with `SSL: public key does not match pinned public key`. |
 | `http.sslTry` | checked | FTP only; rgit has no FTP transport. |
-| `http.maxRequests`, `http.minSessions` | checked | rgit's smart HTTP client sends one request at a time on one reused connection; dumb HTTP (the parallel object fetcher these tune) is not implemented. |
+| `http.maxRequests`, `http.minSessions` | checked | rgit's HTTP client sends one request at a time on one reused connection, also when it walks a dumb server (git's parallel object fetcher is what these tune). |
 | `http.postBuffer` | yes | Requests that would not leave room for one more maximum-size packet in the buffer are sent with `Transfer-Encoding: chunked` after a `0000` probe, as git does. |
 | `http.lowSpeedLimit`, `http.lowSpeedTime` | yes | `GIT_HTTP_LOW_SPEED_LIMIT`, `GIT_HTTP_LOW_SPEED_TIME`. |
 | `http.keepAliveIdle`, `http.keepAliveInterval`, `http.keepAliveCount` | checked | TCP keepalive tuning is not set; connections are reused while the server keeps them open. |
@@ -52,4 +52,5 @@ Related settings outside `http.*`:
 | `transfer.credentialsInUrl` | yes | `allow`, `warn`, `die` for `user:password@` in any URL used by clone, fetch, push and ls-remote. |
 | `credential.*`, `capability[]=authtype`/`state`, `wwwauth[]`, multistage (`continue=1`) | yes | See `gitcredentials(7)`; the HTTP client passes `WWW-Authenticate` challenges to the helpers and uses `authtype`/`credential` answers (Bearer tokens and other schemes). |
 | `GIT_TRACE_CURL`, `GIT_CURL_VERBOSE`, `GIT_TRACE_CURL_NO_DATA`, `GIT_TRACE_REDACT` | yes | libcurl's line format. |
-| Dumb HTTP (`GIT_SMART_HTTP=0`, servers without smart HTTP) | no | Fails with `... is served by a dumb HTTP server, which rgit does not support`. |
+| Dumb HTTP (`GIT_SMART_HTTP=0`, servers without smart HTTP) | yes | Clone, fetch and `ls-remote` read `info/refs`, `HEAD`, loose objects, `objects/info/packs` with the pack indexes and the alternates (`objects/info/http-alternates`, `objects/info/alternates`; used only with `http.followRedirects=true` and protocols allowed for URLs not from the user). Push goes through WebDAV (`git http-push`). `git http-fetch` and the `git remote-http`/`remote-https` helpers exist as in git (#820). |
+| `~/.netrc` | yes | Used when the URL has no password (libcurl's optional netrc); after a `401` for its entry the credential helpers are asked. |

@@ -280,3 +280,38 @@ pub fn invalid_stored_filter(filter: &str, remote: &str, why: &str) -> String {
 pub fn invalid_stored_token(token: &str, remote: &str) -> String {
     format!("invalid token '{token}' for remote '{remote}' will not be stored")
 }
+
+/// `error:` when no store of a dumb HTTP remote has the object.
+pub fn dumb_unable_to_find(hex: &str, url: &str) -> String {
+    format!("Unable to find {hex} under {}", url.trim_end_matches('/'))
+}
+
+/// A dumb HTTP walk could not get an object it needs.
+pub fn dumb_cannot_obtain(hex: &str) -> String {
+    format!("Cannot obtain needed object {hex}")
+}
+
+/// A loose object from a dumb HTTP remote does not match its name.
+pub fn dumb_bad_object(hex: &str) -> String {
+    format!("File {hex} has bad hash")
+}
+
+/// An alternate object store of a dumb HTTP remote is used.
+pub fn adding_alternate(url: &str) -> String {
+    format!("adding alternate object store: {url}")
+}
+
+/// The index of a listed pack is missing on the dumb HTTP remote.
+pub fn dumb_index_missing(name: &str) -> String {
+    format!("Unable to get pack index for pack {name}")
+}
+
+/// The index of a pack on the dumb HTTP remote is corrupt.
+pub fn dumb_bad_index(name: &str) -> String {
+    format!("Unable to verify pack {name} is available")
+}
+
+/// A pack whose index was found is missing on the dumb HTTP remote.
+pub fn dumb_pack_missing(name: &str) -> String {
+    format!("Unable to get pack file for pack {name}")
+}

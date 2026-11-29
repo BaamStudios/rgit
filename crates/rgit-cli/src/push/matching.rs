@@ -111,6 +111,7 @@ pub fn match_refs(
             force: force || force_all,
             status: Status::None,
             forced_update: false,
+            lease_forced: false,
             remote_msg: None,
         });
     };

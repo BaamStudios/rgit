@@ -13,10 +13,20 @@ use crate::commands;
 use crate::messages::help as msg;
 
 /// Commands rgit has that are programs of their own in git (`git-daemon`,
-/// `git-http-backend`, `git-imap-send`,
-/// `git-shell`), not built into `git`: `--list-cmds=builtins` leaves them
-/// out, and they do not follow the conventions of the builtins (`-h`).
-pub const NOT_BUILTIN: &[&str] = &["daemon", "http-backend", "imap-send", "shell"];
+/// `git-http-backend`, `git-http-fetch`, `git-http-push`, `git-imap-send`,
+/// `git-remote-http(s)`, `git-shell`), not built into `git`:
+/// `--list-cmds=builtins` leaves them out, and they do not follow the
+/// conventions of the builtins (`-h`).
+pub const NOT_BUILTIN: &[&str] = &[
+    "daemon",
+    "http-backend",
+    "http-fetch",
+    "http-push",
+    "imap-send",
+    "remote-http",
+    "remote-https",
+    "shell",
+];
 
 /// Command categories, in the order `git help -a` prints them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

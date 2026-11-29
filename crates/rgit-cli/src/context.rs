@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 pub struct Context {
     /// argv[0] was `git` or `git-<cmd>`, not `rgit`.
     pub invoked_as_git: bool,
+    /// Run as a dashed program (`git-<cmd>`, `rgit-<cmd>`).
+    pub dashed: bool,
     /// Directory with the dashed programs (`git --exec-path`).
     pub exec_path: PathBuf,
     /// `--exec-path=<path>` was given.
