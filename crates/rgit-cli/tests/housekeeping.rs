@@ -281,6 +281,42 @@ fn broken_refs_stop_prune_and_repack() {
     }
 }
 
+/// A commit only the reflogs reach whose parent is missing (#671): the
+/// missing reflog entry is warned about, the missing parent stops the
+/// repack, and the objects stay loose.
+#[test]
+fn repack_stops_at_missing_parent_of_reflog_commit() {
+    let mut fx = fixture()
+        .git(["init", "-q"])
+        .git(["config", "maintenance.auto", "false"]);
+    if fx.is_skipped() {
+        return;
+    }
+    for c in ["a", "b", "c"] {
+        fx = fx
+            .write(format!("{c}.txt"), format!("{c}\n"))
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", c])
+            .tick();
+    }
+    let b = String::from_utf8(fx.git_stdout(["rev-parse", "HEAD~1"])).unwrap();
+    let b = b.trim();
+    fx = fx
+        .git(["reset", "-q", "--hard", "HEAD~2"])
+        .write("d.txt", "d\n")
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "d"])
+        .remove(format!(".git/objects/{}/{}", &b[..2], &b[2..]));
+    fx.compare(["repack", "-adq"])
+        .checks([
+            Check::ExitCode,
+            Check::Stdout,
+            Check::Stderr,
+            Check::Objects,
+        ])
+        .run();
+}
+
 #[test]
 fn repack_matches_git() {
     for args in [
