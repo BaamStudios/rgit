@@ -7,8 +7,14 @@
 //! With `--batch`, `--filters` takes the path from the rest of the input
 //! line; the size in the header stays that of the blob.
 //!
-//! `--textconv` works for single objects; in batch mode it is parsed and
-//! checked like git, then refused, as is `--filter=` (#24).
+//! `--textconv` runs the textconv filter of the diff driver for the path
+//! on the work tree form of a blob; with `--batch` the path is the rest of
+//! the input line, as with `--filters`.
+//!
+//! `--filter=<spec>` (batch modes only) supports `blob:none`,
+//! `blob:limit=<n>` and `object:type=<type>`: a requested object the
+//! filter leaves out is reported as `<oid> excluded`, and
+//! `--batch-all-objects` skips it.
 //!
 //! `--use-mailmap` (and `mailmap <bool>` of `--batch-command`) maps the
 //! identities in the headers of commits and tags; sizes are those of the
@@ -19,6 +25,7 @@ use std::io::{BufRead, BufWriter, Write};
 use bstr::ByteSlice as _;
 use rgit_hash::ObjectId;
 use rgit_object::{ObjectKind, TreeIter};
+use rgit_pack::write::ObjectFilter;
 
 use crate::history::mailmap::Mailmap;
 use crate::messages::cat_file as msg;
@@ -68,7 +75,18 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let follow = Cell::new(false);
     let unordered = Cell::new(false);
     let path = RefCell::new(None);
-    let filter = RefCell::new(None::<String>);
+    // `--filter` is parsed as it is given; several are combined.
+    let filters_given: RefCell<Vec<ObjectFilter>> = RefCell::new(Vec::new());
+    let filter_cb = |arg: Option<&str>, unset: bool| -> Result<(), CallbackError> {
+        if unset {
+            filters_given.borrow_mut().clear();
+            return Ok(());
+        }
+        let spec = arg.unwrap_or_default();
+        let f = ObjectFilter::parse(spec).map_err(|e| CallbackError::Fatal(e.to_string()))?;
+        filters_given.borrow_mut().push(f);
+        Ok(())
+    };
     let batch_cb = |which: Batch| {
         let batch = &batch;
         move |arg: Option<&str>, _unset: bool| -> Result<(), CallbackError> {
@@ -132,10 +150,33 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Opt::cmdmode(None, "textconv", &mode, msg::CAT_FILE_HELP_TEXTCONV, MODE_TEXTCONV),
             Opt::cmdmode(None, "filters", &mode, msg::CAT_FILE_HELP_FILTERS, MODE_FILTERS),
             Opt::string(None, "path", &path, "blob|tree", msg::CAT_FILE_HELP_PATH).literal_argh(),
-            Opt::string(None, "filter", &filter, "args", msg::CAT_FILE_HELP_FILTER),
+            Opt::callback(None, "filter", Some("args"), msg::CAT_FILE_HELP_FILTER, filter_cb),
         ],
     );
     let args = parser.parse(argv)?.args;
+    let object_filter = {
+        let mut given = filters_given.borrow_mut();
+        match given.len() {
+            0 => None,
+            1 => given.pop(),
+            _ => Some(ObjectFilter::Combine(std::mem::take(&mut *given))),
+        }
+    };
+    if let Some(f) = &object_filter {
+        let usage = |m: &str| {
+            crate::argv::errln(&format!("usage: {m}"));
+            Err(Die::Exit(129))
+        };
+        if !matches!(
+            f,
+            ObjectFilter::BlobNone | ObjectFilter::BlobLimit(_) | ObjectFilter::ObjectType(_)
+        ) {
+            return usage(&msg::objects_filter_not_supported(f.config_name()));
+        }
+        if batch.borrow().is_none() {
+            return usage(msg::OBJECTS_FILTER_BATCH_ONLY);
+        }
+    }
 
     let mut opt = mode.get();
     let all = opt == MODE_ALL;
@@ -200,13 +241,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     drop(parser);
 
-    if opt == MODE_TEXTCONV && batch.is_some() {
-        return Err(Die::Fatal(msg::cat_file_not_supported(mode_name(opt))));
-    }
     let use_mailmap = mailmap.get();
-    if filter.borrow().is_some() {
-        return Err(Die::Fatal(msg::cat_file_not_supported("--filter")));
-    }
 
     let setup = repo::setup(ctx, Mode::Required)?;
     let mut repo = Repo::open(ctx, setup)?;
@@ -230,7 +265,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             buffer: buffer.get(),
             follow: follow.get(),
             filters: opt == MODE_FILTERS,
+            textconv: opt == MODE_TEXTCONV,
             conv: std::cell::OnceCell::new(),
+            object_filter,
+            all,
         };
         return if all {
             batch_all(&mut repo, &opts)
@@ -287,7 +325,9 @@ fn textconv(repo: &mut Repo, name: &str, path: Option<&str>) -> CmdResult {
         _ => None,
     };
     if let Some(cmd) = cmd {
-        data = crate::diff::driver::run_textconv(&cmd, &data)
+        // The filter reads the work tree form (line endings, smudge).
+        let text = conv.to_worktree(path.as_bytes(), &oid, data);
+        data = crate::diff::driver::run_textconv(&cmd, &text)
             .map_err(|()| Die::Fatal(msg::textconv_failed(name)))?;
     }
     let mut out = std::io::stdout().lock();
@@ -612,8 +652,26 @@ struct BatchOptions {
     follow: bool,
     /// `--filters`: blob contents converted for the path after the name.
     filters: bool,
-    /// The conversion for `--filters`, made on first use.
+    /// `--textconv`: blob contents through the textconv filter for the
+    /// path after the name.
+    textconv: bool,
+    /// The conversion for `--filters` and `--textconv`, made on first use.
     conv: std::cell::OnceCell<crate::convert::Converter>,
+    /// `--filter=`: objects it leaves out are `excluded`.
+    object_filter: Option<ObjectFilter>,
+    /// `--batch-all-objects`: excluded objects are not listed at all.
+    all: bool,
+}
+
+/// `filter` leaves out an object of type `kind` and `size` bytes.
+fn excluded(filter: &ObjectFilter, kind: ObjectKind, size: u64) -> bool {
+    match filter {
+        ObjectFilter::BlobNone => kind == ObjectKind::Blob,
+        ObjectFilter::BlobLimit(n) => kind == ObjectKind::Blob && size >= *n,
+        ObjectFilter::ObjectType(k) => kind != *k,
+        ObjectFilter::Combine(subs) => subs.iter().any(|f| excluded(f, kind, size)),
+        _ => false,
+    }
 }
 
 /// What one request asks for.
@@ -728,7 +786,7 @@ fn batch_stdin(repo: &mut Repo, opts: &BatchOptions) -> CmdResult {
             }
             continue;
         }
-        let (name, rest) = if opts.fmt.uses_rest || opts.filters {
+        let (name, rest) = if opts.fmt.uses_rest || opts.filters || opts.textconv {
             split_rest(&line)
         } else {
             (&line[..], &b""[..])
@@ -1015,12 +1073,24 @@ fn show_object(
             return Ok(());
         }
     };
+    if opts
+        .object_filter
+        .as_ref()
+        .is_some_and(|f| excluded(f, header.kind, header.size as u64))
+    {
+        if !opts.all {
+            out.put(format!("{oid} excluded").as_bytes());
+            out.end();
+        }
+        return Ok(());
+    }
     // Mapped identities change the contents and so the size.
     let mailmap = opts
         .mailmap
         .as_ref()
         .filter(|_| opts.use_mailmap.get() && has_idents(header.kind));
-    let filter_path = opts.filters && req.contents && header.kind == ObjectKind::Blob;
+    let filter_path =
+        (opts.filters || opts.textconv) && req.contents && header.kind == ObjectKind::Blob;
     // Large blobs are copied to the output as a stream.
     let stream = req.contents
         && header.kind == ObjectKind::Blob
@@ -1076,7 +1146,36 @@ fn show_object(
                 let _ = opts.conv.set(crate::convert::Converter::worktree(repo)?);
             }
             let conv = opts.conv.get().expect("set above");
-            Some(conv.to_worktree(req.rest, real, raw))
+            if opts.textconv {
+                // `--textconv`: the work tree form through the textconv
+                // filter of the path's diff driver; as stored without one.
+                let cmd = match conv.attr(req.rest, b"diff") {
+                    rgit_attr::State::Value(v) if mode != Some(0o120000) => {
+                        crate::diff::driver::load(&repo.config, &String::from_utf8_lossy(&v))?
+                            .textconv
+                    }
+                    _ => None,
+                };
+                match cmd {
+                    Some(cmd) => {
+                        let text = conv.to_worktree(req.rest, real, raw);
+                        match crate::diff::driver::run_textconv(&cmd, &text) {
+                            Ok(t) => Some(t),
+                            Err(()) => {
+                                out.put(&line);
+                                out.end();
+                                let _ = out.flush();
+                                return Err(Die::Fatal(
+                                    crate::messages::userdiff::UNABLE_TO_READ_FILES.into(),
+                                ));
+                            }
+                        }
+                    }
+                    None => Some(raw),
+                }
+            } else {
+                Some(conv.to_worktree(req.rest, real, raw))
+            }
         }
         d => d,
     };

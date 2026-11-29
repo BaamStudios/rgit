@@ -209,6 +209,7 @@ pub fn bundle_walk(
         Commits {
             repo: &repo,
             grep: None,
+            grep_encoding: Vec::new(),
             patch_ids: None,
             paths: None,
             mailmap: None,

@@ -156,6 +156,9 @@ impl Repo<'_> {
 struct Commits<'r, 'a> {
     repo: &'r Repo<'a>,
     grep: Option<CommitGrep>,
+    /// The output encoding commits are converted to before the text
+    /// filters see them.
+    grep_encoding: Vec<u8>,
     /// Patch ids for `--cherry-pick` and `--cherry-mark`.
     patch_ids: Option<crate::patch_id::CommitIds<'r>>,
     /// Path limiting and `--simplify-by-decoration`.
@@ -343,6 +346,7 @@ impl CommitSource for Commits<'_, '_> {
             return Ok(true);
         };
         let (_, raw) = self.repo.read_commit(id).ok_or(*id)?;
+        let raw = recode::for_grep(&raw, &self.grep_encoding);
         Ok(match &self.mailmap {
             Some(mm) => grep.matches(&mm.rewrite_object(ObjectKind::Commit, &raw)),
             None => grep.matches(&raw),
@@ -834,6 +838,7 @@ pub fn walk_export(ctx: &Context, args: &[String]) -> Result<ExportWalk, Die> {
         Commits {
             repo: &repo,
             grep: None,
+            grep_encoding: Vec::new(),
             patch_ids: None,
             paths,
             mailmap: None,
@@ -934,6 +939,7 @@ pub fn walk_backfill(ctx: &Context, args: &[String], edges: bool) -> Result<Back
         Commits {
             repo: &repo,
             grep: None,
+            grep_encoding: Vec::new(),
             patch_ids: None,
             paths,
             mailmap: None,
@@ -1073,6 +1079,7 @@ fn walk_args(ctx: &Context, args: &[String]) -> Result<Walked, Die> {
         Commits {
             repo: &repo,
             grep,
+            grep_encoding: grep_encoding(&repo, &opts),
             patch_ids: match &cherry_repo {
                 Some(r) => Some(
                     crate::patch_id::CommitIds::new(r).with_pathspec(paths::parse_pathspec(
@@ -1192,6 +1199,7 @@ pub fn walk_formatted(
         Commits {
             repo: &repo,
             grep,
+            grep_encoding: grep_encoding(&repo, &opts),
             patch_ids: None,
             paths: None,
             mailmap: None,
@@ -1833,6 +1841,7 @@ impl Printer<'_, '_> {
         if self.opts.grep.is_empty() {
             return true;
         }
+        let raw = recode::for_grep(&raw, &self.encoding);
         CommitGrep::new(&self.opts.grep).is_ok_and(|g| g.matches(&raw))
     }
 
@@ -2818,6 +2827,7 @@ fn show_commit(
     let commits = Commits {
         repo: p.repo,
         grep: None,
+        grep_encoding: Vec::new(),
         patch_ids: None,
         paths: paths.take(),
         mailmap: None,
@@ -2973,6 +2983,15 @@ fn log_diff(ctx: &Context, opts: &Options, cmd: Command) -> Result<Option<LogDif
         pathspec: rgit_pathspec::Pathspec::default(),
         limit: None,
     }))
+}
+
+/// The encoding `--grep`, `--author` and `--committer` match in: the
+/// output encoding (`--encoding`, else `i18n.logOutputEncoding`).
+fn grep_encoding(repo: &Repo<'_>, opts: &Options) -> Vec<u8> {
+    opts.encoding
+        .as_ref()
+        .map(|e| e.as_bytes().to_vec())
+        .unwrap_or_else(|| recode::output_encoding(repo.config))
 }
 
 /// `-S`, `-G`, `--find-object` or `--diff-filter` limit the commits of
@@ -3289,6 +3308,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         Commits {
             repo,
             grep,
+            grep_encoding: grep_encoding(repo, opts),
             patch_ids,
             paths,
             mailmap: (use_mailmap && ident_grep).then(|| mailmap::Mailmap::load(repo)),
