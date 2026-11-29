@@ -291,6 +291,7 @@ mod imp {
         let _ = std::fs::remove_file(socket);
         let listener = with_short_path(socket, |p| UnixListener::bind(p))
             .map_err(|e| Die::Fatal(msg::fsmonitor_could_not_listen(&socket.display().to_string(), &strerror(&e))))?;
+        let ours = socket_id(socket);
         let shared: Shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         {
             let mut st = shared.0.lock().expect("state");
@@ -309,8 +310,20 @@ mod imp {
             st.shutdown = true;
         }
         let _ = watch_thread.join();
-        let _ = std::fs::remove_file(socket);
+        // The work tree may have been removed and set up again, with a new
+        // daemon listening at the same path by now: only remove our own.
+        if ours.is_some() && socket_id(socket) == ours {
+            let _ = std::fs::remove_file(socket);
+        }
         Ok(0)
+    }
+
+    /// Device and inode of the socket file at `socket`.
+    fn socket_id(socket: &Path) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(socket)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
     }
 
     struct Cookies {
