@@ -20,8 +20,8 @@ pub const FAILED_TO_LOAD: &str = "failed to load bitmap indexes";
 pub const PROGRESS_VERIFYING: &str = "Verifying bitmap entries";
 pub const TEST_MISMATCH: &str = "mismatch in bitmap results";
 
-pub fn test_header(n: usize) -> String {
-    format!("Bitmap v1 test ({n} entries loaded, {n} total)")
+pub fn test_header(loaded: usize, total: usize) -> String {
+    format!("Bitmap v1 test ({loaded} entries loaded, {total} total)")
 }
 
 pub fn test_found(hex: &str, bits: usize, checksum: u32) -> String {
@@ -34,6 +34,10 @@ pub fn test_located_pack(name: &str) -> String {
 
 pub fn test_located_midx(name: &str) -> String {
     format!("Located via multi-pack index '{name}'.")
+}
+
+pub fn test_located_layer(name: &str) -> String {
+    format!("Located via MIDX '{name}'.")
 }
 
 pub fn no_indexed_bitmap(hex: &str) -> String {

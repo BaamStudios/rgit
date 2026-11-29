@@ -1111,7 +1111,7 @@ fn write_midx_after(
         ..Default::default()
     };
     let display = pack_dir.display().to_string();
-    let hashes = if opts.bitmap && !opts.incremental {
+    let hashes = if opts.bitmap {
         crate::bitmaps::existing_name_hashes(pack_dir, kind)
     } else {
         Default::default()
@@ -1121,8 +1121,14 @@ fn write_midx_after(
             rgit_pack::midx::write::WriteError::Error(m) => Die::Error(m, 255),
             rgit_pack::midx::write::WriteError::Fatal(m) => Die::Fatal(m),
         })?;
-    if opts.bitmap && !opts.incremental && outcome.written.is_some() {
-        crate::bitmaps::write_for_midx(ctx, setup, config, pack_dir, &hashes, None)?;
+    if opts.bitmap
+        && let Some(sum) = outcome.written
+    {
+        let chain = opts.incremental.then(|| crate::bitmaps::ChainLayer {
+            layer: sum,
+            base: &outcome.base_layers,
+        });
+        crate::bitmaps::write_for_midx(ctx, setup, config, pack_dir, &hashes, None, chain)?;
     }
     Ok(())
 }
