@@ -363,8 +363,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 quiet,
                 reflog: reflog.get(),
                 refuse_in_progress: false,
-                // Only `git checkout -b <name>`, as three words.
-                full_checkout: argv.len() != 3,
+                // Only `git checkout -b <name>`, as three words (`-B`
+                // always updates them, unlike `switch -C`).
+                full_checkout: argv.len() != 3 || new_b.is_none(),
                 invalid_start: &invalid,
             },
         );

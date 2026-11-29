@@ -349,6 +349,7 @@ fn move_index_inner(
         }
         Err(e) => return Err(unpack_failed(e)),
     };
+    crate::sparse_index::unpacked();
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;
     let progress = PROGRESS.load(std::sync::atomic::Ordering::Relaxed);
     let applied = match &updater {
@@ -538,13 +539,11 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
     let new_tree = commit_tree(repo, &new_oid)
         .ok_or_else(|| Die::Fatal(msg::unable_to_read_tree(&new_oid.to_hex())))?;
 
-    // `checkout -b <new>` without a start point leaves the index alone
-    // (`-B` goes through the merge and rewrites it).
+    // `checkout -b <new>` and `switch -c`/`-C <new>` without a start
+    // point leave the index alone (`checkout -B` goes through the merge
+    // and rewrites it: `start_given`).
     let skip_merge = !req.force
-        && req
-            .create
-            .as_ref()
-            .is_some_and(|c| !c.start_given && !c.reset)
+        && req.create.as_ref().is_some_and(|c| !c.start_given)
         && old_oid == Some(new_oid);
     // Local changes were carried over with an autostash (`-m`).
     let mut carried = false;

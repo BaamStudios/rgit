@@ -32,7 +32,10 @@
 //!
 //! - An index read from a sparse file stays logically sparse; directories
 //!   the file listed file by file stay so when it is written again, new
-//!   directories outside the cone are collapsed.
+//!   directories outside the cone are collapsed. The exception is the
+//!   result of unpacking trees into the work tree ([`unpacked`]) from a
+//!   file without any sparse directory entry: when the result has none
+//!   either, it is converted completely.
 //! - A full index read while the sparse index is on is converted (region
 //!   `convert_to_sparse`) and then treated as above.
 //! - [`ensure_full`] marks the index expanded (region `ensure_full_index`),
@@ -83,6 +86,26 @@ struct State {
     origin: Option<SparseOrigin>,
     /// [`note_lookup`] reported the expansion.
     noted: bool,
+    /// `advice.sparseIndexExpanded` was shown.
+    advised: bool,
+    /// The index is the result of unpacking trees into the work tree
+    /// ([`unpacked`]).
+    unpacked: bool,
+}
+
+/// Shows `advice.sparseIndexExpanded` (once per process): git shows it
+/// whenever it expands a sparse index to a full one.
+fn advise_expanded(state: &mut State) {
+    if state.advised {
+        return;
+    }
+    state.advised = true;
+    if let Some(advisor) = state.settings.as_ref().and_then(|s| s.advisor.as_ref()) {
+        let _ = advisor.advise(
+            rgit_messages::Advice::SparseIndexExpanded,
+            crate::messages::sparse_checkout::SPARSE_INDEX_EXPANDED_HINT,
+        );
+    }
 }
 
 thread_local! {
@@ -289,12 +312,7 @@ pub fn after_read(index: &mut Index) -> bool {
                 })
             });
         if present {
-            if let Some(advisor) = &settings.advisor {
-                let _ = advisor.advise(
-                    rgit_messages::Advice::SparseIndexExpanded,
-                    crate::messages::sparse_checkout::SPARSE_INDEX_EXPANDED_HINT,
-                );
-            }
+            advise_expanded(state);
             region("ensure_full_index");
             state.sparse = false;
             state.origin = None;
@@ -393,6 +411,7 @@ pub fn ensure_full() {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         if s.sparse {
+            advise_expanded(&mut s);
             region("ensure_full_index");
             s.sparse = false;
             s.origin = None;
@@ -509,6 +528,7 @@ pub fn note_lookup(index: &Index, path: &[u8]) {
         let mut s = s.borrow_mut();
         if !s.noted {
             s.noted = true;
+            advise_expanded(&mut s);
             drop(s);
             region("ensure_full_index");
         }
@@ -519,16 +539,46 @@ pub fn note_lookup(index: &Index, path: &[u8]) {
 /// from the same directory in `tree` (`None`: the empty tree), as the
 /// patch modes comparing the index with a tree need its files.
 pub fn expand_if_differs(repo: &Repo, index: &Index, tree: Option<ObjectId>) {
+    expand_if_differs_within(repo, index, tree, None);
+}
+
+/// [`expand_if_differs`] for the sparse directories `pathspec` (`None`:
+/// everything) matches or reaches into, as `reset <tree> [<pathspec>]`
+/// does before replacing those entries.
+pub fn expand_if_differs_within(
+    repo: &Repo,
+    index: &Index,
+    tree: Option<ObjectId>,
+    pathspec: Option<&rgit_pathspec::Pathspec>,
+) {
     let Some(view) = sparse_view(index) else {
         return;
     };
     let differs = view.entries().iter().filter(|e| e.mode.is_dir()).any(|e| {
         let dir = e.path().strip_suffix(b"/").unwrap_or(e.path());
-        tree.and_then(|t| tree_entry(repo, t, dir)) != Some(e.id)
+        let wanted = pathspec.is_none_or(|ps| {
+            ps.match_path(dir).is_some()
+                || ps.match_path(e.path()).is_some()
+                || reaches_inside(&[e.path().to_vec()], ps)
+        });
+        wanted && tree.and_then(|t| tree_entry(repo, t, dir)) != Some(e.id)
     });
     if differs {
         ensure_full();
     }
+}
+
+/// Called by the commands unpacking trees into the work tree (`reset
+/// --hard`/`--keep`/`--merge`, `checkout`, `read-tree -u`, `stash`,
+/// `merge`, ...). git's result of unpacking holds sparse directory
+/// entries where the index read had them or where a directory outside
+/// the cone appears. When neither the index read (a sparse index file
+/// listing every directory file by file) nor the result has any, the
+/// result is converted completely when written (region
+/// `convert_to_sparse`): directories the index listed file by file are
+/// collapsed too (see [`transform`]).
+pub fn unpacked() {
+    STATE.with(|s| s.borrow_mut().unpacked = true);
 }
 
 /// The object at `path` below `tree`.
@@ -575,8 +625,16 @@ fn transform(path: &Path, index: &Index) -> Option<Index> {
         };
         if !s.sparse {
             region("convert_to_sparse");
+            return collapse(settings, cone, index, None).or_else(expanded);
         }
-        let origin = if s.sparse { s.origin.as_ref() } else { None };
+        let origin = s.origin.as_ref();
+        if s.unpacked
+            && origin.is_none_or(|o| o.dirs.is_empty())
+            && layout(&settings.odb, cone, index, origin).is_some_and(|kept| !kept.is_sparse())
+        {
+            region("convert_to_sparse");
+            return collapse(settings, cone, index, None).or_else(expanded);
+        }
         collapse(settings, cone, index, origin).or_else(expanded)
     })
 }
@@ -603,15 +661,7 @@ fn collapse(
     index: &Index,
     origin: Option<&SparseOrigin>,
 ) -> Option<Index> {
-    let tree = build_cache_tree(&settings.odb, index)?;
-    let mut full = index.clone();
-    full.set_cache_tree(Some(tree));
-    let outside = |d: &[u8]| cone.dir_match(d) == Some(DirMatch::Excluded);
-    let keep = |d: &[u8]| origin.is_some_and(|o| o.has_file_below(d));
-    let collapsed = full.collapse_sparse(&CollapseRules {
-        outside: &outside,
-        keep: &keep,
-    });
+    let collapsed = layout(&settings.odb, cone, index, origin)?;
     // The trees of sparse directory entries are written (git leaves the
     // other trees of the cache tree unwritten).
     for e in collapsed.entries().iter().filter(|e| e.mode.is_dir()) {
@@ -628,6 +678,26 @@ fn collapse(
         build(&settings.odb, &below, e.path().len(), name, true)?;
     }
     Some(collapsed)
+}
+
+/// `index` with the cache tree brought up to date and directories outside
+/// the cone collapsed, keeping those `origin` lists file by file; no trees
+/// are written. `None` with conflicts.
+fn layout(
+    odb: &ObjectDatabase,
+    cone: &Sparse,
+    index: &Index,
+    origin: Option<&SparseOrigin>,
+) -> Option<Index> {
+    let tree = build_cache_tree(odb, index)?;
+    let mut full = index.clone();
+    full.set_cache_tree(Some(tree));
+    let outside = |d: &[u8]| cone.dir_match(d) == Some(DirMatch::Excluded);
+    let keep = |d: &[u8]| origin.is_some_and(|o| o.has_file_below(d));
+    Some(full.collapse_sparse(&CollapseRules {
+        outside: &outside,
+        keep: &keep,
+    }))
 }
 
 /// The cache tree for `index`, with the ids of the trees it would write

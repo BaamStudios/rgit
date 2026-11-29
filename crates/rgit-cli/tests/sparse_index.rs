@@ -159,6 +159,56 @@ fn hot_paths_inside_the_cone() {
     step(&mut fx, &["reset", "-q", "side"]);
     step(&mut fx, &["status", "--porcelain=v2"]);
     step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    // Unpacking into the work tree writes the index collapsed completely
+    // (#793), also directories the index read listed file by file.
+    step(&mut fx, &["reset", "-q", "--hard", "HEAD"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+}
+
+/// After `reset <rev>` and `status` the index file lists every directory
+/// outside the cone file by file (no sparse directory entry); the
+/// commands unpacking trees into the work tree write it collapsed
+/// completely (#793), the others keep the listing.
+#[test]
+fn unpacking_collapses_completely() {
+    let commands: [&[&str]; 8] = [
+        &["reset", "-q", "--hard", "HEAD"],
+        &["reset", "-q", "--keep", "HEAD"],
+        &["reset", "-q", "HEAD"],
+        &["checkout", "-q", "-b", "topic"],
+        &["checkout", "-q", "-B", "main"],
+        &["switch", "-q", "-C", "topic"],
+        &["read-tree", "-m", "-u", "HEAD"],
+        &["read-tree", "-m", "HEAD"],
+    ];
+    for args in commands {
+        let mut fx = fixture();
+        sparse_index(&mut fx, &["deep"]);
+        step(&mut fx, &["reset", "-q", "side"]);
+        step(&mut fx, &["status", "--porcelain=v2"]);
+        // The same without the files: only the index lists them.
+        fx = fx.remove("folder1").remove("folder2");
+        step(&mut fx, args);
+        step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    }
+}
+
+/// `reset <rev>` expands the sparse index, with the hint, when a sparse
+/// directory differs from `<rev>` (#793); limited by a pathspec to the
+/// directories it reaches.
+#[test]
+fn reset_expansion_hint() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    step(
+        &mut fx,
+        &["config", "--unset", "advice.sparseIndexExpanded"],
+    );
+    step(&mut fx, &["reset", "-q", "side", "--", "deep"]);
+    step(&mut fx, &["reset", "-q", "side", "--", "folder1"]);
+    step(&mut fx, &["reset", "-q", "--hard", "main"]);
+    step(&mut fx, &["reset", "-q", "side"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
 }
 
 /// The commands working on sparse directory entries do not read the
