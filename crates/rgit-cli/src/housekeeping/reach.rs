@@ -121,7 +121,7 @@ pub fn roots(setup: &Setup, odb: &ObjectDatabase) -> Result<Roots, BadRef> {
                 }
             }
         }
-        index_objects(&worktree_index(&wt), kind, &mut out.weak);
+        index_objects(&worktree_index(&wt), kind, Some(odb), &mut out.weak);
     }
     if paranoia {
         if let Some((name, _)) = out.refs.iter().find(|(_, id)| !odb.contains(id)) {
@@ -145,12 +145,42 @@ pub fn all_reflog_objects(setup: &Setup) -> Vec<ObjectId> {
     out
 }
 
+/// The reflogs (as git names them in messages) with an entry whose object
+/// is missing, in the order they are walked: git warns that they
+/// "reference pruned commits".
+pub fn pruned_reflogs(setup: &Setup, odb: &ObjectDatabase) -> Vec<String> {
+    let kind = setup.format.object_format;
+    let common = setup.absolute_common_dir();
+    let mut out = Vec::new();
+    for wt in worktrees::list(setup, false) {
+        let linked = wt.id.is_some();
+        let logs = FilesReflog::new(&wt.git_dir, &common, kind);
+        let Ok(names) = logs.list() else { continue };
+        for name in names {
+            if linked && !rgit_refs::name::is_per_worktree(&name) {
+                continue;
+            }
+            let Ok(Some(entries)) = logs.read(&name) else {
+                continue;
+            };
+            let pruned = entries
+                .iter()
+                .flat_map(|e| [e.old, e.new])
+                .any(|id| !id.is_null() && !odb.contains(&id));
+            if pruned {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
 /// The objects named by the index of every worktree (`--indexed-objects`).
 pub fn all_index_objects(setup: &Setup) -> Vec<ObjectId> {
     let kind = setup.format.object_format;
     let mut out = Vec::new();
     for wt in worktrees::list(setup, false) {
-        index_objects(&worktree_index(&wt), kind, &mut out);
+        index_objects(&worktree_index(&wt), kind, None, &mut out);
     }
     out
 }
@@ -191,11 +221,24 @@ fn reflog_objects(
     }
 }
 
-/// The objects an index file names.
-fn index_objects(path: &Path, kind: HashKind, out: &mut Vec<ObjectId>) {
-    let Ok(index) = Index::read_file(path, kind, &ReadOptions::default()) else {
+/// The objects an index file names. With `odb`, a sparse index is
+/// expanded as git does for the walk, which writes the trees of its cache
+/// tree.
+fn index_objects(
+    path: &Path,
+    kind: HashKind,
+    odb: Option<&ObjectDatabase>,
+    out: &mut Vec<ObjectId>,
+) {
+    let Ok(mut index) = Index::read_file(path, kind, &ReadOptions::default()) else {
         return;
     };
+    if let Some(odb) = odb
+        && (index.is_sparse_index() || index.sparse_origin().is_some())
+        && let Some(tree) = crate::sparse_index::write_cache_tree(odb, &index)
+    {
+        index.set_cache_tree(Some(tree));
+    }
     for e in index.entries() {
         if !e.mode.is_gitlink() {
             out.push(e.id);
@@ -288,6 +331,9 @@ pub struct Walk<'a> {
     /// first and the tags, then trees and blobs.
     pub listed: Vec<ListedObject>,
     seq: u64,
+    /// A missing parent of a commit is fatal also in a lenient walk (only
+    /// missing tips are skipped there), as for git's `repack`.
+    pub strict_parents: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -299,6 +345,7 @@ impl<'a> Walk<'a> {
             seen: HashSet::new(),
             listed: Vec::new(),
             seq: 0,
+            strict_parents: false,
         }
     }
 
@@ -407,7 +454,7 @@ impl<'a> Walk<'a> {
                 };
                 match parsed {
                     Some(pq) => queue.push(pq),
-                    None if lenient => {
+                    None if lenient && !self.strict_parents => {
                         self.seen.remove(&p);
                     }
                     None => {

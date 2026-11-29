@@ -624,6 +624,20 @@ fn collapse(
     Some(collapsed)
 }
 
+/// The cache tree for `index` with its trees written, as git's expansion
+/// of a sparse index (`ensure_full_index`) leaves the object database: an
+/// index whose cache tree names trees not written yet (`add` leaves it so)
+/// has them afterwards. `None` with unmerged entries or when a tree cannot
+/// be written.
+pub fn write_cache_tree(odb: &ObjectDatabase, index: &Index) -> Option<CacheTree> {
+    if index.has_conflicts() {
+        return None;
+    }
+    let entries: Vec<&rgit_index::Entry> = index.entries().iter().collect();
+    let (_, root) = build(odb, &entries, 0, b"", true)?;
+    Some(CacheTree { root })
+}
+
 /// The cache tree for `index`, with the ids of the trees it would write
 /// (none are written; objects the index names need not exist). A directory holding intent-to-add
 /// entries gets an invalid node. `None` with unmerged entries.

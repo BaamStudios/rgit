@@ -26,6 +26,10 @@ pub fn failed_to_traverse(hex: &str) -> String {
     format!("Failed to traverse parents of commit {hex}")
 }
 
+pub fn reflog_references_pruned(name: &str) -> String {
+    format!("reflog of '{name}' references pruned commits")
+}
+
 pub fn unable_to_parse(name: &str) -> String {
     format!("unable to parse object: {name}")
 }
