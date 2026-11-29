@@ -548,6 +548,37 @@ fn clone_takes_over_the_object_format() {
 }
 
 #[test]
+fn clone_with_bundle_uri_takes_over_the_bundles_format() {
+    // The new repository starts out as SHA-1: the bundles are unbundled
+    // in their own object format (#644).
+    let mut fx = remotes()
+        .git(["-C", "src", "bundle", "create", "../src.bundle", "--all"])
+        .git(["-C", "sha1", "bundle", "create", "../sha1.bundle", "--all"]);
+    if fx.is_skipped() {
+        return;
+    }
+    transport(
+        &mut fx,
+        &["clone", "--bundle-uri=src.bundle", "src", "b1"],
+        "b1",
+    );
+    let mut fx = fx.env("GIT_DEFAULT_HASH", "sha256");
+    transport(
+        &mut fx,
+        &["clone", "--bundle-uri=sha1.bundle", "sha1", "b2"],
+        "b2",
+    );
+    for dir in ["b1", "b2"] {
+        fx.compare(["-C", dir, "for-each-ref", "refs/bundles/"])
+            .output_only()
+            .run();
+        fx.compare(["-C", dir, "fsck", "--strict"])
+            .output_only()
+            .run();
+    }
+}
+
+#[test]
 fn clone_into_reftable() {
     let mut fx = remotes();
     if fx.is_skipped() {
@@ -910,6 +941,8 @@ fn signatures_use_the_sha256_header() {
             &["checkout", "-q", "main"],
             &["merge", "--no-ff", "--no-edit", "mt"],
             &["cat-file", "-p", "HEAD"],
+            // `gpgsig sha256 openpgp` (#644).
+            &["fast-export", "--signed-commits=verbatim", "main"],
             &["fsck", "--strict"],
         ],
     );

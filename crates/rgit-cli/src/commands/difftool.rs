@@ -191,7 +191,10 @@ struct Change {
     unmerged: bool,
 }
 
-const NULL_HEX: &str = "0000000000000000000000000000000000000000";
+/// The null id of either hash algorithm (`diff --raw` output).
+fn is_null_hex(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|c| c == b'0')
+}
 
 impl DirDiff<'_> {
     fn git(&self) -> Command {
@@ -305,7 +308,7 @@ impl DirDiff<'_> {
         // Work tree files copied to the right: their content when copied.
         let mut copied: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         for c in &changes {
-            if let Some(o) = c.old.as_ref().filter(|(_, id)| id != NULL_HEX) {
+            if let Some(o) = c.old.as_ref().filter(|(_, id)| !is_null_hex(id)) {
                 if !c.unmerged {
                     self.write_object(&left, &c.old_path, o).map_err(io)?;
                 }
@@ -316,7 +319,7 @@ impl DirDiff<'_> {
                 continue;
             }
             let from_worktree = c.unmerged
-                || c.new.as_ref().is_some_and(|(_, id)| id == NULL_HEX)
+                || c.new.as_ref().is_some_and(|(_, id)| is_null_hex(id))
                 || c.new.as_ref().is_some_and(|(mode, id)| {
                     *mode != 0o120000 && *mode != 0o160000 && self.same_as_worktree(&root, &c.new_path, id)
                 });

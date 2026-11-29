@@ -21,11 +21,12 @@
 //!
 //! Problems are warnings: the remote stays the source of truth.
 
+use std::cell::OnceCell;
 use std::io::Cursor;
 use std::path::PathBuf;
 
 use rgit_bundle::list::{self, BundleList, ListMode};
-use rgit_hash::ObjectId;
+use rgit_hash::{HashKind, ObjectId};
 
 use crate::bundle::{self as fb, Prerequisites, UnbundleOptions};
 use crate::repo::LocalRepo;
@@ -55,19 +56,40 @@ enum Got {
     List(BundleList),
 }
 
+/// Gives the repository again with another object format (see
+/// [`fetch_bundle_uri_adopting`]).
+pub type AdoptFormat<'a> = &'a dyn Fn(HashKind) -> Option<LocalRepo>;
+
 struct Client<'a> {
     repo: &'a LocalRepo,
     connect: &'a ConnectSettings<'a>,
-    fsck: Option<FsckCheck>,
+    /// A new, empty repository takes over the object format of the first
+    /// bundle that uses another one.
+    adopt: Option<AdoptFormat<'a>>,
+    adopted: OnceCell<LocalRepo>,
 }
 
 fn is_malformed(uri: &str) -> bool {
     uri.chars().any(|c| c == ' ' || c.is_control())
 }
 
-impl Client<'_> {
+impl<'a> Client<'a> {
+    fn new(repo: &'a LocalRepo, connect: &'a ConnectSettings<'a>) -> Self {
+        Client {
+            repo,
+            connect,
+            adopt: None,
+            adopted: OnceCell::new(),
+        }
+    }
+
+    /// The repository the bundles go into.
+    fn repo(&self) -> &LocalRepo {
+        self.adopted.get().unwrap_or(self.repo)
+    }
+
     fn bundles_dir(&self) -> PathBuf {
-        self.repo.objects_dir().join("bundles")
+        self.repo().objects_dir().join("bundles")
     }
 
     /// Read the file at `uri`; `None` (after the warning) when it fails.
@@ -155,15 +177,21 @@ impl Client<'_> {
         let Ok(mut b) = fb::open_reader(Box::new(Cursor::new(data.to_vec()))) else {
             return false;
         };
-        if fb::check_prerequisites(self.repo, &b.header) != Prerequisites::Ok {
+        if b.header.hash != self.repo().hash && self.adopted.get().is_none() {
+            if let Some(repo) = self.adopt.and_then(|adopt| adopt(b.header.hash)) {
+                let _ = self.adopted.set(repo);
+            }
+        }
+        let repo = self.repo();
+        if fb::check_prerequisites(repo, &b.header) != Prerequisites::Ok {
             return false;
         }
         let opts = UnbundleOptions {
             progress: false,
             title: None,
-            fsck: self.fsck.clone(),
+            fsck: FsckCheck::from_config(&repo.config, repo.hash, messages::INDEX_PACK_FAILED),
         };
-        let pack = match fb::unbundle(self.repo, &mut b, &opts) {
+        let pack = match fb::unbundle(repo, &mut b, &opts) {
             Ok(p) => p,
             Err(e) => {
                 let m = e.to_string();
@@ -182,7 +210,7 @@ impl Client<'_> {
                 continue;
             };
             let name = format!("refs/bundles/{}", String::from_utf8_lossy(rest));
-            if !self.repo.has_object(&r.id) {
+            if !repo.has_object(&r.id) {
                 eprintln!(
                     "error: {}",
                     rgit_refs::messages::nonexistent_object(&name, r.id.to_hex())
@@ -193,7 +221,7 @@ impl Client<'_> {
             updates.push(rgit_refs::RefUpdate::update(name, r.id, None).message("fetched bundle"));
         }
         if !missing {
-            if let Err(e) = update::write_all(self.repo, updates) {
+            if let Err(e) = update::write_all(repo, updates) {
                 eprintln!("error: {e}");
             }
         }
@@ -348,11 +376,24 @@ pub fn fetch_bundle_uri(
     uri: &str,
     stored: Option<u64>,
 ) -> Outcome {
-    let client = Client {
-        repo,
-        connect,
-        fsck: FsckCheck::from_config(&repo.config, repo.hash, crate::messages::INDEX_PACK_FAILED),
-    };
+    run(Client::new(repo, connect), uri, stored)
+}
+
+/// [`fetch_bundle_uri`] into a new, empty repository: the first bundle
+/// that uses another object format makes it call `adopt`, which switches
+/// the repository to that format and opens it again (`clone`).
+pub fn fetch_bundle_uri_adopting(
+    repo: &LocalRepo,
+    connect: &ConnectSettings<'_>,
+    uri: &str,
+    adopt: AdoptFormat<'_>,
+) -> Outcome {
+    let mut client = Client::new(repo, connect);
+    client.adopt = Some(adopt);
+    run(client, uri, None)
+}
+
+fn run(client: Client<'_>, uri: &str, stored: Option<u64>) -> Outcome {
     let _region = rgit_trace::trace2::region("fetch", "fetch-bundle-uri", true);
     let o = client.fetch(uri, 0, stored);
     if !o.ok && stored.is_none() {
@@ -367,13 +408,8 @@ pub fn fetch_bundle_list(
     connect: &ConnectSettings<'_>,
     l: &BundleList,
 ) -> Outcome {
-    let client = Client {
-        repo,
-        connect,
-        fsck: FsckCheck::from_config(&repo.config, repo.hash, crate::messages::INDEX_PACK_FAILED),
-    };
     let _region = rgit_trace::trace2::region("fetch", "fetch-bundle-uri", true);
-    client.fetch_list(l, 0, None)
+    Client::new(repo, connect).fetch_list(l, 0, None)
 }
 
 /// The tips of the `refs/bundles/*` refs.
