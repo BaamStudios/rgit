@@ -135,6 +135,68 @@ fn line_log_functions_renames_and_merges() {
     compare_all(&mut fx, &cases);
 }
 
+/// Merges of side branches that leave the ranges alone, including one
+/// that forks before the file existed (the file is missing in that
+/// parent): the merges follow the main line only, also with the
+/// simplification options.
+#[test]
+fn line_log_merges_of_old_side_branches() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"])
+        .write("README", "readme\n")
+        .write("gone.c", C_FILE.replace("main ()", "other ()"))
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "initial"])
+        .tick()
+        .git(["branch", "old"])
+        .write("a.c", C_FILE)
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "add a.c"])
+        .tick()
+        .git(["branch", "side"])
+        .write("a.c", C_FILE.replace("int f(int x)", "long f(long x)"))
+        .git(["commit", "-q", "-a", "-m", "long f"])
+        .tick()
+        .git(["checkout", "-q", "old"])
+        .write("README", "readme\nold side\n")
+        .git(["commit", "-q", "-a", "-m", "old side"])
+        .tick()
+        .git(["checkout", "-q", "side"])
+        .write("README", "readme\nside\n")
+        .git(["commit", "-q", "-a", "-m", "side"])
+        .tick()
+        .git(["checkout", "-q", "main"])
+        .git(["merge", "-q", "--no-edit", "-X", "ours", "old"])
+        .tick()
+        .git(["merge", "-q", "--no-edit", "-X", "ours", "side"])
+        .tick()
+        .write(
+            "a.c",
+            C_FILE
+                .replace("int f(int x)", "long f(long x)")
+                .replace("A comment.", "Another comment."),
+        )
+        .git(["commit", "-q", "-a", "-m", "comment"])
+        .tick();
+    let cases = args(&[
+        &["log", "-L", ":f:a.c"],
+        &["log", "-L", "1,21:a.c", "--oneline", "--parents"],
+        &[
+            "log",
+            "-L",
+            ":f:a.c",
+            "--full-history",
+            "--oneline",
+            "--parents",
+        ],
+        &["log", "-L", ":f:a.c", "--full-history"],
+        &["log", "-L", ":f:a.c", "--simplify-merges", "--oneline"],
+        &["log", "-L", ":main:a.c", "--graph", "--oneline"],
+    ]);
+    compare_all(&mut fx, &cases);
+}
+
 /// A small deterministic pseudo-random generator.
 struct Lcg(u64);
 
