@@ -2861,7 +2861,8 @@ fn grep_keeps(p: &Printer<'_, '_>, grep: &CommitGrep, raw: &[u8]) -> bool {
     let encoding = Commit::parse(p.repo.objects.hash_kind(), raw)
         .ok()
         .and_then(|c| c.encoding().map(<[u8]>::to_vec));
-    let raw = recode::reencode(raw, encoding.as_deref(), &p.encoding).unwrap_or_else(|| raw.to_vec());
+    let raw =
+        recode::reencode(raw, encoding.as_deref(), &p.encoding).unwrap_or_else(|| raw.to_vec());
     // `--author` and `--committer` see the identities as shown.
     match &p.style.mailmap {
         Some(mm) if !p.opts.grep.author.is_empty() || !p.opts.grep.committer.is_empty() => {
