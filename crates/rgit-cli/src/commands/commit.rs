@@ -753,7 +753,10 @@ fn update_path(
             index.invalidate_path(path);
         }
         None => {
-            if std::fs::symlink_metadata(os_path(root, path)).is_err() {
+            // Gone, beyond a symbolic link, or replaced by a directory
+            // (an embedded repository was handled above).
+            let gone = !matches!(checker.lstat(path), Ok(Some(m)) if !m.is_dir());
+            if gone {
                 index.remove_path(path);
             }
         }

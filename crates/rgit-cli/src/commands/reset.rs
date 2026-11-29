@@ -658,6 +658,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let Some(commit) = commit else {
         remove_branch_state(&repo.setup.git_dir, repo.hash);
+        save_merge_autostash(ctx, &repo.setup.git_dir)?;
         return Ok(0);
     };
     let config = refs_support::load_config(ctx, &repo.setup)?;
@@ -678,6 +679,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .and_then(|()| tx.commit(&mut hooks))
         .map_err(|e| Die::Error(e.to_string(), 1))?;
     remove_branch_state(&repo.setup.git_dir, repo.hash);
+    save_merge_autostash(ctx, &repo.setup.git_dir)?;
     if mode == HARD && !quiet {
         println!(
             "{}",
@@ -780,6 +782,15 @@ fn reset_worktree(
         return Err(Die::Exit(128));
     }
     Ok(())
+}
+
+/// The stash of a merge with `--autostash` that a reset ends: it is kept
+/// in the stash list (`MERGE_AUTOSTASH` goes away).
+fn save_merge_autostash(ctx: &Context, git_dir: &Path) -> Result<(), Die> {
+    let Some(stash) = crate::commands::merge::take_merge_autostash(git_dir) else {
+        return Ok(());
+    };
+    crate::rebase::store_autostash(ctx, &stash)
 }
 
 /// Forgets an operation in progress after a whole reset: the merge state
