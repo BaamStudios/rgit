@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: MIT
+#
+# git-sh-setup: common setup code for git commands written in shell (rgit).
+#
+# Sourced, never run:
+#
+#     . "$(git --exec-path)/git-sh-setup"
+#
+# Variables read (set them before sourcing):
+#
+#     USAGE, LONG_USAGE   usage text; "-h" as the first argument prints it
+#     OPTIONS_SPEC        a `git rev-parse --parseopt` specification; when
+#                         set, the positional parameters are parsed with it
+#                         (OPTIONS_KEEPDASHDASH and OPTIONS_STUCKLONG ask for
+#                         --keep-dashdash and --stuck-long)
+#     NONGIT_OK           do not require a repository
+#     SUBDIRECTORY_OK     allow running below the top of the working tree
+#
+# Sets GIT_DIR and GIT_OBJECT_DIRECTORY (not exported) and defines the
+# functions described in git-sh-setup(1): die, die_with_status, usage,
+# set_reflog_action, git_editor, git_pager, is_bare_repository,
+# cd_to_toplevel, require_work_tree, require_work_tree_exists,
+# require_clean_work_tree, get_author_ident_from_commit,
+# create_virtual_base, peel_committish and git_dir_init, plus the gettext
+# helpers of git-sh-i18n.
+#
+# Written for rgit from git's documentation (git-sh-setup(1)) and the
+# observed behaviour of git; it only calls documented git commands.
+
+. "$(git --exec-path)/git-sh-i18n" || exit
+
+die () {
+	die_with_status 1 "$@"
+}
+
+die_with_status () {
+	__rgit_status=$1
+	shift
+	printf '%s\n' "$*" >&2
+	exit "$__rgit_status"
+}
+
+# Program name for messages: "git-foo" reads "git foo".
+__rgit_prog=${0##*/}
+case $__rgit_prog in
+git-*)
+	dashless="git ${__rgit_prog#git-}"
+	;;
+*)
+	dashless=$__rgit_prog
+	;;
+esac
+
+if test -n "${OPTIONS_SPEC-}"
+then
+	usage () {
+		"$0" -h
+		exit 1
+	}
+
+	__rgit_parseopt=
+	test -n "${OPTIONS_KEEPDASHDASH-}" &&
+		__rgit_parseopt="$__rgit_parseopt --keep-dashdash"
+	test -n "${OPTIONS_STUCKLONG-}" &&
+		__rgit_parseopt="$__rgit_parseopt --stuck-long"
+	# rev-parse prints shell code: "set -- ..." for the parsed arguments,
+	# or code that shows the usage and exits.
+	eval "$(printf '%s\n' "$OPTIONS_SPEC" |
+		git rev-parse --parseopt $__rgit_parseopt -- "$@" ||
+		echo exit $?)"
+else
+	usage () {
+		die "$(eval_gettext "usage: \$dashless \$USAGE")"
+	}
+
+	if test -z "${LONG_USAGE-}"
+	then
+		LONG_USAGE="usage: $dashless ${USAGE-}"
+	else
+		LONG_USAGE="usage: $dashless ${USAGE-}
+
+$LONG_USAGE"
+	fi
+
+	case ${1-} in
+	-h)
+		printf '%s\n' "$LONG_USAGE"
+		exit 0
+		;;
+	esac
+fi
+
+# set_reflog_action <action>: GIT_REFLOG_ACTION=<action> unless already set.
+set_reflog_action () {
+	if test -z "${GIT_REFLOG_ACTION:+set}"
+	then
+		GIT_REFLOG_ACTION=$*
+		export GIT_REFLOG_ACTION
+	fi
+}
+
+# git_editor <file>...: run the configured editor (see `git var GIT_EDITOR`).
+git_editor () {
+	if test -z "${GIT_EDITOR:+set}"
+	then
+		GIT_EDITOR=$(git var GIT_EDITOR) || return $?
+	fi
+	eval "$GIT_EDITOR" '"$@"'
+}
+
+# git_pager: copy standard input to the configured pager when standard
+# output is a terminal, else to standard output.
+git_pager () {
+	if test -t 1
+	then
+		GIT_PAGER=$(git var GIT_PAGER) || return $?
+	else
+		GIT_PAGER=cat
+	fi
+	: "${LESS=FRX}"
+	: "${LV=-c}"
+	export LESS LV
+	eval "$GIT_PAGER" '"$@"'
+}
+
+is_bare_repository () {
+	git rev-parse --is-bare-repository
+}
+
+cd_to_toplevel () {
+	__rgit_top=$(git rev-parse --show-toplevel) &&
+	cd "$__rgit_top" || {
+		gettextln "Cannot change to the top of the working tree." >&2
+		exit 1
+	}
+}
+
+require_work_tree_exists () {
+	if test "z$(git rev-parse --is-bare-repository)" != zfalse
+	then
+		__rgit_program=$0
+		die "$(eval_gettext "fatal: \$__rgit_program cannot be used without a working tree.")"
+	fi
+}
+
+require_work_tree () {
+	if test "$(git rev-parse --is-inside-work-tree 2>/dev/null)" != true
+	then
+		__rgit_program=$0
+		die "$(eval_gettext "fatal: \$__rgit_program cannot be used without a working tree.")"
+	fi
+}
+
+# require_clean_work_tree <action> [<hint>]
+require_clean_work_tree () {
+	git rev-parse --verify HEAD >/dev/null || exit 1
+	git update-index -q --ignore-submodules --refresh
+	__rgit_dirty=
+	__rgit_action=$1
+
+	if ! git diff-files --quiet --ignore-submodules
+	then
+		eval_gettextln "Cannot \$__rgit_action: You have unstaged changes." >&2
+		__rgit_dirty=t
+	fi
+
+	if ! git diff-index --cached --quiet --ignore-submodules HEAD --
+	then
+		if test -z "$__rgit_dirty"
+		then
+			eval_gettextln "Cannot \$__rgit_action: Your index contains uncommitted changes." >&2
+		else
+			gettextln "Additionally, your index contains uncommitted changes." >&2
+		fi
+		__rgit_dirty=t
+	fi
+
+	if test -n "$__rgit_dirty"
+	then
+		test -n "${2-}" && printf '%s\n' "$2" >&2
+		exit 1
+	fi
+}
+
+# __rgit_sq <value>: <value> quoted for the shell.
+__rgit_sq () {
+	printf '%s\n' "$1" | sed -e "s/'/'\\\\''/g" -e "1s/^/'/" -e "\$s/\$/'/"
+}
+
+# get_author_ident_from_commit <commit>: shell assignments of
+# GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL and GIT_AUTHOR_DATE, for eval.
+get_author_ident_from_commit () {
+	__rgit_author=$(git cat-file commit "$1" | sed -n -e '/^$/q' -e 's/^author //p') ||
+		return
+	__rgit_rest=${__rgit_author#* <}
+	__rgit_name=${__rgit_author%% <*}
+	__rgit_email=${__rgit_rest%%> *}
+	__rgit_date=${__rgit_rest##*> }
+	printf 'GIT_AUTHOR_NAME=%s\n' "$(__rgit_sq "$__rgit_name")"
+	printf 'GIT_AUTHOR_EMAIL=%s\n' "$(__rgit_sq "$__rgit_email")"
+	printf 'GIT_AUTHOR_DATE=%s\n' "$(__rgit_sq "@$__rgit_date")"
+}
+
+# create_virtual_base <file1> <file2>: keep in <file1> only the lines it
+# shares with <file2>; empty it when that is no more than half of it.
+create_virtual_base () {
+	__rgit_size=$(wc -c <"$1")
+	__rgit_lines=$(($(wc -l <"$1") + $(wc -l <"$2") + 1))
+	__rgit_diff=$(git diff --no-index --no-color --no-ext-diff --no-textconv \
+		-U"$__rgit_lines" -- "$1" "$2")
+	if test -n "$__rgit_diff"
+	then
+		printf '%s\n' "$__rgit_diff" |
+		sed -e '1,/^@@/d' -e '/^ /!d' -e 's/^ //' >"$1"
+		__rgit_kept=$(wc -c <"$1")
+		test $((__rgit_kept * 2)) -gt "$__rgit_size" || : >"$1"
+	fi
+}
+
+# peel_committish <committish>: the object name of the commit it names.
+peel_committish () {
+	case $1 in
+	:/*)
+		__rgit_peel=$(git rev-parse --verify "$1") &&
+		git rev-parse --verify "$__rgit_peel^0"
+		;;
+	*)
+		git rev-parse --verify "$1^0"
+		;;
+	esac
+}
+
+# git_dir_init: set GIT_DIR (absolute) and GIT_OBJECT_DIRECTORY, or exit.
+git_dir_init () {
+	__rgit_env_git_dir=${GIT_DIR+set}
+	GIT_DIR=$(git rev-parse --git-dir) || exit
+	case $GIT_DIR in
+	/*) ;;
+	*)
+		GIT_DIR=$(cd "$GIT_DIR" && pwd) || exit
+		;;
+	esac
+	if test -z "${GIT_OBJECT_DIRECTORY-}"
+	then
+		if test -n "$__rgit_env_git_dir"
+		then
+			GIT_OBJECT_DIRECTORY=$(GIT_DIR=$GIT_DIR git rev-parse --git-path objects) || exit
+		else
+			GIT_OBJECT_DIRECTORY=$(git rev-parse --git-path objects) || exit
+		fi
+	fi
+}
+
+if test -z "${NONGIT_OK-}"
+then
+	git_dir_init
+	if test -z "${SUBDIRECTORY_OK-}" &&
+		test -n "$(git rev-parse --show-cdup)"
+	then
+		die "$(gettext "You need to run this command from the toplevel of the working tree.")"
+	fi
+fi
