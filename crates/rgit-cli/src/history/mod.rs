@@ -21,7 +21,7 @@ mod paths;
 pub mod pretty;
 pub(crate) mod recode;
 mod reflog_walk;
-mod tips;
+pub(crate) mod tips;
 mod userformat;
 
 use std::collections::HashMap;

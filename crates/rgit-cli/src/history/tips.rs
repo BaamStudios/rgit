@@ -259,16 +259,20 @@ fn full_pattern(pattern: &str) -> String {
 /// matching pattern unless that starts with `!`; patterns match a ref name
 /// or the directory it is in, after the `GIT_NAMESPACE` prefix was
 /// removed, or the full name with `^`.
-pub(super) struct Hidden {
+pub(crate) struct Hidden {
     patterns: Vec<String>,
     namespace: Option<String>,
 }
 
 impl Hidden {
     pub(super) fn new(repo: &Repo<'_>, section: &str) -> Hidden {
+        Hidden::from_config(repo.config, section)
+    }
+
+    /// The hidden refs of `section` as `config` sets them.
+    pub(crate) fn from_config(config: &rgit_config::ConfigSet, section: &str) -> Hidden {
         let own = format!("{section}.hiderefs");
-        let patterns = repo
-            .config
+        let patterns = config
             .entries()
             .iter()
             .filter(|e| e.name == "transfer.hiderefs" || e.name == own)
@@ -289,7 +293,7 @@ impl Hidden {
         }
     }
 
-    fn hides(&self, name: &str) -> bool {
+    pub(crate) fn hides(&self, name: &str) -> bool {
         let stripped = self
             .namespace
             .as_deref()
