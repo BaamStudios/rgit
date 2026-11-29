@@ -16,7 +16,7 @@
 //! The sorted list is cut into one piece per thread; pieces are searched
 //! independently, so the result depends on the thread count.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -119,6 +119,10 @@ pub(crate) struct Candidate {
     pub base_only: bool,
     /// Island set ([`Islands`], 0: none).
     pub island: u32,
+    /// Position of the object at the end of this object's chain of deltas
+    /// chosen so far (its own when it is no delta): an object must not
+    /// become a delta against a base whose chain ends in it.
+    pub root: usize,
 }
 
 /// A delta found by the search.
@@ -160,6 +164,9 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
         return Ok(Vec::new());
     }
     cands.retain(|c| c.size <= opts.big_file_threshold);
+    // Path hashes are searched from the highest down, as git does: of
+    // `f-a`, `f-b` and `f-c` (equal sizes aside), `f-c` comes first and so
+    // becomes the base of the others.
     // Thin bases come first in their group: they cost nothing to keep and
     // are the only bases the newest objects can have.
     // With islands, objects of more islands come first: they may be
@@ -170,7 +177,7 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
         (
             a.group,
             a.kind.pack_type(),
-            a.name_hash,
+            std::cmp::Reverse(a.name_hash),
             !a.base_only,
             weight(a),
             std::cmp::Reverse(a.size),
@@ -179,7 +186,7 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
             .cmp(&(
                 b.group,
                 b.kind.pack_type(),
-                b.name_hash,
+                std::cmp::Reverse(b.name_hash),
                 !b.base_only,
                 weight(b),
                 std::cmp::Reverse(b.size),
@@ -250,6 +257,8 @@ fn search_piece<S: ObjectSource + ?Sized>(
 ) -> Result<Vec<(usize, Found)>, WriteError> {
     let mut out = Vec::new();
     let mut window: VecDeque<Slot> = VecDeque::with_capacity(opts.window + 1);
+    // The new deltas found here: object -> end of its base's chain.
+    let mut roots = Roots::default();
     let mut group = piece.first().map_or(0, |c| c.group);
     for cand in piece {
         if cand.group != group {
@@ -270,9 +279,10 @@ fn search_piece<S: ObjectSource + ?Sized>(
         };
         let mut depth = cand.fixed_depth.unwrap_or(0);
         if cand.fixed_depth.is_none() && !cand.base_only && data.len() as u64 >= MIN_SIZE {
-            if let Some((slot, delta)) = best_delta(&mut window, cand, &data, opts) {
+            if let Some((slot, delta)) = best_delta(&mut window, cand, &data, opts, &roots) {
                 depth = window[slot].depth + 1;
                 let base = window[slot].cand.pos;
+                roots.0.insert(cand.pos, roots.end(window[slot].cand.root));
                 let mut z = ZlibEncoder::new(Vec::with_capacity(delta.len() / 2 + 16), opts.level);
                 z.write_all(&delta)?;
                 out.push((
@@ -311,12 +321,29 @@ fn search_piece<S: ObjectSource + ?Sized>(
     Ok(out)
 }
 
+/// The deltas found by one search piece, as object -> end of its base's
+/// chain ([`Candidate::root`]).
+#[derive(Default)]
+struct Roots(HashMap<usize, usize>);
+
+impl Roots {
+    /// Where a chain that reaches `pos` ends now.
+    fn end(&self, mut pos: usize) -> usize {
+        // Every step goes to an object found earlier: no cycles.
+        while let Some(&next) = self.0.get(&pos) {
+            pos = next;
+        }
+        pos
+    }
+}
+
 /// The window slot giving the smallest delta for `target`, with the delta.
 fn best_delta(
     window: &mut VecDeque<Slot>,
     cand: &Candidate,
     target: &[u8],
     opts: &SearchOptions,
+    roots: &Roots,
 ) -> Option<(usize, Vec<u8>)> {
     let size = target.len();
     // A delta must save at least half of the object (less the cost of
@@ -336,6 +363,11 @@ fn best_delta(
     for slot in (0..window.len()).rev() {
         let w = &mut window[slot];
         if w.cand.kind != cand.kind || w.depth + 1 + cand.below > opts.max_depth {
+            continue;
+        }
+        // A base whose chain of deltas ends in the target would close a
+        // cycle (the target is the root of deltas kept from a pack).
+        if roots.end(w.cand.root) == cand.pos {
             continue;
         }
         if let Some(islands) = &opts.islands {
@@ -379,7 +411,18 @@ mod tests {
             below: 0,
             base_only: false,
             island: 0,
+            root: pos,
         }
+    }
+
+    #[test]
+    fn roots_follow_new_deltas() {
+        let mut roots = Roots::default();
+        assert_eq!(roots.end(3), 3);
+        roots.0.insert(5, 3);
+        roots.0.insert(3, 1);
+        assert_eq!(roots.end(5), 1);
+        assert_eq!(roots.end(1), 1);
     }
 
     #[test]
