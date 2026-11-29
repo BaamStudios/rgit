@@ -1375,10 +1375,25 @@ impl<'c> Importer<'c> {
             };
             (Data::Oid(self.mark(m)?, true), p)
         } else {
-            let hl = self.hash.hex_len();
-            match rest.get(..hl).and_then(|h| ObjectId::from_hex(self.hash, h).ok()) {
-                Some(oid) => {
-                    let Some(p) = rest[hl..].strip_prefix(b" ") else {
+            let parse = |hash: HashKind| {
+                let hl = hash.hex_len();
+                let oid = ObjectId::from_hex(hash, rest.get(..hl)?).ok()?;
+                Some((oid, &rest[hl..]))
+            };
+            // A submodule commit rewritten from marks of the other hash
+            // algorithm (`--rewrite-submodules-from`) is given in that one.
+            let other = match self.hash {
+                HashKind::Sha1 => HashKind::Sha256,
+                _ => HashKind::Sha1,
+            };
+            let parsed = parse(self.hash).or_else(|| {
+                parse(other).filter(|(oid, _)| {
+                    mode == MODE_GITLINK && self.rewrite_gitlink(*oid) != *oid
+                })
+            });
+            match parsed {
+                Some((oid, after)) => {
+                    let Some(p) = after.strip_prefix(b" ") else {
                         return Err(Die::Fatal(msg::missing_space_after_sha1(&text)));
                     };
                     (Data::Oid(oid, false), p)

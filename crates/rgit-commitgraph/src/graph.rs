@@ -131,6 +131,9 @@ pub struct ChainLines {
     pub hashes: Vec<ObjectId>,
     /// Number of lines in the file.
     pub lines: usize,
+    /// A hash written with upper-case digits stops `hashes` (without
+    /// the warning of a bad line): no layer file has that name.
+    pub unfindable: bool,
 }
 
 /// Read `commit-graph-chain`. `Err` is git's fatal message for verify
@@ -152,15 +155,19 @@ pub fn read_chain(
     let mut hashes = Vec::new();
     let mut lines = 0;
     let mut bad = false;
+    let mut unfindable = false;
     for line in text.split(|&b| b == b'\n') {
         if line.is_empty() {
             continue;
         }
         lines += 1;
-        if bad {
+        if bad || unfindable {
             continue;
         }
         match ObjectId::from_hex(hash, line) {
+            Ok(_) if line.len() == hex && line.iter().any(u8::is_ascii_uppercase) => {
+                unfindable = true;
+            }
             Ok(id) if line.len() == hex => hashes.push(id),
             _ => {
                 diags.push(Diag::Warning(msg::chain_line_not_hash(
@@ -170,7 +177,11 @@ pub fn read_chain(
             }
         }
     }
-    Ok(ChainLines { hashes, lines })
+    Ok(ChainLines {
+        hashes,
+        lines,
+        unfindable,
+    })
 }
 
 /// Find the file of chain layer `hash` in any of `dirs`.
@@ -212,6 +223,9 @@ pub(crate) fn load_chain_layers(
             return (layers, false);
         }
         layers.push(layer);
+    }
+    if lines.unfindable {
+        diags.push(Diag::Warning(msg::CHAIN_INCOMPLETE.to_string()));
     }
     let complete = layers.len() == lines.lines;
     (layers, complete)

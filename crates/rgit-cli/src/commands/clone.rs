@@ -761,7 +761,27 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             ip: opts.ip,
             verbose: opts.verbose,
         };
-        let o = rgit_fetch::bundle_uri::fetch_bundle_uri(&repo, &bundle_settings, uri, None);
+        // The bundles are unbundled in their own object format (the
+        // remote's, normally). Like git, the configuration records it once
+        // the remote's format is known (below); a reftable stack names its
+        // hash function and has to start again now.
+        let adopt = |hash: rgit_hash::HashKind| {
+            let mut setup = setup.clone();
+            if setup.format.ref_storage == rgit_repo::RefStorage::Reftable {
+                switch_object_format(&setup, &repo.config, &config_path, hash).ok()?;
+                setup = open_new_repository(ctx, &git_dir, work_tree.as_deref()).ok()?;
+            } else {
+                setup.format.object_format = hash;
+            }
+            let config = refs_support::load_config(ctx, &setup).ok()?;
+            LocalRepo::open(&setup, config).ok()
+        };
+        let o = rgit_fetch::bundle_uri::fetch_bundle_uri_adopting(
+            &repo,
+            &bundle_settings,
+            uri,
+            &adopt,
+        );
         bundles_used = o.unbundled;
         if let (true, Some(token)) = (o.heuristic, o.token) {
             config_set(&config_path, "fetch.bundleURI", uri)?;
@@ -973,6 +993,20 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
                     .any(|p| r.name.starts_with(p.as_bytes()))
         });
     }
+    // A remote helper that imports writes objects and references into the
+    // new repository right away: it takes over the remote's object format
+    // first (otherwise that happens below).
+    let (setup, repo) =
+        if session.needs_import() && session.object_format() != setup.format.object_format {
+            switch_object_format(&setup, &repo.config, &config_path, session.object_format())?;
+            drop(repo);
+            let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
+            let config = refs_support::load_config(ctx, &setup)?;
+            let repo = LocalRepo::open(&setup, config).map_err(|e| fatal(&e))?;
+            (setup, repo)
+        } else {
+            (setup, repo)
+        };
     // A remote helper that imports lists no values: import everything
     // (`HEAD` first) and take the values from its private refs.
     if session.needs_import() {
