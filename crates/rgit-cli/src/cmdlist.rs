@@ -738,6 +738,7 @@ pub const DEPRECATED: &[&str] = &["pack-redundant", "whatchanged"];
 /// not listed by `--list-cmds=builtins` (as with git).
 pub const SCRIPTS: &[&str] = &[
     "difftool--helper",
+    "filter-branch",
     "merge-octopus",
     "merge-one-file",
     "merge-resolve",
