@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: MIT
+#
+# git-sh-i18n: message translation helpers for shell scripts (rgit).
+#
+# Sourced, never run:
+#
+#     . "$(git --exec-path)/git-sh-i18n"
+#
+# Defines
+#
+#     gettext <msgid>            print the translated message, no newline
+#     eval_gettext <msgid>       same, then replace $NAME and ${NAME} by the
+#                                values of the shell variables of that name
+#     gettextln, eval_gettextln  the same followed by a newline
+#
+# Messages are looked up in the "git" text domain with the system gettext(1)
+# program when it is installed ($GIT_TEXTDOMAINDIR, when set, names the
+# catalog directory). Without it, or with GIT_INTERNAL_GETTEXT_TEST_FALLBACKS
+# set, messages pass through untranslated. GIT_INTERNAL_GETTEXT_SH_SCHEME
+# tells which of the two is in use: "gnu" (GNU gettext with gettext.sh),
+# "gettext_without_eval_gettext" (a gettext(1) program only) or
+# "fallthrough" (no translation).
+#
+# Written for rgit from git's documentation (git-sh-i18n(1)); variable
+# substitution is done in the shell, no helper program is needed.
+
+TEXTDOMAIN=git
+export TEXTDOMAIN
+if test -n "${GIT_TEXTDOMAINDIR-}"
+then
+	TEXTDOMAINDIR=$GIT_TEXTDOMAINDIR
+fi
+if test -n "${TEXTDOMAINDIR-}"
+then
+	export TEXTDOMAINDIR
+fi
+
+if test -n "${GIT_INTERNAL_GETTEXT_TEST_FALLBACKS-}"
+then
+	GIT_INTERNAL_GETTEXT_SH_SCHEME=fallthrough
+elif type gettext.sh >/dev/null 2>&1
+then
+	GIT_INTERNAL_GETTEXT_SH_SCHEME=gnu
+elif test "$(gettext rgit-probe 2>/dev/null)" = rgit-probe
+then
+	GIT_INTERNAL_GETTEXT_SH_SCHEME=gettext_without_eval_gettext
+else
+	GIT_INTERNAL_GETTEXT_SH_SCHEME=fallthrough
+fi
+export GIT_INTERNAL_GETTEXT_SH_SCHEME
+
+# __rgit_sh_i18n_subst <text>: print <text> with every $NAME and ${NAME}
+# (NAME a shell identifier) replaced by the value of that variable, empty
+# when unset. Any other "$" stays as it is.
+__rgit_sh_i18n_subst () {
+	__rgit_i18n_in=$1
+	__rgit_i18n_out=
+	while :
+	do
+		case $__rgit_i18n_in in
+		*'$'*) ;;
+		*) break ;;
+		esac
+		__rgit_i18n_out=$__rgit_i18n_out${__rgit_i18n_in%%\$*}
+		__rgit_i18n_in=${__rgit_i18n_in#*\$}
+		__rgit_i18n_name=
+		case $__rgit_i18n_in in
+		'{'[A-Za-z_]*'}'*)
+			__rgit_i18n_name=${__rgit_i18n_in#?}
+			__rgit_i18n_name=${__rgit_i18n_name%%\}*}
+			case $__rgit_i18n_name in
+			*[!A-Za-z0-9_]*)
+				__rgit_i18n_name=
+				;;
+			*)
+				__rgit_i18n_in=${__rgit_i18n_in#*\}}
+				;;
+			esac
+			;;
+		[A-Za-z_]*)
+			__rgit_i18n_name=${__rgit_i18n_in%%[!A-Za-z0-9_]*}
+			__rgit_i18n_in=${__rgit_i18n_in#"$__rgit_i18n_name"}
+			;;
+		esac
+		if test -n "$__rgit_i18n_name"
+		then
+			eval "__rgit_i18n_out=\$__rgit_i18n_out\${$__rgit_i18n_name-}"
+		else
+			__rgit_i18n_out=$__rgit_i18n_out\$
+		fi
+	done
+	printf '%s' "$__rgit_i18n_out$__rgit_i18n_in"
+}
+
+case $GIT_INTERNAL_GETTEXT_SH_SCHEME in
+fallthrough)
+	gettext () {
+		printf '%s' "$1"
+	}
+	eval_gettext () {
+		__rgit_sh_i18n_subst "$1"
+	}
+	;;
+*)
+	gettext () {
+		command gettext "$1"
+	}
+	eval_gettext () {
+		# The trailing "." keeps newlines at the end of the message.
+		__rgit_i18n_msg=$(command gettext "$1" && echo .)
+		__rgit_sh_i18n_subst "${__rgit_i18n_msg%.}"
+	}
+	;;
+esac
+
+gettextln () {
+	gettext "$1"
+	echo
+}
+
+eval_gettextln () {
+	eval_gettext "$1"
+	echo
+}

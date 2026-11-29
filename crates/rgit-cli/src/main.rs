@@ -97,6 +97,7 @@ mod rerere;
 mod revision;
 mod revisions;
 mod sequencer;
+mod shell_libs;
 mod signing;
 mod sparse;
 mod sparse_index;

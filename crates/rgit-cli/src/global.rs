@@ -120,6 +120,12 @@ pub fn parse(ctx: &mut Context, args: &[String]) -> Result<Action, Die> {
                 println!("{}", ctx.exec_path.display());
                 return Ok(Action::Exit(0));
             }
+            // rgit only: write git-sh-setup and git-sh-i18n into the exec
+            // path (or the given directory), see `shell_libs`.
+            "--install-shell-libs" => {
+                crate::shell_libs::install(&ctx.exec_path)?;
+                return Ok(Action::Exit(0));
+            }
             "--html-path" | "--man-path" | "--info-path" => {
                 println!("{}", doc_path(&ctx.exec_path, a).display());
                 return Ok(Action::Exit(0));
@@ -128,6 +134,9 @@ pub fn parse(ctx: &mut Context, args: &[String]) -> Result<Action, Die> {
                 if let Some(p) = a.strip_prefix("--exec-path=") {
                     ctx.exec_path = p.into();
                     ctx.exec_path_overridden = true;
+                } else if let Some(dir) = a.strip_prefix("--install-shell-libs=") {
+                    crate::shell_libs::install(Path::new(dir))?;
+                    return Ok(Action::Exit(0));
                 } else if let Some(groups) = a.strip_prefix("--list-cmds=") {
                     list_cmds(ctx, groups)?;
                     return Ok(Action::Exit(0));
