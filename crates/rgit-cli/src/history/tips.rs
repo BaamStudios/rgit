@@ -135,10 +135,10 @@ fn path_name(name: Option<&str>) -> Vec<u8> {
 }
 
 impl Resolved {
-    /// Start at `HEAD` (log with paths only).
-    pub fn push_head(&mut self, repo: &Repo<'_>) -> Result<(), Die> {
-        for item in rev_items(repo, "HEAD")? {
-            self.add(repo, item.oid, false, None, Vec::new(), "HEAD")?;
+    /// Start at the default revision `rev` (with paths only).
+    pub fn push_default(&mut self, repo: &Repo<'_>, rev: &str) -> Result<(), Die> {
+        for item in rev_items(repo, rev)? {
+            self.add(repo, item.oid, false, None, Vec::new(), rev)?;
         }
         Ok(())
     }

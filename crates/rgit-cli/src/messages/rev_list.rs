@@ -134,6 +134,10 @@ pub fn unrecognized_argument(arg: &str) -> String {
     format!("unrecognized argument: {arg}")
 }
 
+pub const BAD_DEFAULT_ARGUMENT: &str = "bad --default argument";
+
+pub const BROKEN_CURRENT_BRANCH: &str = "your current branch appears to be broken";
+
 pub fn unborn_branch(branch: &str) -> String {
     format!("your current branch '{branch}' does not have any commits yet")
 }

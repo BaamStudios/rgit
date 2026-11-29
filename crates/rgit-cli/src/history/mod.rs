@@ -103,18 +103,33 @@ impl Repo<'_> {
             .unwrap_or_else(|_| id.to_hex_with_len(len))
     }
 
-    /// The branch `HEAD` points to when it is unborn.
-    pub fn unborn_branch(&self) -> Option<String> {
-        let head = self.refs.resolve("HEAD").ok()??;
-        if head.oid.is_some() {
-            return None;
+    /// The revision a command without revisions starts at: `--default
+    /// <rev>`, else `HEAD` for `log` (`None`: there is none). A default
+    /// that names no object fails: a symbolic ref to an unborn branch
+    /// names the branch, anything else is a broken current branch.
+    pub fn default_revision(&self, cmd: Command, opts: &Options) -> Result<Option<String>, Die> {
+        let rev = match (&opts.default_rev, cmd) {
+            (Some(rev), _) => rev.clone(),
+            (None, Command::Log) => "HEAD".to_string(),
+            (None, Command::RevList) => return Ok(None),
+        };
+        let found = self.resolver.resolve(&rev).is_ok();
+        // The lookup is done again when the tips are resolved.
+        let _ = self.resolver.take_diagnostics();
+        if found {
+            return Ok(Some(rev));
         }
-        Some(
-            head.name
-                .strip_prefix("refs/heads/")
-                .unwrap_or(&head.name)
-                .to_string(),
-        )
+        if let Ok(Some(r)) = self.refs.resolve(&rev)
+            && r.oid.is_none()
+            && rgit_refs::name::is_valid_refname(
+                r.name.as_bytes(),
+                rgit_refs::name::RefNameFlags::default(),
+            )
+        {
+            let branch = r.name.strip_prefix("refs/heads/").unwrap_or(&r.name);
+            return Err(Die::Fatal(msg::unborn_branch(branch)));
+        }
+        Err(Die::Fatal(msg::BROKEN_CURRENT_BRANCH.to_string()))
     }
 
     /// `HEAD` of every other work tree of the repository (`--all` includes
@@ -672,18 +687,20 @@ fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die
     if opts.has_no_tips() && !opts.stdin && !opts.bisect && !opts.merge {
         match cmd {
             // See `run`: `--objects` without revisions lists nothing.
-            Command::RevList if opts.objects.is_some() => {}
-            Command::RevList => {
+            Command::RevList if opts.objects.is_some() && opts.default_rev.is_none() => {}
+            Command::RevList if opts.default_rev.is_none() => {
                 let _ = std::io::stderr().write_all(msg::REV_LIST_USAGE.as_bytes());
                 return Err(Die::Exit(rgit_options::EXIT_USAGE));
             }
-            Command::Log => {
-                if let Some(branch) = repo.unborn_branch() {
-                    crate::pager::setup_for(ctx, &config, "log", true)?;
-                    return Err(Die::Fatal(msg::unborn_branch(&branch)));
+            _ => match repo.default_revision(cmd, &opts) {
+                Ok(rev) => opts.push_default(rev.as_deref().unwrap_or("HEAD")),
+                Err(e) => {
+                    if cmd == Command::Log {
+                        crate::pager::setup_for(ctx, &config, "log", true)?;
+                    }
+                    return Err(e);
                 }
-                opts.push_head();
-            }
+            },
         }
     }
     run(ctx, &repo, cmd, &opts)
@@ -923,7 +940,7 @@ pub fn walk_backfill(ctx: &Context, args: &[String], edges: bool) -> Result<Back
         opts.read_stdin(&input)?;
     }
     if opts.has_no_tips() {
-        opts.push_head();
+        opts.push_default("HEAD");
     }
     let resolved = tips::resolve(&repo, &opts)?;
     let walk_error = |id: ObjectId| Die::Fatal(msg::bad_object(&id.to_hex()));
@@ -1179,7 +1196,7 @@ pub fn walk_formatted(
         resolver: &resolver,
     };
     if opts.has_no_tips() {
-        opts.push_head();
+        opts.push_default("HEAD");
     }
     let resolved = tips::resolve(&repo, &opts)?;
     let grep = if opts.grep.is_empty() {
@@ -3140,18 +3157,20 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         match cmd {
             // With `--objects` (and its `-edge` and `--verify-objects`
             // forms) git lists nothing instead of printing the usage.
-            Command::RevList if opts.objects.is_some() => {}
-            Command::RevList => {
+            Command::RevList if opts.objects.is_some() && opts.default_rev.is_none() => {}
+            Command::RevList if opts.default_rev.is_none() => {
                 let _ = std::io::stderr().write_all(msg::REV_LIST_USAGE.as_bytes());
                 return Err(Die::Exit(rgit_options::EXIT_USAGE));
             }
-            Command::Log => {
-                if let Some(branch) = repo.unborn_branch() {
-                    crate::pager::setup_for(ctx, repo.config, "log", true)?;
-                    return Err(Die::Fatal(msg::unborn_branch(&branch)));
+            _ => match repo.default_revision(cmd, opts) {
+                Ok(rev) => resolved.push_default(repo, rev.as_deref().unwrap_or("HEAD"))?,
+                Err(e) => {
+                    if cmd == Command::Log {
+                        crate::pager::setup_for(ctx, repo.config, "log", true)?;
+                    }
+                    return Err(e);
                 }
-                resolved.push_head(repo)?;
-            }
+            },
         }
     }
     if cmd == Command::RevList

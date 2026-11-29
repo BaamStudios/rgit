@@ -229,6 +229,8 @@ pub struct Options {
     /// The only tip is the implicit `HEAD` of a command without revisions;
     /// a file named `HEAD` does not make it ambiguous.
     pub default_head: bool,
+    /// `--default <rev>`: the revision used when none is given.
+    pub default_rev: Option<String>,
     /// `--simplify-by-decoration`.
     pub simplify_by_decoration: bool,
     /// `--full-diff`: the diffs of path-limited commits show every path.
@@ -430,6 +432,7 @@ impl Options {
             paths: Vec::new(),
             dashdash: false,
             default_head: false,
+            default_rev: None,
             simplify_by_decoration: false,
             full_diff: false,
             follow: None,
@@ -633,6 +636,16 @@ impl Options {
                     o.order_given = true;
                 }
                 "--graph" => o.graph = true,
+                "--default" => match argv.get(i + 1) {
+                    Some(v) => {
+                        o.default_rev = Some(v.clone());
+                        i += 1;
+                    }
+                    None => {
+                        crate::argv::errln(&format!("error: {}", msg::BAD_DEFAULT_ARGUMENT));
+                        return Err(Die::Exit(rgit_options::EXIT_FATAL));
+                    }
+                },
                 "-g" | "--walk-reflogs" => o.walk_reflogs = true,
                 "--root" if cmd == Command::Log => o.root = true,
                 "--no-graph" => o.graph = false,
@@ -1272,11 +1285,12 @@ impl Options {
         }
     }
 
-    /// Start at `HEAD` (log without revisions).
-    pub fn push_head(&mut self) {
+    /// Start at the default revision `rev` (`HEAD` for log without
+    /// revisions, or `--default <rev>`).
+    pub fn push_default(&mut self, rev: &str) {
         self.default_head = true;
         self.tips.push(Tip::Rev {
-            arg: "HEAD".into(),
+            arg: rev.into(),
             negate: false,
         });
     }
