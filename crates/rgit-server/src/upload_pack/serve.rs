@@ -165,6 +165,7 @@ impl<R: Read, W: Write> Session<'_, R, W> {
             (s.allow_filter, " filter"),
             (s.allow_ref_in_want, " ref-in-want"),
             (s.allow_sideband_all, " sideband-all"),
+            (s.blob_packfile_uris, " packfile-uris"),
         ] {
             if on {
                 fetch.push_str(feature);

@@ -84,6 +84,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let unpacked = Cell::new(false);
     let honor_pack_keep = Cell::new(false);
     let keep_pack: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let uri_protocols: RefCell<Vec<String>> = RefCell::new(Vec::new());
     let keep_true_parents = Cell::new(false);
     let local = Cell::new(false);
     let path_walk = Cell::new(-1);
@@ -291,12 +292,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             )
             .noarg(),
             Opt::flag(None, "delta-islands", &delta_islands, msg::H_DELTA_ISLANDS),
-            Opt::callback(
+            Opt::string_list(
                 None,
                 "uri-protocol",
-                Some("protocol"),
+                &uri_protocols,
+                "protocol",
                 msg::H_URI_PROTOCOL,
-                reject("uri-protocol"),
             ),
             Opt::integer(
                 None,
@@ -715,6 +716,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let mut ordered = pw::pack_order(&listed);
     island_core_first(&mut ordered, opts.islands.as_deref());
+    // `--uri-protocol`: blobs of `uploadpack.blobPackfileUri` with a URI
+    // of these protocols are left out; the client fetches their packs.
+    let uri_lines = if stdout.get() && !uri_protocols.borrow().is_empty() {
+        blob_packfile_uris(&config, hash, &uri_protocols.borrow(), &mut ordered)?
+    } else {
+        Vec::new()
+    };
     let unpack_expiry = match unpack.as_ref() {
         Some(Some(v)) => {
             let date_ctx = rgit_date::DateContext::from_env();
@@ -734,7 +742,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let packs = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
     let summaries = if stdout.get() {
-        let out = BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+        let mut out = BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+        for line in &uri_lines {
+            writeln!(out, "{line}").map_err(|e| Die::Fatal(e.to_string()))?;
+        }
         let (summary, mut out) =
             pw::write_thin_pack(out, hash, &ordered, &bases, &repo.source, &packs, &opts)
                 .map_err(|e| Die::Fatal(e.to_string()))?;
@@ -982,6 +993,46 @@ fn bitmap_thin_bases(
             bases.push(ListedObject::new(base, o.kind));
         }
     }
+}
+
+/// The `<pack-hash> <uri>` lines for `--uri-protocol`: each value of
+/// `uploadpack.blobPackfileUri` is `<object> <pack-hash> <uri>`; a blob
+/// of `ordered` with such a value whose URI has one of `protocols` is
+/// taken out of `ordered`.
+fn blob_packfile_uris(
+    config: &ConfigSet,
+    hash: HashKind,
+    protocols: &[String],
+    ordered: &mut Vec<ListedObject>,
+) -> Result<Vec<String>, Die> {
+    let mut by_blob: std::collections::HashMap<ObjectId, String> =
+        std::collections::HashMap::new();
+    for entry in config.get_all("uploadpack.blobpackfileuri") {
+        let value = entry.string().map(|v| v.to_string()).unwrap_or_default();
+        let mut parts = value.splitn(3, ' ');
+        let (Some(oid), Some(pack), Some(uri)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(Die::Fatal(msg::bad_blob_packfile_uri(&value)));
+        };
+        let id = ObjectId::from_hex(hash, oid.as_bytes())
+            .map_err(|_| Die::Fatal(msg::bad_blob_packfile_uri(&value)))?;
+        if pack.len() != hash.hex_len() {
+            return Err(Die::Fatal(msg::bad_blob_packfile_uri(&value)));
+        }
+        let scheme = uri.split_once(':').map_or("", |(s, _)| s);
+        if protocols.iter().any(|p| p == scheme) {
+            by_blob.insert(id, format!("{pack} {uri}"));
+        }
+    }
+    let mut lines = Vec::new();
+    ordered.retain(|o| match by_blob.get(&o.id) {
+        Some(line) if o.kind == ObjectKind::Blob => {
+            lines.push(line.clone());
+            false
+        }
+        _ => true,
+    });
+    Ok(lines)
 }
 
 /// `--delta-islands`: the islands of `pack.island` over the references

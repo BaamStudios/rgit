@@ -58,6 +58,12 @@ pub const H_EXCLUDE_PROMISOR_OBJECTS: &str = "do not pack objects in promisor pa
 pub const H_EXCLUDE_PROMISOR_OBJECTS_BEST_EFFORT: &str = "implies --missing=allow-any";
 pub const H_DELTA_ISLANDS: &str = "respect islands during delta compression";
 
+pub fn bad_blob_packfile_uri(value: &str) -> String {
+    format!(
+        "uploadpack.blobpackfileuri must be '<object-hash> <pack-hash> <uri>', not '{value}'"
+    )
+}
+
 pub fn island_regex(pattern: &str) -> String {
     format!("failed to load island regex for 'pack.island': {pattern}")
 }
