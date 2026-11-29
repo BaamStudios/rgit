@@ -228,6 +228,17 @@ fn more_calls() {
         &mut fx,
         &["update-ref", "up", "refs/heads/foo", &head, "zz", "0"],
     );
+    // An empty old value means "any value"; an empty new value, or an
+    // empty old value of delete-ref, does not parse.
+    rs(
+        &mut fx,
+        &["update-ref", "up", "refs/heads/foo", &first, "", "0"],
+    );
+    rs(
+        &mut fx,
+        &["update-ref", "up", "refs/heads/foo", "", "", "0"],
+    );
+    rs(&mut fx, &["delete-ref", "m", "refs/heads/foo", "", "0"]);
     rs(
         &mut fx,
         &["delete-ref", "m", "refs/heads/foo", &"1".repeat(40), "0"],
