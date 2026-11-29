@@ -283,6 +283,9 @@ pub struct WriteOutcome {
     pub written: Option<ObjectId>,
     /// Warnings (`warning: <text>`), already in output order.
     pub warnings: Vec<String>,
+    /// For an incremental layer: the checksums of the layers below it,
+    /// base first (their files are in the chain directory).
+    pub base_layers: Vec<ObjectId>,
 }
 
 /// A pack found in the directory.
@@ -396,6 +399,26 @@ pub fn write(
         }
     }
 
+    // A bitmapped layer continues the pseudo-pack order of the layers
+    // below, so each of them needs its reverse index.
+    if opts.bitmap && opts.incremental {
+        for l in &base_layers {
+            let sum = l.checksum();
+            let rev_dir = if convert_single == Some(sum) {
+                pack_dir.to_path_buf()
+            } else {
+                pack_dir.join(CHAIN_DIR)
+            };
+            let rev = rev_dir.join(format!("multi-pack-index-{}.rev", sum.to_hex()));
+            if !l.has_reverse_index() && !rev.exists() {
+                return Err(WriteError::Error(m::could_not_load_reverse_index(
+                    &sum.to_hex(),
+                )));
+            }
+        }
+    }
+    let base_objects: u32 = base_layers.iter().map(MultiPackIndex::len).sum();
+
     // The packs of the directory.
     let mut packs: Vec<Found> = Vec::new();
     let mut progress = rgit_progress::Progress::start(m::PROGRESS_ADDING, 0, opts.progress);
@@ -482,7 +505,8 @@ pub fn write(
     // one is given.
     // Only whole seconds count; ties go to the pack listed first by the
     // directory (git scans the directory in its own order).
-    if opts.bitmap && preferred.is_none() && !opts.incremental {
+    // (Also in every layer of an incremental chain.)
+    if opts.bitmap && preferred.is_none() {
         let scan: Vec<String> = std::fs::read_dir(pack_dir)
             .into_iter()
             .flatten()
@@ -518,8 +542,22 @@ pub fn write(
     let skip = |id: &ObjectId| base_layers.iter().any(|l| l.lookup(id).is_some());
     let entries =
         select_entries(&inputs, preferred, &skip).map_err(|e| WriteError::Fatal(e.to_string()))?;
-    let pseudo = (opts.bitmap && !opts.incremental)
-        .then(|| pseudo_pack_order(&entries, names.len(), preferred));
+    // In a chain layer the order goes on after the objects of the layers
+    // below: positions and first bits are global.
+    let pseudo = opts.bitmap.then(|| {
+        let (mut order, mut btmp) = pseudo_pack_order(&entries, names.len(), preferred);
+        if base_objects > 0 {
+            for p in &mut order {
+                *p += base_objects;
+            }
+            for (first, n) in &mut btmp {
+                if *n > 0 {
+                    *first += base_objects;
+                }
+            }
+        }
+        (order, btmp)
+    });
     let bytes = build_with(kind, version, &names, &entries, pseudo.as_ref());
     let sum =
         ObjectId::from_bytes(kind, &bytes[bytes.len() - kind.byte_len()..]).expect("hash length");
@@ -541,6 +579,15 @@ pub fn write(
             }
         }
         write_file(&layer_path(pack_dir, &sum), &bytes)?;
+        if opts.write_rev
+            && let Some((ridx, _)) = &pseudo
+        {
+            let rev = rev_file(kind, ridx, &sum);
+            write_file(
+                &dir.join(format!("multi-pack-index-{}.rev", sum.to_hex())),
+                &rev,
+            )?;
+        }
         if !opts.no_chain_file {
             let mut text = String::new();
             for l in &base_layers {
@@ -571,6 +618,9 @@ pub fn write(
         }
     }
     clean_stale_files(pack_dir, &sum);
+    if opts.incremental {
+        outcome.base_layers = base_layers.iter().map(MultiPackIndex::checksum).collect();
+    }
     outcome.written = Some(sum);
     Ok(outcome)
 }

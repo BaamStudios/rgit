@@ -125,3 +125,7 @@ pub const IGNORING_CHECKSUM_MISMATCH: &str =
 pub fn packfile_index_unavailable(path: &str) -> String {
     format!("packfile {path} index unavailable")
 }
+
+pub fn could_not_load_reverse_index(hex: &str) -> String {
+    format!("could not load reverse index for MIDX {hex}")
+}

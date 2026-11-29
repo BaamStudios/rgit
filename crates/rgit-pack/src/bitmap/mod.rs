@@ -10,7 +10,14 @@
 //! and one bitmap per selected commit, each possibly XORed with an earlier
 //! one; optionally a name-hash cache and a lookup table.
 //!
-//! [`BitmapIndex`] reads such a file; [`write`] builds one.
+//! Each layer of an incremental MIDX chain may have its own `.bitmap`
+//! (`Documentation/technical/multi-pack-index.adoc`): bit positions are
+//! global, the pseudo-pack orders of the layers one after the other; a
+//! layer's commit bitmaps cover the layers below too, its type bitmaps and
+//! name hashes only its own objects.
+//!
+//! [`BitmapIndex`] reads such a file (or the files of all layers of a
+//! chain together); [`write`] builds one.
 
 pub mod ewah;
 pub mod messages;
@@ -63,6 +70,16 @@ impl std::fmt::Display for BitmapError {
 
 impl std::error::Error for BitmapError {}
 
+/// One MIDX of a bitmap: the only one, or a layer of an incremental chain.
+struct MidxLayer {
+    midx: MultiPackIndex,
+    /// The packs by pack-int-id (`None`: not loaded).
+    packs: Vec<Option<Arc<Pack>>>,
+    /// Number of objects in the layers below (the first global position
+    /// of this layer).
+    base: u32,
+}
+
 /// Where the objects of the bitmap live and in which order.
 enum Order {
     /// One pack; `by_bit[n]` is the index position of the `n`-th object in
@@ -74,24 +91,49 @@ enum Order {
         /// Index position -> bit.
         bit_of: Vec<u32>,
     },
-    /// A MIDX; `by_bit[n]` is the MIDX position of the `n`-th object in
-    /// pseudo-pack order.
+    /// A MIDX or an incremental MIDX chain (layers base first);
+    /// `by_bit[n]` is the global MIDX position (the position within the
+    /// layer plus the objects of the layers below) of the `n`-th object in
+    /// the (concatenated) pseudo-pack order.
     Midx {
-        midx: Box<MultiPackIndex>,
-        /// The packs by pack-int-id (`None`: not loaded).
-        packs: Vec<Option<Arc<Pack>>>,
+        layers: Vec<MidxLayer>,
         by_bit: Vec<u32>,
         bit_of: Vec<u32>,
-        /// Where the order came from: `"midx"` (the `RIDX` chunk) or
-        /// `"rev"` (the `.rev` file).
+        /// Where the order of the newest layer came from: `"midx"` (the
+        /// `RIDX` chunk) or `"rev"` (the `.rev` file).
         source: &'static str,
     },
+}
+
+impl Order {
+    fn num_objects(&self) -> usize {
+        match self {
+            Order::Pack { by_bit, .. } => by_bit.len(),
+            Order::Midx { by_bit, .. } => by_bit.len(),
+        }
+    }
+
+    /// The layer holding global MIDX position `pos`.
+    fn layer(layers: &[MidxLayer], pos: u32) -> &MidxLayer {
+        let i = layers.partition_point(|l| l.base <= pos);
+        &layers[i.saturating_sub(1)]
+    }
+
+    fn id_at_index_pos(&self, pos: u32) -> ObjectId {
+        match self {
+            Order::Pack { pack, .. } => pack.index().id_at(pos),
+            Order::Midx { layers, .. } => {
+                let l = Order::layer(layers, pos);
+                l.midx.id_at(pos - l.base)
+            }
+        }
+    }
 }
 
 /// One commit bitmap entry in the file.
 #[derive(Debug, Clone, Copy)]
 struct Entry {
-    /// Index (or MIDX) position of the commit.
+    /// Index (or global MIDX) position of the commit.
     pos: u32,
     /// Entry this one is XORed with (absolute index into `entries`).
     xor_with: Option<usize>,
@@ -100,25 +142,42 @@ struct Entry {
     ewah: usize,
 }
 
-/// A loaded `.bitmap` file.
-pub struct BitmapIndex {
+/// One `.bitmap` file: of the pack, the MIDX or one layer of a chain.
+struct BitmapFile {
     data: FileData,
     path: PathBuf,
-    kind: HashKind,
     flags: u16,
-    order: Order,
-    types: [Bitmap; 4],
     entries: Vec<Entry>,
-    by_commit: HashMap<ObjectId, usize>,
     resolved: Vec<OnceLock<Result<Arc<Bitmap>, BitmapError>>>,
+    /// Offset of the name-hash cache, which lists the objects of this
+    /// file's pack or layer by their position there.
     hash_cache: Option<usize>,
+    /// First (global) position covered by the hash cache.
+    base: usize,
+    /// Number of objects of the pack or layer.
+    count: usize,
+}
+
+/// A loaded `.bitmap` file, or the files of all layers of an incremental
+/// MIDX chain read together.
+pub struct BitmapIndex {
+    kind: HashKind,
+    order: Order,
+    /// The type bitmaps (of all layers, combined).
+    types: [Bitmap; 4],
+    /// The files, base layer first.
+    files: Vec<BitmapFile>,
+    /// Commit -> (file, entry).
+    by_commit: HashMap<ObjectId, (usize, usize)>,
+    /// Read from the layers of an incremental MIDX chain.
+    chain: bool,
 }
 
 impl std::fmt::Debug for BitmapIndex {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BitmapIndex")
-            .field("path", &self.path)
-            .field("entries", &self.entries.len())
+            .field("path", &self.path())
+            .field("entries", &self.by_commit.len())
             .finish()
     }
 }
@@ -128,12 +187,14 @@ pub fn pack_bitmap_path(idx: &Path) -> PathBuf {
     idx.with_extension("bitmap")
 }
 
-/// Path of the `.bitmap` of the MIDX with `checksum` in `pack_dir`.
+/// Path of the `.bitmap` of the MIDX with `checksum` in `pack_dir` (or of
+/// a chain layer, when `pack_dir` is the chain directory).
 pub fn midx_bitmap_path(pack_dir: &Path, checksum: &ObjectId) -> PathBuf {
     pack_dir.join(format!("multi-pack-index-{}.bitmap", checksum.to_hex()))
 }
 
-/// Path of the `.rev` of the MIDX with `checksum` in `pack_dir`.
+/// Path of the `.rev` of the MIDX with `checksum` in `pack_dir` (or of a
+/// chain layer, when `pack_dir` is the chain directory).
 pub fn midx_rev_path(pack_dir: &Path, checksum: &ObjectId) -> PathBuf {
     pack_dir.join(format!("multi-pack-index-{}.rev", checksum.to_hex()))
 }
@@ -173,6 +234,30 @@ fn read_ewah(data: &[u8], at: usize, end: usize) -> Result<(Bitmap, usize), Stri
         .map(|(bm, used)| (bm, at + used))
 }
 
+/// The pseudo-pack order of `midx` (global positions, in
+/// `base..base + len`): from the `RIDX` chunk unless `read_ridx` is false,
+/// else from the `.rev` file in `dir`.
+fn midx_order(
+    dir: &Path,
+    midx: &MultiPackIndex,
+    base: u32,
+    read_ridx: bool,
+) -> Result<(Vec<u32>, &'static str), BitmapError> {
+    let (rev, source) = match midx.reverse_index().filter(|_| read_ridx) {
+        Some(r) => (r, "midx"),
+        None => match read_midx_rev(&midx_rev_path(dir, &midx.checksum()), midx) {
+            Some(r) => (r, "rev"),
+            None => return Err(BitmapError::one(m::MIDX_NO_REVINDEX)),
+        },
+    };
+    let n = midx.len() as usize;
+    let end = u64::from(base) + n as u64;
+    if rev.len() != n || rev.iter().any(|&p| p < base || u64::from(p) >= end) {
+        return Err(BitmapError::one(m::MIDX_NO_REVINDEX));
+    }
+    Ok((rev, source))
+}
+
 impl BitmapIndex {
     /// Open the bitmap of `pack`. `Ok(None)`: the pack has none.
     pub fn open_pack(pack: Arc<Pack>) -> Result<Option<BitmapIndex>, BitmapError> {
@@ -199,7 +284,7 @@ impl BitmapIndex {
             by_bit,
             bit_of,
         };
-        BitmapIndex::parse(data, path, kind, order).map(Some)
+        BitmapIndex::parse(vec![(data, path)], kind, order).map(Some)
     }
 
     /// Open the bitmap of the MIDX `midx` of `pack_dir`; `packs` are the
@@ -212,52 +297,124 @@ impl BitmapIndex {
         packs: &[Arc<Pack>],
         read_ridx: bool,
     ) -> Result<Option<BitmapIndex>, BitmapError> {
-        let sum = midx.checksum();
-        let path = midx_bitmap_path(pack_dir, &sum);
-        let Ok(data) = FileData::open(&path) else {
+        BitmapIndex::open_midx_layers(pack_dir, pack_dir, vec![midx], packs, read_ridx)
+    }
+
+    /// Open the bitmaps of the layers of an incremental MIDX chain
+    /// (`layers` base first) together. Their `.bitmap` (and `.rev`) files
+    /// are in `dir` (`multi-pack-index.d`), the packs in `pack_dir`. Bit
+    /// positions are global: the pseudo-pack orders of the layers one
+    /// after the other (`Documentation/technical/multi-pack-index.adoc`).
+    /// `Ok(None)`: the newest layer has no bitmap. Every layer below must
+    /// have one.
+    pub fn open_midx_layers(
+        pack_dir: &Path,
+        dir: &Path,
+        layers: Vec<MultiPackIndex>,
+        packs: &[Arc<Pack>],
+        read_ridx: bool,
+    ) -> Result<Option<BitmapIndex>, BitmapError> {
+        let Some(tip) = layers.last() else {
             return Ok(None);
         };
-        let (rev, source) = match midx.reverse_index().filter(|_| read_ridx) {
-            Some(r) => (r, "midx"),
-            None => match read_midx_rev(&midx_rev_path(pack_dir, &sum), &midx) {
-                Some(r) => (r, "rev"),
-                None => return Err(BitmapError::one(m::MIDX_NO_REVINDEX)),
-            },
-        };
-        let n = midx.len() as usize;
-        if rev.len() != n || rev.iter().any(|&p| p as usize >= n) {
-            return Err(BitmapError::one(m::MIDX_NO_REVINDEX));
+        if !midx_bitmap_path(dir, &tip.checksum()).exists() {
+            return Ok(None);
         }
-        let mut bit_of = vec![0u32; n];
-        for (b, &p) in rev.iter().enumerate() {
+        let mut files = Vec::with_capacity(layers.len());
+        for l in &layers {
+            let path = midx_bitmap_path(dir, &l.checksum());
+            let Ok(data) = FileData::open(&path) else {
+                return Err(BitmapError::one(m::NO_BASE_BITMAP));
+            };
+            files.push((data, path));
+        }
+        let mut by_bit: Vec<u32> = Vec::new();
+        let mut source = "midx";
+        let mut opened = Vec::with_capacity(layers.len());
+        let mut base = 0u32;
+        for midx in layers {
+            let (rev, src) = midx_order(dir, &midx, base, read_ridx)?;
+            by_bit.extend_from_slice(&rev);
+            source = src;
+            let pack_list: Vec<Option<Arc<Pack>>> = midx
+                .pack_names()
+                .iter()
+                .map(|name| {
+                    let idx = pack_dir.join(name);
+                    packs.iter().find(|p| p.index().path() == idx).cloned()
+                })
+                .collect();
+            let len = midx.len();
+            opened.push(MidxLayer {
+                midx,
+                packs: pack_list,
+                base,
+            });
+            base = base
+                .checked_add(len)
+                .ok_or_else(|| BitmapError::one(m::MIDX_NO_REVINDEX))?;
+        }
+        let mut bit_of = vec![0u32; by_bit.len()];
+        for (b, &p) in by_bit.iter().enumerate() {
             bit_of[p as usize] = b as u32;
         }
-        let pack_list: Vec<Option<Arc<Pack>>> = midx
-            .pack_names()
-            .iter()
-            .map(|name| {
-                let idx = pack_dir.join(name);
-                packs.iter().find(|p| p.index().path() == idx).cloned()
-            })
-            .collect();
-        let kind = midx.hash_kind();
+        let kind = tip_kind(&opened);
         let order = Order::Midx {
-            midx: Box::new(midx),
-            packs: pack_list,
-            by_bit: rev,
+            layers: opened,
+            by_bit,
             bit_of,
             source,
         };
-        BitmapIndex::parse(data, path, kind, order).map(Some)
+        let mut index = BitmapIndex::parse(files, kind, order)?;
+        index.chain = dir != pack_dir;
+        Ok(Some(index))
     }
 
+    /// Read `files` (one per pack, MIDX or chain layer, base first).
     fn parse(
-        data: FileData,
-        path: PathBuf,
+        files: Vec<(FileData, PathBuf)>,
         kind: HashKind,
         order: Order,
     ) -> Result<BitmapIndex, BitmapError> {
-        let h = kind.byte_len();
+        let mut index = BitmapIndex {
+            kind,
+            order,
+            types: Default::default(),
+            files: Vec::with_capacity(files.len()),
+            by_commit: HashMap::new(),
+            chain: false,
+        };
+        let ranges: Vec<(usize, usize)> = match &index.order {
+            Order::Pack { by_bit, .. } => vec![(0, by_bit.len())],
+            Order::Midx { layers, .. } => layers
+                .iter()
+                .map(|l| (l.base as usize, l.midx.len() as usize))
+                .collect(),
+        };
+        for (i, ((data, path), (base, count))) in files.into_iter().zip(ranges).enumerate() {
+            let (file, types, commits) = index.parse_file(data, path, base, count)?;
+            for (t, add) in index.types.iter_mut().zip(types.iter()) {
+                t.or(add);
+            }
+            for (id, e) in commits {
+                index.by_commit.insert(id, (i, e));
+            }
+            index.files.push(file);
+        }
+        Ok(index)
+    }
+
+    /// Read one file covering the `count` objects from global position
+    /// `base`; its commit bitmaps may refer to the objects below too.
+    #[allow(clippy::type_complexity)]
+    fn parse_file(
+        &self,
+        data: FileData,
+        path: PathBuf,
+        base: usize,
+        count: usize,
+    ) -> Result<(BitmapFile, [Bitmap; 4], Vec<(ObjectId, usize)>), BitmapError> {
+        let h = self.kind.byte_len();
         let b = data.as_slice();
         let header = 12 + h;
         if b.len() < header + h {
@@ -275,14 +432,11 @@ impl BitmapIndex {
             return Err(BitmapError::one(m::NO_FULL_DAG));
         }
         let nentries = be32(b, 8) as usize;
-        let num_objects = match &order {
-            Order::Pack { by_bit, .. } => by_bit.len(),
-            Order::Midx { by_bit, .. } => by_bit.len(),
-        };
+        let num_objects = base + count;
         let mut end = b.len() - h;
         let mut hash_cache = None;
         if flags & FLAG_HASH_CACHE != 0 {
-            let need = num_objects * 4;
+            let need = count * 4;
             if end < header + need {
                 return Err(BitmapError::one(m::SHORT_HASH_CACHE));
             }
@@ -306,17 +460,15 @@ impl BitmapIndex {
             *t = bm;
             at = next;
         }
-        let mut index = BitmapIndex {
-            data: FileData::Owned(Vec::new()),
-            path,
-            kind,
-            flags,
-            order,
-            types,
-            entries: Vec::with_capacity(nentries),
-            by_commit: HashMap::with_capacity(nentries),
-            resolved: Vec::new(),
-            hash_cache,
+        let mut entries: Vec<Entry> = Vec::with_capacity(nentries);
+        let mut commits: Vec<(ObjectId, usize)> = Vec::with_capacity(nentries);
+        let mut seen: HashMap<ObjectId, usize> = HashMap::with_capacity(nentries);
+        let mut add = |id: ObjectId, i: usize| -> Result<(), BitmapError> {
+            if seen.insert(id, i).is_some() {
+                return Err(BitmapError::one(m::duplicate_entry(&id.to_hex())));
+            }
+            commits.push((id, i));
+            Ok(())
         };
         match table {
             None => {
@@ -336,11 +488,8 @@ impl BitmapIndex {
                     if xor > MAX_XOR_OFFSET || xor > i {
                         return Err(BitmapError::one(m::CORRUPTED_PACK_INDEX));
                     }
-                    let id = index.id_at_index_pos(pos);
-                    if index.by_commit.insert(id, i).is_some() {
-                        return Err(BitmapError::one(m::duplicate_entry(&id.to_hex())));
-                    }
-                    index.entries.push(Entry {
+                    add(self.order.id_at_index_pos(pos), i)?;
+                    entries.push(Entry {
                         pos,
                         xor_with: (xor > 0).then(|| i - xor),
                         flags: fl,
@@ -363,11 +512,8 @@ impl BitmapIndex {
                     if xor_row != u32::MAX && xor_row as usize >= nentries {
                         return Err(BitmapError::one(m::LOOKUP_OUT_OF_INDEX));
                     }
-                    let id = index.id_at_index_pos(pos);
-                    if index.by_commit.insert(id, i).is_some() {
-                        return Err(BitmapError::one(m::duplicate_entry(&id.to_hex())));
-                    }
-                    index.entries.push(Entry {
+                    add(self.order.id_at_index_pos(pos), i)?;
+                    entries.push(Entry {
                         pos,
                         xor_with: (xor_row != u32::MAX).then_some(xor_row as usize),
                         flags: b[off + 5],
@@ -378,7 +524,7 @@ impl BitmapIndex {
                 for i in 0..nentries {
                     let mut cur = i;
                     let mut steps = 0;
-                    while let Some(x) = index.entries[cur].xor_with {
+                    while let Some(x) = entries[cur].xor_with {
                         cur = x;
                         steps += 1;
                         if steps > nentries {
@@ -388,14 +534,27 @@ impl BitmapIndex {
                 }
             }
         }
-        index.resolved = (0..index.entries.len()).map(|_| OnceLock::new()).collect();
-        index.data = data;
-        Ok(index)
+        let resolved = (0..entries.len()).map(|_| OnceLock::new()).collect();
+        let file = BitmapFile {
+            data,
+            path,
+            flags,
+            entries,
+            resolved,
+            hash_cache,
+            base,
+            count,
+        };
+        Ok((file, types, commits))
     }
 
-    /// The file.
+    fn tip(&self) -> &BitmapFile {
+        self.files.last().expect("at least one bitmap file")
+    }
+
+    /// The file (of the newest layer, for a MIDX chain).
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.tip().path
     }
 
     /// Hash algorithm.
@@ -403,9 +562,9 @@ impl BitmapIndex {
         self.kind
     }
 
-    /// The header flags.
+    /// The header flags (of the newest layer, for a MIDX chain).
     pub fn flags(&self) -> u16 {
-        self.flags
+        self.tip().flags
     }
 
     /// Whether this is a MIDX bitmap.
@@ -415,25 +574,16 @@ impl BitmapIndex {
 
     /// Number of objects (bits).
     pub fn num_objects(&self) -> usize {
-        match &self.order {
-            Order::Pack { by_bit, .. } => by_bit.len(),
-            Order::Midx { by_bit, .. } => by_bit.len(),
-        }
+        self.order.num_objects()
     }
 
     fn id_at_index_pos(&self, pos: u32) -> ObjectId {
-        match &self.order {
-            Order::Pack { pack, .. } => pack.index().id_at(pos),
-            Order::Midx { midx, .. } => midx.id_at(pos),
-        }
+        self.order.id_at_index_pos(pos)
     }
 
     /// Id of the object at bit `bit` (`bit < num_objects()`).
     pub fn id_at(&self, bit: usize) -> ObjectId {
-        match &self.order {
-            Order::Pack { pack, by_bit, .. } => pack.index().id_at(by_bit[bit].1),
-            Order::Midx { midx, by_bit, .. } => midx.id_at(by_bit[bit]),
-        }
+        self.id_at_index_pos(self.index_pos(bit))
     }
 
     /// Bit of `id`, if the pack (MIDX) has it.
@@ -442,13 +592,15 @@ impl BitmapIndex {
             Order::Pack { pack, bit_of, .. } => {
                 pack.index().lookup(id).map(|p| bit_of[p as usize] as usize)
             }
-            Order::Midx { midx, bit_of, .. } => {
-                midx.lookup(id).map(|p| bit_of[p as usize] as usize)
-            }
+            Order::Midx { layers, bit_of, .. } => layers.iter().find_map(|l| {
+                l.midx
+                    .lookup(id)
+                    .map(|p| bit_of[(l.base + p) as usize] as usize)
+            }),
         }
     }
 
-    /// Index (or MIDX) position of the object at `bit`.
+    /// Index (or global MIDX) position of the object at `bit`.
     pub fn index_pos(&self, bit: usize) -> u32 {
         match &self.order {
             Order::Pack { by_bit, .. } => by_bit[bit].1,
@@ -473,14 +625,21 @@ impl BitmapIndex {
         .find(|k| self.types[type_slot(*k)].get(bit))
     }
 
-    /// The commits that have a bitmap, in file order.
+    /// The commits that have a bitmap, in file order (base layer first).
     pub fn commits(&self) -> impl Iterator<Item = ObjectId> + '_ {
-        self.entries.iter().map(|e| self.id_at_index_pos(e.pos))
+        self.files
+            .iter()
+            .flat_map(|f| f.entries.iter().map(|e| self.id_at_index_pos(e.pos)))
     }
 
-    /// Number of commit bitmaps.
+    /// Number of commit bitmaps (of all layers).
     pub fn num_entries(&self) -> usize {
-        self.entries.len()
+        self.files.iter().map(|f| f.entries.len()).sum()
+    }
+
+    /// Number of commit bitmaps of the newest layer.
+    pub fn num_tip_entries(&self) -> usize {
+        self.tip().entries.len()
     }
 
     /// Whether `commit` has a bitmap.
@@ -490,78 +649,54 @@ impl BitmapIndex {
 
     /// The flags byte of the entry of `commit`.
     pub fn entry_flags(&self, commit: &ObjectId) -> Option<u8> {
-        self.by_commit.get(commit).map(|&i| self.entries[i].flags)
+        self.by_commit
+            .get(commit)
+            .map(|&(f, i)| self.files[f].entries[i].flags)
+    }
+
+    /// The MIDX (layer) whose bitmap holds the entry of `commit`.
+    pub fn commit_midx(&self, commit: &ObjectId) -> Option<&MultiPackIndex> {
+        let &(f, _) = self.by_commit.get(commit)?;
+        match &self.order {
+            Order::Midx { layers, .. } => layers.get(f).map(|l| &l.midx),
+            Order::Pack { .. } => None,
+        }
     }
 
     /// The bitmap of the objects reachable from `commit`, if it has one.
     pub fn commit_bitmap(&self, commit: &ObjectId) -> Result<Option<Arc<Bitmap>>, BitmapError> {
         match self.by_commit.get(commit) {
             None => Ok(None),
-            Some(&i) => self.entry_bitmap(i).map(Some),
+            Some(&(f, i)) => self.files[f].entry_bitmap(self.kind, i).map(Some),
         }
-    }
-
-    fn entry_bitmap(&self, i: usize) -> Result<Arc<Bitmap>, BitmapError> {
-        if let Some(r) = self.resolved[i].get() {
-            return r.clone();
-        }
-        // Resolve the XOR chain from its base up, iteratively.
-        let mut chain = vec![i];
-        let mut cur = i;
-        while let Some(x) = self.entries[cur].xor_with {
-            if self.resolved[x].get().is_some() {
-                break;
-            }
-            chain.push(x);
-            cur = x;
-        }
-        for &e in chain.iter().rev() {
-            if self.resolved[e].get().is_some() {
-                continue;
-            }
-            let r = self.decode_entry(e);
-            let _ = self.resolved[e].set(r);
-        }
-        self.resolved[i].get().expect("resolved").clone()
-    }
-
-    fn decode_entry(&self, e: usize) -> Result<Arc<Bitmap>, BitmapError> {
-        let b = self.data.as_slice();
-        let (mut bm, _) = read_ewah(b, self.entries[e].ewah, b.len() - self.kind.byte_len())
-            .map_err(BitmapError::one)?;
-        if let Some(x) = self.entries[e].xor_with {
-            let base = self.resolved[x].get().expect("base resolved").clone()?;
-            bm.xor(&base);
-        }
-        Ok(Arc::new(bm))
     }
 
     /// The name hash of the object at `bit` from the hash cache.
     pub fn name_hash(&self, bit: usize) -> Option<u32> {
-        let at = self.hash_cache?;
         let pos = self.index_pos(bit) as usize;
-        Some(be32(self.data.as_slice(), at + 4 * pos))
+        let f = self
+            .files
+            .iter()
+            .find(|f| pos >= f.base && pos < f.base + f.count)?;
+        let at = f.hash_cache?;
+        Some(be32(f.data.as_slice(), at + 4 * (pos - f.base)))
     }
 
-    /// Whether the file has a name-hash cache.
+    /// Whether the file has a name-hash cache (every layer, for a chain).
     pub fn has_hash_cache(&self) -> bool {
-        self.hash_cache.is_some()
+        self.files.iter().all(|f| f.hash_cache.is_some())
     }
 
     /// The pack holding the object at `bit` and its offset there.
     pub fn location(&self, bit: usize) -> Option<(Arc<Pack>, u64)> {
         match &self.order {
             Order::Pack { pack, by_bit, .. } => Some((pack.clone(), by_bit[bit].0)),
-            Order::Midx {
-                midx,
-                packs,
-                by_bit,
-                ..
-            } => {
+            Order::Midx { layers, by_bit, .. } => {
                 let pos = by_bit[bit];
-                let p = midx.pack_id(pos).ok()?;
-                let off = midx.offset(pos).ok()?;
-                Some((packs.get(p as usize)?.clone()?, off))
+                let l = Order::layer(layers, pos);
+                let p = l.midx.pack_id(pos - l.base).ok()?;
+                let off = l.midx.offset(pos - l.base).ok()?;
+                Some((l.packs.get(p as usize)?.clone()?, off))
             }
         }
     }
@@ -601,12 +736,58 @@ impl BitmapIndex {
         }
     }
 
-    /// The MIDX of a multi-pack bitmap.
+    /// The MIDX of a multi-pack bitmap (the newest layer of a chain).
     pub fn midx(&self) -> Option<&MultiPackIndex> {
         match &self.order {
-            Order::Midx { midx, .. } => Some(midx),
+            Order::Midx { layers, .. } => layers.last().map(|l| &l.midx),
             Order::Pack { .. } => None,
         }
+    }
+
+    /// Whether this is the bitmap of an incremental MIDX chain.
+    pub fn is_chain(&self) -> bool {
+        self.chain
+    }
+}
+
+fn tip_kind(layers: &[MidxLayer]) -> HashKind {
+    layers.last().map_or(HashKind::Sha1, |l| l.midx.hash_kind())
+}
+
+impl BitmapFile {
+    fn entry_bitmap(&self, kind: HashKind, i: usize) -> Result<Arc<Bitmap>, BitmapError> {
+        if let Some(r) = self.resolved[i].get() {
+            return r.clone();
+        }
+        // Resolve the XOR chain from its base up, iteratively.
+        let mut chain = vec![i];
+        let mut cur = i;
+        while let Some(x) = self.entries[cur].xor_with {
+            if self.resolved[x].get().is_some() {
+                break;
+            }
+            chain.push(x);
+            cur = x;
+        }
+        for &e in chain.iter().rev() {
+            if self.resolved[e].get().is_some() {
+                continue;
+            }
+            let r = self.decode_entry(kind, e);
+            let _ = self.resolved[e].set(r);
+        }
+        self.resolved[i].get().expect("resolved").clone()
+    }
+
+    fn decode_entry(&self, kind: HashKind, e: usize) -> Result<Arc<Bitmap>, BitmapError> {
+        let b = self.data.as_slice();
+        let (mut bm, _) = read_ewah(b, self.entries[e].ewah, b.len() - kind.byte_len())
+            .map_err(BitmapError::one)?;
+        if let Some(x) = self.entries[e].xor_with {
+            let base = self.resolved[x].get().expect("base resolved").clone()?;
+            bm.xor(&base);
+        }
+        Ok(Arc::new(bm))
     }
 }
 
