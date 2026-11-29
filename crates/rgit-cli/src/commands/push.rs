@@ -38,7 +38,7 @@ use rgit_odb::ObjectDatabase;
 use rgit_protocol::push::{Command, Request};
 use rgit_remote::{BranchConfig, Direction, PushDefault, Refspec, RefspecSet, Remote, Remotes};
 use rgit_protocol::push::{AdvertisedRef, Advertisement};
-use rgit_transport::helper::{Helper, HelperContext, OptionReply, Target};
+use rgit_transport::helper::{Helper, HelperContext, HelperSpec, OptionReply, Target};
 use rgit_transport::{ConnectOptions, IpVersion, Service, Settings};
 
 use crate::messages::push as msg;
@@ -675,6 +675,7 @@ fn follow_tags(
             force: false,
             status: Status::None,
             forced_update: false,
+            lease_forced: false,
             remote_msg: None,
         });
     }
@@ -941,7 +942,7 @@ impl Push<'_> {
                         Some(_) => r.src.clone().unwrap_or_default(),
                         None => String::new(),
                     };
-                    (r.force, src, r.dst.clone())
+                    (r.force && !r.lease_forced, src, r.dst.clone())
                 })
                 .collect();
             h.push(&commands)
@@ -1126,13 +1127,39 @@ impl Push<'_> {
                 .flatten()
                 .unwrap_or(false),
         );
-        let mut session = match (&mut helper, &mut transport) {
+        let mut connected = None;
+        if helper.is_none() {
+            if let Some(t) = transport.as_mut() {
+                match t.connect(&opts) {
+                    Ok(c) => connected = Some(c),
+                    Err(e) => {
+                        if t.take_dumb().is_none() {
+                            return Err(fatal(e));
+                        }
+                        // A dumb server: the push goes through WebDAV, by
+                        // `remote-http` as with git.
+                        let spec = HelperSpec {
+                            name: url
+                                .split("://")
+                                .next()
+                                .unwrap_or("http")
+                                .to_ascii_lowercase(),
+                            remote: helper_ctx.remote.clone().unwrap_or_else(|| url.to_string()),
+                            url: url.to_string(),
+                        };
+                        helper = Some(
+                            Helper::start(spec, &helper_ctx, &settings.base_env).map_err(fatal)?,
+                        );
+                    }
+                }
+            }
+        }
+        let mut session = match (&mut helper, connected) {
             (Some(h), _) => send::Session {
                 conn: Box::new(NoConnection),
                 adv: self.helper_advertisement(h)?,
             },
-            (None, Some(t)) => {
-                let conn = t.connect(&opts).map_err(fatal)?;
+            (None, Some(conn)) => {
                 send::start(conn, hash).map_err(|e| Die::Fatal(send::advertisement_error(&e)))?
             }
             (None, None) => return Err(Die::Fatal(msg::transport_not_supported(url))),
@@ -1534,6 +1561,9 @@ impl Push<'_> {
                     }
                 }
             }
+            // A remote helper does not see the lease (git sends it as
+            // `option cas`, which the HTTP helper does not take).
+            r.lease_forced = !r.force;
             r.force = true;
         }
     }

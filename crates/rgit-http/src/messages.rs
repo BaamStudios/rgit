@@ -32,7 +32,9 @@ pub fn not_valid(refs_url: &str) -> String {
     format!("{refs_url} not valid: is this a git repository?")
 }
 
-/// rgit's own message: dumb HTTP is not implemented (issue #186).
+/// rgit's own message for a discovery that found a dumb server: the
+/// caller of [`crate::SmartHttp::discover`] goes on with
+/// [`crate::DumbHttp`] when it can (issue #820), else it is the error.
 pub fn dumb_not_supported(url: &str) -> String {
     format!("{url} is served by a dumb HTTP server, which rgit does not support")
 }

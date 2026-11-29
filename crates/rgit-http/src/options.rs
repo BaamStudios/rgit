@@ -841,7 +841,12 @@ pub fn accept_language(env: &dyn Environment) -> Option<String> {
     let langs: Vec<String> = raw
         .split(':')
         .filter_map(|l| {
-            let l = l.split(['.', '@']).next().unwrap_or("");
+            // The name up to its first character that cannot be in a
+            // language tag (`.UTF-8`, `@euro`, `!!`, a space).
+            let end = l
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                .unwrap_or(l.len());
+            let l = &l[..end];
             if l.is_empty() || l == "C" || l == "POSIX" {
                 None
             } else {
@@ -853,7 +858,8 @@ pub fn accept_language(env: &dyn Environment) -> Option<String> {
         return None;
     }
     let total = langs.len() + 1;
-    let decimals = total.to_string().len() as u32;
+    // As many decimals as the number of q-values needs (9 fit in one).
+    let decimals = (total - 1).to_string().len() as u32;
     let scale = 10u32.pow(decimals);
     let mut out = String::new();
     for (i, l) in langs

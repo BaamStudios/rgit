@@ -39,6 +39,7 @@
 pub mod bundle;
 pub mod bundle_uri;
 pub mod display;
+pub mod dumb;
 mod error;
 mod fetch;
 pub mod graph;

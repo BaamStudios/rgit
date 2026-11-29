@@ -127,6 +127,14 @@ pub trait Transport {
     /// Open a connection to `options.service` and return it once the
     /// server's initial response can be read.
     fn connect(&mut self, options: &ConnectOptions) -> Result<Box<dyn Connection>>;
+
+    /// After [`Transport::connect`] failed because the server only speaks
+    /// the dumb HTTP protocol: the session that found out (with its
+    /// credentials and the `info/refs` it read), for the caller to walk
+    /// the repository file by file. `None` for every other transport.
+    fn take_dumb(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
 }
 
 /// The write half of [`Connection::split`].

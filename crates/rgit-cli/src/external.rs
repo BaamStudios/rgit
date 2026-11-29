@@ -64,11 +64,22 @@ pub fn find(ctx: &Context, name: &str) -> Option<PathBuf> {
 
 /// Run the external command `argv[0]`; `None` if there is no such program.
 pub fn run(ctx: &Context, argv: &[String]) -> Option<CmdResult> {
+    run_program(ctx, argv, find(ctx, &argv[0]))
+}
+
+/// Run the built-in `argv[0]` as the dashed program `git-<name>` (this
+/// program again, with that `argv[0]`), as git runs its separate
+/// programs.
+pub fn run_self(ctx: &Context, argv: &[String]) -> Option<CmdResult> {
+    run_program(ctx, argv, std::env::current_exe().ok())
+}
+
+fn run_program(ctx: &Context, argv: &[String], prog: Option<PathBuf>) -> Option<CmdResult> {
     let mut dashed: Vec<String> = argv.to_vec();
     dashed[0] = format!("git-{}", argv[0]);
     rgit_trace::trace_exec(&dashed);
     rgit_trace::trace_run_command(&[], &dashed);
-    let Some(prog) = find(ctx, &argv[0]) else {
+    let Some(prog) = prog else {
         // git still tries to start it: trace2 sees a child that could not
         // be started.
         let info = rgit_trace::trace2::ChildInfo {

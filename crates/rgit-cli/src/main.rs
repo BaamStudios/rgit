@@ -314,10 +314,20 @@ fn start_pager(ctx: &Context, cmd: &str) -> Result<(), Die> {
     pager::setup(ctx, cmd, false)
 }
 
+/// Built-ins that git ships as separate programs (`git-http-fetch`, the
+/// HTTP remote helpers): `git <cmd>` runs `git-<cmd>` as a child.
+const DASHED_ONLY: &[&str] = &["http-fetch", "http-push", "remote-http", "remote-https"];
+
 /// Run `argv` as a built-in or external command; `None` if it is neither.
 fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
     let name = &argv[0];
     let builtin = commands::find(name);
+    // Programs of their own in git (not built into `git`): `git <cmd>`
+    // runs them as a dashed child, which trace2 shows.
+    if builtin.is_some() && !ctx.dashed && DASHED_ONLY.contains(&name.as_str()) {
+        telemetry::cmd_name(ctx, "_run_dashed_", false);
+        return external::run_self(ctx, argv);
+    }
     if builtin.is_none() && external::find(ctx, name).is_none() {
         // Still trace the attempt, as git does.
         telemetry::cmd_name(ctx, "_run_dashed_", false);
@@ -325,6 +335,8 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
     }
     ctx.command.clone_from(name);
     match builtin {
+        // The HTTP helpers are one program in git, `remote-curl`.
+        Some(_) if name.starts_with("remote-http") => telemetry::cmd_name(ctx, "remote-curl", true),
         Some(_) => telemetry::cmd_name(ctx, name, true),
         None => telemetry::cmd_name(ctx, "_run_dashed_", false),
     }
@@ -463,6 +475,7 @@ fn run(args: Vec<String>) -> CmdResult {
         }
         let mut argv = vec![cmd.to_string()];
         argv.extend(args.into_iter().skip(1));
+        ctx.dashed = true;
         return dispatch(&mut ctx, argv);
     }
     let parsed = global::parse(&mut ctx, &args[1.min(args.len())..]);
