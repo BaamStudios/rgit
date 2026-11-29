@@ -99,7 +99,8 @@ pub struct Options {
     /// Called whenever the client or `pack-objects` sent something
     /// (`--timeout`: the caller restarts its timer).
     pub on_activity: Option<Activity>,
-    /// Overrides `uploadpack.allowSidebandAll` (`GIT_TEST_SIDEBAND_ALL`).
+    /// `GIT_TEST_SIDEBAND_ALL`: `Some(true)` allows `sideband-all` whatever
+    /// `uploadpack.allowSidebandAll` says.
     pub sideband_all: Option<bool>,
     /// The namespace whose references are served (`GIT_NAMESPACE`,
     /// gitnamespaces(7)).
@@ -177,6 +178,9 @@ pub(crate) struct Settings {
     pub pack_objects_hook: Option<String>,
     /// The `promisor-remote` capability (`promisor.advertise`).
     pub promisor_remotes: Option<String>,
+    /// `uploadpack.blobPackfileUri` is set: `fetch` offers
+    /// `packfile-uris`.
+    pub blob_packfile_uris: bool,
 }
 
 /// `lsrefs.unborn`.
@@ -233,10 +237,10 @@ impl Settings {
             allow_reachable: allow_any || flag("uploadpack.allowreachablesha1inwant")?,
             allow_any,
             allow_ref_in_want: flag("uploadpack.allowrefinwant")?,
-            allow_sideband_all: match opts.sideband_all {
-                Some(v) => v,
-                None => flag("uploadpack.allowsidebandall")?,
-            },
+            // The variable can only turn it on (an empty one, as the
+            // test web server passes it, does not turn it off).
+            allow_sideband_all: opts.sideband_all == Some(true)
+                || flag("uploadpack.allowsidebandall")?,
             advertise_sid: flag("transfer.advertisesid")?,
             advertise_object_info: flag("transfer.advertiseobjectinfo")?,
             advertise_bundle_uris: flag("uploadpack.advertisebundleuris")?,
@@ -244,6 +248,7 @@ impl Settings {
             keep_alive,
             pack_objects_hook,
             promisor_remotes: promisor::advertisement(config),
+            blob_packfile_uris: config.get("uploadpack.blobpackfileuri").is_some(),
         })
     }
 }
@@ -253,7 +258,6 @@ impl Settings {
 /// `uploadpackfilter.<filter>.allow` are booleans,
 /// `uploadpackfilter.tree.maxDepth` an unsigned number.
 fn check_filter_config(config: &ConfigSet) -> Result<()> {
-    use messages as msg;
     for e in config.entries() {
         let Some(rest) = e.name.strip_prefix(b"uploadpackfilter.") else {
             continue;
@@ -262,27 +266,40 @@ fn check_filter_config(config: &ConfigSet) -> Result<()> {
             e.bool().map_err(|err| Error::fatal(err.to_string()))?;
         } else if rest == b"tree.maxdepth" {
             if e.value.is_none() {
-                let name = String::from_utf8_lossy(&e.name);
-                eprintln!("error: {}", msg::missing_config_value(&name));
-                let fatal = match &e.source.origin {
-                    rgit_config::Origin::File(p) => {
-                        let cwd = std::env::current_dir().ok();
-                        let shown = cwd
-                            .as_deref()
-                            .and_then(|c| p.strip_prefix(c).ok())
-                            .unwrap_or(p);
-                        msg::bad_config_variable(&name, &shown.display().to_string(), e.line)
-                    }
-                    rgit_config::Origin::CommandLine => {
-                        msg::unable_to_parse_config(&name, "command-line config")
-                    }
-                    other => msg::unable_to_parse_config(&name, &other.describe()),
-                };
-                return Err(Error::fatal(fatal));
+                return Err(missing_value(e));
             }
             e.int(rgit_config::IntWidth::U64)
                 .map_err(|err| Error::fatal(err.to_string()))?;
         }
     }
+    // `uploadpack.blobPackfileUri` is a string.
+    if let Some(e) = config
+        .get_all("uploadpack.blobpackfileuri")
+        .find(|e| e.value.is_none())
+    {
+        return Err(missing_value(e));
+    }
     Ok(())
+}
+
+/// A variable that needs a value has none: reported as git does.
+fn missing_value(e: &rgit_config::Entry) -> Error {
+    use messages as msg;
+    let name = String::from_utf8_lossy(&e.name);
+    eprintln!("error: {}", msg::missing_config_value(&name));
+    let fatal = match &e.source.origin {
+        rgit_config::Origin::File(p) => {
+            let cwd = std::env::current_dir().ok();
+            let shown = cwd
+                .as_deref()
+                .and_then(|c| p.strip_prefix(c).ok())
+                .unwrap_or(p);
+            msg::bad_config_variable(&name, &shown.display().to_string(), e.line)
+        }
+        rgit_config::Origin::CommandLine => {
+            msg::unable_to_parse_config(&name, "command-line config")
+        }
+        other => msg::unable_to_parse_config(&name, &other.describe()),
+    };
+    Error::fatal(fatal)
 }

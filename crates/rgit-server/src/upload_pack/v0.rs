@@ -324,6 +324,7 @@ fn request<R: Read, W: Write>(s: &mut Session<'_, R, W>, tips: &Tips) -> Result<
         filter: req.filter.as_ref().map(ObjectFilter::to_spec),
         allow_promisor: false,
         band: req.band,
+        uri_protocols: Vec::new(),
     };
     pack::send(s, &pack)?;
     if req.band.is_some() {
