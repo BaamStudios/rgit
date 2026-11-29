@@ -296,7 +296,9 @@ fn missing_value(e: &rgit_config::Entry) -> Error {
                 .unwrap_or(p);
             msg::bad_config_variable(&name, &shown.display().to_string(), e.line)
         }
-        rgit_config::Origin::CommandLine => msg::unable_to_parse_config(&name, "command-line config"),
+        rgit_config::Origin::CommandLine => {
+            msg::unable_to_parse_config(&name, "command-line config")
+        }
         other => msg::unable_to_parse_config(&name, &other.describe()),
     };
     Error::fatal(fatal)

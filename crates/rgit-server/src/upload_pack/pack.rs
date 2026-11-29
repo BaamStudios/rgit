@@ -333,10 +333,7 @@ fn split_uris(head: &[u8]) -> Option<(Vec<String>, usize)> {
 
 /// The `packfile-uris` section (when there are URIs) and the header of
 /// the `packfile` section.
-fn send_uri_sections<W: Write>(
-    out: &mut super::serve::Output<W>,
-    lines: &[String],
-) -> Result<()> {
+fn send_uri_sections<W: Write>(out: &mut super::serve::Output<W>, lines: &[String]) -> Result<()> {
     if !lines.is_empty() {
         out.line("packfile-uris")?;
         for l in lines {

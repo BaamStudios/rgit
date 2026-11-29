@@ -197,16 +197,13 @@ impl Islands {
             return false;
         };
         let set = &self.sets[self.set_of(id) as usize];
-        set.get(core / 64).is_some_and(|w| w & (1 << (core % 64)) != 0)
+        set.get(core / 64)
+            .is_some_and(|w| w & (1 << (core % 64)) != 0)
     }
 }
 
 /// The committer time of a commit (the visiting order), else 0.
-fn commit_time<S: ObjectSource + ?Sized>(
-    source: &S,
-    hash: HashKind,
-    id: &ObjectId,
-) -> i64 {
+fn commit_time<S: ObjectSource + ?Sized>(source: &S, hash: HashKind, id: &ObjectId) -> i64 {
     match source.read(id) {
         Ok(Some(o)) => Commit::parse(hash, &o.data).ok().map_or(0, |c| {
             c.committer()

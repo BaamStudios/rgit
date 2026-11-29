@@ -566,7 +566,10 @@ pub fn fetch(
         // Refs asked for by name take the value the server sent with the
         // pack (it may have moved since the refs were listed).
         for (oid, name) in &p.wanted_refs {
-            for e in entries.iter_mut().filter(|e| e.remote.as_slice() == name.as_slice()) {
+            for e in entries
+                .iter_mut()
+                .filter(|e| e.remote.as_slice() == name.as_slice())
+            {
                 e.oid = *oid;
             }
         }

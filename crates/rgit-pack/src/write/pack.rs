@@ -12,8 +12,8 @@ use rgit_hash::{HashKind, ObjectId};
 use rgit_progress::Progress;
 
 use super::entry::{TYPE_OFS_DELTA, TYPE_REF_DELTA, push_base_distance, push_entry_header};
-use super::output::PackStream;
 use super::island::Islands;
+use super::output::PackStream;
 use super::search::{Candidate, SearchOptions, search};
 use super::{ListedObject, ObjectSource, PathGroups, WriteError, messages};
 use crate::data::EntryKind;

@@ -164,9 +164,8 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
     // are the only bases the newest objects can have.
     // With islands, objects of more islands come first: they may be
     // bases for the objects of fewer islands, not the other way round.
-    let weight = |c: &Candidate| {
-        std::cmp::Reverse(opts.islands.as_ref().map_or(0, |i| i.weight(c.island)))
-    };
+    let weight =
+        |c: &Candidate| std::cmp::Reverse(opts.islands.as_ref().map_or(0, |i| i.weight(c.island)));
     cands.sort_by(|a, b| {
         (
             a.group,
