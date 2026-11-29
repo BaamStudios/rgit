@@ -35,6 +35,7 @@ pub mod fast_export;
 pub mod fast_import;
 pub mod fetch;
 pub mod fetch_pack;
+pub mod filter_branch;
 pub mod fmt_merge_msg;
 pub mod for_each_ref;
 pub mod format_patch;
