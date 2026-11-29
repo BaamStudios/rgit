@@ -1019,6 +1019,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 }
                 let mut label = name.into_bytes();
                 label.push(b':');
+                // In a partial clone the blobs to search are fetched from
+                // the promisor remote in one batch, like git does.
+                let mut ids = Vec::new();
+                tree_blobs(&g, &repo, &replace, &id, b"", &mut ids);
+                repo.odb().prefetch(&ids);
                 grep_tree(&mut g, &repo, &replace, &id, b"", 0, &label)?;
             }
         }
@@ -1175,6 +1180,34 @@ fn grep_tree(
         }
     }
     Ok(())
+}
+
+/// The blobs of `tree` (below `base`) that [`grep_tree`] searches in
+/// `repo` itself (not in submodules), for a batched prefetch.
+fn tree_blobs(
+    g: &Grepper<'_>,
+    repo: &Repo,
+    replace: &Replacements,
+    tree: &rgit_hash::ObjectId,
+    base: &[u8],
+    ids: &mut Vec<rgit_hash::ObjectId>,
+) {
+    let Some(Object::Tree(t)) = repo.read_object(&replace.get(tree)) else {
+        return;
+    };
+    for e in t.entries {
+        let mut path = base.to_vec();
+        path.extend_from_slice(&e.name);
+        let mode = e.mode.canonical().bits();
+        if mode & 0o170000 == 0o040000 {
+            if g.pathspec.dir_interest(&path) != DirInterest::None {
+                path.push(b'/');
+                tree_blobs(g, repo, replace, &e.oid, &path, ids);
+            }
+        } else if mode & 0o170000 == 0o100000 && g.wanted(&path) {
+            ids.push(replace.get(&e.oid));
+        }
+    }
 }
 
 /// Open the submodule at `path` (relative to the top of `repo`'s work

@@ -193,7 +193,7 @@ fn reflog_entry_wanted(
     {
         return Ok(false);
     }
-    if grep.is_some_and(|g| !g.matches(&raw)) {
+    if grep.is_some_and(|g| !g.matches_entry(&raw, Some(&e.message))) {
         return Ok(false);
     }
     if let Some(f) = paths {

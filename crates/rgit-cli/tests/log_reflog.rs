@@ -51,6 +51,52 @@ fn walk_reflogs() {
     same(&mut fx, &["rev-list", "-g", "--parents", "-1", "HEAD"]);
 }
 
+/// `--grep-reflog` matches the entry's message, like `--author` (union
+/// among themselves, intersected with the other filters, not inverted).
+#[test]
+fn grep_reflog() {
+    let mut fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let f = "--format=%gs|%s";
+    same(&mut fx, &["log", "-g", f, "--grep-reflog=commit: two"]);
+    same(
+        &mut fx,
+        &[
+            "log",
+            "-g",
+            f,
+            "--grep-reflog=^checkout",
+            "--grep-reflog=initial",
+        ],
+    );
+    same(
+        &mut fx,
+        &["log", "-g", f, "-i", "-F", "--grep-reflog", "COMMIT: T"],
+    );
+    same(
+        &mut fx,
+        &[
+            "log",
+            "-g",
+            f,
+            "--grep-reflog=moving",
+            "--grep=one",
+            "--invert-grep",
+        ],
+    );
+    same(
+        &mut fx,
+        &["log", "-g", f, "--grep-reflog=commit", "--author=nobody"],
+    );
+    same(&mut fx, &["rev-list", "-g", "--grep-reflog=commit", "HEAD"]);
+    same(&mut fx, &["log", "--grep-reflog=x"]);
+    same(&mut fx, &["rev-list", "--grep-reflog=x", "HEAD"]);
+    same(&mut fx, &["log", "-g", "--grep-reflog"]);
+    same(&mut fx, &["log", "-g", "-E", "--grep-reflog=a(b"]);
+}
+
 #[test]
 fn mail_formats_source_and_linear_break() {
     let mut fx = fixture();

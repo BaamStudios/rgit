@@ -404,6 +404,79 @@ fn promisor_packs_after_partial_clone_same_as_git() {
         .run();
 }
 
+/// `grep <rev>` in a partial clone fetches the blobs its pathspec selects
+/// in one batch, not one by one: the same `promisor/fetch_count` trace2
+/// data and output as git.
+#[test]
+fn grep_prefetches_in_one_batch_same_as_git() {
+    let fx = repo().git(["config", "uploadpack.allowfilter", "1"]).git([
+        "config",
+        "uploadpack.allowanysha1inwant",
+        "1",
+    ]);
+    if fx.is_skipped() {
+        return;
+    }
+    let path = server_path(&fx);
+    let run = |program: &std::path::Path, dir: &str| -> Vec<String> {
+        let work = fx.work_dir();
+        let cmd = |program: &std::path::Path| {
+            let mut c = std::process::Command::new(program);
+            c.current_dir(&work)
+                .env("PATH", &path)
+                .env("HOME", fx.home_dir())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("XDG_CONFIG_HOME", fx.home_dir().join(".config"));
+            c
+        };
+        let url = format!("file://{}", work.display());
+        let clone = cmd(fx.reference_git())
+            .args([
+                "clone",
+                "-q",
+                "--no-checkout",
+                "--filter=blob:none",
+                &url,
+                dir,
+            ])
+            .status()
+            .unwrap();
+        assert!(clone.success());
+        let mut seen = Vec::new();
+        for (n, args) in [&["b", "HEAD", "--", "dir1"][..], &["t", "HEAD"]]
+            .iter()
+            .enumerate()
+        {
+            let file = work.join(format!("{dir}.{n}.trace"));
+            let out = cmd(program)
+                .args(["-C", dir, "grep", "-c"])
+                .args(*args)
+                .env("GIT_TRACE2_EVENT", &file)
+                .output()
+                .unwrap();
+            seen.push(format!(
+                "{:?} {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout)
+            ));
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            seen.extend(
+                text.lines()
+                    .filter(|l| l.contains("\"key\":\"fetch_count\""))
+                    .filter_map(|l| l.split("\"value\":\"").nth(1)?.split('"').next())
+                    .map(|v| format!("fetch_count={v}")),
+            );
+        }
+        seen
+    };
+    let git = run(fx.reference_git(), "with-git");
+    let ours = run(
+        std::path::Path::new(env!("CARGO_BIN_EXE_rgit")),
+        "with-rgit",
+    );
+    assert_eq!(git, ours);
+}
+
 /// `upload-pack` dies on `uploadpackfilter.*` values it cannot parse.
 #[test]
 fn upload_pack_filter_config_same_as_git() {

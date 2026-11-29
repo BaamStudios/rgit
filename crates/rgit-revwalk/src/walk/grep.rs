@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! Commit filters by text: `--grep`, `--author`, `--committer` with `-i`,
-//! `-E`, `-F`, `-P`, `--all-match` and `--invert-grep`.
+//! Commit filters by text: `--grep`, `--author`, `--committer` and
+//! `--grep-reflog` with `-i`, `-E`, `-F`, `-P`, `--all-match` and
+//! `--invert-grep`.
 //!
 //! Written from `Documentation/rev-list-options.adoc` ("Commit Limiting")
 //! and the observable behaviour of the `git` binary:
@@ -13,6 +14,10 @@
 //!   `Name <email>` part of the header line; several patterns of the same
 //!   kind are alternatives, and both kinds and the message patterns must
 //!   all be satisfied.
+//! - `--grep-reflog` patterns (only with `--walk-reflogs`) are matched
+//!   against the message of the reflog entry and behave like `--author`:
+//!   alternatives among themselves, required together with the others, and
+//!   not inverted by `--invert-grep`.
 //! - Patterns are POSIX basic regular expressions by default (with the GNU
 //!   extensions `\+`, `\?`, `\|`, `\<`, `\>`), extended ones with `-E`,
 //!   fixed strings with `-F`; `-P` takes the syntax of the `regex` crate,
@@ -45,6 +50,8 @@ pub struct GrepOptions {
     pub author: Vec<String>,
     /// `--committer` patterns.
     pub committer: Vec<String>,
+    /// `--grep-reflog` patterns.
+    pub reflog: Vec<String>,
     /// Pattern syntax.
     pub syntax: Syntax,
     /// `-i`.
@@ -58,7 +65,10 @@ pub struct GrepOptions {
 impl GrepOptions {
     /// No filter is set.
     pub fn is_empty(&self) -> bool {
-        self.message.is_empty() && self.author.is_empty() && self.committer.is_empty()
+        self.message.is_empty()
+            && self.author.is_empty()
+            && self.committer.is_empty()
+            && self.reflog.is_empty()
     }
 }
 
@@ -68,6 +78,7 @@ pub struct CommitGrep {
     message: Vec<Regex>,
     author: Vec<Regex>,
     committer: Vec<Regex>,
+    reflog: Vec<Regex>,
     all_match: bool,
     invert: bool,
 }
@@ -88,13 +99,27 @@ impl CommitGrep {
             message: compile(&opts.message, false)?,
             author: compile(&opts.author, true)?,
             committer: compile(&opts.committer, true)?,
+            reflog: compile(&opts.reflog, true)?,
             all_match: opts.all_match,
             invert: opts.invert,
         })
     }
 
-    /// Whether the raw commit object `raw` passes the filters.
+    /// Whether the raw commit object `raw` passes the filters (outside a
+    /// reflog walk, where `--grep-reflog` is not given).
     pub fn matches(&self, raw: &[u8]) -> bool {
+        self.matches_entry(raw, None)
+    }
+
+    /// Whether the commit `raw`, shown for the reflog entry with the
+    /// message `reflog`, passes the filters. Without an entry, the
+    /// `--grep-reflog` patterns match nothing.
+    pub fn matches_entry(&self, raw: &[u8], reflog: Option<&[u8]>) -> bool {
+        if !self.reflog.is_empty()
+            && !reflog.is_some_and(|m| self.reflog.iter().any(|re| re.is_match(m)))
+        {
+            return false;
+        }
         let (header, message) = match raw.windows(2).position(|w| w == b"\n\n") {
             Some(i) => (&raw[..=i], &raw[i + 2..]),
             None => (raw, &raw[raw.len()..]),
