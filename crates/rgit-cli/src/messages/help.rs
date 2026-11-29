@@ -183,6 +183,11 @@ pub fn while_expanding_alias(alias: &str, prog: &str, err: &str) -> String {
     format!("while expanding alias '{alias}': '{prog}': {err}")
 }
 
+/// The child `git` an alias expands to could not be started.
+pub fn could_not_execute_builtin(cmd: &str) -> String {
+    format!("could not execute builtin {cmd}")
+}
+
 /// `git-<cmd>` called by its dashed name, but `<cmd>` is not built in.
 pub fn cannot_handle_as_builtin(cmd: &str) -> String {
     format!("cannot handle {cmd} as a builtin")

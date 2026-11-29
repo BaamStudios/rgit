@@ -111,6 +111,38 @@ fn clone_local_and_file_url_same_as_git() {
     }
 }
 
+/// `url.<base>.insteadOf` rewrites the URL as given, a `user:password`
+/// part included; the rewritten local path is cloned like a local path,
+/// `remote.origin.url` and the reflog keep the URL as given (#705).
+#[test]
+fn clone_url_instead_of_same_as_git() {
+    let mut fx = source();
+    if fx.is_skipped() {
+        return;
+    }
+    let src = format!("{}/src", fx.work_dir().display());
+    let with_pass = format!("url.{src}.insteadOf=https://user:pwd@example.com/");
+    let plain = format!("url.{src}.insteadOf=https://example.com/");
+    let with_path = format!("url.{}/.insteadOf=ex:", fx.work_dir().display());
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &[
+                "-c",
+                &with_pass,
+                "clone",
+                "https://user:pwd@example.com/",
+                "i1",
+            ],
+            "i1",
+        ),
+        (&["-c", &plain, "clone", "https://example.com/", "i2"], "i2"),
+        (&["-c", &with_path, "clone", "ex:src", "i3"], "i3"),
+    ];
+    for (args, dir) in cases {
+        compare(&mut fx, args, dir);
+    }
+}
+
 #[test]
 fn clone_tag_and_detached_head_same_as_git() {
     let mut fx = source()

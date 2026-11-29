@@ -15,7 +15,7 @@ fn fixture() -> Fixture {
 /// process ancestry.
 fn normalize(c: rgit_difftest::Comparison<'_>) -> rgit_difftest::Comparison<'_> {
     c.normalize_stderr(Normalizer::regex(
-        r"(?m)^(d0 \| main +\| )?cmd_ancestry.*\n",
+        r"(?m)^(d[01] \| main +\| )?cmd_ancestry.*\n",
         "",
     ))
     .normalize_stderr(Normalizer::regex(r"(?m)^version .*$", "version <v>"))
@@ -72,4 +72,33 @@ fn hook_child_process() {
         &[("GIT_TRACE2_PERF", "2"), ("GIT_TRACE2_PERF_BRIEF", "1")],
         &["hook", "run", "--allow-unknown-hook-name", "test-hook"],
     );
+}
+
+/// An alias that expands to a built-in runs it as a `git_alias` child; an
+/// unknown command is first tried as a dashed `git-<name>` child that
+/// cannot be started (#581).
+#[test]
+fn alias_child_processes() {
+    let mut fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let perf = [("GIT_TRACE2_PERF", "2"), ("GIT_TRACE2_PERF_BRIEF", "1")];
+    let normal = [("GIT_TRACE2", "2"), ("GIT_TRACE2_BRIEF", "1")];
+    for env in [&perf[..], &normal[..]] {
+        same(&mut fx, env, &["-c", "alias.xx=symbolic-ref", "xx", "HEAD"]);
+        same(
+            &mut fx,
+            env,
+            &[
+                "-c",
+                "alias.xx=yy",
+                "-c",
+                "alias.yy=symbolic-ref",
+                "xx",
+                "HEAD",
+            ],
+        );
+        same(&mut fx, env, &["no-such-command"]);
+    }
 }

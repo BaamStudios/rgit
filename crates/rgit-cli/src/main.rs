@@ -319,6 +319,7 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
     let builtin = commands::find(name);
     if builtin.is_none() && external::find(ctx, name).is_none() {
         // Still trace the attempt, as git does.
+        telemetry::cmd_name(ctx, "_run_dashed_", false);
         return external::run(ctx, argv);
     }
     ctx.command.clone_from(name);
@@ -374,7 +375,6 @@ fn expand_alias(
             eprintln!("{}", messages::help::is_aliased_to(&name, &value));
         }
         if rgit_trace::trace2::enabled() {
-            telemetry::cmd_name(ctx, "_run_dashed_", false);
             match value.strip_prefix('!') {
                 Some(cmd) => {
                     let mut words = vec![cmd.to_string()];
@@ -386,7 +386,6 @@ fn expand_alias(
                     if let Ok(words) = alias::split(&value) {
                         rgit_trace::trace2::alias(&name, &words);
                     }
-                    telemetry::cmd_name(ctx, "_run_git_alias_", false);
                 }
             }
         }
@@ -416,14 +415,9 @@ fn expand_alias(
             continue;
         }
         if commands::find(&argv[0]).is_some() {
-            // git runs the expanded built-in as a child `git`; rgit runs it
-            // in this process but traces the same steps.
-            let mut child = vec!["git".to_owned()];
-            child.extend(argv.iter().cloned());
-            rgit_trace::trace_exec(&child);
-            rgit_trace::trace_run_command::<String>(&[], &child);
-            child[0] = ctx.exec_path.join("git").to_string_lossy().into_owned();
-            rgit_trace::trace_start_command(&child);
+            // Like git, the expanded built-in runs as a child `git`.
+            telemetry::cmd_name(ctx, "_run_git_alias_", false);
+            return alias::run_git(ctx, &argv);
         }
         if let Some(result) = run_command(ctx, &argv) {
             return result;
