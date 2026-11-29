@@ -349,6 +349,71 @@ pub fn run_shell(
     Ok(128)
 }
 
+/// The program a child `git` runs: the `git` of the exec path when it is
+/// this program (an install directory; the child sees that path as its
+/// `argv[0]`, as with git), else the running executable (as `git` when
+/// this process was invoked as `git`).
+fn self_program(ctx: &Context) -> (std::path::PathBuf, Option<&'static str>) {
+    let git = ctx.exec_path.join("git");
+    if crate::external::is_self(&git) {
+        return (git, None);
+    }
+    let name = ctx.invoked_as_git.then_some("git");
+    (std::env::current_exe().unwrap_or(git), name)
+}
+
+/// Run `argv` (an alias expanded to a built-in) as a child `git`, like git
+/// does: the child gets the global options through the environment and
+/// traces its own command; this process exits with the child's code.
+pub fn run_git(ctx: &Context, argv: &[String]) -> crate::CmdResult {
+    use std::process::Command;
+
+    let mut shown = vec!["git".to_owned()];
+    shown.extend(argv.iter().cloned());
+    rgit_trace::trace_exec(&shown);
+    rgit_trace::trace_run_command::<String>(&[], &shown);
+    let (program, arg0) = self_program(ctx);
+    let mut started = shown.clone();
+    started[0] = program.to_string_lossy().into_owned();
+    rgit_trace::trace_start_command(&started);
+    // `--paginate` starts the pager here; the child writes to it.
+    if ctx.paginate == Some(true) {
+        crate::pager::setup(ctx, "", false)?;
+    }
+    let mut command = Command::new(&program);
+    command.args(argv);
+    #[cfg(unix)]
+    if let Some(name) = arg0 {
+        use std::os::unix::process::CommandExt;
+        command.arg0(name);
+    }
+    #[cfg(not(unix))]
+    let _ = arg0;
+    for (k, v) in ctx.child_env() {
+        command.env(k, v);
+    }
+    let info = rgit_trace::trace2::ChildInfo {
+        class: "git_alias",
+        ..Default::default()
+    };
+    let status = rgit_trace::trace2::status(&mut command, info, &shown)
+        .map_err(|_| Die::Fatal(msg::could_not_execute_builtin(&argv[0])))?;
+    if let Some(code) = status.code() {
+        return Ok(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(sig) = status.signal() {
+            if sig != libc::SIGINT && sig != libc::SIGQUIT && sig != libc::SIGPIPE {
+                eprintln!("error: {}", crate::messages::died_of_signal("git", sig));
+            }
+            return Ok(128 + sig);
+        }
+    }
+    Ok(128)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

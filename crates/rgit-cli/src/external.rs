@@ -68,7 +68,18 @@ pub fn run(ctx: &Context, argv: &[String]) -> Option<CmdResult> {
     dashed[0] = format!("git-{}", argv[0]);
     rgit_trace::trace_exec(&dashed);
     rgit_trace::trace_run_command(&[], &dashed);
-    let prog = find(ctx, &argv[0])?;
+    let Some(prog) = find(ctx, &argv[0]) else {
+        // git still tries to start it: trace2 sees a child that could not
+        // be started.
+        let info = rgit_trace::trace2::ChildInfo {
+            class: "dashed",
+            ..Default::default()
+        };
+        if let Some(traced) = rgit_trace::trace2::child_start(info, &dashed) {
+            traced.exit(-1, -1);
+        }
+        return None;
+    };
     let mut shown: Vec<std::ffi::OsString> = vec![prog.clone().into_os_string()];
     shown.extend(argv[1..].iter().map(Into::into));
     rgit_trace::trace_start_command(&shown);

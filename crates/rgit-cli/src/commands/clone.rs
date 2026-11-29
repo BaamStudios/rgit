@@ -350,6 +350,9 @@ struct Source {
     connect_url: String,
     /// The source is a bundle file.
     bundle: bool,
+    /// The source is a URL (or an `scp`-like path): `url.<base>.insteadOf`
+    /// applies to it.
+    rewritable: bool,
 }
 
 /// git's lookup of a local repository: `<repo>/.git`, `<repo>`,
@@ -411,6 +414,7 @@ fn resolve_source(repo: &str, cwd: &Path, local: Option<bool>) -> Result<Source,
             url,
             local_dir: local != Some(false),
             bundle: false,
+            rewritable: false,
         });
     }
     // A bundle file: `<repo>`, else `<repo>.bundle`.
@@ -423,6 +427,7 @@ fn resolve_source(repo: &str, cwd: &Path, local: Option<bool>) -> Result<Source,
                 url,
                 local_dir: false,
                 bundle: true,
+                rewritable: false,
             });
         }
     }
@@ -433,6 +438,7 @@ fn resolve_source(repo: &str, cwd: &Path, local: Option<bool>) -> Result<Source,
             connect_url: repo.to_owned(),
             local_dir: false,
             bundle: false,
+            rewritable: true,
         });
     }
     Err(Die::Fatal(msg::repository_does_not_exist(repo)))
@@ -517,7 +523,20 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             .map_or_else(|| "origin".to_owned(), |v| v.to_string()),
     };
 
-    let source = resolve_source(repo, &cwd, opts.local)?;
+    let mut source = resolve_source(repo, &cwd, opts.local)?;
+    // `url.<base>.insteadOf` sees the URL as given (a `user:password` part
+    // included). The rewritten URL is where the objects come from, a local
+    // repository or bundle included; `remote.<name>.url` and the reflog
+    // keep the URL as given.
+    let recorded_url = source.url.clone();
+    if source.rewritable {
+        let rewritten = rgit_remote::UrlRewrites::from_config(&early)
+            .map_err(|e| super::ls_remote::remote_config_die(e.into()))?
+            .rewrite(repo.as_bytes());
+        if rewritten != repo.as_bytes() {
+            source = resolve_source(&rewritten.to_str_lossy(), &cwd, opts.local)?;
+        }
+    }
     let dir = match dir_arg {
         Some(d) => d.to_owned(),
         None => rgit_remote::url::humanish_dir(repo.as_bytes(), opts.bare, source.bundle)
@@ -1076,7 +1095,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             single: single_ref.as_deref(),
         },
     );
-    let mut cfg = vec![(format!("remote.{origin}.url"), source.url.clone())];
+    let mut cfg = vec![(format!("remote.{origin}.url"), recorded_url.clone())];
     if opts.mirror || !opts.tags {
         cfg.push((format!("remote.{origin}.tagOpt"), "--no-tags".to_owned()));
     }
@@ -1155,7 +1174,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             }
         }
     }
-    let reflog_msg = msg::reflog_clone(&anonymize(&source.url));
+    let reflog_msg = msg::reflog_clone(&anonymize(&recorded_url));
     let mut packs: Vec<ReceivedPack> = Vec::new();
     let mut remote_head_ref: Option<String> = None;
     // Every object the new refs and HEAD point to.
@@ -1836,6 +1855,15 @@ fn config_write(path: &Path, key: &str, value: &str, add: bool) -> Result<(), Di
     } else {
         ValuePattern::Any
     };
+    // trace2 lists a written setting that `trace2.configParams` names (as
+    // git does for every setting it writes; the scope is not known).
+    if rgit_trace::trace2::enabled() {
+        let canonical = canonical_key(key);
+        let patterns = rgit_trace::trace2::config_param_patterns();
+        if rgit_trace::trace2::is_config_param(&patterns, &canonical) {
+            rgit_trace::trace2::def_param("unknown", &canonical, value);
+        }
+    }
     // Names that are not UTF-8 go into the file as their raw bytes.
     let key = rgit_bstr::to_bytes(key);
     let value = rgit_bstr::to_bytes(value);
