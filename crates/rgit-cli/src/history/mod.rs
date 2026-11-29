@@ -670,6 +670,8 @@ fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die
     }
     if opts.has_no_tips() && !opts.stdin && !opts.bisect && !opts.merge {
         match cmd {
+            // See `run`: `--objects` without revisions lists nothing.
+            Command::RevList if opts.objects.is_some() => {}
             Command::RevList => {
                 let _ = std::io::stderr().write_all(msg::REV_LIST_USAGE.as_bytes());
                 return Err(Die::Exit(rgit_options::EXIT_USAGE));
@@ -3135,6 +3137,9 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     if resolved.no_revisions && !opts.stdin && !opts.bisect {
         // Only paths: like no arguments at all.
         match cmd {
+            // With `--objects` (and its `-edge` and `--verify-objects`
+            // forms) git lists nothing instead of printing the usage.
+            Command::RevList if opts.objects.is_some() => {}
             Command::RevList => {
                 let _ = std::io::stderr().write_all(msg::REV_LIST_USAGE.as_bytes());
                 return Err(Die::Exit(rgit_options::EXIT_USAGE));
