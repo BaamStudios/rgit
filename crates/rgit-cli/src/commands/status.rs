@@ -54,8 +54,21 @@ pub(crate) struct Change {
     pub(crate) rename: Option<(Vec<u8>, u8, u32, u32, ObjectId)>,
     /// The source of a staged rename (shown at the new path only).
     pub(crate) renamed_away: bool,
+    /// An intent-to-add path found to be a work tree rename of a deleted
+    /// file: source path, score (percent), and the source's HEAD and
+    /// index sides (mode, id).
+    pub(crate) wt_rename: Option<WtRename>,
     /// The work tree state of a submodule (gitlink in the index).
     pub(crate) sub: Option<crate::submodules::WtState>,
+}
+
+/// See [`Change::wt_rename`].
+#[derive(Debug, Clone)]
+pub(crate) struct WtRename {
+    pub(crate) from: Vec<u8>,
+    pub(crate) score: u32,
+    pub(crate) head: (u32, ObjectId),
+    pub(crate) index: (u32, ObjectId),
 }
 
 /// How submodules are inspected (see [`check_worktree`]).
@@ -926,6 +939,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let core = rename_options(&repo, no_renames.get(), find_renames.as_ref())?;
     staged_renames(&repo, &mut changes, &core);
+    worktree_renames(&repo, &work_tree, &mut changes, &core)?;
 
     let wanted = |p: &[u8]| {
         pathspec.is_empty()
@@ -1423,6 +1437,109 @@ pub(crate) fn staged_renames(
     }
 }
 
+/// Find work tree renames: a file deleted from the work tree whose
+/// content reappears at an intent-to-add path (index against the work
+/// tree). The source then shows no work tree change; the new path shows
+/// `R`.
+fn worktree_renames(
+    repo: &Repo,
+    work_tree: &Path,
+    changes: &mut BTreeMap<Vec<u8>, Change>,
+    core: &rgit_diff::diffcore::Options,
+) -> Result<(), Die> {
+    use rgit_diff::diffcore::{self, FilePair, Side};
+    if core.detect == diffcore::Detect::Off {
+        return Ok(());
+    }
+    let side = |path: &[u8], mode: u32, oid: ObjectId| Side {
+        path: path.to_vec(),
+        mode,
+        oid,
+        extra: (),
+    };
+    let mut sources = Vec::new();
+    let mut targets = Vec::new();
+    for (path, c) in changes.iter() {
+        if conflict_code(c).is_some() {
+            continue;
+        }
+        match (c.wt, c.index) {
+            (b'D', Some((m, id, false))) if type_bits(m) != 0o160000 => {
+                sources.push(side(path, m, id));
+            }
+            (b'A', Some((_, _, true))) => {
+                if let Some(m) = c.wt_mode.filter(|m| type_bits(*m) != 0o160000) {
+                    targets.push((path.clone(), m));
+                }
+            }
+            _ => {}
+        }
+    }
+    if sources.is_empty() || targets.is_empty() {
+        return Ok(());
+    }
+    // The blob form of the work tree files.
+    let conv = repo.converter()?;
+    let opts = rgit_convert::Options::inspect(conv.config());
+    let mut blobs: std::collections::HashMap<ObjectId, Vec<u8>> = Default::default();
+    let mut input: Vec<FilePair<()>> = sources.into_iter().map(|s| FilePair::new(Some(s), None)).collect();
+    for (path, mode) in targets {
+        let file = crate::diff::collect::os_path(work_tree, &path);
+        let data = if type_bits(mode) == 0o120000 {
+            match std::fs::read_link(&file) {
+                Ok(t) => t.into_os_string().into_encoded_bytes(),
+                Err(_) => continue,
+            }
+        } else {
+            match std::fs::read(&file) {
+                Ok(d) => conv.to_git(&path, d, opts)?,
+                Err(_) => continue,
+            }
+        };
+        let oid = rgit_hash::hash_object(repo.hash, "blob", &data)
+            .map_err(|e| Die::Fatal(e.to_string()))?;
+        blobs.insert(oid, data);
+        input.push(FilePair::new(None, Some(side(&path, mode, oid))));
+    }
+    let contents = |s: &Side<()>| match blobs.get(&s.oid) {
+        Some(d) => d.clone(),
+        None => match repo.read_object(&s.oid) {
+            Some(Object::Blob(b)) => b.data,
+            _ => Vec::new(),
+        },
+    };
+    let (out, _) = diffcore::run(input, core, &contents);
+    for p in out {
+        if p.status != diffcore::Status::Renamed {
+            continue;
+        }
+        let (Some(one), Some(two)) = (&p.one, &p.two) else {
+            continue;
+        };
+        let Some(src) = changes.get_mut(&one.path) else {
+            continue;
+        };
+        let index = (one.mode, one.oid);
+        let head = match &src.rename {
+            Some((_, _, _, m, id)) => (*m, *id),
+            None => src.head.unwrap_or(index),
+        };
+        // The source is where the content went: no work tree change.
+        src.wt = b' ';
+        src.wt_mode = Some(one.mode);
+        if let Some(dst) = changes.get_mut(&two.path) {
+            dst.wt = b'R';
+            dst.wt_rename = Some(WtRename {
+                from: one.path.clone(),
+                score: p.percent(),
+                head,
+                index,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Short format and porcelain v1: `XY <path>`.
 fn short(
     p: &mut Printer,
@@ -1466,13 +1583,14 @@ fn short(
             paint_to(p, |c| &c.changed, &[y]);
         }
         p.out.push(b' ');
-        match &c.rename {
-            Some((old, ..)) if p.nul => {
+        let old = c.rename.as_ref().map(|r| &r.0).or(c.wt_rename.as_ref().map(|r| &r.from));
+        match old {
+            Some(old) if p.nul => {
                 p.path(path);
                 p.end();
                 p.path(old);
             }
-            Some((old, ..)) => {
+            Some(old) => {
                 p.path(old);
                 p.text(" -> ");
                 p.path(path);
@@ -1539,6 +1657,26 @@ fn porcelain_v2(
             _ => (0, zero),
         };
         let sub = sub_field(c, hm, im);
+        if let Some(r) = &c.wt_rename {
+            let ((hm, hid), (im, iid)) = (r.head, r.index);
+            p.text(&format!(
+                "2 {} {sub} {hm:06o} {im:06o} {:06o} {} {} R{} ",
+                String::from_utf8_lossy(&xy),
+                c.wt_mode.unwrap_or(0),
+                hid.to_hex(),
+                iid.to_hex(),
+                r.score,
+            ));
+            p.path(path);
+            if p.nul {
+                p.end();
+            } else {
+                p.text("\t");
+            }
+            p.path(&r.from);
+            p.end();
+            continue;
+        }
         if let Some((old, letter, score, hm, hid)) = &c.rename {
             p.text(&format!(
                 "2 {} {sub} {hm:06o} {im:06o} {:06o} {} {} {}{score} ",
@@ -1723,10 +1861,11 @@ fn long(
         .iter()
         .filter_map(|(path, c)| conflict_code(c).map(|code| (*path, code)))
         .collect();
-    let changed: Vec<(&Vec<u8>, u8, Option<crate::submodules::WtState>)> = entries
+    type Changed<'a> = (&'a Vec<u8>, u8, Option<crate::submodules::WtState>, Option<&'a Vec<u8>>);
+    let changed: Vec<Changed<'_>> = entries
         .iter()
         .filter(|(_, c)| conflict_code(c).is_none() && c.wt != 0 && c.wt != b' ')
-        .map(|(path, c)| (*path, c.wt, c.sub))
+        .map(|(path, c)| (*path, c.wt, c.sub, c.wt_rename.as_ref().map(|r| &r.from)))
         .collect();
     if ctx.merging {
         if unmerged.is_empty() {
@@ -1828,17 +1967,21 @@ fn long(
     if !changed.is_empty() {
         p.text(msg::UNSTAGED_HEADER);
         p.text("\n");
-        if changed.iter().any(|(_, y, _)| *y == b'D') {
+        if changed.iter().any(|(_, y, ..)| *y == b'D') {
             hint(p, msg::HINT_ADD_RM);
         } else {
             hint(p, msg::HINT_ADD);
         }
         hint(p, msg::HINT_RESTORE);
-        if changed.iter().any(|(_, _, s)| s.is_some_and(|s| s.dirty())) {
+        if changed.iter().any(|(_, _, s, _)| s.is_some_and(|s| s.dirty())) {
             hint(p, crate::messages::submodule::HINT_SUBMODULE_CONTENT);
         }
-        for (path, y, sub) in &changed {
+        for (path, y, sub, old) in &changed {
             p.text(&format!("\t{:<12}", label_of(*y)));
+            if let Some(old) = old {
+                p.path(old);
+                p.text(" -> ");
+            }
             p.path(path);
             if let (b'M', Some(st)) = (*y, sub) {
                 use crate::messages::submodule as sm;

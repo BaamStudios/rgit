@@ -293,6 +293,25 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
 
+    // Moving a submodule edits `.gitmodules`; unstaged changes there
+    // would be staged with it.
+    let moves_gitlink = moves.iter().any(|m| {
+        index
+            .get(&m.src, Stage::MERGED)
+            .is_some_and(|e| e.mode.is_gitlink())
+    });
+    if moves_gitlink {
+        if let Some(e) = index.get(rgit_submodule::GITMODULES.as_bytes(), Stage::MERGED) {
+            if lstat(&root, rgit_submodule::GITMODULES.as_bytes()).is_some()
+                && matches!(checker.check(e), Ok(Status::Modified | Status::TypeChanged))
+            {
+                return Err(Die::Fatal(
+                    crate::messages::rm::GITMODULES_UNSTAGED.to_owned(),
+                ));
+            }
+        }
+    }
+
     let mut out = std::io::stdout().lock();
     let mut moved_links: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     // Directories moved file by file (out of the sparse checkout, or from

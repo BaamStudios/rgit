@@ -49,7 +49,18 @@ pub fn check_command_line(ctx: &Context) -> Result<(), Die> {
     });
     loader.add(SourceSpec::CommandLine(command_line(ctx)));
     match loader.load() {
-        Ok(_) => Ok(()),
+        Ok(set) => {
+            // git reads `core.bare` as a boolean with its core settings:
+            // an invalid value given on the command line is fatal.
+            for e in set.entries() {
+                if e.name.eq_ignore_ascii_case(b"core.bare") {
+                    if let Err(e) = e.bool() {
+                        return Err(Die::Fatal(e.to_string()));
+                    }
+                }
+            }
+            Ok(())
+        }
         Err(e) => {
             let mut err = std::io::stderr();
             for (level, msg) in e.report() {

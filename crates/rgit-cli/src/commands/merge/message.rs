@@ -45,6 +45,10 @@ pub(crate) struct Head {
     /// The raw object of a signed annotated tag that was named (it goes
     /// into the `mergetag` header of the merge commit).
     pub signed_tag: Option<Vec<u8>>,
+    /// An annotated tag that is not in its natural place: `refs/tags/`
+    /// under its own name holds another object (git-merge(1): such a tag
+    /// is merged with `--no-ff` by default).
+    pub misplaced_tag: bool,
 }
 
 /// The raw tag `object` when it is a signed tag of `commit` (checked
@@ -112,9 +116,15 @@ fn strip_ancestry(name: &str) -> Option<&str> {
 /// Names the head `arg` (resolved to `commit`; `object` is what the name
 /// resolved to before peeling).
 pub(super) fn name_head(repo: &Repo, arg: &str, object: ObjectId, commit: ObjectId) -> Head {
-    let tag_message = match repo.read_object(&object) {
-        Some(Object::Tag(t)) if object != commit => Some(t.message().to_vec()),
-        _ => None,
+    let (tag_message, misplaced_tag) = match repo.read_object(&object) {
+        Some(Object::Tag(t)) if object != commit => {
+            let natural = t.name().is_some_and(|n| {
+                let full = format!("refs/tags/{}", String::from_utf8_lossy(n));
+                repo.refs.resolve(&full) == Some(object)
+            });
+            (Some(t.message().to_vec()), !natural)
+        }
+        _ => (None, false),
     };
     let mut head = Head {
         arg: arg.to_string(),
@@ -123,6 +133,7 @@ pub(super) fn name_head(repo: &Repo, arg: &str, object: ObjectId, commit: Object
         commit,
         tag_message,
         signed_tag: signed_tag(repo, object, commit),
+        misplaced_tag,
     };
     if let Some(full) = dwim(repo, arg) {
         head.kind = if full.starts_with("refs/heads/") {

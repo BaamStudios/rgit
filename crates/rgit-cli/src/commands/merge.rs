@@ -329,14 +329,18 @@ struct Session<'a> {
 /// The stash of a merge with `--autostash` that is over: `MERGE_AUTOSTASH`
 /// is applied (kept in the stash list on conflicts) and removed.
 pub(crate) fn apply_merge_autostash(ctx: &Context, git_dir: &Path) -> Result<(), Die> {
-    let Ok(data) = rgit_refs::read_root_ref_text(git_dir, "MERGE_AUTOSTASH") else {
-        return Ok(());
-    };
-    let _ = rgit_refs::remove_root_ref_file(git_dir, "MERGE_AUTOSTASH");
-    if data.trim().is_empty() {
-        return Ok(());
+    match take_merge_autostash(git_dir) {
+        Some(stash) => crate::rebase::apply_autostash(ctx, &stash),
+        None => Ok(()),
     }
-    crate::rebase::apply_autostash(ctx, data.trim())
+}
+
+/// The stash recorded in `MERGE_AUTOSTASH`, which is removed.
+pub(crate) fn take_merge_autostash(git_dir: &Path) -> Option<String> {
+    let data = rgit_refs::read_root_ref_text(git_dir, "MERGE_AUTOSTASH").ok()?;
+    let _ = rgit_refs::remove_root_ref_file(git_dir, "MERGE_AUTOSTASH");
+    let stash = data.trim();
+    (!stash.is_empty()).then(|| stash.to_owned())
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -363,9 +367,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return Err(fatal(msg::NO_MERGE_TO_ABORT));
         }
         drop(repo);
+        // The autostash is applied after the reset (which would otherwise
+        // keep it in the stash list).
+        let stash = take_merge_autostash(&git_dir);
         let code = super::reset::run(ctx, &["reset".to_owned(), "--merge".to_owned()])?;
-        if code == 0 {
-            apply_merge_autostash(ctx, &git_dir)?;
+        if let Some(stash) = stash {
+            if code == 0 {
+                crate::rebase::apply_autostash(ctx, &stash)?;
+            } else {
+                // Not applied: the stash is kept like before.
+                let _ = std::fs::write(git_dir.join("MERGE_AUTOSTASH"), format!("{stash}\n"));
+            }
         }
         return Ok(code);
     }
@@ -706,6 +718,7 @@ impl Session<'_> {
                     _ => None,
                 },
                 signed_tag: message::signed_tag(&self.repo, id, commit),
+                misplaced_tag: false,
             });
         }
         Ok(heads)
@@ -840,8 +853,9 @@ impl Session<'_> {
         let ff_possible = bases.len() == 1 && bases[0] == head;
         // git-merge(1): an annotated tag that is not in its natural place
         // in refs/tags/ (from FETCH_HEAD) gets a merge commit, also with
-        // --ff (checked against git); only --ff-only fast-forwards.
-        let no_ff_tag = self.args.ff == FF_ALLOW && self.untracked_tag(&theirs);
+        // --ff (checked against git); only --ff-only fast-forwards. So
+        // does one whose name in refs/tags/ holds another object.
+        let no_ff_tag = self.args.ff == FF_ALLOW && (theirs.misplaced_tag || self.untracked_tag(&theirs));
         if ff_possible && self.args.ff != FF_NO && !no_ff_tag && !self.strategies.iter().any(|s| s == "ours") {
             return self.fast_forward(head, &theirs);
         }
@@ -957,7 +971,13 @@ impl Session<'_> {
             excludes: Some(&mut excludes),
             ..rgit_unpack::Options::default()
         };
-        let plan = match rgit_unpack::plan(repo.odb(), &index, &Merge::OneWay(tree), Some(&wt), &mut opts) {
+        // A two-way merge from the empty tree: what is already in the
+        // index and the work tree stays (git-merge on an unborn branch).
+        let merge = Merge::TwoWay {
+            old: ObjectId::empty_tree(repo.hash),
+            new: tree,
+        };
+        let plan = match rgit_unpack::plan(repo.odb(), &index, &merge, Some(&wt), &mut opts) {
             Ok(p) => p,
             Err(rgit_unpack::Error::Rejected(r)) => {
                 for m in r.plumbing_messages().into_iter().take(1) {
