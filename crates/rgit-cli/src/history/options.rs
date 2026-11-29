@@ -927,7 +927,7 @@ impl Options {
                         o.walk.skip = parse_count(v)?;
                     } else if let Some(v) = a.strip_prefix("-n") {
                         o.walk.max_count = Some(parse_count(v)?);
-                    } else if a.len() > 1 && a[1..].bytes().all(|b| b.is_ascii_digit()) {
+                    } else if a.len() > 1 && a.as_bytes()[1].is_ascii_digit() {
                         o.walk.max_count = Some(parse_count(&a[1..])?);
                     } else if let Some(v) = a.strip_prefix("--graph-lane-limit=") {
                         o.graph_lane_limit = v

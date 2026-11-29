@@ -594,17 +594,17 @@ fn indexed_objects(repo: &Repo<'_>) -> Vec<(Vec<u8>, ObjectId)> {
     else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    // The blobs in index order come first, then the trees (as observed:
+    // a blob also found in a valid tree is listed under its index path).
+    let mut out: Vec<(Vec<u8>, ObjectId)> = index
+        .entries()
+        .iter()
+        .filter(|e| !e.mode.is_gitlink())
+        .map(|e| (e.path().to_vec(), e.id))
+        .collect();
     if let Some(tree) = index.cache_tree() {
         cache_trees(&tree.root, b"", &mut out);
     }
-    out.extend(
-        index
-            .entries()
-            .iter()
-            .filter(|e| !e.mode.is_gitlink())
-            .map(|e| (e.path().to_vec(), e.id)),
-    );
     out
 }
 
