@@ -19,6 +19,9 @@
 //!   or invalid one the null id and `(null)` (exit 1).
 //! - `for-each-reflog-ent[-reverse] <name>` prints the parsable lines of the
 //!   log as git writes them; without a log the exit code is 255.
+//! - `update-ref <msg> <name> <new> <old> <flags>` takes an empty `<old>`
+//!   as "no expected value"; an empty `<new>`, or an empty `<old>` of
+//!   `delete-ref`, dies with `cannot parse  as sha1`.
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -634,10 +637,16 @@ fn update_ref(store: &Store, a: &[String]) -> Res {
     let new = arg(a, 2, "new-sha1")?;
     let old = arg(a, 3, "old-sha1")?;
     let flags = arg(a, 4, "flags")?;
-    let old = parse_oid(old, store.kind())?;
+    // An empty old value means "any current value" (only here: an empty
+    // new value, or an empty old value of `delete-ref`, does not parse).
+    let old = if old.is_empty() {
+        None
+    } else {
+        Some(parse_oid(old, store.kind())?)
+    };
     let new = parse_oid(new, store.kind())?;
     let flags = tx_flags(flags)?;
-    let update = RefUpdate::update(name, new, Some(old))
+    let update = RefUpdate::update(name, new, old)
         .no_deref(flags.no_deref)
         .create_reflog(flags.force_create_reflog)
         .skip_name_check(flags.skip_refname_verification)
