@@ -362,6 +362,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 below: 0,
                 base_only,
                 island: opts.islands.as_ref().map_or(0, |i| i.set_of(&o.id)),
+                root: pos,
             });
         }
         let search_opts = SearchOptions {
@@ -651,13 +652,26 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
 }
 
 /// `c` as the delta search sees it with the deltas chosen so far: an
-/// object that is a delta already is only a base, at its depth.
+/// object that is a delta already is only a base, at its depth, and its
+/// chain ends at `root`.
 fn fix(c: &Candidate, reps: &[Rep], depths: &[u32]) -> Candidate {
     let fixed_depth = match reps.get(c.pos) {
         Some(Rep::PackedDelta { .. } | Rep::NewDelta { .. }) => Some(depths[c.pos]),
         _ => None,
     };
-    Candidate { fixed_depth, ..*c }
+    let mut root = c.pos;
+    // Chains are settled (no cycles); the bound is only a safeguard.
+    for _ in 0..reps.len() {
+        match reps.get(root).and_then(Rep::base) {
+            Some(b) => root = b,
+            None => break,
+        }
+    }
+    Candidate {
+        fixed_depth,
+        root,
+        ..*c
+    }
 }
 
 /// How far deltas hang below each object: a new delta for it must leave

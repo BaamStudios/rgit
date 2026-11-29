@@ -25,7 +25,7 @@ use rgit_hash::{HashKind, ObjectId};
 use rgit_index::{Index, ReadOptions};
 use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
 use rgit_odb::ObjectDatabase;
-use rgit_pack::write::ListedObject;
+use rgit_pack::write::{ListedObject, name_hash as name_hash_of};
 use rgit_refs::files::FilesStore;
 use rgit_refs::reflog::FilesReflog;
 use rgit_refs::{IterItem, IterOptions, RefStore};
@@ -363,6 +363,16 @@ impl<'a> Walk<'a> {
         });
     }
 
+    /// List a tree or blob met under a name in a tree.
+    fn list_named(&mut self, id: ObjectId, kind: ObjectKind, name_hash: u32) {
+        self.listed.push(ListedObject {
+            id,
+            kind,
+            tag_target: None,
+            name_hash,
+        });
+    }
+
     fn queue_commit(&mut self, id: ObjectId, data: &[u8]) -> Result<Queued, Die> {
         let c = Commit::parse(self.hash, data)
             .map_err(|_| Die::Fatal(msg::bad_object(&id.to_hex())))?;
@@ -472,8 +482,10 @@ impl<'a> Walk<'a> {
 
     /// Mark `root` and everything below it (pre-order).
     fn walk_tree(&mut self, root: ObjectId, lenient: bool) -> Result<(), Die> {
-        let mut stack = vec![root];
-        while let Some(id) = stack.pop() {
+        // Entries are listed with the hash of their name, which orders the
+        // delta search (`git repack` packs with names too).
+        let mut stack = vec![(root, 0)];
+        while let Some((id, name_hash)) = stack.pop() {
             if !self.seen.insert(id) {
                 continue;
             }
@@ -485,7 +497,7 @@ impl<'a> Walk<'a> {
                 }
                 _ => return Err(Die::Fatal(msg::unable_to_read_tree(&id.to_hex()))),
             };
-            self.list(id, ObjectKind::Tree, None);
+            self.list_named(id, ObjectKind::Tree, name_hash);
             let mut subtrees = Vec::new();
             for entry in TreeIter::new(self.hash, &data) {
                 let Ok(e) = entry else {
@@ -496,10 +508,10 @@ impl<'a> Walk<'a> {
                 };
                 match e.mode_bits & 0o170000 {
                     0o160000 => {}
-                    0o040000 => subtrees.push(e.oid),
+                    0o040000 => subtrees.push((e.oid, name_hash_of(e.name))),
                     _ => {
                         if self.seen.insert(e.oid) {
-                            self.list(e.oid, ObjectKind::Blob, None);
+                            self.list_named(e.oid, ObjectKind::Blob, name_hash_of(e.name));
                         }
                     }
                 }
