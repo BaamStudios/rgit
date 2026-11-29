@@ -266,6 +266,11 @@ The binary uses mimalloc as its allocator (needs a C compiler);
 `cargo build --release -p rgit-cli --no-default-features` builds it with the
 system allocator instead.
 
+Shell scripts written for git source `git-sh-setup` and `git-sh-i18n` from
+`git --exec-path`. rgit carries its own versions (`crates/rgit-cli/sh/`) and
+writes them next to the binary with `rgit --install-shell-libs` (or into a
+given directory with `--install-shell-libs=<dir>`).
+
 To get the reference implementation and its documentation:
 
 ```sh

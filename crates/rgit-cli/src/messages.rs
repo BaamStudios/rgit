@@ -225,6 +225,11 @@ pub fn rev_parse_not_supported(arg: &str) -> String {
     format!("rgit rev-parse: '{arg}' is not supported yet")
 }
 
+/// `--install-shell-libs` could not write a library (rgit only).
+pub fn could_not_write(path: &str, err: &str) -> String {
+    format!("could not write '{path}': {err}")
+}
+
 pub fn cannot_chdir(dir: &str, reason: &str) -> String {
     format!("cannot chdir to '{dir}': {reason}")
 }

@@ -87,10 +87,12 @@ ISSUES = {
     "instaweb": 710,
     "quiltimport": 710,
     "web--browse": 710,
-    "sh-i18n": 432,
     "stage": 686,
 }
 SCOPE_ISSUE = 186
+
+# Shell libraries (`. "$(git --exec-path)/git-<name>"`), not runnable commands.
+SHELL_LIBS = {"sh-setup", "sh-i18n"}
 
 # Script names that abbreviate or rename the command they test, or that
 # start with a command name but test something else (None: attribute per case).
@@ -178,9 +180,18 @@ def probe_rgit(rgit, names):
         out = subprocess.run([rgit, "--list-cmds=main"], env=env, cwd=tmp,
                              capture_output=True, text=True, check=True).stdout
         main = set(out.split())
+        # Shell libraries sourced from the exec path, not commands: rgit has
+        # them when it can install them.
+        libs = tmp / "shell-libs"
+        libs.mkdir()
+        subprocess.run([rgit, f"--install-shell-libs={libs}"], env=env, cwd=tmp,
+                       capture_output=True, check=False)
         for name in names:
             if name in main:
                 status[name] = "native"
+                continue
+            if name in SHELL_LIBS:
+                status[name] = "native" if (libs / f"git-{name}").is_file() else "missing"
                 continue
             if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name) or name in ("gitk", "gitweb", "scalar"):
                 # Separate programs, not `git <name>`.
