@@ -98,16 +98,67 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>, recursive: bool
     }
 }
 
-/// `packs-local.txt`.
+/// `packs-local.txt`: the packs of the repository, then those of each
+/// alternate object directory.
 fn pack_listing(objects_shown: &str, objects: &Path) -> String {
-    let mut s = format!("{}\n", msg::contents_of(objects_shown));
-    let mut files = Vec::new();
-    walk(&objects.join("pack"), "", &mut files, false);
-    for (name, path) in files {
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        s += &format!("{name:<70} {size:>16}\n");
+    let mut s = String::new();
+    let mut dirs = vec![(objects_shown.to_string(), objects.to_path_buf())];
+    let own = lexical_absolute(objects);
+    let mut seen = vec![own.clone()];
+    alternates(&own, &mut seen, 0);
+    dirs.extend(
+        seen.into_iter()
+            .skip(1)
+            .map(|d| (d.display().to_string(), d)),
+    );
+    for (shown, dir) in dirs {
+        s += &format!("{}\n", msg::contents_of(&shown));
+        let mut files = Vec::new();
+        walk(&dir.join("pack"), "", &mut files, false);
+        for (name, path) in files {
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            s += &format!("{name:<70} {size:>16}\n");
+        }
     }
     s
+}
+
+/// `p` made absolute, `.` and `..` resolved lexically, no trailing `/`.
+fn lexical_absolute(p: &Path) -> PathBuf {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Appends the alternate object directories of `objects`
+/// (`info/alternates`, followed recursively) to `seen`, each once.
+fn alternates(objects: &Path, seen: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 5 {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(objects.join("info").join("alternates")) else {
+        return;
+    };
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let dir = lexical_absolute(&objects.join(line));
+        if seen.contains(&dir) || !dir.is_dir() {
+            continue;
+        }
+        seen.push(dir.clone());
+        alternates(&dir, seen, depth + 1);
+    }
 }
 
 /// `objects-local.txt`.
