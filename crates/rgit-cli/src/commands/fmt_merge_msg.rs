@@ -120,6 +120,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 _ => None,
             },
             signed_tag: message::signed_tag(&repo, id, commit),
+            misplaced_tag: false,
         });
     }
     if heads.is_empty() {

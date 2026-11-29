@@ -977,6 +977,23 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         };
         match status {
             Status::Deleted if ignore_removal && !update => {}
+            // A tracked file replaced by an embedded repository: the
+            // path becomes a gitlink to its checked-out commit.
+            Status::Deleted
+                if !e.mode.is_gitlink()
+                    && let full = os_path(&root, e.path())
+                    && full.is_dir()
+                    && let Some(head) = repository::submodule_head(&full, repo.hash) =>
+            {
+                if show {
+                    println!("{}", msg::add(&lossy(e.path())));
+                }
+                let mut n = Entry::new(e.path().to_vec(), Stage::MERGED, Mode::GITLINK, head);
+                if let Ok(m) = std::fs::symlink_metadata(&full) {
+                    n.stat = stat_from_metadata(&m);
+                }
+                updates.push(n);
+            }
             Status::Deleted => {
                 if show {
                     println!("{}", msg::remove(&lossy(e.path())));

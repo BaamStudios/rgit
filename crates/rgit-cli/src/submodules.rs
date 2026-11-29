@@ -716,6 +716,10 @@ pub fn moved(repo: &Repo, index: &mut Index, src: &[u8], dst: &[u8]) -> Result<(
         return Ok(());
     };
     let Some(sub) = gm.by_path(src) else {
+        eprintln!(
+            "warning: {}",
+            crate::messages::rm::no_gitmodules_section(&String::from_utf8_lossy(src))
+        );
         return Ok(());
     };
     let mut key = b"submodule.".to_vec();
