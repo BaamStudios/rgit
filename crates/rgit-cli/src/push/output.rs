@@ -226,6 +226,7 @@ mod tests {
         );
         let porcelain = Style {
             porcelain: true,
+            rejected: style.rejected.clone(),
             ..style
         };
         let r = pref("x", "refs/heads/side", Some(1), None, Status::Ok);
