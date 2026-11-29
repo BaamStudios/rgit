@@ -248,6 +248,15 @@ impl<'a> Resolver<'a> {
         &self.repo
     }
 
+    /// Resolve `./` and `../` paths from `prefix` (a directory below the
+    /// top of the work tree with a trailing slash, `""` for the top) from
+    /// now on (`rev-parse --prefix`).
+    pub fn set_prefix(&mut self, prefix: &str) {
+        if let Some(info) = &mut self.repo.work_tree_info {
+            info.prefix = prefix.to_string();
+        }
+    }
+
     /// The options.
     pub fn options(&self) -> &Options {
         &self.opts

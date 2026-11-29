@@ -290,14 +290,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             if cached && e.flags.intent_to_add {
                 continue;
             }
-            // A file already gone from the work tree (also when a leading
-            // directory became a file or a dangling symlink) is removed
-            // without checks.
-            if !e.mode.is_gitlink() {
-                if let Err(err) = std::fs::symlink_metadata(os_path(&root, path)) {
-                    if is_missing(&err) {
-                        continue;
-                    }
+            // A file or submodule already gone from the work tree (also
+            // when a leading directory became a file or a dangling
+            // symlink) is removed without checks.
+            if let Err(err) = std::fs::symlink_metadata(os_path(&root, path)) {
+                if is_missing(&err) {
+                    continue;
                 }
             }
             let staged = have_head && head.get(path.as_slice()) != Some(&e.id);

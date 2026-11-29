@@ -29,7 +29,10 @@ pub fn init(sup: &mut Super, args: &[String], quiet: bool) -> Result<(), Die> {
     let gm = sup.gitmodules();
     let restrict = args.is_empty() && sup.repo.config.get(b"submodule.active").is_some();
     for m in &list {
-        if restrict && !common::matches_active(&active_specs(sup), &m.path) {
+        // Only a submodule `.gitmodules` knows can be active.
+        if restrict
+            && (gm.name_for_path(&m.path).is_none() || !common::matches_active(&active_specs(sup), &m.path))
+        {
             continue;
         }
         init_one(sup, &gm, m, quiet)?;
@@ -294,6 +297,12 @@ fn update(sup: &mut Super, args: &[String], opts: &Opts) -> CmdResult {
             just_cloned: false,
         };
         if !common::is_populated(&sup.work_tree.join(&m.path)) {
+            // Without any URL there is nothing to retry.
+            if get_string(&sup.repo.config, &format!("submodule.{}.url", t.name)).is_none()
+                && gm.get(&t.name, "url").is_none()
+            {
+                return Err(Die::Fatal(msg::cannot_clone_without_url(&t.name)));
+            }
             if let Err(e) = clone_module(sup, &gm, &t, opts) {
                 report_clone_failure(e);
                 eprintln!("{}", msg::retry_scheduled(&t.module.path));
