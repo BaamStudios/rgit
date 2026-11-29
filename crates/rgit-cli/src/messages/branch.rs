@@ -2,7 +2,7 @@
 //! Messages of `git branch`, as printed by the reference git.
 
 pub const USAGE: &[&str] = &[
-    "git branch [<options>] [-r | -a] [--merged] [--no-merged]",
+    "git branch [<options>] [-r | -a] [--merged] [--no-merged] [(--forked <branch>)...]",
     "git branch [<options>] [-f] [--recurse-submodules] <branch-name> [<start-point>]",
     "git branch [<options>] [-l] [<pattern>...]",
     "git branch [<options>] [-r] (-d | -D) <branch-name>...",
@@ -10,6 +10,7 @@ pub const USAGE: &[&str] = &[
     "git branch [<options>] (-c | -C) [<old-branch>] <new-branch>",
     "git branch [<options>] [-r | -a] [--points-at]",
     "git branch [<options>] [-r | -a] [--format]",
+    "git branch [<options>] (--delete-merged <pattern>)... [<branch-pattern>...]",
 ];
 
 pub const GROUP_GENERIC: &str = "Generic options";
@@ -186,6 +187,26 @@ pub const HELP_CONTAINS: &str = "print only branches that contain the commit";
 pub const HELP_NO_CONTAINS: &str = "print only branches that don't contain the commit";
 pub const HELP_MERGED: &str = "print only branches that are merged";
 pub const HELP_NO_MERGED: &str = "print only branches that are not merged";
+pub const HELP_FORKED: &str = "print only branches whose upstream matches <branch> (repeatable)";
+pub const HELP_DELETE_MERGED: &str =
+    "delete merged branches whose upstream matches <pattern> (repeatable)";
+pub const HELP_DRY_RUN: &str = "with --delete-merged, only print which branches would be deleted";
+pub const DRY_RUN_NEEDS_DELETE_MERGED: &str = "--dry-run requires --delete-merged";
+
+/// `--forked`/`--delete-merged` argument that is neither a branch nor a glob.
+pub fn not_valid_branch_or_pattern(arg: &str) -> String {
+    format!("'{arg}' is not a valid branch or pattern")
+}
+
+/// `--delete-merged` leaves a branch with `branch.<name>.deleteMerged=false`.
+pub fn skipping_delete_merged(name: &str) -> String {
+    format!("Skipping '{name}' (branch.{name}.deleteMerged is false)")
+}
+
+/// `--delete-merged --dry-run`.
+pub fn would_delete(name: &str, abbrev: &str) -> String {
+    format!("Would delete branch {name} (was {abbrev}).")
+}
 pub const HELP_POINTS_AT: &str = "print only branches of the object";
 pub const HELP_CREATE_REFLOG: &str = "create the branch's reflog";
 pub const HELP_EDIT_DESCRIPTION: &str = "edit the description for the branch";

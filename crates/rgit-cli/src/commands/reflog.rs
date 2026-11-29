@@ -564,7 +564,8 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
         start,
         by_date,
         ..
-    } = walk_source(&setup, &arg)?;
+    } = crate::refs_support::Revs::with_config(&setup, config.clone())
+        .with_resolver(|r| walk_source(&setup, &arg, r))?;
     let refs = Refs::new(&setup);
     let kind = refs.kind;
     let date_ctx = DateContext::from_env();
@@ -608,6 +609,22 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
     Ok(0)
 }
 
+/// The end of a leading `<branch>@{upstream}` or `<branch>@{push}` in
+/// `arg` (`@{u}` too, any case), when only a selector follows it.
+fn tracking_mark_end(arg: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(p) = arg[from..].find("@{").map(|p| p + from) {
+        let close = arg[p..].find('}').map(|c| c + p)?;
+        let inner = arg[p + 2..close].to_ascii_lowercase();
+        let rest = &arg[close + 1..];
+        if matches!(inner.as_str(), "u" | "upstream" | "push") && (rest.is_empty() || rest.starts_with("@{")) {
+            return Some(close + 1);
+        }
+        from = close + 1;
+    }
+    None
+}
+
 /// The reflog `log -g` and `reflog show` walk for the argument `arg`
 /// (`<ref>`, `<ref>@{<n>}`, `<ref>@{<date>}`, `@{-<n>}`, `@{<n>}`); the
 /// warnings of a date lookup are printed.
@@ -624,7 +641,29 @@ pub(crate) struct WalkSource {
     pub by_index: bool,
 }
 
-pub(crate) fn walk_source(setup: &rgit_repo::Setup, arg: &str) -> Result<WalkSource, Die> {
+pub(crate) fn walk_source(
+    setup: &rgit_repo::Setup,
+    arg: &str,
+    resolver: &rgit_revwalk::revision::Resolver<'_>,
+) -> Result<WalkSource, Die> {
+    // `<branch>@{upstream}` and `<branch>@{push}` walk the reflog of the
+    // branch they stand for, shown by its short name.
+    let interpreted;
+    let arg = match tracking_mark_end(arg) {
+        Some(end) => {
+            let d = match resolver.dwim_ref(&arg[..end]) {
+                Ok(d) if d.count > 0 => d,
+                Err(rgit_revwalk::revision::Error::Fatal(m)) => return Err(Die::Fatal(m)),
+                _ => return Err(Die::Fatal(msg::ambiguous_argument(arg))),
+            };
+            let short = resolver
+                .shorten_ref(&d.full_name, false)
+                .unwrap_or(d.full_name);
+            interpreted = format!("{short}{}", &arg[end..]);
+            interpreted.as_str()
+        }
+        None => arg,
+    };
     let refs = Refs::new(setup);
     let logs = refs.logs();
     let ambiguous = || Die::Fatal(msg::ambiguous_argument(arg));

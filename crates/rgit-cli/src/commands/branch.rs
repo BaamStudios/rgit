@@ -14,7 +14,8 @@
 //! Colours (`--color`, `color.branch`, `color.branch.<slot>`) and the
 //! pager (`pager.branch`, on for listing) are supported.
 //!
-//! Not yet: `--recurse-submodules`, `--forked`, `--delete-merged`.
+//! `--forked` filters the listing by upstream; `--delete-merged` deletes
+//! the local branches whose work has landed on the upstream they track.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -186,6 +187,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let format: RefCell<Option<String>> = RefCell::new(None);
     let sorts: RefCell<Vec<String>> = RefCell::new(Vec::new());
     let no_sort = Cell::new(false);
+    let forked: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let delete_merged: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let dry_run = Cell::new(false);
     // Filter options in command-line order (`tag`'s numbering: 0
     // contains, 1 no-contains, 2 merged, 3 no-merged, 4 points-at).
     let specs: RefCell<Vec<(u8, Option<String>)>> = RefCell::new(Vec::new());
@@ -237,9 +241,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Opt::flag(None, "show-current", &show_current, msg::HELP_SHOW_CURRENT),
             Opt::flag(None, "create-reflog", &create_reflog, msg::HELP_CREATE_REFLOG),
             Opt::flag(None, "edit-description", &edit_description, msg::HELP_EDIT_DESCRIPTION),
+            Opt::string_list(None, "delete-merged", &delete_merged, "pattern", msg::HELP_DELETE_MERGED).noneg(),
+            Opt::flag(None, "dry-run", &dry_run, msg::HELP_DRY_RUN),
             Opt::flag('f', "force", &force, msg::HELP_FORCE),
             filter_opt("merged", msg::HELP_MERGED, 2),
             filter_opt("no-merged", msg::HELP_NO_MERGED, 3),
+            Opt::string_list(None, "forked", &forked, "branch", msg::HELP_FORKED).noneg(),
             Opt::callback(None, "column", Some("style"), msg::HELP_COLUMN, |v, unset| {
                 *column.borrow_mut() = Some(if unset {
                     "never".to_owned()
@@ -302,7 +309,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     let filters = crate::commands::tag::resolve_filters(&specs, &objects, &revs)?;
-    let filtering = !specs.is_empty();
+    let forked = forked.take();
+    let delete_merged = delete_merged.take();
+    let filtering = !specs.is_empty() || !forked.is_empty();
     let c = Ctx {
         setup: &setup,
         config: &config,
@@ -327,6 +336,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     ];
     if modes.iter().filter(|m| **m).count() > 1 {
         return Err(parser.usage_error().into());
+    }
+    if !delete_merged.is_empty() && (modes.iter().any(|m| *m) || filtering) {
+        return Err(parser.usage_error().into());
+    }
+    if dry_run.get() && delete_merged.is_empty() {
+        return Err(Die::Fatal(msg::DRY_RUN_NEEDS_DELETE_MERGED.to_owned()));
     }
     if filtering && (delete.get() > 0 || rename.get() > 0 || copy.get() > 0) {
         return Err(parser.usage_error().into());
@@ -362,6 +377,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .map(|a| interpret_name(&c, a, remotes.get()))
             .collect::<Result<Vec<_>, _>>()?;
         return delete_branches(&c, &names, delete.get() > 1 || force.get(), remotes.get());
+    }
+    if !delete_merged.is_empty() {
+        let patterns = upstream_patterns(&c, &delete_merged)?;
+        return delete_merged_branches(&c, &patterns, &args, dry_run.get());
     }
     if show_current.get() {
         if let Some(cur) = &c.current {
@@ -446,6 +465,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         abbrev: abbrev_len,
         colors,
         filters,
+        forked: upstream_patterns(&c, &forked)?,
         keys: crate::ref_filter::parse_sort_keys(&sort_specs)?,
         format: match format.borrow().as_deref() {
             Some(f) => Some(crate::ref_filter::RefFormat::parse(f)?),
@@ -807,6 +827,186 @@ fn delete_branches(c: &Ctx<'_>, args: &[String], force: bool, remote: bool) -> C
                 msg::deleted(name, &was)
             };
             crate::argv::outln(&line);
+        }
+    }
+    Ok(code)
+}
+
+/// An argument of `--forked` or `--delete-merged`.
+enum UpstreamPattern {
+    /// A shell glob, matched against the short name of the upstream
+    /// (`origin/main`, `topic`).
+    Glob(Vec<u8>),
+    /// A branch or remote-tracking branch (full name); a remote stands
+    /// for the branch its `HEAD` points at.
+    Ref(String),
+}
+
+fn upstream_patterns(c: &Ctx<'_>, args: &[String]) -> Result<Vec<UpstreamPattern>, Die> {
+    args.iter()
+        .map(|arg| {
+            if arg.bytes().any(|b| matches!(b, b'*' | b'?' | b'[' | b'\\')) {
+                return Ok(UpstreamPattern::Glob(rgit_bstr::to_bytes(arg).into_owned()));
+            }
+            let mut full = c
+                .revs
+                .with_resolver(|r| r.dwim_ref(arg).ok())
+                .filter(|d| d.count > 0)
+                .map(|d| d.full_name);
+            // Follow symbolic refs (`origin/HEAD`, `HEAD`) to the branch.
+            for _ in 0..5 {
+                match full.as_deref().map(|f| c.store.read_raw(f)) {
+                    Some(Ok(Some(Target::Symbolic(t)))) => full = Some(t),
+                    _ => break,
+                }
+            }
+            match full {
+                Some(f) if f.starts_with("refs/heads/") || f.starts_with("refs/remotes/") => {
+                    Ok(UpstreamPattern::Ref(f))
+                }
+                _ => Err(Die::Fatal(msg::not_valid_branch_or_pattern(arg))),
+            }
+        })
+        .collect()
+}
+
+/// Whether the upstream `full` (a full ref name) matches any pattern.
+fn upstream_matches(patterns: &[UpstreamPattern], full: &str) -> bool {
+    let short = full
+        .strip_prefix("refs/heads/")
+        .or_else(|| full.strip_prefix("refs/remotes/"));
+    patterns.iter().any(|p| match p {
+        UpstreamPattern::Ref(r) => r == full,
+        UpstreamPattern::Glob(g) => {
+            short.is_some_and(|s| wildmatch(g, &rgit_bstr::to_bytes(s), WildmatchFlags::PATHNAME))
+        }
+    })
+}
+
+/// Whether pushing `name` to `branch.<name>.remote` would update its
+/// upstream `upstream` (then a fully merged tip says nothing).
+fn push_updates_upstream(c: &Ctx<'_>, name: &str, upstream: &str) -> Result<bool, Die> {
+    let Ok(mut b) = BranchConfig::from_config(c.config, &rgit_bstr::to_bytes(name)) else {
+        return Ok(false);
+    };
+    let Some(remote) = b.remote.clone() else {
+        return Ok(false);
+    };
+    let push_default =
+        rgit_remote::PushDefault::from_config(c.config).map_err(|e| Die::Fatal(e.to_string()))?;
+    if remote == "." {
+        // Pushing to the repository itself updates the local branch of
+        // the same name (or the upstream with `push.default=upstream`).
+        let dst = match push_default {
+            rgit_remote::PushDefault::Nothing => return Ok(false),
+            rgit_remote::PushDefault::Upstream => return Ok(true),
+            _ => format!("refs/heads/{name}"),
+        };
+        return Ok(dst == upstream);
+    }
+    let Ok(remotes) = Remotes::from_config(c.config) else {
+        return Ok(false);
+    };
+    b.push_remote = Some(remote);
+    Ok(
+        rgit_remote::push_ref(&remotes, Some(&c.setup.git_dir), Some(&b), push_default)
+            .is_ok_and(|r| r == upstream.as_bytes()),
+    )
+}
+
+/// `--delete-merged <pattern>... [<branch-pattern>...]`.
+fn delete_merged_branches(
+    c: &Ctx<'_>,
+    patterns: &[UpstreamPattern],
+    branch_patterns: &[String],
+    dry_run: bool,
+) -> CmdResult {
+    let items = c
+        .store
+        .iter(&IterOptions::prefix("refs/heads/"))
+        .map_err(|e| Die::Fatal(e.to_string()))?;
+    // Every local branch with its tip and upstream.
+    let mut branches: Vec<(String, ObjectId, Option<String>)> = Vec::new();
+    for item in items {
+        let IterItem::Ref(r) = item else { continue };
+        let (Target::Object(oid), Some(short)) = (&r.target, r.name.strip_prefix("refs/heads/")) else {
+            continue;
+        };
+        branches.push((short.to_owned(), *oid, c.upstream_of(short)));
+    }
+    let selected = |name: &str| {
+        branch_patterns.is_empty()
+            || branch_patterns.iter().any(|p| {
+                wildmatch(&rgit_bstr::to_bytes(p), &rgit_bstr::to_bytes(name), WildmatchFlags::NONE)
+            })
+    };
+    // The branches that may go.
+    let mut doomed: Vec<(String, ObjectId)> = Vec::new();
+    for (name, oid, upstream) in &branches {
+        let Some(upstream) = upstream else { continue };
+        if !selected(name) || !upstream_matches(patterns, upstream) {
+            continue;
+        }
+        let Some(up_oid) = c.revs.resolve(upstream) else {
+            continue;
+        };
+        if !c.revs.is_ancestor(oid, &up_oid) {
+            continue;
+        }
+        if c.used_by(name).is_some() || push_updates_upstream(c, name, upstream)? {
+            continue;
+        }
+        let keep = c
+            .config
+            .bool(crate::tracking::branch_key(name, "deleteMerged"))
+            .map_err(|e| Die::Fatal(e.to_string()))?;
+        if keep == Some(false) {
+            if !c.quiet {
+                crate::argv::errln(&msg::skipping_delete_merged(name));
+            }
+            continue;
+        }
+        doomed.push((name.clone(), *oid));
+    }
+    let is_doomed = |n: &str| doomed.iter().any(|(d, _)| d == n);
+    let local_upstream = |u: &Option<String>| {
+        u.as_deref()
+            .and_then(|u| u.strip_prefix("refs/heads/"))
+            .map(str::to_owned)
+    };
+    // A branch stays while a surviving branch builds on it.
+    let protected: Vec<String> = doomed
+        .iter()
+        .filter(|(d, _)| {
+            branches
+                .iter()
+                .any(|(n, _, u)| !is_doomed(n) && local_upstream(u).as_deref() == Some(d.as_str()))
+        })
+        .map(|(d, _)| d.clone())
+        .collect();
+    let gone: Vec<&(String, ObjectId)> = doomed.iter().filter(|(d, _)| !protected.contains(d)).collect();
+    let mut code = 0;
+    for (name, oid) in &gone {
+        if dry_run {
+            if !c.quiet {
+                crate::argv::outln(&msg::would_delete(name, &c.abbrev(oid)));
+            }
+        } else {
+            code |= delete_branches(c, std::slice::from_ref(name), true, false)?;
+        }
+    }
+    if dry_run {
+        return Ok(code);
+    }
+    // A kept branch whose local upstream went loses its upstream.
+    for name in &protected {
+        let up = branches
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .and_then(|(_, _, u)| local_upstream(u));
+        if up.is_some_and(|u| gone.iter().any(|(g, _)| *g == u)) {
+            c.config_set(&crate::tracking::branch_key(name, "remote"), None)?;
+            c.config_set(&crate::tracking::branch_key(name, "merge"), None)?;
         }
     }
     Ok(code)
@@ -1330,6 +1530,8 @@ struct List {
     colors: Option<Colors>,
     /// `--[no-]contains`, `--[no-]merged`, `--points-at`.
     filters: crate::commands::tag::Filters,
+    /// `--forked`: only local branches whose upstream matches.
+    forked: Vec<UpstreamPattern>,
     /// `--sort`, `branch.sort`.
     keys: Vec<crate::ref_filter::SortKey>,
     /// `--format`.
@@ -1551,7 +1753,7 @@ fn list_branches(c: &Ctx<'_>, patterns: &[String], head: &Option<Target>, list: 
     let remote = remotes || all;
     let mut lines: Vec<Line> = Vec::new();
     // A detached `HEAD` is listed unless patterns select the branches.
-    if let (true, Some(Target::Object(oid)), true) = (local, head, patterns.is_empty()) {
+    if let (true, Some(Target::Object(oid)), true) = (local, head, patterns.is_empty() && list.forked.is_empty()) {
         if list.keeps(c, oid) {
             lines.push(Line::Detached(*oid));
         }
@@ -1621,6 +1823,11 @@ fn list_branches(c: &Ctx<'_>, patterns: &[String], head: &Option<Target>, list: 
                 continue;
             }
             let is_local = prefix == "refs/heads/";
+            if !list.forked.is_empty()
+                && !(is_local && c.upstream_of(short).is_some_and(|u| upstream_matches(&list.forked, &u)))
+            {
+                continue;
+            }
             let current = is_local && c.current.as_deref() == Some(short);
             lines.push(Line::Ref {
                 remote: !is_local,

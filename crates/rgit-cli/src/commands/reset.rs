@@ -330,7 +330,14 @@ fn split_args(repo: &Repo, revs: &Revs, args: &[String]) -> Result<Args, Die> {
             dashdash: true,
         });
     }
-    if revs.resolve(first).is_some() {
+    // A single argument is a commit-ish, else a tree-ish (which decides
+    // between objects whose short ids are ambiguous).
+    let hint = if args.len() == 1 {
+        rgit_revwalk::revision::Hint::Committish
+    } else {
+        rgit_revwalk::revision::Hint::Treeish
+    };
+    if revs.resolve_hinted(first, hint).is_some() {
         if looks_like_file(repo, first) && !first.starts_with(':') {
             return Err(Die::Fatal(msg::both_revision_and_filename(first)));
         }
@@ -536,14 +543,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             None
         } else {
             let id = revs
-                .resolve(&rev_name)
+                .resolve_hinted(&rev_name, rgit_revwalk::revision::Hint::Treeish)
                 .ok_or_else(|| Die::Fatal(msg::failed_to_resolve_tree(&rev_name)))?;
             Some(tree_of(&objects, &id).ok_or_else(|| Die::Fatal(msg::not_a_commit(&rev_name)))?)
         };
     } else if unborn_head {
         tree = None;
     } else {
-        let Some(target) = revs.resolve(&rev_name) else {
+        let Some(target) = revs.resolve_hinted(&rev_name, rgit_revwalk::revision::Hint::Committish) else {
             return Err(Die::Fatal(msg::failed_to_resolve(&rev_name)));
         };
         let peeled = objects.peel(&target);
