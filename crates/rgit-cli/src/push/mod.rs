@@ -81,6 +81,8 @@ pub struct PushRef {
     pub forced_update: bool,
     /// The server's reason for `ng`.
     pub remote_msg: Option<String>,
+    /// `force` comes from a matching `--force-with-lease` only.
+    pub lease_forced: bool,
 }
 
 /// Object lookups for the checks.

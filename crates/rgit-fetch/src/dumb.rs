@@ -77,6 +77,11 @@ impl DumbRemote {
         }
     }
 
+    /// The HTTP session (for a push after the refs were listed).
+    pub fn into_http(self) -> DumbHttp {
+        self.http
+    }
+
     /// Report each step on stderr (`http-fetch -v`).
     pub fn set_verbose(&mut self, verbose: bool) {
         self.verbose = verbose;

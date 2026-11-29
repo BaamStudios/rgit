@@ -7,7 +7,7 @@
 //! Observed with git 2.56: an address without `<scheme>://` fails with
 //! `url has no scheme` before any command is read.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 
 use rgit_config::SystemEnv;
 use rgit_fetch::LocalRepo;
@@ -16,6 +16,7 @@ use rgit_hash::ObjectId;
 use rgit_http::DumbHttp;
 use rgit_transport::{IpVersion, Settings};
 
+use crate::commands::http_push;
 use crate::prelude::*;
 use crate::repo;
 
@@ -46,6 +47,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut session: Option<DumbRemote> = None;
     let mut object_format = false;
     let mut verbose = false;
+    let mut dry_run = false;
+    let mut force_all = false;
+    let mut listed: Vec<(String, ObjectId)> = Vec::new();
     let stdin = std::io::stdin();
     let mut lines = stdin.lock();
     let mut out = std::io::stdout().lock();
@@ -60,7 +64,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return Ok(0);
         }
         if cmd == "capabilities" {
-            writeln!(out, "fetch\noption\nobject-format\n").map_err(|e| fatal(&e))?;
+            writeln!(out, "stateless-connect\nfetch\noption\npush\nget\nobject-format\n").map_err(|e| fatal(&e))?;
         } else if let Some(opt) = cmd.strip_prefix("option ") {
             let (name, value) = opt.split_once(' ').unwrap_or((opt, ""));
             let reply = match name {
@@ -69,6 +73,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     "ok"
                 }
                 "progress" | "followtags" | "cloning" => "ok",
+                "dry-run" => {
+                    dry_run = value == "true";
+                    "ok"
+                }
+                "force" => {
+                    force_all = value == "true";
+                    "ok"
+                }
                 "object-format" => {
                     object_format = value == "true";
                     "ok"
@@ -85,6 +97,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 writeln!(out, ":object-format {}", remote.object_format().name())
                     .map_err(|e| fatal(&e))?;
             }
+            listed = refs
+                .iter()
+                .filter(|r| r.name.starts_with(b"refs/"))
+                .filter_map(|r| Some((String::from_utf8_lossy(&r.name).into_owned(), r.oid?)))
+                .collect();
             for r in &refs {
                 let Some(oid) = r.oid else { continue };
                 let name = String::from_utf8_lossy(&r.name);
@@ -96,6 +113,76 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             writeln!(out).map_err(|e| fatal(&e))?;
             session = Some(remote);
+        } else if let Some(service) = cmd.strip_prefix("stateless-connect ") {
+            return stateless_connect(&url, &settings, service, &mut lines, &mut out);
+        } else if let Some(args) = cmd.strip_prefix("get ") {
+            // `get <url> <path>`: download a file (a bundle URI).
+            let (file_url, path) = args.split_once(' ').unwrap_or((args, ""));
+            let failed = || Die::Fatal(format!("failed to download file at URL '{file_url}'"));
+            let data = rgit_http::download(file_url, &settings).map_err(|_| failed())?;
+            let tmp = format!("{path}.temp");
+            std::fs::write(&tmp, &data).map_err(|_| failed())?;
+            std::fs::rename(&tmp, path).map_err(|_| failed())?;
+            writeln!(out).map_err(|e| fatal(&e))?;
+        } else if cmd.starts_with("push ") {
+            let mut specs = Vec::new();
+            let mut next = cmd.to_string();
+            loop {
+                if let Some(rest) = next.strip_prefix("push ") {
+                    specs.push(rest.to_string());
+                }
+                let mut l = String::new();
+                if lines.read_line(&mut l).map_err(|e| fatal(&e))? == 0 {
+                    break;
+                }
+                next = l.trim_end_matches('\n').to_string();
+                if next.is_empty() {
+                    break;
+                }
+            }
+            let Some(setup) = &setup else {
+                return Err(Die::Fatal("not a git repository".into()));
+            };
+            let repo = LocalRepo::open(setup, config.clone()).map_err(|e| fatal(&e))?;
+            let http = match session.take() {
+                Some(r) => r.into_http(),
+                None => DumbHttp::connect(&url, &settings).map_err(|e| fatal(&e))?,
+            };
+            let mut updates = Vec::new();
+            for spec in &specs {
+                let force = spec.starts_with('+');
+                let spec = spec.strip_prefix('+').unwrap_or(spec);
+                let (src, dst) = spec.split_once(':').unwrap_or((spec, spec));
+                let new = if src.is_empty() {
+                    None
+                } else {
+                    Some(http_push::resolve(&repo, src).ok_or_else(|| {
+                        Die::Fatal(format!("src refspec {src} does not match any"))
+                    })?)
+                };
+                updates.push(http_push::Update {
+                    new,
+                    dst: dst.to_string(),
+                    force: force || force_all,
+                });
+            }
+            let mut pusher = http_push::Pusher::new(http, &repo);
+            pusher.set_verbose(verbose);
+            pusher.set_dry_run(dry_run);
+            let results = pusher.push(&updates, &listed).map_err(Die::Fatal)?;
+            for (u, r) in updates.iter().zip(results) {
+                match r {
+                    Ok(()) => writeln!(out, "ok {}", u.dst),
+                    Err(e) => writeln!(
+                        out,
+                        "error {} {}",
+                        u.dst,
+                        rgit_transport::helper::c_quote(&e)
+                    ),
+                }
+                .map_err(|e| fatal(&e))?;
+            }
+            writeln!(out).map_err(|e| fatal(&e))?;
         } else if cmd.starts_with("fetch ") {
             let mut wants = Vec::new();
             let mut next = cmd.to_string();
@@ -136,6 +223,89 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         } else {
             return Err(Die::Error(format!("remote-curl: unknown command '{cmd}' from git"), 1));
         }
+        out.flush().map_err(|e| fatal(&e))?;
+    }
+}
+
+/// `stateless-connect <service>`: protocol v2 over smart HTTP, request by
+/// request; each response is followed by a response-end packet. A server
+/// that does not speak v2 (or a dumb one) gets `fallback`.
+fn stateless_connect(
+    url: &str,
+    settings: &Settings<'_>,
+    service: &str,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> CmdResult {
+    use rgit_transport::{ConnectOptions, Service};
+    let fatal = |e: &dyn std::fmt::Display| Die::Fatal(e.to_string());
+    let service = match service {
+        "git-upload-pack" => Service::UploadPack,
+        "git-upload-archive" => Service::UploadArchive,
+        _ => {
+            writeln!(out, "fallback").map_err(|e| fatal(&e))?;
+            return Ok(0);
+        }
+    };
+    let Some(mut transport) = rgit_http::transport_for(url, settings).map_err(|e| fatal(&e))?
+    else {
+        return Err(Die::Fatal(format!("unsupported URL {url}")));
+    };
+    let mut options = ConnectOptions::new(service);
+    options.protocol_version = rgit_protocol::ProtocolVersion::V2;
+    let mut conn = match transport.connect(&options) {
+        Ok(c) => c,
+        Err(_) if transport.take_dumb().is_some() => {
+            writeln!(out, "fallback").map_err(|e| fatal(&e))?;
+            out.flush().map_err(|e| fatal(&e))?;
+            return Ok(0);
+        }
+        Err(e) => return Err(fatal(&e)),
+    };
+    let mut adv = Vec::new();
+    if service == Service::UploadPack {
+        conn.read_to_end(&mut adv).map_err(|e| fatal(&e))?;
+        if !adv.starts_with(b"000eversion 2\n") {
+            writeln!(out, "fallback").map_err(|e| fatal(&e))?;
+            out.flush().map_err(|e| fatal(&e))?;
+            return Ok(0);
+        }
+    }
+    out.write_all(b"\n").map_err(|e| fatal(&e))?;
+    out.write_all(&adv).map_err(|e| fatal(&e))?;
+    out.flush().map_err(|e| fatal(&e))?;
+    loop {
+        // One request: packets up to a flush packet.
+        let mut request = Vec::new();
+        loop {
+            let mut head = [0u8; 4];
+            match input.read_exact(&mut head) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && request.is_empty() => {
+                    return Ok(0);
+                }
+                Err(e) => return Err(fatal(&e)),
+            }
+            request.extend_from_slice(&head);
+            let len = std::str::from_utf8(&head)
+                .ok()
+                .and_then(|h| usize::from_str_radix(h, 16).ok())
+                .ok_or_else(|| Die::Fatal("bad packet in request".into()))?;
+            if len == 0 {
+                break;
+            }
+            if len > 4 {
+                let at = request.len();
+                request.resize(at + len - 4, 0);
+                input
+                    .read_exact(&mut request[at..])
+                    .map_err(|e| fatal(&e))?;
+            }
+        }
+        conn.write_all(&request).map_err(|e| fatal(&e))?;
+        conn.end_request().map_err(|e| fatal(&e))?;
+        std::io::copy(&mut conn, out).map_err(|e| fatal(&e))?;
+        out.write_all(b"0002").map_err(|e| fatal(&e))?;
         out.flush().map_err(|e| fatal(&e))?;
     }
 }

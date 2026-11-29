@@ -315,7 +315,7 @@ fn start_pager(ctx: &Context, cmd: &str) -> Result<(), Die> {
 
 /// Built-ins that git ships as separate programs (`git-http-fetch`, the
 /// HTTP remote helpers): `git <cmd>` runs `git-<cmd>` as a child.
-const DASHED_ONLY: &[&str] = &["http-fetch", "remote-http", "remote-https"];
+const DASHED_ONLY: &[&str] = &["http-fetch", "http-push", "remote-http", "remote-https"];
 
 /// Run `argv` as a built-in or external command; `None` if it is neither.
 fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {

@@ -125,6 +125,32 @@ impl DumbHttp {
         }
     }
 
+    /// A WebDAV request: the status and the whole body.
+    pub fn request(
+        &mut self,
+        method: &'static str,
+        url: &Url,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>)> {
+        let headers = headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut reply = self.session.request(method, url.clone(), headers, body)?;
+        let mut out = Vec::new();
+        reply
+            .body
+            .read_to_end(&mut out)
+            .map_err(|e| Error::Access {
+                url: url.without_credentials().to_string(),
+                status: None,
+                reason: e.to_string(),
+                remote: Vec::new(),
+            })?;
+        Ok((reply.status, out))
+    }
+
     /// `GET` `url` into memory; `None` if it does not exist.
     pub fn get_bytes(&mut self, url: &Url) -> Result<Option<Vec<u8>>> {
         match self.get(url, None)? {

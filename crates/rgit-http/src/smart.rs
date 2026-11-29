@@ -426,6 +426,39 @@ impl<'a> SmartHttp<'a> {
         parse_advertisement(&body, svc).map(Discovery::Smart)
     }
 
+    /// Any request (WebDAV: `PROPFIND`, `LOCK`, `PUT`, `MOVE`, ...) with
+    /// the given headers and body; no redirects are followed. Any status
+    /// comes back.
+    pub fn request(
+        &mut self,
+        method: &'static str,
+        url: Url,
+        extra: Vec<(String, String)>,
+        body: Option<&[u8]>,
+    ) -> Result<RawReply> {
+        let mut headers = self.common_headers();
+        headers.extend(extra);
+        let shown = url.without_credentials().to_string();
+        let payload = match body {
+            Some(b) => Payload::Bytes(b),
+            None => Payload::None,
+        };
+        match self.execute(method, url, headers, false, payload, false, "") {
+            Ok((resp, _)) => Ok(RawReply {
+                status: resp.status,
+                content_type: resp.header("content-type").map(str::to_string),
+                body: resp.body,
+            }),
+            Err(ExecError::Transport(t)) => Err(Error::Access {
+                url: shown,
+                status: None,
+                reason: t.reason,
+                remote: Vec::new(),
+            }),
+            Err(ExecError::Other(e)) => Err(e),
+        }
+    }
+
     /// `GET` `url` (a file of a dumb repository: `HEAD`, an object, a
     /// pack), from byte `from` on when given (`Range`). Redirects are
     /// followed only with `http.followRedirects=true`. Any status comes

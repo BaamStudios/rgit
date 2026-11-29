@@ -166,6 +166,7 @@ mod tests {
             force: false,
             status,
             forced_update: false,
+            lease_forced: false,
             remote_msg: None,
         }
     }
