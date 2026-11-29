@@ -29,7 +29,7 @@ use std::collections::HashMap;
 
 use rgit_diff::{Change, DiffOptions};
 use rgit_hash::ObjectId;
-use rgit_object::ObjectKind;
+use rgit_object::{ObjectKind, TreeIter};
 use rgit_revwalk::revision::ObjectLookup;
 
 use super::Repo;
@@ -90,6 +90,10 @@ pub struct Settings {
     /// The diff that is shown, when whitespace options make it differ.
     pub display: Option<DiffOptions>,
     pub first_parent: bool,
+    /// The walk looks at every parent of a merge (`--simplify-merges`,
+    /// `--ancestry-path`); else it stops at the first one that leaves
+    /// the ranges alone.
+    pub all_parents: bool,
     /// Function-name patterns per path (`-L :<funcname>`, hunk headers).
     pub funcname: Box<FuncNameOf>,
 }
@@ -159,9 +163,14 @@ pub fn split_arg(arg: &str) -> Result<(String, String), Die> {
 }
 
 /// Tree entries looked up so far, per tree and name: the trees of
-/// directories that a commit leaves alone are read only once.
+/// directories that a commit leaves alone are read only once. Also the
+/// similarity scores of rename candidates, per source and target blob:
+/// merges of old side branches look for the same sources again and again.
 #[derive(Default)]
-struct Entries(HashMap<(ObjectId, Vec<u8>), Option<Entry>>);
+struct Entries {
+    found: HashMap<(ObjectId, Vec<u8>), Option<Entry>>,
+    scores: HashMap<(ObjectId, ObjectId), u32>,
+}
 
 impl Entries {
     fn get(&mut self, repo: &Repo<'_>, tree: &ObjectId, path: &[u8]) -> Result<Option<Entry>, Die> {
@@ -170,11 +179,11 @@ impl Entries {
         let mut parts = path.split(|&b| b == b'/').peekable();
         while let Some(name) = parts.next() {
             let key = (tree, name.to_vec());
-            let found = match self.0.get(&key) {
+            let found = match self.found.get(&key) {
                 Some(e) => *e,
                 None => {
                     let e = follow::entry_at(repo, &tree, name).map_err(bad)?;
-                    self.0.insert(key, e);
+                    self.found.insert(key, e);
                     e
                 }
             };
@@ -201,35 +210,131 @@ fn find_rename(
     new: &ObjectId,
     old: &ObjectId,
     target: &Entry,
+    scores: &mut HashMap<(ObjectId, ObjectId), u32>,
 ) -> Result<Option<Vec<u8>>, Die> {
-    use rgit_diff::diffcore::{DEFAULT_RENAME_SCORE, similarity::Pieces, similarity::similarity};
+    use rgit_diff::diffcore::{
+        DEFAULT_RENAME_SCORE, MAX_SCORE, similarity::Pieces, similarity::similarity,
+    };
     let bad = |id: ObjectId| Die::Fatal(msg::bad_object(&id.to_hex()));
     if target.mode & 0o170000 == 0o160000 {
         return Ok(None);
     }
-    let mut old_files = HashMap::new();
-    follow::files(repo, Some(old), b"", &mut old_files).map_err(bad)?;
-    let mut new_files = HashMap::new();
-    follow::files(repo, Some(new), b"", &mut new_files).map_err(bad)?;
-    let mut gone: Vec<(&Vec<u8>, &Entry)> = old_files
-        .iter()
-        .filter(|(p, e)| e.mode & 0o170000 != 0o160000 && !new_files.contains_key(*p))
-        .collect();
-    gone.sort_by(|a, b| a.0.cmp(b.0));
+    let mut gone = Vec::new();
+    gone_files(repo, old, Some(new), b"", &mut gone).map_err(bad)?;
+    gone.sort_by(|a, b| a.0.cmp(&b.0));
+    let gone: Vec<(&Vec<u8>, &Entry)> = gone.iter().map(|(p, e)| (p, e)).collect();
     if let Some((p, _)) = gone.iter().find(|(_, e)| e.id == target.id) {
         return Ok(Some((*p).clone()));
     }
-    let data = blob(repo, &target.id)?;
-    let dst = Pieces::new(&data);
+    let fresh = gone
+        .iter()
+        .any(|(_, e)| !scores.contains_key(&(e.id, target.id)));
+    let data = if fresh {
+        blob(repo, &target.id)?
+    } else {
+        Vec::new()
+    };
+    let dst = fresh.then(|| Pieces::new(&data));
     let mut best: Option<(u32, &Vec<u8>)> = None;
     for (p, e) in gone {
-        let src = blob(repo, &e.id)?;
-        let score = similarity(&Pieces::new(&src), &dst, DEFAULT_RENAME_SCORE);
+        let score = match scores.get(&(e.id, target.id)) {
+            Some(&s) => s,
+            None => {
+                // Not cached: `fresh`, so the target's signature is here.
+                let Some(dst) = &dst else { continue };
+                // Sizes too far apart cannot reach the minimum score:
+                // the candidate is then not read.
+                let reachable = repo.objects.size(&e.id).is_none_or(|n| {
+                    let (min, max) = (n.min(dst.size), n.max(dst.size));
+                    max == 0 || min * u64::from(MAX_SCORE) >= u64::from(DEFAULT_RENAME_SCORE) * max
+                });
+                let s = if reachable {
+                    let src = blob(repo, &e.id)?;
+                    similarity(&Pieces::new(&src), dst, DEFAULT_RENAME_SCORE)
+                } else {
+                    0
+                };
+                scores.insert((e.id, target.id), s);
+                s
+            }
+        };
         if score >= DEFAULT_RENAME_SCORE && best.is_none_or(|(b, _)| score > b) {
             best = Some((score, p));
         }
     }
     Ok(best.map(|(_, p)| p.clone()))
+}
+
+/// The files of tree `old` (gitlinks left out) whose path is not a
+/// file of tree `new` (`None`: an empty tree). Subtrees both sides share
+/// are skipped unread, so only the parts of the trees that differ are
+/// read.
+fn gone_files(
+    repo: &Repo<'_>,
+    old: &ObjectId,
+    new: Option<&ObjectId>,
+    base: &[u8],
+    out: &mut Vec<(Vec<u8>, Entry)>,
+) -> Result<(), ObjectId> {
+    let read = |id: &ObjectId| match repo.objects.read(id).ok().flatten() {
+        Some((ObjectKind::Tree, data)) => Ok(data),
+        _ => Err(*id),
+    };
+    let hash = repo.objects.hash_kind();
+    let mut theirs: HashMap<Vec<u8>, Entry> = HashMap::new();
+    if let Some(new) = new {
+        for e in TreeIter::new(hash, &read(new)?) {
+            let e = e.map_err(|_| *new)?;
+            theirs.insert(
+                e.name.to_vec(),
+                Entry {
+                    mode: e.mode_bits,
+                    id: e.oid,
+                },
+            );
+        }
+    }
+    let data = read(old)?;
+    for e in TreeIter::new(hash, &data) {
+        let e = e.map_err(|_| *old)?;
+        let other = theirs.get(e.name);
+        if other.is_some_and(|o| o.id == e.oid && o.mode == e.mode_bits) {
+            continue;
+        }
+        let other_is_tree = other.is_some_and(|o| o.mode & 0o170000 == 0o040000);
+        let mut path = base.to_vec();
+        path.extend_from_slice(e.name);
+        match e.mode_bits & 0o170000 {
+            0o040000 => {
+                path.push(b'/');
+                let sub = other.filter(|_| other_is_tree).map(|o| o.id);
+                gone_files(repo, &e.oid, sub.as_ref(), &path, out)?;
+            }
+            0o160000 => {}
+            _ if other.is_some() && !other_is_tree => {}
+            _ => out.push((
+                path,
+                Entry {
+                    mode: e.mode_bits,
+                    id: e.oid,
+                },
+            )),
+        }
+    }
+    Ok(())
+}
+
+/// The root tree and the parents of commit `id`, from the commit-graph
+/// when it has the commit (it is not used with grafts, replacements or a
+/// shallow repository), else from the commit itself.
+fn links(repo: &Repo<'_>, id: &ObjectId) -> Result<(ObjectId, Vec<ObjectId>), Die> {
+    let bad = || Die::Fatal(msg::bad_object(&id.to_hex()));
+    if let Ok(Some(c)) = repo.objects.graph_commit(id) {
+        return Ok((c.tree, c.parents));
+    }
+    let (c, _) = repo.read_commit(id).ok_or_else(bad)?;
+    let tree = c.tree().map_err(|_| bad())?;
+    Ok((tree, repo.parents(id, &c)))
 }
 
 fn blob(repo: &Repo<'_>, id: &ObjectId) -> Result<Vec<u8>, Die> {
@@ -393,19 +498,20 @@ impl LineLog {
                 if !hidden.insert(id) {
                     continue;
                 }
-                let (c, _) = repo.read_commit(&id).ok_or_else(|| bad(&id))?;
-                stack.extend(repo.parents(&id, &c));
+                stack.extend(links(repo, &id)?.1);
             }
         }
         let mut parents_of: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+        // The root tree of each commit, so that no commit is read twice.
+        let mut trees: HashMap<ObjectId, ObjectId> = HashMap::new();
         let mut pending: HashMap<ObjectId, usize> = HashMap::new();
         let mut stack = vec![tip];
         while let Some(id) = stack.pop() {
             if hidden.contains(&id) || parents_of.contains_key(&id) {
                 continue;
             }
-            let (c, _) = repo.read_commit(&id).ok_or_else(|| bad(&id))?;
-            let mut ps: Vec<ObjectId> = repo.parents(&id, &c);
+            let (tree, mut ps) = links(repo, &id)?;
+            trees.insert(id, tree);
             if settings.first_parent {
                 ps.truncate(1);
             }
@@ -436,8 +542,16 @@ impl LineLog {
                 }
             }
             if !mine.is_empty() {
-                let node =
-                    Self::process(repo, &id, &ps, mine, settings, &mut ranges, &mut entries)?;
+                let node = Self::process(
+                    repo,
+                    &id,
+                    &ps,
+                    mine,
+                    settings,
+                    &trees,
+                    &mut ranges,
+                    &mut entries,
+                )?;
                 nodes.insert(id, node);
             }
             for p in uniq {
@@ -452,17 +566,26 @@ impl LineLog {
     }
 
     /// One commit: its patches and touched flags; passes the ranges on.
+    #[allow(clippy::too_many_arguments)]
     fn process(
         repo: &Repo<'_>,
         id: &ObjectId,
         parents: &[ObjectId],
         mine: FileRanges,
         settings: &Settings,
+        trees: &HashMap<ObjectId, ObjectId>,
         ranges: &mut HashMap<ObjectId, FileRanges>,
         entries: &mut Entries,
     ) -> Result<Node, Die> {
         let bad = |id: &ObjectId| Die::Fatal(msg::bad_object(&id.to_hex()));
-        let tree = repo.tree_of(id).ok_or_else(|| bad(id))?;
+        let tree_of = |c: &ObjectId| {
+            trees
+                .get(c)
+                .copied()
+                .or_else(|| repo.tree_of(c))
+                .ok_or_else(|| bad(c))
+        };
+        let tree = tree_of(id)?;
         let mut files = Vec::new();
         for (path, r) in &mine {
             let Some(entry) = entries.get(repo, &tree, path)? else {
@@ -476,7 +599,7 @@ impl LineLog {
         // the patches.
         let mut per_parent = Vec::new();
         for p in parents {
-            let ptree = repo.tree_of(p).ok_or_else(|| bad(p))?;
+            let ptree = tree_of(p)?;
             let mut out: FileRanges = Vec::new();
             let mut touched = false;
             let mut patches = Vec::new();
@@ -484,7 +607,8 @@ impl LineLog {
                 let mut old_path = path.clone();
                 let mut old = entries.get(repo, &ptree, path)?;
                 if old.is_none() {
-                    if let Some(src) = find_rename(repo, &tree, &ptree, entry)? {
+                    if let Some(src) = find_rename(repo, &tree, &ptree, entry, &mut entries.scores)?
+                    {
                         old = entries.get(repo, &ptree, &src)?;
                         old_path = src;
                     }
@@ -544,6 +668,15 @@ impl LineLog {
                 }
             }
             per_parent.push((out, touched, patches));
+            if !touched && !settings.all_parents {
+                // The walk follows this parent only and never asks about
+                // the later ones: their diffs (often large ones against
+                // old side branches) are not needed.
+                break;
+            }
+        }
+        while per_parent.len() < parents.len() {
+            per_parent.push((Vec::new(), true, Vec::new()));
         }
 
         if parents.is_empty() {
