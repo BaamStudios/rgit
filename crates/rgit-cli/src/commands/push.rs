@@ -1376,6 +1376,22 @@ impl Push<'_> {
                     return Err(Die::Fatal(e));
                 }
             };
+            // `pack.usePathWalk`, as git's pack-objects child reads it.
+            if !out.objects.is_empty() && crate::commands::pack_objects::use_path_walk(self.config)
+            {
+                match crate::commands::pack_objects::path_groups(
+                    self.odb,
+                    hash,
+                    &out.objects,
+                    &out.bases,
+                ) {
+                    Ok(g) => out.pack.path_groups = Some(g),
+                    Err(e) => {
+                        send::finish_empty(session);
+                        return Err(e);
+                    }
+                }
+            }
             let result = send::exchange(&mut session, &out);
             // A server that exits with an error after its report fails
             // the push as a whole (the report still stands), like git.

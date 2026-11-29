@@ -14,7 +14,7 @@ use rgit_progress::Progress;
 use super::entry::{TYPE_OFS_DELTA, TYPE_REF_DELTA, push_base_distance, push_entry_header};
 use super::output::PackStream;
 use super::search::{Candidate, SearchOptions, search};
-use super::{ListedObject, ObjectSource, WriteError, messages};
+use super::{ListedObject, ObjectSource, PathGroups, WriteError, messages};
 use crate::data::EntryKind;
 use crate::index_pack::{IndexedObject, IndexedPack};
 use crate::{ObjectKind, Pack, PackData};
@@ -53,6 +53,11 @@ pub struct WriteOptions {
     pub big_file_threshold: u64,
     /// Progress meters on standard error.
     pub progress: WriteProgress,
+    /// Objects grouped by path ([`path_groups`](super::path_groups),
+    /// `--path-walk`): the delta search first looks within each group
+    /// (`Compressing objects by path`), then over all objects that did not
+    /// get a delta there, in the usual order.
+    pub path_groups: Option<Arc<PathGroups>>,
 }
 
 /// Which progress meters [`write_pack`] shows on standard error
@@ -81,6 +86,7 @@ impl Default for WriteOptions {
             threads: 0,
             big_file_threshold: DEFAULT_BIG_FILE_THRESHOLD,
             progress: WriteProgress::default(),
+            path_groups: None,
         }
     }
 }
@@ -307,7 +313,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
 
     let mut reps = choose_representations(&ids, &index, packs, opts);
     let fixed: Vec<Option<usize>> = reps.iter().map(Rep::base).collect();
-    let (whole, depths) = limit_chains(&fixed, max_depth);
+    let (whole, mut depths) = limit_chains(&fixed, max_depth);
     for (rep, whole) in reps.iter_mut().zip(whole) {
         if whole {
             *rep = Rep::Whole;
@@ -328,36 +334,21 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 thin.push(*b);
             }
         }
-        // How far reused deltas hang below each object: a new delta for it
-        // must leave room for them within the depth limit.
-        let mut below = vec![0u32; reps.len()];
-        let mut by_depth: Vec<usize> = (0..reps.len())
-            .filter(|&i| matches!(reps[i], Rep::PackedDelta { .. }))
-            .collect();
-        by_depth.sort_unstable_by_key(|&i| std::cmp::Reverse(depths[i]));
-        for i in by_depth {
-            if let Some(b) = reps[i].base() {
-                below[b] = below[b].max(below[i] + 1);
-            }
-        }
         let mut cands = Vec::with_capacity(listed.len() + thin.len());
         for (pos, o) in listed.iter().chain(thin.iter()).enumerate() {
             let base_only = pos >= listed.len();
             let Some(size) = object_size(source, &o.id, base_only)? else {
                 continue;
             };
-            let fixed_depth = match reps.get(pos) {
-                Some(Rep::PackedDelta { .. }) => Some(depths[pos]),
-                _ => None,
-            };
             cands.push(Candidate {
                 pos,
                 id: o.id,
                 kind: o.kind,
                 name_hash: o.name_hash,
+                group: 0,
                 size,
-                fixed_depth,
-                below: below.get(pos).copied().unwrap_or(0),
+                fixed_depth: None,
+                below: 0,
                 base_only,
             });
         }
@@ -370,21 +361,59 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             level,
             id_len: hash.byte_len(),
         };
-        let targets = cands.iter().filter(|c| search_opts.counted(c)).count() as u64;
-        let meter = (opts.progress.compress && targets > 0).then(|| {
-            if opts.progress.write && search_opts.threads > 1 {
-                eprintln!("{}", messages::delta_threads(search_opts.threads));
+        let mut threads_shown = !(opts.progress.write && search_opts.threads > 1);
+        let mut run = |cands: Vec<Candidate>, title: &str, total: Option<u64>| {
+            let targets = cands.iter().filter(|c| search_opts.counted(c)).count() as u64;
+            let meter = (opts.progress.compress && targets > 0).then(|| {
+                if !threads_shown {
+                    eprintln!("{}", messages::delta_threads(search_opts.threads));
+                    threads_shown = true;
+                }
+                Mutex::new(Progress::start(title, total.unwrap_or(targets), true))
+            });
+            let found = search(source, packs, cands, &search_opts, meter.as_ref());
+            if let Some(m) = meter {
+                let mut m = m.into_inner().unwrap_or_else(|e| e.into_inner());
+                if let Some(t) = total {
+                    m.set(t);
+                }
+                m.stop();
             }
-            Mutex::new(Progress::start(
-                messages::PROGRESS_COMPRESSING,
-                targets,
-                true,
-            ))
-        });
-        let found = search(source, packs, cands, &search_opts, meter.as_ref())?;
-        if let Some(m) = meter {
-            m.into_inner().unwrap_or_else(|e| e.into_inner()).stop();
+            found
+        };
+        // `--path-walk`: deltas within each path first.
+        if let Some(groups) = &opts.path_groups {
+            let by_path: Vec<Candidate> = cands
+                .iter()
+                .filter_map(|c| {
+                    let group = groups.group(&c.id)?;
+                    Some(Candidate {
+                        group,
+                        name_hash: 0,
+                        ..fix(c, &reps, &depths)
+                    })
+                })
+                .collect();
+            let total = listed.len() as u64;
+            let found = run(by_path, messages::PROGRESS_COMPRESSING_BY_PATH, Some(total))?;
+            for (pos, found) in found {
+                reps[pos] = Rep::NewDelta {
+                    base: found.base,
+                    raw_len: found.raw_len,
+                    compressed: found.compressed,
+                };
+            }
+            depths = settle_chains(&mut reps, thin.len(), max_depth);
         }
+        let below = hanging_below(&reps, &depths);
+        let cands: Vec<Candidate> = cands
+            .iter()
+            .map(|c| Candidate {
+                below: below.get(c.pos).copied().unwrap_or(0),
+                ..fix(c, &reps, &depths)
+            })
+            .collect();
+        let found = run(cands, messages::PROGRESS_COMPRESSING, None)?;
         for (pos, found) in found {
             reps[pos] = Rep::NewDelta {
                 base: found.base,
@@ -394,17 +423,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         }
         // New deltas may lengthen reused chains or, across search
         // threads, close a cycle through them.
-        let all: Vec<Option<usize>> = reps
-            .iter()
-            .map(Rep::base)
-            .chain(std::iter::repeat_n(None, thin.len()))
-            .collect();
-        let (whole, _) = limit_chains(&all, max_depth);
-        for (rep, whole) in reps.iter_mut().zip(whole) {
-            if whole {
-                *rep = Rep::Whole;
-            }
-        }
+        settle_chains(&mut reps, thin.len(), max_depth);
     }
 
     let mut stream = PackStream::new(out, hash, count)?;
@@ -613,6 +632,53 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     }
     done.push((summary, out));
     Ok(done)
+}
+
+/// `c` as the delta search sees it with the deltas chosen so far: an
+/// object that is a delta already is only a base, at its depth.
+fn fix(c: &Candidate, reps: &[Rep], depths: &[u32]) -> Candidate {
+    let fixed_depth = match reps.get(c.pos) {
+        Some(Rep::PackedDelta { .. } | Rep::NewDelta { .. }) => Some(depths[c.pos]),
+        _ => None,
+    };
+    Candidate { fixed_depth, ..*c }
+}
+
+/// How far deltas hang below each object: a new delta for it must leave
+/// room for them within the depth limit.
+fn hanging_below(reps: &[Rep], depths: &[u32]) -> Vec<u32> {
+    let mut below = vec![0u32; reps.len()];
+    let mut by_depth: Vec<usize> = (0..reps.len())
+        .filter(|&i| reps[i].base().is_some())
+        .collect();
+    by_depth.sort_unstable_by_key(|&i| std::cmp::Reverse(depths[i]));
+    for i in by_depth {
+        if let Some(b) = reps[i].base() {
+            if b < below.len() {
+                below[b] = below[b].max(below[i] + 1);
+            }
+        }
+    }
+    below
+}
+
+/// Store whole the deltas that close a cycle or make a chain too long
+/// (see [`limit_chains`]); `thin` bases follow the entries. Returns the
+/// depth of every entry.
+fn settle_chains(reps: &mut [Rep], thin: usize, max_depth: u32) -> Vec<u32> {
+    let all: Vec<Option<usize>> = reps
+        .iter()
+        .map(Rep::base)
+        .chain(std::iter::repeat_n(None, thin))
+        .collect();
+    let (whole, mut depths) = limit_chains(&all, max_depth);
+    for (rep, whole) in reps.iter_mut().zip(whole) {
+        if whole {
+            *rep = Rep::Whole;
+        }
+    }
+    depths.truncate(reps.len());
+    depths
 }
 
 /// The size of an object for the delta search; `None` for a thin base

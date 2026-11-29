@@ -905,6 +905,41 @@ fn stdin_packs() {
     }
 }
 
+/// `--path-walk` and `pack.usePathWalk` (#558): the delta search goes
+/// path by path first; the objects are those of the usual walk, also for
+/// a range and with a filter.
+#[test]
+fn path_walk_packs_same_objects() {
+    let fx = repo();
+    let fx = same_objects(
+        fx,
+        &[
+            "--revs",
+            "--stdout",
+            "--all",
+            "--path-walk",
+            "--no-reuse-delta",
+        ],
+        "",
+    );
+    let fx = same_objects(
+        fx,
+        &["--revs", "--stdout", "--path-walk", "--delta-base-offset"],
+        "main\n^main~3\n",
+    );
+    let fx = same_objects(
+        fx,
+        &["--revs", "--stdout", "--path-walk", "--filter=blob:none"],
+        "main\n",
+    );
+    same_objects_in(
+        fx,
+        &["-c", "pack.usePathWalk=true"],
+        &["--revs", "--stdout", "--no-reuse-object"],
+        "main\n",
+    );
+}
+
 /// `--name-hash-version`: 1 and 2 (negative means 1), anything else is
 /// fatal; version 2 turns `--write-bitmap-index` off with a warning.
 #[test]

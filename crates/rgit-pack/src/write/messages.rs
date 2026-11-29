@@ -58,6 +58,8 @@ pub fn trailer_collision(f: &mut fmt::Formatter<'_>) -> fmt::Result {
 
 /// git: progress meter over the delta search.
 pub const PROGRESS_COMPRESSING: &str = "Compressing objects";
+/// git: progress meter over the delta search within paths (`--path-walk`).
+pub const PROGRESS_COMPRESSING_BY_PATH: &str = "Compressing objects by path";
 /// git: progress meter while writing the pack.
 pub const PROGRESS_WRITING: &str = "Writing objects";
 
