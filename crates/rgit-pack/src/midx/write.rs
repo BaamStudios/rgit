@@ -601,6 +601,25 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), WriteError> {
     lock.commit().map_err(|e| WriteError::Fatal(e.to_string()))
 }
 
+/// Write the chain file of `pack_dir` listing `layers` (base first), and
+/// remove the layer files (and a stand-alone MIDX) it no longer names.
+pub fn write_chain(pack_dir: &Path, layers: &[ObjectId]) -> Result<(), WriteError> {
+    let dir = pack_dir.join(CHAIN_DIR);
+    let mut text = String::new();
+    for l in layers {
+        text.push_str(&l.to_hex());
+        text.push('\n');
+    }
+    write_file(&dir.join(CHAIN_FILE), text.as_bytes())?;
+    let keep: HashSet<String> = layers.iter().map(ObjectId::to_hex).collect();
+    clean_chain_dir(&dir, Some(&keep));
+    let _ = std::fs::remove_file(pack_dir.join(FILE_NAME));
+    if let Some(tip) = layers.last() {
+        clean_stale_files(pack_dir, tip);
+    }
+    Ok(())
+}
+
 /// Remove `multi-pack-index-<hash>.{rev,bitmap}` of other MIDXs from
 /// `pack_dir`.
 fn clean_stale_files(pack_dir: &Path, keep: &ObjectId) {

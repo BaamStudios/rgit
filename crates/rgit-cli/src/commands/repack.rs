@@ -48,7 +48,13 @@
 //!
 //! `--write-midx` writes a multi-pack index of the packs afterwards
 //! (`--write-midx=incremental` a new layer of the incremental chain), also
-//! after `--geometric`.
+//! after `--geometric`. With both, only the packs of the tip layer take
+//! part in the progression (with at least `repack.midxNewLayerThreshold`
+//! packs), and the chain is compacted by `repack.midxSplitFactor` (see
+//! `LayerPlan`).
+//!
+//! The walk skips missing reflog entries (with git's warning) but stops at
+//! a missing parent of a commit only a reflog reaches.
 //!
 //! `-b` (else `repack.writeBitmaps`, on by default in bare repositories)
 //! writes a reachability bitmap for the pack of everything reachable, or
@@ -330,14 +336,57 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let common = setup.absolute_common_dir();
 
     if geometric.get() != 0 {
+        let midx_mode = write_midx.take();
+        // `--write-midx=incremental`: only the packs of the tip layer take
+        // part (and only with at least `repack.midxNewLayerThreshold` of
+        // them), the deeper layers stay as they are.
+        let layers = if midx_mode.as_deref() == Some("incremental") {
+            let mut errors = Vec::new();
+            rgit_pack::midx::MidxChain::open(&pack_dir, kind, &mut errors)
+                .ok()
+                .flatten()
+                .map(rgit_pack::midx::MidxChain::into_layers)
+        } else {
+            None
+        };
+        let tip_takes_part = layers
+            .as_ref()
+            .and_then(|l| l.last())
+            .is_none_or(|t| i64::from(t.num_packs()) >= midx_new_layer_threshold);
+        let mut fixed = HashSet::new();
+        if let Some(layers) = &layers {
+            let n = layers.len();
+            for l in &layers[..if tip_takes_part { n - 1 } else { n }] {
+                fixed.extend(
+                    l.pack_names()
+                        .iter()
+                        .map(|p| format!("{}.pack", p.strip_suffix(".idx").unwrap_or(p))),
+                );
+            }
+        }
+        // Object counts of the packs before the repack (`.idx` names).
+        let counts_before: std::collections::HashMap<String, u64> = if layers.is_some() {
+            store::local_packs(&odb, &keep_names)
+                .iter()
+                .filter(|p| !p.keep)
+                .map(|p| {
+                    let stem = p.file_name.strip_suffix(".pack").unwrap_or(&p.file_name);
+                    (format!("{stem}.idx"), u64::from(p.pack.index().len()))
+                })
+                .collect()
+        } else {
+            Default::default()
+        };
         let g = Geometric {
             factor: geometric.get().max(1) as u64,
             local: local.get(),
             pack_kept,
             delete,
             quiet: quiet.get(),
+            size_limit,
+            fixed,
+            keep_midx: layers.is_some(),
         };
-        let midx_mode = write_midx.take();
         // `repack.midxMustContainCruft=false`: the reachable objects only
         // cruft packs have go into the new pack, and the cruft packs stay
         // out of the MIDX (unless the existing one has them).
@@ -370,6 +419,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .filter(|n| !old_midx.contains(n))
             .collect();
+        let rolled: HashSet<String> = redundant.iter().cloned().collect();
         midx_drop.extend(redundant);
         if delete {
             store::remove_pack_garbage(&pack_dir);
@@ -389,6 +439,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 crate::messages::pack_objects::BITMAP_DISABLED_NOT_PACKED
             );
             midx_bitmap = false;
+        }
+        if let Some(layers) = layers {
+            let plan = LayerPlan {
+                layers,
+                tip_takes_part,
+                counts_before,
+                rolled,
+                drop: midx_drop,
+                split_factor: midx_split_factor as u64,
+            };
+            plan.write(&setup, &config, &pack_dir, midx_bitmap, quiet.get())?;
+            update_server_info(&setup, &config, &odb, &keep_names, no_server_info.get(), &opts);
+            return Ok(0);
         }
         write_midx_after(
             ctx,
@@ -454,6 +517,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let roots = reach::roots(&setup, &odb).map_err(|e| match e {
             BadRef::Unparsable(n) | BadRef::Missing(n) => Die::Fatal(msg::bad_object(&n)),
         })?;
+        for name in reach::pruned_reflogs(&setup, &odb) {
+            eprintln!("warning: {}", msg::reflog_references_pruned(&name));
+        }
+        // Missing reflog entries are skipped, but not a missing parent of
+        // a commit only a reflog reaches.
+        walk.strict_parents = true;
         let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
         walk.walk(&strict, false)?;
         walk.walk(&roots.weak, true)?;
@@ -790,6 +859,148 @@ struct MidxChoice {
     preferred: Option<String>,
     /// `.idx` names left out (cruft packs, `repack.midxMustContainCruft`).
     drop: std::collections::BTreeSet<String>,
+}
+
+/// `--geometric --write-midx=incremental`: the new tip layer and the
+/// compaction of the chain below it.
+///
+/// The new layer holds the packs that are in no layer that stays (the
+/// written ones, those not indexed yet and, when some of its packs were
+/// rolled up, what is left of the old tip). Going down from the tip, a
+/// layer is merged into the one above while the objects accumulated above
+/// are at least `1/repack.midxSplitFactor` of its own (integer division);
+/// for the new layer only the packs that existed before count, not the
+/// pack of the loose objects. Below the first layer that stays, the same
+/// rule groups the older layers, and each group of several is compacted.
+struct LayerPlan {
+    /// The chain before the repack, base first.
+    layers: Vec<rgit_pack::midx::MultiPackIndex>,
+    /// Whether the packs of the tip layer took part in the repack.
+    tip_takes_part: bool,
+    /// Object counts of the (not kept) packs before the repack, by `.idx`.
+    counts_before: std::collections::HashMap<String, u64>,
+    /// The packs rolled up (`.idx` names).
+    rolled: HashSet<String>,
+    /// `.idx` names left out of the MIDX.
+    drop: std::collections::BTreeSet<String>,
+    split_factor: u64,
+}
+
+impl LayerPlan {
+    fn write(
+        self,
+        setup: &rgit_repo::Setup,
+        config: &rgit_config::ConfigSet,
+        pack_dir: &std::path::Path,
+        bitmap: bool,
+        quiet: bool,
+    ) -> Result<(), Die> {
+        use rgit_pack::midx::write as mw;
+        let kind = setup.format.object_format;
+        let map_err = |e| match e {
+            mw::WriteError::Error(m) => Die::Error(m, 255),
+            mw::WriteError::Fatal(m) => Die::Fatal(m),
+        };
+        let layers = &self.layers;
+        // A tip layer that lost packs to the roll-up is replaced.
+        let tip_replaced = self.tip_takes_part
+            && layers
+                .last()
+                .is_some_and(|t| t.pack_names().iter().any(|n| self.rolled.contains(n)));
+        let staying = layers.len() - usize::from(tip_replaced);
+        let in_layers = |upto: usize, name: &str| layers[..upto].iter().any(|l| l.contains_pack(name));
+        let kept = |name: &str| pack_dir.join(name).with_extension("keep").exists();
+        let new_packs: std::collections::BTreeSet<String> = mw::idx_names(pack_dir)
+            .into_iter()
+            .filter(|n| !kept(n) && !self.drop.contains(n) && !in_layers(staying, n))
+            .collect();
+        let mut acc: u64 = self
+            .counts_before
+            .iter()
+            .filter(|(n, _)| !in_layers(staying, n))
+            .filter(|(n, _)| new_packs.contains(*n) || self.rolled.contains(*n))
+            .map(|(_, c)| c)
+            .sum();
+        let f = self.split_factor.max(1);
+        let size = |i: usize| u64::from(layers[i].len());
+        // The layers the new one absorbs.
+        let mut absorbed = staying;
+        while absorbed > 0 && acc >= size(absorbed - 1) / f {
+            acc += size(absorbed - 1);
+            absorbed -= 1;
+        }
+        let mut chain: Vec<ObjectId> = Vec::new();
+        // The older layers, in groups (base first).
+        let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut top = absorbed;
+        while top > 0 {
+            let mut lo = top - 1;
+            let mut sum = size(lo);
+            while lo > 0 && sum >= size(lo - 1) / f {
+                lo -= 1;
+                sum += size(lo);
+            }
+            groups.push(lo..top);
+            top = lo;
+        }
+        groups.reverse();
+        for g in &groups {
+            if g.len() == 1 {
+                chain.push(layers[g.start].checksum());
+                continue;
+            }
+            let bytes = mw::compact_bytes(kind, &layers[g.clone()]).map_err(map_err)?;
+            let sum = ObjectId::from_bytes(kind, &bytes[bytes.len() - kind.byte_len()..])
+                .map_err(|e| Die::Fatal(e.to_string()))?;
+            mw::write_file(&rgit_pack::midx::layer_path(pack_dir, &sum), &bytes)
+                .map_err(map_err)?;
+            chain.push(sum);
+        }
+        let staying = absorbed;
+        let mut only: std::collections::BTreeSet<String> = new_packs;
+        let mut preferred: Option<(u64, String)> = None;
+        for l in &layers[staying..] {
+            for n in l.pack_names() {
+                if kept(n) || self.drop.contains(n) || !pack_dir.join(n).exists() {
+                    continue;
+                }
+                only.insert(n.clone());
+                // The largest pack of the absorbed layers is preferred.
+                let c = self.counts_before.get(n).copied().unwrap_or(0);
+                if preferred.as_ref().is_none_or(|(best, _)| c > *best) {
+                    preferred = Some((c, n.clone()));
+                }
+            }
+        }
+        if !only.is_empty() {
+            let opts = mw::WriteOptions {
+                version: match config.int("midx.version").ok().flatten() {
+                    Some(2) => 2,
+                    _ => 1,
+                },
+                bitmap,
+                incremental: true,
+                no_chain_file: true,
+                base: Some((staying > 0).then(|| layers[staying - 1].checksum().to_hex())),
+                progress: !quiet && rgit_progress::stderr_is_terminal(),
+                only: Some(only),
+                preferred: preferred.map(|(_, n)| n),
+                drop: self.drop.clone(),
+                ..Default::default()
+            };
+            let display = pack_dir.display().to_string();
+            let outcome = mw::write(pack_dir, &display, kind, &opts).map_err(map_err)?;
+            chain.extend(outcome.written);
+        }
+        let unchanged = chain.len() == layers.len()
+            && chain.iter().zip(layers).all(|(c, l)| *c == l.checksum());
+        if chain.is_empty() {
+            store::remove_multi_pack_index(pack_dir);
+        } else if !unchanged || !pack_dir.join(rgit_pack::midx::CHAIN_DIR).exists() {
+            mw::write_chain(pack_dir, &chain).map_err(map_err)?;
+        }
+        Ok(())
+    }
 }
 
 /// The `.idx` names in the existing (non-incremental) MIDX of `pack_dir`.
@@ -1208,6 +1419,15 @@ struct Geometric {
     pack_kept: bool,
     delete: bool,
     quiet: bool,
+    /// `--max-pack-size` (`pack.packSizeLimit`).
+    size_limit: Option<u64>,
+    /// Packs (`.pack` names) that do not take part although local: those
+    /// of the incremental MIDX layers that stay as they are. Their objects
+    /// stay where they are.
+    fixed: HashSet<String>,
+    /// The MIDX is rewritten layer by layer afterwards
+    /// (`--write-midx=incremental`): deleting packs leaves it alone.
+    keep_midx: bool,
 }
 
 impl Geometric {
@@ -1226,6 +1446,7 @@ impl Geometric {
         let mut candidates: Vec<(std::sync::Arc<rgit_pack::Pack>, bool)> = local_packs
             .iter()
             .filter(|p| (self.pack_kept || !p.keep) && !p.pack.is_cruft())
+            .filter(|p| !self.fixed.contains(&p.file_name))
             .map(|p| (p.pack.clone(), true))
             .collect();
         if !self.local {
@@ -1281,6 +1502,9 @@ impl Geometric {
         let excluded = |id: &ObjectId| {
             staying.iter().any(|p| p.contains(id))
                 || (!self.pack_kept && local_packs.iter().any(|p| p.keep && p.pack.contains(id)))
+                || local_packs
+                    .iter()
+                    .any(|p| self.fixed.contains(&p.file_name) && p.pack.contains(id))
         };
 
         let mut wrote = false;
@@ -1329,31 +1553,37 @@ impl Geometric {
             let described = rgit_pack::write::describe(odb, kind, &ids)
                 .map_err(|e| Die::Fatal(e.to_string()))?;
             let ordered = rgit_pack::write::pack_order(&described);
-            let Some(new_pack) = store::write_pack(odb, pack_dir, &ordered, opts)? else {
+            let written = store::write_packs(odb, pack_dir, &ordered, opts, self.size_limit)?;
+            if written.is_empty() {
                 continue;
-            };
-            wrote = true;
-            let new_name = format!("pack-{}.pack", new_pack.to_hex());
-            if !*promisor {
-                rolled_up = Some(new_name.clone());
-                // Rescued objects that make up a whole cruft pack give the
-                // same pack: it holds reachable objects now.
-                let mtimes = pack_dir.join(&new_name).with_extension("mtimes");
-                if !rescue.is_empty() && mtimes.exists() {
-                    let _ = std::fs::remove_file(&mtimes);
-                }
             }
-            if *promisor {
-                let marker = pack_dir.join(&new_name).with_extension("promisor");
-                if !marker.exists() {
-                    let _ = std::fs::write(&marker, b"");
+            wrote = true;
+            let new_names: Vec<String> = written
+                .iter()
+                .map(|c| format!("pack-{}.pack", c.to_hex()))
+                .collect();
+            for new_name in &new_names {
+                if !*promisor {
+                    rolled_up.get_or_insert_with(|| new_name.clone());
+                    // Rescued objects that make up a whole cruft pack give
+                    // the same pack: it holds reachable objects now.
+                    let mtimes = pack_dir.join(new_name).with_extension("mtimes");
+                    if !rescue.is_empty() && mtimes.exists() {
+                        let _ = std::fs::remove_file(&mtimes);
+                    }
+                }
+                if *promisor {
+                    let marker = pack_dir.join(new_name).with_extension("promisor");
+                    if !marker.exists() {
+                        let _ = std::fs::write(&marker, b"");
+                    }
                 }
             }
             // The rolled-up packs are redundant now: not in a MIDX, also
             // when they stay without -d.
             for (p, is_local) in rolled {
                 let name = file_name(p);
-                if *is_local && name != new_name {
+                if *is_local && !new_names.contains(&name) {
                     redundant.push(
                         p.path()
                             .with_extension("idx")
@@ -1366,7 +1596,7 @@ impl Geometric {
             if self.delete {
                 for (p, is_local) in rolled {
                     let name = file_name(p);
-                    if !is_local || kept_names.contains(&name) || name == new_name {
+                    if !is_local || kept_names.contains(&name) || new_names.contains(&name) {
                         continue;
                     }
                     store::delete_pack(&p.path().with_extension(""));
@@ -1374,7 +1604,7 @@ impl Geometric {
                 }
             }
         }
-        if removed {
+        if removed && !self.keep_midx {
             store::remove_multi_pack_index(pack_dir);
         }
         if !wrote && !self.quiet {
