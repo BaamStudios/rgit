@@ -55,7 +55,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     );
     let args = parser.parse(argv)?.args;
     if args.len() != 1 {
-        return Err(parser.usage_error().into());
+        return Err(Die::Fatal(msg::ONE_TREE.into()));
     }
     drop(parser);
     let mut repo = Repo::open(ctx, Mode::Required)?;

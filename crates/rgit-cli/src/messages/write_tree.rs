@@ -36,6 +36,9 @@ pub fn could_not_read_file(path: &str, err: &str) -> String {
     format!("could not read log file '{path}': {err}")
 }
 
+/// `commit-tree` without a tree or with more than one.
+pub const ONE_TREE: &str = "must give exactly one tree";
+
 pub fn duplicate_parent(oid: &str) -> String {
     format!("duplicate parent {oid} ignored")
 }
