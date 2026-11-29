@@ -57,6 +57,10 @@ pub const H_MISSING: &str = "handling for missing objects";
 pub const H_EXCLUDE_PROMISOR_OBJECTS: &str = "do not pack objects in promisor packfiles";
 pub const H_EXCLUDE_PROMISOR_OBJECTS_BEST_EFFORT: &str = "implies --missing=allow-any";
 pub const H_DELTA_ISLANDS: &str = "respect islands during delta compression";
+
+pub fn island_regex(pattern: &str) -> String {
+    format!("failed to load island regex for 'pack.island': {pattern}")
+}
 pub const H_URI_PROTOCOL: &str =
     "exclude any configured uploadpack.blobpackfileuri with this protocol";
 pub const H_NAME_HASH_VERSION: &str =

@@ -563,6 +563,13 @@ pub fn fetch(
     // `--refetch`: no negotiation, everything is sent again.
     let haves = (!opts.refetch).then_some(advertised.as_slice());
     if let Some(p) = session.fetch_pack(repo, &wants, haves, &pack_opts)? {
+        // Refs asked for by name take the value the server sent with the
+        // pack (it may have moved since the refs were listed).
+        for (oid, name) in &p.wanted_refs {
+            for e in entries.iter_mut().filter(|e| e.remote.as_slice() == name.as_slice()) {
+                e.oid = *oid;
+            }
+        }
         packs.push(p);
     }
     if follow_tags {

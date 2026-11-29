@@ -620,6 +620,7 @@ impl Session {
                 more_keeps: keeps.collect(),
                 objects: walked.objects,
                 rounds: 0,
+                wanted_refs: Vec::new(),
             }));
         }
         if let Proto::Bundle {
@@ -963,6 +964,7 @@ impl Session {
                 keep: None,
                 more_keeps: Vec::new(),
                 rounds: outcome.rounds,
+                wanted_refs: outcome.wanted_refs,
             }));
         }
         let mut received = ReceivedPack {
@@ -971,6 +973,7 @@ impl Session {
             keep: None,
             more_keeps: Vec::new(),
             rounds: outcome.rounds,
+            wanted_refs: std::mem::take(&mut outcome.wanted_refs),
         };
         if !indexed.objects().is_empty() {
             let stored = store_pack(repo, tmp, &indexed, opts.promisor.as_deref())?;
@@ -1408,6 +1411,7 @@ fn helper_fetch(
         more_keeps: Vec::new(),
         objects: HashSet::new(),
         rounds: 0,
+        wanted_refs: Vec::new(),
     }))
 }
 
@@ -1829,6 +1833,9 @@ pub struct ReceivedPack {
     pub objects: HashSet<ObjectId>,
     /// Requests sent during negotiation.
     pub rounds: usize,
+    /// The `wanted-refs` section: the objects the server sent for the
+    /// refs asked for by name (`want-ref`), as `(object, name)`.
+    pub wanted_refs: Vec<(ObjectId, Vec<u8>)>,
 }
 
 impl ReceivedPack {
@@ -1912,6 +1919,7 @@ pub(crate) fn index_stream(
         keep: stored.1,
         more_keeps: Vec::new(),
         rounds: 0,
+        wanted_refs: Vec::new(),
     })
 }
 

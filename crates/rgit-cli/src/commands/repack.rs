@@ -578,7 +578,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if partial && write_bitmaps && write_midx.borrow().is_none() && pack_everything {
         check_closure(&odb, &chosen)?;
     }
-    let ordered = rgit_pack::write::pack_order(&chosen);
+    let mut ordered = rgit_pack::write::pack_order(&chosen);
     // `--path-walk`, `pack.usePathWalk`: as pack-objects does.
     let path_walk = match path_walk.get() {
         -1 => super::pack_objects::use_path_walk(&config),
@@ -587,6 +587,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if path_walk {
         opts.write.path_groups =
             Some(super::pack_objects::path_groups(&odb, kind, &ordered, &[])?);
+    }
+    if islands.get() {
+        opts.write.islands = super::pack_objects::delta_island_sets(&setup, &config, &odb, kind)?;
+        super::pack_objects::island_core_first(&mut ordered, opts.write.islands.as_deref());
     }
     // With --filter, pack-objects writes the pack(s) (and its bitmap).
     let filtered = !filters.is_empty() && !drop_filtered;

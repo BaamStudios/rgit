@@ -2,7 +2,7 @@
 
 //! Writing a pack from a list of objects, reusing packed data.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -13,6 +13,7 @@ use rgit_progress::Progress;
 
 use super::entry::{TYPE_OFS_DELTA, TYPE_REF_DELTA, push_base_distance, push_entry_header};
 use super::output::PackStream;
+use super::island::Islands;
 use super::search::{Candidate, SearchOptions, search};
 use super::{ListedObject, ObjectSource, PathGroups, WriteError, messages};
 use crate::data::EntryKind;
@@ -58,6 +59,9 @@ pub struct WriteOptions {
     /// (`Compressing objects by path`), then over all objects that did not
     /// get a delta there, in the usual order.
     pub path_groups: Option<Arc<PathGroups>>,
+    /// Delta islands (`--delta-islands`): deltas only against bases in
+    /// all islands of the object, also when copied from a pack.
+    pub islands: Option<Arc<Islands>>,
 }
 
 /// Which progress meters [`write_pack`] shows on standard error
@@ -87,6 +91,7 @@ impl Default for WriteOptions {
             big_file_threshold: DEFAULT_BIG_FILE_THRESHOLD,
             progress: WriteProgress::default(),
             path_groups: None,
+            islands: None,
         }
     }
 }
@@ -311,8 +316,22 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     let ids: Vec<ObjectId> = listed.iter().map(|o| o.id).collect();
     let max_depth = opts.max_depth.min(MAX_DEPTH);
 
-    let mut reps = choose_representations(&ids, &index, packs, opts);
-    let fixed: Vec<Option<usize>> = reps.iter().map(Rep::base).collect();
+    // Thin bases get positions after the pack's own objects.
+    let mut thin: Vec<ListedObject> = Vec::new();
+    let mut thin_index: HashMap<ObjectId, usize> = HashMap::new();
+    for b in bases {
+        if !index.contains_key(&b.id) && !thin_index.contains_key(&b.id) {
+            thin_index.insert(b.id, ids.len() + thin.len());
+            thin.push(*b);
+        }
+    }
+
+    let mut reps = choose_representations(&ids, &index, &thin_index, packs, opts);
+    // A stored delta against a thin base starts its chain.
+    let fixed: Vec<Option<usize>> = reps
+        .iter()
+        .map(|r| r.base().filter(|&b| b < ids.len()))
+        .collect();
     let (whole, mut depths) = limit_chains(&fixed, max_depth);
     for (rep, whole) in reps.iter_mut().zip(whole) {
         if whole {
@@ -325,15 +344,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         None => Compression::default(),
     };
 
-    // Thin bases get positions after the pack's own objects.
-    let mut thin: Vec<ListedObject> = Vec::new();
     if opts.window > 0 && max_depth > 0 {
-        let mut seen: HashSet<ObjectId> = HashSet::new();
-        for b in bases {
-            if !index.contains_key(&b.id) && seen.insert(b.id) {
-                thin.push(*b);
-            }
-        }
         let mut cands = Vec::with_capacity(listed.len() + thin.len());
         for (pos, o) in listed.iter().chain(thin.iter()).enumerate() {
             let base_only = pos >= listed.len();
@@ -350,6 +361,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 fixed_depth: None,
                 below: 0,
                 base_only,
+                island: opts.islands.as_ref().map_or(0, |i| i.set_of(&o.id)),
             });
         }
         let search_opts = SearchOptions {
@@ -360,6 +372,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             big_file_threshold: opts.big_file_threshold,
             level,
             id_len: hash.byte_len(),
+            islands: opts.islands.clone(),
         };
         let mut threads_shown = !(opts.progress.write && search_opts.threads > 1);
         let mut run = |cands: Vec<Candidate>, title: &str, total: Option<u64>| {
@@ -518,6 +531,9 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                     delta = reused;
                     if reused {
                         summary.reused_deltas += 1;
+                        if *base >= ids.len() {
+                            summary.thin_deltas += 1;
+                        }
                     }
                 }
                 Rep::NewDelta {
@@ -708,6 +724,7 @@ fn effective_threads(requested: usize) -> usize {
 fn choose_representations(
     ids: &[ObjectId],
     index: &HashMap<ObjectId, usize>,
+    thin: &HashMap<ObjectId, usize>,
     packs: &[Arc<Pack>],
     opts: &WriteOptions,
 ) -> Vec<Rep> {
@@ -742,7 +759,13 @@ fn choose_representations(
                     continue;
                 }
                 if let Ok(Some(base)) = pack.delta_base(offset) {
-                    if let Some(&b) = index.get(&base) {
+                    // A stored delta across islands is searched anew.
+                    if let Some(islands) = &opts.islands {
+                        if !islands.allowed(islands.set_of(id), islands.set_of(&base)) {
+                            continue;
+                        }
+                    }
+                    if let Some(&b) = index.get(&base).or_else(|| thin.get(&base)) {
                         return Rep::PackedDelta {
                             pack: pack.clone(),
                             offset,

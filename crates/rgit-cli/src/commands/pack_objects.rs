@@ -87,6 +87,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let keep_true_parents = Cell::new(false);
     let local = Cell::new(false);
     let path_walk = Cell::new(-1);
+    let delta_islands = Cell::new(false);
     let use_bitmap = Cell::new(-1);
     // 0: no bitmap, 1: `--write-bitmap-index`, 2: `--write-bitmap-index-quiet`.
     let write_bitmap = Cell::new(0);
@@ -289,14 +290,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 },
             )
             .noarg(),
-            Opt::callback(
-                None,
-                "delta-islands",
-                None,
-                msg::H_DELTA_ISLANDS,
-                reject("delta-islands"),
-            )
-            .noarg(),
+            Opt::flag(None, "delta-islands", &delta_islands, msg::H_DELTA_ISLANDS),
             Opt::callback(
                 None,
                 "uri-protocol",
@@ -465,7 +459,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // The objects come from a walk of revisions (where `--path-walk`
     // applies).
     let mut from_revs = false;
-    let (listed, bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
+    // The excluded tips of the walk (what the reader has).
+    let mut haves: Vec<ObjectId> = Vec::new();
+    let (listed, mut bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
         let packs = crate::housekeeping::store::local_packs(&odb, &[]);
         let discarded = crate::housekeeping::cruft::read_pack_list(&mut input, &packs)?;
         let date_ctx = rgit_date::DateContext::from_env();
@@ -581,6 +577,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 (true, true) => pw::LeaveOut::BestEffort(&in_promisor_packs),
             },
         };
+        haves = tips.iter().filter(|t| t.exclude).map(|t| t.id).collect();
         let (mut listed, bases) = pw::enumerate_with(&source, hash, &tips, &walk)
             .map_err(|e| Die::Fatal(e.to_string()))?;
         // `--missing=allow-*`: the missing objects allowed are left out.
@@ -699,6 +696,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .is_some_and(|p| crate::bitmaps::open(p.set()).is_some());
     if bitmap_walk {
         rgit_trace::trace2::data_int("bitmap", "bitmap/hits", 1, true);
+        if thin.get() {
+            bitmap_thin_bases(&odb, &haves, &listed, &mut bases);
+        }
     }
     let path_walk = match path_walk.get() {
         -1 => use_path_walk(&config),
@@ -707,10 +707,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if path_walk && from_revs && !bitmap_walk {
         opts.path_groups = Some(path_groups(repo.source, hash, &listed, &bases)?);
     }
+    if delta_islands.get() && from_revs {
+        opts.islands = delta_island_sets(&setup, &config, repo.source, hash)?;
+    }
     if show_progress {
         show_enumerated_reused(&listed, &bases, pack_reused);
     }
-    let ordered = pw::pack_order(&listed);
+    let mut ordered = pw::pack_order(&listed);
+    island_core_first(&mut ordered, opts.islands.as_deref());
     let unpack_expiry = match unpack.as_ref() {
         Some(Some(v)) => {
             let date_ctx = rgit_date::DateContext::from_env();
@@ -935,6 +939,128 @@ pub(crate) fn path_groups<S: pw::ObjectSource + ?Sized>(
         pw::path_groups(source, hash, listed, bases).map_err(|e| Die::Fatal(e.to_string()))?;
     trace2::data_int("path-walk", "paths", groups.paths as i64, true);
     Ok(std::sync::Arc::new(groups))
+}
+
+/// With a reachability bitmap the reader's objects are known beyond the
+/// edge of the walk: a stored delta against any object reachable from a
+/// bitmapped excluded commit can be sent as it is in a thin pack. Those
+/// bases join `bases`.
+fn bitmap_thin_bases(
+    odb: &ObjectDatabase,
+    haves: &[ObjectId],
+    listed: &[ListedObject],
+    bases: &mut Vec<ListedObject>,
+) {
+    let Some(store) = odb.packs() else { return };
+    let Some(index) = crate::bitmaps::open(store.set()) else {
+        return;
+    };
+    let mut have = rgit_pack::bitmap::Bitmap::new();
+    for id in haves {
+        if let Ok(Some(b)) = index.commit_bitmap(id) {
+            have.or(&b);
+        }
+    }
+    if have.is_empty() {
+        return;
+    }
+    let wanted: std::collections::HashSet<ObjectId> = listed.iter().map(|o| o.id).collect();
+    let mut known: std::collections::HashSet<ObjectId> = bases.iter().map(|o| o.id).collect();
+    for o in listed {
+        let Some((pack, offset)) = index.position(&o.id).and_then(|bit| index.location(bit))
+        else {
+            continue;
+        };
+        let Ok(Some(base)) = pack.delta_base(offset) else {
+            continue;
+        };
+        if wanted.contains(&base) || known.contains(&base) {
+            continue;
+        }
+        if index.position(&base).is_some_and(|bit| have.get(bit)) {
+            known.insert(base);
+            bases.push(ListedObject::new(base, o.kind));
+        }
+    }
+}
+
+/// `--delta-islands`: the islands of `pack.island` over the references
+/// of the repository (also used by repack). Each value is a regular
+/// expression anchored at the start of the reference name; the island is
+/// named by its capture groups joined with `-`, and of several matching
+/// expressions the last one counts. `pack.islandCore` names the island
+/// written first. `None` when no reference is in an island.
+pub(crate) fn delta_island_sets<S: pw::ObjectSource + ?Sized>(
+    setup: &rgit_repo::Setup,
+    config: &ConfigSet,
+    source: &S,
+    hash: HashKind,
+) -> Result<Option<std::sync::Arc<pw::Islands>>, Die> {
+    let mut patterns = Vec::new();
+    for entry in config.get_all("pack.island") {
+        let Ok(value) = entry.string() else { continue };
+        let value = value.to_string();
+        let re = regex::bytes::Regex::new(&format!("^(?:{value})"))
+            .map_err(|_| Die::Fatal(msg::island_regex(&value)))?;
+        patterns.push(re);
+    }
+    if patterns.is_empty() {
+        return Ok(None);
+    }
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    let mut tips: Vec<(ObjectId, usize)> = Vec::new();
+    let store = crate::refs_support::ref_store(setup, config);
+    if let Ok(items) = store.iter(&IterOptions::default()) {
+        for item in items {
+            let IterItem::Ref(r) = item else { continue };
+            let Some(oid) = r.oid else { continue };
+            let Some(caps) = patterns
+                .iter()
+                .rev()
+                .find_map(|re| re.captures(r.name.as_bytes()))
+            else {
+                continue;
+            };
+            let name = caps
+                .iter()
+                .skip(1)
+                .flatten()
+                .map(|m| m.as_bytes())
+                .collect::<Vec<_>>()
+                .join(&b'-');
+            let island = match names.iter().position(|n| *n == name) {
+                Some(i) => i,
+                None => {
+                    names.push(name);
+                    names.len() - 1
+                }
+            };
+            tips.push((oid, island));
+        }
+    }
+    if tips.is_empty() {
+        return Ok(None);
+    }
+    let core = config
+        .string("pack.islandcore")
+        .ok()
+        .flatten()
+        .and_then(|c| names.iter().position(|n| n.as_slice() == c.as_ref() as &[u8]));
+    Ok(Some(std::sync::Arc::new(pw::Islands::compute(
+        source,
+        hash,
+        &tips,
+        names.len(),
+        core,
+    ))))
+}
+
+/// `pack.islandCore`: the objects of the core island go first, each part
+/// in its order.
+pub(crate) fn island_core_first(ordered: &mut [ListedObject], islands: Option<&pw::Islands>) {
+    if let Some(islands) = islands {
+        ordered.sort_by_key(|o| !islands.in_core(&o.id));
+    }
 }
 
 /// The pack settings from configuration: `pack.window`, `pack.depth`,
