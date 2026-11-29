@@ -267,7 +267,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let list = helper.list(false).map_err(|e| fatal(&e))?;
         helper.disconnect().map_err(|e| fatal(&e))?;
         rgit_fetch::helper_refs(&list)
-    } else {
+    } else { 'listed: {
     let Some(mut transport) = transport else {
         return Err(Die::Fatal(msg::no_remote_helper(
             url.split("://").next().unwrap_or(&url),
@@ -282,7 +282,20 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     });
     options.protocol_version = version;
     options.trace_name = Some("ls-remote".into());
-    let conn = transport.connect(&options).map_err(|e| fatal(&e))?;
+    let conn = match transport.connect(&options) {
+        Ok(c) => c,
+        Err(e) => {
+            // A dumb HTTP server: its `info/refs` and `HEAD`.
+            let Some(Ok(dumb)) = transport
+                .take_dumb()
+                .map(|d| d.downcast::<rgit_http::DumbHttp>())
+            else {
+                return Err(fatal(&e));
+            };
+            let mut remote = rgit_fetch::dumb::DumbRemote::new(*dumb);
+            break 'listed remote.refs().map_err(|e| fatal(&e))?;
+        }
+    };
     let mut reader = Reader::new(conn, "ls-remote");
     skip_service_header(&mut reader).map_err(|e| fatal(&e))?;
     // A service that ends without saying anything (no repository, a
@@ -338,7 +351,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             refs
         }
     }
-    };
+    }};
     refs
     };
     if dest.is_none() && !quiet.get() {

@@ -89,6 +89,25 @@ pub struct Advertisement {
     pub had_service_line: bool,
 }
 
+/// The result of [`SmartHttp::discover_any`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Discovery {
+    /// A smart server's advertisement.
+    Smart(Advertisement),
+    /// A dumb server's `info/refs`.
+    Dumb(Vec<u8>),
+}
+
+/// The answer to [`SmartHttp::get_raw`].
+pub struct RawReply {
+    /// The HTTP status.
+    pub status: u16,
+    /// The `Content-Type`, if any.
+    pub content_type: Option<String>,
+    /// The body.
+    pub body: Box<dyn Read + Send>,
+}
+
 /// A request body for [`SmartHttp::rpc`].
 pub enum RpcBody<'b> {
     /// The whole request in memory.
@@ -152,6 +171,11 @@ pub struct SmartHttp<'a> {
     empty_auth: bool,
     /// The host (`host:port`) where Negotiate worked.
     negotiate_host: Option<String>,
+    /// `~/.netrc` was looked at (once per session).
+    netrc_tried: bool,
+    /// The credential in use came from `~/.netrc`: a `401` for it asks
+    /// the credential helpers next.
+    cred_from_netrc: bool,
 }
 
 fn print_diagnostic(line: &str) {
@@ -178,6 +202,8 @@ impl<'a> SmartHttp<'a> {
             negotiator: gss::system(),
             empty_auth: false,
             negotiate_host: None,
+            netrc_tried: false,
+            cred_from_netrc: false,
         })
     }
 
@@ -294,6 +320,18 @@ impl<'a> SmartHttp<'a> {
 
     /// Discover the refs (and capabilities) of `service`.
     pub fn discover(&mut self, service: Service) -> Result<Advertisement> {
+        match self.discover_any(service)? {
+            Discovery::Smart(adv) => Ok(adv),
+            Discovery::Dumb(_) => Err(Error::DumbNotSupported {
+                url: self.display_url(),
+            }),
+        }
+    }
+
+    /// [`SmartHttp::discover`], accepting a dumb server: its `info/refs`
+    /// (`<id> TAB <name>` lines; empty for an empty repository) comes
+    /// back as [`Discovery::Dumb`].
+    pub fn discover_any(&mut self, service: Service) -> Result<Discovery> {
         let svc = service.name();
         let suffix = if self.client.opts.smart {
             format!("info/refs?service={svc}")
@@ -378,16 +416,43 @@ impl<'a> SmartHttp<'a> {
                 .and_then(|c| c.split(';').next())
                 .is_some_and(|c| c.trim().eq_ignore_ascii_case(&expected));
         if !smart {
-            if looks_dumb(&body) {
-                return Err(Error::DumbNotSupported {
-                    url: self.display_url(),
-                });
+            if body.is_empty() || looks_dumb(&body) {
+                return Ok(Discovery::Dumb(body));
             }
             return Err(Error::NotValid {
                 refs_url: format!("{}info/refs", self.display_url()),
             });
         }
-        parse_advertisement(&body, svc)
+        parse_advertisement(&body, svc).map(Discovery::Smart)
+    }
+
+    /// `GET` `url` (a file of a dumb repository: `HEAD`, an object, a
+    /// pack), from byte `from` on when given (`Range`). Redirects are
+    /// followed only with `http.followRedirects=true`. Any status comes
+    /// back (the caller tells a missing file from a failure); a failure
+    /// to talk to the server is an [`Error::Access`].
+    pub fn get_raw(&mut self, url: Url, from: Option<u64>) -> Result<RawReply> {
+        let mut headers = self.common_headers();
+        if let Some(n) = from {
+            headers.push(("Range".into(), format!("bytes={n}-")));
+        }
+        headers.push(("Pragma".into(), "no-cache".into()));
+        let follow = self.client.opts.follow_redirects == FollowRedirects::Always;
+        let shown = url.without_credentials().to_string();
+        match self.execute("GET", url, headers, false, Payload::None, follow, "") {
+            Ok((resp, _)) => Ok(RawReply {
+                status: resp.status,
+                content_type: resp.header("content-type").map(str::to_string),
+                body: resp.body,
+            }),
+            Err(ExecError::Transport(t)) => Err(Error::Access {
+                url: shown,
+                status: None,
+                reason: t.reason,
+                remote: Vec::new(),
+            }),
+            Err(ExecError::Other(e)) => Err(e),
+        }
     }
 
     /// One stateless request to `service`; returns the response body.
@@ -683,6 +748,22 @@ impl<'a> SmartHttp<'a> {
             wwwauth,
             ..Default::default()
         };
+        // `~/.netrc` when the URL holds no password (libcurl's optional
+        // netrc, as git sets it up).
+        if !self.netrc_tried && cred.password.is_none() {
+            self.netrc_tried = true;
+            if let Some((login, password)) =
+                crate::netrc::lookup(&url.host, cred.username.as_deref())
+            {
+                cred.username = Some(login);
+                cred.password = Some(password);
+                self.cred_from_provider = false;
+                self.cred_from_netrc = true;
+                self.cred = Some(cred);
+                self.approved = false;
+                return Ok(());
+            }
+        }
         if cred.username.is_some() && cred.password.is_some() {
             self.cred_from_provider = false;
         } else if let Some(p) = self.provider.as_deref_mut() {
@@ -880,7 +961,14 @@ impl<'a> SmartHttp<'a> {
                         continue;
                     }
                 }
-                if sent_auth || auth_retried || !payload.replayable() {
+                let netrc_failed = sent_auth && self.cred_from_netrc;
+                if netrc_failed {
+                    // Like libcurl's: the `~/.netrc` entry was refused,
+                    // the credential helpers are asked next.
+                    self.cred_from_netrc = false;
+                    self.cred = None;
+                }
+                if (sent_auth || auth_retried) && !netrc_failed || !payload.replayable() {
                     self.reject_credential(wwwauth);
                     return Err(ExecError::Other(Error::AuthenticationFailed {
                         url: self.display_url(),
@@ -1006,9 +1094,10 @@ fn drain(resp: &mut Response) {
 
 /// Lines of a `text/plain` error body (git prints them as `remote: ...`).
 fn remote_lines(resp: &mut Response) -> Vec<String> {
-    let plain = resp
-        .header("content-type")
-        .and_then(|c| c.split(';').next())
+    let content_type = resp.header("content-type").unwrap_or("").to_string();
+    let plain = content_type
+        .split(';')
+        .next()
         .is_some_and(|c| c.trim().eq_ignore_ascii_case("text/plain"));
     if !plain {
         drain(resp);
@@ -1016,10 +1105,50 @@ fn remote_lines(resp: &mut Response) -> Vec<String> {
     }
     let mut buf = Vec::new();
     let _ = (&mut resp.body).take(64 * 1024).read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf)
+    // The text is shown in UTF-8 whatever `charset` the server named.
+    let charset = content_type
+        .split(';')
+        .skip(1)
+        .filter_map(|p| p.split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("charset"))
+        .map(|(_, v)| v.trim().trim_matches('"').to_ascii_lowercase());
+    decode_text(&buf, charset.as_deref())
         .lines()
         .map(|l| l.trim_end().to_string())
         .collect()
+}
+
+/// `body` in `charset` (UTF-8 when absent) as text: UTF-16 (with or
+/// without byte order mark), Latin-1, else UTF-8.
+fn decode_text(body: &[u8], charset: Option<&str>) -> String {
+    let utf16 = |bytes: &[u8], little: bool| {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| {
+                if little {
+                    u16::from_le_bytes(c)
+                } else {
+                    u16::from_be_bytes(c)
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match charset {
+        Some("utf-16") | Some("utf16") => match body {
+            [0xff, 0xfe, rest @ ..] => utf16(rest, true),
+            [0xfe, 0xff, rest @ ..] => utf16(rest, false),
+            _ => utf16(body, false),
+        },
+        Some("utf-16le") => utf16(body, true),
+        Some("utf-16be") => utf16(body, false),
+        Some("iso-8859-1") | Some("latin1") | Some("iso8859-1") => {
+            body.iter().map(|&b| char::from(b)).collect()
+        }
+        _ => String::from_utf8_lossy(body).into_owned(),
+    }
 }
 
 /// A dumb `info/refs`: lines of `<hex id>\t<refname>`.

@@ -772,6 +772,7 @@ name = "rgit-fetch"
 version = "0.1.0"
 dependencies = [
  "bstr",
+ "flate2",
  "rgit-bstr",
  "rgit-bundle",
  "rgit-config",

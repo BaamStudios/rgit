@@ -112,6 +112,13 @@ enum Proto {
     },
     /// A remote helper without `connect` (`list`, `fetch`, `import`).
     Helper(HelperSession),
+    /// A dumb HTTP server: refs from `info/refs`, objects walked file by
+    /// file ([`crate::dumb`]).
+    Dumb {
+        remote: Box<crate::dumb::DumbRemote>,
+        refs: Vec<RemoteRef>,
+        caps: Capabilities,
+    },
     /// A bundle file: its refs are the remote's refs, its pack is stored
     /// once (`unbundled`).
     Bundle {
@@ -350,7 +357,18 @@ impl Session {
         } else {
             program
         };
-        let (mut reader, answered) = open(transport.as_mut(), &options, label)?;
+        let (mut reader, answered) = match open(transport.as_mut(), &options, label) {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(Ok(dumb)) = transport
+                    .take_dumb()
+                    .map(|d| d.downcast::<rgit_http::DumbHttp>())
+                {
+                    return Session::with_dumb(url, *dumb, settings, program);
+                }
+                return Err(e);
+            }
+        };
         rgit_protocol::session_id::note_version(answered);
         let proto = match answered {
             ProtocolVersion::V2 => {
@@ -492,7 +510,7 @@ impl Session {
         match &self.proto {
             Proto::V2(_) => ProtocolVersion::V2,
             Proto::V0 { adv, .. } => adv.version,
-            Proto::Helper(_) => ProtocolVersion::V0,
+            Proto::Helper(_) | Proto::Dumb { .. } => ProtocolVersion::V0,
             Proto::Bundle { .. } => ProtocolVersion::V0,
         }
     }
@@ -503,6 +521,7 @@ impl Session {
             Proto::V2(c) => c.object_format(),
             Proto::V0 { adv, .. } => adv.format,
             Proto::Helper(h) => h.format,
+            Proto::Dumb { remote, .. } => remote.object_format(),
             Proto::Bundle { header, .. } => header.hash,
         }
     }
@@ -512,7 +531,7 @@ impl Session {
         match &self.proto {
             Proto::V2(c) => c.supports_filter(),
             Proto::V0 { adv, .. } => adv.caps.contains("filter"),
-            Proto::Helper(_) | Proto::Bundle { .. } => false,
+            Proto::Helper(_) | Proto::Bundle { .. } | Proto::Dumb { .. } => false,
         }
     }
 
@@ -530,7 +549,7 @@ impl Session {
             Proto::V2(c) => c.capabilities(),
             Proto::V0 { adv, .. } => &adv.caps,
             Proto::Helper(h) => &h.caps,
-            Proto::Bundle { caps, .. } => caps,
+            Proto::Bundle { caps, .. } | Proto::Dumb { caps, .. } => caps,
         }
     }
 
@@ -565,6 +584,7 @@ impl Session {
             Proto::V2(c) => Ok(c.ls_refs(args)?),
             Proto::V0 { adv, .. } => Ok(adv.refs.clone()),
             Proto::Helper(h) => Ok(h.refs.clone()),
+            Proto::Dumb { refs, .. } => Ok(refs.clone()),
             Proto::Bundle { header, .. } => Ok(crate::bundle::remote_refs(header)),
         }
     }
@@ -590,6 +610,17 @@ impl Session {
         }
         if let Proto::Helper(h) = &mut self.proto {
             return helper_fetch(h, repo, wants);
+        }
+        if let Proto::Dumb { remote, .. } = &mut self.proto {
+            let walked = remote.walk(repo, wants, false)?;
+            let mut keeps = walked.keeps.into_iter();
+            return Ok(Some(ReceivedPack {
+                pack: None,
+                keep: keeps.next(),
+                more_keeps: keeps.collect(),
+                objects: walked.objects,
+                rounds: 0,
+            }));
         }
         if let Proto::Bundle {
             path,
@@ -646,7 +677,7 @@ impl Session {
                 Proto::V2(client) => client.supports_filter(),
                 Proto::V0 { adv, .. } => adv.caps.contains("filter"),
                 Proto::Helper(_) => unreachable!("helpers fetch above"),
-                Proto::Bundle { .. } => unreachable!("handled above"),
+                Proto::Bundle { .. } | Proto::Dumb { .. } => unreachable!("handled above"),
             };
             if supported {
                 args.filter = Some(spec.clone());
@@ -800,7 +831,7 @@ impl Session {
                     c.fetch(&args, negotiator, &mut progress, sink)
                 }
                 Proto::Helper(_) => unreachable!("helpers fetch above"),
-                Proto::Bundle { .. } => unreachable!("handled above"),
+                Proto::Bundle { .. } | Proto::Dumb { .. } => unreachable!("handled above"),
             };
             drop(tx);
             let indexed = match worker.join() {
@@ -1148,10 +1179,45 @@ impl Session {
                 client.close()?;
                 let _ = client.into_inner().close();
             }
-            Proto::V0 { client: None, .. } | Proto::Bundle { .. } => {}
+            Proto::V0 { client: None, .. } | Proto::Bundle { .. } | Proto::Dumb { .. } => {}
             Proto::Helper(h) => h.helper.disconnect()?,
         }
         Ok(())
+    }
+
+    /// A session with a dumb HTTP server: its refs are read at once.
+    pub fn with_dumb(
+        url: &str,
+        http: rgit_http::DumbHttp,
+        settings: &ConnectSettings<'_>,
+        program: &'static str,
+    ) -> Result<Session> {
+        let mut remote = crate::dumb::DumbRemote::new(http);
+        let refs = remote.refs()?;
+        let mut caps = Capabilities::new();
+        caps.push(
+            "object-format",
+            Some(remote.object_format().name().to_owned()),
+        );
+        let mut options = ConnectOptions::new(Service::UploadPack);
+        options.trace_name = Some(program.to_owned());
+        Ok(Session {
+            proto: Proto::Dumb {
+                remote: Box::new(remote),
+                refs,
+                caps,
+            },
+            url: url.to_owned(),
+            transport: None,
+            options,
+            program,
+            shallow_info: None,
+            config: settings.config.clone(),
+            base_env: settings.base_env.clone(),
+            ip: settings.ip,
+            uri_protocols: None,
+            sideband_all: false,
+        })
     }
 
     /// A session with a remote helper that has no `connect`: set the

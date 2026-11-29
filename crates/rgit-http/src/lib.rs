@@ -21,18 +21,22 @@
 //! Behaviour follows `Documentation/gitprotocol-http.adoc`,
 //! `gitprotocol-v2.adoc` ("HTTP Transport"), `config/http.adoc` and
 //! `git.adoc`, and observations of the git 2.56.0 binary against
-//! `git http-backend`. Dumb HTTP is not supported (issue #186): a dumb
-//! server gives [`Error::DumbNotSupported`].
+//! `git http-backend`. A dumb server ([`Discovery::Dumb`]) is read file by
+//! file with [`SmartHttp::get_raw`] (the walker lives in `rgit-fetch`);
+//! [`HttpTransport`] hands such a session out through
+//! [`rgit_transport::Transport::take_dumb`].
 
 pub mod auth;
 mod client;
 mod cookies;
+mod dumb;
 mod error;
 pub mod gss;
 mod h2;
 mod hpack;
 mod hpack_huffman;
 pub mod messages;
+mod netrc;
 pub mod options;
 mod smart;
 mod socks;
@@ -42,11 +46,12 @@ mod transport;
 pub mod url;
 
 pub use auth::{Credential, CredentialProvider};
+pub use dumb::{DumbFile, DumbHttp};
 pub use error::{Error, Result, Transport};
 pub use options::{
     Delegation, EmptyAuth, FollowRedirects, HttpOptions, HttpVersion, ProactiveAuth, Proxy,
     ProxyAuthMethod, ProxyKind, SslVersion,
 };
-pub use smart::{Advertisement, RpcBody, RpcResponse, Service, SmartHttp};
+pub use smart::{Advertisement, Discovery, RawReply, RpcBody, RpcResponse, Service, SmartHttp};
 pub use transport::{HttpTransport, download, download_stream, target_for, transport_for};
 pub use url::{Scheme, Url};
