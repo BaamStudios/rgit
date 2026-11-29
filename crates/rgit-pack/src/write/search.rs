@@ -10,6 +10,9 @@
 //! thus become bases for smaller ones (removing data is cheaper to encode
 //! than adding it), and versions of the same file meet in the window.
 //!
+//! With path groups (`--path-walk`) the objects of each group come
+//! together, and the window never reaches across groups.
+//!
 //! The sorted list is cut into one piece per thread; pieces are searched
 //! independently, so the result depends on the thread count.
 
@@ -100,6 +103,9 @@ pub(crate) struct Candidate {
     pub id: ObjectId,
     pub kind: ObjectKind,
     pub name_hash: u32,
+    /// Path group (`--path-walk`, 0: none): the window holds objects of
+    /// one group only.
+    pub group: u32,
     pub size: u64,
     /// The object keeps a delta copied from an existing pack: it is only a
     /// base here, at this depth.
@@ -153,6 +159,7 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
     // are the only bases the newest objects can have.
     cands.sort_by(|a, b| {
         (
+            a.group,
             a.kind.pack_type(),
             a.name_hash,
             !a.base_only,
@@ -160,6 +167,7 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
             a.pos,
         )
             .cmp(&(
+                b.group,
                 b.kind.pack_type(),
                 b.name_hash,
                 !b.base_only,
@@ -193,8 +201,8 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
     })
 }
 
-/// Cut the sorted list into about `threads` pieces, at changes of type or
-/// path hash where possible.
+/// Cut the sorted list into about `threads` pieces, at changes of group,
+/// type or path hash where possible.
 fn split(cands: &[Candidate], threads: usize, window: usize) -> Vec<std::ops::Range<usize>> {
     let n = cands.len();
     let pieces = threads.min(n / (window * 4).max(64)).max(1);
@@ -205,8 +213,12 @@ fn split(cands: &[Candidate], threads: usize, window: usize) -> Vec<std::ops::Ra
         let limit = (cut + n / pieces / 2).min(n);
         while cut > start
             && cut < limit
-            && (cands[cut].kind, cands[cut].name_hash)
-                == (cands[cut - 1].kind, cands[cut - 1].name_hash)
+            && (cands[cut].group, cands[cut].kind, cands[cut].name_hash)
+                == (
+                    cands[cut - 1].group,
+                    cands[cut - 1].kind,
+                    cands[cut - 1].name_hash,
+                )
         {
             cut += 1;
         }
@@ -227,7 +239,12 @@ fn search_piece<S: ObjectSource + ?Sized>(
 ) -> Result<Vec<(usize, Found)>, WriteError> {
     let mut out = Vec::new();
     let mut window: VecDeque<Slot> = VecDeque::with_capacity(opts.window + 1);
+    let mut group = piece.first().map_or(0, |c| c.group);
     for cand in piece {
+        if cand.group != group {
+            window.clear();
+            group = cand.group;
+        }
         if let Some(m) = meter {
             if opts.counted(cand) {
                 m.lock().unwrap_or_else(|e| e.into_inner()).inc();
@@ -337,6 +354,7 @@ mod tests {
             id: HashKind::Sha1.null(),
             kind: ObjectKind::Blob,
             name_hash,
+            group: 0,
             size: 100,
             fixed_depth: None,
             below: 0,

@@ -29,6 +29,11 @@
 //! `--write-bitmap-index` writes the reachability bitmap of a pack of
 //! everything reachable (see `crate::bitmaps`).
 //!
+//! `--path-walk` (`pack.usePathWalk`) groups the objects of a walk of
+//! revisions by path and searches deltas within each path first
+//! (`Compressing objects by path`), then over the rest; a reachability
+//! bitmap used for `--stdout` takes precedence, as in git.
+//!
 //! Not yet: the `delta` attribute.
 
 use std::io::{BufRead, BufWriter, IsTerminal, Write};
@@ -81,7 +86,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let keep_pack: RefCell<Vec<String>> = RefCell::new(Vec::new());
     let keep_true_parents = Cell::new(false);
     let local = Cell::new(false);
-    let path_walk = Cell::new(false);
+    let path_walk = Cell::new(-1);
     let use_bitmap = Cell::new(-1);
     // 0: no bitmap, 1: `--write-bitmap-index`, 2: `--write-bitmap-index-quiet`.
     let write_bitmap = Cell::new(0);
@@ -230,7 +235,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .optional(None),
             Opt::bool(None, "sparse", &sparse, msg::H_SPARSE),
             Opt::flag(None, "thin", &thin, msg::H_THIN),
-            Opt::flag(None, "path-walk", &path_walk, msg::H_PATH_WALK),
+            Opt::bool(None, "path-walk", &path_walk, msg::H_PATH_WALK),
             Opt::flag(None, "shallow", &shallow, msg::H_SHALLOW),
             Opt::flag(None, "honor-pack-keep", &honor_pack_keep, msg::H_HONOR_PACK_KEEP),
             Opt::string_list(None, "keep-pack", &keep_pack, "name", msg::H_KEEP_PACK),
@@ -457,6 +462,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
     let mut cruft_mtimes: Option<std::collections::HashMap<ObjectId, u32>> = None;
+    // The objects come from a walk of revisions (where `--path-walk`
+    // applies).
+    let mut from_revs = false;
     let (listed, bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
         let packs = crate::housekeeping::store::local_packs(&odb, &[]);
         let discarded = crate::housekeeping::cruft::read_pack_list(&mut input, &packs)?;
@@ -497,6 +505,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         )?;
         (objects, Vec::new())
     } else if revs.get() || omit_promisor {
+        from_revs = true;
         let mut tips = Vec::new();
         if all.get() {
             for id in repo.refs.all() {
@@ -680,6 +689,24 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         crate::bitmaps::Reused::default()
     };
     let pack_reused = reused.ids.len();
+    // Like git, a reachability bitmap is preferred to the path walk.
+    let bitmap_walk = use_bitmaps
+        && stdout.get()
+        && revs.get()
+        && !skip.any()
+        && odb
+            .packs()
+            .is_some_and(|p| crate::bitmaps::open(p.set()).is_some());
+    if bitmap_walk {
+        rgit_trace::trace2::data_int("bitmap", "bitmap/hits", 1, true);
+    }
+    let path_walk = match path_walk.get() {
+        -1 => use_path_walk(&config),
+        v => v > 0,
+    };
+    if path_walk && from_revs && !bitmap_walk {
+        opts.path_groups = Some(path_groups(repo.source, hash, &listed, &bases)?);
+    }
     if show_progress {
         show_enumerated_reused(&listed, &bases, pack_reused);
     }
@@ -876,6 +903,38 @@ fn show_enumerated_reused(listed: &[ListedObject], bases: &[ListedObject], reuse
         meter.set(i);
     }
     meter.stop();
+}
+
+/// `pack.usePathWalk`: group objects by path for the delta search (also
+/// used by push and repack).
+pub(crate) fn use_path_walk(config: &ConfigSet) -> bool {
+    config.bool("pack.usepathwalk").ok().flatten().unwrap_or(false)
+}
+
+/// The objects grouped by path for `--path-walk`
+/// ([`pw::path_groups`]), traced like git's path walk: region
+/// `pack-objects/path-walk` holding `path-walk/commit-walk` (data
+/// `commits`) and `path-walk/path-walk` (data `paths`).
+pub(crate) fn path_groups<S: pw::ObjectSource + ?Sized>(
+    source: &S,
+    hash: HashKind,
+    listed: &[ListedObject],
+    bases: &[ListedObject],
+) -> Result<std::sync::Arc<pw::PathGroups>, Die> {
+    use rgit_trace::trace2;
+    let _region = trace2::region("pack-objects", "path-walk", true);
+    // The commits were walked by the enumeration already; the region is
+    // reported all the same.
+    {
+        let _commits = trace2::region("path-walk", "commit-walk", true);
+        let n = listed.iter().filter(|o| o.kind == ObjectKind::Commit).count();
+        trace2::data_int("path-walk", "commits", n as i64, true);
+    }
+    let _walk = trace2::region("path-walk", "path-walk", true);
+    let groups =
+        pw::path_groups(source, hash, listed, bases).map_err(|e| Die::Fatal(e.to_string()))?;
+    trace2::data_int("path-walk", "paths", groups.paths as i64, true);
+    Ok(std::sync::Arc::new(groups))
 }
 
 /// The pack settings from configuration: `pack.window`, `pack.depth`,

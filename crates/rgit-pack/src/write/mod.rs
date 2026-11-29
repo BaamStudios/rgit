@@ -16,6 +16,8 @@
 //!   sliding window (`search.rs`, deltas made by `encode.rs`) and are
 //!   stored as `OFS_DELTA`/`REF_DELTA` or whole. [`write_thin_pack`] may
 //!   also use objects the reader has as bases (`--thin`).
+//! - [`path_groups`]: the objects grouped by path for the delta search
+//!   (`--path-walk`).
 //! - [`PackSummary::indexed`]: the `.idx`/`.rev` content for a written
 //!   pack.
 //! - [`PackStream`]: the raw writer (header, entries, trailer) for callers
@@ -33,6 +35,7 @@ mod filter_state;
 pub mod messages;
 mod output;
 mod pack;
+mod path_walk;
 mod search;
 mod source;
 mod walk;
@@ -46,6 +49,7 @@ pub use pack::{
     DEFAULT_BIG_FILE_THRESHOLD, DEFAULT_DEPTH, DEFAULT_WINDOW, MAX_DEPTH, PackSummary,
     WriteOptions, WriteProgress, WrittenEntry, write_pack, write_pack_files, write_thin_pack,
 };
+pub use path_walk::{PathGroups, path_groups};
 pub use source::{ObjectSource, PackSetSource, ShallowSource, SourceStream};
 pub use walk::{
     EnumerateOptions, LeaveOut, ListedObject, Tip, describe, enumerate, enumerate_with,

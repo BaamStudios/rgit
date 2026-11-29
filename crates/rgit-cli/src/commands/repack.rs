@@ -115,7 +115,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let threads: RefCell<Option<String>> = RefCell::new(None);
     let pack_kept = Cell::new(-1);
     let keep_packs: RefCell<Vec<String>> = RefCell::new(Vec::new());
-    let path_walk = Cell::new(false);
+    let path_walk = Cell::new(-1);
     let name_hash_version: RefCell<Option<String>> = RefCell::new(None);
     let write_midx: RefCell<Option<String>> = RefCell::new(None);
     let filters: RefCell<Vec<String>> = RefCell::new(Vec::new());
@@ -152,7 +152,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 "n",
                 msg::REPACK_H_NAME_HASH,
             ),
-            Opt::flag(None, "path-walk", &path_walk, msg::REPACK_H_PATH_WALK),
+            Opt::bool(None, "path-walk", &path_walk, msg::REPACK_H_PATH_WALK),
             Opt::flag('n', None, &no_server_info, msg::REPACK_H_N),
             Opt::flag('q', "quiet", &quiet, msg::REPACK_H_QUIET),
             Opt::flag('l', "local", &local, msg::REPACK_H_LOCAL),
@@ -579,6 +579,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         check_closure(&odb, &chosen)?;
     }
     let ordered = rgit_pack::write::pack_order(&chosen);
+    // `--path-walk`, `pack.usePathWalk`: as pack-objects does.
+    let path_walk = match path_walk.get() {
+        -1 => super::pack_objects::use_path_walk(&config),
+        v => v > 0,
+    };
+    if path_walk {
+        opts.write.path_groups =
+            Some(super::pack_objects::path_groups(&odb, kind, &ordered, &[])?);
+    }
     // With --filter, pack-objects writes the pack(s) (and its bitmap).
     let filtered = !filters.is_empty() && !drop_filtered;
     let new_packs = if filtered {
