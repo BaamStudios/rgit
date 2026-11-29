@@ -41,11 +41,12 @@ fn history() -> Option<Fixture> {
     Some(fx.git(["tag", "-m", "annotated", "ann", "E"]))
 }
 
-/// The progress line shows elapsed seconds.
+/// The progress line shows elapsed seconds, and git advances its count only
+/// when the elapsed second changes, so the counter depends on timing too.
 fn progress() -> Normalizer {
     Normalizer::regex(
-        r"\(\d+ seconds passed, remaining \d+ predicted\)",
-        "(N seconds passed, remaining N predicted)",
+        r"\(\d+/\d+\) \(\d+ seconds passed, remaining \d+ predicted\)",
+        "(N/M) (N seconds passed, remaining N predicted)",
     )
 }
 

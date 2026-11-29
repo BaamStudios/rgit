@@ -546,9 +546,7 @@ impl<'r> Pusher<'r> {
 
 /// `error:` for a non-fast-forward update (git's wording).
 fn messages_not_ancestor(remote: &str, local: &str) -> String {
-    format!(
-        "remote '{remote}' is not an ancestor of\nlocal '{local}'.\nMaybe you are not up-to-date and need to pull first?"
-    )
+    crate::messages::dumb_http::not_ancestor(remote, local)
 }
 
 /// The `<D:href>` values of a WebDAV reply.

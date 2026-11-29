@@ -31,6 +31,7 @@ pub mod describe;
 pub mod diff;
 pub mod diff_pairs;
 pub mod diff_tree;
+pub mod dumb_http;
 pub mod fast_export;
 pub mod fast_import;
 pub mod fetch;
