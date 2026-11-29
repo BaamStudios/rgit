@@ -136,6 +136,12 @@ pub const LOG_FORCED_UPDATE: &str = "forced-update";
 /// Reflog messages (after `<action>: `).
 pub const LOG_UPDATING_TAG: &str = "updating tag";
 
+/// A command-line refspec stores into a ref the configured refspecs fill
+/// from another remote ref.
+pub fn usually_tracks(local: &bstr::BStr, usual: &bstr::BStr, actual: &bstr::BStr) -> String {
+    format!("{local} usually tracks {usual}, not {actual}")
+}
+
 /// `fetch.negotiationAlgorithm` with an unknown value.
 pub fn unknown_negotiation_algorithm(value: &str) -> String {
     format!("unknown fetch negotiation algorithm '{value}'")

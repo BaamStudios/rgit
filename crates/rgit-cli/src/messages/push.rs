@@ -152,6 +152,21 @@ pub fn multiple_upstreams(branch: &str) -> String {
     format!("The current branch {branch} has multiple upstream branches, refusing to push.")
 }
 
+pub const NO_REFS_IN_COMMON: &str =
+    "No refs in common and none specified; doing nothing.\nPerhaps you should specify a branch.";
+
+pub fn bad_repository(name: &str) -> String {
+    format!("bad repository '{name}'")
+}
+
+pub fn not_a_push_target(name: &str) -> String {
+    format!("'{name}' is not a valid push target")
+}
+
+pub fn did_you_mean_push(remote: &str, rest: &str) -> String {
+    format!("Did you mean to use: git push {remote} {rest}?")
+}
+
 pub fn invalid_refspec(spec: &str) -> String {
     format!("invalid refspec '{spec}'")
 }

@@ -279,6 +279,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if tags.get() && all.get() {
         return Err(Die::Fatal(msg::TAGS_WITH_ALL.into()));
     }
+    if delete.get() && all.get() {
+        return Err(Die::Fatal(msg::incompatible("--delete", "--all/--branches")));
+    }
 
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = repo::config(ctx, &setup);
@@ -314,6 +317,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             )
             .to_string(),
     };
+    if remote_name.is_empty() {
+        return Err(Die::Fatal(msg::bad_repository("")));
+    }
     let remote = remotes
         .get(remote_name.as_bytes(), Some(&setup.git_dir))
         .map_err(fatal)?;
@@ -347,6 +353,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             return Ok(code);
         }
+    }
+    if let (Some(name), false) = (&repo_arg, remote.is_configured()) {
+        looks_like_ref(name, &remotes, &setup.git_dir, &advisor)?;
     }
     for w in &remote.warnings {
         eprintln!("warning: {w}");
@@ -546,6 +555,37 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         rc = rc.max(push.to_url(&url.to_string())?);
     }
     Ok(rc)
+}
+
+/// `git push origin/main`: a repository argument that is no remote, URL or
+/// existing path but starts with `<remote>/` of a configured remote is
+/// taken for a slip of `git push <remote> <branch>`.
+fn looks_like_ref(
+    name: &str,
+    remotes: &Remotes,
+    git_dir: &std::path::Path,
+    advisor: &rgit_messages::Advisor,
+) -> Result<(), Die> {
+    let Some((prefix, rest)) = name.split_once('/') else {
+        return Ok(());
+    };
+    if prefix.is_empty() || rest.is_empty() || prefix.contains(':') || name.contains("://") {
+        return Ok(());
+    }
+    if std::path::Path::new(name).exists() {
+        return Ok(());
+    }
+    let configured = remotes
+        .get(prefix.as_bytes(), Some(git_dir))
+        .is_ok_and(|r| r.is_configured());
+    if !configured {
+        return Ok(());
+    }
+    eprintln!("fatal: {}", msg::not_a_push_target(name));
+    advisor
+        .advise(Advice::PushRepoLooksLikeRef, &msg::did_you_mean_push(prefix, rest))
+        .map_err(Die::Fatal)?;
+    Err(Die::Exit(rgit_options::EXIT_FATAL))
 }
 
 /// The members of the remote group `remotes.<name>`, if there is one.
@@ -1068,6 +1108,48 @@ impl Push<'_> {
         if f.verbose && !f.send_pack {
             eprintln!("{}", msg::pushing_to(&display));
         }
+        // Match.
+        let objects = Objects {
+            odb: self.odb,
+            hash,
+        };
+        let mut local_refs = Vec::new();
+        if let Some(h) = self.refs.resolve("HEAD") {
+            local_refs.push(("HEAD".to_string(), h));
+        }
+        local_refs.extend(self.refs.list("refs/"));
+        let revs = refs_support::Revs::new(self.ctx, self.setup)?;
+        let resolve = |s: &str| revs.resolve(s);
+        let kind = |id: &ObjectId| objects.kind(id);
+        let upstream = |branch: &str| {
+            let short = branch.strip_prefix("refs/heads/")?;
+            let bc = BranchConfig::from_config(self.config, &rgit_bstr::to_bytes(short)).ok()?;
+            bc.merge.first().map(|m| rgit_bstr::from_bytes(m).into_owned())
+        };
+        let upstream_mode = PushDefault::from_config(self.config).ok() == Some(PushDefault::Upstream);
+        let local = Local {
+            refs: &local_refs,
+            head: self.head,
+            resolve: &resolve,
+            kind: &kind,
+            upstream: upstream_mode.then_some(&upstream as &matching::Upstream<'_>),
+        };
+        // Sources that name nothing (or more than one ref) are reported
+        // before the remote is contacted, like git.
+        if !f.send_pack {
+            let (_, errors) = matching::match_refs(&local, &[], self.refspecs, self.remote_push, false, false);
+            let bad: Vec<_> = errors
+                .iter()
+                .filter(|e| e.error.starts_with("src refspec "))
+                .collect();
+            if !bad.is_empty() {
+                for e in bad {
+                    eprintln!("error: {}", e.error);
+                }
+                self.failed_to_push(&display);
+                return Ok(1);
+            }
+        }
         let env = SystemEnv::default();
         let settings = Settings {
             env: &env,
@@ -1179,32 +1261,6 @@ impl Push<'_> {
             return Err(Die::Exit(rgit_options::EXIT_FATAL));
         }
 
-        // Match.
-        let objects = Objects {
-            odb: self.odb,
-            hash,
-        };
-        let mut local_refs = Vec::new();
-        if let Some(h) = self.refs.resolve("HEAD") {
-            local_refs.push(("HEAD".to_string(), h));
-        }
-        local_refs.extend(self.refs.list("refs/"));
-        let revs = refs_support::Revs::new(self.ctx, self.setup)?;
-        let resolve = |s: &str| revs.resolve(s);
-        let kind = |id: &ObjectId| objects.kind(id);
-        let upstream = |branch: &str| {
-            let short = branch.strip_prefix("refs/heads/")?;
-            let bc = BranchConfig::from_config(self.config, &rgit_bstr::to_bytes(short)).ok()?;
-            bc.merge.first().map(|m| rgit_bstr::from_bytes(m).into_owned())
-        };
-        let upstream_mode = PushDefault::from_config(self.config).ok() == Some(PushDefault::Upstream);
-        let local = Local {
-            refs: &local_refs,
-            head: self.head,
-            resolve: &resolve,
-            kind: &kind,
-            upstream: upstream_mode.then_some(&upstream as &matching::Upstream<'_>),
-        };
         let (mut list, mut errors) = matching::match_refs(
             &local,
             &session.adv.refs,
@@ -1240,6 +1296,24 @@ impl Push<'_> {
                 eprintln!("fatal: {}", msg::REMOTE_HUNG_UP);
                 return Ok(255);
             }
+            self.failed_to_push(&display);
+            return Ok(1);
+        }
+        // `:` (matching) with no branch on both sides (a branch excluded
+        // by a negative refspec still counts as common).
+        let in_common = || {
+            local_refs.iter().any(|(n, _)| {
+                n.starts_with("refs/heads/") && session.adv.refs.iter().any(|r| r.name == *n)
+            })
+        };
+        if list.is_empty()
+            && !f.send_pack
+            && self.refspecs.positive().next().is_some()
+            && self.refspecs.positive().all(|s| s.matching)
+            && !in_common()
+        {
+            eprintln!("{}", msg::NO_REFS_IN_COMMON);
+            send::finish_empty(session);
             self.failed_to_push(&display);
             return Ok(1);
         }

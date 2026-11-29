@@ -101,7 +101,7 @@ struct Options {
     /// `remote.<name>.partialCloneFilter`.
     filter: Option<(String, String)>,
     /// `--also-filter-submodules`.
-    filter_submodules: bool,
+    filter_submodules: Option<bool>,
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -137,7 +137,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let server_options = RefCell::new(Vec::new());
     let ip = Cell::new(0);
     let filter: RefCell<Vec<String>> = RefCell::new(Vec::new());
-    let also_filter_submodules = Cell::new(false);
+    let also_filter_submodules = Cell::new(-1);
     let remote_submodules = Cell::new(false);
     let sparse = Cell::new(false);
     let bundle_uri = RefCell::new(None);
@@ -227,7 +227,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 }
                 Ok(())
             }),
-            Opt::flag(
+            Opt::bool(
                 None,
                 "also-filter-submodules",
                 &also_filter_submodules,
@@ -252,7 +252,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     drop(parser);
 
-    if also_filter_submodules.get() {
+    if also_filter_submodules.get() > 0 {
         if filter.borrow().is_empty() {
             return Err(Die::Fatal(msg::option_requires(
                 "--also-filter-submodules",
@@ -330,7 +330,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         remote_submodules: remote_submodules.get(),
         jobs: jobs.get(),
         filter,
-        filter_submodules: also_filter_submodules.get(),
+        filter_submodules: (also_filter_submodules.get() >= 0).then(|| also_filter_submodules.get() > 0),
         bundle_uri: bundle_uri.into_inner(),
     };
     if opts.bare {
@@ -1557,6 +1557,10 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         for spec in &opts.recurse {
             config_add(&git_dir.join("config"), "submodule.active", spec)?;
         }
+        // `submodule.stickyRecursiveClone`: later commands recurse too.
+        if !opts.recurse.is_empty() && config_bool(config, "submodule.stickyrecursiveclone") {
+            config_write(&git_dir.join("config"), "submodule.recurse", "true", false)?;
+        }
         // Submodules borrow from the matching repositories below the
         // references' `modules/` (config/submodule.adoc).
         let any_reference = !opts.reference.is_empty() || !opts.reference_if_able.is_empty();
@@ -1566,6 +1570,10 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             config_add(&git_dir.join("config"), "submodule.alternateErrorStrategy", strategy)?;
         }
     }
+    // `--[no-]also-filter-submodules`, else `clone.filterSubmodules`.
+    let filter_submodules = opts
+        .filter_submodules
+        .unwrap_or_else(|| config_bool(config, "clone.filtersubmodules"));
     junk.on_signal.clear();
     if let (Some(oid), false, Some(_)) = (checkout_oid, opts.no_checkout, &work_tree) {
         // An invalid GIT_ADVICE fails the checkout step (observed).
@@ -1613,14 +1621,19 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             return Ok(code);
         }
         let root = checked_out.setup.cwd.join(checked_out.work_tree()?);
-        return update_submodules(ctx, opts, &root);
+        return update_submodules(ctx, opts, &root, filter_submodules);
     }
     Ok(0)
 }
 
 /// `--recurse-submodules`: `git submodule update --init --recursive` in
 /// the new work tree.
-fn update_submodules(ctx: &Context, opts: &Options, root: &Path) -> CmdResult {
+fn update_submodules(
+    ctx: &Context,
+    opts: &Options,
+    root: &Path,
+    filter_submodules: bool,
+) -> CmdResult {
     let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let mut args: Vec<String> = ["submodule", "update", "--require-init", "--recursive"]
         .map(String::from)
@@ -1633,8 +1646,11 @@ fn update_submodules(ctx: &Context, opts: &Options, root: &Path) -> CmdResult {
         Some(false) => args.push("--no-progress".into()),
         None => {}
     }
-    if let (true, Some((_, text))) = (opts.filter_submodules, &opts.filter) {
+    if let (true, Some((_, text))) = (filter_submodules, &opts.filter) {
         args.push(format!("--filter={text}"));
+    }
+    if opts.single_branch == Some(true) {
+        args.push("--single-branch".into());
     }
     if opts.shallow_submodules {
         args.push("--depth=1".into());
@@ -1886,6 +1902,11 @@ fn open_new_repository(
     so.implicit_work_tree = work_tree.is_some();
     let mut protected = StandardProtectedConfig::new(&env, command_line(ctx));
     rgit_repo::setup(&so, &mut protected).map_err(crate::repo::die)
+}
+
+/// A boolean setting, `false` when unset or not a boolean.
+fn config_bool(config: &rgit_config::ConfigSet, key: &str) -> bool {
+    config.bool(key).ok().flatten().unwrap_or(false)
 }
 
 fn config_write(path: &Path, key: &str, value: &str, add: bool) -> Result<(), Die> {

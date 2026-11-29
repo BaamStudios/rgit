@@ -721,6 +721,31 @@ pub struct CloneArgs<'a> {
     pub filter: Option<&'a str>,
 }
 
+/// A submodule's git directory must not lie inside the git directory of
+/// another submodule (`modules/a` and `modules/a/hooks`).
+fn check_not_nested(modules: &Path, git_dir: &Path) -> Result<(), Die> {
+    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut cur = git_dir.parent();
+    while let Some(p) = cur {
+        if !p.starts_with(modules) || p == modules {
+            break;
+        }
+        if p.join("HEAD").is_file() && p.join("objects").is_dir() {
+            let (inner, outer) = (abs(git_dir), abs(p));
+            eprintln!(
+                "error: {}",
+                msg::git_dir_inside_git_dir(&inner.to_string_lossy(), &outer.to_string_lossy())
+            );
+            eprintln!("hint: {}", msg::HINT_SUBMODULE_PATH_CONFIG);
+            return Err(Die::Fatal(msg::refusing_nested_git_dir(
+                &inner.to_string_lossy(),
+            )));
+        }
+        cur = p.parent();
+    }
+    Ok(())
+}
+
 /// Clone a submodule into its path, its git directory below
 /// `modules/<name>`; an existing git directory there is reused.
 pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
@@ -730,6 +755,7 @@ pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
         std::fs::create_dir_all(&dir).map_err(|e| Die::Fatal(e.to_string()))?;
         return common::connect(&dir, &git_dir);
     }
+    check_not_nested(&sup.git_dir.join("modules"), &git_dir)?;
     let dir_s = dir.to_string_lossy().into_owned();
     if a.require_init
         && std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some())

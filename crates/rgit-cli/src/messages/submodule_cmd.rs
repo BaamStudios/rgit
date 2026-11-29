@@ -285,6 +285,13 @@ pub fn invalid_update_value(name: &str) -> String {
 pub fn preparing_tasks(n: i64) -> String {
     format!("run_processes_parallel: preparing to run up to {n} tasks")
 }
+pub fn git_dir_inside_git_dir(inner: &str, outer: &str) -> String {
+    format!("submodule git dir '{inner}' is inside git dir '{outer}'")
+}
+pub const HINT_SUBMODULE_PATH_CONFIG: &str = "enabling extensions.submodulePathConfig might fix the following error, if it's not already enabled.";
+pub fn refusing_nested_git_dir(path: &str) -> String {
+    format!("refusing to create/use '{path}' in another submodule's  git dir.")
+}
 pub fn retry_scheduled(path: &str) -> String {
     format!("Failed to clone '{path}'. Retry scheduled")
 }
