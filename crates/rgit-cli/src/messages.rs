@@ -100,6 +100,7 @@ pub mod reset;
 pub mod restore;
 pub mod rev_list;
 pub mod rm;
+pub mod scalar;
 pub mod send_email;
 pub mod sequencer;
 pub mod shell;

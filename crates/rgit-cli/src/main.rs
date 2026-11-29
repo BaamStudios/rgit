@@ -2,7 +2,8 @@
 //! The `rgit` binary: global options, command dispatch, exit codes.
 //!
 //! Behaves as `git` when installed under that name; when invoked as
-//! `git-<cmd>` (e.g. `git-upload-pack`) it runs `<cmd>` directly.
+//! `git-<cmd>` (e.g. `git-upload-pack`) it runs `<cmd>` directly; as
+//! `scalar` it is Scalar (see [`scalar`]).
 
 /// mimalloc instead of the system allocator (#596); feature `mimalloc`,
 /// on by default.
@@ -96,6 +97,7 @@ mod repository;
 mod rerere;
 mod revision;
 mod revisions;
+mod scalar;
 mod sequencer;
 mod shell_libs;
 mod signing;
@@ -462,6 +464,11 @@ fn run(args: Vec<String>) -> CmdResult {
         exec_path: context::default_exec_path(&argv0),
         ..Default::default()
     };
+    // `scalar` is a program of its own in git; a `scalar` link to rgit
+    // runs it.
+    if prog == "scalar" {
+        return scalar::main(&mut ctx, &args);
+    }
     // `rgit-<cmd>` (e.g. `rgit-receive-pack`) only for built-ins, so that
     // a binary renamed to `rgit-<something>` still works as rgit.
     let rgit_dashed = prog
