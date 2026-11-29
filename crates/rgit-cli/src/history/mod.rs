@@ -1249,6 +1249,7 @@ pub fn walk_formatted(
             commit_color: None,
             zero: false,
             tab_width: None,
+            highlight: None,
         },
         decorations: user
             .as_ref()
@@ -1276,6 +1277,7 @@ pub fn walk_formatted(
         line_paths: std::cell::RefCell::new(None),
         next: None,
         reflog: None,
+        line_start: true,
         diff: None,
         store: None,
         usage: None,
@@ -1393,6 +1395,8 @@ struct Printer<'r, 'a> {
     signature_cache: std::cell::RefCell<Option<(ObjectId, std::rc::Rc<Check>)>>,
     /// `-g`: the reflog entry of the commit being shown.
     reflog: Option<userformat::ReflogInfo>,
+    /// `--line-prefix`: the output written so far ends a line.
+    line_start: bool,
 }
 
 /// The `reference` format.
@@ -1989,6 +1993,8 @@ impl Printer<'_, '_> {
                 d.formats,
                 !self.opts.plumbing,
             )?;
+            // The printer prefixes every line (`--line-prefix`).
+            out.line_prefix = None;
             out.set_color(&d.opts)?;
             let contents = |e: Option<&ObjectId>| -> Vec<u8> {
                 e.and_then(|id| self.repo.objects.read(id).ok().flatten())
@@ -2181,6 +2187,8 @@ impl Printer<'_, '_> {
             formats,
             !plumbing,
         )?;
+        // The printer prefixes every line (`--line-prefix`).
+        out.line_prefix = None;
         // The terminal width for --stat leaves room for the graph.
         if let (Some(g), None) = (&self.graph, diff_opts.stat_width) {
             out.stat.width = out.stat.width.saturating_sub(g.text_width()).max(1);
@@ -2220,8 +2228,10 @@ impl Printer<'_, '_> {
         }
         // Rename detection and the line diff options come from the
         // diff options.
-        let out =
+        let mut out =
             crate::diff::output::Output::new(Some(&d.repo), d.repo.hash, &d.opts, d.formats, true)?;
+        // The printer prefixes every line (`--line-prefix`).
+        out.line_prefix = None;
         let files = crate::diff::combined::collect(
             &d.repo,
             &out,
@@ -2613,6 +2623,19 @@ impl Printer<'_, '_> {
     }
 
     fn flush(&mut self) {
+        if let Some(prefix) = &self.opts.diff.line_prefix {
+            // Every line (and every NUL-terminated record) starts with
+            // the prefix.
+            let mut with = Vec::with_capacity(self.out.len());
+            for &b in &self.out {
+                if self.line_start {
+                    with.extend_from_slice(prefix);
+                }
+                with.push(b);
+                self.line_start = b == b'\n' || b == 0;
+            }
+            self.out = with;
+        }
         let captured = self.sink.is_none()
             && CAPTURE.with_borrow_mut(|c| match c {
                 Some(c) => {
@@ -3396,6 +3419,30 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         }
         _ => None,
     };
+    // `log --color`: the matches of the text filters are coloured.
+    let highlight = match (&commit_color, opts.grep.is_empty()) {
+        (Some(_), false) => CommitGrep::new(&opts.grep)
+            .ok()
+            .map(|grep| -> Result<pretty::Highlight, Die> {
+                let (mut selected, mut matched) = (String::new(), "\x1b[1;31m".to_string());
+                for e in repo.config.entries() {
+                    let name = e.name.to_string();
+                    let target = match name.as_str() {
+                        "color.grep.selected" => &mut selected,
+                        "color.grep.match" | "color.grep.matchselected" => &mut matched,
+                        _ => continue,
+                    };
+                    *target = crate::color::slot(repo.config, &name, "")?;
+                }
+                Ok(pretty::Highlight {
+                    grep,
+                    selected,
+                    matched,
+                })
+            })
+            .transpose()?,
+        _ => None,
+    };
     let style = Style {
         mailmap: use_mailmap.then(|| mailmap::Mailmap::load(repo)),
         pretty,
@@ -3404,6 +3451,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         commit_color,
         zero: opts.zero,
         tab_width: opts.tab_width,
+        highlight,
     };
     let mut p = Printer {
         repo,
@@ -3435,6 +3483,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         line_paths: std::cell::RefCell::new(None),
         next: None,
         reflog: None,
+        line_start: true,
         diff: match log_diff(ctx, opts, cmd)? {
             Some(mut d) => {
                 if !opts.full_diff && !resolved.paths.is_empty() {

@@ -996,6 +996,25 @@ impl Options {
                         };
                         i += 1;
                         o.diff.parse_arg(&format!("{a}{v}"))?;
+                    } else if matches!(
+                        a,
+                        "--find-object"
+                            | "--diff-filter"
+                            | "--ignore-matching-lines"
+                            | "--output"
+                            | "--rotate-to"
+                            | "--skip-to"
+                            | "--diff-algorithm"
+                            | "--anchored"
+                    ) {
+                        // The value may also be the next argument.
+                        let Some(v) = argv.get(i + 1) else {
+                            return Err(crate::diff::options::usage_exit(
+                                crate::messages::diff::requires_value(&a[2..]),
+                            ));
+                        };
+                        i += 1;
+                        o.diff.parse_arg(&format!("{a}={v}"))?;
                     } else if !o.diff.parse_arg(a)? {
                         return Err(usage(cmd, a));
                     }
