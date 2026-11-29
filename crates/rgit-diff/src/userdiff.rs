@@ -35,6 +35,17 @@ pub struct Builtin {
 /// several characters, shared by C-like languages.
 const C_WORDS: &str = r"[A-Za-z_][A-Za-z0-9_]*|0[xXbB][0-9a-fA-F_]+[uUlL]*|[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?[fFlLuU]*|\.[0-9]+(?:[eE][-+]?[0-9]+)?[fFlL]*|->\*?|\.\*|<=>|<<=?|>>=?|[-+*/%&|^!=<>]=|--|\+\+|&&|\|\||::";
 
+/// PHP words as git splits them (observed): identifiers without the `$`,
+/// runs of `[-+0-9.e]` as numbers, `0`, an optional `x`/`b` and hex
+/// digits, and the operators `X=`, `===`, `<<`, `<<=`, `>>`, `>>=`, `->`,
+/// `&&`, `||` and `::` (`--` and `++` are number runs). Git takes the
+/// longest of the alternatives; the order here gets the same token with
+/// leftmost-first matching: an operator or a hex/number run that is longer
+/// comes before the alternative it overlaps with (a number run starting
+/// with `e` or `0` is longer than the identifier or hex run exactly when
+/// `-`, `+` or `.` follows their common `[0-9e]` prefix).
+const PHP_WORDS: &str = r"===|<<=?|>>=?|[-+*/<>%&^|=!.]=|->|e[0-9e]*[-+.][-+0-9.e]*|[A-Za-z_][A-Za-z0-9_]*|0[0-9e]*[-+.][-+0-9.e]*|0[xXbB]?[0-9a-fA-F]+|[-+0-9.e]+|&&|\|\||::";
+
 /// The built-in drivers, sorted by name.
 pub const BUILTINS: &[Builtin] = &[
     Builtin {
@@ -215,7 +226,7 @@ pub const BUILTINS: &[Builtin] = &[
             r"^[ \t]*((?:(?:abstract|final)[ \t]+)*(?:class|enum|interface|trait)[ \t].*)$",
         ],
         ignore_case: false,
-        word_regex: r"\$?[A-Za-z_][A-Za-z0-9_]*|0[xXbB][0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?|===|!==|<<=|>>=|[-+*/%.&|^!=<>]=|--|\+\+|&&|\|\||<<|>>|->|=>|::|\?\?",
+        word_regex: PHP_WORDS,
     },
     Builtin {
         name: "python",
