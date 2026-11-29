@@ -346,14 +346,55 @@ pub fn name_revs(ctx: &Context, opts: &Options, args: &[String]) -> CmdResult {
     // Commits read through a commit-graph file do not bring their trees
     // into git's object table, which changes the `--all` order.
     let info = rgit_odb::objects_dir(&setup.common_dir).join("info");
-    let graph = info.join("commit-graph").exists() || info.join("commit-graphs").exists();
-    let graph = graph
-        && config
-            .bool("core.commitgraph")
-            .ok()
-            .flatten()
-            .unwrap_or(true);
-    revs.with_resolver(|r| run_with(r, &store, opts, args, !graph))
+    let graph = (info.join("commit-graph").exists() || info.join("commit-graphs").exists())
+        && crate::commit_graph::enabled(&config);
+    // With a usable commit-graph the walk stops at generation numbers
+    // rather than commit dates, so a commit dated before its parent does
+    // not cut a tag off.
+    let generations = graph
+        && crate::commit_graph::history_unchanged(
+            &setup.common_dir,
+            &setup.common_dir.join("shallow"),
+        );
+    revs.with_resolver(|r| {
+        let loaded = generations
+            .then(|| {
+                let hash = r.repo().objects.hash_kind();
+                crate::commit_graph::load(
+                    &rgit_odb::objects_dir(&setup.common_dir),
+                    crate::commit_graph::load_options(&config, hash),
+                )
+            })
+            .flatten();
+        run_with(r, &store, opts, args, !graph, loaded.as_ref())
+    })
+}
+
+/// The naming walk's commits with their generation number (from the
+/// commit-graph) in place of the commit date: the cut-off then compares
+/// generations. A commit missing from the graph has an infinite
+/// generation.
+struct GenerationSource<'a> {
+    inner: Source<'a>,
+    graph: &'a rgit_commitgraph::Graph,
+}
+
+impl GenerationSource<'_> {
+    fn generation(&self, id: &ObjectId) -> i64 {
+        self.graph
+            .lookup(id)
+            .and_then(|pos| self.graph.generation(pos).ok())
+            .map_or(i64::MAX, |g| i64::try_from(g).unwrap_or(i64::MAX))
+    }
+}
+
+impl CommitSource for GenerationSource<'_> {
+    type Error = ObjectId;
+    fn load(&mut self, id: &ObjectId) -> Result<CommitInfo, ObjectId> {
+        let mut info = self.inner.load(id)?;
+        info.time = self.generation(id);
+        Ok(info)
+    }
 }
 
 fn run_with(
@@ -362,6 +403,7 @@ fn run_with(
     opts: &Options,
     args: &[String],
     with_trees: bool,
+    graph: Option<&rgit_commitgraph::Graph>,
 ) -> CmdResult {
     let objects = r.repo().objects;
     // The arguments, resolved.
@@ -382,7 +424,14 @@ fn run_with(
             }
         }
         if objects.kind(&oid).ok().flatten() == Some(ObjectKind::Commit) {
-            let d = commit_date(objects, &oid);
+            let d = match graph {
+                Some(g) => GenerationSource {
+                    inner: Source { objects },
+                    graph: g,
+                }
+                .generation(&oid),
+                None => commit_date(objects, &oid),
+            };
             oldest = Some(oldest.map_or(d, |o: i64| o.min(d)));
         }
         wanted.push((a.clone(), oid));
@@ -391,6 +440,10 @@ fn run_with(
         i64::MIN
     } else {
         match oldest {
+            // Generation numbers never decrease towards a descendant: no
+            // slop needed (a commit missing from the graph has an infinite
+            // one, and so have all its descendants).
+            Some(g) if graph.is_some() => g,
             Some(d) if d > CUTOFF_SLOP => d - CUTOFF_SLOP,
             Some(_) => i64::MIN,
             None => i64::MAX,
@@ -398,8 +451,31 @@ fn run_with(
     };
 
     let names = collect_tips(objects, store, opts)?;
-    let mut source = Source { objects };
-    let mut namer = Namer::new(&mut source, cutoff);
+    match graph {
+        Some(graph) => {
+            let mut source = GenerationSource {
+                inner: Source { objects },
+                graph,
+            };
+            name_and_print(r, opts, &wanted, &names, Namer::new(&mut source, cutoff), with_trees)
+        }
+        None => {
+            let mut source = Source { objects };
+            name_and_print(r, opts, &wanted, &names, Namer::new(&mut source, cutoff), with_trees)
+        }
+    }
+}
+
+/// Name the tips in `names` and print the names asked for.
+fn name_and_print<S: CommitSource<Error = ObjectId>>(
+    r: &Resolver<'_>,
+    opts: &Options,
+    wanted: &[(String, ObjectId)],
+    names: &Names,
+    mut namer: Namer<'_, S>,
+    with_trees: bool,
+) -> CmdResult {
+    let objects = r.repo().objects;
     // Every reference's commit is read, named or not.
     for id in &names.loaded {
         if objects.kind(id).ok().flatten() == Some(ObjectKind::Commit) {
@@ -456,7 +532,7 @@ fn run_with(
         let _ = out.flush();
         return Ok(0);
     }
-    for (arg, id) in &wanted {
+    for (arg, id) in wanted {
         if !opts.name_only {
             let _ = write!(out, "{arg} ");
         }
