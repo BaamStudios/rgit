@@ -580,6 +580,7 @@ pub(super) fn squash_message(repo: &Repo, theirs: &[ObjectId], ours: Option<&Obj
         commit_color: None,
         zero: false,
         tab_width: None,
+        highlight: None,
     };
     let mut first = true;
     // Like `log --no-merges`.

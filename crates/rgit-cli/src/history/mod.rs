@@ -21,7 +21,7 @@ mod paths;
 pub mod pretty;
 pub(crate) mod recode;
 mod reflog_walk;
-mod tips;
+pub(crate) mod tips;
 mod userformat;
 
 use std::collections::HashMap;
@@ -103,18 +103,33 @@ impl Repo<'_> {
             .unwrap_or_else(|_| id.to_hex_with_len(len))
     }
 
-    /// The branch `HEAD` points to when it is unborn.
-    pub fn unborn_branch(&self) -> Option<String> {
-        let head = self.refs.resolve("HEAD").ok()??;
-        if head.oid.is_some() {
-            return None;
+    /// The revision a command without revisions starts at: `--default
+    /// <rev>`, else `HEAD` for `log` (`None`: there is none). A default
+    /// that names no object fails: a symbolic ref to an unborn branch
+    /// names the branch, anything else is a broken current branch.
+    pub fn default_revision(&self, cmd: Command, opts: &Options) -> Result<Option<String>, Die> {
+        let rev = match (&opts.default_rev, cmd) {
+            (Some(rev), _) => rev.clone(),
+            (None, Command::Log) => "HEAD".to_string(),
+            (None, Command::RevList) => return Ok(None),
+        };
+        let found = self.resolver.resolve(&rev).is_ok();
+        // The lookup is done again when the tips are resolved.
+        let _ = self.resolver.take_diagnostics();
+        if found {
+            return Ok(Some(rev));
         }
-        Some(
-            head.name
-                .strip_prefix("refs/heads/")
-                .unwrap_or(&head.name)
-                .to_string(),
-        )
+        if let Ok(Some(r)) = self.refs.resolve(&rev)
+            && r.oid.is_none()
+            && rgit_refs::name::is_valid_refname(
+                r.name.as_bytes(),
+                rgit_refs::name::RefNameFlags::default(),
+            )
+        {
+            let branch = r.name.strip_prefix("refs/heads/").unwrap_or(&r.name);
+            return Err(Die::Fatal(msg::unborn_branch(branch)));
+        }
+        Err(Die::Fatal(msg::BROKEN_CURRENT_BRANCH.to_string()))
     }
 
     /// `HEAD` of every other work tree of the repository (`--all` includes
@@ -676,18 +691,20 @@ fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die
     if opts.has_no_tips() && !opts.stdin && !opts.bisect && !opts.merge {
         match cmd {
             // See `run`: `--objects` without revisions lists nothing.
-            Command::RevList if opts.objects.is_some() => {}
-            Command::RevList => {
+            Command::RevList if opts.objects.is_some() && opts.default_rev.is_none() => {}
+            Command::RevList if opts.default_rev.is_none() => {
                 let _ = std::io::stderr().write_all(msg::REV_LIST_USAGE.as_bytes());
                 return Err(Die::Exit(rgit_options::EXIT_USAGE));
             }
-            Command::Log => {
-                if let Some(branch) = repo.unborn_branch() {
-                    crate::pager::setup_for(ctx, &config, "log", true)?;
-                    return Err(Die::Fatal(msg::unborn_branch(&branch)));
+            _ => match repo.default_revision(cmd, &opts) {
+                Ok(rev) => opts.push_default(rev.as_deref().unwrap_or("HEAD")),
+                Err(e) => {
+                    if cmd == Command::Log {
+                        crate::pager::setup_for(ctx, &config, "log", true)?;
+                    }
+                    return Err(e);
                 }
-                opts.push_head();
-            }
+            },
         }
     }
     run(ctx, &repo, cmd, &opts)
@@ -928,7 +945,7 @@ pub fn walk_backfill(ctx: &Context, args: &[String], edges: bool) -> Result<Back
         opts.read_stdin(&input)?;
     }
     if opts.has_no_tips() {
-        opts.push_head();
+        opts.push_default("HEAD");
     }
     let resolved = tips::resolve(&repo, &opts)?;
     let walk_error = |id: ObjectId| Die::Fatal(msg::bad_object(&id.to_hex()));
@@ -1186,7 +1203,7 @@ pub fn walk_formatted(
         resolver: &resolver,
     };
     if opts.has_no_tips() {
-        opts.push_head();
+        opts.push_default("HEAD");
     }
     let resolved = tips::resolve(&repo, &opts)?;
     let grep = if opts.grep.is_empty() {
@@ -1240,6 +1257,7 @@ pub fn walk_formatted(
             commit_color: None,
             zero: false,
             tab_width: None,
+            highlight: None,
         },
         decorations: user
             .as_ref()
@@ -1267,6 +1285,7 @@ pub fn walk_formatted(
         line_paths: std::cell::RefCell::new(None),
         next: None,
         reflog: None,
+        line_start: true,
         diff: None,
         store: None,
         usage: None,
@@ -1384,6 +1403,8 @@ struct Printer<'r, 'a> {
     signature_cache: std::cell::RefCell<Option<(ObjectId, std::rc::Rc<Check>)>>,
     /// `-g`: the reflog entry of the commit being shown.
     reflog: Option<userformat::ReflogInfo>,
+    /// `--line-prefix`: the output written so far ends a line.
+    line_start: bool,
 }
 
 /// The `reference` format.
@@ -1981,6 +2002,8 @@ impl Printer<'_, '_> {
                 d.formats,
                 !self.opts.plumbing,
             )?;
+            // The printer prefixes every line (`--line-prefix`).
+            out.line_prefix = None;
             out.set_color(&d.opts)?;
             let contents = |e: Option<&ObjectId>| -> Vec<u8> {
                 e.and_then(|id| self.repo.objects.read(id).ok().flatten())
@@ -2173,6 +2196,8 @@ impl Printer<'_, '_> {
             formats,
             !plumbing,
         )?;
+        // The printer prefixes every line (`--line-prefix`).
+        out.line_prefix = None;
         // The terminal width for --stat leaves room for the graph.
         if let (Some(g), None) = (&self.graph, diff_opts.stat_width) {
             out.stat.width = out.stat.width.saturating_sub(g.text_width()).max(1);
@@ -2212,8 +2237,10 @@ impl Printer<'_, '_> {
         }
         // Rename detection and the line diff options come from the
         // diff options.
-        let out =
+        let mut out =
             crate::diff::output::Output::new(Some(&d.repo), d.repo.hash, &d.opts, d.formats, true)?;
+        // The printer prefixes every line (`--line-prefix`).
+        out.line_prefix = None;
         let files = crate::diff::combined::collect(
             &d.repo,
             &out,
@@ -2605,6 +2632,19 @@ impl Printer<'_, '_> {
     }
 
     fn flush(&mut self) {
+        if let Some(prefix) = &self.opts.diff.line_prefix {
+            // Every line (and every NUL-terminated record) starts with
+            // the prefix.
+            let mut with = Vec::with_capacity(self.out.len());
+            for &b in &self.out {
+                if self.line_start {
+                    with.extend_from_slice(prefix);
+                }
+                with.push(b);
+                self.line_start = b == b'\n' || b == 0;
+            }
+            self.out = with;
+        }
         let captured = self.sink.is_none()
             && CAPTURE.with_borrow_mut(|c| match c {
                 Some(c) => {
@@ -2702,6 +2742,12 @@ fn show_objects(
     let repo = p.repo;
     let opts = p.opts;
     let mut shown = std::collections::HashSet::new();
+    // `--grep`, `--author`, `--committer` leave commits out.
+    let grep = if opts.grep.is_empty() {
+        None
+    } else {
+        Some(CommitGrep::new(&opts.grep).map_err(Die::Fatal)?)
+    };
     // Ref sets (`--all`, `--tags`, ...) stand for the objects their refs
     // point to, in ref order.
     let mut items: Vec<(String, ObjectId)> = Vec::new();
@@ -2757,7 +2803,7 @@ fn show_objects(
             let (kind, data) = repo.objects.read(&id).ok().flatten().ok_or_else(bad)?;
             match kind {
                 ObjectKind::Commit => {
-                    if shown.insert(id) {
+                    if shown.insert(id) && grep.as_ref().is_none_or(|g| grep_keeps(p, g, &data)) {
                         show_commit(p, &id, &mut paths, limit)?;
                     }
                 }
@@ -2801,6 +2847,19 @@ fn show_objects(
     }
     p.flush();
     Ok(0)
+}
+
+/// Whether the raw commit `raw` passes the text filters of `show`, its
+/// message in the output encoding.
+fn grep_keeps(p: &Printer<'_, '_>, grep: &CommitGrep, raw: &[u8]) -> bool {
+    let raw = recode::for_grep(raw, &p.encoding);
+    // `--author` and `--committer` see the identities as shown.
+    match &p.style.mailmap {
+        Some(mm) if !p.opts.grep.author.is_empty() || !p.opts.grep.committer.is_empty() => {
+            grep.matches(&mm.rewrite_object(ObjectKind::Commit, &raw))
+        }
+        _ => grep.matches(&raw),
+    }
 }
 
 /// One commit of `show`; with paths a commit that does not change them
@@ -3159,18 +3218,20 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         match cmd {
             // With `--objects` (and its `-edge` and `--verify-objects`
             // forms) git lists nothing instead of printing the usage.
-            Command::RevList if opts.objects.is_some() => {}
-            Command::RevList => {
+            Command::RevList if opts.objects.is_some() && opts.default_rev.is_none() => {}
+            Command::RevList if opts.default_rev.is_none() => {
                 let _ = std::io::stderr().write_all(msg::REV_LIST_USAGE.as_bytes());
                 return Err(Die::Exit(rgit_options::EXIT_USAGE));
             }
-            Command::Log => {
-                if let Some(branch) = repo.unborn_branch() {
-                    crate::pager::setup_for(ctx, repo.config, "log", true)?;
-                    return Err(Die::Fatal(msg::unborn_branch(&branch)));
+            _ => match repo.default_revision(cmd, opts) {
+                Ok(rev) => resolved.push_default(repo, rev.as_deref().unwrap_or("HEAD"))?,
+                Err(e) => {
+                    if cmd == Command::Log {
+                        crate::pager::setup_for(ctx, repo.config, "log", true)?;
+                    }
+                    return Err(e);
                 }
-                resolved.push_head(repo)?;
-            }
+            },
         }
     }
     if cmd == Command::RevList
@@ -3397,6 +3458,30 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         }
         _ => None,
     };
+    // `log --color`: the matches of the text filters are coloured.
+    let highlight = match (&commit_color, opts.grep.is_empty()) {
+        (Some(_), false) => CommitGrep::new(&opts.grep)
+            .ok()
+            .map(|grep| -> Result<pretty::Highlight, Die> {
+                let (mut selected, mut matched) = (String::new(), "\x1b[1;31m".to_string());
+                for e in repo.config.entries() {
+                    let name = e.name.to_string();
+                    let target = match name.as_str() {
+                        "color.grep.selected" => &mut selected,
+                        "color.grep.match" | "color.grep.matchselected" => &mut matched,
+                        _ => continue,
+                    };
+                    *target = crate::color::slot(repo.config, &name, "")?;
+                }
+                Ok(pretty::Highlight {
+                    grep,
+                    selected,
+                    matched,
+                })
+            })
+            .transpose()?,
+        _ => None,
+    };
     let style = Style {
         mailmap: use_mailmap.then(|| mailmap::Mailmap::load(repo)),
         pretty,
@@ -3405,6 +3490,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         commit_color,
         zero: opts.zero,
         tab_width: opts.tab_width,
+        highlight,
     };
     let mut p = Printer {
         repo,
@@ -3436,6 +3522,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         line_paths: std::cell::RefCell::new(None),
         next: None,
         reflog: None,
+        line_start: true,
         diff: match log_diff(ctx, opts, cmd)? {
             Some(mut d) => {
                 if !opts.full_diff && !resolved.paths.is_empty() {
@@ -3669,16 +3756,22 @@ fn next_shown(
 /// The error for a walk that stopped at the unreadable commit `id`: a
 /// missing parent fails the traversal of its child, anything else is a
 /// bad object.
-pub(crate) fn walk_die<S: CommitSource>(walk: &Walk<S>, id: ObjectId) -> Die {
+fn walk_die(walk: &Walk<Commits<'_, '_>>, id: ObjectId) -> Die {
     walk_failed(walk, id, false)
 }
 
 /// [`walk_die`]; `setup` reports every missing parent as a failed setup.
-fn walk_failed<S: CommitSource>(walk: &Walk<S>, id: ObjectId, setup: bool) -> Die {
+fn walk_failed(walk: &Walk<Commits<'_, '_>>, id: ObjectId, setup: bool) -> Die {
     let Some(failure) = walk.traverse_failure().filter(|f| f.parent() == id) else {
         return Die::Fatal(msg::bad_object(&id.to_hex()));
     };
-    eprintln!("error: {}", msg::could_not_read(&id.to_hex()));
+    // A parent that exists but is no commit is named as such.
+    match walk.source().repo.objects.kind_of(&id) {
+        Some(k) if k != ObjectKind::Commit => {
+            eprintln!("error: {}", msg::object_not_a_commit(&id.to_hex()));
+        }
+        _ => eprintln!("error: {}", msg::could_not_read(&id.to_hex())),
+    }
     Die::Fatal(match failure {
         _ if setup => msg::walk_setup_failed().to_string(),
         TraverseFailure::Parents { commit, .. } => {

@@ -229,6 +229,8 @@ pub struct Options {
     /// The only tip is the implicit `HEAD` of a command without revisions;
     /// a file named `HEAD` does not make it ambiguous.
     pub default_head: bool,
+    /// `--default <rev>`: the revision used when none is given.
+    pub default_rev: Option<String>,
     /// `--simplify-by-decoration`.
     pub simplify_by_decoration: bool,
     /// `--full-diff`: the diffs of path-limited commits show every path.
@@ -430,6 +432,7 @@ impl Options {
             paths: Vec::new(),
             dashdash: false,
             default_head: false,
+            default_rev: None,
             simplify_by_decoration: false,
             full_diff: false,
             follow: None,
@@ -633,6 +636,16 @@ impl Options {
                     o.order_given = true;
                 }
                 "--graph" => o.graph = true,
+                "--default" => match argv.get(i + 1) {
+                    Some(v) => {
+                        o.default_rev = Some(v.clone());
+                        i += 1;
+                    }
+                    None => {
+                        crate::argv::errln(&format!("error: {}", msg::BAD_DEFAULT_ARGUMENT));
+                        return Err(Die::Exit(rgit_options::EXIT_FATAL));
+                    }
+                },
                 "-g" | "--walk-reflogs" => o.walk_reflogs = true,
                 "--root" if cmd == Command::Log => o.root = true,
                 "--no-graph" => o.graph = false,
@@ -927,7 +940,7 @@ impl Options {
                         o.walk.skip = parse_count(v)?;
                     } else if let Some(v) = a.strip_prefix("-n") {
                         o.walk.max_count = Some(parse_count(v)?);
-                    } else if a.len() > 1 && a[1..].bytes().all(|b| b.is_ascii_digit()) {
+                    } else if a.len() > 1 && a.as_bytes()[1].is_ascii_digit() {
                         o.walk.max_count = Some(parse_count(&a[1..])?);
                     } else if let Some(v) = a.strip_prefix("--graph-lane-limit=") {
                         o.graph_lane_limit = v
@@ -983,6 +996,25 @@ impl Options {
                         };
                         i += 1;
                         o.diff.parse_arg(&format!("{a}{v}"))?;
+                    } else if matches!(
+                        a,
+                        "--find-object"
+                            | "--diff-filter"
+                            | "--ignore-matching-lines"
+                            | "--output"
+                            | "--rotate-to"
+                            | "--skip-to"
+                            | "--diff-algorithm"
+                            | "--anchored"
+                    ) {
+                        // The value may also be the next argument.
+                        let Some(v) = argv.get(i + 1) else {
+                            return Err(crate::diff::options::usage_exit(
+                                crate::messages::diff::requires_value(&a[2..]),
+                            ));
+                        };
+                        i += 1;
+                        o.diff.parse_arg(&format!("{a}={v}"))?;
                     } else if !o.diff.parse_arg(a)? {
                         return Err(usage(cmd, a));
                     }
@@ -1272,11 +1304,12 @@ impl Options {
         }
     }
 
-    /// Start at `HEAD` (log without revisions).
-    pub fn push_head(&mut self) {
+    /// Start at the default revision `rev` (`HEAD` for log without
+    /// revisions, or `--default <rev>`).
+    pub fn push_default(&mut self, rev: &str) {
         self.default_head = true;
         self.tips.push(Tip::Rev {
-            arg: "HEAD".into(),
+            arg: rev.into(),
             negate: false,
         });
     }

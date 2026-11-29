@@ -14,6 +14,7 @@
 
 use rgit_date::{DateContext, DateMode};
 use rgit_object::{Commit, SignatureRef};
+use rgit_revwalk::walk::grep::Field;
 
 use super::mailmap::Mailmap;
 
@@ -255,6 +256,52 @@ pub struct Entry<'a> {
     pub notes: &'a [u8],
 }
 
+/// `log --color` with `--grep`, `--author` or `--committer`: the
+/// matches in the message and the identities are coloured.
+pub struct Highlight {
+    pub grep: rgit_revwalk::walk::grep::CommitGrep,
+    /// `color.grep.selected`: the rest of a line with a match.
+    pub selected: String,
+    /// `color.grep.matchSelected`: the matches.
+    pub matched: String,
+}
+
+impl Highlight {
+    /// Append `text` with the matches of `field` coloured; a line without
+    /// a match stays as it is.
+    fn push(&self, out: &mut Vec<u8>, field: Field, text: &[u8]) {
+        let hits = self.grep.highlights(field, text);
+        if hits.is_empty() {
+            out.extend_from_slice(text);
+            return;
+        }
+        let colored = |out: &mut Vec<u8>, color: &str, part: &[u8]| {
+            if color.is_empty() {
+                out.extend_from_slice(part);
+            } else {
+                out.extend_from_slice(color.as_bytes());
+                out.extend_from_slice(part);
+                out.extend_from_slice(crate::color::RESET.as_bytes());
+            }
+        };
+        let mut at = 0;
+        for (s, e) in hits {
+            colored(out, &self.selected, &text[at..s]);
+            colored(out, &self.matched, &text[s..e]);
+            at = e;
+        }
+        colored(out, &self.selected, &text[at..]);
+    }
+}
+
+/// Append `text`, highlighted when `style` says so.
+fn push_field(out: &mut Vec<u8>, style: &Style, field: Field, text: &[u8]) {
+    match &style.highlight {
+        Some(h) => h.push(out, field, text),
+        None => out.extend_from_slice(text),
+    }
+}
+
 /// Settings shared by all entries.
 pub struct Style {
     pub pretty: Pretty,
@@ -269,6 +316,8 @@ pub struct Style {
     /// `--[no-]expand-tabs[=<n>]`: the tab width of indented messages
     /// (`None`: 8, 0: tabs are kept).
     pub tab_width: Option<usize>,
+    /// Matches of the text filters are coloured.
+    pub highlight: Option<Highlight>,
 }
 
 /// Append one entry. `first` is false for every entry after the first,
@@ -365,7 +414,9 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
             }
             let fuller = style.pretty == Pretty::Fuller;
             out.extend_from_slice(if fuller { b"Author:     " } else { b"Author: " });
-            push_ident(out, author.as_ref(), style.mailmap.as_ref());
+            let mut who = Vec::new();
+            push_ident(&mut who, author.as_ref(), style.mailmap.as_ref());
+            push_field(out, style, Field::Author, &who);
             out.push(b'\n');
             match style.pretty {
                 Pretty::Medium => {
@@ -377,7 +428,9 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
                 }
                 Pretty::Full => {
                     out.extend_from_slice(b"Commit: ");
-                    push_ident(out, committer.as_ref(), style.mailmap.as_ref());
+                    let mut who = Vec::new();
+                    push_ident(&mut who, committer.as_ref(), style.mailmap.as_ref());
+                    push_field(out, style, Field::Committer, &who);
                     out.push(b'\n');
                 }
                 Pretty::Fuller => {
@@ -386,7 +439,9 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
                         date(author.as_ref(), &style.date_mode, &style.date_ctx).as_bytes(),
                     );
                     out.extend_from_slice(b"\nCommit:     ");
-                    push_ident(out, committer.as_ref(), style.mailmap.as_ref());
+                    let mut who = Vec::new();
+                    push_ident(&mut who, committer.as_ref(), style.mailmap.as_ref());
+                    push_field(out, style, Field::Committer, &who);
                     out.extend_from_slice(b"\nCommitDate: ");
                     out.extend_from_slice(
                         date(committer.as_ref(), &style.date_mode, &style.date_ctx).as_bytes(),
@@ -412,6 +467,10 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
             out.extend_from_slice(b"    ");
             if style.pretty == Pretty::Raw {
                 out.extend_from_slice(line);
+            } else if style.highlight.is_some() {
+                let mut text = Vec::new();
+                push_expanded(&mut text, line, style.tab_width.unwrap_or(8));
+                push_field(out, style, Field::Message, &text);
             } else {
                 push_expanded(out, line, style.tab_width.unwrap_or(8));
             }
@@ -476,6 +535,17 @@ fn write_email(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>) {
     out.push(b'\n');
     if style.pretty == Pretty::Mboxrd {
         out.extend_from_slice(&crate::commands::format_patch::mail::mboxrd_escape(&body));
+    } else if style.highlight.is_some() {
+        for line in body.split_inclusive(|&b| b == b'\n') {
+            let (text, nl) = match line.strip_suffix(b"\n") {
+                Some(t) => (t, true),
+                None => (line, false),
+            };
+            push_field(out, style, Field::Message, text);
+            if nl {
+                out.push(b'\n');
+            }
+        }
     } else {
         out.extend_from_slice(&body);
     }
