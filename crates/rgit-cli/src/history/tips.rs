@@ -156,11 +156,14 @@ impl Resolved {
         self.tips.push((id, negative, source.to_string()));
         let mut name = name;
         let mut expected = "commit";
+        // The tag being peeled and the type it gives its target.
+        let mut claimed: Option<(ObjectId, ObjectKind)> = None;
         for _ in 0..64 {
             // Commits of the commit-graph are not read (git does not look
             // for them in the object database either).
             match repo.objects.graph_commit(&id) {
                 Ok(Some(_)) => {
+                    self.check_tag_target(claimed, &id, ObjectKind::Commit)?;
                     self.commits.push((id, negative, side));
                     self.sources.push(source.to_string());
                     return Ok(());
@@ -175,6 +178,7 @@ impl Resolved {
             }
             // Blobs are not read (they may be large).
             if repo.objects.kind_of(&id) == Some(ObjectKind::Blob) {
+                self.check_tag_target(claimed, &id, ObjectKind::Blob)?;
                 if negative {
                     self.excluded.push((id, ObjectKind::Blob));
                 } else {
@@ -196,6 +200,7 @@ impl Resolved {
             let Ok(Some((kind, data))) = found else {
                 return Err(Die::Fatal(msg::bad_object(&id.to_hex())));
             };
+            self.check_tag_target(claimed, &id, kind)?;
             match kind {
                 ObjectKind::Commit => {
                     self.commits.push((id, negative, side));
@@ -216,6 +221,7 @@ impl Resolved {
                         });
                     }
                     expected = tag.target_kind().map_or("commit", |k| k.name());
+                    claimed = tag.target_kind().ok().map(|k| (id, k));
                     id = tag
                         .object()
                         .map_err(|_| Die::Fatal(msg::bad_object(&id.to_hex())))?;
@@ -232,6 +238,40 @@ impl Resolved {
             }
         }
         Ok(())
+    }
+
+    /// A tag whose `type` header does not match its target: when the
+    /// target was named before, the tag is the bad object, else the
+    /// target (the type it was first known as comes first, as git).
+    fn check_tag_target(
+        &self,
+        claimed: Option<(ObjectId, ObjectKind)>,
+        id: &ObjectId,
+        actual: ObjectKind,
+    ) -> Result<(), Die> {
+        let Some((tag, claimed)) = claimed else {
+            return Ok(());
+        };
+        if claimed == actual {
+            return Ok(());
+        }
+        let hex = id.to_hex();
+        if self.tips.iter().any(|(t, _, _)| t == id) {
+            crate::argv::errln(&format!(
+                "error: {}",
+                msg::object_is_not(&hex, actual.name(), claimed.name())
+            ));
+            crate::argv::errln(&format!(
+                "error: {}",
+                msg::bad_tag_pointer(&hex, &tag.to_hex())
+            ));
+            return Err(Die::Fatal(msg::bad_object(&tag.to_hex())));
+        }
+        crate::argv::errln(&format!(
+            "error: {}",
+            msg::object_is_not(&hex, claimed.name(), actual.name())
+        ));
+        Err(Die::Fatal(msg::bad_object(&hex)))
     }
 }
 

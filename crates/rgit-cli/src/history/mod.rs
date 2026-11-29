@@ -3649,16 +3649,22 @@ fn next_shown(
 /// The error for a walk that stopped at the unreadable commit `id`: a
 /// missing parent fails the traversal of its child, anything else is a
 /// bad object.
-pub(crate) fn walk_die<S: CommitSource>(walk: &Walk<S>, id: ObjectId) -> Die {
+fn walk_die(walk: &Walk<Commits<'_, '_>>, id: ObjectId) -> Die {
     walk_failed(walk, id, false)
 }
 
 /// [`walk_die`]; `setup` reports every missing parent as a failed setup.
-fn walk_failed<S: CommitSource>(walk: &Walk<S>, id: ObjectId, setup: bool) -> Die {
+fn walk_failed(walk: &Walk<Commits<'_, '_>>, id: ObjectId, setup: bool) -> Die {
     let Some(failure) = walk.traverse_failure().filter(|f| f.parent() == id) else {
         return Die::Fatal(msg::bad_object(&id.to_hex()));
     };
-    eprintln!("error: {}", msg::could_not_read(&id.to_hex()));
+    // A parent that exists but is no commit is named as such.
+    match walk.source().repo.objects.kind_of(&id) {
+        Some(k) if k != ObjectKind::Commit => {
+            eprintln!("error: {}", msg::object_not_a_commit(&id.to_hex()));
+        }
+        _ => eprintln!("error: {}", msg::could_not_read(&id.to_hex())),
+    }
     Die::Fatal(match failure {
         _ if setup => msg::walk_setup_failed().to_string(),
         TraverseFailure::Parents { commit, .. } => {

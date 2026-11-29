@@ -21,7 +21,7 @@
 //! A [`TreeSource`] decides what happens with missing trees and blobs
 //! ([`TreeSource::tree_or_missing`], [`TreeSource::blob`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rgit_hash::ObjectId;
 use rgit_pack::write::FilterState;
@@ -88,6 +88,21 @@ pub trait TreeSource {
         let _ = (id, path, listed);
         Ok(Some(None))
     }
+
+    /// The tree or blob `id` named on the command line as `named` turns
+    /// up as a `wanted` instead: as the root tree of a commit (`entry` is
+    /// `None`) or as the entry `name` of `tree`. `Some(error)` stops the
+    /// listing; the default (`None`) passes over it.
+    fn unexpected_kind(
+        &mut self,
+        id: &ObjectId,
+        named: ItemKind,
+        wanted: ItemKind,
+        entry: Option<(&ObjectId, &[u8])>,
+    ) -> Option<Self::Error> {
+        let _ = (id, named, wanted, entry);
+        None
+    }
 }
 
 impl<S: TreeSource + ?Sized> TreeSource for &mut S {
@@ -113,6 +128,15 @@ impl<S: TreeSource + ?Sized> TreeSource for &mut S {
     fn peek_blob(&mut self, id: &ObjectId) -> Option<Option<u64>> {
         (**self).peek_blob(id)
     }
+    fn unexpected_kind(
+        &mut self,
+        id: &ObjectId,
+        named: ItemKind,
+        wanted: ItemKind,
+        entry: Option<(&ObjectId, &[u8])>,
+    ) -> Option<Self::Error> {
+        (**self).unexpected_kind(id, named, wanted, entry)
+    }
 }
 
 /// Decides whether a path (and whether it is a tree) of a commit's tree
@@ -131,6 +155,8 @@ pub struct ObjectLister<S: TreeSource> {
     objects: Option<FilterState>,
     shown: HashSet<ObjectId>,
     on_skip: Option<SkipHook>,
+    /// The kinds of the trees and blobs named on the command line.
+    named: HashMap<ObjectId, ItemKind>,
 }
 
 impl<S: TreeSource> std::fmt::Debug for ObjectLister<S> {
@@ -154,6 +180,7 @@ impl<S: TreeSource> ObjectLister<S> {
             objects: None,
             shown: HashSet::new(),
             on_skip: None,
+            named: HashMap::new(),
         }
     }
 
@@ -215,7 +242,25 @@ impl<S: TreeSource> ObjectLister<S> {
         id: &ObjectId,
         out: &mut dyn FnMut(&ObjectId, &[u8]),
     ) -> Result<(), S::Error> {
+        self.check_named(id, ItemKind::Tree, None)?;
         self.list(id, b"", out, true, 0, false)
+    }
+
+    /// An object named on the command line as another kind than `wanted`
+    /// is an error when the source says so.
+    fn check_named(
+        &mut self,
+        id: &ObjectId,
+        wanted: ItemKind,
+        entry: Option<(&ObjectId, &[u8])>,
+    ) -> Result<(), S::Error> {
+        if let Some(&named) = self.named.get(id)
+            && named != wanted
+            && let Some(e) = self.source.unexpected_kind(id, named, wanted, entry)
+        {
+            return Err(e);
+        }
+        Ok(())
     }
 
     /// Exclude a single object (a blob or a tag).
@@ -275,6 +320,7 @@ impl<S: TreeSource> ObjectLister<S> {
         out: &mut dyn FnMut(&ObjectId, &[u8]),
         provided: bool,
     ) -> Result<(), S::Error> {
+        self.named.entry(*id).or_insert(ItemKind::Tree);
         self.list(id, name, out, false, 0, provided)
     }
 
@@ -287,6 +333,7 @@ impl<S: TreeSource> ObjectLister<S> {
         out: &mut dyn FnMut(&ObjectId, &[u8]),
         filter_it: bool,
     ) -> Result<(), S::Error> {
+        self.named.entry(*id).or_insert(ItemKind::Blob);
         if filter_it && self.objects.is_some() {
             return self.list_blob(id, name, 0, out);
         }
@@ -413,6 +460,9 @@ impl<S: TreeSource> ObjectLister<S> {
                 && !f(&path, item.kind == ItemKind::Tree)
             {
                 continue;
+            }
+            if item.kind != ItemKind::Gitlink && !self.named.is_empty() {
+                self.check_named(&item.id, item.kind, Some((id, &item.name)))?;
             }
             match item.kind {
                 ItemKind::Tree => self.list(&item.id, &path, out, filtered, child_depth, false)?,
