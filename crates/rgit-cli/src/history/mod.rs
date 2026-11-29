@@ -518,6 +518,7 @@ fn setup_line_log(
         diff,
         display,
         first_parent: opts.walk.first_parent,
+        all_parents: opts.walk.simplify_merges || opts.walk.ancestry_path,
         funcname: Box::new(funcname),
     };
     line_log::LineLog::compute(repo, &args, tip, &excluded, &settings)
@@ -3223,6 +3224,10 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     } else {
         let l = setup_line_log(ctx, repo, opts, &resolved)?;
         walk_opts.prune = true;
+        // The line log simplifies merges itself: a merge that leaves the
+        // ranges alone on one side follows that parent only, also with
+        // `--full-history` (observed: the output is the same as without).
+        walk_opts.full_history = false;
         if !opts.order_given {
             walk_opts.order = rgit_revwalk::walk::Order::Topo;
         }
