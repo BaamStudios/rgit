@@ -35,8 +35,21 @@ hint: Git will then use the textual symref format instead.
 ";
 pub const TRANSACTION_CLOSED: &str = "transaction is closed";
 
-/// rgit wording: `--batch-updates` is not implemented yet.
-pub const BATCH_NOT_SUPPORTED: &str = "rgit update-ref: --batch-updates is not supported yet";
+/// `--batch-updates`: one update that was left out of the batch.
+pub fn rejected(name: &str, new: &str, old: &str, reason: &str) -> String {
+    format!("rejected {name} {new} {old} {reason}")
+}
+
+/// A value that was not given, in a `rejected` line (as git prints it).
+pub const REJECT_NO_VALUE: &str = "(null)";
+
+// Rejection reasons of `--batch-updates`.
+pub const REJECT_INVALID_NEW: &str = "invalid new value provided";
+pub const REJECT_MISSING: &str = "reference does not exist";
+pub const REJECT_EXISTS: &str = "reference already exists";
+pub const REJECT_INCORRECT_OLD: &str = "incorrect old value provided";
+pub const REJECT_EXPECTED_SYMREF: &str = "expected symref but found regular ref";
+pub const REJECT_NAME_CONFLICT: &str = "refname conflict";
 
 pub fn not_valid_sha1(arg: &str) -> String {
     format!("{arg}: not a valid SHA1")

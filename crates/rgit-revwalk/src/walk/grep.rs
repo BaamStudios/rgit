@@ -167,6 +167,22 @@ fn compile(pattern: &str, syntax: Syntax, icase: bool) -> Result<Regex, &'static
         Syntax::Basic => translate(pattern, false)?,
         Syntax::Extended => translate(pattern, true)?,
     };
+    // Bytes of the argument that are not UTF-8 (a pattern in another
+    // encoding, such as ISO-8859-1) arrive as escape characters
+    // (rgit_bstr); they match their byte.
+    let text = if rgit_bstr::has_escapes(&text) {
+        let mut out = String::with_capacity(text.len());
+        for c in text.chars() {
+            if rgit_bstr::is_escape(c) {
+                out.push_str(&format!("\\x{:02x}", u32::from(c) & 0xff));
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    } else {
+        text
+    };
     RegexBuilder::new(&text)
         .case_insensitive(icase)
         .unicode(false)
@@ -502,6 +518,21 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(header, "header, '[': Invalid regular expression");
+    }
+
+    #[test]
+    fn non_utf8_pattern_matches_its_bytes() {
+        let latin1 = rgit_bstr::from_bytes(b"t\xe9st").into_owned();
+        let raw: &[u8] = b"tree t\n\nsubject\n\nt\xe9st\n";
+        let utf8: &[u8] = "tree t\n\nsubject\n\nt\u{e9}st\n".as_bytes();
+        for syntax in [Syntax::Basic, Syntax::Extended, Syntax::Fixed, Syntax::Perl] {
+            let g = grep(|o| {
+                o.message = vec![latin1.clone()];
+                o.syntax = syntax;
+            });
+            assert!(g.matches(raw), "{syntax:?}");
+            assert!(!g.matches(utf8), "{syntax:?}");
+        }
     }
 
     #[test]

@@ -101,10 +101,13 @@ pub fn missing_path(oid: &str) -> String {
     format!("missing path for '{oid}'")
 }
 
-/// rgit wording: a cat-file feature that is not implemented yet.
-pub fn cat_file_not_supported(what: &str) -> String {
-    format!("rgit cat-file: {what} is not supported yet")
+/// `--filter=` with a filter cat-file cannot apply (after `usage: `).
+pub fn objects_filter_not_supported(name: &str) -> String {
+    format!("objects filter not supported: '{name}'")
 }
+
+/// `--filter=` without a batch mode (after `usage: `).
+pub const OBJECTS_FILTER_BATCH_ONLY: &str = "objects filter only supported in batch mode";
 
 /// Writing the output failed (e.g. a full disk).
 pub fn unable_to_write_stdout(err: &str) -> String {

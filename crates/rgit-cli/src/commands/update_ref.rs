@@ -4,7 +4,11 @@
 //! (text or `-z` format), with transactions (`start`, `prepare`, `commit`,
 //! `abort`).
 //!
-//! Not yet: `--batch-updates` (needs per-update rejection in `rgit-refs`).
+//! `--batch-updates` leaves out the updates that fail on their own (a
+//! missing object, a wrong old value, a name conflict, ...) and applies the
+//! rest; each one left out is reported as `rejected <ref> <new> <old>
+//! <reason>` when the batch is committed. Errors of the system (I/O, a
+//! hook) still fail the whole batch.
 
 use std::io::{BufRead, Write};
 
@@ -69,9 +73,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else if args.len() < 2 || args.len() > 3 {
         return Err(parser.usage_error().into());
     }
-    if batch.get() {
-        return Err(Die::Fatal(msg::BATCH_NOT_SUPPORTED.to_owned()));
-    }
 
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = refs_support::load_config(ctx, &setup)?;
@@ -98,6 +99,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             input: input.lock(),
             symlinks: matches!(config.bool("core.prefersymlinkrefs"), Ok(Some(true))),
             symrefs: Vec::new(),
+            batch: batch.get(),
+            rejected: Vec::new(),
+            reject_errors: Vec::new(),
         };
         return session.run(&mut hooks);
     }
@@ -190,13 +194,64 @@ struct Session<'a, R: BufRead> {
     symlinks: bool,
     /// Symbolic references written by the open transaction.
     symrefs: Vec<(String, String)>,
+    /// `--batch-updates`.
+    batch: bool,
+    /// `--batch-updates`: the `rejected` lines of the open transaction.
+    rejected: Vec<String>,
+    /// `--batch-updates`: the errors of the updates left out when the
+    /// transaction was prepared.
+    reject_errors: Vec<String>,
+}
+
+/// The value of an update in a `rejected` line: object ids in hex,
+/// symbolic values as the null id, a missing value as `(null)`.
+fn reject_new(v: Option<&rgit_refs::NewValue>, hash: rgit_hash::HashKind) -> String {
+    match v {
+        Some(rgit_refs::NewValue::Object(o)) => o.to_hex(),
+        Some(rgit_refs::NewValue::Symbolic(_)) => ObjectId::null(hash).to_hex(),
+        None => msg::REJECT_NO_VALUE.to_owned(),
+    }
+}
+
+fn reject_old(v: Option<&OldValue>, hash: rgit_hash::HashKind) -> String {
+    match v {
+        Some(OldValue::Object(o)) => o.to_hex(),
+        Some(_) => ObjectId::null(hash).to_hex(),
+        None => msg::REJECT_NO_VALUE.to_owned(),
+    }
+}
+
+/// For an error of preparing a batch: the update it belongs to, the
+/// name to report and the reason; `None` for errors that fail the batch.
+fn rejection(e: &rgit_refs::TransactionError) -> Option<(&str, &str, &'static str)> {
+    use rgit_refs::{LockReason as L, TransactionError as T};
+    Some(match e {
+        T::CannotLock { name, reason } => {
+            let why = match reason {
+                L::Unresolvable(target) => return Some((name, target, msg::REJECT_MISSING)),
+                L::MissingButExpected(_) => msg::REJECT_MISSING,
+                L::AlreadyExists | L::DanglingSymrefExists => msg::REJECT_EXISTS,
+                L::IsAt { .. } => msg::REJECT_INCORRECT_OLD,
+                L::ExpectedSymref(_) => msg::REJECT_EXPECTED_SYMREF,
+                L::NameConflict { .. } | L::CannotProcessBoth { .. } => msg::REJECT_NAME_CONFLICT,
+                _ => return None,
+            };
+            (name, name, why)
+        }
+        T::SymrefMismatch { name, .. } => (name, name, msg::REJECT_INCORRECT_OLD),
+        T::NameConflict { new, .. } => (new, new, msg::REJECT_NAME_CONFLICT),
+        T::CannotProcessBoth { name, .. } => (name, name, msg::REJECT_NAME_CONFLICT),
+        T::DuplicateViaSymref { symref, .. } => (symref, symref, msg::REJECT_NAME_CONFLICT),
+        T::DuplicateViaReferent { name, .. } => (name, name, msg::REJECT_NAME_CONFLICT),
+        _ => return None,
+    })
 }
 
 fn fatal(m: String) -> Die {
     Die::Fatal(m)
 }
 
-impl<R: BufRead> Session<'_, R> {
+impl<'a, R: BufRead> Session<'a, R> {
     fn run(&mut self, hooks: &mut UpdateHooks<'_>) -> CmdResult {
         let store = self.store;
         let mut tx = Transaction::new(store);
@@ -271,6 +326,9 @@ impl<R: BufRead> Session<'_, R> {
                     let _ = out.flush();
                 }
                 "prepare" => {
+                    if self.batch {
+                        tx = self.sift(tx)?;
+                    }
                     tx.prepare(hooks)
                         .map_err(|e| fatal(msg::step_failed("prepare", &e.to_string())))?;
                     phase = Phase::Prepared;
@@ -278,10 +336,14 @@ impl<R: BufRead> Session<'_, R> {
                     let _ = out.flush();
                 }
                 "commit" => {
-                    let t = std::mem::replace(&mut tx, Transaction::new(store));
+                    let mut t = std::mem::replace(&mut tx, Transaction::new(store));
+                    if self.batch && t.state() == TransactionState::Open {
+                        t = self.sift(t)?;
+                    }
                     t.commit(hooks)
                         .map_err(|e| fatal(msg::step_failed("commit", &e.to_string())))?;
                     self.write_symlinks();
+                    self.print_rejected(&mut out);
                     phase = Phase::Closed;
                     let _ = writeln!(out, "{}", msg::ok("commit"));
                     let _ = out.flush();
@@ -290,6 +352,8 @@ impl<R: BufRead> Session<'_, R> {
                     let t = std::mem::replace(&mut tx, Transaction::new(store));
                     t.abort(hooks);
                     self.symrefs.clear();
+                    self.rejected.clear();
+                    self.reject_errors.clear();
                     phase = Phase::Closed;
                     let _ = writeln!(out, "{}", msg::ok("abort"));
                     let _ = out.flush();
@@ -308,6 +372,17 @@ impl<R: BufRead> Session<'_, R> {
                 }
                 _ => {
                     let update = self.parse_update(cmd, rest)?;
+                    if self.batch
+                        && let Some(rgit_refs::NewValue::Object(o)) = &update.new
+                        && !o.is_null()
+                        && let Err(m) = rgit_refs::RefHooks::check_object(hooks, &update.name, o)
+                    {
+                        // Checked as the update is read, like git.
+                        eprintln!("error: {m}");
+                        self.reject(&update, &update.name, msg::REJECT_INVALID_NEW);
+                        self.next_no_deref = false;
+                        continue;
+                    }
                     if let Some(rgit_refs::NewValue::Symbolic(t)) = &update.new {
                         hooks.mark_symbolic(&update.name);
                         if update.no_deref {
@@ -322,14 +397,81 @@ impl<R: BufRead> Session<'_, R> {
         match phase {
             Phase::Implicit => {
                 if tx.state() == TransactionState::Open {
+                    if self.batch {
+                        tx = self.sift(tx)?;
+                    }
                     tx.commit(hooks).map_err(|e| fatal(e.to_string()))?;
                     self.write_symlinks();
+                    self.print_rejected(&mut out);
                 }
             }
             Phase::Started | Phase::Prepared => tx.abort(hooks),
             Phase::Closed => {}
         }
         Ok(0)
+    }
+
+    /// `--batch-updates`: records `update` as rejected, reported as `name`.
+    fn reject(&mut self, update: &RefUpdate, name: &str, reason: &str) {
+        let hash = self.objects.hash();
+        self.rejected.push(msg::rejected(
+            name,
+            &reject_new(update.new.as_ref(), hash),
+            &reject_old(update.old.as_ref(), hash),
+            reason,
+        ));
+    }
+
+    /// `--batch-updates`: the open transaction `tx` without the updates
+    /// that cannot be applied. Trial preparations (without hooks) find
+    /// them one at a time, in the order the store checks them; an error
+    /// that is not about a single update fails the batch.
+    fn sift(&mut self, tx: Transaction<'a>) -> Result<Transaction<'a>, Die> {
+        let store = self.store;
+        let mut updates = tx.updates().to_vec();
+        tx.abort(&mut rgit_refs::NoHooks);
+        loop {
+            let mut probe = Transaction::new(store);
+            for u in &updates {
+                probe.push(u.clone()).map_err(|e| fatal(e.to_string()))?;
+            }
+            let e = match probe.prepare(&mut rgit_refs::NoHooks) {
+                Ok(()) => {
+                    probe.abort(&mut rgit_refs::NoHooks);
+                    break;
+                }
+                Err(e) => e,
+            };
+            let Some((which, shown, reason)) = rejection(&e) else {
+                return Err(fatal(e.to_string()));
+            };
+            let Some(i) = updates.iter().position(|u| u.name == which) else {
+                return Err(fatal(e.to_string()));
+            };
+            // Reported with the `rejected` lines, when the batch is committed.
+            self.reject_errors.push(e.to_string());
+            let shown = shown.to_owned();
+            let update = updates.remove(i);
+            self.reject(&update, &shown, reason);
+        }
+        let mut tx = Transaction::new(store);
+        for u in updates {
+            tx.push(u).map_err(|e| fatal(e.to_string()))?;
+        }
+        Ok(tx)
+    }
+
+    /// `--batch-updates`: prints the `rejected` lines of the transaction
+    /// just committed.
+    fn print_rejected(&mut self, out: &mut impl Write) {
+        // Lines end in LF in -z mode as well.
+        for e in std::mem::take(&mut self.reject_errors) {
+            eprintln!("error: {e}");
+        }
+        for line in std::mem::take(&mut self.rejected) {
+            let _ = writeln!(out, "{line}");
+        }
+        let _ = out.flush();
     }
 
     /// With `core.preferSymlinkRefs`, replaces the symbolic references just

@@ -32,6 +32,24 @@ pub fn reencode(raw: &[u8], encoding: Option<&[u8]>, output: &[u8]) -> Option<Ve
     rgit_convert::encoding::transcode(raw, &from, &to)
 }
 
+/// The raw commit `raw` as `--grep`, `--author` and `--committer` see
+/// it: converted from its `encoding` header to the output encoding
+/// `output`, since git matches the re-encoded text (observed with
+/// `log --encoding`); as stored when the conversion does not apply.
+pub fn for_grep<'d>(raw: &'d [u8], output: &[u8]) -> std::borrow::Cow<'d, [u8]> {
+    let head_end = raw
+        .windows(2)
+        .position(|w| w == b"\n\n")
+        .map_or(raw.len(), |p| p + 1);
+    let encoding = raw[..head_end]
+        .split(|&b| b == b'\n')
+        .find_map(|l| l.strip_prefix(b"encoding "));
+    match reencode(raw, encoding, output) {
+        Some(data) => std::borrow::Cow::Owned(data),
+        None => std::borrow::Cow::Borrowed(raw),
+    }
+}
+
 /// [`reencode`] for user formats (`--format`): when the conversion to
 /// `output` fails (unknown names such as `none`), the commit is shown in
 /// UTF-8 (observed from git 2.56; built-in formats show it as stored).
@@ -134,6 +152,14 @@ mod tests {
             b"a\xe4"
         );
         assert_eq!(reencode(b"x", Some(b"UTF-8"), b"utf8"), None);
+        assert_eq!(
+            for_grep(b"tree t\nencoding ISO-8859-1\n\nt\xe9st\n", b"UTF-8").as_ref(),
+            "tree t\nencoding ISO-8859-1\n\nt\u{e9}st\n".as_bytes()
+        );
+        assert_eq!(
+            for_grep("tree t\n\nt\u{e9}st\n".as_bytes(), b"latin1").as_ref(),
+            b"tree t\n\nt\xe9st\n"
+        );
         assert_eq!(reencode("€".as_bytes(), None, b"ISO-8859-1"), None);
         assert_eq!(
             reencode(b"\x82\xa0", Some(b"SHIFT-JIS"), b"utf8").unwrap(),
