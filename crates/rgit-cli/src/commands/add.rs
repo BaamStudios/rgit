@@ -975,16 +975,24 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Status::Unchanged | Status::StatOnly if renormalize => Status::Modified,
             s => s,
         };
+        // A tracked file replaced by an embedded repository: the path
+        // becomes a gitlink to its checked-out commit.
+        let mut embedded = None;
+        if matches!(status, Status::Deleted)
+            && !(ignore_removal && !update)
+            && !e.mode.is_gitlink()
+        {
+            let full = os_path(&root, e.path());
+            if full.is_dir() {
+                embedded = repository::submodule_head(&full, repo.hash).map(|h| (full, h));
+            }
+        }
         match status {
             Status::Deleted if ignore_removal && !update => {}
-            // A tracked file replaced by an embedded repository: the
-            // path becomes a gitlink to its checked-out commit.
-            Status::Deleted
-                if !e.mode.is_gitlink()
-                    && let full = os_path(&root, e.path())
-                    && full.is_dir()
-                    && let Some(head) = repository::submodule_head(&full, repo.hash) =>
-            {
+            Status::Deleted if embedded.is_some() => {
+                let Some((full, head)) = embedded.take() else {
+                    unreachable!()
+                };
                 if show {
                     println!("{}", msg::add(&lossy(e.path())));
                 }
