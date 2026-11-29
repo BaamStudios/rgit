@@ -350,6 +350,11 @@ pub struct Walk<S: CommitSource> {
     boundary_list: Option<VecDeque<u32>>,
     /// The commits of a limited walk before sorting and filtering.
     limited_list: Vec<u32>,
+    /// The same after sorting (with history simplification only).
+    sorted_list: Vec<u32>,
+    /// The parents after simplification of the commits parent rewriting
+    /// changed.
+    unrewritten: HashMap<u32, Vec<ObjectId>>,
     children: HashMap<u32, Vec<ObjectId>>,
     /// The whole output of `--reverse --boundary`.
     reversed: Option<VecDeque<Shown>>,
@@ -412,6 +417,8 @@ impl<S: CommitSource> Walk<S> {
             shown_list: Vec::new(),
             boundary_list: None,
             limited_list: Vec::new(),
+            sorted_list: Vec::new(),
+            unrewritten: HashMap::new(),
             children: HashMap::new(),
             reversed: None,
             traverse_failure: None,
@@ -495,6 +502,28 @@ impl<S: CommitSource> Walk<S> {
         self.index
             .get(id)
             .map(|&n| self.nodes[n as usize].parents.as_slice())
+    }
+
+    /// Parents of a commit after history simplification but before parent
+    /// rewriting.
+    pub fn simplified_parents(&self, id: &ObjectId) -> Option<&[ObjectId]> {
+        self.index.get(id).map(|&n| {
+            self.unrewritten
+                .get(&n)
+                .map_or(self.nodes[n as usize].parents.as_slice(), Vec::as_slice)
+        })
+    }
+
+    /// A merge (as read) that history simplification found TREESAME: in
+    /// the default mode and with `--sparse` TREESAME to one parent, with
+    /// `--full-history` to all relevant parents. Bisection leaves such
+    /// commits out of the count.
+    pub fn is_treesame_merge(&self, id: &ObjectId) -> bool {
+        self.index.get(id).is_some_and(|&n| {
+            let node = &self.nodes[n as usize];
+            let read = node.orig_parents.as_ref().unwrap_or(&node.parents);
+            node.flags & TREESAME != 0 && read.len() >= 2
+        })
     }
 
     /// Committer time of a commit the walk has read.
@@ -584,6 +613,17 @@ impl<S: CommitSource> Walk<S> {
     /// streamed walk. Call after the walk.
     pub fn collected(&self) -> Vec<ObjectId> {
         self.limited_list
+            .iter()
+            .filter(|&&n| self.nodes[n as usize].flags & UNINTERESTING == 0)
+            .map(|&n| self.nodes[n as usize].id)
+            .collect()
+    }
+
+    /// [`Walk::collected`] in the order of the output (sorted, not
+    /// reversed, nothing filtered out). Only for a limited walk with
+    /// history simplification, else empty.
+    pub fn collected_sorted(&self) -> Vec<ObjectId> {
+        self.sorted_list
             .iter()
             .filter(|&&n| self.nodes[n as usize].flags & UNINTERESTING == 0)
             .map(|&n| self.nodes[n as usize].id)
@@ -895,6 +935,7 @@ impl<S: CommitSource> Walk<S> {
             }
         }
         if self.opts.prune {
+            self.sorted_list.clone_from(&list);
             self.rewrite_all(&list);
         }
         self.finish(list)

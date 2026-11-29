@@ -312,6 +312,7 @@ impl<S: CommitSource> Walk<S> {
             }
         }
         if out != parents {
+            self.unrewritten.insert(n, parents.clone());
             let node = &mut self.nodes[n as usize];
             if node.orig_parents.is_none() {
                 node.orig_parents = Some(parents);
