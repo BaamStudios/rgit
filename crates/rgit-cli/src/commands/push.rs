@@ -1299,18 +1299,15 @@ impl Push<'_> {
             self.failed_to_push(&display);
             return Ok(1);
         }
-        // `:` (matching) with no branch on both sides (a branch excluded
-        // by a negative refspec still counts as common).
-        let in_common = || {
-            local_refs.iter().any(|(n, _)| {
-                n.starts_with("refs/heads/") && session.adv.refs.iter().any(|r| r.name == *n)
-            })
-        };
+        // `:` (matching) that matches nothing fails only when the remote
+        // has no refs at all, as git does; a remote with refs (only other
+        // branches, only tags, or a branch excluded by a negative refspec)
+        // is "Everything up-to-date".
         if list.is_empty()
             && !f.send_pack
             && self.refspecs.positive().next().is_some()
             && self.refspecs.positive().all(|s| s.matching)
-            && !in_common()
+            && session.adv.refs.is_empty()
         {
             eprintln!("{}", msg::NO_REFS_IN_COMMON);
             send::finish_empty(session);
