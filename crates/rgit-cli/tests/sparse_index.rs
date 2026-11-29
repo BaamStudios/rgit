@@ -175,26 +175,7 @@ fn sparse_directories_are_not_read() {
     let tree = String::from_utf8(fx.git_stdout(["rev-parse", "HEAD:folder1/0"])).unwrap();
     let tree = tree.trim();
     let fx = fx.remove(format!(".git/objects/{}/{}", &tree[..2], &tree[2..]));
-    let home = fx.home_dir();
-    let rgit = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_rgit"))
-            .args(args)
-            .current_dir(fx.work_dir())
-            .env("HOME", &home)
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "A")
-            .env("GIT_AUTHOR_EMAIL", "a@example.com")
-            .env("GIT_COMMITTER_NAME", "C")
-            .env("GIT_COMMITTER_EMAIL", "c@example.com")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "rgit {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
+    let rgit = |args: &[&str]| run_rgit(&fx, args);
     std::fs::write(fx.work_dir().join("deep/a"), "changed\n").unwrap();
     rgit(&["status"]);
     rgit(&["diff"]);
@@ -205,4 +186,64 @@ fn sparse_directories_are_not_read() {
     rgit(&["reset", "-q", "--hard", "HEAD"]);
     rgit(&["switch", "-q", "-c", "topic"]);
     rgit(&["switch", "-q", "main"]);
+}
+
+/// Runs rgit in the fixture's work tree itself (no copies, so stat data
+/// and timestamps stay as they are).
+fn run_rgit(fx: &Fixture, args: &[&str]) {
+    let home = fx.home_dir();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rgit"))
+        .args(args)
+        .current_dir(fx.work_dir())
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "A")
+        .env("GIT_AUTHOR_EMAIL", "a@example.com")
+        .env("GIT_COMMITTER_NAME", "C")
+        .env("GIT_COMMITTER_EMAIL", "c@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "rgit {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The entry count in the header of the fixture's index file.
+fn index_entries(fx: &Fixture) -> u32 {
+    let bytes = std::fs::read(fx.work_dir().join(".git/index")).unwrap();
+    u32::from_be_bytes(bytes[8..12].try_into().unwrap())
+}
+
+/// `status` writes the index back after converting it between full and
+/// sparse on reading, also when no entry is racily clean or refreshed
+/// (#802: t1092 "index.sparse disabled inline uses full index" passed only
+/// while the entries happened to be racy). The fixture's entries are a
+/// second older than the index, so nothing else makes status write.
+#[test]
+fn status_writes_a_converted_index() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .git(["sparse-checkout", "init", "--cone", "--sparse-index"])
+        .git(["sparse-checkout", "set", "deep"]);
+    // `sparse-checkout` checks the cone's files out again: an index
+    // written in the same second would see them racily clean.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let fx = fx.git(["update-index", "--refresh"]);
+    let sparse = index_entries(&fx);
+    // Sparse file, sparse index off: written in full.
+    run_rgit(&fx, &["-c", "index.sparse=false", "status"]);
+    let full = index_entries(&fx);
+    assert!(
+        full > sparse,
+        "full index: {full} entries, sparse: {sparse}"
+    );
+    // Full file, sparse index on: written sparse again.
+    run_rgit(&fx, &["status"]);
+    assert_eq!(index_entries(&fx), sparse);
 }

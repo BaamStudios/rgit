@@ -244,7 +244,11 @@ pub fn sparse_dirs() -> Vec<Vec<u8>> {
 }
 
 /// Called by [`Repo::read_index`] with the freshly read (and expanded)
-/// repository index. Returns whether the index changed.
+/// repository index. Returns whether the layout the index is written in
+/// changed: a full index converted to a sparse one, or a sparse index
+/// expanded because the sparse index is off. git writes the index back
+/// after such a conversion even when no entry changed (`status` does), so
+/// that the next read finds the converted form.
 pub fn after_read(index: &mut Index) -> bool {
     let origin = index.sparse_origin().cloned();
     index.set_sparse_origin(None);
@@ -255,13 +259,15 @@ pub fn after_read(index: &mut Index) -> bool {
             return false;
         };
         let Some(cone) = &settings.cone else {
-            if origin.is_some() {
+            let expanded = origin.is_some();
+            if expanded {
                 region("ensure_full_index");
             }
             state.sparse = false;
             state.origin = None;
-            return false;
+            return expanded;
         };
+        let converted = origin.is_none();
         let origin = match origin {
             Some(o) => o,
             None => {
@@ -296,7 +302,7 @@ pub fn after_read(index: &mut Index) -> bool {
             state.sparse = true;
             state.origin = Some(origin);
         }
-        false
+        converted
     })
 }
 

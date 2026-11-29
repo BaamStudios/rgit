@@ -33,6 +33,8 @@ struct Fake {
     /// A `proc-receive` hook: what it writes to standard output and,
     /// late, to standard error.
     proc_receive: Option<(Vec<u8>, Vec<u8>)>,
+    /// Nonces this repository issued, with their time stamps.
+    issued: BTreeMap<String, i64>,
 }
 
 /// A `proc-receive` hook with canned output.
@@ -111,6 +113,15 @@ impl Backend for Fake {
     }
     fn is_connected(&mut self, tips: &[ObjectId], _sink: &dyn Sink) -> bool {
         tips.iter().all(|t| self.objects.contains(t))
+    }
+    fn store_push_cert(&mut self, _cert: &[u8]) -> Option<PushCertInfo> {
+        Some(PushCertInfo {
+            status: "G".to_string(),
+            ..PushCertInfo::default()
+        })
+    }
+    fn nonce_stamp(&mut self, nonce: &str) -> Option<i64> {
+        self.issued.get(nonce).copied()
     }
     fn run_hook(&mut self, name: &str, call: &HookCall<'_>, sink: &dyn Sink) -> Option<i32> {
         let code = *self.hooks.get(name)?;
@@ -530,4 +541,93 @@ fn proc_receive_errors_follow_the_hook_output() {
         assert!(last_hook_line < error_at, "{got:?}");
         assert_eq!(got.matches("error: proc-receive").count(), 1, "{got:?}");
     }
+}
+
+/// The `GIT_PUSH_CERT_NONCE*` variables the post-receive hook sees for a
+/// certificate sending `sent` when the session asked for `ours`.
+fn nonce_env(sent: Option<&str>, ours: &str, slop: i64) -> Vec<(String, String)> {
+    let mut r = repo();
+    r.hooks.insert("post-receive".to_string(), 0);
+    // Issued by this repository in earlier sessions.
+    r.issued.insert("100-old".to_string(), 100);
+    r.issued.insert("110-ours".to_string(), 110);
+    let mut input = pkt("push-cert\0report-status");
+    let mut cert = vec![
+        "certificate version 0.1\n".to_string(),
+        "pusher C <c@example.com> 1 +0000\n".to_string(),
+        "pushee http://example.com/r.git\n".to_string(),
+    ];
+    if let Some(n) = sent {
+        cert.push(format!("nonce {n}\n"));
+    }
+    cert.push("\n".to_string());
+    cert.push(format!("{A} {B} refs/heads/main\n"));
+    cert.push("-----BEGIN PGP SIGNATURE-----\n".to_string());
+    cert.push("-----END PGP SIGNATURE-----\n".to_string());
+    cert.push("push-cert-end\n".to_string());
+    for l in &cert {
+        input.extend(pkt(l));
+    }
+    input.extend_from_slice(b"0000PACK\0\0\0\x02\0\0\0\x01");
+    let s = Settings {
+        cert_nonce_slop: slop,
+        ..settings()
+    };
+    let o = Options {
+        push_cert_nonce: Some(ours.to_string()),
+        ..opts()
+    };
+    run(&mut r, &s, &o, &input).unwrap();
+    assert_eq!(r.refs["refs/heads/main"], oid(B));
+    let mut env: Vec<(String, String)> = r.hook_calls[0]
+        .3
+        .iter()
+        .filter(|(k, _)| k.starts_with("GIT_PUSH_CERT_NONCE"))
+        .cloned()
+        .collect();
+    env.sort();
+    env
+}
+
+fn vars(v: &[(&str, &str)]) -> Vec<(String, String)> {
+    v.iter()
+        .map(|(k, v)| (format!("GIT_PUSH_CERT_NONCE{k}"), v.to_string()))
+        .collect()
+}
+
+/// Observed from git 2.56.0 over stateless HTTP (each request issues the
+/// nonce of its own second): a nonce issued in an earlier session is
+/// `SLOP`, or `OK` with the sent nonce within `receive.certNonceSlop`
+/// (t5541 "push with post-receive to inspect certificate" failed whenever
+/// its two requests fell into different seconds).
+#[test]
+fn push_cert_nonce_status() {
+    let ours = "110-ours";
+    assert_eq!(
+        nonce_env(Some(ours), ours, 0),
+        vars(&[("", ours), ("_STATUS", "OK")])
+    );
+    assert_eq!(
+        nonce_env(None, ours, 0),
+        vars(&[("", ours), ("_STATUS", "MISSING")])
+    );
+    assert_eq!(
+        nonce_env(Some("100-forged"), ours, 30),
+        vars(&[("", ours), ("_STATUS", "BAD")])
+    );
+    // Ten seconds old, no slop allowed.
+    assert_eq!(
+        nonce_env(Some("100-old"), ours, 0),
+        vars(&[("", ours), ("_SLOP", "10"), ("_STATUS", "SLOP")])
+    );
+    // Beyond the slop allowed.
+    assert_eq!(
+        nonce_env(Some("100-old"), ours, 9),
+        vars(&[("", ours), ("_SLOP", "10"), ("_STATUS", "SLOP")])
+    );
+    // Within it: OK, and the hooks see the nonce sent.
+    assert_eq!(
+        nonce_env(Some("100-old"), ours, 10),
+        vars(&[("", "100-old"), ("_STATUS", "OK")])
+    );
 }

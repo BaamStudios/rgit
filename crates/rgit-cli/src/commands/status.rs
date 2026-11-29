@@ -834,7 +834,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 let _ = rgit_worktree::stat::smudge_racy_entries(&mut index, reference, &checker);
             }
         }
-        if racy || !statuses.refresh.is_empty() || uc_changed || fsm_changed {
+        let converted = repo.sparse_converted.get();
+        if racy || !statuses.refresh.is_empty() || uc_changed || fsm_changed || converted {
             let _ = crate::switch_branch::write_index(&repo, &index, lock);
         }
     }
