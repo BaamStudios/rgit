@@ -593,6 +593,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     if mode == MIXED {
+        let (mut index, index_mtime) = repo.read_index_sparse()?;
         let pathspec = if has_paths {
             let work_tree = repo.work_tree()?;
             let opts = ParseOptions {
@@ -602,7 +603,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 implicit_base: rgit_pathspec::ImplicitBase::Top,
                 ..Default::default()
             };
-            Some(Pathspec::parse(&split.paths, &opts).map_err(|e| Die::Fatal(e.to_string()))?)
+            let ps =
+                Pathspec::parse(&split.paths, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+            Some(crate::diff::without_gitlink_slashes(
+                ps,
+                &split.paths,
+                &opts,
+                |p| {
+                    index
+                        .entries()
+                        .iter()
+                        .any(|e| e.mode.is_gitlink() && e.path() == p)
+                },
+            )?)
         } else {
             None
         };
@@ -610,7 +623,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Some(ps) => !ps.is_empty() && ps.match_path(p).is_some(),
             None => true,
         };
-        let (mut index, index_mtime) = repo.read_index_sparse()?;
         if let Some(ps) = &pathspec {
             crate::sparse_index::expand_for_pathspec(ps);
             if crate::sparse_index::pathspec_reaches_inside(&index, ps) {

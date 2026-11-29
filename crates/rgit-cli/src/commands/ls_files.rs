@@ -757,6 +757,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ..Default::default()
     };
     let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = crate::diff::without_gitlink_slashes(pathspec, &args, &opts, |p| {
+        entries
+            .iter()
+            .any(|e| e.mode.is_gitlink() && e.path() == p)
+    })?;
     let implicit = args.is_empty() && !prefix.is_empty();
     let mut repo = repo;
     let attr_tree = PathspecAttrs::prepare(ctx, &mut repo, &pathspec)?;

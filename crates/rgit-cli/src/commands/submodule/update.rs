@@ -413,6 +413,22 @@ fn check_no_symlink(sup: &Super, path: &str) -> Result<(), Die> {
     Ok(())
 }
 
+/// `fetch` with `--quiet` and `--depth` of the update.
+fn fetch_args(opts: &Opts) -> Vec<String> {
+    let mut a = vec!["fetch".to_owned()];
+    if opts.quiet {
+        a.push("--quiet".into());
+    }
+    if let Some(d) = &opts.depth {
+        a.push(format!("--depth={d}"));
+    }
+    a
+}
+
+fn strs(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
+}
+
 /// Update one (cloned) submodule.
 fn update_one(sup: &mut Super, gm: &Gitmodules, t: &Todo, opts: &Opts) -> Result<(), Die> {
     let (m, name, display, strategy) = (&t.module, t.name.as_str(), t.display.as_str(), &t.strategy);
@@ -423,12 +439,9 @@ fn update_one(sup: &mut Super, gm: &Gitmodules, t: &Todo, opts: &Opts) -> Result
     if opts.remote {
         let remote = common::sub_default_remote(&git_dir);
         if !opts.no_fetch {
-            let mut a = vec!["fetch"];
-            if opts.quiet {
-                a.push("--quiet");
-            }
-            a.push(&remote);
-            let mut cmd = sup.sub_git(&dir, &a)?;
+            let mut a = fetch_args(opts);
+            a.push(remote.clone());
+            let mut cmd = sup.sub_git(&dir, &strs(&a))?;
             if common::run_status(&mut cmd)? != 0 {
                 return Err(Die::Fatal(msg::unable_to_fetch(display)));
             }
@@ -455,13 +468,17 @@ fn update_one(sup: &mut Super, gm: &Gitmodules, t: &Todo, opts: &Opts) -> Result
     let hex = target.to_hex();
     // Also after a clone: a reused git directory may lack the commit.
     if !opts.no_fetch && !has_commit(sup, &dir, &hex)? {
-        let mut cmd = sup.sub_git(&dir, if opts.quiet { &["fetch", "--quiet"][..] } else { &["fetch"] })?;
+        let mut cmd = sup.sub_git(&dir, &strs(&fetch_args(opts)))?;
         if common::run_status(&mut cmd)? != 0 {
             return Err(Die::Fatal(msg::unable_to_fetch(display)));
         }
         if !has_commit(sup, &dir, &hex)? {
-            let remote = common::sub_default_remote(&git_dir);
-            let mut cmd = sup.sub_git(&dir, &["fetch", "--quiet", &remote, &hex])?;
+            // The commit itself, with `--depth` (a commit outside the
+            // depth of the first fetch).
+            let mut a = fetch_args(opts);
+            a.push(common::sub_default_remote(&git_dir));
+            a.push(hex.clone());
+            let mut cmd = sup.sub_git(&dir, &strs(&a))?;
             if common::run_status(&mut cmd)? != 0 || !has_commit(sup, &dir, &hex)? {
                 return Err(Die::Fatal(msg::fetched_but_missing(display, &hex)));
             }
