@@ -988,14 +988,10 @@ impl Exporter {
                     if self.hash == HashKind::Sha256 {
                         ordered.reverse();
                     }
+                    // `gpgsig` signs the SHA-1 form of the commit and
+                    // `gpgsig-sha256` the SHA-256 form, whatever the
+                    // repository's own format is.
                     for (algo, sig) in ordered {
-                        let algo = if algo == "sha1" {
-                            if self.hash == HashKind::Sha1 { "sha1" } else { "sha256" }
-                        } else if self.hash == HashKind::Sha1 {
-                            "sha256"
-                        } else {
-                            "sha1"
-                        };
                         b.extend_from_slice(
                             format!("gpgsig {algo} {}\ndata {}\n", signature_format(&sig), sig.len())
                                 .as_bytes(),
