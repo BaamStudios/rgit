@@ -1095,14 +1095,14 @@ impl Backend for CliBackend {
         })
     }
 
-    fn nonce_age(&mut self, sent: &str) -> Option<i64> {
+    fn nonce_stamp(&mut self, sent: &str) -> Option<i64> {
         let seed = self.nonce_seed.as_ref()?;
         let (stamp, _) = sent.split_once('-')?;
         let stamp: i64 = stamp.parse().ok()?;
         if nonce(seed, &self.git_dir, stamp) != sent {
             return None;
         }
-        Some(stamp - now())
+        Some(stamp)
     }
 
     fn after_push(&mut self, auto_gc: bool, update_server_info: bool, sink: &dyn Sink) {
