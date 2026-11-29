@@ -3754,20 +3754,41 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
             list.push(s.id);
         }
     }
-    let cands = bisect::candidates(
+    // The reference keeps the commits history simplification hides in
+    // the list: they do not count, but where the search for a commit
+    // halfway stops depends on them.
+    // (Not so with `--full-history` and `--simplify-merges`, which keep
+    // the rewritten graph.)
+    let shown: std::collections::HashSet<ObjectId> = list.iter().copied().collect();
+    let hidden_too = !opts.walk.full_history && !opts.walk.simplify_merges;
+    if hidden_too {
+        let collected = walk.collected_sorted();
+        if !collected.is_empty() {
+            list = collected;
+        }
+    }
+    let mut cands = bisect::candidates(
         &list,
         |id| {
-            walk.parents(id)
-                .map(<[ObjectId]>::to_vec)
-                .unwrap_or_default()
+            if hidden_too {
+                walk.simplified_parents(id)
+            } else {
+                walk.parents(id)
+            }
+            .map(<[ObjectId]>::to_vec)
+            .unwrap_or_default()
         },
         opts.walk.first_parent,
     );
+    for c in &mut cands {
+        c.treesame =
+            !opts.walk.simplify_merges && (!shown.contains(&c.id) || walk.is_treesame_merge(&c.id));
+    }
     let found = bisect::find(&cands, opts.bisect_all);
-    let all = cands.len();
+    let all = bisect::counted(&cands);
     // Path limiting left nothing to count: git still names the last
     // commit it walked, with every number at -1 (`--count` says 0).
-    if cands.is_empty()
+    if all == 0
         && (opts.bisect_vars || opts.count)
         && let Some(last) = walk.collected().last()
     {

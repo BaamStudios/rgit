@@ -19,6 +19,12 @@
 //!
 //! With `find_all` every distance is computed and the candidates come back
 //! sorted by distance (largest first), then by object id.
+//!
+//! Merges that history simplification found TREESAME (only listed with
+//! `--sparse` or `--full-history`) stay in the graph but do not count:
+//! they are not part of `all`, add nothing to the weight of a commit that
+//! reaches them, pass their parent's weight on unchanged and are never
+//! chosen or listed (observed with the reference `rev-list --bisect-all`).
 
 use std::collections::HashMap;
 
@@ -30,6 +36,8 @@ pub struct Candidate {
     pub id: ObjectId,
     /// Indices into the candidate list.
     pub parents: Vec<usize>,
+    /// A TREESAME merge: kept for the graph, but not counted.
+    pub treesame: bool,
 }
 
 /// Build the candidate list from the walk's output (`list`, in walk order)
@@ -57,6 +65,7 @@ pub fn candidates(
             Candidate {
                 id: *id,
                 parents: idx,
+                treesame: false,
             }
         })
         .collect()
@@ -71,6 +80,11 @@ pub struct Bisection {
     pub weights: Vec<usize>,
 }
 
+/// The number of candidates that count (all but the TREESAME merges).
+pub fn counted(cands: &[Candidate]) -> usize {
+    cands.iter().filter(|c| !c.treesame).count()
+}
+
 /// `min(weight, all - weight)`.
 pub fn distance(weight: usize, all: usize) -> usize {
     weight.min(all.saturating_sub(weight))
@@ -80,13 +94,15 @@ fn halfway(weight: usize, all: usize) -> bool {
     (2 * weight).abs_diff(all) <= 1
 }
 
-/// The number of candidates `start` reaches, itself included.
+/// The number of counted candidates `start` reaches, itself included.
 fn count_reachable(cands: &[Candidate], start: usize, mark: &mut [u32], stamp: u32) -> usize {
     let mut stack = vec![start];
     mark[start] = stamp;
     let mut n = 0;
     while let Some(i) = stack.pop() {
-        n += 1;
+        if !cands[i].treesame {
+            n += 1;
+        }
         for &p in &cands[i].parents {
             if mark[p] != stamp {
                 mark[p] = stamp;
@@ -100,20 +116,20 @@ fn count_reachable(cands: &[Candidate], start: usize, mark: &mut [u32], stamp: u
 /// Compute the weights and choose the commit to test. Without `find_all`
 /// the search stops at the first commit halfway.
 pub fn find(cands: &[Candidate], find_all: bool) -> Bisection {
-    let all = cands.len();
-    let mut weights: Vec<Option<usize>> = vec![None; all];
-    let mut mark = vec![0u32; all];
+    let all = counted(cands);
+    let mut weights: Vec<Option<usize>> = vec![None; cands.len()];
+    let mut mark = vec![0u32; cands.len()];
     let mut stamp = 0;
     // Oldest first: the reverse of the walk order.
     for (i, c) in cands.iter().enumerate().rev() {
         match c.parents.len() {
-            0 => weights[i] = Some(1),
+            0 => weights[i] = Some(usize::from(!c.treesame)),
             1 => {}
             _ => {
                 stamp += 1;
                 let w = count_reachable(cands, i, &mut mark, stamp);
                 weights[i] = Some(w);
-                if !find_all && halfway(w, all) {
+                if !find_all && !c.treesame && halfway(w, all) {
                     return Bisection {
                         best: Some(i),
                         weights: weights.iter().map(|w| w.unwrap_or(0)).collect(),
@@ -131,9 +147,10 @@ pub fn find(cands: &[Candidate], find_all: bool) -> Bisection {
             let Some(w) = weights[c.parents[0]] else {
                 continue;
             };
-            weights[i] = Some(w + 1);
+            let w = w + usize::from(!c.treesame);
+            weights[i] = Some(w);
             changed = true;
-            if !find_all && halfway(w + 1, all) {
+            if !find_all && !c.treesame && halfway(w, all) {
                 return Bisection {
                     best: Some(i),
                     weights: weights.iter().map(|w| w.unwrap_or(0)).collect(),
@@ -146,7 +163,10 @@ pub fn find(cands: &[Candidate], find_all: bool) -> Bisection {
     }
     let weights: Vec<usize> = weights.iter().map(|w| w.unwrap_or(0)).collect();
     let mut best: Option<usize> = None;
-    for i in (0..all).rev() {
+    for i in (0..cands.len()).rev() {
+        if cands[i].treesame {
+            continue;
+        }
         let d = distance(weights[i], all);
         if best.is_none_or(|b| d > distance(weights[b], all)) {
             best = Some(i);
@@ -155,11 +175,11 @@ pub fn find(cands: &[Candidate], find_all: bool) -> Bisection {
     Bisection { best, weights }
 }
 
-/// The candidates sorted by distance (largest first), then by object id
-/// (`--bisect-all`).
+/// The counted candidates sorted by distance (largest first), then by
+/// object id (`--bisect-all`).
 pub fn sorted(cands: &[Candidate], weights: &[usize]) -> Vec<usize> {
-    let all = cands.len();
-    let mut order: Vec<usize> = (0..all).collect();
+    let all = counted(cands);
+    let mut order: Vec<usize> = (0..cands.len()).filter(|&i| !cands[i].treesame).collect();
     order.sort_by(|&a, &b| {
         distance(weights[b], all)
             .cmp(&distance(weights[a], all))
@@ -271,6 +291,44 @@ mod tests {
             let b = find(&c, false);
             assert_eq!(c[b.best.unwrap()].id, id(want), "{n}");
         }
+    }
+
+    #[test]
+    fn treesame_commits_do_not_count() {
+        // 5 -> 4 -> 3 -> 2 -> 1, with 1 and 2 hidden (TREESAME): three
+        // commits count, and 3 is found halfway while the weights are
+        // passed on (with only 3..5 listed, 4 would be chosen).
+        let mut c = linear(5);
+        for x in &mut c[3..] {
+            x.treesame = true;
+        }
+        assert_eq!(counted(&c), 3);
+        let b = find(&c, false);
+        assert_eq!(c[b.best.unwrap()].id, id(3));
+        let full = find(&c, true);
+        assert_eq!(full.weights, vec![3, 2, 1, 0, 0]);
+        let order: Vec<ObjectId> = sorted(&c, &full.weights)
+            .into_iter()
+            .map(|i| c[i].id)
+            .collect();
+        assert_eq!(order, vec![id(3), id(4), id(5)]);
+        let mut plain = linear(5);
+        plain.truncate(3);
+        plain[2].parents.clear();
+        assert_eq!(plain[find(&plain, false).best.unwrap()].id, id(4));
+    }
+
+    #[test]
+    fn treesame_merge_is_never_chosen() {
+        // 4 -> 3 (TREESAME merge of 2 and 1) -> 2 -> 1, 3 -> 1.
+        let mut c = linear(4);
+        c[1].parents.push(3);
+        c[1].treesame = true;
+        let full = find(&c, true);
+        assert_eq!(counted(&c), 3);
+        assert_eq!(full.weights, vec![3, 2, 2, 1]);
+        assert!(!sorted(&c, &full.weights).contains(&1));
+        assert_ne!(find(&c, false).best, Some(1));
     }
 
     #[test]
