@@ -184,6 +184,8 @@ pub fn requires_value(option: &str) -> String {
     format!("Option '{option}' requires a value")
 }
 
+pub const GREP_REFLOG_NEEDS_WALK: &str = "the option '--grep-reflog' requires '--walk-reflogs'";
+
 pub const INVALID_NO_WALK: &str = "invalid argument to --no-walk";
 
 pub fn invalid_stdin_option(arg: &str) -> String {
