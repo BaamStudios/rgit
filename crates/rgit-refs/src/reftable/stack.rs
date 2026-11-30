@@ -341,10 +341,14 @@ impl Stack {
 
     /// Compacts as the geometric heuristic asks for. Tables locked by
     /// another process are left alone, and so is everything when the list
-    /// is locked.
-    pub fn auto_compact(self: &Arc<Self>, shared: SharedRepository) -> Result<(), StackError> {
+    /// is locked. New files are flushed with `fsync`, if given.
+    pub fn auto_compact(
+        self: &Arc<Self>,
+        shared: SharedRepository,
+        fsync: Option<FsyncMethod>,
+    ) -> Result<(), StackError> {
         let locked = match self.lock(shared) {
-            Ok(l) => l,
+            Ok(l) => l.fsync(fsync),
             Err(StackError::Locked) => return Ok(()),
             Err(e) => return Err(e),
         };
@@ -352,9 +356,14 @@ impl Stack {
     }
 
     /// Merges all tables into one and removes table files that the list
-    /// does not name (`git pack-refs`).
-    pub fn compact_all(self: &Arc<Self>, shared: SharedRepository) -> Result<(), StackError> {
-        let locked = self.lock(shared)?;
+    /// does not name (`git pack-refs`). New files are flushed with
+    /// `fsync`, if given.
+    pub fn compact_all(
+        self: &Arc<Self>,
+        shared: SharedRepository,
+        fsync: Option<FsyncMethod>,
+    ) -> Result<(), StackError> {
+        let locked = self.lock(shared)?.fsync(fsync);
         let n = locked.tables.len();
         locked.compact(0, n, false)?;
         self.remove_stale_tables();

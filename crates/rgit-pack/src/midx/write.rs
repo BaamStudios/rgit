@@ -751,3 +751,77 @@ pub fn compact_bytes(kind: HashKind, layers: &[MultiPackIndex]) -> Result<Vec<u8
     entries.dedup_by(|b, a| a.id == b.id);
     Ok(build(kind, 2, &names, &entries))
 }
+
+/// [`compact_bytes`] for a bitmapped chain: the result also has the `RIDX`
+/// and `BTMP` chunks, and every object keeps its bit position, so the
+/// bitmaps of the layers above stay valid. `base_objects` is the number of
+/// objects in the layers below `layers`. The pseudo-pack order is that of
+/// the layers one after the other (a layer without one gets its packs in
+/// pack-int-id order, each in offset order).
+pub fn compact_bytes_bitmapped(
+    kind: HashKind,
+    layers: &[MultiPackIndex],
+    base_objects: u32,
+) -> Result<Vec<u8>, WriteError> {
+    let mut names: Vec<&str> = Vec::new();
+    let mut entries: Vec<Entry> = Vec::new();
+    for l in layers {
+        let shift = names.len() as u32;
+        names.extend(l.pack_names().iter().map(String::as_str));
+        for pos in 0..l.len() {
+            let pack = l.pack_id(pos).map_err(WriteError::Fatal)?;
+            let offset = l.offset(pos).map_err(WriteError::Fatal)?;
+            entries.push(Entry {
+                id: l.id_at(pos),
+                pack: pack + shift,
+                offset,
+            });
+        }
+    }
+    entries.sort_by_key(|a| a.id);
+    entries.dedup_by(|b, a| a.id == b.id);
+    let position = |id: &ObjectId| -> u32 {
+        entries
+            .binary_search_by(|e| e.id.cmp(id))
+            .map_or(0, |i| i as u32)
+    };
+    let mut order: Vec<u32> = Vec::with_capacity(entries.len());
+    let mut layer_base = base_objects;
+    for l in layers {
+        let local: Vec<u32> = match l.reverse_index() {
+            Some(r) if r.len() == l.len() as usize => {
+                r.iter().map(|v| v.saturating_sub(layer_base)).collect()
+            }
+            _ => {
+                let mut v: Vec<u32> = (0..l.len()).collect();
+                let mut key = Vec::with_capacity(v.len());
+                for &p in &v {
+                    key.push((
+                        l.pack_id(p).map_err(WriteError::Fatal)?,
+                        l.offset(p).map_err(WriteError::Fatal)?,
+                    ));
+                }
+                v.sort_by_key(|&p| key[p as usize]);
+                v
+            }
+        };
+        for p in local {
+            if p < l.len() {
+                order.push(position(&l.id_at(p)) + base_objects);
+            }
+        }
+        layer_base += l.len();
+    }
+    let mut btmp = vec![(0u32, 0u32); names.len()];
+    for (bit, &p) in order.iter().enumerate() {
+        let pack = entries[(p - base_objects) as usize].pack as usize;
+        let bit = bit as u32 + base_objects;
+        let slot = &mut btmp[pack];
+        if slot.1 == 0 {
+            *slot = (bit, 1);
+        } else {
+            slot.1 += 1;
+        }
+    }
+    Ok(build_with(kind, 2, &names, &entries, Some(&(order, btmp))))
+}

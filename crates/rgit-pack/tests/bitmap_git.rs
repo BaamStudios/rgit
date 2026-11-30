@@ -155,8 +155,15 @@ fn compare(repo: &Repo, config: &[&str], opts: Options) {
         .lines()
         .map(|l| ObjectId::from_hex(HashKind::Sha1, l.as_bytes()).unwrap())
         .collect();
-    let written =
-        write_pack_bitmap(&pack, &source, Some(&order), &|id| prefs.contains(id), opts).unwrap();
+    let written = write_pack_bitmap(
+        &pack,
+        &source,
+        Some(&order),
+        &|id| prefs.contains(id),
+        &Default::default(),
+        opts,
+    )
+    .unwrap();
     assert!(
         written.bytes == expected,
         "bitmap differs ({} vs {} bytes, first difference at {:?})",
@@ -253,6 +260,7 @@ fn preferred_tips_identical() {
         &source,
         Some(&order),
         &|id| prefs.contains(id),
+        &Default::default(),
         Options::default(),
     )
     .unwrap();

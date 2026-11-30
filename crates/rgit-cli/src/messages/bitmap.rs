@@ -15,6 +15,10 @@ pub fn missing_value(key: &str) -> String {
     format!("missing value for '{key}'")
 }
 
+pub fn pseudo_merge_unstable_before_stable(name: &str) -> String {
+    format!("pseudo-merge group '{name}' has unstable threshold before stable one")
+}
+
 pub const TEST_ONE_COMMIT: &str = "you must specify exactly one commit to test";
 pub const FAILED_TO_LOAD: &str = "failed to load bitmap indexes";
 pub const PROGRESS_VERIFYING: &str = "Verifying bitmap entries";

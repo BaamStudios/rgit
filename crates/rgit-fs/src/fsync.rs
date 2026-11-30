@@ -8,6 +8,8 @@
 use std::fs::File;
 use std::io;
 use std::ops::{BitOr, BitOrAssign, Sub};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Set of repository components that are hardened (`core.fsync`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -124,11 +126,47 @@ impl FsyncMethod {
     }
 }
 
+static HARDWARE_FLUSHES: AtomicU64 = AtomicU64::new(0);
+static WRITEOUTS: AtomicU64 = AtomicU64::new(0);
+
+/// How many flushes [`harden`] performed so far: `(writeout-only,
+/// hardware-flush)`, reported as the trace2 counters `fsync/writeout-only`
+/// and `fsync/hardware-flush` at exit.
+pub fn flush_counts() -> (u64, u64) {
+    (
+        WRITEOUTS.load(Ordering::Relaxed),
+        HARDWARE_FLUSHES.load(Ordering::Relaxed),
+    )
+}
+
+/// `GIT_TEST_FSYNC` set to a false value skips the flushes (the test suite
+/// does this for speed).
+fn flushes_disabled() -> bool {
+    static DISABLED: OnceLock<bool> = OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        std::env::var("GIT_TEST_FSYNC").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "false" | "no" | "off" | "0" | ""
+            )
+        })
+    })
+}
+
 /// Flushes `file` to stable storage using `method`.
 pub fn harden(file: &File, method: FsyncMethod) -> io::Result<()> {
+    if flushes_disabled() {
+        return Ok(());
+    }
     match method {
-        FsyncMethod::Fsync | FsyncMethod::Batch => file.sync_all(),
-        FsyncMethod::WriteoutOnly => writeout_only(file),
+        FsyncMethod::Fsync | FsyncMethod::Batch => {
+            HARDWARE_FLUSHES.fetch_add(1, Ordering::Relaxed);
+            file.sync_all()
+        }
+        FsyncMethod::WriteoutOnly => {
+            WRITEOUTS.fetch_add(1, Ordering::Relaxed);
+            writeout_only(file)
+        }
     }
 }
 
