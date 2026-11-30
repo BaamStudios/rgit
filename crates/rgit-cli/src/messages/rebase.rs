@@ -600,3 +600,8 @@ To abort and get back to the state before \"git rebase\", run \"git rebase --abo
 pub fn invalid_rebase_merges(mode: &str) -> String {
     format!("Unknown rebase-merges mode: {mode}")
 }
+
+/// `--fork-point` with an upstream name that several refs match.
+pub fn ambiguous_refname(name: &str) -> String {
+    format!("Ambiguous refname: '{name}'")
+}
