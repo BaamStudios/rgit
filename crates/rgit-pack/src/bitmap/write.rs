@@ -278,6 +278,19 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
         stored: &mut dyn FnMut(&ObjectId) -> Option<std::sync::Arc<Bitmap>>,
         bit_of: &mut dyn FnMut(&ObjectId, ObjectKind) -> Option<usize>,
     ) -> Result<(), BuildError> {
+        self.fill_with(start, bm, stored, bit_of, &mut |_, _| {})
+    }
+
+    /// [`Graph::fill`] that calls `on_commit` with the bit of every commit
+    /// it walks (after setting it); the callback may add bits to `bm`.
+    pub fn fill_with(
+        &mut self,
+        start: &[(ObjectId, ObjectKind)],
+        bm: &mut Bitmap,
+        stored: &mut dyn FnMut(&ObjectId) -> Option<std::sync::Arc<Bitmap>>,
+        bit_of: &mut dyn FnMut(&ObjectId, ObjectKind) -> Option<usize>,
+        on_commit: &mut dyn FnMut(usize, &mut Bitmap),
+    ) -> Result<(), BuildError> {
         let mut stack: Vec<(ObjectId, ObjectKind)> = start.to_vec();
         while let Some((id, kind)) = stack.pop() {
             let bit = bit_of(&id, kind).ok_or(BuildError::Missing(id))?;
@@ -291,6 +304,9 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
                 continue;
             }
             bm.set(bit);
+            if kind == ObjectKind::Commit {
+                on_commit(bit, bm);
+            }
             match &*self.node(&id, kind)? {
                 Node::Commit { tree, parents } => {
                     stack.push((*tree, ObjectKind::Tree));

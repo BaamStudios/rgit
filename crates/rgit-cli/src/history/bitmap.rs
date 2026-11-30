@@ -108,6 +108,130 @@ fn reach(
     Ok(bm)
 }
 
+/// What the traversal of the included tips did, for trace2.
+#[derive(Default)]
+struct WantStats {
+    /// Stored commit bitmaps used.
+    hits: i64,
+    /// Pseudo-merges applied.
+    satisfied: i64,
+    /// Rounds of the first pass over the pseudo-merges that applied one.
+    cascades: i64,
+}
+
+/// The pseudo-merges of the bitmap and which of them were applied.
+struct Pseudo<'a> {
+    merges: &'a [rgit_pack::bitmap::PseudoMerge],
+    /// Commit bit -> the pseudo-merges listing it.
+    by_commit: HashMap<usize, Vec<usize>>,
+    applied: Vec<bool>,
+    /// The bits of the included tips.
+    roots: Bitmap,
+}
+
+impl Pseudo<'_> {
+    /// Whether every commit of merge `i` is in `result` or a tip.
+    fn satisfied(&self, i: usize, result: &Bitmap) -> bool {
+        self.merges[i]
+            .commits
+            .ones()
+            .all(|b| result.get(b) || self.roots.get(b))
+    }
+
+    /// Apply the pseudo-merges listing commit `bit` whose commits are all
+    /// reached.
+    fn apply_for(&mut self, bit: usize, result: &mut Bitmap, stats: &mut WantStats) {
+        let Some(list) = self.by_commit.get(&bit) else {
+            return;
+        };
+        for i in list.clone() {
+            if !self.applied[i] && self.satisfied(i, result) {
+                self.applied[i] = true;
+                result.or(&self.merges[i].merge);
+                stats.satisfied += 1;
+            }
+        }
+    }
+}
+
+/// Everything reachable from the included `tips`: the pseudo-merges whose
+/// commits are all tips first (again as long as one more applies), then
+/// the tips in order. A tip already reached is skipped, one with a stored
+/// bitmap contributes it, the others are walked; a walked commit applies
+/// the pseudo-merges it completes.
+fn reach_wants(
+    graph: &mut Graph<'_, rgit_odb::ObjectDatabase>,
+    index: &BitmapIndex,
+    pos: &mut Positions<'_>,
+    tips: &[(ObjectId, ObjectKind)],
+    stats: &mut WantStats,
+) -> Result<Bitmap, BuildError> {
+    let mut result = Bitmap::new();
+    let merges = index.pseudo_merges();
+    let mut pseudo = Pseudo {
+        merges,
+        by_commit: HashMap::new(),
+        applied: vec![false; merges.len()],
+        roots: Bitmap::new(),
+    };
+    for (i, m) in merges.iter().enumerate() {
+        for b in m.commits.ones() {
+            pseudo.by_commit.entry(b).or_default().push(i);
+        }
+    }
+    if !merges.is_empty() {
+        for (id, _) in tips {
+            if let Some(b) = index.position(id) {
+                pseudo.roots.set(b);
+            }
+        }
+        loop {
+            let mut any = false;
+            for i in 0..merges.len() {
+                if !pseudo.applied[i] && pseudo.satisfied(i, &result) {
+                    pseudo.applied[i] = true;
+                    result.or(&merges[i].merge);
+                    stats.satisfied += 1;
+                    any = true;
+                }
+            }
+            if !any {
+                break;
+            }
+            stats.cascades += 1;
+        }
+    }
+    for tip in tips {
+        let bit = pos.bit(&tip.0, tip.1);
+        if result.get(bit) {
+            continue;
+        }
+        let mut hits = 0;
+        let mut stored = |id: &ObjectId| {
+            let b = index.commit_bitmap(id).ok().flatten();
+            if b.is_some() {
+                hits += 1;
+            }
+            b
+        };
+        let mut bit_of = |id: &ObjectId, kind: ObjectKind| Some(pos.bit(id, kind));
+        let mut fill_stats = WantStats::default();
+        let mut on_commit = |b: usize, bm: &mut Bitmap| {
+            pseudo.apply_for(b, bm, &mut fill_stats);
+        };
+        graph.fill_with(
+            std::slice::from_ref(tip),
+            &mut result,
+            &mut stored,
+            &mut bit_of,
+            &mut on_commit,
+        )?;
+        stats.hits += hits;
+        stats.satisfied += fill_stats.satisfied;
+    }
+    Ok(result)
+}
+
 /// Answer the query with the bitmap; `None` when there is no usable
 /// bitmap (the caller walks instead).
 pub fn run(
@@ -145,7 +269,8 @@ pub fn run(
     for (id, kind) in &resolved.excluded {
         haves.push((*id, *kind));
     }
-    let Ok(mut result) = reach(&mut graph, &index, &mut pos, &wants) else {
+    let mut stats = WantStats::default();
+    let Ok(mut result) = reach_wants(&mut graph, &index, &mut pos, &wants, &mut stats) else {
         return Ok(None);
     };
     if !haves.is_empty() {
@@ -162,10 +287,9 @@ pub fn run(
         };
         result.and_not(&h);
     }
-    rgit_trace::trace2::data_int("bitmap", "bitmap/hits", 1, true);
-    // Pseudo-merge bitmaps are not read: none satisfied, none cascaded.
-    rgit_trace::trace2::data_int("bitmap", "pseudo_merges_satisfied", 0, true);
-    rgit_trace::trace2::data_int("bitmap", "pseudo_merges_cascades", 0, true);
+    rgit_trace::trace2::data_int("bitmap", "bitmap/hits", stats.hits, true);
+    rgit_trace::trace2::data_int("bitmap", "pseudo_merges_satisfied", stats.satisfied, true);
+    rgit_trace::trace2::data_int("bitmap", "pseudo_merges_cascades", stats.cascades, true);
     let reached = result.clone();
     if let Some(rules) = filter_rules(opts)? {
         // The objects named on the command line stay unless

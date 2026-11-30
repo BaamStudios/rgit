@@ -156,6 +156,18 @@ struct BitmapFile {
     base: usize,
     /// Number of objects of the pack or layer.
     count: usize,
+    /// The pseudo-merge bitmaps of the file.
+    pseudo: Vec<PseudoMerge>,
+}
+
+/// A pseudo-merge bitmap (`Documentation/gitpacking.adoc`): a set of
+/// commits and the objects reachable from any of them.
+#[derive(Debug, Clone)]
+pub struct PseudoMerge {
+    /// The commits (bit positions).
+    pub commits: Bitmap,
+    /// The objects reachable from the commits.
+    pub merge: Bitmap,
 }
 
 /// A loaded `.bitmap` file, or the files of all layers of an incremental
@@ -232,6 +244,41 @@ fn read_ewah(data: &[u8], at: usize, end: usize) -> Result<(Bitmap, usize), Stri
     ewah::decode(b)
         .ok_or_else(|| m::ewah_corrupt(m::EWAH_EOF_RLW))
         .map(|(bm, used)| (bm, at + used))
+}
+
+/// The pseudo-merge section that ends at `end` (before the lookup table
+/// and name-hash cache): the bitmaps and the offset the section starts at.
+fn read_pseudo_merges(
+    b: &[u8],
+    header: usize,
+    end: usize,
+) -> Result<(Vec<PseudoMerge>, usize), String> {
+    let bad = || m::ewah_corrupt(m::EWAH_EOF_RLW);
+    if end < header + 24 {
+        return Err(bad());
+    }
+    let meta = end - 24;
+    let count = be32(b, meta) as usize;
+    let size = be64(b, meta + 16) as usize;
+    if size > end - header || count.saturating_mul(8) > meta {
+        return Err(bad());
+    }
+    let start = end - size;
+    let table = meta - count * 8;
+    if table < start {
+        return Err(bad());
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let at = be64(b, table + 8 * i) as usize;
+        if at < start || at >= table {
+            return Err(bad());
+        }
+        let (commits, next) = read_ewah(b, at, table)?;
+        let (merge, _) = read_ewah(b, next, table)?;
+        out.push(PseudoMerge { commits, merge });
+    }
+    Ok((out, start))
 }
 
 /// The pseudo-pack order of `midx` (global positions, in
@@ -453,6 +500,10 @@ impl BitmapIndex {
             table = Some(end);
         }
         let failed = |e: String| BitmapError(vec![e, m::FAILED_TO_LOAD.into()]);
+        let mut pseudo = Vec::new();
+        if flags & FLAG_PSEUDO_MERGES != 0 {
+            (pseudo, end) = read_pseudo_merges(b, header, end).map_err(failed)?;
+        }
         let mut at = header;
         let mut types: [Bitmap; 4] = Default::default();
         for t in &mut types {
@@ -544,12 +595,18 @@ impl BitmapIndex {
             hash_cache,
             base,
             count,
+            pseudo,
         };
         Ok((file, types, commits))
     }
 
     fn tip(&self) -> &BitmapFile {
         self.files.last().expect("at least one bitmap file")
+    }
+
+    /// The pseudo-merge bitmaps (of the newest layer, for a MIDX chain).
+    pub fn pseudo_merges(&self) -> &[PseudoMerge] {
+        &self.tip().pseudo
     }
 
     /// The file (of the newest layer, for a MIDX chain).
