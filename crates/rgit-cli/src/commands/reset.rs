@@ -765,6 +765,16 @@ fn reset_worktree(
         }
         Err(e) => return Err(unpack_failed(e)),
     };
+    // A tree with duplicate names lists more entries than the index can
+    // hold: git's cache tree check (on in its test suite) reports it and
+    // nothing is written (t4058).
+    if mode == HARD && crate::commands::read_tree::check_cache_tree() {
+        let listed = rgit_unpack::tree_entries(repo.odb(), &target).map_err(unpack_failed)?;
+        if listed.len() != plan.index().len() {
+            eprintln!("error: {}", crate::messages::read_tree::CORRUPTED_CACHE_TREE);
+            return Err(Die::Fatal(msg::COULD_NOT_WRITE_NEW_INDEX.into()));
+        }
+    }
     crate::sparse_index::unpacked();
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;
     let applied = match &updater {

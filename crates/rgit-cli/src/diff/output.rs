@@ -121,6 +121,8 @@ pub struct Output<'a> {
     pub order: Vec<Vec<u8>>,
     /// `--rotate-to` / `--skip-to` (`true`).
     rotate_to: Option<(bool, Vec<u8>)>,
+    /// See [`DiffOpts::rotate_lenient`].
+    rotate_lenient: bool,
     /// `--output=<file>`, resolved.
     output: Option<std::path::PathBuf>,
     /// Standard input (`-`) and named pipes of `--no-index`, read once;
@@ -729,6 +731,7 @@ impl<'a> Output<'a> {
                 .rotate_to
                 .as_ref()
                 .map(|(s, p)| (*s, p.as_bytes().to_vec())),
+            rotate_lenient: opts.rotate_lenient,
             output: opts.output.as_ref().map(|o| cwd.join(o)),
             drivers: Drivers::default(),
             last_diff_attr: Default::default(),
@@ -1356,16 +1359,24 @@ impl<'a> Output<'a> {
             pairs.sort_by_cached_key(|p| super::order::rank(&self.order, p.shown_path()));
         }
         if let Some((skip, path)) = &self.rotate_to {
-            let Some(at) = pairs.iter().position(|p| p.shown_path() == &path[..]) else {
-                return Err(Die::Fatal(msg::no_such_path_in_diff(
-                    &String::from_utf8_lossy(path),
-                )));
+            let found = if self.rotate_lenient {
+                // The first path at or after it; none: the diff unchanged.
+                pairs.iter().position(|p| p.shown_path() >= &path[..])
+            } else {
+                let Some(at) = pairs.iter().position(|p| p.shown_path() == &path[..]) else {
+                    return Err(Die::Fatal(msg::no_such_path_in_diff(
+                        &String::from_utf8_lossy(path),
+                    )));
+                };
+                Some(at)
             };
-            let mut rest = pairs.split_off(at);
-            if !skip {
-                rest.append(&mut pairs);
+            if let Some(at) = found {
+                let mut rest = pairs.split_off(at);
+                if !skip {
+                    rest.append(&mut pairs);
+                }
+                pairs = rest;
             }
-            pairs = rest;
         }
         if self.combined_unmerged && self.formats.patch && pairs.iter().any(|p| p.unmerged) {
             return Err(Die::Fatal(msg::not_supported(

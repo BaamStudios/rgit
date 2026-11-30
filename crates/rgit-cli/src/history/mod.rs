@@ -624,6 +624,7 @@ fn run_main(ctx: &Context, cmd: Command, argv: &[String], show: bool) -> Result<
 }
 
 fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die> {
+    opts.diff.rotate_lenient = true;
     // `-L` shows patches unless another format (or none) is asked for.
     if cmd == Command::Log
         && !opts.line_ranges.is_empty()
@@ -1482,16 +1483,32 @@ impl Printer<'_, '_> {
                 .as_ref()
                 .map(|(g, b)| if good { g.as_str() } else { b.as_str() })
         };
+        let mut parents = None;
         for tag in commit.mergetags() {
             let mut data = tag.to_vec();
             if !data.ends_with(b"\n") {
                 data.push(b'\n');
             }
-            let name = rgit_object::Tag::parse(self.repo.objects.hash_kind(), &data)
-                .ok()
+            let parsed = rgit_object::Tag::parse(self.repo.objects.hash_kind(), &data).ok();
+            let name = parsed
+                .as_ref()
                 .and_then(|t| t.name().map(|n| String::from_utf8_lossy(n).into_owned()))
                 .unwrap_or_default();
-            let mut text = crate::messages::signing::merged_tag(&name).into_bytes();
+            let object = parsed.as_ref().and_then(|t| t.object().ok());
+            let parents = parents.get_or_insert_with(|| self.repo.parents(id, commit));
+            // The usual merge of a tag names the second of two parents; a
+            // shallow clone or a graft can hide the merged commit.
+            let at = object.map(|o| parents.iter().position(|p| *p == o));
+            let mut text = match (object, at) {
+                (Some(o), Some(None)) => {
+                    crate::messages::signing::tag_names_non_parent(&name, &o.to_hex())
+                }
+                (_, Some(Some(n))) if !(n == 1 && parents.len() == 2) => {
+                    crate::messages::signing::parent_tagged(n + 1, &name)
+                }
+                _ => crate::messages::signing::merged_tag(&name),
+            }
+            .into_bytes();
             text.push(b'\n');
             let good = match verify::tag_signature(&data) {
                 Some((payload, sig)) => {
