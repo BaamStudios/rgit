@@ -117,33 +117,29 @@ scripts/check-spdx.sh
 The table "Compatibility with git" in [README.md](README.md) is generated; do
 not edit it by hand.
 
-**Automatic refresh.** The workflow
-[`compat-table.yml`](.github/workflows/compat-table.yml) runs nightly (and on
-demand via "Run workflow"). It builds `rgit` from `main`, runs
-`scripts/compat-table.py --update-readme` against the newest successful
-Conformance run on `main`, and does nothing more when the numbers are the same
-as in `docs/compat/compat.json`. Otherwise it force-pushes the branch
-`bot/compat-table` (one signed-off commit by `github-actions[bot]`), opens or
-updates the pull request "Update compatibility table" with auto-merge (squash),
-and dispatches CI, Conformance, License guard and Acceptance on that branch.
-The dispatch is needed because a pull request opened with `GITHUB_TOKEN`
-triggers no `pull_request` workflows; dispatched runs report the required
-checks on the branch's head commit, so the pull request merges by itself once
-they are green. Do not push to `bot/compat-table` by hand; it is overwritten
-on the next refresh.
-
-**Manual refresh** (needs `gh`, a built `rgit` and `upstream/git`):
+**Refresh.** No workflow touches the table. The maintainer regenerates it
+locally and commits it inside each integration batch (branch
+`integration/<date><letter>`), so README.md always matches `main`. Needs `gh`,
+a built `rgit` and `upstream/git` (`scripts/fetch-upstream.sh`):
 
 ```sh
 cargo build --bin rgit
-scripts/compat-table.py --update-readme   # rewrites README.md and docs/compat/compat.json
+# newest successful Conformance run on main (downloads its artifact):
+scripts/compat-table.py --update-readme
+# or a given run, downloaded by the script or beforehand:
+scripts/compat-table.py --update-readme --run <run-id>
+gh run download <run-id> -n conformance-results -D /tmp/res
+scripts/compat-table.py --update-readme --run <run-id> /tmp/res
+# or local results of rgit-conformance's ./run (commit defaults to HEAD):
+scripts/compat-table.py --update-readme ../rgit-conformance/results
+git add README.md docs/compat/compat.json
 ```
 
-`--run <id>` picks another CI run, `--force` rewrites even unchanged numbers;
-a local `results/` directory of rgit-conformance's `./run` works too
-(`scripts/compat-table.py --update-readme --commit <sha> ../rgit-conformance/results`).
-`docs/compat/compat.json` keeps the raw numbers, so the next refresh shows what
-changed.
+The script rewrites the table between the `compat-table` markers in README.md
+and `docs/compat/compat.json` in place, and leaves both alone when the numbers
+are unchanged (`--force` rewrites anyway). `docs/compat/compat.json` keeps the
+raw numbers, so the next refresh shows what changed. `--help` lists all
+options.
 
 ## Spec gaps
 
