@@ -13,7 +13,8 @@ Inputs
     (`rgit --list-cmds=main`, then `rgit <cmd> -h` for every other command);
   * the conformance results: by default the results artifact of the newest
     successful Conformance run on main (downloaded with `gh run download`),
-    or a local `results/` directory of rgit-conformance's `./run`.
+    an artifact downloaded beforehand, or a local `results/` directory of
+    rgit-conformance's `./run`.
 
 Attribution of test cases to commands (each valid case counts exactly once,
 so the column sums equal the run's totals):
@@ -31,8 +32,30 @@ Usage
   scripts/compat-table.py [--update-readme] [--json docs/compat/compat.json]
                           [--rgit target/debug/rgit] [--run <id>] [results-dir]
 
-With a local results directory pass --commit/--date to name what was run.
-Python 3 standard library only.
+The table is refreshed by hand, inside each integration batch (see
+CONTRIBUTING.md, "Compatibility table in the README"); no workflow opens pull
+requests for it. Python 3 standard library only.
+"""
+
+EXAMPLES = """\
+examples (run from anywhere; needs a built rgit and upstream/git, see
+scripts/fetch-upstream.sh; --upstream points to another checkout):
+
+  # newest successful Conformance run on main, downloaded with gh
+  scripts/compat-table.py --update-readme
+
+  # a given CI run, downloaded by the script
+  scripts/compat-table.py --update-readme --run <run-id>
+
+  # a CI artifact downloaded beforehand: --run names the run (commit, date)
+  gh run download <run-id> -n conformance-results -D /tmp/res
+  scripts/compat-table.py --update-readme --run <run-id> /tmp/res
+
+  # local results of rgit-conformance's ./run (commit defaults to HEAD)
+  scripts/compat-table.py --update-readme ../rgit-conformance/results
+
+--update-readme rewrites the table between the compat-table markers in
+README.md and docs/compat/compat.json in place; commit both.
 """
 
 import argparse
@@ -214,6 +237,12 @@ def gh_json(args):
                                      check=True).stdout)
 
 
+def run_info(run_id):
+    """Metadata (commit, date, url) of a CI run."""
+    return gh_json(["run", "view", str(run_id), "-R", REPO, "--json",
+                    "databaseId,headSha,createdAt,url,headBranch,conclusion"])
+
+
 def download_results(run_id, dest):
     """Download the results artifact of a run (default: newest successful main run)."""
     if run_id is None:
@@ -223,8 +252,7 @@ def download_results(run_id, dest):
         if not runs:
             sys.exit("no successful Conformance run on main")
         run_id = runs[0]["databaseId"]
-    info = gh_json(["run", "view", str(run_id), "-R", REPO, "--json",
-                    "databaseId,headSha,createdAt,url,headBranch,conclusion"])
+    info = run_info(run_id)
     subprocess.run(["gh", "run", "download", str(run_id), "-R", REPO,
                     "-n", "conformance-results", "-D", str(dest)], check=True)
     return info
@@ -396,7 +424,13 @@ def build(args):
     names = [n for n, _ in allcmds]
 
     tmpdir = None
-    if args.results:
+    if args.results and args.run is not None:
+        # A CI artifact downloaded beforehand: the run names its source.
+        root = results_root(args.results)
+        info = run_info(args.run)
+        source = {"kind": "ci", "run": info["databaseId"], "url": info["url"],
+                  "commit": info["headSha"], "date": info["createdAt"]}
+    elif args.results:
         root = results_root(args.results)
         source = {"kind": "local", "path": str(Path(args.results).resolve()),
                   "commit": args.commit, "date": args.date}
@@ -598,14 +632,17 @@ def update_readme(path, table):
 
 def main():
     top = Path(__file__).resolve().parent.parent
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("results", nargs="?", help="local results/ dir of rgit-conformance's ./run "
-                    "(default: download the newest successful main CI run)")
-    ap.add_argument("--run", type=int, help="CI run id to download instead of the newest")
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], epilog=EXAMPLES,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("results", nargs="?", help="results directory: local results/ of "
+                    "rgit-conformance's ./run, or a downloaded conformance-results artifact "
+                    "(with --run) (default: download the newest successful main CI run)")
+    ap.add_argument("--run", type=int, help="CI run id: downloaded instead of the newest, or, "
+                    "with a results directory, the run that directory was downloaded from")
     ap.add_argument("--rgit", help="rgit binary (default: target/release/rgit, else target/debug/rgit)")
     ap.add_argument("--upstream", default=str(top / "upstream/git"),
                     help="reference git checkout (for command-list.txt and t/)")
-    ap.add_argument("--commit", help="rgit commit of local results")
+    ap.add_argument("--commit", help="rgit commit of local results (default: HEAD)")
     ap.add_argument("--date", help="date of local results (YYYY-MM-DD)")
     ap.add_argument("--json", default=str(top / "docs/compat/compat.json"),
                     help="raw data: previous version read for deltas, then rewritten")
@@ -623,8 +660,13 @@ def main():
                 break
         else:
             sys.exit("no rgit binary found; build it or pass --rgit")
-    if args.results and not args.date:
-        args.date = datetime.date.today().isoformat()
+    if args.results and args.run is None:
+        if not args.date:
+            args.date = datetime.date.today().isoformat()
+        if not args.commit:
+            args.commit = subprocess.run(["git", "-C", str(top), "rev-parse", "HEAD"],
+                                         capture_output=True, text=True,
+                                         check=False).stdout.strip() or None
 
     data = build(args)
     prev = None
@@ -636,7 +678,7 @@ def main():
             prev = None
         if prev and args.update_readme and not args.force and signature(prev) == signature(data):
             # Only a newer run with the same numbers: leave README and JSON
-            # alone, so CI opens no pull request for it.
+            # alone, so the batch gets no noise commit for it.
             print("compatibility table unchanged", file=sys.stderr)
             return
         if prev and prev.get("source", {}).get("commit") == data["source"].get("commit"):
