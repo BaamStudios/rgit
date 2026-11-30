@@ -699,7 +699,8 @@ impl MaskSets {
 
 /// Build a complete `.bitmap` file. `candidates` are the commits that may
 /// be selected, in pack (walk) order; `preferred` tells the preferred
-/// tips.
+/// tips; `pseudo_input` the pseudo-merge groups.
+#[allow(clippy::too_many_arguments)]
 pub fn write_bitmap<S: ObjectSource + ?Sized>(
     source: &S,
     hash: HashKind,

@@ -187,10 +187,10 @@ fn reach_wants(
         }
         loop {
             let mut any = false;
-            for i in 0..merges.len() {
+            for (i, m) in merges.iter().enumerate() {
                 if !pseudo.applied[i] && pseudo.satisfied(i, &result) {
                     pseudo.applied[i] = true;
-                    result.or(&merges[i].merge);
+                    result.or(&m.merge);
                     stats.satisfied += 1;
                     any = true;
                 }
