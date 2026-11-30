@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       public:
-        description: "Also run github-public (compat-table.yml passes false)"
+        description: "Also run github-public"
         type: boolean
         default: true
   schedule:
