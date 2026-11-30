@@ -407,6 +407,12 @@ impl Revs {
         }
     }
 
+    /// Read commits through the commit-graph when it is enabled (parents,
+    /// dates and generation numbers for walks).
+    pub fn use_commit_graph(&mut self, setup: &Setup) {
+        self.objects.use_commit_graph(&self.config, setup);
+    }
+
     /// The object `name` stands for, if any (no messages).
     pub fn resolve(&self, name: &str) -> Option<ObjectId> {
         let flags = Flags {

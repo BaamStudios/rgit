@@ -54,7 +54,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return Err(Die::Fatal(msg::IS_ANCESTOR_TWO.to_owned()));
     }
     let setup = repo::setup(ctx, Mode::Required)?;
-    let revs = Revs::new(ctx, &setup)?;
+    let mut revs = Revs::new(ctx, &setup)?;
+    revs.use_commit_graph(&setup);
     if mode == FORK_POINT {
         let (full, commit) = revs.with_resolver(|r| {
             let dwim = r.dwim_ref(&args[0]).map_err(|e| Die::Fatal(e.to_string()))?;
@@ -91,11 +92,20 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             INDEPENDENT => (r.independent(&commits).map_err(lookup)?, true),
             OCTOPUS => (r.octopus_merge_bases(&commits).map_err(lookup)?, all.get()),
-            _ => (
-                r.merge_bases_many(&commits[0], &commits[1..])
-                    .map_err(lookup)?,
-                all.get(),
-            ),
+            _ => {
+                let (found, steps) = r
+                    .merge_bases_many_steps(&commits[0], &commits[1..])
+                    .map_err(lookup)?;
+                for s in steps {
+                    rgit_trace::trace2::data(
+                        "paint_down_to_common",
+                        "steps",
+                        &s.to_string(),
+                        true,
+                    );
+                }
+                (found, all.get())
+            }
         };
         if found.is_empty() {
             return Ok(1);
