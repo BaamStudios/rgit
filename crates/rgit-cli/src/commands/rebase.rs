@@ -212,7 +212,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             ABORT => rebase::abort(ctx),
             QUIT => rebase::quit(ctx),
             EDIT_TODO => rebase::edit_todo(ctx),
-            _ => Err(Die::Fatal(msg::not_supported("--show-current-patch"))),
+            _ => rebase::show_current_patch(ctx),
         };
     }
 

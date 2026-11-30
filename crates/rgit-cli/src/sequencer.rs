@@ -1003,7 +1003,12 @@ impl<'c> Sequencer<'c> {
             let _ = std::io::stdout().flush();
             let outcome = crate::hooks::run(&hooks, "prepare-commit-msg", &o)?;
             if !outcome.ok() {
-                return Err(Fail::Printed);
+                // The pick stays in progress (MERGE_MSG is written), for
+                // `git commit` or `--skip`.
+                let head_file = self.opts.action.head_file();
+                self.write_file(head_file, format!("{}\n", id.to_hex()).as_bytes())?;
+                eprintln!("error: {}", msg::hook_failed("prepare-commit-msg"));
+                return Ok(Step::Stopped);
             }
             std::fs::read(&editmsg).map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?
         } else {
