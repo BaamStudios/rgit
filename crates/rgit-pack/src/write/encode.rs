@@ -315,7 +315,11 @@ pub(crate) fn create_delta(
             }
             continue;
         };
-        if strict && over(&out, d - literal_from) {
+        // The literals of the very first window are not measured before
+        // its match: a target that starts like its base (a prefix of it)
+        // becomes a delta even with a limit below those 16 bytes
+        // (observed, t5332 with sha256's tighter limit).
+        if strict && !(literal_from == 0 && d == BLOCK) && over(&out, d - literal_from) {
             return None;
         }
         // Full insert instructions are written already.
@@ -531,6 +535,17 @@ mod tests {
             (len, strict, loose)
         };
         assert_eq!(limits(178), (45, false, true));
+    }
+
+    #[test]
+    fn strict_limit_skips_the_first_window() {
+        // `seq 32` against `seq 64`: one copy, five bytes, also with a
+        // limit of 11 (87 / 2 - 32 with sha256).
+        let seq = |n: usize| (1..=n).map(|i| format!("{i}\n")).collect::<String>();
+        let (base, target) = (seq(64).into_bytes(), seq(32).into_bytes());
+        let index = DeltaIndex::new(&base);
+        let d = create_delta(&base, &index, &target, 11, true).expect("delta");
+        assert_eq!(d.len(), 5);
     }
 
     #[test]
