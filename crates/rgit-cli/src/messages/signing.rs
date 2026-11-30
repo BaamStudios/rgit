@@ -104,6 +104,18 @@ pub fn merged_tag(name: &str) -> String {
     format!("merged tag '{name}'")
 }
 
+/// A `mergetag` whose object is the `n`th parent, where that is not the
+/// second of two.
+pub fn parent_tagged(n: usize, name: &str) -> String {
+    format!("parent #{n}, tagged '{name}'")
+}
+
+/// A `mergetag` whose object is not among the commit's parents (as seen
+/// through grafts and shallow boundaries).
+pub fn tag_names_non_parent(name: &str, object: &str) -> String {
+    format!("tag {name} names a non-parent {object}")
+}
+
 // merge --verify-signatures
 
 pub fn no_gpg_signature(commit: &str) -> String {

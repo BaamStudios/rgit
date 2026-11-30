@@ -653,6 +653,7 @@ fn run_stdin(
     header: &Header,
     diff_args: &[String],
 ) -> CmdResult {
+    opts.rotate_lenient = true;
     let mut repo = Repo::open(ctx, Mode::RequiredQuiet)?;
     // Leading arguments that name objects are processed first; the rest
     // are paths.

@@ -643,9 +643,18 @@ impl WorkTree<'_> {
             .checker
             .lstat(path)
             .map_err(|e| Die::Fatal(e.to_string()))?;
-        Ok(meta
-            .filter(|m| !m.is_dir())
-            .map(|m| self.file_side(path, &m, mode)))
+        if meta.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+            // A submodule directory (checked out or empty): its contents
+            // are the commit checked out there.
+            return Ok(mode
+                .filter(|m| type_bits(*m) == GITLINK_MODE)
+                .map(|_| Side {
+                    mode: GITLINK_MODE,
+                    oid: ObjectId::null(self.hash),
+                    file: Some(os_path(self.root, path)),
+                }));
+        }
+        Ok(meta.map(|m| self.file_side(path, &m, mode)))
     }
 }
 

@@ -127,6 +127,10 @@ pub struct DiffOpts {
     pub output: Option<String>,
     /// `--rotate-to=<path>` (`false`) or `--skip-to=<path>` (`true`).
     pub rotate_to: Option<(bool, String)>,
+    /// Commands that diff many commits (`log`, `show`, `diff-tree
+    /// --stdin`): a `--rotate-to`/`--skip-to` path missing from a diff
+    /// starts at the next path in sort order instead of failing.
+    pub rotate_lenient: bool,
     /// `--dirstat`, `-X`, `--cumulative`, `--dirstat-by-file`: the
     /// parameters given, in order (applied over `diff.dirstat`).
     pub dirstat: Option<Vec<String>>,
