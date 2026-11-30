@@ -409,6 +409,20 @@ fn anonymize(url: &str) -> String {
 fn resolve_source(repo: &str, cwd: &Path, local: Option<bool>) -> Result<Source, Die> {
     if let Some((path, git_dir)) = local_repository(repo, cwd) {
         let url = path.to_string_lossy().into_owned();
+        // A local path that still reads as a URL once made absolute
+        // (`http://host/x` naming a directory `http:/host/x` here) goes to
+        // the transport as that URL, like with git, whose transport then
+        // refuses the odd protocol: never a local clone of whatever the
+        // path leads to (t5619).
+        if url.contains("://") {
+            return Ok(Source {
+                connect_url: url.clone(),
+                url,
+                local_dir: false,
+                bundle: false,
+                rewritable: false,
+            });
+        }
         return Ok(Source {
             connect_url: git_dir.map_or_else(|| url.clone(), |g| g.to_string_lossy().into_owned()),
             url,
@@ -708,6 +722,24 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     if local_source {
         for o in &ignored_local {
             eprintln!("warning: {}", msg::ignored_in_local_clones(o));
+        }
+    }
+    // The source is looked up again now that the new repository exists
+    // (a path through it may lead somewhere now); like git, the transport
+    // follows that second lookup (t5619).
+    if !source.local_dir && !source.bundle {
+        if let Ok(again) = resolve_source(&source.connect_url, &cwd, opts.local) {
+            if !again.local_dir && !again.bundle && again.connect_url != source.connect_url {
+                source.connect_url = again.connect_url;
+            }
+        }
+        // `<path>/http://...`: git's native transport takes everything
+        // before `://` for the protocol, and knows none such.
+        let url = source.connect_url.as_bytes();
+        if url.find(b"://").is_some() && !rgit_remote::url::is_url(url) {
+            if let Err(e) = rgit_remote::url::parse_connect_url(url) {
+                return Err(Die::Fatal(e.to_string()));
+            }
         }
     }
     if let Some(rev) = &opts.revision {
@@ -1375,7 +1407,9 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         if let Some(Our::Tag(_, oid) | Our::Branch(_, oid) | Our::Detached(oid)) = &our {
             all_tips.push(*oid);
         }
-        // git checks what a full clone received with a `rev-list` child.
+        // git checks what a full clone received with a `rev-list` child
+        // (with `--shallow-file` for a shallow clone: checked here then).
+        let mut child = None;
         if !partial && !received.is_empty() {
             let mut args: Vec<String> = [
                 "rev-list",
@@ -1391,9 +1425,18 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             if show_progress {
                 args.push("--progress=Checking connectivity".into());
             }
-            rgit_fetch::trace_child(&args);
+            if shallow.is_empty() {
+                let git_dir = std::path::absolute(&repo.git_dir).unwrap_or(repo.git_dir.clone());
+                child =
+                    crate::connectivity::run(&ctx.child_env(), &git_dir, &args, &tips, false);
+            } else {
+                rgit_fetch::trace_child(&args);
+            }
         }
-        if graph::check_connected(&repo.odb, &tips, &received, &shallow, partial).is_err() {
+        let connected = child.unwrap_or_else(|| {
+            graph::check_connected(&repo.odb, &tips, &received, &shallow, partial).is_ok()
+        });
+        if !connected {
             return Err(Die::Fatal(msg::REMOTE_DID_NOT_SEND_ALL.into()));
         }
         if !shallow.is_empty() {

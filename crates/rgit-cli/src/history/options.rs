@@ -122,6 +122,9 @@ pub struct Options {
     pub timestamp: bool,
     pub header: bool,
     pub quiet: bool,
+    /// `--progress=<header>` (rev-list): a progress meter of the objects
+    /// considered, shown after the usual delay.
+    pub progress: Option<String>,
     pub objects: Option<ObjectsMode>,
     /// `--verify-objects`: the objects listed are checked against their
     /// ids (implies `--objects`).
@@ -380,6 +383,7 @@ impl Options {
             timestamp: false,
             header: false,
             quiet: false,
+            progress: None,
             objects: None,
             object_names: true,
             stdin: false,
@@ -915,6 +919,11 @@ impl Options {
                         o.grep.reflog.push(v);
                     } else if let Some(v) = long(a, "--grep", &mut i)? {
                         o.grep.message.push(v);
+                    } else if let Some(v) = a
+                        .strip_prefix("--progress=")
+                        .filter(|_| cmd == Command::RevList)
+                    {
+                        o.progress = Some(v.to_string());
                     } else if let Some(v) = a
                         .strip_prefix("--disk-usage=")
                         .filter(|_| cmd == Command::RevList)

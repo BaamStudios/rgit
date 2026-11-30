@@ -87,30 +87,31 @@ impl DeltaIndex {
     /// Index `base`. Bases of 4 GiB or more cannot be addressed by copy
     /// instructions; for them the table stays empty.
     pub(crate) fn new(base: &[u8]) -> DeltaIndex {
+        // Blocks start one byte into each 16-byte piece (git's index).
         let blocks = if base.len() > MAX_OFFSET {
             0
         } else {
-            base.len() / BLOCK
+            base.len().saturating_sub(1) / BLOCK
         };
         let bits = (usize::BITS - blocks.max(1).leading_zeros()).clamp(1, 28);
         let buckets = 1usize << bits;
-        let mut hashes: Vec<(u32, u32)> = (0..blocks)
-            .map(|i| {
-                let at = i * BLOCK;
-                (block_hash(&base[at..at + BLOCK]), at as u32)
-            })
-            .collect();
-        // Group by bucket, then by hash, latest offsets first so the cap
-        // keeps those (later parts of a file change less often in
-        // practice, and any choice is valid).
+        // Of a run of equal blocks (a repeated byte, say) only the first
+        // is kept: a match found there runs on through the others.
+        let mut hashes: Vec<(u32, u32)> = Vec::with_capacity(blocks);
+        let mut prev: Option<&[u8]> = None;
+        for i in 0..blocks {
+            let at = i * BLOCK + 1;
+            let block = &base[at..at + BLOCK];
+            if prev == Some(block) {
+                continue;
+            }
+            prev = Some(block);
+            hashes.push((block_hash(block), at as u32));
+        }
+        // Group by bucket, then by hash, earliest offsets first: among
+        // equally long matches the first in the base wins, as in git.
         let bucket_of = |h: u32| bucket(h, bits);
-        hashes.sort_unstable_by(|a, b| {
-            (bucket_of(a.0), a.0, std::cmp::Reverse(a.1)).cmp(&(
-                bucket_of(b.0),
-                b.0,
-                std::cmp::Reverse(b.1),
-            ))
-        });
+        hashes.sort_unstable_by_key(|e| (bucket_of(e.0), e.0, e.1));
         let mut entries = Vec::with_capacity(hashes.len());
         let mut run = 0usize;
         for (i, e) in hashes.iter().enumerate() {
@@ -224,51 +225,34 @@ fn push_copies(out: &mut Vec<u8>, mut offset: usize, mut len: usize) {
     }
 }
 
-/// A run of target bytes found in the base.
-#[derive(Debug, Clone, Copy)]
-struct Match {
-    /// Start in the target.
-    start: usize,
-    /// Start in the base.
-    at: usize,
-    len: usize,
-}
+/// Shortest run after the end of a window that makes a match.
+const MIN_MATCH: usize = 4;
 
-impl Match {
-    fn end(&self) -> usize {
-        self.start + self.len
-    }
-}
-
-/// The longest run through target position `i` (whose window hash is
-/// `h`) that starts at an indexed base block, extended backwards to at
-/// most `floor`. Runs shorter than a block are not reported.
+/// The best match for the window that ends at target position `d`
+/// (inclusive, hash `h`): the base position lined up with `d` and the
+/// length of the run from there. The window must equal an indexed base
+/// block and the run must reach [`MIN_MATCH`] bytes; the longest wins.
 fn best_match(
     base: &[u8],
     index: &DeltaIndex,
     target: &[u8],
-    i: usize,
+    d: usize,
     h: u32,
-    floor: usize,
-) -> Option<Match> {
-    let mut best: Option<Match> = None;
+) -> Option<(usize, usize)> {
+    let window = &target[d + 1 - BLOCK..=d];
+    let mut best: Option<(usize, usize)> = None;
     for at in index.candidates(h) {
-        let fwd = common_prefix(&base[at..], &target[i..]);
-        if fwd < BLOCK {
+        if base[at..at + BLOCK] != *window {
             continue;
         }
-        let mut back = 0;
-        while i - back > floor && at > back && target[i - back - 1] == base[at - back - 1] {
-            back += 1;
+        let src = at + BLOCK - 1;
+        let len = common_prefix(&base[src..], &target[d..]);
+        if len < MIN_MATCH {
+            continue;
         }
-        let m = Match {
-            start: i - back,
-            at: at - back,
-            len: back + fwd,
-        };
-        if best.is_none_or(|b| m.len > b.len) {
-            best = Some(m);
-            if m.end() == target.len() {
+        if best.is_none_or(|b| len > b.1) {
+            best = Some((src, len));
+            if d + len == target.len() {
                 break;
             }
         }
@@ -276,97 +260,81 @@ fn best_match(
     best
 }
 
-/// Shortest piece of a match that is still written as a copy when a
-/// better match takes over the rest; shorter ones become literals.
-const MIN_KEPT_COPY: usize = 8;
-
 /// A delta that turns `base` into `target`, using `index` (built from
 /// `base`). `None` when the delta would be longer than `max_size` bytes.
 ///
-/// After a match is found, the next [`BLOCK`] positions are tried too: in
-/// repetitive text the first match is often a short one elsewhere in the
-/// base, while the run that continues for long only starts at the next
-/// indexed block.
+/// The deltas are the ones git makes, because which objects become
+/// deltas (and so the object counts of thin packs and bundles) depends
+/// on their sizes (observed behaviour, t6020, t9300):
+/// - the target is scanned with a window of [`BLOCK`] bytes that ends at
+///   the current position, starting with the window `1..=BLOCK`; the
+///   bytes before the current position are pending literals;
+/// - a window equal to an indexed base block whose run continues for
+///   [`MIN_MATCH`] bytes from the current position starts a copy, which
+///   is extended backwards over the pending literals of the insert
+///   instruction not yet full (at most [`MAX_INSERT`] bytes);
+/// - with `strict`, the delta is given up as soon as it is longer than
+///   `max_size`, counting the pending literals: also when the match about
+///   to be found would shorten it again. git limits the first delta of an
+///   object that way; a delta that has to beat one already found is only
+///   measured when complete (observed, t5320).
 pub(crate) fn create_delta(
     base: &[u8],
     index: &DeltaIndex,
     target: &[u8],
     max_size: usize,
+    strict: bool,
 ) -> Option<Vec<u8>> {
     debug_assert_eq!(index.base_len, base.len());
     let mut out = Vec::with_capacity((target.len() / 4).min(max_size) + 16);
     push_size(&mut out, base.len() as u64);
     push_size(&mut out, target.len() as u64);
-    // Every pending literal costs at least one byte; give up as soon as
-    // the delta cannot fit any more.
+    // Every pending literal costs one byte, and one more per insert
+    // instruction.
     let over = |out: &Vec<u8>, pending: usize| {
         out.len() + pending + pending.div_ceil(MAX_INSERT) > max_size
     };
+    let n = target.len();
     let mut literal_from = 0usize;
-    let mut i = 0usize;
+    // The window ends at `d`.
+    let mut d = BLOCK;
     let mut h = 0u32;
     let mut hashed = false;
-    let mut kept: Vec<Match> = Vec::new();
-    while i + BLOCK <= target.len() {
+    while d < n {
         if !hashed {
-            h = block_hash(&target[i..i + BLOCK]);
+            h = block_hash(&target[d + 1 - BLOCK..=d]);
             hashed = true;
         }
-        let Some(mut m) = best_match(base, index, target, i, h, literal_from) else {
-            if i + BLOCK < target.len() {
-                h = roll(h, target[i], target[i + BLOCK]);
+        let Some((src, len)) = best_match(base, index, target, d, h) else {
+            d += 1;
+            if d < n {
+                h = roll(h, target[d - BLOCK], target[d]);
             }
-            i += 1;
-            if (i - literal_from) % 256 == 0 && over(&out, i - literal_from) {
+            if strict && (d - literal_from) % 256 == 0 && over(&out, d - literal_from) {
                 return None;
             }
             continue;
         };
-        // Look ahead for a run reaching further.
-        kept.clear();
-        let (mut j, mut hj) = (i, h);
-        for _ in 0..BLOCK {
-            if j + BLOCK >= target.len() || j + 1 >= m.end() {
-                break;
-            }
-            hj = roll(hj, target[j], target[j + BLOCK]);
-            j += 1;
-            let Some(n) = best_match(base, index, target, j, hj, literal_from) else {
-                continue;
-            };
-            if n.end() <= m.end() || n.len <= m.len {
-                continue;
-            }
-            // Keep what the old run covers before the new one, if worth it.
-            kept.retain(|k| k.start < n.start);
-            if let Some(last) = kept.last_mut() {
-                last.len = last.len.min(n.start - last.start);
-            }
-            if n.start > m.start {
-                let head = Match {
-                    len: n.start - m.start,
-                    ..m
-                };
-                if head.len >= MIN_KEPT_COPY {
-                    kept.push(head);
-                }
-            }
-            kept.retain(|k| k.len >= MIN_KEPT_COPY);
-            m = n;
+        if strict && over(&out, d - literal_from) {
+            return None;
         }
-        kept.push(m);
-        for k in &kept {
-            push_inserts(&mut out, &target[literal_from..k.start]);
-            push_copies(&mut out, k.at, k.len);
-            literal_from = k.end();
+        // Full insert instructions are written already.
+        let pending = d - literal_from;
+        let floor = literal_from + pending / MAX_INSERT * MAX_INSERT;
+        let mut back = 0;
+        while d - back > floor && src > back && target[d - back - 1] == base[src - back - 1] {
+            back += 1;
         }
-        i = literal_from;
+        push_inserts(&mut out, &target[literal_from..d - back]);
+        push_copies(&mut out, src - back, back + len);
+        literal_from = d + len;
+        d = literal_from;
         hashed = false;
         if over(&out, 0) {
             return None;
         }
     }
-    let rest = target.len() - literal_from;
+    let rest = n - literal_from;
     if over(&out, rest) {
         return None;
     }
@@ -378,7 +346,7 @@ pub(crate) fn create_delta(
 /// longer than `max_size` bytes. For callers that pick the base
 /// themselves (`fast-import` deltifies against the previous object).
 pub fn delta(base: &[u8], target: &[u8], max_size: usize) -> Option<Vec<u8>> {
-    create_delta(base, &DeltaIndex::new(base), target, max_size)
+    create_delta(base, &DeltaIndex::new(base), target, max_size, true)
 }
 
 #[cfg(test)]
@@ -388,7 +356,7 @@ mod tests {
 
     fn check(base: &[u8], target: &[u8]) -> usize {
         let index = DeltaIndex::new(base);
-        let d = create_delta(base, &index, target, usize::MAX).expect("delta");
+        let d = create_delta(base, &index, target, usize::MAX, true).expect("delta");
         assert_eq!(apply_delta(base, &d).expect("applies"), target);
         d.len()
     }
@@ -471,9 +439,98 @@ mod tests {
         let base = pseudo_random(4000, 11);
         let target = pseudo_random(4000, 12);
         let index = DeltaIndex::new(&base);
-        assert!(create_delta(&base, &index, &target, 1000).is_none());
+        assert!(create_delta(&base, &index, &target, 1000, true).is_none());
         let similar = [&base[..2000], b"x", &base[2000..]].concat();
-        assert!(create_delta(&base, &index, &similar, 1000).is_some());
+        assert!(create_delta(&base, &index, &similar, 1000, true).is_some());
+    }
+
+    /// The instructions of a delta: `(true, offset, len)` copies,
+    /// `(false, 0, len)` inserts.
+    fn ops(d: &[u8]) -> Vec<(bool, usize, usize)> {
+        let mut p = 0;
+        for _ in 0..2 {
+            while d[p] & 0x80 != 0 {
+                p += 1;
+            }
+            p += 1;
+        }
+        let mut out = Vec::new();
+        while p < d.len() {
+            let op = d[p];
+            p += 1;
+            if op & 0x80 != 0 {
+                let (mut off, mut len) = (0usize, 0usize);
+                for i in 0..4 {
+                    if op & (1 << i) != 0 {
+                        off |= usize::from(d[p]) << (8 * i);
+                        p += 1;
+                    }
+                }
+                for i in 0..3 {
+                    if op & (0x10 << i) != 0 {
+                        len |= usize::from(d[p]) << (8 * i);
+                        p += 1;
+                    }
+                }
+                out.push((true, off, if len == 0 { 0x10000 } else { len }));
+            } else {
+                out.push((false, 0, usize::from(op)));
+                p += usize::from(op);
+            }
+        }
+        out
+    }
+
+    fn changed(base: &[u8], at: usize, len: usize) -> Vec<u8> {
+        let mut t = base.to_vec();
+        for b in &mut t[at..at + len] {
+            *b ^= 0x55;
+        }
+        t
+    }
+
+    #[test]
+    fn deltas_as_git_makes_them() {
+        let base = pseudo_random(400, 21);
+        let delta = |t: &[u8]| {
+            let index = DeltaIndex::new(&base);
+            let d = create_delta(&base, &index, t, usize::MAX, true).expect("delta");
+            assert_eq!(apply_delta(&base, &d).expect("applies"), t);
+            ops(&d)
+        };
+        // A copy from the start needs the first block (bytes 1 to 16)
+        // and the 4 bytes after its end: 20 equal bytes.
+        assert_eq!(
+            delta(&changed(&base, 16, 5)),
+            [(false, 0, 21), (true, 21, 379)]
+        );
+        assert_eq!(
+            delta(&changed(&base, 20, 5)),
+            [(true, 0, 20), (false, 0, 5), (true, 25, 375)]
+        );
+        // Backing up over literals stops at a full insert instruction.
+        assert_eq!(
+            delta(&changed(&base, 0, 100)),
+            [(false, 0, 127), (true, 127, 273)]
+        );
+    }
+
+    #[test]
+    fn strict_limit_counts_the_pending_window() {
+        // 178 bytes changed at 17..37: the match is found at position 64,
+        // with 64 literals pending; the delta itself is 45 bytes.
+        let limits = |n: usize| {
+            let base = pseudo_random(n, 22);
+            let target = changed(&base, 17, 20);
+            let index = DeltaIndex::new(&base);
+            let len = create_delta(&base, &index, &target, usize::MAX, true)
+                .expect("delta")
+                .len();
+            let strict = create_delta(&base, &index, &target, 68, true).is_some();
+            let loose = create_delta(&base, &index, &target, 68, false).is_some();
+            (len, strict, loose)
+        };
+        assert_eq!(limits(178), (45, false, true));
     }
 
     #[test]

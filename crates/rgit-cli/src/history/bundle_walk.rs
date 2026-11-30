@@ -35,6 +35,8 @@ pub struct BundleWalk {
     pub boundary: Vec<ObjectId>,
     /// The commits of negative arguments.
     pub negative: Vec<ObjectId>,
+    /// The commits of positive arguments.
+    pub positive: Vec<ObjectId>,
     /// The refs named by positive arguments (ambiguous and unknown names
     /// are left out), in argument order.
     pub refs: Vec<NamedRef>,
@@ -223,6 +225,8 @@ pub fn bundle_walk(
     for (id, negative, side) in &resolved.commits {
         if *negative {
             out.negative.push(*id);
+        } else {
+            out.positive.push(*id);
         }
         walk.push_side(id, *negative, *side).map_err(walk_error)?;
     }
