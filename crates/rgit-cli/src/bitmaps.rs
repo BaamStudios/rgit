@@ -85,11 +85,17 @@ pub fn write_for_pack(
     let pack = Pack::open(idx, hash).map_err(|e| Die::Fatal(e.to_string()))?;
     let preferred = preferred_tips(setup, config);
     let opts = options(config);
+    let previous = idx
+        .parent()
+        .and_then(|dir| open(&rgit_pack::PackSet::open(dir, hash)));
+    let pseudo = pseudo_input(setup, config, odb, previous.as_ref())?;
+    drop(previous);
     let written = match bw::write_pack_bitmap(
         &pack,
         odb,
         Some(walk_commits),
         &|id| preferred.contains(id),
+        &pseudo,
         opts,
     ) {
         Ok(w) => w,
@@ -120,7 +126,124 @@ pub fn write_for_pack(
         written.maximal as i64,
         true,
     );
+    trace_pseudo_merges(&written);
     write_file(&idx.with_extension("bitmap"), &written.bytes)
+}
+
+/// The `bitmapPseudoMerge.<name>.*` groups with the commits their patterns
+/// match among the references, and the commits of the pseudo-merges in
+/// the bitmap `previous` (the one being replaced).
+pub fn pseudo_input(
+    setup: &rgit_repo::Setup,
+    config: &ConfigSet,
+    odb: &ObjectDatabase,
+    previous: Option<&BitmapIndex>,
+) -> Result<rgit_pack::bitmap::pseudo::Input, Die> {
+    let names = config.subsections("bitmappseudomerge");
+    let mut input = rgit_pack::bitmap::pseudo::Input::default();
+    if names.is_empty() {
+        return Ok(input);
+    }
+    let dctx = rgit_date::DateContext::from_env();
+    let date = |key: &str, default: &str| -> u64 {
+        let text = config
+            .string(key)
+            .ok()
+            .flatten()
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| default.to_owned());
+        rgit_date::parse_expiry_date(&text, &dctx).unwrap_or(0)
+    };
+    let refs = crate::refs::Refs::new(setup).list("refs/");
+    let mut peeled: std::collections::HashMap<ObjectId, Option<ObjectId>> = Default::default();
+    for name in names {
+        let name = name.to_string();
+        let key = |k: &str| format!("bitmappseudomerge.{name}.{k}");
+        let Some(pattern) = config.string(key("pattern")).ok().flatten() else {
+            continue;
+        };
+        let Ok(re) = regex::Regex::new(&pattern.to_string()) else {
+            continue;
+        };
+        let float = |k: &str, default: f64| -> f64 {
+            config
+                .string(key(k))
+                .ok()
+                .flatten()
+                .and_then(|v| v.to_string().trim().parse::<f64>().ok())
+                .unwrap_or(default)
+        };
+        let int =
+            |k: &str, default: i64| -> i64 { config.int(key(k)).ok().flatten().unwrap_or(default) };
+        let threshold = date(&key("threshold"), "1.week.ago");
+        let stable_threshold = date(&key("stablethreshold"), "1.month.ago");
+        if threshold < stable_threshold {
+            return Err(Die::Fatal(msg::pseudo_merge_unstable_before_stable(&name)));
+        }
+        // Subgroups by the values of the capture groups.
+        let mut keys: Vec<String> = Vec::new();
+        let mut subgroups: Vec<Vec<ObjectId>> = Vec::new();
+        for (refname, oid) in &refs {
+            let Some(caps) = re.captures(refname) else {
+                continue;
+            };
+            let sub = caps
+                .iter()
+                .skip(1)
+                .flatten()
+                .map(|m| m.as_str())
+                .collect::<Vec<_>>()
+                .join("-");
+            let commit = *peeled
+                .entry(*oid)
+                .or_insert_with(|| crate::commit_graph::peel_to_commit(odb, oid));
+            let Some(commit) = commit else {
+                continue;
+            };
+            let i = match keys.iter().position(|k| *k == sub) {
+                Some(i) => i,
+                None => {
+                    keys.push(sub);
+                    subgroups.push(Vec::new());
+                    keys.len() - 1
+                }
+            };
+            subgroups[i].push(commit);
+        }
+        input.groups.push(rgit_pack::bitmap::pseudo::Group {
+            decay: float("decay", 1.0).max(0.0),
+            sample_rate: float("samplerate", 1.0).clamp(0.0, 1.0),
+            threshold,
+            max_merges: int("maxmerges", 64).max(0) as usize,
+            stable_threshold,
+            stable_size: int("stablesize", 512).max(1) as usize,
+            subgroups,
+        });
+    }
+    if let Some(index) = previous {
+        for m in index.pseudo_merges() {
+            let commits = m
+                .commits
+                .ones()
+                .filter(|&b| b < index.num_objects())
+                .map(|b| index.id_at(b))
+                .collect();
+            input.previous.push(commits);
+        }
+    }
+    Ok(input)
+}
+
+/// Report the pseudo-merges written (trace2), if any.
+fn trace_pseudo_merges(written: &bw::Written) {
+    if written.pseudo_merges > 0 {
+        rgit_trace::trace2::data_int(
+            "pack-bitmap-write",
+            "building_bitmaps_pseudo_merge_reused",
+            written.pseudo_reused as i64,
+            true,
+        );
+    }
 }
 
 /// Write `bytes` to `path` through a temporary file, read-only.
@@ -545,6 +668,9 @@ pub fn write_for_midx(
     };
     let store = crate::repo_objects::Repo::open(ctx, setup.clone())?;
     let opts = options(config);
+    let previous = open(&rgit_pack::PackSet::open(pack_dir, hash));
+    let pseudo = pseudo_input(setup, config, &store.odb, previous.as_ref())?;
+    drop(previous);
     let written = match bw::write_bitmap(
         &store.odb,
         hash,
@@ -552,6 +678,7 @@ pub fn write_for_midx(
         &candidates,
         &|id| preferred.contains(id),
         bw::NameHashes::Given(names),
+        &pseudo,
         opts,
     ) {
         Ok(w) => w,
@@ -581,6 +708,7 @@ pub fn write_for_midx(
     if opts.lookup_table {
         let _r = rgit_trace::trace2::region("pack-bitmap-write", "writing_lookup_table", true);
     }
+    trace_pseudo_merges(&written);
     write_file(
         &rgit_pack::bitmap::midx_bitmap_path(out_dir, &midx_sum),
         &written.bytes,

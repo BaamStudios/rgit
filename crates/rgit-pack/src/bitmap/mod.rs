@@ -21,6 +21,7 @@
 
 pub mod ewah;
 pub mod messages;
+pub mod pseudo;
 pub mod write;
 
 use std::collections::HashMap;
