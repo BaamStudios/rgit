@@ -4080,6 +4080,13 @@ fn list_objects(
         }
     }
     let mut count = 0usize;
+    // `--progress=<header>`: the meter is brought up to date at the end;
+    // it shows only when listing took longer than the progress delay.
+    let progress = p
+        .opts
+        .progress
+        .as_deref()
+        .map(|title| rgit_progress::Progress::start_delayed(title, 0, true));
     let counting = p.opts.count;
     let missing_only = p.opts.missing_only;
     let quiet_objects = counting || missing_only;
@@ -4212,6 +4219,10 @@ fn list_objects(
         if let Some(e) = failed.take() {
             return Err(e);
         }
+    }
+    if let Some(mut meter) = progress {
+        meter.set(count as u64);
+        meter.stop();
     }
     if counting {
         p.out.extend_from_slice(format!("{count}\n").as_bytes());

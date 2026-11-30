@@ -56,6 +56,7 @@ mod commands;
 mod comment;
 mod commit_graph;
 mod compare_branches;
+mod connectivity;
 mod context;
 mod convert;
 mod diff;

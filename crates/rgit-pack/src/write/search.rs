@@ -386,7 +386,7 @@ fn best_delta(
             continue;
         }
         let index = w.index.get_or_insert_with(|| DeltaIndex::new(&w.data));
-        if let Some(d) = create_delta(&w.data, index, target, max) {
+        if let Some(d) = create_delta(&w.data, index, target, max, best.is_none()) {
             best_cost = Some((d.len(), depth_left));
             best = Some((slot, d));
         }
