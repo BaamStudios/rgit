@@ -2418,6 +2418,15 @@ impl<'c> Rebase<'c> {
                 let mut message = commit.message().to_vec();
                 if fast_forward {
                     message.push(b'\n');
+                } else {
+                    // The recorded message is the one the pick used, with
+                    // the sign-off and trailers, so amending at
+                    // `--continue` keeps them.
+                    let comment = crate::commands::commit::comment_string(&repo, b"")?;
+                    if self.state.signoff {
+                        message = sequencer::signoff_message(&repo, &message, &comment)?;
+                    }
+                    message = self.add_trailers(&repo, message, &comment)?;
                 }
                 self.write_stopped(&repo, &id, &message, &author, false)?;
                 let _ = std::fs::remove_file(git_dir(&repo).join("MERGE_MSG"));
