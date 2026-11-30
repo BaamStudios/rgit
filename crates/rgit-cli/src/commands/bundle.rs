@@ -315,6 +315,12 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
     let boundary: HashSet<ObjectId> = walked.boundary.iter().copied().collect();
     let mut header = Header::new(version, hash);
     header.filter = filter;
+    // The pack starts from every positive argument, also from refs left
+    // out of the header because the walk did not list them (like git:
+    // `bundle create --since=<date> --all` packs an old branch tip that
+    // the prerequisites do not reach, t6020). Only tags outside the
+    // date range are dropped.
+    let mut pack_tips: Vec<ObjectId> = walked.positive.clone();
     for r in &walked.refs {
         let Ok(Some(raw)) = odb.read(&r.id) else {
             continue;
@@ -326,6 +332,7 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
                 }
             }
             ObjectKind::Commit => {
+                pack_tips.push(r.id);
                 if boundary.contains(&r.id)
                     || walked
                         .negative
@@ -361,11 +368,13 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
     }
 
     // The objects: reachable from the refs, not from the prerequisites.
-    let mut tips: Vec<Tip> = header
-        .references
+    pack_tips.extend(header.references.iter().map(|r| r.id));
+    let mut seen_tips = HashSet::new();
+    pack_tips.retain(|id| seen_tips.insert(*id));
+    let mut tips: Vec<Tip> = pack_tips
         .iter()
-        .map(|r| Tip {
-            id: r.id,
+        .map(|id| Tip {
+            id: *id,
             exclude: false,
         })
         .collect();

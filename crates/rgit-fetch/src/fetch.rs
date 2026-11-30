@@ -90,6 +90,62 @@ pub struct FetchOptions {
     /// The remote is a promisor remote: received packs get a `.promisor`
     /// file and may refer to objects that are not here.
     pub promisor: bool,
+    /// Runs the connectivity checks as `rev-list` child processes, as git
+    /// does; without it they are made in this process.
+    pub rev_list: Option<RevList>,
+}
+
+/// Runs `git rev-list <args>` as a child process with the given object
+/// ids on its standard input, its error output discarded when `quiet`.
+/// `Some(true)` when it succeeded, `None` when it could not be started.
+pub type RevListFn = dyn Fn(&[String], &[ObjectId], bool) -> Option<bool> + Send + Sync;
+
+/// A shared [`RevListFn`].
+#[derive(Clone)]
+pub struct RevList(pub std::sync::Arc<RevListFn>);
+
+impl std::fmt::Debug for RevList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RevList")
+    }
+}
+
+impl RevList {
+    /// Run `rev-list` with `args` and `tips` on its standard input.
+    pub fn run(&self, args: &[String], tips: &[ObjectId], quiet: bool) -> Option<bool> {
+        (self.0)(args, tips, quiet)
+    }
+}
+
+/// The `rev-list` arguments of git's connectivity check of a fetch (also
+/// of the check whether anything needs to be fetched at all): everything
+/// reachable from the tips on the standard input must be here or be
+/// reachable from a ref (observed with `GIT_TRACE`).
+pub fn connectivity_args(repo: &LocalRepo) -> Vec<String> {
+    let mut args: Vec<String> = ["rev-list", "--objects", "--stdin"]
+        .map(String::from)
+        .to_vec();
+    // A repository with a promisor remote (partial clone).
+    let partial = repo.config.get("extensions.partialclone").is_some()
+        || repo.config.entries().iter().any(|e| {
+            e.name.starts_with(b"remote.")
+                && e.name.ends_with(b".promisor")
+                && e.bool().unwrap_or(false)
+        });
+    if partial {
+        args.push("--exclude-promisor-objects".into());
+    }
+    args.extend(
+        [
+            "--not",
+            "--exclude-hidden=fetch",
+            "--all",
+            "--quiet",
+            "--alternate-refs",
+        ]
+        .map(String::from),
+    );
+    args
 }
 
 impl FetchOptions {
@@ -492,12 +548,24 @@ pub fn fetch(
             .as_ref()
             .is_some_and(|l| repo.resolve(&l.to_str_lossy()) == Some(e.oid))
     });
-    if wants.is_empty() && !entries.is_empty() && !up_to_date {
+    // Tips that are here but not complete: not common with the remote.
+    let mut incomplete: HashSet<ObjectId> = HashSet::new();
+    if wants.is_empty() && !entries.is_empty() {
         let tips: Vec<ObjectId> = entries.iter().map(|e| e.oid).collect();
-        let mut complete: HashSet<ObjectId> =
-            repo.list_refs("").into_iter().map(|(_, id)| id).collect();
-        let shallow: HashSet<ObjectId> = repo.shallow().into_iter().collect();
-        if !graph::history_complete(&repo.odb, &tips, &mut complete, &shallow) {
+        // git asks a quiet `rev-list` child whether everything reachable
+        // from the tips is here, trees and blobs included (t5502).
+        let complete = opts
+            .rev_list
+            .as_ref()
+            .and_then(|r| r.run(&connectivity_args(repo), &tips, true))
+            .unwrap_or_else(|| {
+                let mut complete: HashSet<ObjectId> =
+                    repo.list_refs("").into_iter().map(|(_, id)| id).collect();
+                let shallow: HashSet<ObjectId> = repo.shallow().into_iter().collect();
+                up_to_date || graph::history_complete(&repo.odb, &tips, &mut complete, &shallow)
+            });
+        if !complete {
+            incomplete.extend(tips.iter().copied());
             wants = tips;
         }
     }
@@ -549,7 +617,11 @@ pub fn fetch(
         }
     }
 
-    let advertised: Vec<ObjectId> = refs.iter().filter_map(|r| r.oid).collect();
+    let advertised: Vec<ObjectId> = refs
+        .iter()
+        .filter_map(|r| r.oid)
+        .filter(|id| !incomplete.contains(id))
+        .collect();
     wants.retain(|w| !by_name.contains(w) || by_id.contains(w));
     let pack_opts = PackOptions {
         no_progress: opts.no_progress,
@@ -665,34 +737,18 @@ pub fn fetch(
         );
     }
     // git checks what a non-promisor pack brought with a `rev-list` child
-    // (with `--shallow-file` when the boundary moves, not reported here).
-    if !opts.promisor && !received.is_empty() && new_shallow.is_none() && current.is_empty() {
-        let mut args: Vec<String> = ["rev-list", "--objects", "--stdin"]
-            .map(String::from)
-            .to_vec();
-        // A repository with a promisor remote (partial clone).
-        let partial = repo.config.get("extensions.partialclone").is_some()
-            || repo.config.entries().iter().any(|e| {
-                e.name.starts_with(b"remote.")
-                    && e.name.ends_with(b".promisor")
-                    && e.bool().unwrap_or(false)
-            });
-        if partial {
-            args.push("--exclude-promisor-objects".into());
-        }
-        args.extend(
-            [
-                "--not",
-                "--exclude-hidden=fetch",
-                "--all",
-                "--quiet",
-                "--alternate-refs",
-            ]
-            .map(String::from),
-        );
-        crate::trace_child(&args);
-    }
-    if graph::check_connected(&repo.odb, &tips, &received, &boundary, opts.promisor).is_err() {
+    // (with `--shallow-file` when the boundary moves: checked here then).
+    let simple =
+        !opts.promisor && !received.is_empty() && new_shallow.is_none() && current.is_empty();
+    let child = opts
+        .rev_list
+        .as_ref()
+        .filter(|_| simple)
+        .and_then(|r| r.run(&connectivity_args(repo), &tips, false));
+    let connected = child.unwrap_or_else(|| {
+        graph::check_connected(&repo.odb, &tips, &received, &boundary, opts.promisor).is_ok()
+    });
+    if !connected {
         for p in &packs {
             p.release();
         }

@@ -798,6 +798,14 @@ pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
     if let Some(f) = a.filter {
         args.push(format!("--filter={f}"));
     }
+    // Like git: the repository goes to its place below `modules/` at
+    // once, so the source is resolved with that directory in place (t5619).
+    if let Some(parent) = git_dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Die::Fatal(e.to_string()))?;
+    }
+    let git_dir_abs = std::path::absolute(&git_dir).unwrap_or_else(|_| git_dir.clone());
+    args.push("--separate-git-dir".into());
+    args.push(git_dir_abs.to_string_lossy().into_owned());
     args.push("--".into());
     args.push(a.url.to_owned());
     args.push(dir_s.clone());
@@ -806,7 +814,7 @@ pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
     if common::run_status(&mut cmd)? != 0 {
         return Err(Die::Fatal(msg::clone_failed(a.url, &dir_s)));
     }
-    common::relocate_git_dir(&dir, &git_dir)?;
+    common::connect(&dir, &git_dir)?;
     // The submodule passes the settings on to its own submodules.
     if let Some(strategy) = strategy {
         let file = git_dir.join("config");

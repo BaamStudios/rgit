@@ -183,7 +183,26 @@ impl<'a> RefView<'a> {
         };
         let mut out = Vec::new();
         for item in self.store.iter(&all)? {
-            let IterItem::Ref(r) = item else { continue };
+            let r = match item {
+                IterItem::Ref(r) => r,
+                // git advertises a loose reference it cannot read with the
+                // null object id; a local clone then fails on it (t5605).
+                IterItem::Broken(full) => {
+                    let Some(name) = self.strip(&full) else {
+                        continue;
+                    };
+                    let hidden = self.hidden(name);
+                    let visible = Visible {
+                        name: name.to_owned(),
+                        id: ObjectId::null(self.store.hash_kind()),
+                        symref_target: None,
+                        reference: None,
+                    };
+                    out.push((visible, hidden));
+                    continue;
+                }
+                IterItem::BadName(_) => continue,
+            };
             let Some(name) = self.strip(&r.name) else {
                 continue;
             };

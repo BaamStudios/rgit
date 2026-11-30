@@ -813,6 +813,10 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         update_shallow: args.update_shallow,
         no_show_forced_updates: !show_forced_updates,
         prefetch: args.prefetch,
+        rev_list: Some(crate::connectivity::runner(
+            ctx,
+            std::path::absolute(&repo.git_dir).unwrap_or_else(|_| repo.git_dir.clone()),
+        )),
     };
     let env = SystemEnv::default();
     let connect = ConnectSettings {
