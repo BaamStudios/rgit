@@ -1118,12 +1118,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         loop {
             let batch: Vec<Event> = std::mem::take(&mut *events.borrow_mut());
             let n = batch.len();
+            let before = rest.len();
             for (i, ev) in batch.into_iter().enumerate() {
                 let last_in_batch = i + 1 == n;
                 st.replay(ev, last_in_batch, &mut rest, ctx)?;
             }
             if rest.is_empty() {
                 break;
+            }
+            // `--cacheinfo <mode> <object> <path>` took its values from the
+            // arguments: options may follow them.
+            if rest.len() != before && !only_paths {
+                rest = parse(&mut parser, &rest).map_err(Stop::Die)?;
+                continue;
             }
             let arg = rest.remove(0);
             if arg == "--" && !only_paths {

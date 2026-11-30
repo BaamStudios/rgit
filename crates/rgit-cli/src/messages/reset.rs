@@ -103,3 +103,7 @@ pub fn invalid_path(path: &str) -> String {
 pub fn make_cache_entry_failed(path: &str) -> String {
     format!("make_cache_entry failed for path '{path}'")
 }
+
+/// `reset --hard` to a tree with duplicate names (with git's cache tree
+/// check on, t4058).
+pub const COULD_NOT_WRITE_NEW_INDEX: &str = "Could not write new index file.";

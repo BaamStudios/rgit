@@ -34,6 +34,9 @@ enum Field {
     SizePadded,
     Stage,
     Path,
+    EolIndex,
+    EolWorktree,
+    EolAttr,
 }
 
 fn field_named(name: &str) -> Option<Field> {
@@ -45,6 +48,9 @@ fn field_named(name: &str) -> Option<Field> {
         "objectsize:padded" => Field::SizePadded,
         "stage" => Field::Stage,
         "path" => Field::Path,
+        "eolinfo:index" => Field::EolIndex,
+        "eolinfo:worktree" => Field::EolWorktree,
+        "eolattr" => Field::EolAttr,
         _ => return None,
     })
 }
@@ -97,8 +103,11 @@ struct Lister<'a> {
     format: Option<Result<Vec<format::Piece<Field>>, String>>,
     out: Vec<u8>,
     last_path: Option<Vec<u8>>,
-    /// `--eol`: the work tree (if any) and the attributes.
+    /// `--eol` or an eol `--format` field: the work tree (if any) and the
+    /// attributes.
     eol: Option<(Option<PathBuf>, std::rc::Rc<crate::convert::Converter>)>,
+    /// `--eol`: show the eol columns.
+    eol_columns: bool,
 }
 
 impl Lister<'_> {
@@ -177,15 +186,29 @@ impl Lister<'_> {
     /// The `--eol` columns: line endings of the blob of `entry` and of
     /// the work tree file, and the conversion attributes of `path`.
     fn eol_columns(&mut self, entry: Option<&Entry>, path: &[u8]) {
-        let Some((root, conv)) = &self.eol else {
+        if !self.eol_columns {
+            return;
+        }
+        let Some((index, work, attr)) = self.eol_info(entry, path) else {
             return;
         };
+        let cols = format!("i/{index:<5} w/{work:<5} attr/{attr:<17}\t");
+        self.out.extend_from_slice(cols.as_bytes());
+    }
+
+    /// The line endings of the blob of `entry` and of the work tree file,
+    /// and the conversion attributes of `path`.
+    fn eol_info(&self, entry: Option<&Entry>, path: &[u8]) -> Option<(&'static str, &'static str, &'static str)> {
+        let (root, conv) = self.eol.as_ref()?;
         let describe = |d: &[u8]| rgit_convert::Stats::new(d).describe();
-        let index = entry
-            .filter(|e| e.mode.is_file())
-            .and_then(|e| self.repo.odb().read(&e.id).ok().flatten())
-            .filter(|o| o.kind == ObjectKind::Blob)
-            .map_or("", |o| describe(&o.data));
+        // A file entry whose blob cannot be read counts as empty.
+        let index = entry.filter(|e| e.mode.is_file()).map_or("", |e| {
+            match self.repo.odb().read(&e.id).ok().flatten() {
+                Some(o) if o.kind == ObjectKind::Blob => describe(&o.data),
+                Some(_) => "",
+                None => "none",
+            }
+        });
         let work = root
             .as_ref()
             .map(|r| os_path(r, path))
@@ -193,8 +216,7 @@ impl Lister<'_> {
             .and_then(|f| std::fs::read(f).ok())
             .map_or("", |d| describe(&d));
         let attr = conv.attrs(path).describe();
-        let cols = format!("i/{index:<5} w/{work:<5} attr/{attr:<17}\t");
-        self.out.extend_from_slice(cols.as_bytes());
+        Some((index, work, attr))
     }
 
     /// A work tree path (others, killed).
@@ -342,6 +364,15 @@ impl Lister<'_> {
             Field::Path => {
                 self.write_path(e.path());
                 return Ok(());
+            }
+            Field::EolIndex | Field::EolWorktree | Field::EolAttr => {
+                let (index, work, attr) = self.eol_info(Some(e), e.path()).unwrap_or_default();
+                match f {
+                    Field::EolIndex => index,
+                    Field::EolWorktree => work,
+                    _ => attr,
+                }
+                .to_string()
             }
         };
         self.out.extend_from_slice(text.as_bytes());
@@ -809,6 +840,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
 
     let fmt = format.borrow().clone();
+    let fmt_pieces = fmt.map(|f| format::parse(&f, "ls-files", field_named));
+    let fmt_eol = matches!(&fmt_pieces, Some(Ok(p)) if p.iter().any(|p| matches!(
+        p,
+        format::Piece::Field(Field::EolIndex | Field::EolWorktree | Field::EolAttr)
+    )));
     let n_items = pathspec.len();
     let mut lister = Lister {
         repo: &repo,
@@ -820,14 +856,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         attrs: attr_tree.map(|t| RefCell::new(PathspecAttrs::new(&repo, &index, t))),
         quote_high: repo.quote_path(),
         abbrev: abbrev.get().length(&repo),
-        format: fmt.map(|f| format::parse(&f, "ls-files", field_named)),
+        format: fmt_pieces,
         out: Vec::new(),
         last_path: None,
-        eol: if eol.get() {
+        eol: if eol.get() || fmt_eol {
             Some((repo.setup.work_tree.clone(), repo.converter()?))
         } else {
             None
         },
+        eol_columns: eol.get(),
     };
 
     if lister.show.others {

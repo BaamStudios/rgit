@@ -387,7 +387,10 @@ fn absorb_one(sup: &Super, name: &str, path: &str, display: &str, deinit: bool) 
     if target.exists() {
         return Err(Die::Fatal(msg::could_not_migrate(&current.to_string_lossy())));
     }
-    let shown_to = common::real(target.parent().unwrap_or(&target)).join(name);
+    // `modules/` resolved (the name's own directories may not exist yet).
+    let depth = Path::new(name).components().count();
+    let modules = target.ancestors().nth(depth).unwrap_or(&target);
+    let shown_to = common::real(modules).join(name);
     eprintln!(
         "{}",
         msg::migrating(

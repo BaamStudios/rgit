@@ -195,8 +195,13 @@ pub fn worktree(
             let (result, data) = match &u.file {
                 Some(f) => {
                     let data = out.contents(f, &u.path)?;
-                    let oid = rgit_hash::hash_object(repo.hash, "blob", &data)
-                        .map_err(|e| crate::Die::Fatal(e.to_string()))?;
+                    let oid = match (&f.file, f.mode == super::collect::GITLINK_MODE) {
+                        // A submodule: the commit checked out there.
+                        (Some(dir), true) => crate::repository::submodule_head(dir, repo.hash)
+                            .unwrap_or_else(|| ObjectId::null(repo.hash)),
+                        _ => rgit_hash::hash_object(repo.hash, "blob", &data)
+                            .map_err(|e| crate::Die::Fatal(e.to_string()))?,
+                    };
                     (Some(Side { mode: f.mode, oid }), Some(data))
                 }
                 None => (None, None),
@@ -443,6 +448,9 @@ fn merge_lost<'a>(
 }
 
 fn read(repo: &Repo, s: Option<Side>) -> Vec<u8> {
+    if let Some(s) = s.filter(|s| s.mode == super::collect::GITLINK_MODE) {
+        return format!("Subproject commit {}\n", s.oid.to_hex()).into_bytes();
+    }
     s.and_then(|s| repo.odb().read(&s.oid).ok().flatten())
         .map(|o| o.data)
         .unwrap_or_default()

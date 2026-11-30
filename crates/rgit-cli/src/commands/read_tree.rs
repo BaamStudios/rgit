@@ -534,7 +534,7 @@ fn check_out_new(
 
 /// `GIT_TEST_CHECK_CACHE_TREE`: verify the cache tree before writing the
 /// index (git's test suite turns it on).
-fn check_cache_tree() -> bool {
+pub(crate) fn check_cache_tree() -> bool {
     std::env::var("GIT_TEST_CHECK_CACHE_TREE")
         .ok()
         .and_then(|v| rgit_config::value::parse_bool(Some(v.as_bytes())))
