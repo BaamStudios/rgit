@@ -1275,7 +1275,7 @@ for p in .git/objects/pack/*.idx; do
   ids=$("$G" show-index <$p | cut -d' ' -f2)
   case "$ids" in *$commit*) echo commit-pack-has-blob=$(echo "$ids" | grep -c $blob || true);; esac
   case "$ids" in *$blob*) echo blob-pack-only-blobs=$(echo "$ids" | while read o; do "$G" cat-file -t $o; done | sort -u | tr '\n' ' ');; esac
-done
+done | sort  # pack names (content hashes) decide the glob order
 "$G" fsck --no-dangling 2>&1
 "$G" init -q --bare ../filtered.git
 "$R" -c repack.writeBitmaps=false repack -a -d -q --filter=blob:none --filter-to=../filtered.git/objects/pack/pack
@@ -1288,7 +1288,7 @@ echo "$(cd ../filtered.git/objects && pwd)" >.git/objects/info/alternates
     );
     assert_eq!(
         out,
-        "2\ncommit-pack-has-blob=0\nblob-pack-only-blobs=blob\n1\n1\nblob-gone\na 3\n"
+        "2\nblob-pack-only-blobs=blob\ncommit-pack-has-blob=0\n1\n1\nblob-gone\na 3\n"
     );
 }
 
