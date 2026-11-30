@@ -211,3 +211,6 @@ pub const LOCAL_CHANGES_HEADER: &str = "The following paths have local changes:"
 pub fn autostash_switching(target: &str) -> String {
     format!("autostash while switching to '{target}'")
 }
+
+/// `checkout` without arguments on an unborn branch.
+pub const BRANCH_YET_TO_BE_BORN: &str = "You are on a branch yet to be born";

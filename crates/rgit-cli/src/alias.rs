@@ -366,11 +366,19 @@ fn self_program(ctx: &Context) -> (std::path::PathBuf, Option<&'static str>) {
 /// does: the child gets the global options through the environment and
 /// traces its own command; this process exits with the child's code.
 pub fn run_git(ctx: &Context, argv: &[String]) -> crate::CmdResult {
+    let mut shown = vec!["git".to_owned()];
+    shown.extend(argv.iter().cloned());
+    rgit_trace::trace_exec(&shown);
+    run_git_child(ctx, argv, "git_alias")
+}
+
+/// Run the built-in `argv` as a child `git` (traced as `run_command`, of
+/// the trace2 child class `class`) and return its exit code.
+pub fn run_git_child(ctx: &Context, argv: &[String], class: &'static str) -> crate::CmdResult {
     use std::process::Command;
 
     let mut shown = vec!["git".to_owned()];
     shown.extend(argv.iter().cloned());
-    rgit_trace::trace_exec(&shown);
     rgit_trace::trace_run_command::<String>(&[], &shown);
     let (program, arg0) = self_program(ctx);
     let mut started = shown.clone();
@@ -393,7 +401,7 @@ pub fn run_git(ctx: &Context, argv: &[String]) -> crate::CmdResult {
         command.env(k, v);
     }
     let info = rgit_trace::trace2::ChildInfo {
-        class: "git_alias",
+        class,
         ..Default::default()
     };
     let status = rgit_trace::trace2::status(&mut command, info, &shown)

@@ -594,7 +594,11 @@ impl State<'_, '_> {
             let Some(p) = args.get(*i) else {
                 return Err(self.die(messages::option_requires_argument("--git-path")));
             };
-            let line = self.format_path(git_path(self.setup, p));
+            let line = match hooks_path(self.config, p) {
+                Some(h) => h,
+                None => git_path(self.setup, p),
+            };
+            let line = self.format_path(line);
             let _ = writeln!(self.out, "{line}");
             return Ok(true);
         }
@@ -1093,6 +1097,18 @@ fn relocated_path(path: &str) -> Option<String> {
             var("GIT_OBJECT_DIRECTORY").map(|d| format!("{d}{rest}"))
         }
     }
+}
+
+/// `--git-path hooks[/...]` with `core.hooksPath` set: the configured
+/// hooks directory, as configured.
+fn hooks_path(config: &rgit_config::ConfigSet, path: &str) -> Option<String> {
+    let rest = path.strip_prefix("hooks")?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    let env = rgit_config::SystemEnv::default();
+    let dir = config.path("core.hookspath", &env).ok()??;
+    Some(format!("{}{rest}", dir.display()))
 }
 
 /// `--git-path <path>`: `path` in the git directory or, for shared files,

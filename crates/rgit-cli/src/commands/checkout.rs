@@ -411,7 +411,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         if paths.is_empty() {
             modes.switching(true)?;
-            return stay(&repo, force, quiet);
+            return stay_unnamed(&repo, force, quiet);
         }
         return modes.paths(&repo, &objects, None, &paths, false);
     }
@@ -422,7 +422,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return switch_to(&repo, &revs, &objects, "HEAD", true, force, quiet, true);
         }
         modes.switching(true)?;
-        return stay(&repo, force, quiet);
+        return stay_unnamed(&repo, force, quiet);
     };
     if detach.get() {
         if before.len() > 1 {
@@ -591,6 +591,16 @@ fn switch_named(
             refuse_in_progress: false,
         },
     )
+}
+
+/// `checkout` without any branch argument: `stay`, refused on an unborn
+/// branch.
+fn stay_unnamed(repo: &Repo, force: bool, quiet: bool) -> CmdResult {
+    let store = refs_support::ref_store(&repo.setup, &repo.config);
+    if store.resolve_oid("HEAD").ok().flatten().is_none() {
+        return Err(Die::Fatal(msg::BRANCH_YET_TO_BE_BORN.to_owned()));
+    }
+    stay(repo, force, quiet)
 }
 
 /// `checkout` without a branch: re-applies `HEAD` (with `-f` discarding

@@ -1385,6 +1385,14 @@ impl<'c> Am<'c> {
     }
 
     fn show_current_patch(&self, diff: bool) -> CmdResult {
+        // `rebase --apply`: the original commit.
+        if !diff
+            && self.rebasing
+            && let Some(orig) = self.read("original-commit")
+        {
+            let argv = ["show".to_owned(), orig.trim().to_owned(), "--".to_owned()];
+            return crate::alias::run_git_child(self.ctx, &argv, "git");
+        }
         let name = if diff {
             "patch".to_owned()
         } else {

@@ -738,6 +738,9 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
         && o.fork_point != Some(false)
         && !(o.fork_point.is_none() && config_bool(&repo, "rebase.forkpoint") == Some(false));
     if fork && let (Some(name), Some(_)) = (&upstream_name, upstream) {
+        if ref_matches(&repo, name) > 1 {
+            return Err(Die::Fatal(msg::ambiguous_refname(name)));
+        }
         let full = full_ref_name(&repo, name);
         if let Some(fp) = fork_point(&repo, &full, &orig_head)? {
             restrict = Some(fp);
@@ -1511,6 +1514,22 @@ fn validate(
 }
 
 /// The full name of the ref `name` (for its reflog).
+/// How many refs the short name `name` could mean (`refs/<name>`,
+/// `refs/tags/<name>`, `refs/heads/<name>`, ...).
+fn ref_matches(repo: &Repo, name: &str) -> usize {
+    if name.starts_with("refs/") {
+        return 1;
+    }
+    let mut full: Vec<String> = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"]
+        .iter()
+        .map(|p| format!("{p}{name}"))
+        .collect();
+    full.push(format!("refs/remotes/{name}/HEAD"));
+    full.iter()
+        .filter(|f| repo.refs.resolve(f).is_some())
+        .count()
+}
+
 fn full_ref_name(repo: &Repo, name: &str) -> String {
     if name.starts_with("refs/") {
         return name.to_owned();
@@ -3729,9 +3748,15 @@ pub fn continue_rebase(ctx: &mut Context) -> CmdResult {
                 return Ok(code);
             }
         } else if amend.is_some() {
-            // `edit`: the changes amend the stopped commit.
+            // `edit`: the changes amend the stopped commit, with the
+            // message recorded at the stop.
             drop(repo);
-            let args = ["--amend", "-n", "-e"].map(str::to_owned);
+            let mut args = ["--amend", "-n", "-e"].map(str::to_owned).to_vec();
+            let message = dir.join("message");
+            if message.exists() {
+                args.push("-F".to_owned());
+                args.push(message.to_string_lossy().into_owned());
+            }
             let code = rb.commit_child(&args, &continue_env(), false)?;
             if code != 0 {
                 return Ok(code);
@@ -3878,6 +3903,19 @@ pub fn quit(ctx: &mut Context) -> CmdResult {
 }
 
 /// `git rebase --edit-todo`.
+/// `--show-current-patch`: `am --show-current-patch` for the apply back
+/// end, else `show REBASE_HEAD`, run as a child `git`.
+pub fn show_current_patch(ctx: &mut Context) -> CmdResult {
+    let rb = Rebase::load(ctx)?;
+    let argv: &[&str] = if rb.apply {
+        &["am", "--show-current-patch"]
+    } else {
+        &["show", "REBASE_HEAD", "--"]
+    };
+    let argv: Vec<String> = argv.iter().map(|&a| a.to_owned()).collect();
+    crate::alias::run_git_child(rb.ctx, &argv, "git")
+}
+
 pub fn edit_todo(ctx: &mut Context) -> CmdResult {
     let rb = Rebase::load(ctx)?;
     if rb.apply {

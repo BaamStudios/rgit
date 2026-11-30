@@ -199,3 +199,8 @@ pub fn dropping(abbrev: &str, subject: &str) -> String {
 }
 
 pub const EMPTY_MESSAGE: &str = "Aborting commit due to empty commit message.";
+
+/// A hook that rejected the commit of a pick.
+pub fn hook_failed(name: &str) -> String {
+    format!("'{name}' hook failed")
+}

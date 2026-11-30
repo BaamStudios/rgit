@@ -615,12 +615,38 @@ pub(crate) fn comment_string(repo: &Repo, text: &[u8]) -> Result<String, Die> {
         .and_then(|e| e.value.as_ref())
         .map(|v| String::from_utf8_lossy(v).into_owned());
     Ok(match v.as_deref() {
-        Some("auto") => cmsg::auto_comment_char(text)
+        Some("auto") => cmsg::auto_comment_char(&without_conflicts(text))
             .map(|c| (c as char).to_string())
             .ok_or_else(|| fatal(msg::NO_COMMENT_CHAR))?,
         Some(s) if !s.is_empty() => s.to_owned(),
         _ => "#".into(),
     })
+}
+
+/// `text` without the commented-out list of conflicted paths a merge or
+/// a pick leaves in the message (`<c> Conflicts:` and the `<c>\t<path>`
+/// lines below it), which does not count for `core.commentChar=auto`.
+fn without_conflicts(text: &[u8]) -> Vec<u8> {
+    let heading = crate::messages::merge::CONFLICTS.as_bytes();
+    let mut out = Vec::with_capacity(text.len());
+    let mut block: Option<u8> = None;
+    for line in text.split_inclusive(|&b| b == b'\n') {
+        let body = line.strip_suffix(b"\n").unwrap_or(line);
+        if let Some(c) = block {
+            if body.len() > 1 && body[0] == c && body[1] == b'\t' {
+                continue;
+            }
+            block = None;
+        }
+        if let Some((&c, rest)) = body.split_first()
+            && rest.strip_prefix(b" ") == Some(heading)
+        {
+            block = Some(c);
+            continue;
+        }
+        out.extend_from_slice(line);
+    }
+    out
 }
 
 fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
@@ -1936,7 +1962,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             eprintln!("{}", msg::AMEND_EMPTY);
         }
         if cherry_pick_head.is_some() {
-            let skip = if crate::rebase::in_progress(&git_dir) {
+            // A pick of the rebase (REBASE_HEAD names the same commit),
+            // not a cherry-pick run during one.
+            let rebase_pick = pseudo_head("REBASE_HEAD") == cherry_pick_head;
+            let skip = if rebase_pick && crate::rebase::in_progress(&git_dir) {
                 crate::messages::rebase::EMPTY_SKIP
             } else {
                 msg::EMPTY_CHERRY_PICK_SKIP
