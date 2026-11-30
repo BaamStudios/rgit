@@ -39,6 +39,29 @@ pub fn shared_repository(config: &ConfigSet) -> rgit_fs::SharedRepository {
         .unwrap_or_default()
 }
 
+/// How reference files are flushed: the `core.fsyncMethod` when
+/// `core.fsync` includes `reference` (not by default). Bad values are
+/// reported where the object store reads the same settings.
+fn reference_fsync(config: &ConfigSet) -> Option<rgit_fs::FsyncMethod> {
+    let mut ignored = Vec::new();
+    let mut components = rgit_fs::FsyncComponents::PLATFORM_DEFAULT;
+    for entry in config.get_all("core.fsync") {
+        if let Ok(v) = entry.string() {
+            components = rgit_odb::parse_fsync(&String::from_utf8_lossy(v), &mut ignored);
+        }
+    }
+    if !components.contains(rgit_fs::FsyncComponents::REFERENCE) {
+        return None;
+    }
+    let method = config
+        .string("core.fsyncmethod")
+        .ok()
+        .flatten()
+        .and_then(|v| rgit_fs::FsyncMethod::from_name(&String::from_utf8_lossy(v)))
+        .unwrap_or_default();
+    Some(method)
+}
+
 /// The files reference store of the repository, with
 /// `core.logAllRefUpdates` from the configuration.
 pub fn ref_store(setup: &Setup, config: &ConfigSet) -> FilesStore {
@@ -54,6 +77,7 @@ pub fn ref_store(setup: &Setup, config: &ConfigSet) -> FilesStore {
         None if setup.is_bare() => LogAllRefUpdates::False,
         None => LogAllRefUpdates::True,
     };
+    options.fsync = reference_fsync(config);
     if let Ok(Some(ms)) = config.int("core.packedrefstimeout") {
         options.packed_refs_timeout = rgit_fs::Timeout::from_millis(ms);
     }
@@ -405,6 +429,12 @@ impl Revs {
             info: revisions::work_tree_info(setup),
             opts,
         }
+    }
+
+    /// Read commits through the commit-graph when it is enabled (parents,
+    /// dates and generation numbers for walks).
+    pub fn use_commit_graph(&mut self, setup: &Setup) {
+        self.objects.use_commit_graph(&self.config, setup);
     }
 
     /// The object `name` stands for, if any (no messages).

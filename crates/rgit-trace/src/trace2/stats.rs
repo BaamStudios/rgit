@@ -286,8 +286,27 @@ pub fn thread_exit() {
     });
 }
 
-/// The process totals (`timer`, `counter`), written before `atexit`.
+static FSYNC_WRITEOUT: Counter = Counter {
+    category: "fsync",
+    name: "writeout-only",
+    per_thread: false,
+};
+static FSYNC_HARDWARE: Counter = Counter {
+    category: "fsync",
+    name: "hardware-flush",
+    per_thread: false,
+};
+
+/// The process totals (`timer`, `counter`), written before `atexit`; the
+/// file flushes of [`rgit_fs::harden`] count as `fsync` counters.
 pub(super) fn summaries(loc: Location) {
+    let (writeouts, flushes) = rgit_fs::flush_counts();
+    if writeouts > 0 {
+        FSYNC_WRITEOUT.add(writeouts);
+    }
+    if flushes > 0 {
+        FSYNC_HARDWARE.add(flushes);
+    }
     let Some((timers, counters)) = with_state(|s| {
         (
             s.timers

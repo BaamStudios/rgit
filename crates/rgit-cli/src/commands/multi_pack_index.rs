@@ -539,12 +539,38 @@ fn compact(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
             (i + 1, i + 1)
         }
     };
-    let bytes = midx::write::compact_bytes(target.kind, &layers[start..=to])
-        .map_err(map_write_error)?;
+    let with_bitmap = bitmap.get() != 0;
+    let bytes = if with_bitmap {
+        let base_objects: u32 = layers[..start].iter().map(|l| l.len()).sum();
+        midx::write::compact_bytes_bitmapped(target.kind, &layers[start..=to], base_objects)
+    } else {
+        midx::write::compact_bytes(target.kind, &layers[start..=to])
+    }
+    .map_err(map_write_error)?;
     let sum = ObjectId::from_bytes(target.kind, &bytes[bytes.len() - target.kind.byte_len()..])
         .map_err(|e| Die::Fatal(e.to_string()))?;
     let dir = pack_dir.join(midx::CHAIN_DIR);
+    let hashes = if with_bitmap {
+        crate::bitmaps::existing_name_hashes(&pack_dir, target.kind)
+    } else {
+        Default::default()
+    };
     mw::write_file(&midx::layer_path(&pack_dir, &sum), &bytes).map_err(map_write_error)?;
+    if with_bitmap {
+        let base: Vec<ObjectId> = layers[..start].iter().map(|l| l.checksum()).collect();
+        crate::bitmaps::write_for_midx(
+            ctx,
+            &setup,
+            &config,
+            &pack_dir,
+            &hashes,
+            None,
+            Some(crate::bitmaps::ChainLayer {
+                layer: sum,
+                base: &base,
+            }),
+        )?;
+    }
     if chain_file.get() == 0 {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{}", sum.to_hex());
@@ -565,6 +591,9 @@ fn compact(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     for l in &layers[start..=to] {
         if l.checksum() != sum {
             let _ = std::fs::remove_file(l.path());
+            for ext in ["bitmap", "rev"] {
+                let _ = std::fs::remove_file(l.path().with_extension(ext));
+            }
         }
     }
     Ok(0)

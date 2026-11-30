@@ -31,7 +31,8 @@ use rgit_hash::{HashKind, Hasher, ObjectId};
 use rgit_object::{Commit, Tag, TreeIter};
 
 use super::{
-    Bitmap, FLAG_FULL_DAG, FLAG_HASH_CACHE, FLAG_LOOKUP_TABLE, SIGNATURE, name_hash_v1, type_slot,
+    Bitmap, FLAG_FULL_DAG, FLAG_HASH_CACHE, FLAG_LOOKUP_TABLE, FLAG_PSEUDO_MERGES, SIGNATURE,
+    name_hash_v1, pseudo, type_slot,
 };
 use crate::ObjectKind;
 use crate::write::ObjectSource;
@@ -278,6 +279,19 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
         stored: &mut dyn FnMut(&ObjectId) -> Option<std::sync::Arc<Bitmap>>,
         bit_of: &mut dyn FnMut(&ObjectId, ObjectKind) -> Option<usize>,
     ) -> Result<(), BuildError> {
+        self.fill_with(start, bm, stored, bit_of, &mut |_, _| {})
+    }
+
+    /// [`Graph::fill`] that calls `on_commit` with the bit of every commit
+    /// it walks (after setting it); the callback may add bits to `bm`.
+    pub fn fill_with(
+        &mut self,
+        start: &[(ObjectId, ObjectKind)],
+        bm: &mut Bitmap,
+        stored: &mut dyn FnMut(&ObjectId) -> Option<std::sync::Arc<Bitmap>>,
+        bit_of: &mut dyn FnMut(&ObjectId, ObjectKind) -> Option<usize>,
+        on_commit: &mut dyn FnMut(usize, &mut Bitmap),
+    ) -> Result<(), BuildError> {
         let mut stack: Vec<(ObjectId, ObjectKind)> = start.to_vec();
         while let Some((id, kind)) = stack.pop() {
             let bit = bit_of(&id, kind).ok_or(BuildError::Missing(id))?;
@@ -291,6 +305,9 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
                 continue;
             }
             bm.set(bit);
+            if kind == ObjectKind::Commit {
+                on_commit(bit, bm);
+            }
             match &*self.node(&id, kind)? {
                 Node::Commit { tree, parents } => {
                     stack.push((*tree, ObjectKind::Tree));
@@ -426,6 +443,7 @@ pub fn serialize(
     entries: &[Selected],
     entry_pos: &dyn Fn(&ObjectId) -> u32,
     name_hashes: &[u32],
+    pseudo_merges: &[(Bitmap, Bitmap)],
     opts: Options,
 ) -> Vec<u8> {
     let index_pos = objs.index_pos;
@@ -437,6 +455,9 @@ pub fn serialize(
     }
     if opts.lookup_table {
         flags |= FLAG_LOOKUP_TABLE;
+    }
+    if !pseudo_merges.is_empty() {
+        flags |= FLAG_PSEUDO_MERGES;
     }
     let mut out = Vec::new();
     out.extend_from_slice(SIGNATURE);
@@ -484,6 +505,11 @@ pub fn serialize(
                 written.push((start, None));
             }
         }
+    }
+
+    if !pseudo_merges.is_empty() {
+        let at = out.len();
+        out.extend_from_slice(&pseudo::serialize(pseudo_merges, at));
     }
 
     if opts.lookup_table {
@@ -554,6 +580,11 @@ pub struct Written {
     /// Number of maximal commits: the selected ones plus those whose
     /// first-parent children are reached by different selected commits.
     pub maximal: usize,
+    /// Number of pseudo-merge bitmaps written.
+    pub pseudo_merges: usize,
+    /// Number of them with the commits of a pseudo-merge of the bitmap
+    /// being replaced.
+    pub pseudo_reused: usize,
 }
 
 /// Count the maximal commits of `selected`. Walking from the selected
@@ -668,7 +699,8 @@ impl MaskSets {
 
 /// Build a complete `.bitmap` file. `candidates` are the commits that may
 /// be selected, in pack (walk) order; `preferred` tells the preferred
-/// tips.
+/// tips; `pseudo_input` the pseudo-merge groups.
+#[allow(clippy::too_many_arguments)]
 pub fn write_bitmap<S: ObjectSource + ?Sized>(
     source: &S,
     hash: HashKind,
@@ -676,6 +708,7 @@ pub fn write_bitmap<S: ObjectSource + ?Sized>(
     candidates: &[ObjectId],
     preferred: &dyn Fn(&ObjectId) -> bool,
     names: NameHashes,
+    pseudo_input: &pseudo::Input,
     opts: Options,
 ) -> Result<Written, BuildError> {
     let n = objs.objects.len();
@@ -717,12 +750,44 @@ pub fn write_bitmap<S: ObjectSource + ?Sized>(
         }
         NameHashes::Walk => Vec::new(),
     };
+    let selected_set: HashSet<ObjectId> = selected.iter().copied().collect();
+    let groups = pseudo::group_commits(
+        pseudo_input,
+        &|id| bit_of(id).is_some(),
+        &selected_set,
+        &mut |id| graph.commit_date(id).unwrap_or(0),
+    );
+    let stored: HashMap<ObjectId, std::sync::Arc<Bitmap>> =
+        entries.iter().map(|e| (e.id, e.bitmap.clone())).collect();
+    let mut merges = Vec::with_capacity(groups.len());
+    for commits in &groups {
+        let mut cb = Bitmap::new();
+        let mut starts = Vec::with_capacity(commits.len());
+        for c in commits {
+            if let Some(b) = bit_of(c) {
+                cb.set(b);
+            }
+            starts.push((*c, ObjectKind::Commit));
+        }
+        let mut ob = Bitmap::new();
+        graph.fill(
+            &starts,
+            &mut ob,
+            &mut |id| stored.get(id).cloned(),
+            &mut |id, _| bit_of(id),
+        )?;
+        cb.trim();
+        ob.trim();
+        merges.push((cb, ob));
+    }
     let entry_pos = |id: &ObjectId| bit_of(id).map_or(0, |b| objs.index_pos[b]);
-    let bytes = serialize(hash, objs, &entries, &entry_pos, &hashes, opts);
+    let bytes = serialize(hash, objs, &entries, &entry_pos, &hashes, &merges, opts);
     Ok(Written {
         bytes,
         selected: selected.len(),
         maximal,
+        pseudo_merges: merges.len(),
+        pseudo_reused: pseudo::count_reused(&groups, &pseudo_input.previous),
     })
 }
 
@@ -735,6 +800,7 @@ pub fn write_pack_bitmap<S: ObjectSource + ?Sized>(
     source: &S,
     walk_order: Option<&[ObjectId]>,
     preferred: &dyn Fn(&ObjectId) -> bool,
+    pseudo_input: &pseudo::Input,
     opts: Options,
 ) -> Result<Written, BuildError> {
     let idx = pack.index();
@@ -785,6 +851,7 @@ pub fn write_pack_bitmap<S: ObjectSource + ?Sized>(
         &commits,
         preferred,
         NameHashes::Walk,
+        pseudo_input,
         opts,
     )
 }

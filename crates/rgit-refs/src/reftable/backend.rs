@@ -826,7 +826,7 @@ impl Prepared<'_> {
         if options().auto_compact {
             for stack in touched {
                 // A failed compaction leaves a longer but valid stack.
-                let _ = stack.auto_compact(shared);
+                let _ = stack.auto_compact(shared, self.store.options().fsync);
             }
         }
         Ok(())
@@ -937,7 +937,7 @@ impl Logs<'_> {
             .add_table(&data, index, max.max(index))
             .map_err(io_error)?;
         if options().auto_compact {
-            let _ = stack.auto_compact(self.shared);
+            let _ = stack.auto_compact(self.shared, None);
         }
         Ok(())
     }
@@ -1254,7 +1254,7 @@ impl FilesStore {
         let data = writer.finish().map_err(|e| write_error(e.into()))?;
         locked.add_table(&data, first, last).map_err(write_error)?;
         if options().auto_compact {
-            let _ = stack.auto_compact(self.options().shared);
+            let _ = stack.auto_compact(self.options().shared, self.options().fsync);
         }
         Ok(())
     }
@@ -1280,7 +1280,7 @@ impl FilesStore {
                 .fsync(self.options().fsync)
                 .auto_compact()
         } else {
-            stack.compact_all(shared)
+            stack.compact_all(shared, self.options().fsync)
         }
     }
 }
