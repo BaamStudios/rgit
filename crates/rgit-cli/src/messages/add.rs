@@ -49,6 +49,21 @@ pub fn remove(path: &str) -> String {
     format!("remove '{path}'")
 }
 
+pub const HELP_RESOLVED: &str = "add conflict-resolved tracked files";
+/// `--resolved` with paths that still have conflict markers; the paths
+/// follow, one per line after a tab.
+pub const STILL_HAVE_MARKERS: &str = "the following paths still have conflict markers:";
+
+/// `options 'a' and 'b' cannot be used together`, or for three
+/// `options 'a', 'b', and 'c' cannot be used together`.
+pub fn incompatible(opts: &[&str]) -> String {
+    match opts {
+        [a, b] => format!("options '{a}' and '{b}' cannot be used together"),
+        [a, b, c] => format!("options '{a}', '{b}', and '{c}' cannot be used together"),
+        _ => opts.join(" "),
+    }
+}
+
 pub const HELP_INTENT_TO_ADD: &str = "record only the fact that the path will be added later";
 pub const HELP_IGNORE_ERRORS: &str = "just skip files which cannot be added because of errors";
 pub const HELP_IGNORE_MISSING: &str = "check if - even missing - files are ignored in dry run";

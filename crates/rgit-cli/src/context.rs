@@ -181,6 +181,27 @@ impl Context {
         if let Ok(path) = std::env::join_paths(dirs) {
             env.push(("PATH".into(), path));
         }
+        // After a setup moved to the top of the work tree, relative
+        // directories are passed on as absolute ones, as git rewrites them.
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+        ] {
+            let value = env
+                .iter()
+                .rev()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .or_else(|| std::env::var_os(name));
+            if let Some(abs) = value
+                .filter(|v| !v.is_empty())
+                .and_then(|v| crate::repo::as_started(Path::new(&v)))
+            {
+                env.push((name.into(), normalize(&abs).into_os_string()));
+            }
+        }
         env
     }
 }

@@ -46,6 +46,15 @@ pub fn not_uptodate_dir(path: &str) -> String {
     format!("Updating '{path}' would lose untracked files in it")
 }
 
+/// Plumbing: the directory the command was started in would have to go.
+pub fn cwd_removed(path: &str) -> String {
+    format!("Refusing to remove '{path}' since it is the current working directory.")
+}
+
+/// Porcelain: the directory the command was started in would have to go.
+pub const CWD_IN_THE_WAY: (&str, &str) =
+    ("Refusing to remove the current working directory:\n", "");
+
 /// Plumbing: an untracked file stands where a tracked one is written.
 pub fn untracked_overwritten(path: &str) -> String {
     format!("Untracked working tree file '{path}' would be overwritten by merge.")

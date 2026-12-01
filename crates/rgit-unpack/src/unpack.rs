@@ -204,6 +204,8 @@ pub enum Problem {
     UntrackedRemoved,
     /// An active submodule cannot be moved (`--recurse-submodules`).
     SubmoduleUpdate,
+    /// The directory the command was started in would be removed.
+    CwdRemoved,
 }
 
 /// Which porcelain command's wording to use for [`Rejection::porcelain_messages`].
@@ -257,6 +259,7 @@ impl Rejection {
                     Problem::UntrackedOverwritten => msg::untracked_overwritten(&path),
                     Problem::UntrackedRemoved => msg::untracked_removed(&path),
                     Problem::SubmoduleUpdate => msg::submodule_new_head(&path),
+                    Problem::CwdRemoved => msg::cwd_removed(&path),
                 }
             })
             .collect()
@@ -290,6 +293,7 @@ impl Rejection {
                     }
                     (Problem::UntrackedRemoved, Porcelain::Merge) => msg::MERGE_UNTRACKED_REMOVED,
                     (Problem::SubmoduleUpdate, _) => msg::CANNOT_UPDATE_SUBMODULE,
+                    (Problem::CwdRemoved, _) => msg::CWD_IN_THE_WAY,
                 };
                 let mut s = head.to_string();
                 for (p, path) in &self.problems {
@@ -1600,6 +1604,9 @@ impl<'o> Unpacker<'_, 'o, '_> {
 
     /// Nothing untracked may be lost by creating `path`.
     fn verify_absent(&mut self, path: &[u8], gitlink: bool) -> Result<bool, Error> {
+        if let Some(ok) = self.cwd_in_the_way(path) {
+            return Ok(ok);
+        }
         if !self.checks_worktree() || !self.opts.update {
             return Ok(true);
         }
@@ -1655,10 +1662,25 @@ impl<'o> Unpacker<'_, 'o, '_> {
         }
     }
 
+    /// A directory at `path`, which has to make way, is the one the command
+    /// was started in: reported (in every mode, `reset` too) instead of
+    /// removed. `None` when it is not.
+    fn cwd_in_the_way(&mut self, path: &[u8]) -> Option<bool> {
+        if !self.opts.update || self.consumed.contains(path) {
+            return None;
+        }
+        let wt = self.wt?;
+        rgit_fs::cwd::is_startup_dir(&join(wt.root, path))
+            .then(|| self.problem(Problem::CwdRemoved, path))
+    }
+
     /// The old tree's file at `path` goes away and the index has no entry
     /// for it: an untracked file there would be lost, and a directory there
     /// is checked as for a file replacing it.
     fn verify_absent_removed(&mut self, path: &[u8]) -> Result<bool, Error> {
+        if let Some(ok) = self.cwd_in_the_way(path) {
+            return Ok(ok);
+        }
         // Already removed with a directory that a file replaced.
         if !self.checks_worktree() || !self.opts.update || self.consumed.contains(path) {
             return Ok(true);

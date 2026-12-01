@@ -34,12 +34,18 @@ struct Cleaner<'a> {
     quiet: bool,
     force_repos: bool,
     failed: bool,
+    /// The directory being removed is the current directory, shown as
+    /// `./`; the paths in it are shown below that (`./file`).
+    in_dot: bool,
 }
 
 impl Cleaner<'_> {
     fn shown(&self, path: &[u8]) -> String {
         let rel = relative_to(path, &self.prefix);
         let mut out = Vec::new();
+        if self.in_dot && path.len() > self.prefix.len() && path.starts_with(&self.prefix) {
+            out.extend_from_slice(b"./");
+        }
         write_quoted(&mut out, &rel, self.quote_high);
         String::from_utf8_lossy(&out).into_owned()
     }
@@ -85,6 +91,9 @@ impl Cleaner<'_> {
     /// it. Returns whether it is gone; if not, the paths removed inside are
     /// listed. `top` is a directory the walk chose, shown with a slash.
     fn remove_dir(&mut self, dir: &[u8], top: bool) -> bool {
+        if top {
+            self.in_dot = self.prefix.strip_suffix(b"/") == Some(dir);
+        }
         let full = os_path(self.root, dir);
         if !top && !self.force_repos && is_nested_repo(&full) {
             let shown = self.shown(dir);
@@ -121,6 +130,19 @@ impl Cleaner<'_> {
                     all_gone = false;
                 }
             }
+        }
+        // The directory the command was started in stays (emptied); git
+        // says so even with --quiet.
+        if all_gone && rgit_fs::cwd::is_startup_dir(&full) {
+            println!(
+                "{}",
+                if self.dry_run {
+                    msg::WOULD_REFUSE_CWD
+                } else {
+                    msg::REFUSE_CWD
+                }
+            );
+            all_gone = false;
         }
         let gone = all_gone
             && (self.dry_run
@@ -571,6 +593,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         quiet: quiet.get(),
         force_repos: force.get() > 1,
         failed: false,
+        in_dot: false,
     };
     if interactive.get() && !items.is_empty() {
         let icase = repo.config.bool("core.ignorecase").ok().flatten().unwrap_or(false);

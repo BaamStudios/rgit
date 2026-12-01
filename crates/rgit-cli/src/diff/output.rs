@@ -2322,7 +2322,10 @@ impl Output<'_> {
             (Some(_), false) => self.output_handle(),
             _ => None,
         };
-        external::run(prog, &call, cwd.as_deref(), quiet, stdout)
+        // Like every command that set up a repository, the program sees
+        // where in the work tree we were started (`GIT_PREFIX`).
+        let prefix = self.repo.map(|r| external::os(&r.prefix()));
+        external::run(prog, &call, cwd.as_deref(), prefix, quiet, stdout)
     }
 
     /// The `--output` file, created by the first call and appended to

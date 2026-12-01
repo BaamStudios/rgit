@@ -12,6 +12,11 @@ pub fn unmerged(path: &str) -> String {
     format!("{path}: unmerged")
 }
 
+/// A corrupt index has `file` both as an entry and as a directory.
+pub fn both_file_and_dir(file: &str, below: &str) -> String {
+    format!("You have both {file} and {below}")
+}
+
 pub fn invalid_object(mode: u32, oid: &str, path: &str) -> String {
     format!("invalid object {mode:o} {oid} for '{path}'")
 }

@@ -34,6 +34,14 @@ fn is_conflict_marker(text: &[u8], size: usize) -> bool {
     }
 }
 
+/// Whether `data` has a line that is a conflict marker of `size` (as
+/// `add --resolved` checks the work tree file): the line is taken with
+/// its newline, so `=======` without one at the end does not count.
+pub fn has_conflict_markers(data: &[u8], size: usize) -> bool {
+    data.split_inclusive(|&b| b == b'\n')
+        .any(|line| line.len() > size && is_conflict_marker(line, size))
+}
+
 /// Writes the errors of one file's patch (`plain`) to `out`; returns
 /// whether there were any.
 pub fn check_patch(
@@ -116,4 +124,26 @@ pub fn check_patch(
         out.extend_from_slice(msg::ws_check_line(path, n, msg::WS_BLANK_AT_EOF).as_bytes());
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFAULT_MARKER_SIZE, has_conflict_markers};
+
+    #[test]
+    fn conflict_markers_in_a_file() {
+        let found = |s: &str| has_conflict_markers(s.as_bytes(), DEFAULT_MARKER_SIZE);
+        assert!(found("a\n<<<<<<< ours\nb\n"));
+        assert!(found("=======\n"));
+        assert!(found("=======\r\n"));
+        assert!(found("||||||| base\n"));
+        assert!(found(">>>>>>> theirs"));
+        assert!(!found("<<<<<<<\n"));
+        assert!(!found(">>>>>>>\n"));
+        assert!(!found("========\n"));
+        assert!(!found("======="));
+        assert!(!found(" <<<<<<< x\n"));
+        assert!(has_conflict_markers(b"<<< x\n", 3));
+        assert!(!has_conflict_markers(b"<<<<<<< x\n", 3));
+    }
 }
