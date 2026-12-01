@@ -3,20 +3,20 @@
  "reference": "v2.56.1",
  "source": {
   "kind": "ci",
-  "run": 46402337263,
-  "url": "https://github.com/BaamStudios/rgit/actions/runs/46402337263",
-  "commit": "015e4c90ee173bf1e6efff6f4b7066cbae1ca1cf",
-  "date": "2026-11-30T10:41:20Z"
+  "run": 46529913178,
+  "url": "https://github.com/BaamStudios/rgit/actions/runs/46529913178",
+  "commit": "d71620664852883739060afa1162577a0ebcb1b0",
+  "date": "2026-11-30T22:43:37Z"
  },
  "totals": {
   "commands": 161,
   "native": 148,
   "handoff": 10,
   "missing": 3,
-  "full": 125,
+  "full": 144,
   "scripts": 870,
   "valid": 32005,
-  "strict": 31945
+  "strict": 31994
  },
  "no_command": [
   {
@@ -96,7 +96,7 @@
    "family": "t5xxx",
    "description": "the pull and exporting commands",
    "valid": 74,
-   "strict": 73,
+   "strict": 74,
    "scripts": [
     "t5000-tar-tree.sh",
     "t5302-pack-index.sh",
@@ -434,7 +434,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 52,
-   "strict": 48,
+   "strict": 52,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -477,7 +477,7 @@
     "t8007-cat-file-textconv.sh",
     "t8010-cat-file-filters.sh"
    ],
-   "cases_exercising": 1095,
+   "cases_exercising": 1096,
    "scripts_not_imported": []
   },
   {
@@ -550,7 +550,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 1259,
-   "strict": 1258,
+   "strict": 1259,
    "scripts": [
     "t0020-crlf.sh",
     "t0021-conversion.sh",
@@ -640,7 +640,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 253,
-   "strict": 252,
+   "strict": 253,
    "scripts": [
     "t0410-partial-clone.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -704,7 +704,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 583,
-   "strict": 581,
+   "strict": 583,
    "scripts": [
     "t0003-attributes.sh",
     "t0021-conversion.sh",
@@ -835,7 +835,7 @@
     "t7527-builtin-fsmonitor.sh",
     "t7528-signed-commit-ssh.sh"
    ],
-   "cases_exercising": 4346,
+   "cases_exercising": 4347,
    "scripts_not_imported": []
   },
   {
@@ -884,7 +884,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 941,
-   "strict": 940,
+   "strict": 941,
    "scripts": [
     "t0005-signals.sh",
     "t0014-alias.sh",
@@ -934,7 +934,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 16,
-   "strict": 15,
+   "strict": 16,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -1092,7 +1092,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 1851,
-   "strict": 1846,
+   "strict": 1851,
    "scripts": [
     "t0005-signals.sh",
     "t0020-crlf.sh",
@@ -1281,7 +1281,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 90,
-   "strict": 89,
+   "strict": 90,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -1316,7 +1316,7 @@
     "t9305-fast-import-signatures.sh",
     "t9306-fast-import-signed-tags.sh"
    ],
-   "cases_exercising": 514,
+   "cases_exercising": 515,
    "scripts_not_imported": []
   },
   {
@@ -1325,7 +1325,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 924,
-   "strict": 922,
+   "strict": 924,
    "scripts": [
     "t0410-partial-clone.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -1906,7 +1906,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 835,
-   "strict": 833,
+   "strict": 834,
    "scripts": [
     "t0056-git-C.sh",
     "t0100-previous.sh",
@@ -1959,7 +1959,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 1130,
-   "strict": 1129,
+   "strict": 1130,
    "scripts": [
     "t0000-basic.sh",
     "t0008-ignores.sh",
@@ -1996,7 +1996,7 @@
     "t6137-pathspec-wildcards-literal.sh",
     "t6404-recursive-merge.sh"
    ],
-   "cases_exercising": 1836,
+   "cases_exercising": 1837,
    "scripts_not_imported": [
     "t3008-ls-files-lazy-init-name-hash.sh"
    ]
@@ -2167,7 +2167,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 38,
-   "strict": 35,
+   "strict": 38,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -2298,7 +2298,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 168,
-   "strict": 167,
+   "strict": 168,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -2482,7 +2482,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 88,
-   "strict": 87,
+   "strict": 88,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t0600-reffiles-backend.sh",
@@ -2537,7 +2537,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 37,
-   "strict": 36,
+   "strict": 37,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -2701,7 +2701,7 @@
     "t7012-skip-worktree-writing.sh",
     "t7450-bad-git-dotfiles.sh"
    ],
-   "cases_exercising": 570,
+   "cases_exercising": 571,
    "scripts_not_imported": [
     "t1022-read-tree-partial-clone.sh"
    ]
@@ -2712,7 +2712,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 1009,
-   "strict": 1002,
+   "strict": 1009,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t0610-reftable-basics.sh",
@@ -2868,7 +2868,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 235,
-   "strict": 226,
+   "strict": 235,
    "scripts": [
     "t0410-partial-clone.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -3033,7 +3033,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 1441,
-   "strict": 1437,
+   "strict": 1441,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -3074,7 +3074,7 @@
     "t6115-rev-list-du.sh",
     "t6600-test-reach.sh"
    ],
-   "cases_exercising": 1922,
+   "cases_exercising": 1924,
    "scripts_not_imported": [
     "t6008-rev-list-submodule.sh",
     "t6110-rev-list-sparse.sh"
@@ -3121,7 +3121,7 @@
     "t6600-test-reach.sh",
     "t7505-prepare-commit-msg-hook.sh"
    ],
-   "cases_exercising": 4753,
+   "cases_exercising": 4754,
    "scripts_not_imported": []
   },
   {
@@ -3312,7 +3312,7 @@
     "t5332-multi-pack-reuse.sh",
     "t6114-keep-packs.sh"
    ],
-   "cases_exercising": 99,
+   "cases_exercising": 102,
    "scripts_not_imported": []
   },
   {
@@ -3453,7 +3453,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 503,
-   "strict": 502,
+   "strict": 503,
    "scripts": [
     "t1517-outside-repo.sh",
     "t2080-parallel-checkout-basics.sh",
@@ -3756,7 +3756,7 @@
    "rgit": "native",
    "issue": null,
    "valid": 433,
-   "strict": 432,
+   "strict": 433,
    "scripts": [
     "t0002-gitfile.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -4337,33 +4337,33 @@
  "previous": {
   "source": {
    "kind": "ci",
-   "run": 45854715200,
-   "url": "https://github.com/BaamStudios/rgit/actions/runs/45854715200",
-   "commit": "cdae865b28257cbca10a116398b75021e81d0488",
-   "date": "2026-11-26T16:00:58Z"
+   "run": 46402337263,
+   "url": "https://github.com/BaamStudios/rgit/actions/runs/46402337263",
+   "commit": "015e4c90ee173bf1e6efff6f4b7066cbae1ca1cf",
+   "date": "2026-11-30T10:41:20Z"
   },
   "totals": {
    "commands": 161,
-   "native": 135,
-   "handoff": 0,
-   "missing": 26,
-   "full": 52,
-   "scripts": 852,
-   "valid": 31230,
-   "strict": 30026
+   "native": 148,
+   "handoff": 10,
+   "missing": 3,
+   "full": 125,
+   "scripts": 870,
+   "valid": 32005,
+   "strict": 31945
   },
   "commands": [
    {
     "name": "add",
     "rgit": "native",
     "valid": 587,
-    "strict": 583
+    "strict": 587
    },
    {
     "name": "am",
     "rgit": "native",
-    "valid": 195,
-    "strict": 195
+    "valid": 196,
+    "strict": 196
    },
    {
     "name": "annotate",
@@ -4379,21 +4379,21 @@
    },
    {
     "name": "archimport",
-    "rgit": "missing",
+    "rgit": "handoff",
     "valid": 0,
     "strict": 0
    },
    {
     "name": "archive",
     "rgit": "native",
-    "valid": 208,
-    "strict": 206
+    "valid": 211,
+    "strict": 211
    },
    {
     "name": "backfill",
-    "rgit": "missing",
+    "rgit": "native",
     "valid": 29,
-    "strict": 6
+    "strict": 29
    },
    {
     "name": "bisect",
@@ -4410,8 +4410,8 @@
    {
     "name": "branch",
     "rgit": "native",
-    "valid": 326,
-    "strict": 304
+    "valid": 336,
+    "strict": 336
    },
    {
     "name": "bugreport",
@@ -4428,8 +4428,8 @@
    {
     "name": "cat-file",
     "rgit": "native",
-    "valid": 405,
-    "strict": 349
+    "valid": 406,
+    "strict": 406
    },
    {
     "name": "check-attr",
@@ -4458,8 +4458,8 @@
    {
     "name": "checkout",
     "rgit": "native",
-    "valid": 1257,
-    "strict": 1256
+    "valid": 1259,
+    "strict": 1258
    },
    {
     "name": "checkout-index",
@@ -4470,8 +4470,8 @@
    {
     "name": "cherry",
     "rgit": "native",
-    "valid": 7,
-    "strict": 7
+    "valid": 8,
+    "strict": 8
    },
    {
     "name": "cherry-pick",
@@ -4481,21 +4481,21 @@
    },
    {
     "name": "citool",
-    "rgit": "missing",
+    "rgit": "handoff",
     "valid": 0,
     "strict": 0
    },
    {
     "name": "clean",
     "rgit": "native",
-    "valid": 286,
-    "strict": 286
+    "valid": 313,
+    "strict": 313
    },
    {
     "name": "clone",
     "rgit": "native",
-    "valid": 588,
-    "strict": 531
+    "valid": 583,
+    "strict": 581
    },
    {
     "name": "column",
@@ -4506,8 +4506,8 @@
    {
     "name": "commit",
     "rgit": "native",
-    "valid": 377,
-    "strict": 377
+    "valid": 378,
+    "strict": 378
    },
    {
     "name": "commit-graph",
@@ -4524,8 +4524,8 @@
    {
     "name": "config",
     "rgit": "native",
-    "valid": 945,
-    "strict": 925
+    "valid": 941,
+    "strict": 940
    },
    {
     "name": "count-objects",
@@ -4537,7 +4537,7 @@
     "name": "credential",
     "rgit": "native",
     "valid": 81,
-    "strict": 79
+    "strict": 81
    },
    {
     "name": "credential-cache",
@@ -4553,19 +4553,19 @@
    },
    {
     "name": "cvsexportcommit",
-    "rgit": "missing",
+    "rgit": "handoff",
     "valid": 0,
     "strict": 0
    },
    {
     "name": "cvsimport",
-    "rgit": "missing",
+    "rgit": "handoff",
     "valid": 0,
     "strict": 0
    },
    {
     "name": "cvsserver",
-    "rgit": "missing",
+    "rgit": "handoff",
     "valid": 0,
     "strict": 0
    },
@@ -4578,8 +4578,8 @@
    {
     "name": "describe",
     "rgit": "native",
-    "valid": 133,
-    "strict": 133
+    "valid": 134,
+    "strict": 134
    },
    {
     "name": "diagnose",
@@ -4590,8 +4590,8 @@
    {
     "name": "diff",
     "rgit": "native",
-    "valid": 1845,
-    "strict": 1822
+    "valid": 1851,
+    "strict": 1846
    },
    {
     "name": "diff-files",
@@ -4621,49 +4621,49 @@
     "name": "difftool",
     "rgit": "native",
     "valid": 98,
-    "strict": 96
+    "strict": 98
    },
    {
     "name": "fast-export",
     "rgit": "native",
     "valid": 90,
-    "strict": 87
+    "strict": 89
    },
    {
     "name": "fast-import",
     "rgit": "native",
-    "valid": 383,
-    "strict": 381
+    "valid": 386,
+    "strict": 386
    },
    {
     "name": "fetch",
     "rgit": "native",
-    "valid": 919,
-    "strict": 789
+    "valid": 924,
+    "strict": 922
    },
    {
     "name": "fetch-pack",
     "rgit": "native",
     "valid": 371,
-    "strict": 370
+    "strict": 371
    },
    {
     "name": "filter-branch",
-    "rgit": "missing",
-    "valid": 2,
-    "strict": 2
+    "rgit": "native",
+    "valid": 56,
+    "strict": 56
    },
    {
     "name": "fmt-merge-msg",
     "rgit": "native",
     "valid": 41,
-    "strict": 10
+    "strict": 41
    },
    {
     "name": "for-each-ref",
     "rgit": "native",
-    "valid": 537,
-    "strict": 537
+    "valid": 539,
+    "strict": 539
    },
    {
     "name": "for-each-repo",
@@ -4675,7 +4675,7 @@
     "name": "format-patch",
     "rgit": "native",
     "valid": 279,
-    "strict": 274
+    "strict": 279
    },
    {
     "name": "format-rev",
@@ -4686,14 +4686,14 @@
    {
     "name": "fsck",
     "rgit": "native",
-    "valid": 216,
-    "strict": 212
+    "valid": 218,
+    "strict": 218
    },
    {
     "name": "gc",
     "rgit": "native",
-    "valid": 42,
-    "strict": 41
+    "valid": 51,
+    "strict": 51
    },
    {
     "name": "get-tar-commit-id",
@@ -4705,11 +4705,11 @@
     "name": "grep",
     "rgit": "native",
     "valid": 375,
-    "strict": 320
+    "strict": 375
    },
    {
     "name": "gui",
-    "rgit": "missing",
+    "rgit": "handoff",
     "valid": 0,
     "strict": 0
    },
@@ -4717,13 +4717,13 @@
     "name": "hash-object",
     "rgit": "native",
     "valid": 91,
-    "strict": 89
+    "strict": 91
    },
    {
     "name": "help",
     "rgit": "native",
     "valid": 197,
-    "strict": 187
+    "strict": 197
    },
    {
     "name": "history",
@@ -4741,61 +4741,61 @@
     "name": "http-backend",
     "rgit": "native",
     "valid": 44,
-    "strict": 33
+    "strict": 44
    },
    {
     "name": "http-fetch",
-    "rgit": "missing",
-    "valid": 1,
-    "strict": 0
+    "rgit": "native",
+    "valid": 64,
+    "strict": 64
    },
    {
     "name": "http-push",
-    "rgit": "missing",
-    "valid": 0,
-    "strict": 0
+    "rgit": "native",
+    "valid": 18,
+    "strict": 18
    },
    {
     "name": "imap-send",
-    "rgit": "missing",
+    "rgit": "native",
     "valid": 3,
-    "strict": 1
+    "strict": 3
    },
    {
     "name": "index-pack",
     "rgit": "native",
-    "valid": 46,
-    "strict": 46
+    "valid": 56,
+    "strict": 56
    },
    {
     "name": "init",
     "rgit": "native",
-    "valid": 304,
-    "strict": 298
+    "valid": 303,
+    "strict": 303
    },
    {
     "name": "instaweb",
-    "rgit": "missing",
+    "rgit": "handoff",
     "valid": 4,
-    "strict": 4
+    "strict": 0
    },
    {
     "name": "interpret-trailers",
     "rgit": "native",
     "valid": 103,
-    "strict": 102
+    "strict": 103
    },
    {
     "name": "last-modified",
     "rgit": "native",
     "valid": 31,
-    "strict": 29
+    "strict": 31
    },
    {
     "name": "log",
     "rgit": "native",
     "valid": 835,
-    "strict": 809
+    "strict": 833
    },
    {
     "name": "ls-files",
@@ -4807,7 +4807,7 @@
     "name": "ls-remote",
     "rgit": "native",
     "valid": 142,
-    "strict": 115
+    "strict": 142
    },
    {
     "name": "ls-tree",
@@ -4831,19 +4831,19 @@
     "name": "maintenance",
     "rgit": "native",
     "valid": 83,
-    "strict": 82
+    "strict": 83
    },
    {
     "name": "merge",
     "rgit": "native",
     "valid": 618,
-    "strict": 598
+    "strict": 618
    },
    {
     "name": "merge-base",
     "rgit": "native",
     "valid": 38,
-    "strict": 32
+    "strict": 35
    },
    {
     "name": "merge-file",
@@ -4873,7 +4873,7 @@
     "name": "mergetool",
     "rgit": "native",
     "valid": 34,
-    "strict": 33
+    "strict": 34
    },
    {
     "name": "mktag",
@@ -4884,20 +4884,20 @@
    {
     "name": "mktree",
     "rgit": "native",
-    "valid": 33,
-    "strict": 33
+    "valid": 35,
+    "strict": 35
    },
    {
     "name": "multi-pack-index",
     "rgit": "native",
-    "valid": 167,
-    "strict": 165
+    "valid": 168,
+    "strict": 167
    },
    {
     "name": "mv",
     "rgit": "native",
     "valid": 107,
-    "strict": 105
+    "strict": 107
    },
    {
     "name": "name-rev",
@@ -4913,27 +4913,27 @@
    },
    {
     "name": "p4",
-    "rgit": "missing",
+    "rgit": "handoff",
     "valid": 0,
     "strict": 0
    },
    {
     "name": "pack-objects",
     "rgit": "native",
-    "valid": 229,
-    "strict": 206
+    "valid": 233,
+    "strict": 233
    },
    {
     "name": "pack-redundant",
-    "rgit": "missing",
-    "valid": 6,
-    "strict": 6
+    "rgit": "native",
+    "valid": 24,
+    "strict": 24
    },
    {
     "name": "pack-refs",
     "rgit": "native",
     "valid": 88,
-    "strict": 85
+    "strict": 87
    },
    {
     "name": "patch-id",
@@ -4956,26 +4956,26 @@
    {
     "name": "pull",
     "rgit": "native",
-    "valid": 203,
-    "strict": 197
+    "valid": 204,
+    "strict": 204
    },
    {
     "name": "push",
     "rgit": "native",
-    "valid": 437,
-    "strict": 330
+    "valid": 439,
+    "strict": 439
    },
    {
     "name": "quiltimport",
-    "rgit": "missing",
+    "rgit": "handoff",
     "valid": 4,
-    "strict": 3
+    "strict": 0
    },
    {
     "name": "range-diff",
     "rgit": "native",
     "valid": 51,
-    "strict": 45
+    "strict": 51
    },
    {
     "name": "read-tree",
@@ -4986,8 +4986,8 @@
    {
     "name": "rebase",
     "rgit": "native",
-    "valid": 1008,
-    "strict": 1001
+    "valid": 1009,
+    "strict": 1002
    },
    {
     "name": "receive-pack",
@@ -4999,25 +4999,25 @@
     "name": "reflog",
     "rgit": "native",
     "valid": 134,
-    "strict": 133
+    "strict": 134
    },
    {
     "name": "refs",
     "rgit": "native",
-    "valid": 632,
-    "strict": 617
+    "valid": 633,
+    "strict": 633
    },
    {
     "name": "remote",
     "rgit": "native",
-    "valid": 178,
-    "strict": 169
+    "valid": 179,
+    "strict": 179
    },
    {
     "name": "repack",
     "rgit": "native",
-    "valid": 182,
-    "strict": 142
+    "valid": 235,
+    "strict": 226
    },
    {
     "name": "replace",
@@ -5035,77 +5035,77 @@
     "name": "repo",
     "rgit": "native",
     "valid": 56,
-    "strict": 55
+    "strict": 56
    },
    {
     "name": "request-pull",
-    "rgit": "missing",
-    "valid": 4,
-    "strict": 4
+    "rgit": "native",
+    "valid": 14,
+    "strict": 14
    },
    {
     "name": "rerere",
     "rgit": "native",
     "valid": 43,
-    "strict": 42
+    "strict": 43
    },
    {
     "name": "reset",
     "rgit": "native",
     "valid": 106,
-    "strict": 104
+    "strict": 106
    },
    {
     "name": "restore",
     "rgit": "native",
-    "valid": 49,
-    "strict": 47
+    "valid": 50,
+    "strict": 50
    },
    {
     "name": "rev-list",
     "rgit": "native",
-    "valid": 1430,
-    "strict": 1357
+    "valid": 1441,
+    "strict": 1437
    },
    {
     "name": "rev-parse",
     "rgit": "native",
     "valid": 634,
-    "strict": 612
+    "strict": 634
    },
    {
     "name": "revert",
     "rgit": "native",
     "valid": 40,
-    "strict": 38
+    "strict": 40
    },
    {
     "name": "rm",
     "rgit": "native",
     "valid": 126,
-    "strict": 124
+    "strict": 126
    },
    {
     "name": "send-email",
-    "rgit": "missing",
-    "valid": 0,
-    "strict": 0
+    "rgit": "native",
+    "valid": 215,
+    "strict": 215
    },
    {
     "name": "send-pack",
     "rgit": "native",
     "valid": 34,
-    "strict": 32
+    "strict": 34
    },
    {
     "name": "sh-i18n",
-    "rgit": "missing",
+    "rgit": "native",
     "valid": 0,
     "strict": 0
    },
    {
     "name": "sh-setup",
-    "rgit": "missing",
+    "rgit": "native",
     "valid": 0,
     "strict": 0
    },
@@ -5119,7 +5119,7 @@
     "name": "shortlog",
     "rgit": "native",
     "valid": 58,
-    "strict": 56
+    "strict": 58
    },
    {
     "name": "show",
@@ -5129,31 +5129,31 @@
    },
    {
     "name": "show-branch",
-    "rgit": "missing",
-    "valid": 3,
-    "strict": 1
+    "rgit": "native",
+    "valid": 30,
+    "strict": 30
    },
    {
     "name": "show-index",
     "rgit": "native",
-    "valid": 43,
-    "strict": 40
+    "valid": 46,
+    "strict": 46
    },
    {
     "name": "show-ref",
     "rgit": "native",
-    "valid": 165,
-    "strict": 92
+    "valid": 181,
+    "strict": 181
    },
    {
     "name": "sparse-checkout",
     "rgit": "native",
     "valid": 200,
-    "strict": 198
+    "strict": 200
    },
    {
     "name": "stage",
-    "rgit": "missing",
+    "rgit": "native",
     "valid": 1,
     "strict": 1
    },
@@ -5161,29 +5161,29 @@
     "name": "stash",
     "rgit": "native",
     "valid": 220,
-    "strict": 218
+    "strict": 220
    },
    {
     "name": "status",
     "rgit": "native",
-    "valid": 399,
-    "strict": 397
+    "valid": 432,
+    "strict": 432
    },
    {
     "name": "stripspace",
     "rgit": "native",
     "valid": 34,
-    "strict": 32
+    "strict": 34
    },
    {
     "name": "submodule",
     "rgit": "native",
-    "valid": 494,
-    "strict": 473
+    "valid": 503,
+    "strict": 502
    },
    {
     "name": "svn",
-    "rgit": "missing",
+    "rgit": "handoff",
     "valid": 0,
     "strict": 0
    },
@@ -5191,91 +5191,91 @@
     "name": "switch",
     "rgit": "native",
     "valid": 25,
-    "strict": 23
+    "strict": 25
    },
    {
     "name": "symbolic-ref",
     "rgit": "native",
     "valid": 152,
-    "strict": 148
+    "strict": 152
    },
    {
     "name": "tag",
     "rgit": "native",
-    "valid": 278,
-    "strict": 276
+    "valid": 279,
+    "strict": 279
    },
    {
     "name": "unpack-file",
     "rgit": "native",
     "valid": 3,
-    "strict": 1
+    "strict": 3
    },
    {
     "name": "unpack-objects",
     "rgit": "native",
     "valid": 16,
-    "strict": 13
+    "strict": 16
    },
    {
     "name": "update-index",
     "rgit": "native",
-    "valid": 116,
-    "strict": 114
+    "valid": 118,
+    "strict": 118
    },
    {
     "name": "update-ref",
     "rgit": "native",
-    "valid": 424,
-    "strict": 394
+    "valid": 433,
+    "strict": 432
    },
    {
     "name": "update-server-info",
     "rgit": "native",
     "valid": 23,
-    "strict": 21
+    "strict": 23
    },
    {
     "name": "upload-archive",
     "rgit": "native",
     "valid": 3,
-    "strict": 1
+    "strict": 3
    },
    {
     "name": "upload-pack",
     "rgit": "native",
     "valid": 80,
-    "strict": 67
+    "strict": 80
    },
    {
     "name": "url-parse",
     "rgit": "native",
     "valid": 56,
-    "strict": 53
+    "strict": 56
    },
    {
     "name": "var",
     "rgit": "native",
     "valid": 90,
-    "strict": 87
+    "strict": 90
    },
    {
     "name": "verify-commit",
     "rgit": "native",
     "valid": 33,
-    "strict": 30
+    "strict": 33
    },
    {
     "name": "verify-pack",
     "rgit": "native",
-    "valid": 32,
-    "strict": 27
+    "valid": 33,
+    "strict": 33
    },
    {
     "name": "verify-tag",
     "rgit": "native",
     "valid": 33,
-    "strict": 30
+    "strict": 33
    },
    {
     "name": "version",
@@ -5285,21 +5285,21 @@
    },
    {
     "name": "whatchanged",
-    "rgit": "missing",
+    "rgit": "native",
     "valid": 1,
-    "strict": 0
+    "strict": 1
    },
    {
     "name": "worktree",
     "rgit": "native",
     "valid": 402,
-    "strict": 396
+    "strict": 402
    },
    {
     "name": "write-tree",
     "rgit": "native",
     "valid": 32,
-    "strict": 29
+    "strict": 32
    },
    {
     "name": "gitk",
@@ -5316,8 +5316,14 @@
    {
     "name": "scalar",
     "rgit": "missing",
-    "valid": 0,
-    "strict": 0
+    "valid": 35,
+    "strict": 35
+   },
+   {
+    "name": "checkout--worker",
+    "rgit": "native",
+    "valid": 3,
+    "strict": 3
    },
    {
     "name": "credential-cache--daemon",
@@ -5330,6 +5336,18 @@
     "rgit": "native",
     "valid": 0,
     "strict": 0
+   },
+   {
+    "name": "fsck-objects",
+    "rgit": "native",
+    "valid": 1,
+    "strict": 1
+   },
+   {
+    "name": "fsmonitor--daemon",
+    "rgit": "native",
+    "valid": 32,
+    "strict": 32
    },
    {
     "name": "init-db",
@@ -5353,7 +5371,19 @@
     "name": "merge-recursive",
     "rgit": "native",
     "valid": 77,
-    "strict": 76
+    "strict": 77
+   },
+   {
+    "name": "merge-recursive-ours",
+    "rgit": "native",
+    "valid": 3,
+    "strict": 3
+   },
+   {
+    "name": "merge-recursive-theirs",
+    "rgit": "native",
+    "valid": 3,
+    "strict": 3
    },
    {
     "name": "merge-resolve",
@@ -5368,6 +5398,12 @@
     "strict": 15
    },
    {
+    "name": "pickaxe",
+    "rgit": "native",
+    "valid": 1,
+    "strict": 1
+   },
+   {
     "name": "remote-ext",
     "rgit": "native",
     "valid": 3,
@@ -5380,10 +5416,28 @@
     "strict": 3
    },
    {
+    "name": "remote-http",
+    "rgit": "native",
+    "valid": 8,
+    "strict": 8
+   },
+   {
+    "name": "remote-https",
+    "rgit": "native",
+    "valid": 0,
+    "strict": 0
+   },
+   {
     "name": "submodule--helper",
     "rgit": "native",
     "valid": 3,
-    "strict": 1
+    "strict": 3
+   },
+   {
+    "name": "subtree",
+    "rgit": "native",
+    "valid": 73,
+    "strict": 73
    },
    {
     "name": "upload-archive--writer",
