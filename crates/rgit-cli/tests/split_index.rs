@@ -107,3 +107,23 @@ fn split_config() {
         ],
     );
 }
+
+/// A `core.splitIndex` that disagrees with the form of the index makes
+/// commands that write the index only when it changed (status, a refresh)
+/// write it in the configured form, even when nothing else changed.
+#[test]
+fn split_config_alone_writes() {
+    let Some(mut fx) = fixture() else { return };
+    for (setting, args) in [
+        ("true", &["status", "--porcelain"][..]),
+        ("true", &["status", "--porcelain"][..]),
+        ("false", &["status", "--porcelain"][..]),
+        ("true", &["update-index", "-q", "--refresh"][..]),
+        ("false", &["update-index", "-q", "--refresh"][..]),
+    ] {
+        let config = format!("core.splitIndex={setting}");
+        let mut argv = vec!["-c", &config];
+        argv.extend(args.iter().copied());
+        step(&mut fx, &argv);
+    }
+}
