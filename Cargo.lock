@@ -775,6 +775,7 @@ dependencies = [
  "flate2",
  "rgit-bstr",
  "rgit-bundle",
+ "rgit-commitgraph",
  "rgit-config",
  "rgit-fs",
  "rgit-hash",

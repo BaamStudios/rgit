@@ -155,7 +155,7 @@ pub fn deinit(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let _ = std::fs::create_dir_all(&dir);
         }
         // The git directory no longer has a work tree.
-        let git_dir = sup.module_git_dir(&name);
+        let git_dir = sup.module_git_dir(&name)?;
         if git_dir.join("config").exists() {
             common::set_in_file(&git_dir.join("config"), "core.worktree", None)?;
         } else {
@@ -373,7 +373,7 @@ pub fn absorbgitdirs(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// `modules/<name>` unless it is there already.
 fn absorb_one(sup: &Super, name: &str, path: &str, display: &str, deinit: bool) -> Result<(), Die> {
     let dir = sup.work_tree.join(path);
-    let target = sup.module_git_dir(name);
+    let target = sup.module_git_dir(name)?;
     let Some(current) = common::sub_git_dir(&dir) else {
         return Ok(());
     };

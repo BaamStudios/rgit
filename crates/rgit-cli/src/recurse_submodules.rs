@@ -177,13 +177,17 @@ impl<'r> Updater<'r> {
 
     /// `$GIT_COMMON_DIR/modules/<name>` of the submodule at `path`.
     fn modules_dir(&self, path: &[u8]) -> PathBuf {
-        rgit_submodule::gitdir::modules_dir(&self.repo.setup.absolute_git_dir(), &self.name(path))
+        crate::submodules::module_dir(self.repo, &self.name(path))
     }
 
     /// git does not use a submodule git directory that lies within the git
     /// directory of another submodule (the name `a/b` next to a submodule
     /// `a`): it reports both and ends.
     fn refuse_nested_git_dir(&self, path: &[u8]) {
+        // With configured git directories the names cannot nest.
+        if self.repo.setup.format.submodule_path_config {
+            return;
+        }
         let name = self.name(path);
         let git_dir = self.repo.setup.absolute_git_dir();
         let shown = |dir: &Path| {

@@ -64,3 +64,59 @@ pub fn is_populated(worktree: &Path) -> bool {
 pub fn is_absorbed(worktree: &Path) -> bool {
     std::fs::symlink_metadata(worktree.join(".git")).is_ok_and(|m| m.is_file())
 }
+
+/// `submodule.<name>.gitdir` (`extensions.submodulePathConfig`): a
+/// relative value is taken from `top`, the superproject's work tree.
+pub fn resolve_configured(top: &Path, value: &[u8]) -> PathBuf {
+    let p = bytes_to_path(value);
+    if rgit_fs::path::is_absolute(&p) {
+        p
+    } else {
+        top.join(p)
+    }
+}
+
+/// The names below `modules/` tried, in order, for the git directory of a
+/// new submodule `name` with `extensions.submodulePathConfig`: the name
+/// itself (unless it has a `/`), the name with everything but letters,
+/// digits and `-._~` written as `%xx`, that with upper case letters
+/// encoded too, then those two with a digit appended. The last resort, the
+/// name's object id, is not included.
+pub fn candidates(name: &[u8]) -> Vec<Vec<u8>> {
+    let encode = |upper: bool| -> Vec<u8> {
+        let mut out = Vec::with_capacity(name.len());
+        for &b in name {
+            let keep = b.is_ascii_lowercase()
+                || b.is_ascii_digit()
+                || matches!(b, b'-' | b'.' | b'_' | b'~')
+                || (!upper && b.is_ascii_uppercase());
+            if keep {
+                out.push(b);
+            } else {
+                out.extend_from_slice(format!("%{b:02x}").as_bytes());
+            }
+        }
+        out
+    };
+    let url = encode(false);
+    let upper = encode(true);
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut push = |c: Vec<u8>| {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    };
+    if !name.contains(&b'/') {
+        push(name.to_vec());
+    }
+    push(url.clone());
+    push(upper.clone());
+    for base in [&url, &upper] {
+        for d in b'0'..=b'9' {
+            let mut c = base.clone();
+            c.push(d);
+            push(c);
+        }
+    }
+    out
+}

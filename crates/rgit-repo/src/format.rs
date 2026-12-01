@@ -90,6 +90,20 @@ impl RepositoryFormat {
         Ok(f)
     }
 
+    /// Whether the extension `ext` (lower case, without `extensions.`) is
+    /// known and needs repository format version 1.
+    pub fn needs_v1(ext: &str) -> bool {
+        matches!(
+            ext,
+            "noop-v1"
+                | "objectformat"
+                | "compatobjectformat"
+                | "refstorage"
+                | "relativeworktrees"
+                | "submodulepathconfig"
+        )
+    }
+
     fn apply(&mut self, e: &Entry) -> Result<(), Error> {
         let name = e.name.to_str_lossy();
         match name.as_ref() {

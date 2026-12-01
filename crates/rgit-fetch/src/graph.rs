@@ -259,3 +259,35 @@ pub fn reaches_any(
     }
     false
 }
+
+/// git refuses to negotiate with a local tip that the commit-graph lists
+/// but the object database lacks (a corrupt repository), instead of
+/// fetching it lazily from a promisor remote.
+pub fn refuse_graph_only_tips(repo: &crate::LocalRepo, tips: &[ObjectId]) -> crate::Result<()> {
+    let missing: Vec<&ObjectId> = tips.iter().filter(|id| !repo.has_object(id)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if !repo
+        .config
+        .bool("core.commitgraph")
+        .ok()
+        .flatten()
+        .unwrap_or(true)
+    {
+        return Ok(());
+    }
+    let objects = repo.objects_dir();
+    let mut dirs = vec![objects.clone()];
+    dirs.extend(rgit_odb::resolve_alternates(&objects));
+    let opts = rgit_commitgraph::LoadOptions::new(repo.hash);
+    let Some(graph) = rgit_commitgraph::Graph::load(&dirs, opts, &mut Vec::new()) else {
+        return Ok(());
+    };
+    match missing.into_iter().find(|id| graph.lookup(id).is_some()) {
+        Some(id) => Err(crate::Error::Fatal(crate::messages::commit_only_in_graph(
+            &id.to_hex(),
+        ))),
+        None => Ok(()),
+    }
+}

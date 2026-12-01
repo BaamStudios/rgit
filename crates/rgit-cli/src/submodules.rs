@@ -369,6 +369,25 @@ pub fn set_child_config(value: Option<String>) {
     let _ = CHILD_CONFIG.set(value);
 }
 
+/// The absorbed git directory of submodule `name`: with
+/// `extensions.submodulePathConfig` the configured
+/// `submodule.<name>.gitdir`, else (or when that is not set)
+/// `$GIT_DIR/modules/<name>`.
+pub fn module_dir(repo: &Repo, name: &[u8]) -> std::path::PathBuf {
+    let git_dir = repo.setup.absolute_git_dir();
+    if repo.setup.format.submodule_path_config {
+        let key = [b"submodule.", name, b".gitdir"].concat();
+        if let Some(v) = repo.config.get(&key).and_then(|e| e.value.clone()) {
+            let top = match &repo.setup.work_tree {
+                Some(wt) => repo.setup.cwd.join(wt),
+                None => git_dir.parent().unwrap_or(&git_dir).to_path_buf(),
+            };
+            return rgit_submodule::gitdir::resolve_configured(&top, &v);
+        }
+    }
+    rgit_submodule::gitdir::modules_dir(&git_dir, name)
+}
+
 /// The git directory of the submodule at `path` (relative to the top of
 /// the superproject's work tree): its `.git` in the work tree, else the
 /// absorbed `$GIT_COMMON_DIR/modules/<name>`.
@@ -385,7 +404,7 @@ pub fn sub_git_dir(repo: &Repo, path: &[u8]) -> Option<std::path::PathBuf> {
     let name = gm
         .by_path(path)
         .map_or_else(|| path.to_vec(), |s| s.name.to_vec());
-    let dir = rgit_submodule::gitdir::modules_dir(&repo.setup.absolute_git_dir(), &name);
+    let dir = module_dir(repo, &name);
     dir.join("HEAD").exists().then_some(dir)
 }
 
@@ -774,7 +793,7 @@ pub fn absorb_git_dir(
     name: &[u8],
     shown: Option<&[u8]>,
 ) -> Result<(), Die> {
-    let target = rgit_submodule::gitdir::modules_dir(&repo.setup.absolute_git_dir(), name);
+    let target = module_dir(repo, name);
     move_git_dir(dir, &target, shown)?;
     if let Some(p) = shown {
         if let Some(git_dir) = rgit_submodule::gitdir::git_dir_of(dir) {
