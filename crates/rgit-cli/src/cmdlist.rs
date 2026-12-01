@@ -744,6 +744,65 @@ pub static CATALOG: &[Entry] = &[
 /// for `whatchanged`, which rgit implements).
 pub const DEPRECATED: &[&str] = &["pack-redundant", "whatchanged"];
 
+/// Commands completion offers besides the main porcelain
+/// (`--list-cmds=list-complete`).
+pub const COMPLETE: &[&str] = &[
+    "apply",
+    "blame",
+    "cherry",
+    "config",
+    "difftool",
+    "fsck",
+    "help",
+    "instaweb",
+    "mergetool",
+    "prune",
+    "reflog",
+    "refs",
+    "remote",
+    "repack",
+    "replace",
+    "request-pull",
+    "send-email",
+    "show-branch",
+    "stage",
+    "whatchanged",
+];
+
+/// Built-ins without git's option parser: `--list-cmds=parseopt` leaves
+/// them out, as they do not answer `--git-completion-helper`.
+pub const NO_PARSEOPT: &[&str] = &[
+    "check-ref-format",
+    "credential",
+    "diff",
+    "diff-files",
+    "diff-index",
+    "diff-pairs",
+    "diff-tree",
+    "fast-import",
+    "fetch-pack",
+    "get-tar-commit-id",
+    "index-pack",
+    "mailsplit",
+    "merge-index",
+    "merge-ours",
+    "merge-recursive",
+    "merge-recursive-ours",
+    "merge-recursive-theirs",
+    "merge-subtree",
+    "pack-redundant",
+    "patch-id",
+    "remote-ext",
+    "remote-fd",
+    "rev-list",
+    "rev-parse",
+    "unpack-file",
+    "unpack-objects",
+    "upload-archive",
+    "upload-archive--writer",
+    "var",
+];
+
 /// Commands rgit implements natively that git ships as scripts: they are
 /// not listed by `--list-cmds=builtins` (as with git).
 pub const SCRIPTS: &[&str] = &[
@@ -767,6 +826,14 @@ pub fn lookup(name: &str) -> Option<&'static Entry> {
 /// Is `name` one of the commands `git help` shows as common?
 pub fn is_common(name: &str) -> bool {
     lookup(name).is_some_and(|e| e.group.is_some())
+}
+
+/// All entries of a category, whether rgit implements them or not, sorted
+/// by name (`--list-cmds=list-<category>`).
+pub fn in_category(category: Category) -> impl Iterator<Item = &'static Entry> {
+    let mut v: Vec<&'static Entry> = CATALOG.iter().filter(|e| e.category == category).collect();
+    v.sort_by_key(|e| e.name);
+    v.into_iter()
 }
 
 /// Entries of a category that rgit implements, sorted by name.

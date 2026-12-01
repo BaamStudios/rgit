@@ -54,7 +54,13 @@ enum Empty {
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let args = &argv[1.min(argv.len())..];
-    let mut top = Parser::new(msg::USAGE, vec![]);
+    let mut top = Parser::new(
+        msg::USAGE,
+        ["drop", "fixup", "reword", "split"]
+            .into_iter()
+            .map(Opt::subcommand)
+            .collect(),
+    );
     // `-h` alone works outside a repository; everything else needs one.
     if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help-all") {
         top.parse(&["history".to_owned(), args[0].clone()])?;

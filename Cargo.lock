@@ -984,6 +984,7 @@ dependencies = [
 name = "rgit-pathspec"
 version = "0.1.0"
 dependencies = [
+ "rgit-bstr",
  "rgit-fs",
  "thiserror",
 ]

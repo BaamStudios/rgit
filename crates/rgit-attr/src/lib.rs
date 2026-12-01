@@ -124,8 +124,18 @@ pub struct Attributes<'a> {
     /// System and global file, lowest precedence first.
     outer: Vec<File>,
     info: Option<File>,
-    /// Per-directory files by directory (empty or ending in `/`).
-    per_dir: HashMap<Vec<u8>, Option<File>>,
+    /// Per-directory files by directory (empty or ending in `/`): an
+    /// index into `dir_files`, `None` when the directory has none.
+    per_dir: HashMap<Vec<u8>, Option<usize>>,
+    dir_files: Vec<File>,
+    /// The directories of the path looked up last, outermost first: the
+    /// length of each (`0` for the top) and its file. Consecutive lookups
+    /// share most of them, so a deep tree costs no rescan per path.
+    stack: Vec<(usize, Option<usize>)>,
+    /// The directory part (empty or ending in `/`) `stack` describes.
+    stack_dir: Vec<u8>,
+    /// Trees of the directories [`Source::Tree`] has looked into.
+    tree_dirs: source::TreeDirs,
     source: Source<'a>,
     icase: bool,
     warnings: Vec<String>,
@@ -143,6 +153,10 @@ impl<'a> Attributes<'a> {
             outer: Vec::new(),
             info: None,
             per_dir: HashMap::new(),
+            dir_files: Vec::new(),
+            stack: Vec::new(),
+            stack_dir: Vec::new(),
+            tree_dirs: source::TreeDirs::default(),
             source,
             icase: opts.ignore_case,
             warnings: Vec::new(),
@@ -159,7 +173,8 @@ impl<'a> Attributes<'a> {
                 a.outer.push(f);
             }
         }
-        a.load_dir(b"");
+        let top = a.load_dir(b"");
+        a.stack.push((0, top));
         if let Some((path, shown)) = &opts.info {
             if let Some(data) = source::read_file(path, shown, &mut a.warnings) {
                 a.info = Some(a.parse(&data, shown, Vec::new(), true));
@@ -232,41 +247,67 @@ impl<'a> Attributes<'a> {
         attrs.into_iter().map(|(n, s)| (self.id(&n), s)).collect()
     }
 
-    /// Reads the `.gitattributes` of `dir` (empty or ending in `/`) once.
-    fn load_dir(&mut self, dir: &[u8]) {
-        if self.per_dir.contains_key(dir) {
-            return;
+    /// Reads the `.gitattributes` of `dir` (empty or ending in `/`) once;
+    /// its index in `dir_files`.
+    fn load_dir(&mut self, dir: &[u8]) -> Option<usize> {
+        if let Some(&f) = self.per_dir.get(dir) {
+            return f;
         }
         let mut rel = dir.to_vec();
         rel.extend_from_slice(b".gitattributes");
-        let file = self.source.read(&rel, &mut self.warnings).map(|data| {
-            let shown = String::from_utf8_lossy(&rel).into_owned();
-            self.parse(&data, &shown, dir.to_vec(), dir.is_empty())
-        });
+        let file = self
+            .source
+            .read(&rel, &mut self.tree_dirs, &mut self.warnings)
+            .map(|data| {
+                let shown = String::from_utf8_lossy(&rel).into_owned();
+                let f = self.parse(&data, &shown, dir.to_vec(), dir.is_empty());
+                self.dir_files.push(f);
+                self.dir_files.len() - 1
+            });
         self.per_dir.insert(dir.to_vec(), file);
+        file
+    }
+
+    /// Makes `stack` describe the directories of `path`, keeping those it
+    /// shares with the previous path.
+    fn enter(&mut self, path: &[u8]) {
+        let dir_len = path.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
+        let dir = &path[..dir_len];
+        let common = dir
+            .iter()
+            .zip(&self.stack_dir)
+            .take_while(|(a, b)| a == b)
+            .count();
+        while self.stack.last().is_some_and(|&(end, _)| end > common) {
+            self.stack.pop();
+        }
+        let from = self.stack.last().map_or(0, |&(end, _)| end);
+        for i in from..dir_len {
+            if path[i] == b'/' {
+                let f = self.load_dir(&path[..=i]);
+                self.stack.push((i + 1, f));
+            }
+        }
+        self.stack_dir.clear();
+        self.stack_dir.extend_from_slice(dir);
     }
 
     /// The attributes of `path` (relative to the top of the work tree,
     /// `/`-separated, without trailing `/`). `is_dir`: the path names a
     /// directory (patterns ending in `/` match only then).
     pub fn lookup(&mut self, path: &[u8], is_dir: bool) -> Outcome {
-        let mut dirs = vec![0];
-        for (i, &b) in path.iter().enumerate() {
-            if b == b'/' {
-                self.load_dir(&path[..=i]);
-                dirs.push(i + 1);
-            }
-        }
+        self.enter(path);
         let mut out = Outcome {
             states: vec![None; self.names.len()],
         };
         let mut files: Vec<&File> = Vec::new();
         files.extend(self.info.as_ref());
-        for &end in dirs.iter().rev() {
-            if let Some(Some(f)) = self.per_dir.get(&path[..end]) {
-                files.push(f);
-            }
-        }
+        files.extend(
+            self.stack
+                .iter()
+                .rev()
+                .filter_map(|&(_, f)| f.map(|i| &self.dir_files[i])),
+        );
         files.extend(self.outer.iter().rev());
         for f in files {
             let Some(rel) = path.strip_prefix(f.base.as_slice()) else {

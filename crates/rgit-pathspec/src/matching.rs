@@ -67,7 +67,14 @@ impl Pathspec {
         opts.globals.validate()?;
         let mut items = Vec::new();
         for arg in args {
-            let item = parse_item(arg.as_ref(), opts)?;
+            // Bytes of a command-line argument that are not UTF-8 come
+            // escaped (rgit_bstr); the pathspec is about the raw bytes.
+            let raw = arg.as_ref();
+            let raw = match std::str::from_utf8(raw) {
+                Ok(s) => rgit_bstr::to_bytes(s),
+                Err(_) => std::borrow::Cow::Borrowed(raw),
+            };
+            let item = parse_item(&raw, opts)?;
             check_supported(&item, opts.allowed_magic)?;
             items.push(item);
         }

@@ -4,6 +4,8 @@
 //! `filedeleteall`, and written back as tree objects for each commit.
 //! Directories that become empty disappear.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use rgit_hash::{HashKind, ObjectId};
 use rgit_object::{EntryMode, ObjectKind, Tree as TreeObject, TreeEntry, TreeIter};
 
@@ -11,6 +13,15 @@ use crate::Die;
 
 pub const MODE_TREE: u32 = 0o040000;
 pub const MODE_GITLINK: u32 = 0o160000;
+
+/// `core.ignoreCase`: path components match whatever their case, and an
+/// existing entry keeps its name.
+static IGNORE_CASE: AtomicBool = AtomicBool::new(false);
+
+/// Set from `core.ignoreCase` before the stream is read.
+pub fn set_ignore_case(on: bool) {
+    IGNORE_CASE.store(on, Ordering::Relaxed);
+}
 
 /// Reads tree objects for lazy loading.
 pub trait Loader {
@@ -75,7 +86,13 @@ impl Tree {
     }
 
     fn find(&self, name: &[u8]) -> Option<usize> {
-        self.entries.iter().position(|e| e.name == name)
+        if IGNORE_CASE.load(Ordering::Relaxed) {
+            self.entries
+                .iter()
+                .position(|e| e.name.eq_ignore_ascii_case(name))
+        } else {
+            self.entries.iter().position(|e| e.name == name)
+        }
     }
 
     /// Whether the tree has no entries.
@@ -113,15 +130,19 @@ pub fn set(
     let (first, rest) = path.split_first().expect("non-empty path");
     let pos = root.find(first);
     if rest.is_empty() {
-        let entry = Entry {
-            name: first.to_vec(),
-            mode: value.mode,
-            oid: value.oid,
-            sub: value.sub,
-        };
         match pos {
-            Some(i) => root.entries[i] = entry,
-            None => root.entries.push(entry),
+            Some(i) => {
+                let e = &mut root.entries[i];
+                e.mode = value.mode;
+                e.oid = value.oid;
+                e.sub = value.sub;
+            }
+            None => root.entries.push(Entry {
+                name: first.to_vec(),
+                mode: value.mode,
+                oid: value.oid,
+                sub: value.sub,
+            }),
         }
         return Ok(());
     }
@@ -129,7 +150,7 @@ pub fn set(
         Some(i) if root.entries[i].is_dir() => i,
         Some(i) => {
             root.entries[i] = Entry {
-                name: first.to_vec(),
+                name: std::mem::take(&mut root.entries[i].name),
                 mode: MODE_TREE,
                 oid: ObjectId::null(hash),
                 sub: Some(Box::default()),

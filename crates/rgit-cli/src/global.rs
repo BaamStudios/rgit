@@ -189,51 +189,87 @@ pub fn doc_path(exec_path: &Path, which: &str) -> std::path::PathBuf {
 /// `--list-cmds=<group>[,<group>...]`.
 fn list_cmds(ctx: &Context, groups: &str) -> Result<(), Die> {
     use crate::cmdlist::{self, Category};
+    // `parseopt` stands alone: the built-ins with option parsing (those
+    // that answer `--git-completion-helper`), on one line.
+    if groups.starts_with("parseopt") {
+        if groups != "parseopt" {
+            return Err(Die::Fatal(msg::unsupported_listing(groups)));
+        }
+        let mut out = String::new();
+        for c in builtins().filter(|n| !cmdlist::NO_PARSEOPT.contains(n)) {
+            out.push_str(c);
+            out.push(' ');
+        }
+        print!("{out}");
+        return Ok(());
+    }
     let mut names: Vec<String> = Vec::new();
     let mut early = None;
     for g in groups.split(',').filter(|g| !g.is_empty()) {
         match g {
-            "builtins" | "parseopt" => {
-                names.extend(
-                    commands::COMMANDS
-                        .iter()
-                        .filter(|c| !cmdlist::NOT_BUILTIN.contains(&c.name))
-                        .filter(|c| !cmdlist::SCRIPTS.contains(&c.name))
-                        .map(|c| c.name.to_string()),
-                );
-            }
+            "builtins" => names.extend(builtins().map(str::to_string)),
             "main" => names.extend(cmdlist::main_commands(ctx)),
             "others" => {
                 let main = cmdlist::main_commands(ctx);
                 names.extend(cmdlist::other_commands(ctx, &main));
             }
-            "alias" => {
+            "alias" | "config" => {
                 if early.is_none() {
                     early = Some(crate::alias::EarlyConfig::load(ctx)?);
                 }
-                if let Some(e) = &early {
+                let Some(e) = &early else { continue };
+                if g == "alias" {
                     names.extend(crate::alias::list(&e.config).into_iter().map(|(n, _)| n));
+                    continue;
+                }
+                // `completion.commands` (the last value): commands to add,
+                // or with `-` to leave out.
+                let Some(v) = e
+                    .config
+                    .get("completion.commands")
+                    .and_then(|v| v.value.as_ref())
+                else {
+                    continue;
+                };
+                for word in String::from_utf8_lossy(v).split_whitespace() {
+                    match word.strip_prefix('-') {
+                        Some(drop) => {
+                            if let Some(i) = names.iter().position(|n| n == drop) {
+                                names.swap_remove(i);
+                            }
+                        }
+                        None => names.push(word.to_string()),
+                    }
                 }
             }
             "deprecated" => names.extend(cmdlist::DEPRECATED.iter().map(|s| s.to_string())),
-            // No helpers to leave out; no completion.commands handling yet.
-            "nohelpers" | "config" => {}
-            _ => match g.strip_prefix("list-") {
-                Some(cat) => {
-                    let found = Category::ALL_LISTED
-                        .iter()
-                        .chain([&Category::Guide])
-                        .find(|c| c.list_name() == cat);
-                    if let Some(c) = found {
-                        names.extend(
-                            cmdlist::implemented_in(*c)
-                                .iter()
-                                .map(|e| e.name.to_string()),
-                        );
+            // The helpers (`<command>--<helper>`) are left out of what is
+            // listed so far.
+            "nohelpers" => {
+                let mut i = 0;
+                while i < names.len() {
+                    if names[i].contains("--") {
+                        names.swap_remove(i);
+                    } else {
+                        i += 1;
                     }
                 }
-                None => return Err(Die::Fatal(msg::unsupported_listing(g))),
-            },
+            }
+            _ => {
+                let cat = g.strip_prefix("list-").unwrap_or(g);
+                if cat == "complete" {
+                    names.extend(cmdlist::COMPLETE.iter().map(|s| s.to_string()));
+                    continue;
+                }
+                let found = Category::ALL_LISTED
+                    .iter()
+                    .chain([&Category::Guide])
+                    .find(|c| g.starts_with("list-") && c.list_name() == cat);
+                match found {
+                    Some(c) => names.extend(cmdlist::in_category(*c).map(|e| e.name.to_string())),
+                    None => return Err(Die::Fatal(msg::unsupported_listing(cat))),
+                }
+            }
         }
     }
     let mut out = String::new();
@@ -243,4 +279,13 @@ fn list_cmds(ctx: &Context, groups: &str) -> Result<(), Die> {
     }
     print!("{out}");
     Ok(())
+}
+
+/// The built-in commands (`--list-cmds=builtins`).
+fn builtins() -> impl Iterator<Item = &'static str> {
+    use crate::cmdlist;
+    commands::COMMANDS
+        .iter()
+        .map(|c| c.name)
+        .filter(|n| !cmdlist::NOT_BUILTIN.contains(n) && !cmdlist::SCRIPTS.contains(n))
 }

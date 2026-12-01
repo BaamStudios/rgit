@@ -355,6 +355,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             print!("{out}");
             Ok(0)
         }
+        // Without a subcommand, completion offers the subcommands.
+        Some("--git-completion-helper" | "--git-completion-helper-all") if argv.len() == 2 => {
+            println!("list get set unset rename-section remove-section edit");
+            Ok(0)
+        }
         Some(
             s @ ("list" | "get" | "set" | "unset" | "rename-section" | "remove-section" | "edit"),
         ) => {
