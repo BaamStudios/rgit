@@ -132,7 +132,8 @@ pub(crate) fn is_nested_repo(dir: &Path) -> bool {
     };
     let ov = rgit_repo::layout::LayoutOverrides::default();
     if meta.is_dir() {
-        return rgit_repo::layout::is_git_directory(&dot_git, dir, &ov);
+        return rgit_repo::layout::is_git_directory(&dot_git, dir, &ov)
+            && !crate::repo::is_main_git_dir(&dot_git);
     }
     if !meta.is_file() {
         return false;

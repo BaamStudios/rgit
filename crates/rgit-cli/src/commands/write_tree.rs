@@ -93,6 +93,18 @@ pub fn write_tree_or(
             }
             failed()
         }
+        WriteTreeError::DirectoryFile(pairs) => {
+            for (file, below) in pairs {
+                eprintln!(
+                    "{}",
+                    msg::both_file_and_dir(
+                        &String::from_utf8_lossy(&file),
+                        &String::from_utf8_lossy(&below)
+                    )
+                );
+            }
+            failed()
+        }
         WriteTreeError::MissingObject { mode, id, path } => {
             eprintln!(
                 "error: {}",

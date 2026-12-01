@@ -91,13 +91,14 @@ pub fn os(b: &[u8]) -> std::ffi::OsString {
     }
 }
 
-/// Run `prog` for one pair in `cwd`; returns whether the files differ.
-/// With `quiet` the output is discarded; `stdout` is where it goes
+/// Run `prog` for one pair in `cwd`, with `GIT_PREFIX` set to `prefix`
+/// when given; returns whether the files differ. With `quiet` the output is discarded; `stdout` is where it goes
 /// instead of our standard output.
 pub fn run(
     prog: &Program,
     call: &Call<'_>,
     cwd: Option<&std::path::Path>,
+    prefix: Option<std::ffi::OsString>,
     quiet: bool,
     stdout: Option<std::fs::File>,
 ) -> Result<bool, Die> {
@@ -136,6 +137,9 @@ pub fn run(
     let mut cmd = rgit_ident::editor::shell_command(&prog.cmd, &arg_refs);
     cmd.env("GIT_DIFF_PATH_COUNTER", call.counter.to_string())
         .env("GIT_DIFF_PATH_TOTAL", call.total.to_string());
+    if let Some(p) = prefix {
+        cmd.env("GIT_PREFIX", p);
+    }
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }

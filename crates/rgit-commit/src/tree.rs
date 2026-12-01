@@ -20,6 +20,9 @@ pub struct WriteTreeOptions<'a> {
 pub enum WriteTreeError {
     /// The index has conflict entries; the paths in index order, each once.
     Unmerged(Vec<Vec<u8>>),
+    /// An entry is also the leading directory of other entries (a corrupt
+    /// index); each such entry once, with the first path below it.
+    DirectoryFile(Vec<(Vec<u8>, Vec<u8>)>),
     /// An entry names an object that does not exist.
     MissingObject {
         mode: u32,
@@ -84,6 +87,10 @@ pub fn write_tree_cached(
     if !unmerged.is_empty() {
         return Err(WriteTreeError::Unmerged(unmerged));
     }
+    let conflicts = directory_file_conflicts(index);
+    if !conflicts.is_empty() {
+        return Err(WriteTreeError::DirectoryFile(conflicts));
+    }
     // A null object id is never valid, not even for a gitlink.
     if let Some((path, mode, id)) = items.iter().find(|it| it.2.is_null()) {
         return Err(WriteTreeError::MissingObject {
@@ -123,6 +130,26 @@ pub fn write_tree_cached(
     }
     let (id, root) = build(odb, &items, 0, b"")?;
     Ok((id, (!has_ita).then_some(CacheTree { root })))
+}
+
+/// Entries of `index` whose path is also the leading directory of another
+/// entry, each paired with the first such path. The other paths need not
+/// follow directly: `docs-internal/x` sorts between `docs` and `docs/x`.
+fn directory_file_conflicts(index: &Index) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let entries = index.entries();
+    let mut out = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        let mut dir = e.path().to_vec();
+        dir.push(b'/');
+        let rest = &entries[i + 1..];
+        let at = rest.partition_point(|o| o.path() < dir.as_slice());
+        if let Some(o) = rest.get(at) {
+            if o.path().starts_with(&dir) {
+                out.push((e.path().to_vec(), o.path().to_vec()));
+            }
+        }
+    }
+    out
 }
 
 /// Build the tree for `items` (in index order), whose paths all share the

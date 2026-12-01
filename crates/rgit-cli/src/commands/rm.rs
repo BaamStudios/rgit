@@ -388,6 +388,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let dir = os_path(&root, p);
             if let Some(sub) = gm.by_path(p) {
                 crate::submodules::absorb_git_dir(&repo, &dir, &sub.name, None)?;
+                // Without --force the directory rm was started in is only
+                // emptied, and nothing else changes.
+                if !force && rgit_fs::cwd::is_startup_dir(&dir) {
+                    empty_dir(&dir);
+                    return Err(Die::Fatal(msg::could_not_remove(&lossy(p))));
+                }
                 if !gitmodules_removed {
                     changed |= crate::submodules::remove_section(&repo, &sub.name)?;
                 }
@@ -441,4 +447,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .write_file(&path, &repo.index_lock_options(), &opts)
         .map_err(|e| Die::Fatal(e.to_string()))?;
     Ok(code)
+}
+
+/// Removes everything inside `dir`, keeping `dir`.
+fn empty_dir(dir: &Path) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in read.flatten() {
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }

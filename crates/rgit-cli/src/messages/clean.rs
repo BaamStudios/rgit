@@ -87,6 +87,11 @@ pub fn would_remove(path: &str) -> String {
     format!("Would remove {path}")
 }
 
+/// The directory clean was started in is emptied but kept.
+pub const REFUSE_CWD: &str = "Refusing to remove current working directory";
+/// [`REFUSE_CWD`] with `--dry-run`.
+pub const WOULD_REFUSE_CWD: &str = "Would refuse to remove current working directory";
+
 pub fn skipping_repo(path: &str) -> String {
     format!("Skipping repository {path}")
 }

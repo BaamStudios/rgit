@@ -83,3 +83,8 @@ pub fn problem(kind: Problem, paths: &[String], cached: bool, hints: bool) -> St
 }
 
 pub const HELP_SPARSE: &str = "allow updating entries outside of the sparse-checkout cone";
+
+/// A submodule directory that is the current directory (without `--force`).
+pub fn could_not_remove(path: &str) -> String {
+    format!("could not remove '{path}'")
+}

@@ -4,6 +4,7 @@
 //! does, and moves into the directory the command should run in.
 
 use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use rgit_config::{CommandLine, LoadOptions, Loader, SourceSpec, SystemEnv};
 use rgit_repo::{Error, Setup, SetupOptions, StandardProtectedConfig};
@@ -111,6 +112,45 @@ pub fn ignore_ref_backend_env() {
     IGNORE_REF_BACKEND_ENV.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The directory a setup moved away from and the one it moved into
+/// (`(from, to)`), once a setup changed the current directory.
+static SETUP_MOVE: std::sync::Mutex<Option<(PathBuf, PathBuf)>> = std::sync::Mutex::new(None);
+
+/// The directory the command was started in, when a setup has moved to
+/// `cwd` since: relative `--git-dir`, `--work-tree`, `GIT_DIR` and
+/// friends were given relative to it. git rewrites the variables when
+/// it moves; a later setup (`maintenance run --auto` after `commit`)
+/// or a child process has to see the same repository.
+pub fn moved_from(cwd: &Path) -> Option<PathBuf> {
+    let guard = SETUP_MOVE.lock().ok()?;
+    let (from, to) = guard.as_ref()?;
+    (to == cwd).then(|| from.clone())
+}
+
+/// `path` made absolute against the directory the command started in when
+/// it is relative and a setup has moved the current directory since.
+pub fn as_started(path: &Path) -> Option<PathBuf> {
+    if path.is_absolute() {
+        return None;
+    }
+    let cwd = rgit_fs::path::current_dir().ok()?;
+    moved_from(&cwd).map(|from| from.join(path))
+}
+
+/// The real path of the git directory of the first repository set up
+/// (the one the command runs in).
+static MAIN_GIT_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Whether `dot_git` (a `.git` in the work tree) is the git directory of
+/// the repository the command runs in: with `core.worktree` pointing above
+/// the repository, its directory is part of the work tree but no nested
+/// repository.
+pub fn is_main_git_dir(dot_git: &Path) -> bool {
+    MAIN_GIT_DIR
+        .get()
+        .is_some_and(|main| std::fs::canonicalize(dot_git).is_ok_and(|real| &real == main))
+}
+
 fn setup_inner(
     ctx: &Context,
     support: rgit_repo::format::Support,
@@ -132,6 +172,22 @@ fn setup_inner(
     }
     if ctx.bare {
         opts.implicit_work_tree = false;
+    }
+    let started = moved_from(&opts.cwd);
+    if let Some(from) = &started {
+        for p in [
+            &mut opts.git_dir,
+            &mut opts.work_tree,
+            &mut opts.common_dir,
+            &mut opts.object_dir,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if p.is_relative() {
+                *p = from.join(&*p);
+            }
+        }
     }
     let mut protected = StandardProtectedConfig::new(&env, command_line(ctx));
     let setup = if required {
@@ -171,6 +227,14 @@ fn setup_inner(
                 &crate::global::strerror(&e),
             ))
         })?;
+        if let (Ok(mut guard), Ok(to)) = (SETUP_MOVE.lock(), rgit_fs::path::current_dir()) {
+            *guard = Some((started.unwrap_or_else(|| opts.cwd.clone()), to));
+        }
+    }
+    if MAIN_GIT_DIR.get().is_none() {
+        if let Ok(real) = std::fs::canonicalize(setup.absolute_git_dir()) {
+            let _ = MAIN_GIT_DIR.set(real);
+        }
     }
     if trace {
         setup.trace();
