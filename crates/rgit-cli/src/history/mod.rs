@@ -4061,6 +4061,10 @@ fn list_objects(
         repo,
         missing: tracker.clone(),
     });
+    lister.set_depth_limit(
+        crate::repo_objects::max_tree_depth(repo.config)?,
+        Box::new(|| Die::Fatal(crate::messages::objects::TREE_DEPTH_EXCEEDED.to_string())),
+    );
     if let Some(f) = filter {
         lister.set_object_filter(f);
         lister.set_skip_hook(Box::new(|path| {

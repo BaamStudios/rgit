@@ -171,7 +171,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let root_shown = lossy(root.as_os_str().as_encoded_bytes());
     let normalize = |arg: &String| -> Result<Vec<u8>, Die> {
-        repo.prefix_path(arg.as_bytes())
+        repo.prefix_path(&crate::argv::bytes(arg))
             .map_err(|()| Die::Fatal(msg::outside_repository(arg, &root_shown)))
     };
     let (dest_arg, src_args) = args.split_last().expect("two arguments");

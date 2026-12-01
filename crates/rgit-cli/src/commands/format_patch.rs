@@ -689,6 +689,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let _ = std::io::stdout().write_all(msg::USAGE.as_bytes());
         return Ok(0);
     }
+    if argv.len() == 2
+        && matches!(
+            argv[1].as_str(),
+            "--git-completion-helper" | "--git-completion-helper-all"
+        )
+    {
+        println!("{}", msg::COMPLETION_OPTIONS);
+        return Ok(0);
+    }
     let mut o = Options::parse(&argv[1..])?;
     let mut repo = Repo::open(ctx, Mode::Required)?;
     let s = settings(&repo, &o)?;

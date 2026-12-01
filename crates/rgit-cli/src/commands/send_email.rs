@@ -235,6 +235,15 @@ fn ask(prompt: &str, valid: impl Fn(&str) -> bool, default: Option<&str>) -> Opt
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
+    // Completion: its own options and those of `format-patch`.
+    if argv.len() == 2 && argv[1] == "--git-completion-helper" {
+        println!(
+            "{} {}",
+            msg::COMPLETION_OPTIONS,
+            crate::messages::format_patch::COMPLETION_OPTIONS
+        );
+        return Ok(0);
+    }
     let args = Args::parse(&argv[1..])?;
     if args.help {
         print!("{}", msg::USAGE);

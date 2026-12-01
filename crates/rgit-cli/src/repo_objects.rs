@@ -213,7 +213,21 @@ pub fn env_bool(name: &str, default: bool) -> bool {
     }
 }
 
+/// `core.maxTreeDepth`: how deep below the tree it starts from a
+/// recursive tree walk may go (2048 by default).
+pub fn max_tree_depth(config: &ConfigSet) -> Result<i64, Die> {
+    Ok(config
+        .int("core.maxtreedepth")
+        .map_err(|e| Die::Fatal(e.to_string()))?
+        .unwrap_or(2048))
+}
+
 impl Repo {
+    /// `core.maxTreeDepth` of this repository, see [`max_tree_depth`].
+    pub fn max_tree_depth(&self) -> Result<i64, Die> {
+        max_tree_depth(&self.config)
+    }
+
     /// Open the object database of a set-up repository.
     pub fn open(ctx: &Context, setup: Setup) -> Result<Repo, Die> {
         let config = load_config(ctx, Some(&setup))?;

@@ -357,6 +357,10 @@ struct Walk<'a, 'r> {
     pending: Vec<(Vec<u8>, String, bool)>,
     describe_used: bool,
     commit_hex: Option<String>,
+    /// `core.maxTreeDepth`, and the tree the walk starts from (named when
+    /// a deeper one is reached).
+    max_depth: i64,
+    root_hex: String,
 }
 
 impl Walk<'_, '_> {
@@ -398,7 +402,20 @@ impl Walk<'_, '_> {
         }
     }
 
-    fn walk(&mut self, tree: &ObjectId, repo_dir: &[u8], archive_dir: &[u8]) -> Result<(), Die> {
+    /// Writes `tree`, `depth` levels below the tree archived.
+    fn walk(
+        &mut self,
+        tree: &ObjectId,
+        repo_dir: &[u8],
+        archive_dir: &[u8],
+        depth: i64,
+    ) -> Result<(), Die> {
+        if depth > self.max_depth {
+            crate::argv::errln(&format!("error: {}", crate::messages::objects::TREE_DEPTH_EXCEEDED));
+            return Err(Die::Fatal(crate::messages::objects::failed_to_unpack_tree(
+                &self.root_hex,
+            )));
+        }
         let repo = self.job.repo;
         let data = repo
             .read_tree_data(tree)
@@ -430,7 +447,7 @@ impl Walk<'_, '_> {
                 apath.push(b'/');
                 full.push(b'/');
                 self.pending.push((apath.clone(), e.oid.to_hex(), false));
-                self.walk(&e.oid, &full, &apath)?;
+                self.walk(&e.oid, &full, &apath, depth + 1)?;
                 self.pending.pop();
                 continue;
             }
@@ -703,6 +720,8 @@ pub fn run(job: &Job<'_>, index: Option<&rgit_index::Index>, tree_source: Option
         pending: Vec::new(),
         describe_used: false,
         commit_hex: commit_hex.clone(),
+        max_depth: repo.max_tree_depth()?,
+        root_hex: root.map(|r| r.to_hex()).unwrap_or_default(),
     };
     if job.prefix.ends_with(b"/") {
         let p = job.prefix.clone();
@@ -711,7 +730,7 @@ pub fn run(job: &Job<'_>, index: Option<&rgit_index::Index>, tree_source: Option
     if let Some(root) = root {
         let base = job.base.clone();
         let prefix = job.prefix.clone();
-        walk.walk(&root, &base, &prefix)?;
+        walk.walk(&root, &base, &prefix, 0)?;
     }
     let fake = extra_oid(repo.hash.hex_len());
     for extra in &job.extras {

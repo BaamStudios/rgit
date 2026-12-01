@@ -72,6 +72,8 @@ struct Lister<'a> {
     repo: &'a Repo,
     patterns: Vec<Vec<u8>>,
     recursive: bool,
+    /// `core.maxTreeDepth`.
+    max_depth: i64,
     show_trees: bool,
     only_trees: bool,
     nul: bool,
@@ -101,7 +103,14 @@ impl Lister<'_> {
             .any(|p| p.len() > path.len() && p.starts_with(path) && p[path.len()] == b'/')
     }
 
-    fn walk(&mut self, tree: &ObjectId, base: &[u8]) -> Result<(), Die> {
+    /// Lists `tree`, `depth` levels below the tree named.
+    fn walk(&mut self, tree: &ObjectId, base: &[u8], depth: i64) -> Result<(), Die> {
+        if depth > self.max_depth {
+            return Err(Die::Error(
+                crate::messages::objects::TREE_DEPTH_EXCEEDED.to_string(),
+                1,
+            ));
+        }
         let entries = match self.repo.read_object(tree) {
             Some(Object::Tree(t)) => t.entries,
             _ => return Err(Die::Error(msg::could_not_read(&tree.to_hex()), 1)),
@@ -116,14 +125,14 @@ impl Lister<'_> {
                         self.show(&e.oid, &mode, &path)?;
                     }
                     path.push(b'/');
-                    self.walk(&e.oid, &path)?;
+                    self.walk(&e.oid, &path, depth + 1)?;
                 } else if self.matches(&path) {
                     if self.recursive {
                         if self.show_trees || self.only_trees {
                             self.show(&e.oid, &mode, &path)?;
                         }
                         path.push(b'/');
-                        self.walk(&e.oid, &path)?;
+                        self.walk(&e.oid, &path, depth + 1)?;
                     } else {
                         self.show(&e.oid, &mode, &path)?;
                     }
@@ -335,6 +344,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         repo: &repo,
         patterns,
         recursive: recursive.get(),
+        max_depth: repo.max_tree_depth()?,
         show_trees: show_trees.get() || (only_trees.get() && recursive.get()),
         only_trees: only_trees.get(),
         nul: nul.get(),
@@ -346,7 +356,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         format: fmt.map(|f| format::parse(&f, "ls-tree", field_named)),
         out: Vec::new(),
     };
-    let result = lister.walk(&tree, b"");
+    let result = lister.walk(&tree, b"", 0);
     lister.flush();
     result.map(|()| 0)
 }

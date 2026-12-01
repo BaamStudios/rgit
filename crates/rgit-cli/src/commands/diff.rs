@@ -177,7 +177,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 if parsed.dashdash_at.is_none() {
                     let exists = |a: &str| {
                         (repo.setup.work_tree.is_some()
-                            && repo.setup.original_cwd.join(a).symlink_metadata().is_ok())
+                            && repo.setup.original_cwd.join(rgit_bstr::to_os(a)).symlink_metadata().is_ok())
                             || diff::looks_like_pathspec(a)
                     };
                     if !exists(arg) {
