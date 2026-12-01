@@ -145,6 +145,13 @@ pub(crate) fn merge(
             drop(region("collect_merge_info"));
         }
         let _r = region("process_entries");
+        // The files both sides changed are fetched together before they
+        // are merged (a partial clone).
+        let mut wanted = Vec::new();
+        content_merges(objects, [Some(base), Some(ours), Some(theirs)], &mut wanted)?;
+        if !wanted.is_empty() {
+            objects.prefetch(&wanted);
+        }
         e.deferred = [
             deletes_changed_file(objects, Some(base), Some(ours), Some(theirs))?,
             deletes_changed_file(objects, Some(base), Some(theirs), Some(ours))?,
@@ -914,6 +921,50 @@ fn deletes_changed_file(
 }
 
 /// Splits an entry into its file part and its directory part.
+/// The blobs of the regular files that all three trees (or both sides,
+/// without a base version) have in different versions: the contents the
+/// tree walk will merge.
+fn content_merges(
+    objects: &dyn Objects,
+    trees: [Option<ObjectId>; 3],
+    out: &mut Vec<ObjectId>,
+) -> Result<(), Error> {
+    // By name and whether it is a directory.
+    let mut names: BTreeMap<(Vec<u8>, bool), [Entry; 3]> = BTreeMap::new();
+    for (i, tree) in trees.into_iter().enumerate() {
+        if let Some(id) = tree {
+            for (name, v) in read_tree(objects, &id)? {
+                let dir = kind(v.mode) == Kind::Tree;
+                names.entry((name, dir)).or_default()[i] = Some(v);
+            }
+        }
+    }
+    for ((_, dir), [b, o, t]) in names {
+        if o == t || b == o || b == t {
+            continue;
+        }
+        if dir {
+            content_merges(objects, [b, o, t].map(|e| e.map(|v| v.oid)), out)?;
+            continue;
+        }
+        let regular = |e: Entry| e.is_some_and(|v| kind(v.mode) == Kind::Regular);
+        let (Some(ov), Some(tv)) = (o, t) else {
+            continue;
+        };
+        if !regular(o) || !regular(t) || ov.oid == tv.oid {
+            continue;
+        }
+        match b {
+            None => out.extend([ov.oid, tv.oid]),
+            Some(bv) if regular(b) && bv.oid != ov.oid && bv.oid != tv.oid => {
+                out.extend([bv.oid, ov.oid, tv.oid]);
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
 fn split(e: Entry) -> (Entry, Option<ObjectId>) {
     match e {
         Some(v) if kind(v.mode) == Kind::Tree => (None, Some(v.oid)),

@@ -18,7 +18,13 @@
 //!   it destinations. Exact renames are found for all sources; the
 //!   similarity search only uses sources the merge needs: those the other
 //!   side did not keep unchanged, and those in a directory the side removed
-//!   while the other side added something to it.
+//!   while the other side added something to it. Before it, each needed
+//!   source is compared with one destination of the same file name (the
+//!   only one, or the one in the directory the exact renames out of its
+//!   directory went to); sources needed only for their directory drop out
+//!   once the renames found decide where that directory went. Each step
+//!   fetches the contents it compares in one batch in a partial clone
+//!   (t6421).
 //! - A renamed file the other side changed is merged at the new path; the
 //!   conflict markers then name the path on each side (`HEAD:new`).
 //! - Renamed on one side, deleted on the other: rename/delete, the renamed
@@ -147,6 +153,37 @@ fn join_path(dir: &[u8], rest: &[u8]) -> Vec<u8> {
 }
 
 const TYPE_MASK: u32 = 0o170000;
+
+/// Why a rename source matters to the merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    No,
+    /// The other side changed the file.
+    Content,
+    /// The other side added files where a directory rename of the
+    /// source's directory would move them.
+    Location,
+}
+
+/// Where each directory went by the exact renames directly out of it:
+/// the target most of them went to (on a tie, the last one in order).
+fn dir_guesses<'a>(exact: &[(&'a [u8], &'a [u8])]) -> HashMap<&'a [u8], Vec<u8>> {
+    let mut votes: HashMap<&[u8], BTreeMap<&[u8], usize>> = HashMap::new();
+    for (src, dst) in exact {
+        let (s, d) = (dirname(src), dirname(dst));
+        if s != d {
+            *votes.entry(s).or_default().entry(d).or_default() += 1;
+        }
+    }
+    votes
+        .into_iter()
+        .filter_map(|(dir, targets)| {
+            let best = targets.values().copied().max()?;
+            let t = targets.into_iter().rfind(|&(_, n)| n == best)?.0;
+            Some((dir, t.to_vec()))
+        })
+        .collect()
+}
 
 /// The state of the rename pass: the three input trees and the edits to
 /// them (`None` removes a path).
@@ -376,22 +413,27 @@ impl Engine<'_> {
         let mut call = false;
         for (path, v) in fresh.iter().copied() {
             let theirs = pass.get(self, other, path)?;
-            let mut needed = theirs != Some(*v);
-            if !needed {
-                needed = pass.relevant_dir(self, side, dirname(path), other_added_dirs)?;
-            }
-            if needed && !changes.typechanged.contains(path) {
+            // Needed for the contents (the other side changed the file)
+            // or only for where the other side's additions go.
+            let need = if theirs != Some(*v) {
+                Need::Content
+            } else if pass.relevant_dir(self, side, dirname(path), other_added_dirs)? {
+                Need::Location
+            } else {
+                Need::No
+            };
+            if need != Need::No && !changes.typechanged.contains(path) {
                 call = true;
                 if side == 0 {
                     self.cacheable.push(path.clone());
                 }
             }
-            relevant.push(needed);
+            relevant.push(need);
         }
         let _region = call.then(|| rgit_trace::trace2::region("diff", "diffcore_rename", true));
         // Empty files are never rename sources.
         let empty = self.objects.hash_kind().empty_blob();
-        let mut sources: Vec<(&(Vec<u8>, Version), bool)> = fresh
+        let mut sources: Vec<(&(Vec<u8>, Version), Need)> = fresh
             .into_iter()
             .zip(relevant)
             .filter(|((_, v), _)| v.oid != empty)
@@ -401,7 +443,7 @@ impl Engine<'_> {
             .iter()
             .filter(|(p, _)| !taken.contains(p))
             .collect();
-        if sources.is_empty() || dests.is_empty() || !sources.iter().any(|(_, r)| *r) {
+        if sources.is_empty() || dests.is_empty() || sources.iter().all(|(_, r)| *r == Need::No) {
             return Ok(out);
         }
         sources.sort_by(|a, b| a.0.0.cmp(&b.0.0));
@@ -415,6 +457,7 @@ impl Engine<'_> {
         }
         let mut used = vec![false; sources.len()];
         let mut matched = vec![false; dests.len()];
+        let mut exact = Vec::new();
         for (di, (dpath, dv)) in dests.iter().enumerate() {
             let Some(cands) = by_oid.get(&dv.oid) else {
                 continue;
@@ -432,24 +475,145 @@ impl Engine<'_> {
             if let Some(k) = pick {
                 used[k] = true;
                 matched[di] = true;
+                exact.push((sources[k].0.0.as_slice(), dpath.as_slice()));
                 out.insert(sources[k].0.0.clone(), dpath.clone());
             }
         }
 
-        // The similarity search.
+        let similar = |s: &Version, d: &Version| {
+            s.mode & TYPE_MASK == d.mode & TYPE_MASK
+                && matches!(kind(d.mode), Kind::Regular | Kind::Link)
+        };
+
+        // Files moved under the same name (gitdiffcore(7)), compared once
+        // each with a higher threshold: a needed source with the one
+        // destination of its name when the name is unique among the
+        // remaining sources and destinations, else with the destination
+        // of that name where the exact renames out of the source's
+        // directory mostly went. Their contents are fetched together.
+        let mut src_names: HashMap<&[u8], usize> = HashMap::new();
+        for (k, ((p, _), _)) in sources.iter().enumerate() {
+            if !used[k] {
+                *src_names.entry(basename(p)).or_default() += 1;
+            }
+        }
+        let mut dst_names: HashMap<&[u8], (usize, usize)> = HashMap::new();
+        let mut dst_index: HashMap<&[u8], usize> = HashMap::new();
+        for (di, (p, _)) in dests.iter().enumerate() {
+            if !matched[di] {
+                dst_names.entry(basename(p)).or_insert((di, 0)).1 += 1;
+                dst_index.insert(p.as_slice(), di);
+            }
+        }
+        let guesses = dir_guesses(&exact);
+        let mut candidates: Vec<(usize, usize)> = Vec::new();
+        for (k, ((path, v), need)) in sources.iter().enumerate() {
+            if used[k] || *need == Need::No {
+                continue;
+            }
+            let name = basename(path);
+            let guessed = guesses
+                .get(dirname(path))
+                .and_then(|g| dst_index.get(join_path(g, name).as_slice()).copied());
+            let unique = match (src_names.get(name), dst_names.get(name)) {
+                (Some(1), Some(&(di, 1))) => Some(di),
+                _ => None,
+            };
+            if let Some(di) = guessed.or(unique)
+                && similar(v, &dests[di].1)
+            {
+                candidates.push((k, di));
+            }
+        }
+        if !candidates.is_empty() {
+            let ids: Vec<ObjectId> = candidates
+                .iter()
+                .flat_map(|&(k, di)| [sources[k].0.1.oid, dests[di].1.oid])
+                .collect();
+            self.objects.prefetch(&ids);
+            let threshold = diffcore::same_name_threshold(self.opts.rename_score);
+            for (k, di) in candidates {
+                if matched[di] {
+                    continue;
+                }
+                let a = self.read_blob(&sources[k].0.1.oid)?;
+                let b = self.read_blob(&dests[di].1.oid)?;
+                if diffcore::content_score(&a, &b, threshold) >= threshold {
+                    used[k] = true;
+                    matched[di] = true;
+                    out.insert(sources[k].0.0.clone(), dests[di].0.clone());
+                }
+            }
+        }
+
+        // A source needed only for its location no longer is when the
+        // renames found so far decide where its directory went, whatever
+        // the remaining sources there turn out to be.
+        let mut counts: HashMap<&[u8], HashMap<&[u8], usize>> = HashMap::new();
+        for (src, dst) in &out {
+            let (mut s, mut d) = (dirname(src), dirname(dst));
+            while !s.is_empty() && s != d {
+                *counts.entry(s).or_default().entry(d).or_default() += 1;
+                if d.is_empty() || basename(s) != basename(d) {
+                    break;
+                }
+                (s, d) = (dirname(s), dirname(d));
+            }
+        }
+        let mut left: HashMap<&[u8], usize> = HashMap::new();
+        for (k, ((p, _), need)) in sources.iter().enumerate() {
+            if !used[k] && *need != Need::No {
+                *left.entry(dirname(p)).or_default() += 1;
+            }
+        }
+        let mut no_more = Vec::new();
+        for (k, ((p, _), need)) in sources.iter().enumerate() {
+            if used[k] || *need != Need::Location {
+                continue;
+            }
+            let dir = dirname(p);
+            let Some(targets) = counts.get(dir) else {
+                continue;
+            };
+            let mut n: Vec<usize> = targets.values().copied().collect();
+            n.sort_unstable_by(|a, b| b.cmp(a));
+            let (first, second) = (n[0], n.get(1).copied().unwrap_or(0));
+            if first > second + left.get(dir).copied().unwrap_or(0) {
+                no_more.push(k);
+            }
+        }
+        for k in no_more {
+            sources[k].1 = Need::No;
+        }
+
+        // The similarity search: the remaining needed sources against all
+        // remaining destinations, fetched together unless there are too
+        // many to compare.
         let mut pairs: Vec<FilePair<()>> = Vec::new();
-        for (k, ((path, v), needed)) in sources.iter().enumerate() {
-            if *needed && !used[k] && kind(v.mode) != Kind::Gitlink {
+        for (k, ((path, v), need)) in sources.iter().enumerate() {
+            if *need != Need::No && !used[k] && kind(v.mode) != Kind::Gitlink {
                 pairs.push(FilePair::new(Some(side_of(path, v)), None));
             }
         }
         if pairs.is_empty() {
             return Ok(out);
         }
+        let nsrc = pairs.len();
         for (di, (path, v)) in dests.iter().enumerate() {
             if !matched[di] && kind(v.mode) != Kind::Gitlink {
                 pairs.push(FilePair::new(None, Some(side_of(path, v))));
             }
+        }
+        let ndst = pairs.len() - nsrc;
+        let limit = self.opts.rename_limit as u128;
+        if ndst > 0 && (limit == 0 || (nsrc as u128) * (ndst as u128) <= limit * limit) {
+            let ids: Vec<ObjectId> = pairs
+                .iter()
+                .filter_map(|p| p.one.as_ref().or(p.two.as_ref()))
+                .filter(|s| matches!(kind(s.mode), Kind::Regular | Kind::Link))
+                .map(|s| s.oid)
+                .collect();
+            self.objects.prefetch(&ids);
         }
         pairs.sort_by(|a, b| pair_path(a).cmp(pair_path(b)));
         let dopts = diffcore::Options {
@@ -457,6 +621,7 @@ impl Engine<'_> {
             rename_score: self.opts.rename_score,
             rename_limit: self.opts.rename_limit,
             rename_empty: false,
+            same_name: false,
             ..diffcore::Options::default()
         };
         let contents = |s: &Side<()>| self.read_blob(&s.oid).unwrap_or_default();

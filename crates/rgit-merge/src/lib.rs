@@ -97,6 +97,9 @@ pub trait Objects {
     fn read(&self, id: &ObjectId) -> Result<Option<RawObject>, String>;
     /// Stores an object and returns its id.
     fn write(&self, kind: ObjectKind, data: &[u8]) -> Result<ObjectId, String>;
+    /// Fetches the objects among `ids` that are missing from a promisor
+    /// remote in one go (a partial clone), ahead of reading them.
+    fn prefetch(&self, _ids: &[ObjectId]) {}
 }
 
 impl Objects for ObjectDatabase {
@@ -110,6 +113,10 @@ impl Objects for ObjectDatabase {
 
     fn write(&self, kind: ObjectKind, data: &[u8]) -> Result<ObjectId, String> {
         ObjectDatabase::write(self, kind, data).map_err(|e| e.to_string())
+    }
+
+    fn prefetch(&self, ids: &[ObjectId]) {
+        ObjectDatabase::prefetch(self, ids);
     }
 }
 
