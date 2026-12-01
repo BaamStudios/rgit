@@ -375,11 +375,12 @@ pub fn remove_entry(root: &Path, rel: &[u8], gitlink: bool) -> io::Result<()> {
 }
 
 /// `rmdir` the leading directories of `rel`, deepest first, until one is
-/// not empty.
+/// not empty or is the directory the command was started in.
 pub fn remove_empty_parents(root: &Path, rel: &[u8]) {
     let mut end = rel.len();
     while let Some(slash) = rel[..end].iter().rposition(|&b| b == b'/') {
-        if fs::remove_dir(join(root, &rel[..slash])).is_err() {
+        let dir = join(root, &rel[..slash]);
+        if rgit_fs::cwd::is_startup_dir(&dir) || fs::remove_dir(dir).is_err() {
             break;
         }
         end = slash;

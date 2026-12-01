@@ -32,6 +32,7 @@
 //! # }
 //! ```
 
+pub mod cwd;
 mod fsync;
 mod lock;
 pub mod messages;

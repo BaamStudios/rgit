@@ -211,8 +211,10 @@ impl Walk<'_, '_> {
                     continue;
                 }
                 let excluded = parent_excluded || self.excludes.is_excluded(&path, true);
+                let dot_git = os_path(&self.root, &path).join(".git");
                 if !self.tracked_below(&path)
-                    && std::fs::symlink_metadata(os_path(&self.root, &path).join(".git")).is_ok()
+                    && std::fs::symlink_metadata(&dot_git).is_ok()
+                    && !crate::repo::is_main_git_dir(&dot_git)
                 {
                     // An embedded repository: added as a gitlink when a
                     // pathspec names it (not a path inside it).
@@ -422,6 +424,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let ignore_missing = Cell::new(false);
     let sparse = Cell::new(false);
     let refresh_only = Cell::new(false);
+    let resolved = Cell::new(false);
     let chmod: RefCell<Option<String>> = RefCell::new(None);
     let from_file: RefCell<Option<String>> = RefCell::new(None);
     let file_nul = Cell::new(false);
@@ -447,6 +450,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Opt::flag('f', "force", &force, msg::HELP_FORCE),
             Opt::flag('u', "update", &update, msg::HELP_UPDATE),
             Opt::flag(None, "renormalize", &renormalize, msg::HELP_RENORMALIZE),
+            Opt::flag(None, "resolved", &resolved, msg::HELP_RESOLVED),
             Opt::flag('N', "intent-to-add", &intent, msg::HELP_INTENT_TO_ADD),
             Opt::bool('A', "all", &all, msg::HELP_ALL),
             Opt::callback(None, "ignore-removal", None, msg::HELP_IGNORE_REMOVAL, |_, neg| {
@@ -474,6 +478,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     drop(parser);
     // --no-all: paths removed from the work tree stay in the index.
     let ignore_removal = all.get() == 0;
+    let update_given = update.get();
     let (dry_run, verbose, force, update, intent, all) = (
         dry_run.get(),
         verbose.get(),
@@ -524,9 +529,23 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         return crate::interactive::menu::run(ctx, &repo, &opts);
     }
+    let resolved = resolved.get();
+    if resolved && (update_given || all) {
+        let mut given = Vec::new();
+        if update_given {
+            given.push("-u/--update");
+        }
+        if all {
+            given.push("-A/--all");
+        }
+        given.push("--resolved");
+        return Err(Die::Fatal(msg::incompatible(&given)));
+    }
     if update && all {
         return Err(Die::Fatal(msg::UPDATE_AND_ALL.to_string()));
     }
+    // --resolved: like -u, for the unmerged paths only.
+    let update = update || resolved;
     let flip = match chmod.as_deref() {
         None => None,
         Some("+x") => Some('+'),
@@ -766,8 +785,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             item.original(),
         )));
     }
-    if update {
-        // With -u only tracked files count.
+    if update && !resolved {
+        // With -u only tracked files count (--resolved does not complain).
         let mut any = false;
         for item in pathspec.unmatched(&any_seen) {
             eprintln!(
@@ -779,6 +798,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if any {
             return Err(Die::Exit(128));
         }
+    }
+
+    if resolved {
+        refuse_conflict_markers(&repo, &index, &root, &pathspec, attrs, &outside)?;
     }
 
     // Tracked files, in index order.
@@ -800,6 +823,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             continue;
         }
         if pathspec.is_empty() && !prefix.is_empty() && !update && !all {
+            continue;
+        }
+        if resolved && e.stage() == Stage::MERGED {
             continue;
         }
         if outside.entry(e) || (e.flags.skip_worktree && e.stage() == Stage::MERGED) {
@@ -1301,4 +1327,60 @@ fn refresh(
             .map_err(|e| Die::Fatal(e.to_string()))?;
     }
     Ok(0)
+}
+
+/// `--resolved`: the unmerged paths the pathspec selects must be free of
+/// conflict markers (binary files and deleted ones count as resolved);
+/// otherwise nothing is staged and they are listed.
+fn refuse_conflict_markers(
+    repo: &Repo,
+    index: &Index,
+    root: &Path,
+    pathspec: &Pathspec,
+    attrs: Option<&RefCell<PathspecAttrs<'_>>>,
+    outside: &crate::sparse::Outside,
+) -> Result<(), Die> {
+    let mut lookup = crate::attributes::open(repo, index, None, false);
+    let size_id = lookup.id(b"conflict-marker-size");
+    let mut marked: Vec<&[u8]> = Vec::new();
+    for e in index.entries() {
+        let path = e.path();
+        if e.stage() == Stage::MERGED
+            || marked.last() == Some(&path)
+            || outside.entry(e)
+            || (!pathspec.is_empty() && spec_match(pathspec, attrs, path, None).is_none())
+        {
+            continue;
+        }
+        let full = os_path(root, path);
+        if !std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let Ok(data) = std::fs::read(&full) else {
+            continue;
+        };
+        if rgit_diff::is_binary(&data) {
+            continue;
+        }
+        let size = match lookup.lookup(path, false).get(size_id) {
+            rgit_attr::State::Value(v) => std::str::from_utf8(v)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(crate::diff::check::DEFAULT_MARKER_SIZE),
+            _ => crate::diff::check::DEFAULT_MARKER_SIZE,
+        };
+        if crate::diff::check::has_conflict_markers(&data, size) {
+            marked.push(path);
+        }
+    }
+    if marked.is_empty() {
+        return Ok(());
+    }
+    let mut text = msg::STILL_HAVE_MARKERS.to_string();
+    for p in marked {
+        text.push_str("\n\t");
+        text.push_str(&lossy(p));
+    }
+    text.push('\n');
+    Err(Die::Fatal(text))
 }

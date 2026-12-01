@@ -514,6 +514,8 @@ fn run(args: Vec<String>) -> CmdResult {
 fn main() {
     let start = std::time::Instant::now();
     reset_sigpipe();
+    // Before `-C`: the directory changes made later must not remove.
+    rgit_fs::cwd::record();
     let args: Vec<String> = std::env::args_os().map(argv::to_string).collect();
     telemetry::init(&args);
     // The command runs on a thread with a stack of its own: scripts start

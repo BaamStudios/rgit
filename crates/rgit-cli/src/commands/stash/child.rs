@@ -56,6 +56,11 @@ impl Git {
                 env.push(("GIT_WORK_TREE".into(), wt.clone().into_os_string()));
             }
         }
+        // The children run at the top but must keep the directory stash
+        // was started in (`clean` empties it without removing it).
+        if let Some(d) = rgit_fs::cwd::startup_dir() {
+            env.push((rgit_fs::cwd::ENV.into(), d.as_os_str().to_owned()));
+        }
         let dir = repo
             .setup
             .work_tree
