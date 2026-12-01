@@ -919,6 +919,7 @@ dependencies = [
 name = "rgit-messages"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rgit-config",
  "rgit-fs",
  "unicode-width",

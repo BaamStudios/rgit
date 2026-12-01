@@ -23,10 +23,12 @@
 //! shared between crates.
 
 pub mod advice;
+pub mod gettext;
 mod messages;
 pub mod width;
 
 pub use advice::{Advice, Advisor};
+pub use gettext::{ntr, tr};
 
 /// Exit code of `fatal:` (git's `die`).
 pub const EXIT_FATAL: i32 = 128;

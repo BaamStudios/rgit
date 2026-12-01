@@ -2,6 +2,8 @@
 //! Messages, usage and option help of `git init` (CLEANROOM.md:
 //! user-visible strings are reproduced verbatim and collected here).
 
+use rgit_messages::gettext;
+
 pub const USAGE: &str = "git init [-q | --quiet] [--bare] [--template=<template-directory>]\n         [--separate-git-dir <git-dir>] [--object-format=<format>]\n         [--ref-format=<format>]\n         [-b <branch-name> | --initial-branch=<branch-name>]\n         [--shared[=<permissions>]] [<directory>]";
 
 pub const HELP_TEMPLATE: &str = "directory from which templates will be used";
@@ -31,17 +33,16 @@ pub fn cannot_access_work_tree(dir: &str, reason: &str) -> String {
     format!("Cannot access work tree '{dir}': {reason}")
 }
 
-/// The last line of a successful run.
-pub fn done(reinit: bool, shared: bool, git_dir: &str) -> String {
-    format!(
-        "{}{} Git repository in {git_dir}/",
-        if reinit {
-            "Reinitialized existing"
-        } else {
-            "Initialized empty"
-        },
-        if shared { " shared" } else { "" }
-    )
+/// The last line of a successful run, newline included, translated
+/// (rgit_messages::gettext) as bytes in the charset of the locale.
+pub fn done(reinit: bool, shared: bool, git_dir: &str) -> Vec<u8> {
+    let template = match (reinit, shared) {
+        (false, false) => "Initialized empty Git repository in %s%s\n",
+        (false, true) => "Initialized empty shared Git repository in %s%s\n",
+        (true, false) => "Reinitialized existing Git repository in %s%s\n",
+        (true, true) => "Reinitialized existing shared Git repository in %s%s\n",
+    };
+    gettext::format(&gettext::tr_bytes(template), &[git_dir.as_bytes(), b"/"])
 }
 
 /// Advice `defaultBranchName`. The final newline leaves an empty `hint:`
