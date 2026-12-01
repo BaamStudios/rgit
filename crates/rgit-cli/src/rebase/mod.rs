@@ -2490,6 +2490,36 @@ impl<'c> Rebase<'c> {
             return self.stop_conflicted(&repo, &id, &result, &template, &original, None);
         }
 
+        // `--empty=drop`: a meld whose changes `HEAD` has already is
+        // dropped like a pick that became empty. It leaves the chain
+        // without amending `HEAD` and is not listed for `post-rewrite`
+        // (observed, t5407); when it ended the chain, the commits that
+        // waited for the final one get `HEAD`.
+        let commit_parent_tree = match commit.parents().unwrap_or_default().first() {
+            Some(p) => sequencer::tree_of(&repo, p)?,
+            None => ObjectId::empty_tree(repo.hash),
+        };
+        let commit_tree = commit.tree().map_err(|e| Fail::Error(e.to_string()))?;
+        if matches!(self.state.empty, Empty::Drop)
+            && result.tree == head_tree
+            && commit_tree != commit_parent_tree
+        {
+            let subject = lossy(sequencer::subject_line(commit.message()));
+            eprintln!("{}", seqmsg::dropping(&id.to_hex(), &subject));
+            let kept: Vec<&str> = chain.lines().take(chain.lines().count() - 1).collect();
+            if kept.is_empty() || last {
+                self.end_chain(&repo)?;
+            } else {
+                write(&dir.join(CURRENT_FIXUPS), kept.join("\n") + "\n")?;
+                let (t, _) = self.squash_message(&repo, &comment)?;
+                write(&dir.join(MESSAGE_SQUASH), &t)?;
+            }
+            if last {
+                self.flush_rewritten_pending(&head)?;
+            }
+            return Ok(Step::Done);
+        }
+
         // A meld that leaves the (non-empty) commit empty stops: `commit
         // --amend` refuses it, and the user decides.
         let head_parent_tree = match head_commit.parents().unwrap_or_default().first() {
@@ -3419,6 +3449,27 @@ impl<'c> Rebase<'c> {
         writeln!(f, "{} {}", old.to_hex(), new.to_hex()).map_err(io_die)
     }
 
+    /// Lists the commits waiting in a `squash`/`fixup` chain as rewritten
+    /// to `new`.
+    fn flush_rewritten_pending(&self, new: &ObjectId) -> Result<(), Die> {
+        let dir = self.dir()?;
+        let pending_path = dir.join(REWRITTEN_PENDING);
+        let pending = read_text(&pending_path).unwrap_or_default();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("rewritten-list"))
+            .map_err(io_die)?;
+        for p in pending.lines().filter(|l| !l.is_empty()) {
+            writeln!(f, "{p} {}", new.to_hex()).map_err(io_die)?;
+        }
+        let _ = std::fs::remove_file(&pending_path);
+        Ok(())
+    }
+
     /// Updates the branch, runs `post-rewrite`, removes the state and
     /// applies the autostash.
     fn finish(&mut self) -> CmdResult {
@@ -3839,18 +3890,35 @@ pub fn skip(ctx: &mut Context) -> CmdResult {
     }
     crate::rerere::clear(rb.ctx)?;
     let mut repo = rb.repo()?;
-    if let Some(h) = sequencer::head_commit(&mut repo) {
+    let head = sequencer::head_commit(&mut repo);
+    if let Some(h) = head {
         let tree = sequencer::tree_of(&repo, &h).map_err(fail_die)?;
         reset_protecting_untracked(&repo, tree, tree, msg::COULD_NOT_DISCARD.to_owned())?;
     }
+    // A pick skipped after it stopped on conflicts counts as rewritten to
+    // the commit it was dropped on (the `post-rewrite` input, t5407); an
+    // `edit` stop was recorded already, and an empty pick is not recorded.
+    let dir = state_dir(&repo);
+    let gd = git_dir(&repo);
+    let skipped = read_text(dir.join("stopped-sha"))
+        .ok()
+        .and_then(|s| parse_oid(&repo, &s))
+        .filter(|_| {
+            !dir.join("amend").exists()
+                && !dir.join(CURRENT_FIXUPS).exists()
+                && !gd.join("CHERRY_PICK_HEAD").exists()
+        });
     drop(repo);
-    rb.clear_stop()?;
-    // The skipped commit's merge result goes with it.
-    rb.remove_git_file("AUTO_MERGE")?;
     let todo = match rb.read_todo()? {
         Ok(t) => t,
         Err(()) => return Ok(1),
     };
+    if let (Some(old), Some(new)) = (skipped, head) {
+        rb.record_rewritten(&old, &new, todo.peek())?;
+    }
+    rb.clear_stop()?;
+    // The skipped commit's merge result goes with it.
+    rb.remove_git_file("AUTO_MERGE")?;
     if let Some(code) = rb.drop_from_chain(&todo, "skip")? {
         return Ok(code);
     }
