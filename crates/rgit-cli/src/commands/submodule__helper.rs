@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! `git submodule--helper`: the internal helper of `git submodule`. Only
-//! `get-default-remote <path>` and `create-branch` (for `branch
-//! --recurse-submodules`) are provided; the subcommands of `git
-//! submodule` itself are built in.
+//! `get-default-remote <path>`, `create-branch` (for `branch
+//! --recurse-submodules`), `gitdir <name>` and `migrate-gitdir-configs`
+//! (`extensions.submodulePathConfig`) are provided; the subcommands of
+//! `git submodule` itself are built in.
 
 use crate::argv::CommandArgs as _;
 use crate::commands::submodule::common::{self, Super};
@@ -16,12 +17,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         vec![
             Opt::subcommand("get-default-remote"),
             Opt::subcommand("create-branch"),
+            Opt::subcommand("gitdir"),
+            Opt::subcommand("migrate-gitdir-configs"),
         ],
     );
     let parsed = parser.parse(argv)?;
     drop(parser);
-    if parsed.args.first().map(String::as_str) == Some("create-branch") {
-        return create_branch(ctx, &parsed.args);
+    match parsed.args.first().map(String::as_str) {
+        Some("create-branch") => return create_branch(ctx, &parsed.args),
+        Some("gitdir") => return gitdir(ctx, &parsed.args[1..]),
+        Some("migrate-gitdir-configs") => return migrate_gitdir_configs(ctx),
+        _ => {}
     }
     let mut parser = Parser::new(msg::USAGE_DEFAULT_REMOTE, vec![]);
     let rest = parser.parse(&parsed.args)?.args;
@@ -195,4 +201,55 @@ fn set_tracking(
             Ok(())
         }
     }
+}
+
+/// `gitdir <name>`: the git directory of submodule `<name>` as configured
+/// (`submodule.<name>.gitdir` with `extensions.submodulePathConfig`),
+/// else `$GIT_DIR/modules/<name>`.
+fn gitdir(ctx: &mut Context, args: &[String]) -> CmdResult {
+    let [name] = args else {
+        // git takes every argument as the name, `-h` too.
+        let parser = Parser::new(msg::USAGE_GITDIR, vec![]);
+        return Err(parser.usage_error().into());
+    };
+    let sup = Super::open(ctx, None)?;
+    if sup.path_config() {
+        match common::get_string(&sup.repo.config, &format!("submodule.{name}.gitdir")) {
+            Some(v) => println!("{v}"),
+            None => return Err(Die::Fatal(msg::gitdir_config_missing(name))),
+        }
+    } else {
+        let git_dir = sup.repo.setup.git_dir.to_string_lossy().into_owned();
+        println!("{git_dir}/modules/{name}");
+    }
+    Ok(0)
+}
+
+/// `migrate-gitdir-configs`: give every git directory below
+/// `$GIT_DIR/modules/` without a configured submodule its
+/// `submodule.<name>.gitdir`, then enable
+/// `extensions.submodulePathConfig`.
+fn migrate_gitdir_configs(ctx: &mut Context) -> CmdResult {
+    let sup = Super::open(ctx, None)?;
+    let modules = sup.git_dir.join("modules");
+    let mut names: Vec<String> = std::fs::read_dir(&modules)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| crate::submodules::is_git_dir(&e.path()))
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    for name in names {
+        let key = format!("submodule.{name}.gitdir");
+        if common::get_string(&sup.repo.config, &key).is_none() {
+            sup.set_config(&key, Some(&sup.relative_module_dir(&name)))?;
+        }
+    }
+    if sup.repo.setup.format.version < 1 {
+        sup.set_config("core.repositoryformatversion", Some("1"))?;
+    }
+    sup.set_config("extensions.submodulePathConfig", Some("true"))?;
+    Ok(0)
 }

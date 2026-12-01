@@ -71,6 +71,7 @@ fn init_one(sup: &mut Super, gm: &Gitmodules, m: &Module, quiet: bool) -> Result
             eprintln!("{}", msg::registered(&name, &url, &display));
         }
     }
+    sup.assign_git_dir(&name)?;
     let update_key = format!("submodule.{name}.update");
     if get_string(&sup.repo.config, &update_key).is_none() {
         if let Some(mode) = gm.get(&name, "update") {
@@ -750,7 +751,7 @@ fn check_not_nested(modules: &Path, git_dir: &Path) -> Result<(), Die> {
 /// `modules/<name>`; an existing git directory there is reused.
 pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
     let dir = sup.work_tree.join(a.path);
-    let git_dir = sup.module_git_dir(a.name);
+    let git_dir = sup.module_git_dir(a.name)?;
     if git_dir.join("HEAD").exists() {
         std::fs::create_dir_all(&dir).map_err(|e| Die::Fatal(e.to_string()))?;
         return common::connect(&dir, &git_dir);

@@ -250,18 +250,17 @@ fn find_unpushed(
     let mut out = Vec::new();
     for (path, name, ids) in subs {
         let dir = crate::diff::collect::os_path(&root, &path);
-        let git_dir = match rgit_submodule::gitdir::git_dir_of(&dir)
-            .filter(|g| g.join("HEAD").exists())
-        {
-            Some(g) => g,
-            None => {
-                let m = rgit_submodule::gitdir::modules_dir(&repo.setup.absolute_git_dir(), &name);
-                if !m.join("HEAD").exists() {
-                    continue;
+        let git_dir =
+            match rgit_submodule::gitdir::git_dir_of(&dir).filter(|g| g.join("HEAD").exists()) {
+                Some(g) => g,
+                None => {
+                    let m = crate::submodules::module_dir(repo, &name);
+                    if !m.join("HEAD").exists() {
+                        continue;
+                    }
+                    m
                 }
-                m
-            }
-        };
+            };
         let shown = String::from_utf8_lossy(&path).into_owned();
         for id in &ids {
             if run_in(&git_dir, &["cat-file", "-t", &id.to_hex()])

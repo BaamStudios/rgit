@@ -654,6 +654,13 @@ impl Session {
             let pack = crate::bundle::unbundle(repo, &mut bundle, &uopts)?;
             return Ok(Some(pack));
         }
+        // The local tips are looked at before anything is sent.
+        if haves.is_some() && opts.tips.is_none() {
+            let mut tips: Vec<ObjectId> =
+                repo.list_refs("").into_iter().map(|(_, id)| id).collect();
+            tips.extend(repo.resolve("HEAD"));
+            graph::refuse_graph_only_tips(repo, &tips)?;
+        }
         let mut args = FetchArgs {
             wants: wants.to_vec(),
             want_refs: opts.want_refs.clone(),

@@ -292,6 +292,14 @@ pub const HINT_SUBMODULE_PATH_CONFIG: &str = "enabling extensions.submodulePathC
 pub fn refusing_nested_git_dir(path: &str) -> String {
     format!("refusing to create/use '{path}' in another submodule's  git dir.")
 }
+pub const GITMODULES_NOT_IN_WORK_TREE: &str =
+    "please make sure that the .gitmodules file is in the working tree";
+pub fn gitdir_config_missing(name: &str) -> String {
+    format!(
+        "the 'submodule.{name}.gitdir' config does not exist for module '{name}'. Please ensure it is set, for example by running something like: 'git config submodule.{name}.gitdir .git/modules/{name}'. For details see the extensions.submodulePathConfig documentation."
+    )
+}
+pub const USAGE_GITDIR: &[&str] = &["git submodule--helper gitdir <name>"];
 pub fn retry_scheduled(path: &str) -> String {
     format!("Failed to clone '{path}'. Retry scheduled")
 }

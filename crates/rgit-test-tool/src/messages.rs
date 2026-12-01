@@ -207,8 +207,13 @@ pub fn no_such_worktree(id: &str) -> String {
     format!("no such worktree: {id}")
 }
 
-/// `submodule:<path>` (not supported here).
+/// `submodule:<path>` without a repository there.
 pub const NO_REF_STORE: &str = "no ref store";
+
+/// A write to a store opened for reading (`submodule:<path>`).
+pub fn store_cannot_write(op: &str) -> String {
+    format!("refs/files-backend.c:223: operation {op} requires abilities 0x2, but only have 0x5")
+}
 
 /// Unknown function name.
 pub fn unknown_function(name: &str) -> String {

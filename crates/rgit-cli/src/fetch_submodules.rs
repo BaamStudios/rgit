@@ -357,10 +357,7 @@ pub fn fetch(repo: &Repo, opts: &Options, old: &[ObjectId], new: &[ObjectId]) ->
                 {
                     Some(g) => g,
                     None => {
-                        let m = rgit_submodule::gitdir::modules_dir(
-                            &repo.setup.absolute_git_dir(),
-                            &name,
-                        );
+                        let m = crate::submodules::module_dir(repo, &name);
                         if !m.join("HEAD").exists() {
                             continue;
                         }
@@ -395,7 +392,7 @@ pub fn fetch(repo: &Repo, opts: &Options, old: &[ObjectId], new: &[ObjectId]) ->
         if !rgit_submodule::is_active(config, name, &c.path) {
             continue;
         }
-        let git_dir = rgit_submodule::gitdir::modules_dir(&repo.setup.absolute_git_dir(), name);
+        let git_dir = crate::submodules::module_dir(repo, name);
         if !git_dir.join("HEAD").exists() {
             continue;
         }

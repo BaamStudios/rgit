@@ -40,6 +40,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     drop(parser);
     let mut sup = Super::open(ctx, None)?;
+    if !sup.writing_gitmodules_ok() {
+        return Err(Die::Fatal(msg::GITMODULES_NOT_IN_WORK_TREE.into()));
+    }
     let repo_arg = args[0].clone();
     let relative = common::is_relative_url(&repo_arg);
     if relative && !sup.prefix.is_empty() {
@@ -145,6 +148,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
 
+    sup.assign_git_dir(&sm_name)?;
+
     if existing {
         if !quiet {
             println!("{}", msg::adding_existing(&display));
@@ -216,7 +221,7 @@ struct CloneOpts {
 /// Clone the new submodule (or reuse its git directory from an earlier
 /// clone) and check out its branch.
 fn clone_new(sup: &Super, path: &str, name: &str, url: &str, o: &CloneOpts) -> Result<(), Die> {
-    let git_dir = sup.module_git_dir(name);
+    let git_dir = sup.module_git_dir(name)?;
     if git_dir.join("HEAD").exists() {
         if !o.force {
             let config = common::sub_config(&git_dir);

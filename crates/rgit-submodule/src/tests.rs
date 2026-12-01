@@ -485,3 +485,23 @@ fn settings_override_gitmodules() {
     let empty = rgit_config::ConfigSet::new();
     assert_eq!(settings::ignore(&empty, b"s", s), Some(Ignore::Dirty));
 }
+
+#[test]
+fn gitdir_candidates() {
+    let c = |n: &str| -> Vec<String> {
+        crate::gitdir::candidates(n.as_bytes())
+            .into_iter()
+            .map(|v| String::from_utf8(v).unwrap())
+            .collect()
+    };
+    assert_eq!(c("hippo/hooks")[0], "hippo%2fhooks");
+    assert_eq!(c("a b/c")[0], "a%20b%2fc");
+    let n = c("nested%2fsub");
+    assert_eq!(&n[..2], ["nested%2fsub", "nested%252fsub"]);
+    let f = c("FoldinG");
+    assert_eq!(&f[..2], ["FoldinG", "%46oldin%47"]);
+    assert_eq!(f[2], "FoldinG0");
+    let r = c("r");
+    assert_eq!(&r[..2], ["r", "r0"]);
+    assert_eq!(r.len(), 11);
+}

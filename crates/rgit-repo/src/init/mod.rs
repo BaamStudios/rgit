@@ -424,6 +424,9 @@ pub fn init(
                 _ => None,
             },
             sha256: !reinitialized && hash == HashKind::Sha256,
+            submodule_path_config: config
+                .bool("init.defaultsubmodulepathconfig")?
+                .unwrap_or(false),
             git_dir: &git_dir,
             link: &link,
             bare: opts.bare,
@@ -728,6 +731,9 @@ struct ConfigValues<'a> {
     ref_uri: Option<&'a str>,
     /// A new repository with SHA-256 object ids.
     sha256: bool,
+    /// `init.defaultSubmodulePathConfig`: set
+    /// `extensions.submodulePathConfig`.
+    submodule_path_config: bool,
     git_dir: &'a Path,
     link: &'a Path,
     bare: bool,
@@ -766,6 +772,10 @@ fn write_config(path: &Path, config: &ConfigSet, v: &ConfigValues<'_>) -> Result
         version = version.max(1);
     } else if v.reftable {
         set("extensions.refstorage", "reftable")?;
+        version = version.max(1);
+    }
+    if v.submodule_path_config {
+        set("extensions.submodulepathconfig", "true")?;
         version = version.max(1);
     }
     set("core.repositoryformatversion", &version.to_string())?;

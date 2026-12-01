@@ -60,7 +60,7 @@ pub fn submodules(repo: &Repo, commit: &ObjectId) -> Result<Vec<Sub>, Die> {
             continue;
         }
         let shown = String::from_utf8_lossy(&path).into_owned();
-        let git_dir = rgit_submodule::gitdir::modules_dir(&repo.setup.absolute_git_dir(), &name);
+        let git_dir = crate::submodules::module_dir(repo, &name);
         if !git_dir.join("HEAD").exists() {
             return Err(Die::Fatal(msg::unable_to_find_submodule(&shown)));
         }
