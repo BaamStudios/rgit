@@ -106,12 +106,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends apache2
           sudo systemctl stop apache2 || :
+      # svn, cvs, cvsps, Perforce, perl modules, is_IS locales, ... so that the
+      # legacy-command scripts (t91xx-t99xx) run instead of skipping. The
+      # script comes from the pinned rgit-conformance; older pins lack it.
+      - name: Restore legacy tool downloads (Perforce, git-lfs)
+        if: hashFiles('conformance/ci/install-legacy-tools.sh') != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/rgit-legacy-tools
+          key: legacy-tools-${{ hashFiles('conformance/ci/install-legacy-tools.sh') }}
+      - name: Install legacy-command tools
+        if: hashFiles('conformance/ci/install-legacy-tools.sh') != ''
+        run: conformance/ci/install-legacy-tools.sh
       - name: Run conformance suite and regression gate
         env:
           # A missing web server or git daemon fails the HTTP/daemon scripts
           # instead of skipping them (#87).
           GIT_TEST_HTTPD: "true"
           GIT_TEST_GIT_DAEMON: "true"
+          # svnserve scripts (t9113, t9126)
+          GIT_TEST_SVNSERVE: "1"
         run: |
           # Lead decision 2026-11-12: only regressions (pass -> fail) fail the build.
           # STATUS.md/baseline are refreshed in rgit-conformance, not per rgit PR.
@@ -185,10 +199,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends apache2
           sudo systemctl stop apache2 || :
+      # svn, cvs, cvsps, Perforce, perl modules, is_IS locales, ... so that the
+      # legacy-command scripts (t91xx-t99xx) run instead of skipping. The
+      # script comes from the pinned rgit-conformance; older pins lack it.
+      - name: Restore legacy tool downloads (Perforce, git-lfs)
+        if: hashFiles('conformance/ci/install-legacy-tools.sh') != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/rgit-legacy-tools
+          key: legacy-tools-${{ hashFiles('conformance/ci/install-legacy-tools.sh') }}
+      - name: Install legacy-command tools
+        if: hashFiles('conformance/ci/install-legacy-tools.sh') != ''
+        run: conformance/ci/install-legacy-tools.sh
       - name: Run conformance suite with SHA-256 repositories
         env:
           GIT_TEST_HTTPD: "true"
           GIT_TEST_GIT_DAEMON: "true"
+          GIT_TEST_SVNSERVE: "1"
         run: |
           conformance/run --hash sha256 --mode both --rgit target/debug/rgit --check \
             --status "$RUNNER_TEMP/STATUS.sha256.md"
