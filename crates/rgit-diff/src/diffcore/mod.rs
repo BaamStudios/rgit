@@ -172,6 +172,10 @@ pub struct Options {
     pub rename_limit: usize,
     /// `--[no-]rename-empty`: empty blobs may be rename sources.
     pub rename_empty: bool,
+    /// Look for files moved under the same name before the exhaustive
+    /// comparison (renames without break detection). A caller that did
+    /// that step itself turns it off.
+    pub same_name: bool,
 }
 
 impl Default for Options {
@@ -183,6 +187,7 @@ impl Default for Options {
             break_rewrites: None,
             rename_limit: DEFAULT_RENAME_LIMIT,
             rename_empty: true,
+            same_name: true,
         }
     }
 }
@@ -245,6 +250,23 @@ pub fn parse_score(s: &str) -> (Option<u32>, &str) {
     };
     let score = num.saturating_mul(u128::from(MAX_SCORE)) / scale;
     (Some(u32::try_from(score).unwrap_or(u32::MAX)), rest)
+}
+
+/// The minimum score of a rename found by the same-name step: halfway
+/// between `rename_score` and 100%.
+pub fn same_name_threshold(rename_score: u32) -> u32 {
+    rename_score + (MAX_SCORE - rename_score.min(MAX_SCORE)) / 2
+}
+
+/// The similarity of two blobs as rename detection scores it, 0 when the
+/// sizes alone rule out reaching `minimum`.
+pub fn content_score(a: &[u8], b: &[u8], minimum: u32) -> u32 {
+    let (sa, sb) = (a.len() as u64, b.len() as u64);
+    let (max, min) = (sa.max(sb), sa.min(sb));
+    if max > 0 && min * u64::from(MAX_SCORE) < u64::from(minimum) * max {
+        return 0;
+    }
+    similarity(&Pieces::new(a), &Pieces::new(b), minimum)
 }
 
 fn basename(path: &[u8]) -> &[u8] {
@@ -594,7 +616,7 @@ fn detect_renames<T>(
     // names are unique among the remaining files (renames only, without
     // break detection). The threshold is halfway between the minimum
     // score and 100%.
-    if opts.detect == Detect::Renames && opts.break_rewrites.is_none() {
+    if opts.detect == Detect::Renames && opts.break_rewrites.is_none() && opts.same_name {
         let rs = remaining_srcs(&used);
         let rd = remaining_dsts(matched);
         let mut src_names: HashMap<&[u8], (usize, usize)> = HashMap::new();
@@ -608,7 +630,7 @@ fn detect_renames<T>(
         for &d in &rd {
             *dst_names.entry(basename(&dst_side(d).path)).or_insert(0) += 1;
         }
-        let threshold = opts.rename_score + (MAX_SCORE - opts.rename_score.min(MAX_SCORE)) / 2;
+        let threshold = same_name_threshold(opts.rename_score);
         for &d in &rd {
             let name = basename(&dst_side(d).path);
             if dst_names.get(name) != Some(&1) {
