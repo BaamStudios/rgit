@@ -400,6 +400,14 @@ impl TreeDiff<'_> {
         b: Option<&ObjectId>,
         base: &[u8],
     ) -> Result<(), Die> {
+        // `core.maxTreeDepth` limits how deep below the top trees are
+        // compared.
+        let depth = base.iter().filter(|&&c| c == b'/').count();
+        if i64::try_from(depth).unwrap_or(i64::MAX) > self.repo.max_tree_depth()? {
+            return Err(Die::Fatal(
+                crate::messages::objects::TREE_DEPTH_EXCEEDED.to_string(),
+            ));
+        }
         // The entries borrow from the tree contents; only changed ones
         // are copied.
         let da = match a {

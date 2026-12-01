@@ -91,6 +91,13 @@ pub fn failed_to_insert(path: &str) -> String {
 /// The lines (to be printed after `error: `, joined into one string with
 /// `\nerror: `) for a blob of the work tree file `path` that the object
 /// database refused: its own lines, then [`failed_to_insert`].
+/// A tree nested deeper than `core.maxTreeDepth`.
+pub const TREE_DEPTH_EXCEEDED: &str = "exceeded maximum allowed tree depth";
+
+pub fn failed_to_unpack_tree(oid: &str) -> String {
+    format!("failed to unpack tree object {oid}")
+}
+
 pub fn insert_failure(err: &rgit_odb::Error, path: &str) -> String {
     let mut lines = err.git_lines();
     lines.push(failed_to_insert(path));

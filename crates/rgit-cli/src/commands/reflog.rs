@@ -32,6 +32,20 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             print!("{}", msg::USAGE);
             Ok(0)
         }
+        // The subcommands for completion; `show` offers no options there.
+        Some("--git-completion-helper" | "--git-completion-helper-all") => {
+            println!("show list exists write delete drop expire");
+            Ok(0)
+        }
+        Some("show")
+            if matches!(
+                args.get(1).map(String::as_str),
+                Some("--git-completion-helper" | "--git-completion-helper-all")
+            ) =>
+        {
+            println!();
+            Ok(0)
+        }
         Some("show") => show(ctx, &args[1..]),
         Some("list") => list(ctx, args),
         Some("exists") => exists(ctx, args),

@@ -286,7 +286,12 @@ pub fn looks_like_pathspec(arg: &str) -> bool {
 pub fn verify_paths(repo: &Repo, args: &[String]) -> Result<(), Die> {
     for (i, arg) in args.iter().enumerate() {
         let exists = repo.setup.work_tree.is_some()
-            && repo.setup.original_cwd.join(arg).symlink_metadata().is_ok();
+            && repo
+                .setup
+                .original_cwd
+                .join(rgit_bstr::to_os(arg))
+                .symlink_metadata()
+                .is_ok();
         if !exists && !looks_like_pathspec(arg) {
             return Err(Die::Fatal(if i == 0 {
                 crate::messages::ambiguous_argument(arg)

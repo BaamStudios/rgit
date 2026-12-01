@@ -356,6 +356,12 @@ impl Commits<'_> {
         let mut out = Output::new(Some(self.repo), self.repo.hash, self.opts, formats, false)?;
         out.set_color(self.opts)?;
         let mut pairs = std::mem::take(&mut w.pairs);
+        // `--find-copies-harder`: the unmodified files of the parent are
+        // copy sources too.
+        if let (true, Some(old)) = (self.opts.copies_harder, old) {
+            let files = crate::diff::collect::tree_files(self.repo, &old, self.pathspec)?;
+            pairs = crate::diff::collect::with_unmodified(pairs, files);
+        }
         crate::submodules::IgnoreRules::drop_ignored(
             self.repo,
             &mut pairs,

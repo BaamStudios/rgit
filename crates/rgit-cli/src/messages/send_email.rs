@@ -255,3 +255,22 @@ pub const RELOGIN_WITHOUT_BATCH: &str =
 pub fn mbox_from_line(id: &str) -> String {
     format!("From {id} Mon Sep 17 00:00:00 2001\n")
 }
+
+/// The options of its own `--git-completion-helper` lists (those of
+/// `format-patch` follow).
+pub const COMPLETION_OPTIONS: &str = concat!(
+    "--8bit-encoding= --annotate --batch-size= --bcc= --cc-cmd= --cc-cover ",
+    "--chain-reply-to --compose --compose-encoding= --confirm= --dry-run ",
+    "--dump-aliases --envelope-sender= --force --format-patch --from= --header-cmd= ",
+    "--identity= --imap-sent-folder= --mailmap --no-annotate --no-bcc --no-cc-cover ",
+    "--no-chain-reply-to --no-format-patch --no-header-cmd --no-identity --no-mailmap ",
+    "--no-outlook-id-fix --no-signed-off-by-cc --no-signed-off-cc --no-smtp-auth ",
+    "--no-suppress-from --no-to-cover --no-use-imap-only --no-use-mailmap ",
+    "--no-validate --no-xmailer --outlook-id-fix --relogin-delay= --reply-to= ",
+    "--sender= --sendmail-cmd= --signed-off-by-cc --signed-off-cc --smtp-auth= ",
+    "--smtp-debug= --smtp-domain= --smtp-encryption= --smtp-pass= --smtp-server= ",
+    "--smtp-server-option= --smtp-server-port= --smtp-ssl --smtp-ssl-cert-path= ",
+    "--smtp-ssl-client-cert= --smtp-ssl-client-key= --smtp-user= --subject= ",
+    "--suppress-cc= --suppress-from --to-cmd= --to-cover --transfer-encoding= ",
+    "--translate-aliases --use-imap-only --use-mailmap --v= --validate --xmailer",
+);

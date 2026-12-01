@@ -272,6 +272,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     store.unpack_limit = int("fastimport.unpacklimit")
         .or_else(|| int("transfer.unpacklimit"))
         .map_or(100, |v| v.max(0) as u64);
+    tree::set_ignore_case(config.bool("core.ignorecase").ok().flatten().unwrap_or(false));
     let path_opts = rgit_unpack::PathOptions {
         ignore_case: false,
         protect_ntfs: config

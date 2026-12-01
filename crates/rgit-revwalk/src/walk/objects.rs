@@ -157,7 +157,15 @@ pub struct ObjectLister<S: TreeSource> {
     on_skip: Option<SkipHook>,
     /// The kinds of the trees and blobs named on the command line.
     named: HashMap<ObjectId, ItemKind>,
+    /// How deep below a root trees may be entered, and the error when one
+    /// is deeper (`core.maxTreeDepth`).
+    depth_limit: Option<DepthLimit<S::Error>>,
+    /// How deep below its root the tree being listed is.
+    nesting: i64,
 }
+
+/// The deepest level of trees listed and the error for a deeper one.
+type DepthLimit<E> = (i64, Box<dyn Fn() -> E>);
 
 impl<S: TreeSource> std::fmt::Debug for ObjectLister<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -181,7 +189,15 @@ impl<S: TreeSource> ObjectLister<S> {
             shown: HashSet::new(),
             on_skip: None,
             named: HashMap::new(),
+            depth_limit: None,
+            nesting: 0,
         }
+    }
+
+    /// Fail with `error()` on a tree more than `max` levels below the
+    /// root it was found from (`core.maxTreeDepth`).
+    pub fn set_depth_limit(&mut self, max: i64, error: Box<dyn Fn() -> S::Error>) {
+        self.depth_limit = Some((max, error));
     }
 
     /// Filter the listed trees and blobs (`--filter`).
@@ -427,6 +443,11 @@ impl<S: TreeSource> ObjectLister<S> {
             }
             show = true;
         }
+        if let Some((max, error)) = &self.depth_limit
+            && self.nesting > *max
+        {
+            return Err(error());
+        }
         // A missing tree is not listed.
         let Some(items) = self.source.tree_or_missing(id, name)? else {
             if entered {
@@ -465,7 +486,12 @@ impl<S: TreeSource> ObjectLister<S> {
                 self.check_named(&item.id, item.kind, Some((id, &item.name)))?;
             }
             match item.kind {
-                ItemKind::Tree => self.list(&item.id, &path, out, filtered, child_depth, false)?,
+                ItemKind::Tree => {
+                    self.nesting += 1;
+                    let r = self.list(&item.id, &path, out, filtered, child_depth, false);
+                    self.nesting -= 1;
+                    r?;
+                }
                 ItemKind::Blob => self.list_blob(&item.id, &path, child_depth, out)?,
                 ItemKind::Gitlink => {}
             }

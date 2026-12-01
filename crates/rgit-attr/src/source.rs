@@ -54,6 +54,12 @@ pub enum Order {
     IndexFirst,
 }
 
+/// The trees of the directories (empty or ending in `/`) a
+/// [`Source::Tree`] has looked into, `None` for one that is not there:
+/// the files of a deep directory are found without walking down from the
+/// top each time.
+pub(crate) type TreeDirs = HashMap<Vec<u8>, Option<ObjectId>>;
+
 /// The source of the per-directory `.gitattributes` files.
 pub enum Source<'a> {
     /// None at all (a bare repository without a tree to read from).
@@ -137,7 +143,12 @@ enum Read1 {
 impl Source<'_> {
     /// The contents of `rel` (`<dir>.gitattributes`, relative to the top
     /// of the work tree); messages go to `warnings`.
-    pub(crate) fn read(&self, rel: &[u8], warnings: &mut Vec<String>) -> Option<Vec<u8>> {
+    pub(crate) fn read(
+        &self,
+        rel: &[u8],
+        tree_dirs: &mut TreeDirs,
+        warnings: &mut Vec<String>,
+    ) -> Option<Vec<u8>> {
         let shown = String::from_utf8_lossy(rel).into_owned();
         match self {
             Source::None => None,
@@ -162,7 +173,7 @@ impl Source<'_> {
             },
             Source::Tree(tree, o) => {
                 let id = tree.as_ref()?;
-                read_tree(*o, id, rel, &shown, warnings)
+                read_tree(*o, id, rel, tree_dirs, &shown, warnings)
             }
             Source::Snapshot { root, index, order } => {
                 let read = |from_index: bool, w: &mut Vec<String>| match (from_index, root) {
@@ -220,30 +231,61 @@ fn read_tree(
     objects: &dyn ObjectReader,
     root: &ObjectId,
     rel: &[u8],
+    tree_dirs: &mut TreeDirs,
     shown: &str,
     warnings: &mut Vec<String>,
 ) -> Option<Vec<u8>> {
-    let mut id = *root;
-    let mut parts = rel.split(|&b| b == b'/').peekable();
-    while let Some(name) = parts.next() {
-        let entries = objects.tree(&id)?;
-        let e = entries.into_iter().find(|e| e.name == name)?;
-        let last = parts.peek().is_none();
-        let mode = e.mode.canonical();
-        if last {
-            if !matches!(mode.bits(), 0o100644 | 0o100755) {
-                return None;
-            }
-            return objects
-                .blob(&e.oid)
-                .and_then(|d| checked_blob(d, shown, warnings));
-        }
-        if !mode.is_tree() {
-            return None;
-        }
-        id = e.oid;
+    let dir_len = rel.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
+    let id = tree_of_dir(objects, root, &rel[..dir_len], tree_dirs)?;
+    let name = &rel[dir_len..];
+    let e = objects.tree(&id)?.into_iter().find(|e| e.name == name)?;
+    if !matches!(e.mode.canonical().bits(), 0o100644 | 0o100755) {
+        return None;
     }
-    None
+    objects
+        .blob(&e.oid)
+        .and_then(|d| checked_blob(d, shown, warnings))
+}
+
+/// The tree of `dir` (empty or ending in `/`) below `root`, starting from
+/// the deepest directory above it already in `tree_dirs`.
+fn tree_of_dir(
+    objects: &dyn ObjectReader,
+    root: &ObjectId,
+    dir: &[u8],
+    tree_dirs: &mut TreeDirs,
+) -> Option<ObjectId> {
+    if dir.is_empty() {
+        return Some(*root);
+    }
+    // The deepest directory of `dir` looked into before.
+    let mut start = 0;
+    let mut cur = *root;
+    let mut end = dir.len();
+    loop {
+        if let Some(&known) = tree_dirs.get(&dir[..end]) {
+            cur = known?;
+            start = end;
+            break;
+        }
+        match dir[..end - 1].iter().rposition(|&b| b == b'/') {
+            Some(i) => end = i + 1,
+            None => break,
+        }
+    }
+    while start < dir.len() {
+        let slash = start + dir[start..].iter().position(|&b| b == b'/')?;
+        let name = &dir[start..slash];
+        let next = objects
+            .tree(&cur)
+            .and_then(|entries| entries.into_iter().find(|e| e.name == name))
+            .filter(|e| e.mode.canonical().is_tree())
+            .map(|e| e.oid);
+        tree_dirs.insert(dir[..=slash].to_vec(), next);
+        cur = next?;
+        start = slash + 1;
+    }
+    Some(cur)
 }
 
 /// Errors that need no warning: the file is not there.

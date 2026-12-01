@@ -207,3 +207,22 @@ pub fn mime_headers(charset: &str) -> String {
         "MIME-Version: 1.0\nContent-Type: text/plain; charset={charset}\nContent-Transfer-Encoding: 8bit\n"
     )
 }
+
+/// The options `--git-completion-helper` lists.
+pub const COMPLETION_OPTIONS: &str = concat!(
+    "--numbered --no-numbered --signoff --stdout --cover-letter --commit-list-format= ",
+    "--numbered-files --suffix= --start-number= --reroll-count= ",
+    "--filename-max-length= --rfc --cover-from-description= --description-file= ",
+    "--subject-prefix= --output-directory= --keep-subject --no-binary --zero-commit ",
+    "--ignore-if-in-upstream --no-stat --add-header= --to= --cc= --from ",
+    "--in-reply-to= --attach --inline --thread --signature= --base= --signature-file= ",
+    "--quiet --progress --interdiff= --range-diff= --creation-factor= ",
+    "--force-in-body-from --binary -- --no-numbered --no-signoff --no-stdout ",
+    "--no-cover-letter --no-commit-list-format --no-numbered-files --no-suffix ",
+    "--no-start-number --no-reroll-count --no-filename-max-length --no-rfc ",
+    "--no-cover-from-description --no-description-file --no-zero-commit ",
+    "--no-ignore-if-in-upstream --no-add-header --no-to --no-cc --no-from ",
+    "--no-in-reply-to --no-attach --no-thread --no-signature --no-base ",
+    "--no-signature-file --no-quiet --no-progress --no-interdiff --no-range-diff ",
+    "--no-creation-factor --no-force-in-body-from",
+);
