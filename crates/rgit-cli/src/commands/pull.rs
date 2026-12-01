@@ -740,6 +740,29 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if merge_heads.len() > 1 {
             return Err(fatal(msg::MULTIPLE_INTO_EMPTY));
         }
+        // `--verify-signatures` also checks the commit an unborn branch
+        // gets (the configuration does not; observed, t5573).
+        if !rebasing && args.verify_signatures.as_deref() == Some("--verify-signatures") {
+            let settings = crate::signing::Settings::from_config(&repo.config)?;
+            let commit = repo
+                .peel_to(merge_heads[0], ObjectKind::Commit)
+                .unwrap_or(merge_heads[0]);
+            let raw = repo
+                .odb()
+                .read(&commit)
+                .ok()
+                .flatten()
+                .map(|o| o.data)
+                .unwrap_or_default();
+            let abbrev = repo.abbrev(&commit, repo.default_abbrev());
+            crate::signing::verify::verify_merge_signature(
+                &settings,
+                repo.hash,
+                &raw,
+                &abbrev,
+                args.verbosity < 0,
+            )?;
+        }
         return pull_into_void(ctx, &mut repo, merge_heads[0], curr_head);
     };
 

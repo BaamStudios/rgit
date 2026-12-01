@@ -1325,6 +1325,19 @@ impl<'c> Am<'c> {
         if code != 0 {
             return Ok(code);
         }
+        // For `rebase --skip` the skipped commit counts as rewritten to the
+        // commit it was dropped on (the `post-rewrite` input; t5407).
+        if self.rebasing
+            && let Some(orig) = self.read("original-commit")
+            && let Some(head) = self.head()?
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.path("rewritten"))
+                .map_err(io_die)?;
+            writeln!(f, "{} {}", orig.trim(), head.to_hex()).map_err(io_die)?;
+        }
         self.next_patch()?;
         self.run(false)
     }

@@ -209,9 +209,12 @@ fn push_ident(out: &mut Vec<u8>, sig: Option<&SignatureRef<'_>>, mailmap: Option
 }
 
 fn date(sig: Option<&SignatureRef<'_>>, mode: &DateMode, ctx: &DateContext) -> String {
-    let Some(t) = sig.and_then(|s| s.time()) else {
+    let Some(sig) = sig else {
         return String::new();
     };
+    // The built-in formats show an unparsable date as the epoch in UTC
+    // (user formats leave `%ad` empty; observed, t4212).
+    let t = sig.time().unwrap_or(rgit_object::Time::new(0, 0));
     let secs = u64::try_from(t.seconds).unwrap_or(0);
     rgit_date::show_date(secs, tz_hhmm(t.offset_minutes), mode, ctx).unwrap_or_default()
 }
@@ -461,18 +464,25 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
     } else {
         &lines
     };
+    // git-log(1) `--expand-tabs`: on by default for medium, full and
+    // fuller; short and raw keep tabs unless it is given.
+    let width = style
+        .tab_width
+        .unwrap_or(if matches!(style.pretty, Pretty::Short | Pretty::Raw) {
+            0
+        } else {
+            8
+        });
     if !shown.is_empty() {
         out.push(b'\n');
         for line in shown {
             out.extend_from_slice(b"    ");
-            if style.pretty == Pretty::Raw {
-                out.extend_from_slice(line);
-            } else if style.highlight.is_some() {
+            if style.highlight.is_some() && style.pretty != Pretty::Raw {
                 let mut text = Vec::new();
-                push_expanded(&mut text, line, style.tab_width.unwrap_or(8));
+                push_expanded(&mut text, line, width);
                 push_field(out, style, Field::Message, &text);
             } else {
-                push_expanded(out, line, style.tab_width.unwrap_or(8));
+                push_expanded(out, line, width);
             }
             out.push(b'\n');
         }
@@ -545,6 +555,11 @@ fn write_email(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>) {
             if nl {
                 out.push(b'\n');
             }
+        }
+    } else if let Some(width) = style.tab_width.filter(|&w| w > 0) {
+        // The email format keeps tabs unless `--expand-tabs` is given.
+        for line in body.split_inclusive(|&b| b == b'\n') {
+            push_expanded(out, line, width);
         }
     } else {
         out.extend_from_slice(&body);
