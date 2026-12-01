@@ -84,6 +84,11 @@ pub struct Repo {
     /// token, the extension added or dropped), so the index wants to be
     /// written.
     pub fsmonitor_changed: std::cell::Cell<bool>,
+    /// [`Repo::read_index`] found an index that is split while
+    /// `core.splitIndex` is false, or whole while it is true: the next
+    /// write changes its form, so the index wants to be written
+    /// (git-update-index(1), "SPLIT INDEX").
+    pub split_toggled: std::cell::Cell<bool>,
 }
 
 impl Deref for Repo {
@@ -152,6 +157,7 @@ impl Repo {
             untracked_toggled: std::cell::Cell::new(false),
             sparse_converted: std::cell::Cell::new(false),
             fsmonitor_changed: std::cell::Cell::new(false),
+            split_toggled: std::cell::Cell::new(false),
         };
         crate::sparse_index::install(&repo);
         Ok(repo)
@@ -173,6 +179,7 @@ impl Repo {
             untracked_toggled: std::cell::Cell::new(false),
             sparse_converted: std::cell::Cell::new(false),
             fsmonitor_changed: std::cell::Cell::new(false),
+            split_toggled: std::cell::Cell::new(false),
         };
         crate::sparse_index::install(&repo);
         Ok(repo)
@@ -191,6 +198,7 @@ impl Repo {
             untracked_toggled: std::cell::Cell::new(false),
             sparse_converted: std::cell::Cell::new(false),
             fsmonitor_changed: std::cell::Cell::new(false),
+            split_toggled: std::cell::Cell::new(false),
         };
         crate::sparse_index::install(&repo);
         Ok(Some(repo))
@@ -412,6 +420,11 @@ impl Repo {
             self.sparse_converted.set(true);
         }
         crate::fsmonitor::after_read(self, &mut index);
+        if crate::index_config::split_setting(&self.config)
+            .is_some_and(|on| on != index.shared_index().is_some())
+        {
+            self.split_toggled.set(true);
+        }
         // Skip-worktree entries whose files are present after all
         // (config/sparse.adoc, sparse.expectFilesOutsideOfPatterns).
         if let Some(wt) = &self.setup.work_tree {

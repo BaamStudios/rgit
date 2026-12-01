@@ -1207,7 +1207,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
         }
     }
-    if repo.fsmonitor_changed.get() {
+    if repo.fsmonitor_changed.get() || repo.split_toggled.get() {
         st.changed = true;
     }
     if let Some(v) = st.index_version {
