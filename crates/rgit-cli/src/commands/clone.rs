@@ -766,11 +766,19 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
 
     let config_path = git_dir.join("config");
     // `-c <key>[=<value>]`: added (without a value: `true`) with section
-    // and variable name in lower case, like git writes them.
+    // and variable name in lower case, like git writes them. An extension
+    // that needs format version 1 raises the version.
     for kv in &opts.config {
         let (k, v) = kv.split_once('=').unwrap_or((kv, "true"));
         let k = canonical_key(k);
-        if let Err(e) = config_add(&config_path, &k, v) {
+        let v1 = k
+            .strip_prefix("extensions.")
+            .is_some_and(rgit_repo::RepositoryFormat::needs_v1);
+        let mut written = config_add(&config_path, &k, v);
+        if v1 && written.is_ok() {
+            written = config_write(&config_path, "core.repositoryformatversion", "1", false);
+        }
+        if let Err(e) = written {
             if let Die::Fatal(m) = e {
                 eprintln!("error: {m}");
             }

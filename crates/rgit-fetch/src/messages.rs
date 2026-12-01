@@ -321,3 +321,11 @@ pub fn dumb_bad_index(name: &str) -> String {
 pub fn dumb_pack_missing(name: &str) -> String {
     format!("Unable to get pack file for pack {name}")
 }
+
+/// A local ref points to a commit that the commit-graph lists but the
+/// object database lacks.
+pub fn commit_only_in_graph(id: &str) -> String {
+    format!(
+        "You are attempting to fetch {id}, which is in the commit graph file but not in the object database.\nThis is probably due to repo corruption.\nIf you are attempting to repair this repo corruption by refetching the missing object, use 'git fetch --refetch' with the missing object."
+    )
+}

@@ -717,12 +717,11 @@ impl State<'_> {
         for plan in plans {
             let Some(path) = &plan.remove else { continue };
             if worktree {
+                // A submodule's (empty) directory goes like a file, and
+                // with it the leading directories that become empty.
                 let full = os_path(&self.root, path);
-                if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
-                    rmdir_submodule(&full, &lossy(path));
-                } else {
-                    let _ = rgit_unpack::remove_entry(&self.root, path, false);
-                }
+                let dir = std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir());
+                let _ = rgit_unpack::remove_entry(&self.root, path, dir);
             }
             if to_index {
                 if let Some(index) = &mut self.index {

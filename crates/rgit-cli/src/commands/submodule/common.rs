@@ -365,9 +365,96 @@ impl Super {
         resolve_relative_url(url, &base, None)
     }
 
-    /// The git directory of submodule `name` below `modules/`.
-    pub fn module_git_dir(&self, name: &str) -> PathBuf {
-        self.git_dir.join("modules").join(name)
+    /// Whether `extensions.submodulePathConfig` is enabled.
+    pub fn path_config(&self) -> bool {
+        self.repo.setup.format.submodule_path_config
+    }
+
+    /// The git directory of submodule `name`: below `modules/`, or with
+    /// `extensions.submodulePathConfig` its `submodule.<name>.gitdir`,
+    /// which must be set then.
+    pub fn module_git_dir(&self, name: &str) -> Result<PathBuf, Die> {
+        if !self.path_config() {
+            return Ok(self.git_dir.join("modules").join(name));
+        }
+        match self.configured_git_dir(name) {
+            Some(p) => Ok(p),
+            None => Err(Die::Fatal(msg::gitdir_config_missing(name))),
+        }
+    }
+
+    /// `submodule.<name>.gitdir`, resolved.
+    fn configured_git_dir(&self, name: &str) -> Option<PathBuf> {
+        let v = get_string(&self.repo.config, &format!("submodule.{name}.gitdir"))?;
+        Some(rgit_submodule::gitdir::resolve_configured(
+            &self.work_tree,
+            v.as_bytes(),
+        ))
+    }
+
+    /// `modules/<dir>` as `submodule.<name>.gitdir` records it: relative
+    /// to the top of the work tree when the git directory is inside it.
+    pub fn relative_module_dir(&self, dir: &str) -> String {
+        let full = self.git_dir.join("modules").join(dir);
+        full.strip_prefix(&self.work_tree)
+            .unwrap_or(&full)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// With `extensions.submodulePathConfig`, give the new submodule
+    /// `name` its `submodule.<name>.gitdir` unless it has one: the first
+    /// of [`rgit_submodule::gitdir::candidates`] that no other submodule's
+    /// git directory uses, else the object id of the name.
+    pub fn assign_git_dir(&mut self, name: &str) -> Result<(), Die> {
+        if !self.path_config() || self.configured_git_dir(name).is_some() {
+            return Ok(());
+        }
+        let mut used: Vec<PathBuf> = Vec::new();
+        for e in self.repo.config.entries() {
+            let key = e.name.to_str_lossy();
+            let Some(other) = key
+                .strip_prefix("submodule.")
+                .and_then(|k| k.strip_suffix(".gitdir"))
+            else {
+                continue;
+            };
+            if other == name {
+                continue;
+            }
+            if let Some(v) = &e.value {
+                let p = rgit_submodule::gitdir::resolve_configured(&self.work_tree, v);
+                used.push(absolute(&p));
+            }
+        }
+        let modules = self.git_dir.join("modules");
+        let taken = |dir: &str| {
+            let p = modules.join(dir);
+            crate::submodules::is_git_dir(&p) && used.contains(&absolute(&p))
+        };
+        let chosen = rgit_submodule::gitdir::candidates(name.as_bytes())
+            .into_iter()
+            .map(|c| String::from_utf8_lossy(&c).into_owned())
+            .find(|c| !taken(c));
+        let chosen = match chosen {
+            Some(c) => c,
+            None => rgit_hash::hash_object(self.hash(), "blob", name.as_bytes())
+                .map_err(|e| Die::Fatal(e.to_string()))?
+                .to_string(),
+        };
+        let value = self.relative_module_dir(&chosen);
+        self.set_config(&format!("submodule.{name}.gitdir"), Some(&value))?;
+        self.reload_config()
+    }
+
+    /// Whether `.gitmodules` may be written: it is in the work tree, or
+    /// neither the index nor `HEAD` has one (a sparse checkout may leave
+    /// it out of the work tree).
+    pub fn writing_gitmodules_ok(&mut self) -> bool {
+        if std::fs::symlink_metadata(self.work_tree.join(".gitmodules")).is_ok() {
+            return true;
+        }
+        self.repo.resolve(":.gitmodules").is_none() && self.repo.resolve("HEAD:.gitmodules").is_none()
     }
 
     /// Whether `.gitmodules` may be changed: it is not in the index, or its

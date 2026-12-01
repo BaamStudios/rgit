@@ -6,7 +6,10 @@
 //! Observed behaviour of the reference binary:
 //! - The repository is set up first (`fatal: not a git repository` before
 //!   any argument check). Then `<store>`: `main`, `worktree:main` or
-//!   `worktree:<id>`; anything else is `unknown backend`.
+//!   `worktree:<id>`, or `submodule:<path>` (the repository of the work
+//!   tree at `<path>`, read only: a write is a `BUG`, exit 99; no
+//!   repository there is `no ref store`); anything else is `unknown
+//!   backend`.
 //! - Missing arguments die with `<what> required` (exit 128).
 //! - Flag arguments are `0` or a comma separated list of `REF_*` names.
 //! - `for-each-ref <prefix>` prints `<oid> <name without prefix> 0x<flags>`
@@ -156,6 +159,8 @@ struct Store {
     bare: bool,
     /// The object directory, for the checks of new values.
     objects: PathBuf,
+    /// A submodule's store: reading only.
+    read_only: bool,
 }
 
 impl Store {
@@ -180,6 +185,17 @@ impl Store {
 
     fn writer(&self) -> Result<ReflogWriter, Fatal> {
         Ok(ReflogWriter::new(self.logs.clone(), self.committer()?))
+    }
+
+    /// A store that cannot write refuses `op` like git's `BUG`; the exit
+    /// code to return then.
+    fn refuse_write(&self, op: &str) -> Option<i32> {
+        if !self.read_only {
+            return None;
+        }
+        let _ = io::stdout().flush();
+        eprintln!("BUG: {}", messages::store_cannot_write(op));
+        Some(99)
     }
 
     fn commit(&self, update: RefUpdate, hooks: &mut dyn RefHooks) -> Result<(), String> {
@@ -232,7 +248,11 @@ fn report(e: rgit_repo::Error) -> i32 {
     128
 }
 
-fn load_config(setup: &Setup, git_dir: &std::path::Path) -> Result<ConfigSet, Fatal> {
+fn load_config(
+    setup: &Setup,
+    common_dir: &std::path::Path,
+    git_dir: &std::path::Path,
+) -> Result<ConfigSet, Fatal> {
     use rgit_config::sources::{self, RepoConfig, ScopeFilter};
     use rgit_config::{LoadOptions, StaticRepoFacts};
 
@@ -248,7 +268,7 @@ fn load_config(setup: &Setup, git_dir: &std::path::Path) -> Result<ConfigSet, Fa
         includes: true,
     };
     let repo = RepoConfig {
-        common_dir: setup.absolute_common_dir(),
+        common_dir: common_dir.to_owned(),
         git_dir: git_dir.to_owned(),
         worktree_config: None,
     };
@@ -290,13 +310,13 @@ fn open_store(setup: &Setup, spec: &str) -> Result<Store, Fatal> {
                 }
                 dir
             }
-            None if spec.starts_with("submodule:") => {
-                return Err(Fatal(messages::NO_REF_STORE.to_owned()));
-            }
-            None => return Err(Fatal(messages::unknown_backend(spec))),
+            None => match spec.strip_prefix("submodule:") {
+                Some(path) => return open_submodule_store(setup, path),
+                None => return Err(Fatal(messages::unknown_backend(spec))),
+            },
         },
     };
-    let config = load_config(setup, &git_dir)?;
+    let config = load_config(setup, &common, &git_dir)?;
     let bare = setup.is_bare();
     let kind = setup.format.object_format;
     let log_all = log_all_ref_updates(&config, bare);
@@ -315,7 +335,59 @@ fn open_store(setup: &Setup, spec: &str) -> Result<Store, Fatal> {
         config,
         bare,
         objects: rgit_odb::objects_dir(&common),
+        read_only: false,
     })
+}
+
+/// `submodule:<path>`: the references of the repository whose work tree
+/// is `<path>` (its `.git` directory or `gitdir:` file), for reading.
+fn open_submodule_store(setup: &Setup, path: &str) -> Result<Store, Fatal> {
+    let no_store = || Fatal(messages::NO_REF_STORE.to_owned());
+    if path.is_empty() {
+        return Err(no_store());
+    }
+    let dir = setup.cwd.join(path);
+    let git_dir = git_dir_of(&dir).ok_or_else(no_store)?;
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(c) => git_dir.join(c.trim_end_matches('\n')),
+        Err(_) => git_dir.clone(),
+    };
+    let config = load_config(setup, &common, &git_dir)?;
+    let kind = rgit_repo::RepositoryFormat::from_config(&config)
+        .map(|f| f.object_format)
+        .unwrap_or(HashKind::Sha1);
+    let bare = false;
+    let options = FilesOptions {
+        log_all_ref_updates: log_all_ref_updates(&config, bare),
+        ..FilesOptions::default()
+    };
+    let own = (git_dir != common).then(|| FilesStore::with_options(&git_dir, kind, options));
+    Ok(Store {
+        refs: Split {
+            common: FilesStore::with_options(&common, kind, options),
+            own,
+        },
+        logs: FilesReflog::new(&git_dir, &common, kind),
+        config,
+        bare,
+        objects: rgit_odb::objects_dir(&common),
+        read_only: true,
+    })
+}
+
+/// The git directory of the work tree `dir`: `dir/.git` or the target of
+/// the `gitdir:` file there, if it holds a repository.
+fn git_dir_of(dir: &std::path::Path) -> Option<PathBuf> {
+    let dot_git = dir.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let data = std::fs::read_to_string(&dot_git).ok()?;
+        let target = data.strip_prefix("gitdir:")?.trim();
+        dir.join(target)
+    };
+    let is_repo = git_dir.join("HEAD").is_file() && git_dir.join("objects").is_dir();
+    is_repo.then_some(git_dir)
 }
 
 fn arg<'a>(args: &'a [String], i: usize, what: &str) -> Result<&'a str, Fatal> {
@@ -376,6 +448,9 @@ fn run(setup: &Setup, args: &[String]) -> Res {
         "reflog-exists" => Ok(i32::from(!store.logs.exists(arg(a, 0, "refname")?))),
         "create-reflog" => {
             let name = arg(a, 0, "refname")?;
+            if let Some(code) = store.refuse_write("create_reflog") {
+                return Ok(code);
+            }
             match store.logs.create(name) {
                 Ok(()) => Ok(0),
                 Err(e) => {
@@ -386,6 +461,9 @@ fn run(setup: &Setup, args: &[String]) -> Res {
         }
         "delete-reflog" => {
             let name = arg(a, 0, "refname")?;
+            if let Some(code) = store.refuse_write("delete_reflog") {
+                return Ok(code);
+            }
             let _ = store.logs.delete(name);
             prune_log_dirs(&store, name);
             Ok(0)
@@ -400,6 +478,9 @@ fn create_symref(store: &Store, a: &[String]) -> Res {
     let name = arg(a, 0, "refname")?;
     let target = arg(a, 1, "target")?;
     let msg = a.get(2).map(String::as_str).unwrap_or("");
+    if let Some(code) = store.refuse_write("ref_transaction_prepare") {
+        return Ok(code);
+    }
     let update = RefUpdate::symref_update(name, target, None)
         .no_deref(true)
         .skip_name_check(true)
@@ -428,6 +509,9 @@ fn delete_refs(store: &Store, a: &[String]) -> Res {
     if names.is_empty() {
         return Ok(0);
     }
+    if let Some(code) = store.refuse_write("ref_transaction_prepare") {
+        return Ok(code);
+    }
     let mut hooks = store.writer()?;
     let mut tx = Transaction::new(&store.refs);
     let mut failed = false;
@@ -452,6 +536,9 @@ fn rename_ref(store: &Store, a: &[String]) -> Res {
     let old = arg(a, 0, "oldref")?;
     let new = arg(a, 1, "newref")?;
     let msg = a.get(2).map(String::as_str).unwrap_or("");
+    if let Some(code) = store.refuse_write("rename_ref") {
+        return Ok(code);
+    }
     let oid = match store.refs.read_raw(old) {
         Ok(Some(Target::Object(oid))) => oid,
         Ok(Some(Target::Symbolic(_))) => {
@@ -651,6 +738,9 @@ fn update_ref(store: &Store, a: &[String]) -> Res {
         .create_reflog(flags.force_create_reflog)
         .skip_name_check(flags.skip_refname_verification)
         .message(msg);
+    if let Some(code) = store.refuse_write("ref_transaction_prepare") {
+        return Ok(code);
+    }
     let writer = store.writer()?;
     let result = if flags.skip_oid_verification {
         let mut hooks = writer;
@@ -681,6 +771,9 @@ fn delete_ref(store: &Store, a: &[String]) -> Res {
         .no_deref(flags.no_deref)
         .skip_name_check(flags.skip_refname_verification)
         .message(msg);
+    if let Some(code) = store.refuse_write("ref_transaction_prepare") {
+        return Ok(code);
+    }
     let mut hooks = store.writer()?;
     match store.commit(update, &mut hooks) {
         Ok(()) => Ok(0),

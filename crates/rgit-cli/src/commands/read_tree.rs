@@ -443,6 +443,15 @@ fn read_overlay(
         }
     }
     index.set_untracked_cache(untracked);
+    // git checks that every entry's object exists here; in a partial
+    // clone the missing ones come from the promisor remote in one batch.
+    let ids: Vec<ObjectId> = index
+        .entries()
+        .iter()
+        .filter(|e| !e.mode.is_gitlink())
+        .map(|e| e.id)
+        .collect();
+    repo.odb().prefetch(&ids);
     // A directory is valid where its tree exists already.
     let cache = rgit_unpack::repair_cache_tree(&index, repo.odb());
     index.set_cache_tree(Some(cache));
