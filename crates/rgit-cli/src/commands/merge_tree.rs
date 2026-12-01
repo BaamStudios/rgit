@@ -309,6 +309,9 @@ impl rgit_merge::Objects for InMemory<'_> {
             .insert(id, rgit_object::RawObject::new(kind, data.to_vec()));
         Ok(id)
     }
+    fn prefetch(&self, ids: &[ObjectId]) {
+        self.odb.prefetch(ids);
+    }
 }
 
 /// `--stdin`: one merge per input line (`[<base> -- ]<branch1>
