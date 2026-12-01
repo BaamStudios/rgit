@@ -580,10 +580,20 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             eprintln!("warning: {}", msg::MIXED_WITH_PATHS);
         }
     }
-    if mode != SOFT && repo.setup.work_tree.is_none() {
+    // Without a work tree only a soft reset works; a mixed one also works
+    // from inside the git directory of a non-bare repository (it only
+    // touches the index; t7103).
+    if mode != SOFT && repo.setup.work_tree.is_none() && (mode != MIXED || repo.setup.is_bare())
+    {
         return Err(Die::Fatal(msg::bare(mode_name(mode))));
     }
-    if mode == SOFT && repo.setup.git_dir.join("MERGE_HEAD").exists() {
+    // git-reset(1) refuses a soft reset in the middle of a merge: with
+    // MERGE_HEAD, and also with unmerged entries alone (observed: after a
+    // conflicted `checkout -m`).
+    if mode == SOFT
+        && (repo.setup.git_dir.join("MERGE_HEAD").exists()
+            || repo.read_index()?.0.has_conflicts())
+    {
         return Err(Die::Fatal(msg::SOFT_IN_MERGE.to_owned()));
     }
     if mode == KEEP && repo.setup.git_dir.join("MERGE_HEAD").exists() {
@@ -641,20 +651,24 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         // Sparse directory entries stay when the tree has them as they are.
         crate::sparse_index::expand_unless_same(&repo, &mut index, tree)?;
         reset_index(&repo, &mut index, tree.as_ref(), &wanted, intent_to_add.get())?;
-        let work_tree = repo.work_tree()?;
-        let checker = repo.checker(index_mtime)?;
-        if !no_refresh.get() {
-            let lines = refresh(&repo, &mut index, &checker, &work_tree)?;
-            if !quiet && !lines.is_empty() {
-                use std::io::Write;
-                let mut o = std::io::stdout().lock();
-                let _ = writeln!(o, "{}", msg::UNSTAGED_HEADER);
-                let _ = o.write_all(&lines);
-                let _ = o.flush();
+        // From inside the git directory there is no work tree to refresh
+        // against; only the index changes.
+        if repo.setup.work_tree.is_some() {
+            let work_tree = repo.work_tree()?;
+            let checker = repo.checker(index_mtime)?;
+            if !no_refresh.get() {
+                let lines = refresh(&repo, &mut index, &checker, &work_tree)?;
+                if !quiet && !lines.is_empty() {
+                    use std::io::Write;
+                    let mut o = std::io::stdout().lock();
+                    let _ = writeln!(o, "{}", msg::UNSTAGED_HEADER);
+                    let _ = o.write_all(&lines);
+                    let _ = o.flush();
+                }
             }
-        }
-        if let Some(reference) = index_mtime {
-            let _ = smudge_racy_entries(&mut index, reference, &checker);
+            if let Some(reference) = index_mtime {
+                let _ = smudge_racy_entries(&mut index, reference, &checker);
+            }
         }
         crate::hooks::index_changes(crate::hooks::IndexChange::SkipWorktree);
         write_index(&repo, &index)?;
@@ -688,13 +702,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     remove_branch_state(&repo.setup.git_dir, repo.hash);
     save_merge_autostash(ctx, &repo.setup.git_dir)?;
     if mode == HARD && !quiet {
-        println!(
-            "{}",
-            crate::messages::switch::head_now_at(
-                &objects.abbrev(&commit, 7),
-                &crate::switch_branch::subject(&objects, &commit)
-            )
-        );
+        use std::io::Write as _;
+        let encoding = crate::history::recode::output_encoding(&config);
+        let mut line =
+            crate::messages::switch::head_now_at(&objects.abbrev(&commit, 7), "").into_bytes();
+        line.extend(crate::switch_branch::subject_in(&objects, &commit, &encoding));
+        line.push(b'\n');
+        let mut o = std::io::stdout().lock();
+        let _ = o.write_all(&line);
+        let _ = o.flush();
     }
     Ok(0)
 }

@@ -35,7 +35,11 @@ impl Time {
         if digits == 0 {
             return None;
         }
-        let seconds = parse_decimal(&raw[..digits])?;
+        // A timestamp too large to represent stands for the epoch in UTC
+        // (observed: git shows `Thu Jan 1 00:00:00 1970 +0000`, t4212).
+        let Some(seconds) = parse_decimal(&raw[..digits]) else {
+            return Some(Time::new(0, 0));
+        };
         let rest = raw[digits..].strip_prefix(b" ")?;
         let (negative, tz) = match rest.split_first()? {
             (b'+', tz) => (false, tz),
@@ -85,10 +89,13 @@ pub struct SignatureRef<'a> {
 
 impl<'a> SignatureRef<'a> {
     /// Split an identity line (the header value) into its parts. Needs a `<`
-    /// and a later `>`; returns `None` otherwise.
+    /// and a later `>`; returns `None` otherwise. The email ends at the
+    /// first `>`, the time follows the last one, so a broken address such
+    /// as `<a@b.c>-<>` still yields its date (as git reads it, t4212).
     pub fn parse(raw: &'a [u8]) -> Option<SignatureRef<'a>> {
         let lt = raw.iter().position(|&b| b == b'<')?;
         let gt = lt + 1 + raw[lt + 1..].iter().position(|&b| b == b'>')?;
+        let last_gt = gt + raw[gt..].iter().rposition(|&b| b == b'>').unwrap_or(0);
         let mut name = &raw[..lt];
         while let [rest @ .., b' '] = name {
             name = rest;
@@ -96,7 +103,7 @@ impl<'a> SignatureRef<'a> {
         Some(SignatureRef {
             name,
             email: &raw[lt + 1..gt],
-            time_raw: &raw[gt + 1..],
+            time_raw: &raw[last_gt + 1..],
         })
     }
 
@@ -173,5 +180,15 @@ mod tests {
         assert_eq!(z.to_string(), "0 -0000");
         assert!(Time::parse(b" x +0000").is_none());
         assert!(SignatureRef::parse(b"no email").is_none());
+    }
+
+    #[test]
+    fn broken_email_and_overflowing_date() {
+        let s = SignatureRef::parse(b"A U Thor <a@b.c>-<> 1112911993 -0700").unwrap();
+        assert_eq!(s.email, b"a@b.c");
+        assert_eq!(s.time().unwrap().seconds, 1112911993);
+        let t = Time::parse(b" 18446744073709551617 -0700").unwrap();
+        assert_eq!((t.seconds, t.offset_minutes, t.negative), (0, 0, false));
+        assert!(Time::parse(b" totally_bogus").is_none());
     }
 }

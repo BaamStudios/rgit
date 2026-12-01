@@ -219,6 +219,27 @@ pub fn subject(objects: &Objects, id: &ObjectId) -> String {
         .join(" ")
 }
 
+/// [`subject`] as bytes in the output encoding `output`
+/// (`i18n.logOutputEncoding`): the commit is converted from its
+/// `encoding` header first, as `reset --hard` shows it.
+pub fn subject_in(objects: &Objects, id: &ObjectId, output: &[u8]) -> Vec<u8> {
+    let Some((_, data)) = objects.read(id) else {
+        return Vec::new();
+    };
+    let data = crate::history::recode::for_grep(&data, output);
+    let body = data
+        .windows(2)
+        .position(|w| w == b"\n\n")
+        .map_or(&[][..], |p| &data[p + 2..]);
+    let trim = |l: &[u8]| -> Vec<u8> { l.trim_ascii().to_vec() };
+    body.split(|&b| b == b'\n')
+        .skip_while(|l| l.trim_ascii().is_empty())
+        .take_while(|l| !l.trim_ascii().is_empty())
+        .map(trim)
+        .collect::<Vec<_>>()
+        .join(&b' ')
+}
+
 /// Records fresh stat data for entries whose files were only touched, so
 /// the merge does not take them for local changes (porcelain refreshes
 /// before merging).
