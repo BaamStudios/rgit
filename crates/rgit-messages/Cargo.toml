@@ -11,3 +11,8 @@ rust-version.workspace = true
 rgit-fs = { path = "../rgit-fs" }
 rgit-config = { path = "../rgit-config" }
 unicode-width = { version = "0.2", default-features = false }
+
+# Locale objects, the charset of the locale and iconv for translated
+# messages (gettext module).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

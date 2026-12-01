@@ -217,15 +217,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     if !quiet.get() {
         let mut out = std::io::stdout().lock();
-        let _ = writeln!(
-            out,
-            "{}",
-            msg::done(
-                outcome.reinitialized,
-                outcome.shared,
-                &outcome.git_dir.display().to_string()
-            )
-        );
+        let _ = out.write_all(&msg::done(
+            outcome.reinitialized,
+            outcome.shared,
+            &outcome.git_dir.display().to_string(),
+        ));
     }
     Ok(0)
 }
