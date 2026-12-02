@@ -256,6 +256,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let store = refs_support::ref_store(&setup, &config);
     match mode {
         b'l' => {
+            crate::pager::setup_for(ctx, &config, "tag", true)?;
             let col = column.borrow().clone();
             let mut mode = crate::column::Mode::from_config(&config, Some("tag"))?;
             if let Some(spec) = &col {
