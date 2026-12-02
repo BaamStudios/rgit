@@ -1054,7 +1054,16 @@ impl Session<'_> {
             .spawn();
         if let Ok(mut child) = child {
             if let Some(mut input) = child.stdin.take() {
+                // A pager that quits early must not end us.
+                #[cfg(unix)]
+                // SAFETY: setting and restoring a signal disposition.
+                let old = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
                 let _ = input.write_all(text);
+                #[cfg(unix)]
+                // SAFETY: restores the disposition saved above.
+                unsafe {
+                    libc::signal(libc::SIGPIPE, old);
+                }
             }
             let _ = child.wait();
         }

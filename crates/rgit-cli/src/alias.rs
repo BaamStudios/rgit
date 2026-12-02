@@ -304,6 +304,10 @@ pub fn run_shell(
         (c, v)
     };
     rgit_trace::trace_start_command(&started);
+    // `--paginate` starts the pager here; the alias writes to it.
+    if ctx.paginate == Some(true) {
+        crate::pager::setup(ctx, "", false)?;
+    }
     for (k, v) in ctx.child_env() {
         command.env(k, v);
     }

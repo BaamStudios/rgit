@@ -484,7 +484,10 @@ fn run_subcommand(ctx: &mut Context, sub: &str, argv: &[String]) -> CmdResult {
         }
         "get" => {
             wrong_args(args.len(), 1, 1)?;
-            crate::pager::setup(ctx, "config", true)?;
+            // Colour output is for the terminal, not for a pager.
+            if o.ty.get() != Some(Type::Color) {
+                crate::pager::setup(ctx, "config", true)?;
+            }
             if o.default.borrow().is_some() && (o.all.get() || o.url.borrow().is_some()) {
                 return Err(Die::Fatal(msg::DEFAULT_ALL.into()));
             }
@@ -614,7 +617,8 @@ fn run_legacy(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let n = args.len();
     // The listing modes page (`pager.config`), the others never do.
-    if matches!(act, GET_ALL | GET_REGEXP | GET_URLMATCH | LIST) {
+    if matches!(act, GET_ALL | GET_REGEXP | GET_URLMATCH | LIST) && o.ty.get() != Some(Type::Color)
+    {
         crate::pager::setup(ctx, "config", true)?;
     }
     match act {

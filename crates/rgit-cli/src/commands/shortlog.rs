@@ -333,6 +333,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 && (!std::io::stdin().is_terminal() || no_current_branch(ctx))
         }
     };
+    crate::pager::setup(ctx, "shortlog", true)?;
     let out = if from_stdin {
         if groups.len() > 1 {
             return Err(Die::Fatal(msg::STDIN_MULTIPLE.to_owned()));
