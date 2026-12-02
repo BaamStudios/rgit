@@ -522,15 +522,21 @@ pub fn fetch(
     let mut want_refs: Vec<String> = Vec::new();
     let mut by_name: Vec<ObjectId> = Vec::new();
     let mut by_id: Vec<ObjectId> = Vec::new();
+    let mut want_ref_set: HashSet<String> = HashSet::new();
+    let advertised_names: HashSet<&[u8]> = if ref_in_want {
+        refs.iter().map(|r| r.name.as_slice()).collect()
+    } else {
+        HashSet::new()
+    };
     for e in &entries {
         if deepens || opts.refetch || !repo.has_object(&e.oid) {
             wants.push(e.oid);
             if ref_in_want
                 && e.remote.starts_with(b"refs/")
-                && refmap::advertised(&refs, &e.remote).is_some()
+                && advertised_names.contains(e.remote.as_slice())
             {
                 let name = e.remote.to_str_lossy().into_owned();
-                if !want_refs.contains(&name) {
+                if want_ref_set.insert(name.clone()) {
                     want_refs.push(name);
                 }
                 by_name.push(e.oid);

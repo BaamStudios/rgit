@@ -20,6 +20,7 @@
 //! old snapshot. With sequentially consistent ordering a handler that starts
 //! after the writer saw zero readers always loads the new snapshot.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
@@ -27,14 +28,25 @@ use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 #[cfg(unix)]
 use std::ffi::CString;
 
-struct Entry {
-    id: u64,
+/// A registered file.
+struct FileEntry {
     path: PathBuf,
+    /// The slot in the signal-visible table that holds `c_ptr`.
+    #[cfg(unix)]
+    slot: SlotRef,
+    /// `CString::into_raw` of the path; freed on removal, after no signal
+    /// handler can still read it.
+    #[cfg(unix)]
+    c_ptr: *mut libc::c_char,
+}
+
+/// A registered directory (removed on a signal).
+struct DirEntry {
+    id: u64,
     #[cfg(unix)]
     c_path: CString,
-    /// `None`: a file. `Some(keep)`: a directory removed on a signal,
-    /// itself too unless `keep`.
-    dir: Option<bool>,
+    /// Only its contents are removed.
+    keep: bool,
 }
 
 struct Snapshot {
@@ -42,29 +54,68 @@ struct Snapshot {
     /// called `exec` must not delete its parent's files.
     #[cfg(unix)]
     pid: libc::pid_t,
-    #[cfg(unix)]
-    paths: Vec<CString>,
-    // No signal handler removes them on other platforms yet (#183).
-    #[cfg(not(unix))]
-    #[allow(dead_code)]
-    paths: Vec<PathBuf>,
     /// Directories to remove on a signal (`true`: only their contents).
     #[cfg(unix)]
     dirs: Vec<(CString, bool)>,
 }
 
+/// A slot of the table of file paths that the signal handler walks. Locked
+/// files are registered one by one (a fetch locks tens of thousands of
+/// refs), so registering and unregistering must not copy the whole list:
+/// a slot is a single atomic pointer that the handler reads in place.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct SlotRef(*const AtomicPtr<libc::c_char>);
+// SAFETY: points into a leaked `Chunk` that lives for the whole process.
+#[cfg(unix)]
+unsafe impl Send for SlotRef {}
+
+#[cfg(unix)]
+const CHUNK_SLOTS: usize = 256;
+
+/// A block of slots; blocks are linked and never freed.
+#[cfg(unix)]
+struct Chunk {
+    slots: [AtomicPtr<libc::c_char>; CHUNK_SLOTS],
+    next: AtomicPtr<Chunk>,
+}
+
 struct Inner {
     next_id: u64,
-    entries: Vec<Entry>,
+    /// Created on first use (a `HashMap` cannot be built in a static).
+    files: Option<HashMap<u64, FileEntry>>,
+    dirs: Vec<DirEntry>,
     hooks_installed: bool,
+    /// Unused slots.
+    #[cfg(unix)]
+    free_slots: Vec<SlotRef>,
+    /// The last block of the table (null before the first).
+    #[cfg(unix)]
+    tail: *mut Chunk,
 }
+
+// SAFETY: `tail` points to a leaked `Chunk`, only touched under the mutex.
+#[cfg(unix)]
+unsafe impl Send for Inner {}
 
 static INNER: Mutex<Inner> = Mutex::new(Inner {
     next_id: 1,
-    entries: Vec::new(),
+    files: None,
+    dirs: Vec::new(),
     hooks_installed: false,
+    #[cfg(unix)]
+    free_slots: Vec::new(),
+    #[cfg(unix)]
+    tail: std::ptr::null_mut(),
 });
+/// The directories (see [`Snapshot`]).
 static CURRENT: AtomicPtr<Snapshot> = AtomicPtr::new(std::ptr::null_mut());
+/// The first block of the file table.
+#[cfg(unix)]
+static FILE_CHUNKS: AtomicPtr<Chunk> = AtomicPtr::new(std::ptr::null_mut());
+/// Process that registered the files last.
+#[cfg(unix)]
+static FILE_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static READERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Proof of registration; pass it back to [`unregister`].
@@ -112,22 +163,102 @@ fn add(path: &Path, dir: Option<bool>) -> Registration {
     }
     let id = inner.next_id;
     inner.next_id += 1;
-    inner.entries.push(Entry {
-        id,
-        path: path.to_owned(),
-        #[cfg(unix)]
-        c_path: to_cstring(path),
-        dir,
-    });
-    publish(&inner);
+    match dir {
+        Some(keep) => {
+            inner.dirs.push(DirEntry {
+                id,
+                #[cfg(unix)]
+                c_path: to_cstring(path),
+                keep,
+            });
+            publish_dirs(&inner);
+        }
+        None => {
+            #[cfg(unix)]
+            let (slot, c_ptr) = {
+                let c_ptr = to_cstring(path).into_raw();
+                let slot = take_slot(&mut inner);
+                // SAFETY: `slot` points into a live, leaked chunk.
+                unsafe { (*slot.0).store(c_ptr, Ordering::SeqCst) };
+                FILE_PID.store(unsafe { libc::getpid() }, Ordering::SeqCst);
+                (slot, c_ptr)
+            };
+            inner.files.get_or_insert_with(HashMap::new).insert(
+                id,
+                FileEntry {
+                    path: path.to_owned(),
+                    #[cfg(unix)]
+                    slot,
+                    #[cfg(unix)]
+                    c_ptr,
+                },
+            );
+        }
+    }
     Registration(id)
+}
+
+/// A free slot of the file table (a new block when all are in use).
+#[cfg(unix)]
+fn take_slot(inner: &mut Inner) -> SlotRef {
+    if let Some(slot) = inner.free_slots.pop() {
+        return slot;
+    }
+    let chunk = Box::into_raw(Box::new(Chunk {
+        slots: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
+        next: AtomicPtr::new(std::ptr::null_mut()),
+    }));
+    if inner.tail.is_null() {
+        FILE_CHUNKS.store(chunk, Ordering::SeqCst);
+    } else {
+        // SAFETY: `tail` is a live chunk.
+        unsafe { (*inner.tail).next.store(chunk, Ordering::SeqCst) };
+    }
+    inner.tail = chunk;
+    // SAFETY: just allocated.
+    let slots = unsafe { &(*chunk).slots };
+    for slot in slots[1..].iter().rev() {
+        inner.free_slots.push(SlotRef(slot));
+    }
+    SlotRef(&slots[0])
+}
+
+/// Empties the slot of a removed file and frees its path once no signal
+/// handler can still be reading it.
+#[cfg(unix)]
+fn release_slot(inner: &mut Inner, entry: &FileEntry) {
+    // SAFETY: the slot points into a live, leaked chunk.
+    unsafe { (*entry.slot.0).store(std::ptr::null_mut(), Ordering::SeqCst) };
+    inner.free_slots.push(entry.slot);
+}
+
+/// Frees the paths of removed files (after [`release_slot`]).
+#[cfg(unix)]
+fn free_paths(ptrs: Vec<*mut libc::c_char>) {
+    while READERS.load(Ordering::SeqCst) != 0 {
+        std::thread::yield_now();
+    }
+    for p in ptrs {
+        // SAFETY: from `CString::into_raw`, no longer reachable by a handler.
+        drop(unsafe { CString::from_raw(p) });
+    }
 }
 
 /// Removes a path from the list without touching the file.
 pub(crate) fn unregister(reg: Registration) {
     let mut inner = lock_inner();
-    inner.entries.retain(|e| e.id != reg.0);
-    publish(&inner);
+    if let Some(entry) = inner.files.as_mut().and_then(|f| f.remove(&reg.0)) {
+        #[cfg(unix)]
+        {
+            release_slot(&mut inner, &entry);
+            free_paths(vec![entry.c_ptr]);
+        }
+        #[cfg(not(unix))]
+        drop(entry);
+        return;
+    }
+    inner.dirs.retain(|d| d.id != reg.0);
+    publish_dirs(&inner);
 }
 
 /// Deletes every registered file now and empties the list.
@@ -138,40 +269,38 @@ pub(crate) fn unregister(reg: Registration) {
 /// file.
 pub fn remove_registered_files() {
     let mut inner = lock_inner();
-    for e in inner.entries.iter().filter(|e| e.dir.is_none()) {
+    let files: Vec<FileEntry> = inner
+        .files
+        .as_mut()
+        .map(|f| f.drain().map(|(_, e)| e).collect())
+        .unwrap_or_default();
+    #[cfg(unix)]
+    let mut ptrs = Vec::with_capacity(files.len());
+    for e in files {
         let _ = std::fs::remove_file(&e.path);
+        #[cfg(unix)]
+        {
+            release_slot(&mut inner, &e);
+            ptrs.push(e.c_ptr);
+        }
     }
-    inner.entries.retain(|e| e.dir.is_some());
-    publish(&inner);
+    #[cfg(unix)]
+    free_paths(ptrs);
 }
 
 fn lock_inner() -> std::sync::MutexGuard<'static, Inner> {
     INNER.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn publish(inner: &Inner) {
+fn publish_dirs(inner: &Inner) {
     let snapshot = Box::new(Snapshot {
         #[cfg(unix)]
         pid: unsafe { libc::getpid() },
         #[cfg(unix)]
-        paths: inner
-            .entries
-            .iter()
-            .filter(|e| e.dir.is_none())
-            .map(|e| e.c_path.clone())
-            .collect(),
-        #[cfg(not(unix))]
-        paths: inner
-            .entries
-            .iter()
-            .filter(|e| e.dir.is_none())
-            .map(|e| e.path.clone())
-            .collect(),
-        #[cfg(unix)]
         dirs: inner
-            .entries
+            .dirs
             .iter()
-            .filter_map(|e| e.dir.map(|keep| (e.c_path.clone(), keep)))
+            .map(|d| (d.c_path.clone(), d.keep))
             .collect(),
     });
     let old = CURRENT.swap(Box::into_raw(snapshot), Ordering::SeqCst);
@@ -179,8 +308,8 @@ fn publish(inner: &Inner) {
         std::thread::yield_now();
     }
     if !old.is_null() {
-        // SAFETY: `old` came from `Box::into_raw` in an earlier `publish`, is
-        // no longer reachable through CURRENT and no reader holds it.
+        // SAFETY: `old` came from `Box::into_raw` in an earlier `publish_dirs`,
+        // is no longer reachable through CURRENT and no reader holds it.
         drop(unsafe { Box::from_raw(old) });
     }
 }
@@ -325,19 +454,21 @@ mod tree {
 #[cfg_attr(not(unix), allow(dead_code))]
 fn remove_from_snapshot() {
     READERS.fetch_add(1, Ordering::SeqCst);
-    let snap = CURRENT.load(Ordering::SeqCst);
-    if !snap.is_null() {
-        // SAFETY: the snapshot stays alive while READERS is non-zero.
-        let snap = unsafe { &*snap };
-        #[cfg(unix)]
-        if unsafe { libc::getpid() } == snap.pid {
-            for p in &snap.paths {
-                unsafe { libc::unlink(p.as_ptr()) };
+    #[cfg(unix)]
+    if unsafe { libc::getpid() } == FILE_PID.load(Ordering::SeqCst) {
+        let mut chunk = FILE_CHUNKS.load(Ordering::SeqCst);
+        while !chunk.is_null() {
+            // SAFETY: chunks are never freed.
+            let c = unsafe { &*chunk };
+            for slot in &c.slots {
+                let p = slot.load(Ordering::SeqCst);
+                if !p.is_null() {
+                    // SAFETY: a non-null slot holds a NUL-terminated path that
+                    // stays alive while READERS is non-zero.
+                    unsafe { libc::unlink(p) };
+                }
             }
-        }
-        #[cfg(not(unix))]
-        for p in &snap.paths {
-            let _ = std::fs::remove_file(p);
+            chunk = c.next.load(Ordering::SeqCst);
         }
     }
     READERS.fetch_sub(1, Ordering::SeqCst);
@@ -450,3 +581,30 @@ fn install_hooks() {
 
 #[cfg(not(unix))]
 fn install_hooks() {}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Registering and unregistering must not cost time proportional to the
+    /// number of registered files (a fetch of 50,000 refs holds that many
+    /// locks at once); the old full-copy snapshot took minutes here.
+    #[test]
+    fn many_registrations_are_cheap() {
+        let start = std::time::Instant::now();
+        let regs: Vec<Registration> = (0..30_000)
+            .map(|i| register(Path::new(&format!("/nonexistent/registry-test/{i}.lock"))))
+            .collect();
+        for r in regs {
+            unregister(r);
+        }
+        // Slots are reused after unregistering.
+        let again = register(Path::new("/nonexistent/registry-test/again.lock"));
+        unregister(again);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "registry too slow: {:?}",
+            start.elapsed()
+        );
+    }
+}
