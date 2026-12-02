@@ -899,6 +899,9 @@ impl Parser<'_, '_> {
                 };
                 let size: Option<usize> =
                     std::str::from_utf8(size).ok().and_then(|t| t.parse().ok());
+                if size.is_some_and(|s| s > crate::MAX_PATCH_SIZE) {
+                    return Err(self.err(msg::PATCH_TOO_LARGE.into()));
+                }
                 j += 1;
                 let mut zipped = Vec::new();
                 let mut ok = size.is_some();

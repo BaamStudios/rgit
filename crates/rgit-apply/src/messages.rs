@@ -76,3 +76,5 @@ pub fn unrecognized_binary(source: &str, line: usize) -> String {
         "unrecognized binary patch at {source}:{line}\nerror: No valid patches in input (allow with \"--allow-empty\")"
     )
 }
+
+pub const PATCH_TOO_LARGE: &str = "patch too large";
