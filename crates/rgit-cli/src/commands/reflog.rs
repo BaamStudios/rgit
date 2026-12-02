@@ -614,7 +614,9 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
         };
         let mut line = rgit_bstr::to_bytes(&format!("{id} {display}@{{{label}}}: ")).into_owned();
         line.extend_from_slice(&e.message);
-        line.push(b'\n');
+        if !e.unterminated {
+            line.push(b'\n');
+        }
         if out.write_all(&line).is_err() {
             break;
         }
