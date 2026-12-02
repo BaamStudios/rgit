@@ -196,7 +196,7 @@ fn pickaxe_regex(pattern: &str, icase: bool) -> Result<regex::bytes::Regex, Die>
     let translated = rgit_revwalk::walk::grep::translate(pattern, true)
         .map_err(|reason| Die::Fatal(msg::invalid_regex(pattern, reason)))?;
     regex::bytes::RegexBuilder::new(&translated)
-        .unicode(false)
+        .unicode(icase && crate::grep::pattern::utf8_locale())
         .case_insensitive(icase)
         .build()
         .map_err(|e| {
@@ -690,7 +690,7 @@ impl<'a> Output<'a> {
                 // A literal string ignoring case: the escaped pattern.
                 Some((false, p)) if icase => Some(Pickaxe::Count(
                     regex::bytes::RegexBuilder::new(&regex::escape(p))
-                        .unicode(false)
+                        .unicode(crate::grep::pattern::utf8_locale())
                         .case_insensitive(true)
                         .build()
                         .map_err(|e| Die::Fatal(msg::invalid_regex(p, &e.to_string())))?,
