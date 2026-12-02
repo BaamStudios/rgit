@@ -7,7 +7,7 @@ use std::io::Cursor;
 use rgit_hash::{HashKind, ObjectId};
 
 use super::client::*;
-use super::negotiate::{Negotiator, NoopNegotiator};
+use super::negotiate::{IncludeHaves, Negotiator, NoopNegotiator};
 use crate::error::{Error, Result};
 use crate::messages;
 use crate::pktline::{Reader, encode};
@@ -750,4 +750,19 @@ fn bad_packfile_uri_line() {
         .pack(b"PACK");
     let e = fetch_error(s, &args(&[A]), &mut NoopNegotiator);
     assert_eq!(e, "expected '<hash> <uri>', got: 1234 https://x/y");
+}
+
+#[test]
+fn included_haves_go_first_and_do_not_count() {
+    // The only commit the negotiator offers is the included one: it is
+    // sent once, and `done` goes out with it, as git does.
+    let s = Script::default().adv().pack(b"PACK");
+    let mut c = client(s);
+    let mut inner = haves(&[B]);
+    let mut n = IncludeHaves::new(&mut inner, vec![oid(B)]);
+    let (r, _, _) = fetch(&mut c, &args(&[A]), &mut n);
+    assert_eq!(r.unwrap().rounds, 1);
+    let reqs = requests(&sent(c));
+    assert_eq!(have_lines(&reqs[0]), vec![B.to_owned()]);
+    assert!(reqs[0].contains(&"done\n".to_owned()));
 }

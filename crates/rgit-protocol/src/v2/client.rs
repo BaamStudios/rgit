@@ -728,9 +728,13 @@ impl<C: Duplex> Client<C> {
                 drop(guard);
             }
         };
+        let mut initial = negotiator.initial_haves();
         loop {
             self.write_fetch_args(args)?;
             for id in &outcome.common {
+                self.request.write_line(&format!("have {id}"))?;
+            }
+            for id in std::mem::take(&mut initial) {
                 self.request.write_line(&format!("have {id}"))?;
             }
             let mut added = 0;
