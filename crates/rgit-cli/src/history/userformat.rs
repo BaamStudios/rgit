@@ -108,7 +108,12 @@ const MAX_NUMBER: usize = 16384;
 
 /// A colour that cannot be parsed (`%C(<bad>)` while colouring).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BadColor(pub String);
+pub enum BadColor {
+    /// The colour spec that does not parse.
+    Spec(String),
+    /// A padded expansion whose width does not fit an `int`.
+    TooWide(usize),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Align {
@@ -368,8 +373,12 @@ impl<L: Lookup> Expander<'_, L> {
         used
     }
 
-    fn apply_pad(&self, out: &mut Vec<u8>, mut start: usize, pad: Pad) {
+    fn apply_pad(&mut self, out: &mut Vec<u8>, mut start: usize, pad: Pad) {
         let w = layout::width(&out[start..]);
+        if w > i32::MAX as usize {
+            self.error = Some(BadColor::TooWide(w));
+            return;
+        }
         let mut n = match pad.size {
             Size::Width(n) => n,
             Size::Column(c) => {
@@ -462,7 +471,7 @@ impl<L: Lookup> Expander<'_, L> {
         }
         match rgit_config::color::parse_color(spec) {
             Some(code) => out.extend_from_slice(code.as_bytes()),
-            None => self.error = Some(BadColor(spec.to_string())),
+            None => self.error = Some(BadColor::Spec(spec.to_string())),
         }
         used
     }
