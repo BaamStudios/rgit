@@ -701,6 +701,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut o = Options::parse(&argv[1..])?;
     let mut repo = Repo::open(ctx, Mode::Required)?;
     let s = settings(&repo, &o)?;
+    if o.stdout {
+        crate::pager::setup_for(ctx, &repo.config, "format-patch", true)?;
+    }
     if let Some(v) = repo.config.get("format.noprefix") {
         let on = v.bool().map_err(|e| {
             eprintln!("fatal: {e}");

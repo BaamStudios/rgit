@@ -59,9 +59,25 @@ fn shown_name(file: &str) -> &str {
     if file == "-" { msg::STDIN_NAME } else { file }
 }
 
+/// `file` as seen from the top of the work tree, where setting up the
+/// repository left us (`file` is relative to the directory we started in).
+fn from_prefix(setup: &rgit_repo::Setup, file: &str) -> String {
+    match &setup.prefix {
+        Some(p) if file != "-" && !Path::new(file).is_absolute() => {
+            Path::new(p).join(file).display().to_string()
+        }
+        _ => file.to_owned(),
+    }
+}
+
 /// Open the bundle `file` (`-`: standard input); errors are printed and
 /// give the exit code.
 fn open(file: &str) -> Result<OpenBundle, Die> {
+    open_shown(file, file)
+}
+
+/// Open the bundle at `file`; `shown` is how messages name it.
+fn open_shown(file: &str, shown: &str) -> Result<OpenBundle, Die> {
     let opened = if file == "-" {
         let stdin: Box<dyn BufRead + Send> = Box::new(BufReader::new(std::io::stdin()));
         fb::open_reader(stdin)
@@ -69,13 +85,13 @@ fn open(file: &str) -> Result<OpenBundle, Die> {
         fb::open(Path::new(file))
     };
     opened.map_err(|e| match e {
-        OpenError::CannotOpen(_) => Die::Error(msg::could_not_open(file), 1),
+        OpenError::CannotOpen(_) => Die::Error(msg::could_not_open(shown), 1),
         OpenError::Header(HeaderError::NotABundle) => {
-            Die::Error(rgit_bundle::messages::not_a_bundle(shown_name(file)), 1)
+            Die::Error(rgit_bundle::messages::not_a_bundle(shown_name(shown)), 1)
         }
         OpenError::Header(HeaderError::Error(m)) => Die::Error(m, 1),
         OpenError::Header(HeaderError::Fatal(m)) => Die::Fatal(m),
-        OpenError::Header(HeaderError::Io(_)) => Die::Error(msg::could_not_open(file), 1),
+        OpenError::Header(HeaderError::Io(_)) => Die::Error(msg::could_not_open(shown), 1),
     })
 }
 
@@ -122,7 +138,7 @@ fn verify(ctx: &Context, argv: &[String]) -> CmdResult {
     let Some(setup) = crate::repo::setup_gently(ctx)? else {
         return Err(Die::Error(msg::NEED_REPO_VERIFY.into(), 1));
     };
-    let bundle = open(file)?;
+    let bundle = open_shown(&from_prefix(&setup, file), file)?;
     let repo = open_repo(ctx, &setup)?;
     let check = fb::check_prerequisites(&repo, &bundle.header);
     if let Prerequisites::Missing(_) = check {
@@ -169,7 +185,7 @@ fn unbundle(ctx: &Context, argv: &[String]) -> CmdResult {
     let Some(setup) = crate::repo::setup_gently(ctx)? else {
         return Err(Die::Fatal(msg::NEED_REPO_UNBUNDLE.into()));
     };
-    let mut bundle = open(file)?;
+    let mut bundle = open_shown(&from_prefix(&setup, file), file)?;
     let repo = open_repo(ctx, &setup)?;
     let check = fb::check_prerequisites(&repo, &bundle.header);
     if check != Prerequisites::Ok {

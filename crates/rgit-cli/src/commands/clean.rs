@@ -177,7 +177,21 @@ fn term_width() -> usize {
 
 /// The columns `s` takes on a terminal; control characters take none.
 fn display_width(s: &str) -> usize {
-    s.chars().filter(|c| !c.is_control()).count()
+    let mut width = 0;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // A colour sequence (`ESC [ ... m`) takes no room.
+            for e in chars.by_ref() {
+                if e == 'm' {
+                    break;
+                }
+            }
+        } else if !c.is_control() {
+            width += 1;
+        }
+    }
+    width
 }
 
 /// Prints `cells` in columns, indented by two spaces, two spaces apart,
@@ -246,10 +260,44 @@ struct Interactive {
     out: std::io::Stdout,
     /// The last answer without its line ending, untrimmed.
     raw: String,
+    colors: Colors,
+}
+
+/// The colours of the interactive mode (`color.interactive.*`); empty
+/// without colour.
+struct Colors {
+    header: String,
+    prompt: String,
+    help: String,
+    reset: &'static str,
+}
+
+impl Colors {
+    fn load(config: &rgit_config::ConfigSet) -> Result<Colors, Die> {
+        let on = crate::color::want(config, Some("color.interactive"), None)?;
+        let slot = |key: &str, default: &str| -> Result<String, Die> {
+            if on {
+                crate::color::slot(config, key, default)
+            } else {
+                Ok(String::new())
+            }
+        };
+        Ok(Colors {
+            header: slot("color.interactive.header", "\x1b[1m")?,
+            prompt: slot("color.interactive.prompt", "\x1b[1;34m")?,
+            help: slot("color.interactive.help", "\x1b[1;31m")?,
+            reset: if on { crate::color::RESET } else { "" },
+        })
+    }
 }
 
 impl Interactive {
-    fn new(cleaner: &Cleaner<'_>, items: Vec<CleanItem>, icase: bool) -> Interactive {
+    fn new(
+        cleaner: &Cleaner<'_>,
+        items: Vec<CleanItem>,
+        icase: bool,
+        colors: Colors,
+    ) -> Interactive {
         let mut names = Vec::new();
         let mut rel = Vec::new();
         for it in &items {
@@ -272,11 +320,13 @@ impl Interactive {
             icase,
             out: std::io::stdout(),
             raw: String::new(),
+            colors,
         }
     }
 
     fn prompt(&mut self, text: &str) -> Option<String> {
-        let _ = write!(self.out, "{text}");
+        let c = &self.colors;
+        let _ = write!(self.out, "{}{text}{}", c.prompt, c.reset);
         let _ = self.out.flush();
         let mut line = String::new();
         match std::io::stdin().lock().read_line(&mut line) {
@@ -292,6 +342,12 @@ impl Interactive {
         let _ = writeln!(self.out, "{text}");
     }
 
+    /// A help or error text: the colour covers the line ending.
+    fn say_help(&mut self, text: &str) {
+        let c = &self.colors;
+        let _ = write!(self.out, "{}{text}\n{}", c.help, c.reset);
+    }
+
     /// Keeps only the items at the positions where `keep` is true.
     fn retain(&mut self, keep: &[bool]) {
         let mut k = keep.iter();
@@ -305,13 +361,28 @@ impl Interactive {
     }
 
     fn show_items(&mut self) {
-        self.say(msg::would_remove_header(self.items.len()));
+        let c = &self.colors;
+        let _ = write!(
+            self.out,
+            "{}{}\n{}",
+            c.header,
+            msg::would_remove_header(self.items.len()),
+            c.reset
+        );
         print_columns(&mut self.out, &self.names, true);
     }
 
     fn show_menu(&mut self) {
-        self.say(msg::COMMANDS_HEADER);
-        let names: Vec<String> = msg::MENU.iter().map(|s| (*s).to_string()).collect();
+        let c = &self.colors;
+        let _ = writeln!(self.out, "{}{}{}", c.header, msg::COMMANDS_HEADER, c.reset);
+        let names: Vec<String> = msg::MENU
+            .iter()
+            .map(|s| {
+                let c = &self.colors;
+                let (first, rest) = s.split_at(1);
+                format!("{}{first}{}{rest}", c.prompt, c.reset)
+            })
+            .collect();
         print_columns(&mut self.out, &numbered(&names, &[]), false);
     }
 
@@ -328,7 +399,7 @@ impl Interactive {
                 continue;
             }
             if input == "?" {
-                self.say(msg::PROMPT_HELP_SINGLE);
+                self.say_help(msg::PROMPT_HELP_SINGLE);
                 continue;
             }
             let choice = match input.parse::<usize>() {
@@ -342,7 +413,7 @@ impl Interactive {
                 }
             };
             match choice {
-                None => self.say(&msg::huh(&input)),
+                None => self.say_help(&msg::huh(&input)),
                 Some(0) => return Some(self.items),
                 Some(c @ (1 | 2)) => {
                     if c == 1 {
@@ -351,7 +422,7 @@ impl Interactive {
                         self.select_by_numbers();
                     }
                     if self.items.is_empty() {
-                        self.say(msg::NO_MORE_FILES);
+                        self.say_help(msg::NO_MORE_FILES);
                         return None;
                     }
                     self.show_items();
@@ -362,7 +433,7 @@ impl Interactive {
                     return None;
                 }
                 _ => {
-                    self.say(msg::MENU_HELP);
+                    self.say_help(msg::MENU_HELP);
                     self.show_items();
                 }
             }
@@ -446,7 +517,7 @@ impl Interactive {
                 _ => break,
             };
             if input == "?" {
-                self.say(msg::PROMPT_HELP_MULTI);
+                self.say_help(msg::PROMPT_HELP_MULTI);
                 continue;
             }
             for word in input.split(|c: char| c.is_whitespace() || c == ',') {
@@ -463,7 +534,7 @@ impl Interactive {
                             chosen[p] = !unselect;
                         }
                     }
-                    None => self.say(&msg::huh(word)),
+                    None => self.say_help(&msg::huh(word)),
                 }
             }
         }
@@ -597,7 +668,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     if interactive.get() && !items.is_empty() {
         let icase = repo.config.bool("core.ignorecase").ok().flatten().unwrap_or(false);
-        match Interactive::new(&cleaner, items, icase).run() {
+        let colors = Colors::load(&repo.config)?;
+        match Interactive::new(&cleaner, items, icase, colors).run() {
             Some(chosen) => items = chosen,
             None => return Ok(0),
         }

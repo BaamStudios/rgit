@@ -347,7 +347,7 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
     // page by default); `--paginate` pages them at once.
     let own_pager = matches!(
         name.as_str(),
-        "log" | "diff" | "branch" | "config" | "reflog"
+        "log" | "diff" | "branch" | "config" | "reflog" | "tag"
     ) && ctx.paginate != Some(true);
     // `pager.version` is ignored.
     if !own_pager && (name != "version" || ctx.paginate == Some(true)) {
