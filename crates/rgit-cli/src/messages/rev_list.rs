@@ -232,6 +232,10 @@ pub fn invalid_decorate(value: &str) -> String {
     format!("invalid --decorate option: {value}")
 }
 
+pub fn number_too_large(n: usize) -> String {
+    format!("number too large to represent as int on this platform: {n}")
+}
+
 pub const UNABLE_TO_PARSE_PRETTY: &str = "unable to parse --pretty format";
 
 pub fn invalid_graph_color(color: &str) -> String {

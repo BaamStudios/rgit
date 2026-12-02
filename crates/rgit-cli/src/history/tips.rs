@@ -360,26 +360,9 @@ impl Hidden {
     }
 }
 
-/// Object ids named in the reflog files below `dir` (recursively), in
-/// file order: each entry's old value, then its new value.
-fn reflog_ids(dir: &std::path::Path, kind: rgit_hash::HashKind, out: &mut Vec<ObjectId>) {
-    let Ok(meta) = std::fs::metadata(dir) else {
-        return;
-    };
-    if meta.is_dir() {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
-        paths.sort();
-        for p in paths {
-            reflog_ids(&p, kind, out);
-        }
-        return;
-    }
-    let Ok(text) = std::fs::read(dir) else {
-        return;
-    };
+/// Object ids named in reflog entries, in order: each entry's old value,
+/// then its new value.
+fn entry_ids(text: &[u8], kind: rgit_hash::HashKind, out: &mut Vec<ObjectId>) {
     let hex = kind.hex_len();
     for line in text.split(|&b| b == b'\n') {
         for range in [0..hex, hex + 1..2 * hex + 1] {
@@ -389,6 +372,38 @@ fn reflog_ids(dir: &std::path::Path, kind: rgit_hash::HashKind, out: &mut Vec<Ob
             {
                 out.push(id);
             }
+        }
+    }
+}
+
+/// Object ids named in the reflog of `HEAD` of `git_dir` (files or
+/// reftable backend).
+fn head_reflog_ids(
+    git_dir: &std::path::Path,
+    common_dir: &std::path::Path,
+    kind: rgit_hash::HashKind,
+    out: &mut Vec<ObjectId>,
+) {
+    let logs = rgit_refs::reflog::FilesReflog::new(git_dir, common_dir, kind);
+    if let Ok(Some(text)) = logs.read_raw("HEAD") {
+        entry_ids(&text, kind, out);
+    }
+}
+
+/// Object ids named in the reflogs of the references below `refs/`
+/// (files or reftable backend), sorted by name.
+fn refs_reflog_ids(
+    git_dir: &std::path::Path,
+    common_dir: &std::path::Path,
+    kind: rgit_hash::HashKind,
+    out: &mut Vec<ObjectId>,
+) {
+    let logs = rgit_refs::reflog::FilesReflog::new(git_dir, common_dir, kind);
+    for name in logs.list().unwrap_or_default() {
+        if name.starts_with("refs/")
+            && let Ok(Some(text)) = logs.read_raw(&name)
+        {
+            entry_ids(&text, kind, out);
         }
     }
 }
@@ -484,11 +499,12 @@ pub(super) fn ref_set(
         RefSet::Reflog => {
             let kind = repo.objects.hash_kind();
             let mut found = Vec::new();
-            reflog_ids(&repo.setup.git_dir.join("logs/HEAD"), kind, &mut found);
-            reflog_ids(&repo.setup.common_dir.join("logs/refs"), kind, &mut found);
+            let common = &repo.setup.common_dir;
+            head_reflog_ids(&repo.setup.git_dir, common, kind, &mut found);
+            refs_reflog_ids(&repo.setup.git_dir, common, kind, &mut found);
             if !opts.single_worktree {
                 for dir in other_worktree_dirs(repo) {
-                    reflog_ids(&dir.join("logs/HEAD"), kind, &mut found);
+                    head_reflog_ids(&dir, common, kind, &mut found);
                 }
             }
             // Entries whose objects are gone are left out.
