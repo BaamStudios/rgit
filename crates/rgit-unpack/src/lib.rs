@@ -176,6 +176,9 @@ pub enum Error {
     /// A tree path that may not be checked out (`error: `).
     #[error("{}", messages::invalid_path(&String::from_utf8_lossy(.0)))]
     InvalidPath(Vec<u8>),
+    /// A tree names a path too long for an index entry (`fatal: `).
+    #[error("{}", rgit_index::messages::entry_path_too_long(*.0))]
+    PathTooLong(usize),
     /// A tree could not be read.
     #[error("{}", messages::failed_to_unpack(&.0.to_hex()))]
     MissingTree(ObjectId),
