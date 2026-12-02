@@ -531,6 +531,7 @@ fn write_commit_graph_after(ctx: &Context, argv: &[String]) {
             &setup,
             &config,
             Some(rgit_commitgraph::write::Split::Merge),
+            false,
         );
     }
 }
