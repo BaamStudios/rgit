@@ -56,6 +56,9 @@ pub struct Outgoing<'a> {
     /// Show the local progress meters (`--progress`, or stderr is a
     /// terminal) and the `Total` line.
     pub progress: bool,
+    /// `push.useBitmaps` (default true); false is reported to trace2 as
+    /// `--no-use-bitmap-index` of the pack-objects child.
+    pub use_bitmaps: bool,
     /// A signed push certificate (payload and signature), sent in place
     /// of the command list (`--signed`).
     pub cert: Option<Vec<u8>>,
@@ -137,6 +140,27 @@ fn write_pack(w: &mut dyn Write, out: &Outgoing<'_>, adv: &Advertisement) -> Res
         },
         ..out.pack.clone()
     };
+    let mut child_argv: Vec<&str> = vec!["pack-objects", "--revs", "--stdout"];
+    if !out.bases.is_empty() || (out.thin && !adv.caps.contains("no-thin")) {
+        child_argv.push("--thin");
+    }
+    if opts.ofs_delta {
+        child_argv.push("--delta-base-offset");
+    }
+    if !out.use_bitmaps {
+        child_argv.push("--no-use-bitmap-index");
+    }
+    child_argv.push(if out.progress {
+        "--progress"
+    } else {
+        "--quiet"
+    });
+    // The pack is written in this process; trace2 shows it as git's
+    // `pack-objects` child.
+    let traced = rgit_trace::trace2::child_start(
+        Default::default(),
+        &rgit_trace::trace2::git_argv(&child_argv),
+    );
     let (summary, mut bw) = pw::write_thin_pack(
         BufWriter::new(w),
         out.hash,
@@ -149,6 +173,9 @@ fn write_pack(w: &mut dyn Write, out: &Outgoing<'_>, adv: &Advertisement) -> Res
     .map_err(|e| e.to_string())?;
     bw.flush().map_err(|e| e.to_string())?;
     trace_written(summary.entries.len());
+    if let Some(t) = traced {
+        t.exit(i64::from(std::process::id()), 0);
+    }
     if !out.progress {
         return Ok(());
     }

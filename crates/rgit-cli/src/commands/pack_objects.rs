@@ -741,6 +741,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let packs = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
+    let write_region = rgit_trace::trace2::region("pack-objects", "write-pack-file", true);
     let summaries = if stdout.get() {
         let mut out = BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
         for line in &uri_lines {
@@ -794,6 +795,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         summaries
     };
+    rgit_trace::trace2::data(
+        "pack-objects",
+        "write_pack_file/wrote",
+        &summaries.iter().map(|s| s.entries.len()).sum::<usize>().to_string(),
+        true,
+    );
+    rgit_trace::trace2::data(
+        "pack-objects",
+        "write_pack_file/wrote_bytes",
+        &summaries.iter().map(|s| s.pack_len).sum::<u64>().to_string(),
+        true,
+    );
+    drop(write_region);
     if let Some(expiry) = unpack_expiry {
         loosen_unreachable(&odb, &setup, &skip, &reachable, expiry)?;
     }
