@@ -832,7 +832,9 @@ pub fn auto_condition(repo: &Repo, task: Task) -> Result<bool, Die> {
             at_least(limit, &|n| commits_outside_graph(repo, &objects, n))
         }
         Task::PackRefs => match repo.setup.format.ref_storage {
-            rgit_repo::RefStorage::Reftable => true,
+            rgit_repo::RefStorage::Reftable => {
+                crate::refs_support::ref_store(&repo.setup, config).needs_compaction()
+            }
             _ => crate::commands::pack_refs::needs_packing(&repo.setup),
         },
         Task::ReflogExpire => {

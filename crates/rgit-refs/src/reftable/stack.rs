@@ -339,6 +339,12 @@ impl Stack {
         })
     }
 
+    /// Whether the geometric heuristic would merge any tables.
+    pub fn needs_compaction(&self) -> Result<bool, StackError> {
+        let sizes: Vec<u64> = self.tables()?.iter().map(|t| table_size(t)).collect();
+        Ok(suggest_compaction(&sizes, u64::from(options().geometric_factor)).is_some())
+    }
+
     /// Compacts as the geometric heuristic asks for. Tables locked by
     /// another process are left alone, and so is everything when the list
     /// is locked. New files are flushed with `fsync`, if given.
