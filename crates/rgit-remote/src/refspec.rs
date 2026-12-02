@@ -451,12 +451,16 @@ pub fn remove_duplicate_destinations(
     mappings: Vec<FetchMapping>,
 ) -> Result<Vec<FetchMapping>, FetchMapError> {
     let mut out: Vec<FetchMapping> = Vec::with_capacity(mappings.len());
+    // Destination -> index in `out` (a linear search per mapping is
+    // quadratic for tens of thousands of refs).
+    let mut seen: std::collections::HashMap<BString, usize> =
+        std::collections::HashMap::with_capacity(mappings.len());
     for m in mappings {
         let Some(dst) = &m.dst else {
             out.push(m);
             continue;
         };
-        match out.iter_mut().find(|o| o.dst.as_ref() == Some(dst)) {
+        match seen.get(dst).copied().map(|i| &mut out[i]) {
             Some(prev) if prev.src == m.src => prev.force |= m.force,
             Some(prev) => {
                 return Err(FetchMapError::DuplicateDestination {
@@ -465,7 +469,10 @@ pub fn remove_duplicate_destinations(
                     dst: dst.clone(),
                 });
             }
-            None => out.push(m),
+            None => {
+                seen.insert(dst.clone(), out.len());
+                out.push(m);
+            }
         }
     }
     Ok(out)

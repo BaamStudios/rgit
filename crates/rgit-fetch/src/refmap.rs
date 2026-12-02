@@ -3,6 +3,8 @@
 //! arguments, the ref map from refspecs, opportunistic remote-tracking
 //! updates, merge candidates and tag following.
 
+use std::collections::HashMap;
+
 use bstr::BString;
 use rgit_hash::{HashKind, ObjectId};
 use rgit_protocol::v2::RemoteRef;
@@ -117,9 +119,13 @@ pub fn map_refspecs_skipping(
         .collect();
     let map = fetch_map(specs, &names, false).map_err(|e| Error::fatal(e.to_string()))?;
     errors.extend(map.errors);
+    let mut index: HashMap<&[u8], &RemoteRef> = HashMap::with_capacity(refs.len());
+    for r in refs {
+        index.entry(r.name.as_slice()).or_insert(r);
+    }
     let mut out = Vec::new();
     for m in map.mappings {
-        let entry = entry_for(&m, refs, hash)?;
+        let entry = entry_for(&m, &index, hash)?;
         if m.from_pattern && entry.local.as_ref().is_some_and(is_symref) {
             continue;
         }
@@ -128,8 +134,12 @@ pub fn map_refspecs_skipping(
     Ok(out)
 }
 
-fn entry_for(m: &FetchMapping, refs: &[RemoteRef], hash: HashKind) -> Result<Entry> {
-    let oid = match advertised(refs, &m.src).and_then(|r| r.oid) {
+fn entry_for(
+    m: &FetchMapping,
+    index: &HashMap<&[u8], &RemoteRef>,
+    hash: HashKind,
+) -> Result<Entry> {
+    let oid = match index.get(m.src.as_slice()).and_then(|r| r.oid) {
         Some(o) => o,
         None => ObjectId::from_hex(hash, &m.src)
             .map_err(|_| Error::fatal(format!("couldn't find remote ref {}", m.src)))?,
@@ -178,12 +188,14 @@ pub fn dedup(entries: Vec<Entry>) -> Result<Vec<Entry>> {
         .collect();
     remove_duplicate_destinations(as_mapping).map_err(|e| Error::fatal(e.to_string()))?;
     let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
+    let mut seen: HashMap<BString, usize> = HashMap::with_capacity(entries.len());
     for e in entries {
         if let Some(dst) = &e.local {
-            if let Some(prev) = out.iter_mut().find(|o| o.local.as_ref() == Some(dst)) {
-                prev.force |= e.force;
+            if let Some(&i) = seen.get(dst) {
+                out[i].force |= e.force;
                 continue;
             }
+            seen.insert(dst.clone(), out.len());
         }
         out.push(e);
     }
