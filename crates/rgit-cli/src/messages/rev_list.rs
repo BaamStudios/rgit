@@ -326,3 +326,8 @@ pub fn unable_to_access_sparse_blob(spec: &str) -> String {
 pub fn unable_to_parse_sparse_data(id: &str) -> String {
     format!("unable to parse sparse filter data in {id}")
 }
+
+/// A `sparse:oid=` pattern blob over the size limit.
+pub fn ignoring_large_pattern_blob(id: &str) -> String {
+    format!("ignoring excessively large pattern blob: {id}")
+}
