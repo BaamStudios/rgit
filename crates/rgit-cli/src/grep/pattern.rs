@@ -272,12 +272,24 @@ impl Atom {
                 // Without a UTF-8 locale the pattern is bytes too.
                 Syntax::Perl => byte_escapes(&perl_pattern(piece)?),
                 Syntax::Basic | Syntax::Extended => {
-                    let t = rgit_revwalk::walk::grep::translate_backrefs(
-                        piece,
-                        syn == Syntax::Extended,
-                        groups,
-                    )
-                    .map_err(str::to_string)?;
+                    // A leading `(*NO_JIT)` option is dropped here too,
+                    // unless a repeat operator follows it or what is
+                    // left does not compile (then the error is that of
+                    // the whole pattern).
+                    let extended = syn == Syntax::Extended;
+                    let stripped = piece
+                        .strip_prefix("(*NO_JIT)")
+                        .filter(|r| !r.starts_with('*'))
+                        .and_then(|r| {
+                            rgit_revwalk::walk::grep::translate_backrefs(r, extended, groups).ok()
+                        });
+                    let t = match stripped {
+                        Some(t) => t,
+                        None => {
+                            rgit_revwalk::walk::grep::translate_backrefs(piece, extended, groups)
+                                .map_err(str::to_string)?
+                        }
+                    };
                     groups += t.groups;
                     backrefs |= t.backrefs;
                     t.text
@@ -829,6 +841,17 @@ mod tests {
         // Without a UTF-8 locale `.` is one byte.
         assert_eq!(find("l.", "ló".as_bytes()), Some((0, 2)));
         assert!(Atom::new("(*BOGUS)a", Syntax::Perl, false, false, false).is_err());
+    }
+
+    #[test]
+    fn no_jit_prefix_in_posix_syntaxes() {
+        for syn in [Syntax::Basic, Syntax::Extended] {
+            let a = Atom::new("(*NO_JIT)var", syn, false, false, true).unwrap();
+            assert_eq!(a.find(b"xvar", 0), Some((1, 4)));
+        }
+        let a = Atom::new("(*NO_JIT)*var", Syntax::Basic, false, false, true).unwrap();
+        assert_eq!(a.find(b"xvar", 0), None);
+        assert!(Atom::new("(*NO_JIT)(var", Syntax::Extended, false, false, true).is_err());
     }
 
     #[test]
