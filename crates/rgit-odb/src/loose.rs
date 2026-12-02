@@ -408,7 +408,11 @@ impl LooseStore {
             None => oid,
         };
         if let Some(method) = self.options.fsync {
-            harden(tmp.file_mut(), method).map_err(tmp_err)?;
+            if method == rgit_fs::FsyncMethod::Batch {
+                rgit_fs::harden_batched(tmp.file_mut(), &self.dir).map_err(tmp_err)?;
+            } else {
+                harden(tmp.file_mut(), method).map_err(tmp_err)?;
+            }
         }
         if self.options.shared != SharedRepository::Umask {
             set_shared_file_mode(tmp.path(), self.options.shared).map_err(tmp_err)?;

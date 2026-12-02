@@ -266,6 +266,16 @@ fn prefetch(root: &Path, index: &Index) -> HashMap<Vec<u8>, Option<Listing>> {
     })
 }
 
+/// What a walk read, for the trace2 data of its `read_directory` region.
+static VISITED_DIRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static VISITED_PATHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_visited(paths: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    VISITED_DIRS.fetch_add(1, Relaxed);
+    VISITED_PATHS.fetch_add(paths as u64, Relaxed);
+}
+
 /// The work tree walk.
 pub(crate) struct Walker<'a> {
     pub root: &'a Path,
@@ -279,6 +289,9 @@ pub(crate) struct Walker<'a> {
     /// any case, and a directory holds tracked files when the index has
     /// entries below a directory of that name in any case.
     pub ignore_case: bool,
+    /// Report the walk as a trace2 `read_directory` region with its data
+    /// (off for `status`, which reports the region itself).
+    pub trace: bool,
 }
 
 impl Walker<'_> {
@@ -308,6 +321,11 @@ impl Walker<'_> {
     /// that hold tracked files (or that the pathspec does not select as a
     /// whole), in walk order.
     pub fn walk(&mut self) -> Vec<Node> {
+        let _region = self
+            .trace
+            .then(|| rgit_trace::trace2::region("dir", "read_directory", true));
+        VISITED_DIRS.store(0, std::sync::atomic::Ordering::Relaxed);
+        VISITED_PATHS.store(0, std::sync::atomic::Ordering::Relaxed);
         let mut out = Vec::new();
         let mut listings = if self.pathspec.is_none() {
             prefetch(self.root, self.index)
@@ -316,6 +334,23 @@ impl Walker<'_> {
         };
         let names = self.ignore_case.then(|| NameHash::new(self.index));
         self.walk_dir(b"", false, &mut listings, names.as_ref(), &mut out);
+        if !self.trace {
+            return out;
+        }
+        use std::sync::atomic::Ordering::Relaxed;
+        rgit_trace::trace2::data("read_directory", "path", "", true);
+        rgit_trace::trace2::data(
+            "read_directory",
+            "directories-visited",
+            &VISITED_DIRS.load(Relaxed).to_string(),
+            true,
+        );
+        rgit_trace::trace2::data(
+            "read_directory",
+            "paths-visited",
+            &VISITED_PATHS.load(Relaxed).to_string(),
+            true,
+        );
         out
     }
 
@@ -334,6 +369,7 @@ impl Walker<'_> {
         let Some(entries) = listing else {
             return;
         };
+        note_visited(entries.iter().count());
         // The index entries below `dir`.
         let tracked = &self.index.entries()[self.index.dir_range(dir)];
         fn below<'e>(e: &'e rgit_index::Entry, dir: &[u8]) -> &'e [u8] {
@@ -420,6 +456,7 @@ impl Walker<'_> {
                 Listing::default()
             }
         };
+        note_visited(entries.iter().count());
         for (name, is_dir) in entries.iter() {
             let mut path = dir.to_vec();
             path.push(b'/');

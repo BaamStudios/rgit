@@ -195,6 +195,7 @@ fn walk_untracked(
         pathspec,
         scan_excluded: ignored != IgnoredMode::No,
         ignore_case,
+        trace: false,
     }
     .walk();
     untracked::status_lists(&roots, mode == Untracked::All, ignored)

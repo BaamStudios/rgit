@@ -896,6 +896,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             pathspec: spec,
             scan_excluded: lister.show.ignored,
             ignore_case: repo.ignore_case(),
+            trace: true,
         }
         .walk();
         let found = untracked::ls_files_others(

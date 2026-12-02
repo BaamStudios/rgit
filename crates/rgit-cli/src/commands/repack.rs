@@ -597,7 +597,32 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let new_packs = if filtered {
         Vec::new()
     } else {
-        store::write_packs(&odb, &pack_dir, &ordered, &opts, size_limit)?
+        // The packs are written in this process; trace2 shows them as
+        // git's `pack-objects` child.
+        let mut child_argv: Vec<String> = vec!["pack-objects".into()];
+        if let Some(v) = name_hash_version.borrow().as_deref() {
+            child_argv.push(format!("--name-hash-version={v}"));
+        }
+        child_argv.push("--delta-base-offset".into());
+        child_argv.push(
+            pack_dir
+                .join(format!(".tmp-{}-pack", std::process::id()))
+                .display()
+                .to_string(),
+        );
+        child_argv.push("--non-empty".into());
+        if pack_everything {
+            child_argv.extend(["--all", "--reflog", "--indexed-objects"].map(String::from));
+        }
+        let traced = rgit_trace::trace2::child_start(
+            Default::default(),
+            &rgit_trace::trace2::git_argv(&child_argv),
+        );
+        let written = store::write_packs(&odb, &pack_dir, &ordered, &opts, size_limit);
+        if let Some(t) = traced {
+            t.exit(i64::from(std::process::id()), i32::from(written.is_err()));
+        }
+        written?
     };
     let mut filter_names: Vec<String> = Vec::new();
     if filtered {

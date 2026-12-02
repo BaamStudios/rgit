@@ -153,6 +153,42 @@ fn flushes_disabled() -> bool {
     })
 }
 
+/// The object directory of the loose objects written with
+/// `core.fsyncMethod=batch` that still await their one hardware flush.
+static BATCH_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+
+/// `core.fsyncMethod=batch` for one loose object file: only a
+/// writeout-only flush now; [`finish_batch`] issues the one full flush that
+/// makes them all durable. `dir` is where that flush's scratch file goes.
+pub fn harden_batched(file: &File, dir: &std::path::Path) -> io::Result<()> {
+    if flushes_disabled() {
+        return Ok(());
+    }
+    WRITEOUTS.fetch_add(1, Ordering::Relaxed);
+    writeout_only(file)?;
+    let mut pending = BATCH_DIR.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.is_none() {
+        *pending = Some(dir.to_path_buf());
+    }
+    Ok(())
+}
+
+/// The full flush that ends a batch of [`harden_batched`] files: a
+/// throwaway file next to the objects is written out and flushed (the
+/// flush covers the whole filesystem). Does nothing without a batch.
+pub fn finish_batch() -> io::Result<()> {
+    let dir = BATCH_DIR.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(dir) = dir else {
+        return Ok(());
+    };
+    let path = dir.join(format!("bulk-fsync_{}", std::process::id()));
+    let file = File::create(&path)?;
+    let result = harden(&file, FsyncMethod::Fsync);
+    drop(file);
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
 /// Flushes `file` to stable storage using `method`.
 pub fn harden(file: &File, method: FsyncMethod) -> io::Result<()> {
     if flushes_disabled() {
