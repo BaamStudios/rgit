@@ -588,12 +588,20 @@ impl Credential {
         if !settings.interactive {
             return Err(fatal(messages::UNABLE_TO_GET_PASSWORD));
         }
+        rgit_trace::trace2::region_enter("credential", "interactive", None, false);
+        let res = self.fill_interactive(ctx, settings.sanitize_prompt);
+        rgit_trace::trace2::region_leave();
+        res
+    }
+
+    /// Ask for the missing user name and password.
+    fn fill_interactive(&mut self, ctx: &mut CredentialContext<'_>, sanitize: bool) -> Result<()> {
         if self.username.is_none() {
-            let what = messages::username_for(&self.describe(false, settings.sanitize_prompt));
+            let what = messages::username_for(&self.describe(false, sanitize));
             self.username = Some(prompt::ask(ctx, &what, true)?);
         }
         if self.password.is_none() {
-            let what = messages::password_for(&self.describe(true, settings.sanitize_prompt));
+            let what = messages::password_for(&self.describe(true, sanitize));
             self.password = Some(prompt::ask(ctx, &what, false)?);
         }
         Ok(())
