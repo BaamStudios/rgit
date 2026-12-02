@@ -1875,14 +1875,21 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let (data, source) = if arg == "-" {
             let mut d = Vec::new();
             std::io::stdin()
+                .take(rgit_apply::MAX_PATCH_SIZE as u64 + 1)
                 .read_to_end(&mut d)
                 .map_err(|e| Die::Error(crate::global::strerror(&e), 128))?;
+            if d.len() > rgit_apply::MAX_PATCH_SIZE {
+                return Err(Die::Error(rgit_apply::messages::PATCH_TOO_LARGE.into(), 128));
+            }
             (d, "<stdin>".to_string())
         } else {
             let path = original_cwd.join(arg);
             let d = std::fs::read(&path).map_err(|e| {
                 Die::Error(msg::cannot_open(arg, &crate::global::strerror(&e)), 128)
             })?;
+            if d.len() > rgit_apply::MAX_PATCH_SIZE {
+                return Err(Die::Error(rgit_apply::messages::PATCH_TOO_LARGE.into(), 128));
+            }
             (d, arg.clone())
         };
         match state.input(&data, &source) {
