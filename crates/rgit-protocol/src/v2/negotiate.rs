@@ -31,6 +31,56 @@ pub trait Negotiator {
     /// The server ACKed `id`. Returns `true` if `id` was not known to be
     /// common before.
     fn ack(&mut self, id: &ObjectId) -> bool;
+
+    /// Commits to offer in the first request before the ones from
+    /// [`next_have`](Self::next_have); they do not count as new haves
+    /// (so a request with only these still sends `done` when
+    /// `next_have` has nothing). Called once.
+    fn initial_haves(&mut self) -> Vec<ObjectId> {
+        Vec::new()
+    }
+}
+
+/// `--negotiation-include`: offers `include` first, as observed from git
+/// 2.56.0 (they are plain `have` lines, their ancestors are not walked),
+/// then what `inner` offers except those commits.
+pub struct IncludeHaves<'a> {
+    inner: &'a mut dyn Negotiator,
+    include: Vec<ObjectId>,
+    offered: bool,
+}
+
+impl<'a> IncludeHaves<'a> {
+    /// `inner` preceded by the commits `include`.
+    pub fn new(inner: &'a mut dyn Negotiator, include: Vec<ObjectId>) -> IncludeHaves<'a> {
+        IncludeHaves {
+            inner,
+            include,
+            offered: false,
+        }
+    }
+}
+
+impl Negotiator for IncludeHaves<'_> {
+    fn next_have(&mut self) -> Option<ObjectId> {
+        loop {
+            let id = self.inner.next_have()?;
+            if !self.include.contains(&id) {
+                return Some(id);
+            }
+        }
+    }
+
+    fn ack(&mut self, id: &ObjectId) -> bool {
+        self.inner.ack(id)
+    }
+
+    fn initial_haves(&mut self) -> Vec<ObjectId> {
+        if std::mem::replace(&mut self.offered, true) {
+            return Vec::new();
+        }
+        self.include.clone()
+    }
 }
 
 /// A negotiator that offers nothing (`fetch.negotiationAlgorithm=noop`, and

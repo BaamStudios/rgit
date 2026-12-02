@@ -775,6 +775,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         &args.filters,
         args.no_filter,
     )?;
+    let negotiation = negotiation_tips(ctx, &setup, &repo, &remote.name.to_str_lossy(), &args)?;
     let opts = FetchOptions {
         filter,
         promisor,
@@ -805,7 +806,8 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         checked_out: checked_out_branches(&setup, &repo.config),
         refetch: args.refetch,
         atomic: args.atomic,
-        negotiation_tips: negotiation_tips(ctx, &setup, &repo, &remote.name.to_str_lossy(), &args)?,
+        negotiation_tips: negotiation.as_ref().map(|n| n.0.clone()),
+        negotiation_include: negotiation.map(|n| n.1).unwrap_or_default(),
         deepen: deepen_n,
         deepen_relative,
         deepen_since,
@@ -1054,9 +1056,14 @@ fn negotiate_only(
     args: &Args,
 ) -> CmdResult {
     let name = remote.name.to_str_lossy().into_owned();
-    let Some(tips) = negotiation_tips(ctx, setup, repo, &name, args)? else {
+    let Some((mut tips, include)) = negotiation_tips(ctx, setup, repo, &name, args)? else {
         return Err(Die::Fatal(msg::NEGOTIATE_ONLY_NEEDS_TIPS.into()));
     };
+    for id in include {
+        if !tips.contains(&id) {
+            tips.push(id);
+        }
+    }
     let Some(url) = remote.fetch_url() else {
         return Err(Die::Fatal(rgit_fetch::messages::NO_URL.into()));
     };
@@ -1104,18 +1111,22 @@ fn negotiate_only(
     Ok(0)
 }
 
+/// `--negotiation-restrict` tips and `--negotiation-include` commits.
+type NegotiationTips = (Vec<rgit_hash::ObjectId>, Vec<rgit_hash::ObjectId>);
+
 /// The tips of the negotiation (fetch-options.adoc): with
 /// `--negotiation-restrict` (or `remote.<name>.negotiationRestrict`) only
-/// those revisions, plus the refs of `--negotiation-include` (or
-/// `remote.<name>.negotiationInclude`). Unknown names are ignored, a
-/// missing object is fatal.
+/// those revisions, and separately the commits of the refs named by
+/// `--negotiation-include` (or `remote.<name>.negotiationInclude`), which
+/// go out as plain `have` lines. Unknown names are ignored, a missing
+/// object is fatal.
 fn negotiation_tips(
     ctx: &Context,
     setup: &rgit_repo::Setup,
     repo: &LocalRepo,
     remote: &str,
     args: &Args,
-) -> Result<Option<Vec<rgit_hash::ObjectId>>, Die> {
+) -> Result<Option<NegotiationTips>, Die> {
     use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
     let pick = |cli: &[String], key: &str| {
         if cli.is_empty() {
@@ -1155,6 +1166,7 @@ fn negotiation_tips(
             add(id);
         }
     }
+    let mut included = Vec::new();
     for pattern in &include {
         for (name, id) in &refs {
             let hit = if is_glob(pattern) {
@@ -1162,12 +1174,12 @@ fn negotiation_tips(
             } else {
                 name == pattern
             };
-            if hit {
-                add(*id);
+            if hit && !included.contains(id) {
+                included.push(*id);
             }
         }
     }
-    Ok(Some(tips))
+    Ok(Some((tips, included)))
 }
 
 /// Branches checked out in a worktree, or being rebased or bisected

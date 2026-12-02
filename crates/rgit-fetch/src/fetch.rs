@@ -65,6 +65,8 @@ pub struct FetchOptions {
     /// `--negotiation-include`): the commits the negotiation starts from;
     /// `None` uses every local ref.
     pub negotiation_tips: Option<Vec<ObjectId>>,
+    /// `--negotiation-include`: commits sent as `have` before the others.
+    pub negotiation_include: Vec<ObjectId>,
     /// `--depth` (`deepen <n>`), `--deepen` (with
     /// [`deepen_relative`](Self::deepen_relative)) or `--unshallow`
     /// (`deepen 2147483647`).
@@ -633,6 +635,7 @@ pub fn fetch(
         deepen_since: opts.deepen_since,
         deepen_not: opts.deepen_not.clone(),
         tips: opts.negotiation_tips.clone(),
+        include: opts.negotiation_include.clone(),
         negotiation,
         want_refs,
         fsck: crate::session::FsckCheck::from_config(
@@ -1114,6 +1117,13 @@ fn update_remote_head(
         rgit_refs::Target::Symbolic(t) => {
             let t = t.to_string();
             if t == local {
+                if mode == "create" {
+                    // git still prepares a create-only transaction for it,
+                    // which the `reference-transaction` hook sees as
+                    // "preparing" before the existing ref refuses it.
+                    let _ =
+                        update::write(repo, RefUpdate::symref_create(head, local).message("fetch"));
+                }
                 return None;
             }
             Some(t)
