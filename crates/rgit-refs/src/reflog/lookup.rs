@@ -248,6 +248,7 @@ mod tests {
             time,
             tz: 0,
             message: b"m".to_vec(),
+            unterminated: false,
         }
     }
 

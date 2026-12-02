@@ -129,7 +129,8 @@ fn entry_of(update: &LogUpdate) -> Entry {
     ident.extend_from_slice(&update.email);
     ident.push(b'>');
     let mut message = update.message.clone();
-    if message.last() == Some(&b'\n') {
+    let unterminated = message.last() != Some(&b'\n');
+    if !unterminated {
         message.pop();
     }
     Entry {
@@ -139,6 +140,7 @@ fn entry_of(update: &LogUpdate) -> Entry {
         time: update.time,
         tz: i32::from(update.tz_offset),
         message,
+        unterminated,
     }
 }
 
@@ -1409,4 +1411,32 @@ pub fn import(
     }
     let data = writer.finish().map_err(io_error)?;
     locked.add_table(&data, 1, max).map_err(io_error)
+}
+
+#[cfg(test)]
+mod unterminated_tests {
+    use super::*;
+
+    fn update(message: &[u8]) -> LogUpdate {
+        let id = ObjectId::from_bytes(rgit_hash::HashKind::Sha1, &[1; 20]).unwrap();
+        LogUpdate {
+            old: id,
+            new: id,
+            name: b"N".to_vec(),
+            email: b"e".to_vec(),
+            time: 1,
+            tz_offset: 0,
+            message: message.to_vec(),
+        }
+    }
+
+    #[test]
+    fn message_without_line_feed_is_marked() {
+        let e = entry_of(&update(b"commit: x"));
+        assert_eq!(e.message, b"commit: x");
+        assert!(e.unterminated);
+        let e = entry_of(&update(b"commit: x\n"));
+        assert_eq!(e.message, b"commit: x");
+        assert!(!e.unterminated);
+    }
 }
