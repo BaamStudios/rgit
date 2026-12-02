@@ -448,24 +448,36 @@ fn update_one(sup: &mut Super, gm: &Gitmodules, t: &Todo, opts: &Opts) -> Result
     let git_dir = common::sub_git_dir(&dir).ok_or_else(|| Die::Fatal(msg::path_not_submodule(display)))?;
     if opts.remote {
         let remote = common::sub_default_remote(&git_dir);
+        // Without a configured default remote (a renamed `origin`, a
+        // detached `HEAD`) the fetch is the plain, remote-less one, which
+        // has nothing to fetch, and the recorded commit stays.
+        let configured = common::sub_config(&git_dir)
+            .subsections("remote")
+            .iter()
+            .any(|r| String::from_utf8_lossy(r.as_ref()) == remote.as_str());
         if !opts.no_fetch {
             let mut a = fetch_args(opts);
-            a.push(remote.clone());
+            if configured {
+                a.push(remote.clone());
+            }
             let mut cmd = sup.sub_git(&dir, &strs(&a))?;
             if common::run_status(&mut cmd)? != 0 {
                 return Err(Die::Fatal(msg::unable_to_fetch(display)));
             }
         }
-        let branch = remote_branch(sup, gm, name);
-        let rev = match branch {
-            Some(b) => format!("refs/remotes/{remote}/{b}"),
-            None => format!("refs/remotes/{remote}/HEAD"),
-        };
-        let mut cmd = sup.sub_git(&dir, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
-        let out = common::capture(&mut cmd)
-            .ok_or_else(|| Die::Fatal(msg::no_current_revision(&remote, display)))?;
-        target = rgit_hash::ObjectId::from_hex(sup.hash(), out.trim().as_bytes())
-            .map_err(|_| Die::Fatal(msg::no_current_revision(&remote, display)))?;
+        if configured {
+            let branch = remote_branch(sup, gm, name);
+            let rev = match branch {
+                Some(b) => format!("refs/remotes/{remote}/{b}"),
+                None => format!("refs/remotes/{remote}/HEAD"),
+            };
+            let mut cmd =
+                sup.sub_git(&dir, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
+            let out = common::capture(&mut cmd)
+                .ok_or_else(|| Die::Fatal(msg::no_current_revision(&remote, display)))?;
+            target = rgit_hash::ObjectId::from_hex(sup.hash(), out.trim().as_bytes())
+                .map_err(|_| Die::Fatal(msg::no_current_revision(&remote, display)))?;
+        }
     }
     let head = if just_cloned {
         None
