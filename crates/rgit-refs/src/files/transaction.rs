@@ -9,7 +9,7 @@
 //! place and removes deleted loose files. Any error before commit releases
 //! every lock and removes directories that were created only for them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -289,6 +289,10 @@ struct State<'s, 'h> {
     all_names: Vec<String>,
     /// The references finally changed or checked, in order.
     final_names: Vec<String>,
+    /// Every name of `all_names` and `final_names`, ordered: a cheap test
+    /// whether [`Self::availability`] can find a conflict among them at all
+    /// (a linear scan per name is quadratic for fetches of many refs).
+    known_names: BTreeSet<String>,
     /// Final names that did not exist before.
     creations: Vec<String>,
     /// What `HEAD` points to when the transaction starts.
@@ -411,7 +415,7 @@ impl State<'_, '_> {
                     new: name.to_owned(),
                 });
             }
-            if others().any(|n| n == prefix) {
+            if self.known_names.contains(prefix) && others().any(|n| n == prefix) {
                 return Some(LockReason::CannotProcessBoth {
                     name: name.to_owned(),
                     other: prefix.to_owned(),
@@ -438,6 +442,17 @@ impl State<'_, '_> {
                 existing,
                 new: name.to_owned(),
             });
+        }
+        let below = self
+            .known_names
+            .range::<str, _>((
+                std::ops::Bound::Included(dir_prefix.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .is_some_and(|n| n.starts_with(&dir_prefix));
+        if !below {
+            return None;
         }
         others()
             .find(|n| n.starts_with(&dir_prefix))
@@ -546,6 +561,7 @@ impl State<'_, '_> {
             return Ok(());
         }
         let final_name = q.name.clone();
+        self.known_names.insert(final_name.clone());
         self.final_names.push(final_name.clone());
 
         let old_oid = match &current {
@@ -829,6 +845,7 @@ pub(super) fn prepare<'s>(
         occupied: HashMap::new(),
         all_names: updates.iter().map(|u| u.name.clone()).collect(),
         final_names: Vec::new(),
+        known_names: updates.iter().map(|u| u.name.clone()).collect(),
         creations: Vec::new(),
         head_referent,
         results: updates.iter().map(|_| None).collect(),
@@ -931,7 +948,6 @@ pub(super) fn prepare<'s>(
             state.prepared.packed_hook = delete_lines;
         }
     }
-
     state.collect_reflogs(&updates);
     let hook_updates = state.prepared.hook_updates.clone();
     state

@@ -23,7 +23,7 @@
 //! writing a table for each of them.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -375,6 +375,9 @@ struct State<'s, 'h> {
     occupied: HashMap<String, Origin>,
     all_names: Vec<String>,
     final_names: Vec<String>,
+    /// Every name of `all_names` and `final_names`, ordered, so that
+    /// `availability` does not scan them linearly for every name.
+    known_names: BTreeSet<String>,
     creations: Vec<String>,
     head_referent: Option<String>,
     results: Vec<Option<Outcome>>,
@@ -523,6 +526,7 @@ impl State<'_, '_> {
             return Ok(());
         }
         let final_name = q.name.clone();
+        self.known_names.insert(final_name.clone());
         self.final_names.push(final_name.clone());
 
         let (old_oid, unreadable) = match &current {
@@ -592,13 +596,12 @@ impl State<'_, '_> {
     /// Whether `name` can be created next to the existing references and
     /// the other names of the transaction.
     fn availability(&mut self, name: &str) -> Result<(), TransactionError> {
-        let others: Vec<String> = self
-            .all_names
-            .iter()
-            .chain(&self.final_names)
-            .filter(|n| n.as_str() != name)
-            .cloned()
-            .collect();
+        let others = || {
+            self.all_names
+                .iter()
+                .chain(&self.final_names)
+                .filter(|n| n.as_str() != name)
+        };
         for prefix in dir_prefixes(name) {
             if self.prepared.read(prefix)?.is_some() {
                 return Err(TransactionError::NameConflict {
@@ -606,7 +609,7 @@ impl State<'_, '_> {
                     new: name.to_owned(),
                 });
             }
-            if others.iter().any(|n| n == prefix) {
+            if self.known_names.contains(prefix) && others().any(|n| n == prefix) {
                 return Err(TransactionError::CannotProcessBoth {
                     name: name.to_owned(),
                     other: prefix.to_owned(),
@@ -620,7 +623,18 @@ impl State<'_, '_> {
                 new: name.to_owned(),
             });
         }
-        if let Some(other) = others.iter().find(|n| n.starts_with(&below)) {
+        let any_below = self
+            .known_names
+            .range::<str, _>((
+                std::ops::Bound::Included(below.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .is_some_and(|n| n.starts_with(&below));
+        if let Some(other) = any_below
+            .then(|| others().find(|n| n.starts_with(&below)))
+            .flatten()
+        {
             return Err(TransactionError::CannotProcessBoth {
                 name: name.to_owned(),
                 other: other.clone(),
@@ -722,6 +736,7 @@ pub(crate) fn prepare<'s>(
         occupied: HashMap::new(),
         all_names: updates.iter().map(|u| u.name.clone()).collect(),
         final_names: Vec::new(),
+        known_names: updates.iter().map(|u| u.name.clone()).collect(),
         creations: Vec::new(),
         head_referent,
         results: updates.iter().map(|_| None).collect(),
