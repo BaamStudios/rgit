@@ -2566,13 +2566,16 @@ impl Printer<'_, '_> {
         };
         let settings = self.user.as_ref().expect("user format settings");
         let expanded = userformat::expand(&fmt, settings, &item, &FormatLookup { p: self })
-            .map_err(|BadColor(v)| {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "error: {}",
-                    crate::messages::config::invalid_color(&v)
-                );
-                Die::Fatal(msg::UNABLE_TO_PARSE_PRETTY.to_string())
+            .map_err(|e| match e {
+                BadColor::Spec(v) => {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "error: {}",
+                        crate::messages::config::invalid_color(&v)
+                    );
+                    Die::Fatal(msg::UNABLE_TO_PARSE_PRETTY.to_string())
+                }
+                BadColor::TooWide(n) => Die::Fatal(msg::number_too_large(n)),
             })?;
         match self.cmd {
             Command::RevList => {
