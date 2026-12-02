@@ -226,6 +226,7 @@ pub fn write_reachable(
     setup: &rgit_repo::Setup,
     config: &ConfigSet,
     split: Option<rgit_commitgraph::write::Split>,
+    progress: bool,
 ) {
     if !enabled(config) {
         return;
@@ -241,8 +242,19 @@ pub fn write_reachable(
     };
     let refs = crate::revisions::Refs::new(setup, hash);
     let start = ref_commits(&odb, &refs);
+    if progress {
+        let mut p = rgit_progress::Progress::start_delayed(
+            crate::messages::commit_graph::COLLECTING_REFS,
+            0,
+            true,
+        );
+        let distinct: std::collections::HashSet<_> = start.iter().collect();
+        p.set(distinct.len() as u64);
+        p.stop();
+    }
     let mut opts = write_options(config, hash, file_mode(config));
     opts.split = split;
+    opts.progress = progress;
     let existing = load(&objects_dir, load_options_for_write(config, hash));
     let objects = DbObjects { odb: &odb };
     if let Err(e) =

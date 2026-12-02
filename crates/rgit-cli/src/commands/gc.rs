@@ -261,7 +261,7 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 .unwrap_or(true)
         });
         match prune_expire.as_deref() {
-            Some("now") => repack.push("-a".into()),
+            Some("now") if !cruft => repack.push("-a".into()),
             e if cruft => {
                 repack.push("--cruft".into());
                 if let Some(e) = e {
@@ -341,7 +341,7 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .flatten()
         .unwrap_or(true)
     {
-        crate::commit_graph::write_reachable(&setup, &config, None);
+        crate::commit_graph::write_reachable(&setup, &config, None, !quiet && !in_background);
     }
 
     if auto.get() && too_many_loose(&objects, gc_auto, setup.format.object_format) {
@@ -540,7 +540,9 @@ impl PidLock {
                 let pid = parts.next().and_then(|p| p.parse::<u32>().ok());
                 let owner = parts.next().unwrap_or("");
                 if let Some(pid) = pid {
-                    if fresh && owner == host && pid != std::process::id() && alive(pid) {
+                    // A gc on another host cannot be checked: assume it runs.
+                    let running = owner != host || (pid != std::process::id() && alive(pid));
+                    if fresh && running {
                         return Ok(Err((owner.to_string(), pid)));
                     }
                 }

@@ -638,7 +638,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // A pack that leaves out reachable objects (kept or non-local ones)
     // gets no bitmap, nor do packs split by the size limit; git disables it
     // quietly unless bitmaps were asked for.
-    let complete = chosen.len() >= walk.listed.len();
+    // With -l, an alternate's objects stay out of the pack, even when it has
+    // none yet (and it may gain some later).
+    let complete = chosen.len() >= walk.listed.len()
+        && !(local.get() && !rgit_odb::resolve_alternates(&objects_dir).is_empty());
     let pack_bitmap = !filtered && write_bitmaps && write_midx.borrow().is_none();
     if pack_bitmap && explicit_bitmaps {
         if !complete {
@@ -1129,8 +1132,26 @@ fn write_midx_after(
             base: &outcome.base_layers,
         });
         crate::bitmaps::write_for_midx(ctx, setup, config, pack_dir, &hashes, None, chain)?;
+        // The index's bitmap covers what the packs' own bitmaps did.
+        if !opts.incremental {
+            remove_pack_bitmaps(pack_dir);
+        }
     }
     Ok(())
+}
+
+/// Remove the `.bitmap` files of single packs.
+fn remove_pack_bitmaps(pack_dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(pack_dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("pack-") && name.ends_with(".bitmap") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// `update-server-info` unless `-n` or `repack.updateServerInfo=false`.
