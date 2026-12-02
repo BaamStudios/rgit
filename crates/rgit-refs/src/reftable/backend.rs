@@ -1268,6 +1268,11 @@ impl FilesStore {
         self.reftable
     }
 
+    /// Whether `pack-refs --auto` would compact anything in this worktree.
+    pub fn needs_compaction(&self) -> bool {
+        self.rt_worktree_stack().needs_compaction().unwrap_or(false)
+    }
+
     /// Compacts the stack of this worktree (`git pack-refs` on a reftable
     /// repository): everything into one table, or with `auto` only what
     /// the geometric heuristic asks for.
