@@ -74,6 +74,9 @@ impl Hunk {
     }
 }
 
+/// Largest patch (and largest inflated binary hunk) accepted, in bytes.
+pub const MAX_PATCH_SIZE: usize = 1024 * 1024 * 1023;
+
 /// One hunk of a binary patch, inflated: the new contents, or (`delta`)
 /// a delta in the pack format against the old contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
