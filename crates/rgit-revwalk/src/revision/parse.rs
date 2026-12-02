@@ -383,6 +383,7 @@ impl Resolver<'_> {
                 time: e.time,
                 tz: e.tz,
                 message: Vec::new(),
+                unterminated: false,
             })
             .collect();
         let current = self.repo.refs.resolve(&full)?.and_then(|v| v.oid);

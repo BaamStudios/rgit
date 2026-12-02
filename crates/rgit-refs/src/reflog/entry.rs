@@ -20,6 +20,10 @@ pub struct Entry {
     /// The message, without the separating TAB and the line feed. Empty when
     /// the line carries none.
     pub message: Vec<u8>,
+    /// The entry comes from a reftable log record whose message has no
+    /// line feed at its end (JGit writes such records). git shows these
+    /// messages as they are, without a line feed of its own.
+    pub unterminated: bool,
 }
 
 /// The committer of a reflog entry: identity plus date.
@@ -86,6 +90,7 @@ impl Entry {
             time: committer.time,
             tz: committer.tz,
             message: normalize_message(message),
+            unterminated: false,
         }
     }
 
@@ -167,6 +172,7 @@ impl Entry {
             time,
             tz,
             message: after[p..].to_vec(),
+            unterminated: false,
         })
     }
 
