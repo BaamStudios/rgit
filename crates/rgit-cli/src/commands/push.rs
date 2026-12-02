@@ -1458,6 +1458,7 @@ impl Push<'_> {
                 thin: f.thin,
                 pack: crate::commands::pack_objects::config_options(self.config)?,
                 progress: f.progress,
+                use_bitmaps: !matches!(self.config.bool("push.usebitmaps"), Ok(Some(false))),
                 cert: None,
             };
             if let Some(nonce) = &nonce {

@@ -572,6 +572,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             pathspec: (!pathspec.is_empty()).then_some(&pathspec),
             scan_excluded: false,
             ignore_case: repo.ignore_case(),
+            trace: true,
         };
         walker.walk()
     };

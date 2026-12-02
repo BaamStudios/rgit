@@ -42,7 +42,7 @@ mod registry;
 mod tempfile;
 mod touch;
 
-pub use fsync::{FsyncComponents, FsyncMethod, flush_counts, harden};
+pub use fsync::{FsyncComponents, FsyncMethod, finish_batch, flush_counts, harden, harden_batched};
 pub use lock::{
     LOCK_SUFFIX, LockError, LockFile, LockHolder, LockOptions, PID_LOCK_SUFFIX, Timeout,
 };

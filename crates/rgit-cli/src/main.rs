@@ -545,6 +545,8 @@ fn main() {
             }
         });
     restore_signal_mask(&mask);
+    // `core.fsyncMethod=batch`: the one full flush for the loose objects.
+    let _ = rgit_fs::finish_batch();
     rgit_trace::trace2::exit(code);
     // Filter processes see the end of their input and finish.
     rgit_convert::filter::finish_all();
