@@ -362,6 +362,9 @@ pub fn report_mismatch(id: &ObjectId) {
     );
 }
 
+/// Pattern blobs larger than this (100 MiB) are ignored.
+const MAX_SPARSE_BLOB: usize = 100 * 1024 * 1024;
+
 /// Sparse-checkout patterns read from a blob (`--filter=sparse:oid=`).
 pub struct Patterns(rgit_worktree::ignore::PatternList);
 
@@ -375,6 +378,14 @@ impl Patterns {
     ) -> Result<Patterns, Die> {
         let id = id.ok_or_else(|| Die::Fatal(msg::unable_to_access_sparse_blob(spec)))?;
         match read(&id) {
+            Some((ObjectKind::Blob, data)) if data.len() > MAX_SPARSE_BLOB => {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "warning: {}",
+                    msg::ignoring_large_pattern_blob(&id.to_hex())
+                );
+                Err(Die::Fatal(msg::unable_to_parse_sparse_data(&id.to_hex())))
+            }
             Some((ObjectKind::Blob, data)) => Ok(Patterns(
                 rgit_worktree::ignore::PatternList::from_bytes(&data, None, Vec::new()),
             )),
