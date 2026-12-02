@@ -310,6 +310,10 @@ impl fmt::Debug for Entry {
 /// The longest path [`verify_path`] accepts unless set otherwise.
 pub const DEFAULT_MAX_PATH_LEN: usize = 1_073_740_799;
 
+/// The longest path an index entry can name at all: its length has to fit
+/// 32 bits. Longer paths of a tree are refused before they are used.
+pub const MAX_ENTRY_PATH_LEN: usize = u32::MAX as usize;
+
 static MAX_PATH_LEN: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_PATH_LEN);
 

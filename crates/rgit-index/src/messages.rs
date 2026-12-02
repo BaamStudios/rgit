@@ -71,6 +71,11 @@ pub fn invalid_path(path: &str) -> String {
     format!("Invalid path '{path}'")
 }
 
+/// git: `fatal: index entry path is too long (<len> bytes)`.
+pub fn entry_path_too_long(len: usize) -> String {
+    format!("index entry path is too long ({len} bytes)")
+}
+
 /// rgit: a split index (`link` extension) cannot be read yet (#116).
 /// An I/O error as `strerror` words it (without Rust's `(os error N)`).
 pub fn os_error(e: &std::io::Error) -> String {

@@ -158,6 +158,9 @@ fn walk(
                 other => other,
             })?;
         } else {
+            if base.len() > rgit_index::MAX_ENTRY_PATH_LEN {
+                return Err(Error::PathTooLong(base.len()));
+            }
             out.push(Entry::new(
                 base.clone(),
                 Stage::MERGED,

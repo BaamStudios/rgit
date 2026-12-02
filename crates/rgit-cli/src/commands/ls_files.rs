@@ -1098,6 +1098,9 @@ fn collect_tree(
             path.push(b'/');
             collect_tree(repo, &e.oid, &path, out)?;
         } else {
+            if path.len() > rgit_index::MAX_ENTRY_PATH_LEN {
+                return Err(Die::Fatal(rgit_index::messages::entry_path_too_long(path.len())));
+            }
             out.push((path, IndexMode(mode.bits()), e.oid));
         }
     }
