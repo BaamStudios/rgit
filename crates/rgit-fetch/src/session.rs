@@ -775,6 +775,13 @@ impl Session {
                 &mut skipping
             }
         };
+        let mut included;
+        let negotiator: &mut dyn Negotiator = if haves.is_some() && !opts.include.is_empty() {
+            included = rgit_protocol::v2::IncludeHaves::new(negotiator, opts.include.clone());
+            &mut included
+        } else {
+            negotiator
+        };
 
         let pack_dir = repo.objects_dir().join("pack");
         std::fs::create_dir_all(&pack_dir)?;
@@ -1437,6 +1444,9 @@ pub struct PackOptions {
     /// `--negotiation-restrict`: the only tips the negotiation walks from
     /// (`None`: every ref, `HEAD` and the alternates' refs).
     pub tips: Option<Vec<ObjectId>>,
+    /// `--negotiation-include`: commits offered first as plain `have`
+    /// lines (not walked, not counted as new haves).
+    pub include: Vec<ObjectId>,
     /// `deepen <depth>` (`--depth`, `--deepen`, `--unshallow`).
     pub deepen: Option<u32>,
     /// `deepen-relative` (`--deepen`).

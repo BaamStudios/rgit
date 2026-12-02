@@ -21,7 +21,9 @@ mod tests;
 pub use client::{
     Client, Duplex, FetchArgs, FetchOutcome, LsRefsArgs, ObjectInfo, Pipe, RemoteRef, ShallowInfo,
 };
-pub use negotiate::{CommitInfo, CommitSource, ConsecutiveNegotiator, Negotiator, NoopNegotiator};
+pub use negotiate::{
+    CommitInfo, CommitSource, ConsecutiveNegotiator, IncludeHaves, Negotiator, NoopNegotiator,
+};
 pub use skipping::SkippingNegotiator;
 
 /// The value of `GIT_PROTOCOL` / `Git-Protocol` that asks for protocol v2.

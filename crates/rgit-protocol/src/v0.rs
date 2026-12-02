@@ -424,6 +424,9 @@ impl<C: Duplex> Client<C> {
         let mut flush_at = INITIAL_HAVES;
         let mut total = 0usize;
         let mut in_flight = 0usize;
+        for id in negotiator.initial_haves() {
+            w.write_line(&format!("have {id}"))?;
+        }
         while let Some(id) = negotiator.next_have() {
             w.write_line(&format!("have {id}"))?;
             total += 1;
@@ -474,9 +477,13 @@ impl<C: Duplex> Client<C> {
     ) -> Result<bool> {
         let mut flush_at = INITIAL_HAVES;
         let mut total = 0usize;
+        let mut initial = negotiator.initial_haves();
         loop {
             let mut w = self.writer();
             for id in &outcome.common {
+                w.write_line(&format!("have {id}"))?;
+            }
+            for id in std::mem::take(&mut initial) {
                 w.write_line(&format!("have {id}"))?;
             }
             let mut done = st.got_ready || (st.got_continue && st.in_vain >= MAX_IN_VAIN);
