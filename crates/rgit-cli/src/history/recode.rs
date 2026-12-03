@@ -33,6 +33,11 @@ fn target(output: &[u8]) -> std::borrow::Cow<'_, str> {
 /// converted to `output`, or `None` when it stays as it is (the same
 /// encoding, or text that cannot be converted).
 pub fn reencode(raw: &[u8], encoding: Option<&[u8]>, output: &[u8]) -> Option<Vec<u8>> {
+    // Git for Windows shows a UTF-8 commit as stored in the built-in
+    // formats with `none`.
+    if cfg!(windows) && encoding.is_none() && output.eq_ignore_ascii_case(b"none") {
+        return None;
+    }
     let from = String::from_utf8_lossy(encoding.unwrap_or(b"UTF-8"));
     let to = target(output);
     if rgit_convert::encoding::same_encoding(&from, &to) {
