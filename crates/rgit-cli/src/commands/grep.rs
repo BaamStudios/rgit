@@ -712,7 +712,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     // `--no-index` searches the directory the command started in, not the
     // top of a repository it happens to be in.
-    let start_dir = std::env::current_dir().ok();
+    let start_dir = rgit_fs::path::current_dir().ok();
     let repo = Repo::open_gently(ctx)?;
     let config = match &repo {
         Some(r) => r.config.clone(),
@@ -1241,7 +1241,7 @@ pub(crate) fn open_submodule(ctx: &Context, repo: &Repo, path: &[u8], root: Opti
 /// leaves it.
 fn normalise_inside(arg: &str) -> Option<Vec<u8>> {
     if arg.starts_with('/') {
-        let cwd = std::env::current_dir().ok()?;
+        let cwd = rgit_fs::path::current_dir().ok()?;
         let rest = Path::new(arg).strip_prefix(&cwd).ok()?;
         return normalise_inside(rest.to_str()?).or(Some(Vec::new()));
     }
@@ -1293,7 +1293,7 @@ fn run_no_index(
         }
         specs.push(arg.clone());
     }
-    let cwd = std::env::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
+    let cwd = rgit_fs::path::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
     let popts = ParseOptions {
         prefix: Vec::new(),
         root: Some(cwd.as_os_str().as_encoded_bytes().to_vec()),

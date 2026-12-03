@@ -480,7 +480,7 @@ impl Hooks {
             Source::HookDir { shown, path } => {
                 // A relative name is relative to the directory the hook
                 // runs in; scripts see it as `$0`.
-                let mut c = Command::new(if rgit_fs::path::is_absolute(shown) {
+                let mut c = file_command(if rgit_fs::path::is_absolute(shown) {
                     path
                 } else {
                     shown
@@ -633,6 +633,60 @@ impl Running {
     }
 }
 
+/// A command that runs the hook file `path`.
+///
+/// Windows cannot execute a script. Like git for Windows this runs a file
+/// that is not an executable image through its interpreter: the one named
+/// by a `#!` line (`sh`, `bash`, `perl`, ...; `/usr/bin/env x` means `x`),
+/// else `sh`.
+pub fn file_command(path: &Path) -> Command {
+    #[cfg(windows)]
+    if let Some(c) = windows_script_command(path) {
+        return c;
+    }
+    Command::new(path)
+}
+
+#[cfg(windows)]
+fn windows_script_command(path: &Path) -> Option<Command> {
+    let mut head = [0u8; 256];
+    let n = Read::read(&mut std::fs::File::open(path).ok()?, &mut head).ok()?;
+    let head = &head[..n];
+    if head.starts_with(b"MZ") {
+        return None;
+    }
+    let mut interpreter: Vec<String> = Vec::new();
+    if let Some(line) = head.strip_prefix(b"#!") {
+        let line = line.split(|&b| b == b'\n').next().unwrap_or_default();
+        let line = String::from_utf8_lossy(line);
+        interpreter = line.split_whitespace().map(str::to_owned).collect();
+    }
+    let name = |p: &str| {
+        let base = p.rsplit(['/', '\\']).next().unwrap_or(p);
+        base.strip_suffix(".exe").unwrap_or(base).to_owned()
+    };
+    let (program, args) = match interpreter.split_first() {
+        Some((first, rest)) if name(first) == "env" => {
+            let rest: Vec<&String> = rest.iter().skip_while(|a| a.starts_with('-')).collect();
+            match rest.split_first() {
+                Some((prog, args)) => (name(prog), args.iter().map(|a| (*a).clone()).collect()),
+                None => ("sh".to_owned(), Vec::new()),
+            }
+        }
+        Some((first, rest)) => (name(first), rest.to_vec()),
+        None => ("sh".to_owned(), Vec::new()),
+    };
+    let program = if matches!(program.as_str(), "bash" | "dash" | "ash") {
+        "sh".to_owned()
+    } else {
+        program
+    };
+    let mut c = Command::new(program);
+    c.args(args);
+    c.arg(rgit_fs::path::to_slash(path.to_path_buf()));
+    Some(c)
+}
+
 /// Standard error of this process as a child's standard output.
 fn stderr_stdio() -> Stdio {
     #[cfg(unix)]
@@ -640,6 +694,13 @@ fn stderr_stdio() -> Stdio {
         use std::os::fd::AsFd;
         if let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() {
             return Stdio::from(fd);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        if let Ok(handle) = std::io::stderr().as_handle().try_clone_to_owned() {
+            return Stdio::from(handle);
         }
     }
     Stdio::inherit()

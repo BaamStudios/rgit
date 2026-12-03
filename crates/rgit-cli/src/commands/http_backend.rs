@@ -36,7 +36,7 @@ impl Host for CliHost<'_> {
 impl CliHost<'_> {
     fn load(&mut self, git_dir: &std::path::Path) -> Option<Repository> {
         std::env::set_current_dir(git_dir).ok()?;
-        let git_dir = std::env::current_dir().ok()?;
+        let git_dir = rgit_fs::path::current_dir().ok()?;
         self.ctx.git_dir = Some(".".into());
         let setup = repo::setup(self.ctx, Mode::RequiredQuiet).ok()?;
         let hash = setup.format.object_format;

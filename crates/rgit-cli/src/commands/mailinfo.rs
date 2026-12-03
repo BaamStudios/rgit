@@ -97,7 +97,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     drop(parser);
     // Repository setup changes to the top of the work tree; the file
     // names are relative to where the command started.
-    let start = std::env::current_dir().map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
+    let start = rgit_fs::path::current_dir().map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
     let args: Vec<String> = args
         .iter()
         .map(|a| start.join(a).to_string_lossy().into_owned())

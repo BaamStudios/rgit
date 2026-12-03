@@ -159,7 +159,7 @@ pub fn deinit(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if git_dir.join("config").exists() {
             common::set_in_file(&git_dir.join("config"), "core.worktree", None)?;
         } else {
-            let cwd = std::env::current_dir().unwrap_or_else(|_| sup.work_tree.clone());
+            let cwd = rgit_fs::path::current_dir().unwrap_or_else(|_| sup.work_tree.clone());
             let shown = common::relative_path(&git_dir.join("config"), &common::absolute(&cwd));
             eprintln!("error: {}", msg::could_not_lock_config(&shown.to_string_lossy()));
             eprintln!("warning: {}", msg::could_not_unset_worktree(&name));

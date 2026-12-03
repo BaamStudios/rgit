@@ -361,7 +361,7 @@ struct Source {
 /// `/.git` that was added here.
 fn local_repository(repo: &str, cwd: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
     for (suffix, keep) in [("/.git", ""), ("", ""), (".git/.git", ".git"), (".git", ".git")] {
-        let candidate = cwd.join(format!("{repo}{suffix}"));
+        let candidate = rgit_fs::path::join(cwd, format!("{repo}{suffix}"));
         if is_git_directory(&candidate) || gitfile_repository(&candidate) {
             // A gitfile (`gitdir: <path>`), e.g. a submodule's work tree:
             // the transport connects to the git directory it names.
@@ -370,7 +370,7 @@ fn local_repository(repo: &str, cwd: &Path) -> Option<(PathBuf, Option<PathBuf>)
                 .then(|| repository_git_dir(&candidate))
                 .and_then(|g| rgit_fs::path::canonicalize(g).ok());
             // As given, made absolute (`.`, `..` and symbolic links stay).
-            return Some((cwd.join(format!("{repo}{keep}")), via_gitfile));
+            return Some((rgit_fs::path::join(cwd, format!("{repo}{keep}")), via_gitfile));
         }
     }
     None
@@ -433,7 +433,7 @@ fn resolve_source(repo: &str, cwd: &Path, local: Option<bool>) -> Result<Source,
     }
     // A bundle file: `<repo>`, else `<repo>.bundle`.
     for suffix in ["", ".bundle"] {
-        let candidate = cwd.join(format!("{repo}{suffix}"));
+        let candidate = rgit_fs::path::join(cwd, format!("{repo}{suffix}"));
         if rgit_fetch::bundle::is_bundle_file(&candidate) {
             let url = candidate.to_string_lossy().into_owned();
             return Ok(Source {
@@ -524,7 +524,7 @@ fn create_dir(dir: &Path, shown: &str) -> Result<(), Die> {
 fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -> CmdResult {
     let env = SystemEnv::default();
     let cl = command_line(ctx);
-    let cwd = std::env::current_dir()
+    let cwd = rgit_fs::path::current_dir()
         .map_err(|e| Die::Fatal(crate::messages::cannot_get_cwd(&crate::global::strerror(&e))))?;
     let early = repo_init::load_config(&env, &cl, None).map_err(|e| Die::Fatal(e.to_string()))?;
 

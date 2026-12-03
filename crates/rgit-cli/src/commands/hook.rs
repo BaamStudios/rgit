@@ -30,7 +30,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let hooks = match &setup {
         Some(s) => hooks::for_repo(ctx, s, &config)?,
         None => {
-            let cwd = std::env::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
+            let cwd = rgit_fs::path::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
             hooks::outside_repo(ctx, cwd, &config)?
         }
     };
