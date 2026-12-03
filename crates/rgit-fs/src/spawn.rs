@@ -326,7 +326,14 @@ mod imp {
         if head.starts_with(b"MZ") || (is_executable_name(&found) && !head.starts_with(b"#!")) {
             return Command::new(found);
         }
-        let script = found.to_string_lossy().replace('\\', "/");
+        // A relative program that runs in `dir` stays relative: the script
+        // sees its name as `$0` (`hooks/update`), as on Unix.
+        let relative = dir.is_some()
+            && Path::new(program).is_relative()
+            && program.to_string_lossy().contains(['/', '\\']);
+        let script = if relative { Path::new(program) } else { &found }
+            .to_string_lossy()
+            .replace('\\', "/");
         let Some((interpreter, arg)) = shebang(head) else {
             let mut c = Command::new(shell_path());
             c.arg(script);
