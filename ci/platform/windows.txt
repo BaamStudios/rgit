@@ -1,46 +1,32 @@
 # Test targets known to fail on Windows (format: scripts/platform-tests.py).
 # Recorded from the run of 2026-11-26 (137 targets pass).
 
-# The differential tests of the command line: 117 of 229 targets pass on Windows,
-# the rest differ from Git for Windows (paths, names NTFS cannot hold, fixtures,
-# file modes, system messages); the whole set takes more than an hour on the
-# runner. Two targets hang (skipped).
-skip -p rgit-cli --test describe  #679 hangs on Windows (no result after 400 s)
-skip -p rgit-cli --test housekeeping  #679 hangs on Windows (no result after 400 s)
+# The differential tests of the command line: the targets below differ from Git for
+# Windows (spawning, racy-clean index entries, system messages, paths); the whole
+# set takes more than an hour on the runner.
+-p rgit-cli --test housekeeping  #679 update-server-info pack order differs from Git for Windows
 # The differential tests of the command line that still differ from Git for Windows
 # (measured 2026-12-03 on Windows 11; the others pass). Reasons are in #679/#681/#682/#683.
--p rgit-cli --test add  #679 differs from Git for Windows
 -p rgit-cli --test add_patch  #679 differs from Git for Windows
 -p rgit-cli --test apply  #679 differs from Git for Windows
 -p rgit-cli --test archive  #679 differs from Git for Windows
 -p rgit-cli --test archive_http  #679 differs from Git for Windows
 -p rgit-cli --test bisect  #679 differs from Git for Windows
--p rgit-cli --test bitmaps  #679 differs from Git for Windows
 -p rgit-cli --test branch  #679 differs from Git for Windows
 -p rgit-cli --test bugreport  #679 differs from Git for Windows
--p rgit-cli --test builtin_synonyms  #679 differs from Git for Windows
 -p rgit-cli --test bundle  #679 differs from Git for Windows
 -p rgit-cli --test check_ignore  #679 differs from Git for Windows
--p rgit-cli --test checkout  #679 differs from Git for Windows
 -p rgit-cli --test checkout_df  #679 differs from Git for Windows
--p rgit-cli --test clean  #679 differs from Git for Windows
 -p rgit-cli --test clone  #679 differs from Git for Windows
--p rgit-cli --test clone_options  #679 differs from Git for Windows
 -p rgit-cli --test color  #679 differs from Git for Windows
--p rgit-cli --test commit  #679 differs from Git for Windows
--p rgit-cli --test commit_amend_fixup  #679 differs from Git for Windows
 -p rgit-cli --test commit_graph  #679 differs from Git for Windows
 -p rgit-cli --test commit_options  #679 differs from Git for Windows
 -p rgit-cli --test config  #679 differs from Git for Windows
 -p rgit-cli --test convert  #679 differs from Git for Windows
 -p rgit-cli --test credential  #679 differs from Git for Windows
 -p rgit-cli --test credential_helpers  #679 differs from Git for Windows
--p rgit-cli --test diff  #679 differs from Git for Windows
 -p rgit-cli --test diff_drivers  #679 differs from Git for Windows
 -p rgit-cli --test diff_formats  #679 differs from Git for Windows
--p rgit-cli --test diff_rename  #679 differs from Git for Windows
--p rgit-cli --test diff_routing_fixes  #679 differs from Git for Windows
--p rgit-cli --test diff_tree  #679 differs from Git for Windows
 -p rgit-cli --test empty_tree  #679 differs from Git for Windows
 -p rgit-cli --test external_command  #679 differs from Git for Windows
 -p rgit-cli --test fast_export  #679 differs from Git for Windows
@@ -57,7 +43,6 @@ skip -p rgit-cli --test housekeeping  #679 hangs on Windows (no result after 400
 -p rgit-cli --test fsmonitor  #679 differs from Git for Windows
 -p rgit-cli --test grep  #679 differs from Git for Windows
 -p rgit-cli --test help_dispatch  #679 differs from Git for Windows
--p rgit-cli --test history  #679 fails on the CI runner only (local changes check after drop)
 -p rgit-cli --test hook  #679 differs from Git for Windows
 -p rgit-cli --test http_backend  #679 differs from Git for Windows
 -p rgit-cli --test i18n  #679 differs from Git for Windows
@@ -65,7 +50,6 @@ skip -p rgit-cli --test housekeeping  #679 hangs on Windows (no result after 400
 -p rgit-cli --test init  #679 differs from Git for Windows
 -p rgit-cli --test inspection_plumbing  #679 differs from Git for Windows
 -p rgit-cli --test ls_files  #679 differs from Git for Windows
--p rgit-cli --test ls_remote  #679 fails on the CI runner only
 -p rgit-cli --test ls_tree  #679 differs from Git for Windows
 -p rgit-cli --test mailinfo  #679 differs from Git for Windows
 -p rgit-cli --test maintenance_cmd  #679 differs from Git for Windows
@@ -77,7 +61,6 @@ skip -p rgit-cli --test housekeeping  #679 hangs on Windows (no result after 400
 -p rgit-cli --test mergetool  #679 differs from Git for Windows
 -p rgit-cli --test mv  #679 differs from Git for Windows
 -p rgit-cli --test notes  #679 differs from Git for Windows
--p rgit-cli --test parallel_checkout  #679 fails on the CI runner only
 -p rgit-cli --test partial_clone  #679 differs from Git for Windows
 -p rgit-cli --test plumbing  #679 differs from Git for Windows
 -p rgit-cli --test plumbing_followups  #679 differs from Git for Windows
@@ -101,7 +84,6 @@ skip -p rgit-cli --test housekeeping  #679 hangs on Windows (no result after 400
 -p rgit-cli --test rev_parse_revisions  #679 differs from Git for Windows
 -p rgit-cli --test send_email  #679 differs from Git for Windows
 -p rgit-cli --test sequencer  #679 differs from Git for Windows
--p rgit-cli --test server_options  #679 fails on the CI runner only
 -p rgit-cli --test sha256  #679 differs from Git for Windows
 -p rgit-cli --test show_branch  #679 differs from Git for Windows
 -p rgit-cli --test signing  #679 differs from Git for Windows
