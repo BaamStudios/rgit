@@ -143,7 +143,7 @@ impl TraceKey {
             }
             Target::Stderr => Some(Sink::Stderr),
             Target::Fd(fd) => Some(Sink::Fd(fd)),
-            Target::File(path) => match OpenOptions::new().append(true).create(true).open(&path) {
+            Target::File(path) => match open_trace_file(&path) {
                 Ok(f) => Some(Sink::File(f)),
                 Err(e) => {
                     warn(&messages::cannot_open(&path.to_string_lossy(), &e));
@@ -232,4 +232,21 @@ impl fmt::Debug for TraceKey {
 
 fn warn(text: &str) {
     let _ = io::stderr().write_all(text.as_bytes());
+}
+
+/// Opens a trace file for appending. On Windows a named pipe
+/// (`//./pipe/name`) is opened for plain writing: the append-only access
+/// opens it, but a write then fails with "Permission denied".
+fn open_trace_file(path: &std::path::Path) -> std::io::Result<File> {
+    #[cfg(windows)]
+    {
+        let text = path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if text.starts_with("//./pipe/") || text.starts_with("//?/pipe/") {
+            return OpenOptions::new().write(true).open(path);
+        }
+    }
+    OpenOptions::new().append(true).create(true).open(path)
 }

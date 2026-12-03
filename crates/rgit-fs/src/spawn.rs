@@ -136,42 +136,32 @@ pub fn self_exe() -> std::io::Result<std::path::PathBuf> {
     Ok(exe)
 }
 
-/// Append `arg` to `command`. On Windows an argument that contains `"`, `*`,
-/// `?` or `{` but no blank is wrapped in quotes as well: the MSYS shell
-/// mis-reads `\"$EDITOR\"` without them and takes the next argument into it,
-/// and the MSYS runtime expands the other three (`a{b}c` came out as `abc`).
-/// Use it for the `$0` and the arguments of `sh -c` command strings.
+/// Append `arg` to `command`. On Windows, when the program is the MSYS shell
+/// (or another program of its directory), an argument that contains `"`, `\`,
+/// a newline, `*`, `?` or `{` is wrapped in quotes with its own rules: the MSYS
+/// runtime reads the command line differently from MSVC (inside quotes `\\`
+/// is one backslash and `\"` a quote; unquoted `\"` is a backslash and a
+/// quote toggle), expands `*?{` outside quotes, and ends an unquoted argument
+/// at a newline. So every backslash is doubled and every quote escaped.
+/// Use it for the `$0` and the arguments of `sh -c` command strings and
+/// for the arguments of scripts.
 pub fn push_arg(command: &mut Command, arg: impl AsRef<OsStr>) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         let a = arg.as_ref();
-        let text = a.to_string_lossy();
-        // The MSYS runtime expands `*`, `?` and `{` in an unquoted argument.
-        if text.contains(['"', '*', '?', '{'])
-            && !text.contains([' ', '\t'])
-            && a.to_str().is_some()
+        if let Some(text) = a.to_str()
+            && text.contains(['"', '\\', '\n', '\r', '*', '?', '{'])
+            && imp::is_msys_program(command.get_program())
         {
             let mut q = String::from("\"");
-            let mut backslashes = 0;
             for c in text.chars() {
                 match c {
-                    '\\' => {
-                        backslashes += 1;
-                        q.push('\\');
-                    }
-                    '"' => {
-                        q.extend(std::iter::repeat_n('\\', backslashes + 1));
-                        q.push('"');
-                        backslashes = 0;
-                    }
-                    _ => {
-                        backslashes = 0;
-                        q.push(c);
-                    }
+                    '\\' => q.push_str("\\\\"),
+                    '"' => q.push_str("\\\""),
+                    _ => q.push(c),
                 }
             }
-            q.extend(std::iter::repeat_n('\\', backslashes));
             q.push('"');
             command.raw_arg(q);
             return;
@@ -202,6 +192,17 @@ mod imp {
     pub fn shell_path() -> &'static OsStr {
         static SH: OnceLock<OsString> = OnceLock::new();
         SH.get_or_init(|| find_shell().into_os_string())
+    }
+
+    /// Whether `program` is the MSYS shell or lies in its directory.
+    pub fn is_msys_program(program: &OsStr) -> bool {
+        let sh = Path::new(shell_path());
+        let p = Path::new(program);
+        p == sh
+            || match (p.parent(), sh.parent()) {
+                (Some(a), Some(b)) => !a.as_os_str().is_empty() && a == b,
+                _ => false,
+            }
     }
 
     pub fn shell_found() -> bool {
