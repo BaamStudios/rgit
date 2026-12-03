@@ -293,6 +293,15 @@ impl Fixture {
         self
     }
 
+    /// [`Fixture::remove`] where a missing path is fine (the step before
+    /// may or may not have left it, depending on the file system).
+    pub fn remove_if_present(self, rel: impl AsRef<Path>) -> Self {
+        if self.inner.is_some() && fs::symlink_metadata(self.path(rel.as_ref())).is_ok() {
+            return self.remove(rel);
+        }
+        self
+    }
+
     /// Starts a comparison of `args` run with git and with rgit.
     /// Configure it, then call [`Comparison::run`].
     pub fn compare<I, S>(&mut self, args: I) -> Comparison<'_>
