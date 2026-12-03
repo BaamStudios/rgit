@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! `git submodule add`.
 
+use rgit_fs::path::JoinGit as _;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -83,10 +84,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     drop(index);
 
     // An existing repository at the path is added as it is.
-    let dir = sup.work_tree.join(&path);
+    let dir = sup.work_tree.join_git(&path);
     let display = sup.display_path(&path);
     let existing = match std::fs::symlink_metadata(&dir) {
-        Ok(meta) if meta.is_dir() && dir.join(".git").exists() => {
+        Ok(meta) if meta.is_dir() && dir.join_git(".git").exists() => {
             // A repository with another object format is refused by the
             // `add` below, with its message.
             if common::sub_head(&dir, sup.hash()).is_none()
@@ -222,7 +223,7 @@ struct CloneOpts {
 /// clone) and check out its branch.
 fn clone_new(sup: &Super, path: &str, name: &str, url: &str, o: &CloneOpts) -> Result<(), Die> {
     let git_dir = sup.module_git_dir(name)?;
-    if git_dir.join("HEAD").exists() {
+    if git_dir.join_git("HEAD").exists() {
         if !o.force {
             let config = common::sub_config(&git_dir);
             let mut text = msg::git_dir_found_locally(name);
@@ -257,7 +258,7 @@ fn clone_new(sup: &Super, path: &str, name: &str, url: &str, o: &CloneOpts) -> R
             filter: None,
         },
     )?;
-    let dir = sup.work_tree.join(path);
+    let dir = sup.work_tree.join_git(path);
     let start;
     let mut a = vec!["checkout", "-f", "-q"];
     if let Some(b) = &o.branch {
