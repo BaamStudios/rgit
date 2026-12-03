@@ -302,14 +302,13 @@ fn crontab_update(programs: &Programs, region: Option<(&Invocation, u32)>) -> Re
     let Some(mut list) = programs.run(Scheduler::Crontab, &["-l"]) else {
         return Err(());
     };
-    let old = list
+    let listed = list
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()
-        .filter(|o| o.status.success())
-        .map(|o| o.stdout)
-        .unwrap_or_default();
+        .filter(|o| o.status.success());
+    let old = listed.map(|o| o.stdout).unwrap_or_default();
     let old = String::from_utf8_lossy(&old).into_owned();
     let mut out = String::new();
     let mut inside = false;
@@ -336,9 +335,6 @@ fn crontab_update(programs: &Programs, region: Option<(&Invocation, u32)>) -> Re
         out.push('\n');
         out.push_str(CRON_END);
         out.push('\n');
-    }
-    if out == old {
-        return Ok(());
     }
     let tmp = std::env::temp_dir().join(format!(
         ".git_cron_edit_tmp{}{}",
