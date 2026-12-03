@@ -187,7 +187,7 @@ fn unpacking_collapses_completely() {
         step(&mut fx, &["reset", "-q", "side"]);
         step(&mut fx, &["status", "--porcelain=v2"]);
         // The same without the files: only the index lists them.
-        fx = fx.remove("folder1").remove("folder2");
+        fx = fx.remove_if_present("folder1").remove_if_present("folder2");
         step(&mut fx, args);
         step(&mut fx, &["ls-files", "--sparse", "--stage"]);
     }
