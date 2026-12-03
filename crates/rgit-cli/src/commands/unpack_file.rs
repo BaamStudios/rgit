@@ -35,7 +35,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let dir = match &repo.setup.work_tree {
         Some(w) => w.clone(),
-        None => std::env::current_dir().map_err(|e| Die::Fatal(e.to_string()))?,
+        None => rgit_fs::path::current_dir().map_err(|e| Die::Fatal(e.to_string()))?,
     };
     let file = temp_file(&dir, &data).map_err(|e| Die::Fatal(e.to_string()))?;
     println!("{file}");

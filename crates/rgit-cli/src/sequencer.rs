@@ -996,7 +996,7 @@ impl<'c> Sequencer<'c> {
         let edited = if hooks.exists("prepare-commit-msg") {
             let editmsg = self.path("COMMIT_EDITMSG");
             std::fs::write(&editmsg, &message).map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
-            let shown = repo.setup.git_dir.join("COMMIT_EDITMSG");
+            let shown = rgit_fs::path::join(&repo.setup.git_dir, "COMMIT_EDITMSG");
             let shown = shown.to_string_lossy().into_owned();
             let mut o = RunOptions::with_args([shown.as_str(), "message"]);
             o.env.push(("GIT_EDITOR".into(), ":".into()));

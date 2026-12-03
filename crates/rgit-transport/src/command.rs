@@ -42,7 +42,10 @@ pub const LOCAL_ENV_VARS: &[&str] = &[
 const SHELL_META: &[u8] = b"|&;<>()$`\\\"' \t\n*?[#~=%";
 
 /// The shell git uses.
-pub const SHELL_PATH: &str = "/bin/sh";
+///
+/// On Windows `/bin/sh` names no file: the shell comes from `PATH` (Git for
+/// Windows puts its `sh.exe` there).
+pub const SHELL_PATH: &str = if cfg!(windows) { "sh" } else { "/bin/sh" };
 
 /// Whether `cmd` needs `sh -c` to be run.
 pub fn needs_shell(cmd: &[u8]) -> bool {
@@ -245,7 +248,7 @@ mod tests {
             .collect();
         assert_eq!(
             v,
-            ["/bin/sh", "-c", "ssh -v \"$@\"", "ssh -v", "host", "cmd"]
+            [SHELL_PATH, "-c", "ssh -v \"$@\"", "ssh -v", "host", "cmd"]
         );
 
         let c = Command::shell("git-upload-pack 'x'");
@@ -257,7 +260,7 @@ mod tests {
         assert_eq!(
             v,
             [
-                "/bin/sh",
+                SHELL_PATH,
                 "-c",
                 "git-upload-pack 'x'",
                 "git-upload-pack 'x'"

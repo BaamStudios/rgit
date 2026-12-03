@@ -66,7 +66,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Some(_) => {}
         }
     }
-    let cwd = std::env::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
+    let cwd = rgit_fs::path::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
     let code = match &extcmd {
         Some(x) => {
             use std::io::Write as _;

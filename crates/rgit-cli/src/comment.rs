@@ -44,7 +44,7 @@ pub fn bad_entry(e: &Entry, what: &str) -> Die {
         Origin::File(p) => {
             // git names repository files relative to the top level it
             // moved to (`.git/config`).
-            let cwd = std::env::current_dir().ok();
+            let cwd = rgit_fs::path::current_dir().ok();
             let shown = cwd
                 .as_deref()
                 .and_then(|c| p.strip_prefix(c).ok())

@@ -3563,7 +3563,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         signature_cache: std::cell::RefCell::new(None),
     };
     if let (Command::Log, Some(path)) = (cmd, opts.diff.output.as_ref()) {
-        let full = std::env::current_dir().unwrap_or_default().join(path);
+        let full = rgit_fs::path::current_dir().unwrap_or_default().join(path);
         let f = std::fs::File::create(&full).map_err(|e| {
             Die::Fatal(msg::could_not_open_for_writing(
                 path,

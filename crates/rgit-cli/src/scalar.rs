@@ -646,7 +646,7 @@ fn delete(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if args.len() != 1 {
         return Err(parser.usage_error().into());
     }
-    let cwd = std::env::current_dir().ok().map(|d| absolute(&d));
+    let cwd = rgit_fs::path::current_dir().ok().map(|d| absolute(&d));
     let e = setup_enlistment(ctx, Some(&args[0]))?;
     if cwd.is_some_and(|c| c.starts_with(&e.dir)) {
         return Err(Die::Error(msg::DELETE_CWD.into(), 1));
@@ -869,7 +869,7 @@ fn clone(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if !run_git(ctx, &["checkout", "-f", "-t", &upstream]) {
         return Ok(1);
     }
-    let worktree = absolute(&std::env::current_dir().unwrap_or_else(|_| PathBuf::from(&dir)));
+    let worktree = absolute(&rgit_fs::path::current_dir().unwrap_or_else(|_| PathBuf::from(&dir)));
     let e = Enlistment {
         dir: absolute(Path::new(&enlistment)),
         worktree,

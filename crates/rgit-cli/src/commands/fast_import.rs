@@ -2084,7 +2084,7 @@ fn empty_tree(hash: HashKind) -> ObjectId {
 /// `path` for messages and the pack edges file: relative to the current
 /// directory when below it.
 fn display_path(path: &Path) -> String {
-    if let Ok(cwd) = std::env::current_dir() {
+    if let Ok(cwd) = rgit_fs::path::current_dir() {
         if let Ok(rel) = path.strip_prefix(&cwd) {
             return rel.display().to_string();
         }

@@ -56,7 +56,7 @@ impl EarlyConfig {
                 };
                 // Paths in messages as git shows them: relative while we
                 // are still in the directory they are relative to.
-                let here = std::env::current_dir().is_ok_and(|d| d == setup.cwd);
+                let here = rgit_fs::path::current_dir().is_ok_and(|d| d == setup.cwd);
                 let repo_cfg = RepoConfig {
                     common_dir: if here {
                         setup.common_dir.clone()
@@ -285,9 +285,14 @@ pub fn run_shell(
         } else {
             format!("{cmd} \"$@\"")
         };
-        let mut c = Command::new("/bin/sh");
+        let mut c = Command::new(if cfg!(windows) { "sh" } else { "/bin/sh" });
         c.arg("-c").arg(&script).arg(cmd).args(args);
-        let mut v: Vec<OsString> = vec!["/bin/sh".into(), "-c".into(), script.into(), cmd.into()];
+        let mut v: Vec<OsString> = vec![
+            if cfg!(windows) { "sh" } else { "/bin/sh" }.into(),
+            "-c".into(),
+            script.into(),
+            cmd.into(),
+        ];
         v.extend(args.iter().map(Into::into));
         (c, v)
     } else {
