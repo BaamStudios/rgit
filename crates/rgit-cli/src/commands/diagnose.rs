@@ -66,7 +66,21 @@ fn free_space(path: &Path) -> Option<(u64, u64)> {
     Some((st.f_bsize as u64 * st.f_bavail as u64, st.f_flag as u64))
 }
 
-#[cfg(not(unix))]
+/// `GetDiskFreeSpaceExW`: available bytes (mount flags are always 0).
+#[cfg(windows)]
+fn free_space(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+    // SAFETY: `wide` is NUL terminated and the three results are writable.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
+    (ok != 0).then_some((avail, 0))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn free_space(_path: &Path) -> Option<(u64, u64)> {
     None
 }
