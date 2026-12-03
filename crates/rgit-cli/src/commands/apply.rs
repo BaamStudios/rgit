@@ -806,6 +806,7 @@ impl State<'_> {
                         let err = match &e {
                             rgit_unpack::CheckoutError::LeadingDirectory { error, .. }
                             | rgit_unpack::CheckoutError::CreateFile { error, .. }
+                            | rgit_unpack::CheckoutError::UnlinkOld { error, .. }
                             | rgit_unpack::CheckoutError::CreateSymlink { error, .. } => {
                                 error.clone()
                             }

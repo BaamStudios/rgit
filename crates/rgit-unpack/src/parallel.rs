@@ -188,10 +188,7 @@ impl<'a> ParallelCheckout<'a> {
         if self.detect_existing && fs::symlink_metadata(&full).is_ok() {
             self.collided_on_enqueue.push(key);
         }
-        checkout::remove_any(&full).map_err(|e| CheckoutError::CreateFile {
-            path: lossy(rel),
-            error: strerror(&e),
-        })?;
+        checkout::remove_any(&full).map_err(|e| checkout::unlink_old_err(rel, &e))?;
         self.queue.push(Item {
             key,
             rel: rel.to_vec(),

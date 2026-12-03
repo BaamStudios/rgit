@@ -106,6 +106,14 @@ pub enum CheckoutError {
         /// `strerror` text.
         error: String,
     },
+    /// The file in the way could not be removed.
+    #[error("{}", msg::unable_to_unlink_old(.path, .error))]
+    UnlinkOld {
+        /// The path, as shown.
+        path: String,
+        /// `strerror` text.
+        error: String,
+    },
     /// The blob could not be read while it was streamed to the file.
     #[error("{}", msg::unable_to_read_sha1(&.id.to_hex()))]
     ReadBlob {
@@ -128,6 +136,22 @@ pub enum CheckoutError {
         /// `strerror` text.
         error: String,
     },
+}
+
+/// The error of removing the file at `rel` in the way of a checkout. Git
+/// for Windows reports a file another process holds open as "Invalid
+/// argument".
+pub(crate) fn unlink_old_err(rel: &[u8], e: &io::Error) -> CheckoutError {
+    // ERROR_SHARING_VIOLATION
+    let error = if cfg!(windows) && e.raw_os_error() == Some(32) {
+        "Invalid argument".to_owned()
+    } else {
+        strerror(e)
+    };
+    CheckoutError::UnlinkOld {
+        path: lossy(rel),
+        error,
+    }
 }
 
 pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
@@ -235,7 +259,7 @@ pub fn write_entry(
         }
         return Ok(None);
     }
-    remove_any(&full).map_err(|e| create_err(&e))?;
+    remove_any(&full).map_err(|e| unlink_old_err(rel, &e))?;
     if entry.mode.is_symlink() && symlinks {
         let target = path_from_bytes(data);
         let res = make_symlink(&target, &full);
@@ -295,7 +319,7 @@ fn write_file_from(
         path: lossy(rel),
         error: strerror(e),
     };
-    remove_any(&full).map_err(|e| create_err(&e))?;
+    remove_any(&full).map_err(|e| unlink_old_err(rel, &e))?;
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
