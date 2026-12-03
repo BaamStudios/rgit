@@ -34,7 +34,14 @@ const ARGS: &str = "#!/bin/sh\ncat >/dev/null\necho \"args: $# $*\"\n";
 const PROCESS: &str = r#"#!/usr/bin/env python3
 import sys, os
 inp, out = sys.stdin.buffer, sys.stdout.buffer
-log = open(os.environ.get("FILTER_LOG", "filter.log"), "a")
+class Log:
+    # Opened per write: a file held open cannot be replaced by a checkout on Windows.
+    def write(self, s):
+        with open(os.environ.get("FILTER_LOG", "filter.log"), "a") as f:
+            f.write(s)
+    def flush(self):
+        pass
+log = Log()
 caps = sys.argv[1:]
 def read_pkt():
     n = inp.read(4)
