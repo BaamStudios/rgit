@@ -182,7 +182,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if empty.get() && !trees.is_empty() {
         return Err(Die::Fatal(msg::EMPTY_CONTRADICTS.into()));
     }
-    if mode == MODE_PREFIX && prefix.borrow().as_deref().is_some_and(|p| p.starts_with('/')) {
+    if mode == MODE_PREFIX && prefix.borrow().as_deref().is_some_and(|p| p.starts_with('/') || rgit_fs::path::is_absolute_bytes(p.as_bytes())) {
         return Err(Die::Fatal(msg::PREFIX_SLASH.into()));
     }
     if mode == MODE_RESET && trees.len() > 2 {
