@@ -543,7 +543,9 @@ def render(data, prev=None):
                f"{data['reference']}. Do not edit by hand.")
     out.append("")
     out.append(f"**{t['native']} of {t['commands']}** git commands are implemented natively, "
-               f"{t['handoff']} are handed off to an installed tool, {t['missing']} are missing. "
+               f"{t['handoff']} are handed off to an installed git program "
+               f"([how](#exceptions-and-hand-offs)), {t['missing']} are separate programs "
+               f"that are not part of rgit yet. "
                f"**{t['full']}** commands pass all of their git test cases. "
                f"Strict mode passes **{t['strict']:,} of {t['valid']:,}** valid test cases "
                f"({pct:.1f} %) from {t['scripts']} ported test scripts.")
@@ -556,7 +558,9 @@ def render(data, prev=None):
     out.append("")
     out.append("Legend: ✅ implemented and 100 % of the valid strict cases pass · "
                "🟢 ≥ 95 % · 🟡 50–95 % · 🟠 < 50 % · ⚪ implemented, no ported tests · "
-               "↪ handed off to an installed tool · ❌ not implemented (issue linked). "
+               "↪ handed off to an installed git program, see "
+               "[Exceptions and hand-offs](#exceptions-and-hand-offs) · "
+               "❌ not implemented (issue linked). "
                "*git tests (valid)*: cases of git's test suite that pass against the "
                "reference git and are attributed to the command (by the script name, "
                "otherwise by the most specific command the case calls); each case counts once. "
