@@ -158,12 +158,15 @@ impl<'a> Resolver<'a> {
     }
 
     fn path_not_in_tree(&self, path: &str, rev: &str) -> String {
-        let on_disk = self
-            .repo
-            .setup
-            .work_tree
-            .as_ref()
-            .is_some_and(|wt| std::fs::symlink_metadata(wt.join(path)).is_ok());
+        let on_disk = self.repo.setup.work_tree.as_ref().is_some_and(|wt| {
+            // Windows git ignores a trailing slash: `a/` finds the file `a`.
+            let p = if cfg!(windows) {
+                path.trim_end_matches('/')
+            } else {
+                path
+            };
+            std::fs::symlink_metadata(wt.join(p)).is_ok()
+        });
         if on_disk && !path.is_empty() {
             msg::path_on_disk_not_in_rev(path, rev)
         } else {
