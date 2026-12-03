@@ -766,6 +766,16 @@ pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
     let dir = sup.work_tree.join_git(a.path);
     let git_dir = sup.module_git_dir(a.name)?;
     if git_dir.join_git("HEAD").exists() {
+        // On NTFS two names can share one git directory (`modules/b.` is
+        // `modules/b`); a work tree that already holds files then is not
+        // this module's (t7450).
+        if cfg!(windows)
+            && !dir.join_git(".git").exists()
+            && std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some())
+        {
+            let dir_s = dir.to_string_lossy().into_owned();
+            return Err(Die::Fatal(crate::messages::clone::destination_exists(&dir_s)));
+        }
         std::fs::create_dir_all(&dir).map_err(|e| Die::Fatal(e.to_string()))?;
         return common::connect(&dir, &git_dir);
     }
