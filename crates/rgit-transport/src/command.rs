@@ -249,10 +249,14 @@ mod tests {
             .iter()
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(
-            v,
-            [SHELL_PATH, "-c", "ssh -v \"$@\"", "ssh -v", "host", "cmd"]
-        );
+        // On Windows the shell is Git for Windows' sh.exe, found at run time.
+        if cfg!(windows) {
+            let sh = std::path::Path::new(&v[0]);
+            assert_eq!(sh.file_stem().and_then(|s| s.to_str()), Some("sh"), "{v:?}");
+        } else {
+            assert_eq!(v[0], SHELL_PATH);
+        }
+        assert_eq!(v[1..], ["-c", "ssh -v \"$@\"", "ssh -v", "host", "cmd"]);
 
         let c = Command::shell("git-upload-pack 'x'");
         let v: Vec<String> = c
@@ -260,15 +264,10 @@ mod tests {
             .iter()
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(
-            v,
-            [
-                SHELL_PATH,
-                "-c",
-                "git-upload-pack 'x'",
-                "git-upload-pack 'x'"
-            ]
-        );
+        if !cfg!(windows) {
+            assert_eq!(v[0], SHELL_PATH);
+        }
+        assert_eq!(v[1..], ["-c", "git-upload-pack 'x'", "git-upload-pack 'x'"]);
 
         let mut c = Command::shell("/usr/bin/ssh");
         c.arg("host");
