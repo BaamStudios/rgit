@@ -216,8 +216,7 @@ fn resolution_of_rgit_is_replayed_by_git() {
 
 fn age(path: &Path, days: u64) {
     let t = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86400);
-    let f = std::fs::File::options().write(true).open(path).unwrap();
-    f.set_modified(t).unwrap();
+    rgit_fs::set_modified(path, t).unwrap();
 }
 
 #[test]

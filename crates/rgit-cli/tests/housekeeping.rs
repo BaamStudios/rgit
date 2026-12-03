@@ -485,11 +485,7 @@ fn repack_honours_keep_packs() {
 
 fn set_mtime(path: &Path, secs_ago: u64) {
     let t = std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago);
-    let f = std::fs::File::options()
-        .write(true)
-        .open(path)
-        .unwrap_or_else(|_| std::fs::File::open(path).unwrap());
-    f.set_modified(t).unwrap();
+    rgit_fs::set_modified(path, t).unwrap();
 }
 
 fn loose_path(fx: &Fixture, id: &str) -> std::path::PathBuf {
