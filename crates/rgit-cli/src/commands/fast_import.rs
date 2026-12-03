@@ -742,7 +742,7 @@ impl<'c> Importer<'c> {
         let shown = path.display().to_string();
         std::fs::write(&lock, &out)
             .map_err(|e| Die::Fatal(msg::unable_to_write(&shown, &crate::global::strerror(&e))))?;
-        std::fs::rename(&lock, path)
+        rgit_fs::rename(&lock, path)
             .map_err(|e| Die::Fatal(msg::unable_to_write(&shown, &crate::global::strerror(&e))))?;
         Ok(())
     }

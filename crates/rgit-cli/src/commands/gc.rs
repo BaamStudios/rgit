@@ -550,7 +550,7 @@ impl PidLock {
         }
         let tmp = common.join("gc.pid.lock");
         let written = std::fs::write(&tmp, format!("{} {host}", std::process::id()))
-            .and_then(|()| std::fs::rename(&tmp, &path));
+            .and_then(|()| rgit_fs::rename(&tmp, &path));
         if let Err(e) = written {
             let _ = std::fs::remove_file(&tmp);
             return Err(Die::Fatal(e.to_string()));

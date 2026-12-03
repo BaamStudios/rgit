@@ -1318,7 +1318,7 @@ impl PackFiles<'_> {
             for (tmp, ext) in &files {
                 set_read_only(tmp);
                 let dest = self.final_name(&summary.checksum, ext);
-                std::fs::rename(tmp, &dest).map_err(|e| write_error(&dest, &e))?;
+                rgit_fs::rename(tmp, &dest).map_err(|e| write_error(&dest, &e))?;
                 temps.0.retain(|(p, _)| p != tmp);
             }
             summaries.push(summary);
