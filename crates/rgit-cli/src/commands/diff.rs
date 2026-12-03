@@ -81,7 +81,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     opts.porcelain_drivers();
     let formats = opts.formats(true)?;
 
-    let repo = Repo::open_gently(ctx)?;
+    // `--no-index` does not need a repository: a `GIT_DIR` that names none
+    // (test suites set `GIT_DIR=/dev/null`) is no error then.
+    let repo = if no_index {
+        Repo::open_gently(ctx).ok().flatten()
+    } else {
+        Repo::open_gently(ctx)?
+    };
     if repo.is_none() && !opts.find_object.is_empty() {
         return Err(usage_exit(msg::FIND_OBJECT_NEEDS_REPO.to_string()));
     }
@@ -713,13 +719,19 @@ fn is_fifo(p: &Path) -> bool {
     }
 }
 
+/// `/dev/null`, and on Windows also `nul` (which MSYS turns `/dev/null` into).
+fn is_null_device(p: &Path) -> bool {
+    p == Path::new("/dev/null")
+        || (cfg!(windows) && p.as_os_str().eq_ignore_ascii_case("nul"))
+}
+
 fn path_bytes(p: &Path) -> Vec<u8> {
     p.as_os_str().as_encoded_bytes().to_vec()
 }
 
 fn file_side(hash: HashKind, p: &Path) -> Option<Side> {
     // `/dev/null` stands for a missing file.
-    if p == Path::new("/dev/null") {
+    if is_null_device(p) {
         return None;
     }
     if p == Path::new("-") || is_fifo(p) {
@@ -889,9 +901,9 @@ impl NoIndexWalk<'_> {
         let mut pa = if old.is_some() { path_bytes(a) } else { dev_null.clone() };
         let mut pb = if new.is_some() { path_bytes(b) } else { dev_null };
         // Against `/dev/null` both sides take the name of the other path.
-        if a == Path::new("/dev/null") {
+        if is_null_device(a) {
             pa = pb.clone();
-        } else if b == Path::new("/dev/null") {
+        } else if is_null_device(b) {
             pb = pa.clone();
         }
         let mut p = Pair::new(pb, old, new);
