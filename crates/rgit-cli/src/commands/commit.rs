@@ -1488,6 +1488,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     } else if args.only {
         commit_index = Some(index_from_flat(repo.hash, &head_flat)?);
+        // git writes the (refreshed) index too, once the commit is made.
+        deferred = true;
     }
     // git writes the trees of the index it keeps and records them in its
     // cache tree (rev-list --indexed-objects and later write-trees use it).
