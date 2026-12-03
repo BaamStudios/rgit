@@ -275,10 +275,16 @@ pub fn trace_run_command<S: AsRef<OsStr>>(env: &[(&str, &OsStr)], argv: &[S]) {
 #[track_caller]
 pub fn trace_start_command<S: AsRef<OsStr>>(argv: &[S]) {
     if TRACE.enabled() {
-        TRACE.write_line(
-            Location::caller(),
-            &line_with_argv("trace: start_command: ", argv),
-        );
+        // Git for Windows shows the program with forward slashes.
+        let line = if cfg!(windows) && !argv.is_empty() {
+            let mut v: Vec<std::ffi::OsString> =
+                argv.iter().map(|a| a.as_ref().to_owned()).collect();
+            v[0] = v[0].to_string_lossy().replace('\\', "/").into();
+            line_with_argv("trace: start_command: ", &v)
+        } else {
+            line_with_argv("trace: start_command: ", argv)
+        };
+        TRACE.write_line(Location::caller(), &line);
     }
 }
 
