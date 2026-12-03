@@ -600,6 +600,10 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
         if p == stdin_path {
             return Ok(NoIndexKind::Stdin);
         }
+        // `nul` cannot be examined on Windows, but is a file all the same.
+        if is_null_device(p) {
+            return Ok(NoIndexKind::File);
+        }
         let m = std::fs::symlink_metadata(p)
             .map_err(|_| Die::Error(msg::could_not_access(&p.to_string_lossy()), 1))?;
         Ok(if m.is_dir() {
