@@ -38,9 +38,44 @@ pub fn is_url(url: &[u8]) -> bool {
     url_scheme(url).is_some()
 }
 
+/// Whether `path` starts with a drive letter (`C:`) on Windows; never
+/// elsewhere.
+fn has_drive(path: &[u8]) -> bool {
+    cfg!(windows) && matches!(path, [letter, b':', ..] if letter.is_ascii_alphabetic())
+}
+
+/// Whether a Windows file system can hold the path `C:...` (after the
+/// drive): no wildcard or other reserved characters, no component that
+/// ends in a space or a dot, no device names.
+fn is_valid_windows_path(path: &[u8]) -> bool {
+    const DEVICES: [&str; 4] = ["aux", "con", "nul", "prn"];
+    path[2..].split(|&b| b == b'/' || b == b'\\').all(|comp| {
+        if comp.iter().any(|&b| b < 0x20 || b":*?\"<>|".contains(&b)) {
+            return false;
+        }
+        if matches!(comp, b"." | b"..") {
+            return true;
+        }
+        if matches!(comp.last(), Some(b' ' | b'.')) {
+            return false;
+        }
+        let stem = comp.split(|&b| b == b'.').next().unwrap_or_default();
+        let stem = String::from_utf8_lossy(stem).to_ascii_lowercase();
+        let numbered = |prefix: &str| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+        };
+        !(DEVICES.contains(&stem.as_str()) || numbered("com") || numbered("lpt"))
+    })
+}
+
 /// Whether `url` is a local path rather than scp-like `host:path`: it has
-/// no `:`, or a `/` comes before the first `:`.
+/// no `:`, or a `/` comes before the first `:` (on Windows also: it starts
+/// with a drive letter and the rest is a valid Windows path).
 pub fn is_local_path(url: &[u8]) -> bool {
+    if has_drive(url) && is_valid_windows_path(url) {
+        return true;
+    }
     match url.find_byte(b':') {
         None => true,
         Some(colon) => url[..colon].contains(&b'/'),
@@ -150,6 +185,17 @@ pub fn parse_connect_url(url: &[u8]) -> Result<ConnectUrl, ConnectUrlError> {
             other => return Err(ConnectUrlError::UnsupportedProtocol(other.into())),
         };
         let rest = percent_decode(&url[i + 3..]);
+        if cfg!(windows)
+            && protocol == Protocol::File
+            && let Some((host, path)) = windows_file_url(&rest)
+        {
+            return Ok(ConnectUrl {
+                protocol,
+                host,
+                port: None,
+                path,
+            });
+        }
         let start = host_end(&rest);
         let slash = rest[start..]
             .find_byte(b'/')
@@ -197,6 +243,37 @@ pub fn parse_connect_url(url: &[u8]) -> Result<ConnectUrl, ConnectUrlError> {
         port,
         path,
     })
+}
+
+/// `file://` URLs as git for Windows splits them (`rest` is what follows
+/// `file://`, percent-decoded): a drive letter (`file://C:/x`) starts a
+/// local path, a host starts a network path (`file://host/x` is
+/// `//host/x`), and a bracket that closes the "host" ends it there when no
+/// `/` follows. `None` for the forms that split as everywhere else (an
+/// empty host).
+fn windows_file_url(rest: &[u8]) -> Option<(BString, BString)> {
+    let brackets = bracket(rest);
+    if brackets.is_none() && (has_drive(rest) || rest.first() == Some(&b':')) {
+        return Some((BString::default(), rest.into()));
+    }
+    if rest.first() == Some(&b'/') {
+        return None;
+    }
+    let start = host_end(rest);
+    // A bracketed host that a `/` follows directly is a host as everywhere.
+    if start > 0 && rest.get(start) == Some(&b'/') {
+        return None;
+    }
+    if rest[start..].contains(&b'/') {
+        let mut path = BString::from("//");
+        path.extend_from_slice(rest);
+        return Some((rest.into(), path));
+    }
+    let (_, close) = brackets?;
+    if rest.get(close + 1) != Some(&b':') {
+        return None;
+    }
+    Some((BString::from(&rest[..close]), BString::from(&rest[close..])))
 }
 
 /// Where a bracketed host (`[...]`, also after `user@`) ends, so that the
