@@ -51,6 +51,10 @@ pub fn run(_ctx: &mut Context, argv: &[String]) -> CmdResult {
                 let _ = out.flush();
                 return Err(Die::Fatal(match e {
                     Error::NotUrl if url.starts_with('/') => msg::not_a_url_absolute(url),
+                    // `C:/dir` is an absolute local path on Windows.
+                    Error::NotUrl if rgit_fs::path::drive_prefix_len(url.as_bytes()) == 2 => {
+                        msg::not_a_url_absolute(&format!("/{url}"))
+                    }
                     Error::NotUrl => msg::not_a_url(url),
                     Error::Invalid(why) => msg::invalid_url(url, why),
                 }));
@@ -400,6 +404,10 @@ fn parse_scp(url: &[u8]) -> Result<Parts, Error> {
         .iter()
         .position(|&b| b == b'@')
         .map_or(url, |i| &url[i + 1..]);
+    // A drive letter starts a local path on Windows, not an scp-like host.
+    if rgit_fs::path::drive_prefix_len(url) == 2 {
+        return Err(Error::NotUrl);
+    }
     let first_colon = match first_colon {
         Some(c) => c,
         None if bracket_host(url) || bracket_host(after_at) => url.len(),
