@@ -2,6 +2,7 @@
 //! `git submodule summary`: the commits between the recorded and the
 //! current state of every changed submodule.
 
+use rgit_fs::path::JoinGit as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -96,7 +97,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if in_index == Side::Absent {
             return Side::Absent;
         }
-        let full = sup.work_tree.join(path);
+        let full = sup.work_tree.join_git(path);
         match std::fs::symlink_metadata(&full) {
             Ok(m) if m.is_dir() => match common::sub_head(&full, sup.hash()) {
                 Some(h) => Side::Gitlink(h),
@@ -153,7 +154,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         // A submodule that is not checked out (its directory empty) is
         // not compared with its work tree.
-        let full = sup.work_tree.join(&path);
+        let full = sup.work_tree.join_git(&path);
         if !cached.get() && full.is_dir() && !common::is_populated(&full) {
             continue;
         }
@@ -210,7 +211,7 @@ fn summarize(sup: &Super, path: &str, src: Side, dst: Side, null: ObjectId, limi
     } else {
         format!("* {display} {}...{}", short(s), short(d))
     };
-    let dir = sup.work_tree.join(path);
+    let dir = sup.work_tree.join_git(path);
     let repo_ok = common::is_populated(&dir);
     let mut body = String::new();
     if repo_ok {

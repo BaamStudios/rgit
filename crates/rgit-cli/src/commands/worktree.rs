@@ -16,6 +16,7 @@ use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use rgit_fs::path::JoinGit as _;
 use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
 use rgit_refs::RefStore;
@@ -69,7 +70,7 @@ fn normalize(p: &Path) -> PathBuf {
 /// A path the user gave, made absolute against the directory the command
 /// started in.
 fn user_path(repo: &Repo, arg: &str) -> PathBuf {
-    normalize(&repo.setup.original_cwd.join(arg))
+    normalize(&repo.setup.original_cwd.join_git(arg))
 }
 
 fn display(p: &Path) -> String {
@@ -78,20 +79,7 @@ fn display(p: &Path) -> String {
 
 /// `target` relative to the directory `base` (both absolute, normalised).
 fn relative_path(target: &Path, base: &Path) -> PathBuf {
-    let t: Vec<Component> = target.components().collect();
-    let b: Vec<Component> = base.components().collect();
-    let common = t.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let mut out = PathBuf::new();
-    for _ in common..b.len() {
-        out.push("..");
-    }
-    for c in &t[common..] {
-        out.push(c);
-    }
-    if out.as_os_str().is_empty() {
-        out.push(".");
-    }
-    out
+    rgit_fs::path::relative(target, base)
 }
 
 /// Whether links are written with relative paths: `--[no-]relative-paths`,
@@ -114,14 +102,14 @@ fn use_relative(repo: &Repo, opt: i32) -> bool {
 fn write_links(admin: &Path, wt: &Path, relative: bool) -> Result<(), Die> {
     let admin = worktrees::real(admin);
     let wt = worktrees::real(wt);
-    let dot_git = wt.join(".git");
+    let dot_git = wt.join_git(".git");
     let (to_admin, to_wt) = if relative {
         (relative_path(&admin, &wt), relative_path(&dot_git, &admin))
     } else {
         (admin.clone(), dot_git.clone())
     };
     write_file(&dot_git, format!("gitdir: {}\n", to_admin.display()).as_bytes())?;
-    write_file(&admin.join("gitdir"), format!("{}\n", to_wt.display()).as_bytes())
+    write_file(&admin.join_git("gitdir"), format!("{}\n", to_wt.display()).as_bytes())
 }
 
 fn write_file(path: &Path, data: &[u8]) -> Result<(), Die> {
@@ -161,7 +149,7 @@ impl Child {
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
         env.push(("GIT_DIR".into(), repo.setup.absolute_git_dir().into()));
         if let Some(wt) = &repo.setup.work_tree {
-            env.push(("GIT_WORK_TREE".into(), repo.setup.cwd.join(wt).into()));
+            env.push(("GIT_WORK_TREE".into(), repo.setup.cwd.join_git(wt).into()));
         }
         let dir = repo.setup.cwd.clone();
         Ok(Child { exe, env, dir })
@@ -314,14 +302,14 @@ fn new_id(common: &Path, path: &Path) -> String {
     if base.is_empty() {
         base = "worktree".into();
     }
-    let dir = common.join("worktrees");
-    if !dir.join(&base).exists() {
+    let dir = common.join_git("worktrees");
+    if !dir.join_git(&base).exists() {
         return base;
     }
     let mut n = 1;
     loop {
         let id = format!("{base}{n}");
-        if !dir.join(&id).exists() {
+        if !dir.join_git(&id).exists() {
             return id;
         }
         n += 1;
@@ -706,10 +694,10 @@ fn add_worktree(
     }
     let common = repo.setup.absolute_common_dir();
     let id = new_id(&common, &path);
-    let admin = rgit_fs::path::join(rgit_fs::path::join(&common, "worktrees"), &id);
+    let admin = common.join_git("worktrees").join_git(&id);
     std::fs::create_dir_all(&path)
         .map_err(|e| fatal(msg::could_not_create_dir(path_arg, &strerror(&e))))?;
-    std::fs::create_dir_all(admin.join("refs"))
+    std::fs::create_dir_all(admin.join_git("refs"))
         .map_err(|e| fatal(msg::could_not_create_dir(&display(&admin), &strerror(&e))))?;
     let lock_text = if opts.lock {
         match &opts.reason {
@@ -719,10 +707,10 @@ fn add_worktree(
     } else {
         msg::INITIALIZING.to_string()
     };
-    write_file(&admin.join("locked"), lock_text.as_bytes())?;
+    write_file(&admin.join_git("locked"), lock_text.as_bytes())?;
     let relative = use_relative(repo, opts.relative);
     write_links(&admin, &path, relative)?;
-    write_file(&admin.join("commondir"), b"../..\n")?;
+    write_file(&admin.join_git("commondir"), b"../..\n")?;
     let null = ObjectId::null(repo.hash).to_hex();
     if repo.setup.format.ref_storage == rgit_repo::RefStorage::Reftable {
         // The worktree gets a stack of its own for its per-worktree
@@ -741,9 +729,9 @@ fn add_worktree(
         match (&head, opts.orphan) {
             (Head::NewBranch { name, .. }, true) => {
                 let line = format!("ref: refs/heads/{name}\n");
-                write_file(&admin.join("HEAD"), &rgit_bstr::to_bytes(&line))?;
+                write_file(&admin.join_git("HEAD"), &rgit_bstr::to_bytes(&line))?;
             }
-            _ => write_file(&admin.join("HEAD"), format!("{null}\n").as_bytes())?,
+            _ => write_file(&admin.join_git("HEAD"), format!("{null}\n").as_bytes())?,
         }
     }
     if relative {
@@ -780,13 +768,13 @@ fn add_worktree(
     if let Err(e) = result {
         // Leave nothing half-made behind.
         let _ = std::fs::remove_dir_all(&admin);
-        let _ = std::fs::remove_file(path.join(".git"));
+        let _ = std::fs::remove_file(path.join_git(".git"));
         let _ = std::fs::remove_dir(&path);
         prune_worktrees_dir(&common);
         return Err(e);
     }
     if !opts.lock {
-        let _ = std::fs::remove_file(admin.join("locked"));
+        let _ = std::fs::remove_file(admin.join_git("locked"));
     }
     if opts.checkout && !opts.orphan {
         run_post_checkout(ctx, repo, &admin_real, &wt_real, commit)?;
@@ -800,11 +788,11 @@ fn copy_worktree_config(ctx: &Context, repo: &Repo, common: &Path, admin: &Path)
     if !repo.setup.format.worktree_config {
         return Ok(());
     }
-    let src = common.join("config.worktree");
+    let src = common.join_git("config.worktree");
     let Ok(data) = std::fs::read(&src) else {
         return Ok(());
     };
-    let dst = admin.join("config.worktree");
+    let dst = admin.join_git("config.worktree");
     write_file(&dst, &data)?;
     let child = Child::in_repo(ctx, repo)?;
     let file = dst.display().to_string();
@@ -824,9 +812,9 @@ fn copy_sparse_checkout(repo: &Repo, admin: &Path) -> Result<(), Die> {
     let Ok(data) = std::fs::read(crate::sparse::file_path(repo)) else {
         return Ok(());
     };
-    let info = admin.join("info");
+    let info = admin.join_git("info");
     std::fs::create_dir_all(&info).map_err(|e| Die::Fatal(e.to_string()))?;
-    write_file(&info.join("sparse-checkout"), &data)
+    write_file(&info.join_git("sparse-checkout"), &data)
 }
 
 /// `post-checkout` with `<null> <new> 1`, run in the new worktree.
@@ -858,7 +846,7 @@ fn run_post_checkout(
 
 /// Removes `worktrees/` when it is empty.
 fn prune_worktrees_dir(common: &Path) {
-    let _ = std::fs::remove_dir(common.join("worktrees"));
+    let _ = std::fs::remove_dir(common.join_git("worktrees"));
 }
 
 // --------------------------------------------------------------- list
@@ -1043,7 +1031,7 @@ fn lock(ctx: &mut Context, argv: &[String]) -> CmdResult {
         Some(r) => format!("{r}\n"),
         None => String::new(),
     };
-    write_file(&w.git_dir.join("locked"), text.as_bytes())?;
+    write_file(&w.git_dir.join_git("locked"), text.as_bytes())?;
     Ok(0)
 }
 
@@ -1064,7 +1052,7 @@ fn unlock(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if w.lock_reason().is_none() {
         return Err(fatal(msg::not_locked(arg)));
     }
-    std::fs::remove_file(w.git_dir.join("locked")).map_err(|e| fatal(strerror(&e)))?;
+    std::fs::remove_file(w.git_dir.join_git("locked")).map_err(|e| fatal(strerror(&e)))?;
     Ok(0)
 }
 
@@ -1072,7 +1060,7 @@ fn unlock(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
 /// Whether the worktree's links are relative (its `.git` file).
 fn links_are_relative(w: &Worktree) -> bool {
-    std::fs::read_to_string(w.git_dir.join("gitdir"))
+    std::fs::read_to_string(w.git_dir.join_git("gitdir"))
         .map(|s| !rgit_fs::path::is_absolute(Path::new(s.trim_end())))
         .unwrap_or(false)
 }
@@ -1103,7 +1091,7 @@ fn move_worktree(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut dst_shown = dst_arg.clone();
     if dst.is_dir() {
         let name = basename(&w.path);
-        dst = dst.join(&name);
+        dst = dst.join_git(&name);
         dst_shown = format!("{}/{name}", dst_arg.trim_end_matches('/'));
     }
     let reuse = check_move_target(&all, &dst, dst_arg, &dst_shown, force.get())?;
@@ -1113,7 +1101,7 @@ fn move_worktree(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     // Submodule repositories of the worktree live in its admin directory.
-    if w.git_dir.join("modules").exists() {
+    if w.git_dir.join_git("modules").exists() {
         return Err(fatal(msg::CONTAINS_SUBMODULES.into()));
     }
     if let Some(admin) = reuse {
@@ -1186,10 +1174,10 @@ fn remove(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return Err(fatal(msg::cannot_locked("remove", &reason)));
         }
     }
-    if force.get() == 0 && w.git_dir.join("modules").exists() {
+    if force.get() == 0 && w.git_dir.join_git("modules").exists() {
         return Err(fatal(msg::CONTAINS_SUBMODULES.into()));
     }
-    let present = w.path.join(".git").exists();
+    let present = w.path.join_git(".git").exists();
     if present && force.get() == 0 {
         let child = Child::in_worktree(ctx, &w.git_dir, &w.path)?;
         let out = child
@@ -1244,7 +1232,7 @@ fn prune(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let show = dry_run.get() || verbose.get() > 0;
     let common = repo.setup.absolute_common_dir();
     let remove = |id: &str, reason: &str| {
-        let admin = rgit_fs::path::join(rgit_fs::path::join(&common, "worktrees"), id);
+        let admin = common.join_git("worktrees").join_git(id);
         if show {
             eprintln!("{}", msg::removing(id, reason));
         }
@@ -1262,10 +1250,10 @@ fn prune(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // Which one stays does not depend on the directory order (observed).
     let mut valid: Vec<(PathBuf, String)> = Vec::new();
     for id in worktrees::linked_ids_unsorted(&common) {
-        let admin = rgit_fs::path::join(rgit_fs::path::join(&common, "worktrees"), &id);
+        let admin = common.join_git("worktrees").join_git(&id);
         if let Some(reason) = worktrees::prune_reason(&admin, expire.map(to_system_time)) {
             remove(&id, reason);
-        } else if !admin.join("locked").exists() {
+        } else if !admin.join_git("locked").exists() {
             if let Some(target) = worktrees::gitdir_target(&admin) {
                 valid.push((worktrees::real(&worktrees::main_path(&target)), id));
             }
@@ -1304,7 +1292,7 @@ enum DotGit {
 }
 
 fn read_dot_git(wt: &Path) -> DotGit {
-    let file = wt.join(".git");
+    let file = wt.join_git(".git");
     match std::fs::metadata(&file) {
         Ok(m) if m.is_dir() => return DotGit::NotAFile,
         Ok(_) => {}
@@ -1319,7 +1307,7 @@ fn read_dot_git(wt: &Path) -> DotGit {
         .map(|t| t.trim_end_matches(['\n', '\r']))
         .filter(|t| !t.is_empty())
     {
-        Some(t) => DotGit::Points(normalize(&wt.join(t))),
+        Some(t) => DotGit::Points(normalize(&wt.join_git(t))),
         None => DotGit::Broken,
     }
 }
@@ -1327,12 +1315,12 @@ fn read_dot_git(wt: &Path) -> DotGit {
 /// Whether the links of `admin` are of the other kind (relative or
 /// absolute) than `relative` asks for.
 fn gitdir_is_relative(admin: &Path) -> Option<bool> {
-    let text = std::fs::read_to_string(admin.join("gitdir")).ok()?;
+    let text = std::fs::read_to_string(admin.join_git("gitdir")).ok()?;
     Some(!rgit_fs::path::is_absolute(Path::new(text.trim_end())))
 }
 
 fn dot_git_is_relative(wt: &Path) -> Option<bool> {
-    let text = std::fs::read_to_string(wt.join(".git")).ok()?;
+    let text = std::fs::read_to_string(wt.join_git(".git")).ok()?;
     let t = text.strip_prefix("gitdir: ")?;
     Some(!rgit_fs::path::is_absolute(Path::new(t.trim_end())))
 }
@@ -1355,7 +1343,7 @@ fn repair(ctx: &mut Context, argv: &[String]) -> CmdResult {
     drop(parser);
     let repo = Repo::open(ctx, Mode::Required)?;
     let common = worktrees::real(&repo.setup.absolute_common_dir());
-    let admin_root = common.join("worktrees");
+    let admin_root = common.join_git("worktrees");
     let relative = use_relative(&repo, relative_opt.get());
     let mut failed = false;
 
@@ -1365,7 +1353,7 @@ fn repair(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if args.is_empty() {
         if repo.setup.git_dir != repo.setup.common_dir {
             if let Some(wt) = &repo.setup.work_tree {
-                let p = repo.setup.cwd.join(wt);
+                let p = repo.setup.cwd.join_git(wt);
                 let shown = display(&p);
                 paths.push((p, shown));
             }
@@ -1402,7 +1390,7 @@ fn repair(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let admin = if own.parent() == Some(admin_root.as_path()) && own.is_dir() {
             own
         } else {
-            let guess = admin_root.join(named.file_name().unwrap_or_default());
+            let guess = admin_root.join_git(named.file_name().unwrap_or_default());
             if !guess.is_dir() {
                 repair_error(msg::REPAIR_NOT_A_REPO, &display(&wt));
                 failed = true;
@@ -1410,7 +1398,7 @@ fn repair(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             guess
         };
-        let expected = wt.join(".git");
+        let expected = wt.join_git(".git");
         let what = match worktrees::gitdir_target(&admin) {
             None => Some(msg::REPAIR_GITDIR_UNREADABLE),
             Some(t) if worktrees::real(&t) != expected => Some(msg::REPAIR_GITDIR_INCORRECT),
@@ -1420,7 +1408,7 @@ fn repair(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Some(_) => None,
         };
         if let Some(w) = what {
-            repair_report(w, &admin.join("gitdir"));
+            repair_report(w, &admin.join_git("gitdir"));
         }
         let dot_git_ok = worktrees::real(&named) == admin && dot_git_is_relative(&wt) == Some(relative);
         if what.is_some() || !dot_git_ok {
@@ -1431,7 +1419,7 @@ fn repair(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // From the repository to the worktrees: every `.git` file must point
     // back to its admin directory.
     for id in worktrees::linked_ids(&common) {
-        let admin = admin_root.join(&id);
+        let admin = admin_root.join_git(&id);
         let Some(target) = worktrees::gitdir_target(&admin) else {
             continue;
         };

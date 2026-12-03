@@ -12,7 +12,8 @@
 //! * [`is_absolute`], [`is_absolute_bytes`]: what git treats as an absolute
 //!   path (on Windows also `/x` and `\x` without a drive, and `C:x`).
 //! * [`current_dir`], [`canonicalize`]: the system's answer in git's form.
-//! * [`simplified`], [`to_slash`], [`join`]: the conversions themselves.
+//! * [`simplified`], [`to_slash`], [`join`], [`relative`]: the conversions
+//!   themselves.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -155,6 +156,60 @@ pub fn join(base: impl AsRef<Path>, rel: impl AsRef<Path>) -> PathBuf {
     PathBuf::from(out)
 }
 
+/// [`join`] as a method, for chains like `dir.join_git("worktrees").join_git(id)`.
+pub trait JoinGit {
+    /// `self` and `rel` joined with `/` (see [`join`]).
+    #[must_use]
+    fn join_git(&self, rel: impl AsRef<Path>) -> PathBuf;
+}
+
+impl JoinGit for Path {
+    fn join_git(&self, rel: impl AsRef<Path>) -> PathBuf {
+        join(self, rel)
+    }
+}
+
+impl JoinGit for PathBuf {
+    fn join_git(&self, rel: impl AsRef<Path>) -> PathBuf {
+        join(self, rel)
+    }
+}
+
+/// `target` relative to the directory `base` (both absolute, normalised),
+/// with `/` between the components on every platform (`../x`, `.` for the
+/// same directory). When there is nothing in common that a relative path
+/// could start from (different drives on Windows), `target` itself.
+#[must_use]
+pub fn relative(target: &Path, base: &Path) -> PathBuf {
+    use std::path::Component;
+    let t: Vec<Component> = target.components().collect();
+    let b: Vec<Component> = base.components().collect();
+    if let (Some(Component::Prefix(x)), Some(Component::Prefix(y))) = (t.first(), b.first()) {
+        if x != y {
+            return target.to_path_buf();
+        }
+    }
+    let common = t.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for _ in common..b.len() {
+        parts.push("..".as_ref());
+    }
+    for c in &t[common..] {
+        parts.push(c.as_os_str());
+    }
+    if parts.is_empty() {
+        return PathBuf::from(".");
+    }
+    let mut out = std::ffi::OsString::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push("/");
+        }
+        out.push(part);
+    }
+    PathBuf::from(out)
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 const BACKSLASH: u16 = b'\\' as u16;
 
@@ -195,6 +250,23 @@ mod tests {
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn relative_paths() {
+        let r = |t: &str, b: &str| relative(Path::new(t), Path::new(b));
+        assert_eq!(r("/a/b/c", "/a/b"), Path::new("c"));
+        assert_eq!(r("/a/b", "/a/b/c/d"), Path::new("../.."));
+        assert_eq!(r("/a/x/y", "/a/b/c"), Path::new("../../x/y"));
+        assert_eq!(r("/a/b", "/a/b"), Path::new("."));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn relative_paths_windows() {
+        let r = |t: &str, b: &str| relative(Path::new(t), Path::new(b));
+        assert_eq!(r("C:/w/main/.git", "C:/w/wt"), Path::new("../main/.git"));
+        assert_eq!(r("D:/x", "C:/w"), Path::new("D:/x"));
     }
 
     #[test]
