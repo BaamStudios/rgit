@@ -84,7 +84,9 @@ mod tests {
             ".gitmodules .",
         ] {
             assert!(!ok(p, Mode::SYMLINK), "{p}");
-            assert!(ok(p, Mode::FILE), "{p}");
+            // On Windows a trailing dot or space makes any name invalid.
+            let trailing = p.ends_with(['.', ' ']);
+            assert_eq!(ok(p, Mode::FILE), !(cfg!(windows) && trailing), "{p}");
         }
         // A backslash separates directories on Windows (core.protectNTFS).
         assert_eq!(ok("a\\b", Mode::FILE), !cfg!(windows));

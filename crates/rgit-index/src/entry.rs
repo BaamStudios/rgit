@@ -397,6 +397,9 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) 
         if cfg!(windows) && ntfs && c.contains(&b'\\') {
             return false;
         }
+        if cfg!(windows) && ntfs && !win32_name_valid(c) {
+            return false;
+        }
         if hfs && hfs_equivalent(c, b".git") {
             return false;
         }
@@ -414,6 +417,28 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) 
         }
     }
     true
+}
+
+/// Whether Windows can hold `c` as a file name: no `<>:"|?*` or control
+/// characters, no trailing dot or space (Windows strips them), and no device
+/// name (`con`, `nul.txt`, `com1`, ...). The reference git applies this to
+/// every path on Windows while `core.protectNTFS` is on.
+fn win32_name_valid(c: &[u8]) -> bool {
+    if c.iter().any(|&b| b < 0x20 || b"<>:\"|?*".contains(&b)) {
+        return false;
+    }
+    if c.last().is_some_and(|&b| b == b'.' || b == b' ') {
+        return false;
+    }
+    let stem = c.split(|&b| b == b'.').next().unwrap_or(c);
+    let lower = stem.to_ascii_lowercase();
+    let device = matches!(
+        lower.as_slice(),
+        b"aux" | b"con" | b"nul" | b"prn" | b"conin$" | b"conout$"
+    ) || (lower.len() == 4
+        && (lower.starts_with(b"com") || lower.starts_with(b"lpt"))
+        && (b'1'..=b'9').contains(&lower[3]));
+    !device
 }
 
 /// NTFS ignores trailing dots and spaces, and `:` starts a stream name.
