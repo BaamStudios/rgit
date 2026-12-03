@@ -226,25 +226,44 @@ pub fn apply_all(
             batch.push(i);
         }
     }
-    let result = match batch.len() {
-        0 => Ok(()),
-        _ => {
-            let mut hooks = FetchHooks {
-                reflog: repo.reflog_hooks(),
-                transaction: repo.transaction_hook.as_deref(),
-                odb: &repo.odb,
-            };
-            let store: &dyn RefStore = &repo.refs;
-            let mut tx = Transaction::new(store);
-            batch
+    let result = loop {
+        let result = match batch.len() {
+            0 => Ok(()),
+            _ => {
+                let mut hooks = FetchHooks {
+                    reflog: repo.reflog_hooks(),
+                    transaction: repo.transaction_hook.as_deref(),
+                    odb: &repo.odb,
+                };
+                let store: &dyn RefStore = &repo.refs;
+                let mut tx = Transaction::new(store);
+                batch
+                    .iter()
+                    .map(|&i| {
+                        let (local, new, status) = &items[i];
+                        ref_update(local.as_bstr(), *new, status, action)
+                    })
+                    .try_for_each(|u| tx.push(u))
+                    .and_then(|()| tx.commit(&mut hooks))
+            }
+        };
+        // On a case-insensitive file system two names of the batch can
+        // be one directory and one file; only the file's update fails.
+        if let Err(rgit_refs::TransactionError::CannotProcessBoth { name, other }) = &result
+            && repo.refs.options().ignore_case
+            && let Some(pos) = batch
                 .iter()
-                .map(|&i| {
-                    let (local, new, status) = &items[i];
-                    ref_update(local.as_bstr(), *new, status, action)
-                })
-                .try_for_each(|u| tx.push(u))
-                .and_then(|()| tx.commit(&mut hooks))
+                .position(|&i| items[i].0.to_string().eq_ignore_ascii_case(name))
+        {
+            eprintln!(
+                "error: {}",
+                rgit_refs::messages::cannot_process_both(name, other)
+            );
+            let i = batch.remove(pos);
+            out[i] = Some(Status::Failed(Box::new(items[i].2.clone())));
+            continue;
         }
+        break result;
     };
     match result {
         Ok(()) => {}
@@ -255,6 +274,20 @@ pub fn apply_all(
             }
         }
         Err(_) => {
+            if repo.refs.options().ignore_case && !repo.refs.uses_reftable() {
+                let names: Vec<String> = batch
+                    .iter()
+                    .map(|&i| items[i].0.to_string().to_ascii_lowercase())
+                    .collect();
+                let mut sorted = names.clone();
+                sorted.sort();
+                sorted.dedup();
+                let distinct: std::collections::HashSet<_> =
+                    batch.iter().map(|&i| items[i].0.to_string()).collect();
+                if sorted.len() < distinct.len() {
+                    eprintln!("error: {}", messages::CASE_INSENSITIVE_FS);
+                }
+            }
             for &i in &batch {
                 let (local, new, status) = &items[i];
                 out[i] = Some(apply(repo, local.as_bstr(), *new, status.clone(), action));

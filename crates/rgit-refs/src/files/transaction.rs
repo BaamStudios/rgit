@@ -209,6 +209,18 @@ pub(super) fn prune_empty_parents(git_dir: &Path, path: &Path) {
 }
 
 /// Names that `name` would need as directories (`refs`, `refs/heads`, ...).
+/// Whether the last component of `path` is spelled as the entry of the
+/// file system (false when only a case-insensitive match exists).
+fn exact_case(path: &Path) -> bool {
+    let (Some(parent), Some(last)) = (path.parent(), path.file_name()) else {
+        return true;
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return true;
+    };
+    entries.flatten().any(|e| e.file_name() == last)
+}
+
 fn dir_prefixes(name: &str) -> impl Iterator<Item = &str> {
     name.match_indices('/').map(move |(i, _)| &name[..i])
 }
@@ -358,7 +370,15 @@ impl State<'_, '_> {
             in_the_way = dir_has_files(&path);
             empty_dir = !in_the_way;
         }
-        let blocked = if in_the_way {
+        // On a case-insensitive file system a directory that only differs
+        // in case from the name is no reference of this name: it blocks it.
+        let folded_dir = in_the_way && !prefix_file && !exact_case(&path);
+        let blocked = if folded_dir {
+            Some(LockReason::BlockingDirectory {
+                dir: path.clone(),
+                name: name.to_owned(),
+            })
+        } else if in_the_way {
             Some(
                 self.availability(name, true)
                     .unwrap_or_else(|| LockReason::BlockingDirectory {
@@ -421,6 +441,14 @@ impl State<'_, '_> {
                     other: prefix.to_owned(),
                 });
             }
+            if self.store.options.ignore_case
+                && others().any(|n| n != prefix && n.eq_ignore_ascii_case(prefix))
+            {
+                return Some(LockReason::CannotProcessBoth {
+                    name: prefix.to_owned(),
+                    other: name.to_owned(),
+                });
+            }
         }
         let dir_prefix = format!("{name}/");
         let loose = if include_loose {
@@ -452,6 +480,18 @@ impl State<'_, '_> {
             .next()
             .is_some_and(|n| n.starts_with(&dir_prefix));
         if !below {
+            if self.store.options.ignore_case {
+                return others()
+                    .find(|n| {
+                        n.len() > dir_prefix.len()
+                            && n.as_bytes()[..dir_prefix.len()]
+                                .eq_ignore_ascii_case(dir_prefix.as_bytes())
+                    })
+                    .map(|other| LockReason::CannotProcessBoth {
+                        name: other[..name.len()].to_owned(),
+                        other: other.clone(),
+                    });
+            }
             return None;
         }
         others()

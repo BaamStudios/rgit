@@ -223,7 +223,10 @@ fn reject_old(v: Option<&OldValue>, hash: rgit_hash::HashKind) -> String {
 
 /// For an error of preparing a batch: the update it belongs to, the
 /// name to report and the reason; `None` for errors that fail the batch.
-fn rejection(e: &rgit_refs::TransactionError) -> Option<(&str, &str, &'static str)> {
+fn rejection<'e>(
+    e: &'e rgit_refs::TransactionError,
+    others: &[String],
+) -> Option<(&'e str, &'e str, &'static str)> {
     use rgit_refs::{LockReason as L, TransactionError as T};
     Some(match e {
         T::CannotLock { name, reason } => {
@@ -234,6 +237,15 @@ fn rejection(e: &rgit_refs::TransactionError) -> Option<(&str, &str, &'static st
                 L::IsAt { .. } => msg::REJECT_INCORRECT_OLD,
                 L::ExpectedSymref(_) => msg::REJECT_EXPECTED_SYMREF,
                 L::NameConflict { .. } | L::CannotProcessBoth { .. } => msg::REJECT_NAME_CONFLICT,
+                // The lock file of another name of the batch is the same
+                // file on a case-insensitive file system.
+                L::Lock(rgit_fs::LockError::Exists { .. })
+                    if others
+                        .iter()
+                        .any(|o| o != name && o.eq_ignore_ascii_case(name)) =>
+                {
+                    msg::REJECT_CASE_CONFLICT
+                }
                 _ => return None,
             };
             (name, name, why)
@@ -442,7 +454,8 @@ impl<'a, R: BufRead> Session<'a, R> {
                 }
                 Err(e) => e,
             };
-            let Some((which, shown, reason)) = rejection(&e) else {
+            let names: Vec<String> = updates.iter().map(|u| u.name.clone()).collect();
+            let Some((which, shown, reason)) = rejection(&e, &names) else {
                 return Err(fatal(e.to_string()));
             };
             let Some(i) = updates.iter().position(|u| u.name == which) else {

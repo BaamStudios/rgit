@@ -176,6 +176,11 @@ fn ref_store(setup: &rgit_repo::Setup, config: &ConfigSet) -> FilesStore {
         Some(v) => v,
         None => LogAllRefUpdates::default_for(setup.is_bare()),
     };
+    options.ignore_case = config
+        .bool("core.ignorecase")
+        .ok()
+        .flatten()
+        .unwrap_or(false);
     if let Ok(Some(ms)) = config.int("core.packedrefstimeout") {
         options.packed_refs_timeout = rgit_fs::Timeout::from_millis(ms);
     }

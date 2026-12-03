@@ -53,6 +53,9 @@ pub struct FilesOptions {
     pub shared: SharedRepository,
     /// `core.fsync` includes `reference`: the method to use.
     pub fsync: Option<FsyncMethod>,
+    /// `core.ignorecase`: the file system treats names that differ in
+    /// case as the same file, so conflicts can arise between them.
+    pub ignore_case: bool,
 }
 
 impl Default for FilesOptions {
@@ -63,6 +66,7 @@ impl Default for FilesOptions {
             packed_refs_timeout: Timeout::PACKED_REFS_DEFAULT,
             shared: SharedRepository::Umask,
             fsync: None,
+            ignore_case: false,
         }
     }
 }
@@ -195,6 +199,11 @@ impl FilesStore {
         name.starts_with("main-worktree/")
             || name.starts_with("worktrees/")
             || (self.linked() && crate::name::is_per_worktree(name))
+    }
+
+    /// Whether the references are kept in a reftable stack.
+    pub fn uses_reftable(&self) -> bool {
+        self.reftable
     }
 
     /// The options.

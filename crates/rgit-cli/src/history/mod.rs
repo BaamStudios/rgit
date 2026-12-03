@@ -737,7 +737,7 @@ pub fn sequencer_commits(
         args.push("--no-walk=unsorted".to_owned());
     }
     args.extend(argv.iter().cloned());
-    let walked = walk_args(ctx, &args)?;
+    let walked = walk_args(ctx, &args, true)?;
     let mut commits = walked.commits;
     if oldest_first && (walked.limited || !walked.unsorted) {
         commits.reverse();
@@ -751,7 +751,7 @@ pub fn sequencer_commits(
 /// The commits the `rev-list` arguments `args` select, in the order of
 /// the walk (newest first unless the arguments say otherwise).
 pub fn walk_commits(ctx: &Context, args: &[String]) -> Result<Vec<ObjectId>, Die> {
-    Ok(walk_args(ctx, args)?.commits)
+    Ok(walk_args(ctx, args, false)?.commits)
 }
 
 thread_local! {
@@ -780,14 +780,14 @@ pub fn walk_with_parents(
     ctx: &Context,
     args: &[String],
 ) -> Result<Vec<(ObjectId, Vec<ObjectId>)>, Die> {
-    let walked = walk_args(ctx, args)?;
+    let walked = walk_args(ctx, args, false)?;
     Ok(walked.commits.into_iter().zip(walked.parents).collect())
 }
 
 /// The commits `rev-list <args>` lists, in walk order, each with its
 /// `--cherry-mark` mark (an equivalent change on the other side).
 pub fn walk_marked(ctx: &Context, args: &[String]) -> Result<Vec<(ObjectId, bool)>, Die> {
-    let walked = walk_args(ctx, args)?;
+    let walked = walk_args(ctx, args, false)?;
     Ok(walked.commits.into_iter().zip(walked.same).collect())
 }
 
@@ -1009,8 +1009,12 @@ struct Walked {
 
 /// Walk the commits `args` select; an argument that names nothing is a
 /// "bad revision".
-fn walk_args(ctx: &Context, args: &[String]) -> Result<Walked, Die> {
+/// `revisions_only`: the arguments cannot be file names (cherry-pick and
+/// revert take no paths), so a name that is also a file is no ambiguity.
+/// This matters on case-insensitive file systems (tag `b`, file `B`).
+fn walk_args(ctx: &Context, args: &[String], revisions_only: bool) -> Result<Walked, Die> {
     let mut opts = Options::parse(Command::Log, args)?;
+    opts.dashdash |= revisions_only;
     let setup = repo::setup(ctx, Mode::Required)?;
     let kind = setup.format.object_format;
     let config = revisions::load_config(ctx, &setup)?;

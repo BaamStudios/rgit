@@ -8,6 +8,24 @@ use std::path::Path;
 /// `fatal:` for `tag` at the end of the command-line refspecs.
 pub const NEED_TAG_NAME: &str = "you need to specify a tag name";
 
+/// `error:` when the remote has references that only differ in case and
+/// the local file system cannot store them (files backend).
+pub const CASE_INSENSITIVE_FS: &str =
+    "You're on a case-insensitive filesystem, and the remote you are
+trying to fetch from has references that only differ in casing. It
+is impossible to store such references with the 'files' backend. You
+can either accept this as-is, in which case you won't be able to
+store all remote references on disk. Or you can alternatively
+migrate your repository to use the 'reftable' backend with the
+following command:
+
+    git refs migrate --ref-format=reftable
+
+Please keep in mind that not all implementations of Git support this
+new format yet. So if you use tools other than Git to access this
+repository it may not be an option to migrate to reftables.
+";
+
 /// `hint:` before [`SERVER_OPTIONS_NEED_V2`].
 pub const SERVER_OPTIONS_HINT: &str = "see protocol.version in 'git help config' for more details";
 
