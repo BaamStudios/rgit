@@ -521,7 +521,7 @@ impl State<'_, '_> {
                 match index.ok().as_ref().and_then(|i| i.shared_index()) {
                     Some(id) if !id.is_null() => self.format_path(from_original_cwd(
                         setup,
-                        &setup.git_dir.join(rgit_index::shared_index_name(id)),
+                        &rgit_fs::path::join(&setup.git_dir, rgit_index::shared_index_name(id)),
                     )),
                     _ => return Some(Ok(())),
                 }
