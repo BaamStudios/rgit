@@ -33,7 +33,6 @@
 //! prints the usage (exit 129).
 
 use std::panic::Location;
-use std::process::Command;
 use std::time::Duration;
 
 use rgit_config::sources::{ScopeFilter, load_standard};
@@ -351,7 +350,7 @@ fn in_threads(n: i64, label: &'static str, work: impl Fn() + Send + Copy + 'stat
 /// (255 when it cannot be started). `trace`: the only trace2 target of the
 /// child and its destination.
 fn run_child(cmd: &[String], trace: Option<(&str, &String)>) -> i32 {
-    let mut c = Command::new(&cmd[0]);
+    let mut c = rgit_fs::spawn::command(&cmd[0]);
     c.args(&cmd[1..]);
     if let Some((var, file)) = trace {
         for v in ["GIT_TRACE2", "GIT_TRACE2_PERF", "GIT_TRACE2_EVENT"] {
@@ -404,7 +403,7 @@ fn exec_git(args: &[String]) -> End {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let e = Command::new("git").args(args).exec();
+        let e = rgit_fs::spawn::command("git").args(args).exec();
         let (msg, fmt) = messages::trace2_cannot_run("git", &strerror(&e));
         eprintln!("error: {msg}");
         trace2::error_fmt(&msg, &fmt);
@@ -412,7 +411,7 @@ fn exec_git(args: &[String]) -> End {
     }
     #[cfg(not(unix))]
     {
-        let code = Command::new("git")
+        let code = rgit_fs::spawn::command("git")
             .args(args)
             .status()
             .map(trace2::status_code)
