@@ -371,10 +371,8 @@ fn expiry_secs(v: &str, ctx: &rgit_date::DateContext) -> u64 {
 
 /// `path` relative to the current directory when below it (`.git/gc.log`).
 fn shown_path(setup: &Setup, path: &Path) -> String {
-    path.strip_prefix(&setup.cwd)
-        .unwrap_or(path)
-        .display()
-        .to_string()
+    let shown = path.strip_prefix(&setup.cwd).unwrap_or(path);
+    rgit_fs::path::to_slash(shown.to_path_buf()).display().to_string()
 }
 
 /// Local packs without a `.keep` file.
@@ -594,6 +592,6 @@ fn alive(pid: u32) -> bool {
 }
 
 #[cfg(not(unix))]
-fn alive(_pid: u32) -> bool {
-    true
+fn alive(pid: u32) -> bool {
+    rgit_fs::process_alive(u64::from(pid))
 }

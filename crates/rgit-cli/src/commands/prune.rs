@@ -179,6 +179,7 @@ fn remove_stale(
             .strip_prefix(objects)
             .map(|rel| objects.join(rel))
             .unwrap_or_else(|_| path.to_path_buf());
+        let shown = rgit_fs::path::to_slash(shown);
         let _ = writeln!(out, "{}", msg::removing_stale(&shown.display().to_string()));
     }
     if !dry_run {

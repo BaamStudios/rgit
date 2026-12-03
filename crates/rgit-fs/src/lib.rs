@@ -52,6 +52,7 @@ pub use fsync::{FsyncComponents, FsyncMethod, finish_batch, flush_counts, harden
 pub use hidden::{HideDotFiles, hide_if_dot_file, hides_dot_git, set_hidden, set_hide_dot_files};
 pub use lock::{
     LOCK_SUFFIX, LockError, LockFile, LockHolder, LockOptions, PID_LOCK_SUFFIX, Timeout,
+    process_alive,
 };
 pub use perm::{SharedRepository, SharedRepositoryError};
 #[cfg(windows)]
