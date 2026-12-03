@@ -921,7 +921,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let c = changes.entry(e.path().to_vec()).or_default();
             c.stages[usize::from(e.stage().get()) - 1] = Some((e.mode.0, e.id));
             if let Some(meta) = meta {
-                c.wt_mode = Some(wt_mode(meta, e.mode.0));
+                c.wt_mode = Some(wt_mode(&repo, meta, e.mode.0));
             }
             continue;
         }
@@ -2216,7 +2216,7 @@ fn check_worktree_with(
         c.wt_mode = None;
         return Ok(());
     };
-    c.wt_mode = Some(wt_mode(meta, e.mode.0));
+    c.wt_mode = Some(wt_mode(&repo, meta, e.mode.0));
     if e.flags.intent_to_add {
         c.wt = b'A';
         return Ok(());
@@ -2252,7 +2252,15 @@ fn check_worktree_with(
     Ok(())
 }
 
-fn wt_mode(meta: &FileStat, index_mode: u32) -> u32 {
+fn wt_mode(repo: &Repo, meta: &FileStat, index_mode: u32) -> u32 {
+    // Without `core.fileMode` a regular file keeps the index mode (git's
+    // `ce_mode_from_stat`); the executable bit of the file is not looked at.
+    if meta.is_file()
+        && type_bits(index_mode) == 0o100000
+        && !repo.config.bool("core.filemode").ok().flatten().unwrap_or(true)
+    {
+        return index_mode;
+    }
     if meta.is_symlink() {
         0o120000
     } else if meta.is_dir() {
