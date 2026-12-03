@@ -82,8 +82,9 @@ pub fn free_port() -> u16 {
 /// Clear the environment except `PATH`; `HOME`, `XDG_CONFIG_HOME` and
 /// `GIT_CONFIG_NOSYSTEM` point into the fixture.
 pub fn isolated(fx: &Fixture, cmd: &mut Command) {
-    cmd.env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+    cmd.env_clear();
+    keep_system_env(cmd);
+    cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", fx.home_dir())
         .env("XDG_CONFIG_HOME", fx.home_dir().join(".config"))
         .env("GIT_CONFIG_NOSYSTEM", "1");
@@ -93,6 +94,18 @@ pub fn isolated(fx: &Fixture, cmd: &mut Command) {
             && let Some(v) = std::env::var_os(var)
         {
             cmd.env(var, v);
+        }
+    }
+}
+
+/// After `env_clear`: the variables Windows programs need to run at all
+/// (without `SystemRoot` sockets fail to start, so no connection works).
+pub fn keep_system_env(cmd: &mut Command) {
+    if cfg!(windows) {
+        for k in ["SystemRoot", "windir", "TEMP", "TMP", "COMSPEC"] {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
         }
     }
 }
@@ -221,8 +234,9 @@ fn serve_cgi(
     }
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     let mut cmd = Command::new(git);
-    cmd.env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+    cmd.env_clear();
+    keep_system_env(&mut cmd);
+    cmd.env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", fx_home)
         .env("XDG_CONFIG_HOME", fx_home.join(".config"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
