@@ -1552,7 +1552,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // git writes the index (refreshed) and the trees before it looks
     // for changes and asks for the message.
     if !deferred && !args.all && !args.only {
-        write_index(&repo, &mut index.clone(), index_mtime)?;
+        write_index(&repo, &mut index, index_mtime)?;
     }
 
     let renames_key = if repo.config.get("status.renames").is_some() {
