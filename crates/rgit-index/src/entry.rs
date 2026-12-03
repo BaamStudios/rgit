@@ -380,6 +380,11 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) 
     {
         return false;
     }
+    // A drive prefix (`C:/x`, `C:x`) names a place outside the work tree on
+    // Windows.
+    if cfg!(windows) && matches!(path, [d, b':', ..] if d.is_ascii_alphabetic()) {
+        return false;
+    }
     let mut comps = path.split(|&b| b == b'/').peekable();
     while let Some(c) = comps.next() {
         if c.is_empty() || c == b"." || c == b".." || c.eq_ignore_ascii_case(b".git") {
