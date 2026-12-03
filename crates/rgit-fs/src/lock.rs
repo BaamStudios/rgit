@@ -507,6 +507,10 @@ fn read_holder(pid_path: &Path) -> LockHolder {
         return LockHolder::Unknown;
     }
     match parse_pid_file(&content) {
+        // git for Windows takes the id as a signed 32 bit value, and `kill`
+        // fails with an error other than "no such process" for a negative
+        // one: it names no holder.
+        Some(pid) if cfg!(windows) && i32::try_from(pid).is_err() => LockHolder::Unknown,
         Some(pid) if process_exists(pid) => LockHolder::Alive { pid },
         Some(pid) => LockHolder::Stale { pid },
         None => LockHolder::Malformed {
@@ -577,7 +581,35 @@ fn process_exists(pid: u64) -> bool {
     io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn process_exists(pid: u64) -> bool {
+    // Windows ids are 32 bit; git's emulation of `kill(pid, 0)` opens the
+    // process and treats "access denied" as "exists".
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const STILL_ACTIVE: u32 = 259;
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn GetExitCodeProcess(process: *mut std::ffi::c_void, code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    let Ok(pid) = u32::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: plain Win32 calls; the handle is closed before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED);
+        }
+        let mut code = 0u32;
+        let running = GetExitCodeProcess(handle, &mut code) == 0 || code == STILL_ACTIVE;
+        CloseHandle(handle);
+        running
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn process_exists(_pid: u64) -> bool {
     // Without a cheap check, do not call the lock stale.
     true
