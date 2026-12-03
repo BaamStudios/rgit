@@ -814,7 +814,9 @@ fn link_binary(dir: &Path, binary: &Path) {
 /// just finished may still hold a handle inside the directory).
 fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut last = fs::rename(from, to);
-    for _ in 0..50 {
+    // A process of the run that has not exited yet (a server noticing the
+    // hang-up) can keep the directory open for a while on Windows.
+    for _ in 0..100 {
         match &last {
             Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
                 std::thread::sleep(std::time::Duration::from_millis(100));

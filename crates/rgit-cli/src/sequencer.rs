@@ -374,9 +374,7 @@ impl<'c> Sequencer<'c> {
 
     /// The todo file as git names it in messages.
     fn todo_display(&self, repo: &Repo) -> String {
-        repo.setup
-            .git_dir
-            .join("sequencer/todo")
+        rgit_fs::path::to_slash(repo.setup.git_dir.join("sequencer/todo"))
             .to_string_lossy()
             .into_owned()
     }
