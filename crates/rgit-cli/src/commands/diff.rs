@@ -719,10 +719,8 @@ fn is_fifo(p: &Path) -> bool {
     }
 }
 
-/// `/dev/null`, and on Windows also `nul` (which MSYS turns `/dev/null` into).
 fn is_null_device(p: &Path) -> bool {
-    p == Path::new("/dev/null")
-        || (cfg!(windows) && p.as_os_str().eq_ignore_ascii_case("nul"))
+    rgit_fs::path::is_null_device(p)
 }
 
 fn path_bytes(p: &Path) -> Vec<u8> {
