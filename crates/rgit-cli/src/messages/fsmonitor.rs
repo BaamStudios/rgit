@@ -20,3 +20,6 @@ pub fn cannot_exec(cmd: &str, err: &str) -> String {
 pub fn bare_incompatible(dir: &str) -> String {
     format!("bare repository '{dir}' is incompatible with fsmonitor")
 }
+pub fn virtual_incompatible(dir: &str) -> String {
+    format!("virtual repository '{dir}' is incompatible with fsmonitor")
+}
