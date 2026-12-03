@@ -402,10 +402,7 @@ pub fn rebasing(repo: &Repo) -> Option<Rebasing> {
         branch,
         done: lines(read("done")),
         todo: lines(read("git-rebase-todo")),
-        done_path: repo
-            .setup
-            .git_dir
-            .join("rebase-merge/done")
+        done_path: rgit_fs::path::join(&repo.setup.git_dir, "rebase-merge/done")
             .to_string_lossy()
             .into_owned(),
         editing: !repo

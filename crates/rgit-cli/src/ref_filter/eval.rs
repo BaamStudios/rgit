@@ -896,10 +896,11 @@ impl<'a> Env<'a> {
             };
             let common = &r.setup.common_dir;
             let abs = |p: &std::path::Path| {
-                std::path::absolute(r.setup.cwd.join(p))
-                    .unwrap_or_else(|_| p.to_path_buf())
-                    .to_string_lossy()
-                    .into_owned()
+                rgit_fs::path::to_slash(
+                    std::path::absolute(r.setup.cwd.join(p)).unwrap_or_else(|_| p.to_path_buf()),
+                )
+                .to_string_lossy()
+                .into_owned()
             };
             let head_of = |dir: &std::path::Path| {
                 rgit_refs::read_head_text(dir)
