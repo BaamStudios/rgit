@@ -761,8 +761,30 @@ fn gc_leaves_one_pack() {
     );
 }
 
-/// Write loose objects until `objects/17` holds three of them.
-const FILL_17: &str = "i=0; while [ $(ls .git/objects/17 2>/dev/null | wc -l) -lt 3 ]; do i=$((i+1)); echo \"fill $i\" | \"$GIT\" hash-object -w --stdin >/dev/null; done";
+/// Shell commands that write three loose objects into `objects/17`: the
+/// first three blobs `fill <n>` whose id starts with `17`. (Trying one blob
+/// after the other until three had landed there took some 700 process
+/// starts, minutes on Windows.)
+fn fill_17() -> String {
+    let mut found = Vec::new();
+    let mut n = 0u32;
+    while found.len() < 3 {
+        n += 1;
+        let id = rgit_hash::hash_object(
+            rgit_hash::HashKind::Sha1,
+            "blob",
+            format!("fill {n}\n").as_bytes(),
+        )
+        .expect("hash");
+        if id.to_hex().starts_with("17") {
+            found.push(n.to_string());
+        }
+    }
+    format!(
+        "for i in {}; do echo \"fill $i\" | \"$GIT\" hash-object -w --stdin >/dev/null; done",
+        found.join(" ")
+    )
+}
 
 /// Run `script`, returning its standard error.
 fn sh_err(fx: &Fixture, script: &str) -> String {
@@ -777,7 +799,10 @@ fn gc_auto() {
     }
     sh(
         &fx,
-        &format!("\"$GIT\" config gc.auto 1 && \"$GIT\" config gc.autoDetach false && {FILL_17}"),
+        &format!(
+            "\"$GIT\" config gc.auto 1 && \"$GIT\" config gc.autoDetach false && {}",
+            fill_17()
+        ),
     );
     // Nothing to do with the default threshold, or when disabled.
     let err = sh_err(
@@ -816,7 +841,10 @@ fn gc_log_stops_background_runs() {
     }
     sh(
         &fx,
-        &format!("\"$GIT\" config gc.auto 1 && {FILL_17} && echo 'old trouble' >.git/gc.log"),
+        &format!(
+            "\"$GIT\" config gc.auto 1 && {} && echo 'old trouble' >.git/gc.log",
+            fill_17()
+        ),
     );
     assert_eq!(
         sh_err(&fx, "\"$RGIT\" gc --auto"),
@@ -879,7 +907,7 @@ fn commit_and_merge_run_auto_gc_like_git() {
     if fx.is_skipped() {
         return;
     }
-    sh(&fx, FILL_17);
+    sh(&fx, &fill_17());
     // git's default maintenance strategy does not run gc after a commit.
     fx.compare(["commit", "-q", "--allow-empty", "-m", "no gc"])
         .checks([
@@ -904,12 +932,12 @@ fn commit_and_merge_run_auto_gc_like_git() {
     fx.compare(["commit", "--allow-empty", "-m", "gc"])
         .checks(state)
         .run();
-    sh(&fx, FILL_17);
+    sh(&fx, &fill_17());
     fx.compare(["merge", "-q", "--no-edit", "--no-ff", "HEAD~2"])
         .checks(state)
         .run();
     let mut fx = fx.git(["config", "maintenance.auto", "false"]);
-    sh(&fx, FILL_17);
+    sh(&fx, &fill_17());
     fx.compare(["commit", "--allow-empty", "-m", "off"])
         .checks([
             Check::ExitCode,
@@ -943,11 +971,11 @@ fn fetch_runs_auto_gc_like_git() {
         Check::Objects,
         Check::Fsck,
     ];
-    sh(&fx, FILL_17);
+    sh(&fx, &fill_17());
     fx.compare(["fetch", "-q", "--no-tags", "up"])
         .checks(state)
         .run();
-    sh(&fx, FILL_17);
+    sh(&fx, &fill_17());
     fx.compare(["fetch", "-q", "--no-tags", "--no-auto-maintenance", "up"])
         .checks(state)
         .run();

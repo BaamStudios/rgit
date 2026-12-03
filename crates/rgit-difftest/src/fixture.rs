@@ -310,6 +310,7 @@ impl Fixture {
             checks: Check::ALL.into_iter().collect(),
             normalizers: Vec::new(),
             git_files: DEFAULT_GIT_FILES.iter().map(|s| s.to_string()).collect(),
+            read_only: false,
         }
     }
 
@@ -350,6 +351,7 @@ pub struct Comparison<'a> {
     checks: BTreeSet<Check>,
     normalizers: Vec<(Scope, Normalizer)>,
     git_files: Vec<String>,
+    read_only: bool,
 }
 
 /// Output of one side of a comparison.
@@ -422,6 +424,16 @@ impl Comparison<'_> {
     pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
         self.env
             .push((key.as_ref().to_owned(), value.as_ref().to_owned()));
+        self
+    }
+
+    /// The command only reads the repository: both sides run in the same
+    /// work directory one after the other, without copying the state
+    /// (copying dominates the time of a cheap command, most on Windows).
+    /// Use with output-only checks; a command that writes would show its
+    /// changes to the other side.
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
         self
     }
 
@@ -511,6 +523,34 @@ impl Comparison<'_> {
         });
         let root = inner.root.clone();
         let state = root.join("state");
+        if self.read_only {
+            let mut sides = Vec::new();
+            for (bin, bin_dir) in [
+                (&inner.reference, root.join("bin/git")),
+                (&rgit, root.join("bin/rgit")),
+            ] {
+                let run = self.exec(&inner.env, bin, &bin_dir, &state.join("work"));
+                let sections = self.collect(inner, &state.join("work"));
+                sides.push((run, sections));
+            }
+            let (rgit_run, rgit_sections) = sides.pop().expect("two sides");
+            let (git_run, git_sections) = sides.pop().expect("two sides");
+            let report = self.report(
+                inner,
+                &rgit,
+                &git_run,
+                &rgit_run,
+                &git_sections,
+                &rgit_sections,
+            );
+            return match report {
+                None => Ok(Some(Outcome {
+                    git: git_run,
+                    rgit: rgit_run,
+                })),
+                Some(report) => Err(Mismatch { report }),
+            };
+        }
         let snapshot = root.join("snapshot");
         let git_result = root.join("result-git");
         let rgit_result = root.join("result-rgit");
