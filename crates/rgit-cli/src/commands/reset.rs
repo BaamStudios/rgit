@@ -655,6 +655,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         } else {
             None
         };
+        let was_sparse = index.is_sparse();
         let wanted = |p: &[u8]| match &pathspec {
             Some(ps) => !ps.is_empty() && ps.match_path(p).is_some(),
             None => true,
@@ -670,6 +671,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         // Sparse directory entries stay when the tree has them as they are.
         crate::sparse_index::expand_unless_same(&repo, &mut index, tree)?;
         reset_index(&repo, &mut index, tree.as_ref(), &wanted, intent_to_add.get())?;
+        // git collapses an index it had to expand completely again when
+        // writing it, which writes the trees that changed (the root too).
+        if was_sparse && !index.is_sparse() && pathspec.is_some() {
+            let _ = crate::sparse_index::write_cache_tree(repo.odb(), &index);
+        }
         // From inside the git directory there is no work tree to refresh
         // against; only the index changes.
         if repo.setup.work_tree.is_some() {
