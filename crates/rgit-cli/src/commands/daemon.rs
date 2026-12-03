@@ -22,43 +22,54 @@ use crate::prelude::*;
 #[cfg(unix)]
 #[path = "daemon/listen.rs"]
 mod listen;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[path = "daemon/log.rs"]
 mod log;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[path = "daemon/serve.rs"]
 mod serve;
 #[cfg(unix)]
 #[path = "daemon/sys.rs"]
 mod sys;
+#[cfg(windows)]
+#[path = "daemon/sys_windows.rs"]
+mod sys;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     imp::run(ctx, argv)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn run(_ctx: &mut Context, _argv: &[String]) -> CmdResult {
     Err(Die::Fatal(
         "rgit daemon is not supported on this platform".to_owned(),
     ))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod imp {
+    #[cfg(unix)]
     use crate::argv::CommandArgs as _;
+    #[cfg(unix)]
     use std::process::{Command, Stdio};
 
     use rgit_server::daemon::{Service, Services, messages as msg};
 
     use super::log::{Destination, Logger};
-    use super::{listen, serve, sys};
+    #[cfg(unix)]
+    use super::listen;
+    #[cfg(unix)]
+    use super::sys;
+    use super::serve;
     use crate::prelude::*;
 
     /// The port of the `git://` transport.
+    #[cfg(unix)]
     const DEFAULT_PORT: u32 = 9418;
 
     /// Set for the process that `--detach` starts in the background.
+    #[cfg(unix)]
     const DETACHED: &str = "RGIT_DAEMON_DETACHED";
 
     /// The command line.
@@ -236,6 +247,11 @@ mod imp {
         if opts.group.is_some() && opts.user.is_none() {
             return Err(log.fatal(msg::GROUP_WITHOUT_USER));
         }
+        #[cfg(not(unix))]
+        if opts.user.is_some() {
+            return Err(log.fatal("--user is not supported on Windows"));
+        }
+        #[cfg(unix)]
         let credentials = match &opts.user {
             Some(user) => match sys::credentials(user, opts.group.as_deref()) {
                 Ok(c) => Some(c),
@@ -266,6 +282,23 @@ mod imp {
             return serve::serve(ctx, &opts, &log, serve::peer_of_stdin());
         }
 
+        #[cfg(not(unix))]
+        return Err(log.fatal(
+            "rgit daemon on Windows serves one connection on standard input and output: use --inetd",
+        ));
+        #[cfg(unix)]
+        listening(ctx, &opts, log, args, credentials.as_ref())
+    }
+
+    /// The daemon that listens: bind, drop privileges, accept.
+    #[cfg(unix)]
+    fn listening(
+        ctx: &mut Context,
+        opts: &Options,
+        log: Logger,
+        args: &[String],
+        credentials: Option<&sys::Credentials>,
+    ) -> CmdResult {
         if opts.detach && std::env::var_os(DETACHED).is_none() {
             return detach(args, &log);
         }
@@ -274,24 +307,25 @@ mod imp {
             0 => DEFAULT_PORT,
             n => n,
         };
-        let listeners = listen::bind(&opts, &log, port)?;
+        let listeners = listen::bind(opts, &log, port)?;
         if let Some(file) = &opts.pid_file {
             std::fs::write(file, format!("{}\n", std::process::id())).map_err(|e| {
                 log.fatal(msg::cannot_write_pid_file(file, &rgit_messages::strerror(&e)))
             })?;
         }
-        if let Some(credentials) = &credentials {
+        if let Some(credentials) = credentials {
             if !sys::drop_privileges(credentials) {
                 return Err(log.fatal(msg::CANNOT_DROP_PRIVILEGES));
             }
         }
         log.info(msg::READY);
         let env = ctx.child_env();
-        listen::accept(listeners, &opts, log, exe, args.to_vec(), env)
+        listen::accept(listeners, opts, log, exe, args.to_vec(), env)
     }
 
     /// `--detach`: start the daemon again in the background, in a session
     /// of its own and away from the terminal, and leave.
+    #[cfg(unix)]
     fn detach(args: &[String], log: &Logger) -> CmdResult {
         let exe = rgit_fs::spawn::self_exe().map_err(|e| log.fatal(e.to_string()))?;
         let mut command = Command::new(exe);
