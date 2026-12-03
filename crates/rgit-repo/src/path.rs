@@ -73,7 +73,13 @@ pub fn real_path(path: &Path, base: &Path) -> Result<PathBuf, InvalidPath> {
         }
         let candidate = rgit_fs::path::join(&resolved, &name);
         match std::fs::symlink_metadata(&candidate) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound && only_dots(&pending) => {
+            // git for Windows lets a missing directory be cancelled by a
+            // `..` that follows (`no/../x`).
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    && (only_dots(&pending)
+                        || (cfg!(windows) && pending.last().is_some_and(|c| c == ".."))) =>
+            {
                 resolved = candidate;
             }
             Err(e) => {

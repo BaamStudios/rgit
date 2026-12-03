@@ -402,8 +402,8 @@ fn head_validation() {
         std::fs::remove_file(git.join("HEAD")).unwrap();
         std::os::unix::fs::symlink("../x", git.join("HEAD")).unwrap();
         c.check("symlink HEAD outside refs", &repo, &[]);
-        std::fs::remove_file(git.join("HEAD")).unwrap();
     }
+    std::fs::remove_file(git.join("HEAD")).unwrap();
     std::fs::create_dir(git.join("HEAD")).unwrap();
     c.check("HEAD is a directory", &repo, &[]);
     c.finish();

@@ -52,6 +52,7 @@ impl World {
 
     /// git's result: the five setup lines, or the stderr.
     pub fn reference(&self, cwd: &Path, extra: &[(&str, OsString)]) -> String {
+        let extra = slashed(extra);
         let trace = self.root.join("trace.out");
         let _ = std::fs::remove_file(&trace);
         let out = Command::new(self.fx.reference_git())
@@ -59,7 +60,7 @@ impl World {
             .current_dir(cwd)
             .env_clear()
             .envs(self.base_env())
-            .envs(extra.iter().map(|(k, v)| (*k, v)))
+            .envs(extra.iter().map(|(k, v)| (k.as_str(), v)))
             .env("GIT_TRACE_SETUP", &trace)
             .env("GIT_TRACE_BARE", "1")
             .output()
@@ -87,8 +88,9 @@ impl World {
     }
 
     pub fn ours(&self, cwd: &Path, extra: &[(&str, OsString)]) -> String {
+        let extra = slashed(extra);
         let mut vars = self.base_env();
-        vars.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
+        vars.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
         let env = MapEnv::new(vars);
         let opts = SetupOptions::from_env(&env, cwd.to_path_buf());
         let mut protected = StandardProtectedConfig::new(&env, CommandLine::default());
@@ -119,6 +121,19 @@ impl World {
             }
         }
     }
+}
+
+/// `extra` with `/` for every `\` on Windows: git writes a path it was given
+/// in its trace output C-quoted when it holds a backslash, and the paths of
+/// these tests mix both separators.
+fn slashed(extra: &[(&str, OsString)]) -> Vec<(String, OsString)> {
+    extra
+        .iter()
+        .map(|(k, v)| {
+            let v = rgit_fs::path::to_slash(PathBuf::from(v)).into_os_string();
+            (k.to_string(), v)
+        })
+        .collect()
 }
 
 /// `to` relative to `from` (both absolute, normalised).

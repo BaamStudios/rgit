@@ -16,8 +16,6 @@ skip -p rgit-cli --test *  #679 not run on Windows yet
 -p rgit-pathspec --test git_differential  #681 fixture paths NTFS cannot hold
 -p rgit-remote --test differential        #681 file:// URLs
 -p rgit-repo --lib                        #681 ceiling directories, core.sharedRepository
--p rgit-repo --test setup_cases           #681 repository discovery
--p rgit-repo --test setup_matrix          #681 repository discovery
 -p rgit --test facade                     #681 \\?\ prefixes and backslashes in repository paths
 
 # Processes and the environment: helper programs, descriptors, system messages.
