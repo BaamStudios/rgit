@@ -281,7 +281,7 @@ fn recommended() -> Vec<Setting> {
 }
 
 fn fsmonitor_supported() -> bool {
-    cfg!(target_os = "linux")
+    cfg!(any(target_os = "linux", windows))
 }
 
 /// The lookup name of `key`: section and variable in lower case, the
@@ -351,7 +351,14 @@ fn fsmonitor_running(setup: &rgit_repo::Setup) -> bool {
     .is_ok()
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn fsmonitor_running(setup: &rgit_repo::Setup) -> bool {
+    crate::commands::fsmonitor__daemon::daemon_running(&crate::fsmonitor::socket_path(
+        &setup.absolute_git_dir(),
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn fsmonitor_running(_setup: &rgit_repo::Setup) -> bool {
     false
 }
@@ -655,6 +662,10 @@ fn delete(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return Err(Die::Error(msg::DELETE_CWD.into(), 1));
     }
     let res = unregister_dir(ctx, &e);
+    // A running daemon holds the work tree open (Windows cannot remove it).
+    if cfg!(windows) && fsmonitor_supported() && fsmonitor_running(&e.setup) {
+        run_git(ctx, &["fsmonitor--daemon", "stop"]);
+    }
     // Leave the enlistment before removing it.
     let parent = e.dir.parent().unwrap_or(Path::new("/"));
     std::env::set_current_dir(parent).map_err(|err| {

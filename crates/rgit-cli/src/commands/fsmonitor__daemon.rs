@@ -12,6 +12,12 @@ use crate::messages::helpers as msg;
 use crate::prelude::*;
 use crate::repo::{self, Mode};
 
+/// Whether a daemon listens on `socket` (Windows: its named pipe exists).
+#[cfg(windows)]
+pub fn daemon_running(socket: &std::path::Path) -> bool {
+    imp::is_running(socket)
+}
+
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let detach = Cell::new(0);
     let ipc_threads = Cell::new(0);
@@ -1112,6 +1118,12 @@ mod imp {
     /// until the repository goes away.
     pub fn serve(work_tree: &str, git_dir: &Path, socket: &Path, _detach: bool) -> CmdResult {
         let root = PathBuf::from(work_tree);
+        // The daemon is started inside the work tree; as its current
+        // directory that would keep the tree from being removed.
+        let git_dir = &std::path::absolute(git_dir).unwrap_or_else(|_| git_dir.to_path_buf());
+        let socket = &std::path::absolute(socket).unwrap_or_else(|_| socket.to_path_buf());
+        let root = std::path::absolute(&root).unwrap_or(root);
+        let _ = std::env::set_current_dir(std::env::temp_dir());
         let cookie_dir = git_dir.join("fsmonitor--daemon").join("cookies");
         let _ = std::fs::create_dir_all(&cookie_dir);
         let shared: Shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
