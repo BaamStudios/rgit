@@ -631,7 +631,7 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
     crate::commands::commit::warn_comment_char_auto(&repo);
     for name in ["rebase-merge", "rebase-apply"] {
         if git_dir(&repo).join(name).is_dir() {
-            let shown = repo.setup.git_dir.join(name);
+            let shown = rgit_fs::path::join(&repo.setup.git_dir, name);
             return Err(Die::Fatal(msg::already_in_progress(
                 name,
                 &shown.to_string_lossy(),
