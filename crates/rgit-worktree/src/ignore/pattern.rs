@@ -52,7 +52,7 @@ fn is_glob_special(b: u8) -> bool {
 
 impl Pattern {
     /// Parses one line (without its line feed). Returns `None` for blank
-    /// lines, comments and patterns that can never match.
+    /// lines and comments.
     #[must_use]
     pub fn parse(line: &[u8], line_no: usize) -> Option<Pattern> {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -76,9 +76,8 @@ impl Pattern {
         if let Some(rest) = glob.strip_prefix(b"/") {
             glob = rest;
         }
-        if glob.is_empty() {
-            return None;
-        }
+        // An empty glob (`!` or `/`) is kept: it matches the empty last
+        // component of a path that ends in `/` (`check-ignore dir/`).
         let literal_prefix = glob
             .iter()
             .position(|&b| is_glob_special(b))
@@ -280,9 +279,15 @@ mod tests {
 
     #[test]
     fn skipped_lines() {
-        for l in ["", "#x", "!", "/", "!/", "   ", "\r"] {
+        for l in ["", "#x", "   ", "\r"] {
             assert!(Pattern::parse(l.as_bytes(), 1).is_none(), "{l:?}");
         }
+        // These match only the empty last component of `dir/`.
+        for l in ["!", "/", "!/"] {
+            assert!(Pattern::parse(l.as_bytes(), 1).is_some(), "{l:?}");
+        }
+        assert!(!p("!").matches(b"a", false, false));
+        assert!(p("!").matches(b"a/", false, false));
     }
 
     #[test]
