@@ -237,6 +237,7 @@ type Getter = fn(&TypeStats) -> u64;
 struct Stats {
     branches: u64,
     tags: u64,
+    annotated_tags: u64,
     remotes: u64,
     others: u64,
     commits: TypeStats,
@@ -280,11 +281,14 @@ fn collect(repo: &Repo, show: bool) -> Stats {
     let mut stats = Stats::default();
     let mut progress = rgit_progress::Progress::start_delayed(msg::COUNTING_REFERENCES, 0, show);
     let refs = repo.refs.list("refs/");
-    for (name, _) in &refs {
+    for (name, oid) in &refs {
         if name.starts_with("refs/heads/") {
             stats.branches += 1;
         } else if name.starts_with("refs/tags/") {
             stats.tags += 1;
+            if matches!(repo.odb.header(oid), Ok(Some(h)) if h.kind == ObjectKind::Tag) {
+                stats.annotated_tags += 1;
+            }
         } else if name.starts_with("refs/remotes/") {
             stats.remotes += 1;
         } else {
@@ -469,6 +473,10 @@ fn table(s: &Stats) -> Vec<u8> {
         .zip([msg::BRANCHES, msg::TAGS, msg::REMOTES, msg::OTHERS])
     {
         rows.push(value(2, label, count(*n), None));
+        // Git for Windows 2.56.1 counts the annotated tags as well.
+        if cfg!(windows) && label == msg::TAGS {
+            rows.push(value(3, msg::ANNOTATED, count(s.annotated_tags), None));
+        }
     }
     rows.push(Row::Blank);
     rows.push(Row::Title(0, msg::REACHABLE_OBJECTS));
@@ -588,6 +596,12 @@ fn lines(s: &Stats, nul: bool, null: &ObjectId) -> Vec<u8> {
     ];
     for (name, n) in refs {
         pairs.push((format!("references.{name}.count"), n.to_string()));
+        if cfg!(windows) && name == "tags" {
+            pairs.push((
+                "references.tags.annotated.count".to_owned(),
+                s.annotated_tags.to_string(),
+            ));
+        }
     }
     let types = [
         ("commits", &s.commits),
