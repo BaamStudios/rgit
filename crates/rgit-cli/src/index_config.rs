@@ -256,6 +256,8 @@ fn system_name() -> String {
             }
         }
     }
+    #[cfg(windows)]
+    return "Windows".to_string();
     #[allow(unreachable_code)]
     std::env::consts::OS.to_string()
 }
@@ -264,6 +266,7 @@ fn system_name() -> String {
 /// as a NUL-terminated string.
 pub fn untracked_ident(work_tree: &std::path::Path) -> Vec<u8> {
     let mut v = b"Location ".to_vec();
+    let work_tree = rgit_fs::path::to_slash(work_tree.to_path_buf());
     v.extend_from_slice(work_tree.as_os_str().as_encoded_bytes());
     v.extend_from_slice(b", system ");
     v.extend_from_slice(system_name().as_bytes());
