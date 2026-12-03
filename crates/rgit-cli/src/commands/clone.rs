@@ -870,6 +870,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     if !alternates.is_empty() {
         let mut text = String::new();
         for a in &alternates {
+            let a = rgit_fs::path::to_slash(rgit_fs::path::simplified(a.clone()));
             text.push_str(&a.to_string_lossy());
             text.push('\n');
         }
@@ -2193,7 +2194,7 @@ impl LocalCopy<'_> {
             .collect();
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for e in entries {
-            let rel = rel.join(e.file_name());
+            let rel = rgit_fs::path::join(rel, e.file_name());
             let ty = e.file_type().map_err(|e| Die::Fatal(e.to_string()))?;
             if ty.is_symlink() {
                 return Err(Die::Fatal(msg::symlink_in_objects(&rel.to_string_lossy())));

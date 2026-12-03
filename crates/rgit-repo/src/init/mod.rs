@@ -533,7 +533,8 @@ pub fn init(
     template::make_dir(&rgit_fs::path::join(&objects, "info"), shared)?;
 
     if let Some(at) = gitfile_at {
-        let text = format!("gitdir: {}\n", git_dir.display());
+        let shown = rgit_fs::path::to_slash(rgit_fs::path::simplified(git_dir.clone()));
+        let text = format!("gitdir: {}\n", shown.display());
         fs::write(&at, text)
             .map_err(|e| InitError::Fatal(messages::cannot_write(at.display(), io_text(&e))))?;
     }

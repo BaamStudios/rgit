@@ -41,8 +41,10 @@ pub fn global_config_paths(env: &dyn Environment) -> Vec<PathBuf> {
     match env.var_bytes("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
         Some(x) => out.push(join(bytes_to_path(&x), "git/config")),
         None => {
-            if let Some(h) = &home {
-                out.push(join(h, ".config/git/config"));
+            // Git for Windows turns the backslashes of HOME into slashes for
+            // `~/.gitconfig`, not for the XDG file below it.
+            if let Some(h) = env.var_bytes("HOME").filter(|h| !h.is_empty()) {
+                out.push(join(bytes_to_path(&h), ".config/git/config"));
             }
         }
     }
