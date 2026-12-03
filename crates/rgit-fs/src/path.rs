@@ -18,6 +18,16 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// `path` as the system opens it: on Windows `/dev/null` is the device
+/// `NUL` (Git for Windows maps it the same way when it opens a file).
+#[must_use]
+pub fn native_open_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    if cfg!(windows) && path == Path::new("/dev/null") {
+        return std::borrow::Cow::Owned(PathBuf::from("NUL"));
+    }
+    std::borrow::Cow::Borrowed(path)
+}
+
 /// Whether `path` names the null device: `/dev/null`, and on Windows
 /// also `nul` in any case (what MSYS turns `/dev/null` into). Windows
 /// cannot `stat` the device (`Incorrect function`); it reads as empty

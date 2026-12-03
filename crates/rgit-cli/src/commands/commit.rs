@@ -1715,7 +1715,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     } else {
                         os_path(&root, &prefix).join(path)
                     };
-                    let data = std::fs::read(path).map_err(|e| {
+                    let data = std::fs::read(rgit_fs::path::native_open_path(&path)).map_err(|e| {
                         fatal(msg::could_not_read_log(f, &crate::global::strerror(&e)))
                     })?;
                     given.extend_from_slice(&data);
