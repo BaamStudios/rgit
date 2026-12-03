@@ -859,12 +859,14 @@ pub fn programs_in(dir: &Path) -> BTreeSet<String> {
         let Some(name) = file.strip_prefix("git-") else {
             continue;
         };
+        let path = ent.path();
+        // Windows: `git-<name>.exe`, or a script without extension.
         #[cfg(windows)]
         let name = match name.strip_suffix(".exe") {
             Some(n) => n,
+            None if !name.contains('.') && crate::external::is_script(&path) => name,
             None => continue,
         };
-        let path = ent.path();
         if !name.is_empty()
             && crate::external::is_executable(&path)
             && !crate::external::is_self(&path)
