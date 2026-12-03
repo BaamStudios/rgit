@@ -10,10 +10,10 @@
  },
  "totals": {
   "commands": 161,
-  "native": 148,
-  "handoff": 10,
-  "missing": 3,
-  "full": 145,
+  "native": 149,
+  "handoff": 12,
+  "missing": 0,
+  "full": 146,
   "scripts": 1060,
   "valid": 34429,
   "strict": 34429
@@ -4185,8 +4185,8 @@
   {
    "name": "gitk",
    "category": "mainporcelain",
-   "rgit": "missing",
-   "issue": 186,
+   "rgit": "handoff",
+   "issue": 710,
    "valid": 0,
    "strict": 0,
    "scripts": [],
@@ -4196,8 +4196,8 @@
   {
    "name": "gitweb",
    "category": "ancillaryinterrogators",
-   "rgit": "missing",
-   "issue": 186,
+   "rgit": "handoff",
+   "issue": 710,
    "valid": 160,
    "strict": 160,
    "scripts": [
@@ -4211,8 +4211,8 @@
   {
    "name": "scalar",
    "category": "mainporcelain",
-   "rgit": "missing",
-   "issue": 186,
+   "rgit": "native",
+   "issue": null,
    "valid": 36,
    "strict": 36,
    "scripts": [
