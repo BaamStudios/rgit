@@ -432,7 +432,7 @@ fn copy_to_sink(mut from: impl Read, sink: &dyn Sink) {
 
 impl CliBackend {
     fn objects_dir(&self) -> PathBuf {
-        self.git_dir.join("objects")
+        rgit_fs::path::join(&self.git_dir, "objects")
     }
 
     fn objects(&mut self) -> &Objects {
