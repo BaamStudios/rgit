@@ -247,7 +247,7 @@ pub fn all_logs(
     others.extend(
         crate::worktrees::linked_ids(common_dir)
             .into_iter()
-            .map(|id| common_dir.join("worktrees").join(id)),
+            .map(|id| rgit_fs::path::join(rgit_fs::path::join(common_dir, "worktrees"), id)),
     );
     for dir in others {
         if crate::worktrees::real(&dir) == crate::worktrees::real(git_dir) {

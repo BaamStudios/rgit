@@ -44,7 +44,7 @@ fn config_options(config: &rgit_config::ConfigSet, common_dir: Option<&Path>) ->
         _ => default_global(|k| std::env::var_os(k)),
     }
     .map(shown);
-    let info = common_dir.map(|d| shown(d.join("info").join("attributes")));
+    let info = common_dir.map(|d| shown(rgit_fs::path::join(d, "info/attributes")));
     Options {
         system,
         global,

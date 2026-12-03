@@ -283,7 +283,7 @@ pub(crate) fn build_excludes(repo: &Repo, root: &Path) -> Excludes {
         Ok(Some(p)) => Some(p),
         _ => default_excludes_file(|k| std::env::var_os(k)),
     };
-    let info = repo.setup.common_dir.join("info").join("exclude");
+    let info = rgit_fs::path::join(&repo.setup.common_dir, "info/exclude");
     ex.add_standard(
         file.as_deref()
             .map(|p| (p, p.as_os_str().as_encoded_bytes().to_vec())),

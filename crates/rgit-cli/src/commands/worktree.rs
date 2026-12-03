@@ -706,7 +706,7 @@ fn add_worktree(
     }
     let common = repo.setup.absolute_common_dir();
     let id = new_id(&common, &path);
-    let admin = common.join("worktrees").join(&id);
+    let admin = rgit_fs::path::join(rgit_fs::path::join(&common, "worktrees"), &id);
     std::fs::create_dir_all(&path)
         .map_err(|e| fatal(msg::could_not_create_dir(path_arg, &strerror(&e))))?;
     std::fs::create_dir_all(admin.join("refs"))
@@ -1244,7 +1244,7 @@ fn prune(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let show = dry_run.get() || verbose.get() > 0;
     let common = repo.setup.absolute_common_dir();
     let remove = |id: &str, reason: &str| {
-        let admin = common.join("worktrees").join(id);
+        let admin = rgit_fs::path::join(rgit_fs::path::join(&common, "worktrees"), id);
         if show {
             eprintln!("{}", msg::removing(id, reason));
         }
@@ -1262,7 +1262,7 @@ fn prune(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // Which one stays does not depend on the directory order (observed).
     let mut valid: Vec<(PathBuf, String)> = Vec::new();
     for id in worktrees::linked_ids_unsorted(&common) {
-        let admin = common.join("worktrees").join(&id);
+        let admin = rgit_fs::path::join(rgit_fs::path::join(&common, "worktrees"), &id);
         if let Some(reason) = worktrees::prune_reason(&admin, expire.map(to_system_time)) {
             remove(&id, reason);
         } else if !admin.join("locked").exists() {

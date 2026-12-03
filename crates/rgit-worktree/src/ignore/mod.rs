@@ -30,17 +30,13 @@ pub use stack::{Excludes, MAX_PATTERN_FILE, Match};
 /// `None` without either variable. `env` looks up environment variables.
 pub fn default_excludes_file(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     if let Some(xdg) = env("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        let mut p = PathBuf::from(xdg);
-        p.push("git");
-        p.push("ignore");
-        return Some(p);
+        return Some(rgit_fs::path::join(PathBuf::from(xdg), "git/ignore"));
     }
     let home = env("HOME").filter(|v| !v.is_empty())?;
-    let mut p = PathBuf::from(home);
-    p.push(".config");
-    p.push("git");
-    p.push("ignore");
-    Some(p)
+    Some(rgit_fs::path::join(
+        PathBuf::from(home),
+        ".config/git/ignore",
+    ))
 }
 
 #[cfg(test)]
