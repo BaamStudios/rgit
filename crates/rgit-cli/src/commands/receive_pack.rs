@@ -46,9 +46,26 @@ fn usage_error(msg: &str) -> Die {
 struct RawStdin;
 
 impl Read for RawStdin {
-    // Outside Unix std's handle is used; its buffer may hold bytes a child
-    // was meant to read (#682).
-    #[cfg(not(unix))]
+    // Windows: a duplicate of the standard input handle, read as a file
+    // (std's `Stdin` buffers bytes a child was meant to read).
+    #[cfg(windows)]
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::windows::io::AsHandle;
+        use std::sync::{Mutex, OnceLock};
+        static STDIN: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
+        if STDIN.get().is_none() {
+            let h = std::io::stdin().as_handle().try_clone_to_owned()?;
+            let _ = STDIN.set(Mutex::new(std::fs::File::from(h)));
+        }
+        let mut f = STDIN
+            .get()
+            .expect("set above")
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f.read(buf)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         std::io::stdin().lock().read(buf)
     }
