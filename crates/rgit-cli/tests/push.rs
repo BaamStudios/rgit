@@ -267,6 +267,8 @@ fn push_with_corrupt_object_ends() {
     let good = path(fx.git_stdout(["rev-parse", ":greetings"]));
     let bad = path(fx.git_stdout(["hash-object", "-w", "bye"]));
     std::fs::remove_file(fx.work_dir().join("bye")).unwrap();
+    // (A read-only object cannot be replaced by a rename on Windows.)
+    rgit_fs::remove_file(&good).unwrap();
     std::fs::rename(&bad, &good).unwrap();
     let rp = receive_pack(&fx);
     fx.compare([

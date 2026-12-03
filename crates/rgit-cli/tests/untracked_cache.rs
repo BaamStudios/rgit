@@ -42,8 +42,7 @@ fn counters(trace: &Path) -> Vec<String> {
 fn age(fx: &Fixture, paths: &[&str]) {
     let old = SystemTime::now() - Duration::from_secs(300);
     for p in paths {
-        let f = std::fs::File::open(fx.work_dir().join(p)).unwrap();
-        f.set_modified(old).unwrap();
+        rgit_fs::set_modified(fx.work_dir().join(p), old).unwrap();
     }
 }
 
