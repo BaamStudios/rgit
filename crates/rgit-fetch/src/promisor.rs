@@ -399,6 +399,12 @@ fn auto_name(pattern: &Pattern, url: &Url) -> String {
     for c in text.chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c);
+        } else if c == '\\' {
+            // Git escapes a backslash of the URL (`%5C`) before it makes the name.
+            if !out.ends_with('-') {
+                out.push('-');
+            }
+            out.push_str("5C");
         } else if !out.ends_with('-') {
             out.push('-');
         }
