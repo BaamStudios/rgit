@@ -39,6 +39,7 @@ pub mod messages;
 pub mod path;
 mod perm;
 mod registry;
+mod rename;
 mod tempfile;
 mod touch;
 
@@ -48,5 +49,6 @@ pub use lock::{
 };
 pub use perm::{SharedRepository, SharedRepositoryError};
 pub use registry::{DirGuard, remove_dir_on_signal, remove_registered_files};
+pub use rename::rename;
 pub use tempfile::{OBJECT_PREFIX, PACK_PREFIX, TempFile};
 pub use touch::set_modified;
