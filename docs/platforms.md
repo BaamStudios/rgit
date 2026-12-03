@@ -96,6 +96,14 @@ done have their own issues:
 | #683 | file modes, symbolic links without the privilege to create them, stat data and time stamp resolution |
 | #684 | the conformance suite on macOS and Windows runners |
 
+`git fsmonitor--daemon` runs on Linux (inotify, Unix socket) and on Windows
+(`ReadDirectoryChangesW`, named pipe). Both share the token, the cookie files
+and the pkt-line protocol; only the watcher and the transport differ. The pipe
+is named as Git for Windows names it: `\\.\pipe\` followed by the absolute path of
+`<git-dir>/fsmonitor--daemon.ipc` with the drive colon turned into `_` and
+the slashes into backslashes. Its messages are pkt-line headers and payloads
+sent as separate pipe messages (message-mode pipe). macOS has no daemon yet.
+
 macOS: #680 lists the test targets that fail on the macOS runner
 (`ci/platform/macos.txt`). Remaining `core.ignoreCase` cases are in #685.
 

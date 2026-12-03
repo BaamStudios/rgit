@@ -112,6 +112,9 @@ pub fn after_read(repo: &Repo, index: &mut Index) {
         return;
     }
     let previous = index.fsmonitor_token().map(<[u8]>::to_vec);
+    if previous.is_some() {
+        rgit_trace::trace!(rgit_trace::TRACE_FSMONITOR, "{}", msg::READ_EXTENSION_OK);
+    }
     let since = previous.clone().unwrap_or_else(|| now_ns().into_bytes());
     let answer = match &setting {
         Setting::Hook(cmd) => query_hook(repo, cmd, &since),
@@ -124,8 +127,16 @@ pub fn after_read(repo: &Repo, index: &mut Index) {
             if trivial || previous.is_none() {
                 invalidate_all(index);
             } else {
+                let icase = repo
+                    .config
+                    .bool("core.ignorecase")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false);
+                let mut folded = Folded::default();
+                let mut reported = repo.fsmonitor_reported.borrow_mut();
                 for p in &paths {
-                    invalidate(index, p);
+                    invalidate(index, p, icase.then_some(&mut folded), &mut reported);
                 }
                 index.set_fsmonitor_has_run(true);
             }
@@ -158,9 +169,68 @@ pub fn add(index: &mut Index) {
     }
 }
 
+/// The index paths in ASCII lower case, to find the entry a monitor on a
+/// case-insensitive file system means with the spelling it observed on
+/// disk; built when first needed.
+#[derive(Default)]
+struct Folded {
+    /// Lower-case path and position in the index, sorted.
+    names: Vec<(Vec<u8>, usize)>,
+    /// The number of entries it was built for.
+    len: Option<usize>,
+}
+
+impl Folded {
+    /// Positions of the entries named `path` or below it, ignoring case,
+    /// and the spelling of `path` in the index.
+    fn lookup(&mut self, index: &Index, path: &[u8]) -> (Vec<usize>, Option<Vec<u8>>) {
+        if self.len != Some(index.len()) {
+            self.names = index
+                .entries()
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.path().to_ascii_lowercase(), i))
+                .collect();
+            self.names.sort();
+            self.len = Some(index.len());
+        }
+        let lower = path.to_ascii_lowercase();
+        let mut dir = lower.clone();
+        dir.push(b'/');
+        let first = self
+            .names
+            .partition_point(|(n, _)| n.as_slice() < lower.as_slice());
+        let mut found = Vec::new();
+        let mut spelled = None;
+        for (n, pos) in &self.names[first..] {
+            if !n.starts_with(&lower) {
+                break;
+            }
+            if *n != lower && !n.starts_with(&dir) {
+                continue;
+            }
+            if spelled.is_none() {
+                spelled = index
+                    .entries()
+                    .get(*pos)
+                    .map(|e| e.path()[..path.len()].to_vec());
+            }
+            found.push(*pos);
+        }
+        (found, spelled)
+    }
+}
+
 /// Invalidates the entries at or below `path` (a trailing slash names a
-/// directory) and the untracked cache directories leading to it.
-fn invalidate(index: &mut Index, path: &[u8]) {
+/// directory) and the untracked cache directories leading to it. With
+/// `folded` (`core.ignoreCase`) a path that matches no entry is looked up
+/// again ignoring case, as the monitor reports the spelling found on disk.
+fn invalidate(
+    index: &mut Index,
+    path: &[u8],
+    folded: Option<&mut Folded>,
+    reported: &mut std::collections::HashSet<Vec<u8>>,
+) {
     let path = path.strip_suffix(b"/").unwrap_or(path);
     if path.is_empty() || path == b".git" || path.starts_with(b".git/") {
         return;
@@ -169,13 +239,42 @@ fn invalidate(index: &mut Index, path: &[u8]) {
     crate::sparse_index::expand_for_path(path);
     let exact = index.path_range(path);
     let below = index.dir_range(path);
-    for pos in exact.chain(below) {
+    let pos = match index.position(path, rgit_index::Stage::MERGED) {
+        Ok(i) => i as i64,
+        Err(i) => -(i as i64) - 1,
+    };
+    rgit_trace::trace!(
+        rgit_trace::TRACE_FSMONITOR,
+        "{}",
+        msg::refresh_callback(&String::from_utf8_lossy(path), pos)
+    );
+    let mut positions: Vec<usize> = exact.chain(below).collect();
+    let mut cache_path = path.to_vec();
+    if positions.is_empty() {
+        if let Some(folded) = folded {
+            let (found, spelled) = folded.lookup(index, path);
+            if let Some(spelled) = spelled {
+                rgit_trace::trace!(
+                    rgit_trace::TRACE_FSMONITOR,
+                    "{}",
+                    msg::refresh_callback_map(
+                        &String::from_utf8_lossy(path),
+                        &String::from_utf8_lossy(&spelled)
+                    )
+                );
+                cache_path = spelled;
+            }
+            positions = found;
+        }
+    }
+    for pos in positions {
         if let Some(e) = index.entry_mut(pos) {
             e.set_fsmonitor_valid(false);
+            reported.insert(e.path().to_vec());
         }
     }
     if let Some(uc) = index.untracked_cache_mut() {
-        let mut p = path.to_vec();
+        let mut p = cache_path;
         p.extend_from_slice(b"/");
         uc.invalidate_path(&p);
     }
@@ -250,15 +349,60 @@ pub fn socket_path(git_dir: &Path) -> PathBuf {
     git_dir.join("fsmonitor--daemon.ipc")
 }
 
+/// The named pipe of the daemon whose "socket" is `socket` (Windows): the
+/// path with the drive colon replaced by `_` and slashes by backslashes,
+/// below `\\.\pipe\`, as Git for Windows names it.
+#[cfg(windows)]
+pub fn pipe_name(socket: &Path) -> String {
+    let mut name = String::from(r"\\.\pipe\");
+    for c in socket.to_string_lossy().chars() {
+        name.push(match c {
+            ':' => '_',
+            '/' => '\\',
+            c => c,
+        });
+    }
+    name
+}
+
+/// Connects to the daemon at `socket`; fails when none is listening.
+#[cfg(unix)]
+fn ipc_connect(socket: &Path) -> std::io::Result<std::os::unix::net::UnixStream> {
+    crate::commands::credential_cache::imp::with_short_path(socket, |p| {
+        std::os::unix::net::UnixStream::connect(p)
+    })
+}
+
+/// Connects to the daemon at `socket`; fails when none is listening. A
+/// daemon whose instances are all busy is waited for (ERROR_PIPE_BUSY).
+#[cfg(windows)]
+fn ipc_connect(socket: &Path) -> std::io::Result<std::fs::File> {
+    const ERROR_PIPE_BUSY: i32 = 231;
+    let name = pipe_name(socket);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&name)
+        {
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_PIPE_BUSY)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// One request to the daemon at `socket` (a pkt-line and a flush); the
 /// concatenated payload of its answer.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn ipc_request(socket: &Path, request: &[u8]) -> std::io::Result<Vec<u8>> {
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
-    let mut s = crate::commands::credential_cache::imp::with_short_path(socket, |p| {
-        UnixStream::connect(p)
-    })?;
+    let mut s = ipc_connect(socket)?;
     let mut out = Vec::with_capacity(request.len() + 8);
     if !request.is_empty() {
         out.extend_from_slice(format!("{:04x}", request.len() + 4).as_bytes());
@@ -266,8 +410,33 @@ pub fn ipc_request(socket: &Path, request: &[u8]) -> std::io::Result<Vec<u8>> {
     }
     out.extend_from_slice(b"0000");
     s.write_all(&out)?;
+    // Read with a buffer larger than any pkt-line: a message-mode pipe fails
+    // a read that is shorter than the message (ERROR_MORE_DATA). The answer
+    // ends with the flush packet; a daemon that hangs up on a pipe may make
+    // the next read fail instead of returning end of file.
     let mut data = Vec::new();
-    s.read_to_end(&mut data)?;
+    let mut buf = vec![0u8; 70000];
+    loop {
+        let n = match s.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if !data.is_empty() && e.kind() != std::io::ErrorKind::Interrupted => 0,
+            Err(e) => return Err(e),
+        };
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+        if let Some(payload) = pkt_payload(&data)? {
+            return Ok(payload);
+        }
+    }
+    Err(std::io::Error::other("truncated answer"))
+}
+
+/// The concatenated payload of the pkt-lines in `data` up to the flush
+/// packet; `None` while the flush has not arrived.
+#[cfg(any(unix, windows))]
+fn pkt_payload(data: &[u8]) -> std::io::Result<Option<Vec<u8>>> {
     let mut payload = Vec::new();
     let mut pos = 0;
     while pos + 4 <= data.len() {
@@ -276,18 +445,21 @@ pub fn ipc_request(socket: &Path, request: &[u8]) -> std::io::Result<Vec<u8>> {
             .and_then(|h| usize::from_str_radix(h, 16).ok())
             .ok_or_else(|| std::io::Error::other("bad pkt-line"))?;
         if len == 0 {
-            return Ok(payload);
+            return Ok(Some(payload));
         }
-        if len < 4 || pos + len > data.len() {
+        if len < 4 {
+            return Err(std::io::Error::other("bad pkt-line"));
+        }
+        if pos + len > data.len() {
             break;
         }
         payload.extend_from_slice(&data[pos + 4..pos + len]);
         pos += len;
     }
-    Err(std::io::Error::other("truncated answer"))
+    Ok(None)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn ipc_request(_socket: &Path, _request: &[u8]) -> std::io::Result<Vec<u8>> {
     Err(std::io::Error::other("unsupported"))
 }
@@ -307,13 +479,60 @@ fn start_daemon(repo: &Repo) -> bool {
         c.current_dir(repo.setup.cwd.join(wt));
     }
     let info = rgit_trace::trace2::ChildInfo::default();
-    rgit_trace::trace2::status(&mut c, info, &["git", "fsmonitor--daemon", "start"])
-        .is_ok_and(|s| s.success())
+    without_inherited_std_handles(|| {
+        rgit_trace::trace2::status(&mut c, info, &["git", "fsmonitor--daemon", "start"])
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// Runs `f`, which starts the background daemon, with the standard handles
+/// of this process closed to inheritance (Windows): a child that inherits
+/// the pipe a caller reads our output from would keep it open for as long
+/// as it runs, and the caller would wait for the end of the output forever.
+#[cfg(windows)]
+pub(crate) fn without_inherited_std_handles<T>(f: impl FnOnce() -> T) -> T {
+    use std::ffi::c_void;
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetHandleInformation(handle: *mut c_void, flags: *mut u32) -> i32;
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    let mut changed = Vec::new();
+    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE: -10, -11, -12.
+    for which in [-10i32, -11, -12] {
+        // SAFETY: plain Win32 calls on the process's own standard handles.
+        unsafe {
+            let h = GetStdHandle(which as u32);
+            let mut flags = 0u32;
+            if !h.is_null()
+                && h as isize != -1
+                && GetHandleInformation(h, &mut flags) != 0
+                && flags & HANDLE_FLAG_INHERIT != 0
+                && SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) != 0
+            {
+                changed.push(h);
+            }
+        }
+    }
+    let result = f();
+    for h in changed {
+        // SAFETY: the handles are still open, we only changed a flag.
+        unsafe {
+            SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        }
+    }
+    result
+}
+
+#[cfg(not(windows))]
+pub(crate) fn without_inherited_std_handles<T>(f: impl FnOnce() -> T) -> T {
+    f()
 }
 
 fn query_daemon(repo: &Repo, since: &[u8]) -> Answer {
     let now = now_ns().into_bytes();
-    let socket = socket_path(&repo.setup.cwd.join(&repo.setup.git_dir));
+    let socket = socket_path(&normalize(&repo.setup.cwd.join(&repo.setup.git_dir)));
     let answer = match ipc_request(&socket, since) {
         Ok(a) => a,
         Err(_) => {

@@ -22,7 +22,7 @@ pub const FSMONITOR_USAGE: &[&str] = &[
 pub const FSMONITOR_H_DETACH: &str = "detach from console";
 pub const FSMONITOR_H_IPC_THREADS: &str = "use <n> ipc worker threads";
 pub const FSMONITOR_H_START_TIMEOUT: &str = "max seconds to wait for background daemon startup";
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(any(target_os = "linux", windows), allow(dead_code))]
 pub const FSMONITOR_NOT_SUPPORTED: &str = "fsmonitor--daemon not supported on this platform";
 pub const FSMONITOR_NOT_RUNNING: &str = "fsmonitor--daemon is not running";
 pub fn fsmonitor_not_watching(work_tree: &str) -> String {
@@ -35,23 +35,23 @@ pub fn fsmonitor_already_running(work_tree: &str) -> String {
     format!("fsmonitor--daemon is already running '{work_tree}'")
 }
 /// rgit wording: the background daemon exited before it answered.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub const FSMONITOR_FAILED_TO_START: &str = "fsmonitor--daemon failed to start";
 /// rgit wording: the background daemon did not answer in time.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub const FSMONITOR_NOT_ONLINE: &str = "fsmonitor--daemon not online yet";
 /// rgit wording.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn fsmonitor_could_not_spawn(err: &str) -> String {
     format!("could not spawn fsmonitor--daemon in the background: {err}")
 }
 /// rgit wording.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn fsmonitor_could_not_watch(work_tree: &str, err: &str) -> String {
     format!("could not watch '{work_tree}': {err}")
 }
 /// rgit wording.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn fsmonitor_could_not_listen(socket: &str, err: &str) -> String {
     format!("could not start IPC server on '{socket}': {err}")
 }
