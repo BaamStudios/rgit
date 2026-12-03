@@ -20,6 +20,13 @@ const ENV_SEPARATOR: u8 = b';';
 #[cfg(not(windows))]
 const ENV_SEPARATOR: u8 = b':';
 
+/// What may follow the closing quote of a quoted entry. On Windows the
+/// reference also accepts `:` there (the tests quote one entry and join
+/// it to the next with the MSYS list separator).
+fn ends_quoted_entry(b: u8) -> bool {
+    b == ENV_SEPARATOR || (cfg!(windows) && b == b':')
+}
+
 /// The alternate object directories of `objects_dir`, in lookup order and
 /// without duplicates or `objects_dir` itself: first those of
 /// `$GIT_ALTERNATE_OBJECT_DIRECTORIES`, then the lines of
@@ -80,7 +87,7 @@ fn path_of(bytes: Vec<u8>) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The entries of `$GIT_ALTERNATE_OBJECT_DIRECTORIES`: separated by `:`;
+/// The entries of `$GIT_ALTERNATE_OBJECT_DIRECTORIES`: separated by `:` (`;` on Windows);
 /// an entry starting with `"` is C-quoted (and may contain `:`). Broken
 /// quoting falls back to the raw text up to the next separator.
 fn split_env(mut s: &[u8]) -> Vec<Vec<u8>> {
@@ -88,7 +95,7 @@ fn split_env(mut s: &[u8]) -> Vec<Vec<u8>> {
     while !s.is_empty() {
         if s[0] == b'"' {
             if let Some((path, rest)) = unquote_prefix(s) {
-                if rest.is_empty() || rest[0] == ENV_SEPARATOR {
+                if rest.is_empty() || ends_quoted_entry(rest[0]) {
                     if !path.is_empty() {
                         out.push(path);
                     }
