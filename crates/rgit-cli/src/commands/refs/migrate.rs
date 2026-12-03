@@ -128,7 +128,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return Err(failed(e));
     }
     if dry_run.get() {
-        println!("{}", msg::dry_run_finished(&tmp.display().to_string()));
+        println!("{}", msg::dry_run_finished(&rgit_fs::path::to_slash(tmp.clone()).display().to_string()));
         return Ok(0);
     }
 
