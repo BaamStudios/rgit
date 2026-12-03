@@ -191,7 +191,7 @@ type Stage = Option<(u32, String)>;
 impl Mergetool<'_> {
     /// rgit itself, in the top of the work tree.
     fn git(&self) -> Command {
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("git"));
+        let exe = rgit_fs::spawn::self_exe().unwrap_or_else(|_| PathBuf::from("git"));
         let mut c = Command::new(exe);
         let mut env = self.ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");

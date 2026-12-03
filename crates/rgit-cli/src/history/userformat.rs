@@ -952,7 +952,7 @@ fn describe(id: &ObjectId, opts: &[u8], out: &mut Vec<u8>) -> bool {
         }
     }
     args.push(id.to_hex());
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return true;
     };
     let output = std::process::Command::new(exe)

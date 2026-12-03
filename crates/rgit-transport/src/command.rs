@@ -159,7 +159,8 @@ impl Command {
             if self.argv.len() > 1 {
                 script.push(" \"$@\"");
             }
-            let mut v: Vec<OsString> = vec![SHELL_PATH.into(), "-c".into(), script];
+            let mut v: Vec<OsString> =
+                vec![rgit_fs::spawn::shell_path().to_owned(), "-c".into(), script];
             v.extend(self.argv.iter().cloned());
             v
         } else {
@@ -213,8 +214,10 @@ impl Command {
     /// are inherited unless the caller changes them.
     pub fn to_std(&self) -> process::Command {
         let argv = self.resolved_argv();
-        let mut c = process::Command::new(&argv[0]);
-        c.args(&argv[1..]);
+        let mut c = rgit_fs::spawn::command(&argv[0]);
+        for a in &argv[1..] {
+            rgit_fs::spawn::push_arg(&mut c, a);
+        }
         for (k, v) in &self.base_env {
             c.env(k, v);
         }

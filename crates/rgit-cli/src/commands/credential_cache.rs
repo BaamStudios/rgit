@@ -137,7 +137,7 @@ pub(crate) mod imp {
     /// Start `credential-cache--daemon` and wait until it says `ok`. The
     /// daemon keeps running after this process exits.
     fn start_daemon(socket: &Path) -> Result<(), Die> {
-        let exe = std::env::current_exe().map_err(|e| Die::Fatal(strerror(&e)))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(strerror(&e)))?;
         let mut child = Command::new(exe)
             .raw_arg("credential-cache--daemon")
             .raw_arg(socket)

@@ -167,7 +167,7 @@ mod imp {
             let Some(arg) = arg.and_then(sq_dequote).filter(|a| !a.starts_with('-')) else {
                 return Err(Die::Fatal(msg::BAD_ARGUMENT.to_owned()));
             };
-            let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+            let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
             let mut command = Command::new(exe);
             command.raw_arg(&service["git-".len()..]).raw_arg(arg);
             return Err(exec(command, service));

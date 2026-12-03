@@ -534,7 +534,7 @@ impl<'c> Am<'c> {
         capture: bool,
     ) -> Result<(i32, Vec<u8>), Die> {
         let _ = std::io::stdout().flush();
-        let exe = std::env::current_exe().map_err(io_die)?;
+        let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
         let mut cmd = std::process::Command::new(exe);
         cmd.raw_args(args)
             .current_dir(&self.work_tree)

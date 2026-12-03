@@ -1438,7 +1438,7 @@ impl Session<'_> {
     /// `-X` (as `--<option>`), the merge bases, `--`, `HEAD` and the heads,
     /// with `GITHEAD_<id>` naming each head; returns its exit code.
     fn run_custom(&mut self, name: &str, theirs: &[Head], bases: &[ObjectId]) -> Result<i32, Die> {
-        let mut cmd = std::process::Command::new(format!("{}{name}", msg::STRATEGY_PROGRAM_PREFIX));
+        let mut cmd = rgit_fs::spawn::command(format!("{}{name}", msg::STRATEGY_PROGRAM_PREFIX));
         for x in &self.args.xopts {
             cmd.arg(format!("--{x}"));
         }

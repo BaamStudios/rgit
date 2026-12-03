@@ -956,7 +956,7 @@ impl<'c> Sequencer<'c> {
     /// Runs `git commit` with `args`.
     fn run_commit(&self, args: &[String], env: &[(String, String)]) -> Result<i32, Fail> {
         let _ = std::io::stdout().flush();
-        let exe = std::env::current_exe().map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
         let status = std::process::Command::new(exe)
             .raw_arg("commit")
             .raw_args(args)

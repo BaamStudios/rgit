@@ -40,7 +40,7 @@ pub mod messages;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 
 use rgit_config::ConfigSet;
@@ -575,7 +575,7 @@ impl Request<'_> {
         let Some((program, args)) = self.opts.git.split_first() else {
             return Err(Stop::Fatal(msg::cannot_run(svc.name(), "no git command")));
         };
-        let mut cmd = Command::new(program);
+        let mut cmd = rgit_fs::spawn::command(program);
         cmd.args(args).arg(svc.name());
         // `upload-archive` has no stateless mode: one request is all it
         // serves anyway.

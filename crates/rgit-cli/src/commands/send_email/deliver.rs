@@ -256,7 +256,7 @@ fn run_sendmail(program: &str, shell: bool, args: &[String], message: &[u8]) -> 
         let a: Vec<&std::ffi::OsStr> = args.iter().map(|s| std::ffi::OsStr::new(s.as_str())).collect();
         rgit_ident::editor::shell_command(program, &a)
     } else {
-        let mut c = Command::new(program);
+        let mut c = rgit_fs::spawn::command(program);
         c.raw_args(args);
         c
     };
@@ -317,7 +317,7 @@ fn local_domain() -> String {
 
 /// `git credential <action>` with the given description; the answer.
 fn credential(ctx: &Context, action: &str, input: &str) -> Option<Vec<(String, String)>> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = rgit_fs::spawn::self_exe().ok()?;
     let mut child = Command::new(exe)
         .envs(ctx.child_env())
         .raw_args(["credential", action])
@@ -510,7 +510,7 @@ fn smtp_send(
 
 /// Store a copy with `git imap-send --folder <folder>`.
 pub fn store_imap(ctx: &Context, folder: &str, message: &[u8], id: &str) {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return;
     };
     let mut mbox = msg::mbox_from_line(id).into_bytes();

@@ -397,7 +397,7 @@ pub(crate) fn run(config: &ConfigSet, mode: Mode, tool: &str, files: &Files, cwd
         ("MERGED", &files.merged),
     ];
     if let Some(cmd) = custom_cmd(config, mode, tool) {
-        let status = Command::new("sh")
+        let status = Command::new(rgit_fs::spawn::shell_path())
             .arg("-c")
             .arg(&cmd)
             .envs(env)
@@ -415,7 +415,7 @@ pub(crate) fn run(config: &ConfigSet, mode: Mode, tool: &str, files: &Files, cwd
         Mode::Diff => diff_args(t.name, files),
     };
     // Like a command line in the shell: a missing program is exit code 127.
-    let status = Command::new("sh")
+    let status = Command::new(rgit_fs::spawn::shell_path())
         .arg("-c")
         .arg("\"$0\" \"$@\"")
         .arg(&prog)
@@ -530,7 +530,7 @@ fn merge_args(config: &ConfigSet, name: &str, prog: &str, f: &Files) -> Vec<Stri
         }
         "meld" => {
             let has_output = config_bool(config, "mergetool.meld.hasoutput").unwrap_or_else(|| {
-                Command::new(prog)
+                rgit_fs::spawn::command(prog)
                     .arg("--help")
                     .output()
                     .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--output"))

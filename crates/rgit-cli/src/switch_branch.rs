@@ -122,7 +122,7 @@ fn merge_mode() -> Option<MergeMode> {
 /// error).
 fn run_stash(mode: &MergeMode, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>), Die> {
     let _ = std::io::stdout().flush();
-    let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let mut cmd = std::process::Command::new(exe);
     if let Some(style) = &mode.style {
         cmd.raw_arg("-c")

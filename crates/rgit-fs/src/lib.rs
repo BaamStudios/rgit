@@ -40,6 +40,7 @@ pub mod path;
 mod perm;
 mod registry;
 mod rename;
+pub mod spawn;
 mod tempfile;
 mod touch;
 

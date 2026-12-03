@@ -70,7 +70,7 @@ fn service_program(ctx: &Context) -> Result<std::path::PathBuf, Die> {
             return Ok(git);
         }
     }
-    std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))
+    rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))
 }
 
 pub fn run(ctx: &mut Context, _argv: &[String]) -> CmdResult {

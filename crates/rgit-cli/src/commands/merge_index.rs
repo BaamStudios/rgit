@@ -171,12 +171,12 @@ impl Runner {
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
         let mut cmd = if self.program == "git-merge-one-file" {
-            let exe = std::env::current_exe().unwrap_or_else(|_| "git".into());
+            let exe = rgit_fs::spawn::self_exe().unwrap_or_else(|_| "git".into());
             let mut c = Command::new(exe);
             c.raw_arg("merge-one-file");
             c
         } else {
-            Command::new(&self.program)
+            rgit_fs::spawn::command(&self.program)
         };
         cmd.raw_args(args)
             .envs(self.env.iter().map(|(k, v)| (k, v)))

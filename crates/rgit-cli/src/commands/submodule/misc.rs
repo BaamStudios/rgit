@@ -47,11 +47,11 @@ pub fn foreach(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if !args.is_empty() {
             let mut cmd = if args.len() == 1 {
                 // `$path` is a shell variable only, not exported.
-                let mut c = std::process::Command::new(rgit_transport::command::SHELL_PATH);
+                let mut c = std::process::Command::new(rgit_fs::spawn::shell_path());
                 c.arg("-c").arg(format!("path=\"$sm_path\"; {}", args[0]));
                 c
             } else {
-                let mut c = std::process::Command::new(rgit_transport::command::SHELL_PATH);
+                let mut c = std::process::Command::new(rgit_fs::spawn::shell_path());
                 c.arg("-c").arg(format!("{} \"$@\"", args[0])).args(&args);
                 c
             };
