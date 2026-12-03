@@ -12,6 +12,10 @@ pub fn sign_failed(stderr: &str) -> String {
 }
 
 pub fn cannot_exec(program: &str, reason: &str) -> String {
+    // Git for Windows starts programs without fork: "cannot spawn".
+    if cfg!(windows) {
+        return format!("error: cannot spawn {program}: {reason}");
+    }
     format!("fatal: cannot exec '{program}': {reason}")
 }
 
