@@ -83,7 +83,8 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
             c => out.push(c),
         }
     }
-    out
+    // git prints the work tree of the daemon with slashes on Windows.
+    rgit_fs::path::to_slash(out)
 }
 
 fn now_ns() -> String {

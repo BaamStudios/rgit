@@ -157,7 +157,7 @@ fn untracked_cache_files(repo: &Repo) -> crate::untracked_cache::GlobalFiles {
         _ => rgit_worktree::ignore::default_excludes_file(|k| std::env::var_os(k)),
     };
     crate::untracked_cache::GlobalFiles {
-        info_exclude: repo.setup.common_dir.join("info").join("exclude"),
+        info_exclude: rgit_fs::path::join(&repo.setup.common_dir, "info/exclude"),
         excludes_file,
     }
 }

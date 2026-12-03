@@ -137,7 +137,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     c.packed_refs(&common.join("packed-refs"));
     for id in crate::worktrees::linked_ids(&common) {
         let prefix = format!("worktrees/{id}/");
-        let dir = common.join("worktrees").join(&id);
+        let dir = rgit_fs::path::join(rgit_fs::path::join(&common, "worktrees"), &id);
         c.say(msg::CHECKING_CONSISTENCY);
         c.loose_refs(&dir, &prefix, "refs");
         c.root_refs(&dir, &prefix);
@@ -166,7 +166,7 @@ pub(crate) fn reftable(
     };
     c.reftable_stack(&common, None);
     for id in crate::worktrees::linked_ids(&common) {
-        c.reftable_stack(&common.join("worktrees").join(&id), Some(&id));
+        c.reftable_stack(&rgit_fs::path::join(rgit_fs::path::join(&common, "worktrees"), &id), Some(&id));
     }
     Ok(c.failed)
 }

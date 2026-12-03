@@ -275,7 +275,11 @@ pub fn worktree_state(
         let dot_git = dir.join(".git");
         let cwd = rgit_fs::path::current_dir().unwrap_or_default();
         let shown = dot_git.strip_prefix(&cwd).unwrap_or(&dot_git);
-        crate::convert::die_now(&msg::gitfile_not_repo(&shown.display().to_string()));
+        crate::convert::die_now(&msg::gitfile_not_repo(
+            &rgit_fs::path::to_slash(shown.to_path_buf())
+                .display()
+                .to_string(),
+        ));
     }
     // An embedded `.git` directory that is broken is fatal too.
     if std::fs::symlink_metadata(dir.join(".git")).is_ok_and(|m| m.is_dir())

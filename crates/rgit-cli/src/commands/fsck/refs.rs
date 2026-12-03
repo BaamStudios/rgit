@@ -44,7 +44,7 @@ fn worktrees(repo: &Repo) -> Vec<Wt> {
         });
     }
     for id in crate::worktrees::linked_ids(common) {
-        let dir = common.join("worktrees").join(&id);
+        let dir = rgit_fs::path::join(rgit_fs::path::join(common, "worktrees"), &id);
         if crate::worktrees::real(&dir) == cur {
             continue;
         }

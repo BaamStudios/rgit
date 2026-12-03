@@ -1053,8 +1053,11 @@ fn prunable_worktrees(repo: &Repo) -> u64 {
     crate::worktrees::linked_ids(&common)
         .into_iter()
         .filter(|id| {
-            crate::worktrees::prune_reason(&common.join("worktrees").join(id), Some(cutoff))
-                .is_some()
+            crate::worktrees::prune_reason(
+                &rgit_fs::path::join(rgit_fs::path::join(&common, "worktrees"), id),
+                Some(cutoff),
+            )
+            .is_some()
         })
         .count() as u64
 }
