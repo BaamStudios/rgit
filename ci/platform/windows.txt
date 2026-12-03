@@ -1,12 +1,6 @@
 # Test targets known to fail on Windows (format: scripts/platform-tests.py).
 # Recorded from the run of 2026-11-26 (137 targets pass).
 
-# The differential tests of the command line: 117 of 229 targets pass on Windows,
-# the rest differ from Git for Windows (paths, names NTFS cannot hold, fixtures,
-# file modes, system messages); the whole set takes more than an hour on the
-# runner. Two targets hang (skipped).
-skip -p rgit-cli --test describe  #679 hangs on Windows (no result after 400 s)
-skip -p rgit-cli --test housekeeping  #679 hangs on Windows (no result after 400 s)
 # The differential tests of the command line that still differ from Git for Windows
 # (measured 2026-12-03 on Windows 11; the others pass). Reasons are in #679/#681/#682/#683.
 -p rgit-cli --test add  #679 differs from Git for Windows
@@ -133,3 +127,7 @@ skip -p rgit-cli --test housekeeping  #679 hangs on Windows (no result after 400
 # Files: read-only and memory-mapped files, stat data.
 
 # Not looked into yet.
+# The differential tests of the command line: the targets below differ from Git for
+# Windows (spawning, racy-clean index entries, system messages, paths); the whole
+# set takes more than an hour on the runner.
+-p rgit-cli --test housekeeping  #679 update-server-info pack order differs from Git for Windows
