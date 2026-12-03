@@ -194,7 +194,7 @@ pub fn create_leading_dirs(root: &Path, rel: &[u8], force: bool) -> Result<(), C
 pub(crate) fn remove_any(full: &Path) -> io::Result<()> {
     match fs::symlink_metadata(full) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(full),
-        Ok(_) => fs::remove_file(full),
+        Ok(_) => rgit_fs::remove_file(full),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
@@ -358,7 +358,7 @@ pub fn remove_entry(root: &Path, rel: &[u8], gitlink: bool) -> io::Result<()> {
                         )
                     );
                 }
-            } else if let Err(e) = fs::remove_file(&full) {
+            } else if let Err(e) = rgit_fs::remove_file(&full) {
                 // A directory where a file was stays (and keeps whatever is
                 // in it); git only warns.
                 eprintln!(
