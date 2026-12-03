@@ -43,7 +43,7 @@ impl Repo {
 
     /// The configuration file the subcommands write (`$GIT_DIR/config`).
     pub fn config_path(&self) -> PathBuf {
-        self.setup.common_dir.join("config")
+        rgit_fs::path::join(&self.setup.common_dir, "config")
     }
 
     pub fn remotes(&self) -> Result<Remotes, Die> {

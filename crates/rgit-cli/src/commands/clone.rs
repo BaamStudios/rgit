@@ -764,7 +764,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         return Err(Die::Fatal(msg::invalid_remote_name(&origin)));
     }
 
-    let config_path = git_dir.join("config");
+    let config_path = rgit_fs::path::join(&git_dir, "config");
     // `-c <key>[=<value>]`: added (without a value: `true`) with section
     // and variable name in lower case, like git writes them. An extension
     // that needs format version 1 raises the version.
@@ -1607,19 +1607,19 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     // ones.
     if work_tree.is_some() && !opts.no_checkout {
         for spec in &opts.recurse {
-            config_add(&git_dir.join("config"), "submodule.active", spec)?;
+            config_add(&rgit_fs::path::join(&git_dir, "config"), "submodule.active", spec)?;
         }
         // `submodule.stickyRecursiveClone`: later commands recurse too.
         if !opts.recurse.is_empty() && config_bool(config, "submodule.stickyrecursiveclone") {
-            config_write(&git_dir.join("config"), "submodule.recurse", "true", false)?;
+            config_write(&rgit_fs::path::join(&git_dir, "config"), "submodule.recurse", "true", false)?;
         }
         // Submodules borrow from the matching repositories below the
         // references' `modules/` (config/submodule.adoc).
         let any_reference = !opts.reference.is_empty() || !opts.reference_if_able.is_empty();
         if !opts.recurse.is_empty() && any_reference {
             let strategy = if opts.reference.is_empty() { "info" } else { "die" };
-            config_add(&git_dir.join("config"), "submodule.alternateLocation", "superproject")?;
-            config_add(&git_dir.join("config"), "submodule.alternateErrorStrategy", strategy)?;
+            config_add(&rgit_fs::path::join(&git_dir, "config"), "submodule.alternateLocation", "superproject")?;
+            config_add(&rgit_fs::path::join(&git_dir, "config"), "submodule.alternateErrorStrategy", strategy)?;
         }
     }
     // `--[no-]also-filter-submodules`, else `clone.filterSubmodules`.
