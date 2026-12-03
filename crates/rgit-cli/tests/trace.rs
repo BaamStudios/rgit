@@ -20,6 +20,11 @@ fn same(fx: &mut Fixture, env: &[(&str, &str)], args: &[&str]) {
         .normalize_stderr(Normalizer::regex(
             r"(?m)^performance: [0-9.]+ s: git command: \S+",
             "performance: <t> s: git command: <git>",
+        ))
+        // Git for Windows also traces where it found its own directory.
+        .normalize_stderr(Normalizer::regex(
+            r"(?m)^trace: resolved executable dir: .*\n",
+            "",
         ));
     for (k, v) in env {
         c = c.env(k, v);
