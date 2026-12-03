@@ -864,7 +864,14 @@ pub fn programs_in(dir: &Path) -> BTreeSet<String> {
         #[cfg(windows)]
         let name = match name.strip_suffix(".exe") {
             Some(n) => n,
-            None if !name.contains('.') && crate::external::is_script(&path) => name,
+            // As git does, scripts are listed under their file name; the
+            // `.sh`/`.perl`/`.py` sources of a build tree count too.
+            None if crate::external::is_script(&path)
+                && (!name.contains('.')
+                    || [".sh", ".perl", ".py"].iter().any(|x| name.ends_with(x))) =>
+            {
+                name
+            }
             None => continue,
         };
         if !name.is_empty()
