@@ -78,7 +78,7 @@ impl Cleaner<'_> {
         if self.dry_run {
             return true;
         }
-        match std::fs::remove_file(os_path(self.root, path)) {
+        match rgit_fs::remove_file(os_path(self.root, path)) {
             Ok(()) => true,
             Err(e) => {
                 self.warn_failed(path, &e);
