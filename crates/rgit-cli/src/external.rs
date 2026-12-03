@@ -26,6 +26,16 @@ pub fn is_executable(p: &Path) -> bool {
     }
 }
 
+/// Does the file start with `#!` (Windows has no execute bit to ask)?
+#[cfg(windows)]
+pub fn is_script(p: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 2];
+    std::fs::File::open(p)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok_and(|()| &head == b"#!")
+}
+
 /// Is `p` this program itself (a `git-<name>` link to rgit)? Invoked by
 /// such a name rgit only runs built-ins, so the link is no command of its
 /// own (the conformance install directory has them, #359).
@@ -56,7 +66,12 @@ pub fn find(ctx: &Context, name: &str) -> Option<PathBuf> {
         }));
     }
     dirs.into_iter()
-        .map(|d| d.join(&file))
+        .flat_map(|d| {
+            let plain = d.join(&file);
+            // Windows: `git-<name>.exe` too.
+            let exe = cfg!(windows).then(|| d.join(format!("{file}.exe")));
+            exe.into_iter().chain(std::iter::once(plain))
+        })
         .find(|p| is_executable(p) && !is_self(p))
         .or_else(|| crate::handoff::find(name))
 }
