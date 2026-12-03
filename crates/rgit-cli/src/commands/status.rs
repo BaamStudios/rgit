@@ -2216,7 +2216,7 @@ fn check_worktree_with(
         c.wt_mode = None;
         return Ok(());
     };
-    c.wt_mode = Some(wt_mode(&repo, meta, e.mode.0));
+    c.wt_mode = Some(wt_mode(repo, meta, e.mode.0));
     if e.flags.intent_to_add {
         c.wt = b'A';
         return Ok(());
