@@ -249,7 +249,7 @@ pub fn parse_connect_url(url: &[u8]) -> Result<ConnectUrl, ConnectUrlError> {
 /// `file://`, percent-decoded): a drive letter (`file://C:/x`) starts a
 /// local path, a host starts a network path (`file://host/x` is
 /// `//host/x`), and a bracket that closes the "host" ends it there when no
-/// `/` follows. `None` for the forms that split as everywhere else (an
+/// `/` follows (`file://User@[::1]/x` is the network path `//User@[::1]/x`). `None` for the forms that split as everywhere else (an
 /// empty host).
 fn windows_file_url(rest: &[u8]) -> Option<(BString, BString)> {
     let brackets = bracket(rest);
@@ -260,10 +260,6 @@ fn windows_file_url(rest: &[u8]) -> Option<(BString, BString)> {
         return None;
     }
     let start = host_end(rest);
-    // A bracketed host that a `/` follows directly is a host as everywhere.
-    if start > 0 && rest.get(start) == Some(&b'/') {
-        return None;
-    }
     if rest[start..].contains(&b'/') {
         let mut path = BString::from("//");
         path.extend_from_slice(rest);
