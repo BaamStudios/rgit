@@ -631,10 +631,20 @@ fn diff_args(name: &str, f: &Files) -> Vec<String> {
 pub(crate) fn temp_dir() -> PathBuf {
     let dir: OsString = std::env::var_os("TMPDIR")
         .filter(|d| !d.is_empty())
-        .unwrap_or_else(|| "/tmp".into());
+        // On Windows "/tmp" names no directory; TMPDIR in the MSYS form
+        // "/..." is just as unusable, so the system temporary directory is
+        // used (TEMP), as Git for Windows does.
+        .filter(|d| !cfg!(windows) || !d.to_string_lossy().starts_with('/'))
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                std::env::temp_dir().into_os_string()
+            } else {
+                "/tmp".into()
+            }
+        });
     let s = dir.to_string_lossy().into_owned();
     let trimmed = s.trim_end_matches('/');
-    PathBuf::from(if trimmed.is_empty() { "/" } else { trimmed })
+    rgit_fs::path::to_slash(PathBuf::from(if trimmed.is_empty() { "/" } else { trimmed }))
 }
 
 /// Creates a new directory `<tmp>/<prefix>XXXXXX`.
@@ -655,7 +665,7 @@ pub(crate) fn make_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
             seed ^= seed << 17;
             name.push(CHARS[(seed % CHARS.len() as u64) as usize] as char);
         }
-        let dir = base.join(&name);
+        let dir = rgit_fs::path::join(&base, &name);
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
