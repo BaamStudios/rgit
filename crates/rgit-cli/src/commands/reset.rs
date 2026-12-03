@@ -428,9 +428,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let intent_to_add = Cell::new(false);
     let from_file = RefCell::new(None);
     let file_nul = Cell::new(false);
-    let mut parser = Parser::new(
-        msg::USAGE,
-        vec![
+    #[cfg(windows)]
+    let (nul_z, stdin_paths) = (Cell::new(false), Cell::new(-1));
+    #[allow(unused_mut)]
+    let mut usage = msg::USAGE.to_vec();
+    #[cfg(windows)]
+    {
+        // Git for Windows still has the deprecated `--stdin` and `-z`.
+        usage.push(msg::USAGE_STDIN);
+    }
+    #[allow(unused_mut)]
+    let mut options = vec![
             Opt::quiet(&quiet, msg::HELP_QUIET),
             Opt::flag(None, "no-refresh", &no_refresh, msg::HELP_NO_REFRESH),
             Opt::set_int(None, "mixed", &mode, msg::HELP_MIXED, MIXED).noneg(),
@@ -452,14 +460,25 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 msg::HELP_PATHSPEC_FROM_FILE,
             ),
             Opt::flag(None, "pathspec-file-nul", &file_nul, msg::HELP_PATHSPEC_FILE_NUL),
-        ],
-    )
-    .flags(ParseFlags {
+    ];
+    #[cfg(windows)]
+    {
+        options.push(Opt::flag('z', None, &nul_z, msg::HELP_Z));
+        options.push(Opt::bool(None, "stdin", &stdin_paths, msg::HELP_STDIN));
+    }
+    let mut parser = Parser::new(&usage, options).flags(ParseFlags {
         keep_dashdash: true,
         ..Default::default()
     });
     let args = parser.parse(argv)?.args;
     drop(parser);
+    #[cfg(windows)]
+    let (from_stdin, nul_z) = (stdin_paths.get() > 0, nul_z.get());
+    #[cfg(windows)]
+    if from_stdin && from_file.borrow().is_none() {
+        *from_file.borrow_mut() = Some("-".to_owned());
+        file_nul.set(nul_z);
+    }
     let quiet = quiet.get() > 0;
     let mode = mode.get();
     let from_file = from_file.borrow().clone();
