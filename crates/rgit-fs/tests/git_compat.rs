@@ -40,6 +40,28 @@ fn expected_stderr(err: &LockError) -> String {
     s
 }
 
+/// The process id git writes to its pid file. On Windows the `git.exe` that
+/// is started is a redirector that runs the real git as a child, so the id
+/// of the child we spawned is not the one that holds the lock.
+fn git_pid(child: &std::process::Child, dir: &Path) -> u64 {
+    if !cfg!(windows) {
+        return u64::from(child.id());
+    }
+    let pid_file = rgit_fs::path::join(dir, ".git/index~pid.lock");
+    let start = Instant::now();
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Some(pid) = text
+                .strip_prefix("pid ")
+                .and_then(|t| t.trim_end().parse().ok())
+        {
+            return pid;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no pid file");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn git_fails_on_our_lock_with_same_message() {
     let s = Scratch::new("git-vs-us");
@@ -108,7 +130,7 @@ fn pid_file_variants_match_git() {
     let s = Scratch::new("pidvariants");
     let Some(()) = init_repo(&s) else { return };
     let git_dir = rgit_fs::path::join(s.path(), ".git");
-    std::fs::write(git_dir.join("index.lock"), "").unwrap();
+    std::fs::write(rgit_fs::path::join(&git_dir, "index.lock"), "").unwrap();
     let alive = format!("pid {}\n", std::process::id());
     let cases: Vec<&[u8]> = vec![
         b"",
@@ -130,8 +152,9 @@ fn pid_file_variants_match_git() {
         alive.as_bytes(),
     ];
     for content in cases {
-        std::fs::write(git_dir.join("index~pid.lock"), content).unwrap();
-        let ours = LockFile::acquire(git_dir.join("index"), &LockOptions::new()).unwrap_err();
+        std::fs::write(rgit_fs::path::join(&git_dir, "index~pid.lock"), content).unwrap();
+        let ours = LockFile::acquire(rgit_fs::path::join(&git_dir, "index"), &LockOptions::new())
+            .unwrap_err();
         let mut cmd = git(s.path()).unwrap();
         cmd.args(["add", "f"]);
         let (code, stderr) = run(cmd);
@@ -177,6 +200,7 @@ fn we_fail_while_git_holds_the_lock() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    let git_pid = git_pid(&child, s.path());
     let err = LockFile::acquire(
         rgit_fs::path::join(s.path(), ".git/index"),
         &LockOptions::new(),
@@ -186,12 +210,12 @@ fn we_fail_while_git_holds_the_lock() {
         LockError::Exists {
             holder: LockHolder::Alive { pid },
             ..
-        } => assert_eq!(*pid, u64::from(child.id())),
+        } => assert_eq!(*pid, git_pid),
         other => panic!("unexpected {other:?}"),
     }
     assert!(
         err.to_string()
-            .contains(&format!("Lock may be held by process {}", child.id()))
+            .contains(&format!("Lock may be held by process {git_pid}"))
     );
     assert!(child.wait().unwrap().success());
     // git is done: we get the lock, and the commit is visible to git.
@@ -234,9 +258,20 @@ fn git_pid_file_format_matches_ours() {
         "a.slow",
     ]);
     let child = cmd.spawn().unwrap();
-    let pid = child.id();
+    let pid = u64::from(child.id());
     assert!(child.wait_with_output().unwrap().status.success());
     let theirs = std::fs::read_to_string(&copy).unwrap();
-    assert_eq!(theirs, format!("pid {pid}\n"));
+    if cfg!(windows) {
+        // Not the id of the redirector we spawned (see `git_pid`).
+        let digits = theirs
+            .strip_prefix("pid ")
+            .and_then(|t| t.strip_suffix('\n'));
+        assert!(
+            digits.is_some_and(|d| d.parse::<u64>().is_ok()),
+            "{theirs:?}"
+        );
+    } else {
+        assert_eq!(theirs, format!("pid {pid}\n"));
+    }
     assert!(!Path::new(&rgit_fs::path::join(s.path(), ".git/index~pid.lock")).exists());
 }
