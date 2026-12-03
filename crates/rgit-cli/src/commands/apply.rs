@@ -789,6 +789,18 @@ impl State<'_> {
                 if lead_link {
                     return Err(Die::Error(msg::beyond_symlink(&lossy(path)), 128));
                 }
+                // Git for Windows silently writes nothing below a regular
+                // file (where git elsewhere fails with "Not a directory").
+                let file_in_way = cfg!(windows)
+                    && !to_index
+                    && path.iter().enumerate().any(|(i, &b)| {
+                        b == b'/'
+                            && std::fs::symlink_metadata(os_path(&self.root, &path[..i]))
+                                .is_ok_and(|m| m.is_file())
+                    });
+                if file_in_way {
+                    continue;
+                }
                 // Never remove a directory with content in the way.
                 let full = os_path(&self.root, path);
                 if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
