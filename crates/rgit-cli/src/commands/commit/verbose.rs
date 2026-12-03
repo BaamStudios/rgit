@@ -127,7 +127,12 @@ pub(crate) fn status_diff(
 fn unstaged_diff(repo: &Repo, index: &Index) -> Result<Vec<u8>, Die> {
     let opts = options();
     let root = repo.work_tree()?;
-    let checker = repo.checker(None)?;
+    // Entries written in the second of the index are racily clean: their
+    // content decides (a changed file of the same size looks untouched).
+    let mtime = rgit_worktree::stat::index_mtime(&repo.setup.cwd.join(repo.index_path()))
+        .ok()
+        .flatten();
+    let checker = repo.checker(mtime)?;
     let submodules = crate::submodules::IgnoreRules::for_index(repo, index, None, true)?;
     let wt = WorkTree {
         root: &root,
