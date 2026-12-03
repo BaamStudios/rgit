@@ -266,7 +266,10 @@ pub fn launch_with_term(
         Ok(s) => s,
         Err(e) => {
             clear_hint();
-            let reason = strerror(&e);
+            let reason = match rgit_fs::spawn::no_shell_hint() {
+                Some(hint) if needs_shell(editor) => hint.to_owned(),
+                _ => strerror(&e),
+            };
             let first = if editor.contains('/') && !needs_shell(editor) {
                 (Level::Fatal, msg::cannot_exec(editor, &reason))
             } else {

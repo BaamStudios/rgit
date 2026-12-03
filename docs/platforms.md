@@ -108,7 +108,7 @@ MSYS installation. rgit has these rules in one module, `rgit_fs::spawn`:
 
 | Rule | Helper |
 |---|---|
-| The shell for `sh -c` is `/bin/sh` on Unix. On Windows it is the first `sh.exe` next to the running program, in `..\usr\bin` or `..\..\usr\bin` of it, on `PATH`, or in `C:\Program Files\Git\usr\bin` | `shell_path`, `shell_command` (not `Command::new("sh")` or `"/bin/sh"`) |
+| The shell for `sh -c` is `/bin/sh` on Unix. On Windows it is the `sh.exe` of Git for Windows (MSYS2), looked up in this order: next to the running program (also `..\usr\bin`, `..\bin`, `..\..\usr\bin`); `sh.exe` on `PATH`; for every `PATH` directory that holds `git.exe` (`cmd`, `bin`, `mingw64\bin`) the `usr\bin\sh.exe` or `bin\sh.exe` of its installation; `%ProgramFiles%\Git`, `%ProgramW6432%\Git`, `%LOCALAPPDATA%\Programs\Git`. Without one, errors say "needs a POSIX shell; install Git for Windows" (`no_shell_hint`) | `shell_path`, `shell_command` (not `Command::new("sh")` or `"/bin/sh"`) |
 | A program name is searched on `PATH` as `name.exe`, then as a file named exactly `name` | `command`, `command_in` (not `Command::new` for programs a user names: hooks, aliases, helpers, editors) |
 | A file that is not an executable is started through its interpreter: the `#!` line (`/bin/sh`, `/usr/bin/perl -w`, `/usr/bin/env python`) names the interpreter by its last component, searched on `PATH` and next to `sh.exe`; `sh` is `shell_path`. Without `#!` the file is a shell script, as with `execvp`'s `ENOEXEC` fallback | same |
 | A command string is run through the shell only if it contains shell syntax, as `sh -c '<cmd> "$@"'` with `$0` the command | `rgit_transport::command::Command::shell`, `rgit_ident::editor::shell_command` (all platforms) |
@@ -117,6 +117,12 @@ The local transport, `ext::` remote helpers, credential helpers,
 `core.editor`/`GIT_EDITOR`, external diff, hooks, aliases with `!`,
 `filter.<driver>.*` and `submodule foreach` all start their programs this way.
 On Unix the module is `Command::new` and `/bin/sh`, so nothing changes.
+Everything that needs a POSIX shell or Unix tools is handed to the MSYS2
+environment of Git for Windows; rgit does not bundle a shell. `push_arg`
+quotes the `$0` of `sh -c` command strings for the MSYS command-line parser
+(`"$EDITOR"` without a blank would take the next argument into itself);
+`self_exe` gives `git.exe`/`rgit.exe` for starting `git` again when rgit runs
+as `git-upload-pack.exe` or `scalar.exe`.
 
 `filter-branch` still needs a POSIX system: its driver passes two inherited
 pipes (file descriptors 3 and 4) to the shell.

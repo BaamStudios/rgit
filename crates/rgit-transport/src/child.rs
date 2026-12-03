@@ -103,7 +103,10 @@ impl WriteHalf for Stdin {
 /// Report a failed start like git (`fatal: cannot exec '<prog>': <reason>`
 /// on stderr) and return the error for the caller's final `fatal:` line.
 pub(crate) fn spawn_error(cmd: &Command, e: io::Error) -> Error {
-    let reason = rgit_trace::messages::strerror(&e);
+    let reason = match rgit_fs::spawn::no_shell_hint() {
+        Some(hint) if cmd.resolved_argv()[0] == rgit_fs::spawn::shell_path() => hint.to_owned(),
+        _ => rgit_trace::messages::strerror(&e),
+    };
     let _ = writeln!(
         io::stderr(),
         "fatal: {}",

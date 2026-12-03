@@ -5,9 +5,13 @@
 //! Windows (CreateProcess runs executables only) it follows Git for
 //! Windows:
 //!
-//! * [`shell_path`] is the `sh.exe` of the MSYS installation: next to the
-//!   running program, in `..\usr\bin` or `..\..\usr\bin` of it, then on
-//!   `PATH`, then `C:\Program Files\Git\usr\bin`.
+//! * [`shell_path`] is the `sh.exe` of Git for Windows (MSYS2), looked up in
+//!   this order: next to the running program (also `..\usr\bin`,
+//!   `..\bin`, `..\..\usr\bin`); `sh.exe` on `PATH`; for each `PATH`
+//!   directory that holds `git.exe` (`cmd`, `bin`, `mingw64\bin`) the
+//!   `usr\bin\sh.exe` or `bin\sh.exe` of its installation; the standard
+//!   locations (`%ProgramFiles%`, `%ProgramW6432%`, `%LOCALAPPDATA%\Programs`
+//!   `\Git`). Without one, [`no_shell_hint`] says what to install.
 //! * [`command`] resolves a program name through `PATH` (adding `.exe`),
 //!   and for a file that is not an executable reads the first line: with
 //!   `#!interpreter [arg]` it runs the interpreter (`/bin/sh`,
@@ -19,6 +23,8 @@
 //! with the callers; they only have to start [`shell_path`] to be portable.
 
 use std::ffi::OsStr;
+#[cfg(windows)]
+use std::ops::Not;
 use std::process::Command;
 
 /// The shell to start for `sh -c` command strings, as a program for
@@ -33,6 +39,21 @@ pub fn shell_path() -> &'static OsStr {
 #[cfg(windows)]
 pub fn shell_path() -> &'static OsStr {
     imp::shell_path()
+}
+
+/// The sentence for an error when a program that needs a POSIX shell could
+/// not be started: `Some` on Windows when no `sh.exe` was found.
+pub fn no_shell_hint() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        imp::shell_found()
+            .not()
+            .then_some("needs a POSIX shell; install Git for Windows (sh.exe was not found)")
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 /// A command for `program`: [`Command::new`] on Unix; on Windows the
@@ -145,22 +166,61 @@ mod imp {
         SH.get_or_init(|| find_shell().into_os_string())
     }
 
+    pub fn shell_found() -> bool {
+        Path::new(shell_path()).is_absolute()
+    }
+
+    /// `usr\bin\sh.exe` or `bin\sh.exe` of the installation whose
+    /// program directory is `dir`.
+    fn in_installation(dir: &Path) -> Option<PathBuf> {
+        for rel in [
+            "sh.exe",
+            "../usr/bin/sh.exe",
+            "../bin/sh.exe",
+            "../../usr/bin/sh.exe",
+            "../../bin/sh.exe",
+        ] {
+            let p = dir.join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
     fn find_shell() -> PathBuf {
         if let Ok(exe) = std::env::current_exe()
-            && let Some(dir) = exe.parent()
+            && let Some(p) = exe.parent().and_then(in_installation)
         {
-            for rel in ["sh.exe", "../usr/bin/sh.exe", "../../usr/bin/sh.exe"] {
-                let p = dir.join(rel);
+            return p;
+        }
+        if let Some(p) = search_path("sh").filter(|p| is_executable_name(p)) {
+            return p;
+        }
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path) {
+                if dir.join("git.exe").is_file()
+                    && let Some(p) = in_installation(&dir)
+                {
+                    return p;
+                }
+            }
+        }
+        for var in ["ProgramFiles", "ProgramW6432"] {
+            if let Some(base) = std::env::var_os(var) {
+                let p = Path::new(&base).join("Git/usr/bin/sh.exe");
                 if p.is_file() {
                     return p;
                 }
             }
         }
-        if let Some(p) = search_path("sh") {
-            return p;
+        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+            let p = Path::new(&base).join("Programs/Git/usr/bin/sh.exe");
+            if p.is_file() {
+                return p;
+            }
         }
-        let p = PathBuf::from(r"C:\Program Files\Git\usr\bin\sh.exe");
-        if p.is_file() { p } else { PathBuf::from("sh") }
+        PathBuf::from("sh")
     }
 
     fn is_executable_name(p: &Path) -> bool {
