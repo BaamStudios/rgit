@@ -17,6 +17,16 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Whether `path` names the null device: `/dev/null`, and on Windows
+/// also `nul` in any case (what MSYS turns `/dev/null` into). Windows
+/// cannot `stat` the device (`Incorrect function`); it reads as empty
+/// and swallows writes.
+#[must_use]
+pub fn is_null_device(path: impl AsRef<Path>) -> bool {
+    let p = path.as_ref().as_os_str();
+    p == "/dev/null" || (cfg!(windows) && p.eq_ignore_ascii_case("nul"))
+}
+
 /// Whether git treats `path` as absolute.
 ///
 /// On Windows this differs from [`Path::is_absolute`]: a path that starts
