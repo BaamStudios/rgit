@@ -149,7 +149,10 @@ fn run_program(ctx: &Context, argv: &[String], prog: Option<PathBuf>) -> Option<
         }
     };
     if let Some(code) = status.code() {
-        return Some(Ok(code));
+        // git takes the low eight bits of what the child exited with (a
+        // Windows exit code can be larger: MSYS reports a program that
+        // killed itself with SIGTERM as 15 << 8).
+        return Some(Ok(code & 0xff));
     }
     #[cfg(unix)]
     {
