@@ -14,23 +14,26 @@ use std::path::Path;
 pub const LOCK_EXISTS_HINT: &str =
     "Another git process seems to be running in this repository, or the lock file may be stale";
 
+/// The path as git prints it: `/` between the components on Windows too.
+fn shown(path: &Path) -> String {
+    crate::path::to_slash(path.to_path_buf())
+        .display()
+        .to_string()
+}
+
 /// `Unable to create '<lock>': File exists.` followed by an empty line and
 /// the explanation `hint`.
 pub fn lock_exists(lock_path: &Path, hint: &str) -> String {
     format!(
         "Unable to create '{}': File exists.\n\n{hint}",
-        lock_path.display()
+        shown(lock_path)
     )
 }
 
 /// `Unable to create '<lock>': <strerror>` for every error except
 /// "File exists".
 pub fn unable_to_create(lock_path: &Path, err: &io::Error) -> String {
-    format!(
-        "Unable to create '{}': {}",
-        lock_path.display(),
-        strerror(err)
-    )
+    format!("Unable to create '{}': {}", shown(lock_path), strerror(err))
 }
 
 /// Explanation when the PID file names a process that no longer exists.

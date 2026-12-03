@@ -32,8 +32,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         None => crate::repo_objects::load_config(ctx, None)?,
     };
     let path = &args[0];
-    let local = &args[1];
-    let remote = &args[4];
+    // The MSYS shell that started this helper turns `/dev/null` into `nul`
+    // for a native program; the tool is a shell command and expects the former.
+    let dev_null = |a: &String| {
+        if cfg!(windows) && rgit_fs::path::is_null_device(a) {
+            "/dev/null".to_owned()
+        } else {
+            a.clone()
+        }
+    };
+    let local = &dev_null(&args[1]);
+    let remote = &dev_null(&args[4]);
     let merged = if args.len() >= 8 { &args[7] } else { path };
     let prompt = if env_true(ENV_NO_PROMPT) == Some(true) {
         false
