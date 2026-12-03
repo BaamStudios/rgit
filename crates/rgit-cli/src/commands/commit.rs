@@ -452,7 +452,17 @@ pub(crate) fn warn_comment_char_auto(repo: &Repo) {
         Some(match (standard, e.source.scope) {
             (true, Scope::Global) => "--global ".to_owned(),
             (true, _) => String::new(),
-            (false, _) => format!("--file {} ", shown(path)),
+            (false, _) => {
+                // Quoted for the shell when it needs it (a Windows path with
+                // backslashes does).
+                let name = shown(path);
+                let plain = |c: char| c.is_ascii_alphanumeric() || "_-./~:@%+=,".contains(c);
+                if name.chars().all(plain) {
+                    format!("--file {name} ")
+                } else {
+                    format!("--file {} ", crate::context::sq_quote(&name))
+                }
+            }
         })
     };
     let mut out = format!("warning: {}\n", msg::comment_auto_deprecated(key(last)));

@@ -139,7 +139,7 @@ pub fn list(setup: &Setup, bare_main: bool) -> Vec<Worktree> {
     });
     let mut linked = Vec::new();
     for id in linked_ids(&common) {
-        let admin = common.join("worktrees").join(&id);
+        let admin = rgit_fs::path::join(rgit_fs::path::join(&common, "worktrees"), &id);
         if !admin.is_dir() {
             continue;
         }

@@ -103,7 +103,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         Ok(Some(p)) => Some(p),
         _ => default_excludes_file(|k| std::env::var_os(k)),
     };
-    let info = setup.common_dir.join("info").join("exclude");
+    let info = rgit_fs::path::join(&setup.common_dir, "info/exclude");
     excludes.add_standard(
         excludes_file.as_deref().map(|p| (p, path_bytes(p))),
         (&info, path_bytes(&info)),
