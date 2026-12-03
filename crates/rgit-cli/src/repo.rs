@@ -100,6 +100,18 @@ pub fn setup_gently_quiet(ctx: &Context) -> Result<Option<Setup>, Die> {
     setup_gently(ctx)
 }
 
+/// See [`silently`].
+static SILENT_DISCOVERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Runs `f` (a gentle setup) without printing the errors of the discovery:
+/// `diff --no-index` does not care that `GIT_DIR` names no repository.
+pub fn silently<T>(f: impl FnOnce() -> T) -> T {
+    SILENT_DISCOVERY.store(true, std::sync::atomic::Ordering::Relaxed);
+    let r = f();
+    SILENT_DISCOVERY.store(false, std::sync::atomic::Ordering::Relaxed);
+    r
+}
+
 /// Set by the commands that enter a repository like git's `enter_repo()`
 /// (`upload-pack`, `receive-pack`): they do not take
 /// `GIT_REFERENCE_BACKEND`, which a `clone` passes on to them while it
@@ -210,6 +222,9 @@ fn setup_inner(
                     crate::messages::ignoring_git_dir(&dir, &e.to_string())
                 );
                 return Ok(None);
+            }
+            Err(_) if SILENT_DISCOVERY.load(std::sync::atomic::Ordering::Relaxed) => {
+                return Err(Die::Exit(rgit_options::EXIT_FATAL));
             }
             Err(e) => return Err(die(e)),
             Ok(Ok(s)) => s,
