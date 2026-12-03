@@ -1609,6 +1609,8 @@ fn server_events(fx: &Fixture, program: &Path, config: &[&str], lines: &[String]
         .lines()
         // The events of pack-objects have a session id with a slash.
         .filter(|l| l.contains("\"event\":\"data") && !l.contains("/20"))
+        // Git for Windows adds events about the process itself.
+        .filter(|l| !l.contains("\"key\":\"windows/"))
         .map(|l| {
             let from = l.find("\"category\"").unwrap_or(0);
             l[from..].to_owned()
