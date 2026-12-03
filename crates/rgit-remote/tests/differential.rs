@@ -486,7 +486,7 @@ fn protocol_policy_matches_git() {
     let work = git.work();
     let urls: &[(&str, &str)] = &[
         ("file", "/nonexistent-rgit-remote-test"),
-        ("ssh", "h:x"),
+        ("ssh", "host:x"),
         ("ext", "ext::false"),
         ("zz", "zz::x"),
     ];
