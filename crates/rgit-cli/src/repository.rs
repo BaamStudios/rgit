@@ -298,14 +298,41 @@ impl Repo {
     /// the path when it lies outside the work tree.
     pub fn prefix_path(&self, arg: &[u8]) -> Result<Vec<u8>, ()> {
         let mut full: Vec<u8> = Vec::new();
-        if arg.first() == Some(&b'/') {
+        // On Windows `\` separates directories as well and a drive letter
+        // starts an absolute path (`C:/work/tree/file`).
+        let typed: Vec<u8> = if cfg!(windows) {
+            arg.iter()
+                .map(|&b| if b == b'\\' { b'/' } else { b })
+                .collect()
+        } else {
+            arg.to_vec()
+        };
+        let arg = typed.as_slice();
+        if arg.first() == Some(&b'/') || rgit_fs::path::drive_prefix_len(arg) == 2 {
             let top = self
                 .setup
                 .work_tree
                 .as_ref()
                 .map(|w| w.as_os_str().as_encoded_bytes().to_vec())
                 .ok_or(())?;
-            let rest = arg.strip_prefix(top.as_slice()).ok_or(())?;
+            let top: Vec<u8> = if cfg!(windows) {
+                top.iter()
+                    .map(|&b| if b == b'\\' { b'/' } else { b })
+                    .collect()
+            } else {
+                top
+            };
+            // A Windows path differs in case only at most: `c:/x` is `C:/x`.
+            let same = arg.len() >= top.len()
+                && if cfg!(windows) {
+                    arg[..top.len()].eq_ignore_ascii_case(&top)
+                } else {
+                    arg[..top.len()] == top[..]
+                };
+            if !same {
+                return Err(());
+            }
+            let rest = &arg[top.len()..];
             if !(rest.is_empty() || rest.starts_with(b"/")) {
                 return Err(());
             }
