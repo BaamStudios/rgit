@@ -193,7 +193,7 @@ pub struct Repo<'a> {
 
 impl Repo<'_> {
     fn config_path(&self) -> PathBuf {
-        self.setup.common_dir.join("config")
+        rgit_fs::path::join(&self.setup.common_dir, "config")
     }
 
     fn remotes(&self) -> Result<Remotes, Die> {

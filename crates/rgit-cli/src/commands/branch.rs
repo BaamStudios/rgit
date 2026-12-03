@@ -70,7 +70,7 @@ impl Ctx<'_> {
     }
 
     fn config_path(&self) -> PathBuf {
-        self.setup.common_dir.join("config")
+        rgit_fs::path::join(&self.setup.common_dir, "config")
     }
 
     fn branch_oid(&self, name: &str) -> Option<ObjectId> {

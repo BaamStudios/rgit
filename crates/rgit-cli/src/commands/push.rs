@@ -1729,7 +1729,7 @@ impl Push<'_> {
     /// `-u`: make every pushed branch track its destination.
     fn set_upstreams(&self, list: &[PushRef]) -> Result<(), Die> {
         let remote = self.remote.name.to_string();
-        let path = self.setup.common_dir.join("config");
+        let path = rgit_fs::path::join(&self.setup.common_dir, "config");
         for r in list
             .iter()
             .filter(|r| matches!(r.status, Status::Ok | Status::UpToDate) && r.new.is_some())

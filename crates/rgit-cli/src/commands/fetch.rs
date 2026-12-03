@@ -1253,7 +1253,7 @@ fn set_upstream(
         return Ok(0);
     };
     let short = &branch["refs/heads/".len()..];
-    let path = repo.common_dir.join("config");
+    let path = rgit_fs::path::join(&repo.common_dir, "config");
     for (key, value) in [("remote", remote_name.as_str()), ("merge", merge.as_str())] {
         let key = crate::tracking::branch_key(short, key);
         config_set(&path, &key, &rgit_bstr::to_bytes(value))?;
@@ -1290,7 +1290,7 @@ fn fetch_bundle_uri_once(repo: &LocalRepo, connect: &ConnectSettings<'_>) -> Res
     let o = rgit_fetch::bundle_uri::fetch_bundle_uri(repo, connect, &uri, Some(stored));
     if let Some(t) = o.token.filter(|t| *t > stored) {
         config_set(
-            &repo.common_dir.join("config"),
+            &rgit_fs::path::join(&repo.common_dir, "config"),
             b"fetch.bundleCreationToken",
             t.to_string().as_bytes(),
         )?;
