@@ -38,6 +38,15 @@ fn staged() -> Fixture {
         .write("b", "b\nb4\n")
 }
 
+/// The editor script as the shell wants it: backslashes in `GIT_EDITOR` would
+/// be taken as escapes (Git for Windows runs the editor through `sh`).
+fn editor_path(fx: &Fixture) -> String {
+    fx.work_dir()
+        .join("ed.sh")
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 fn each(make: fn() -> Fixture, cases: &[(&[&str], &str)]) {
     for (args, input) in cases {
         let mut fx = make();
@@ -89,7 +98,7 @@ fn add_patch_edit() {
         if fx.is_skipped() {
             return;
         }
-        let ed = fx.work_dir().join("ed.sh");
+        let ed = editor_path(&fx);
         fx.compare(["add", "-p", "-U1", "--", "a"])
             .env("GIT_EDITOR", &ed)
             .stdin(input)
@@ -100,7 +109,7 @@ fn add_patch_edit() {
     if fx.is_skipped() {
         return;
     }
-    let ed = fx.work_dir().join("ed.sh");
+    let ed = editor_path(&fx);
     fx.compare(["add", "-p", "--", "b"])
         .env("GIT_EDITOR", &ed)
         .stdin("e\nx\nn\nq\n")
@@ -170,7 +179,7 @@ fn add_edit() {
     if fx.is_skipped() {
         return;
     }
-    let ed = fx.work_dir().join("ed.sh");
+    let ed = editor_path(&fx);
     fx.compare(["add", "-e"]).env("GIT_EDITOR", &ed).run();
     each(changed, &[(&["-c", "core.editor=false", "add", "-e"], "")]);
 }
