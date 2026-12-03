@@ -32,6 +32,13 @@ const REFUSED: i32 = 255;
 
 /// The address and port of the client when standard input is a socket
 /// (`--inetd`), as `REMOTE_ADDR` and `REMOTE_PORT` carry them.
+#[cfg(windows)]
+pub fn peer_of_stdin() -> Option<(String, String)> {
+    // Standard input is a pipe or a file there, whatever the caller is.
+    None
+}
+
+#[cfg(unix)]
 pub fn peer_of_stdin() -> Option<(String, String)> {
     let stdin = std::io::stdin();
     let peer = socket2::SockRef::from(&stdin).peer_addr().ok()?;
@@ -40,6 +47,7 @@ pub fn peer_of_stdin() -> Option<(String, String)> {
 }
 
 /// An address the way `REMOTE_ADDR` has it: IPv6 in brackets.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn remote_addr(ip: &std::net::IpAddr) -> String {
     match ip {
         std::net::IpAddr::V4(a) => a.to_string(),
@@ -383,7 +391,10 @@ impl Connection<'_> {
         if let Some(code) = status.code() {
             return Ok(code);
         }
+        #[cfg(unix)]
         let signal = std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0);
+        #[cfg(not(unix))]
+        let signal = 0;
         eprintln!("error: {}", msg::died_of_signal(service.name(), signal));
         Ok(128 + signal)
     }
