@@ -1001,7 +1001,13 @@ fn prunable(w: &Worktree, expire: Option<u64>) -> Option<&'static str> {
 fn to_system_time(secs: u64) -> std::time::SystemTime {
     std::time::UNIX_EPOCH
         .checked_add(std::time::Duration::from_secs(secs))
-        .unwrap_or_else(|| std::time::UNIX_EPOCH + std::time::Duration::from_secs(i64::MAX as u64 / 2))
+        .or_else(|| {
+            // Far in the future; Windows' range ends in the year 30828.
+            [i64::MAX as u64 / 2, 1 << 39]
+                .into_iter()
+                .find_map(|s| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(s)))
+        })
+        .unwrap_or(std::time::UNIX_EPOCH)
 }
 
 /// `--expire <time>`: `None` when not given.
