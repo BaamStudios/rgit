@@ -370,7 +370,7 @@ pub(crate) fn entry_for(
     }
     };
     let mut entry = Entry::new(path.to_vec(), Stage::MERGED, mode, id);
-    entry.stat = stat_from_metadata(&meta);
+    entry.stat = rgit_worktree::stat::stat_at(root, path, &meta);
     if let Some(o) = old {
         entry.flags = o.flags;
         entry.flags.intent_to_add = false;
