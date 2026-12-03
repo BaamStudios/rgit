@@ -10,7 +10,6 @@ skip -p rgit-cli --test *  #679 not run on Windows yet
 # Paths: drive letters, backslashes, \\?\ prefixes, names NTFS cannot hold.
 -p rgit-config --lib                      #681 absolute paths get a drive letter
 -p rgit-config --test differential        #681 backslashes in include paths and origins
--p rgit-fs --test git_compat              #681 lock file messages name the path differently
 -p rgit-odb --lib                         #681 alternates with \\?\ paths
 -p rgit-options --test parse              #681 what counts as an absolute path
 -p rgit-pathspec --test git_differential  #681 fixture paths NTFS cannot hold
