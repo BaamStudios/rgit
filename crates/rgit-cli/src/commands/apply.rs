@@ -252,6 +252,24 @@ struct Plan {
     conflict: Option<(Option<rgit_hash::ObjectId>, Vec<u8>, Vec<u8>)>,
 }
 
+/// On Windows the system resolves `dir/../name` without `dir` existing (git
+/// does not create it); collapse the `..` components the same way before
+/// the leading directories are made.
+fn lexical_path(path: &[u8]) -> Vec<u8> {
+    if !cfg!(windows) || !path.windows(3).any(|w| w == b"/..") {
+        return path.to_vec();
+    }
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for c in path.split(|&b| b == b'/') {
+        if c == b".." && parts.last().is_some_and(|l| *l != b".." && !l.is_empty()) {
+            parts.pop();
+        } else {
+            parts.push(c);
+        }
+    }
+    parts.join(&b'/')
+}
+
 struct State<'a> {
     s: &'a Settings,
     repo: Option<&'a Repo>,
@@ -802,7 +820,8 @@ impl State<'_> {
                     }
                     _ => data,
                 };
-                match rgit_unpack::write_entry(&self.root, path, &entry, data, self.s.symlinks) {
+                let wpath = lexical_path(path);
+                match rgit_unpack::write_entry(&self.root, &wpath, &entry, data, self.s.symlinks) {
                     Ok(m) => meta = m,
                     Err(e) => {
                         let err = match &e {
