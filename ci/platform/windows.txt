@@ -19,5 +19,4 @@ skip -p rgit-cli --test *  #679 not run on Windows yet
 # Files: read-only and memory-mapped files, stat data.
 
 # Not looked into yet.
--p rgit-date --test differential          #679 time zone rules (TZ) differ from git's
 -p rgit-refs --test reflog                #679
