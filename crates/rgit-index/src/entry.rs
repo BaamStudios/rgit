@@ -432,7 +432,7 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) 
 /// What Git for Windows refuses in a name besides `.git`, with
 /// `core.protectNTFS`: `* ? " < > | :`, a trailing dot or space, and the
 /// DOS device names (`con`, `aux`, `nul`, `prn`, `com1`..`com9`,
-/// `lpt1`..`lpt9`, `conin$`, `conout$`, with any extension).
+/// `lpt0`..`lpt9`, `conin$`, `conout$`, with any extension).
 fn windows_name_valid(c: &[u8], ntfs: bool) -> bool {
     if !ntfs {
         return true;
@@ -446,14 +446,15 @@ fn windows_name_valid(c: &[u8], ntfs: bool) -> bool {
     let end = stem.iter().rposition(|&b| b != b' ').map_or(0, |i| i + 1);
     let stem = &stem[..end];
     let lower = stem.to_ascii_lowercase();
-    let numbered = |prefix: &[u8]| {
-        lower.len() == 4 && lower.starts_with(prefix) && (b'1'..=b'9').contains(&lower[3])
+    // `lpt0` is a device too, `com0` is not (observed with Git for Windows).
+    let numbered = |prefix: &[u8], first: u8| {
+        lower.len() == 4 && lower.starts_with(prefix) && (first..=b'9').contains(&lower[3])
     };
     !(matches!(
         lower.as_slice(),
         b"con" | b"aux" | b"nul" | b"prn" | b"conin$" | b"conout$"
-    ) || numbered(b"com")
-        || numbered(b"lpt"))
+    ) || numbered(b"com", b'1')
+        || numbered(b"lpt", b'0'))
 }
 
 /// NTFS ignores trailing dots and spaces, and `:` starts a stream name.
