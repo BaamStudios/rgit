@@ -185,7 +185,10 @@ impl Runner {
             Ok(s) => s.success(),
             Err(e) => {
                 let reason = rgit_messages::strerror(&e);
-                if self.program.contains('/') {
+                if cfg!(windows) {
+                    // Git for Windows starts the program itself, whatever its form.
+                    eprintln!("error: cannot spawn {}: {reason}", self.program);
+                } else if self.program.contains('/') {
                     eprintln!("fatal: {}", msg::cannot_exec(&self.program, &reason));
                 } else {
                     eprintln!("error: {}", msg::cannot_run(&self.program, &reason));
