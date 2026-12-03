@@ -2021,7 +2021,7 @@ impl<'c> Importer<'c> {
     /// the marks; refs are not updated.
     fn crash(&mut self, message: &str) {
         let pid = std::process::id();
-        let path = self.repo.setup.git_dir.join(format!("fast_import_crash_{pid}"));
+        let path = rgit_fs::path::join(&self.repo.setup.git_dir, format!("fast_import_crash_{pid}"));
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
