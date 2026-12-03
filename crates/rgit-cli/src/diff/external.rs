@@ -143,11 +143,31 @@ pub fn run(
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
+    // Windows: a file handle is not a standard output the MSYS runtime of
+    // the tool accepts ("write error: Bad file descriptor"), so a pipe is
+    // copied to the file.
+    #[cfg(windows)]
+    let mut copy_to: Option<std::fs::File> = None;
     if quiet {
         cmd.stdout(Stdio::null());
     } else if let Some(f) = stdout {
+        #[cfg(windows)]
+        {
+            cmd.stdout(Stdio::piped());
+            copy_to = Some(f);
+        }
+        #[cfg(not(windows))]
         cmd.stdout(f);
     }
+    #[cfg(windows)]
+    let status = {
+        let mut child = cmd.spawn().map_err(|_| died())?;
+        if let (Some(mut file), Some(mut out)) = (copy_to, child.stdout.take()) {
+            let _ = std::io::copy(&mut out, &mut file);
+        }
+        child.wait().map_err(|_| died())?
+    };
+    #[cfg(not(windows))]
     let status = cmd.status().map_err(|_| died())?;
     drop(temps);
     match (status.code(), prog.trust_exit_code) {
