@@ -261,6 +261,8 @@ struct State<'a> {
     prefix: Vec<u8>,
     index: Option<Index>,
     checker: Option<Checker>,
+    /// Modification time of the index file when it was read.
+    index_mtime: Option<rgit_index::Time>,
     index_changed: bool,
     /// A `--3way` merge left conflicts (exit code 1).
     conflicted: bool,
@@ -1829,6 +1831,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut lock = None;
     let mut index_data = None;
     let mut checker = None;
+    let mut index_mtime = None;
     if let (true, Some(r)) = (needs_index, &repo) {
         if writes_index {
             let path = r.setup.cwd.join(r.index_path());
@@ -1848,6 +1851,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         match r.read_index() {
             Ok((idx, mtime)) => {
                 index_data = Some(idx);
+                index_mtime = mtime;
                 if in_worktree {
                     checker = Some(r.checker(mtime)?);
                 }
@@ -1865,6 +1869,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         prefix,
         index: index_data,
         checker,
+        index_mtime,
         index_changed: false,
         conflicted: false,
         ws: WsCount::default(),
@@ -1915,8 +1920,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return Ok(code);
         }
     }
-    if let (Some(mut lock), Some(index), true) = (lock, &state.index, state.index_changed) {
+    if let (Some(mut lock), Some(index), true) = (lock, &mut state.index, state.index_changed) {
         let r = repo.as_ref().expect("lock implies repository");
+        // Racily clean entries are written with size 0, as git does.
+        if let (Some(reference), Some(checker)) = (state.index_mtime, &state.checker) {
+            let _ = rgit_worktree::stat::smudge_racy_entries(index, reference, checker);
+        }
         let opts = crate::index_config::write_options(&r.config, index)?;
         index
             .write_locked(&mut lock, &opts)
