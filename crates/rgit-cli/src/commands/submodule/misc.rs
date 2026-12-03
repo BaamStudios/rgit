@@ -53,7 +53,10 @@ pub fn foreach(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 c
             } else {
                 let mut c = std::process::Command::new(rgit_fs::spawn::shell_path());
-                c.arg("-c").arg(format!("{} \"$@\"", args[0])).args(&args);
+                c.arg("-c").arg(format!("{} \"$@\"", args[0]));
+                for a in &args {
+                    rgit_fs::spawn::push_arg(&mut c, a);
+                }
                 c
             };
             sup.sub_env(&mut cmd);

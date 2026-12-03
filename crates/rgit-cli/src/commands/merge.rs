@@ -1440,7 +1440,7 @@ impl Session<'_> {
     fn run_custom(&mut self, name: &str, theirs: &[Head], bases: &[ObjectId]) -> Result<i32, Die> {
         let mut cmd = rgit_fs::spawn::command(format!("{}{name}", msg::STRATEGY_PROGRAM_PREFIX));
         for x in &self.args.xopts {
-            cmd.arg(format!("--{x}"));
+            rgit_fs::spawn::push_arg(&mut cmd, format!("--{x}"));
         }
         for b in bases {
             cmd.arg(b.to_hex());

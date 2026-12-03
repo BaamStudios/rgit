@@ -2166,7 +2166,7 @@ impl<'c> Rebase<'c> {
     ) -> Result<Option<Option<rgit_merge::MergeResult>>, Fail> {
         let mut cmd = rgit_fs::spawn::command(format!("git-merge-{name}"));
         for x in &self.state.xopts {
-            cmd.raw_arg(format!("--{x}"));
+            rgit_fs::spawn::push_arg(&mut cmd, format!("--{x}"));
         }
         if let Some(p) = parent {
             cmd.raw_arg(p.to_hex());

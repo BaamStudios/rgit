@@ -134,7 +134,9 @@ fn needs_shell(cmd: &str) -> bool {
 pub fn shell_command(program: &str, args: &[&std::ffi::OsStr]) -> Command {
     if needs_shell(program) {
         let mut c = rgit_fs::spawn::shell_command(format!("{program} \"$@\""), program);
-        c.args(args);
+        for a in args {
+            rgit_fs::spawn::push_arg(&mut c, a);
+        }
         c
     } else {
         let mut c = rgit_fs::spawn::command(program);
