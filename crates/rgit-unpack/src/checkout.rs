@@ -254,6 +254,8 @@ pub fn write_entry(
         }
         let mut f = opts.open(&full).map_err(|e| create_err(&e))?;
         f.write_all(data).map_err(|e| create_err(&e))?;
+        drop(f);
+        rgit_fs::hide_if_dot_file(&full, rel);
     }
     fs::symlink_metadata(&full)
         .map(Some)
@@ -321,6 +323,7 @@ fn write_file_from(
         f.write_all(&buf[..n]).map_err(|e| create_err(&e))?;
     }
     drop(f);
+    rgit_fs::hide_if_dot_file(&full, rel);
     fs::symlink_metadata(&full).map_err(|e| create_err(&e))
 }
 
