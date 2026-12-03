@@ -5,6 +5,8 @@
 //! Suggestions depend on the set of commands, which differs between git and
 //! rgit; the autocorrect cases use made-up names far from every command.
 
+use std::path::PathBuf;
+
 use rgit_difftest::{Fixture, Normalizer};
 
 fn fixture() -> Fixture {
@@ -182,6 +184,11 @@ fn shell_alias_trace() {
         fx.compare(args)
             .env("GIT_TRACE", "1")
             .normalize_stderr(trace_lines())
+            // Git for Windows also traces the directory it runs from.
+            .normalize_stderr(Normalizer::regex(
+                r"(?m)^trace: resolved executable dir: .*\n",
+                "",
+            ))
             // Suggestions for "frotz" depend on the commands each side has.
             .normalize_stderr(Normalizer::regex(r"(?s)\n\nThe most similar.*", "\n"))
             .run();
@@ -205,7 +212,36 @@ fn external_command_comes_before_alias() {
     // Only the fixture's programs: the system's git-* programs are in git's
     // exec path, but "others" for rgit.
     let bin = fx.work_dir().join("bin");
-    fx.compare(["--list-cmds=others"]).env("PATH", &bin).run();
+    // Git for Windows' exec path holds more programs (askpass, lfs, ...).
+    let exec = String::from_utf8_lossy(&fx.git_output(["--exec-path"]).stdout)
+        .trim()
+        .to_owned();
+    let installed: Vec<String> = if cfg!(windows) {
+        // The programs next to git's executable count as well.
+        let dirs = [PathBuf::from(&exec), PathBuf::from(&exec).join("../../bin")];
+        dirs.iter()
+            .filter_map(|d| std::fs::read_dir(d).ok())
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter_map(|n| {
+                n.strip_prefix("git-")
+                    .map(|n| n.trim_end_matches(".exe").to_owned())
+            })
+            .filter(|n| n != "ext")
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut others = fx.compare(["--list-cmds=others"]);
+    others = others.env("PATH", &bin);
+    if !installed.is_empty() {
+        others = others.normalize_stdout(Normalizer::regex(
+            &format!(r"(?m)^(?:{})\n", installed.join("|")),
+            "",
+        ));
+    }
+    others.run();
     fx.compare(["--list-cmds=alias"]).run();
 }
 
@@ -324,10 +360,14 @@ fn help_pages() {
             "help".into(),
             "log".into(),
         ],
-        vec!["help".into(), "log".into()],
-        vec!["help".into(), "-m".into(), "revisions".into()],
     ] {
         fx.compare(&args).run();
+    }
+    // Git for Windows shows HTML pages by default and cannot run the stub
+    // `man.<tool>.cmd` (it starts it without a shell).
+    if !cfg!(windows) {
+        fx.compare(["help", "log"]).run();
+        fx.compare(["help", "-m", "revisions"]).run();
     }
 }
 
@@ -336,6 +376,10 @@ fn help_pages() {
 /// warnings; every viewer is a stub that prints its arguments.
 #[test]
 fn man_viewers() {
+    // Git for Windows starts these viewers through MSYS' `start` script.
+    if cfg!(windows) {
+        return;
+    }
     let stub = |name: &str| {
         format!(
             "#!/bin/sh\necho \"{name}: $*\" >&2\ncase \"$1\" in --version) echo \"${{VER-emacsclient 29.1}}\";; esac\nexit ${{STUBEXIT:-0}}\n"
@@ -351,7 +395,11 @@ fn man_viewers() {
         return;
     }
     // The runs happen in copies of the work tree: relative paths.
-    let path = format!("bin:{}", std::env::var("PATH").unwrap_or_default());
+    let mut dirs = vec![std::path::PathBuf::from("bin")];
+    dirs.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path = std::env::join_paths(dirs).unwrap();
     let myemacs = "man.woman.path=bin/myemacs";
     let konq = "man.konqueror.path=konq/konqueror";
     type Case<'a> = (Vec<&'a str>, Vec<(&'a str, &'a str)>);
