@@ -16,7 +16,7 @@ use rgit_object::{Object, ObjectKind};
 use rgit_options::ParseFlags;
 use rgit_pathspec::{ParseOptions, Pathspec};
 use rgit_worktree::stat::{
-    Checker, Status, mode_from_metadata, smudge_racy_entries, stat_from_metadata,
+    Checker, Status, mode_from_metadata, smudge_racy_entries,
 };
 
 use crate::messages::update_index as msg;
@@ -396,7 +396,7 @@ impl State<'_> {
             }
         };
         let mut entry = Entry::new(path.to_vec(), Stage::MERGED, mode, id);
-        entry.stat = stat_from_metadata(&meta);
+        entry.stat = rgit_worktree::stat::stat_at(&wt, path, &meta);
         if let Some(old) = existing.iter().find(|e| e.stage() == Stage::MERGED) {
             entry.flags = old.flags;
             entry.flags.intent_to_add = false;

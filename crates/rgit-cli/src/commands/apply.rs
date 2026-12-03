@@ -54,7 +54,7 @@ use std::path::{Path, PathBuf};
 use rgit_apply::{ApplyOptions, FilePatch, HunkResult, LineKind, ParseOptions};
 use rgit_index::{AddOptions, Entry, Index, Mode as IndexMode, Stage, WriteOptions};
 use rgit_object::ObjectKind;
-use rgit_worktree::stat::{Checker, Status, stat_from_metadata};
+use rgit_worktree::stat::{Checker, Status};
 
 use crate::messages::apply as msg;
 use crate::prelude::*;
@@ -827,7 +827,7 @@ impl State<'_> {
                 let id = self.write_blob(data)?;
                 let mut entry = Entry::new(path.clone(), Stage::MERGED, IndexMode(*mode), id);
                 if let (true, Some(m)) = (self.s.index, &meta) {
-                    entry.stat = stat_from_metadata(m);
+                    entry.stat = rgit_worktree::stat::stat_at(&self.root, path, m);
                 }
                 self.add_entry(entry)?;
             } else if self.s.ita && plan.created {

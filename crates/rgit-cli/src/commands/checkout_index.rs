@@ -12,7 +12,7 @@ use rgit_fs::{LockFile, LockOptions};
 use rgit_index::{Entry, Index, Stage};
 use rgit_unpack::messages as umsg;
 use rgit_unpack::CheckoutError;
-use rgit_worktree::stat::{Checker, Status, compare, stat_from_metadata};
+use rgit_worktree::stat::{Checker, Status, compare};
 
 use crate::messages::checkout_index as msg;
 use crate::prelude::*;
@@ -100,7 +100,7 @@ impl State<'_> {
                 Ok(meta) => {
                     if self.update && self.prefix.is_empty() {
                         if let Some(e) = index.entry_mut(pos) {
-                            e.stat = stat_from_metadata(&meta);
+                            e.stat = rgit_worktree::stat::stat_at(&base, &rel, &meta);
                             self.refreshed = true;
                         }
                     }
@@ -137,7 +137,7 @@ impl State<'_> {
             Ok(Some(meta)) => {
                 if self.update && self.prefix.is_empty() {
                     if let Some(e) = index.entry_mut(pos) {
-                        e.stat = stat_from_metadata(&meta);
+                        e.stat = rgit_worktree::stat::stat_at(&base, &rel, &meta);
                         self.refreshed = true;
                     }
                 }
