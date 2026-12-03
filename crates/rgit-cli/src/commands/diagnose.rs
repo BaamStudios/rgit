@@ -112,6 +112,11 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>, recursive: bool
     }
 }
 
+/// A path as git shows it: with `/` on every platform.
+fn shown_path(p: &Path) -> String {
+    rgit_fs::path::to_slash(p.to_path_buf()).display().to_string()
+}
+
 /// `packs-local.txt`: the packs of the repository, then those of each
 /// alternate object directory.
 fn pack_listing(objects_shown: &str, objects: &Path) -> String {
@@ -123,7 +128,7 @@ fn pack_listing(objects_shown: &str, objects: &Path) -> String {
     dirs.extend(
         seen.into_iter()
             .skip(1)
-            .map(|d| (d.display().to_string(), d)),
+            .map(|d| (shown_path(&d), d)),
     );
     for (shown, dir) in dirs {
         s += &format!("{}\n", msg::contents_of(&shown));
@@ -179,7 +184,7 @@ fn alternates(objects: &Path, seen: &mut Vec<PathBuf>, depth: usize) {
 fn loose_counts(objects: &Path) -> String {
     let cwd = rgit_fs::path::current_dir().unwrap_or_default();
     let abs = rgit_repo::path::real_path_lossy(objects, &cwd);
-    let mut s = format!("{}\n", msg::object_dir_stats(&abs.display().to_string()));
+    let mut s = format!("{}\n", msg::object_dir_stats(&shown_path(&abs)));
     let mut total = 0;
     if let Ok(rd) = std::fs::read_dir(objects) {
         for e in rd.flatten() {
@@ -216,12 +221,12 @@ pub fn create_archive(
     let mut log = format!("{}\n\n", msg::COLLECTING);
     log += &format!("{}\n", rgit_version::version_line());
     log += &crate::commands::version::build_options_text();
-    log += &format!("{}\n", msg::repository_root(&root.display().to_string()));
+    log += &format!("{}\n", msg::repository_root(&shown_path(&root)));
     if let Some((avail, flags)) = free_space(&root) {
         log += &format!(
             "{}\n",
             msg::available_space(
-                &root.display().to_string(),
+                &shown_path(&root),
                 &rgit_pack::index_pack::messages::humanise_bytes(avail),
                 flags
             )
@@ -231,8 +236,8 @@ pub fn create_archive(
 
     let objects = std::env::var_os("GIT_OBJECT_DIRECTORY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| setup.common_dir.join("objects"));
-    let objects_shown = objects.display().to_string();
+        .unwrap_or_else(|| rgit_fs::path::join(&setup.common_dir, "objects"));
+    let objects_shown = shown_path(&objects);
 
     let file = std::fs::File::create(zip_path).map_err(|e| {
         Die::Fatal(msg::could_not_open_for_writing(
