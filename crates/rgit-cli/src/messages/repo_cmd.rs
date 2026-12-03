@@ -34,6 +34,7 @@ pub const TABLE_VALUE: &str = "Value";
 pub const REFERENCES: &str = "References";
 pub const COUNT: &str = "Count";
 pub const BRANCHES: &str = "Branches";
+pub const ANNOTATED: &str = "Annotated";
 pub const TAGS: &str = "Tags";
 pub const REMOTES: &str = "Remotes";
 pub const OTHERS: &str = "Others";
