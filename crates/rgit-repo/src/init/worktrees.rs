@@ -4,7 +4,7 @@
 //! `git-worktree(1)`, `worktree.useRelativePaths`).
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::InitError;
 use crate::error::io_text;
@@ -69,20 +69,7 @@ fn trim(b: &[u8]) -> &[u8] {
 
 /// `target` relative to the directory `base` (both absolute, normalised).
 pub(super) fn relative_path(target: &Path, base: &Path) -> PathBuf {
-    let t: Vec<Component> = target.components().collect();
-    let b: Vec<Component> = base.components().collect();
-    let common = t.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let mut out = PathBuf::new();
-    for _ in common..b.len() {
-        out.push("..");
-    }
-    for c in &t[common..] {
-        out.push(c);
-    }
-    if out.as_os_str().is_empty() {
-        out.push(".");
-    }
-    out
+    rgit_fs::path::relative(target, base)
 }
 
 #[cfg(test)]

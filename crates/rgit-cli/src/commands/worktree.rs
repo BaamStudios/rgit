@@ -78,20 +78,7 @@ fn display(p: &Path) -> String {
 
 /// `target` relative to the directory `base` (both absolute, normalised).
 fn relative_path(target: &Path, base: &Path) -> PathBuf {
-    let t: Vec<Component> = target.components().collect();
-    let b: Vec<Component> = base.components().collect();
-    let common = t.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let mut out = PathBuf::new();
-    for _ in common..b.len() {
-        out.push("..");
-    }
-    for c in &t[common..] {
-        out.push(c);
-    }
-    if out.as_os_str().is_empty() {
-        out.push(".");
-    }
-    out
+    rgit_fs::path::relative(target, base)
 }
 
 /// Whether links are written with relative paths: `--[no-]relative-paths`,
