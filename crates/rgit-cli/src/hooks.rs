@@ -70,8 +70,8 @@ pub fn with_context(hc: &HookContext, setup: &Setup, config: &ConfigSet) -> Resu
             shown: p,
         },
         None => {
-            let d = setup.common_dir.join("hooks");
-            let path = setup.cwd.join(&d);
+            let d = rgit_fs::path::join(&setup.common_dir, "hooks");
+            let path = rgit_fs::path::join(&setup.cwd, &d);
             let shown = if run_dir == setup.cwd {
                 tidy(&d)
             } else {

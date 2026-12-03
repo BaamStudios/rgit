@@ -276,7 +276,7 @@ impl Hooks {
         let path = dir.path.join(event);
         std::fs::metadata(&path).ok()?;
         let exec = is_executable(&path);
-        Some((dir.shown.join(event), path, exec))
+        Some((rgit_fs::path::join(&dir.shown, event), path, exec))
     }
 
     fn advise_ignored(&self, shown: &Path) {
