@@ -391,3 +391,26 @@ fn relative_leaves_out_unmerged_paths() {
         fx.compare(args).in_dir("sub").checks(Check::OUTPUT).run();
     }
 }
+
+/// `--no-index` needs no repository: a `GIT_DIR` that names none (what the
+/// test suites of git do with `GIT_DIR=/dev/null`) is not an error.
+#[test]
+fn no_index_ignores_invalid_git_dir() {
+    let dir = std::env::temp_dir().join(format!("rgit-noindex-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a"), "1\n").unwrap();
+    std::fs::write(dir.join("b"), "2\n").unwrap();
+    let run = |git_dir: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rgit"))
+            .current_dir(&dir)
+            .env("GIT_DIR", git_dir)
+            .args(["diff", "--no-index", "--exit-code", "--quiet", "a", "b"])
+            .status()
+            .unwrap()
+            .code()
+    };
+    let (null, missing) = (run("/dev/null"), run("does-not-exist"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(null, Some(1));
+    assert_eq!(missing, Some(1));
+}
