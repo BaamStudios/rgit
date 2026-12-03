@@ -20,7 +20,7 @@ const VERIFY_STUB: &str = "#!/bin/sh\n\
 case \"$*\" in\n\
 *-bsau*) cat >/dev/null; echo '[GNUPG:] SIG_CREATED D 1 8 00 1 X' >&2;\n\
   printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nc2ln\\n-----END PGP SIGNATURE-----\\n';;\n\
-*) for a; do case \"$a\" in /*) ;; *) printf '%s ' \"$a\" >>verify-args;; esac; done; echo >>verify-args;\n\
+*) for a; do case \"$a\" in /*|[A-Za-z]:*) ;; *) printf '%s ' \"$a\" >>verify-args;; esac; done; echo >>verify-args;\n\
   cat >/dev/null; cat status 2>/dev/null; cat human >&2 2>/dev/null; exit $(cat code 2>/dev/null || echo 0);;\n\
 esac\n";
 
@@ -349,7 +349,7 @@ fn x509_signatures() {
 /// reports an untrusted good signature. Arguments are recorded in
 /// `ssh-args` (temporary file names as `FILE`).
 const SSH_STUB: &str = "#!/bin/sh\n\
-for a; do case \"$a\" in /*) printf 'FILE ' >>ssh-args;; *) printf '%s ' \"$a\" >>ssh-args;; esac; done; echo >>ssh-args\n\
+for a; do case \"$a\" in /*|[A-Za-z]:*) printf 'FILE ' >>ssh-args;; *) printf '%s ' \"$a\" >>ssh-args;; esac; done; echo >>ssh-args\n\
 case \"$2\" in\n\
 sign) for f; do :; done; cat \"$f\" >ssh-payload;\n\
   printf -- '-----BEGIN SSH SIGNATURE-----\\nc3No\\n-----END SSH SIGNATURE-----\\n' >\"$f.sig\";;\n\

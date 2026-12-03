@@ -879,10 +879,11 @@ fn gc_pid_lock() {
     if fx.is_skipped() {
         return;
     }
-    // A live process on this host holds the lock.
+    // A live process on this host holds the lock (on Windows its own pid,
+    // not the MSYS one of the shell).
     let err = sh_err(
         &fx,
-        "echo \"$$ $(hostname)\" >.git/gc.pid; \"$RGIT\" gc -q || echo rc=$? >&2",
+        "echo \"${WINPID:-$$} $(hostname)\" >.git/gc.pid; \"$RGIT\" gc -q || echo rc=$? >&2",
     );
     assert!(
         err.starts_with("fatal: gc is already running on machine"),
