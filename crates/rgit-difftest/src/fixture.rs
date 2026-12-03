@@ -233,8 +233,13 @@ impl Fixture {
     }
 
     /// Writes a file (relative to the work directory), creating parent directories.
+    ///
+    /// On Windows a name NTFS cannot hold (`"`, `<`, `>`, `|`, `*`, `?`, `:`,
+    /// control characters, a trailing dot or space, a device name) is
+    /// skipped, like git's tests do without their `FUNNYNAMES` prerequisite:
+    /// both sides then work on the same repository without that file.
     pub fn write(self, rel: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> Self {
-        if self.inner.is_some() {
+        if self.inner.is_some() && !crate::funny_name(rel.as_ref()) {
             let path = self.path(rel);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).expect("create parent directories");
@@ -248,7 +253,7 @@ impl Fixture {
     /// parent directories. Safe to execute right away even while other test
     /// threads spawn processes (see [`crate::write_executable`]).
     pub fn write_executable(self, rel: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> Self {
-        if self.inner.is_some() {
+        if self.inner.is_some() && !crate::funny_name(rel.as_ref()) {
             let path = self.path(rel);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).expect("create parent directories");
@@ -264,7 +269,7 @@ impl Fixture {
     /// (Developer Mode or an elevated process); the link is a directory
     /// link when `target` names an existing directory, else a file link.
     pub fn symlink(self, target: impl AsRef<Path>, rel: impl AsRef<Path>) -> Self {
-        if self.inner.is_some() {
+        if self.inner.is_some() && !crate::funny_name(rel.as_ref()) {
             let path = self.path(rel);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).expect("create parent directories");
@@ -849,7 +854,19 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
                 let meta = fs::symlink_metadata(&src)?;
                 set_symlink_mtime(&dst, meta.mtime(), meta.mtime_nsec())?;
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            {
+                // `fs::copy` would follow the link (and fail for a dangling
+                // one or a directory): recreate it; the kind of link depends
+                // on what it points to.
+                // (The target may not be copied yet: look at the source.)
+                if src.is_dir() {
+                    std::os::windows::fs::symlink_dir(&target, &dst)?;
+                } else {
+                    std::os::windows::fs::symlink_file(&target, &dst)?;
+                }
+            }
+            #[cfg(not(any(unix, windows)))]
             {
                 let _ = target;
                 fs::copy(&src, &dst)?;
@@ -865,10 +882,24 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
             copy_executable(&src, &dst)?;
         } else {
             fs::copy(&src, &dst)?;
-            let mtime = fs::metadata(&src)?.modified()?;
+            let meta = fs::metadata(&src)?;
+            let mtime = meta.modified()?;
             // Read-only files (loose objects) cannot be opened for writing; the
             // time stamp of those does not matter to git.
             if let Ok(f) = fs::File::options().write(true).open(&dst) {
+                #[cfg(windows)]
+                {
+                    // The index records the creation time as ctime; a copy
+                    // made a second later looks changed to the side that is
+                    // copied later (git compares whole seconds).
+                    use std::os::windows::fs::FileTimesExt as _;
+                    let mut times = fs::FileTimes::new().set_modified(mtime);
+                    if let Ok(created) = meta.created() {
+                        times = times.set_created(created);
+                    }
+                    f.set_times(times)?;
+                }
+                #[cfg(not(windows))]
                 f.set_modified(mtime)?;
             }
         }

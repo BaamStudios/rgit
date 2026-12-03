@@ -100,6 +100,26 @@ pub use fixture::{Comparison, Fixture, Mismatch, Outcome, RunResult};
 pub use normalize::Normalizer;
 pub use state::{Check, DEFAULT_GIT_FILES};
 
+/// Whether `rel` names a file the file system cannot hold: on Windows a
+/// component with one of `"*:<>?|`, a control character, a trailing dot or
+/// space, or a device name (git's tests call the prerequisite `FUNNYNAMES`).
+/// Always false elsewhere.
+#[must_use]
+pub fn funny_name(rel: &std::path::Path) -> bool {
+    if cfg!(not(windows)) {
+        return false;
+    }
+    rel.to_string_lossy().split(['/', '\\']).any(|c| {
+        let stem = c.split('.').next().unwrap_or("").to_ascii_uppercase();
+        c.chars().any(|ch| ch < ' ' || "\"*:<>?|".contains(ch))
+            || c.ends_with(['.', ' ']) && !matches!(c, "." | "..")
+            || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.ends_with(|d: char| d.is_ascii_digit()))
+    })
+}
+
 /// Asserts that `rgit` equals `git`, panicking with a unified diff otherwise.
 ///
 /// # Panics
