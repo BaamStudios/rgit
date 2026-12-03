@@ -1546,14 +1546,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             _ => {}
         }
     }
-    let fixup_target = fixup_lookup?;
-    let squash_target = squash_lookup?;
-
     // git writes the index (refreshed) and the trees before it looks
-    // for changes and asks for the message.
+    // for changes and asks for the message; a --fixup or --squash target that
+    // does not exist fails only after that.
     if !deferred && !args.all && !args.only {
         write_index(&repo, &mut index, index_mtime)?;
     }
+    let fixup_target = fixup_lookup?;
+    let squash_target = squash_lookup?;
 
     let renames_key = if repo.config.get("status.renames").is_some() {
         "status.renames"
