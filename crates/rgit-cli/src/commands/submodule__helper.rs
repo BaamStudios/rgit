@@ -5,6 +5,7 @@
 //! (`extensions.submodulePathConfig`) are provided; the subcommands of
 //! `git submodule` itself are built in.
 
+use rgit_fs::path::JoinGit as _;
 use crate::argv::CommandArgs as _;
 use crate::commands::submodule::common::{self, Super};
 use crate::messages::submodule_cmd as msg;
@@ -37,7 +38,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     drop(parser);
     let sup = Super::open(ctx, None)?;
     let path = common::prefixed_path(&sup, &rest[0])?;
-    let dir = sup.work_tree.join(&path);
+    let dir = sup.work_tree.join_git(&path);
     let git_dir = common::sub_git_dir(&dir)
         .filter(|_| common::is_populated(&dir) && !path.is_empty())
         .ok_or_else(|| Die::Fatal(msg::path_not_submodule(&rest[0])))?;
@@ -145,7 +146,7 @@ fn set_tracking(
         .and_then(|e| e.value.as_ref().map(|v| v.to_string()))
         .unwrap_or_else(|| "true".to_owned());
     let auto_on = rgit_config::value::parse_bool(Some(auto.as_bytes())).unwrap_or(true);
-    let config = repo.setup.common_dir.join("config");
+    let config = repo.setup.common_dir.join_git("config");
     let set = |key: &str, value: &str| common::set_in_file(&config, key, Some(value));
     match track {
         Track::Never => Ok(()),
@@ -231,7 +232,7 @@ fn gitdir(ctx: &mut Context, args: &[String]) -> CmdResult {
 /// `extensions.submodulePathConfig`.
 fn migrate_gitdir_configs(ctx: &mut Context) -> CmdResult {
     let sup = Super::open(ctx, None)?;
-    let modules = sup.git_dir.join("modules");
+    let modules = sup.git_dir.join_git("modules");
     let mut names: Vec<String> = std::fs::read_dir(&modules)
         .map(|rd| {
             rd.filter_map(Result::ok)

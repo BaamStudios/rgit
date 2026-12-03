@@ -9,6 +9,7 @@
 //! environment of the superproject removed).
 
 use crate::argv::CommandArgs as _;
+use rgit_fs::path::JoinGit as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -49,7 +50,7 @@ pub fn load_gitmodules(repo: &Repo, index: Option<&Index>) -> Result<Gitmodules,
         .setup
         .work_tree
         .as_ref()
-        .map(|w| w.join(rgit_submodule::GITMODULES));
+        .map(|w| w.join_git(rgit_submodule::GITMODULES));
     let (data, origin) = if let Some(data) = file
         .as_ref()
         .filter(|f| f.symlink_metadata().is_ok_and(|m| m.is_file()))
@@ -269,19 +270,19 @@ pub fn worktree_state(
         return st;
     }
     // A `.git` file that leads nowhere is fatal (as git).
-    if std::fs::metadata(dir.join(".git")).is_ok_and(|m| m.is_file())
-        && rgit_submodule::gitdir::git_dir_of(dir).is_some_and(|g| !g.join("HEAD").exists())
+    if std::fs::metadata(dir.join_git(".git")).is_ok_and(|m| m.is_file())
+        && rgit_submodule::gitdir::git_dir_of(dir).is_some_and(|g| !g.join_git("HEAD").exists())
     {
-        let dot_git = dir.join(".git");
+        let dot_git = dir.join_git(".git");
         let cwd = rgit_fs::path::current_dir().unwrap_or_default();
         let shown = dot_git.strip_prefix(&cwd).unwrap_or(&dot_git);
         crate::convert::die_now(&msg::gitfile_not_repo(&shown.display().to_string()));
     }
     // An embedded `.git` directory that is broken is fatal too.
-    if std::fs::symlink_metadata(dir.join(".git")).is_ok_and(|m| m.is_dir())
-        && !is_git_dir(&dir.join(".git"))
+    if std::fs::symlink_metadata(dir.join_git(".git")).is_ok_and(|m| m.is_dir())
+        && !is_git_dir(&dir.join_git(".git"))
     {
-        let dot_git = dir.join(".git");
+        let dot_git = dir.join_git(".git");
         let cwd = rgit_fs::path::current_dir().unwrap_or_default();
         let shown = dot_git.strip_prefix(&cwd).unwrap_or(&dot_git);
         crate::convert::die_now(&msg::not_a_git_repository(&shown.display().to_string()));
@@ -303,7 +304,9 @@ pub fn worktree_state(
 
 /// Whether `dir` looks like a git directory (`HEAD`, `objects/`, `refs/`).
 pub fn is_git_dir(dir: &Path) -> bool {
-    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
+    dir.join_git("HEAD").is_file()
+        && dir.join_git("objects").is_dir()
+        && dir.join_git("refs").is_dir()
 }
 
 /// Run `status --porcelain=2` in the submodule and classify its lines.
@@ -379,7 +382,7 @@ pub fn module_dir(repo: &Repo, name: &[u8]) -> std::path::PathBuf {
         let key = [b"submodule.", name, b".gitdir"].concat();
         if let Some(v) = repo.config.get(&key).and_then(|e| e.value.clone()) {
             let top = match &repo.setup.work_tree {
-                Some(wt) => repo.setup.cwd.join(wt),
+                Some(wt) => repo.setup.cwd.join_git(wt),
                 None => git_dir.parent().unwrap_or(&git_dir).to_path_buf(),
             };
             return rgit_submodule::gitdir::resolve_configured(&top, &v);
@@ -395,7 +398,7 @@ pub fn sub_git_dir(repo: &Repo, path: &[u8]) -> Option<std::path::PathBuf> {
     if let Some(wt) = &repo.setup.work_tree {
         let dir = crate::diff::collect::os_path(wt, path);
         if let Some(g) = rgit_submodule::gitdir::git_dir_of(&dir) {
-            if g.join("HEAD").exists() {
+            if g.join_git("HEAD").exists() {
                 return Some(g);
             }
         }
@@ -405,7 +408,7 @@ pub fn sub_git_dir(repo: &Repo, path: &[u8]) -> Option<std::path::PathBuf> {
         .by_path(path)
         .map_or_else(|| path.to_vec(), |s| s.name.to_vec());
     let dir = module_dir(repo, &name);
-    dir.join("HEAD").exists().then_some(dir)
+    dir.join_git("HEAD").exists().then_some(dir)
 }
 
 /// Run this binary on the repository `git_dir` and return its standard
@@ -686,7 +689,7 @@ pub fn moved(repo: &Repo, index: &mut Index, src: &[u8], dst: &[u8]) -> Result<(
     let root = rgit_repo::path::normalize(&root);
     let old_dir = crate::diff::collect::os_path(&root, src);
     let new_dir = crate::diff::collect::os_path(&root, dst);
-    let dot_git = new_dir.join(".git");
+    let dot_git = new_dir.join_git(".git");
     if std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_file()) {
         if let Ok(data) = std::fs::read(&dot_git) {
             if let Some(rest) = data.strip_prefix(b"gitdir:") {
@@ -695,11 +698,11 @@ pub fn moved(repo: &Repo, index: &mut Index, src: &[u8], dst: &[u8]) -> Result<(
                 let git_dir = rgit_repo::path::normalize(&if rgit_fs::path::is_absolute(target) {
                     target.to_path_buf()
                 } else {
-                    old_dir.join(target)
+                    old_dir.join_git(target)
                 });
                 let rel = relative_path(&new_dir, &git_dir);
                 let _ = std::fs::write(&dot_git, format!("gitdir: {}\n", rel.display()));
-                let config = git_dir.join("config");
+                let config = git_dir.join_git("config");
                 if config.exists() {
                     let wt = relative_path(&git_dir, &new_dir);
                     let value = wt.to_string_lossy().into_owned();
@@ -716,7 +719,7 @@ pub fn moved(repo: &Repo, index: &mut Index, src: &[u8], dst: &[u8]) -> Result<(
         }
     }
     // `.gitmodules`
-    let file = root.join(rgit_submodule::GITMODULES);
+    let file = root.join_git(rgit_submodule::GITMODULES);
     let Ok(data) = std::fs::read(&file) else {
         return Ok(());
     };
@@ -750,7 +753,7 @@ pub fn stage_gitmodules(repo: &Repo, index: &mut Index) -> Result<(), Die> {
     let Some(root) = repo.setup.work_tree.as_ref() else {
         return Ok(());
     };
-    let file = root.join(rgit_submodule::GITMODULES);
+    let file = root.join_git(rgit_submodule::GITMODULES);
     let data = std::fs::read(&file).map_err(|e| Die::Fatal(e.to_string()))?;
     let id = repo
         .odb()
@@ -797,7 +800,7 @@ pub fn absorb_git_dir(
 /// submodule at `dir` (git directory `git_dir`, shown as `shown`) into
 /// `<git_dir>/modules/<name>`, recursively.
 fn absorb_nested(dir: &Path, git_dir: &Path, shown: &[u8]) -> Result<(), Die> {
-    let file = dir.join(rgit_submodule::GITMODULES);
+    let file = dir.join_git(rgit_submodule::GITMODULES);
     let Ok(data) = std::fs::read(&file) else {
         return Ok(());
     };
@@ -827,7 +830,7 @@ fn absorb_nested(dir: &Path, git_dir: &Path, shown: &[u8]) -> Result<(), Die> {
 fn move_git_dir(dir: &Path, target: &Path, shown: Option<&[u8]>) -> Result<(), Die> {
     use rgit_config::write::set_in_file;
     use rgit_config::{SetRequest, ValuePattern};
-    let dot_git = dir.join(".git");
+    let dot_git = dir.join_git(".git");
     if !std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_dir()) {
         return Ok(());
     }
@@ -867,7 +870,7 @@ fn move_git_dir(dir: &Path, target: &Path, shown: Option<&[u8]>) -> Result<(), D
         all: false,
         comment: None,
     };
-    set_in_file(&target.join("config"), &Default::default(), &req)
+    set_in_file(&target.join_git("config"), &Default::default(), &req)
         .map_err(|e| Die::Fatal(e.to_string()))
 }
 
@@ -877,7 +880,7 @@ pub fn remove_section(repo: &Repo, name: &[u8]) -> Result<bool, Die> {
     let Some(root) = repo.setup.work_tree.as_ref() else {
         return Ok(false);
     };
-    let file = root.join(rgit_submodule::GITMODULES);
+    let file = root.join_git(rgit_submodule::GITMODULES);
     if !file.exists() {
         return Ok(false);
     }
@@ -955,7 +958,7 @@ fn run_diff_trees(
 }
 
 fn empty_tree(git_dir: &Path) -> String {
-    let kind = if std::fs::read_to_string(git_dir.join("config"))
+    let kind = if std::fs::read_to_string(git_dir.join_git("config"))
         .is_ok_and(|c| c.to_ascii_lowercase().contains("objectformat = sha256"))
     {
         rgit_hash::HashKind::Sha256

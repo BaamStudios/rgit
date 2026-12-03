@@ -5,6 +5,7 @@
 //! processes that run inside a submodule (gitsubmodules.adoc,
 //! gitmodules.adoc, config/submodule.adoc).
 
+use rgit_fs::path::JoinGit as _;
 use crate::argv::CommandArgs as _;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -149,9 +150,9 @@ impl Super {
         let repo = Repo::open(ctx, Mode::Required)?;
         let work_tree = repo.work_tree()?;
         let cwd = repo.setup.cwd.clone();
-        let git_dir = absolute(&cwd.join(&repo.setup.git_dir));
-        let common_dir = absolute(&cwd.join(&repo.setup.common_dir));
-        let work_tree = absolute(&cwd.join(work_tree));
+        let git_dir = absolute(&cwd.join_git(&repo.setup.git_dir));
+        let common_dir = absolute(&cwd.join_git(&repo.setup.common_dir));
+        let work_tree = absolute(&cwd.join_git(work_tree));
         let prefix = String::from_utf8_lossy(&repo.prefix()).into_owned();
         Ok(Super {
             ctx: ctx.clone(),
@@ -176,7 +177,7 @@ impl Super {
 
     /// `.gitmodules` from the work tree, else the index, else `HEAD`.
     pub fn gitmodules(&mut self) -> Gitmodules {
-        let file = self.work_tree.join(".gitmodules");
+        let file = self.work_tree.join_git(".gitmodules");
         let data = match std::fs::symlink_metadata(&file) {
             Ok(m) if m.is_file() => std::fs::read(&file).ok(),
             _ => self
@@ -201,7 +202,7 @@ impl Super {
 
     /// The configuration file of the repository.
     pub fn config_path(&self) -> PathBuf {
-        self.common_dir.join("config")
+        self.common_dir.join_git("config")
     }
 
     /// `git config <key> <value>` (`None` unsets all values).
@@ -382,7 +383,7 @@ impl Super {
     /// which must be set then.
     pub fn module_git_dir(&self, name: &str) -> Result<PathBuf, Die> {
         if !self.path_config() {
-            return Ok(self.git_dir.join("modules").join(name));
+            return Ok(self.git_dir.join_git("modules").join_git(name));
         }
         match self.configured_git_dir(name) {
             Some(p) => Ok(p),
@@ -402,7 +403,7 @@ impl Super {
     /// `modules/<dir>` as `submodule.<name>.gitdir` records it: relative
     /// to the top of the work tree when the git directory is inside it.
     pub fn relative_module_dir(&self, dir: &str) -> String {
-        let full = self.git_dir.join("modules").join(dir);
+        let full = self.git_dir.join_git("modules").join_git(dir);
         full.strip_prefix(&self.work_tree)
             .unwrap_or(&full)
             .to_string_lossy()
@@ -434,9 +435,9 @@ impl Super {
                 used.push(absolute(&p));
             }
         }
-        let modules = self.git_dir.join("modules");
+        let modules = self.git_dir.join_git("modules");
         let taken = |dir: &str| {
-            let p = modules.join(dir);
+            let p = modules.join_git(dir);
             crate::submodules::is_git_dir(&p) && used.contains(&absolute(&p))
         };
         let chosen = rgit_submodule::gitdir::candidates(name.as_bytes())
@@ -458,7 +459,7 @@ impl Super {
     /// neither the index nor `HEAD` has one (a sparse checkout may leave
     /// it out of the work tree).
     pub fn writing_gitmodules_ok(&mut self) -> bool {
-        if std::fs::symlink_metadata(self.work_tree.join(".gitmodules")).is_ok() {
+        if std::fs::symlink_metadata(self.work_tree.join_git(".gitmodules")).is_ok() {
             return true;
         }
         self.repo.resolve(":.gitmodules").is_none() && self.repo.resolve("HEAD:.gitmodules").is_none()
@@ -471,7 +472,7 @@ impl Super {
         let Some(entry) = index.get(b".gitmodules", rgit_index::Stage::MERGED) else {
             return Ok(true);
         };
-        let Ok(data) = std::fs::read(self.work_tree.join(".gitmodules")) else {
+        let Ok(data) = std::fs::read(self.work_tree.join_git(".gitmodules")) else {
             return Ok(false);
         };
         let id = rgit_hash::hash_object(self.hash(), "blob", &data).ok();
@@ -480,7 +481,7 @@ impl Super {
 
     /// Set (or unset) a key in `.gitmodules` of the work tree.
     pub fn set_gitmodules(&self, key: &str, value: Option<&str>) -> Result<(), Die> {
-        set_in_file(&self.work_tree.join(".gitmodules"), key, value)
+        set_in_file(&self.work_tree.join_git(".gitmodules"), key, value)
     }
 
     /// A child process of this binary running in the superproject.
@@ -502,7 +503,7 @@ impl Super {
         let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
         let mut cmd = Command::new(exe);
         self.sub_env(&mut cmd);
-        cmd.raw_args(args).current_dir(self.work_tree.join(dir));
+        cmd.raw_args(args).current_dir(self.work_tree.join_git(dir));
         Ok(cmd)
     }
 
@@ -614,7 +615,7 @@ pub fn absolute(p: &Path) -> PathBuf {
             c => out.push(c),
         }
     }
-    out
+    rgit_fs::path::to_slash(out)
 }
 
 /// `target` relative to the directory `base` (both absolute).
@@ -652,12 +653,12 @@ pub fn connect(work_tree: &Path, git_dir: &Path) -> Result<(), Die> {
     let to_git = relative_path(&gd, &wt);
     let to_wt = relative_path(&wt, &gd);
     std::fs::write(
-        work_tree.join(".git"),
+        work_tree.join_git(".git"),
         format!("gitdir: {}\n", to_git.to_string_lossy()),
     )
     .map_err(|e| Die::Fatal(e.to_string()))?;
     set_in_file(
-        &git_dir.join("config"),
+        &git_dir.join_git("config"),
         "core.worktree",
         Some(&to_wt.to_string_lossy()),
     )
@@ -666,7 +667,7 @@ pub fn connect(work_tree: &Path, git_dir: &Path) -> Result<(), Die> {
 /// Move the `.git` directory of the work tree `dir` to `target` and
 /// connect them.
 pub fn relocate_git_dir(dir: &Path, target: &Path) -> Result<(), Die> {
-    move_git_dir(&dir.join(".git"), target)?;
+    move_git_dir(&dir.join_git(".git"), target)?;
     connect(dir, target)
 }
 
@@ -675,12 +676,12 @@ pub fn relocate_git_dir(dir: &Path, target: &Path) -> Result<(), Die> {
 /// connected again.
 pub fn move_git_dir(from: &Path, target: &Path) -> Result<(), Die> {
     let mut nested = Vec::new();
-    nested_git_dirs(&from.join("modules"), &mut nested);
+    nested_git_dirs(&from.join_git("modules"), &mut nested);
     let nested: Vec<(PathBuf, PathBuf)> = nested
         .into_iter()
         .filter_map(|g| {
             let wt = get_string(&sub_config(&g), "core.worktree")?;
-            let wt = absolute(&g.join(wt));
+            let wt = absolute(&g.join_git(wt));
             let rel = g.strip_prefix(from).ok()?.to_path_buf();
             Some((rel, wt))
         })
@@ -690,8 +691,8 @@ pub fn move_git_dir(from: &Path, target: &Path) -> Result<(), Die> {
     }
     std::fs::rename(from, target).map_err(|e| Die::Fatal(e.to_string()))?;
     for (rel, wt) in nested {
-        if wt.join(".git").is_file() {
-            connect(&wt, &target.join(rel))?;
+        if wt.join_git(".git").is_file() {
+            connect(&wt, &target.join_git(rel))?;
         }
     }
     Ok(())
@@ -707,9 +708,9 @@ fn nested_git_dirs(dir: &Path, out: &mut Vec<PathBuf>) {
         if !p.is_dir() {
             continue;
         }
-        if p.join("HEAD").is_file() && p.join("config").is_file() {
+        if p.join_git("HEAD").is_file() && p.join_git("config").is_file() {
             out.push(p.clone());
-            nested_git_dirs(&p.join("modules"), out);
+            nested_git_dirs(&p.join_git("modules"), out);
         } else {
             // Names with slashes are nested directories.
             nested_git_dirs(&p, out);
@@ -749,10 +750,10 @@ pub fn capture(cmd: &mut Command) -> Option<String> {
 /// The configuration of the submodule repository with git directory
 /// `git_dir`.
 pub fn sub_config(git_dir: &Path) -> ConfigSet {
-    std::fs::read(git_dir.join("config"))
+    std::fs::read(git_dir.join_git("config"))
         .ok()
         .and_then(|d| {
-            rgit_config::parse_bytes(&d, Origin::File(git_dir.join("config")), Scope::Local).ok()
+            rgit_config::parse_bytes(&d, Origin::File(git_dir.join_git("config")), Scope::Local).ok()
         })
         .unwrap_or_default()
 }

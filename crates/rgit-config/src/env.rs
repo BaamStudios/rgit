@@ -59,8 +59,30 @@ impl Environment for SystemEnv {
     }
 
     fn runtime_prefix(&self) -> Option<PathBuf> {
-        self.prefix.clone()
+        self.prefix.clone().or_else(exe_prefix)
     }
+}
+
+/// The runtime prefix of an installation that moves as a whole (Git for
+/// Windows): the directory above `bin` or `libexec/git-core`, whichever the
+/// running program is in. Other platforms have a fixed prefix.
+fn exe_prefix() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let name = dir.file_name()?.to_str()?.to_ascii_lowercase();
+    let up = match name.as_str() {
+        "bin" => dir.parent()?,
+        "git-core" => dir.parent()?.parent()?.parent()?,
+        _ => return None,
+    };
+    let mut up = up.to_string_lossy().replace('\\', "/");
+    if let Some(stripped) = up.strip_prefix("//?/") {
+        up = stripped.to_string();
+    }
+    Some(PathBuf::from(up))
 }
 
 /// Look up a user's home directory in `/etc/passwd` content.
