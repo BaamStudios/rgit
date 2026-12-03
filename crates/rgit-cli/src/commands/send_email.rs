@@ -172,7 +172,7 @@ struct State<'a> {
 }
 
 fn rgit_command(ctx: &Context) -> Command {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("git"));
+    let exe = rgit_fs::spawn::self_exe().unwrap_or_else(|_| PathBuf::from("git"));
     let mut c = Command::new(exe);
     c.envs(ctx.child_env());
     c

@@ -294,7 +294,7 @@ pub fn ipc_request(_socket: &Path, _request: &[u8]) -> std::io::Result<Vec<u8>> 
 /// Starts the daemon in the background (as git does when a command finds
 /// none running) and waits until it answers.
 fn start_daemon(repo: &Repo) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return false;
     };
     let mut c = std::process::Command::new(exe);

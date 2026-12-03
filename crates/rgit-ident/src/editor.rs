@@ -223,7 +223,8 @@ pub fn launch_with_term(
     if editor == ":" {
         return Ok(());
     }
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path =
+        rgit_fs::path::to_slash(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
     let mut cmd = shell_command(editor, &[path.as_os_str()]);
     cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
     if let Some(d) = &opts.cwd {

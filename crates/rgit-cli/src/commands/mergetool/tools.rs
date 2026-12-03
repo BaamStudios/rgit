@@ -530,7 +530,7 @@ fn merge_args(config: &ConfigSet, name: &str, prog: &str, f: &Files) -> Vec<Stri
         }
         "meld" => {
             let has_output = config_bool(config, "mergetool.meld.hasoutput").unwrap_or_else(|| {
-                Command::new(prog)
+                rgit_fs::spawn::command(prog)
                     .arg("--help")
                     .output()
                     .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--output"))

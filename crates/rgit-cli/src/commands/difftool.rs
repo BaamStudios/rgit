@@ -127,7 +127,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if no_index.get() == 1 {
         args.insert(0, "--no-index".to_owned());
     }
-    let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let helper = format!(
         "{} difftool--helper",
         crate::context::sq_quote(&exe.to_string_lossy())
@@ -198,7 +198,7 @@ fn is_null_hex(id: &str) -> bool {
 
 impl DirDiff<'_> {
     fn git(&self) -> Command {
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("git"));
+        let exe = rgit_fs::spawn::self_exe().unwrap_or_else(|_| PathBuf::from("git"));
         let mut c = Command::new(exe);
         c.envs(self.ctx.child_env())
             .env_remove("GIT_EXTERNAL_DIFF")
@@ -396,7 +396,7 @@ impl DirDiff<'_> {
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
         if let Some(x) = self.extcmd {
-            return match Command::new(x).raw_args([left, right]).current_dir(root).status() {
+            return match rgit_fs::spawn::command(x).raw_args([left, right]).current_dir(root).status() {
                 Ok(s) => Ok(self.finish(s.code().unwrap_or(128))),
                 Err(e) => {
                     eprintln!("error: {}", msg::cannot_run(x, &rgit_messages::strerror(&e)));

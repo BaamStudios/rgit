@@ -1685,7 +1685,7 @@ fn update_submodules(
     root: &Path,
     filter_submodules: bool,
 ) -> CmdResult {
-    let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let mut args: Vec<String> = ["submodule", "update", "--require-init", "--recursive"]
         .map(String::from)
         .to_vec();

@@ -489,7 +489,7 @@ pub(crate) fn run(program: &str, args: &[&str], input: Option<&[u8]>) -> (bool, 
     // A program that exits without reading its input must not kill us
     // with SIGPIPE (git ignores it while feeding the program too).
     let _sigpipe = IgnoreSigpipe::new();
-    let child = Command::new(program)
+    let child = rgit_fs::spawn::command(program)
         .args(args)
         .stdin(if input.is_some() {
             Stdio::piped()

@@ -827,7 +827,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         None => rgit_fs::path::current_dir().map_err(io_die)?,
     };
     let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);
-    let exe = std::env::current_exe().map_err(io_die)?;
+    let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
     let mut env: Vec<(OsString, OsString)> = ctx
         .child_env()
         .into_iter()

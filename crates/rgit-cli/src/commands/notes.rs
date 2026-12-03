@@ -368,7 +368,7 @@ impl Cmd<'_> {
     /// `git show --stat --no-notes <object>` for the editor template.
     fn show_object(&self, object: &ObjectId) -> Vec<u8> {
         let _ = std::io::stdout().flush();
-        let Ok(exe) = std::env::current_exe() else {
+        let Ok(exe) = rgit_fs::spawn::self_exe() else {
             return Vec::new();
         };
         std::process::Command::new(exe)

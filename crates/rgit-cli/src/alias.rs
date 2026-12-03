@@ -368,7 +368,7 @@ fn self_program(ctx: &Context) -> (std::path::PathBuf, Option<&'static str>) {
         return (git, None);
     }
     let name = ctx.invoked_as_git.then_some("git");
-    (std::env::current_exe().unwrap_or(git), name)
+    (rgit_fs::spawn::self_exe().unwrap_or(git), name)
 }
 
 /// Run `argv` (an alias expanded to a built-in) as a child `git`, like git
@@ -384,8 +384,6 @@ pub fn run_git(ctx: &Context, argv: &[String]) -> crate::CmdResult {
 /// Run the built-in `argv` as a child `git` (traced as `run_command`, of
 /// the trace2 child class `class`) and return its exit code.
 pub fn run_git_child(ctx: &Context, argv: &[String], class: &'static str) -> crate::CmdResult {
-    use std::process::Command;
-
     let mut shown = vec!["git".to_owned()];
     shown.extend(argv.iter().cloned());
     rgit_trace::trace_run_command::<String>(&[], &shown);
@@ -397,7 +395,7 @@ pub fn run_git_child(ctx: &Context, argv: &[String], class: &'static str) -> cra
     if ctx.paginate == Some(true) {
         crate::pager::setup(ctx, "", false)?;
     }
-    let mut command = Command::new(&program);
+    let mut command = rgit_fs::spawn::command(&program);
     command.args(argv);
     #[cfg(unix)]
     if let Some(name) = arg0 {

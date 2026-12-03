@@ -213,7 +213,7 @@ fn work_tree_suffix(
     dirty: Option<&str>,
     broken: Option<&str>,
 ) -> Result<String, Die> {
-    let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let run = |args: &[&str]| -> Option<i32> {
         std::process::Command::new(&exe)
             .raw_args(args)

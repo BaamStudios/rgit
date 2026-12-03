@@ -298,7 +298,7 @@ pub fn git_program(base_env: &[(OsString, OsString)]) -> OsString {
             return git.into_os_string();
         }
     }
-    std::env::current_exe()
+    rgit_fs::spawn::self_exe()
         .map(PathBuf::into_os_string)
         .unwrap_or_else(|_| "git".into())
 }

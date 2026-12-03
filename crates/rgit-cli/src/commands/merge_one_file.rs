@@ -264,7 +264,7 @@ impl Plumbing {
             env.push(("GIT_WORK_TREE".into(), root.clone().into_os_string()));
         }
         Plumbing {
-            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("git")),
+            exe: rgit_fs::spawn::self_exe().unwrap_or_else(|_| PathBuf::from("git")),
             env,
             root,
         }

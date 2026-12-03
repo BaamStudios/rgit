@@ -176,7 +176,7 @@ pub(crate) fn send<R: Read, W: Write>(
                     std::io::ErrorKind::NotFound,
                 )))
             })?;
-            let mut c = Command::new(program);
+            let mut c = rgit_fs::spawn::command(program);
             c.args(rest);
             c
         }

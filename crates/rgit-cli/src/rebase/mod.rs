@@ -522,7 +522,7 @@ fn write_orig_head(ctx: &Context, repo: &Repo, id: ObjectId) -> Result<(), Die> 
 /// Runs `rgit <args>`; (exit code, stdout).
 fn run_child(ctx: &Context, args: &[&str], capture: bool) -> Result<(i32, Vec<u8>), Die> {
     let _ = std::io::stdout().flush();
-    let exe = std::env::current_exe().map_err(io_die)?;
+    let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
     let mut cmd = std::process::Command::new(exe);
     cmd.raw_args(args).envs(ctx.child_env());
     if capture {
@@ -2164,7 +2164,7 @@ impl<'c> Rebase<'c> {
         id: &ObjectId,
         head_tree: ObjectId,
     ) -> Result<Option<Option<rgit_merge::MergeResult>>, Fail> {
-        let mut cmd = std::process::Command::new(format!("git-merge-{name}"));
+        let mut cmd = rgit_fs::spawn::command(format!("git-merge-{name}"));
         for x in &self.state.xopts {
             cmd.raw_arg(format!("--{x}"));
         }
@@ -2741,7 +2741,7 @@ impl<'c> Rebase<'c> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_./+,:@".contains(&b));
         let mut command = if plain {
-            std::process::Command::new(cmd)
+            rgit_fs::spawn::command(cmd)
         } else {
             let mut c = std::process::Command::new(rgit_fs::spawn::shell_path());
             c.raw_arg("-c").raw_arg(cmd);
@@ -3141,7 +3141,7 @@ impl<'c> Rebase<'c> {
         }
         drop(repo);
         let _ = std::io::stdout().flush();
-        let exe = std::env::current_exe().map_err(io_die)?;
+        let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
         let status = std::process::Command::new(exe)
             .raw_args(&args)
             .envs(self.ctx.child_env())
@@ -3341,7 +3341,7 @@ impl<'c> Rebase<'c> {
         to_stderr: bool,
     ) -> Result<i32, Die> {
         let _ = std::io::stdout().flush();
-        let exe = std::env::current_exe().map_err(io_die)?;
+        let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
         let sign = match &self.state.gpg_sign {
             Some(sign) => sign.to_opt(),
             None => "--no-gpg-sign".to_owned(),

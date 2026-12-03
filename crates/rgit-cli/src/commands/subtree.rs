@@ -850,7 +850,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         Some(p) if !p.is_empty() => p.trim_end_matches('/').to_string(),
         _ => return Err(die(msg::NO_PREFIX)),
     };
-    let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let st = Subtree {
         opts,
         dir,

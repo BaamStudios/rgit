@@ -178,7 +178,7 @@ fn imap_die(e: imap::Error) -> Die {
 
 /// `git credential <action>`; the answer's fields.
 fn credential(ctx: &Context, action: &str, input: &str) -> Result<Vec<(String, String)>, i32> {
-    let exe = std::env::current_exe().map_err(|_| 128)?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|_| 128)?;
     let mut child = Command::new(exe)
         .envs(ctx.child_env())
         .raw_args(["credential", action])

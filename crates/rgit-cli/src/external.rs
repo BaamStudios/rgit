@@ -7,7 +7,6 @@
 
 use crate::argv::CommandArgs as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::{CmdResult, Context, Die};
 
@@ -34,7 +33,7 @@ pub fn is_self(p: &Path) -> bool {
     let Ok(target) = rgit_fs::path::canonicalize(p) else {
         return false;
     };
-    std::env::current_exe()
+    rgit_fs::spawn::self_exe()
         .and_then(rgit_fs::path::canonicalize)
         .is_ok_and(|me| me == target)
 }
@@ -71,7 +70,7 @@ pub fn run(ctx: &Context, argv: &[String]) -> Option<CmdResult> {
 /// program again, with that `argv[0]`), as git runs its separate
 /// programs.
 pub fn run_self(ctx: &Context, argv: &[String]) -> Option<CmdResult> {
-    run_program(ctx, argv, std::env::current_exe().ok())
+    run_program(ctx, argv, rgit_fs::spawn::self_exe().ok())
 }
 
 fn run_program(ctx: &Context, argv: &[String], prog: Option<PathBuf>) -> Option<CmdResult> {
@@ -94,7 +93,7 @@ fn run_program(ctx: &Context, argv: &[String], prog: Option<PathBuf>) -> Option<
     let mut shown: Vec<std::ffi::OsString> = vec![prog.clone().into_os_string()];
     shown.extend(argv[1..].iter().map(Into::into));
     rgit_trace::trace_start_command(&shown);
-    let mut cmd = Command::new(&prog);
+    let mut cmd = rgit_fs::spawn::command(&prog);
     cmd.raw_args(&argv[1..]);
     // The child sees `argv[0]` as `git-<name>`, like an execvp of it.
     #[cfg(unix)]

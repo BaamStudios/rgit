@@ -55,6 +55,33 @@ pub fn command_in(program: impl AsRef<OsStr>, dir: Option<&std::path::Path>) -> 
     }
 }
 
+/// The path of the running program for starting `git` again.
+///
+/// Unix: `std::env::current_exe`. Windows has no `argv[0]` trick, and a
+/// program started as `git-upload-pack.exe` or `scalar.exe` (a link to the
+/// same binary) acts on its own name: it would start itself as the wrong
+/// command. There the `git.exe` or `rgit.exe` beside it is returned.
+pub fn self_exe() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(windows)]
+    {
+        let stem = exe.file_stem().map(|s| s.to_ascii_lowercase());
+        if !matches!(
+            stem.as_deref().and_then(|s| s.to_str()),
+            Some("git" | "rgit")
+        ) && let Some(dir) = exe.parent()
+        {
+            for name in ["git.exe", "rgit.exe"] {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Ok(p);
+                }
+            }
+        }
+    }
+    Ok(exe)
+}
+
 /// A command that runs `sh -c script` with the given `$0`; add the
 /// positional parameters with [`Command::arg`].
 pub fn shell_command(script: impl AsRef<OsStr>, arg0: impl AsRef<OsStr>) -> Command {

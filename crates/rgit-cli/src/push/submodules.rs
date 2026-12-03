@@ -301,7 +301,7 @@ fn has_remote(git_dir: &Path) -> bool {
 
 /// Runs this binary on the repository `git_dir`; its output on success.
 fn run_in(git_dir: &Path, args: &[&str]) -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = rgit_fs::spawn::self_exe().ok()?;
     let mut cmd = Command::new(exe);
     crate::submodules::prepare_env(&mut cmd);
     cmd.env_remove("GIT_PREFIX");
@@ -325,7 +325,7 @@ fn push_check(u: &Unpushed, remote: &str, req: &Request<'_>) -> Result<(), Die> 
         Die::Fatal(msg::process_failed(&u.path))
     };
     let git = |args: &[&str]| {
-        let exe = std::env::current_exe().ok()?;
+        let exe = rgit_fs::spawn::self_exe().ok()?;
         let mut cmd = Command::new(exe);
         crate::submodules::prepare_env(&mut cmd);
         cmd.env_remove("GIT_PREFIX");
@@ -367,7 +367,7 @@ fn push_check(u: &Unpushed, remote: &str, req: &Request<'_>) -> Result<(), Die> 
 /// `push --recurse-submodules=only-is-on-demand [<remote> <refspec>...]`
 /// in the submodule.
 fn push_one(u: &Unpushed, req: &Request<'_>) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return false;
     };
     let mut cmd = Command::new(exe);

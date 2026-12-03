@@ -310,7 +310,7 @@ impl Connection<'_> {
         let unknown = Host::default();
         let host = host.unwrap_or(&unknown);
         let (canonical, ip) = lookup(&host.name);
-        let mut command = Command::new(hook);
+        let mut command = rgit_fs::spawn::command(hook);
         command
             .raw_args([service.name(), path, &host.name, &canonical, &ip, &host.port])
             .stdin(Stdio::null())
@@ -354,7 +354,7 @@ impl Connection<'_> {
     /// to the log.
     fn service(&self, service: Service, request: &Request) -> CmdResult {
         let log = self.log;
-        let exe = std::env::current_exe().map_err(|e| log.fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| log.fatal(e.to_string()))?;
         let mut command = Command::new(exe);
         command.raw_arg(service.name());
         if service == Service::UploadPack {

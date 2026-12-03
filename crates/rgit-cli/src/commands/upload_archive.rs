@@ -23,7 +23,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return r;
     }
 
-    let exe = std::env::current_exe().map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
     let mut child = Command::new(exe)
         .raw_arg("upload-archive--writer")
         .raw_args(&argv[1..])

@@ -60,7 +60,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     drop(parser);
-    let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let mut env = ctx.child_env();
     env.retain(|(k, _)| !LOCAL_ENV.iter().any(|l| k == l));
     let mut result = 0;

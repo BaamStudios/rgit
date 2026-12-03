@@ -368,7 +368,7 @@ impl<'c> Bisect<'c> {
 
     /// Run rgit as a child (`args`), standard output as given.
     pub fn child(&self, args: &[&str]) -> std::process::Command {
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("git"));
+        let exe = rgit_fs::spawn::self_exe().unwrap_or_else(|_| PathBuf::from("git"));
         let mut c = std::process::Command::new(exe);
         c.raw_args(args)
             .envs(self.ctx.child_env())

@@ -62,7 +62,7 @@ fn run_auto_with(ctx: &Context, quiet: bool, refetch: bool) {
         }
     }
     drop(repo);
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return;
     };
     let args = [

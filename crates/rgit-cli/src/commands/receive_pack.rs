@@ -236,7 +236,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         config,
         hooks,
         git_dir: abs_git_dir,
-        exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rgit")),
+        exe: rgit_fs::spawn::self_exe().unwrap_or_else(|_| PathBuf::from("rgit")),
         quarantine: None,
         keep_file: None,
         objects: None,

@@ -412,7 +412,7 @@ struct Children {
 
 impl Children {
     fn new(ctx: &Context, setup: &Setup) -> Result<Children, Die> {
-        let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
         let mut env = ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR");
         env.push(("GIT_DIR".into(), setup.absolute_git_dir().into_os_string()));
