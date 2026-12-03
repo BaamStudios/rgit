@@ -416,6 +416,8 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) 
             // NTFS also separates directories with backslashes.
             let file = c.rsplit(|&b| b == b'\\').next().unwrap_or(c);
             let gitmodules = c.eq_ignore_ascii_case(b".gitmodules")
+                // `\` separates directories on Windows whatever core.protectNTFS says.
+                || (cfg!(windows) && file.eq_ignore_ascii_case(b".gitmodules"))
                 || (ntfs
                     && (file.eq_ignore_ascii_case(b".gitmodules") || ntfs_dot_gitmodules(file)))
                 || (hfs && hfs_equivalent(c, b".gitmodules"));
