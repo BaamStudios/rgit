@@ -329,7 +329,7 @@ impl LockFile {
             if let Some(reg) = self.lock_reg.take() {
                 registry::unregister(reg);
             }
-            std::fs::rename(&self.lock_path, dest.as_ref())
+            crate::rename(&self.lock_path, dest.as_ref())
         });
         if result.is_err() {
             let _ = std::fs::remove_file(&self.lock_path);

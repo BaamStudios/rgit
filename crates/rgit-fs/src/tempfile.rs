@@ -91,7 +91,7 @@ impl TempFile {
     /// exists. On failure the temp file is deleted.
     pub fn persist(mut self, dest: impl AsRef<Path>) -> io::Result<()> {
         self.file = None;
-        let result = std::fs::rename(&self.path, dest.as_ref());
+        let result = crate::rename(&self.path, dest.as_ref());
         if result.is_ok() {
             if let Some(reg) = self.reg.take() {
                 registry::unregister(reg);

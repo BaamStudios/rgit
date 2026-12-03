@@ -951,7 +951,7 @@ fn write_file(
     tmp.1.sync_all().ok();
     drop(tmp.1);
     set_mode(&tmp.0, mode);
-    if let Err(e) = std::fs::rename(&tmp.0, dest) {
+    if let Err(e) = rgit_fs::rename(&tmp.0, dest) {
         let _ = std::fs::remove_file(&tmp.0);
         return Err(e);
     }
