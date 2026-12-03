@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! `git submodule init` and `git submodule update`.
 
+use rgit_fs::path::JoinGit as _;
 use std::path::Path;
 
 use crate::messages::submodule_cmd as msg;
@@ -297,7 +298,7 @@ fn update(sup: &mut Super, args: &[String], opts: &Opts) -> CmdResult {
             strategy,
             just_cloned: false,
         };
-        if !common::is_populated(&sup.work_tree.join(&m.path)) {
+        if !common::is_populated(&sup.work_tree.join_git(&m.path)) {
             // Without any URL there is nothing to retry.
             if get_string(&sup.repo.config, &format!("submodule.{}.url", t.name)).is_none()
                 && gm.get(&t.name, "url").is_none()
@@ -327,7 +328,7 @@ fn update(sup: &mut Super, args: &[String], opts: &Opts) -> CmdResult {
     for t in &todo {
         // A failing submodule does not stop the others.
         let mut result = update_one(sup, &gm, t, opts);
-        let populated = common::is_populated(&sup.work_tree.join(&t.module.path));
+        let populated = common::is_populated(&sup.work_tree.join_git(&t.module.path));
         if result.is_ok() && opts.recursive && populated {
             result = recurse(sup, &t.module, &t.display, opts);
         }
@@ -411,7 +412,7 @@ fn check_no_symlink(sup: &Super, path: &str) -> Result<(), Die> {
     let parts: Vec<&str> = path.split('/').collect();
     for i in 1..=parts.len() {
         let p = parts[..i].join("/");
-        if std::fs::symlink_metadata(sup.work_tree.join(&p)).is_ok_and(|m| m.file_type().is_symlink()) {
+        if std::fs::symlink_metadata(sup.work_tree.join_git(&p)).is_ok_and(|m| m.file_type().is_symlink()) {
             let text = if i == parts.len() {
                 msg::path_is_symlink(path)
             } else {
@@ -443,7 +444,7 @@ fn strs(v: &[String]) -> Vec<&str> {
 fn update_one(sup: &mut Super, gm: &Gitmodules, t: &Todo, opts: &Opts) -> Result<(), Die> {
     let (m, name, display, strategy) = (&t.module, t.name.as_str(), t.display.as_str(), &t.strategy);
     let just_cloned = t.just_cloned;
-    let dir = sup.work_tree.join(&m.path);
+    let dir = sup.work_tree.join_git(&m.path);
     let mut target = m.oid;
     let git_dir = common::sub_git_dir(&dir).ok_or_else(|| Die::Fatal(msg::path_not_submodule(display)))?;
     if opts.remote {
@@ -675,15 +676,15 @@ fn superproject_alternates(sup: &Super, name: &str) -> Result<(Vec<String>, Opti
             "submodule.alternateErrorStrategy",
         )));
     }
-    let objects = sup.common_dir.join("objects");
-    let list = std::fs::read_to_string(objects.join("info/alternates")).unwrap_or_default();
+    let objects = sup.common_dir.join_git("objects");
+    let list = std::fs::read_to_string(objects.join_git("info/alternates")).unwrap_or_default();
     let mut out = Vec::new();
     for line in list.lines() {
         let line = line.trim_end();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let alt = objects.join(line);
+        let alt = objects.join_git(line);
         let alt = alt.to_string_lossy();
         let base = alt.strip_suffix("objects").unwrap_or(&alt);
         let base = if base.ends_with('/') {
@@ -743,7 +744,7 @@ fn check_not_nested(modules: &Path, git_dir: &Path) -> Result<(), Die> {
         if !p.starts_with(modules) || p == modules {
             break;
         }
-        if p.join("HEAD").is_file() && p.join("objects").is_dir() {
+        if p.join_git("HEAD").is_file() && p.join_git("objects").is_dir() {
             let (inner, outer) = (abs(git_dir), abs(p));
             eprintln!(
                 "error: {}",
@@ -762,13 +763,13 @@ fn check_not_nested(modules: &Path, git_dir: &Path) -> Result<(), Die> {
 /// Clone a submodule into its path, its git directory below
 /// `modules/<name>`; an existing git directory there is reused.
 pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
-    let dir = sup.work_tree.join(a.path);
+    let dir = sup.work_tree.join_git(a.path);
     let git_dir = sup.module_git_dir(a.name)?;
-    if git_dir.join("HEAD").exists() {
+    if git_dir.join_git("HEAD").exists() {
         std::fs::create_dir_all(&dir).map_err(|e| Die::Fatal(e.to_string()))?;
         return common::connect(&dir, &git_dir);
     }
-    check_not_nested(&sup.git_dir.join("modules"), &git_dir)?;
+    check_not_nested(&sup.git_dir.join_git("modules"), &git_dir)?;
     let dir_s = dir.to_string_lossy().into_owned();
     if a.require_init
         && std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some())
@@ -830,7 +831,7 @@ pub fn clone_into(sup: &Super, a: CloneArgs<'_>) -> Result<(), Die> {
     common::connect(&dir, &git_dir)?;
     // The submodule passes the settings on to its own submodules.
     if let Some(strategy) = strategy {
-        let file = git_dir.join("config");
+        let file = git_dir.join_git("config");
         let file = file.to_string_lossy();
         for (key, value) in [
             ("submodule.alternateLocation", "superproject"),
