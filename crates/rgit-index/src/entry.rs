@@ -369,7 +369,8 @@ pub fn verify_path_mode(path: &[u8], mode: Mode) -> bool {
 /// - NTFS: `.git` followed only by spaces and dots, `.git` followed by an
 ///   alternate data stream (`.git::$INDEX_ALLOCATION`), the 8.3 short name
 ///   `git~1`, and any of these behind a backslash (NTFS separates
-///   directories with backslashes too).
+///   directories with backslashes too). On Windows every backslash is
+///   refused: it is a separator there, never part of a name.
 /// - HFS+: `.git` with code points HFS+ ignores when it compares names
 ///   (zero-width joiners, direction marks, ...).
 pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) -> bool {
@@ -385,6 +386,10 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) 
             return false;
         }
         if ntfs && c.split(|&b| b == b'\\').any(ntfs_dot_git) {
+            return false;
+        }
+        // Where `\` separates directories, a name with one is never valid.
+        if cfg!(windows) && ntfs && c.contains(&b'\\') {
             return false;
         }
         if hfs && hfs_equivalent(c, b".git") {
