@@ -10,13 +10,22 @@
 //! Byte order marks (behaviour of the `git` binary):
 //!
 //! - `UTF-16` / `UTF-32` require a BOM in the work tree file; checkout
-//!   writes a little-endian BOM and little-endian content (what iconv
-//!   writes on the platforms git is tested on).
+//!   writes a little-endian BOM and little-endian content (what glibc's
+//!   iconv writes; on Windows libiconv writes big-endian).
 //! - `UTF-16BE`, `UTF-16LE`, `UTF-32BE`, `UTF-32LE` forbid one.
 //! - `UTF-16LE-BOM` etc. are the endian forms with a BOM written on
 //!   checkout.
 
 use crate::messages;
+
+/// What `UTF-16` and `UTF-32` write on checkout: glibc's iconv writes a
+/// little-endian BOM and content, the libiconv of Git for Windows a
+/// big-endian one (observed with the `git` binary on both).
+const DEFAULT_ENDIAN: Endian = if cfg!(windows) {
+    Endian::Big
+} else {
+    Endian::Little
+};
 
 /// Byte order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,7 +282,7 @@ impl Encoding {
             }
             Kind::Unicode { width, endian, bom } => {
                 let s = std::str::from_utf8(data).ok()?;
-                let e = endian.unwrap_or(Endian::Little);
+                let e = endian.unwrap_or(DEFAULT_ENDIAN);
                 let mut out = Vec::with_capacity(data.len() * width + 4);
                 if endian.is_none() || bom {
                     out.extend_from_slice(match (width, e) {
@@ -477,7 +486,12 @@ mod tests {
         assert_eq!(e.decode("p", b"\xfe\xff\0a\0b", false).unwrap(), b"ab");
         let err = e.decode("p", b"\0a\0b", false).unwrap_err();
         assert!(err.hint.is_some());
-        assert_eq!(e.encode("p", b"ab").unwrap(), b"\xff\xfea\0b\0");
+        let default: &[u8] = if cfg!(windows) {
+            b"\xfe\xff\0a\0b"
+        } else {
+            b"\xff\xfea\0b\0"
+        };
+        assert_eq!(e.encode("p", b"ab").unwrap(), default);
         let be = Encoding::new("UTF-16BE");
         assert_eq!(be.encode("p", b"ab").unwrap(), b"\0a\0b");
         assert!(be.decode("p", b"\xfe\xff\0a", false).is_err());
@@ -489,10 +503,12 @@ mod tests {
     #[test]
     fn utf32() {
         let e = Encoding::new("UTF-32");
-        assert_eq!(
-            e.encode("p", "\u{422}".as_bytes()).unwrap(),
+        let default: &[u8] = if cfg!(windows) {
+            b"\0\0\xfe\xff\0\0\x04\x22"
+        } else {
             b"\xff\xfe\0\0\x22\x04\0\0"
-        );
+        };
+        assert_eq!(e.encode("p", "\u{422}".as_bytes()).unwrap(), default);
         assert_eq!(e.decode("p", b"\0\0\xfe\xff\0\0\0a", false).unwrap(), b"a");
     }
 
