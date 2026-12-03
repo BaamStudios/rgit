@@ -86,11 +86,17 @@ fn absolute_for(path: &[u8], windows: bool) -> bool {
 }
 
 /// The current directory in git's form (see the module documentation).
+/// On Windows symbolic links and junctions in it are resolved, as Git for
+/// Windows' `getcwd` does (`GetFinalPathNameByHandle`): in a directory
+/// reached through a link the work tree is the link's target.
 ///
 /// # Errors
 /// The error of [`std::env::current_dir`].
 pub fn current_dir() -> io::Result<PathBuf> {
-    std::env::current_dir().map(|dir| to_slash(simplified(dir)))
+    let dir = std::env::current_dir()?;
+    #[cfg(windows)]
+    let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+    Ok(to_slash(simplified(dir)))
 }
 
 /// [`std::fs::canonicalize`] without the `\\?\` prefix Windows adds to the
