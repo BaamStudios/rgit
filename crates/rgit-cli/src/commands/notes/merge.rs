@@ -138,8 +138,8 @@ struct Merge<'a> {
 impl Merge<'_> {
     /// `.git/NOTES_MERGE_WORKTREE` as git shows it, and its real path.
     fn worktree(&self) -> (String, PathBuf) {
-        let shown = self.repo.setup.git_dir.join(WORKTREE);
-        let real = self.repo.setup.cwd.join(&shown);
+        let shown = rgit_fs::path::join(&self.repo.setup.git_dir, WORKTREE);
+        let real = rgit_fs::path::join(&self.repo.setup.cwd, &shown);
         (shown.display().to_string(), real)
     }
 
@@ -538,7 +538,7 @@ impl Merge<'_> {
         let (_, real) = self.worktree();
         let busy = std::fs::read_dir(&real).is_ok_and(|mut d| d.next().is_some());
         if busy {
-            let what = self.repo.setup.git_dir.join("NOTES_MERGE_*");
+            let what = rgit_fs::path::join(&self.repo.setup.git_dir, "NOTES_MERGE_*");
             return Err(fatal(msg::worktree_exists(&what.display().to_string())));
         }
         Ok(())
