@@ -2428,7 +2428,12 @@ fn over_ssh() {
         ("GIT_SSH", ssh.to_str().unwrap()),
         ("GIT_SSH_VARIANT", "ssh"),
     ];
-    let url = "ssh://localhost{WORK}/srv";
+    // A work directory with a drive letter has no leading `/`.
+    let url = if cfg!(windows) {
+        "ssh://localhost/{WORK}/srv"
+    } else {
+        "ssh://localhost{WORK}/srv"
+    };
     flow_with(
         &fx,
         &git,
