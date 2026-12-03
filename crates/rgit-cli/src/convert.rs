@@ -655,6 +655,11 @@ impl Converter {
         self.renormalize.set(true);
     }
 
+    /// Turns [`Converter::set_renormalize`] on or off.
+    pub fn set_renormalize_to(&self, on: bool) {
+        self.renormalize.set(on);
+    }
+
     /// Prints `n`, a message about `path`, unless a warning about `path`
     /// was printed already.
     fn notice(&self, path: &[u8], n: Notice) {

@@ -1246,7 +1246,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     if changed {
         if let Some(reference) = index_mtime {
-            let _ = smudge_racy_entries(&mut index, reference, &checker);
+            // The entries the command added again are compared with the
+            // renormalizing conversion, the others the usual way.
+            let _ = rgit_worktree::stat::smudge_racy_entries_with(
+                &mut index,
+                reference,
+                &checker,
+                |e| {
+                    if renormalize {
+                        let added = spec_match(&pathspec, attrs, e.path(), None).is_some();
+                        conv.set_renormalize_to(added);
+                    }
+                },
+            );
         }
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, &index)?;
