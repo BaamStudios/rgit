@@ -467,7 +467,12 @@ fn push_to_rgit_receive_pack(format: &str) {
         log.push_str(&String::from_utf8_lossy(&refs.stdout));
         log.push_str(&std::fs::read_to_string(root.join("srv/f")).unwrap());
         // Paths differ between the two sides.
-        results.push(log.replace(&root.display().to_string(), "<root>"));
+        // (git prints a Windows path with `/`.)
+        let shown = root.display().to_string();
+        results.push(
+            log.replace(&shown, "<root>")
+                .replace(&shown.replace('\\', "/"), "<root>"),
+        );
     }
     rgit_difftest::assert_same_text("push to receive-pack", &results[0], &results[1]);
     // The pushes really went through (not failing the same way).
