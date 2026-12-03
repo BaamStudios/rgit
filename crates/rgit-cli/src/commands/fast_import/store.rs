@@ -575,13 +575,13 @@ impl Store {
         let idx_path = self.pack_dir.join(format!("pack-{hex}.idx"));
         drop(open.file);
         set_read_only(&open.path);
-        std::fs::rename(&open.path, &pack_path).map_err(|e| io_fatal(&pack_path, &e))?;
+        rgit_fs::rename(&open.path, &pack_path).map_err(|e| io_fatal(&pack_path, &e))?;
         let tmp_idx = self
             .pack_dir
             .join(format!("tmp_idx_{}_{id}", std::process::id()));
         std::fs::write(&tmp_idx, idx).map_err(|e| io_fatal(&tmp_idx, &e))?;
         set_read_only(&tmp_idx);
-        std::fs::rename(&tmp_idx, &idx_path).map_err(|e| io_fatal(&idx_path, &e))?;
+        rgit_fs::rename(&tmp_idx, &idx_path).map_err(|e| io_fatal(&idx_path, &e))?;
         self.packs_written += 1;
         Ok(Some(ClosedPack {
             path: pack_path,

@@ -252,7 +252,11 @@ fn program_name(argv0: &str) -> &str {
     let base = argv0.rsplit(['/', '\\']).next().unwrap_or(argv0);
     // On Windows the program is `git.exe`, `GIT-UPLOAD-PACK.EXE`...
     match base.len().checked_sub(4) {
-        Some(i) if cfg!(windows) && base.is_char_boundary(i) && base[i..].eq_ignore_ascii_case(".exe") => {
+        Some(i)
+            if cfg!(windows)
+                && base.is_char_boundary(i)
+                && base[i..].eq_ignore_ascii_case(".exe") =>
+        {
             &base[..i]
         }
         _ => base.strip_suffix(".exe").unwrap_or(base),
