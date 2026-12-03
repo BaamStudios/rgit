@@ -619,20 +619,7 @@ pub fn absolute(p: &Path) -> PathBuf {
 
 /// `target` relative to the directory `base` (both absolute).
 pub fn relative_path(target: &Path, base: &Path) -> PathBuf {
-    let t: Vec<Component> = target.components().collect();
-    let b: Vec<Component> = base.components().collect();
-    let common = t.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let mut out = PathBuf::new();
-    for _ in common..b.len() {
-        out.push("..");
-    }
-    for c in &t[common..] {
-        out.push(c);
-    }
-    if out.as_os_str().is_empty() {
-        out.push(".");
-    }
-    out
+    rgit_fs::path::relative(target, base)
 }
 
 /// The real path of `p` when it exists, else `p` made absolute.

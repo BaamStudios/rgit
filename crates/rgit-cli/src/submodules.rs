@@ -670,17 +670,7 @@ pub fn status_summary(
 
 /// `path` relative to the directory `from` (both absolute and normalized).
 fn relative_path(from: &Path, to: &Path) -> std::path::PathBuf {
-    let f: Vec<_> = from.components().collect();
-    let t: Vec<_> = to.components().collect();
-    let common = f.iter().zip(&t).take_while(|(a, b)| a == b).count();
-    let mut out = std::path::PathBuf::new();
-    for _ in common..f.len() {
-        out.push("..");
-    }
-    for c in &t[common..] {
-        out.push(c);
-    }
-    out
+    rgit_fs::path::relative(to, from)
 }
 
 /// After `git mv` moved the submodule at `src` to `dst` (index already
