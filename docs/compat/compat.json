@@ -3,27 +3,27 @@
  "reference": "v2.56.1",
  "source": {
   "kind": "ci",
-  "run": 46529913178,
-  "url": "https://github.com/BaamStudios/rgit/actions/runs/46529913178",
-  "commit": "d71620664852883739060afa1162577a0ebcb1b0",
-  "date": "2026-11-30T22:43:37Z"
+  "run": 46994813693,
+  "url": "https://github.com/BaamStudios/rgit/actions/runs/46994813693",
+  "commit": "8c765950f2bef0e8076c0cb6739369f35f17336d",
+  "date": "2026-12-02T23:27:40Z"
  },
  "totals": {
   "commands": 161,
-  "native": 148,
-  "handoff": 10,
-  "missing": 3,
-  "full": 144,
-  "scripts": 870,
-  "valid": 32005,
-  "strict": 31994
+  "native": 149,
+  "handoff": 12,
+  "missing": 0,
+  "full": 146,
+  "scripts": 1060,
+  "valid": 34429,
+  "strict": 34429
  },
  "no_command": [
   {
    "family": "t0xxx",
    "description": "the absolute basics and global stuff",
-   "valid": 2363,
-   "strict": 2363,
+   "valid": 2446,
+   "strict": 2446,
    "scripts": [
     "t0000-basic.sh",
     "t0003-attributes.sh",
@@ -31,14 +31,23 @@
     "t0006-date.sh",
     "t0008-ignores.sh",
     "t0014-alias.sh",
+    "t0017-env-helper.sh",
+    "t0019-json-writer.sh",
     "t0020-crlf.sh",
     "t0027-auto-crlf.sh",
     "t0040-parse-options.sh",
+    "t0041-usage.sh",
+    "t0052-simple-ipc.sh",
     "t0060-path-utils.sh",
+    "t0061-run-command.sh",
     "t0062-revision-walking.sh",
+    "t0066-dir-iterator.sh",
     "t0067-parse_pathspec_file.sh",
     "t0070-fundamental.sh",
     "t0095-bloom.sh",
+    "t0200-gettext-basic.sh",
+    "t0201-gettext-fallbacks.sh",
+    "t0204-gettext-reencode-sanity.sh",
     "t0210-trace2-normal.sh",
     "t0211-trace2-perf.sh",
     "t0212-trace2-event.sh",
@@ -51,12 +60,14 @@
   {
    "family": "t1xxx",
    "description": "the basic commands concerning database",
-   "valid": 18,
-   "strict": 16,
+   "valid": 32,
+   "strict": 32,
    "scripts": [
     "t1060-object-corruption.sh",
+    "t1304-default-acl.sh",
     "t1306-xdg-files.sh",
     "t1405-main-ref-store.sh",
+    "t1406-submodule-ref-store.sh",
     "t1501-work-tree.sh",
     "t1517-outside-repo.sh",
     "t1600-index.sh"
@@ -65,19 +76,22 @@
   {
    "family": "t2xxx",
    "description": "the basic commands concerning the working tree",
-   "valid": 1,
-   "strict": 1,
+   "valid": 6,
+   "strict": 6,
    "scripts": [
-    "t2000-conflict-when-checking-files-out.sh"
+    "t2000-conflict-when-checking-files-out.sh",
+    "t2300-cd-to-toplevel.sh",
+    "t2501-cwd-empty.sh"
    ]
   },
   {
    "family": "t3xxx",
    "description": "the other basic commands",
-   "valid": 782,
-   "strict": 782,
+   "valid": 783,
+   "strict": 783,
    "scripts": [
     "t3070-wildmatch.sh",
+    "t3300-funny-names.sh",
     "t3902-quoted.sh"
    ]
   },
@@ -95,8 +109,8 @@
   {
    "family": "t5xxx",
    "description": "the pull and exporting commands",
-   "valid": 74,
-   "strict": 74,
+   "valid": 76,
+   "strict": 76,
    "scripts": [
     "t5000-tar-tree.sh",
     "t5302-pack-index.sh",
@@ -106,6 +120,7 @@
     "t5333-pseudo-merge-bitmaps.sh",
     "t5351-unpack-large-objects.sh",
     "t5401-update-hooks.sh",
+    "t5402-post-merge-hook.sh",
     "t5406-remote-rejects.sh",
     "t5411-proc-receive-hook.sh",
     "t5503-tagfollow.sh",
@@ -118,23 +133,35 @@
   {
    "family": "t6xxx",
    "description": "the revision tree commands",
-   "valid": 23,
-   "strict": 23,
+   "valid": 26,
+   "strict": 26,
    "scripts": [
     "t6404-recursive-merge.sh",
     "t6501-freshen-objects.sh",
-    "t6600-test-reach.sh"
+    "t6600-test-reach.sh",
+    "t6601-path-walk.sh"
    ]
   },
   {
    "family": "t7xxx",
    "description": "the porcelainish commands concerning the working tree",
-   "valid": 6,
-   "strict": 6,
+   "valid": 8,
+   "strict": 8,
    "scripts": [
     "t7006-pager.sh",
     "t7450-bad-git-dotfiles.sh",
     "t7505-prepare-commit-msg-hook.sh"
+   ]
+  },
+  {
+   "family": "t9xxx",
+   "description": "the git tools",
+   "valid": 74,
+   "strict": 74,
+   "scripts": [
+    "t9832-unshelve.sh",
+    "t9833-errors.sh",
+    "t9902-completion.sh"
    ]
   }
  ],
@@ -144,8 +171,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 587,
-   "strict": 587,
+   "valid": 612,
+   "strict": 612,
    "scripts": [
     "t0003-attributes.sh",
     "t0004-unwritable.sh",
@@ -165,7 +192,9 @@
     "t2202-add-addremove.sh",
     "t2203-add-intent.sh",
     "t2204-add-ignored.sh",
+    "t2205-add-worktree-config.sh",
     "t2206-add-submodule-ignored.sh",
+    "t2207-add-resolved.sh",
     "t3070-wildmatch.sh",
     "t3700-add.sh",
     "t3701-add-interactive.sh",
@@ -174,13 +203,11 @@
     "t3704-add-pathspec-file.sh",
     "t3705-add-sparse-checkout.sh",
     "t5000-tar-tree.sh",
-    "t6134-pathspec-in-submodule.sh"
+    "t6134-pathspec-in-submodule.sh",
+    "t7010-setup.sh"
    ],
-   "cases_exercising": 4750,
-   "scripts_not_imported": [
-    "t2205-add-worktree-config.sh",
-    "t2207-add-resolved.sh"
-   ]
+   "cases_exercising": 5082,
+   "scripts_not_imported": []
   },
   {
    "name": "am",
@@ -223,7 +250,7 @@
     "t1517-outside-repo.sh",
     "t8001-annotate.sh"
    ],
-   "cases_exercising": 121,
+   "cases_exercising": 122,
    "scripts_not_imported": []
   },
   {
@@ -231,13 +258,15 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 476,
-   "strict": 476,
+   "valid": 484,
+   "strict": 484,
    "scripts": [
     "t0020-crlf.sh",
     "t0450-txt-doc-vs-help.sh",
     "t1302-repo-version.sh",
     "t1517-outside-repo.sh",
+    "t2501-cwd-empty.sh",
+    "t3300-funny-names.sh",
     "t4100-apply-stat.sh",
     "t4101-apply-nonl.sh",
     "t4102-apply-rename.sh",
@@ -272,18 +301,18 @@
     "t4131-apply-fake-ancestor.sh",
     "t4132-apply-removal.sh",
     "t4133-apply-filenames.sh",
+    "t4134-apply-submodule.sh",
     "t4135-apply-weird-filenames.sh",
     "t4136-apply-check.sh",
     "t4137-apply-submodule.sh",
     "t4138-apply-ws-expansion.sh",
     "t4139-apply-escape.sh",
     "t4140-apply-ita.sh",
-    "t4141-apply-too-large.sh"
+    "t4141-apply-too-large.sh",
+    "t7006-pager.sh"
    ],
-   "cases_exercising": 504,
-   "scripts_not_imported": [
-    "t4134-apply-submodule.sh"
-   ]
+   "cases_exercising": 519,
+   "scripts_not_imported": []
   },
   {
    "name": "archimport",
@@ -301,8 +330,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 211,
-   "strict": 211,
+   "valid": 213,
+   "strict": 213,
    "scripts": [
     "t0021-conversion.sh",
     "t0024-crlf-archive.sh",
@@ -315,9 +344,10 @@
     "t5003-archive-zip.sh",
     "t5004-archive-corner-cases.sh",
     "t5702-protocol-v2.sh",
-    "t6132-pathspec-exclude.sh"
+    "t6132-pathspec-exclude.sh",
+    "t6700-tree-depth.sh"
    ],
-   "cases_exercising": 213,
+   "cases_exercising": 232,
    "scripts_not_imported": []
   },
   {
@@ -340,15 +370,17 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 120,
-   "strict": 120,
+   "valid": 127,
+   "strict": 127,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
     "t6030-bisect-porcelain.sh",
-    "t6041-bisect-submodule.sh"
+    "t6041-bisect-submodule.sh",
+    "t9902-completion.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 130,
+   "cases_exercising": 137,
    "scripts_not_imported": []
   },
   {
@@ -356,14 +388,15 @@
    "category": "ancillaryinterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 376,
-   "strict": 376,
+   "valid": 377,
+   "strict": 377,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
     "t4203-mailmap.sh",
     "t5616-partial-clone.sh",
     "t6130-pathspec-noglob.sh",
+    "t7010-setup.sh",
     "t8002-blame.sh",
     "t8003-blame-corner-cases.sh",
     "t8004-blame-with-conflicts.sh",
@@ -377,7 +410,7 @@
     "t8014-blame-ignore-fuzzy.sh",
     "t8015-blame-diff-algorithm.sh"
    ],
-   "cases_exercising": 389,
+   "cases_exercising": 390,
    "scripts_not_imported": []
   },
   {
@@ -385,9 +418,10 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 336,
-   "strict": 336,
+   "valid": 354,
+   "strict": 354,
    "scripts": [
+    "t0041-usage.sh",
     "t0450-txt-doc-vs-help.sh",
     "t0600-reffiles-backend.sh",
     "t0601-reffiles-pack-refs.sh",
@@ -403,14 +437,18 @@
     "t3204-branch-name-interpretation.sh",
     "t3205-branch-color.sh",
     "t3207-branch-submodule.sh",
+    "t3920-crlf-messages.sh",
     "t4026-color.sh",
+    "t5404-tracking-branches.sh",
     "t5702-protocol-v2.sh",
     "t6040-tracking-info.sh",
     "t6501-freshen-objects.sh",
+    "t7006-pager.sh",
     "t7503-pre-commit-and-pre-merge-commit-hooks.sh",
-    "t7517-per-repo-email.sh"
+    "t7517-per-repo-email.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 1697,
+   "cases_exercising": 1742,
    "scripts_not_imported": []
   },
   {
@@ -433,15 +471,16 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 52,
-   "strict": 52,
+   "valid": 54,
+   "strict": 54,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
     "t5750-bundle-uri-parse.sh",
-    "t6020-bundle-misc.sh"
+    "t6020-bundle-misc.sh",
+    "t7006-pager.sh"
    ],
-   "cases_exercising": 81,
+   "cases_exercising": 83,
    "scripts_not_imported": []
   },
   {
@@ -449,8 +488,8 @@
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 406,
-   "strict": 406,
+   "valid": 412,
+   "strict": 412,
    "scripts": [
     "t0002-gitfile.sh",
     "t0021-conversion.sh",
@@ -459,6 +498,7 @@
     "t0450-txt-doc-vs-help.sh",
     "t1006-cat-file.sh",
     "t1017-cat-file-remote-object-info.sh",
+    "t1020-subdirectory.sh",
     "t1050-large.sh",
     "t1060-object-corruption.sh",
     "t1508-at-combinations.sh",
@@ -468,6 +508,7 @@
     "t4203-mailmap.sh",
     "t5305-include-tag.sh",
     "t5308-pack-detect-duplicates.sh",
+    "t5330-no-lazy-fetch-with-commit-graph.sh",
     "t5334-incremental-multi-pack-index.sh",
     "t5615-alternate-env.sh",
     "t5616-partial-clone.sh",
@@ -475,9 +516,10 @@
     "t7510-signed-commit.sh",
     "t7528-signed-commit-ssh.sh",
     "t8007-cat-file-textconv.sh",
-    "t8010-cat-file-filters.sh"
+    "t8010-cat-file-filters.sh",
+    "t9150-svk-mergetickets.sh"
    ],
-   "cases_exercising": 1096,
+   "cases_exercising": 1239,
    "scripts_not_imported": []
   },
   {
@@ -493,7 +535,7 @@
     "t1306-xdg-files.sh",
     "t1517-outside-repo.sh"
    ],
-   "cases_exercising": 56,
+   "cases_exercising": 61,
    "scripts_not_imported": []
   },
   {
@@ -501,15 +543,16 @@
    "category": "purehelpers",
    "rgit": "native",
    "issue": null,
-   "valid": 395,
-   "strict": 395,
+   "valid": 397,
+   "strict": 397,
    "scripts": [
     "t0008-ignores.sh",
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
-    "t6135-pathspec-with-attrs.sh"
+    "t6135-pathspec-with-attrs.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 396,
+   "cases_exercising": 398,
    "scripts_not_imported": []
   },
   {
@@ -532,25 +575,23 @@
    "category": "purehelpers",
    "rgit": "native",
    "issue": null,
-   "valid": 5,
-   "strict": 5,
+   "valid": 111,
+   "strict": 111,
    "scripts": [
-    "t0014-alias.sh",
     "t0450-txt-doc-vs-help.sh",
+    "t1402-check-ref-format.sh",
     "t1517-outside-repo.sh"
    ],
-   "cases_exercising": 6,
-   "scripts_not_imported": [
-    "t1402-check-ref-format.sh"
-   ]
+   "cases_exercising": 113,
+   "scripts_not_imported": []
   },
   {
    "name": "checkout",
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 1259,
-   "strict": 1259,
+   "valid": 1267,
+   "strict": 1267,
    "scripts": [
     "t0020-crlf.sh",
     "t0021-conversion.sh",
@@ -592,9 +633,11 @@
     "t6040-tracking-info.sh",
     "t7201-co.sh",
     "t7503-pre-commit-and-pre-merge-commit-hooks.sh",
-    "t7505-prepare-commit-msg-hook.sh"
+    "t7505-prepare-commit-msg-hook.sh",
+    "t9902-completion.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 4213,
+   "cases_exercising": 4384,
    "scripts_not_imported": []
   },
   {
@@ -602,12 +645,13 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 57,
-   "strict": 57,
+   "valid": 58,
+   "strict": 58,
    "scripts": [
     "t0020-crlf.sh",
     "t0021-conversion.sh",
     "t0450-txt-doc-vs-help.sh",
+    "t1020-subdirectory.sh",
     "t1517-outside-repo.sh",
     "t2000-conflict-when-checking-files-out.sh",
     "t2002-checkout-cache-u.sh",
@@ -616,7 +660,7 @@
     "t2005-checkout-index-symlinks.sh",
     "t2006-checkout-index-basic.sh"
    ],
-   "cases_exercising": 110,
+   "cases_exercising": 147,
    "scripts_not_imported": []
   },
   {
@@ -639,13 +683,14 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 253,
-   "strict": 253,
+   "valid": 256,
+   "strict": 256,
    "scripts": [
     "t0410-partial-clone.sh",
     "t0450-txt-doc-vs-help.sh",
     "t0610-reftable-basics.sh",
     "t1517-outside-repo.sh",
+    "t2501-cwd-empty.sh",
     "t3502-cherry-pick-merge.sh",
     "t3503-cherry-pick-root.sh",
     "t3504-cherry-pick-rerere.sh",
@@ -658,9 +703,10 @@
     "t3511-cherry-pick-x.sh",
     "t3512-cherry-pick-submodule.sh",
     "t3514-cherry-pick-revert-gpg.sh",
-    "t7505-prepare-commit-msg-hook.sh"
+    "t7505-prepare-commit-msg-hook.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 305,
+   "cases_exercising": 309,
    "scripts_not_imported": []
   },
   {
@@ -679,12 +725,13 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 313,
-   "strict": 313,
+   "valid": 321,
+   "strict": 321,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1015-read-index-unmerged.sh",
     "t1517-outside-repo.sh",
+    "t2501-cwd-empty.sh",
     "t3070-wildmatch.sh",
     "t6132-pathspec-exclude.sh",
     "t6416-recursive-corner-cases.sh",
@@ -695,7 +742,7 @@
     "t7521-ignored-mode.sh",
     "t7527-builtin-fsmonitor.sh"
    ],
-   "cases_exercising": 609,
+   "cases_exercising": 620,
    "scripts_not_imported": []
   },
   {
@@ -703,8 +750,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 583,
-   "strict": 583,
+   "valid": 599,
+   "strict": 599,
    "scripts": [
     "t0003-attributes.sh",
     "t0021-conversion.sh",
@@ -719,6 +766,7 @@
     "t1517-outside-repo.sh",
     "t1600-index.sh",
     "t3040-subprojects-basic.sh",
+    "t3050-subprojects-fetch.sh",
     "t4203-mailmap.sh",
     "t5000-tar-tree.sh",
     "t5310-pack-bitmaps.sh",
@@ -728,7 +776,6 @@
     "t5327-multi-pack-bitmaps-rev.sh",
     "t5334-incremental-multi-pack-index.sh",
     "t5403-post-checkout-hook.sh",
-    "t5404-tracking-branches.sh",
     "t5406-remote-rejects.sh",
     "t5409-colorize-remote-messages.sh",
     "t5558-clone-bundle-uri.sh",
@@ -756,6 +803,7 @@
     "t5700-protocol-v1.sh",
     "t5702-protocol-v2.sh",
     "t5705-session-id-in-capabilities.sh",
+    "t5710-promisor-remote-capability.sh",
     "t5730-protocol-v2-bundle-uri-file.sh",
     "t5731-protocol-v2-bundle-uri-git.sh",
     "t5732-protocol-v2-bundle-uri-http.sh",
@@ -766,12 +814,12 @@
     "t5812-proto-disable-http.sh",
     "t5813-proto-disable-ssh.sh",
     "t5814-proto-disable-ext.sh",
-    "t6040-tracking-info.sh",
     "t6136-pathspec-in-bare.sh",
     "t7450-bad-git-dotfiles.sh",
-    "t7517-per-repo-email.sh"
+    "t7517-per-repo-email.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 1753,
+   "cases_exercising": 1807,
    "scripts_not_imported": []
   },
   {
@@ -794,8 +842,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 378,
-   "strict": 378,
+   "valid": 385,
+   "strict": 385,
    "scripts": [
     "t0004-unwritable.sh",
     "t0020-crlf.sh",
@@ -804,18 +852,22 @@
     "t0095-bloom.sh",
     "t0450-txt-doc-vs-help.sh",
     "t0601-reffiles-pack-refs.sh",
+    "t1304-default-acl.sh",
     "t1501-work-tree.sh",
     "t1508-at-combinations.sh",
     "t1517-outside-repo.sh",
+    "t2050-git-dir-relative.sh",
     "t3900-i18n-commit.sh",
     "t4052-stat-output.sh",
     "t4203-mailmap.sh",
     "t5000-tar-tree.sh",
+    "t5407-post-rewrite-hook.sh",
     "t5801-remote-helpers.sh",
     "t6135-pathspec-with-attrs.sh",
     "t6501-freshen-objects.sh",
     "t7005-editor.sh",
     "t7006-pager.sh",
+    "t7010-setup.sh",
     "t7500-commit-template-squash-signoff.sh",
     "t7501-commit-basic-functionality.sh",
     "t7502-commit-porcelain.sh",
@@ -835,7 +887,7 @@
     "t7527-builtin-fsmonitor.sh",
     "t7528-signed-commit-ssh.sh"
    ],
-   "cases_exercising": 4347,
+   "cases_exercising": 4694,
    "scripts_not_imported": []
   },
   {
@@ -860,8 +912,8 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 27,
-   "strict": 27,
+   "valid": 34,
+   "strict": 34,
    "scripts": [
     "t0000-basic.sh",
     "t0002-gitfile.sh",
@@ -870,12 +922,14 @@
     "t1060-object-corruption.sh",
     "t1100-commit-tree-options.sh",
     "t1517-outside-repo.sh",
+    "t3920-crlf-messages.sh",
     "t5702-protocol-v2.sh",
+    "t5900-repo-selection.sh",
     "t6501-freshen-objects.sh",
     "t7510-signed-commit.sh",
     "t7528-signed-commit-ssh.sh"
    ],
-   "cases_exercising": 178,
+   "cases_exercising": 195,
    "scripts_not_imported": []
   },
   {
@@ -883,19 +937,22 @@
    "category": "ancillarymanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 941,
-   "strict": 941,
+   "valid": 984,
+   "strict": 984,
    "scripts": [
     "t0005-signals.sh",
     "t0014-alias.sh",
+    "t0017-env-helper.sh",
     "t0018-advice.sh",
     "t0027-auto-crlf.sh",
     "t0050-filesystem.sh",
+    "t0061-run-command.sh",
     "t0210-trace2-normal.sh",
     "t0211-trace2-perf.sh",
     "t0212-trace2-event.sh",
     "t0450-txt-doc-vs-help.sh",
     "t0601-reffiles-pack-refs.sh",
+    "t1020-subdirectory.sh",
     "t1050-large.sh",
     "t1300-config.sh",
     "t1302-repo-version.sh",
@@ -923,9 +980,11 @@
     "t5731-protocol-v2-bundle-uri-git.sh",
     "t5732-protocol-v2-bundle-uri-http.sh",
     "t7006-pager.sh",
-    "t7527-builtin-fsmonitor.sh"
+    "t7527-builtin-fsmonitor.sh",
+    "t9901-git-web--browse.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 5307,
+   "cases_exercising": 5906,
    "scripts_not_imported": []
   },
   {
@@ -999,45 +1058,44 @@
    "category": "foreignscminterface",
    "rgit": "handoff",
    "issue": 710,
-   "valid": 0,
-   "strict": 0,
-   "scripts": [],
-   "cases_exercising": 0,
-   "scripts_not_imported": [
+   "valid": 16,
+   "strict": 16,
+   "scripts": [
     "t9200-git-cvsexportcommit.sh"
-   ]
+   ],
+   "cases_exercising": 16,
+   "scripts_not_imported": []
   },
   {
    "name": "cvsimport",
    "category": "foreignscminterface",
    "rgit": "handoff",
    "issue": 710,
-   "valid": 0,
-   "strict": 0,
-   "scripts": [],
-   "cases_exercising": 0,
-   "scripts_not_imported": [
+   "valid": 30,
+   "strict": 30,
+   "scripts": [
     "t9600-cvsimport.sh",
     "t9601-cvsimport-vendor-branch.sh",
     "t9602-cvsimport-branches-tags.sh",
-    "t9603-cvsimport-patchsets.sh",
     "t9604-cvsimport-timestamps.sh"
-   ]
+   ],
+   "cases_exercising": 30,
+   "scripts_not_imported": []
   },
   {
    "name": "cvsserver",
    "category": "foreignscminterface",
    "rgit": "handoff",
    "issue": 710,
-   "valid": 0,
-   "strict": 0,
-   "scripts": [],
-   "cases_exercising": 0,
-   "scripts_not_imported": [
+   "valid": 99,
+   "strict": 99,
+   "scripts": [
     "t9400-git-cvsserver-server.sh",
     "t9401-git-cvsserver-crlf.sh",
     "t9402-git-cvsserver-refs.sh"
-   ]
+   ],
+   "cases_exercising": 99,
+   "scripts_not_imported": []
   },
   {
    "name": "daemon",
@@ -1061,14 +1119,16 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 134,
-   "strict": 134,
+   "valid": 141,
+   "strict": 141,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
+    "t1408-packed-refs.sh",
     "t1517-outside-repo.sh",
-    "t6120-describe.sh"
+    "t6120-describe.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 154,
+   "cases_exercising": 161,
    "scripts_not_imported": []
   },
   {
@@ -1076,9 +1136,10 @@
    "category": "ancillaryinterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 7,
-   "strict": 7,
+   "valid": 8,
+   "strict": 8,
    "scripts": [
+    "t0014-alias.sh",
     "t0092-diagnose.sh",
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh"
@@ -1091,12 +1152,13 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 1851,
-   "strict": 1851,
+   "valid": 1880,
+   "strict": 1880,
    "scripts": [
     "t0005-signals.sh",
     "t0020-crlf.sh",
     "t0450-txt-doc-vs-help.sh",
+    "t1020-subdirectory.sh",
     "t1050-large.sh",
     "t1501-work-tree.sh",
     "t1517-outside-repo.sh",
@@ -1174,9 +1236,10 @@
     "t6132-pathspec-exclude.sh",
     "t6135-pathspec-with-attrs.sh",
     "t7060-wtstatus.sh",
-    "t7615-diff-algo-with-mergy-operations.sh"
+    "t7615-diff-algo-with-mergy-operations.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 2647,
+   "cases_exercising": 2738,
    "scripts_not_imported": []
   },
   {
@@ -1184,13 +1247,14 @@
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 25,
-   "strict": 25,
+   "valid": 26,
+   "strict": 26,
    "scripts": [
     "t0000-basic.sh",
     "t0010-racy-git.sh",
     "t0020-crlf.sh",
     "t0450-txt-doc-vs-help.sh",
+    "t1020-subdirectory.sh",
     "t1501-work-tree.sh",
     "t1517-outside-repo.sh",
     "t3040-subprojects-basic.sh",
@@ -1198,7 +1262,7 @@
     "t4040-whitespace-status.sh",
     "t7011-skip-worktree-reading.sh"
    ],
-   "cases_exercising": 678,
+   "cases_exercising": 684,
    "scripts_not_imported": []
   },
   {
@@ -1206,8 +1270,8 @@
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 54,
-   "strict": 54,
+   "valid": 59,
+   "strict": 59,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1501-work-tree.sh",
@@ -1216,6 +1280,7 @@
     "t2080-parallel-checkout-basics.sh",
     "t2082-parallel-checkout-attributes.sh",
     "t3040-subprojects-basic.sh",
+    "t3300-funny-names.sh",
     "t4007-rename-3.sh",
     "t4040-whitespace-status.sh",
     "t4044-diff-index-unique-abbrev.sh",
@@ -1223,7 +1288,7 @@
     "t7012-skip-worktree-writing.sh",
     "t7060-wtstatus.sh"
    ],
-   "cases_exercising": 626,
+   "cases_exercising": 639,
    "scripts_not_imported": []
   },
   {
@@ -1246,18 +1311,20 @@
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 12,
-   "strict": 12,
+   "valid": 17,
+   "strict": 17,
    "scripts": [
     "t0021-conversion.sh",
     "t0022-crlf-rename.sh",
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
     "t3040-subprojects-basic.sh",
+    "t3300-funny-names.sh",
     "t4040-whitespace-status.sh",
-    "t4069-remerge-diff.sh"
+    "t4069-remerge-diff.sh",
+    "t6700-tree-depth.sh"
    ],
-   "cases_exercising": 326,
+   "cases_exercising": 400,
    "scripts_not_imported": []
   },
   {
@@ -1296,8 +1363,8 @@
    "category": "ancillarymanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 386,
-   "strict": 386,
+   "valid": 388,
+   "strict": 388,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1430-bad-ref-name.sh",
@@ -1308,6 +1375,7 @@
     "t5327-multi-pack-bitmaps-rev.sh",
     "t5333-pseudo-merge-bitmaps.sh",
     "t5702-protocol-v2.sh",
+    "t6700-tree-depth.sh",
     "t9300-fast-import.sh",
     "t9301-fast-import-notes.sh",
     "t9302-fast-import-unpack-limit.sh",
@@ -1316,7 +1384,7 @@
     "t9305-fast-import-signatures.sh",
     "t9306-fast-import-signed-tags.sh"
    ],
-   "cases_exercising": 515,
+   "cases_exercising": 518,
    "scripts_not_imported": []
   },
   {
@@ -1324,8 +1392,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 924,
-   "strict": 924,
+   "valid": 933,
+   "strict": 933,
    "scripts": [
     "t0410-partial-clone.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -1373,9 +1441,11 @@
     "t5811-proto-disable-git.sh",
     "t5812-proto-disable-http.sh",
     "t5813-proto-disable-ssh.sh",
-    "t5814-proto-disable-ext.sh"
+    "t5814-proto-disable-ext.sh",
+    "t5900-repo-selection.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 1252,
+   "cases_exercising": 1277,
    "scripts_not_imported": []
   },
   {
@@ -1429,24 +1499,28 @@
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 539,
-   "strict": 539,
+   "valid": 621,
+   "strict": 621,
    "scripts": [
     "t0033-safe-directory.sh",
+    "t0041-usage.sh",
     "t0450-txt-doc-vs-help.sh",
     "t0601-reffiles-pack-refs.sh",
     "t0610-reftable-basics.sh",
+    "t1419-exclude-refs.sh",
     "t1423-ref-backend.sh",
     "t1430-bad-ref-name.sh",
     "t1517-outside-repo.sh",
+    "t3920-crlf-messages.sh",
     "t5326-multi-pack-bitmaps.sh",
     "t5802-connect-helper.sh",
     "t6300-for-each-ref.sh",
     "t6301-for-each-ref-errors.sh",
     "t6302-for-each-ref-filter.sh",
-    "t6600-test-reach.sh"
+    "t6600-test-reach.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 856,
+   "cases_exercising": 1020,
    "scripts_not_imported": []
   },
   {
@@ -1469,8 +1543,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 279,
-   "strict": 279,
+   "valid": 281,
+   "strict": 281,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -1481,7 +1555,7 @@
     "t4036-format-patch-signer-mime.sh",
     "t4052-stat-output.sh"
    ],
-   "cases_exercising": 430,
+   "cases_exercising": 448,
    "scripts_not_imported": []
   },
   {
@@ -1526,7 +1600,7 @@
     "t6501-freshen-objects.sh",
     "t7450-bad-git-dotfiles.sh"
    ],
-   "cases_exercising": 454,
+   "cases_exercising": 456,
    "scripts_not_imported": []
   },
   {
@@ -1534,20 +1608,22 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 51,
-   "strict": 51,
+   "valid": 57,
+   "strict": 57,
    "scripts": [
     "t0410-partial-clone.sh",
     "t0450-txt-doc-vs-help.sh",
     "t0610-reftable-basics.sh",
     "t1302-repo-version.sh",
+    "t1304-default-acl.sh",
     "t1517-outside-repo.sh",
+    "t5330-no-lazy-fetch-with-commit-graph.sh",
     "t5502-quickfetch.sh",
     "t5616-partial-clone.sh",
     "t6500-gc.sh",
     "t6501-freshen-objects.sh"
    ],
-   "cases_exercising": 79,
+   "cases_exercising": 86,
    "scripts_not_imported": []
   },
   {
@@ -1569,8 +1645,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 375,
-   "strict": 375,
+   "valid": 383,
+   "strict": 383,
    "scripts": [
     "t0003-attributes.sh",
     "t0410-partial-clone.sh",
@@ -1579,14 +1655,17 @@
     "t1517-outside-repo.sh",
     "t6132-pathspec-exclude.sh",
     "t6135-pathspec-with-attrs.sh",
+    "t7006-pager.sh",
     "t7810-grep.sh",
     "t7811-grep-open.sh",
+    "t7812-grep-icase-non-ascii.sh",
+    "t7813-grep-icase-iso.sh",
     "t7814-grep-recurse-submodules.sh",
     "t7815-grep-binary.sh",
     "t7816-grep-binary-pattern.sh",
     "t7817-grep-sparse-checkout.sh"
    ],
-   "cases_exercising": 384,
+   "cases_exercising": 393,
    "scripts_not_imported": []
   },
   {
@@ -1605,8 +1684,8 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 91,
-   "strict": 91,
+   "valid": 92,
+   "strict": 92,
    "scripts": [
     "t0002-gitfile.sh",
     "t0021-conversion.sh",
@@ -1621,11 +1700,12 @@
     "t5615-alternate-env.sh",
     "t5616-partial-clone.sh",
     "t5701-git-serve.sh",
+    "t6601-path-walk.sh",
     "t7064-wtstatus-pv2.sh",
     "t7113-post-index-change-hook.sh",
     "t7201-co.sh"
    ],
-   "cases_exercising": 734,
+   "cases_exercising": 779,
    "scripts_not_imported": []
   },
   {
@@ -1633,17 +1713,18 @@
    "category": "ancillaryinterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 197,
-   "strict": 197,
+   "valid": 200,
+   "strict": 200,
    "scripts": [
     "t0012-help.sh",
     "t0014-alias.sh",
     "t0450-txt-doc-vs-help.sh",
     "t1309-early-config.sh",
     "t1517-outside-repo.sh",
-    "t9003-help-autocorrect.sh"
+    "t9003-help-autocorrect.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 197,
+   "cases_exercising": 200,
    "scripts_not_imported": []
   },
   {
@@ -1651,8 +1732,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 99,
-   "strict": 99,
+   "valid": 101,
+   "strict": 101,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -1660,9 +1741,10 @@
     "t3451-history-reword.sh",
     "t3452-history-split.sh",
     "t3453-history-fixup.sh",
-    "t3454-history-drop.sh"
+    "t3454-history-drop.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 100,
+   "cases_exercising": 102,
    "scripts_not_imported": []
   },
   {
@@ -1670,14 +1752,14 @@
    "category": "purehelpers",
    "rgit": "native",
    "issue": null,
-   "valid": 92,
-   "strict": 92,
+   "valid": 95,
+   "strict": 95,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
     "t1800-hook.sh"
    ],
-   "cases_exercising": 93,
+   "cases_exercising": 96,
    "scripts_not_imported": []
   },
   {
@@ -1740,8 +1822,8 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 56,
-   "strict": 56,
+   "valid": 57,
+   "strict": 57,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1050-large.sh",
@@ -1757,7 +1839,7 @@
     "t5332-multi-pack-reuse.sh",
     "t7450-bad-git-dotfiles.sh"
    ],
-   "cases_exercising": 156,
+   "cases_exercising": 157,
    "scripts_not_imported": []
   },
   {
@@ -1765,8 +1847,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 303,
-   "strict": 303,
+   "valid": 331,
+   "strict": 331,
    "scripts": [
     "t0000-basic.sh",
     "t0001-init.sh",
@@ -1778,7 +1860,9 @@
     "t0009-git-dir-validation.sh",
     "t0013-sha1dc.sh",
     "t0014-alias.sh",
+    "t0017-env-helper.sh",
     "t0018-advice.sh",
+    "t0019-json-writer.sh",
     "t0021-conversion.sh",
     "t0022-crlf-rename.sh",
     "t0023-crlf-am.sh",
@@ -1788,11 +1872,19 @@
     "t0028-working-tree-encoding.sh",
     "t0031-lockfile-pid.sh",
     "t0040-parse-options.sh",
+    "t0052-simple-ipc.sh",
     "t0060-path-utils.sh",
     "t0062-revision-walking.sh",
+    "t0066-dir-iterator.sh",
     "t0067-parse_pathspec_file.sh",
     "t0070-fundamental.sh",
+    "t0071-sort.sh",
+    "t0080-unit-test-output.sh",
     "t0095-bloom.sh",
+    "t0200-gettext-basic.sh",
+    "t0201-gettext-fallbacks.sh",
+    "t0202-gettext-perl.sh",
+    "t0204-gettext-reencode-sanity.sh",
     "t0210-trace2-normal.sh",
     "t0211-trace2-perf.sh",
     "t0212-trace2-event.sh",
@@ -1804,10 +1896,12 @@
     "t0601-reffiles-pack-refs.sh",
     "t0610-reftable-basics.sh",
     "t1015-read-index-unmerged.sh",
+    "t1020-subdirectory.sh",
     "t1051-large-conversion.sh",
     "t1301-shared-repo.sh",
     "t1302-repo-version.sh",
     "t1303-wacky-config.sh",
+    "t1304-default-acl.sh",
     "t1306-xdg-files.sh",
     "t1309-early-config.sh",
     "t1409-avoid-packing-refs.sh",
@@ -1818,9 +1912,13 @@
     "t1600-index.sh",
     "t1700-split-index.sh",
     "t1701-racy-split-index.sh",
+    "t2050-git-dir-relative.sh",
     "t2080-parallel-checkout-basics.sh",
+    "t2300-cd-to-toplevel.sh",
     "t3040-subprojects-basic.sh",
+    "t3050-subprojects-fetch.sh",
     "t3070-wildmatch.sh",
+    "t3300-funny-names.sh",
     "t3901-i18n-patch.sh",
     "t3902-quoted.sh",
     "t4025-hunk-header.sh",
@@ -1840,21 +1938,27 @@
     "t5546-receive-limits.sh",
     "t5555-http-smart-common.sh",
     "t5563-simple-http-auth.sh",
+    "t5567-one-time-script.sh",
     "t5618-alternate-refs.sh",
     "t5801-remote-helpers.sh",
     "t5802-connect-helper.sh",
     "t5813-proto-disable-ssh.sh",
     "t5814-proto-disable-ext.sh",
     "t6501-freshen-objects.sh",
+    "t7010-setup.sh",
     "t7064-wtstatus-pv2.sh",
     "t7113-post-index-change-hook.sh",
     "t7450-bad-git-dotfiles.sh",
     "t7518-ident-corner-cases.sh",
     "t7520-ignored-hook-warning.sh",
     "t7521-ignored-mode.sh",
-    "t7527-builtin-fsmonitor.sh"
+    "t7527-builtin-fsmonitor.sh",
+    "t9700-perl-git.sh",
+    "t9901-git-web--browse.sh",
+    "t9902-completion.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 3481,
+   "cases_exercising": 3748,
    "scripts_not_imported": []
   },
   {
@@ -1863,7 +1967,7 @@
    "rgit": "handoff",
    "issue": 710,
    "valid": 4,
-   "strict": 0,
+   "strict": 4,
    "scripts": [
     "t1517-outside-repo.sh"
    ],
@@ -1905,8 +2009,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 835,
-   "strict": 834,
+   "valid": 897,
+   "strict": 897,
    "scripts": [
     "t0056-git-C.sh",
     "t0100-previous.sh",
@@ -1917,6 +2021,7 @@
     "t1501-work-tree.sh",
     "t1508-at-combinations.sh",
     "t1517-outside-repo.sh",
+    "t3920-crlf-messages.sh",
     "t4052-stat-output.sh",
     "t4069-remerge-diff.sh",
     "t4202-log.sh",
@@ -1928,6 +2033,8 @@
     "t4209-log-pickaxe.sh",
     "t4210-log-i18n.sh",
     "t4211-line-log.sh",
+    "t4212-log-corrupt.sh",
+    "t4213-log-tabexpand.sh",
     "t4214-log-graph-octopus.sh",
     "t4215-log-skewed-merges.sh",
     "t4216-log-bloom.sh",
@@ -1941,25 +2048,23 @@
     "t6132-pathspec-exclude.sh",
     "t6133-pathspec-rev-dwim.sh",
     "t7006-pager.sh",
+    "t7010-setup.sh",
     "t7505-prepare-commit-msg-hook.sh",
     "t7510-signed-commit.sh",
     "t7517-per-repo-email.sh",
     "t7518-ident-corner-cases.sh",
     "t7528-signed-commit-ssh.sh"
    ],
-   "cases_exercising": 2035,
-   "scripts_not_imported": [
-    "t4212-log-corrupt.sh",
-    "t4213-log-tabexpand.sh"
-   ]
+   "cases_exercising": 2184,
+   "scripts_not_imported": []
   },
   {
    "name": "ls-files",
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 1130,
-   "strict": 1130,
+   "valid": 1156,
+   "strict": 1156,
    "scripts": [
     "t0000-basic.sh",
     "t0008-ignores.sh",
@@ -1979,6 +2084,7 @@
     "t3005-ls-files-relative.sh",
     "t3006-ls-files-long.sh",
     "t3007-ls-files-recurse-submodules.sh",
+    "t3008-ls-files-lazy-init-name-hash.sh",
     "t3009-ls-files-others-nonsubmodule.sh",
     "t3010-ls-files-killed-modified.sh",
     "t3011-common-prefixes-and-directory-traversal.sh",
@@ -1987,6 +2093,7 @@
     "t3020-ls-files-error-unmatch.sh",
     "t3060-ls-files-with-tree.sh",
     "t3070-wildmatch.sh",
+    "t3300-funny-names.sh",
     "t3902-quoted.sh",
     "t5616-partial-clone.sh",
     "t6131-pathspec-icase.sh",
@@ -1994,20 +2101,21 @@
     "t6135-pathspec-with-attrs.sh",
     "t6136-pathspec-in-bare.sh",
     "t6137-pathspec-wildcards-literal.sh",
-    "t6404-recursive-merge.sh"
+    "t6404-recursive-merge.sh",
+    "t7010-setup.sh",
+    "t9902-completion.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 1837,
-   "scripts_not_imported": [
-    "t3008-ls-files-lazy-init-name-hash.sh"
-   ]
+   "cases_exercising": 1940,
+   "scripts_not_imported": []
   },
   {
    "name": "ls-remote",
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 142,
-   "strict": 142,
+   "valid": 153,
+   "strict": 153,
    "scripts": [
     "t0002-gitfile.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -2021,9 +2129,10 @@
     "t5704-protocol-violations.sh",
     "t5730-protocol-v2-bundle-uri-file.sh",
     "t5731-protocol-v2-bundle-uri-git.sh",
-    "t5732-protocol-v2-bundle-uri-http.sh"
+    "t5732-protocol-v2-bundle-uri-http.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 192,
+   "cases_exercising": 203,
    "scripts_not_imported": []
   },
   {
@@ -2031,8 +2140,8 @@
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 158,
-   "strict": 158,
+   "valid": 164,
+   "strict": 164,
    "scripts": [
     "t0000-basic.sh",
     "t0090-cache-tree.sh",
@@ -2046,10 +2155,13 @@
     "t3103-ls-tree-misc.sh",
     "t3104-ls-tree-format.sh",
     "t3105-ls-tree-output.sh",
+    "t3300-funny-names.sh",
     "t3902-quoted.sh",
-    "t6137-pathspec-wildcards-literal.sh"
+    "t6137-pathspec-wildcards-literal.sh",
+    "t6700-tree-depth.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 271,
+   "cases_exercising": 347,
    "scripts_not_imported": []
   },
   {
@@ -2102,16 +2214,19 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 618,
-   "strict": 618,
+   "valid": 630,
+   "strict": 630,
    "scripts": [
     "t0050-filesystem.sh",
     "t0100-previous.sh",
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
     "t2030-unresolve-info.sh",
+    "t2501-cwd-empty.sh",
     "t4052-stat-output.sh",
     "t4069-remerge-diff.sh",
+    "t5402-post-merge-hook.sh",
+    "t5407-post-rewrite-hook.sh",
     "t5618-alternate-refs.sh",
     "t6400-merge-df.sh",
     "t6401-merge-criss-cross.sh",
@@ -2128,6 +2243,7 @@
     "t6415-merge-dir-to-symlink.sh",
     "t6416-recursive-corner-cases.sh",
     "t6418-merge-text-auto.sh",
+    "t6421-merge-partial-clone.sh",
     "t6422-merge-rename-corner-cases.sh",
     "t6423-merge-rename-directories.sh",
     "t6424-merge-unrelated-index-changes.sh",
@@ -2136,6 +2252,7 @@
     "t6427-diff3-conflict-markers.sh",
     "t6428-merge-conflicts-sparse.sh",
     "t6429-merge-sequence-rename-caching.sh",
+    "t6431-merge-criscross.sh",
     "t6433-merge-toplevel.sh",
     "t6435-merge-sparse.sh",
     "t6436-merge-overwrite.sh",
@@ -2153,13 +2270,12 @@
     "t7608-merge-messages.sh",
     "t7611-merge-abort.sh",
     "t7612-merge-verify-signatures.sh",
-    "t7614-merge-signoff.sh"
+    "t7614-merge-signoff.sh",
+    "t9902-completion.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 1067,
-   "scripts_not_imported": [
-    "t6421-merge-partial-clone.sh",
-    "t6431-merge-criscross.sh"
-   ]
+   "cases_exercising": 1122,
+   "scripts_not_imported": []
   },
   {
    "name": "merge-base",
@@ -2176,7 +2292,7 @@
     "t6099-merge-base-side-exhaustion.sh",
     "t6600-test-reach.sh"
    ],
-   "cases_exercising": 79,
+   "cases_exercising": 85,
    "scripts_not_imported": []
   },
   {
@@ -2192,7 +2308,7 @@
     "t6403-merge-file.sh",
     "t6416-recursive-corner-cases.sh"
    ],
-   "cases_exercising": 67,
+   "cases_exercising": 72,
    "scripts_not_imported": []
   },
   {
@@ -2274,8 +2390,8 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 35,
-   "strict": 35,
+   "valid": 36,
+   "strict": 36,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1010-mktree.sh",
@@ -2287,9 +2403,10 @@
     "t5310-pack-bitmaps.sh",
     "t5320-delta-islands.sh",
     "t6600-test-reach.sh",
+    "t6601-path-walk.sh",
     "t7450-bad-git-dotfiles.sh"
    ],
-   "cases_exercising": 110,
+   "cases_exercising": 111,
    "scripts_not_imported": []
   },
   {
@@ -2309,7 +2426,7 @@
     "t5334-incremental-multi-pack-index.sh",
     "t5335-compact-multi-pack-index.sh"
    ],
-   "cases_exercising": 212,
+   "cases_exercising": 214,
    "scripts_not_imported": []
   },
   {
@@ -2317,8 +2434,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 107,
-   "strict": 107,
+   "valid": 108,
+   "strict": 108,
    "scripts": [
     "t0050-filesystem.sh",
     "t0410-partial-clone.sh",
@@ -2331,9 +2448,10 @@
     "t7002-mv-sparse-checkout.sh",
     "t7060-wtstatus.sh",
     "t7064-wtstatus-pv2.sh",
-    "t7450-bad-git-dotfiles.sh"
+    "t7450-bad-git-dotfiles.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 312,
+   "cases_exercising": 337,
    "scripts_not_imported": []
   },
   {
@@ -2347,7 +2465,7 @@
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh"
    ],
-   "cases_exercising": 164,
+   "cases_exercising": 165,
    "scripts_not_imported": []
   },
   {
@@ -2355,13 +2473,14 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 340,
-   "strict": 340,
+   "valid": 344,
+   "strict": 344,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t0610-reftable-basics.sh",
     "t1517-outside-repo.sh",
     "t3301-notes.sh",
+    "t3302-notes-index-expensive.sh",
     "t3303-notes-subtrees.sh",
     "t3304-notes-mixed.sh",
     "t3305-notes-fanout.sh",
@@ -2372,23 +2491,20 @@
     "t3310-notes-merge-manual-resolve.sh",
     "t3311-notes-merge-fanout.sh",
     "t3320-notes-merge-worktrees.sh",
-    "t3321-notes-stripspace.sh"
+    "t3321-notes-stripspace.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 366,
-   "scripts_not_imported": [
-    "t3302-notes-index-expensive.sh"
-   ]
+   "cases_exercising": 370,
+   "scripts_not_imported": []
   },
   {
    "name": "p4",
    "category": "foreignscminterface",
    "rgit": "handoff",
    "issue": 710,
-   "valid": 0,
-   "strict": 0,
-   "scripts": [],
-   "cases_exercising": 0,
-   "scripts_not_imported": [
+   "valid": 375,
+   "strict": 375,
+   "scripts": [
     "t9800-git-p4-basic.sh",
     "t9801-git-p4-branch.sh",
     "t9802-git-p4-filetype.sh",
@@ -2421,19 +2537,23 @@
     "t9829-git-p4-jobs.sh",
     "t9830-git-p4-symlink-dir.sh",
     "t9831-git-p4-triggers.sh",
+    "t9832-unshelve.sh",
+    "t9833-errors.sh",
     "t9834-git-p4-file-dir-bug.sh",
-    "t9835-git-p4-metadata-encoding-python2.sh",
     "t9836-git-p4-metadata-encoding-python3.sh"
-   ]
+   ],
+   "cases_exercising": 375,
+   "scripts_not_imported": []
   },
   {
    "name": "pack-objects",
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 233,
-   "strict": 233,
+   "valid": 236,
+   "strict": 236,
    "scripts": [
+    "t0081-find-pack.sh",
     "t0410-partial-clone.sh",
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -2457,7 +2577,7 @@
     "t6114-keep-packs.sh",
     "t7450-bad-git-dotfiles.sh"
    ],
-   "cases_exercising": 410,
+   "cases_exercising": 414,
    "scripts_not_imported": []
   },
   {
@@ -2481,8 +2601,8 @@
    "category": "ancillarymanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 88,
-   "strict": 88,
+   "valid": 93,
+   "strict": 93,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t0600-reffiles-backend.sh",
@@ -2490,10 +2610,14 @@
     "t0602-reffiles-fsck.sh",
     "t0610-reftable-basics.sh",
     "t0613-reftable-write-options.sh",
+    "t1408-packed-refs.sh",
     "t1409-avoid-packing-refs.sh",
-    "t1517-outside-repo.sh"
+    "t1419-exclude-refs.sh",
+    "t1517-outside-repo.sh",
+    "t3211-peel-ref.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 125,
+   "cases_exercising": 132,
    "scripts_not_imported": []
   },
   {
@@ -2516,19 +2640,20 @@
    "category": "ancillarymanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 54,
-   "strict": 54,
+   "valid": 55,
+   "strict": 55,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t0601-reffiles-pack-refs.sh",
     "t1302-repo-version.sh",
+    "t1408-packed-refs.sh",
     "t1517-outside-repo.sh",
     "t2030-unresolve-info.sh",
     "t5304-prune.sh",
     "t5312-prune-corruption.sh",
     "t5613-info-alternate.sh"
    ],
-   "cases_exercising": 75,
+   "cases_exercising": 76,
    "scripts_not_imported": []
   },
   {
@@ -2555,11 +2680,12 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 204,
-   "strict": 204,
+   "valid": 221,
+   "strict": 221,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
+    "t3050-subprojects-fetch.sh",
     "t5306-pack-nobase.sh",
     "t5520-pull.sh",
     "t5521-pull-options.sh",
@@ -2567,6 +2693,7 @@
     "t5524-pull-msg.sh",
     "t5553-set-upstream.sh",
     "t5572-pull-submodule.sh",
+    "t5573-pull-verify-signatures.sh",
     "t5700-protocol-v1.sh",
     "t5702-protocol-v2.sh",
     "t5705-session-id-in-capabilities.sh",
@@ -2575,18 +2702,16 @@
     "t5802-connect-helper.sh",
     "t7527-builtin-fsmonitor.sh"
    ],
-   "cases_exercising": 327,
-   "scripts_not_imported": [
-    "t5573-pull-verify-signatures.sh"
-   ]
+   "cases_exercising": 353,
+   "scripts_not_imported": []
   },
   {
    "name": "push",
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 439,
-   "strict": 439,
+   "valid": 447,
+   "strict": 447,
    "scripts": [
     "t0410-partial-clone.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -2635,7 +2760,7 @@
     "t6040-tracking-info.sh",
     "t7450-bad-git-dotfiles.sh"
    ],
-   "cases_exercising": 850,
+   "cases_exercising": 877,
    "scripts_not_imported": []
   },
   {
@@ -2644,7 +2769,7 @@
    "rgit": "handoff",
    "issue": 710,
    "valid": 4,
-   "strict": 0,
+   "strict": 4,
    "scripts": [
     "t1517-outside-repo.sh"
    ],
@@ -2671,8 +2796,8 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 324,
-   "strict": 324,
+   "valid": 325,
+   "strict": 325,
    "scripts": [
     "t0000-basic.sh",
     "t0020-crlf.sh",
@@ -2692,6 +2817,7 @@
     "t1013-read-tree-submodule.sh",
     "t1014-read-tree-confusing.sh",
     "t1015-read-index-unmerged.sh",
+    "t1022-read-tree-partial-clone.sh",
     "t1051-large-conversion.sh",
     "t1060-object-corruption.sh",
     "t1306-xdg-files.sh",
@@ -2701,22 +2827,21 @@
     "t7012-skip-worktree-writing.sh",
     "t7450-bad-git-dotfiles.sh"
    ],
-   "cases_exercising": 571,
-   "scripts_not_imported": [
-    "t1022-read-tree-partial-clone.sh"
-   ]
+   "cases_exercising": 585,
+   "scripts_not_imported": []
   },
   {
    "name": "rebase",
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 1009,
-   "strict": 1009,
+   "valid": 1048,
+   "strict": 1048,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t0610-reftable-basics.sh",
     "t1517-outside-repo.sh",
+    "t2501-cwd-empty.sh",
     "t3400-rebase.sh",
     "t3401-rebase-and-am-rename.sh",
     "t3402-rebase-merge.sh",
@@ -2749,19 +2874,21 @@
     "t3432-rebase-fast-forward.sh",
     "t3433-rebase-across-mode-change.sh",
     "t3434-rebase-i18n.sh",
+    "t3435-rebase-gpg-sign.sh",
     "t3436-rebase-more-options.sh",
     "t3437-rebase-fixup-options.sh",
     "t3438-rebase-broken-files.sh",
     "t3440-rebase-trailer.sh",
     "t3900-i18n-commit.sh",
     "t5403-post-checkout-hook.sh",
+    "t5407-post-rewrite-hook.sh",
     "t6427-diff3-conflict-markers.sh",
-    "t7517-per-repo-email.sh"
+    "t7505-prepare-commit-msg-hook.sh",
+    "t7517-per-repo-email.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 1094,
-   "scripts_not_imported": [
-    "t3435-rebase-gpg-sign.sh"
-   ]
+   "cases_exercising": 1135,
+   "scripts_not_imported": []
   },
   {
    "name": "receive-pack",
@@ -2785,8 +2912,8 @@
    "category": "ancillarymanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 134,
-   "strict": 134,
+   "valid": 135,
+   "strict": 135,
    "scripts": [
     "t0100-previous.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -2803,9 +2930,10 @@
     "t1421-reflog-write.sh",
     "t1508-at-combinations.sh",
     "t1517-outside-repo.sh",
-    "t6501-freshen-objects.sh"
+    "t6501-freshen-objects.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 488,
+   "cases_exercising": 491,
    "scripts_not_imported": []
   },
   {
@@ -2813,8 +2941,8 @@
    "category": "ancillarymanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 633,
-   "strict": 633,
+   "valid": 634,
+   "strict": 634,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t0602-reffiles-fsck.sh",
@@ -2831,7 +2959,7 @@
     "t1467-refs-rename.sh",
     "t1517-outside-repo.sh"
    ],
-   "cases_exercising": 657,
+   "cases_exercising": 658,
    "scripts_not_imported": []
   },
   {
@@ -2839,12 +2967,13 @@
    "category": "ancillarymanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 179,
-   "strict": 179,
+   "valid": 233,
+   "strict": 233,
    "scripts": [
     "t0410-partial-clone.sh",
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
+    "t5330-no-lazy-fetch-with-commit-graph.sh",
     "t5411-proc-receive-hook.sh",
     "t5503-tagfollow.sh",
     "t5505-remote.sh",
@@ -2857,9 +2986,10 @@
     "t5616-partial-clone.sh",
     "t5702-protocol-v2.sh",
     "t5710-promisor-remote-capability.sh",
-    "t6040-tracking-info.sh"
+    "t6040-tracking-info.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 434,
+   "cases_exercising": 501,
    "scripts_not_imported": []
   },
   {
@@ -2867,9 +2997,10 @@
    "category": "ancillarymanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 235,
-   "strict": 235,
+   "valid": 242,
+   "strict": 242,
    "scripts": [
+    "t0081-find-pack.sh",
     "t0410-partial-clone.sh",
     "t0450-txt-doc-vs-help.sh",
     "t1050-large.sh",
@@ -2896,7 +3027,7 @@
     "t7705-repack-incremental-midx.sh",
     "t7706-repack-drop-filtered.sh"
    ],
-   "cases_exercising": 433,
+   "cases_exercising": 439,
    "scripts_not_imported": []
   },
   {
@@ -2950,13 +3081,14 @@
    "category": "foreignscminterface",
    "rgit": "native",
    "issue": null,
-   "valid": 14,
-   "strict": 14,
+   "valid": 19,
+   "strict": 19,
    "scripts": [
     "t1517-outside-repo.sh",
-    "t5150-request-pull.sh"
+    "t5150-request-pull.sh",
+    "t7006-pager.sh"
    ],
-   "cases_exercising": 14,
+   "cases_exercising": 19,
    "scripts_not_imported": []
   },
   {
@@ -2980,8 +3112,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 106,
-   "strict": 106,
+   "valid": 258,
+   "strict": 258,
    "scripts": [
     "t0020-crlf.sh",
     "t0027-auto-crlf.sh",
@@ -2991,22 +3123,23 @@
     "t2082-parallel-checkout-attributes.sh",
     "t4211-line-log.sh",
     "t6501-freshen-objects.sh",
-    "t7105-reset-patch.sh",
-    "t7112-reset-submodule.sh",
-    "t7113-post-index-change-hook.sh",
-    "t7201-co.sh"
-   ],
-   "cases_exercising": 2589,
-   "scripts_not_imported": [
+    "t6601-path-walk.sh",
     "t7101-reset-empty-subdirs.sh",
     "t7102-reset.sh",
     "t7103-reset-bare.sh",
     "t7104-reset-hard.sh",
+    "t7105-reset-patch.sh",
     "t7106-reset-unborn-branch.sh",
     "t7107-reset-pathspec-file.sh",
     "t7110-reset-merge.sh",
-    "t7111-reset-table.sh"
-   ]
+    "t7111-reset-table.sh",
+    "t7112-reset-submodule.sh",
+    "t7113-post-index-change-hook.sh",
+    "t7201-co.sh",
+    "t9903-bash-prompt.sh"
+   ],
+   "cases_exercising": 2862,
+   "scripts_not_imported": []
   },
   {
    "name": "restore",
@@ -3032,8 +3165,8 @@
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 1441,
-   "strict": 1441,
+   "valid": 1437,
+   "strict": 1437,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
@@ -3046,7 +3179,6 @@
     "t5334-incremental-multi-pack-index.sh",
     "t5616-partial-clone.sh",
     "t5618-alternate-refs.sh",
-    "t5710-promisor-remote-capability.sh",
     "t6000-rev-list-misc.sh",
     "t6001-rev-list-graft.sh",
     "t6002-rev-list-bisect.sh",
@@ -3055,6 +3187,7 @@
     "t6005-rev-list-count.sh",
     "t6006-rev-list-format.sh",
     "t6007-rev-list-cherry-pick-file.sh",
+    "t6008-rev-list-submodule.sh",
     "t6009-rev-list-parent.sh",
     "t6011-rev-list-with-bad-commit.sh",
     "t6012-rev-list-simplify.sh",
@@ -3068,25 +3201,25 @@
     "t6022-rev-list-missing.sh",
     "t6100-rev-list-in-order.sh",
     "t6102-rev-list-unexpected-objects.sh",
+    "t6110-rev-list-sparse.sh",
     "t6111-rev-list-treesame.sh",
     "t6112-rev-list-filters-objects.sh",
     "t6113-rev-list-bitmap-filters.sh",
     "t6115-rev-list-du.sh",
-    "t6600-test-reach.sh"
+    "t6600-test-reach.sh",
+    "t6700-tree-depth.sh",
+    "t7006-pager.sh"
    ],
-   "cases_exercising": 1924,
-   "scripts_not_imported": [
-    "t6008-rev-list-submodule.sh",
-    "t6110-rev-list-sparse.sh"
-   ]
+   "cases_exercising": 2127,
+   "scripts_not_imported": []
   },
   {
    "name": "rev-parse",
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 634,
-   "strict": 634,
+   "valid": 705,
+   "strict": 705,
    "scripts": [
     "t0002-gitfile.sh",
     "t0006-date.sh",
@@ -3098,6 +3231,8 @@
     "t0600-reffiles-backend.sh",
     "t1302-repo-version.sh",
     "t1405-main-ref-store.sh",
+    "t1406-submodule-ref-store.sh",
+    "t1407-worktree-ref-store.sh",
     "t1500-rev-parse.sh",
     "t1501-work-tree.sh",
     "t1502-rev-parse-parseopt.sh",
@@ -3113,15 +3248,21 @@
     "t1514-rev-parse-push.sh",
     "t1515-rev-parse-outside-repo.sh",
     "t1517-outside-repo.sh",
+    "t3211-peel-ref.sh",
     "t5401-update-hooks.sh",
+    "t5402-post-merge-hook.sh",
     "t5404-tracking-branches.sh",
     "t5411-proc-receive-hook.sh",
     "t5616-partial-clone.sh",
     "t6101-rev-parse-parents.sh",
     "t6600-test-reach.sh",
-    "t7505-prepare-commit-msg-hook.sh"
+    "t6601-path-walk.sh",
+    "t7006-pager.sh",
+    "t7505-prepare-commit-msg-hook.sh",
+    "t9902-completion.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 4754,
+   "cases_exercising": 5122,
    "scripts_not_imported": []
   },
   {
@@ -3129,16 +3270,18 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 40,
-   "strict": 40,
+   "valid": 44,
+   "strict": 44,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
+    "t2501-cwd-empty.sh",
     "t3501-revert-cherry-pick.sh",
     "t3513-revert-submodule.sh",
-    "t3901-i18n-patch.sh"
+    "t3901-i18n-patch.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 138,
+   "cases_exercising": 142,
    "scripts_not_imported": []
   },
   {
@@ -3146,8 +3289,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 126,
-   "strict": 126,
+   "valid": 135,
+   "strict": 135,
    "scripts": [
     "t0020-crlf.sh",
     "t0410-partial-clone.sh",
@@ -3157,6 +3300,7 @@
     "t2030-unresolve-info.sh",
     "t2080-parallel-checkout-basics.sh",
     "t2500-untracked-overwriting.sh",
+    "t2501-cwd-empty.sh",
     "t3600-rm.sh",
     "t3601-rm-pathspec-file.sh",
     "t3602-rm-sparse-checkout.sh",
@@ -3164,12 +3308,14 @@
     "t6132-pathspec-exclude.sh",
     "t6416-recursive-corner-cases.sh",
     "t6427-diff3-conflict-markers.sh",
+    "t6601-path-walk.sh",
+    "t7010-setup.sh",
     "t7012-skip-worktree-writing.sh",
     "t7060-wtstatus.sh",
     "t7064-wtstatus-pv2.sh",
     "t7201-co.sh"
    ],
-   "cases_exercising": 411,
+   "cases_exercising": 456,
    "scripts_not_imported": []
   },
   {
@@ -3177,12 +3323,13 @@
    "category": "foreignscminterface",
    "rgit": "native",
    "issue": null,
-   "valid": 215,
-   "strict": 215,
+   "valid": 216,
+   "strict": 216,
    "scripts": [
-    "t9001-send-email.sh"
+    "t9001-send-email.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 215,
+   "cases_exercising": 216,
    "scripts_not_imported": []
   },
   {
@@ -3235,7 +3382,7 @@
    "scripts": [
     "t9850-shell.sh"
    ],
-   "cases_exercising": 5,
+   "cases_exercising": 7,
    "scripts_not_imported": []
   },
   {
@@ -3243,15 +3390,16 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 58,
-   "strict": 58,
+   "valid": 67,
+   "strict": 67,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
     "t4201-shortlog.sh",
-    "t4203-mailmap.sh"
+    "t4203-mailmap.sh",
+    "t7006-pager.sh"
    ],
-   "cases_exercising": 60,
+   "cases_exercising": 69,
    "scripts_not_imported": []
   },
   {
@@ -3259,24 +3407,28 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 79,
-   "strict": 79,
+   "valid": 89,
+   "strict": 89,
    "scripts": [
     "t0021-conversion.sh",
+    "t0203-gettext-setlocale-sanity.sh",
     "t0450-txt-doc-vs-help.sh",
+    "t1020-subdirectory.sh",
     "t1050-large.sh",
     "t3900-i18n-commit.sh",
+    "t3920-crlf-messages.sh",
     "t4052-stat-output.sh",
     "t4069-remerge-diff.sh",
     "t4203-mailmap.sh",
     "t6133-pathspec-rev-dwim.sh",
     "t7005-editor.sh",
+    "t7006-pager.sh",
     "t7007-show.sh",
     "t7503-pre-commit-and-pre-merge-commit-hooks.sh",
     "t7510-signed-commit.sh",
     "t7528-signed-commit-ssh.sh"
    ],
-   "cases_exercising": 431,
+   "cases_exercising": 484,
    "scripts_not_imported": []
   },
   {
@@ -3320,40 +3472,41 @@
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 181,
-   "strict": 181,
+   "valid": 196,
+   "strict": 196,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t0600-reffiles-backend.sh",
     "t0601-reffiles-pack-refs.sh",
     "t0610-reftable-basics.sh",
     "t1403-show-ref.sh",
+    "t1422-show-ref-exists.sh",
     "t1430-bad-ref-name.sh",
     "t1517-outside-repo.sh",
+    "t3211-peel-ref.sh",
     "t5411-proc-receive-hook.sh",
     "t7201-co.sh"
    ],
-   "cases_exercising": 491,
-   "scripts_not_imported": [
-    "t1422-show-ref-exists.sh"
-   ]
+   "cases_exercising": 591,
+   "scripts_not_imported": []
   },
   {
    "name": "sparse-checkout",
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 200,
-   "strict": 200,
+   "valid": 206,
+   "strict": 206,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1090-sparse-checkout-scope.sh",
     "t1091-sparse-checkout-builtin.sh",
     "t1092-sparse-checkout-compatibility.sh",
     "t1517-outside-repo.sh",
-    "t7012-skip-worktree-writing.sh"
+    "t7012-skip-worktree-writing.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 249,
+   "cases_exercising": 255,
    "scripts_not_imported": []
   },
   {
@@ -3374,12 +3527,13 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 220,
-   "strict": 220,
+   "valid": 224,
+   "strict": 224,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t0610-reftable-basics.sh",
     "t1517-outside-repo.sh",
+    "t2501-cwd-empty.sh",
     "t3903-stash.sh",
     "t3904-stash-patch.sh",
     "t3905-stash-include-untracked.sh",
@@ -3390,9 +3544,10 @@
     "t6132-pathspec-exclude.sh",
     "t6135-pathspec-with-attrs.sh",
     "t7064-wtstatus-pv2.sh",
-    "t7201-co.sh"
+    "t7201-co.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 252,
+   "cases_exercising": 257,
    "scripts_not_imported": []
   },
   {
@@ -3400,18 +3555,20 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 432,
-   "strict": 432,
+   "valid": 443,
+   "strict": 443,
    "scripts": [
     "t0008-ignores.sh",
     "t0018-advice.sh",
     "t0033-safe-directory.sh",
     "t0056-git-C.sh",
     "t0450-txt-doc-vs-help.sh",
+    "t1020-subdirectory.sh",
     "t1510-repo-setup.sh",
     "t1517-outside-repo.sh",
     "t1600-index.sh",
     "t1700-split-index.sh",
+    "t2501-cwd-empty.sh",
     "t3011-common-prefixes-and-directory-traversal.sh",
     "t4026-color.sh",
     "t6040-tracking-info.sh",
@@ -3429,7 +3586,7 @@
     "t7519-status-fsmonitor.sh",
     "t7525-status-rename.sh"
    ],
-   "cases_exercising": 1155,
+   "cases_exercising": 1191,
    "scripts_not_imported": []
   },
   {
@@ -3452,8 +3609,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 503,
-   "strict": 503,
+   "valid": 535,
+   "strict": 535,
    "scripts": [
     "t1517-outside-repo.sh",
     "t2080-parallel-checkout-basics.sh",
@@ -3476,32 +3633,31 @@
     "t7414-submodule-mistakes.sh",
     "t7416-submodule-dash-url.sh",
     "t7417-submodule-path-url.sh",
+    "t7418-submodule-sparse-gitmodules.sh",
     "t7419-submodule-set-branch.sh",
     "t7420-submodule-set-url.sh",
     "t7421-submodule-summary-add.sh",
     "t7422-submodule-output.sh",
     "t7423-submodule-symlinks.sh",
     "t7424-submodule-mixed-ref-formats.sh",
+    "t7425-submodule-gitdir-path-extension.sh",
     "t7426-submodule-get-default-remote.sh",
     "t7450-bad-git-dotfiles.sh",
-    "t7527-builtin-fsmonitor.sh"
+    "t7527-builtin-fsmonitor.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 958,
-   "scripts_not_imported": [
-    "t7418-submodule-sparse-gitmodules.sh",
-    "t7425-submodule-gitdir-path-extension.sh"
-   ]
+   "cases_exercising": 994,
+   "scripts_not_imported": []
   },
   {
    "name": "svn",
    "category": "foreignscminterface",
    "rgit": "handoff",
    "issue": 710,
-   "valid": 0,
-   "strict": 0,
-   "scripts": [],
-   "cases_exercising": 0,
-   "scripts_not_imported": [
+   "valid": 452,
+   "strict": 452,
+   "scripts": [
+    "t1517-outside-repo.sh",
     "t9100-git-svn-basic.sh",
     "t9101-git-svn-props.sh",
     "t9102-git-svn-deep-rmdir.sh",
@@ -3521,7 +3677,6 @@
     "t9116-git-svn-log.sh",
     "t9117-git-svn-init-clone.sh",
     "t9118-git-svn-funky-branch-names.sh",
-    "t9119-git-svn-info.sh",
     "t9120-git-svn-clone-with-percent-escapes.sh",
     "t9121-git-svn-fetch-renamed-dir.sh",
     "t9122-git-svn-author.sh",
@@ -3551,6 +3706,7 @@
     "t9146-git-svn-empty-dirs.sh",
     "t9147-git-svn-include-paths.sh",
     "t9148-git-svn-propset.sh",
+    "t9150-svk-mergetickets.sh",
     "t9151-svn-mergeinfo.sh",
     "t9152-svn-empty-dirs-after-gc.sh",
     "t9153-git-svn-rewrite-uuid.sh",
@@ -3570,15 +3726,17 @@
     "t9167-git-svn-cmd-branch-subproject.sh",
     "t9168-git-svn-partially-globbed-names.sh",
     "t9169-git-svn-dcommit-crlf.sh"
-   ]
+   ],
+   "cases_exercising": 452,
+   "scripts_not_imported": []
   },
   {
    "name": "switch",
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 25,
-   "strict": 25,
+   "valid": 26,
+   "strict": 26,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t0610-reftable-basics.sh",
@@ -3586,9 +3744,10 @@
     "t2060-switch.sh",
     "t2500-untracked-overwriting.sh",
     "t4052-stat-output.sh",
-    "t4069-remerge-diff.sh"
+    "t4069-remerge-diff.sh",
+    "t6601-path-walk.sh"
    ],
-   "cases_exercising": 190,
+   "cases_exercising": 195,
    "scripts_not_imported": []
   },
   {
@@ -3596,8 +3755,8 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 152,
-   "strict": 152,
+   "valid": 155,
+   "strict": 155,
    "scripts": [
     "t0100-previous.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -3605,6 +3764,7 @@
     "t0610-reftable-basics.sh",
     "t1401-symbolic-ref.sh",
     "t1405-main-ref-store.sh",
+    "t1407-worktree-ref-store.sh",
     "t1416-ref-transaction-hooks.sh",
     "t1510-repo-setup.sh",
     "t1517-outside-repo.sh",
@@ -3612,9 +3772,11 @@
     "t5701-git-serve.sh",
     "t5702-protocol-v2.sh",
     "t6404-recursive-merge.sh",
-    "t7201-co.sh"
+    "t7201-co.sh",
+    "t9902-completion.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 642,
+   "cases_exercising": 650,
    "scripts_not_imported": []
   },
   {
@@ -3622,25 +3784,32 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 279,
-   "strict": 279,
+   "valid": 309,
+   "strict": 309,
    "scripts": [
     "t0003-attributes.sh",
     "t0009-git-dir-validation.sh",
     "t0020-crlf.sh",
+    "t0041-usage.sh",
+    "t0081-find-pack.sh",
+    "t0093-verify-cache-df-gap.sh",
     "t0101-at-syntax.sh",
     "t0450-txt-doc-vs-help.sh",
     "t0610-reftable-basics.sh",
     "t1060-object-corruption.sh",
     "t1405-main-ref-store.sh",
+    "t1406-submodule-ref-store.sh",
     "t1416-ref-transaction-hooks.sh",
     "t1430-bad-ref-name.sh",
     "t1517-outside-repo.sh",
     "t2080-parallel-checkout-basics.sh",
     "t3011-common-prefixes-and-directory-traversal.sh",
+    "t3211-peel-ref.sh",
+    "t3920-crlf-messages.sh",
     "t4203-mailmap.sh",
     "t5305-include-tag.sh",
     "t5307-pack-missing-commit.sh",
+    "t5330-no-lazy-fetch-with-commit-graph.sh",
     "t5403-post-checkout-hook.sh",
     "t5503-tagfollow.sh",
     "t5507-remote-environment.sh",
@@ -3666,9 +3835,11 @@
     "t7201-co.sh",
     "t7505-prepare-commit-msg-hook.sh",
     "t7517-per-repo-email.sh",
-    "t7528-signed-commit-ssh.sh"
+    "t7528-signed-commit-ssh.sh",
+    "t9902-completion.sh",
+    "t9903-bash-prompt.sh"
    ],
-   "cases_exercising": 2563,
+   "cases_exercising": 2694,
    "scripts_not_imported": []
   },
   {
@@ -3690,8 +3861,8 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 16,
-   "strict": 16,
+   "valid": 17,
+   "strict": 17,
    "scripts": [
     "t0450-txt-doc-vs-help.sh",
     "t1050-large.sh",
@@ -3702,7 +3873,7 @@
     "t5710-promisor-remote-capability.sh",
     "t7450-bad-git-dotfiles.sh"
    ],
-   "cases_exercising": 28,
+   "cases_exercising": 29,
    "scripts_not_imported": []
   },
   {
@@ -3710,8 +3881,8 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 118,
-   "strict": 118,
+   "valid": 125,
+   "strict": 125,
    "scripts": [
     "t0000-basic.sh",
     "t0002-gitfile.sh",
@@ -3720,6 +3891,7 @@
     "t0090-cache-tree.sh",
     "t0450-txt-doc-vs-help.sh",
     "t0601-reffiles-pack-refs.sh",
+    "t1020-subdirectory.sh",
     "t1050-large.sh",
     "t1517-outside-repo.sh",
     "t1600-index.sh",
@@ -3731,10 +3903,13 @@
     "t2102-update-index-symlinks.sh",
     "t2103-update-index-ignore-missing.sh",
     "t2104-update-index-skip-worktree.sh",
+    "t2105-update-index-gitfile.sh",
     "t2106-update-index-assume-unchanged.sh",
     "t2107-update-index-basic.sh",
     "t2108-update-index-refresh-racy.sh",
     "t3040-subprojects-basic.sh",
+    "t3050-subprojects-fetch.sh",
+    "t3300-funny-names.sh",
     "t4007-rename-3.sh",
     "t5000-tar-tree.sh",
     "t6130-pathspec-noglob.sh",
@@ -3745,18 +3920,16 @@
     "t7201-co.sh",
     "t7527-builtin-fsmonitor.sh"
    ],
-   "cases_exercising": 829,
-   "scripts_not_imported": [
-    "t2105-update-index-gitfile.sh"
-   ]
+   "cases_exercising": 888,
+   "scripts_not_imported": []
   },
   {
    "name": "update-ref",
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 433,
-   "strict": 433,
+   "valid": 436,
+   "strict": 436,
    "scripts": [
     "t0002-gitfile.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -3770,14 +3943,16 @@
     "t1416-ref-transaction-hooks.sh",
     "t1430-bad-ref-name.sh",
     "t1517-outside-repo.sh",
+    "t3211-peel-ref.sh",
     "t5403-post-checkout-hook.sh",
     "t5411-proc-receive-hook.sh",
     "t5563-simple-http-auth.sh",
     "t5571-pre-push-hook.sh",
     "t6040-tracking-info.sh",
-    "t7064-wtstatus-pv2.sh"
+    "t7064-wtstatus-pv2.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 989,
+   "cases_exercising": 1021,
    "scripts_not_imported": []
   },
   {
@@ -3851,17 +4026,18 @@
    "category": "plumbinginterrogators",
    "rgit": "native",
    "issue": null,
-   "valid": 90,
-   "strict": 90,
+   "valid": 91,
+   "strict": 91,
    "scripts": [
     "t0006-date.sh",
     "t0007-git-var.sh",
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh",
     "t7005-editor.sh",
-    "t7006-pager.sh"
+    "t7006-pager.sh",
+    "t9700-perl-git.sh"
    ],
-   "cases_exercising": 99,
+   "cases_exercising": 100,
    "scripts_not_imported": []
   },
   {
@@ -3877,7 +4053,7 @@
     "t7510-signed-commit.sh",
     "t7528-signed-commit-ssh.sh"
    ],
-   "cases_exercising": 86,
+   "cases_exercising": 96,
    "scripts_not_imported": []
   },
   {
@@ -3927,7 +4103,7 @@
    "valid": 0,
    "strict": 0,
    "scripts": [],
-   "cases_exercising": 917,
+   "cases_exercising": 1102,
    "scripts_not_imported": []
   },
   {
@@ -3948,8 +4124,8 @@
    "category": "mainporcelain",
    "rgit": "native",
    "issue": null,
-   "valid": 402,
-   "strict": 402,
+   "valid": 406,
+   "strict": 406,
    "scripts": [
     "t0035-safe-bare-repository.sh",
     "t0450-txt-doc-vs-help.sh",
@@ -3957,6 +4133,7 @@
     "t0602-reffiles-fsck.sh",
     "t0610-reftable-basics.sh",
     "t0614-reftable-fsck.sh",
+    "t1407-worktree-ref-store.sh",
     "t1415-worktree-refs.sh",
     "t1423-ref-backend.sh",
     "t1517-outside-repo.sh",
@@ -3967,9 +4144,10 @@
     "t2404-worktree-config.sh",
     "t2405-worktree-submodule.sh",
     "t2406-worktree-repair.sh",
-    "t2407-worktree-heads.sh"
+    "t2407-worktree-heads.sh",
+    "t9902-completion.sh"
    ],
-   "cases_exercising": 481,
+   "cases_exercising": 486,
    "scripts_not_imported": []
   },
   {
@@ -3977,34 +4155,38 @@
    "category": "plumbingmanipulators",
    "rgit": "native",
    "issue": null,
-   "valid": 32,
-   "strict": 32,
+   "valid": 39,
+   "strict": 39,
    "scripts": [
     "t0000-basic.sh",
     "t0002-gitfile.sh",
     "t0004-unwritable.sh",
     "t0028-working-tree-encoding.sh",
     "t0090-cache-tree.sh",
+    "t0093-verify-cache-df-gap.sh",
     "t0450-txt-doc-vs-help.sh",
+    "t1020-subdirectory.sh",
     "t1060-object-corruption.sh",
     "t1501-work-tree.sh",
     "t1517-outside-repo.sh",
     "t1601-index-bogus.sh",
+    "t3300-funny-names.sh",
     "t3900-i18n-commit.sh",
     "t4007-rename-3.sh",
     "t5302-pack-index.sh",
     "t5306-pack-nobase.sh",
     "t5401-update-hooks.sh",
+    "t5402-post-merge-hook.sh",
     "t6501-freshen-objects.sh"
    ],
-   "cases_exercising": 159,
+   "cases_exercising": 178,
    "scripts_not_imported": []
   },
   {
    "name": "gitk",
    "category": "mainporcelain",
-   "rgit": "missing",
-   "issue": 186,
+   "rgit": "handoff",
+   "issue": 710,
    "valid": 0,
    "strict": 0,
    "scripts": [],
@@ -4014,30 +4196,30 @@
   {
    "name": "gitweb",
    "category": "ancillaryinterrogators",
-   "rgit": "missing",
-   "issue": 186,
-   "valid": 0,
-   "strict": 0,
-   "scripts": [],
-   "cases_exercising": 0,
-   "scripts_not_imported": [
+   "rgit": "handoff",
+   "issue": 710,
+   "valid": 160,
+   "strict": 160,
+   "scripts": [
     "t9500-gitweb-standalone-no-errors.sh",
     "t9501-gitweb-standalone-http-status.sh",
     "t9502-gitweb-standalone-parse-output.sh"
-   ]
+   ],
+   "cases_exercising": 160,
+   "scripts_not_imported": []
   },
   {
    "name": "scalar",
    "category": "mainporcelain",
-   "rgit": "missing",
-   "issue": 186,
-   "valid": 35,
-   "strict": 35,
+   "rgit": "native",
+   "issue": null,
+   "valid": 36,
+   "strict": 36,
    "scripts": [
     "t9210-scalar.sh",
     "t9211-scalar-clone.sh"
    ],
-   "cases_exercising": 35,
+   "cases_exercising": 36,
    "scripts_not_imported": []
   },
   {
@@ -4304,7 +4486,7 @@
     "t0450-txt-doc-vs-help.sh",
     "t1517-outside-repo.sh"
    ],
-   "cases_exercising": 16,
+   "cases_exercising": 22,
    "scripts_not_imported": []
   },
   {
@@ -4337,20 +4519,20 @@
  "previous": {
   "source": {
    "kind": "ci",
-   "run": 46402337263,
-   "url": "https://github.com/BaamStudios/rgit/actions/runs/46402337263",
-   "commit": "015e4c90ee173bf1e6efff6f4b7066cbae1ca1cf",
-   "date": "2026-11-30T10:41:20Z"
+   "run": 46529913178,
+   "url": "https://github.com/BaamStudios/rgit/actions/runs/46529913178",
+   "commit": "d71620664852883739060afa1162577a0ebcb1b0",
+   "date": "2026-11-30T22:43:37Z"
   },
   "totals": {
    "commands": 161,
    "native": 148,
    "handoff": 10,
    "missing": 3,
-   "full": 125,
+   "full": 144,
    "scripts": 870,
    "valid": 32005,
-   "strict": 31945
+   "strict": 31994
   },
   "commands": [
    {
@@ -4423,7 +4605,7 @@
     "name": "bundle",
     "rgit": "native",
     "valid": 52,
-    "strict": 48
+    "strict": 52
    },
    {
     "name": "cat-file",
@@ -4459,7 +4641,7 @@
     "name": "checkout",
     "rgit": "native",
     "valid": 1259,
-    "strict": 1258
+    "strict": 1259
    },
    {
     "name": "checkout-index",
@@ -4477,7 +4659,7 @@
     "name": "cherry-pick",
     "rgit": "native",
     "valid": 253,
-    "strict": 252
+    "strict": 253
    },
    {
     "name": "citool",
@@ -4495,7 +4677,7 @@
     "name": "clone",
     "rgit": "native",
     "valid": 583,
-    "strict": 581
+    "strict": 583
    },
    {
     "name": "column",
@@ -4525,13 +4707,13 @@
     "name": "config",
     "rgit": "native",
     "valid": 941,
-    "strict": 940
+    "strict": 941
    },
    {
     "name": "count-objects",
     "rgit": "native",
     "valid": 16,
-    "strict": 15
+    "strict": 16
    },
    {
     "name": "credential",
@@ -4591,7 +4773,7 @@
     "name": "diff",
     "rgit": "native",
     "valid": 1851,
-    "strict": 1846
+    "strict": 1851
    },
    {
     "name": "diff-files",
@@ -4627,7 +4809,7 @@
     "name": "fast-export",
     "rgit": "native",
     "valid": 90,
-    "strict": 89
+    "strict": 90
    },
    {
     "name": "fast-import",
@@ -4639,7 +4821,7 @@
     "name": "fetch",
     "rgit": "native",
     "valid": 924,
-    "strict": 922
+    "strict": 924
    },
    {
     "name": "fetch-pack",
@@ -4795,13 +4977,13 @@
     "name": "log",
     "rgit": "native",
     "valid": 835,
-    "strict": 833
+    "strict": 834
    },
    {
     "name": "ls-files",
     "rgit": "native",
     "valid": 1130,
-    "strict": 1129
+    "strict": 1130
    },
    {
     "name": "ls-remote",
@@ -4843,7 +5025,7 @@
     "name": "merge-base",
     "rgit": "native",
     "valid": 38,
-    "strict": 35
+    "strict": 38
    },
    {
     "name": "merge-file",
@@ -4891,7 +5073,7 @@
     "name": "multi-pack-index",
     "rgit": "native",
     "valid": 168,
-    "strict": 167
+    "strict": 168
    },
    {
     "name": "mv",
@@ -4933,7 +5115,7 @@
     "name": "pack-refs",
     "rgit": "native",
     "valid": 88,
-    "strict": 87
+    "strict": 88
    },
    {
     "name": "patch-id",
@@ -4951,7 +5133,7 @@
     "name": "prune-packed",
     "rgit": "native",
     "valid": 37,
-    "strict": 36
+    "strict": 37
    },
    {
     "name": "pull",
@@ -4987,7 +5169,7 @@
     "name": "rebase",
     "rgit": "native",
     "valid": 1009,
-    "strict": 1002
+    "strict": 1009
    },
    {
     "name": "receive-pack",
@@ -5017,7 +5199,7 @@
     "name": "repack",
     "rgit": "native",
     "valid": 235,
-    "strict": 226
+    "strict": 235
    },
    {
     "name": "replace",
@@ -5065,7 +5247,7 @@
     "name": "rev-list",
     "rgit": "native",
     "valid": 1441,
-    "strict": 1437
+    "strict": 1441
    },
    {
     "name": "rev-parse",
@@ -5179,7 +5361,7 @@
     "name": "submodule",
     "rgit": "native",
     "valid": 503,
-    "strict": 502
+    "strict": 503
    },
    {
     "name": "svn",
@@ -5227,7 +5409,7 @@
     "name": "update-ref",
     "rgit": "native",
     "valid": 433,
-    "strict": 432
+    "strict": 433
    },
    {
     "name": "update-server-info",
