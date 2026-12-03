@@ -101,6 +101,10 @@ fn run_program(ctx: &Context, argv: &[String], prog: Option<PathBuf>) -> Option<
         use std::os::unix::process::CommandExt;
         cmd.arg0(format!("git-{}", argv[0]));
     }
+    #[cfg(windows)]
+    if prog == rgit_fs::spawn::self_exe().unwrap_or_default() {
+        cmd.env("RGIT_DASHED_ARGV0", format!("git-{}", argv[0]));
+    }
     let mut env = ctx.child_env();
     // A handed-off program calls `git` for the plumbing: make that rgit.
     let shim = crate::handoff::lookup(&argv[0]).and_then(|_| crate::handoff::GitShim::new(ctx));
