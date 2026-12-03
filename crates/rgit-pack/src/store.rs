@@ -74,7 +74,7 @@ impl PackSet {
             let packs = set.packs();
             for layer in chain.layers() {
                 for name in layer.pack_names() {
-                    let idx = set.dir.join(name);
+                    let idx = rgit_fs::path::join(&set.dir, name);
                     if idx.exists() && !packs.iter().any(|p| p.index().path() == idx) {
                         errors.push(
                             Error::IndexUnavailable {
@@ -121,7 +121,7 @@ impl PackSet {
         let mut found: Vec<(SystemTime, PathBuf)> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&self.dir) {
             for e in rd.flatten() {
-                let p = e.path();
+                let p = rgit_fs::path::to_slash(e.path());
                 let name = e.file_name();
                 let name = name.to_string_lossy();
                 // Like git, any `<name>.idx` next to a `<name>.pack` is a
@@ -333,7 +333,7 @@ impl PackSet {
             Err(_) => return None,
         };
         let name = layer.pack_name(pack_id)?;
-        let idx = self.dir.join(name);
+        let idx = rgit_fs::path::join(&self.dir, name);
         if let Some(p) = packs.iter().find(|p| p.index().path() == idx) {
             return Some((p.clone(), offset));
         }
