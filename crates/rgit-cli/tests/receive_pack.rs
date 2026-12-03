@@ -407,11 +407,22 @@ fn push_to_rgit_receive_pack(format: &str) {
         return;
     };
     let rgit = env!("CARGO_BIN_EXE_rgit");
+    // The program runs through a POSIX shell: on Windows quote it, with `/`.
+    let program = |p: &str| {
+        if cfg!(windows) {
+            format!("'{}'", p.replace('\\', "/"))
+        } else {
+            p.to_owned()
+        }
+    };
     let tmp = tempfile::tempdir().unwrap();
     let mut results = Vec::new();
     for (side, server) in [
-        ("git", format!("{} receive-pack", reference.display())),
-        ("rgit", format!("{rgit} receive-pack")),
+        (
+            "git",
+            format!("{} receive-pack", program(&reference.display().to_string())),
+        ),
+        ("rgit", format!("{} receive-pack", program(rgit))),
     ] {
         let root = tmp.path().join(side);
         std::fs::create_dir_all(&root).unwrap();
