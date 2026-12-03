@@ -453,7 +453,7 @@ pub fn expand_for_pathspec(pathspec: &rgit_pathspec::Pathspec) {
         ensure_full();
         return;
     }
-    if reaches_inside(&dirs, pathspec) {
+    if reaches_inside(&dirs, pathspec, false) {
         ensure_full();
     }
 }
@@ -479,10 +479,28 @@ pub fn pathspec_reaches_inside(index: &Index, pathspec: &rgit_pathspec::Pathspec
         .filter(|e| e.mode.is_dir())
         .map(|e| e.path().to_vec())
         .collect();
-    reaches_inside(&dirs, pathspec)
+    reaches_inside(&dirs, pathspec, false)
 }
 
-fn reaches_inside(dirs: &[Vec<u8>], pathspec: &rgit_pathspec::Pathspec) -> bool {
+/// [`pathspec_reaches_inside`] for `core.ignoreCase`: names compare without
+/// regard to case.
+pub fn pathspec_reaches_inside_folded(index: &Index, pathspec: &rgit_pathspec::Pathspec) -> bool {
+    if !index.is_sparse() {
+        return false;
+    }
+    if pathspec.items().iter().any(|i| i.is_exclude()) {
+        return true;
+    }
+    let dirs: Vec<Vec<u8>> = index
+        .entries()
+        .iter()
+        .filter(|e| e.mode.is_dir())
+        .map(|e| e.path().to_vec())
+        .collect();
+    reaches_inside(&dirs, pathspec, true)
+}
+
+fn reaches_inside(dirs: &[Vec<u8>], pathspec: &rgit_pathspec::Pathspec, fold: bool) -> bool {
     let items: Vec<_> = pathspec
         .items()
         .iter()
@@ -492,17 +510,24 @@ fn reaches_inside(dirs: &[Vec<u8>], pathspec: &rgit_pathspec::Pathspec) -> bool 
         let pat = item.pattern();
         let fixed = &pat[..item.nowildcard_len().min(pat.len())];
         let wild = fixed.len() < pat.len();
-        let flags = if item.magic().contains(rgit_pathspec::Magic::ICASE) {
+        let flags = if fold || item.magic().contains(rgit_pathspec::Magic::ICASE) {
             rgit_pathspec::wildmatch::WildmatchFlags::CASEFOLD
         } else {
             rgit_pathspec::wildmatch::WildmatchFlags::NONE
         };
         dirs.iter().any(|d| {
+            let starts = |a: &[u8], b: &[u8]| {
+                if fold {
+                    a.len() >= b.len() && a[..b.len()].eq_ignore_ascii_case(b)
+                } else {
+                    a.starts_with(b)
+                }
+            };
             if !wild {
                 // A literal path below the directory.
-                return fixed.starts_with(d) && fixed.len() > d.len();
+                return starts(fixed, d) && fixed.len() > d.len();
             }
-            if !fixed.starts_with(d) && !d.starts_with(fixed) {
+            if !starts(fixed, d) && !starts(d, fixed) {
                 return false;
             }
             // The pattern may reach into the directory: fine when it
@@ -559,7 +584,7 @@ pub fn expand_if_differs_within(
         let wanted = pathspec.is_none_or(|ps| {
             ps.match_path(dir).is_some()
                 || ps.match_path(e.path()).is_some()
-                || reaches_inside(&[e.path().to_vec()], ps)
+                || reaches_inside(&[e.path().to_vec()], ps, false)
         });
         wanted && tree.and_then(|t| tree_entry(repo, t, dir)) != Some(e.id)
     });
