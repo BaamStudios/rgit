@@ -179,7 +179,6 @@ fn random_minute() -> u32 {
 
 /// `git maintenance start`.
 pub fn start(ctx: &Context, repo: &Repo, choice: Option<Scheduler>) -> Result<i32, Die> {
-    let lock = schedule_lock(repo)?;
     let programs = Programs::from_env();
     let chosen = match choice {
         Some(s) => {
@@ -190,6 +189,7 @@ pub fn start(ctx: &Context, repo: &Repo, choice: Option<Scheduler>) -> Result<i3
         }
         None => auto_scheduler(&programs)?,
     };
+    let lock = schedule_lock(repo)?;
     let inv = Invocation::new(ctx)?;
     for s in ORDER {
         if s != chosen && programs.command(s).is_some() {

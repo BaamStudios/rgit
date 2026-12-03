@@ -876,7 +876,7 @@ impl HookIndex {
     /// `GIT_INDEX_FILE` (absolute).
     fn prepare(&mut self, repo: &Repo, index: &Index, commit: Option<&Index>) -> Result<PathBuf, Die> {
         let opts = crate::index_config::write_options(&repo.config, index)?;
-        let path = repo.setup.cwd.join(repo.index_path());
+        let path = rgit_fs::path::join(&repo.setup.cwd, repo.index_path());
         let mut lock = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options())
             .map_err(|e| fatal(e.to_string()))?;
         lock.file_mut()
@@ -887,11 +887,10 @@ impl HookIndex {
         let Some(commit) = commit else {
             return Ok(lock_path);
         };
-        let temp = repo
-            .setup
-            .cwd
-            .join(&repo.setup.git_dir)
-            .join(format!("next-index-{}.lock", std::process::id()));
+        let temp = rgit_fs::path::join(
+            rgit_fs::path::join(&repo.setup.cwd, &repo.setup.git_dir),
+            format!("next-index-{}.lock", std::process::id()),
+        );
         std::fs::write(&temp, commit.to_bytes(&opts)).map_err(|e| fatal(e.to_string()))?;
         self.temp = Some(temp.clone());
         Ok(temp)
