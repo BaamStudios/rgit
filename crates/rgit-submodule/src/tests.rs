@@ -505,3 +505,14 @@ fn gitdir_candidates() {
     assert_eq!(&r[..2], ["r", "r0"]);
     assert_eq!(r.len(), 11);
 }
+
+#[cfg(windows)]
+#[test]
+fn relative_urls_with_drive() {
+    assert_eq!(rel(None, "C:/w/a/super", "../sub"), "C:/w/a/sub");
+    assert_eq!(
+        rel(Some("../"), "C:/w/a/super", "./sub"),
+        "C:/w/a/super/sub"
+    );
+    assert_eq!(rel(None, "C:/", "../sub"), "C:/sub");
+}

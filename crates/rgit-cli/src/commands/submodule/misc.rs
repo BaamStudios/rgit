@@ -33,7 +33,7 @@ pub fn foreach(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut sup = Super::open(ctx, super_prefix.borrow().as_deref())?;
     let list = sup.module_list(&[])?;
     let gm = sup.gitmodules();
-    let toplevel = sup.work_tree.to_string_lossy().into_owned();
+    let toplevel = sup.work_tree_url();
     for m in &list {
         let dir = sup.work_tree.join(&m.path);
         if m.unmerged || !common::is_populated(&dir) {
@@ -220,7 +220,7 @@ fn sync_one(sup: &mut Super, m: &common::Module, quiet: bool, recursive: bool) -
     let (super_url, sub_url) = match gm.get(&name, "url") {
         Some(url) if common::is_relative_url(&url) => {
             let (_, remote_url) = sup.default_remote_url();
-            let base = remote_url.unwrap_or_else(|| sup.work_tree.to_string_lossy().into_owned());
+            let base = remote_url.unwrap_or_else(|| sup.work_tree_url());
             let super_url = common::resolve_relative_url(&url, &base, None)?;
             // A relative remote: the submodule sees it from its own path.
             let sub_url =

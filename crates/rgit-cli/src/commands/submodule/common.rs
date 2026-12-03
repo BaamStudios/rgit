@@ -359,10 +359,17 @@ impl Super {
                 if warn {
                     eprintln!("warning: {}", msg::no_remote_url(&remote));
                 }
-                self.work_tree.to_string_lossy().into_owned()
+                self.work_tree_url()
             }
         };
         resolve_relative_url(url, &base, None)
+    }
+
+    /// The work tree as the base of relative URLs: git's `/` form.
+    pub fn work_tree_url(&self) -> String {
+        rgit_fs::path::to_slash(self.work_tree.clone())
+            .to_string_lossy()
+            .into_owned()
     }
 
     /// Whether `extensions.submodulePathConfig` is enabled.
