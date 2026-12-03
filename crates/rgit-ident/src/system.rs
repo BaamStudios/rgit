@@ -79,6 +79,10 @@ pub fn hostname() -> String {
     }
     #[cfg(not(unix))]
     {
+        #[cfg(windows)]
+        if let Some(name) = rgit_fs::path::computer_name() {
+            return name;
+        }
         std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into())
     }
 }
