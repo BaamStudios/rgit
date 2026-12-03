@@ -240,7 +240,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
 /// The packs of `objects_dir`, the newest first.
 fn load_packs(objects_dir: &Path, kind: HashKind) -> Vec<Pack> {
-    let dir = objects_dir.join("pack");
+    let dir = rgit_fs::path::join(objects_dir, "pack");
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -252,8 +252,8 @@ fn load_packs(objects_dir: &Path, kind: HashKind) -> Vec<Pack> {
     names.sort();
     let mut packs = Vec::new();
     for name in names {
-        let pack_path = dir.join(&name);
-        let idx_path = dir.join(format!("{}.idx", &name[..name.len() - ".pack".len()]));
+        let pack_path = rgit_fs::path::join(&dir, &name);
+        let idx_path = rgit_fs::path::join(&dir, format!("{}.idx", &name[..name.len() - ".pack".len()]));
         let Ok(index) = PackIndex::open(&idx_path, kind) else {
             continue;
         };
