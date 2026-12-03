@@ -418,11 +418,24 @@ fn normalize_newlines(sig: Vec<u8>) -> Vec<u8> {
 
 /// A temporary file in the system's temporary directory.
 pub(crate) fn temp_file(prefix: &str, data: &[u8]) -> Result<rgit_fs::TempFile, String> {
-    let mut f = rgit_fs::TempFile::new_in(std::env::temp_dir(), prefix)
-        .map_err(|e| rgit_messages::strerror(&e))?;
+    let dir = std::env::var_os("TMPDIR")
+        .filter(|d| cfg!(windows) && !d.is_empty())
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    let mut f = rgit_fs::TempFile::new_in(dir, prefix).map_err(|e| rgit_messages::strerror(&e))?;
     f.write_all(data).map_err(|e| rgit_messages::strerror(&e))?;
     f.flush().map_err(|e| rgit_messages::strerror(&e))?;
     Ok(f)
+}
+
+/// A temporary file's path as handed to a program: git joins the directory
+/// and the name with `/`, also on Windows.
+pub(crate) fn temp_arg(path: &std::path::Path) -> String {
+    match (path.parent(), path.file_name()) {
+        (Some(dir), Some(name)) if cfg!(windows) => {
+            format!("{}/{}", dir.display(), name.to_string_lossy())
+        }
+        _ => path.display().to_string(),
+    }
 }
 
 fn sign_ssh(program: &str, payload: &[u8], key: &str) -> Result<Vec<u8>, SignError> {
@@ -448,8 +461,8 @@ fn sign_ssh(program: &str, payload: &[u8], key: &str) -> Result<Vec<u8>, SignErr
     };
     let key_path = key_file
         .as_ref()
-        .map_or_else(|| expand_home(key), |f| f.path().display().to_string());
-    let buffer_path = buffer.path().display().to_string();
+        .map_or_else(|| expand_home(key), |f| temp_arg(f.path()));
+    let buffer_path = temp_arg(buffer.path());
     let mut args = vec!["-Y", "sign", "-n", "git", "-f", key_path.as_str()];
     if key_file.is_some() {
         args.push("-U");
