@@ -193,6 +193,25 @@ pub fn stat_from_metadata(meta: &Metadata) -> Stat {
     }
 }
 
+/// [`stat_from_metadata`] for the file `rel` below `root` that `meta` (from
+/// `lstat`) describes. On Windows the size of a symbolic link is the length of
+/// its target, as `lstat` reports it on Unix and Git for Windows records it;
+/// the metadata alone says 0.
+#[must_use]
+pub fn stat_at(root: &Path, rel: &[u8], meta: &Metadata) -> Stat {
+    #[allow(unused_mut)]
+    let mut stat = stat_from_metadata(meta);
+    #[cfg(windows)]
+    if meta.file_type().is_symlink() {
+        if let Ok(target) = std::fs::read_link(crate::os::join(root, rel)) {
+            stat.size = target.as_os_str().len() as u32;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (root, rel);
+    stat
+}
+
 /// The stat data git records for a file (only times and size are available
 /// on this platform).
 #[cfg(not(unix))]
@@ -622,7 +641,21 @@ impl Checker {
     /// # Errors
     /// If the file cannot be read.
     pub fn check_with(&self, entry: &Entry, meta: &Metadata) -> io::Result<Status> {
-        self.check_stat(entry, &FileStat::from_metadata(meta))
+        self.check_stat(entry, &self.file_stat(entry, meta))
+    }
+
+    /// The [`FileStat`] of `meta`, the `lstat` data of the file of `entry`
+    /// (see [`stat_at`] for the size of a symbolic link on Windows).
+    fn file_stat(&self, entry: &Entry, meta: &Metadata) -> FileStat {
+        #[allow(unused_mut)]
+        let mut fs = FileStat::from_metadata(meta);
+        #[cfg(windows)]
+        {
+            fs.stat = stat_at(&self.root, entry.path(), meta);
+        }
+        #[cfg(not(windows))]
+        let _ = entry;
+        fs
     }
 
     /// [`Checker::check_with`] for [`FileStat`] data.
@@ -705,7 +738,8 @@ impl Checker {
     /// Records the current stat data (and, with [`mode_from_metadata`], the
     /// mode) of a file whose content was found unchanged.
     pub fn refresh(&self, entry: &mut Entry, meta: &Metadata) {
-        self.refresh_stat(entry, &FileStat::from_metadata(meta));
+        let fs = self.file_stat(entry, meta);
+        self.refresh_stat(entry, &fs);
     }
 
     /// [`Checker::refresh`] for [`FileStat`] data.

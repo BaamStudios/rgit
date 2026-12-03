@@ -531,7 +531,7 @@ fn check_out_new(
         match rgit_unpack::write_entry(&root, path, &entry, &data, symlinks) {
             Ok(Some(meta)) => {
                 if let Some(e) = index.entry_mut(pos) {
-                    e.stat = rgit_worktree::stat::stat_from_metadata(&meta);
+                    e.stat = rgit_worktree::stat::stat_at(&root, path, &meta);
                 }
             }
             Ok(None) => {}

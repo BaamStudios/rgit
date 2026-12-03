@@ -11,7 +11,7 @@ use rgit_hash::ObjectId;
 use rgit_index::{AddOptions, Entry, Index, NameHash, Stage};
 use rgit_worktree::ignore::Excludes;
 use rgit_worktree::sparse::Sparse;
-use rgit_worktree::stat::{Checker, Status, stat_from_metadata};
+use rgit_worktree::stat::{Checker, Status, stat_at};
 
 use crate::Error;
 use crate::cache_tree::repair_cache_tree;
@@ -504,7 +504,7 @@ impl Plan {
                 match res {
                     Ok(meta) => {
                         if let Some(e) = index.entry_mut(pos) {
-                            e.stat = stat_from_metadata(&meta);
+                            e.stat = stat_at(wt.root, path, &meta);
                         }
                     }
                     Err(e) => errors.push(e.to_string()),
@@ -550,7 +550,7 @@ impl Plan {
             match checkout::write_entry(wt.root, path, &entry, &data, symlinks) {
                 Ok(Some(meta)) => {
                     if let Some(e) = index.entry_mut(pos) {
-                        e.stat = stat_from_metadata(&meta);
+                        e.stat = stat_at(wt.root, path, &meta);
                     }
                 }
                 Ok(None) => {}
@@ -561,7 +561,7 @@ impl Plan {
             match o.result {
                 Ok(meta) => {
                     if let Some(e) = index.entry_mut(o.key) {
-                        e.stat = stat_from_metadata(&meta);
+                        e.stat = stat_at(wt.root, e.path(), &meta);
                     }
                 }
                 Err(e) => errors.push(e.to_string()),
@@ -603,7 +603,7 @@ impl Plan {
                 match checkout::write_entry(wt.root, path, &entry, &data, symlinks) {
                     Ok(Some(meta)) => {
                         if let Some(e) = index.entry_mut(pos) {
-                            e.stat = stat_from_metadata(&meta);
+                            e.stat = stat_at(wt.root, path, &meta);
                         }
                     }
                     Ok(None) => {}

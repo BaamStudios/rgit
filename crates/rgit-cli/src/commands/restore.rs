@@ -396,7 +396,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
                     .entry_mut(pos)
                     .filter(|e| e.id == entry.id && e.mode == entry.mode)
                 {
-                    e.stat = rgit_worktree::stat::stat_from_metadata(meta);
+                    e.stat = rgit_worktree::stat::stat_at(&work_tree, path, meta);
                 }
             }
         }
