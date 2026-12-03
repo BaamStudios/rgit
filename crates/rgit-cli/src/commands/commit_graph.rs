@@ -341,10 +341,10 @@ fn pack_commits(
     show: bool,
 ) -> Result<Vec<ObjectId>, Die> {
     let hash = odb.hash_kind();
-    let pack_dir = dir.join("pack");
+    let pack_dir = rgit_fs::path::join(dir, "pack");
     let mut indexes = Vec::new();
     for name in names {
-        let path = pack_dir.join(name);
+        let path = rgit_fs::path::join(&pack_dir, name);
         match rgit_pack::PackIndex::open(&path, hash) {
             Ok(i) => indexes.push(i),
             Err(_) => {
