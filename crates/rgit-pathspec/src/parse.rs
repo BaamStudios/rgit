@@ -314,17 +314,55 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
         root: opts.root.clone().unwrap_or_default(),
     };
 
-    if elt.first() == Some(&b'/') {
+    // On Windows git reads `\` as a directory separator like `/` (the
+    // pattern is normalised as a path) and knows drive letters.
+    let converted: Vec<u8>;
+    let path = if cfg!(windows) && elt.contains(&b'\\') {
+        converted = elt
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect();
+        &converted[..]
+    } else {
+        elt
+    };
+    if cfg!(windows) && path.len() >= 2 && path.iter().all(|&b| b == b'/') {
+        return Err(PathspecError::EmptyPath);
+    }
+    let drive = rgit_fs::path::drive_prefix_len(path);
+    if path.first() == Some(&b'/') || drive == 2 {
+        let (elt_drive, rest) = path.split_at(drive);
+        let root_bytes = opts.root.as_deref().ok_or_else(outside)?;
+        let root_drive_len = rgit_fs::path::drive_prefix_len(root_bytes);
+        let (root_drive, root_rest) = root_bytes.split_at(root_drive_len);
+        if !elt_drive.is_empty()
+            && !root_drive.is_empty()
+            && !elt_drive.eq_ignore_ascii_case(root_drive)
+        {
+            return Err(outside());
+        }
+        // A path without a drive is on the drive of the work tree.
+        let drive_text = if elt_drive.is_empty() {
+            root_drive
+        } else {
+            elt_drive
+        };
+        let rooted;
+        let rest = if rest.first() == Some(&b'/') {
+            rest
+        } else {
+            rooted = [&b"/"[..], rest].concat();
+            &rooted
+        };
         let real;
         let abs = if opts.resolve_absolute {
-            real = realpath_parent(elt)?;
+            real = realpath_parent(drive_text, rest)?;
             &real
         } else {
-            elt
+            rest
         };
         let (abs, _) = normalize(&[], abs).ok_or_else(outside)?;
-        let root = opts.root.as_deref().ok_or_else(outside)?;
-        let (root, _) = normalize(&[], root).ok_or_else(outside)?;
+        let (root, _) = normalize(&[], root_rest).ok_or_else(outside)?;
         let root = root.strip_suffix(b"/").unwrap_or(&root);
         let rest = abs.strip_prefix(root).ok_or_else(outside)?;
         return match rest {
@@ -333,18 +371,18 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
             _ => Err(outside()),
         };
     }
-    normalize(&opts.prefix, elt).ok_or_else(outside)
+    normalize(&opts.prefix, path).ok_or_else(outside)
 }
 
 /// Resolves the directory part of the absolute path `abs` component by
 /// component (following symbolic links, applying `..` to the resolved
 /// path) and appends the last component unchanged.
-fn realpath_parent(abs: &[u8]) -> Result<Vec<u8>, PathspecError> {
+fn realpath_parent(drive: &[u8], abs: &[u8]) -> Result<Vec<u8>, PathspecError> {
     let comps: Vec<&[u8]> = abs.split(|&b| b == b'/').skip(1).collect();
     let (last, dirs) = comps
         .split_last()
         .map_or((&[][..], &[][..]), |(l, d)| (*l, d));
-    let mut acc = std::path::PathBuf::from("/");
+    let mut acc = bytes_to_path(&[drive, b"/"].concat());
     for comp in dirs.iter().filter(|c| !c.is_empty() && **c != b".") {
         if *comp == b".." {
             acc.pop();
@@ -352,19 +390,31 @@ fn realpath_parent(abs: &[u8]) -> Result<Vec<u8>, PathspecError> {
         }
         acc.push(bytes_to_path(comp));
         acc = rgit_fs::path::canonicalize(&acc).map_err(|e| {
-            let reason = rgit_fs::messages::strerror(&e);
+            // A name the file system cannot hold (`*`, `?`, ...) is a name
+            // that does not exist for git for Windows.
+            let reason = if cfg!(windows) && e.raw_os_error() == Some(123) {
+                "No such file or directory".to_owned()
+            } else {
+                rgit_fs::messages::strerror(&e)
+            };
             PathspecError::InvalidPath {
-                path: path_to_bytes(&acc),
+                path: without_drive(path_to_bytes(&acc)),
                 reason,
             }
         })?;
     }
-    let mut out = path_to_bytes(&acc);
+    let mut out = without_drive(path_to_bytes(&acc));
     if out.last() != Some(&b'/') {
         out.push(b'/');
     }
     out.extend_from_slice(last);
     Ok(out)
+}
+
+/// `path` without its drive prefix (Windows).
+fn without_drive(mut path: Vec<u8>) -> Vec<u8> {
+    path.drain(..rgit_fs::path::drive_prefix_len(&path));
+    path
 }
 
 #[cfg(unix)]
