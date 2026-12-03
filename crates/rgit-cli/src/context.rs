@@ -215,6 +215,22 @@ pub fn default_exec_path(argv0: &str) -> PathBuf {
             return PathBuf::from(p);
         }
     }
+    let dir = program_dir(argv0);
+    runtime_libexec(&dir).unwrap_or(dir)
+}
+
+/// With a relocatable installation (Git for Windows) the programs of git
+/// are in `<prefix>/libexec/git-core` when `git` is in `<prefix>/bin`.
+fn runtime_libexec(dir: &Path) -> Option<PathBuf> {
+    if !cfg!(windows) || !dir.file_name()?.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    let libexec = rgit_fs::path::join(dir.parent()?, "libexec/git-core");
+    libexec.is_dir().then_some(libexec)
+}
+
+/// The directory of the running program (see [`default_exec_path`]).
+fn program_dir(argv0: &str) -> PathBuf {
     if argv0.contains(std::path::MAIN_SEPARATOR) || argv0.contains('/') {
         if let Some(parent) = Path::new(argv0).parent() {
             let parent = if parent.as_os_str().is_empty() {
