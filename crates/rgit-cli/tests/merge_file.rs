@@ -172,7 +172,14 @@ fn merge_file_object_id() {
     for args in cases {
         let mut argv = vec!["merge-file"];
         argv.extend_from_slice(args);
-        fx.compare(&argv).run();
+        // Git for Windows tries to stat /dev/null for the empty blob that is
+        // not stored and complains about it on stderr (a quirk of its own).
+        let quirk = cfg!(windows) && args.contains(&"e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        let mut cmp = fx.compare(&argv);
+        if quirk {
+            cmp = cmp.skip(Check::Stderr);
+        }
+        cmp.run();
     }
 }
 
