@@ -312,7 +312,9 @@ fn path_bytes(p: &Path) -> BString {
     }
     #[cfg(not(unix))]
     {
-        BString::from(p.to_string_lossy().as_bytes())
+        // git's form: `/` between directories.
+        let slashed = rgit_fs::path::to_slash(p.to_path_buf());
+        BString::from(slashed.to_string_lossy().as_bytes())
     }
 }
 
