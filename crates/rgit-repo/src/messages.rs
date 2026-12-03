@@ -152,6 +152,11 @@ pub(crate) fn cannot_copy_template(
     format!("cannot copy '{from}' to '{to}': {reason}")
 }
 
+/// Git for Windows: a symbolic link of a template cannot be made.
+pub(crate) fn cannot_symlink_template(target: impl Display, to: impl Display) -> String {
+    format!("cannot symlink '{target}' '{to}': Function not implemented")
+}
+
 pub(crate) fn reinit_ignored_branch(name: impl Display) -> String {
     format!("re-init: ignored --initial-branch={name}")
 }

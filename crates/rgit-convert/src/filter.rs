@@ -199,7 +199,10 @@ fn command_for(cmd: &OsStr, ctx: &Context) -> std::process::Command {
 fn report_spawn_error(cmd: &str, e: &std::io::Error) {
     let reason = rgit_trace::messages::strerror(e);
     let program = cmd.split_ascii_whitespace().next().unwrap_or(cmd);
-    if program.contains('/') {
+    if program.contains('/') && cfg!(windows) {
+        // Git for Windows spawns the program itself.
+        eprintln!("error: cannot spawn {program}: {reason}");
+    } else if program.contains('/') {
         eprintln!("fatal: {}", messages::cannot_exec(program, &reason));
     } else {
         eprintln!("error: {}", messages::cannot_run(program, &reason));
