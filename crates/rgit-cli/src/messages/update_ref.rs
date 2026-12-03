@@ -50,6 +50,7 @@ pub const REJECT_EXISTS: &str = "reference already exists";
 pub const REJECT_INCORRECT_OLD: &str = "incorrect old value provided";
 pub const REJECT_EXPECTED_SYMREF: &str = "expected symref but found regular ref";
 pub const REJECT_NAME_CONFLICT: &str = "refname conflict";
+pub const REJECT_CASE_CONFLICT: &str = "reference conflict due to case-insensitive filesystem";
 
 pub fn not_valid_sha1(arg: &str) -> String {
     format!("{arg}: not a valid SHA1")

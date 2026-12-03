@@ -77,6 +77,11 @@ pub fn ref_store(setup: &Setup, config: &ConfigSet) -> FilesStore {
         None if setup.is_bare() => LogAllRefUpdates::False,
         None => LogAllRefUpdates::True,
     };
+    options.ignore_case = config
+        .bool("core.ignorecase")
+        .ok()
+        .flatten()
+        .unwrap_or(false);
     options.fsync = reference_fsync(config);
     if let Ok(Some(ms)) = config.int("core.packedrefstimeout") {
         options.packed_refs_timeout = rgit_fs::Timeout::from_millis(ms);
