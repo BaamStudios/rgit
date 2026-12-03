@@ -662,9 +662,9 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
     // A file against a directory compares with the file of the same name in it.
     if dirs && ka != kb {
         if ka == NoIndexKind::Dir {
-            a = a.join(b.file_name().unwrap_or_default());
+            a = rgit_fs::path::join(&a, b.file_name().unwrap_or_default());
         } else {
-            b = b.join(a.file_name().unwrap_or_default());
+            b = rgit_fs::path::join(&b, a.file_name().unwrap_or_default());
         }
         std::fs::symlink_metadata(if ka == NoIndexKind::Dir { &a } else { &b })
             .map_err(|_| {
