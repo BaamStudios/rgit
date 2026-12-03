@@ -152,7 +152,17 @@ fn copy_dir(src: &Path, dest: &Path, shared: SharedRepository) -> Result<(), Ini
         }
         if meta.file_type().is_symlink() {
             let target = fs::read_link(&from).map_err(fail)?;
-            symlink(&target, &to).map_err(fail)?;
+            symlink(&target, &to).map_err(|e| {
+                if cfg!(unix) {
+                    fail(e)
+                } else {
+                    // Git for Windows has no symlink() at this point.
+                    InitError::Fatal(messages::cannot_symlink_template(
+                        target.display(),
+                        to.display(),
+                    ))
+                }
+            })?;
         } else if meta.is_file() {
             let data = fs::read(&from).map_err(fail)?;
             write_new(&to, &data, is_executable(&meta), shared)?;

@@ -107,11 +107,21 @@ pub(crate) fn spawn_error(cmd: &Command, e: io::Error) -> Error {
         Some(hint) if cmd.resolved_argv()[0] == rgit_fs::spawn::shell_path() => hint.to_owned(),
         _ => rgit_trace::messages::strerror(&e),
     };
-    let _ = writeln!(
-        io::stderr(),
-        "fatal: {}",
-        messages::cannot_exec(&cmd.program_display(), &reason)
-    );
+    // Git for Windows starts the program itself (no fork), so a failed start
+    // reads `error: cannot spawn <prog>: <reason>`.
+    if cfg!(windows) {
+        let _ = writeln!(
+            io::stderr(),
+            "error: cannot spawn {}: {reason}",
+            cmd.program_display()
+        );
+    } else {
+        let _ = writeln!(
+            io::stderr(),
+            "fatal: {}",
+            messages::cannot_exec(&cmd.program_display(), &reason)
+        );
+    }
     Error::Spawn {
         message: messages::UNABLE_TO_FORK.into(),
         source: e,
