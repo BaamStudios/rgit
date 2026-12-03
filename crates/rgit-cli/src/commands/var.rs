@@ -292,7 +292,7 @@ impl<'a> Vars<'a> {
         if let Some(x) = self.xdg_file("config") {
             out.push(x);
         }
-        if let Some(home) = self.env.var("HOME").filter(|h| !cfg!(windows) || !h.is_empty()) {
+        if let Some(home) = self.env.var("HOME") {
             out.push(join_home(&home, ".gitconfig"));
         }
         out

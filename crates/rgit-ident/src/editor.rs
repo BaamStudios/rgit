@@ -40,14 +40,10 @@ pub const DEFAULT_PAGER: &str = "less";
 /// Windows puts its `sh.exe` there).
 pub const SHELL_PATH: &str = if cfg!(windows) { "sh" } else { "/bin/sh" };
 
-/// `TERM` is unset or `dumb`. Never on Windows (Git for Windows does not
-/// look at `TERM`).
+/// `TERM` is unset or `dumb`; an unset `TERM` is not dumb on Windows.
 pub fn terminal_is_dumb(env: &dyn Environment) -> bool {
-    if cfg!(windows) {
-        return false;
-    }
     match env.var("TERM") {
-        None => true,
+        None => !cfg!(windows),
         Some(t) => t == "dumb",
     }
 }
@@ -328,13 +324,9 @@ mod tests {
     fn editor_order() {
         let none = set("");
         let env = MapEnv::new([("TERM", "dumb")]);
-        assert_eq!(
-            editor(&none, &env).unwrap().as_deref(),
-            cfg!(windows).then_some(DEFAULT_EDITOR)
-        );
+        assert_eq!(editor(&none, &env).unwrap(), None);
         let env = MapEnv::new([("TERM", "dumb"), ("VISUAL", "v"), ("EDITOR", "e")]);
-        let want = if cfg!(windows) { "v" } else { "e" };
-        assert_eq!(editor(&none, &env).unwrap().as_deref(), Some(want));
+        assert_eq!(editor(&none, &env).unwrap().as_deref(), Some("e"));
         let env = MapEnv::new([("TERM", "xterm"), ("VISUAL", "v"), ("EDITOR", "e")]);
         assert_eq!(editor(&none, &env).unwrap().as_deref(), Some("v"));
         let env = MapEnv::new([("TERM", "xterm")]);
