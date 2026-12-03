@@ -342,6 +342,7 @@ mod tests {
 #[cfg(windows)]
 #[must_use]
 pub fn current_user_name() -> Option<String> {
+    #[link(name = "advapi32")]
     unsafe extern "system" {
         fn GetUserNameW(buffer: *mut u16, size: *mut u32) -> i32;
     }
