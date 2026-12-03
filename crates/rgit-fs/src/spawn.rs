@@ -137,12 +137,13 @@ pub fn self_exe() -> std::io::Result<std::path::PathBuf> {
 }
 
 /// Append `arg` to `command`. On Windows, when the program is the MSYS shell
-/// (or another program of its directory), an argument that contains `"`, `\`,
-/// a newline, `*`, `?` or `{` is wrapped in quotes with its own rules: the MSYS
+/// (or another program of its directory), an argument that contains `"`, `'`,
+/// `\`, a newline, `*`, `?` or `{` is wrapped in quotes with its own rules: the MSYS
 /// runtime reads the command line differently from MSVC (inside quotes `\\`
 /// is one backslash and `\"` a quote; unquoted `\"` is a backslash and a
 /// quote toggle), expands `*?{` outside quotes, and ends an unquoted argument
-/// at a newline. So every backslash is doubled and every quote escaped.
+/// at a newline, and strips single quotes (`$0` of `'cmd'` lost them). So
+/// every backslash is doubled and every quote escaped.
 /// Use it for the `$0` and the arguments of `sh -c` command strings and
 /// for the arguments of scripts.
 pub fn push_arg(command: &mut Command, arg: impl AsRef<OsStr>) {
@@ -151,7 +152,7 @@ pub fn push_arg(command: &mut Command, arg: impl AsRef<OsStr>) {
         use std::os::windows::process::CommandExt;
         let a = arg.as_ref();
         if let Some(text) = a.to_str()
-            && text.contains(['"', '\\', '\n', '\r', '*', '?', '{'])
+            && text.contains(['"', '\'', '\\', '\n', '\r', '*', '?', '{'])
             && imp::is_msys_program(command.get_program())
         {
             let mut q = String::from("\"");
