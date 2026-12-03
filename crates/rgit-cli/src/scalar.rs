@@ -150,11 +150,14 @@ fn absolute(p: &Path) -> PathBuf {
             c => out.push(c),
         }
     }
-    out
+    // git's own form: `/` on every platform.
+    rgit_fs::path::to_slash(out)
 }
 
 fn display(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+    rgit_fs::path::to_slash(p.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// A repository found for an enlistment.
