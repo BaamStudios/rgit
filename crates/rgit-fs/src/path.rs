@@ -156,6 +156,25 @@ pub fn join(base: impl AsRef<Path>, rel: impl AsRef<Path>) -> PathBuf {
     PathBuf::from(out)
 }
 
+/// [`join`] as a method, for chains like `dir.join_git("worktrees").join_git(id)`.
+pub trait JoinGit {
+    /// `self` and `rel` joined with `/` (see [`join`]).
+    #[must_use]
+    fn join_git(&self, rel: impl AsRef<Path>) -> PathBuf;
+}
+
+impl JoinGit for Path {
+    fn join_git(&self, rel: impl AsRef<Path>) -> PathBuf {
+        join(self, rel)
+    }
+}
+
+impl JoinGit for PathBuf {
+    fn join_git(&self, rel: impl AsRef<Path>) -> PathBuf {
+        join(self, rel)
+    }
+}
+
 /// `target` relative to the directory `base` (both absolute, normalised),
 /// with `/` between the components on every platform (`../x`, `.` for the
 /// same directory). When there is nothing in common that a relative path
