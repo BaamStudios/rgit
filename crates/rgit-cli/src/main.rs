@@ -521,12 +521,30 @@ fn run(args: Vec<String>) -> CmdResult {
     }
 }
 
+/// Windows cannot start a program with another `argv[0]`: the parent
+/// (`external::run_self`) hands the dashed name `git-<cmd>` over in
+/// `RGIT_DASHED_ARGV0`, which is consumed here so that it is not inherited.
+#[cfg(windows)]
+fn take_dashed_argv0(args: &mut [String]) {
+    const VAR: &str = "RGIT_DASHED_ARGV0";
+    if let Some(name) = std::env::var_os(VAR) {
+        // SAFETY: called first thing in `main`, before any thread starts.
+        unsafe { std::env::remove_var(VAR) };
+        if let (Some(first), Some(name)) = (args.first_mut(), name.to_str()) {
+            *first = name.to_string();
+        }
+    }
+}
+
 fn main() {
     let start = std::time::Instant::now();
     reset_sigpipe();
     // Before `-C`: the directory changes made later must not remove.
     rgit_fs::cwd::record();
-    let args: Vec<String> = std::env::args_os().map(argv::to_string).collect();
+    #[allow(unused_mut)]
+    let mut args: Vec<String> = std::env::args_os().map(argv::to_string).collect();
+    #[cfg(windows)]
+    take_dashed_argv0(&mut args);
     telemetry::init(&args);
     // The command runs on a thread with a stack of its own: scripts start
     // git under a small stack limit (t5551/t5559 clone under
