@@ -580,7 +580,15 @@ impl State<'_> {
         let old_mode = old.as_ref().map(|o| o.1);
         if let (Some(actual), Some(expected)) = (old_mode, p.old_mode) {
             let expected = canonical_mode(expected);
-            if actual != expected {
+            // Without core.filemode the executable bit of the work tree file is
+            // unknown (the index's is taken): git does not compare it, unless the
+            // index is what the patch applies to.
+            let both_files = |m: u32| m & 0o170000 == 0o100000;
+            let unknown_bit = !self.s.file_mode
+                && !self.s.index
+                && both_files(actual)
+                && both_files(expected);
+            if actual != expected && !unknown_bit {
                 let name = lossy(p.old_name.as_deref().unwrap_or_default());
                 eprintln!("warning: {}", msg::wrong_mode(&name, actual, expected));
             }
@@ -765,8 +773,13 @@ impl State<'_> {
                 let full = os_path(&self.root, path);
                 if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
                     if let Err(e) = std::fs::remove_dir(&full) {
+                        let mut text = crate::global::strerror(&e);
+                        if cfg!(windows) && e.kind() == std::io::ErrorKind::DirectoryNotEmpty {
+                            // Git for Windows opens the directory for writing.
+                            text = "Is a directory".to_owned();
+                        }
                         return Err(Die::Error(
-                            msg::unable_to_write(&lossy(path), *mode, &crate::global::strerror(&e)),
+                            msg::unable_to_write(&lossy(path), *mode, &text),
                             128,
                         ));
                     }
