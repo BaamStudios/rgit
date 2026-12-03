@@ -427,18 +427,15 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) 
     true
 }
 
-/// What Git for Windows refuses in a name besides `.git`: a `:` always; with
-/// `core.protectNTFS` also `* ? " < > |`, a trailing dot or space, and the
+/// What Git for Windows refuses in a name besides `.git`, with
+/// `core.protectNTFS`: `* ? " < > | :`, a trailing dot or space, and the
 /// DOS device names (`con`, `aux`, `nul`, `prn`, `com1`..`com9`,
 /// `lpt1`..`lpt9`, `conin$`, `conout$`, with any extension).
 fn windows_name_valid(c: &[u8], ntfs: bool) -> bool {
-    if c.contains(&b':') {
-        return false;
-    }
     if !ntfs {
         return true;
     }
-    if c.iter().any(|&b| b < 0x20 || b"*?\"<>|".contains(&b))
+    if c.iter().any(|&b| b < 0x20 || b"*?\"<>|:".contains(&b))
         || matches!(c.last(), Some(b'.' | b' '))
     {
         return false;
