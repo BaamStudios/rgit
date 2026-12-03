@@ -682,7 +682,7 @@ pub(crate) fn read_answer() -> Option<String> {
     use std::io::{Read as _, Write as _};
     let _ = std::io::stdout().flush();
     let mut line = Vec::new();
-    let mut stdin = std::io::stdin();
+    let stdin = std::io::stdin();
     #[cfg(unix)]
     let mut raw = {
         use std::os::unix::io::{AsRawFd as _, FromRawFd as _};
@@ -690,12 +690,18 @@ pub(crate) fn read_answer() -> Option<String> {
         // ManuallyDrop keeps this File from closing it.
         std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(stdin.as_raw_fd()) })
     };
+    #[cfg(windows)]
+    let mut raw = {
+        use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
+        // SAFETY: the standard input handle stays open for the life of the
+        // process; the ManuallyDrop keeps this File from closing it.
+        std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(stdin.as_raw_handle()) })
+    };
+    #[cfg(not(any(unix, windows)))]
+    let mut raw = stdin;
     let mut byte = [0u8; 1];
     loop {
-        #[cfg(unix)]
         let n = raw.read(&mut byte);
-        #[cfg(not(unix))]
-        let n = stdin.read(&mut byte);
         match n {
             Ok(0) | Err(_) => {
                 if line.is_empty() {
@@ -707,7 +713,6 @@ pub(crate) fn read_answer() -> Option<String> {
             Ok(_) => line.push(byte[0]),
         }
     }
-    let _ = &mut stdin;
     let s = String::from_utf8_lossy(&line).into_owned();
     Some(s.trim_end_matches('\r').to_owned())
 }
