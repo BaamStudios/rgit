@@ -25,19 +25,8 @@
 //!   the shell; a line of 4 MiB minus one byte or more (with its end of
 //!   line) is fatal.
 
-// `git shell` exists on Unix only so far (#682).
-#![cfg_attr(not(unix), allow(dead_code))]
-
 use crate::prelude::*;
 
-#[cfg(not(unix))]
-pub fn run(_ctx: &mut Context, _argv: &[String]) -> CmdResult {
-    Err(Die::Fatal(
-        "rgit shell is not supported on this platform".to_owned(),
-    ))
-}
-
-#[cfg(unix)]
 pub fn run(_ctx: &mut Context, argv: &[String]) -> CmdResult {
     match &argv[1..] {
         [] => imp::interactive(),
@@ -101,11 +90,10 @@ fn is_valid_command_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['.', '/'])
 }
 
-#[cfg(unix)]
 mod imp {
     use crate::argv::CommandArgs as _;
-    use std::ffi::CString;
     use std::io::{BufRead, Read, Write};
+    #[cfg(unix)]
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::Command;
 
@@ -126,12 +114,40 @@ mod imp {
     /// The server programs a client may ask for.
     const SERVICES: [&str; 3] = ["git-receive-pack", "git-upload-pack", "git-upload-archive"];
 
-    fn access(path: &str, mode: libc::c_int) -> bool {
-        let Ok(path) = CString::new(path) else {
+    /// What `access(2)` is asked.
+    #[derive(Clone, Copy)]
+    enum Access {
+        /// The path exists.
+        Exists,
+        /// The path can be run (searched, for a directory).
+        Execute,
+        /// The path can be read and searched.
+        ReadSearch,
+    }
+
+    #[cfg(unix)]
+    fn access(path: &str, mode: Access) -> bool {
+        let Ok(path) = std::ffi::CString::new(path) else {
             return false;
+        };
+        let mode = match mode {
+            Access::Exists => libc::F_OK,
+            Access::Execute => libc::X_OK,
+            Access::ReadSearch => libc::R_OK | libc::X_OK,
         };
         // SAFETY: access(2) with a valid C string.
         unsafe { libc::access(path.as_ptr(), mode) == 0 }
+    }
+
+    /// Windows has no execute permission: what exists can be tried.
+    #[cfg(not(unix))]
+    fn access(path: &str, mode: Access) -> bool {
+        let p = std::path::Path::new(path);
+        match mode {
+            Access::Exists => std::fs::symlink_metadata(p).is_ok(),
+            Access::Execute => p.is_file(),
+            Access::ReadSearch => p.is_dir(),
+        }
     }
 
     fn cd_to_homedir() -> Result<(), Die> {
@@ -141,10 +157,20 @@ mod imp {
         std::env::set_current_dir(home).map_err(|_| Die::Fatal(msg::CANNOT_CHDIR_HOME.to_owned()))
     }
 
-    /// Replace this process with `command`; only returns on failure.
-    fn exec(mut command: Command, name: &str) -> Die {
+    /// Replace this process with `command` (Windows: run it and take its
+    /// exit status); on Unix only returns on failure.
+    fn exec(mut command: Command, name: &str) -> CmdResult {
+        #[cfg(unix)]
         let error = command.exec();
-        Die::Fatal(msg::cannot_exec(name, &rgit_messages::strerror(&error)))
+        #[cfg(not(unix))]
+        let error = match command.status() {
+            Ok(status) => return Ok(status.code().unwrap_or(128)),
+            Err(e) => e,
+        };
+        Err(Die::Fatal(msg::cannot_exec(
+            name,
+            &rgit_messages::strerror(&error),
+        )))
     }
 
     /// `git shell -c <command>`.
@@ -170,7 +196,7 @@ mod imp {
             let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
             let mut command = Command::new(exe);
             command.raw_arg(&service["git-".len()..]).raw_arg(arg);
-            return Err(exec(command, service));
+            return exec(command, service);
         }
 
         cd_to_homedir()?;
@@ -178,20 +204,26 @@ mod imp {
             split_cmdline(line).map_err(|e| Die::Fatal(msg::invalid_command_format(line, e)))?;
         let name = words[0].as_str();
         let path = format!("{COMMAND_DIR}/{name}");
-        if is_valid_command_name(name) && access(&path, libc::X_OK) {
-            let mut command = Command::new(&path);
+        if is_valid_command_name(name) && access(&path, Access::Execute) {
+            let mut command = rgit_fs::spawn::command(&path);
             command.raw_args(&words[1..]);
             // What cannot be run (a directory) is no command either.
+            #[cfg(unix)]
             let _ = command.exec();
+            #[cfg(not(unix))]
+            if let Ok(status) = command.status() {
+                return Ok(status.code().unwrap_or(128));
+            }
         }
         Err(Die::Fatal(msg::unrecognized_command(line)))
     }
 
     /// Run a program of `git-shell-commands` and wait for it.
     fn run_command(path: &str, args: &[String]) {
-        match Command::new(path).raw_args(args).status() {
-            Ok(status) => {
-                if let Some(signal) = status.signal() {
+        match rgit_fs::spawn::command(path).raw_args(args).status() {
+            Ok(_status) => {
+                #[cfg(unix)]
+                if let Some(signal) = _status.signal() {
                     eprintln!("error: {}", msg::died_of_signal(path, signal));
                 }
             }
@@ -205,23 +237,25 @@ mod imp {
     /// `git shell` without arguments.
     pub fn interactive() -> CmdResult {
         cd_to_homedir()?;
-        if !access(COMMAND_DIR, libc::R_OK | libc::X_OK) {
+        if !access(COMMAND_DIR, Access::ReadSearch) {
             eprintln!("fatal: {}", msg::NOT_ENABLED);
             eprintln!("hint: {}", msg::NOT_ENABLED_HINT);
             return Err(Die::Exit(rgit_messages::EXIT_FATAL));
         }
-        if access(NO_INTERACTIVE_LOGIN, libc::X_OK) {
-            let status = Command::new(NO_INTERACTIVE_LOGIN).status().map_err(|e| {
+        if access(NO_INTERACTIVE_LOGIN, Access::Execute) {
+            let status = rgit_fs::spawn::command(NO_INTERACTIVE_LOGIN).status().map_err(|e| {
                 Die::Fatal(msg::cannot_exec(
                     NO_INTERACTIVE_LOGIN,
                     &rgit_messages::strerror(&e),
                 ))
             })?;
-            return Ok(status
-                .code()
-                .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)));
+            #[cfg(unix)]
+            let signal = status.signal().unwrap_or(0);
+            #[cfg(not(unix))]
+            let signal = 0;
+            return Ok(status.code().unwrap_or(128 + signal));
         }
-        if access(HELP_COMMAND, libc::X_OK) {
+        if access(HELP_COMMAND, Access::Execute) {
             run_command(HELP_COMMAND, &[]);
         }
 
@@ -269,7 +303,7 @@ mod imp {
             }
             let path = format!("{COMMAND_DIR}/{name}");
             // What is there is tried, runnable or not.
-            if access(&path, libc::F_OK) {
+            if access(&path, Access::Exists) {
                 run_command(&path, &words[1..]);
             } else {
                 eprintln!("{}", msg::unrecognized_command(name));
