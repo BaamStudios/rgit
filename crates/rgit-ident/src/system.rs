@@ -31,13 +31,23 @@ pub struct UserInfo {
 impl UserInfo {
     /// Look up the current user and host.
     pub fn from_system() -> Self {
-        let passwd = std::fs::read("/etc/passwd").unwrap_or_default();
-        let (login, full_name) = match passwd_entry(&passwd, current_uid()) {
-            Some((login, gecos)) => {
-                let full = full_name_from_gecos(&gecos, &login);
-                (Some(login), full)
+        #[cfg(windows)]
+        let (login, full_name) = (
+            std::env::var_os("USERNAME")
+                .map(|u| BString::from(u.to_string_lossy().as_bytes()))
+                .filter(|u| !u.is_empty()),
+            BString::default(),
+        );
+        #[cfg(not(windows))]
+        let (login, full_name) = {
+            let passwd = std::fs::read("/etc/passwd").unwrap_or_default();
+            match passwd_entry(&passwd, current_uid()) {
+                Some((login, gecos)) => {
+                    let full = full_name_from_gecos(&gecos, &login);
+                    (Some(login), full)
+                }
+                None => (None, BString::default()),
             }
-            None => (None, BString::default()),
         };
         let mailname = std::fs::read("/etc/mailname").ok();
         let hosts = std::fs::read("/etc/hosts").unwrap_or_default();
@@ -56,7 +66,7 @@ fn current_uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(windows)))]
 fn current_uid() -> u32 {
     u32::MAX
 }
