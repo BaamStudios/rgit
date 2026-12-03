@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: MIT
+#
+# Builds the project website (site/) and deploys it to GitHub Pages.
+#
+# A manual run always builds and deploys. A push to main deploys only when the
+# repository variable SITE_PUBLISH is "true", so merging the site sources does
+# not publish anything by itself. The build runs with --release, which fails
+# while the page still contains placeholder benchmark numbers, an incomplete
+# imprint or an unconfirmed claim (see site/README.md).
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "docs/compat/compat.json"
+      - "Cargo.toml"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || vars.SITE_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Build the site
+        run: python3 site/build.py --release --out _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

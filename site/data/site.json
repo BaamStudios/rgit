@@ -1,0 +1,20 @@
+{
+  "repo_url": "https://github.com/BaamStudios/rgit",
+  "conformance_url": "https://github.com/BaamStudios/rgit-conformance",
+  "site_url": "https://baamstudios.github.io/rgit/",
+  "project_started": "2026-11-12",
+  "imprint": {
+    "operator": "",
+    "represented_by": "",
+    "street": "",
+    "city": "",
+    "country": "",
+    "email": "",
+    "register": "",
+    "vat_id": ""
+  },
+  "claims": {
+    "upstream_daily_routine": false,
+    "security_reporting": false
+  }
+}

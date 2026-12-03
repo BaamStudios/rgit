@@ -1,0 +1,561 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="robots" content="{{robots}}">
+<title>rgit: a drop-in replacement for git, written in Rust</title>
+<meta name="description" content="rgit is an independent, clean-room reimplementation of the git command line in Rust. It passes {{strict}} of {{valid}} cases of Git's own test suite. MIT licensed. Not the official Git.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0e0b0a">
+<link rel="canonical" href="{{site_url}}">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="assets/favicon.ico" sizes="32x32">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="rgit: everything git does, rebuilt in Rust">
+<meta property="og:description" content="An independent, clean-room reimplementation of the git command line. Passes {{strict}} of {{valid}} cases of Git's own test suite. MIT licensed. Not the official Git.">
+<meta property="og:url" content="{{site_url}}">
+<meta property="og:image" content="{{site_url}}assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="styles.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="notice-bar" role="note">
+  <p><strong>Independent project.</strong> rgit is not the official Git™ and is not affiliated with or endorsed by the Git project. <a href="#notice">Read the notice</a></p>
+</div>
+{{draft_banner}}
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="./" aria-label="rgit home">
+      <img src="assets/logo-mark.svg" alt="" width="27" height="28">
+      <span class="brand-name"><span class="r">r</span>git</span>
+      <span class="brand-ver">v{{version}}</span>
+    </a>
+    <nav class="nav-links" aria-label="Main">
+      <a href="#drop-in">Drop-in</a>
+      <a href="#benchmarks">Benchmarks</a>
+      <a href="#security">Security</a>
+      <a href="#clean-room">Clean room</a>
+      <a href="#decisions">Decisions</a>
+      <a href="#built">How it's built</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="nav-cta">
+      <a class="btn btn-ghost" href="{{repo_url}}" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+      <a class="btn btn-primary" href="#install">Get rgit</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- ============================================================ hero -->
+<section class="hero">
+  <div class="hero-glow" aria-hidden="true"></div>
+  <svg class="hero-graph" aria-hidden="true" viewBox="0 0 1200 620" preserveAspectRatio="xMidYMid slice">
+    <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+      <path d="M90 0V620"/><path d="M90 210C90 150 150 150 150 90V0"/><path d="M150 430C150 370 90 370 90 310"/>
+      <path d="M1110 0V620"/><path d="M1110 300C1110 240 1050 240 1050 180V0"/><path d="M1050 520C1050 460 1110 460 1110 400"/>
+      <path d="M1050 620V520"/><path d="M150 620V430"/>
+    </g>
+    <g fill="currentColor">
+      <circle cx="90" cy="70" r="6"/><circle cx="90" cy="210" r="6"/><circle cx="150" cy="90" r="6"/><circle cx="90" cy="310" r="6"/>
+      <circle cx="150" cy="430" r="6"/><circle cx="90" cy="520" r="6"/><circle cx="1110" cy="120" r="6"/><circle cx="1050" cy="180" r="6"/>
+      <circle cx="1110" cy="300" r="6"/><circle cx="1110" cy="400" r="6"/><circle cx="1050" cy="520" r="6"/><circle cx="1110" cy="560" r="6"/>
+    </g>
+  </svg>
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <a class="pill" href="#drop-in"><span class="pill-dot" aria-hidden="true"></span><b>{{strict}} / {{valid}}</b> <span>valid cases of Git's own test suite pass</span> <span aria-hidden="true">→</span></a>
+      <h1>Everything git does. <span class="grad">Rebuilt in Rust.</span></h1>
+      <p class="lead">rgit is a drop-in replacement for the <code>git</code> command line, written from scratch in Rust. Same repositories, same wire protocol, same commands and output. Memory-safe, MIT licensed and built in a clean room.</p>
+
+      <div class="install" data-tabs>
+        <div class="tablist" role="tablist" aria-label="Install">
+          <button class="tab" role="tab" id="i1-tab-build" aria-controls="i1-panel-build" aria-selected="true" tabindex="0">Build from source</button>
+          <button class="tab" role="tab" id="i1-tab-git" aria-controls="i1-panel-git" aria-selected="false" tabindex="-1">Use it as git</button>
+        </div>
+        <div class="tabpanel" role="tabpanel" id="i1-panel-build" aria-labelledby="i1-tab-build">
+          <pre class="cmdline" data-copy><code><span class="p">$</span> git clone {{repo_url}}
+<span class="p">$</span> cd rgit &amp;&amp; cargo build --release
+<span class="p">$</span> ./target/release/rgit --version</code></pre>
+        </div>
+        <div class="tabpanel" role="tabpanel" id="i1-panel-git" aria-labelledby="i1-tab-git" hidden>
+          <pre class="cmdline" data-copy><code><span class="p">$</span> install -Dm755 target/release/rgit ~/.local/bin/rgit
+<span class="p">$</span> ln -sf rgit ~/.local/bin/git
+<span class="p">$</span> git --version   <span class="c"># {{version_line}}</span></code></pre>
+        </div>
+      </div>
+
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="#drop-in">See what works</a>
+        <a class="btn btn-ghost btn-lg" href="{{repo_url}}" rel="noopener">View on GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+      <p class="fine">Needs a Rust toolchain (1.88 or newer). Linux is fully verified; Windows and macOS are being verified.</p>
+    </div>
+
+    <div class="hero-chart card" aria-label="Benchmark: rgit compared with git">
+      <div class="card-head">
+        <span class="eyebrow">rgit vs. git {{reference_plain}}</span>
+        {{bench_badge}}
+      </div>
+      {{hero_chart}}
+      <p class="chart-foot"><a href="#benchmarks">All scenarios and the method <span aria-hidden="true">→</span></a></p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ stats -->
+<section class="stats" aria-label="rgit in numbers">
+  <div class="wrap stats-grid">
+    <div class="stat"><b class="grad">{{pct}} %</b><span>of the valid cases in Git's own test suite pass with every <code>git</code> call running rgit</span></div>
+    <div class="stat"><b>{{covered}}<small> / {{commands}}</small></b><span>git commands covered: {{native}} native in Rust, {{handoff}} routed to the original tools</span></div>
+    <div class="stat"><b>MIT</b><span>licensed, written in a clean room: no GPL code, no libgit2, free to build on</span></div>
+    <div class="stat"><b>{{days_to_full}} days</b><span>from the first commit to passing the full suite, written by Claude</span></div>
+  </div>
+</section>
+
+<!-- ============================================================ drop-in -->
+<section class="section" id="drop-in">
+  <div class="wrap">
+    <p class="eyebrow">Drop-in replacement</p>
+    <h2>Use it wherever you use git.</h2>
+    <p class="section-lead">rgit does not approximate git. Git's own test suite, {{scripts}} scripts, runs with every <code>git</code> call replaced by rgit. {{pass_sentence}} A case is valid when the reference git {{reference}} passes it in the same run. The few cases set aside on purpose are listed under <a href="#decisions">Decisions</a>.</p>
+
+    <div class="split">
+      <ul class="checks">
+        <li><h3>Same repositories</h3><p>Objects, packs, index, refs, reflogs, worktrees and submodules in Git's on-disk formats. SHA-1 and SHA-256, files and reftable backends. Switch between git and rgit in the same checkout.</p></li>
+        <li><h3>Same wire protocol</h3><p>Protocol v0, v1 and v2 over HTTPS, SSH, <code>git://</code> and local transports, with shallow and partial clones, bundles and signed pushes.</p></li>
+        <li><h3>Same command line</h3><p>Options, output, error messages and exit codes match what Git's test suite expects, so scripts, editors, IDEs and CI pipelines keep working.</p></li>
+        <li><h3>Same configuration</h3><p>Your config files, attributes, ignore rules, hooks, aliases, signing setup and credential helpers work unchanged.</p></li>
+        <li><h3>Client and server</h3><p><code>upload-pack</code>, <code>receive-pack</code>, <code>http-backend</code> and <code>daemon</code> are part of rgit. CI runs Gitea with rgit as its only server-side git.</p></li>
+        <li><h3>Legacy included</h3><p><code>git svn</code>, <code>git p4</code>, the CVS bridges, <code>gitk</code> and <code>git gui</code> are routed to the original programs, which use rgit for every repository operation.</p></li>
+      </ul>
+
+      <div class="term card" aria-label="Terminal session">
+        <div class="term-bar" aria-hidden="true"><i></i><i></i><i></i><span>~/project</span></div>
+<pre><code><span class="p">$</span> rgit --version
+<span class="o">{{version_line}}
+rgit is an independent reimplementation, not the official git.</span>
+
+<span class="p">$</span> ln -sf rgit ~/.local/bin/git   <span class="c"># answer to the name git</span>
+<span class="p">$</span> git clone git@github.com:you/project.git
+<span class="p">$</span> git switch -c topic
+<span class="p">$</span> git commit -am "Same commands, same repository"
+<span class="p">$</span> git rebase -i origin/main
+<span class="p">$</span> git push -u origin topic
+
+<span class="p">$</span> git svn fetch                  <span class="c"># routed to the installed git-svn</span></code></pre>
+      </div>
+    </div>
+
+    <div class="coverage card" id="commands">
+      <div class="coverage-head">
+        <div>
+          <h3>Every command, accounted for.</h3>
+          <p>All {{commands}} commands of Git's command list. {{cover_sentence}}</p>
+        </div>
+        <ul class="legend" aria-label="Legend">
+          <li><span class="cmd cmd-native">native</span> implemented in Rust</li>
+          <li><span class="cmd cmd-routed"><span aria-hidden="true">↪</span>routed</span> handed to the original program</li>
+        </ul>
+      </div>
+      {{command_grid}}
+      <details class="more">
+        <summary>Show the test counts for every command</summary>
+        <div class="table-scroll">
+          <table class="data">
+            <caption>Cases of Git's test suite that pass against the reference git {{reference}} (valid) and pass with every git call running rgit (strict). Generated from <a href="{{compat_run_url}}" rel="noopener">the conformance run of {{compat_date}}</a>, rgit <a href="{{compat_commit_url}}" rel="noopener"><code>{{compat_commit}}</code></a>.</caption>
+            <thead><tr><th scope="col">Command</th><th scope="col">rgit</th><th scope="col" class="n">Valid cases</th><th scope="col" class="n">Pass</th><th scope="col" class="n">%</th></tr></thead>
+            <tbody>
+{{compat_table}}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ benchmarks -->
+<section class="section section-alt" id="benchmarks">
+  <div class="wrap">
+    <p class="eyebrow">Benchmarks</p>
+    <h2>Measured against git, on real repositories. {{bench_badge}}</h2>
+    <p class="section-lead">The same operations, timed for rgit and for the reference git {{reference}} on the Linux kernel, Git itself and Gitea. {{bench_summary}}</p>
+
+    <div class="bench card" data-metric="time">
+      <div class="bench-controls">
+        <div class="seg" role="group" aria-label="Metric">
+          <button type="button" class="seg-btn" data-metric-btn="time" aria-pressed="true">Wall time</button>
+          <button type="button" class="seg-btn" data-metric-btn="mem" aria-pressed="false">Peak memory</button>
+        </div>
+        <p class="bench-key"><span class="key-item"><span class="key key-rgit"></span>rgit</span> <span class="key-item"><span class="key key-git"></span>git {{reference_plain}}</span> <span class="dim">Lower is better. Each row has its own scale.</span></p>
+      </div>
+      {{bench_panels}}
+      <p class="chart-foot">{{bench_foot}}</p>
+      <details class="more">
+        <summary>Show every measurement as a table</summary>
+        <div class="table-scroll">
+          <table class="data">
+            <caption>Wall-clock medians and peak resident memory. Ratio is rgit divided by git; below 1 means rgit is faster.</caption>
+            <thead><tr><th scope="col">Scenario</th><th scope="col" class="n">git</th><th scope="col" class="n">rgit</th><th scope="col" class="n">Ratio</th><th scope="col" class="n">Memory git</th><th scope="col" class="n">Memory rgit</th><th scope="col" class="n">Runs</th></tr></thead>
+            <tbody>
+{{bench_table}}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+    {{bench_losses}}
+  </div>
+</section>
+
+<!-- ============================================================ security -->
+<section class="section" id="security">
+  <div class="wrap">
+    <p class="eyebrow">Security</p>
+    <h2>Safer by construction.</h2>
+    <p class="section-lead">Git parses data from strangers: packs from remote servers, paths from cloned trees, configuration from repositories. rgit does that parsing in a memory-safe language and inherits the hardening that Git's own tests encode.</p>
+
+    <div class="cards cards-3">
+      <article class="card feature">
+        <div class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.100-1.600-7-5.500-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></div>
+        <h3>Memory-safe by default</h3>
+        <p>rgit is written in Rust. In safe Rust the compiler rules out buffer overflows, use-after-free and data races. <code>unsafe</code> appears in {{unsafe_files}} of {{rs_files}} source files, mostly where rgit talks to the operating system: signals, memory-mapped files, terminals and platform APIs.</p>
+      </article>
+      <article class="card feature">
+        <div class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12l4 4L19 6"/><path d="M4 20h16"/></svg></div>
+        <h3>Git's security tests, passed</h3>
+        <p>Years of hardening are written down in Git's test suite: ownership checks, hostile <code>.gitmodules</code>, option injection through URLs, protocol allow-lists. rgit runs those tests, and {{pass_short}}.</p>
+      </article>
+      <article class="card feature">
+        <div class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18"/></svg></div>
+        <h3>Collision-detecting SHA-1</h3>
+        <p>Object ids are computed with a SHA-1 implementation that detects collision attacks, as git does. SHA-256 repositories are supported as well.</p>
+      </article>
+      <article class="card feature">
+        <div class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg></div>
+        <h3>A Rust network stack</h3>
+        <p>TLS is handled by rustls and compression by zlib-rs, both written in Rust. What arrives from the network is parsed by memory-safe code.</p>
+      </article>
+      <article class="card feature">
+        <div class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 8l5-5 5 5"/><path d="M5 21h14"/><path d="M9 17h6"/></svg></div>
+        <h3>Stricter where it matters</h3>
+        <p>rgit checks every object against its id before it leaves your machine and refuses to push a corrupt one. git leaves that check to the receiving server. It is the one place where rgit deliberately departs from what Git's test suite expects.</p>
+      </article>
+      <article class="card feature">
+        <div class="ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path d="M12 12l8-4.500M12 12v9M12 12L4 7.500"/></svg></div>
+        <h3>A guarded supply chain</h3>
+        <p>Every dependency must carry a permissive license and come from crates.io. cargo-deny enforces that on each pull request and reports known advisories. Every commit is signed off under the DCO.</p>
+      </article>
+    </div>
+
+    <div class="sec-tests card">
+      <h3>Security-relevant scripts of Git's suite that rgit passes</h3>
+      <ul class="scripts">
+{{security_scripts}}
+      </ul>
+    </div>
+
+    <p class="plain"><strong>In plain words:</strong> rgit is young software, version {{version}}, and has not had an independent security audit. Memory safety does not rule out logic errors. Two dependencies contain C or assembly: the cryptographic primitives of ring, and the mimalloc allocator, which a build option replaces with the system allocator. Please report vulnerabilities through the <a href="{{repo_url}}/security" rel="noopener">security tab of the repository</a>, not in a public issue. {{draft_security}}</p>
+  </div>
+</section>
+
+<!-- ============================================================ clean room -->
+<section class="section section-alt" id="clean-room">
+  <div class="wrap">
+    <p class="eyebrow">Clean room · MIT license</p>
+    <h2>Written from the manual, not from the source.</h2>
+    <p class="section-lead">Git is licensed under GPL-2.0. rgit is written from Git's public documentation and from the observable behaviour of the <code>git</code> binary, not from Git's code. The project's rules forbid everyone who writes rgit, human or AI, to read or translate Git's implementation. On that basis rgit is released under the MIT license.</p>
+
+    <div class="room">
+      <div class="room-col card room-in">
+        <h3><span class="tag tag-ok">Read</span> What rgit is written from</h3>
+        <ul>
+          <li><b>Git's documentation</b><span>man pages, format and protocol specifications</span></li>
+          <li><b>The <code>git</code> binary</b><span>run it, compare the output, use it as the reference</span></li>
+          <li><b>Git's test suite</b><span>run as a black box, read for expected behaviour</span></li>
+          <li><b>Public specifications and papers</b><span>RFCs, DEFLATE, SHA-1 and SHA-256, diff algorithms</span></li>
+          <li><b>gitoxide</b><span>MIT or Apache-2.0; adapted code is marked and credited</span></li>
+        </ul>
+      </div>
+      <div class="room-arrow" aria-hidden="true"><svg viewBox="0 0 60 24"><path d="M2 12h52M44 4l10 8-10 8" fill="none" stroke="currentColor" stroke-width="2.500" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <div class="room-col card room-out">
+        <img src="assets/logo-mark.svg" alt="" width="54" height="57">
+        <h3>rgit</h3>
+        <p>{{loc}} lines of Rust<br>{{crates}} crates<br><b>MIT</b></p>
+      </div>
+      <div class="room-col card room-no">
+        <h3><span class="tag tag-no">Never read</span> What stays outside</h3>
+        <ul>
+          <li><b>Git's implementation</b><span>C sources, headers, built-ins, xdiff, reftable</span></li>
+          <li><b>GPL code of any kind</b><span>nothing is copied, translated or paraphrased</span></li>
+          <li><b>Copyleft dependencies</b><span>no libgit2, no GPL crates</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="cards cards-4">
+      <article class="card feature small">
+        <h3>A license guard on every pull request</h3>
+        <p>AI models can reproduce what they memorised. <code>rgit-simcheck</code> compares rgit's sources mechanically with Git's and fails the pull request on a suspicious match. A human maintainer resolves every finding.</p>
+      </article>
+      <article class="card feature small">
+        <h3>The tests live elsewhere</h3>
+        <p>The conformance suite is ported from Git's GPL-2.0 tests, so it lives in <a href="{{conformance_url}}" rel="noopener">its own repository</a>. It only runs the rgit binary and is never compiled into it.</p>
+      </article>
+      <article class="card feature small">
+        <h3>Provenance on record</h3>
+        <p>Every source file carries an SPDX header, every commit a DCO sign-off, and the rules for allowed sources are written down in <a href="{{repo_url}}/blob/main/CLEANROOM.md" rel="noopener">CLEANROOM.md</a>.</p>
+      </article>
+      <article class="card feature small">
+        <h3>MIT: build on it</h3>
+        <p>Use rgit in commercial and closed-source products, embed its crates, ship it in your installer. Keep the copyright and permission notice. There is no copyleft.</p>
+      </article>
+    </div>
+    <p class="plain">This describes the project's policy and is not legal advice. The binding texts are the <a href="{{repo_url}}/blob/main/LICENSE" rel="noopener">LICENSE</a> and <a href="{{repo_url}}/blob/main/THIRD-PARTY-NOTICES.md" rel="noopener">THIRD-PARTY-NOTICES</a>.</p>
+  </div>
+</section>
+
+<!-- ============================================================ decisions -->
+<section class="section" id="decisions">
+  <div class="wrap">
+    <p class="eyebrow">Design decisions</p>
+    <h2>Decisions, not gaps.</h2>
+    <p class="section-lead">A handful of things rgit does differently, each on purpose. Here they are, with the reasoning.</p>
+
+    <div class="cards cards-2 decisions">
+      <article class="card decision">
+        <span class="tag">By design</span>
+        <h3>Legacy bridges are routed, not rewritten</h3>
+        <p><code>git svn</code>, <code>git p4</code>, the CVS and Arch importers, <code>git quiltimport</code>, <code>git instaweb</code>, <code>gitweb</code>, <code>gitk</code>, <code>git gui</code> and <code>git citool</code> are scripts and GUIs tied to Perl, Python and Tcl/Tk. rgit hands them to the installed original, which calls rgit for every repository operation.</p>
+        <p class="so"><b>For you:</b> they keep working, and Git's tests for them pass through rgit. If a bridge is not installed, rgit names the package that provides it.</p>
+      </article>
+      <article class="card decision">
+        <span class="tag">By design</span>
+        <h3>On Windows, shell snippets run in a real shell</h3>
+        <p>Hooks, filters, <code>!</code> aliases, editor commands and credential helpers are shell command lines by definition. rgit runs them through the <code>sh.exe</code> and Unix tools that ship with Git for Windows instead of imitating a shell.</p>
+        <p class="so"><b>For you:</b> your hooks behave exactly as they do with Git for Windows.</p>
+      </article>
+      <article class="card decision">
+        <span class="tag">By design</span>
+        <h3>rgit never pushes a corrupt object</h3>
+        <p>git can be made to send an object whose content no longer matches its id, and leaves the check to the server. rgit verifies every object it packs and stops instead. Four cases of Git's suite expect the corrupt object to be sent. They are set aside, and they are the only cases of the full run in which rgit differs from git.</p>
+        <p class="so"><b>For you:</b> a damaged local repository cannot spread to the server.</p>
+      </article>
+      <article class="card decision">
+        <span class="tag">By design</span>
+        <h3><code>git grep -P</code> always works</h3>
+        <p>In git, Perl-compatible patterns exist only if the binary was built with PCRE. In rgit the syntax is built in on every platform. Five cases of Git's suite expect <code>-P</code> to fail in a build without PCRE; they are set aside.</p>
+        <p class="so"><b>For you:</b> one less difference between your laptop and the build server.</p>
+      </article>
+      <article class="card decision">
+        <span class="tag">By design</span>
+        <h3>The version string says what it is</h3>
+        <p><code>{{version_line}}</code>: tools that parse the git version keep working, and nobody mistakes rgit for the original. Patches written by <code>format-patch</code> name rgit in their signature.</p>
+        <p class="so"><b>For you:</b> bug reports and patch trails always show which implementation was at work.</p>
+      </article>
+      <article class="card decision">
+        <span class="tag">By design</span>
+        <h3>No copy of Git's manual</h3>
+        <p>Git's man pages and translations are GPL. rgit ships its own short help, points to the official documentation at git-scm.com for the manual and reads translated messages from an installed git. Only the short messages that scripts depend on, such as <code>fatal:</code> lines, use git's wording.</p>
+        <p class="so"><b>For you:</b> the manual you read is always the authoritative one.</p>
+      </article>
+      <article class="card decision">
+        <span class="tag">By design</span>
+        <h3>Verified platform by platform</h3>
+        <p>Linux is fully verified against the complete suite. On Windows and macOS the unit and differential tests run in CI, and the full conformance run is in progress.</p>
+        <p class="so"><b>For you:</b> rgit claims only what has been measured, and says so per platform.</p>
+      </article>
+      <article class="card decision">
+        <span class="tag">By design</span>
+        <h3>Correct first, then fast</h3>
+        <p>rgit matched git's behaviour case by case before it was tuned. Performance tuning is the current milestone. The target is to beat git in every benchmark scenario without using more memory.</p>
+        <p class="so"><b>For you:</b> speed never comes at the price of a different result.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ built -->
+<section class="section section-alt" id="built">
+  <div class="wrap">
+    <p class="eyebrow">How it's built</p>
+    <h2>Written by Claude. Directed by a human.</h2>
+    <p class="section-lead">rgit is developed entirely by AI. Claude, Anthropic's AI model, writes the Rust code as a team of parallel coding agents. A human maintainer sets the direction, makes the design decisions and resolves what the guards flag.</p>
+
+    <div class="built-grid">
+      <ol class="timeline">
+        <li><time>{{started}}</time><h3>First commit</h3><p>By the end of the day rgit reads the Git project's own repository and prints every object byte for byte like git.</p></li>
+        <li><time>13 November</time><h3>Clone, commit, push</h3><p>A minimal client works against Gitea and GitHub over HTTPS and SSH.</p></li>
+        <li><time>23 November</time><h3>Daily driver</h3><p>Merge, rebase, stash, submodules, worktrees, signing, blame, bisect and the rest of everyday git.</p></li>
+        <li><time>26 November</time><h3>Server side</h3><p>Gitea runs with rgit as its only git: pushes, pull requests, web views, hooks, mirrors.</p></li>
+        <li class="now"><time>{{compat_date}}</time><h3>{{pct}} % of Git's test suite</h3><p>{{strict}} of {{valid}} valid cases pass with every git call running rgit.</p></li>
+      </ol>
+
+      <div class="built-side">
+        <div class="mini-stats">
+          <div><b>{{loc}}</b><span>lines of Rust</span></div>
+          <div><b>{{crates}}</b><span>crates, one per subsystem</span></div>
+          <div><b>{{days_to_full}}</b><span>days to the full suite</span></div>
+        </div>
+        <article class="card feature">
+          <h3>How an AI team stays honest</h3>
+          <p>Acceptance is never "looks right". A change is done when the matching cases of Git's test suite pass, the regression gate holds, the license guard is clean and CI is green on Linux, Windows and macOS.</p>
+        </article>
+        <article class="card feature" id="upstream">
+          {{draft_upstream}}
+          <h3>Stays current with Git, automatically</h3>
+          <p>A daily routine watches the upstream Git project. When Git changes, the new and changed tests are ported into the conformance suite, Claude implements the behaviour, and CI proves it against the new reference. rgit currently tracks Git {{reference_plain}}.</p>
+        </article>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ faq -->
+<section class="section" id="faq">
+  <div class="wrap narrow">
+    <p class="eyebrow">FAQ</p>
+    <h2>Questions people ask first.</h2>
+    <div class="faq">
+      <details>
+        <summary>Is rgit the official Git?</summary>
+        <p>No. rgit is an independent reimplementation written from scratch in Rust. It is not the official Git, not a fork of it, and not affiliated with, endorsed by or supported by the Git project or Software Freedom Conservancy. The official Git lives at <a href="https://git-scm.com/" rel="noopener">git-scm.com</a>.</p>
+      </details>
+      <details>
+        <summary>Can rgit replace git on my machine today?</summary>
+        <p>On Linux, yes: everything Git's test suite checks behaves the same. rgit is version {{version}} and young, so keep your usual backups and pushes. Windows and macOS builds work and are being verified against the complete suite.</p>
+      </details>
+      <details>
+        <summary>Will my repositories, remotes and tools keep working?</summary>
+        <p>Yes. rgit uses the same on-disk format and the same wire protocol, so you can switch back and forth between git and rgit in the same repository. CI tests rgit against Gitea, as a client and as the server-side git, and against github.com every night.</p>
+      </details>
+      <details>
+        <summary>What about <code>git svn</code>, <code>git p4</code> and other legacy commands?</summary>
+        <p>They are routed. rgit hands them to the installed original program, which then calls rgit for every repository operation. If the program is missing, rgit tells you which package provides it. See <a href="#decisions">Decisions, not gaps</a>.</p>
+      </details>
+      <details>
+        <summary>Is rgit faster than git?</summary>
+        <p>{{faq_speed}}</p>
+      </details>
+      <details>
+        <summary>Why not libgit2 or gitoxide?</summary>
+        <p>They are excellent, and they answer a different question: both are libraries for building git-aware software, and gitoxide also ships command-line tools of its own. rgit aims at the complete git command line, client and server, as one MIT-licensed binary that existing scripts can use in place of git. rgit depends on neither. Where code was adapted from gitoxide, the file says so and the notice is kept.</p>
+      </details>
+      <details>
+        <summary>Who writes the code?</summary>
+        <p>Claude, Anthropic's AI model, working as parallel coding agents. A human maintainer directs the project, decides the open questions and reviews what the license guard flags. rgit is not affiliated with or endorsed by Anthropic.</p>
+      </details>
+      <details>
+        <summary>How does rgit keep up with new Git releases?</summary>
+        <p>A daily routine tracks the upstream Git project. Changes to Git's documentation and tests are picked up, the tests are ported, the behaviour is implemented and CI verifies it against the new reference version.</p>
+      </details>
+      <details>
+        <summary>Can I use rgit in a commercial product?</summary>
+        <p>rgit is MIT licensed: you may use, modify and redistribute it, also in closed-source products, as long as the copyright notice stays. This is a summary, not legal advice; the <a href="{{repo_url}}/blob/main/LICENSE" rel="noopener">LICENSE</a> is what counts.</p>
+      </details>
+      <details>
+        <summary>Where do I report a bug?</summary>
+        <p>In <a href="{{repo_url}}/issues" rel="noopener">rgit's issue tracker</a>. Please never report rgit bugs to the Git mailing list: the Git project has nothing to do with rgit.</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ notice -->
+<section class="section" id="notice">
+  <div class="wrap narrow">
+    <div class="notice card">
+      <img src="assets/logo-mark.svg" alt="" width="40" height="42">
+      <div>
+        <h2>rgit is not Git.</h2>
+        <p>rgit is an independent reimplementation of git, written from scratch in Rust. It is <strong>not</strong> the official Git, not a fork of it, and not affiliated with, endorsed by or supported by the Git project or Software Freedom Conservancy. The names "git" and "Git" are used on this page only to describe what rgit is compatible with.</p>
+        <p>Git and the Git logo are either registered trademarks or trademarks of Software Freedom Conservancy, Inc., corporate home of the Git Project, in the United States and/or other countries. The official Git lives at <a href="https://git-scm.com/" rel="noopener">git-scm.com</a>.</p>
+        <p>rgit is provided under the MIT license, without warranty of any kind. <a href="legal.html">Legal notice, privacy and trademarks</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ cta -->
+<section class="section cta" id="install">
+  <div class="wrap narrow center">
+    <h2>Try it on the repository you have open right now.</h2>
+    <p class="section-lead">Build rgit, run it next to git in the same checkout and compare. Nothing is converted, so you can switch back at any time.</p>
+    <div class="install" data-tabs>
+      <div class="tablist" role="tablist" aria-label="Install">
+        <button class="tab" role="tab" id="i2-tab-build" aria-controls="i2-panel-build" aria-selected="true" tabindex="0">Build from source</button>
+        <button class="tab" role="tab" id="i2-tab-git" aria-controls="i2-panel-git" aria-selected="false" tabindex="-1">Use it as git</button>
+        <button class="tab" role="tab" id="i2-tab-server" aria-controls="i2-panel-server" aria-selected="false" tabindex="-1">On a server</button>
+      </div>
+      <div class="tabpanel" role="tabpanel" id="i2-panel-build" aria-labelledby="i2-tab-build">
+        <pre class="cmdline" data-copy><code><span class="p">$</span> git clone {{repo_url}}
+<span class="p">$</span> cd rgit &amp;&amp; cargo build --release
+<span class="p">$</span> ./target/release/rgit --version</code></pre>
+      </div>
+      <div class="tabpanel" role="tabpanel" id="i2-panel-git" aria-labelledby="i2-tab-git" hidden>
+        <pre class="cmdline" data-copy><code><span class="p">$</span> install -Dm755 target/release/rgit ~/.local/bin/rgit
+<span class="p">$</span> ln -sf rgit ~/.local/bin/git
+<span class="p">$</span> git --version   <span class="c"># {{version_line}}</span></code></pre>
+      </div>
+      <div class="tabpanel" role="tabpanel" id="i2-panel-server" aria-labelledby="i2-tab-server" hidden>
+        <pre class="cmdline" data-copy><code><span class="p">$</span> cd ~/.local/bin
+<span class="p">$</span> for c in $(rgit --list-cmds=builtins); do ln -sf rgit "git-$c"; done
+<span class="p">$</span> rgit --install-shell-libs   <span class="c"># git-sh-setup for shell scripts</span></code></pre>
+      </div>
+    </div>
+    <div class="hero-actions center">
+      <a class="btn btn-primary btn-lg" href="{{repo_url}}" rel="noopener">Get the source on GitHub <span aria-hidden="true">↗</span></a>
+      <a class="btn btn-ghost btn-lg" href="{{repo_url}}/issues" rel="noopener">Report an issue</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-grid">
+    <div class="footer-brand">
+      <img src="assets/logo.svg" alt="rgit" width="121" height="53">
+      <p>An independent, clean-room reimplementation of the git command line in Rust. MIT licensed. Not the official Git.</p>
+    </div>
+    <nav aria-label="Project">
+      <h3>Project</h3>
+      <a href="{{repo_url}}" rel="noopener">Source code</a>
+      <a href="{{repo_url}}/issues" rel="noopener">Issues</a>
+      <a href="{{repo_url}}/milestones" rel="noopener">Roadmap</a>
+      <a href="{{repo_url}}/blob/main/CONTRIBUTING.md" rel="noopener">Contributing</a>
+    </nav>
+    <nav aria-label="Evidence">
+      <h3>Evidence</h3>
+      <a href="{{repo_url}}#compatibility-with-git" rel="noopener">Compatibility table</a>
+      <a href="{{conformance_url}}" rel="noopener">Conformance suite</a>
+      <a href="{{repo_url}}/tree/main/bench" rel="noopener">Benchmark suite</a>
+      <a href="{{repo_url}}/blob/main/CLEANROOM.md" rel="noopener">Clean-room policy</a>
+    </nav>
+    <nav aria-label="Legal">
+      <h3>Legal</h3>
+      <a href="{{repo_url}}/blob/main/LICENSE" rel="noopener">MIT license</a>
+      <a href="{{repo_url}}/blob/main/THIRD-PARTY-NOTICES.md" rel="noopener">Third-party notices</a>
+      <a href="legal.html">Legal notice</a>
+      <a href="legal.html#privacy">Privacy</a>
+    </nav>
+  </div>
+  <div class="wrap footer-legal">
+    <p>© {{year}} BaamStudios and rgit contributors. rgit is released under the MIT license and comes without warranty.</p>
+    <p>rgit is not affiliated with, endorsed by or supported by the Git project, Software Freedom Conservancy, the Rust Foundation or Anthropic. Git and the Git logo are either registered trademarks or trademarks of Software Freedom Conservancy, Inc., corporate home of the Git Project, in the United States and/or other countries. Rust and Cargo are trademarks of the Rust Foundation. Claude is a trademark of Anthropic, PBC. All other names are trademarks of their respective owners and are used only to describe compatibility. <a href="legal.html#trademarks">More</a></p>
+    <p class="dim">This site sets no cookies, loads nothing from third parties and does not track you. Built {{build_date}} from the repository data.</p>
+  </div>
+</footer>
+</body>
+</html>

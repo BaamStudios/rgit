@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="robots" content="{{robots}}">
+<title>Legal notice, privacy and trademarks · rgit</title>
+<meta name="description" content="Legal notice, privacy information and trademark attributions for the rgit website.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0e0b0a">
+<link rel="canonical" href="{{site_url}}legal.html">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="assets/favicon.ico" sizes="32x32">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+{{draft_banner}}
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="./" aria-label="rgit home">
+      <img src="assets/logo-mark.svg" alt="" width="27" height="28">
+      <span class="brand-name"><span class="r">r</span>git</span>
+    </a>
+    <nav class="nav-links" aria-label="On this page">
+      <a href="#imprint">Legal notice</a>
+      <a href="#not-git">Not Git</a>
+      <a href="#trademarks">Trademarks</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#liability">Liability</a>
+    </nav>
+    <div class="nav-cta"><a class="btn btn-ghost" href="./">Back to the home page</a></div>
+  </div>
+</header>
+
+<main id="main" class="legal">
+  <div class="wrap narrow">
+    <p class="eyebrow">Legal</p>
+    <h1>Legal notice, privacy and trademarks</h1>
+    <p class="updated">Last updated {{build_date}}.</p>
+
+    <h2 id="imprint">Legal notice (Impressum)</h2>
+    <p>Responsible for this website, information according to § 5 DDG:</p>
+    <div class="box">
+      {{imprint}}
+    </div>
+    <p>rgit is an open-source project. This website describes the project; it sells nothing and offers no paid service.</p>
+
+    <h2 id="not-git">rgit is not Git</h2>
+    <p>rgit is an independent reimplementation of git, written from scratch in Rust. It is not the official Git, not a fork of it, and not affiliated with, endorsed by, sponsored by or supported by the Git project or Software Freedom Conservancy, Inc. The official Git is available at <a href="https://git-scm.com/" rel="noopener">git-scm.com</a>.</p>
+    <p>The words "git" and "Git" appear on this website for one purpose only: to state truthfully which software, file formats, protocols and command line rgit is compatible with. rgit's own name and logo are not Git's, and the rgit logo is original artwork that is not derived from the Git logo.</p>
+    <p>Please report rgit bugs in <a href="{{repo_url}}/issues" rel="noopener">rgit's issue tracker</a> and never to the Git mailing list.</p>
+
+    <h2 id="trademarks">Trademarks</h2>
+    <ul>
+      <li>Git and the Git logo are either registered trademarks or trademarks of Software Freedom Conservancy, Inc., corporate home of the Git Project, in the United States and/or other countries.</li>
+      <li>Rust and Cargo are trademarks of the Rust Foundation. rgit is written in the Rust programming language; it is not affiliated with or endorsed by the Rust Foundation or the Rust Project.</li>
+      <li>Claude and Anthropic are trademarks of Anthropic, PBC. rgit's code was written with Claude; the project is not affiliated with or endorsed by Anthropic.</li>
+      <li>GitHub is a trademark of GitHub, Inc. GitLab is a trademark of GitLab B.V. Gitea, Forgejo, Linux, Subversion, Perforce and all other product names mentioned are trademarks of their respective owners.</li>
+    </ul>
+    <p>All of these names are used only to identify the products concerned and to describe compatibility. Their use does not imply any affiliation, sponsorship or endorsement.</p>
+
+    <h2 id="license">License and origin of the code</h2>
+    <p>rgit is released under the <a href="{{repo_url}}/blob/main/LICENSE" rel="noopener">MIT license</a>. It is developed as a clean-room implementation: from Git's public documentation, from the observable behaviour of the git binary and from public specifications, not from Git's GPL-licensed source code. The rules are published in <a href="{{repo_url}}/blob/main/CLEANROOM.md" rel="noopener">CLEANROOM.md</a>; code adapted from other permissively licensed projects is listed in <a href="{{repo_url}}/blob/main/THIRD-PARTY-NOTICES.md" rel="noopener">THIRD-PARTY-NOTICES.md</a>.</p>
+    <p>The conformance suite that tests rgit is ported from Git's test suite and is therefore published separately under GPL-2.0 in <a href="{{conformance_url}}" rel="noopener">rgit-conformance</a>. It is not part of rgit and is never compiled into it.</p>
+    <p>rgit's source code is written by an AI model (Claude) under the direction of a human maintainer. The descriptions of licensing on this website are summaries for orientation and are not legal advice.</p>
+
+    <h2 id="benchmarks">Benchmarks and compatibility figures</h2>
+    <p>Compatibility figures are generated from the conformance run named next to them: Git's test suite of the stated reference version, run with every git call replaced by rgit. They describe that run, on Linux, and nothing beyond it.</p>
+    <p>Benchmark figures compare rgit with the stated reference version of git on the stated machine and repositories, measured with the published <a href="{{repo_url}}/tree/main/bench" rel="noopener">benchmark suite</a> so that anyone can repeat them. Results on other hardware, operating systems, file systems or repositories will differ. Scenarios in which git is faster are shown as well.</p>
+
+    <h2 id="privacy">Privacy</h2>
+    <p>This website is static. It sets no cookies, uses no analytics, embeds no fonts, scripts, images or other content from third parties, and has no forms, accounts or comment functions. We do not collect personal data through it.</p>
+    <h3>Hosting</h3>
+    <p>The website is hosted on GitHub Pages, a service of GitHub, Inc., 88 Colin P. Kelly Jr. Street, San Francisco, CA 94107, USA. When you open a page, GitHub processes technical data that your browser sends, in particular your IP address, the date and time, the page requested and the browser identification, in order to deliver the page and to keep the service secure. We have no access to these logs. Legal basis, as far as the GDPR applies: Art. 6 (1) (f) GDPR, the legitimate interest in providing a website reliably. GitHub may process data in the United States; details are in the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement" rel="noopener">GitHub General Privacy Statement</a>.</p>
+    <h3>Links</h3>
+    <p>Links to other websites, for example to the source repository on github.com, are plain links. Data is transferred to those sites only when you follow a link; their own privacy policies apply there.</p>
+    <h3>Your rights</h3>
+    <p>As far as the GDPR applies you have the right of access, rectification, erasure, restriction of processing, data portability and objection, and the right to lodge a complaint with a data protection supervisory authority. Contact us at the address in the legal notice above.</p>
+
+    <h2 id="liability">Liability</h2>
+    <p>rgit is provided "as is", without warranty of any kind, express or implied, as stated in the MIT license. Version control software handles data that matters: keep backups, and test rgit on your own repositories before you rely on it.</p>
+    <p>The content of this website was prepared with care. We nevertheless give no guarantee that it is complete, correct and up to date at all times. We are not responsible for the content of external websites that we link to; when the links were set, no infringements were recognisable.</p>
+  </div>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-legal">
+    <p>© {{year}} BaamStudios and rgit contributors. rgit is released under the MIT license and comes without warranty. rgit is not the official Git. <a href="./">Home</a></p>
+  </div>
+</footer>
+</body>
+</html>

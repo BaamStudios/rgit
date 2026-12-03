@@ -1,0 +1,991 @@
+{
+ "placeholder": true,
+ "placeholder_note": "PLACEHOLDER DATA, NOT MEASURED. The rgit numbers in this file are invented for layout work on the website (owner decision 2026-12-03); the git numbers are copied from bench/results/main-4b31a34.json. Replace this file with a real result of bench/run.sh before the site is published. site/build.py --release refuses to build while \"placeholder\" is true.",
+ "label": "placeholder (not measured)",
+ "rgit_commit": "",
+ "started": "",
+ "finished": "",
+ "machine": {
+  "host": "",
+  "kernel": "",
+  "cpu": "",
+  "cpus": 0,
+  "mem_kb": 0,
+  "governor": ""
+ },
+ "tools": {
+  "git": "git version 2.56.1",
+  "rgit": "",
+  "hyperfine": ""
+ },
+ "settings": {
+  "runs": 10,
+  "warmup": 2,
+  "slow_threshold_s": 60,
+  "slow_runs": 3,
+  "dirty_files": 1000,
+  "cache": "warm"
+ },
+ "scenarios": [
+  {
+   "scenario": "status-clean",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.009746,
+    "runs": 10,
+    "max_rss_kb": 5984
+   },
+   "rgit": {
+    "median_s": 0.005605,
+    "runs": 10,
+    "max_rss_kb": 5304
+   },
+   "ratio": 0.5751
+  },
+  {
+   "scenario": "status-dirty",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.02137,
+    "runs": 10,
+    "max_rss_kb": 5940
+   },
+   "rgit": {
+    "median_s": 0.01191,
+    "runs": 10,
+    "max_rss_kb": 5423
+   },
+   "ratio": 0.5573
+  },
+  {
+   "scenario": "log-oneline",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.7931,
+    "runs": 10,
+    "max_rss_kb": 68356
+   },
+   "rgit": {
+    "median_s": 0.5275,
+    "runs": 10,
+    "max_rss_kb": 62059
+   },
+   "ratio": 0.6651
+  },
+  {
+   "scenario": "log-p-200",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.1051,
+    "runs": 10,
+    "max_rss_kb": 41660
+   },
+   "rgit": {
+    "median_s": 0.06833,
+    "runs": 10,
+    "max_rss_kb": 36274
+   },
+   "ratio": 0.6501
+  },
+  {
+   "scenario": "log-L",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 1.268,
+    "runs": 10,
+    "max_rss_kb": 369640
+   },
+   "rgit": {
+    "median_s": 1.019,
+    "runs": 10,
+    "max_rss_kb": 324448
+   },
+   "ratio": 0.8036
+  },
+  {
+   "scenario": "rev-list-objects",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 4.975,
+    "runs": 10,
+    "max_rss_kb": 411568
+   },
+   "rgit": {
+    "median_s": 3.765,
+    "runs": 10,
+    "max_rss_kb": 396646
+   },
+   "ratio": 0.7568
+  },
+  {
+   "scenario": "cat-file-batch-check",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.7292,
+    "runs": 10,
+    "max_rss_kb": 332712
+   },
+   "rgit": {
+    "median_s": 0.4957,
+    "runs": 10,
+    "max_rss_kb": 317748
+   },
+   "ratio": 0.6798
+  },
+  {
+   "scenario": "diff-stat",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.717,
+    "runs": 10,
+    "max_rss_kb": 110012
+   },
+   "rgit": {
+    "median_s": 0.6065,
+    "runs": 10,
+    "max_rss_kb": 100608
+   },
+   "ratio": 0.8459
+  },
+  {
+   "scenario": "blame",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 1.266,
+    "runs": 10,
+    "max_rss_kb": 296520
+   },
+   "rgit": {
+    "median_s": 0.9904,
+    "runs": 10,
+    "max_rss_kb": 266885
+   },
+   "ratio": 0.7823
+  },
+  {
+   "scenario": "grep",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.1,
+    "runs": 10,
+    "max_rss_kb": 20984
+   },
+   "rgit": {
+    "median_s": 0.03968,
+    "runs": 10,
+    "max_rss_kb": 12856
+   },
+   "ratio": 0.3968
+  },
+  {
+   "scenario": "fetch-noop",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.02522,
+    "runs": 10,
+    "max_rss_kb": 36776
+   },
+   "rgit": {
+    "median_s": 0.00703,
+    "runs": 10,
+    "max_rss_kb": 13378
+   },
+   "ratio": 0.2787
+  },
+  {
+   "scenario": "index-pack",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 40.12,
+    "runs": 10,
+    "max_rss_kb": 694608
+   },
+   "rgit": {
+    "median_s": 17.35,
+    "runs": 10,
+    "max_rss_kb": 672729
+   },
+   "ratio": 0.4325
+  },
+  {
+   "scenario": "pack-objects",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 2.293,
+    "runs": 10,
+    "max_rss_kb": 386364
+   },
+   "rgit": {
+    "median_s": 1.844,
+    "runs": 10,
+    "max_rss_kb": 364914
+   },
+   "ratio": 0.8042
+  },
+  {
+   "scenario": "repack-ad",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 13.46,
+    "runs": 10,
+    "max_rss_kb": 580572
+   },
+   "rgit": {
+    "median_s": 11.99,
+    "runs": 10,
+    "max_rss_kb": 540583
+   },
+   "ratio": 0.8908
+  },
+  {
+   "scenario": "clone-local",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.483,
+    "runs": 10,
+    "max_rss_kb": 104252
+   },
+   "rgit": {
+    "median_s": 0.3984,
+    "runs": 10,
+    "max_rss_kb": 96941
+   },
+   "ratio": 0.8248
+  },
+  {
+   "scenario": "checkout-full",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.4323,
+    "runs": 10,
+    "max_rss_kb": 95572
+   },
+   "rgit": {
+    "median_s": 0.3552,
+    "runs": 10,
+    "max_rss_kb": 86184
+   },
+   "ratio": 0.8217
+  },
+  {
+   "scenario": "checkout-switch",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.5463,
+    "runs": 10,
+    "max_rss_kb": 87728
+   },
+   "rgit": {
+    "median_s": 0.4117,
+    "runs": 10,
+    "max_rss_kb": 74791
+   },
+   "ratio": 0.7536
+  },
+  {
+   "scenario": "add-A",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.09634,
+    "runs": 10,
+    "max_rss_kb": 16328
+   },
+   "rgit": {
+    "median_s": 0.06487,
+    "runs": 10,
+    "max_rss_kb": 11372
+   },
+   "ratio": 0.6733
+  },
+  {
+   "scenario": "commit",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 0.07712,
+    "runs": 10,
+    "max_rss_kb": 15668
+   },
+   "rgit": {
+    "median_s": 0.05512,
+    "runs": 10,
+    "max_rss_kb": 13109
+   },
+   "ratio": 0.7147
+  },
+  {
+   "scenario": "gc",
+   "repo": "git",
+   "status": "ok",
+   "git": {
+    "median_s": 14.71,
+    "runs": 10,
+    "max_rss_kb": 581260
+   },
+   "rgit": {
+    "median_s": 13.15,
+    "runs": 10,
+    "max_rss_kb": 570061
+   },
+   "ratio": 0.8939
+  },
+  {
+   "scenario": "status-clean",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.02014,
+    "runs": 10,
+    "max_rss_kb": 5868
+   },
+   "rgit": {
+    "median_s": 0.01103,
+    "runs": 10,
+    "max_rss_kb": 5568
+   },
+   "ratio": 0.5477
+  },
+  {
+   "scenario": "status-dirty",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.03,
+    "runs": 10,
+    "max_rss_kb": 7256
+   },
+   "rgit": {
+    "median_s": 0.01651,
+    "runs": 10,
+    "max_rss_kb": 6918
+   },
+   "ratio": 0.5503
+  },
+  {
+   "scenario": "log-oneline",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.2113,
+    "runs": 10,
+    "max_rss_kb": 32896
+   },
+   "rgit": {
+    "median_s": 0.1394,
+    "runs": 10,
+    "max_rss_kb": 28758
+   },
+   "ratio": 0.6597
+  },
+  {
+   "scenario": "log-p-200",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.6735,
+    "runs": 10,
+    "max_rss_kb": 114260
+   },
+   "rgit": {
+    "median_s": 0.435,
+    "runs": 10,
+    "max_rss_kb": 98749
+   },
+   "ratio": 0.6459
+  },
+  {
+   "scenario": "log-L",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.4354,
+    "runs": 10,
+    "max_rss_kb": 197368
+   },
+   "rgit": {
+    "median_s": 0.3522,
+    "runs": 10,
+    "max_rss_kb": 167672
+   },
+   "ratio": 0.8089
+  },
+  {
+   "scenario": "rev-list-objects",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 1.093,
+    "runs": 10,
+    "max_rss_kb": 351132
+   },
+   "rgit": {
+    "median_s": 0.7733,
+    "runs": 10,
+    "max_rss_kb": 331207
+   },
+   "ratio": 0.7075
+  },
+  {
+   "scenario": "cat-file-batch-check",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.575,
+    "runs": 10,
+    "max_rss_kb": 309296
+   },
+   "rgit": {
+    "median_s": 0.3849,
+    "runs": 10,
+    "max_rss_kb": 306203
+   },
+   "ratio": 0.6694
+  },
+  {
+   "scenario": "diff-stat",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.5249,
+    "runs": 10,
+    "max_rss_kb": 178848
+   },
+   "rgit": {
+    "median_s": 0.4655,
+    "runs": 10,
+    "max_rss_kb": 165331
+   },
+   "ratio": 0.8868
+  },
+  {
+   "scenario": "blame",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.33,
+    "runs": 10,
+    "max_rss_kb": 138384
+   },
+   "rgit": {
+    "median_s": 0.2511,
+    "runs": 10,
+    "max_rss_kb": 123408
+   },
+   "ratio": 0.7609
+  },
+  {
+   "scenario": "grep",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.1135,
+    "runs": 10,
+    "max_rss_kb": 10424
+   },
+   "rgit": {
+    "median_s": 0.04526,
+    "runs": 10,
+    "max_rss_kb": 6023
+   },
+   "ratio": 0.3988
+  },
+  {
+   "scenario": "fetch-noop",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.01908,
+    "runs": 10,
+    "max_rss_kb": 23952
+   },
+   "rgit": {
+    "median_s": 0.005105,
+    "runs": 10,
+    "max_rss_kb": 8504
+   },
+   "ratio": 0.2676
+  },
+  {
+   "scenario": "index-pack",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 36.37,
+    "runs": 10,
+    "max_rss_kb": 964544
+   },
+   "rgit": {
+    "median_s": 17.18,
+    "runs": 10,
+    "max_rss_kb": 885478
+   },
+   "ratio": 0.4724
+  },
+  {
+   "scenario": "pack-objects",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 2.178,
+    "runs": 10,
+    "max_rss_kb": 428728
+   },
+   "rgit": {
+    "median_s": 1.832,
+    "runs": 10,
+    "max_rss_kb": 401370
+   },
+   "ratio": 0.8411
+  },
+  {
+   "scenario": "repack-ad",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 5.434,
+    "runs": 10,
+    "max_rss_kb": 592628
+   },
+   "rgit": {
+    "median_s": 4.821,
+    "runs": 10,
+    "max_rss_kb": 566665
+   },
+   "ratio": 0.8872
+  },
+  {
+   "scenario": "clone-local",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.4485,
+    "runs": 10,
+    "max_rss_kb": 68716
+   },
+   "rgit": {
+    "median_s": 0.341,
+    "runs": 10,
+    "max_rss_kb": 62236
+   },
+   "ratio": 0.7603
+  },
+  {
+   "scenario": "checkout-full",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.3791,
+    "runs": 10,
+    "max_rss_kb": 82536
+   },
+   "rgit": {
+    "median_s": 0.3006,
+    "runs": 10,
+    "max_rss_kb": 78790
+   },
+   "ratio": 0.7929
+  },
+  {
+   "scenario": "checkout-switch",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.4877,
+    "runs": 10,
+    "max_rss_kb": 165116
+   },
+   "rgit": {
+    "median_s": 0.3631,
+    "runs": 10,
+    "max_rss_kb": 146561
+   },
+   "ratio": 0.7445
+  },
+  {
+   "scenario": "add-A",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.1141,
+    "runs": 10,
+    "max_rss_kb": 56052
+   },
+   "rgit": {
+    "median_s": 0.08216,
+    "runs": 10,
+    "max_rss_kb": 40009
+   },
+   "ratio": 0.7201
+  },
+  {
+   "scenario": "commit",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 0.1104,
+    "runs": 10,
+    "max_rss_kb": 15060
+   },
+   "rgit": {
+    "median_s": 0.08393,
+    "runs": 10,
+    "max_rss_kb": 13368
+   },
+   "ratio": 0.7602
+  },
+  {
+   "scenario": "gc",
+   "repo": "gitea",
+   "status": "ok",
+   "git": {
+    "median_s": 6.196,
+    "runs": 10,
+    "max_rss_kb": 590892
+   },
+   "rgit": {
+    "median_s": 5.385,
+    "runs": 10,
+    "max_rss_kb": 552755
+   },
+   "ratio": 0.8691
+  },
+  {
+   "scenario": "status-clean",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 0.1424,
+    "runs": 10,
+    "max_rss_kb": 30592
+   },
+   "rgit": {
+    "median_s": 0.07693,
+    "runs": 10,
+    "max_rss_kb": 27569
+   },
+   "ratio": 0.5402
+  },
+  {
+   "scenario": "status-dirty",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 0.1589,
+    "runs": 10,
+    "max_rss_kb": 30216
+   },
+   "rgit": {
+    "median_s": 0.09692,
+    "runs": 10,
+    "max_rss_kb": 28344
+   },
+   "ratio": 0.6099
+  },
+  {
+   "scenario": "log-oneline",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 16.77,
+    "runs": 3,
+    "max_rss_kb": 1398724
+   },
+   "rgit": {
+    "median_s": 11.14,
+    "runs": 3,
+    "max_rss_kb": 1241368
+   },
+   "ratio": 0.6643
+  },
+  {
+   "scenario": "log-p-200",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 0.228,
+    "runs": 10,
+    "max_rss_kb": 293280
+   },
+   "rgit": {
+    "median_s": 0.1547,
+    "runs": 10,
+    "max_rss_kb": 273985
+   },
+   "ratio": 0.6785
+  },
+  {
+   "scenario": "log-L",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 16.88,
+    "runs": 3,
+    "max_rss_kb": 3508956
+   },
+   "rgit": {
+    "median_s": 14.04,
+    "runs": 3,
+    "max_rss_kb": 2899000
+   },
+   "ratio": 0.8318
+  },
+  {
+   "scenario": "rev-list-objects",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 87.56,
+    "runs": 1,
+    "max_rss_kb": 4147120
+   },
+   "rgit": {
+    "median_s": 63.59,
+    "runs": 1,
+    "max_rss_kb": 3803047
+   },
+   "ratio": 0.7262
+  },
+  {
+   "scenario": "cat-file-batch-check",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 24.46,
+    "runs": 3,
+    "max_rss_kb": 4180512
+   },
+   "rgit": {
+    "median_s": 16.08,
+    "runs": 3,
+    "max_rss_kb": 4138706
+   },
+   "ratio": 0.6574
+  },
+  {
+   "scenario": "diff-stat",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 10.75,
+    "runs": 10,
+    "max_rss_kb": 1381592
+   },
+   "rgit": {
+    "median_s": 8.635,
+    "runs": 10,
+    "max_rss_kb": 1212672
+   },
+   "ratio": 0.8033
+  },
+  {
+   "scenario": "blame",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 2.079,
+    "runs": 10,
+    "max_rss_kb": 1448416
+   },
+   "rgit": {
+    "median_s": 1.584,
+    "runs": 10,
+    "max_rss_kb": 1281101
+   },
+   "ratio": 0.7619
+  },
+  {
+   "scenario": "grep",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 1.193,
+    "runs": 10,
+    "max_rss_kb": 318028
+   },
+   "rgit": {
+    "median_s": 0.5269,
+    "runs": 10,
+    "max_rss_kb": 191356
+   },
+   "ratio": 0.4417
+  },
+  {
+   "scenario": "fetch-noop",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 0.06645,
+    "runs": 10,
+    "max_rss_kb": 343852
+   },
+   "rgit": {
+    "median_s": 0.01786,
+    "runs": 10,
+    "max_rss_kb": 120570
+   },
+   "ratio": 0.2688
+  },
+  {
+   "scenario": "index-pack",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 705.9,
+    "runs": 1,
+    "max_rss_kb": 5538776
+   },
+   "rgit": {
+    "median_s": 306.2,
+    "runs": 1,
+    "max_rss_kb": 5058664
+   },
+   "ratio": 0.4338
+  },
+  {
+   "scenario": "pack-objects",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 56.75,
+    "runs": 3,
+    "max_rss_kb": 5060920
+   },
+   "rgit": {
+    "median_s": 44.99,
+    "runs": 3,
+    "max_rss_kb": 4852476
+   },
+   "ratio": 0.7928
+  },
+  {
+   "scenario": "repack-ad",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 251.9,
+    "runs": 1,
+    "max_rss_kb": 6963532
+   },
+   "rgit": {
+    "median_s": 218.8,
+    "runs": 1,
+    "max_rss_kb": 6673603
+   },
+   "ratio": 0.8686
+  },
+  {
+   "scenario": "clone-local",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 12.14,
+    "runs": 10,
+    "max_rss_kb": 1123780
+   },
+   "rgit": {
+    "median_s": 9.961,
+    "runs": 10,
+    "max_rss_kb": 1015299
+   },
+   "ratio": 0.8205
+  },
+  {
+   "scenario": "checkout-full",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 12.29,
+    "runs": 10,
+    "max_rss_kb": 1353528
+   },
+   "rgit": {
+    "median_s": 10.58,
+    "runs": 10,
+    "max_rss_kb": 1269073
+   },
+   "ratio": 0.8609
+  },
+  {
+   "scenario": "checkout-switch",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 8.953,
+    "runs": 10,
+    "max_rss_kb": 1277752
+   },
+   "rgit": {
+    "median_s": 6.953,
+    "runs": 10,
+    "max_rss_kb": 1093489
+   },
+   "ratio": 0.7766
+  },
+  {
+   "scenario": "add-A",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 0.3376,
+    "runs": 10,
+    "max_rss_kb": 316824
+   },
+   "rgit": {
+    "median_s": 0.2203,
+    "runs": 10,
+    "max_rss_kb": 227929
+   },
+   "ratio": 0.6525
+  },
+  {
+   "scenario": "commit",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 0.2908,
+    "runs": 10,
+    "max_rss_kb": 351100
+   },
+   "rgit": {
+    "median_s": 0.2127,
+    "runs": 10,
+    "max_rss_kb": 291401
+   },
+   "ratio": 0.7314
+  },
+  {
+   "scenario": "gc",
+   "repo": "linux",
+   "status": "ok",
+   "git": {
+    "median_s": 294.1,
+    "runs": 1,
+    "max_rss_kb": 6958672
+   },
+   "rgit": {
+    "median_s": 249.3,
+    "runs": 1,
+    "max_rss_kb": 6783735
+   },
+   "ratio": 0.8477
+  }
+ ]
+}
