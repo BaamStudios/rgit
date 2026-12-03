@@ -272,15 +272,20 @@ mod imp {
         let Some(found) = locate(program, dir) else {
             return Command::new(program);
         };
-        if is_executable_name(&found) {
+        let batch = found
+            .extension()
+            .is_some_and(|e| ["bat", "cmd"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+        if batch {
             return Command::new(found);
         }
+        // A file named `.exe` can still be a script (the conformance
+        // suite's test-tool dispatcher), so look at the first bytes.
         let mut buf = [0u8; 512];
         let n = File::open(&found)
             .and_then(|mut f| f.read(&mut buf))
             .unwrap_or(0);
         let head = &buf[..n];
-        if head.starts_with(b"MZ") {
+        if head.starts_with(b"MZ") || (is_executable_name(&found) && !head.starts_with(b"#!")) {
             return Command::new(found);
         }
         let script = found.to_string_lossy().replace('\\', "/");
