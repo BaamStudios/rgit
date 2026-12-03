@@ -390,6 +390,14 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) 
         if c.is_empty() || c == b"." || c == b".." || c.eq_ignore_ascii_case(b".git") {
             return false;
         }
+        // Git for Windows takes `\` for a separator even without
+        // `core.protectNTFS`: `x\.git`, `x\.\y` and `x\..\y` are refused.
+        if cfg!(windows)
+            && c.split(|&b| b == b'\\')
+                .any(|p| p == b"." || p == b".." || p.eq_ignore_ascii_case(b".git"))
+        {
+            return false;
+        }
         if ntfs && c.split(|&b| b == b'\\').any(ntfs_dot_git) {
             return false;
         }

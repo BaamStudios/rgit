@@ -547,6 +547,12 @@ pub struct WorkTree(pub PathBuf);
 
 impl WorkTreeLookup for WorkTree {
     fn exists(&self, path: &str) -> bool {
+        // Windows git ignores a trailing slash: `a/` finds the file `a`.
+        let path = if cfg!(windows) {
+            path.trim_end_matches('/')
+        } else {
+            path
+        };
         std::fs::symlink_metadata(self.0.join(path)).is_ok()
     }
 }
