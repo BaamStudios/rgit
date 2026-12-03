@@ -586,7 +586,7 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
     let min_abbrev = o.abbrev.unwrap_or_else(|| configured_abbrev(&config, kind));
     let object_dir = std::env::var_os("GIT_OBJECT_DIRECTORY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| refs.common_dir.join("objects"));
+        .unwrap_or_else(|| rgit_fs::path::join(&refs.common_dir, "objects"));
     let objects = Objects::open(object_dir, kind);
     let mut out = std::io::stdout().lock();
     let mut shown = 0;

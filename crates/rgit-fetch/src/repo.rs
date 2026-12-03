@@ -78,7 +78,7 @@ impl LocalRepo {
     pub fn objects_dir(&self) -> PathBuf {
         match std::env::var_os("GIT_OBJECT_DIRECTORY").filter(|v| !v.is_empty()) {
             Some(d) => PathBuf::from(d),
-            None => self.common_dir.join("objects"),
+            None => rgit_fs::path::join(&self.common_dir, "objects"),
         }
     }
 
