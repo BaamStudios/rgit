@@ -825,15 +825,27 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     for &pos in &statuses.refresh {
         if let (Some(meta), Some(entry)) = (metas[pos].as_ref(), index.entry_mut(pos)) {
             checker.refresh_stat(entry, meta);
+            // New stat data would make the monitor vouch for the entry;
+            // not for one it has just reported.
+            if checker.options().fsmonitor && repo.fsmonitor_reported.borrow().contains(entry.path()) {
+                entry.set_fsmonitor_valid(false);
+            }
         }
     }
-    // A file system monitor need not look at clean files again.
+    // A file system monitor need not look at clean files again. A file it
+    // reported during this command, even when found unchanged, is vouched
+    // for by the next command only.
     let mut fsm_changed = repo.fsmonitor_changed.get();
     if checker.options().fsmonitor {
+        let reported = repo.fsmonitor_reported.borrow();
         for (pos, st) in statuses.status.iter().enumerate() {
             if matches!(st, Some(Status::Unchanged | Status::StatOnly)) {
                 if let Some(e) = index.entry_mut(pos) {
-                    if !e.fsmonitor_valid() && !e.flags.skip_worktree && !e.flags.assume_valid {
+                    if !e.fsmonitor_valid()
+                        && !e.flags.skip_worktree
+                        && !e.flags.assume_valid
+                        && !reported.contains(e.path())
+                    {
                         e.set_fsmonitor_valid(true);
                         fsm_changed = true;
                     }

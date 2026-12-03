@@ -141,13 +141,13 @@ fn bare_repository_is_incompatible() {
 
 /// Stops the daemon of `dir` when dropped, so that a failing test does not
 /// leave it running.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 struct Daemon<'a> {
     fx: &'a Fixture,
     dir: std::path::PathBuf,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl Daemon<'_> {
     fn rgit(&self, args: &[&str]) -> std::process::Output {
         let home = self.fx.home_dir();
@@ -164,14 +164,14 @@ impl Daemon<'_> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl Drop for Daemon<'_> {
     fn drop(&mut self) {
         let _ = self.rgit(&["fsmonitor--daemon", "stop"]);
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn builtin_daemon() {
     let fx = fixture().git(["config", "core.fsmonitor", "true"]);

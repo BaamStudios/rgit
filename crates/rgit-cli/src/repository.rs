@@ -84,6 +84,9 @@ pub struct Repo {
     /// token, the extension added or dropped), so the index wants to be
     /// written.
     pub fsmonitor_changed: std::cell::Cell<bool>,
+    /// The paths the file system monitor reported since the index was read:
+    /// a command that finds them unchanged does not vouch for them again.
+    pub fsmonitor_reported: std::cell::RefCell<std::collections::HashSet<Vec<u8>>>,
     /// [`Repo::read_index`] found an index that is split while
     /// `core.splitIndex` is false, or whole while it is true: the next
     /// write changes its form, so the index wants to be written
@@ -159,6 +162,7 @@ impl Repo {
             untracked_toggled: std::cell::Cell::new(false),
             sparse_converted: std::cell::Cell::new(false),
             fsmonitor_changed: std::cell::Cell::new(false),
+            fsmonitor_reported: std::cell::RefCell::default(),
             split_toggled: std::cell::Cell::new(false),
         };
         crate::sparse_index::install(&repo);
@@ -183,6 +187,7 @@ impl Repo {
             untracked_toggled: std::cell::Cell::new(false),
             sparse_converted: std::cell::Cell::new(false),
             fsmonitor_changed: std::cell::Cell::new(false),
+            fsmonitor_reported: std::cell::RefCell::default(),
             split_toggled: std::cell::Cell::new(false),
         };
         crate::sparse_index::install(&repo);
@@ -202,6 +207,7 @@ impl Repo {
             untracked_toggled: std::cell::Cell::new(false),
             sparse_converted: std::cell::Cell::new(false),
             fsmonitor_changed: std::cell::Cell::new(false),
+            fsmonitor_reported: std::cell::RefCell::default(),
             split_toggled: std::cell::Cell::new(false),
         };
         crate::sparse_index::install(&repo);

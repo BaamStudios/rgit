@@ -20,3 +20,18 @@ pub fn cannot_exec(cmd: &str, err: &str) -> String {
 pub fn bare_incompatible(dir: &str) -> String {
     format!("bare repository '{dir}' is incompatible with fsmonitor")
 }
+pub fn virtual_incompatible(dir: &str) -> String {
+    format!("virtual repository '{dir}' is incompatible with fsmonitor")
+}
+
+/// Trace lines of the fsmonitor client (`GIT_TRACE_FSMONITOR`), which git's
+/// tests (t7527) compare verbatim.
+pub const READ_EXTENSION_OK: &str = "read fsmonitor extension successful";
+
+pub fn refresh_callback(path: &str, pos: i64) -> String {
+    format!("fsmonitor_refresh_callback '{path}' pos {pos}")
+}
+
+pub fn refresh_callback_map(path: &str, spelled: &str) -> String {
+    format!("fsmonitor_refresh_callback MAP: '{path}' '{spelled}'")
+}
