@@ -401,6 +401,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
             }
         }
     };
+    let unlink_failed = std::cell::Cell::new(false);
     let write = |index: &mut Index, path: &[u8], entry: &Entry, data: &[u8]| -> bool {
         match rgit_unpack::write_entry(&work_tree, path, entry, data, symlinks) {
             Ok(Some(meta)) => {
@@ -410,6 +411,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
             Ok(None) => true,
             Err(e) => {
                 eprintln!("error: {e}");
+                unlink_failed.set(unlink_failed.get() || is_unlink_old(&e));
                 false
             }
         }
@@ -503,6 +505,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
             Ok(meta) => record(&mut index, path, entry, &meta),
             Err(e) => {
                 eprintln!("error: {e}");
+                unlink_failed.set(unlink_failed.get() || is_unlink_old(&e));
                 failed = true;
                 count -= 1;
             }
@@ -585,7 +588,16 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
         }
     }
 
+    // Git for Windows dies when it cannot remove the old file (one a
+    // process still holds open).
+    if cfg!(windows) && unlink_failed.get() {
+        return Ok(255);
+    }
     Ok(if failed { 1 } else { 0 })
+}
+
+fn is_unlink_old(e: &rgit_unpack::CheckoutError) -> bool {
+    matches!(e, rgit_unpack::CheckoutError::UnlinkOld { .. })
 }
 
 /// Writes the three-way merge of the stages of the unmerged `path` to

@@ -177,6 +177,11 @@ pub fn unable_to_create_file(path: &str, err: &str) -> String {
     format!("unable to create file {path}: {err}")
 }
 
+/// Removing the file in the way of a checkout failed (`error: `).
+pub fn unable_to_unlink_old(path: &str, err: &str) -> String {
+    format!("unable to unlink old '{path}': {err}")
+}
+
 /// Creating a symbolic link failed (`error: `).
 pub fn unable_to_create_symlink(path: &str, err: &str) -> String {
     format!("unable to create symlink {path}: {err}")
