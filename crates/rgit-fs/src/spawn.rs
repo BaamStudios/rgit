@@ -56,6 +56,31 @@ pub fn no_shell_hint() -> Option<&'static str> {
     }
 }
 
+/// `core.unsetenvvars` (Windows): environment variables that programs
+/// started through this module do not inherit.
+#[cfg(windows)]
+static UNSET_ENV_VARS: std::sync::Mutex<Vec<std::ffi::OsString>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Remembers `core.unsetenvvars`: a comma-separated list of names. Effective
+/// on Windows only.
+pub fn set_unset_env_vars(list: &str) {
+    #[cfg(windows)]
+    {
+        let names = list
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(std::ffi::OsString::from)
+            .collect();
+        *UNSET_ENV_VARS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = names;
+    }
+    #[cfg(not(windows))]
+    let _ = list;
+}
+
 /// A command for `program`: [`Command::new`] on Unix; on Windows the
 /// program is resolved (see the module documentation) so that scripts work.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
@@ -67,7 +92,15 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 pub fn command_in(program: impl AsRef<OsStr>, dir: Option<&std::path::Path>) -> Command {
     #[cfg(windows)]
     {
-        imp::command(program.as_ref(), dir)
+        let mut c = imp::command(program.as_ref(), dir);
+        for name in UNSET_ENV_VARS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            c.env_remove(name);
+        }
+        c
     }
     #[cfg(not(windows))]
     {

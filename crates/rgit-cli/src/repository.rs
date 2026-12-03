@@ -147,6 +147,7 @@ impl Repo {
         let mut inner = repo_objects::Repo::open(ctx, setup)?;
         crate::index_config::apply_max_path_len(&inner.config)?;
         crate::index_config::apply_path_protection(&inner.config);
+        crate::index_config::apply_unset_env_vars(&inner.config);
         crate::index_config::apply_precompose_unicode(&inner.config);
         precompose_setup(&mut inner.setup);
         let repo = Repo {
@@ -169,6 +170,7 @@ impl Repo {
         let mut inner = repo_objects::Repo::open(ctx, setup)?;
         crate::index_config::apply_max_path_len(&inner.config)?;
         crate::index_config::apply_path_protection(&inner.config);
+        crate::index_config::apply_unset_env_vars(&inner.config);
         crate::index_config::apply_precompose_unicode(&inner.config);
         precompose_setup(&mut inner.setup);
         let repo = Repo {
