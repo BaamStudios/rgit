@@ -86,7 +86,8 @@ mod tests {
             assert!(!ok(p, Mode::SYMLINK), "{p}");
             assert!(ok(p, Mode::FILE), "{p}");
         }
-        assert!(ok("a\\b", Mode::FILE));
+        // A backslash separates directories on Windows (core.protectNTFS).
+        assert_eq!(ok("a\\b", Mode::FILE), !cfg!(windows));
         assert!(ok(".gitx", Mode::FILE));
         assert!(ok("x.gitmodules", Mode::SYMLINK));
         let hfs = PathOptions {
