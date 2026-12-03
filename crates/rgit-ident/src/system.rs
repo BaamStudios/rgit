@@ -33,10 +33,9 @@ impl UserInfo {
     pub fn from_system() -> Self {
         #[cfg(windows)]
         let (login, full_name) = (
-            std::env::var_os("USERNAME")
-                .map(|u| BString::from(u.to_string_lossy().as_bytes()))
-                .filter(|u| !u.is_empty()),
-            BString::default(),
+            rgit_fs::path::current_user_name().map(BString::from),
+            // Git for Windows has no GECOS field: its stand-in is "unknown".
+            BString::from("unknown"),
         );
         #[cfg(not(windows))]
         let (login, full_name) = {
@@ -66,7 +65,7 @@ fn current_uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
-#[cfg(all(not(unix), not(windows)))]
+#[cfg(not(any(unix, windows)))]
 fn current_uid() -> u32 {
     u32::MAX
 }

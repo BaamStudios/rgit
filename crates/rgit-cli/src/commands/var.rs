@@ -270,6 +270,10 @@ impl<'a> Vars<'a> {
             return Some(PathBuf::from(x).join("git").join(name));
         }
         let home = self.env.var("HOME")?;
+        // Windows has no empty variables: an empty HOME is not set.
+        if cfg!(windows) && home.is_empty() {
+            return None;
+        }
         Some(join_home(&home, ".config/git").join(name))
     }
 
@@ -288,7 +292,7 @@ impl<'a> Vars<'a> {
         if let Some(x) = self.xdg_file("config") {
             out.push(x);
         }
-        if let Some(home) = self.env.var("HOME") {
+        if let Some(home) = self.env.var("HOME").filter(|h| !cfg!(windows) || !h.is_empty()) {
             out.push(join_home(&home, ".gitconfig"));
         }
         out

@@ -102,7 +102,7 @@ fn choose_inner(c: Choice) -> Delivery {
         };
     }
     let server = match c.smtp_server {
-        Some(s) if s.starts_with('/') => {
+        Some(s) if rgit_fs::path::is_absolute(&s) => {
             return Delivery::Sendmail {
                 program: s,
                 shell: false,
