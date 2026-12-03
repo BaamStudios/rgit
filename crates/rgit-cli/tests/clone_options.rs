@@ -127,7 +127,7 @@ fn local_clone_links_the_object_store_like_git() {
     }
     let alternates =
         std::fs::read_to_string(work.join("linked/.git/objects/info/alternates")).unwrap();
-    let alt = std::fs::canonicalize(work.join("alt.git/objects")).unwrap();
+    let alt = rgit_fs::path::canonicalize(work.join("alt.git/objects")).unwrap();
     assert_eq!(alternates, format!("{}\n", alt.display()));
 }
 
@@ -235,7 +235,7 @@ fn clone_layout_options_same_as_git() {
         .skip(Check::Worktree)
         .run();
     let gitfile = std::fs::read_to_string(fx.work_dir().join("d1/.git")).unwrap();
-    let real = std::fs::canonicalize(fx.work_dir().join("real1")).unwrap();
+    let real = rgit_fs::path::canonicalize(fx.work_dir().join("real1")).unwrap();
     assert_eq!(gitfile, format!("gitdir: {}\n", real.display()));
     fx.compare(["clone", "--separate-git-dir", "real4", "src", "d5"])
         .checks(Check::OUTPUT)

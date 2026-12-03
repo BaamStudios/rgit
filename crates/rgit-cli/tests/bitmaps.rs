@@ -249,7 +249,7 @@ fn midx_bitmap_is_byte_identical() {
     for (i, p) in packs.iter().enumerate() {
         let t =
             std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 - 100 * i as u64);
-        std::fs::File::open(p).unwrap().set_modified(t).unwrap();
+        rgit_fs::set_modified(p, t).unwrap();
     }
     for config in [&[][..], &["-c", "pack.writeBitmapLookupTable=true"][..]] {
         let tmp = tempfile::tempdir().unwrap();
@@ -618,7 +618,7 @@ fn incremental_midx_bitmaps_are_byte_identical() {
     for (i, p) in packs.iter().enumerate() {
         let t =
             std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 - 100 * i as u64);
-        std::fs::File::open(p).unwrap().set_modified(t).unwrap();
+        rgit_fs::set_modified(p, t).unwrap();
     }
     let tmp = tempfile::tempdir().unwrap();
     let (a, b) = (tmp.path().join("git"), tmp.path().join("rgit"));
