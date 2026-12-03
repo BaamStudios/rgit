@@ -364,7 +364,7 @@ fn configured_work_tree(
         }
     });
     match resolved {
-        Ok(p) => Ok(WorkTree::Some(p)),
+        Ok(p) => Ok(WorkTree::Some(rgit_fs::path::to_slash(p))),
         Err(source) => Err(Error::CannotChdir {
             path: value,
             source,
