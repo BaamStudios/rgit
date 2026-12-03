@@ -165,8 +165,15 @@ impl FilesReflog {
                 missing.push(d.to_path_buf());
                 dir = d.parent();
             }
-            // A failure shows up as the open error below.
-            let _ = fs::create_dir_all(parent);
+            // A failure shows up as the open error below, except on Windows:
+            // git reports the directory there (a file in the way makes the
+            // system call fail with "no such file or directory").
+            if fs::create_dir_all(parent).is_err() && cfg!(windows) && !parent.is_dir() {
+                return Err(Error::CreateDir(
+                    path.to_owned(),
+                    "No such file or directory".to_owned(),
+                ));
+            }
             for d in missing.iter().rev() {
                 let _ = self.shared.apply(d);
             }
