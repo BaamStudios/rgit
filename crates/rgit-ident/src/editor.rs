@@ -29,7 +29,9 @@ use crate::config::{self, MissingStyle, Problem};
 use crate::messages as msg;
 
 /// The fallback editor.
-pub const DEFAULT_EDITOR: &str = "vi";
+///
+/// Git for Windows builds with `vim`.
+pub const DEFAULT_EDITOR: &str = if cfg!(windows) { "vim" } else { "vi" };
 /// The fallback pager.
 pub const DEFAULT_PAGER: &str = "less";
 /// The shell used for editor and pager commands.
@@ -38,8 +40,12 @@ pub const DEFAULT_PAGER: &str = "less";
 /// Windows puts its `sh.exe` there).
 pub const SHELL_PATH: &str = if cfg!(windows) { "sh" } else { "/bin/sh" };
 
-/// `TERM` is unset or `dumb`.
+/// `TERM` is unset or `dumb`. Never on Windows (Git for Windows does not
+/// look at `TERM`).
 pub fn terminal_is_dumb(env: &dyn Environment) -> bool {
+    if cfg!(windows) {
+        return false;
+    }
     match env.var("TERM") {
         None => true,
         Some(t) => t == "dumb",
@@ -322,13 +328,20 @@ mod tests {
     fn editor_order() {
         let none = set("");
         let env = MapEnv::new([("TERM", "dumb")]);
-        assert_eq!(editor(&none, &env).unwrap(), None);
+        assert_eq!(
+            editor(&none, &env).unwrap().as_deref(),
+            cfg!(windows).then_some(DEFAULT_EDITOR)
+        );
         let env = MapEnv::new([("TERM", "dumb"), ("VISUAL", "v"), ("EDITOR", "e")]);
-        assert_eq!(editor(&none, &env).unwrap().as_deref(), Some("e"));
+        let want = if cfg!(windows) { "v" } else { "e" };
+        assert_eq!(editor(&none, &env).unwrap().as_deref(), Some(want));
         let env = MapEnv::new([("TERM", "xterm"), ("VISUAL", "v"), ("EDITOR", "e")]);
         assert_eq!(editor(&none, &env).unwrap().as_deref(), Some("v"));
         let env = MapEnv::new([("TERM", "xterm")]);
-        assert_eq!(editor(&none, &env).unwrap().as_deref(), Some("vi"));
+        assert_eq!(
+            editor(&none, &env).unwrap().as_deref(),
+            Some(DEFAULT_EDITOR)
+        );
         let core = set("[core]\neditor = c\n");
         let env = MapEnv::new([("EDITOR", "e")]);
         assert_eq!(editor(&core, &env).unwrap().as_deref(), Some("c"));
