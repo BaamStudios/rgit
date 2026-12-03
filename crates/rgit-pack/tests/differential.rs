@@ -754,7 +754,7 @@ fn corrupt_header_of_base() {
         msg,
         format!(
             "packed object {base} (stored in {}) is corrupt",
-            pack.display()
+            slash(pack)
         )
     );
 }
@@ -783,7 +783,7 @@ fn corrupt_data_of_base_reports_like_git() {
             "inflate: data stream error (incorrect header check)".to_string(),
             format!(
                 "failed to read delta base object {base} at offset {ofs} from {}",
-                pack.display()
+                slash(pack)
             ),
         ]
     );
@@ -897,7 +897,7 @@ fn matched_bogus_count_rejects_index() {
     assert!(set.all_ids().is_empty());
     assert_eq!(
         set.scan_errors()[0].to_string(),
-        format!("wrong index v2 file size in {}", idx.display())
+        format!("wrong index v2 file size in {}", slash(idx))
     );
 }
 
@@ -1066,4 +1066,9 @@ fn random_corruption_never_panics() {
         }
         let _ = p.verify(&mut cache);
     }
+}
+
+/// A path the way git prints it: with `/` on every platform.
+fn slash(p: impl AsRef<std::path::Path>) -> String {
+    p.as_ref().display().to_string().replace('\\', "/")
 }
