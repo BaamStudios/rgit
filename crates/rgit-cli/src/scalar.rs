@@ -107,6 +107,14 @@ fn main_usage() -> Die {
 /// directory, with the `-c` settings.
 fn git(ctx: &Context, args: &[&str]) -> Command {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("git"));
+    // Without argv[0] tricks (Windows) the child would be `scalar` again:
+    // use the `git.exe` next to it.
+    #[cfg(not(unix))]
+    let exe = exe
+        .parent()
+        .map(|d| d.join("git.exe"))
+        .filter(|g| g.is_file())
+        .unwrap_or(exe);
     let mut cmd = Command::new(exe);
     #[cfg(unix)]
     {
