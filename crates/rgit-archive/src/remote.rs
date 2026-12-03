@@ -118,10 +118,29 @@ enum Chunk {
     Err(Vec<u8>),
 }
 
+/// The archiver's output is relayed in blocks of this size (git reads a
+/// whole block before it sends it); a pipe may deliver it in smaller pieces.
+const BLOCK: usize = 10240;
+
 fn pump(mut r: impl Read, tx: mpsc::Sender<Chunk>, out: bool) {
     let mut buf = vec![0u8; 65536];
     loop {
-        match r.read(&mut buf) {
+        let want = if out { BLOCK } else { buf.len() };
+        let mut n = 0;
+        let read = loop {
+            match r.read(&mut buf[n..want]) {
+                Ok(0) => break Ok(n),
+                Ok(m) => {
+                    n += m;
+                    if !out || n == want {
+                        break Ok(n);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
+        };
+        match read {
             Ok(0) => return,
             Ok(n) => {
                 let data = buf[..n].to_vec();
