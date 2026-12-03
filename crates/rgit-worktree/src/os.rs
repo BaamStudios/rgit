@@ -119,7 +119,15 @@ impl Root<'_> {
             return Ok(Some(crate::stat::FileStat::from_stat(&st)));
         }
         match std::fs::symlink_metadata(join(self.path, rel)) {
-            Ok(m) => Ok(Some(crate::stat::FileStat::from_metadata(&m))),
+            Ok(m) => {
+                #[allow(unused_mut)]
+                let mut fs = crate::stat::FileStat::from_metadata(&m);
+                #[cfg(windows)]
+                {
+                    fs.stat = crate::stat::stat_at(self.path, rel, &m);
+                }
+                Ok(Some(fs))
+            }
             Err(e)
                 if matches!(
                     e.kind(),
