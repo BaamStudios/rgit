@@ -26,9 +26,6 @@ WARNING: git-filter-branch has a glut of gotchas generating mangled history
 \t set FILTER_BRANCH_SQUELCH_WARNING=1.
 ";
 
-pub const UNSUPPORTED: &str =
-    "filter-branch needs a POSIX shell and is not supported on this platform";
-
 pub const PROCEEDING: &str = "Proceeding with filter-branch...\n\n";
 
 pub const PRUNE_EMPTY_WITH_COMMIT_FILTER: &str =

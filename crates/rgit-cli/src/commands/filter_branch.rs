@@ -812,9 +812,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         Ok(o) => o,
         Err(code) => return Ok(code),
     };
-    if cfg!(not(unix)) {
-        return Err(Die::Fatal(msg::UNSUPPORTED.into()));
-    }
     if opts.prune_empty && opts.filters.commit.is_some() {
         return Err(fail(msg::PRUNE_EMPTY_WITH_COMMIT_FILTER, 1));
     }
