@@ -956,7 +956,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let opts = revisions::options(ctx, &config, kind)?;
     let shallow = std::env::var_os("GIT_SHALLOW_FILE")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| setup.common_dir.join("shallow"));
+        .unwrap_or_else(|| rgit_fs::path::join(&setup.common_dir, "shallow"));
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
@@ -1133,7 +1133,7 @@ fn git_path(setup: &Setup, path: &str) -> String {
     let full = if base.as_os_str() == "." {
         std::path::PathBuf::from(&path)
     } else {
-        base.join(&path)
+        rgit_fs::path::join(base, &path)
     };
     from_original_cwd(setup, &full)
 }
