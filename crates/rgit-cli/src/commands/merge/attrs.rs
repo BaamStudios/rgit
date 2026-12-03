@@ -319,7 +319,9 @@ impl PathMerge for RepoPathMerge {
             let _ = std::fs::remove_file(self.root.join(f));
         }
         let status = status.map_err(|_| fail())?;
-        let code = match status.code() {
+        // Windows reports the raw wait status of an MSYS shell killed by a
+        // signal (9 << 8); Git for Windows keeps only the low byte.
+        let code = match status.code().map(|c| c & 0xff) {
             Some(c) if c < 128 => c,
             _ => return Err(fail()),
         };
