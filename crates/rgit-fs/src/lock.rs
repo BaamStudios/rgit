@@ -569,6 +569,12 @@ fn trim_start_ws(s: &[u8]) -> &[u8] {
     &s[n..]
 }
 
+/// Whether a process with this id exists (permission errors count as yes).
+#[must_use]
+pub fn process_alive(pid: u64) -> bool {
+    process_exists(pid)
+}
+
 #[cfg(unix)]
 fn process_exists(pid: u64) -> bool {
     // Truncation to pid_t mirrors the reference implementation's observable
