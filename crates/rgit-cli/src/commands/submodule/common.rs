@@ -436,9 +436,17 @@ impl Super {
             }
         }
         let modules = self.git_dir.join_git("modules");
+        // On a case-insensitive file system "Foo" and "foo" are one directory.
+        let ignore_case = get_string(&self.repo.config, "core.ignorecase")
+            .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1"));
+        let fold = |p: &Path| {
+            let s = p.to_string_lossy().into_owned();
+            if ignore_case { s.to_lowercase() } else { s }
+        };
+        let used: Vec<String> = used.iter().map(|p| fold(p)).collect();
         let taken = |dir: &str| {
             let p = modules.join_git(dir);
-            crate::submodules::is_git_dir(&p) && used.contains(&absolute(&p))
+            crate::submodules::is_git_dir(&p) && used.contains(&fold(&absolute(&p)))
         };
         let chosen = rgit_submodule::gitdir::candidates(name.as_bytes())
             .into_iter()
