@@ -225,6 +225,17 @@ pub fn launch_with_term(
     }
     let path =
         rgit_fs::path::to_slash(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+    // Windows: a path below the current directory is passed relative, as
+    // git passes it. The MSYS shell splits a script's arguments at spaces
+    // when it starts an interpreter, and the test directories have one.
+    #[cfg(windows)]
+    let path = match (&opts.cwd, rgit_fs::path::current_dir()) {
+        (None, Ok(cwd)) => path
+            .strip_prefix(&cwd)
+            .map(Path::to_path_buf)
+            .unwrap_or(path),
+        _ => path,
+    };
     let mut cmd = shell_command(editor, &[path.as_os_str()]);
     cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
     if let Some(d) = &opts.cwd {

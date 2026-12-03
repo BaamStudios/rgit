@@ -64,7 +64,12 @@ fn dup_stdio(fd: &impl std::os::fd::AsFd) -> Result<Stdio> {
     Ok(Stdio::from(fd.as_fd().try_clone_to_owned()?))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn dup_stdio(handle: &impl std::os::windows::io::AsHandle) -> Result<Stdio> {
+    Ok(Stdio::from(handle.as_handle().try_clone_to_owned()?))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn dup_stdio<T>(_fd: &T) -> Result<Stdio> {
     Err(Error::Other(messages::UNABLE_TO_FORK.into()))
 }
