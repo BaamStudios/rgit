@@ -286,7 +286,10 @@ pub fn run_shell(
             format!("{cmd} \"$@\"")
         };
         let mut c = Command::new(rgit_fs::spawn::shell_path());
-        c.arg("-c").arg(&script).arg(cmd).args(args);
+        c.arg("-c");
+        rgit_fs::spawn::push_arg(&mut c, &script);
+        rgit_fs::spawn::push_arg(&mut c, cmd);
+        c.args(args);
         let mut v: Vec<OsString> = vec![
             rgit_fs::spawn::shell_path().to_owned(),
             "-c".into(),

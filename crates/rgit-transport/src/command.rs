@@ -215,7 +215,9 @@ impl Command {
     pub fn to_std(&self) -> process::Command {
         let argv = self.resolved_argv();
         let mut c = rgit_fs::spawn::command(&argv[0]);
-        c.args(&argv[1..]);
+        for a in &argv[1..] {
+            rgit_fs::spawn::push_arg(&mut c, a);
+        }
         for (k, v) in &self.base_env {
             c.env(k, v);
         }

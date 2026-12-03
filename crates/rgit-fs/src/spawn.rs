@@ -82,11 +82,52 @@ pub fn self_exe() -> std::io::Result<std::path::PathBuf> {
     Ok(exe)
 }
 
-/// A command that runs `sh -c script` with the given `$0`; add the
+/// Append `arg` to `command`. On Windows an argument that contains `"` but
+/// no blank is wrapped in quotes as well: the MSYS shell mis-reads
+/// `\"$EDITOR\"` without them and takes the next argument into it. Use it for
+/// the `$0` of `sh -c` command strings, which is the command text.
+pub fn push_arg(command: &mut Command, arg: impl AsRef<OsStr>) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let a = arg.as_ref();
+        let text = a.to_string_lossy();
+        if text.contains('"') && !text.contains([' ', '\t']) && a.to_str().is_some() {
+            let mut q = String::from("\"");
+            let mut backslashes = 0;
+            for c in text.chars() {
+                match c {
+                    '\\' => {
+                        backslashes += 1;
+                        q.push('\\');
+                    }
+                    '"' => {
+                        q.extend(std::iter::repeat_n('\\', backslashes + 1));
+                        q.push('"');
+                        backslashes = 0;
+                    }
+                    _ => {
+                        backslashes = 0;
+                        q.push(c);
+                    }
+                }
+            }
+            q.extend(std::iter::repeat_n('\\', backslashes));
+            q.push('"');
+            command.raw_arg(q);
+            return;
+        }
+    }
+    command.arg(arg);
+}
+
+/// A command that runs `sh -c script` with `arg0` as `$0`; add the
 /// positional parameters with [`Command::arg`].
 pub fn shell_command(script: impl AsRef<OsStr>, arg0: impl AsRef<OsStr>) -> Command {
     let mut c = Command::new(shell_path());
-    c.arg("-c").arg(script).arg(arg0);
+    c.arg("-c");
+    push_arg(&mut c, script);
+    push_arg(&mut c, arg0);
     c
 }
 
