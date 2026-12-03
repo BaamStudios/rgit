@@ -99,7 +99,13 @@ pub fn open_in_browser(url: &str) -> String {
 }
 
 pub fn cannot_run(prog: &str, err: &str) -> String {
-    format!("cannot run {prog}: {err}")
+    // Git for Windows starts the program itself: `cannot spawn`.
+    let verb = if cfg!(windows) {
+        "cannot spawn"
+    } else {
+        "cannot run"
+    };
+    format!("{verb} {prog}: {err}")
 }
 
 // ---------------------------------------------------------------- listings

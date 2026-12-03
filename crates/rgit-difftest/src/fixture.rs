@@ -555,7 +555,7 @@ impl Comparison<'_> {
         let git_result = root.join("result-git");
         let rgit_result = root.join("result-rgit");
 
-        fs::rename(&state, &snapshot).expect("move state to snapshot");
+        rename_retry(&state, &snapshot).expect("move state to snapshot");
 
         let mut sides = Vec::new();
         for (bin, bin_dir, result_dir) in [
@@ -565,10 +565,10 @@ impl Comparison<'_> {
             copy_tree(&snapshot, &state).expect("copy snapshot");
             let run = self.exec(&inner.env, bin, &bin_dir, &state.join("work"));
             let sections = self.collect(inner, &state.join("work"));
-            fs::rename(&state, result_dir).expect("move result");
+            rename_retry(&state, result_dir).expect("move result");
             sides.push((run, sections));
         }
-        fs::rename(&git_result, &state).expect("restore reference result");
+        rename_retry(&git_result, &state).expect("restore reference result");
 
         let (rgit_run, rgit_sections) = sides.pop().expect("two sides");
         let (git_run, git_sections) = sides.pop().expect("two sides");
@@ -810,6 +810,22 @@ fn link_binary(dir: &Path, binary: &Path) {
 /// only, and that side would see the entry as stat-clean. Keeping the
 /// snapshots until the fixture is dropped keeps those numbers allocated
 /// (#332).
+/// `fs::rename` that waits a little when Windows refuses (a process that
+/// just finished may still hold a handle inside the directory).
+fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut last = fs::rename(from, to);
+    for _ in 0..50 {
+        match &last {
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                last = fs::rename(from, to);
+            }
+            _ => break,
+        }
+    }
+    last
+}
+
 fn retire(root: &Path, snapshot: &Path) {
     let retired = root.join("retired");
     let _ = fs::create_dir_all(&retired);

@@ -18,7 +18,7 @@ pub const INDEX_FILE_ENV: &str = "GIT_INDEX_FILE";
 pub fn index_path(git_dir: &Path) -> PathBuf {
     match std::env::var_os(INDEX_FILE_ENV) {
         Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => git_dir.join("index"),
+        _ => rgit_fs::path::join(git_dir, "index"),
     }
 }
 

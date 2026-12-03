@@ -444,7 +444,9 @@ fn binary_files() {
 fn textconv() {
     let mut fx = fixture();
     let dir = fx.work_dir();
-    let conv = format!("diff.foo.textconv={}/q.sh", dir.display());
+    // The shell that runs the converter eats backslashes.
+    let dir = dir.display().to_string().replace('\\', "/");
+    let conv = format!("diff.foo.textconv={dir}/q.sh");
     for args in [
         &["--textconv", "Qfile"][..],
         &["Qfile"],

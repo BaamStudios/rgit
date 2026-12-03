@@ -59,7 +59,7 @@ impl Writer {
         } else {
             format!("{:0width$}", self.next, width = self.prec)
         };
-        let path = self.dir.join(&name);
+        let path = rgit_fs::path::join(&self.dir, &name);
         // Existing files are not overwritten.
         std::fs::OpenOptions::new()
             .write(true)

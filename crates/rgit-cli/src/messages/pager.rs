@@ -3,7 +3,13 @@
 //! user-visible strings are reproduced verbatim and collected here).
 
 pub fn cannot_run(program: &str, reason: &str) -> String {
-    format!("cannot run {program}: {reason}")
+    // Git for Windows starts the program itself: `cannot spawn`.
+    let verb = if cfg!(windows) {
+        "cannot spawn"
+    } else {
+        "cannot run"
+    };
+    format!("{verb} {program}: {reason}")
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]

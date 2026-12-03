@@ -13,15 +13,36 @@ use rgit_difftest::{Check, Fixture, Normalizer};
 /// A fixture with a template directory `tpl` (regular, executable and
 /// nested files, a symbolic link and a dot file that must not be copied),
 /// not used by default.
+///
+/// On Windows the link is left out: Git for Windows cannot copy it (see
+/// `template_symlink_windows`), so no `git init` with the template works.
 fn base() -> Fixture {
-    Fixture::new()
+    let fx = Fixture::new()
         .rgit(env!("CARGO_BIN_EXE_rgit"))
         .write("tpl/description", "template description\n")
         .write("tpl/info/exclude", "*.o\n")
         .write_executable("tpl/hooks/pre-commit.sample", "#!/bin/sh\nexit 0\n")
         .write("tpl/a/b/c", "nested\n")
-        .write("tpl/.hidden", "not copied\n")
-        .symlink("description", "tpl/link")
+        .write("tpl/.hidden", "not copied\n");
+    if cfg!(windows) {
+        fx
+    } else {
+        fx.symlink("description", "tpl/link")
+    }
+}
+
+/// Git for Windows fails on a symbolic link in the template; rgit says the
+/// same.
+#[cfg(windows)]
+#[test]
+fn template_symlink_windows() {
+    let fx = base().symlink("description", "tpl/link");
+    if fx.is_skipped() {
+        return;
+    }
+    let t = tpl(&fx);
+    let mut fx = fx.env("GIT_TEMPLATE_DIR", t);
+    fx.compare(["init", "--bare", "b.git"]).run();
 }
 
 /// [`base`] with `GIT_TEMPLATE_DIR` pointing to `tpl`.
