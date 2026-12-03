@@ -37,9 +37,17 @@ struct Cleaner<'a> {
     /// The directory being removed is the current directory, shown as
     /// `./`; the paths in it are shown below that (`./file`).
     in_dot: bool,
+    /// `core.longpaths`: on Windows a path of `MAX_PATH` (260) characters or
+    /// more cannot be removed without it.
+    long_paths: bool,
 }
 
 impl Cleaner<'_> {
+    /// Whether `full` is too long to touch (Windows without `core.longpaths`).
+    fn too_long(&self, full: &Path) -> bool {
+        cfg!(windows) && !self.long_paths && full.as_os_str().len() >= 260
+    }
+
     fn shown(&self, path: &[u8]) -> String {
         let rel = relative_to(path, &self.prefix);
         let mut out = Vec::new();
@@ -78,7 +86,13 @@ impl Cleaner<'_> {
         if self.dry_run {
             return true;
         }
-        match rgit_fs::remove_file(os_path(self.root, path)) {
+        let full = os_path(self.root, path);
+        let res = if self.too_long(&full) {
+            Err(std::io::Error::from_raw_os_error(206))
+        } else {
+            rgit_fs::remove_file(full)
+        };
+        match res {
             Ok(()) => true,
             Err(e) => {
                 self.warn_failed(path, &e);
@@ -102,6 +116,10 @@ impl Cleaner<'_> {
             } else {
                 msg::skipping_repo(&shown)
             });
+            return false;
+        }
+        if self.too_long(&full) {
+            self.warn_failed(dir, &std::io::Error::from_raw_os_error(206));
             return false;
         }
         let mut lines = Vec::new();
@@ -666,6 +684,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         force_repos: force.get() > 1,
         failed: false,
         in_dot: false,
+        long_paths: repo.config.bool("core.longpaths").ok().flatten().unwrap_or(false),
     };
     if interactive.get() && !items.is_empty() {
         let icase = repo.config.bool("core.ignorecase").ok().flatten().unwrap_or(false);
