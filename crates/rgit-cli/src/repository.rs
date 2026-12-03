@@ -148,6 +148,7 @@ impl Repo {
         crate::index_config::apply_max_path_len(&inner.config)?;
         crate::index_config::apply_path_protection(&inner.config);
         crate::index_config::apply_precompose_unicode(&inner.config);
+        crate::index_config::apply_hide_dot_files(&inner.config);
         precompose_setup(&mut inner.setup);
         let repo = Repo {
             inner,
@@ -170,6 +171,7 @@ impl Repo {
         crate::index_config::apply_max_path_len(&inner.config)?;
         crate::index_config::apply_path_protection(&inner.config);
         crate::index_config::apply_precompose_unicode(&inner.config);
+        crate::index_config::apply_hide_dot_files(&inner.config);
         precompose_setup(&mut inner.setup);
         let repo = Repo {
             inner,

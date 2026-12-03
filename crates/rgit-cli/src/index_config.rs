@@ -59,6 +59,18 @@ pub fn apply_precompose_unicode(config: &ConfigSet) {
     rgit_worktree::precompose::set_enabled(on);
 }
 
+/// Applies `core.hideDotFiles` (Windows: the hidden attribute of dot
+/// files git creates).
+pub fn apply_hide_dot_files(config: &ConfigSet) {
+    let mode = config
+        .string("core.hidedotfiles")
+        .ok()
+        .flatten()
+        .and_then(|v| rgit_fs::HideDotFiles::parse(&v.to_string()))
+        .unwrap_or(rgit_fs::HideDotFiles::DotGitOnly);
+    rgit_fs::set_hide_dot_files(mode);
+}
+
 /// The largest `index.maxPathLen`.
 const MAX_PATH_LEN_LIMIT: i64 = 2_147_483_647;
 
