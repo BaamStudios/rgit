@@ -233,9 +233,8 @@ mod imp {
         {
             return p;
         }
-        if let Some(p) = search_path("sh").filter(|p| is_executable_name(p)) {
-            return p;
-        }
+        // Like Git for Windows, prefer the shell of an installation over
+        // some other `sh` (MSYS2, Cygwin) that happens to come first.
         if let Some(path) = std::env::var_os("PATH") {
             for dir in std::env::split_paths(&path) {
                 if dir.join("git.exe").is_file()
@@ -244,6 +243,9 @@ mod imp {
                     return p;
                 }
             }
+        }
+        if let Some(p) = search_path("sh").filter(|p| is_executable_name(p)) {
+            return p;
         }
         for var in ["ProgramFiles", "ProgramW6432"] {
             if let Some(base) = std::env::var_os(var) {
