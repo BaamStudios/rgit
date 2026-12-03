@@ -650,7 +650,7 @@ impl TempNames {
         let backup = format!("./{dir}{}", name("BACKUP"));
         if to_temp {
             let d = tools::make_temp_dir("git-mergetool-").map_err(|e| Die::Fatal(e.to_string()))?;
-            let at = |kind: &str| d.join(name(kind)).to_string_lossy().into_owned();
+            let at = |kind: &str| rgit_fs::path::join(&d, name(kind)).to_string_lossy().into_owned();
             return Ok(TempNames {
                 merged: path.to_owned(),
                 backup,
