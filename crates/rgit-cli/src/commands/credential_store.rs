@@ -157,8 +157,10 @@ fn rewrite(
 
 #[cfg(unix)]
 const EEXIST: i32 = libc::EEXIST;
+/// `ERROR_FILE_EXISTS`: the raw code std maps to `AlreadyExists` on Windows
+/// (the C library's EEXIST, 17, is `ERROR_NOT_SAME_DEVICE` there).
 #[cfg(not(unix))]
-const EEXIST: i32 = 17;
+const EEXIST: i32 = 80;
 
 #[cfg(unix)]
 fn restrict_mode(f: &mut std::fs::File) -> io::Result<()> {
