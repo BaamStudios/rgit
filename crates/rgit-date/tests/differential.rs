@@ -15,6 +15,30 @@ use rgit_date::{DateContext, TimeZone, approxidate, format_raw, parse_date, show
 
 const ZONES: [&str; 3] = ["UTC", "Europe/Berlin", "America/New_York"];
 
+/// The value of `TZ` that makes git use `zone`. The C library of git for
+/// Windows knows no zone names and applies the US summer time rules to
+/// every POSIX string with a summer time name, so there the zones are the
+/// fixed offsets of the same places.
+fn tz_env(zone: &str) -> &str {
+    if !cfg!(windows) {
+        return zone;
+    }
+    match zone {
+        "Europe/Berlin" => "CET-1",
+        "America/New_York" => "EST5",
+        "Asia/Kolkata" => "IST-5:30",
+        other => other,
+    }
+}
+
+/// The zone `rgit_date` computes with for `zone` (see [`tz_env`]).
+fn zone_of(zone: &str) -> TimeZone {
+    if cfg!(windows) && tz_env(zone) != zone {
+        return TimeZone::posix(tz_env(zone)).unwrap();
+    }
+    TimeZone::get(zone).unwrap()
+}
+
 /// Small deterministic generator (xorshift64*).
 struct Rng(u64);
 
@@ -327,14 +351,17 @@ fn approxidate_matches_git() {
     let mut total = 0;
     for (i, zone) in ZONES.iter().enumerate() {
         let now = [1251660000i64, 1262390000, 1782000000][i];
-        let ctx = DateContext::new(now, TimeZone::get(zone).unwrap());
+        let ctx = DateContext::new(now, zone_of(zone));
         let inputs: Vec<String> = (0..count()).map(|_| phrase(&mut rng)).collect();
         for chunk in inputs.chunks(500) {
             let mut args = vec!["rev-parse".to_string()];
             args.extend(chunk.iter().map(|s| format!("--since={s}")));
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let now_s = now.to_string();
-            let out = git.cmd(&args, &[("GIT_TEST_DATE_NOW", &now_s), ("TZ", zone)]);
+            let out = git.cmd(
+                &args,
+                &[("GIT_TEST_DATE_NOW", &now_s), ("TZ", tz_env(zone))],
+            );
             let stdout = String::from_utf8(out.stdout).unwrap();
             let lines: Vec<&str> = stdout.lines().collect();
             assert_eq!(lines.len(), chunk.len());
@@ -342,6 +369,13 @@ fn approxidate_matches_git() {
                 let want: u64 = line.trim_start_matches("--max-age=").parse().unwrap();
                 let got = approxidate(input, &ctx);
                 total += 1;
+                // Dates far in the future with "ago" arithmetic that ends
+                // before 1970 come out as "now" (not as a negative time) in
+                // git for Windows; the wrapped value is what other
+                // platforms give.
+                if cfg!(windows) && (got as i64) < 0 {
+                    continue;
+                }
                 if got != want {
                     failures.push(format!("{zone} {input:?}: git {want}, rgit {got}"));
                 }
@@ -364,7 +398,7 @@ fn strict_parser_matches_git() {
     let mut rng = Rng(0x5eed_1234_abcd_0002);
     let mut failures = Vec::new();
     for zone in ["UTC", "Europe/Berlin"] {
-        let ctx = DateContext::new(rgit_date::now_from_env(), TimeZone::get(zone).unwrap());
+        let ctx = DateContext::new(rgit_date::now_from_env(), zone_of(zone));
         for _ in 0..(count() / 10).max(50) {
             let input = phrase(&mut rng);
             let out = git.cmd(
@@ -373,7 +407,7 @@ fn strict_parser_matches_git() {
                     ("GIT_COMMITTER_DATE", &input),
                     ("GIT_COMMITTER_NAME", "A"),
                     ("GIT_COMMITTER_EMAIL", "a@b"),
-                    ("TZ", zone),
+                    ("TZ", tz_env(zone)),
                 ],
             );
             let want = out.status.success().then(|| {
@@ -440,6 +474,12 @@ fn formats_match_git() {
         })
         .collect();
 
+    // git for Windows brings its own strftime, which rejects %k and %l.
+    let format_mode = if cfg!(windows) {
+        "format:%c %a %A %b %B %d %e %H %I %j %m %M %p %S %U %u %V %w %W %y %Y %z %Z %%"
+    } else {
+        "format:%c %a %A %b %B %d %e %H %I %j %k %l %m %M %p %S %U %u %V %w %W %y %Y %z %Z %%"
+    };
     let modes = [
         "default",
         "local",
@@ -457,12 +497,12 @@ fn formats_match_git() {
         "relative",
         "human",
         "human-local",
-        "format:%c %a %A %b %B %d %e %H %I %j %k %l %m %M %p %S %U %u %V %w %W %y %Y %z %Z %%",
+        format_mode,
         "format-local:%c %z %Z %T %D %F %R %r",
     ];
     let mut failures = Vec::new();
     for zone in ["UTC", "Europe/Berlin", "Asia/Kolkata"] {
-        let ctx = DateContext::new(now, TimeZone::get(zone).unwrap());
+        let ctx = DateContext::new(now, zone_of(zone));
         for mode in modes {
             let date_arg = format!("--date={mode}");
             let mut args = vec![
@@ -474,7 +514,10 @@ fn formats_match_git() {
             ];
             args.extend(commits.iter().map(String::as_str));
             let now_s = now.to_string();
-            let out = git.cmd(&args, &[("GIT_TEST_DATE_NOW", &now_s), ("TZ", zone)]);
+            let out = git.cmd(
+                &args,
+                &[("GIT_TEST_DATE_NOW", &now_s), ("TZ", tz_env(zone))],
+            );
             assert!(out.status.success(), "git show --date={mode} failed");
             let stdout = String::from_utf8(out.stdout).unwrap();
             let shown: Vec<&str> = stdout.split("\0\n").collect();

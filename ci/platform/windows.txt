@@ -36,6 +36,5 @@ skip -p rgit-cli --test *  #679 not run on Windows yet
 -p rgit-pack --test differential          #683 replacing a memory-mapped pack
 
 # Not looked into yet.
--p rgit-date --test differential          #679 time zone rules (TZ) differ from git's
 -p rgit-refs --test reflog                #679
 -p rgit-refs --test transactions          #679
