@@ -350,7 +350,7 @@ fn set_config(setup: &rgit_repo::Setup, key: &str, value: &str) -> Result<(), cr
         comment: None,
     };
     rgit_config::write::set_in_file(
-        &setup.common_dir.join("config"),
+        &rgit_fs::path::join(&setup.common_dir, "config"),
         &rgit_fs::LockOptions::default(),
         &req,
     )

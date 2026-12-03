@@ -148,7 +148,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .as_ref()
         .filter(|p| !p.is_empty())
         .map(|p| p.to_string());
-    update_config(&setup.common_dir.join("config"), target, payload.as_deref())?;
+    update_config(&rgit_fs::path::join(&setup.common_dir, "config"), target, payload.as_deref())?;
     Ok(0)
 }
 

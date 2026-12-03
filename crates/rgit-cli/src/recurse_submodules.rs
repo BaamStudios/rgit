@@ -269,7 +269,11 @@ impl<'r> Updater<'r> {
         if let Some(git_dir) = rgit_submodule::gitdir::git_dir_of(&dir) {
             if rgit_submodule::gitdir::is_absorbed(&dir) {
                 let _ = std::fs::remove_file(dir.join(".git"));
-                let _ = common::set_in_file(&git_dir.join("config"), "core.worktree", None);
+                let _ = common::set_in_file(
+                    &rgit_fs::path::join(&git_dir, "config"),
+                    "core.worktree",
+                    None,
+                );
             }
         }
         Ok(())
