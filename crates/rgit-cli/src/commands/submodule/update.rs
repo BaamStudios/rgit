@@ -554,7 +554,7 @@ fn update_one(sup: &mut Super, gm: &Gitmodules, t: &Todo, opts: &Opts) -> Result
             )
         }
         Strategy::Command(c) => {
-            let mut cmd = std::process::Command::new(rgit_transport::command::SHELL_PATH);
+            let mut cmd = std::process::Command::new(rgit_fs::spawn::shell_path());
             sup.sub_env(&mut cmd);
             cmd.arg("-c")
                 .arg(format!("{c} \"$@\""))

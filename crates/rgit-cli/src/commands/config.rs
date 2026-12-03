@@ -1660,7 +1660,7 @@ impl<'o> Cmd<'o> {
         if editor == ":" {
             return Ok(0);
         }
-        let status = std::process::Command::new("sh")
+        let status = std::process::Command::new(rgit_fs::spawn::shell_path())
             .arg("-c")
             .arg(format!("{editor} \"$@\""))
             .arg(&editor)

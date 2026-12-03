@@ -26,7 +26,7 @@ pub fn recent_objects_hook(
     for entry in config.get_all("gc.recentobjectshook") {
         let Ok(cmd) = entry.string() else { continue };
         let cmd = cmd.to_string();
-        let result = std::process::Command::new("sh")
+        let result = std::process::Command::new(rgit_fs::spawn::shell_path())
             .raw_arg("-c")
             .raw_arg(&cmd)
             .stdin(std::process::Stdio::null())
@@ -64,7 +64,7 @@ pub fn run_pack_objects(
 ) -> Result<Vec<String>, crate::Die> {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let exe = std::env::current_exe().map_err(|e| crate::Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| crate::Die::Fatal(e.to_string()))?;
     let mut argv: Vec<String> = vec!["pack-objects".into()];
     argv.extend(args.iter().cloned());
     let mut cmd = Command::new(exe);

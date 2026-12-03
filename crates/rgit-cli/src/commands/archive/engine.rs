@@ -119,7 +119,7 @@ impl Out {
             full.push_str(" -");
             full.push_str(l);
         }
-        let mut cmd = Command::new("sh");
+        let mut cmd = Command::new(rgit_fs::spawn::shell_path());
         cmd.arg("-c").arg(&full).stdin(Stdio::piped());
         // The filter writes where the archive would go.
         cmd.stdout(match dest {

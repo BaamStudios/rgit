@@ -308,7 +308,7 @@ pub fn is_git_dir(dir: &Path) -> bool {
 
 /// Run `status --porcelain=2` in the submodule and classify its lines.
 fn run_status(dir: &Path, untracked: bool) -> (bool, bool) {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return (false, false);
     };
     let mut cmd = Command::new(exe);
@@ -413,7 +413,7 @@ pub fn sub_git_dir(repo: &Repo, path: &[u8]) -> Option<std::path::PathBuf> {
 /// run this way: the submodule's `core.worktree` may name a directory that
 /// is gone, so the work tree is pinned to the git directory.
 fn run_in(git_dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = rgit_fs::spawn::self_exe().ok()?;
     let mut cmd = Command::new(exe);
     prepare_env(&mut cmd);
     cmd.env("GIT_DIR", git_dir)
@@ -928,7 +928,7 @@ fn run_diff(
         return;
     };
     let dir = crate::diff::collect::os_path(wt, path);
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return;
     };
     let (src, dst) = prefixes(path, pre);

@@ -214,7 +214,7 @@ impl<'r> Updater<'r> {
     /// Runs this binary in the submodule work tree `dir` with the
     /// superproject's repository environment removed; whether it succeeded.
     fn run(&self, dir: &Path, args: &[&str]) -> bool {
-        let Ok(exe) = std::env::current_exe() else {
+        let Ok(exe) = rgit_fs::spawn::self_exe() else {
             return false;
         };
         let mut cmd = Command::new(exe);

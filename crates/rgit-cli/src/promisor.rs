@@ -207,7 +207,7 @@ fn fetch_missing(ctx: &Context, objects: &Path, ids: &[ObjectId]) -> bool {
 
 /// Run one lazy fetch from `remote`.
 fn run_fetch(ctx: &Context, git_dir: &Path, remote: &str, quiet: bool, ids: &[ObjectId]) {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return;
     };
     let mut args: Vec<String> = [

@@ -478,7 +478,7 @@ impl Super {
 
     /// A child process of this binary running in the superproject.
     pub fn git(&self, args: &[&str]) -> Result<Command, Die> {
-        let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
         let mut cmd = Command::new(exe);
         let mut env = self.ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
@@ -492,7 +492,7 @@ impl Super {
     /// A child process of this binary running in the submodule work tree
     /// `dir` (absolute, or relative to the top of the superproject).
     pub fn sub_git(&self, dir: &Path, args: &[&str]) -> Result<Command, Die> {
-        let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
         let mut cmd = Command::new(exe);
         self.sub_env(&mut cmd);
         cmd.raw_args(args).current_dir(self.work_tree.join(dir));

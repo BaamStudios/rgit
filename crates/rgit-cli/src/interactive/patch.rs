@@ -1047,7 +1047,7 @@ impl Session<'_> {
             return;
         };
         let _ = std::io::stdout().flush();
-        let child = std::process::Command::new(rgit_ident::editor::SHELL_PATH)
+        let child = std::process::Command::new(rgit_fs::spawn::shell_path())
             .arg("-c")
             .arg(&cmd)
             .stdin(std::process::Stdio::piped())
@@ -1232,7 +1232,7 @@ fn print_bytes(b: &[u8]) {
 
 /// Runs `interactive.diffFilter` on the coloured diff.
 fn run_filter(filter: &str, input: &[u8]) -> Result<Vec<u8>, Die> {
-    let mut child = std::process::Command::new(rgit_ident::editor::SHELL_PATH)
+    let mut child = std::process::Command::new(rgit_fs::spawn::shell_path())
         .arg("-c")
         .arg(filter)
         .stdin(std::process::Stdio::piped())

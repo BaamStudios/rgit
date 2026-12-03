@@ -119,7 +119,7 @@ impl Programs {
     fn run(&self, s: Scheduler, args: &[&str]) -> Option<Command> {
         let cmd = self.command(s)?;
         let (prog, rest) = cmd.split_first()?;
-        let mut c = Command::new(prog);
+        let mut c = rgit_fs::spawn::command(prog);
         c.raw_args(rest).raw_args(args);
         Some(c)
     }
@@ -156,7 +156,7 @@ struct Invocation {
 
 impl Invocation {
     fn new(ctx: &Context) -> Result<Invocation, Die> {
-        let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
         Ok(Invocation {
             exe: exe.to_string_lossy().into_owned(),
             exec_path: ctx.exec_path.to_string_lossy().into_owned(),

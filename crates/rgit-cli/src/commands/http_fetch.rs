@@ -252,7 +252,7 @@ fn fetch_single_pack(
     }
     let input = file;
     let git = rgit_transport::helper::git_program(&ctx.child_env());
-    let mut cmd = std::process::Command::new(git);
+    let mut cmd = rgit_fs::spawn::command(git);
     cmd.args(&args.index_pack_args)
         .stdin(input);
     for (k, v) in ctx.child_env() {

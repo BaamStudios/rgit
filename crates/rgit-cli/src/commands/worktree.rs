@@ -156,7 +156,7 @@ struct Child {
 
 impl Child {
     fn in_repo(ctx: &Context, repo: &Repo) -> Result<Child, Die> {
-        let exe = std::env::current_exe().map_err(|e| fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| fatal(e.to_string()))?;
         let mut env = ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
         env.push(("GIT_DIR".into(), repo.setup.absolute_git_dir().into()));
@@ -168,7 +168,7 @@ impl Child {
     }
 
     fn in_worktree(ctx: &Context, admin: &Path, wt: &Path) -> Result<Child, Die> {
-        let exe = std::env::current_exe().map_err(|e| fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| fatal(e.to_string()))?;
         let mut env = ctx.child_env();
         env.retain(|(k, _)| k != "GIT_DIR" && k != "GIT_WORK_TREE");
         env.push(("GIT_DIR".into(), admin.into()));

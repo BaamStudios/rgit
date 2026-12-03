@@ -748,7 +748,7 @@ fn negotiate_common(ctx: &Context, url: &str, commands: &[Command], hash: rgit_h
         return Vec::new();
     }
     args.push(url.to_owned());
-    let output = std::env::current_exe().and_then(|exe| {
+    let output = rgit_fs::spawn::self_exe().and_then(|exe| {
         let mut cmd = std::process::Command::new(exe);
         cmd.raw_args(&args)
             .stdin(std::process::Stdio::null())

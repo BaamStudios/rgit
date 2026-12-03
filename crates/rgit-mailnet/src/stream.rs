@@ -68,7 +68,7 @@ impl Stream {
     /// Run `command` through the shell and talk to its standard input and
     /// output.
     pub fn tunnel(command: &str) -> io::Result<Stream> {
-        let mut child = Command::new(if cfg!(windows) { "sh" } else { "/bin/sh" })
+        let mut child = Command::new(rgit_fs::spawn::shell_path())
             .arg("-c")
             .arg(command)
             .stdin(Stdio::piped())

@@ -307,7 +307,7 @@ impl PathMerge for RepoPathMerge {
             }
         }
         let _ = std::io::stdout().flush();
-        let status = std::process::Command::new("sh")
+        let status = std::process::Command::new(rgit_fs::spawn::shell_path())
             .arg("-c")
             .arg(&line)
             .current_dir(&self.root)

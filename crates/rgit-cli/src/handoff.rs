@@ -103,7 +103,7 @@ impl GitShim {
         }
         #[cfg(unix)]
         {
-            let me = std::env::current_exe().ok()?;
+            let me = rgit_fs::spawn::self_exe().ok()?;
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.subsec_nanos())

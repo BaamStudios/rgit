@@ -117,7 +117,7 @@ mod imp {
 
     /// Starts `run --detach` in the background and waits until it listens.
     pub fn start(work_tree: &str, socket: &Path, threads: i64, timeout: u64) -> CmdResult {
-        let exe = std::env::current_exe().map_err(|e| Die::Fatal(strerror(&e)))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(strerror(&e)))?;
         let mut c = Command::new(exe);
         c.args(["fsmonitor--daemon", "run", "--detach"]);
         if threads > 0 {

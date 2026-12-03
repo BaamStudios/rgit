@@ -468,7 +468,7 @@ fn missing(git_dir: &Path, ids: &[ObjectId]) -> bool {
 
 /// This binary, to be run in the submodule's git directory.
 fn git_in(git_dir: &Path) -> Option<Command> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = rgit_fs::spawn::self_exe().ok()?;
     let mut cmd = Command::new(exe);
     crate::submodules::prepare_env(&mut cmd);
     cmd.env_remove("GIT_PREFIX");
@@ -579,7 +579,7 @@ fn run_all(tasks: &[Task], opts: &Options, jobs: usize) -> Vec<bool> {
 /// bring; the remote is the submodule's default remote
 /// (`submodule--helper get-default-remote`).
 fn fetch_by_id(t: &Task, opts: &Options) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return false;
     };
     let remote = Command::new(&exe)

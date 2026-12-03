@@ -64,7 +64,12 @@ fn dup_stdio(fd: &impl std::os::fd::AsFd) -> Result<Stdio> {
     Ok(Stdio::from(fd.as_fd().try_clone_to_owned()?))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn dup_stdio(handle: &impl std::os::windows::io::AsHandle) -> Result<Stdio> {
+    Ok(Stdio::from(handle.as_handle().try_clone_to_owned()?))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn dup_stdio<T>(_fd: &T) -> Result<Stdio> {
     Err(Error::Other(messages::UNABLE_TO_FORK.into()))
 }
@@ -98,7 +103,10 @@ impl WriteHalf for Stdin {
 /// Report a failed start like git (`fatal: cannot exec '<prog>': <reason>`
 /// on stderr) and return the error for the caller's final `fatal:` line.
 pub(crate) fn spawn_error(cmd: &Command, e: io::Error) -> Error {
-    let reason = rgit_trace::messages::strerror(&e);
+    let reason = match rgit_fs::spawn::no_shell_hint() {
+        Some(hint) if cmd.resolved_argv()[0] == rgit_fs::spawn::shell_path() => hint.to_owned(),
+        _ => rgit_trace::messages::strerror(&e),
+    };
     let _ = writeln!(
         io::stderr(),
         "fatal: {}",

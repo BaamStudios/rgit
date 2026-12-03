@@ -91,7 +91,7 @@ pub struct Create<'a> {
 /// The first submodule that refuses.
 pub fn run(subs: &[Sub], c: &Create<'_>, dry_run: bool) -> Result<(), Die> {
     for s in subs {
-        let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
         let mut cmd = Command::new(exe);
         crate::submodules::prepare_env(&mut cmd);
         cmd.env_remove("GIT_PREFIX");

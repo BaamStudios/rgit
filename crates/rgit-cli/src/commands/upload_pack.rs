@@ -209,7 +209,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         shallow,
     };
 
-    let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let mut opts = service::Options::new(vec![exe.into_os_string()]);
     opts.protocol = protocol;
     opts.stateless_rpc = stateless_rpc.get();

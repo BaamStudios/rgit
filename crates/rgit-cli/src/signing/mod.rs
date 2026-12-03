@@ -350,7 +350,7 @@ pub(crate) fn signing_key(
     let Some(command) = &settings.default_key_command else {
         return Err(SignError::Die(Die::Fatal(msg::SSH_KEY_NEEDED.to_owned())));
     };
-    let out = Command::new("sh")
+    let out = Command::new(rgit_fs::spawn::shell_path())
         .arg("-c")
         .arg(command)
         .stdin(Stdio::null())
@@ -489,7 +489,7 @@ pub(crate) fn run(program: &str, args: &[&str], input: Option<&[u8]>) -> (bool, 
     // A program that exits without reading its input must not kill us
     // with SIGPIPE (git ignores it while feeding the program too).
     let _sigpipe = IgnoreSigpipe::new();
-    let child = Command::new(program)
+    let child = rgit_fs::spawn::command(program)
         .args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
