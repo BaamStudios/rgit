@@ -576,7 +576,7 @@ pub fn work_tree_info(setup: &Setup) -> Option<WorkTreeInfo> {
 pub fn objects_dir(setup: &Setup) -> PathBuf {
     std::env::var_os("GIT_OBJECT_DIRECTORY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| setup.common_dir.join("objects"))
+        .unwrap_or_else(|| rgit_fs::path::join(&setup.common_dir, "objects"))
 }
 
 /// Load the configuration of the repository set up in `setup`
