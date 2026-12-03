@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! `git submodule status`.
 
+use rgit_fs::path::JoinGit as _;
 use std::path::Path;
 
 use crate::messages::submodule_cmd as msg;
@@ -43,7 +44,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
         };
         let display = sup.display_path(&m.path);
-        let dir = sup.work_tree.join(&m.path);
+        let dir = sup.work_tree.join_git(&m.path);
         if m.unmerged {
             out.push_str(&format!("U{} {display}\n", m.oid.to_hex()));
             continue;

@@ -2,6 +2,7 @@
 //! `git submodule` foreach, deinit, sync, set-url, set-branch and
 //! absorbgitdirs.
 
+use rgit_fs::path::JoinGit as _;
 use std::path::Path;
 
 use crate::messages::submodule_cmd as msg;
@@ -35,7 +36,7 @@ pub fn foreach(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let gm = sup.gitmodules();
     let toplevel = sup.work_tree_url();
     for m in &list {
-        let dir = sup.work_tree.join(&m.path);
+        let dir = sup.work_tree.join_git(&m.path);
         if m.unmerged || !common::is_populated(&dir) {
             continue;
         }
@@ -115,8 +116,8 @@ pub fn deinit(ctx: &mut Context, argv: &[String]) -> CmdResult {
     for m in &list {
         let name = sup.name_of(&gm, &m.path)?;
         let display = sup.display_path(&m.path);
-        let dir = sup.work_tree.join(&m.path);
-        if dir.join(".git").is_dir() {
+        let dir = sup.work_tree.join_git(&m.path);
+        if dir.join_git(".git").is_dir() {
             // An embedded git directory is moved away first.
             absorb_one(&sup, &name, &m.path, &display, true)?;
         }
@@ -156,11 +157,11 @@ pub fn deinit(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         // The git directory no longer has a work tree.
         let git_dir = sup.module_git_dir(&name)?;
-        if git_dir.join("config").exists() {
-            common::set_in_file(&git_dir.join("config"), "core.worktree", None)?;
+        if git_dir.join_git("config").exists() {
+            common::set_in_file(&git_dir.join_git("config"), "core.worktree", None)?;
         } else {
             let cwd = rgit_fs::path::current_dir().unwrap_or_else(|_| sup.work_tree.clone());
-            let shown = common::relative_path(&git_dir.join("config"), &common::absolute(&cwd));
+            let shown = common::relative_path(&git_dir.join_git("config"), &common::absolute(&cwd));
             eprintln!("error: {}", msg::could_not_lock_config(&shown.to_string_lossy()));
             eprintln!("warning: {}", msg::could_not_unset_worktree(&name));
         }
@@ -240,13 +241,13 @@ fn sync_one(sup: &mut Super, m: &common::Module, quiet: bool, recursive: bool) -
             sup.reload_config()?;
         }
     }
-    let dir = sup.work_tree.join(&m.path);
+    let dir = sup.work_tree.join_git(&m.path);
     let Some(git_dir) = common::sub_git_dir(&dir).filter(|_| common::is_populated(&dir)) else {
         return Ok(());
     };
     if let Some(u) = &sub_url {
         let remote = common::sub_default_remote(&git_dir);
-        common::set_in_file(&git_dir.join("config"), &format!("remote.{remote}.url"), Some(u))?;
+        common::set_in_file(&git_dir.join_git("config"), &format!("remote.{remote}.url"), Some(u))?;
     }
     if recursive {
         let mut a = vec![
@@ -342,7 +343,7 @@ pub fn absorbgitdirs(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let list = sup.module_list(&args)?;
     let gm = sup.gitmodules();
     for m in &list {
-        let dir = sup.work_tree.join(&m.path);
+        let dir = sup.work_tree.join_git(&m.path);
         if m.unmerged || !common::is_populated(&dir) {
             continue;
         }
@@ -372,7 +373,7 @@ pub fn absorbgitdirs(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// Move the git directory of the submodule at `path` below
 /// `modules/<name>` unless it is there already.
 fn absorb_one(sup: &Super, name: &str, path: &str, display: &str, deinit: bool) -> Result<(), Die> {
-    let dir = sup.work_tree.join(path);
+    let dir = sup.work_tree.join_git(path);
     let target = sup.module_git_dir(name)?;
     let Some(current) = common::sub_git_dir(&dir) else {
         return Ok(());
@@ -390,7 +391,7 @@ fn absorb_one(sup: &Super, name: &str, path: &str, display: &str, deinit: bool) 
     // `modules/` resolved (the name's own directories may not exist yet).
     let depth = Path::new(name).components().count();
     let modules = target.ancestors().nth(depth).unwrap_or(&target);
-    let shown_to = common::real(modules).join(name);
+    let shown_to = common::real(modules).join_git(name);
     eprintln!(
         "{}",
         msg::migrating(
@@ -399,7 +400,7 @@ fn absorb_one(sup: &Super, name: &str, path: &str, display: &str, deinit: bool) 
             &shown_to.to_string_lossy()
         )
     );
-    if dir.join(".git").is_dir() {
+    if dir.join_git(".git").is_dir() {
         common::relocate_git_dir(&dir, &target)
     } else {
         common::move_git_dir(&current, &target)
