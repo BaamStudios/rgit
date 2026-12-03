@@ -456,6 +456,12 @@ fn cone_dir(prefix: &[u8], arg: &[u8]) -> Vec<u8> {
     } else {
         arg.to_vec()
     };
+    // Where `\` separates directories, a cone names its directories with `/`.
+    let arg = if cfg!(windows) {
+        arg.iter().map(|&b| if b == b'\\' { b'/' } else { b }).collect()
+    } else {
+        arg
+    };
     let mut full = Vec::new();
     if arg.first() != Some(&b'/') {
         full.extend_from_slice(prefix);
