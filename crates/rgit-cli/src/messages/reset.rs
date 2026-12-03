@@ -27,6 +27,17 @@ pub const HELP_PATHSPEC_FROM_FILE: &str = "read pathspec from file";
 pub const HELP_PATHSPEC_FILE_NUL: &str =
     "with --pathspec-from-file, pathspec elements are separated with NUL character";
 
+/// The usage line, option help and meaning of the deprecated `-z` and
+/// `--stdin` that the Git for Windows build still has.
+#[cfg(windows)]
+pub const USAGE_STDIN: &str = "DEPRECATED: git reset [-q] [--stdin [-z]] [<tree-ish>]";
+#[cfg(windows)]
+pub const HELP_Z: &str =
+    "DEPRECATED (use --pathspec-file-nul instead): paths are separated with NUL character";
+#[cfg(windows)]
+pub const HELP_STDIN: &str =
+    "DEPRECATED (use --pathspec-from-file=- instead): read paths from <stdin>";
+
 pub const UNSTAGED_HEADER: &str = "Unstaged changes after reset:";
 pub const MIXED_WITH_PATHS: &str =
     "--mixed with paths is deprecated; use 'git reset -- <paths>' instead.";
