@@ -141,9 +141,20 @@ impl BaseEnv {
             cmd.env("PATH", p);
         }
         #[cfg(windows)]
-        for key in ["SYSTEMROOT", "TEMP", "TMP"] {
-            if let Some(v) = std::env::var_os(key) {
-                cmd.env(key, v);
+        {
+            for key in ["SYSTEMROOT", "TEMP", "TMP"] {
+                if let Some(v) = std::env::var_os(key) {
+                    cmd.env(key, v);
+                }
+            }
+            // Git for Windows takes `TMPDIR` (else `/tmp`, which is not
+            // there outside its own shell) for temporary files, e.g. the
+            // signature files of `commit -S`.
+            if let Some(v) = std::env::var_os("TMPDIR")
+                .or_else(|| std::env::var_os("TEMP"))
+                .or_else(|| std::env::var_os("TMP"))
+            {
+                cmd.env("TMPDIR", v);
             }
         }
         let date = format!("{} +0000", self.time);
