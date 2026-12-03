@@ -359,7 +359,9 @@ impl Super {
                 if warn {
                     eprintln!("warning: {}", msg::no_remote_url(&remote));
                 }
-                self.work_tree.to_string_lossy().into_owned()
+                rgit_fs::path::to_slash(self.work_tree.clone())
+                    .to_string_lossy()
+                    .into_owned()
             }
         };
         resolve_relative_url(url, &base, None)
