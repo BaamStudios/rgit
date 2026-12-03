@@ -107,22 +107,25 @@ pub struct Graph {
 
 /// The single file of `objects_dir`.
 pub fn single_path(objects_dir: &Path) -> PathBuf {
-    objects_dir.join("info").join("commit-graph")
+    rgit_fs::path::join(rgit_fs::path::join(objects_dir, "info"), "commit-graph")
 }
 
 /// The directory of chain layers of `objects_dir`.
 pub fn chain_dir(objects_dir: &Path) -> PathBuf {
-    objects_dir.join("info").join("commit-graphs")
+    rgit_fs::path::join(rgit_fs::path::join(objects_dir, "info"), "commit-graphs")
 }
 
 /// The chain file of `objects_dir`.
 pub fn chain_path(objects_dir: &Path) -> PathBuf {
-    chain_dir(objects_dir).join("commit-graph-chain")
+    rgit_fs::path::join(chain_dir(objects_dir), "commit-graph-chain")
 }
 
 /// The file of chain layer `hash` in `objects_dir`.
 pub fn layer_path(objects_dir: &Path, hash: &ObjectId) -> PathBuf {
-    chain_dir(objects_dir).join(format!("graph-{}.graph", hash.to_hex()))
+    rgit_fs::path::join(
+        chain_dir(objects_dir),
+        format!("graph-{}.graph", hash.to_hex()),
+    )
 }
 
 /// The result of reading a chain file.
