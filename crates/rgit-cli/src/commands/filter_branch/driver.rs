@@ -7,16 +7,20 @@
 //! next. The commit filter is the exception, it runs in a shell of its
 //! own (as `"git commit-tree"`) that only gets the convenience functions.
 //!
-//! So one `sh` lives for the whole run. rgit drives it over two pipes: it
-//! writes a request line to the shell's file descriptor 3 (`env`, `tree`,
-//! `index`, `parent`, `msg`, `commit <parent args>`, `tag`,
-//! `ident`) and reads the exit
-//! status of the evaluated filter back from file descriptor 4. Data goes
-//! through files in the temporary directory. The filters see neither
-//! descriptor. A filter that ends the shell (`exit`) ends the run with the
+//! So one `sh` lives for the whole run. rgit drives it over its standard
+//! streams, which every platform can hand to a child (a native Windows
+//! program cannot pass further descriptors to an MSYS2 shell): it writes a
+//! request line to the shell's standard input (`env`, `tree`, `index`,
+//! `parent`, `msg`, `commit <parent args>`, `tag`, `ident`). The shell's
+//! standard output goes to rgit through a pipe; rgit passes it on to its own
+//! standard output and takes the exit status of the evaluated filter from a
+//! marker (`US token:status RS`, the token is random per run) the shell
+//! prints after each request. Data goes through files in the temporary
+//! directory. The filters read from the null device, not from the request
+//! pipe. A filter that ends the shell (`exit`) ends the run with the
 //! shell's exit status, as with git.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
@@ -114,7 +118,7 @@ git_commit_non_empty_tree () {
 }
 
 /// The shell program: the functions, the filters and the request loop.
-fn driver(filters: &Filters, tempdir: &Path, workdir: &Path, empty_tree: &str) -> Vec<u8> {
+fn driver(filters: &Filters, tempdir: &Path, workdir: &Path, empty_tree: &str, token: &str) -> Vec<u8> {
     let funcs = functions(&tempdir.join("map"), empty_tree);
     let var = |name: &str, value: &Option<String>| -> Vec<u8> {
         let mut v = format!("rgit_fb_{name}=").into_bytes();
@@ -127,6 +131,8 @@ fn driver(filters: &Filters, tempdir: &Path, workdir: &Path, empty_tree: &str) -
     s.extend_from_slice(&sq(&funcs));
     s.extend_from_slice(b"\neval \"$rgit_fb_functions\"\nrgit_fb_tmp=");
     s.extend_from_slice(&sq(&path_bytes(tempdir)));
+    s.extend_from_slice(b"\nrgit_fb_token=");
+    s.extend_from_slice(&sq(token.as_bytes()));
     s.extend_from_slice(b"\nrgit_fb_work=");
     s.extend_from_slice(&sq(&path_bytes(workdir)));
     s.extend_from_slice(b"\nrgit_fb_sh=");
@@ -142,34 +148,34 @@ fn driver(filters: &Filters, tempdir: &Path, workdir: &Path, empty_tree: &str) -
     s.extend(var("tag", &filters.tag_name));
     s.extend_from_slice(
         br#"rgit_fb_reply () {
-	printf '%s\n' "$1" >&4
+	printf '\037%s:%s\036' "$rgit_fb_token" "$1"
 }
 cd "$rgit_fb_work" || exit 1
-eval "$rgit_fb_setup" 3<&- 4>&-
+eval "$rgit_fb_setup" </dev/null
 rgit_fb_reply $?
-while read -r rgit_fb_cmd rgit_fb_args <&3
+while read -r rgit_fb_cmd rgit_fb_args
 do
 	cd "$rgit_fb_work" || exit 1
 	case "$rgit_fb_cmd" in
 	env)
 		. "$rgit_fb_tmp/env"
-		eval "$rgit_fb_env" 3<&- 4>&-
+		eval "$rgit_fb_env" </dev/null
 		rgit_fb_reply $?
 		;;
 	tree)
-		eval "$rgit_fb_tree" 3<&- 4>&-
+		eval "$rgit_fb_tree" </dev/null
 		rgit_fb_reply $?
 		;;
 	index)
-		eval "$rgit_fb_index" 3<&- 4>&-
+		eval "$rgit_fb_index" </dev/null
 		rgit_fb_reply $?
 		;;
 	parent)
-		eval "$rgit_fb_parent" <"$rgit_fb_tmp/parents" >"$rgit_fb_tmp/parents-out" 3<&- 4>&-
+		eval "$rgit_fb_parent" <"$rgit_fb_tmp/parents" >"$rgit_fb_tmp/parents-out"
 		rgit_fb_reply $?
 		;;
 	msg)
-		eval "$rgit_fb_msg" <"$rgit_fb_tmp/message" >"$rgit_fb_tmp/message-out" 3<&- 4>&-
+		eval "$rgit_fb_msg" <"$rgit_fb_tmp/message" >"$rgit_fb_tmp/message-out"
 		rgit_fb_reply $?
 		;;
 	commit)
@@ -177,7 +183,7 @@ do
 		set -- "$(cat "$rgit_fb_tmp/tree-id")" $rgit_fb_args
 		set +f
 		"$rgit_fb_sh" -c "$rgit_fb_functions$rgit_fb_commit" "git commit-tree" "$@" \
-			<"$rgit_fb_tmp/message-out" >"$rgit_fb_tmp/commit-out" 3<&- 4>&-
+			<"$rgit_fb_tmp/message-out" >"$rgit_fb_tmp/commit-out"
 		rgit_fb_reply $?
 		set --
 		;;
@@ -191,7 +197,7 @@ do
 		rgit_fb_reply 0
 		;;
 	tag)
-		eval "$rgit_fb_tag" <"$rgit_fb_tmp/tag" >"$rgit_fb_tmp/tag-out" 3<&- 4>&-
+		eval "$rgit_fb_tag" <"$rgit_fb_tmp/tag" >"$rgit_fb_tmp/tag-out"
 		rgit_fb_reply $?
 		;;
 	*)
@@ -217,7 +223,11 @@ pub enum Reply {
 pub struct Shell {
     child: Child,
     requests: Option<std::io::PipeWriter>,
-    replies: BufReader<std::io::PipeReader>,
+    replies: std::io::PipeReader,
+    /// Bytes read from the shell that may still be the start of a marker.
+    pending: Vec<u8>,
+    /// Start of every reply marker: US and the run's token.
+    marker: Vec<u8>,
 }
 
 impl Shell {
@@ -230,8 +240,15 @@ impl Shell {
         empty_tree: &str,
         env: &[(std::ffi::OsString, std::ffi::OsString)],
     ) -> Result<(Shell, Reply), Die> {
+        let token = format!(
+            "rgitfb{:x}{:x}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
         let script = tempdir.join("driver.sh");
-        std::fs::write(&script, driver(filters, tempdir, workdir, empty_tree))
+        std::fs::write(&script, driver(filters, tempdir, workdir, empty_tree, &token))
             .map_err(|e| Die::Fatal(e.to_string()))?;
         let (req_r, req_w) = std::io::pipe().map_err(|e| Die::Fatal(e.to_string()))?;
         let (rep_r, rep_w) = std::io::pipe().map_err(|e| Die::Fatal(e.to_string()))?;
@@ -240,32 +257,76 @@ impl Shell {
         cmd.arg(&script)
             .current_dir(workdir)
             .envs(env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::inherit());
-        pass_fds(&mut cmd, &req_r, &rep_w);
+            .stdin(Stdio::from(req_r))
+            .stdout(Stdio::from(rep_w));
         let child = cmd.spawn().map_err(|e| Die::Fatal(e.to_string()))?;
-        drop(req_r);
-        drop(rep_w);
+        // `cmd` owned the child's ends of the pipes; drop it so that only
+        // the child holds them and an exited shell shows as end of file.
+        drop(cmd);
+        let mut marker = vec![0x1f];
+        marker.extend_from_slice(token.as_bytes());
+        marker.push(b':');
         let mut shell = Shell {
             child,
             requests: Some(req_w),
-            replies: BufReader::new(rep_r),
+            replies: rep_r,
+            pending: Vec::new(),
+            marker,
         };
         let reply = shell.read_reply()?;
         Ok((shell, reply))
     }
 
-    fn read_reply(&mut self) -> Result<Reply, Die> {
-        let mut line = String::new();
-        let n = self
-            .replies
-            .read_line(&mut line)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-        if n == 0 {
-            drop(self.requests.take());
-            let status = self.child.wait().map_err(|e| Die::Fatal(e.to_string()))?;
-            return Ok(Reply::Exited(status.code().unwrap_or(128)));
+    /// Pass the shell's output on to our standard output.
+    fn forward(bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
         }
-        Ok(Reply::Status(line.trim().parse().unwrap_or(1)))
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(bytes);
+        let _ = out.flush();
+    }
+
+    /// Read the shell's output up to the next marker; its status.
+    fn read_reply(&mut self) -> Result<Reply, Die> {
+        let mut chunk = [0u8; 8192];
+        loop {
+            if let Some(at) = self
+                .pending
+                .windows(self.marker.len())
+                .position(|w| w == self.marker.as_slice())
+            {
+                let from = at + self.marker.len();
+                if let Some(end) = self.pending[from..].iter().position(|&b| b == 0x1e) {
+                    let status = String::from_utf8_lossy(&self.pending[from..from + end])
+                        .trim()
+                        .parse()
+                        .unwrap_or(1);
+                    Self::forward(&self.pending[..at]);
+                    self.pending.drain(..from + end + 1);
+                    return Ok(Reply::Status(status));
+                }
+            } else if let Some(us) = self.pending.iter().rposition(|&b| b == 0x1f) {
+                // Everything before a possible start of a marker is output.
+                Self::forward(&self.pending[..us]);
+                self.pending.drain(..us);
+            } else {
+                Self::forward(&self.pending);
+                self.pending.clear();
+            }
+            let n = self
+                .replies
+                .read(&mut chunk)
+                .map_err(|e| Die::Fatal(e.to_string()))?;
+            if n == 0 {
+                Self::forward(&self.pending);
+                self.pending.clear();
+                drop(self.requests.take());
+                let status = self.child.wait().map_err(|e| Die::Fatal(e.to_string()))?;
+                return Ok(Reply::Exited(status.code().unwrap_or(128)));
+            }
+            self.pending.extend_from_slice(&chunk[..n]);
+        }
     }
 
     /// Send `request` and wait for its status.
@@ -285,6 +346,13 @@ impl Shell {
     /// End the shell.
     pub fn finish(mut self) {
         drop(self.requests.take());
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = self.replies.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            Self::forward(&chunk[..n]);
+        }
         let _ = self.child.wait();
     }
 }
@@ -296,33 +364,3 @@ impl Drop for Shell {
         }
     }
 }
-
-/// Make `requests` the child's descriptor 3 and `replies` its descriptor 4.
-#[cfg(unix)]
-fn pass_fds(cmd: &mut Command, requests: &std::io::PipeReader, replies: &std::io::PipeWriter) {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::process::CommandExt;
-    let r = requests.as_raw_fd();
-    let w = replies.as_raw_fd();
-    // SAFETY: only fcntl(2) and dup2(2), which are async-signal-safe, run
-    // between fork and exec; they touch descriptors of the child only.
-    unsafe {
-        cmd.pre_exec(move || {
-            // Move both out of the way first: either may be 3 or 4.
-            let r2 = libc::fcntl(r, libc::F_DUPFD, 10);
-            let w2 = libc::fcntl(w, libc::F_DUPFD, 10);
-            if r2 < 0 || w2 < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::dup2(r2, 3) < 0 || libc::dup2(w2, 4) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            libc::close(r2);
-            libc::close(w2);
-            Ok(())
-        });
-    }
-}
-
-#[cfg(not(unix))]
-fn pass_fds(_: &mut Command, _: &std::io::PipeReader, _: &std::io::PipeWriter) {}
