@@ -216,6 +216,10 @@ fn ruleless_posix(tz: &str) -> Option<TimeZone> {
         return None;
     }
     let us = TimeZone::posix(&format!("{spec}{DEFAULT_RULES}")).ok()?;
+    // The Windows C library applies the plain rules (2:00 local time).
+    if cfg!(windows) {
+        return Some(us);
+    }
     // glibc moves the US transition instants by the zone's offsets: summer
     // time starts at 12:00 + 2 * std and ends at 06:00 + 2 * dst (local
     // hours; observed with glibc 2.4x for CET, EET and JST).
@@ -244,6 +248,18 @@ mod ruleless_tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn cet_without_rules_windows() {
+        // The Windows C library: the US rules at 2:00 local time.
+        let z = ruleless_posix("CET-1CEST").expect("rule-less POSIX zone");
+        assert_eq!(offset(&z, 1_710_000_000), 3600);
+        assert_eq!(offset(&z, 1_710_200_000), 7200);
+        assert_eq!(offset(&z, 1_730_620_799), 3600);
+        assert_eq!(offset(&z, 1_730_592_000), 3600);
+    }
+
+    #[test]
+    #[cfg(not(windows))]
     fn cet_without_rules() {
         let z = ruleless_posix("CET-1CEST").expect("rule-less POSIX zone");
         // 2024-03-09 16:00 UTC: before the second Sunday in March.

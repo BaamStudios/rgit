@@ -77,7 +77,13 @@ pub fn cannot_exec(program: &str, reason: &str) -> String {
 
 /// A filter program looked up in `PATH` could not be started.
 pub fn cannot_run(program: &str, reason: &str) -> String {
-    format!("cannot run {program}: {reason}")
+    // Git for Windows starts the program itself: `cannot spawn`.
+    let verb = if cfg!(windows) {
+        "cannot spawn"
+    } else {
+        "cannot run"
+    };
+    format!("{verb} {program}: {reason}")
 }
 
 /// A single-file filter could not be started.

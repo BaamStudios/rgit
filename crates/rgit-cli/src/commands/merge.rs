@@ -683,9 +683,9 @@ impl Session<'_> {
 
     /// The heads of `FETCH_HEAD` marked for merging.
     fn fetch_heads(&mut self) -> Result<Vec<Head>, Die> {
-        let path = self.git_dir.join("FETCH_HEAD");
+        let path = rgit_fs::path::join(&self.git_dir, "FETCH_HEAD");
         let data = std::fs::read(&path).map_err(|e| {
-            let shown = self.repo.setup.git_dir.join("FETCH_HEAD");
+            let shown = rgit_fs::path::join(&self.repo.setup.git_dir, "FETCH_HEAD");
             fatal(msg::could_not_open_for_reading(
                 &shown.to_string_lossy(),
                 &crate::global::strerror(&e),
@@ -2249,7 +2249,7 @@ impl Session<'_> {
             file.extend_from_slice(msg::edit_template(comment).as_bytes());
         }
         self.write_merge_state(&parents[1..], &file)?;
-        let merge_msg = self.repo.setup.git_dir.join("MERGE_MSG");
+        let merge_msg = rgit_fs::path::join(&self.repo.setup.git_dir, "MERGE_MSG");
         let merge_msg_arg = merge_msg.to_string_lossy().into_owned();
         let outcome = crate::hooks::run(
             &hooks,
@@ -2274,7 +2274,7 @@ impl Session<'_> {
                 env: self.ctx.child_env(),
                 cwd: None,
             };
-            let path = self.git_dir.join("MERGE_MSG");
+            let path = rgit_fs::path::join(&self.git_dir, "MERGE_MSG");
             if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &opts) {
                 e.print();
                 eprintln!("{}", msg::NOT_COMMITTING);
@@ -2292,7 +2292,7 @@ impl Session<'_> {
                 return Ok(1);
             }
         }
-        let edited = std::fs::read(self.git_dir.join("MERGE_MSG")).map_err(|e| fatal(e.to_string()))?;
+        let edited = std::fs::read(rgit_fs::path::join(&self.git_dir, "MERGE_MSG")).map_err(|e| fatal(e.to_string()))?;
         let cleanup = self.cleanup;
         let mode = cleanup.resolve(use_editor);
         let mut cleaned = edited;

@@ -233,7 +233,11 @@ fn auto_scheduler(programs: &Programs) -> Result<Scheduler, Die> {
         .iter()
         .copied()
         .find(|s| programs.command(*s).is_some())
-        .ok_or_else(|| Die::Fatal(msg::NO_SCHEDULER.into()))
+        .ok_or_else(|| match candidates {
+            // A single choice (macOS, Windows) is named when missing.
+            [only] => Die::Fatal(msg::scheduler_unavailable(only.name())),
+            _ => Die::Fatal(msg::NO_SCHEDULER.into()),
+        })
 }
 
 /// `objects/schedule.lock` keeps two `start`/`stop` apart.
@@ -242,9 +246,9 @@ fn schedule_lock(repo: &Repo) -> Result<rgit_fs::LockFile, Die> {
         .setup
         .cwd
         .join(crate::repo_objects::objects_dir(&repo.setup));
-    let path = objects.join("schedule");
+    let path = rgit_fs::path::join(&objects, "schedule");
     rgit_fs::LockFile::acquire(&path, &rgit_fs::LockOptions::new()).map_err(|_| {
-        let lock = objects.join("schedule.lock");
+        let lock = rgit_fs::path::join(&objects, "schedule.lock");
         eprintln!(
             "error: {}\n\n{}",
             msg::unable_to_create(&lock.display().to_string()),

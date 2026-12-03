@@ -87,6 +87,14 @@ pub fn isolated(fx: &Fixture, cmd: &mut Command) {
         .env("HOME", fx.home_dir())
         .env("XDG_CONFIG_HOME", fx.home_dir().join(".config"))
         .env("GIT_CONFIG_NOSYSTEM", "1");
+    // Windows programs need these (winsock fails to start without them).
+    for var in ["SystemRoot", "windir", "TEMP", "TMP"] {
+        if cfg!(windows)
+            && let Some(v) = std::env::var_os(var)
+        {
+            cmd.env(var, v);
+        }
+    }
 }
 
 pub fn wait_for_port(port: u16) -> bool {

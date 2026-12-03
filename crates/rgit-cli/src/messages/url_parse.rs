@@ -17,6 +17,11 @@ pub fn not_a_url_absolute(url: &str) -> String {
     format!("'{url}' is not a URL; if you meant a local repository, use 'file://{url}'")
 }
 
+/// `C:/dir` (Windows): shown as typed, the hint adds the slash.
+pub fn not_a_url_drive(url: &str) -> String {
+    format!("'{url}' is not a URL; if you meant a local repository, use 'file:///{url}'")
+}
+
 pub fn not_a_url(url: &str) -> String {
     format!(
         "'{url}' is not a URL; if you meant a local repository, use a 'file://' URL with an absolute path"

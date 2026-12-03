@@ -53,7 +53,7 @@ pub fn run(_ctx: &mut Context, argv: &[String]) -> CmdResult {
                     Error::NotUrl if url.starts_with('/') => msg::not_a_url_absolute(url),
                     // `C:/dir` is an absolute local path on Windows.
                     Error::NotUrl if rgit_fs::path::drive_prefix_len(url.as_bytes()) == 2 => {
-                        msg::not_a_url_absolute(&format!("/{url}"))
+                        msg::not_a_url_drive(url)
                     }
                     Error::NotUrl => msg::not_a_url(url),
                     Error::Invalid(why) => msg::invalid_url(url, why),

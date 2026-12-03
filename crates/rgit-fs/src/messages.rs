@@ -82,6 +82,10 @@ pub fn strerror(err: &io::Error) -> String {
         return text.to_owned();
     }
     let text = err.to_string();
+    // The standard library's text for a program that is not on `PATH`.
+    if cfg!(windows) && text == "program not found" {
+        return "No such file or directory".to_owned();
+    }
     if let Some(code) = err.raw_os_error() {
         let suffix = format!(" (os error {code})");
         if let Some(stripped) = text.strip_suffix(&suffix) {

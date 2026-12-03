@@ -339,13 +339,13 @@ pub fn run(
     let objects = crate::repo_objects::objects_dir(&repo.setup);
     let pid_file = config_bool(config, "core.lockfilepid")?.unwrap_or(false);
     let lock = match rgit_fs::LockFile::acquire(
-        objects.join("maintenance"),
+        rgit_fs::path::join(&objects, "maintenance"),
         &rgit_fs::LockOptions::new().pid_file(pid_file),
     ) {
         Ok(l) => l,
         Err(_) => {
             if !opts.auto && !opts.quiet {
-                let shown = objects.join("maintenance");
+                let shown = rgit_fs::path::join(&objects, "maintenance");
                 let shown = shown.strip_prefix(&repo.setup.cwd).unwrap_or(&shown);
                 eprintln!(
                     "warning: {}",

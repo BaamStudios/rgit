@@ -20,7 +20,13 @@ pub fn cannot_exec(program: &str, reason: &str) -> String {
 }
 /// `error: cannot run <program>: <reason>` (a program not found in `$PATH`).
 pub fn cannot_run(program: &str, reason: &str) -> String {
-    format!("cannot run {program}: {reason}")
+    // Git for Windows starts the program itself: `cannot spawn`.
+    let verb = if cfg!(windows) {
+        "cannot spawn"
+    } else {
+        "cannot run"
+    };
+    format!("{verb} {program}: {reason}")
 }
 
 pub const UNPACK_FILE_USAGE: &str = "usage: git unpack-file <blob>";
