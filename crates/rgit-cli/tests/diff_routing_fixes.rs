@@ -176,6 +176,11 @@ fn show_blob_with_textconv() {
 /// diffs (t6131).
 #[test]
 fn icase_pathspec_in_tree_diff() {
+    // git's t6131 needs the CASE_INSENSITIVE_FS prerequisite off: the three
+    // paths are one file on NTFS.
+    if cfg!(windows) {
+        return;
+    }
     let mut fx = rgit_fixture();
     for p in ["foo/bar", "FOO/bar", "FOO/BAR"] {
         fx = fx
