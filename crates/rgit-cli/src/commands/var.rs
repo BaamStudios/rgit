@@ -187,7 +187,7 @@ impl<'a> Vars<'a> {
             "GIT_SEQUENCE_EDITOR" => p(editor::sequence_editor(self.set, self.env)),
             "GIT_PAGER" => p(editor::pager(self.set, self.env).map(Some)),
             "GIT_DEFAULT_BRANCH" => self.default_branch().map(Some),
-            "GIT_SHELL_PATH" => Ok(Some(editor::SHELL_PATH.into())),
+            "GIT_SHELL_PATH" => Ok(Some(shell_path().into())),
             "GIT_ATTR_SYSTEM" => {
                 let off = icfg::env_bool(self.env, "GIT_ATTR_NOSYSTEM", false).map_err(problem)?;
                 Ok((!off).then(|| SYSTEM_ATTRIBUTES.into()))
@@ -390,4 +390,16 @@ fn current_branch(git_dir: &Path) -> Option<BString> {
     let head = rgit_refs::read_head_file(git_dir).ok()?;
     let r = head.strip_prefix(b"ref: refs/heads/")?;
     Some(r.trim_ascii_end().into())
+}
+
+/// `GIT_SHELL_PATH`: `/bin/sh`; on Windows the `sh.exe` that scripts run
+/// with, with forward slashes (`C:/Program Files/Git/usr/bin/sh.exe`).
+fn shell_path() -> String {
+    if cfg!(windows) {
+        let sh = rgit_fs::spawn::shell_path().to_string_lossy().replace('\\', "/");
+        if sh.contains('/') {
+            return sh;
+        }
+    }
+    editor::SHELL_PATH.into()
 }
