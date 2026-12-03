@@ -281,7 +281,7 @@ impl Fixture {
 
     /// Removes a file or directory (recursively) below the work directory.
     pub fn remove(self, rel: impl AsRef<Path>) -> Self {
-        if self.inner.is_some() {
+        if self.inner.is_some() && !crate::funny_name(rel.as_ref()) {
             let path = self.path(rel);
             let result = if path.is_dir() {
                 fs::remove_dir_all(&path)
