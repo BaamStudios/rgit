@@ -52,7 +52,7 @@ fn sorted_entries(dir: &Path) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = match std::fs::read_dir(dir) {
         Ok(rd) => rd
             .filter_map(Result::ok)
-            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), rgit_fs::path::to_slash(e.path())))
             .collect(),
         Err(_) => Vec::new(),
     };
@@ -72,7 +72,7 @@ struct PackScan {
 /// this when it first needs the packs, so the warnings come at that point.
 fn scan_packs(objects: &Path, hash: HashKind, garbage: &mut Garbage) -> PackScan {
     let mut scan = PackScan::default();
-    let pack_dir = objects.join("pack");
+    let pack_dir = rgit_fs::path::join(objects, "pack");
     let mut groups: BTreeMap<String, Vec<(String, PathBuf)>> = BTreeMap::new();
     let mut late = Vec::new();
     let mut index_errors = Vec::new();
