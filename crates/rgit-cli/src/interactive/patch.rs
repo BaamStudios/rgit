@@ -471,6 +471,18 @@ impl Session<'_> {
     }
 
     fn run(&mut self) -> Result<Outcome, Die> {
+        // git refreshes (and so rewrites, smudging racily clean entries) the
+        // index before it looks for changes.
+        if self.opts.mode != Mode::Split {
+            let _ = self
+                .child(&[
+                    "update-index".into(),
+                    "-q".into(),
+                    "--refresh".into(),
+                    "--force-write-index".into(),
+                ])
+                .output();
+        }
         let (plain, shown) = self.diff()?;
         let all = hunks::parse(&plain, shown.as_deref());
         let any_binary = all.iter().any(|f| f.binary);
