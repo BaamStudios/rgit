@@ -1000,7 +1000,9 @@ impl Create<'_> {
 
 /// `TAG_EDITMSG` as git names it (inside the git directory as given).
 fn editmsg_shown(repo: &Repo) -> String {
-    repo.setup.git_dir.join("TAG_EDITMSG").display().to_string()
+    rgit_fs::path::to_slash(repo.setup.git_dir.join("TAG_EDITMSG"))
+        .display()
+        .to_string()
 }
 
 /// The message of `-m` (paragraphs) and `-F` (`-`: standard input),
