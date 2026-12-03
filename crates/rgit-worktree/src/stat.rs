@@ -858,6 +858,20 @@ pub fn smudge_racy_entries(
     reference: Time,
     checker: &Checker,
 ) -> io::Result<usize> {
+    smudge_racy_entries_with(index, reference, checker, |_| {})
+}
+
+/// [`smudge_racy_entries`] calling `before` for every entry whose content is
+/// about to be compared (to set up the conversion the entry needs).
+///
+/// # Errors
+/// If a work tree file cannot be read.
+pub fn smudge_racy_entries_with(
+    index: &mut Index,
+    reference: Time,
+    checker: &Checker,
+    mut before: impl FnMut(&Entry),
+) -> io::Result<usize> {
     let mut smudge = Vec::new();
     for (pos, e) in index.entries().iter().enumerate() {
         if e.stage().get() != 0
@@ -868,6 +882,7 @@ pub fn smudge_racy_entries(
         {
             continue;
         }
+        before(e);
         let differs = match checker.lstat(e.path())? {
             Some(meta) if compare(e, &meta, checker.options()).is_empty() => {
                 checker.content_differs(e, &meta)?
