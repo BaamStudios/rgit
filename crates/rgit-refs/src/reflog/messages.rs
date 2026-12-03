@@ -8,6 +8,10 @@ pub fn unable_to_append(path: &Path, err: &str) -> String {
     format!("unable to append to '{}': {err}", path.display())
 }
 
+pub fn unable_to_create_directory(path: &Path, err: &str) -> String {
+    format!("unable to create directory for '{}': {err}", path.display())
+}
+
 pub fn logs_under(path: &Path) -> String {
     format!("there are still logs under '{}'", path.display())
 }
