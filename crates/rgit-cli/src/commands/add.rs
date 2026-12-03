@@ -1034,7 +1034,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 }
                 removals.push(e.path().to_vec());
             }
-            _ if intent => {
+            // A file whose stat data matches is not touched, as in git (but a
+            // racily clean one is looked at again).
+            _ if intent && !(matches!(status, Status::Unchanged) && !checker.is_racy(e)) => {
                 write_empty_blob()?;
                 if show {
                     println!("{}", msg::add(&lossy(e.path())));
