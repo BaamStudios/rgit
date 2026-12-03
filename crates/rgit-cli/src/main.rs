@@ -539,6 +539,8 @@ fn take_dashed_argv0(args: &mut [String]) {
 fn main() {
     let start = std::time::Instant::now();
     reset_sigpipe();
+    #[cfg(windows)]
+    rgit_fs::redirect_std_handles();
     // Before `-C`: the directory changes made later must not remove.
     rgit_fs::cwd::record();
     #[allow(unused_mut)]
