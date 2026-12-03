@@ -1443,6 +1443,15 @@ impl<'o> Unpacker<'_, 'o, '_> {
                     Err(err) if err.kind() == std::io::ErrorKind::NotADirectory => {
                         self.problem(Problem::NotUptodateFile, e.path())
                     }
+                    // Windows reports a file in the place of a leading
+                    // directory as "not found".
+                    Err(err)
+                        if cfg!(windows)
+                            && err.kind() == std::io::ErrorKind::NotFound
+                            && leading_file(wt.root, e.path()) =>
+                    {
+                        self.problem(Problem::NotUptodateFile, e.path())
+                    }
                     _ => true,
                 }
             }
@@ -1797,6 +1806,14 @@ impl<'o> Unpacker<'_, 'o, '_> {
         }
         false
     }
+}
+
+/// Whether a leading directory of `path` below `root` is a file.
+fn leading_file(root: &Path, path: &[u8]) -> bool {
+    path.iter()
+        .enumerate()
+        .filter(|&(_, &b)| b == b'/')
+        .any(|(i, _)| fs::symlink_metadata(join(root, &path[..i])).is_ok_and(|m| !m.is_dir()))
 }
 
 #[cfg(test)]
