@@ -289,7 +289,9 @@ pub fn run_shell(
         c.arg("-c");
         rgit_fs::spawn::push_arg(&mut c, &script);
         rgit_fs::spawn::push_arg(&mut c, cmd);
-        c.args(args);
+        for a in args {
+            rgit_fs::spawn::push_arg(&mut c, a);
+        }
         let mut v: Vec<OsString> = vec![
             rgit_fs::spawn::shell_path().to_owned(),
             "-c".into(),

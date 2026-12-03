@@ -103,17 +103,22 @@ pub fn self_exe() -> std::io::Result<std::path::PathBuf> {
     Ok(exe)
 }
 
-/// Append `arg` to `command`. On Windows an argument that contains `"` but
-/// no blank is wrapped in quotes as well: the MSYS shell mis-reads
-/// `\"$EDITOR\"` without them and takes the next argument into it. Use it for
-/// the `$0` of `sh -c` command strings, which is the command text.
+/// Append `arg` to `command`. On Windows an argument that contains `"`, `*`,
+/// `?` or `{` but no blank is wrapped in quotes as well: the MSYS shell
+/// mis-reads `\"$EDITOR\"` without them and takes the next argument into it,
+/// and the MSYS runtime expands the other three (`a{b}c` came out as `abc`).
+/// Use it for the `$0` and the arguments of `sh -c` command strings.
 pub fn push_arg(command: &mut Command, arg: impl AsRef<OsStr>) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         let a = arg.as_ref();
         let text = a.to_string_lossy();
-        if text.contains('"') && !text.contains([' ', '\t']) && a.to_str().is_some() {
+        // The MSYS runtime expands `*`, `?` and `{` in an unquoted argument.
+        if text.contains(['"', '*', '?', '{'])
+            && !text.contains([' ', '\t'])
+            && a.to_str().is_some()
+        {
             let mut q = String::from("\"");
             let mut backslashes = 0;
             for c in text.chars() {
