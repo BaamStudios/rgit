@@ -81,7 +81,17 @@ fn stdin_file() -> Result<File, Die> {
         .map_err(|e| Die::Fatal(e.to_string()))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn stdin_file() -> Result<File, Die> {
+    use std::os::windows::io::AsHandle;
+    io::stdin()
+        .as_handle()
+        .try_clone_to_owned()
+        .map(File::from)
+        .map_err(|e| Die::Fatal(e.to_string()))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn stdin_file() -> Result<File, Die> {
     Err(Die::Fatal("remote helpers need a Unix system".into()))
 }
