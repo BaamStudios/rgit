@@ -87,6 +87,10 @@ pub enum PathspecError {
         /// The work tree (or repository) root as given to the parser.
         root: Vec<u8>,
     },
+    /// Nothing is left of an absolute path once its separators are
+    /// removed (`\\` and `//` on Windows, where they start a network path).
+    #[error("The empty string is not a valid path")]
+    EmptyPath,
     /// The directory part of an absolute pathspec cannot be resolved.
     #[error("Invalid path '{}': {reason}", lossy(.path))]
     InvalidPath {

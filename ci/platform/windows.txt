@@ -13,7 +13,6 @@ skip -p rgit-cli --test *  #679 not run on Windows yet
 -p rgit-fs --test git_compat              #681 lock file messages name the path differently
 -p rgit-odb --lib                         #681 alternates with \\?\ paths
 -p rgit-options --test parse              #681 what counts as an absolute path
--p rgit-pathspec --test git_differential  #681 fixture paths NTFS cannot hold
 -p rgit-remote --test differential        #681 file:// URLs
 -p rgit-repo --lib                        #681 ceiling directories, core.sharedRepository
 -p rgit-repo --test setup_cases           #681 repository discovery
