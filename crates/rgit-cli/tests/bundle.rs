@@ -79,6 +79,11 @@ fn headers_match() {
         &["--all", "--not", "side"],
         &["--version=3", "main"],
     ] {
+        // Git for Windows crashes (heap corruption, exit code 0xC0000374)
+        // on this usage error; there is no behaviour to compare with.
+        if cfg!(windows) && args[0] == "--version=3" {
+            continue;
+        }
         create(&mut fx, args);
     }
 }
