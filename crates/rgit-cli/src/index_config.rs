@@ -96,6 +96,17 @@ pub fn apply_max_path_len(config: &ConfigSet) -> Result<(), Die> {
     Ok(())
 }
 
+/// Applies `core.unsetenvvars` (Windows: variables children do not get;
+/// the default is `PERL5LIB`).
+pub fn apply_unset_env_vars(config: &ConfigSet) {
+    let list = config
+        .string("core.unsetenvvars")
+        .ok()
+        .flatten()
+        .map_or_else(|| "PERL5LIB".to_string(), |v| v.to_string());
+    rgit_fs::spawn::set_unset_env_vars(&list);
+}
+
 /// Options for reading the index.
 pub fn read_options(config: &ConfigSet) -> ReadOptions {
     ReadOptions {
