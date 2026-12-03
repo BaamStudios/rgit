@@ -883,7 +883,7 @@ fn gc_pid_lock() {
     // not the MSYS one of the shell).
     let err = sh_err(
         &fx,
-        "echo \"${WINPID:-$$} $(hostname)\" >.git/gc.pid; \"$RGIT\" gc -q || echo rc=$? >&2",
+        "echo \"$(cat /proc/$$/winpid 2>/dev/null || echo $$) $(hostname)\" >.git/gc.pid; \"$RGIT\" gc -q || echo rc=$? >&2",
     );
     assert!(
         err.starts_with("fatal: gc is already running on machine"),
