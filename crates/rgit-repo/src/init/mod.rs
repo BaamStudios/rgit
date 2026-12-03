@@ -379,6 +379,18 @@ pub fn init(
     if !git_dir.is_dir() {
         create_dir_all(&git_dir)?;
     }
+    // Windows: the `.git` directory of a work tree is hidden.
+    if cfg!(windows) && !opts.bare && git_dir.file_name().is_some_and(|n| n == ".git") {
+        let mode = config
+            .string("core.hidedotfiles")
+            .ok()
+            .flatten()
+            .and_then(|v| rgit_fs::HideDotFiles::parse(&v.to_string()))
+            .unwrap_or(rgit_fs::HideDotFiles::DotGitOnly);
+        if rgit_fs::hides_dot_git(mode) {
+            rgit_fs::set_hidden(&git_dir);
+        }
+    }
     shared.apply(&git_dir).map_err(|e| InitError::Plain {
         message: format!("{}: {}", git_dir.display(), io_text(&e)),
         code: 1,
