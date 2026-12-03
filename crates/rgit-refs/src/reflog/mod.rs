@@ -52,6 +52,9 @@ pub enum ReflogError {
     /// Opening or writing the log failed.
     #[error("{}", messages::unable_to_append(.0, .1))]
     Append(PathBuf, String),
+    /// A leading directory of the log could not be created (Windows only).
+    #[error("{}", messages::unable_to_create_directory(.0, .1))]
+    CreateDir(PathBuf, String),
     /// A non-empty directory is where the log file has to go.
     #[error("{}", messages::logs_under(.0))]
     LogsUnder(PathBuf),
