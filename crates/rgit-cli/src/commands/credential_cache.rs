@@ -127,7 +127,7 @@ pub(crate) mod imp {
         if socket.as_os_str().as_bytes().len() <= MAX_SOCKET_PATH {
             return f(socket);
         }
-        let old = std::env::current_dir()?;
+        let old = rgit_fs::path::current_dir()?;
         std::env::set_current_dir(dir)?;
         let result = f(Path::new(name));
         let _ = std::env::set_current_dir(old);

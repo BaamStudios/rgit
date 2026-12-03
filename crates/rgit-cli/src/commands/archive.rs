@@ -176,7 +176,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     // Relative to where we started (setting up a repository may change
     // the directory).
-    let output = output.into_inner().map(|o| match std::env::current_dir() {
+    let output = output.into_inner().map(|o| match rgit_fs::path::current_dir() {
         Ok(dir) if !rgit_fs::path::is_absolute(std::path::Path::new(&o)) => {
             dir.join(&o).to_string_lossy().into_owned()
         }
@@ -272,7 +272,7 @@ pub fn archive(ctx: &Context, argv: &[String], output: Option<String>, origin: O
     }
     // Paths on the command line are relative to where we started; setting
     // up the repository may change the directory.
-    let start = std::env::current_dir().ok();
+    let start = rgit_fs::path::current_dir().ok();
     let absolute = |p: &str| -> String {
         match &start {
             Some(dir) if !rgit_fs::path::is_absolute(std::path::Path::new(p)) => {

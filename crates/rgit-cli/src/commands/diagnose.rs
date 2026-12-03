@@ -163,7 +163,7 @@ fn alternates(objects: &Path, seen: &mut Vec<PathBuf>, depth: usize) {
 
 /// `objects-local.txt`.
 fn loose_counts(objects: &Path) -> String {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = rgit_fs::path::current_dir().unwrap_or_default();
     let abs = rgit_repo::path::real_path_lossy(objects, &cwd);
     let mut s = format!("{}\n", msg::object_dir_stats(&abs.display().to_string()));
     let mut total = 0;

@@ -273,7 +273,7 @@ pub fn worktree_state(
         && rgit_submodule::gitdir::git_dir_of(dir).is_some_and(|g| !g.join("HEAD").exists())
     {
         let dot_git = dir.join(".git");
-        let cwd = std::env::current_dir().unwrap_or_default();
+        let cwd = rgit_fs::path::current_dir().unwrap_or_default();
         let shown = dot_git.strip_prefix(&cwd).unwrap_or(&dot_git);
         crate::convert::die_now(&msg::gitfile_not_repo(&shown.display().to_string()));
     }
@@ -282,7 +282,7 @@ pub fn worktree_state(
         && !is_git_dir(&dir.join(".git"))
     {
         let dot_git = dir.join(".git");
-        let cwd = std::env::current_dir().unwrap_or_default();
+        let cwd = rgit_fs::path::current_dir().unwrap_or_default();
         let shown = dot_git.strip_prefix(&cwd).unwrap_or(&dot_git);
         crate::convert::die_now(&msg::not_a_git_repository(&shown.display().to_string()));
     }

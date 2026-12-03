@@ -69,7 +69,7 @@ fn repository_at(p: PathBuf, cwd: &Path) -> Result<Option<FoundRepo>, Die> {
 /// Find the repository `<directory>` names (see the module
 /// documentation).
 pub(crate) fn find_repo(dir: &str, strict: bool) -> Result<Option<FoundRepo>, Die> {
-    let Ok(cwd) = std::env::current_dir() else {
+    let Ok(cwd) = rgit_fs::path::current_dir() else {
         return Ok(None);
     };
     if strict {
@@ -106,7 +106,7 @@ pub(crate) fn check_ownership(ctx: &Context, found: &FoundRepo) -> Result<(), Di
     let env = SystemEnv::default();
     let mut protected = rgit_repo::StandardProtectedConfig::new(&env, crate::repo::command_line(ctx));
     let owner = rgit_repo::safe::Owner::current(&env);
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = rgit_fs::path::current_dir().unwrap_or_default();
     match rgit_repo::safe::check_server_ownership(
         &owner,
         &mut protected,

@@ -824,7 +824,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let top = match &repo.setup.work_tree {
         Some(w) => w.clone(),
-        None => std::env::current_dir().map_err(io_die)?,
+        None => rgit_fs::path::current_dir().map_err(io_die)?,
     };
     let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);
     let exe = std::env::current_exe().map_err(io_die)?;

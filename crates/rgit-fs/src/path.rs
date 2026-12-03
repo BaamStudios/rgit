@@ -73,14 +73,14 @@ pub fn current_dir() -> io::Result<PathBuf> {
 }
 
 /// [`std::fs::canonicalize`] without the `\\?\` prefix Windows adds to the
-/// result. The prefix switches off the interpretation of `/` and `..`, so
+/// result, and with `/` as the separator. The prefix switches off the interpretation of `/` and `..`, so
 /// a path joined to such a result does not name what it names in any
 /// other form, and git never prints it.
 ///
 /// # Errors
 /// The error of [`std::fs::canonicalize`].
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    std::fs::canonicalize(path).map(simplified)
+    std::fs::canonicalize(path).map(|p| to_slash(simplified(p)))
 }
 
 /// `path` without a leading `\\?\` (`\\?\C:\x` becomes `C:\x`,

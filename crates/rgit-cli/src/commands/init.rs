@@ -227,7 +227,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 }
 
 fn current_dir() -> Result<PathBuf, Die> {
-    std::env::current_dir().map_err(|e| {
+    rgit_fs::path::current_dir().map_err(|e| {
         Die::Fatal(crate::messages::cannot_get_cwd(&crate::global::strerror(
             &e,
         )))

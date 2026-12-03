@@ -1799,7 +1799,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let original_cwd = match &repo {
         Some(r) => r.setup.original_cwd.clone(),
-        None => std::env::current_dir().unwrap_or_default(),
+        None => rgit_fs::path::current_dir().unwrap_or_default(),
     };
     let (root, prefix) = match &repo {
         Some(r) if in_worktree => (r.work_tree()?, r.prefix()),
