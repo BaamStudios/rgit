@@ -549,7 +549,7 @@ struct Children {
 
 impl Children {
     fn new(ctx: &Context, repo: &Repo, action: &str) -> Result<Children, Die> {
-        let exe = std::env::current_exe().map_err(|e| fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| fatal(e.to_string()))?;
         let mut env = ctx.child_env();
         if ctx.git_dir.is_some() || ctx.work_tree.is_some() {
             let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);

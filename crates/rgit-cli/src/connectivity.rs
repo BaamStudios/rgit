@@ -23,7 +23,7 @@ pub fn run(
     tips: &[ObjectId],
     quiet: bool,
 ) -> Option<bool> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = rgit_fs::spawn::self_exe().ok()?;
     let argv = rgit_trace::trace2::git_argv(args);
     rgit_trace::trace_run_command::<String>(&[], &argv);
     let mut cmd = Command::new(exe);

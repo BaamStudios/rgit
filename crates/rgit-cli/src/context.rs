@@ -227,7 +227,7 @@ pub fn default_exec_path(argv0: &str) -> PathBuf {
             }
         }
     }
-    std::env::current_exe()
+    rgit_fs::spawn::self_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."))

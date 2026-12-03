@@ -422,7 +422,7 @@ impl Replace<'_> {
 
     /// Run `mktree` on the edited file (as git does); `None` if it failed.
     fn mktree(&self, path: &Path) -> Result<Option<ObjectId>, Die> {
-        let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
         let input = std::fs::File::open(path)
             .map_err(|e| Die::Fatal(format!("{}: {}", path.display(), crate::global::strerror(&e))))?;
         let out = std::process::Command::new(exe)

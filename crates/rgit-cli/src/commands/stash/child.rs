@@ -44,7 +44,7 @@ pub(crate) struct Call<'a> {
 
 impl Git {
     pub(crate) fn new(ctx: &Context, repo: &Repo) -> Result<Git, Die> {
-        let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
         let mut env = ctx.child_env();
         // A git directory given on the command line may be relative to the
         // directory the command started in; children run at the top.

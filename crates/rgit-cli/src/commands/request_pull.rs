@@ -17,7 +17,7 @@ use crate::messages::request_pull as msg;
 use crate::prelude::*;
 
 fn rgit(ctx: &Context) -> Command {
-    let exe = std::env::current_exe().unwrap_or_else(|_| "git".into());
+    let exe = rgit_fs::spawn::self_exe().unwrap_or_else(|_| "git".into());
     let mut c = Command::new(exe);
     c.envs(ctx.child_env());
     c.stdin(Stdio::null());

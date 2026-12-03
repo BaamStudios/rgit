@@ -1286,7 +1286,7 @@ fn message(obj: &Loaded, hash: rgit_hash::HashKind) -> Option<Vec<u8>> {
 /// `git describe <args> <id>` (by running this program), empty when the
 /// object cannot be described.
 fn describe(id: &ObjectId, args: &[String]) -> Vec<u8> {
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return Vec::new();
     };
     let out = std::process::Command::new(exe)

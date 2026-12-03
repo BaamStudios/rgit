@@ -381,7 +381,7 @@ fn string(config: &rgit_config::ConfigSet, key: &str) -> Option<String> {
 
 /// Run `<cmd> "$@"` through the shell with `args`.
 fn shell(cmd: &str, args: &[&str]) -> Command {
-    let mut c = Command::new("sh");
+    let mut c = Command::new(rgit_fs::spawn::shell_path());
     c.arg("-c").arg(format!("{cmd} \"$@\"")).arg(cmd).args(args);
     c
 }
@@ -434,7 +434,7 @@ fn try_man_viewer(ctx: &Context, early: &EarlyConfig, tool: &str, page: &str) ->
     if let Some(cmd) = cmd {
         // Evaluated by the shell with the page appended.
         let line = format!("{cmd} {}", shell_word(page));
-        let status = Command::new(if cfg!(windows) { "sh" } else { "/bin/sh" })
+        let status = Command::new(rgit_fs::spawn::shell_path())
             .arg("-c")
             .arg(line)
             .envs(ctx.child_env())

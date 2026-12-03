@@ -37,7 +37,7 @@ fn shell_command(cmd: &[u8], args: &[&[u8]]) -> Command {
         if !args.is_empty() {
             script.extend_from_slice(b" \"$@\"");
         }
-        let mut c = Command::new("sh");
+        let mut c = Command::new(rgit_fs::spawn::shell_path());
         c.arg("-c").arg(os(&script)).arg(os(cmd));
         c.args(args.iter().map(|a| os(a)));
         c

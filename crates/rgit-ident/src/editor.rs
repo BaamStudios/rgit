@@ -133,12 +133,11 @@ fn needs_shell(cmd: &str) -> bool {
 /// A command for `program` (shell syntax allowed) with `args` appended.
 pub fn shell_command(program: &str, args: &[&std::ffi::OsStr]) -> Command {
     if needs_shell(program) {
-        let mut c = Command::new(SHELL_PATH);
-        c.arg("-c").arg(format!("{program} \"$@\"")).arg(program);
+        let mut c = rgit_fs::spawn::shell_command(format!("{program} \"$@\""), program);
         c.args(args);
         c
     } else {
-        let mut c = Command::new(program);
+        let mut c = rgit_fs::spawn::command(program);
         c.args(args);
         c
     }
@@ -224,7 +223,19 @@ pub fn launch_with_term(
     if editor == ":" {
         return Ok(());
     }
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path =
+        rgit_fs::path::to_slash(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+    // Windows: a path below the current directory is passed relative, as
+    // git passes it. The MSYS shell splits a script's arguments at spaces
+    // when it starts an interpreter, and the test directories have one.
+    #[cfg(windows)]
+    let path = match (&opts.cwd, rgit_fs::path::current_dir()) {
+        (None, Ok(cwd)) => path
+            .strip_prefix(&cwd)
+            .map(Path::to_path_buf)
+            .unwrap_or(path),
+        _ => path,
+    };
     let mut cmd = shell_command(editor, &[path.as_os_str()]);
     cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
     if let Some(d) = &opts.cwd {
@@ -255,7 +266,10 @@ pub fn launch_with_term(
         Ok(s) => s,
         Err(e) => {
             clear_hint();
-            let reason = strerror(&e);
+            let reason = match rgit_fs::spawn::no_shell_hint() {
+                Some(hint) if needs_shell(editor) => hint.to_owned(),
+                _ => strerror(&e),
+            };
             let first = if editor.contains('/') && !needs_shell(editor) {
                 (Level::Fatal, msg::cannot_exec(editor, &reason))
             } else {

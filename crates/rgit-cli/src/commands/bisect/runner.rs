@@ -14,7 +14,7 @@ use crate::prelude::*;
 /// for a signal.
 fn run_shell(b: &Bisect<'_>, command: &str) -> Result<i32, Die> {
     let _ = std::io::stdout().flush();
-    let status = std::process::Command::new(if cfg!(unix) { "/bin/sh" } else { "sh" })
+    let status = std::process::Command::new(rgit_fs::spawn::shell_path())
         .arg("-c")
         .arg(command)
         .arg(command)

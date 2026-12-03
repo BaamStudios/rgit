@@ -285,10 +285,13 @@ pub fn run_shell(
         } else {
             format!("{cmd} \"$@\"")
         };
-        let mut c = Command::new(if cfg!(windows) { "sh" } else { "/bin/sh" });
-        c.arg("-c").arg(&script).arg(cmd).args(args);
+        let mut c = Command::new(rgit_fs::spawn::shell_path());
+        c.arg("-c");
+        rgit_fs::spawn::push_arg(&mut c, &script);
+        rgit_fs::spawn::push_arg(&mut c, cmd);
+        c.args(args);
         let mut v: Vec<OsString> = vec![
-            if cfg!(windows) { "sh" } else { "/bin/sh" }.into(),
+            rgit_fs::spawn::shell_path().to_owned(),
             "-c".into(),
             script.into(),
             cmd.into(),
@@ -296,7 +299,7 @@ pub fn run_shell(
         v.extend(args.iter().map(Into::into));
         (c, v)
     } else {
-        let mut c = Command::new(cmd);
+        let mut c = rgit_fs::spawn::command(cmd);
         c.args(args);
         let resolved = crate::cmdlist::path_dirs()
             .into_iter()
@@ -368,7 +371,7 @@ fn self_program(ctx: &Context) -> (std::path::PathBuf, Option<&'static str>) {
         return (git, None);
     }
     let name = ctx.invoked_as_git.then_some("git");
-    (std::env::current_exe().unwrap_or(git), name)
+    (rgit_fs::spawn::self_exe().unwrap_or(git), name)
 }
 
 /// Run `argv` (an alias expanded to a built-in) as a child `git`, like git
@@ -384,8 +387,6 @@ pub fn run_git(ctx: &Context, argv: &[String]) -> crate::CmdResult {
 /// Run the built-in `argv` as a child `git` (traced as `run_command`, of
 /// the trace2 child class `class`) and return its exit code.
 pub fn run_git_child(ctx: &Context, argv: &[String], class: &'static str) -> crate::CmdResult {
-    use std::process::Command;
-
     let mut shown = vec!["git".to_owned()];
     shown.extend(argv.iter().cloned());
     rgit_trace::trace_run_command::<String>(&[], &shown);
@@ -397,7 +398,7 @@ pub fn run_git_child(ctx: &Context, argv: &[String], class: &'static str) -> cra
     if ctx.paginate == Some(true) {
         crate::pager::setup(ctx, "", false)?;
     }
-    let mut command = Command::new(&program);
+    let mut command = rgit_fs::spawn::command(&program);
     command.args(argv);
     #[cfg(unix)]
     if let Some(name) = arg0 {

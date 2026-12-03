@@ -18,7 +18,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::messages::remote_helper as msg;
 use crate::prelude::*;
@@ -190,7 +190,7 @@ fn connect_ext(url: &str, service: &str) -> CmdResult {
         return Err(Die::Fatal(msg::EMPTY_COMMAND.into()));
     }
     let short = service.strip_prefix("git-").unwrap_or(service);
-    let mut cmd = Command::new(&parsed.argv[0]);
+    let mut cmd = rgit_fs::spawn::command(&parsed.argv[0]);
     cmd.args(&parsed.argv[1..])
         .env("GIT_EXT_SERVICE", service)
         .env("GIT_EXT_SERVICE_NOPREFIX", short);

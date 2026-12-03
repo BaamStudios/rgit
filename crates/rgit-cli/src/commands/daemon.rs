@@ -269,7 +269,7 @@ mod imp {
         if opts.detach && std::env::var_os(DETACHED).is_none() {
             return detach(args, &log);
         }
-        let exe = std::env::current_exe().map_err(|e| log.fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| log.fatal(e.to_string()))?;
         let port = match opts.port {
             0 => DEFAULT_PORT,
             n => n,
@@ -293,7 +293,7 @@ mod imp {
     /// `--detach`: start the daemon again in the background, in a session
     /// of its own and away from the terminal, and leave.
     fn detach(args: &[String], log: &Logger) -> CmdResult {
-        let exe = std::env::current_exe().map_err(|e| log.fatal(e.to_string()))?;
+        let exe = rgit_fs::spawn::self_exe().map_err(|e| log.fatal(e.to_string()))?;
         let mut command = Command::new(exe);
         command
             .raw_arg("daemon")

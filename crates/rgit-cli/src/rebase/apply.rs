@@ -29,7 +29,7 @@ pub(crate) struct Start<'a> {
 }
 
 fn exe() -> Result<std::path::PathBuf, Die> {
-    std::env::current_exe().map_err(io_die)
+    rgit_fs::spawn::self_exe().map_err(io_die)
 }
 
 /// The `am` options that follow from the rebase's.

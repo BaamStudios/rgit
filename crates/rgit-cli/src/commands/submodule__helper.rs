@@ -98,7 +98,7 @@ fn create_branch(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return crate::branch_submodules::run(&subs, &c, true).map(|()| 0);
     }
     // The branch itself (`branch` does the checks once more).
-    let exe = std::env::current_exe().map_err(|e| Die::Fatal(e.to_string()))?;
+    let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.raw_args(["branch", "--no-recurse-submodules", "--no-track", "--quiet"]);
     if force.get() {
