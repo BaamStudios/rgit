@@ -253,7 +253,7 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> Result<(), Die> {
     let fail = |e: std::io::Error| Die::Fatal(format!("unable to write '{}': {e}", path.display()));
     std::fs::write(&tmp, bytes).map_err(fail)?;
     set_read_only(&tmp);
-    std::fs::rename(&tmp, path).map_err(|e| {
+    rgit_fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         fail(e)
     })
