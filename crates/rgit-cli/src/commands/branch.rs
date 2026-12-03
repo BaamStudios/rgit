@@ -1271,7 +1271,7 @@ fn move_other_heads(
 ) -> bool {
     let mut ok = true;
     for w in others {
-        let head = w.git_dir.join("HEAD");
+        let head = rgit_fs::path::join(&w.git_dir, "HEAD");
         let in_stack = rgit_refs::write_head_symref(&w.git_dir, new_ref).map_err(|e| e.to_string());
         let written = match in_stack {
             Ok(true) => Ok(()),
