@@ -1262,7 +1262,7 @@ run() {
   "$GIT" -C $D commit-tree -m x $("$GIT" -C $D mktree </dev/null) >/dev/null
   n=$(cd $D && "$X" pack-objects --honor-pack-keep --non-empty --all --reflog --unpack-unreachable </dev/null pack)
   "$GIT" -C $D count-objects | cut -d, -f1
-  echo "$(cd $D.alt/objects && pwd)" >$D/objects/info/alternates
+  echo "$(cd $D.alt/objects && { pwd -W 2>/dev/null || pwd; })" >$D/objects/info/alternates
   rm -f $D/objects/??/*
   n=$(cd $D && "$X" pack-objects --honor-pack-keep --non-empty --all --reflog --unpack-unreachable </dev/null pack)
   "$GIT" -C $D count-objects | cut -d, -f1
@@ -1306,7 +1306,7 @@ done | sort  # pack names (content hashes) decide the glob order
 ls .git/objects/pack/*.pack | count
 ls ../filtered.git/objects/pack/*.pack | count
 "$G" cat-file -e $blob 2>/dev/null || echo blob-gone
-echo "$(cd ../filtered.git/objects && pwd)" >.git/objects/info/alternates
+echo "$(cd ../filtered.git/objects && { pwd -W 2>/dev/null || pwd; })" >.git/objects/info/alternates
 "$G" cat-file -p $blob
 "#,
     );
