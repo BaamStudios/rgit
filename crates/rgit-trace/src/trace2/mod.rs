@@ -378,7 +378,74 @@ fn redacted<S: AsRef<OsStr>>(s: &State, argv: &[S]) -> Vec<String> {
         .collect()
 }
 
-/// The names of the parent processes, nearest first (Linux only).
+/// The names of the parent processes, nearest first (Linux and Windows).
+#[cfg(windows)]
+fn ancestry() -> Option<Vec<String>> {
+    #[repr(C)]
+    struct ProcessEntry32 {
+        size: u32,
+        usage: u32,
+        pid: u32,
+        heap_id: usize,
+        module_id: u32,
+        threads: u32,
+        parent_pid: u32,
+        priority: i32,
+        flags: u32,
+        exe_file: [u16; 260],
+    }
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut std::ffi::c_void;
+        fn Process32FirstW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32) -> i32;
+        fn Process32NextW(snapshot: *mut std::ffi::c_void, entry: *mut ProcessEntry32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const TH32CS_SNAPPROCESS: u32 = 2;
+    // SAFETY: plain Win32 calls on a snapshot handle closed before returning;
+    // the entry is plain old data with its size field set.
+    let procs: Vec<(u32, u32, String)> = unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot.is_null() || snapshot as isize == -1 {
+            return None;
+        }
+        let mut entry: ProcessEntry32 = std::mem::zeroed();
+        entry.size = std::mem::size_of::<ProcessEntry32>() as u32;
+        let mut procs = Vec::new();
+        let mut ok = Process32FirstW(snapshot, &mut entry) != 0;
+        while ok {
+            let len = entry.exe_file.iter().position(|&c| c == 0).unwrap_or(260);
+            procs.push((
+                entry.pid,
+                entry.parent_pid,
+                String::from_utf16_lossy(&entry.exe_file[..len]),
+            ));
+            ok = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        procs
+    };
+    let mut out = Vec::new();
+    let mut pid = std::process::id();
+    // A parent id can be reused, so stop at a repeat.
+    let mut seen = vec![pid];
+    while out.len() < 64 {
+        let Some(parent) = procs.iter().find(|p| p.0 == pid).map(|p| p.1) else {
+            break;
+        };
+        let Some(entry) = procs.iter().find(|p| p.0 == parent) else {
+            break;
+        };
+        if seen.contains(&parent) {
+            break;
+        }
+        seen.push(parent);
+        out.push(entry.2.clone());
+        pid = parent;
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[cfg(not(windows))]
 fn ancestry() -> Option<Vec<String>> {
     if !cfg!(target_os = "linux") {
         return None;
@@ -393,6 +460,7 @@ fn ancestry() -> Option<Vec<String>> {
     Some(out)
 }
 
+#[cfg(not(windows))]
 fn parent_of(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // `pid (comm) state ppid ...`; comm may contain spaces and parentheses.
