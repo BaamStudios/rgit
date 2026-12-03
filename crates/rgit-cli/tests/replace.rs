@@ -120,9 +120,12 @@ fn edit() {
         )
         .write_executable("garbage", "#!/bin/sh\necho garbage >\"$1\"\n");
     let dir = fx.work_dir();
-    let ed = dir.join("ed");
-    let addentry = dir.join("addentry");
-    let garbage = dir.join("garbage");
+    // The editor runs through a POSIX shell: `/` between the components.
+    let slashed =
+        |name: &str| std::path::PathBuf::from(dir.join(name).to_string_lossy().replace('\\', "/"));
+    let ed = slashed("ed");
+    let addentry = slashed("addentry");
+    let garbage = slashed("garbage");
     for (editor, args) in [
         (&ed, &["replace", "--edit", "c3"][..]),
         (&ed, &["replace", "--edit", "c3"]),

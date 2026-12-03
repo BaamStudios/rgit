@@ -357,7 +357,13 @@ fn invalid_paths() {
         ] {
             let mut argv = vec!["read-tree"];
             argv.extend_from_slice(args);
-            fx.compare(&argv).checks(ALL).run();
+            let mut cmp = fx.compare(&argv).checks(ALL);
+            if cfg!(windows) && t == &ntfs {
+                // Git for Windows also warns that it "could not open
+                // directory '.git. /'" while scanning the work tree.
+                cmp = cmp.skip(Check::Stderr);
+            }
+            cmp.run();
         }
     }
     // core.protectNTFS=false allows the NTFS-only names

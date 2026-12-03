@@ -216,7 +216,7 @@ fn list_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
             .strip_prefix(root)
             .unwrap()
             .to_string_lossy()
-            .into_owned();
+            .replace('\\', "/");
         if [
             "objects",
             "hooks",
