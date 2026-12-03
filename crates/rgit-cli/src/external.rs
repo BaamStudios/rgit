@@ -94,6 +94,10 @@ fn run_program(ctx: &Context, argv: &[String], prog: Option<PathBuf>) -> Option<
     rgit_trace::trace_exec(&dashed);
     rgit_trace::trace_run_command(&[], &dashed);
     let Some(prog) = prog else {
+        // Git for Windows traces the attempt to start it.
+        if cfg!(windows) {
+            rgit_trace::trace_start_command(&dashed);
+        }
         // git still tries to start it: trace2 sees a child that could not
         // be started.
         let info = rgit_trace::trace2::ChildInfo {
