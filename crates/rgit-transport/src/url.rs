@@ -73,7 +73,9 @@ pub fn parse_remote(url: &str, local_exists: &dyn Fn(&str) -> bool) -> Result<Re
             };
         }
     }
-    if local_exists(url) {
+    // A drive letter (`C:/x`) starts a local path on Windows, whether or not
+    // it exists.
+    if local_exists(url) || rgit_fs::path::drive_prefix_len(url.as_bytes()) == 2 {
         return Ok(Remote::Local { path: url.into() });
     }
     match scp_colon(url.as_bytes()) {
