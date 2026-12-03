@@ -1991,7 +1991,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let _ = o.flush();
         return Ok(1);
     }
-    let editmsg_shown = repo.setup.git_dir.join("COMMIT_EDITMSG");
+    let editmsg_shown = rgit_fs::path::join(&repo.setup.git_dir, "COMMIT_EDITMSG");
     let editmsg_arg = editmsg_shown.to_string_lossy().into_owned();
     {
         let mut pcm_args = vec![editmsg_arg.as_str()];

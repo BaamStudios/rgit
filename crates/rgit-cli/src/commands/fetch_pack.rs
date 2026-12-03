@@ -403,7 +403,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if let Some(path) = &p.pack {
             if args.lock_pack {
                 if let Some(keep) = &p.keep {
-                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let cwd = rgit_fs::path::current_dir().unwrap_or_default();
                     let shown = keep.strip_prefix(&cwd).unwrap_or(keep);
                     text += &format!("lock {}\n", shown.display());
                 }

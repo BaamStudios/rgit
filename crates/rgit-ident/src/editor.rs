@@ -33,7 +33,10 @@ pub const DEFAULT_EDITOR: &str = "vi";
 /// The fallback pager.
 pub const DEFAULT_PAGER: &str = "less";
 /// The shell used for editor and pager commands.
-pub const SHELL_PATH: &str = "/bin/sh";
+///
+/// On Windows `/bin/sh` names no file: the shell comes from `PATH` (Git for
+/// Windows puts its `sh.exe` there).
+pub const SHELL_PATH: &str = if cfg!(windows) { "sh" } else { "/bin/sh" };
 
 /// `TERM` is unset or `dumb`.
 pub fn terminal_is_dumb(env: &dyn Environment) -> bool {

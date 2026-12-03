@@ -3259,7 +3259,7 @@ impl<'c> Rebase<'c> {
         let message = if hooks.exists("prepare-commit-msg") {
             let editmsg = git_dir(repo).join("COMMIT_EDITMSG");
             write(&editmsg, &message)?;
-            let shown = repo.setup.git_dir.join("COMMIT_EDITMSG");
+            let shown = rgit_fs::path::join(&repo.setup.git_dir, "COMMIT_EDITMSG");
             let shown = shown.to_string_lossy().into_owned();
             let mut o = RunOptions::with_args([shown.as_str(), "message"]);
             o.env.push(("GIT_EDITOR".into(), ":".into()));

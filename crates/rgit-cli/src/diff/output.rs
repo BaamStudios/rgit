@@ -352,7 +352,7 @@ struct Pending {
 /// configured paths.
 fn r_top(repo: Option<&Repo>) -> std::path::PathBuf {
     repo.and_then(|r| r.setup.work_tree.clone())
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
+        .unwrap_or_else(|| rgit_fs::path::current_dir().unwrap_or_default())
 }
 
 /// Whether two loaded sides have the same contents (by id; standard
@@ -566,7 +566,7 @@ impl<'a> Output<'a> {
         // File names on the command line are relative to the directory the
         // command started in.
         let cwd = repo.map_or_else(
-            || std::env::current_dir().unwrap_or_default(),
+            || rgit_fs::path::current_dir().unwrap_or_default(),
             |r| r.setup.original_cwd.clone(),
         );
         let orderfile = match &opts.orderfile {

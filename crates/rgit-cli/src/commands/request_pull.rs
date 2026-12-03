@@ -69,7 +69,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         Some((l, r)) => (if l.is_empty() { "HEAD" } else { l }, r),
         None => (end, end),
     };
-    let cwd = std::env::current_dir().ok();
+    let cwd = rgit_fs::path::current_dir().ok();
     let _ = crate::repo::setup(ctx, crate::repo::Mode::Required)?;
     if let Some(d) = cwd {
         let _ = std::env::set_current_dir(d);

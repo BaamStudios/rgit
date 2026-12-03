@@ -1836,7 +1836,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     // Mailbox names are relative to where the command started (setting up
     // the repository changes to the top of the work tree).
-    let start = std::env::current_dir().map_err(io_die)?;
+    let start = rgit_fs::path::current_dir().map_err(io_die)?;
     let repo = Repo::open(ctx, Mode::Required)?;
     let work_tree = repo.work_tree()?;
     let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);

@@ -216,7 +216,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .is_some_and(|p| p.split(':').any(|v| v == "version=1"));
     opts.agent = rgit_protocol::agent::agent().to_string();
     opts.session_id = Some(rgit_trace::trace2::session_id().to_string());
-    let abs_git_dir = std::env::current_dir().unwrap_or_else(|_| git_dir.clone());
+    let abs_git_dir = rgit_fs::path::current_dir().unwrap_or_else(|_| git_dir.clone());
     if let Some(seed) = &settings.cert_nonce_seed {
         let stamp = now();
         opts.push_cert_nonce = Some(nonce(seed, &abs_git_dir, stamp));
@@ -867,7 +867,7 @@ impl Backend for CliBackend {
             rgit_hook::Source::Configured { command, .. } => {
                 rgit_ident::editor::shell_command(command, &[])
             }
-            rgit_hook::Source::HookDir { path, .. } => Command::new(path),
+            rgit_hook::Source::HookDir { path, .. } => rgit_hook::file_command(path),
         };
         cmd.current_dir(self.hooks.run_dir());
         cmd.envs(self.ctx.child_env());

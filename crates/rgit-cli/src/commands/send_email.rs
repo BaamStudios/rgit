@@ -249,7 +249,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         print!("{}", msg::USAGE);
         return Ok(0);
     }
-    let cwd = std::env::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
+    let cwd = rgit_fs::path::current_dir().map_err(|e| Die::Fatal(e.to_string()))?;
     let setup = crate::repo::setup_gently(ctx)?;
     let _ = std::env::set_current_dir(&cwd);
     let cfg = match &setup {
