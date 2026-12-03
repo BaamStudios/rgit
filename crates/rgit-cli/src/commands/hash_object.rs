@@ -204,6 +204,9 @@ fn prefixed(prefix: &str, path: &str) -> String {
 }
 
 fn read_file(path: &str) -> Result<Vec<u8>, Die> {
+    if rgit_fs::path::is_null_device(path) {
+        return Ok(Vec::new());
+    }
     let meta = std::fs::metadata(path).map_err(|e| {
         Die::Fatal(msg::could_not_open_for_reading(
             path,
