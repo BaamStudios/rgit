@@ -2751,8 +2751,18 @@ impl<'c> Rebase<'c> {
         let ok = match command.status() {
             Ok(s) => s.success(),
             Err(e) => {
-                let reason = rgit_fs::messages::strerror(&e);
-                eprintln!("error: {}", msg::cannot_run(cmd, &reason));
+                if cfg!(windows) && plain {
+                    // Git for Windows says "spawn", with the C library's reason.
+                    let reason = if e.kind() == std::io::ErrorKind::NotFound {
+                        "No such file or directory".to_owned()
+                    } else {
+                        rgit_fs::messages::strerror(&e)
+                    };
+                    eprintln!("error: cannot spawn {cmd}: {reason}");
+                } else {
+                    let reason = rgit_fs::messages::strerror(&e);
+                    eprintln!("error: {}", msg::cannot_run(cmd, &reason));
+                }
                 false
             }
         };
