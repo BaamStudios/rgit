@@ -536,6 +536,62 @@ fn take_dashed_argv0(args: &mut [String]) {
     }
 }
 
+/// Git for Windows started outside an MSYS shell (`MSYSTEM` unset or empty)
+/// from `<root>/<mingw64>/bin` or `<root>/<mingw64>/libexec/git-core` sets
+/// `MSYSTEM` after the directory (`mingw64` gives `MINGW64`) and puts
+/// `$HOME/bin`, `<root>/<mingw64>/bin` and `<root>/usr/bin` in front of
+/// `PATH`, so that its helpers and the programs they need are found.
+#[cfg(windows)]
+fn adjust_msys_environment() {
+    use std::ffi::OsString;
+    if std::env::var_os("MSYSTEM").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut dir = exe.parent();
+    // `libexec/git-core` is two levels below the prefix, `bin` one.
+    if dir
+        .and_then(|d| d.file_name())
+        .is_some_and(|n| n == "git-core")
+    {
+        dir = dir.and_then(|d| d.parent()).and_then(|d| d.parent());
+    } else if dir.and_then(|d| d.file_name()).is_some_and(|n| n == "bin") {
+        dir = dir.and_then(|d| d.parent());
+    } else {
+        return;
+    }
+    let Some(prefix) = dir else {
+        return;
+    };
+    let Some(system) = prefix.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let system = system.to_ascii_lowercase();
+    if !matches!(
+        system.as_str(),
+        "mingw32" | "mingw64" | "clang32" | "clang64" | "clangarm64" | "ucrt64"
+    ) {
+        return;
+    }
+    // SAFETY: called first thing in `main`, before any thread starts.
+    unsafe { std::env::set_var("MSYSTEM", system.to_ascii_uppercase()) };
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        dirs.push(rgit_fs::path::join(std::path::Path::new(&home), "bin"));
+    }
+    dirs.push(rgit_fs::path::join(prefix, "bin"));
+    if let Some(root) = prefix.parent() {
+        dirs.push(rgit_fs::path::join(root, "usr/bin"));
+    }
+    let old: OsString = std::env::var_os("PATH").unwrap_or_default();
+    if let Ok(path) = std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&old))) {
+        // SAFETY: as above.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+}
+
 fn main() {
     let start = std::time::Instant::now();
     reset_sigpipe();
@@ -547,6 +603,8 @@ fn main() {
     let mut args: Vec<String> = std::env::args_os().map(argv::to_string).collect();
     #[cfg(windows)]
     take_dashed_argv0(&mut args);
+    #[cfg(windows)]
+    adjust_msys_environment();
     telemetry::init(&args);
     // The command runs on a thread with a stack of its own: scripts start
     // git under a small stack limit (t5551/t5559 clone under
