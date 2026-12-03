@@ -211,9 +211,13 @@ impl std::fmt::Display for RelativeUrlError {
 
 impl std::error::Error for RelativeUrlError {}
 
-/// Whether `url` is a local path (no `:` before the first `/`), as opposed
-/// to a URL or scp-like `host:path`.
+/// Whether `url` is a local path (no `:` before the first `/`; on Windows
+/// also a path with a drive, `C:/x`), as opposed to a URL or scp-like
+/// `host:path`.
 fn is_local_path(url: &[u8]) -> bool {
+    if rgit_fs::path::drive_prefix_len(url) == 2 {
+        return true;
+    }
     match url.find_byte(b':') {
         None => true,
         Some(colon) => url[..colon].contains(&b'/'),
@@ -239,7 +243,7 @@ pub fn resolve_relative_url(
     if remote.is_empty() {
         return Err(RelativeUrlError::EmptyRemote);
     }
-    let relative = is_local_path(remote) && !remote.starts_with(b"/");
+    let relative = is_local_path(remote) && !rgit_fs::path::is_absolute_bytes(remote);
     let mut remote: Vec<u8> = remote.strip_suffix(b"/").unwrap_or(remote).to_vec();
     if relative && !remote.starts_with(b"./") && !remote.starts_with(b"../") {
         remote.splice(0..0, *b"./");
