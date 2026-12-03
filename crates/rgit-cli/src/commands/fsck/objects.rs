@@ -27,7 +27,7 @@ fn loose_ids(dir: &Path, hash: rgit_hash::HashKind) -> Vec<(ObjectId, PathBuf)> 
     };
     let mut subdirs: Vec<(String, PathBuf)> = rd
         .filter_map(Result::ok)
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), rgit_fs::path::to_slash(e.path())))
         .filter(|(n, _)| n.len() == 2 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
         .collect();
     subdirs.sort();
@@ -37,7 +37,7 @@ fn loose_ids(dir: &Path, hash: rgit_hash::HashKind) -> Vec<(ObjectId, PathBuf)> 
         };
         let mut names: Vec<(String, PathBuf)> = rd
             .filter_map(Result::ok)
-            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), rgit_fs::path::to_slash(e.path())))
             .collect();
         names.sort();
         for (name, path) in names {
