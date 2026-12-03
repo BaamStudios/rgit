@@ -630,7 +630,7 @@ impl StrictSettings {
 /// Check the `.rev` files and the trailing checksums of the `.bitmap`
 /// files of the repository's packs and MIDX.
 fn verify_rev_and_bitmaps(repo: &Repo) -> i32 {
-    let pack_dir = rgit_odb::objects_dir(&repo.setup.common_dir).join("pack");
+    let pack_dir = rgit_fs::path::join(rgit_odb::objects_dir(&repo.setup.common_dir), "pack");
     let mut names: Vec<String> = std::fs::read_dir(&pack_dir)
         .into_iter()
         .flatten()
@@ -640,15 +640,15 @@ fn verify_rev_and_bitmaps(repo: &Repo) -> i32 {
     names.sort();
     let mut errors = 0;
     for name in &names {
-        let path = pack_dir.join(name);
+        let path = rgit_fs::path::join(&pack_dir, name);
         if let Some(stem) = name.strip_suffix(".rev")
             && stem.starts_with("pack-")
         {
-            let idx = pack_dir.join(format!("{stem}.idx"));
+            let idx = rgit_fs::path::join(&pack_dir, format!("{stem}.idx"));
             let Ok(index) = rgit_pack::PackIndex::open(&idx, repo.hash) else {
                 continue;
             };
-            let pack = pack_dir.join(format!("{stem}.pack"));
+            let pack = rgit_fs::path::join(&pack_dir, format!("{stem}.pack"));
             match rgit_pack::revindex::verify(&path, &index) {
                 Ok(problems) if problems.is_empty() => {}
                 Ok(problems) => {
