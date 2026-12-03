@@ -42,7 +42,8 @@ fn shell_command(cmd: &[u8], args: &[&[u8]]) -> Command {
         c.args(args.iter().map(|a| os(a)));
         c
     } else {
-        let mut c = Command::new(os(cmd));
+        // Windows: a script (`./echoscript`) is started through its shell.
+        let mut c = rgit_fs::spawn::command(os(cmd));
         c.args(args.iter().map(|a| os(a)));
         c
     }
