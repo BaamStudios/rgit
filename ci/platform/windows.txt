@@ -23,26 +23,7 @@
 -p rgit-cli --test diff_formats  #679 differs from Git for Windows
 -p rgit-cli --test external_command  #679 differs from Git for Windows
 -p rgit-cli --test fast_import  #679 differs from Git for Windows
--p rgit-cli --test rev_parse_revisions  #679 differs from Git for Windows
--p rgit-cli --test send_email  #679 differs from Git for Windows
--p rgit-cli --test sequencer  #679 differs from Git for Windows
--p rgit-cli --test server_options  #679 fails on the CI runner only
--p rgit-cli --test show_branch  #679 differs from Git for Windows
--p rgit-cli --test signing  #679 differs from Git for Windows
--p rgit-cli --test sparse_index  #679 differs from Git for Windows
--p rgit-cli --test split_index  #679 differs from Git for Windows
--p rgit-cli --test status_large  #679 differs from Git for Windows
--p rgit-cli --test subtree  #679 differs from Git for Windows
--p rgit-cli --test switch  #679 flaky on the CI runner (difftest against Git for Windows)
--p rgit-cli --test symbolic_ref_write  #679 differs from Git for Windows
--p rgit-cli --test trace  #679 differs from Git for Windows
--p rgit-cli --test trace2  #679 differs from Git for Windows
--p rgit-cli --test untracked_cache  #679 differs from Git for Windows
--p rgit-cli --test upload_pack  #679 differs from Git for Windows
--p rgit-cli --test upload_pack_v0  #679 differs from Git for Windows
--p rgit-cli --test var  #679 differs from Git for Windows
--p rgit-cli --test verify_pack  #679 differs from Git for Windows
--p rgit-cli --test verify_signatures  #679 differs from Git for Windows
+-p rgit-cli --test subtree  #679 git-subtree.sh of Git for Windows makes add --squash HEAD a one-parent commit
 
 # Paths: drive letters, backslashes, \\?\ prefixes, names NTFS cannot hold.
 
