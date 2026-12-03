@@ -336,3 +336,23 @@ mod tests {
         assert!(!real.as_os_str().as_encoded_bytes().starts_with(br"\\?\"));
     }
 }
+
+/// The name of the current user (`GetUserNameW`), as Git for Windows takes
+/// it for guessing an identity.
+#[cfg(windows)]
+#[must_use]
+pub fn current_user_name() -> Option<String> {
+    unsafe extern "system" {
+        fn GetUserNameW(buffer: *mut u16, size: *mut u32) -> i32;
+    }
+    let mut buf = [0u16; 257];
+    let mut len = buf.len() as u32;
+    // SAFETY: the buffer is valid for `len` UTF-16 units; on success `len`
+    // counts them including the terminating NUL.
+    let ok = unsafe { GetUserNameW(buf.as_mut_ptr(), &mut len) };
+    if ok == 0 || len == 0 {
+        return None;
+    }
+    let name = String::from_utf16_lossy(&buf[..(len as usize - 1)]);
+    (!name.is_empty()).then_some(name)
+}
