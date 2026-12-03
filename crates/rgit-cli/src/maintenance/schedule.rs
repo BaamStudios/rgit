@@ -129,16 +129,13 @@ fn available_natively(s: Scheduler) -> bool {
     match s {
         Scheduler::Launchctl => cfg!(target_os = "macos"),
         Scheduler::Schtasks => cfg!(windows),
-        Scheduler::Systemd => {
-            cfg!(target_os = "linux")
-                && Command::new("systemctl")
-                    .raw_args(["--user", "list-timers"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .is_ok_and(|s| s.success())
-        }
+        Scheduler::Systemd => rgit_fs::spawn::command("systemctl")
+            .raw_args(["--user", "list-timers"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success()),
         Scheduler::Crontab => {
             !cfg!(windows)
                 && std::env::var_os("PATH").is_some_and(|path| {
@@ -431,9 +428,12 @@ fn systemd_disable(programs: &Programs) {
 // launchctl
 
 fn launch_agents() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(|h| PathBuf::from(h).join("Library").join("LaunchAgents"))
+    std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| {
+        rgit_fs::path::join(
+            rgit_fs::path::join(rgit_fs::path::to_slash(PathBuf::from(h)), "Library"),
+            "LaunchAgents",
+        )
+    })
 }
 
 fn launch_label(f: Schedule) -> String {
@@ -507,7 +507,7 @@ fn launchctl_enable(
     std::fs::create_dir_all(&dir).map_err(|_| None)?;
     let domain = gui_domain();
     for f in Schedule::ALL {
-        let path = dir.join(format!("{}.plist", launch_label(f)));
+        let path = rgit_fs::path::join(&dir, format!("{}.plist", launch_label(f)));
         let shown = path.to_string_lossy().into_owned();
         let label = launch_label(f);
         // An identical, loaded definition needs no work. The minute is
@@ -533,7 +533,7 @@ fn launchctl_disable(programs: &Programs) {
     };
     let domain = gui_domain();
     for f in Schedule::ALL {
-        let path = dir.join(format!("{}.plist", launch_label(f)));
+        let path = rgit_fs::path::join(&dir, format!("{}.plist", launch_label(f)));
         let shown = path.to_string_lossy().into_owned();
         launchctl_ok(programs, &["bootout", &domain, &shown]);
         let _ = std::fs::remove_file(&path);
