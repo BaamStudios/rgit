@@ -57,12 +57,14 @@ fn git_ok(dir: &Path, args: &[&str], stdin: &[u8]) -> Vec<u8> {
 
 /// The paths of the test index: [`ALL_PATHS`] without the names Git for
 /// Windows refuses to put into an index (`core.protectNTFS`: wildcard
-/// characters, `:` and `\`).
+/// characters, `:`, `\`, tab and line feed).
 static PATHS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
     ALL_PATHS
         .iter()
         .copied()
-        .filter(|p| !cfg!(windows) || !p.contains(['*', '?', ':', '\\']))
+        .filter(|p| {
+            !cfg!(windows) || !p.contains(['*', '?', ':', '\\', '\t', '\n', '"', '<', '>', '|'])
+        })
         .collect()
 });
 
@@ -355,7 +357,18 @@ impl Repo {
             .filter(|p| !p.is_empty())
             .collect();
         let expected: BTreeSet<&[u8]> = PATHS.iter().map(|p| p.as_bytes()).collect();
-        assert_eq!(listed, expected, "test index does not hold PATHS");
+        let lossy = |s: &BTreeSet<&[u8]>| -> Vec<String> {
+            s.iter()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect()
+        };
+        assert_eq!(
+            listed,
+            expected,
+            "test index does not hold PATHS: only git {:?}, only PATHS {:?}",
+            lossy(&listed.difference(&expected).copied().collect()),
+            lossy(&expected.difference(&listed).copied().collect())
+        );
         Self { dir }
     }
 
