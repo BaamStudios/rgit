@@ -73,7 +73,9 @@ pub fn parse_remote(url: &str, local_exists: &dyn Fn(&str) -> bool) -> Result<Re
             };
         }
     }
-    if local_exists(url) {
+    // A drive letter (`C:/x`) starts a local path on Windows, whether or not
+    // it exists.
+    if local_exists(url) || rgit_fs::path::drive_prefix_len(url.as_bytes()) == 2 {
         return Ok(Remote::Local { path: url.into() });
     }
     match scp_colon(url.as_bytes()) {
@@ -264,7 +266,16 @@ mod tests {
     fn scp_forms() {
         assert_eq!(ssh("myhost:src"), s("myhost", None, "src"));
         assert_eq!(ssh("[myhost:123]:src"), s("myhost", Some("123"), "src"));
-        assert_eq!(ssh("c:temp"), s("c", None, "temp"));
+        // A single letter and a colon is a drive on Windows (Git for
+        // Windows), a host elsewhere.
+        if cfg!(windows) {
+            assert!(matches!(
+                parse_remote("c:temp", &|_| false).unwrap(),
+                Remote::Local { .. }
+            ));
+        } else {
+            assert_eq!(ssh("c:temp"), s("c", None, "temp"));
+        }
         assert_eq!(ssh("[::1]:rep"), s("::1", None, "rep"));
         assert_eq!(ssh("host:/~repo"), s("host", None, "~repo"));
         assert_eq!(ssh("[::1]:/~repo"), s("::1", None, "~repo"));
