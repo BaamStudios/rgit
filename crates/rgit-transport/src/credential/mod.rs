@@ -674,7 +674,7 @@ impl Credential {
     pub fn helper_command(helper: &[u8], op: &str) -> BString {
         let mut cmd: Vec<u8> = if let Some(snippet) = helper.strip_prefix(b"!") {
             snippet.to_vec()
-        } else if helper.first() == Some(&b'/') {
+        } else if rgit_fs::path::is_absolute_bytes(helper) {
             helper.to_vec()
         } else {
             let mut c = b"git credential-".to_vec();
