@@ -1723,7 +1723,10 @@ fn keep_alive_while_pack_objects_is_silent() {
     }
     let dir = fx.work_dir();
     let head = rev(&fx, "srv", "HEAD");
-    let hook = format!("uploadpack.packObjectsHook={}", dir.join("slow").display());
+    let hook = format!(
+        "uploadpack.packObjectsHook={}",
+        rgit_fs::path::to_slash(dir.join("slow")).display()
+    );
     let lines = fetch_request(&[format!("want {head}"), "done".into(), "no-progress".into()]);
     let serve = |keep_alive: &str| {
         let args = [
@@ -1827,7 +1830,8 @@ fn pack_objects_hook() {
         return;
     }
     let dir = fx.work_dir();
-    let hook = dir.join("hook");
+    // The hook runs through the shell: `/` between directories.
+    let hook = rgit_fs::path::to_slash(dir.join("hook"));
     let hook = hook.to_str().unwrap();
     let log = dir.join("hook.log");
     let head = rev(&fx, "srv", "HEAD");
