@@ -401,11 +401,11 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) 
         if ntfs && c.split(|&b| b == b'\\').any(ntfs_dot_git) {
             return false;
         }
-        // Where `\` separates directories, a name with one is never valid.
-        if cfg!(windows) && ntfs && c.contains(&b'\\') {
+        if cfg!(windows) && !windows_name_valid(c, ntfs) {
             return false;
         }
-        if cfg!(windows) && ntfs && !win32_name_valid(c) {
+        // Where `\` separates directories, a name with one is never valid.
+        if cfg!(windows) && ntfs && c.contains(&b'\\') {
             return false;
         }
         if hfs && hfs_equivalent(c, b".git") {
@@ -427,26 +427,34 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) 
     true
 }
 
-/// Whether Windows can hold `c` as a file name: no `<>:"|?*` or control
-/// characters, no trailing dot or space (Windows strips them), and no device
-/// name (`con`, `nul.txt`, `com1`, ...). The reference git applies this to
-/// every path on Windows while `core.protectNTFS` is on.
-fn win32_name_valid(c: &[u8]) -> bool {
-    if c.iter().any(|&b| b < 0x20 || b"<>:\"|?*".contains(&b)) {
+/// What Git for Windows refuses in a name besides `.git`: a `:` always; with
+/// `core.protectNTFS` also `* ? " < > |`, a trailing dot or space, and the
+/// DOS device names (`con`, `aux`, `nul`, `prn`, `com1`..`com9`,
+/// `lpt1`..`lpt9`, `conin$`, `conout$`, with any extension).
+fn windows_name_valid(c: &[u8], ntfs: bool) -> bool {
+    if c.contains(&b':') {
         return false;
     }
-    if c.last().is_some_and(|&b| b == b'.' || b == b' ') {
+    if !ntfs {
+        return true;
+    }
+    if c.iter().any(|&b| b < 0x20 || b"*?\"<>|".contains(&b))
+        || matches!(c.last(), Some(b'.' | b' '))
+    {
         return false;
     }
     let stem = c.split(|&b| b == b'.').next().unwrap_or(c);
+    let end = stem.iter().rposition(|&b| b != b' ').map_or(0, |i| i + 1);
+    let stem = &stem[..end];
     let lower = stem.to_ascii_lowercase();
-    let device = matches!(
+    let numbered = |prefix: &[u8]| {
+        lower.len() == 4 && lower.starts_with(prefix) && (b'1'..=b'9').contains(&lower[3])
+    };
+    !(matches!(
         lower.as_slice(),
-        b"aux" | b"con" | b"nul" | b"prn" | b"conin$" | b"conout$"
-    ) || (lower.len() == 4
-        && (lower.starts_with(b"com") || lower.starts_with(b"lpt"))
-        && (b'1'..=b'9').contains(&lower[3]));
-    !device
+        b"con" | b"aux" | b"nul" | b"prn" | b"conin$" | b"conout$"
+    ) || numbered(b"com")
+        || numbered(b"lpt"))
 }
 
 /// NTFS ignores trailing dots and spaces, and `:` starts a stream name.
