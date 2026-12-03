@@ -109,7 +109,11 @@ impl Pair {
             .unwrap();
         let out = child.wait_with_output().unwrap();
         let clean = |b: &[u8]| {
-            let text = String::from_utf8_lossy(b).replace(&root.display().to_string(), "ROOT");
+            let shown = root.display().to_string();
+            // (git prints a Windows path with `/`.)
+            let text = String::from_utf8_lossy(b)
+                .replace(&shown, "ROOT")
+                .replace(&shown.replace('\\', "/"), "ROOT");
             // Table names end in eight random hex digits.
             text.lines()
                 .map(|line| match line.strip_suffix(".ref") {
@@ -202,7 +206,12 @@ impl Pair {
             out.push_str(&self.inspect(root, dir, &["fsck", "--no-dangling"]));
             out
         };
-        let clean = |root: &Path| state(root).replace(&root.display().to_string(), "ROOT");
+        let clean = |root: &Path| {
+            let shown = root.display().to_string();
+            state(root)
+                .replace(&shown, "ROOT")
+                .replace(&shown.replace('\\', "/"), "ROOT")
+        };
         rgit_difftest::assert_same_text(label, &clean(&self.git), &clean(&self.rgit));
     }
 }
