@@ -38,6 +38,8 @@ mod lock;
 pub mod messages;
 pub mod path;
 mod perm;
+#[cfg(windows)]
+mod redirect;
 mod registry;
 mod remove;
 mod rename;
@@ -50,6 +52,8 @@ pub use lock::{
     LOCK_SUFFIX, LockError, LockFile, LockHolder, LockOptions, PID_LOCK_SUFFIX, Timeout,
 };
 pub use perm::{SharedRepository, SharedRepositoryError};
+#[cfg(windows)]
+pub use redirect::redirect_std_handles;
 pub use registry::{DirGuard, remove_dir_on_signal, remove_registered_files};
 pub use remove::remove_file;
 pub use rename::rename;
