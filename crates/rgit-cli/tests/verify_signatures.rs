@@ -562,7 +562,9 @@ impl Drop for Agent {
 /// is used.
 fn gnupg_home(fx: &Fixture) -> (std::path::PathBuf, bool) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let inside = fx.home_dir().join("gnupg");
+    // The gpg of Git for Windows is an MSYS program: it converts a path
+    // given with `/` only.
+    let inside = rgit_fs::path::to_slash(fx.home_dir().join("gnupg"));
     if inside.as_os_str().len() <= 70 || !cfg!(unix) {
         return (inside, false);
     }
