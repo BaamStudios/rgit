@@ -507,6 +507,9 @@ fn walk_args(o: &Options) -> Vec<String> {
     }
     args.extend(o.rev_options.iter().cloned());
     args.extend(range(o));
+    // The paths are handled apart; a file named like a revision (`head` on a
+    // case-insensitive file system) must not make `HEAD` ambiguous.
+    args.push("--".to_string());
     args
 }
 
