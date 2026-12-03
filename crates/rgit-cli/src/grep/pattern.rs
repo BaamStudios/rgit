@@ -90,6 +90,9 @@ pub struct Atom {
     /// The pattern may select the empty "line" after the final newline
     /// of a file (POSIX syntaxes without `-w`).
     pub eof_line: bool,
+    /// The pattern has both `^` and `$` (see
+    /// [`Matcher::selects_empty_tail`]).
+    anchored: bool,
 }
 
 /// The PCRE start-of-pattern options git's patterns may begin with; they
@@ -312,7 +315,9 @@ impl Atom {
                 text = text.replace(class, unicode);
             }
         }
-        let eof_line = !perl && !word;
+        // Git for Windows has no phantom line after the final newline.
+        let eof_line = !perl && !word && !cfg!(windows);
+        let anchored = text.contains('^') && text.contains('$');
         if backrefs {
             // POSIX back-references: leftmost-longest on the backtracking
             // engine.
@@ -322,6 +327,7 @@ impl Atom {
                 engine: Engine::Backtrack(re),
                 word,
                 eof_line,
+                anchored,
             });
         }
         let build = |multi: bool, unicode: bool| {
@@ -368,6 +374,7 @@ impl Atom {
                     engine: Engine::Backtrack(re),
                     word,
                     eof_line,
+                    anchored,
                 });
             }
             Err(e) => return Err(rgit_revwalk::walk::grep::reason(&e.to_string()).to_string()),
@@ -400,6 +407,7 @@ impl Atom {
             },
             word,
             eof_line,
+            anchored,
         })
     }
 
@@ -651,6 +659,13 @@ impl Matcher {
     /// `--and`/`--not`, no `-v`) one that matches an empty line then
     /// finds the empty "line" after the final newline, which is reported
     /// as one more line.
+    /// Whether an empty last line of a file can be selected. Git for
+    /// Windows (its own regex library) selects it only for a pattern
+    /// anchored at both ends (`^$`), not for `$`, `^` or `z*`.
+    pub fn selects_empty_tail(&self) -> bool {
+        !cfg!(windows) || self.atoms.iter().any(|a| a.anchored)
+    }
+
     pub fn selects_eof_line(&self) -> bool {
         self.eof_line
     }

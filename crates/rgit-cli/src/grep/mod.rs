@@ -214,7 +214,8 @@ impl Printer {
             if !hits.is_empty() {
                 m.term_hits(l, &mut hits);
             }
-            if count < max && m.matches(l) != m.invert {
+            let empty_tail = i + 1 == lines.len() && l.is_empty() && !m.selects_empty_tail();
+            if count < max && !empty_tail && m.matches(l) != m.invert {
                 selected[i] = true;
                 count += 1;
             }
