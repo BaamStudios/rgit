@@ -334,10 +334,43 @@ struct CliBackend {
 /// Runs `f` with this process's standard error (and so that of the
 /// children and hooks it starts) relayed to `sink` when the sink is a
 /// sideband.
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn relay_stderr<T>(sink: &dyn Sink, f: impl FnOnce() -> T) -> T {
+    use std::os::windows::io::AsRawHandle;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    if !sink.is_sideband() {
+        return f();
+    }
+    let _ = std::io::stderr().flush();
+    let Ok((mut reader, writer)) = std::io::pipe() else {
+        return f();
+    };
+    // SAFETY: plain Win32 calls; the saved handle is put back below and the
+    // writer lives until then. Children inherit (a duplicate of) the
+    // standard error handle at the time they start.
+    let saved = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if unsafe { SetStdHandle(STD_ERROR_HANDLE, writer.as_raw_handle().cast()) } == 0 {
+        return f();
+    }
+    std::thread::scope(|scope| {
+        let relay = scope.spawn(move || copy_to_sink(&mut reader, sink));
+        let result = f();
+        let _ = std::io::stderr().flush();
+        // SAFETY: restores the handle saved above.
+        unsafe { SetStdHandle(STD_ERROR_HANDLE, saved) };
+        drop(writer);
+        let _ = relay.join();
+        result
+    })
+}
+
+/// Without sideband and without Unix or Windows there is nothing to relay.
+#[cfg(not(any(unix, windows)))]
 fn relay_stderr<T>(_sink: &dyn Sink, f: impl FnOnce() -> T) -> T {
-    // Redirecting the standard error of this process and its children
-    // needs handle duplication that is not written yet (#682).
     f()
 }
 
