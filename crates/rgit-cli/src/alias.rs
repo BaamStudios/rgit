@@ -299,7 +299,9 @@ pub fn run_shell(
         v.extend(args.iter().map(Into::into));
         (c, v)
     } else {
-        let mut c = rgit_fs::spawn::command(cmd);
+        // A relative path is the program's in the directory it runs in.
+        let dir = early.setup.as_ref().map(|setup| setup.cwd.as_path());
+        let mut c = rgit_fs::spawn::command_in(cmd, dir);
         c.args(args);
         let resolved = crate::cmdlist::path_dirs()
             .into_iter()
