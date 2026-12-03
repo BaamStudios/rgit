@@ -539,6 +539,24 @@ fn ssh_real_keys() {
     );
 }
 
+/// `dir` as the gpg of Git for Windows (an MSYS program) takes it in
+/// `GNUPGHOME`: `/c/dir`, not `C:\dir` (read as relative). Unchanged
+/// elsewhere.
+fn gpg_path(dir: &Path) -> std::path::PathBuf {
+    if !cfg!(windows) {
+        return dir.to_path_buf();
+    }
+    let slashed = rgit_fs::path::to_slash(dir.to_path_buf())
+        .display()
+        .to_string();
+    match slashed.split_once(':') {
+        Some((drive, rest)) if drive.len() == 1 => {
+            std::path::PathBuf::from(format!("/{}{rest}", drive.to_lowercase()))
+        }
+        _ => std::path::PathBuf::from(slashed),
+    }
+}
+
 /// Kills the gpg-agent of a throwaway `GNUPGHOME` when dropped, and removes
 /// the directory when it is not part of a fixture.
 struct Agent(std::path::PathBuf, bool);
@@ -547,7 +565,7 @@ impl Drop for Agent {
     fn drop(&mut self) {
         let _ = Command::new("gpgconf")
             .args(["--kill", "all"])
-            .env("GNUPGHOME", &self.0)
+            .env("GNUPGHOME", gpg_path(&self.0))
             .output();
         if self.1 {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -562,9 +580,7 @@ impl Drop for Agent {
 /// is used.
 fn gnupg_home(fx: &Fixture) -> (std::path::PathBuf, bool) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    // The gpg of Git for Windows is an MSYS program: it converts a path
-    // given with `/` only.
-    let inside = rgit_fs::path::to_slash(fx.home_dir().join("gnupg"));
+    let inside = fx.home_dir().join("gnupg");
     if inside.as_os_str().len() <= 70 || !cfg!(unix) {
         return (inside, false);
     }
@@ -593,7 +609,8 @@ fn openpgp_real_keys() {
         let _ = std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700));
     }
     let _agent = Agent(home.clone(), outside);
-    let env = [("GNUPGHOME", home.as_path())];
+    let gpg_home = gpg_path(&home);
+    let env = [("GNUPGHOME", gpg_home.as_path())];
     let args = [
         "--batch",
         "--pinentry-mode",
@@ -611,7 +628,7 @@ fn openpgp_real_keys() {
     let prep = || {
         Fixture::new()
             .rgit(env!("CARGO_BIN_EXE_rgit"))
-            .env("GNUPGHOME", &home)
+            .env("GNUPGHOME", gpg_path(&home))
             .git(["init", "-q", "-b", "main"])
             .git(["commit", "-q", "--allow-empty", "-S", "-m", "signed"])
             .tick()
@@ -643,7 +660,7 @@ fn openpgp_real_keys() {
         let out = Command::new(rgit)
             .args(args)
             .current_dir(fx.work_dir())
-            .env("GNUPGHOME", &home)
+            .env("GNUPGHOME", gpg_path(&home))
             .env("HOME", fx.home_dir())
             .env("XDG_CONFIG_HOME", fx.home_dir())
             .env("GIT_CONFIG_NOSYSTEM", "1")

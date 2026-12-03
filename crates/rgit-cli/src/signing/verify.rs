@@ -218,7 +218,7 @@ pub(crate) fn check(settings: &Settings, payload: &[u8], signature: &[u8]) -> Ch
             };
         }
     };
-    let path = sig_file.path().display().to_string();
+    let path = super::temp_arg(sig_file.path());
     let mut args = Vec::new();
     if format == Format::OpenPgp {
         args.push("--keyid-format=long");
@@ -328,7 +328,7 @@ fn check_ssh(settings: &Settings, program: &str, payload: &[u8], signature: &[u8
             };
         }
     };
-    let sig_path = sig_file.path().display().to_string();
+    let sig_path = super::temp_arg(sig_file.path());
     let time = payload_time(payload).map(|t| format!("-Overify-time={}", local_stamp(t)));
     let mut args = vec!["-Y", "find-principals", "-f", &allowed, "-s", &sig_path];
     args.extend(time.as_deref());
