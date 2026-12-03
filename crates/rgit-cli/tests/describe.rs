@@ -115,7 +115,7 @@ fn describe_every_commit() {
             let mut argv = vec!["describe"];
             argv.extend_from_slice(opts);
             argv.push(c);
-            fx.compare(&argv).checks(Check::OUTPUT).run();
+            fx.compare(&argv).read_only().checks(Check::OUTPUT).run();
         }
     }
 }
@@ -157,7 +157,7 @@ fn describe_messages_and_forms() {
     for args in cases {
         let mut argv = vec!["describe"];
         argv.extend_from_slice(args);
-        fx.compare(&argv).checks(Check::OUTPUT).run();
+        fx.compare(&argv).read_only().checks(Check::OUTPUT).run();
     }
 }
 
@@ -192,7 +192,7 @@ fn name_rev_forms() {
             let mut argv = vec!["name-rev"];
             argv.extend_from_slice(opts);
             argv.push(c);
-            fx.compare(&argv).checks(Check::OUTPUT).run();
+            fx.compare(&argv).read_only().checks(Check::OUTPUT).run();
         }
         let mut argv = vec!["name-rev", "--annotate-stdin"];
         argv.extend_from_slice(opts);
@@ -227,7 +227,7 @@ fn name_rev_forms() {
     for args in cases {
         let mut argv = vec!["name-rev"];
         argv.extend_from_slice(args);
-        fx.compare(&argv).checks(Check::OUTPUT).run();
+        fx.compare(&argv).read_only().checks(Check::OUTPUT).run();
     }
 }
 
@@ -265,7 +265,7 @@ fn describe_blobs() {
     for args in cases {
         let mut argv = vec!["describe"];
         argv.extend_from_slice(args);
-        fx.compare(&argv).checks(Check::OUTPUT).run();
+        fx.compare(&argv).read_only().checks(Check::OUTPUT).run();
     }
     fx = fx.write("x", "unreachable\n");
     let other = String::from_utf8(fx.git_stdout(["hash-object", "-w", "x"])).unwrap();
@@ -337,7 +337,7 @@ fn describe_random_history() {
             let mut argv = vec!["describe"];
             argv.extend_from_slice(opts);
             argv.push(c);
-            fx.compare(&argv).checks(Check::OUTPUT).run();
+            fx.compare(&argv).read_only().checks(Check::OUTPUT).run();
         }
     }
 }
