@@ -208,7 +208,15 @@ fn list_cmds(ctx: &Context, groups: &str) -> Result<(), Die> {
     for g in groups.split(',').filter(|g| !g.is_empty()) {
         match g {
             "builtins" => names.extend(builtins().map(str::to_string)),
-            "main" => names.extend(cmdlist::main_commands(ctx)),
+            "main" => {
+                // `subtree` is contrib in git: listed only when installed.
+                let installed = cmdlist::programs_in(&ctx.exec_path);
+                names.extend(
+                    cmdlist::main_commands(ctx)
+                        .into_iter()
+                        .filter(|n| n != "subtree" || installed.contains(n)),
+                );
+            }
             "others" => {
                 let main = cmdlist::main_commands(ctx);
                 names.extend(cmdlist::other_commands(ctx, &main));
