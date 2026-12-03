@@ -31,7 +31,7 @@ fn worktrees(repo: &Repo) -> Vec<Wt> {
     let mut out = vec![Wt {
         git_dir: setup.git_dir.clone(),
         prefix: String::new(),
-        index_name: setup.git_dir.join("index").display().to_string(),
+        index_name: rgit_fs::path::join(&setup.git_dir, "index").display().to_string(),
         current: true,
     }];
     let cur = crate::worktrees::real(&setup.git_dir);
@@ -39,7 +39,7 @@ fn worktrees(repo: &Repo) -> Vec<Wt> {
         out.push(Wt {
             git_dir: common.clone(),
             prefix: "main-worktree/".into(),
-            index_name: common.join("index").display().to_string(),
+            index_name: rgit_fs::path::join(common, "index").display().to_string(),
             current: false,
         });
     }
@@ -49,7 +49,7 @@ fn worktrees(repo: &Repo) -> Vec<Wt> {
             continue;
         }
         out.push(Wt {
-            index_name: dir.join("index").display().to_string(),
+            index_name: rgit_fs::path::join(&dir, "index").display().to_string(),
             git_dir: dir,
             prefix: format!("worktrees/{id}/"),
             current: false,
