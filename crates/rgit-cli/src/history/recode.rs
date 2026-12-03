@@ -20,12 +20,21 @@ pub fn output_encoding(config: &ConfigSet) -> Vec<u8> {
     b"UTF-8".to_vec()
 }
 
+/// The output encoding named `output`. Git for Windows takes `none` for
+/// the locale's charset (windows-1252 for the "C" locale).
+fn target(output: &[u8]) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) && output.eq_ignore_ascii_case(b"none") {
+        return "windows-1252".into();
+    }
+    String::from_utf8_lossy(output)
+}
+
 /// The raw commit `raw` (stored in `encoding`, UTF-8 when `None`)
 /// converted to `output`, or `None` when it stays as it is (the same
 /// encoding, or text that cannot be converted).
 pub fn reencode(raw: &[u8], encoding: Option<&[u8]>, output: &[u8]) -> Option<Vec<u8>> {
     let from = String::from_utf8_lossy(encoding.unwrap_or(b"UTF-8"));
-    let to = String::from_utf8_lossy(output);
+    let to = target(output);
     if rgit_convert::encoding::same_encoding(&from, &to) {
         return None;
     }
@@ -55,7 +64,7 @@ pub fn for_grep<'d>(raw: &'d [u8], output: &[u8]) -> std::borrow::Cow<'d, [u8]> 
 /// UTF-8 (observed from git 2.56; built-in formats show it as stored).
 pub fn reencode_for_format(raw: &[u8], encoding: Option<&[u8]>, output: &[u8]) -> Option<Vec<u8>> {
     let from = String::from_utf8_lossy(encoding.unwrap_or(b"UTF-8"));
-    let to = String::from_utf8_lossy(output);
+    let to = target(output);
     if rgit_convert::encoding::same_encoding(&from, &to) {
         return None;
     }
