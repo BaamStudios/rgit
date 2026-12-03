@@ -349,7 +349,8 @@ pub fn run_shell(
         }
     };
     if let Some(code) = status.code() {
-        return Ok(code);
+        // git's wait on Windows keeps the low eight bits of the exit code.
+        return Ok(if cfg!(windows) { code & 0xff } else { code });
     }
     #[cfg(unix)]
     {
