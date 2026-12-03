@@ -285,10 +285,10 @@ pub fn run_shell(
         } else {
             format!("{cmd} \"$@\"")
         };
-        let mut c = Command::new(if cfg!(windows) { "sh" } else { "/bin/sh" });
+        let mut c = Command::new(rgit_fs::spawn::shell_path());
         c.arg("-c").arg(&script).arg(cmd).args(args);
         let mut v: Vec<OsString> = vec![
-            if cfg!(windows) { "sh" } else { "/bin/sh" }.into(),
+            rgit_fs::spawn::shell_path().to_owned(),
             "-c".into(),
             script.into(),
             cmd.into(),
@@ -296,7 +296,7 @@ pub fn run_shell(
         v.extend(args.iter().map(Into::into));
         (c, v)
     } else {
-        let mut c = Command::new(cmd);
+        let mut c = rgit_fs::spawn::command(cmd);
         c.args(args);
         let resolved = crate::cmdlist::path_dirs()
             .into_iter()

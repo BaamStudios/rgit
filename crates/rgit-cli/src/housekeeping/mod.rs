@@ -26,7 +26,7 @@ pub fn recent_objects_hook(
     for entry in config.get_all("gc.recentobjectshook") {
         let Ok(cmd) = entry.string() else { continue };
         let cmd = cmd.to_string();
-        let result = std::process::Command::new("sh")
+        let result = std::process::Command::new(rgit_fs::spawn::shell_path())
             .raw_arg("-c")
             .raw_arg(&cmd)
             .stdin(std::process::Stdio::null())

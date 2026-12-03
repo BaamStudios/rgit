@@ -39,6 +39,7 @@ pub mod messages;
 pub mod path;
 mod perm;
 mod registry;
+pub mod spawn;
 mod tempfile;
 mod touch;
 

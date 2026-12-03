@@ -133,12 +133,11 @@ fn needs_shell(cmd: &str) -> bool {
 /// A command for `program` (shell syntax allowed) with `args` appended.
 pub fn shell_command(program: &str, args: &[&std::ffi::OsStr]) -> Command {
     if needs_shell(program) {
-        let mut c = Command::new(SHELL_PATH);
-        c.arg("-c").arg(format!("{program} \"$@\"")).arg(program);
+        let mut c = rgit_fs::spawn::shell_command(format!("{program} \"$@\""), program);
         c.args(args);
         c
     } else {
-        let mut c = Command::new(program);
+        let mut c = rgit_fs::spawn::command(program);
         c.args(args);
         c
     }

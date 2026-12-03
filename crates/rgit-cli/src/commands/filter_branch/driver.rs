@@ -130,7 +130,7 @@ fn driver(filters: &Filters, tempdir: &Path, workdir: &Path, empty_tree: &str) -
     s.extend_from_slice(b"\nrgit_fb_work=");
     s.extend_from_slice(&sq(&path_bytes(workdir)));
     s.extend_from_slice(b"\nrgit_fb_sh=");
-    s.extend_from_slice(&sq(rgit_ident::editor::SHELL_PATH.as_bytes()));
+    s.extend_from_slice(&sq(rgit_fs::spawn::shell_path().as_encoded_bytes()));
     s.push(b'\n');
     s.extend(var("setup", &filters.setup));
     s.extend(var("env", &filters.env));
@@ -236,7 +236,7 @@ impl Shell {
         let (req_r, req_w) = std::io::pipe().map_err(|e| Die::Fatal(e.to_string()))?;
         let (rep_r, rep_w) = std::io::pipe().map_err(|e| Die::Fatal(e.to_string()))?;
         let _ = std::io::stdout().flush();
-        let mut cmd = Command::new(rgit_ident::editor::SHELL_PATH);
+        let mut cmd = Command::new(rgit_fs::spawn::shell_path());
         cmd.arg(&script)
             .current_dir(workdir)
             .envs(env.iter().map(|(k, v)| (k, v)))

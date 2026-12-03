@@ -2743,7 +2743,7 @@ impl<'c> Rebase<'c> {
         let mut command = if plain {
             std::process::Command::new(cmd)
         } else {
-            let mut c = std::process::Command::new(rgit_ident::editor::SHELL_PATH);
+            let mut c = std::process::Command::new(rgit_fs::spawn::shell_path());
             c.raw_arg("-c").raw_arg(cmd);
             c
         };

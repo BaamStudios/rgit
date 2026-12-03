@@ -163,7 +163,7 @@ pub(crate) fn send<R: Read, W: Write>(
     let mut command = match &s.settings.pack_objects_hook {
         Some(hook) => {
             // `sh -c '<hook> "$@"' <hook> git pack-objects ...`
-            let mut c = Command::new(if cfg!(windows) { "sh" } else { "/bin/sh" });
+            let mut c = Command::new(rgit_fs::spawn::shell_path());
             c.arg("-c")
                 .arg(format!("{hook} \"$@\""))
                 .arg(hook)

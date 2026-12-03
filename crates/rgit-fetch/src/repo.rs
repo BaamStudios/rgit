@@ -245,7 +245,7 @@ pub fn alternate_tips(config: &ConfigSet, hash: HashKind, objects: &Path) -> Vec
     for repo in alternate_repositories(objects) {
         match &command {
             Some(cmd) => {
-                let output = std::process::Command::new("sh")
+                let output = std::process::Command::new(rgit_fs::spawn::shell_path())
                     .arg("-c")
                     .arg(format!("{cmd} \"$@\""))
                     .arg(cmd)

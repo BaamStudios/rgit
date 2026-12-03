@@ -350,7 +350,7 @@ pub(crate) fn signing_key(
     let Some(command) = &settings.default_key_command else {
         return Err(SignError::Die(Die::Fatal(msg::SSH_KEY_NEEDED.to_owned())));
     };
-    let out = Command::new("sh")
+    let out = Command::new(rgit_fs::spawn::shell_path())
         .arg("-c")
         .arg(command)
         .stdin(Stdio::null())

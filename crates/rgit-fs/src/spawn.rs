@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: MIT
+//! Starting programs the way the reference git does on each platform.
+//!
+//! On Unix this is `std::process::Command` and `/bin/sh`, unchanged. On
+//! Windows (CreateProcess runs executables only) it follows Git for
+//! Windows:
+//!
+//! * [`shell_path`] is the `sh.exe` of the MSYS installation: next to the
+//!   running program, in `..\usr\bin` or `..\..\usr\bin` of it, then on
+//!   `PATH`, then `C:\Program Files\Git\usr\bin`.
+//! * [`command`] resolves a program name through `PATH` (adding `.exe`),
+//!   and for a file that is not an executable reads the first line: with
+//!   `#!interpreter [arg]` it runs the interpreter (`/bin/sh`,
+//!   `/usr/bin/perl` and `/usr/bin/env name` are looked up by their last
+//!   component, `sh` being [`shell_path`]); a file without `#!` is run by
+//!   `sh`, like the `ENOEXEC` fallback of `execvp`.
+//!
+//! The rules for shell syntax in command strings (`sh -c '<cmd> "$@"'`) stay
+//! with the callers; they only have to start [`shell_path`] to be portable.
+
+use std::ffi::OsStr;
+use std::process::Command;
+
+/// The shell to start for `sh -c` command strings, as a program for
+/// [`Command::new`].
+#[cfg(not(windows))]
+pub fn shell_path() -> &'static OsStr {
+    OsStr::new("/bin/sh")
+}
+
+/// The shell to start for `sh -c` command strings, as a program for
+/// [`Command::new`].
+#[cfg(windows)]
+pub fn shell_path() -> &'static OsStr {
+    imp::shell_path()
+}
+
+/// A command for `program`: [`Command::new`] on Unix; on Windows the
+/// program is resolved (see the module documentation) so that scripts work.
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    command_in(program, None)
+}
+
+/// Like [`command`] for a program that will run with `dir` as its current
+/// directory: a relative path with a separator is looked up there (Windows).
+pub fn command_in(program: impl AsRef<OsStr>, dir: Option<&std::path::Path>) -> Command {
+    #[cfg(windows)]
+    {
+        imp::command(program.as_ref(), dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Command::new(program)
+    }
+}
+
+/// A command that runs `sh -c script` with the given `$0`; add the
+/// positional parameters with [`Command::arg`].
+pub fn shell_command(script: impl AsRef<OsStr>, arg0: impl AsRef<OsStr>) -> Command {
+    let mut c = Command::new(shell_path());
+    c.arg("-c").arg(script).arg(arg0);
+    c
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::ffi::{OsStr, OsString};
+    use std::fs::File;
+    use std::io::Read;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::OnceLock;
+
+    pub fn shell_path() -> &'static OsStr {
+        static SH: OnceLock<OsString> = OnceLock::new();
+        SH.get_or_init(|| find_shell().into_os_string())
+    }
+
+    fn find_shell() -> PathBuf {
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            for rel in ["sh.exe", "../usr/bin/sh.exe", "../../usr/bin/sh.exe"] {
+                let p = dir.join(rel);
+                if p.is_file() {
+                    return p;
+                }
+            }
+        }
+        if let Some(p) = search_path("sh") {
+            return p;
+        }
+        let p = PathBuf::from(r"C:\Program Files\Git\usr\bin\sh.exe");
+        if p.is_file() { p } else { PathBuf::from("sh") }
+    }
+
+    fn is_executable_name(p: &Path) -> bool {
+        p.extension().is_some_and(|e| {
+            ["exe", "com", "bat", "cmd"]
+                .iter()
+                .any(|x| e.eq_ignore_ascii_case(x))
+        })
+    }
+
+    /// `name` in the `PATH` directories: `name.exe` first, then a file
+    /// with exactly that name.
+    fn search_path(name: &str) -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path) {
+            let exe = dir.join(format!("{name}.exe"));
+            if exe.is_file() {
+                return Some(exe);
+            }
+            let plain = dir.join(name);
+            if plain.is_file() {
+                return Some(plain);
+            }
+        }
+        None
+    }
+
+    /// Where `program` is, if it is a file: a path as written, or a search.
+    fn locate(program: &OsStr, dir: Option<&Path>) -> Option<PathBuf> {
+        let text = program.to_string_lossy();
+        if text.contains(['/', '\\']) {
+            let base = PathBuf::from(program);
+            let p = match dir {
+                Some(d) if base.is_relative() => d.join(&base),
+                _ => base,
+            };
+            if p.is_file() {
+                return Some(p);
+            }
+            let mut with_exe = p.into_os_string();
+            with_exe.push(".exe");
+            let p = PathBuf::from(with_exe);
+            return p.is_file().then_some(p);
+        }
+        search_path(&text)
+    }
+
+    pub fn command(program: &OsStr, dir: Option<&Path>) -> Command {
+        let Some(found) = locate(program, dir) else {
+            return Command::new(program);
+        };
+        if is_executable_name(&found) {
+            return Command::new(found);
+        }
+        let mut buf = [0u8; 512];
+        let n = File::open(&found)
+            .and_then(|mut f| f.read(&mut buf))
+            .unwrap_or(0);
+        let head = &buf[..n];
+        if head.starts_with(b"MZ") {
+            return Command::new(found);
+        }
+        let script = found.to_string_lossy().replace('\\', "/");
+        let Some((interpreter, arg)) = shebang(head) else {
+            let mut c = Command::new(shell_path());
+            c.arg(script);
+            return c;
+        };
+        let (prog, arg) = if interpreter.rsplit('/').next() == Some("env") {
+            match arg {
+                Some(a) => (a, None),
+                None => (interpreter, None),
+            }
+        } else {
+            (interpreter, arg)
+        };
+        let mut c = Command::new(resolve_interpreter(&prog));
+        if let Some(a) = arg {
+            c.arg(a);
+        }
+        c.arg(script);
+        c
+    }
+
+    /// `(interpreter, optional single argument)` of a `#!` line.
+    fn shebang(head: &[u8]) -> Option<(String, Option<String>)> {
+        let rest = head.strip_prefix(b"#!")?;
+        let line = rest.split(|&b| b == b'\n').next()?;
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim();
+        let mut it = line.splitn(2, [' ', '\t']);
+        let interpreter = it.next()?.to_string();
+        if interpreter.is_empty() {
+            return None;
+        }
+        let arg = it
+            .next()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Some((interpreter, arg))
+    }
+
+    /// `/bin/sh`, `/usr/bin/perl`: the last component, looked up like the
+    /// MSYS installation would find it.
+    fn resolve_interpreter(interpreter: &str) -> PathBuf {
+        let base = interpreter
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(interpreter);
+        let base = base.strip_suffix(".exe").unwrap_or(base);
+        if base == "sh" {
+            return PathBuf::from(shell_path());
+        }
+        if let Some(p) = search_path(base) {
+            return p;
+        }
+        if let Some(dir) = Path::new(shell_path()).parent() {
+            let p = dir.join(format!("{base}.exe"));
+            if p.is_file() {
+                return p;
+            }
+        }
+        PathBuf::from(interpreter)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn shebang_lines() {
+            assert_eq!(shebang(b"#!/bin/sh\necho"), Some(("/bin/sh".into(), None)));
+            assert_eq!(
+                shebang(b"#! /usr/bin/perl -w\r\n"),
+                Some(("/usr/bin/perl".into(), Some("-w".into())))
+            );
+            assert_eq!(shebang(b"echo"), None);
+        }
+    }
+}

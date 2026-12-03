@@ -897,6 +897,7 @@ dependencies = [
 name = "rgit-mailnet"
 version = "0.1.0"
 dependencies = [
+ "rgit-fs",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
@@ -1086,6 +1087,7 @@ dependencies = [
  "rgit-bstr",
  "rgit-config",
  "rgit-difftest",
+ "rgit-fs",
  "rgit-hash",
  "rgit-messages",
  "rgit-object",
@@ -1156,6 +1158,7 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "rgit-config",
+ "rgit-fs",
 ]
 
 [[package]]
@@ -1167,6 +1170,7 @@ dependencies = [
  "rgit-bstr",
  "rgit-config",
  "rgit-difftest",
+ "rgit-fs",
  "rgit-protocol",
  "rgit-trace",
  "rustix",
