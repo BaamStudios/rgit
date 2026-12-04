@@ -1533,6 +1533,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return Err(fatal(msg::UNRESOLVED));
     }
 
+    // git writes the index (refreshed, racy entries smudged) and the trees
+    // before it looks for changes and asks for the message, and before it
+    // rejects `-m` with `--fixup=amend:`/`reword:`; a --fixup or --squash
+    // target that does not exist fails only after that.
+    if !deferred && !args.all && !args.only {
+        write_index(&repo, &mut index, index_mtime)?;
+    }
     // An amend! message comes from the target commit (checked once the
     // index is prepared, as in git).
     if has_m {
@@ -1545,12 +1552,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             _ => {}
         }
-    }
-    // git writes the index (refreshed) and the trees before it looks
-    // for changes and asks for the message; a --fixup or --squash target that
-    // does not exist fails only after that.
-    if !deferred && !args.all && !args.only {
-        write_index(&repo, &mut index, index_mtime)?;
     }
     let fixup_target = fixup_lookup?;
     let squash_target = squash_lookup?;
