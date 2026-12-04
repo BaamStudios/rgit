@@ -214,7 +214,10 @@ fn conflicts() {
             "git rebase -r other; git checkout --theirs G.t; git add G.t; git rebase --continue",
             "git rebase -r other; git rebase --skip",
             "git rebase -r other; git rebase --abort",
-            "echo x >G.t; git rebase -r --onto other A",
+            // Not the size of `G\n`: with equal sizes the entry is racily clean when
+            // the edit falls into the second of the fixture (git smudges it), and
+            // the two sides run one after the other, possibly in different seconds.
+            "echo xyz >G.t; git rebase -r --onto other A",
             "printf 'merge -C H other\\n' >.git/new-todo && git rebase -i -r G",
         ],
     );
