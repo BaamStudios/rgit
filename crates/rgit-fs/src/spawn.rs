@@ -222,10 +222,30 @@ mod imp {
         ] {
             let p = dir.join(rel);
             if p.is_file() {
-                return Some(p);
+                return Some(lexical_normalize(&p));
             }
         }
         None
+    }
+
+    /// Resolves `.` and `..` components without touching the file system, so
+    /// `C:/Program Files/Git/ucrt64/bin/../../usr/bin/sh.exe` reads
+    /// `C:/Program Files/Git/usr/bin/sh.exe` like in Git for Windows.
+    fn lexical_normalize(p: &Path) -> PathBuf {
+        use std::path::Component;
+        let mut out = PathBuf::new();
+        for c in p.components() {
+            match c {
+                Component::CurDir => {}
+                Component::ParentDir
+                    if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+                {
+                    out.pop();
+                }
+                c => out.push(c.as_os_str()),
+            }
+        }
+        out
     }
 
     fn find_shell() -> PathBuf {
