@@ -24,13 +24,17 @@ that hang or take too long to be worth running while they fail). Every
 entry needs an issue reference (`#<number>`), so nothing is skipped or
 tolerated silently.
 
-Usage: scripts/platform-tests.py <platform> [--timeout <seconds>]
+Usage: scripts/platform-tests.py <platform> [--timeout <seconds>] [--jobs <n>]
+
+`--jobs <n>` runs up to n test executables at the same time (default 1);
+the output of each target is printed in one piece when it ends.
 
 `PLATFORM_TESTS_ONLY=<regex>` runs only the targets whose name matches (for
 trying the script locally; the comparison then covers those targets only).
 """
 
 import fnmatch
+import concurrent.futures
 import json
 import os
 import re
@@ -109,7 +113,7 @@ def build():
 
 
 def run(name, command, cwd, limit, env=None):
-    """Runs one target; returns (passed, note)."""
+    """Runs one target; returns (passed, report) where report is the text to print."""
     start = time.monotonic()
     try:
         proc = subprocess.run(
@@ -127,17 +131,17 @@ def run(name, command, cwd, limit, env=None):
         output, code, note = e.stdout or b"", None, f"no result after {limit} s"
     seconds = time.monotonic() - start
     if code == 0:
-        print(f"ok      {name} ({seconds:.0f} s)", flush=True)
-        return True, ""
+        return True, f"ok      {name} ({seconds:.0f} s)"
     if not note:
         note = f"exit code {code}"
-    print(f"FAILED  {name} ({seconds:.0f} s, {note})", flush=True)
     lines = output.decode("utf-8", errors="replace").splitlines()
-    print(f"::group::output of {name} (last {min(len(lines), TAIL_LINES)} of {len(lines)} lines)")
-    for line in lines[-TAIL_LINES:]:
-        print(line)
-    print("::endgroup::", flush=True)
-    return False, note
+    report = [
+        f"FAILED  {name} ({seconds:.0f} s, {note})",
+        f"::group::output of {name} (last {min(len(lines), TAIL_LINES)} of {len(lines)} lines)",
+        *lines[-TAIL_LINES:],
+        "::endgroup::",
+    ]
+    return False, "\n".join(report)
 
 
 def main():
@@ -146,13 +150,20 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     args = sys.argv[1:]
-    limit = 900
+    limit, jobs = 900, 1
     if "--timeout" in args:
         i = args.index("--timeout")
         limit = int(args[i + 1])
         del args[i:i + 2]
+    if "--jobs" in args:
+        i = args.index("--jobs")
+        jobs = max(1, int(args[i + 1]))
+        del args[i:i + 2]
     if len(args) != 1:
-        print("usage: scripts/platform-tests.py <platform> [--timeout <seconds>]", file=sys.stderr)
+        print(
+            "usage: scripts/platform-tests.py <platform> [--timeout <seconds>] [--jobs <n>]",
+            file=sys.stderr,
+        )
         sys.exit(2)
     platform = args[0]
     baseline = os.path.join("ci", "platform", f"{platform}.txt")
@@ -172,6 +183,7 @@ def main():
     only = re.compile(os.environ.get("PLATFORM_TESTS_ONLY", ""))
     failed = []
     seen = set()
+    pending = []
     for name, exe, manifest_dir in build():
         if not only.search(name):
             continue
@@ -180,9 +192,15 @@ def main():
             print(f"skipped {name} (listed in {baseline})", flush=True)
             continue
         env = dict(os.environ, CARGO_MANIFEST_DIR=manifest_dir)
-        passed, _ = run(name, [exe], manifest_dir, limit, env)
-        if not passed:
-            failed.append(name)
+        pending.append((name, [exe], manifest_dir, env))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {pool.submit(run, name, cmd, cwd, limit, env): name for name, cmd, cwd, env in pending}
+        for future in concurrent.futures.as_completed(futures):
+            passed, report = future.result()
+            print(report, flush=True)
+            if not passed:
+                failed.append(futures[future])
+    failed.sort()
     # Doc tests go through cargo; a crate's doc tests are `-p <crate> --doc`.
     crates = sorted({name.split()[1] for name in seen})
     for crate in crates:
@@ -194,7 +212,8 @@ def main():
         lib = os.path.join(ROOT, "crates", crate, "src", "lib.rs")
         if not os.path.exists(lib):
             continue
-        passed, _ = run(name, ["cargo", "test", "-p", crate, "--doc"], ROOT, limit)
+        passed, report = run(name, ["cargo", "test", "-p", crate, "--doc"], ROOT, limit)
+        print(report, flush=True)
         if not passed:
             failed.append(name)
 
