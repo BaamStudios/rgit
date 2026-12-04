@@ -759,6 +759,9 @@ impl State<'_> {
                 }
             }
         }
+        // Links written so far: without core.symlinks they are plain files
+        // in the work tree, and still no path is written through them.
+        let mut written_links: HashSet<Vec<u8>> = HashSet::new();
         for plan in plans {
             let Some((path, data, mode)) = &plan.write else { continue };
             if *mode == GITLINK {
@@ -777,29 +780,38 @@ impl State<'_> {
                 }
                 continue;
             }
+            if *mode & 0o170000 == S_IFLNK {
+                written_links.insert(path.clone());
+            }
             let mut meta = None;
             if worktree {
                 // A leading symbolic link may only show up now (a renamed
                 // link): never write through it.
                 let lead_link = path.iter().enumerate().any(|(i, &b)| {
                     b == b'/'
-                        && std::fs::symlink_metadata(os_path(&self.root, &path[..i]))
-                            .is_ok_and(|m| m.file_type().is_symlink())
+                        && ((to_index && written_links.contains(&path[..i]))
+                            || std::fs::symlink_metadata(os_path(&self.root, &path[..i]))
+                                .is_ok_and(|m| m.file_type().is_symlink()))
                 });
                 if lead_link {
                     return Err(Die::Error(msg::beyond_symlink(&lossy(path)), 128));
                 }
                 // Git for Windows silently writes nothing below a regular
-                // file (where git elsewhere fails with "Not a directory").
-                let file_in_way = cfg!(windows)
-                    && !to_index
+                // file; git elsewhere fails with "Not a directory".
+                let file_in_way = !to_index
                     && path.iter().enumerate().any(|(i, &b)| {
                         b == b'/'
                             && std::fs::symlink_metadata(os_path(&self.root, &path[..i]))
                                 .is_ok_and(|m| m.is_file())
                     });
-                if file_in_way {
+                if file_in_way && cfg!(windows) {
                     continue;
+                }
+                if file_in_way {
+                    // ENOTDIR (20 on Linux and macOS), the error git reports.
+                    let e = std::io::Error::from_raw_os_error(20);
+                    let text = crate::global::strerror(&e);
+                    return Err(Die::Error(msg::unable_to_write(&lossy(path), *mode, &text), 128));
                 }
                 // Never remove a directory with content in the way.
                 let full = os_path(&self.root, path);

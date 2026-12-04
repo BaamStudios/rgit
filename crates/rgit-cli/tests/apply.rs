@@ -603,6 +603,11 @@ fn symbolic_links() {
             case(p, args);
         }
     }
+    // Without core.symlinks (Windows without the privilege) the renamed
+    // link is written as a plain file, and still nothing is written below it.
+    let no_symlinks = |fx: Fixture| fx.git(["config", "core.symlinks", "false"]);
+    case_with(renamed_link, &["--index"], no_symlinks, "");
+    case_with(renamed_link, &[], no_symlinks, "");
     let link_dir = |fx: Fixture| fx.symlink("sub", "ld").git(["add", "ld"]);
     let modify_beyond =
         "diff --git a/ld/other b/ld/other\n--- a/ld/other\n+++ b/ld/other\n@@ -1 +1 @@\n-o\n+p\n";
