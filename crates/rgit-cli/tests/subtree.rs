@@ -132,6 +132,19 @@ fn add_merge_pull_and_split() {
     );
 }
 
+/// `add --squash` of HEAD itself: HEAD is not a parent of the add commit
+/// (only the squashed copy is).
+#[test]
+fn squash_add_of_head() {
+    let Some(fx) = two_repos() else { return };
+    let mut fx = commit(fx, "main", "m2");
+    same(&mut fx, &["add", "-P", "copy", "--squash", "HEAD"]);
+    same(
+        &mut fx,
+        &["add", "-P", "copy2", "--squash", "-m", "msg", "HEAD~1"],
+    );
+}
+
 #[test]
 fn squash_add_merge_and_rejoin() {
     let Some(mut fx) = two_repos() else { return };

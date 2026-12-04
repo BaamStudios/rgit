@@ -493,8 +493,10 @@ impl Subtree {
             .map_err(|_| Die::Exit(128))?;
         let head = self.verify("HEAD")?;
         let mut parents: Vec<ObjectId> = Vec::new();
+        // HEAD is a parent unless it is the added commit itself (compared
+        // with the commit asked for, not with its squashed copy).
         if let Some(h) = head
-            && h != imported
+            && h != *rev
         {
             parents.push(h);
         }
