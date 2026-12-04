@@ -75,12 +75,13 @@ fn existing_lock_fails_with_git_message() {
             ..
         }
     ));
+    // git joins the directory and the name with `/` on every platform.
+    let lock = format!("{}/index.lock", s.path().display());
     assert_eq!(
         err.to_string(),
         format!(
-            "Unable to create '{}': File exists.\n\n\
-             Another git process seems to be running in this repository, or the lock file may be stale",
-            s.path().join("index.lock").display()
+            "Unable to create '{lock}': File exists.\n\n\
+             Another git process seems to be running in this repository, or the lock file may be stale"
         )
     );
     // A failed attempt must not delete the other process's lock.
