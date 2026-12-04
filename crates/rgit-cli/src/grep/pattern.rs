@@ -871,7 +871,12 @@ mod tests {
 
     #[test]
     fn eof_line_and_word() {
-        assert!(matcher(&["^x*$"], Syntax::Basic).selects_eof_line());
+        // Git for Windows (its own regex library) does not search ahead
+        // into the empty "line" after the final newline.
+        assert_eq!(
+            matcher(&["^x*$"], Syntax::Basic).selects_eof_line(),
+            !cfg!(windows)
+        );
         assert!(!matcher(&["^x*$"], Syntax::Perl).selects_eof_line());
         assert!(!matcher(&["a"], Syntax::Basic).selects_eof_line());
         assert!(!matcher(&["^$", "--and", "a"], Syntax::Basic).selects_eof_line());
