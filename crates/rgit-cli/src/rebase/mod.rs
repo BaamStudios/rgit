@@ -434,7 +434,21 @@ pub(crate) fn fork_point(
 /// uncommitted).
 fn local_changes(repo: &mut Repo) -> Result<(bool, bool), Die> {
     let head = sequencer::head_commit(repo);
-    let (index, mtime) = repo.read_index()?;
+    let (mut index, mtime) = repo.read_index()?;
+    let checker = repo.checker(mtime)?;
+    // Like git's refresh: fresh stat data for touched files, racily clean
+    // entries smudged, and the index written when that changed anything.
+    let before: Vec<_> = index.entries().iter().map(|e| e.stat).collect();
+    crate::switch_branch::refresh_stat(&mut index, &checker);
+    let smudged = mtime.map_or(0, |t| {
+        rgit_worktree::stat::smudge_racy_entries(&mut index, t, &checker).unwrap_or(0)
+    });
+    if smudged > 0 || index.entries().iter().map(|e| e.stat).ne(before) {
+        if let Ok(opts) = crate::index_config::write_options(&repo.config, &index) {
+            let path = repo.setup.cwd.join(repo.index_path());
+            let _ = index.write_file(&path, &repo.index_lock_options(), &opts);
+        }
+    }
     let staged = match head {
         Some(h) => {
             let tree = sequencer::tree_of(repo, &h).map_err(fail_die)?;
@@ -442,7 +456,6 @@ fn local_changes(repo: &mut Repo) -> Result<(bool, bool), Die> {
         }
         None => !index.entries().is_empty(),
     };
-    let checker = repo.checker(mtime)?;
     let mut unstaged = false;
     for e in index.entries() {
         if e.stage().is_conflict() {
