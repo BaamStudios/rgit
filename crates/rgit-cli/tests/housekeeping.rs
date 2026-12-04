@@ -1425,7 +1425,7 @@ head -c 3000 /dev/zero | tr '\0' b >tracked.bin
 /// `objects/info/packs` with several packs lists them in git's order:
 /// directory order, and without `-f` the order of the existing file
 /// (#711). Both binaries run on the same directory, so they see the same
-/// `readdir` order.
+/// `readdir` order. On Windows only the listed packs are compared.
 #[test]
 fn update_server_info_pack_order_matches_git() {
     let fx = fixture()
@@ -1485,7 +1485,18 @@ both -f
     let out = sh(&fx, script);
     let runs: Vec<&str> = out.split("== ").skip(1).collect();
     assert_eq!(runs.len(), 16, "{out}");
+    // git sorts the packs it has no position for by the address of their
+    // in-memory record. With the allocator of Git for Windows that order
+    // changes from one run to the next on the same directory, so there only
+    // the lines themselves are compared, not their order.
+    let lines = |run: &str| {
+        let mut v: Vec<String> = run.lines().map(str::to_owned).collect();
+        if cfg!(windows) {
+            v.sort();
+        }
+        v
+    };
     for pair in runs.chunks(2) {
-        assert_eq!(pair[0], pair[1], "git vs rgit:\n{out}");
+        assert_eq!(lines(pair[0]), lines(pair[1]), "git vs rgit:\n{out}");
     }
 }
