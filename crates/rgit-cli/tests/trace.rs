@@ -18,7 +18,7 @@ fn same(fx: &mut Fixture, env: &[(&str, &str)], args: &[&str]) {
         .env("GIT_TRACE_BARE", "1")
         // Timing and the program path differ by nature.
         .normalize_stderr(Normalizer::regex(
-            r"(?m)^performance: [0-9.]+ s: git command: \S+",
+            r"(?m)^performance: [0-9.]+ s: git command: (?:'[^']*'|\S+)",
             "performance: <t> s: git command: <git>",
         ))
         // Git for Windows also traces where it found its own directory.
