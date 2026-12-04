@@ -46,7 +46,7 @@ jobs:
       - run: git --version
       - run: cargo clippy --all-targets -- -D warnings
       - name: Tests (failures compared with ci/platform/${{ matrix.baseline }}.txt)
-        run: ${{ matrix.python }} scripts/platform-tests.py ${{ matrix.baseline }} --jobs 3
+        run: ${{ matrix.python }} scripts/platform-tests.py ${{ matrix.baseline }} --jobs 3 --timeout 1800
 
   # MSRV (#237): the workspace must build and pass its tests on the
   # `rust-version` declared in Cargo.toml, not only on stable.
