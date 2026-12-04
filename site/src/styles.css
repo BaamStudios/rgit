@@ -219,28 +219,44 @@ h1 .grad { display: inline-block; padding-bottom: 0.08em; }
 .copy svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .copy.done { color: var(--ok); border-color: rgba(143, 214, 148, 0.5); }
 
-/* hero stage: twisted-nut rings with the logo, the chart in front */
+/* hero stage: the logo, large, with a glow, a light sweep and two slowly
+   turning nut outlines; the chart card overlaps its lower edge */
 
-.hero-stage { position: relative; padding-top: 168px; }
-.hero-rings {
-  position: absolute; z-index: 0; left: 50%; top: 92px; width: 1240px; aspect-ratio: 1; pointer-events: none;
-  transform: translate(-50%, -50%);
-  background: url("assets/hero-rings.svg") center / contain no-repeat;
-  -webkit-mask-image: radial-gradient(closest-side, #000 62%, transparent 100%);
-          mask-image: radial-gradient(closest-side, #000 62%, transparent 100%);
-  opacity: 0.92;
-}
-.hero-mascot {
-  position: absolute; z-index: 1; left: 50%; top: 92px; width: 132px; height: auto;
-  transform: translate(-50%, -50%);
-  filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.6));
-}
+.hero-stage { position: relative; padding-top: 292px; }
 .hero-stage .hero-chart { position: relative; z-index: 2; }
-.hero-copy { position: relative; z-index: 3; }
-.hero-copy::before {
-  content: ""; position: absolute; z-index: -1; inset: -40px -60px -40px -400px; pointer-events: none;
-  background: radial-gradient(closest-side, rgba(14, 11, 10, 0.92) 55%, transparent 100%);
+.emblem {
+  --s: 300px;
+  position: absolute; z-index: 0; left: 50%; top: 0; width: var(--s); aspect-ratio: 78 / 82;
+  translate: -50% 0; pointer-events: none;
 }
+.emblem::before {
+  content: ""; position: absolute; inset: -45%;
+  background: radial-gradient(closest-side, rgba(244, 114, 47, 0.32), rgba(176, 56, 11, 0.12) 55%, transparent 75%);
+  animation: emblem-pulse 6s ease-in-out infinite alternate;
+}
+.emblem-orbit {
+  position: absolute; left: 50%; top: 50%; width: 150%; max-width: none; height: auto; aspect-ratio: 1; translate: -50% -50%; overflow: visible;
+}
+.emblem-orbit path { fill: none; stroke-linejoin: round; vector-effect: non-scaling-stroke; transform-box: view-box; transform-origin: center; }
+.emblem-orbit .o1 { stroke: rgba(244, 114, 47, 0.28); stroke-width: 1.5; stroke-dasharray: 3 9; animation: emblem-turn 80s linear infinite; }
+.emblem-orbit .o2 { stroke: rgba(255, 190, 107, 0.14); stroke-width: 1; stroke-dasharray: 1 5; animation: emblem-turn 120s linear infinite reverse; }
+.emblem-float { position: absolute; inset: 0; animation: emblem-float 7s ease-in-out infinite; }
+.emblem-float img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.emblem-glow { filter: blur(34px) saturate(1.5); opacity: 0.7; scale: 1.08; }
+.emblem-logo { filter: drop-shadow(0 24px 40px rgba(0, 0, 0, 0.55)); }
+.emblem-shine {
+  position: absolute; inset: 0;
+  -webkit-mask: url("assets/logo-mark.svg") center / contain no-repeat;
+          mask: url("assets/logo-mark.svg") center / contain no-repeat;
+  background: linear-gradient(110deg, transparent 42%, rgba(255, 244, 228, 0.6) 50%, transparent 58%) 100% 0 / 260% 100% no-repeat;
+  mix-blend-mode: screen; animation: emblem-shine 6.5s ease-in-out infinite;
+}
+@keyframes emblem-float { 50% { transform: translateY(-12px); } }
+@keyframes emblem-turn { to { transform: rotate(360deg); } }
+@keyframes emblem-pulse { from { opacity: 0.7; } to { opacity: 1; } }
+@keyframes emblem-shine { 0%, 55% { background-position: 100% 0; } 85%, 100% { background-position: 0% 0; } }
+
+.hero-copy { position: relative; z-index: 3; }
 
 /* hero chart */
 
@@ -562,16 +578,8 @@ table.data code { color: var(--ink); }
   .nav-links { display: none; }
   .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 40px; }
   .hero-chart { max-width: 640px; }
-  /* stacked: the rings sit below the text and fade out towards it */
-  .hero-stage { padding-top: 190px; max-width: 640px; }
-  .hero-rings, .hero-mascot { top: 110px; }
-  .hero-rings {
-    width: 1000px;
-    -webkit-mask-image: linear-gradient(180deg, transparent 33%, #000 45%), radial-gradient(closest-side, #000 32%, transparent 60%);
-    -webkit-mask-composite: source-in;
-            mask-image: linear-gradient(180deg, transparent 33%, #000 45%), radial-gradient(closest-side, #000 32%, transparent 60%);
-            mask-composite: intersect;
-  }
+  .hero-stage { padding-top: 236px; max-width: 640px; }
+  .emblem { --s: 240px; }
   .split { grid-template-columns: minmax(0, 1fr); }
   .cards-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cards-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -603,10 +611,8 @@ table.data code { color: var(--ink); }
   .footer-brand { grid-column: 1 / -1; }
   .faq summary { font-size: 16.5px; }
   .hero-graph { display: none; }
-  .hero-stage { padding-top: 150px; }
-  .hero-rings, .hero-mascot { top: 84px; }
-  .hero-rings { width: 780px; }
-  .hero-mascot { width: 74px; }
+  .hero-stage { padding-top: 186px; }
+  .emblem { --s: 190px; }
   .pill { border-radius: 16px; padding: 9px 14px; }
   .tab { padding: 10px 9px; font-size: 12.5px; }
   .bench .tab { padding: 12px 12px; font-size: 14.5px; }
@@ -624,7 +630,7 @@ table.data code { color: var(--ink); }
 }
 
 @media print {
-  .nav, .notice-bar, .draft-banner, .hero-glow, .hero-graph, .hero-rings, .hero-mascot, .copy { display: none; }
+  .nav, .notice-bar, .draft-banner, .hero-glow, .hero-graph, .emblem, .copy { display: none; }
   .hero-stage { padding-top: 0; }
   body { background: #fff; color: #000; }
   .js .reveal .bar-fill { transform: none !important; }
