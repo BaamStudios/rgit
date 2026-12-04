@@ -416,6 +416,9 @@ fn push_to_rgit_receive_pack(format: &str) {
         }
     };
     let tmp = tempfile::tempdir().unwrap();
+    // git prints the long form of the path; the runner's temp dir may be
+    // an 8.3 short name (`RUNNER~1`).
+    let tmp_path = rgit_fs::path::canonicalize(tmp.path()).unwrap();
     let mut results = Vec::new();
     for (side, server) in [
         (
@@ -424,9 +427,9 @@ fn push_to_rgit_receive_pack(format: &str) {
         ),
         ("rgit", format!("{} receive-pack", program(rgit))),
     ] {
-        let root = tmp.path().join(side);
+        let root = tmp_path.join(side);
         std::fs::create_dir_all(&root).unwrap();
-        let run = |dir: &Path, args: &[&str]| git(&reference, tmp.path(), dir, args);
+        let run = |dir: &Path, args: &[&str]| git(&reference, &tmp_path, dir, args);
         let object_format = format!("--object-format={format}");
         run(&root, &["init", "-q", &object_format, "-b", "main", "srv"]);
         std::fs::write(root.join("srv/f"), "1\n").unwrap();
