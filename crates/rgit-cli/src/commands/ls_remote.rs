@@ -331,13 +331,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             refs
         }
         v => {
+            // The advertisement is read first, as git does: a server that
+            // is still writing it would otherwise fail on a closed pipe.
+            let refs = rgit_protocol::v0::read_advertisement(&mut reader, v)
+                .map_err(|e| fatal(&e))?
+                .refs;
             if !server_options.borrow().is_empty() {
                 eprintln!("hint: {}", rgit_fetch::messages::SERVER_OPTIONS_HINT);
                 return Err(Die::Fatal(rgit_fetch::messages::SERVER_OPTIONS_NEED_V2.into()));
             }
-            let refs = rgit_protocol::v0::read_advertisement(&mut reader, v)
-                .map_err(|e| fatal(&e))?
-                .refs;
             let mut conn = reader.into_inner();
             if !conn.is_stateless() {
                 // End the session: a flush packet instead of wants. A
