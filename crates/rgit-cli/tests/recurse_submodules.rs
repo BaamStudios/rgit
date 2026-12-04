@@ -83,11 +83,11 @@ fn compare(mut fx: Fixture, args: &[&str]) {
         .run();
 }
 
-/// A progress meter shows its intermediate states only when the command
-/// runs longer than the progress delay (a loaded CI runner): keep only the
-/// final `..., done.` line.
+/// The progress meter of the work tree update appears only when the command
+/// runs longer than the progress delay (a loaded CI runner), on either side:
+/// its lines are not compared.
 fn progress_states() -> Normalizer {
-    Normalizer::regex(r"Updating files: [^\r\n]*\(\d+/\d+\)[\r\n]", "")
+    Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", "")
 }
 
 /// After a command: the state of the submodule repository too.
