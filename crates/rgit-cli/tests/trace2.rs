@@ -24,11 +24,11 @@ fn normalize(c: rgit_difftest::Comparison<'_>) -> rgit_difftest::Comparison<'_> 
         r"(?m)(start|\|) /\S+/(git|rgit) ",
         "$1 <git> ",
     ))
-    // On Windows: `git` or `git.exe` as found in PATH, or the quoted path of the
-    // binary under test; and the `windows/ancestry` and `windows/memory`
+    // On Windows: `git` or `git.exe` as found in PATH, or the (quoted when it contains a
+    // space) path of the binary under test; and the `windows/ancestry` and `windows/memory`
     // events of Git for Windows.
     .normalize_stderr(Normalizer::regex(
-        r"(?m)(start|\|) (git(?:\.exe)?|'?[A-Za-z]:\\\S*rgit\.exe'?) ",
+        r"(?m)(start|\|) (git(?:\.exe)?|'[A-Za-z]:\\[^']*(?:r?git)\.exe'|[A-Za-z]:\\\S*rgit\.exe) ",
         "$1 <git> ",
     ))
     .normalize_stderr(Normalizer::regex(
