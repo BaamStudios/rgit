@@ -20,7 +20,15 @@ const ARGS: &[&[&str]] = &[
 
 fn check_all(fx: &mut Fixture) {
     for args in ARGS {
-        let mut argv = vec!["-c", "status.renames=false", "status"];
+        // The hint about slow untracked-file enumeration depends on timing
+        // (more than 2 seconds on a slow runner), so it is switched off.
+        let mut argv = vec![
+            "-c",
+            "status.renames=false",
+            "-c",
+            "advice.statusUoption=false",
+            "status",
+        ];
         argv.extend_from_slice(args);
         fx.compare(&argv).checks(CHECKS).run();
     }
