@@ -932,6 +932,10 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
                 } else {
                     std::os::windows::fs::symlink_file(&target, &dst)?;
                 }
+                // The index records the link's own times (checkStat=minimal
+                // compares whole seconds): a copy made in a later second than
+                // the other side's looks changed to one side only.
+                set_symlink_times(&src, &dst)?;
             }
             #[cfg(not(any(unix, windows)))]
             {
@@ -972,6 +976,28 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Gives the symbolic link `dst` the modification and creation time of the
+/// link `src` (the links themselves, not their targets).
+#[cfg(windows)]
+fn set_symlink_times(src: &Path, dst: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::{FileTimesExt as _, OpenOptionsExt as _};
+
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    let meta = fs::symlink_metadata(src)?;
+    let mut times = fs::FileTimes::new().set_modified(meta.modified()?);
+    if let Ok(created) = meta.created() {
+        times = times.set_created(created);
+    }
+    let link = fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dst)?;
+    link.set_times(times)
 }
 
 /// Sets the modification time of the symbolic link `link` itself (not of
