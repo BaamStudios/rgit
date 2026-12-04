@@ -323,13 +323,19 @@ pub fn compare_steps(repo: &Repo, a: &Path, b: &Path, steps: &[Step]) -> bool {
     let symref = via_symref(b, steps);
     let git = run_git(repo, a, &["update-ref", "--stdin"], text.as_bytes());
     let ours = apply_rgit(repo, b, steps);
-    let git_err = git.stderr.replace(&a.display().to_string(), "$GIT_DIR");
+    // The path may print with `/` or `\` separators.
+    let scrub = |text: &str, dir: &Path| {
+        let shown = dir.display().to_string();
+        text.replace(&shown, "$GIT_DIR")
+            .replace(&shown.replace('\\', "/"), "$GIT_DIR")
+    };
+    let git_err = scrub(&git.stderr, a);
     if std::env::var_os("RGIT_REFS_DEBUG").is_some() {
         eprint!("{git_err}");
     }
     let our_err = match &ours {
         Ok(()) => String::new(),
-        Err(e) => e.replace(&b.display().to_string(), "$GIT_DIR"),
+        Err(e) => scrub(e, b),
     };
     // Known git quirk: a reference reached twice through symbolic
     // references is not reported as a duplicate; git fails late with
