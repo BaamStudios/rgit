@@ -5,7 +5,7 @@
 //! git. Every case runs in a fresh copy of a temporary fixture
 //! (rgit-difftest) with its own `$HOME`.
 
-use rgit_difftest::{Check, Fixture};
+use rgit_difftest::{Check, Fixture, Normalizer};
 
 fn checks() -> impl Iterator<Item = Check> {
     Check::OUTPUT
@@ -79,7 +79,15 @@ fn compare(mut fx: Fixture, args: &[&str]) {
         .in_dir("super")
         .repo("super")
         .checks(checks())
+        .normalize_stderr(progress_states())
         .run();
+}
+
+/// A progress meter shows its intermediate states only when the command
+/// runs longer than the progress delay (a loaded CI runner): keep only the
+/// final `..., done.` line.
+fn progress_states() -> Normalizer {
+    Normalizer::regex(r"Updating files: [^\r\n]*\(\d+/\d+\)[\r\n]", "")
 }
 
 /// After a command: the state of the submodule repository too.
@@ -88,6 +96,7 @@ fn compare_sub(mut fx: Fixture, args: &[&str]) {
         .in_dir("super")
         .repo("super/sub")
         .checks([Check::ExitCode, Check::Stderr, Check::Refs, Check::Worktree])
+        .normalize_stderr(progress_states())
         .run();
 }
 
