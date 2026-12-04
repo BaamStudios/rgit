@@ -62,14 +62,11 @@
   <div class="hero-glow" aria-hidden="true"></div>
   <svg class="hero-graph" aria-hidden="true" viewBox="0 0 1200 620" preserveAspectRatio="xMidYMid slice">
     <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-      <path d="M90 0V620"/><path d="M90 210C90 150 150 150 150 90V0"/><path d="M150 430C150 370 90 370 90 310"/>
-      <path d="M1110 0V620"/><path d="M1110 300C1110 240 1050 240 1050 180V0"/><path d="M1050 520C1050 460 1110 460 1110 400"/>
-      <path d="M1050 620V520"/><path d="M150 620V430"/>
+      <path d="M90 0V620"/><path d="M90 210C90 150 150 150 150 90V0"/><path d="M150 430C150 370 90 370 90 310"/><path d="M150 620V430"/>
     </g>
     <g fill="currentColor">
       <circle cx="90" cy="70" r="6"/><circle cx="90" cy="210" r="6"/><circle cx="150" cy="90" r="6"/><circle cx="90" cy="310" r="6"/>
-      <circle cx="150" cy="430" r="6"/><circle cx="90" cy="520" r="6"/><circle cx="1110" cy="120" r="6"/><circle cx="1050" cy="180" r="6"/>
-      <circle cx="1110" cy="300" r="6"/><circle cx="1110" cy="400" r="6"/><circle cx="1050" cy="520" r="6"/><circle cx="1110" cy="560" r="6"/>
+      <circle cx="150" cy="430" r="6"/><circle cx="90" cy="520" r="6"/>
     </g>
   </svg>
   <div class="wrap hero-grid">
@@ -102,6 +99,9 @@
       <p class="fine">Needs a Rust toolchain (1.88 or newer). Linux is fully verified; Windows and macOS are being verified.</p>
     </div>
 
+    <div class="hero-stage">
+    <div class="hero-rings" aria-hidden="true"></div>
+    <img class="hero-mascot" src="assets/logo-mark.svg" alt="" width="132" height="139">
     <div class="hero-chart card" aria-label="Benchmark: rgit compared with git">
       <div class="card-head">
         <span class="eyebrow">rgit vs. git {{reference_plain}}</span>
@@ -109,6 +109,7 @@
       </div>
       {{hero_chart}}
       <p class="chart-foot"><a href="#benchmarks">All scenarios and the method <span aria-hidden="true">→</span></a></p>
+    </div>
     </div>
   </div>
 </section>

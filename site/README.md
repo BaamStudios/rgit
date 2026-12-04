@@ -16,6 +16,7 @@ The benchmark numbers are placeholders. See [Before publishing](#before-publishi
 | `src/styles.css`, `src/app.js` | Styles, and the script for tabs, copy buttons and the bar animation (no dependencies) |
 | `src/assets/` | Logo, favicons, social card |
 | `art/og-card.svg` | Source of the social card `src/assets/og.png` |
+| `art/hero-rings.py` | Writes `src/assets/hero-rings.svg`, the twisted-nut rings behind the hero chart |
 | `data/site.json` | Links, imprint data, and claims that need the owner's confirmation |
 | `data/bench.json` | The benchmark numbers the site shows (currently placeholders) |
 | `dist/` | Build output, not committed |
@@ -124,13 +125,20 @@ These notes describe what the site does. They are not legal advice.
   uses no analytics. A Content-Security-Policy in each page enforces that.
   `legal.html` names GitHub Pages as the host.
 
-## Changing the logo or the social card
+## Changing the logo, the hero rings or the social card
 
 The logo files in `src/assets/` are hand-written SVG. After changing
 `art/og-card.svg`, render the card again:
 
 ```sh
 rsvg-convert -w 1200 site/art/og-card.svg -o site/src/assets/og.png
+```
+
+The hero rings come from a small script; change its constants (number of
+rings, twist, drift, colours) and run it again:
+
+```sh
+python3 site/art/hero-rings.py
 ```
 
 The text in the card is set in whatever sans-serif font the rendering machine
