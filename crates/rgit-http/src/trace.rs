@@ -43,7 +43,7 @@ pub(crate) struct Tracer {
 }
 
 fn env_bool(name: &str, default: bool) -> bool {
-    match std::env::var_os(name) {
+    match rgit_trace::setting(name) {
         Some(v) => rgit_config::value::parse_bool(Some(v.as_encoded_bytes())).unwrap_or(default),
         None => default,
     }
@@ -55,7 +55,7 @@ fn key() -> Option<&'static TraceKey> {
     }
     static VERBOSE: OnceLock<bool> = OnceLock::new();
     let on = *VERBOSE.get_or_init(|| {
-        let on = std::env::var_os("GIT_CURL_VERBOSE").is_some_and(|v| {
+        let on = rgit_trace::setting("GIT_CURL_VERBOSE").is_some_and(|v| {
             rgit_config::value::parse_bool(Some(v.as_encoded_bytes())).unwrap_or(true)
         });
         CURL_VERBOSE.init_from(on.then_some(OsStr::new("2")));
@@ -65,7 +65,8 @@ fn key() -> Option<&'static TraceKey> {
 }
 
 impl Tracer {
-    /// Read `GIT_TRACE_CURL_NO_DATA` and `GIT_TRACE_REDACT`.
+    /// Read `GIT_TRACE_CURL_NO_DATA` and `GIT_TRACE_REDACT` (through
+    /// [`rgit_trace::setting`]: unset unless the program configured tracing).
     pub(crate) fn from_env() -> Tracer {
         Tracer {
             no_data: env_bool("GIT_TRACE_CURL_NO_DATA", false),

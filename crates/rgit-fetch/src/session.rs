@@ -1689,7 +1689,7 @@ fn check_gitmodules_elsewhere(repo: &LocalRepo, hook: &FsckHook, mut ids: Vec<Ob
 
 /// `GIT_TRACE_REDACT` (default true).
 fn redact() -> bool {
-    match std::env::var_os("GIT_TRACE_REDACT") {
+    match rgit_trace::setting("GIT_TRACE_REDACT") {
         None => true,
         Some(v) => rgit_config::value::parse_bool(Some(v.as_encoded_bytes())).unwrap_or(true),
     }
@@ -1869,7 +1869,7 @@ impl ReceivedPack {
 /// `GIT_TRACE_PACKFILE` (Documentation/git.adoc): the received pack is
 /// written verbatim to the named file (an absolute path; appended to).
 fn trace_packfile() -> Option<std::fs::File> {
-    let path = std::env::var_os("GIT_TRACE_PACKFILE")?;
+    let path = rgit_trace::setting("GIT_TRACE_PACKFILE")?;
     if !rgit_fs::path::is_absolute(std::path::Path::new(&path)) {
         return None;
     }

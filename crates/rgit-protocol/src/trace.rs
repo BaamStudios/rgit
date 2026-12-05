@@ -115,13 +115,15 @@ pub struct Tracer {
 /// `GIT_TRACE_REDACT` (default true).
 fn redact_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("GIT_TRACE_REDACT") {
-        Err(_) => true,
-        Ok(v) => !matches!(
-            v.to_ascii_lowercase().as_str(),
-            "" | "0" | "false" | "no" | "off"
-        ),
-    })
+    *ON.get_or_init(
+        || match rgit_trace::setting("GIT_TRACE_REDACT").map(|v| v.into_string()) {
+            None | Some(Err(_)) => true,
+            Some(Ok(v)) => !matches!(
+                v.to_ascii_lowercase().as_str(),
+                "" | "0" | "false" | "no" | "off"
+            ),
+        },
+    )
 }
 
 /// `payload` with the path of a URI replaced by `<redacted>`; `None` if
