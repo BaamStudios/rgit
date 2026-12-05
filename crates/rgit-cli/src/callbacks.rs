@@ -82,3 +82,23 @@ fn progress_delay() -> u64 {
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(2)
 }
+
+/// Runs the editor as git does: the dumb-terminal check reads the process
+/// environment, and the "Waiting for your editor" hint goes to standard
+/// error when that is a terminal.
+pub fn launch_editor(
+    editor: Option<&str>,
+    path: &std::path::Path,
+    opts: &rgit_ident::editor::LaunchOptions,
+) -> Result<(), rgit_ident::editor::EditorError> {
+    use std::io::IsTerminal;
+    let mut stderr = std::io::stderr();
+    let hint = (opts.hint && stderr.is_terminal()).then_some(&mut stderr as &mut dyn Write);
+    rgit_ident::editor::launch_with_term(
+        editor,
+        path,
+        opts,
+        &rgit_config::SystemEnv::default(),
+        hint,
+    )
+}

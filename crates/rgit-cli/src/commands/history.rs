@@ -619,7 +619,7 @@ fn edit_message(
         env: ctx.child_env(),
         cwd: None,
     };
-    if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &editmsg, &launch) {
+    if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), &editmsg, &launch) {
         eprint!("{}", e.stderr_text());
         eprintln!("{}", msg::EDITOR_FAILED);
         return Err(error(failed));

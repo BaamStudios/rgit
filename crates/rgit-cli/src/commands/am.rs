@@ -787,7 +787,7 @@ impl<'c> Am<'c> {
             env: self.ctx.child_env(),
             cwd: None,
         };
-        if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &self.path("final-commit"), &opts) {
+        if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), &self.path("final-commit"), &opts) {
             eprint!("{}", e.stderr_text());
             return Err(Die::Exit(rgit_options::EXIT_FATAL));
         }

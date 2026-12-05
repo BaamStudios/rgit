@@ -1408,7 +1408,7 @@ fn sequence_edit(ctx: &Context, repo: &Repo, path: &Path) -> Result<(), i32> {
         cwd: None,
     };
     let _ = std::io::stdout().flush();
-    if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), path, &opts) {
+    if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), path, &opts) {
         eprint!("{}", e.stderr_text());
         return Err(1);
     }

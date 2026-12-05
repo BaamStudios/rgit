@@ -2281,7 +2281,7 @@ impl Session<'_> {
                 cwd: None,
             };
             let path = rgit_fs::path::join(&self.git_dir, "MERGE_MSG");
-            if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &opts) {
+            if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), &path, &opts) {
                 eprint!("{}", e.stderr_text());
                 eprintln!("{}", msg::NOT_COMMITTING);
                 return Ok(1);

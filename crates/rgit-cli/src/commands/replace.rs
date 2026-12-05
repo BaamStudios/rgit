@@ -385,7 +385,7 @@ impl Replace<'_> {
             env: self.ctx.child_env(),
             cwd: None,
         };
-        if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &opts) {
+        if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), &path, &opts) {
             eprint!("{}", e.stderr_text());
             return Err(Die::Error(msg::EDITING_FAILED.into(), FAILED));
         }

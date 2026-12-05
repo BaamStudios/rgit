@@ -42,7 +42,7 @@ pub(crate) fn run(ctx: &Context, repo: &Repo, pathspec: &[String]) -> CmdResult 
         env: ctx.child_env(),
         cwd: None,
     };
-    if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &launch) {
+    if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), &path, &launch) {
         eprint!("{}", e.stderr_text());
         let _ = std::fs::remove_file(&path);
         return Err(Die::Fatal(msg::EDITING_PATCH_FAILED.to_owned()));

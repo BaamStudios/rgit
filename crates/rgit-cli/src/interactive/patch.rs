@@ -1113,7 +1113,7 @@ impl Session<'_> {
         };
         loop {
             let _ = std::io::stdout().flush();
-            let edited = match rgit_ident::editor::launch(editor.as_deref(), &path, &launch) {
+            let edited = match crate::callbacks::launch_editor(editor.as_deref(), &path, &launch) {
                 Ok(()) => std::fs::read(&path).ok(),
                 Err(e) => {
                     eprint!("{}", e.stderr_text());
