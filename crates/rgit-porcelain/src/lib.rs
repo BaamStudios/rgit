@@ -77,14 +77,17 @@
 //!
 //! [`Setup::cwd`]: rgit_repo::Setup::cwd
 
+pub mod add;
 pub mod blame;
 pub mod branch;
+pub mod commit;
 pub mod commit_graph;
 pub mod describe;
 pub mod diff;
 pub mod error;
 pub mod grafts;
 pub mod history;
+pub mod index;
 pub mod messages;
 pub mod objects;
 pub mod options;

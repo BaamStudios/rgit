@@ -1051,13 +1051,7 @@ fn without_first_line(text: &[u8]) -> &[u8] {
 
 /// The `Signed-off-by` line of the committer.
 fn signoff_line(committer: &Signature) -> Vec<u8> {
-    // Bytes as they are (the name may be in the commit encoding).
-    let mut v = b"Signed-off-by: ".to_vec();
-    v.extend_from_slice(&committer.name);
-    v.extend_from_slice(b" <");
-    v.extend_from_slice(&committer.email);
-    v.push(b'>');
-    v
+    rgit_porcelain::commit::signoff_line(committer)
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -2088,13 +2082,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     // The objects and the ref update.
-    let encoding = repo
-        .config
-        .get("i18n.commitencoding")
-        .and_then(|e| e.value.as_ref())
-        .map(|v| v.as_slice())
-        .filter(|e| !e.eq_ignore_ascii_case(b"utf-8") && !e.eq_ignore_ascii_case(b"utf8"))
-        .map(|e| e.to_vec());
+    let encoding = rgit_porcelain::commit::commit_encoding(&repo.config);
     let new = rgit_commit::NewCommit {
         tree,
         parents: &parents,
@@ -2103,14 +2091,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         encoding: encoding.as_deref(),
         message: &cleaned,
     };
-    if new.message.contains(&0) {
-        eprintln!("error: {}", rgit_commit::messages::NUL_IN_MESSAGE);
-        return Err(fatal(crate::messages::signing::FAILED_TO_WRITE_COMMIT));
-    }
-    if !new.conforms() {
+    let prepared = rgit_porcelain::commit::prepare(&new).map_err(crate::repo_objects::die)?;
+    if prepared.not_utf8 {
         eprintln!("{}", rgit_commit::messages::NOT_UTF8_WARNING);
     }
-    let mut object = new.to_commit();
+    let mut object = prepared.commit;
     if let Some(sign) = &sign {
         match signing::sign_commit(&repo.config, repo.hash, &mut object, sign, &committer) {
             Ok(()) => {}

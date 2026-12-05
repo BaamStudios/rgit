@@ -28,7 +28,7 @@ pub fn bad_min_trust(value: &str) -> String {
 }
 
 /// The commit object could not be written (signing failed).
-pub const FAILED_TO_WRITE_COMMIT: &str = "failed to write commit object";
+pub use rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT;
 
 pub const SSH_KEY_NEEDED: &str =
     "either user.signingkey or gpg.ssh.defaultKeyCommand needs to be configured";

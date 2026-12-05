@@ -1010,6 +1010,7 @@ dependencies = [
  "bstr",
  "rgit-attr",
  "rgit-bstr",
+ "rgit-commit",
  "rgit-commitgraph",
  "rgit-config",
  "rgit-convert",

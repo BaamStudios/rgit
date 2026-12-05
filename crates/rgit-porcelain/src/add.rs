@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MIT
+//! The search of `git add` for files to add (ADR 0005, step 7, #729):
+//! [`Walk`] finds the untracked files below the work tree that match the
+//! pathspecs and are not ignored, and the ignored ones a pathspec names.
+
+use std::path::{Path, PathBuf};
+
+use rgit_index::{Index, NameHash};
+use rgit_pathspec::{DirInterest, MatchKind, Pathspec};
+use rgit_worktree::ignore::Excludes;
+use rgit_worktree::precompose::Precompose;
+
+#[cfg(unix)]
+fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    root.join(std::ffi::OsStr::from_bytes(rel))
+}
+
+#[cfg(not(unix))]
+fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
+    root.join(String::from_utf8_lossy(rel).as_ref())
+}
+
+/// Matches a path against the pathspec, marking the items that matched
+/// in `seen` when given (the caller decides how `attr:` magic is
+/// evaluated). Called once or twice per file of the walk; a generic
+/// parameter, so the call is static.
+pub trait Matcher {
+    /// How `path` matches, `None` if it does not.
+    fn matches(&mut self, path: &[u8], seen: Option<&mut [bool]>) -> Option<MatchKind>;
+}
+
+impl<F: FnMut(&[u8], Option<&mut [bool]>) -> Option<MatchKind>> Matcher for F {
+    fn matches(&mut self, path: &[u8], seen: Option<&mut [bool]>) -> Option<MatchKind> {
+        self(path, seen)
+    }
+}
+
+/// The search for untracked files of `git add`.
+///
+/// Fill in the fields, call [`Walk::walk_typed_directories`] (with
+/// `core.ignoreCase`) and [`Walk::walk`] with an empty directory, then
+/// read [`Walk::found`], [`Walk::ignored`] and [`Walk::seen`].
+///
+/// # Example
+/// ```no_run
+/// use rgit_index::Index;
+/// use rgit_pathspec::{ParseOptions, Pathspec};
+/// use rgit_porcelain::add::Walk;
+/// use rgit_worktree::ignore::Excludes;
+///
+/// let root = std::path::PathBuf::from("/path/to/checkout");
+/// let index = Index::new(rgit_hash::HashKind::Sha1);
+/// let pathspec = Pathspec::parse(&["src"], &ParseOptions::default())?;
+/// let mut walk = Walk {
+///     root: root.clone(),
+///     index: &index,
+///     pathspec: &pathspec,
+///     matcher: |p: &[u8], seen: Option<&mut [bool]>| match seen {
+///         Some(seen) => pathspec.match_path_seen(p, seen),
+///         None => pathspec.match_path(p),
+///     },
+///     excludes: Excludes::new(root),
+///     force: false,
+///     seen: vec![false; pathspec.items().len()],
+///     found: Vec::new(),
+///     ignored: Vec::new(),
+///     names: None,
+///     precompose: Default::default(),
+///     is_main_git_dir: &|_| false,
+/// };
+/// walk.walk(b"", false);
+/// for (path, _is_repository) in &walk.found {
+///     println!("{}", String::from_utf8_lossy(path));
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub struct Walk<'a, M> {
+    /// The top of the work tree.
+    pub root: PathBuf,
+    /// The index: tracked paths are not reported.
+    pub index: &'a Index,
+    /// What to look for (empty: everything).
+    pub pathspec: &'a Pathspec,
+    /// Matches paths against `pathspec`.
+    pub matcher: M,
+    /// The ignore rules.
+    pub excludes: Excludes,
+    /// `--force`: ignored files are found too.
+    pub force: bool,
+    /// Which pathspec items matched something.
+    pub seen: Vec<bool>,
+    /// The untracked files found, in directory order; `true` for an
+    /// embedded repository (added as a gitlink).
+    pub found: Vec<(Vec<u8>, bool)>,
+    /// Ignored files and directories a pathspec names.
+    pub ignored: Vec<Vec<u8>>,
+    /// `core.ignoreCase`: the index paths by folded name.
+    pub names: Option<&'a NameHash>,
+    /// `core.precomposeUnicode`: how names read from directories are
+    /// converted.
+    pub precompose: Precompose,
+    /// Whether a `.git` found in the work tree is the repository itself
+    /// (a work tree inside its own git directory's parent is not an
+    /// embedded repository).
+    pub is_main_git_dir: &'a dyn Fn(&Path) -> bool,
+}
+
+impl<M: Matcher> Walk<'_, M> {
+    /// Whether a pathspec names the directory `dir` or a path below it.
+    fn names_inside(&self, dir: &[u8]) -> bool {
+        self.pathspec.items().iter().any(|it| {
+            if it.is_exclude() {
+                return false;
+            }
+            let p = it.pattern();
+            let p = p.strip_suffix(b"/").unwrap_or(p);
+            p == dir || (p.len() > dir.len() && p.starts_with(dir) && p[dir.len()] == b'/')
+        })
+    }
+
+    /// Whether the index has the file `path` (with `core.ignoreCase`: in
+    /// any case).
+    fn tracked(&self, path: &[u8]) -> bool {
+        !self.index.path_range(path).is_empty() || self.names.is_some_and(|n| n.has_file(path))
+    }
+
+    /// Whether the index has entries below directory `path`.
+    fn tracked_below(&self, path: &[u8]) -> bool {
+        !self.index.dir_range(path).is_empty() || self.names.is_some_and(|n| n.dir(path).is_some())
+    }
+
+    /// With `core.ignoreCase`, git reads the leading directory of a
+    /// pathspec as it was typed, not as the file system spells it:
+    /// `dir/SUB/file` finds `file` in `dir/sub` under the typed name (the
+    /// index then keeps the spelling it already has for the directory).
+    /// Walks those directories whose spelling the regular walk cannot reach.
+    pub fn walk_typed_directories(&mut self) {
+        let mut dirs: Vec<Vec<u8>> = Vec::new();
+        for it in self.pathspec.items() {
+            if it.is_exclude() {
+                continue;
+            }
+            let literal = &it.pattern()[..it.nowildcard_len().min(it.pattern().len())];
+            let Some(slash) = literal.iter().rposition(|&b| b == b'/') else {
+                continue;
+            };
+            let dir = &literal[..=slash];
+            if !dirs.iter().any(|d| d == dir) && !self.spelled_as_on_disk(dir) {
+                dirs.push(dir.to_vec());
+            }
+        }
+        for dir in dirs {
+            self.walk(&dir, false);
+        }
+    }
+
+    /// Whether every component of `dir` (ending in `/`) is a name its
+    /// parent directory lists, so that the regular walk gets there.
+    fn spelled_as_on_disk(&self, dir: &[u8]) -> bool {
+        let mut at = 0;
+        while let Some(len) = dir[at..].iter().position(|&b| b == b'/') {
+            let name = &dir[at..at + len];
+            let Ok(mut rd) = std::fs::read_dir(os_path(&self.root, &dir[..at])) else {
+                return true;
+            };
+            if !rd.any(|e| e.is_ok_and(|e| self.precompose.file_name(&e.file_name()) == name)) {
+                return false;
+            }
+            at += len + 1;
+        }
+        true
+    }
+
+    /// Search the directory `dir` (empty for the top, else ending in `/`)
+    /// and below; `parent_excluded` says that an ignore rule matched a
+    /// directory above.
+    pub fn walk(&mut self, dir: &[u8], parent_excluded: bool) {
+        let Ok(rd) = std::fs::read_dir(os_path(&self.root, dir)) else {
+            return;
+        };
+        let precompose = self.precompose;
+        let mut entries: Vec<(Vec<u8>, std::fs::FileType)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let name = precompose.file_name(&e.file_name());
+                Some((name, e.file_type().ok()?))
+            })
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, ft) in entries {
+            if name == b".git" {
+                continue;
+            }
+            let mut path = dir.to_vec();
+            path.extend_from_slice(&name);
+            if ft.is_dir() {
+                // A submodule is handled with the tracked files; a tracked
+                // file that turned into a directory is walked (adding a
+                // file below it replaces the entry).
+                if self
+                    .index
+                    .entries_for_path(&path)
+                    .iter()
+                    .any(|e| e.mode.is_gitlink())
+                {
+                    continue;
+                }
+                if !self.pathspec.is_empty()
+                    && self.pathspec.dir_interest(&path) == DirInterest::None
+                {
+                    continue;
+                }
+                let excluded = parent_excluded || self.excludes.is_excluded(&path, true);
+                let dot_git = os_path(&self.root, &path).join(".git");
+                if !self.tracked_below(&path)
+                    && std::fs::symlink_metadata(&dot_git).is_ok()
+                    && !(self.is_main_git_dir)(&dot_git)
+                {
+                    // An embedded repository: added as a gitlink when a
+                    // pathspec names it (not a path inside it).
+                    if excluded && !self.force {
+                        if self.names_inside(&path) {
+                            self.ignored.push(path);
+                        }
+                        continue;
+                    }
+                    let mut slashed = path.clone();
+                    slashed.push(b'/');
+                    if !self.pathspec.is_empty() {
+                        let hit = self.matcher.matches(&path, Some(&mut self.seen)).is_some()
+                            | self
+                                .matcher
+                                .matches(&slashed, Some(&mut self.seen))
+                                .is_some();
+                        if !hit {
+                            continue;
+                        }
+                    }
+                    self.found.push((path, true));
+                    continue;
+                }
+                if excluded && !self.force {
+                    // Nothing below is added; the directory itself is
+                    // reported when a pathspec reaches into it.
+                    if self.names_inside(&path) {
+                        self.ignored.push(path);
+                    }
+                    continue;
+                }
+                path.push(b'/');
+                self.walk(&path, excluded);
+            } else {
+                if self.tracked(&path) {
+                    continue;
+                }
+                let kind = if self.pathspec.is_empty() {
+                    Some(MatchKind::Recursive)
+                } else {
+                    self.matcher.matches(&path, None)
+                };
+                let Some(kind) = kind else { continue };
+                let excluded = parent_excluded || self.excludes.is_excluded(&path, false);
+                if excluded && !self.force {
+                    if kind == MatchKind::Exact {
+                        self.ignored.push(path);
+                    }
+                    continue;
+                }
+                if !self.pathspec.is_empty() {
+                    let _ = self.matcher.matches(&path, Some(&mut self.seen));
+                }
+                self.found.push((path, false));
+            }
+        }
+    }
+}

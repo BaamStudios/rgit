@@ -21,6 +21,7 @@ rgit-convert = { path = "../rgit-convert" }
 rgit-bstr = { path = "../rgit-bstr" }
 rgit-date = { path = "../rgit-date" }
 rgit-diff = { path = "../rgit-diff" }
+rgit-commit = { path = "../rgit-commit" }
 rgit-fs = { path = "../rgit-fs" }
 rgit-hash = { path = "../rgit-hash" }
 rgit-ident = { path = "../rgit-ident" }

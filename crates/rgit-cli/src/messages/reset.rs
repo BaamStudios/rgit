@@ -81,10 +81,6 @@ pub fn failed_to_resolve(arg: &str) -> String {
     format!("Failed to resolve '{arg}' as a valid revision.")
 }
 
-pub fn failed_to_resolve_tree(arg: &str) -> String {
-    format!("Failed to resolve '{arg}' as a valid tree.")
-}
-
 pub fn with_paths(mode: &str) -> String {
     format!("Cannot do {mode} reset with paths.")
 }
@@ -106,14 +102,9 @@ pub const UPDATING_ORIG_HEAD: &str = "updating ORIG_HEAD";
 pub fn could_not_reset_index(rev: &str) -> String {
     format!("Could not reset index file to revision '{rev}'.")
 }
-/// A path of the target tree may not enter the index (`error: `).
-pub fn invalid_path(path: &str) -> String {
-    format!("invalid path '{path}'")
-}
-/// The `fatal: ` line after [`invalid_path`].
-pub fn make_cache_entry_failed(path: &str) -> String {
-    format!("make_cache_entry failed for path '{path}'")
-}
+// Raised by `rgit_porcelain::index::reset_entries` too; used by other
+// commands too.
+pub use rgit_porcelain::messages::failed_to_resolve_tree;
 
 /// `reset --hard` to a tree with duplicate names (with git's cache tree
 /// check on, t4058).

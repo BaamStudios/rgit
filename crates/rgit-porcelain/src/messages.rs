@@ -214,3 +214,37 @@ pub mod tag {
         format!("tag '{name}' not found.")
     }
 }
+
+/// `GIT_INDEX_VERSION` is not 2, 3 or 4.
+pub fn invalid_index_version_env(using: u32) -> String {
+    format!("GIT_INDEX_VERSION set, but the value is invalid.\nUsing version {using}")
+}
+
+/// `index.version` is not 2, 3 or 4.
+pub fn invalid_index_version_config(using: u32) -> String {
+    format!("index.version set, but the value is invalid.\nUsing version {using}")
+}
+
+/// `splitIndex.maxPercentChange` outside 0..100.
+pub fn max_percent_change_range(n: i64) -> String {
+    format!("splitIndex.maxPercentChange value '{n}' should be between 0 and 100")
+}
+
+/// A tree to reset the index to cannot be read.
+pub fn failed_to_resolve_tree(arg: &str) -> String {
+    format!("Failed to resolve '{arg}' as a valid tree.")
+}
+
+/// A path the index does not accept.
+pub fn invalid_path(path: &str) -> String {
+    format!("invalid path '{path}'")
+}
+
+/// The `fatal: ` line after [`invalid_path`].
+pub fn make_cache_entry_failed(path: &str) -> String {
+    format!("make_cache_entry failed for path '{path}'")
+}
+
+/// The commit object could not be written (a NUL in the message, signing
+/// failed).
+pub const FAILED_TO_WRITE_COMMIT: &str = "failed to write commit object";

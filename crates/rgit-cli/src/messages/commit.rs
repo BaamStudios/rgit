@@ -237,14 +237,11 @@ pub fn files_changed(files: usize, ins: usize, del: usize) -> String {
     s
 }
 
-pub fn reflog_message(kind: &str, first_line: &str) -> String {
-    format!("{kind}: {first_line}")
-}
-
-pub const REFLOG_COMMIT: &str = "commit";
-pub const REFLOG_INITIAL: &str = "commit (initial)";
-pub const REFLOG_AMEND: &str = "commit (amend)";
-pub const REFLOG_MERGE: &str = "commit (merge)";
+// The reflog messages of the `HEAD` update live with the code that
+// writes them.
+pub use rgit_porcelain::commit::{
+    REFLOG_AMEND, REFLOG_CHERRY_PICK, REFLOG_COMMIT, REFLOG_INITIAL, REFLOG_MERGE, reflog_message,
+};
 
 pub const AMEND_DURING_MERGE: &str = "You are in the middle of a merge -- cannot amend.";
 pub const PARTIAL_DURING_MERGE: &str = "cannot do a partial commit during a merge.";
@@ -266,7 +263,6 @@ If this is not correct, please run
 \tgit update-ref -d CHERRY_PICK_HEAD
 and try again.
 ";
-pub const REFLOG_CHERRY_PICK: &str = "commit (cherry-pick)";
 
 /// `git commit` after a cherry-pick whose result is empty.
 pub const EMPTY_CHERRY_PICK: &str = "\
