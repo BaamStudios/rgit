@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use rgit_attr::{AttrId, Attributes, Order, Source};
 use rgit_config::ConfigSet;
-use rgit_convert::filter::{self, Direction, Driver, Meta, Outcome};
+use rgit_convert::filter::{self, Direction, Driver, FilterSession, Meta, Outcome};
 use rgit_convert::{AutoCrlf, Config, Conversion, Eol, Notice, Options, SafeCrlf, Stats};
 use rgit_hash::ObjectId;
 use rgit_index::{Index, ReadOptions, Stage};
@@ -117,6 +117,20 @@ fn remember(path: &[u8], digest: u64, id: ObjectId) {
         .insert(path.to_vec(), (digest, id));
 }
 
+/// The filter drivers of this command: one session per command line,
+/// ended by `main` (or by [`die_now`]).
+static FILTERS: std::sync::Mutex<FilterSession> = std::sync::Mutex::new(FilterSession::new());
+
+/// The filter session of this command.
+pub fn filters() -> std::sync::MutexGuard<'static, FilterSession> {
+    FILTERS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ends the `process` filters of this command, printing what git prints.
+pub fn finish_filters() {
+    filters().finish(&mut print_notice);
+}
+
 /// Printed after the `fatal:` line of [`die_now`] (clone's "checkout
 /// failed" warning).
 static DIE_EPILOGUE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -139,7 +153,7 @@ pub fn die_now(message: &str) -> ! {
         eprint!("{text}");
     }
     rgit_fs::remove_registered_files();
-    filter::finish_all();
+    finish_filters();
     std::process::exit(rgit_messages::EXIT_FATAL);
 }
 
@@ -148,7 +162,7 @@ pub fn die_now(message: &str) -> ! {
 pub fn exit_after_error(message: &str) -> ! {
     eprintln!("error: {message}");
     rgit_fs::remove_registered_files();
-    filter::finish_all();
+    finish_filters();
     std::process::exit(rgit_messages::EXIT_FATAL);
 }
 
@@ -158,6 +172,7 @@ pub fn print_notice(n: Notice) {
         Notice::Warning(m) => eprintln!("warning: {m}"),
         Notice::Hint(m) => eprintln!("hint: {m}"),
         Notice::Error(m) => eprintln!("error: {m}"),
+        Notice::Fatal(m) => eprintln!("fatal: {m}"),
     }
 }
 
@@ -551,7 +566,18 @@ impl Converter {
             .clone();
         meta.blob = blob.map(ObjectId::to_hex);
         let ctx = self.filter_context();
-        match filter::apply(&driver, dir, path, &data, &meta, &ctx, can_delay) {
+        // Bound first: the session is not locked while the result is used.
+        let out = filters().apply(
+            &driver,
+            dir,
+            path,
+            &data,
+            &meta,
+            &ctx,
+            can_delay,
+            &mut print_notice,
+        );
+        match out {
             Outcome::Filtered(d) => Ok(Some(d)),
             Outcome::Delayed => {
                 self.delayed.borrow_mut().push(Delayed {
@@ -595,7 +621,8 @@ impl Converter {
             let mut still = Vec::new();
             for cmd in active {
                 let of_cmd = |d: &Delayed| d.driver.process.as_deref() == Some(cmd.as_str());
-                let list = match filter::list_available(&cmd) {
+                let list = filters().list_available(&cmd, &mut print_notice);
+                let list = match list {
                     Ok(l) if !l.is_empty() => l,
                     _ => continue,
                 };
@@ -612,7 +639,7 @@ impl Converter {
                     };
                     fetched = true;
                     let d = pending.remove(i);
-                    let out = filter::apply(
+                    let out = filters().apply(
                         &d.driver,
                         Direction::Smudge,
                         &d.path,
@@ -620,6 +647,7 @@ impl Converter {
                         &d.meta,
                         &ctx,
                         false,
+                        &mut print_notice,
                     );
                     match out {
                         Outcome::Filtered(c) => {

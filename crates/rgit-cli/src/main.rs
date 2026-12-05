@@ -417,7 +417,7 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
         // few commands that run a filter need it.
         let child = ctx.clone();
         let pager_started = pager::started();
-        rgit_convert::filter::set_base_env_with(move || child.child_env_with(pager_started));
+        convert::filters().set_base_env_with(move || child.child_env_with(pager_started));
         promisor::install(ctx, name);
         return Some((cmd.run)(ctx, argv));
     }
@@ -685,7 +685,7 @@ fn main() {
     let _ = rgit_fs::finish_batch();
     rgit_trace::trace2::exit(code);
     // Filter processes see the end of their input and finish.
-    rgit_convert::filter::finish_all();
+    convert::finish_filters();
     let _ = std::io::stdout().flush();
     // GIT_TRACE_PERFORMANCE: the whole command line as invoked.
     rgit_trace::trace_command_performance(start, &args);

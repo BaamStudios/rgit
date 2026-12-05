@@ -246,6 +246,10 @@ pub enum Notice {
     Hint(String),
     /// `error: `.
     Error(String),
+    /// `fatal: ` printed for a failure that does not end the operation
+    /// (git prints it from the child process that could not start a
+    /// filter program; the command goes on).
+    Fatal(String),
 }
 
 /// A fatal conversion problem (`fatal: <message>`, after `hint`).
