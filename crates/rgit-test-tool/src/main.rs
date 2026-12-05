@@ -109,6 +109,13 @@ fn main() {
         }
     }
 
+    // Test switches the library leaves to the host, as `rgit` sets them.
+    rgit_object::alloc::set_limit(rgit_object::alloc::limit_from_env_value(
+        std::env::var(rgit_object::alloc::ALLOC_LIMIT_ENV)
+            .ok()
+            .as_deref(),
+    ));
+
     let Some(name) = args.first() else {
         usage_and_exit(None);
     };

@@ -652,6 +652,12 @@ fn main() {
     // Before `-C`: the directory changes made later must not remove.
     rgit_fs::cwd::record();
     refs_support::init_reftable_defaults();
+    // Test switches the library leaves to the host.
+    rgit_object::alloc::set_limit(rgit_object::alloc::limit_from_env_value(
+        std::env::var(rgit_object::alloc::ALLOC_LIMIT_ENV)
+            .ok()
+            .as_deref(),
+    ));
     #[allow(unused_mut)]
     let mut args: Vec<String> = std::env::args_os().map(argv::to_string).collect();
     #[cfg(windows)]
