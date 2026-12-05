@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+// Ported from Apple libc (FreeBSD) `stdlib/FreeBSD/qsort.c` and
+// `stdlib/FreeBSD/heapsort.c`, BSD-3-Clause, Copyright (c) 1991, 1992, 1993
+// The Regents of the University of California; notice in
+// THIRD-PARTY-NOTICES.md.
 //! The order of the C library's `qsort` for elements that compare equal.
 //!
 //! git sorts several tables with the system `qsort` and comparison
