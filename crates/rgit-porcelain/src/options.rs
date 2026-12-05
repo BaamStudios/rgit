@@ -60,6 +60,7 @@ pub struct OpenOptions<'a> {
     pub(crate) env: &'a dyn Environment,
     pub(crate) overrides: CommandLine,
     pub(crate) replace_refs: bool,
+    pub(crate) repository_variables: bool,
     pub(crate) hook_context: HookContext,
 }
 
@@ -68,6 +69,7 @@ impl std::fmt::Debug for OpenOptions<'_> {
         f.debug_struct("OpenOptions")
             .field("overrides", &self.overrides)
             .field("replace_refs", &self.replace_refs)
+            .field("repository_variables", &self.repository_variables)
             .field("hook_context", &self.hook_context)
             .finish_non_exhaustive()
     }
@@ -84,6 +86,7 @@ impl<'a> OpenOptions<'a> {
             env,
             overrides: CommandLine::default(),
             replace_refs: true,
+            repository_variables: true,
             hook_context: HookContext::default(),
         }
     }
@@ -103,6 +106,17 @@ impl<'a> OpenOptions<'a> {
     #[must_use]
     pub fn replace_refs(mut self, on: bool) -> Self {
         self.replace_refs = on;
+        self
+    }
+
+    /// Whether the variables that point the `git` command at other files
+    /// of a repository are read from the environment (default true):
+    /// `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+    /// `GIT_INDEX_FILE` and `GIT_GRAFT_FILE`. A library opening the
+    /// repository a caller names switches them off.
+    #[must_use]
+    pub fn repository_variables(mut self, on: bool) -> Self {
+        self.repository_variables = on;
         self
     }
 

@@ -136,7 +136,7 @@ impl Objects {
             return;
         }
         let kind = self.odb().hash_kind();
-        let dirs = crate::commit_graph::object_dirs(&self.dir());
+        let dirs = crate::commit_graph::object_dirs(self.dir());
         let options = crate::commit_graph::load_options(config, kind);
         self.0
             .history_mut()

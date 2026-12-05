@@ -94,7 +94,9 @@ impl Repo {
         let env = SystemEnv::default();
         let mut inner = rgit_porcelain::Repo::open(setup, &open_options(ctx, &env)).map_err(die)?;
         print_diagnostics(&inner.take_diagnostics());
-        crate::odb_env::prepare(&mut inner.odb);
+        if let Some(odb) = inner.odb_mut() {
+            crate::odb_env::prepare(odb);
+        }
         let repo = Repo { inner };
         crate::hooks::watch_index(&repo);
         Ok(repo)

@@ -245,7 +245,7 @@ pub fn run(
         return Ok(None);
     };
     let hash = setup.format.object_format;
-    let mut graph = Graph::new(&store.odb, hash);
+    let mut graph = Graph::new(&*store.odb, hash);
     let mut pos = Positions {
         index: &index,
         ext: Vec::new(),
@@ -482,7 +482,7 @@ pub fn test_bitmap(
     }
     // A plain walk, without using any stored bitmap.
     let hash = setup.format.object_format;
-    let mut graph = Graph::new(&store.odb, hash);
+    let mut graph = Graph::new(&*store.odb, hash);
     let mut pos = Positions {
         index: &index,
         ext: Vec::new(),

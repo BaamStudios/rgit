@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rgit_config::{CommandLine, ConfigSet, Environment, LoadOptions, sources};
 use rgit_hash::{HashKind, ObjectId, Prefix};
@@ -11,9 +11,10 @@ use rgit_object::{Object, ObjectKind};
 use rgit_odb::{LooseOptions, LooseStore, ObjectDatabase, ObjectDirs, ObjectStore};
 use rgit_repo::Setup;
 
-use crate::error::{Diagnostic, Error};
+use crate::error::{Diagnostic, Error, ErrorKind};
 use crate::options::{HookContext, OpenOptions};
 use crate::refs::Refs;
+use crate::revision::History;
 use crate::store::{Location, ObjectDir, PackStore, pack_set};
 
 /// Shortest abbreviation git prints.
@@ -42,8 +43,9 @@ pub struct Repo {
     pub config: ConfigSet,
     /// The object format.
     pub hash: HashKind,
-    /// The object database.
-    pub odb: ObjectDatabase,
+    /// The object database (shared: the facade hands it to readers
+    /// that outlive a call).
+    pub odb: Arc<ObjectDatabase>,
     dirs: Vec<ObjectDir>,
     /// The references.
     pub refs: Refs,
@@ -51,6 +53,13 @@ pub struct Repo {
     pub hook_context: HookContext,
     /// `GIT_INDEX_FILE` of the environment the repository was opened with.
     index_file: Option<PathBuf>,
+    /// The graft file (`GIT_GRAFT_FILE` of the environment or
+    /// `<common dir>/info/grafts`).
+    graft_file: PathBuf,
+    /// `GIT_COMMIT_GRAPH_PARANOIA` of the environment.
+    graph_paranoia: bool,
+    /// Shallow commits, grafts and the commit-graph, on first use.
+    history: OnceLock<History>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -153,13 +162,28 @@ impl Repo {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn open(setup: Setup, options: &OpenOptions<'_>) -> Result<Repo, Error> {
+        let config = load_config(options.env, &options.overrides, Some(&setup))?;
+        Repo::open_with_config(setup, config, options)
+    }
+
+    /// [`Repo::open`] with the configuration `config` the caller loaded
+    /// (for example with facts about the repository for
+    /// `includeIf "gitdir:"`); the overrides of `options` are not applied
+    /// again.
+    ///
+    /// # Errors
+    /// As [`Repo::open`], except for reading the configuration.
+    pub fn open_with_config(
+        setup: Setup,
+        config: ConfigSet,
+        options: &OpenOptions<'_>,
+    ) -> Result<Repo, Error> {
         let env = options.env;
-        let config = load_config(env, &options.overrides, Some(&setup))?;
         let hash = setup.format.object_format;
         let mut diagnostics = Vec::new();
         let mut warnings = Vec::new();
         let loose_opts = LooseOptions::from_config(&config, &mut warnings)
-            .map_err(|e| Error::fatal(e.to_string()))?;
+            .map_err(|e| Error::new(ErrorKind::ConfigValue(e.to_string())))?;
         diagnostics.extend(
             warnings
                 .into_iter()
@@ -167,23 +191,37 @@ impl Repo {
         );
         // `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`
         // of the environment the repository is opened with.
-        let object_dirs = ObjectDirs::from_env(env);
+        let object_dirs = if options.repository_variables {
+            ObjectDirs::from_env(env)
+        } else {
+            ObjectDirs::default()
+        };
         let objects = object_dirs.objects_dir(&setup.common_dir);
         let mut odb = ObjectDatabase::open(&objects, hash, loose_opts.clone());
-        odb.set_large_object_options(
-            rgit_odb::LargeObjectOptions::from_config(&config)
-                .map_err(|e| Error::fatal(e.to_string()).with_diagnostics(diagnostics.clone()))?,
-        );
+        odb.set_large_object_options(rgit_odb::LargeObjectOptions::from_config(&config).map_err(
+            |e| {
+                Error::new(ErrorKind::ConfigValue(e.to_string()))
+                    .with_diagnostics(diagnostics.clone())
+            },
+        )?);
         let mut dirs = Vec::new();
         let use_midx = config
             .bool("core.multiPackIndex")
             .ok()
             .flatten()
             .unwrap_or(true);
+        let cache_limit = config
+            .int("core.deltaBaseCacheLimit")
+            .ok()
+            .flatten()
+            .map_or(rgit_pack::DEFAULT_DELTA_BASE_CACHE_LIMIT, |l| {
+                usize::try_from(l).unwrap_or(0)
+            });
         let main = pack_set(objects.join("pack"), hash, use_midx, &mut diagnostics);
-        let main_packs = Arc::new(PackStore::new(Arc::new(
-            main.map_err(|e| e.with_diagnostics(diagnostics.clone()))?,
-        )));
+        let main_packs = Arc::new(PackStore::with_cache_limit(
+            Arc::new(main.map_err(|e| e.with_diagnostics(diagnostics.clone()))?),
+            cache_limit,
+        ));
         odb.push_store(main_packs.clone());
         dirs.push(ObjectDir {
             loose: Arc::new(LooseStore::new(&objects, hash, loose_opts.clone())),
@@ -195,9 +233,10 @@ impl Repo {
         for dir in alternates {
             let loose = Arc::new(LooseStore::new(&dir, hash, loose_opts.clone()));
             let set = pack_set(dir.join("pack"), hash, use_midx, &mut diagnostics);
-            let packs = Arc::new(PackStore::new(Arc::new(
-                set.map_err(|e| e.with_diagnostics(diagnostics.clone()))?,
-            )));
+            let packs = Arc::new(PackStore::with_cache_limit(
+                Arc::new(set.map_err(|e| e.with_diagnostics(diagnostics.clone()))?),
+                cache_limit,
+            ));
             odb.push_store(loose.clone());
             odb.push_store(packs.clone());
             dirs.push(ObjectDir { loose, packs });
@@ -218,11 +257,20 @@ impl Repo {
         }
         let refs = Refs::new(&setup);
         Ok(Repo {
-            index_file: non_empty(env, "GIT_INDEX_FILE").map(PathBuf::from),
+            index_file: non_empty(env, "GIT_INDEX_FILE")
+                .filter(|_| options.repository_variables)
+                .map(PathBuf::from),
+            graft_file: if options.repository_variables {
+                crate::grafts::file(&setup.common_dir, env)
+            } else {
+                setup.common_dir.join("info").join("grafts")
+            },
+            graph_paranoia: crate::commit_graph::paranoid(env),
+            history: OnceLock::new(),
             setup,
             config,
             hash,
-            odb,
+            odb: Arc::new(odb),
             dirs,
             refs,
             hook_context: options.hook_context.clone(),
@@ -260,9 +308,69 @@ impl Repo {
     }
 
     /// Stop following replace refs (commands that check or transfer the
-    /// stored objects).
+    /// stored objects). Call before the object database is shared
+    /// ([`Repo::odb_mut`]).
     pub fn no_replace(&mut self) {
-        self.odb.clear_replacements();
+        if let Some(odb) = self.odb_mut() {
+            odb.clear_replacements();
+        }
+    }
+
+    /// The object database to change its settings; `None` once it has
+    /// been shared (a clone of [`Repo::odb`] is alive).
+    pub fn odb_mut(&mut self) -> Option<&mut ObjectDatabase> {
+        Arc::get_mut(&mut self.odb)
+    }
+
+    /// The objects directories, the repository's own first, then the
+    /// alternates.
+    pub fn object_dirs(&self) -> Vec<PathBuf> {
+        self.dirs
+            .iter()
+            .map(|d| d.loose.objects_dir().to_path_buf())
+            .collect()
+    }
+
+    /// [`Repo::history`] if it has been used.
+    pub fn loaded_history(&self) -> Option<&History> {
+        self.history.get()
+    }
+
+    /// Shallow commits, the graft file and the commit-graph, as walks
+    /// and the revision parser see the history (read on first use and
+    /// kept for the life of the handle).
+    ///
+    /// The commit-graph is used when `core.commitGraph` allows it and
+    /// nothing changes the history it describes: no replace refs in use,
+    /// no graft file, not shallow. Problems with it are kept for
+    /// [`History::take_diagnostics`].
+    pub fn history(&self) -> &History {
+        self.history.get_or_init(|| {
+            let shallow_file = self.setup.common_dir.join("shallow");
+            let shallow = crate::revision::read_shallow(&shallow_file, self.hash);
+            let mut history = History::new(shallow);
+            let packs = Arc::clone(self.local_packs());
+            history.set_packed_count(Box::new(move || {
+                packs
+                    .packs()
+                    .iter()
+                    .map(|p| u64::from(p.index().len()))
+                    .sum()
+            }));
+            history.set_grafts(crate::grafts::Lazy::new(self.graft_file.clone(), self.hash));
+            if crate::commit_graph::enabled(&self.config)
+                && !self.odb.has_replacements()
+                && history.shallow().is_empty()
+                && crate::commit_graph::history_unchanged(&self.graft_file, &shallow_file)
+            {
+                history.use_commit_graph(
+                    self.object_dirs(),
+                    crate::commit_graph::load_options(&self.config, self.hash),
+                    self.graph_paranoia,
+                );
+            }
+            history
+        })
     }
 
     /// The alternate object directories in lookup order (without the

@@ -94,7 +94,13 @@ pub struct History {
     edge_error: AtomicBool,
     grafts_reported: AtomicBool,
     diagnostics: Mutex<Vec<Diagnostic>>,
+    /// Counts the packed objects of the repository's own object
+    /// directory, for databases that do not keep their packs apart.
+    packed_count: Option<PackedCount>,
 }
+
+/// Counts packed objects, see [`History::set_packed_count`].
+pub type PackedCount = Box<dyn Fn() -> u64 + Send + Sync>;
 
 impl std::fmt::Debug for History {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -135,6 +141,7 @@ impl History {
             edge_error: AtomicBool::new(false),
             grafts_reported: AtomicBool::new(false),
             diagnostics: Mutex::new(Vec::new()),
+            packed_count: None,
         }
     }
 
@@ -146,6 +153,14 @@ impl History {
     /// The hooks, if set.
     pub fn hooks(&self) -> Option<&Hooks> {
         self.hooks.as_ref()
+    }
+
+    /// How [`Objects`] count the packed objects for the length of
+    /// abbreviations, when the object database does not keep its packs
+    /// apart (`ObjectDatabase::packs` is `None`). Called at most once per
+    /// [`Objects`].
+    pub fn set_packed_count(&mut self, count: PackedCount) {
+        self.packed_count = Some(count);
     }
 
     /// Use the grafted parents of `grafts`.
@@ -513,14 +528,15 @@ impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> ObjectLookup for Objects<D, 
 
     fn approximate_count(&self) -> u64 {
         *self.count.get_or_init(|| {
-            let mut n: u64 = self
-                .odb()
-                .packs()
-                .map(|p| p.set().packs())
-                .unwrap_or_default()
-                .iter()
-                .map(|p| u64::from(p.index().len()))
-                .sum();
+            let mut n: u64 = match (self.odb().packs(), &self.history().packed_count) {
+                (None, Some(count)) => count(),
+                (packs, _) => packs
+                    .map(|p| p.set().packs())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|p| u64::from(p.index().len()))
+                    .sum(),
+            };
             for i in 0..256 {
                 if let Ok(d) = std::fs::read_dir(self.dir.join(format!("{i:02x}"))) {
                     n += d.count() as u64;

@@ -292,7 +292,7 @@ impl Converter {
 
     fn with_index(repo: &Repo, index: &Index, order: Order) -> Result<Converter, Die> {
         let c = Converter::base(repo, order, IndexSource::Given)?;
-        *c.snapshot.borrow_mut() = Some(rgit_attr::snapshot(index, &repo.odb));
+        *c.snapshot.borrow_mut() = Some(rgit_attr::snapshot(index, &*repo.odb));
         *c.sparse_dirs.borrow_mut() = sparse_dirs(index);
         *c.index.borrow_mut() = Some(None);
         Ok(c)

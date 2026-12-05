@@ -676,7 +676,7 @@ pub fn write_for_midx(
     let pseudo = pseudo_input(setup, config, &store.odb, previous.as_ref())?;
     drop(previous);
     let written = match bw::write_bitmap(
-        &store.odb,
+        &*store.odb,
         hash,
         &objs,
         &candidates,

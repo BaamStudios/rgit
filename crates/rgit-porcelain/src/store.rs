@@ -24,11 +24,15 @@ impl PackStore {
     /// The store of the packs in `set`, with a delta base cache of the
     /// default size.
     pub fn new(set: Arc<PackSet>) -> PackStore {
+        PackStore::with_cache_limit(set, rgit_pack::DEFAULT_DELTA_BASE_CACHE_LIMIT)
+    }
+
+    /// The store of the packs in `set`, with a delta base cache of
+    /// `limit` bytes (`core.deltaBaseCacheLimit`).
+    pub fn with_cache_limit(set: Arc<PackSet>, limit: usize) -> PackStore {
         PackStore {
             set,
-            cache: Mutex::new(DeltaBaseCache::new(
-                rgit_pack::DEFAULT_DELTA_BASE_CACHE_LIMIT,
-            )),
+            cache: Mutex::new(DeltaBaseCache::new(limit)),
         }
     }
 

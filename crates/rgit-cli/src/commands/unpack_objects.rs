@@ -379,7 +379,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 dest_path: &tmp_path,
             },
             &opts,
-            Some(&repo.odb as &dyn ObjectDb),
+            Some(&*repo.odb as &dyn ObjectDb),
             Some(&sink as &dyn ObjectHook),
             None,
         )

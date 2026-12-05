@@ -67,6 +67,10 @@ pub enum ErrorKind {
     Config(rgit_config::Error),
     /// Anything else; the text is what git prints after `fatal: `.
     Fatal(String),
+    /// A configuration value that is not valid for its key
+    /// (`core.looseCompression`, `core.bigFileThreshold`, ...); the text
+    /// is what git prints after `fatal: `.
+    ConfigValue(String),
 }
 
 /// The error of an operation of this crate: what went wrong and the
@@ -133,7 +137,7 @@ impl fmt::Display for Error {
         match &self.kind {
             ErrorKind::Setup(e) => fmt::Display::fmt(e, f),
             ErrorKind::Config(e) => fmt::Display::fmt(e, f),
-            ErrorKind::Fatal(m) => f.write_str(m),
+            ErrorKind::Fatal(m) | ErrorKind::ConfigValue(m) => f.write_str(m),
         }
     }
 }
@@ -143,7 +147,7 @@ impl std::error::Error for Error {
         match &self.kind {
             ErrorKind::Setup(e) => Some(e),
             ErrorKind::Config(e) => Some(e),
-            ErrorKind::Fatal(_) => None,
+            ErrorKind::Fatal(_) | ErrorKind::ConfigValue(_) => None,
         }
     }
 }

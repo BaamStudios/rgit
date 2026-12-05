@@ -43,6 +43,11 @@ impl Refs {
         }
     }
 
+    /// The reference store (files or reftable backend).
+    pub fn store(&self) -> &FilesStore {
+        &self.store
+    }
+
     /// Refs that live in the worktree's git directory rather than the
     /// common directory (`gitrepository-layout(5)`).
     fn per_worktree(name: &str) -> bool {
