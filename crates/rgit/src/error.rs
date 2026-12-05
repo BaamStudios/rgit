@@ -41,6 +41,20 @@ impl Level {
 
 /// A message the library would print if it were a program: returned to
 /// the caller instead, who decides what to do with it.
+///
+/// [`Display`](std::fmt::Display) gives the line as git prints it, with
+/// the prefix of the level:
+///
+/// ```
+/// use rgit::{Diagnostic, Level};
+///
+/// let d = Diagnostic { level: Level::Warning, text: "ignoring ref with broken name refs/heads/a..b".into() };
+/// assert_eq!(d.to_string(), "warning: ignoring ref with broken name refs/heads/a..b");
+///
+/// // A hint gets the prefix on every line.
+/// let d = Diagnostic { level: Level::Hint, text: "first\n\nthird".into() };
+/// assert_eq!(d.to_string(), "hint: first\nhint:\nhint: third");
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     /// How serious it is.
@@ -87,7 +101,25 @@ impl std::fmt::Display for Diagnostic {
 /// print [`Error::diagnostics`], then `fatal: {error}`, and exit with
 /// [`Error::exit_code`].
 ///
-/// New variants can be added in minor releases.
+/// New variants can be added in minor releases, so a `match` needs a
+/// catch-all arm.
+///
+/// ```no_run
+/// use rgit::{Error, OpenOptions};
+///
+/// match OpenOptions::isolated().open("/srv/git/project.git") {
+///     Ok(repo) => println!("opened {}", repo.git_dir().display()),
+///     Err(Error::NotARepository { path, .. }) => println!("{} is no repository", path.display()),
+///     Err(e) => {
+///         // What git would print, and the exit code it would use.
+///         for diagnostic in e.diagnostics() {
+///             eprintln!("{diagnostic}");
+///         }
+///         eprintln!("fatal: {e}");
+///         std::process::exit(e.exit_code());
+///     }
+/// }
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
