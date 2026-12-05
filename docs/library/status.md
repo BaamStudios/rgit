@@ -164,8 +164,8 @@ the library only reads.
 
 ## Errors
 
-`Error::BareRepository` without a work tree; `Error::Unsupported` when a
-file has to go through a `filter.<name>.clean` or `.process` driver to be
+`Error::BareRepository` without a work tree; `Error::Conversion` when a
+`required` filter driver fails on a file that has to be read to be
 compared; `Error::Config` for a rename setting that does not parse;
 `Error::Corrupt` for a damaged index, tree or commit; `Error::Io` when a
 tracked file cannot be examined; `Error::Cancelled` when the `Cancel` token
