@@ -382,14 +382,27 @@ pub enum Error {
         /// git's message.
         message: String,
     },
+    /// A maintenance operation ([`Repository::gc`](crate::Repository::gc),
+    /// [`Repository::repack`](crate::Repository::repack),
+    /// [`Repository::prune`](crate::Repository::prune), ...) failed: a
+    /// broken reference or object made it stop before it could lose data,
+    /// a file could not be written, or a setting is invalid.
+    #[error("{message}")]
+    Maintenance {
+        /// git's message for the problem.
+        message: String,
+        /// What git prints before the message.
+        diagnostics: Vec<Diagnostic>,
+    },
 }
 
 impl Error {
     /// The exit code a command line client uses for this error: git's 128
     /// for everything it reports with `fatal:` (also [`Error::Locked`],
-    /// [`Error::Conflict`] and [`Error::ReferenceNotFound`]), 130
-    /// (interrupted) for a cancelled operation, and 1 for a failed hook and
-    /// for a commit with nothing to commit (`git commit` exits with 1 there).
+    /// [`Error::Conflict`], [`Error::ReferenceNotFound`] and
+    /// [`Error::Maintenance`]), 130 (interrupted) for a cancelled
+    /// operation, and 1 for a failed hook and for a commit with nothing to
+    /// commit (`git commit` exits with 1 there).
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         match self {
@@ -408,7 +421,8 @@ impl Error {
             | Error::Revision { diagnostics, .. }
             | Error::Conversion { diagnostics, .. }
             | Error::Conflict { diagnostics, .. }
-            | Error::Refused { diagnostics, .. } => diagnostics,
+            | Error::Refused { diagnostics, .. }
+            | Error::Maintenance { diagnostics, .. } => diagnostics,
             _ => &[],
         }
     }

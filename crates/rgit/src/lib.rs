@@ -154,6 +154,7 @@ mod history;
 mod index;
 mod init;
 mod log;
+mod maintenance;
 mod merge;
 mod messages;
 mod object;
@@ -185,6 +186,10 @@ pub use index::{
 };
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
+pub use maintenance::{
+    CommitGraphOptions, CommitGraphReport, Meters, MultiPackIndexOptions, ObjectCounts,
+    PackRefsOptions, PruneOptions, PruneReport, Pruned,
+};
 pub use merge::{
     ConflictSide, FastForward, MergeConflict, MergeOptions, MergeOutcome, Operation, PickOptions,
     RebaseOptions, RebaseOutcome, SequenceOutcome, TreeMerge,

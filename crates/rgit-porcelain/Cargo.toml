@@ -41,7 +41,6 @@ rgit-revwalk = { path = "../rgit-revwalk" }
 rgit-unpack = { path = "../rgit-unpack" }
 rgit-fetch = { path = "../rgit-fetch" }
 rgit-http = { path = "../rgit-http" }
-rgit-progress = { path = "../rgit-progress" }
 rgit-protocol = { path = "../rgit-protocol" }
 rgit-trace = { path = "../rgit-trace" }
 rgit-transport = { path = "../rgit-transport" }

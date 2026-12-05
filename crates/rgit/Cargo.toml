@@ -19,6 +19,7 @@ bstr = { version = "1.13", default-features = false, features = ["std"] }
 rgit-attr = { path = "../rgit-attr" }
 rgit-bstr = { path = "../rgit-bstr" }
 rgit-commit = { path = "../rgit-commit" }
+rgit-commitgraph = { path = "../rgit-commitgraph" }
 rgit-config = { path = "../rgit-config" }
 rgit-convert = { path = "../rgit-convert" }
 rgit-date = { path = "../rgit-date" }
@@ -33,9 +34,10 @@ rgit-messages = { path = "../rgit-messages" }
 rgit-merge = { path = "../rgit-merge" }
 rgit-object = { path = "../rgit-object" }
 rgit-odb = { path = "../rgit-odb" }
+rgit-pack = { path = "../rgit-pack" }
+rgit-porcelain = { path = "../rgit-porcelain" }
 rgit-progress = { path = "../rgit-progress" }
 rgit-pathspec = { path = "../rgit-pathspec" }
-rgit-porcelain = { path = "../rgit-porcelain" }
 rgit-refs = { path = "../rgit-refs" }
 rgit-remote = { path = "../rgit-remote" }
 rgit-repo = { path = "../rgit-repo" }

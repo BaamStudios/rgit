@@ -31,3 +31,28 @@ pub fn secs(t: std::io::Result<std::time::SystemTime>) -> u64 {
 }
 
 pub use crate::ref_update::shared_repository;
+
+/// Whether the repository has a promisor remote (a partial clone, which
+/// may miss objects): a remote marked with `remote.<name>.promisor` or
+/// `remote.<name>.partialCloneFilter`, or `extensions.partialClone`.
+pub fn has_promisor_remote(config: &rgit_config::ConfigSet) -> bool {
+    use bstr::ByteSlice;
+    let marked = config.entries().iter().any(|e| {
+        let name = e.name.to_str_lossy();
+        let Some((_, key)) = name
+            .strip_prefix("remote.")
+            .and_then(|rest| rest.rsplit_once('.'))
+        else {
+            return false;
+        };
+        match key {
+            "promisor" => config.bool(e.name.as_slice()).ok().flatten() == Some(true),
+            "partialclonefilter" => e.value.is_some(),
+            _ => false,
+        }
+    });
+    marked
+        || config
+            .get("extensions.partialclone")
+            .is_some_and(|e| e.value.is_some())
+}

@@ -71,7 +71,7 @@ pub fn partial_clone_extension(config: &ConfigSet) -> Option<String> {
 
 /// Whether the repository has a promisor remote (it may miss objects).
 pub fn has_remote(config: &ConfigSet) -> bool {
-    !remotes(config).is_empty()
+    rgit_porcelain::maintenance::has_promisor_remote(config)
 }
 
 /// The filter of a promisor remote: `remote.<name>.partialCloneFilter`.

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT
+//! The maintenance API against the reference `git`: repositories are
+//! built with git, the library maintains them, and git checks the result
+//! or answers the same question.
+
+use rgit::{
+    CommitGraphOptions, MultiPackIndexOptions, OpenOptions, PackRefsOptions, PruneOptions, Pruned,
+    Repository,
+};
+use rgit_difftest::Fixture;
+
+fn open(fx: &Fixture) -> Repository {
+    OpenOptions::isolated()
+        .open(fx.work_dir())
+        .expect("open the fixture repository")
+}
+
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("git output is UTF-8 in these tests")
+}
+
+/// Three commits on `main`, a branch and an annotated tag.
+fn small_history() -> Fixture {
+    Fixture::new()
+        .git(["init", "-q", "-b", "main"])
+        .write("a.txt", "one\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "first"])
+        .tick()
+        .write("a.txt", "one\ntwo\n")
+        .git(["commit", "-q", "-am", "second"])
+        .git(["tag", "-a", "-m", "release", "v1"])
+        .git(["branch", "side"])
+        .tick()
+        .write("b.txt", "bee\n")
+        .git(["add", "b.txt"])
+        .git(["commit", "-q", "-m", "third"])
+}
+
+/// The value of `key: <n>` in `git count-objects -v`.
+fn counted(out: &str, key: &str) -> u64 {
+    out.lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}: ")))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("no {key} in {out}"))
+}
+
+#[test]
+fn count_objects_matches_git() {
+    let fx = small_history()
+        .git(["repack", "-q", "-d"])
+        .write(".git/objects/pack/junk", "x");
+    if fx.is_skipped() {
+        return;
+    }
+    // One loose object besides the pack.
+    let fx = fx.write("c.txt", "sea\n").git(["add", "c.txt"]);
+    let repo = open(&fx);
+    let counts = repo.count_objects().unwrap();
+    let git = text(fx.git_stdout(["count-objects", "-v"]));
+    assert_eq!(counts.loose, counted(&git, "count"));
+    assert_eq!(counts.in_pack, counted(&git, "in-pack"));
+    assert_eq!(counts.packs, counted(&git, "packs"));
+    assert_eq!(counts.prune_packable, counted(&git, "prune-packable"));
+    assert_eq!(counts.garbage, counted(&git, "garbage"));
+    assert_eq!(counts.loose_size / 1024, counted(&git, "size"));
+    assert_eq!(counts.pack_size / 1024, counted(&git, "size-pack"));
+    let diagnostics = repo.take_diagnostics();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.to_string().starts_with("warning: garbage found: ")),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn pack_refs_packs_like_git() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let before = fx.git_stdout(["for-each-ref"]);
+    let repo = open(&fx);
+    repo.pack_refs(&PackRefsOptions::new().all(true)).unwrap();
+    assert_eq!(fx.git_stdout(["for-each-ref"]), before);
+    let git_dir = fx.work_dir().join(".git");
+    assert!(!git_dir.join("refs/heads/main").exists());
+    assert!(!git_dir.join("refs/tags/v1").exists());
+    let packed = std::fs::read_to_string(git_dir.join("packed-refs")).unwrap();
+    // The annotated tag is peeled, as git writes it.
+    assert!(packed.lines().any(|l| l.starts_with('^')), "{packed}");
+    assert!(packed.starts_with("# pack-refs with: peeled fully-peeled sorted"));
+}
+
+#[test]
+fn pack_refs_default_packs_only_tags() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    repo.pack_refs(&PackRefsOptions::new()).unwrap();
+    let git_dir = fx.work_dir().join(".git");
+    assert!(git_dir.join("refs/heads/main").exists());
+    assert!(!git_dir.join("refs/tags/v1").exists());
+}
+
+#[test]
+fn prune_removes_what_git_prune_would() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx.write("lost.txt", "nobody refers to me\n");
+    let lost = text(fx.git_stdout(["hash-object", "-w", "lost.txt"]));
+    let lost = lost.trim();
+    let expected = text(fx.git_stdout(["prune", "-n"]));
+    assert_eq!(expected, format!("{lost} blob\n"));
+
+    let repo = open(&fx);
+    let mut seen = Vec::new();
+    repo.prune_each(&PruneOptions::new().dry_run(true), |p| {
+        if let Pruned::Object(id) = p {
+            seen.push(id.to_string());
+        }
+    })
+    .unwrap();
+    assert_eq!(seen, [lost.to_string()]);
+    assert!(fx.git_output(["cat-file", "-e", lost]).status.success());
+
+    let report = repo.prune(&PruneOptions::new()).unwrap();
+    assert_eq!(report.objects, 1);
+    assert!(!fx.git_output(["cat-file", "-e", lost]).status.success());
+    assert!(fx.git_output(["fsck", "--no-progress"]).status.success());
+}
+
+#[test]
+fn prune_keeps_recent_objects() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .write("lost.txt", "recent\n")
+        .git(["hash-object", "-w", "lost.txt"]);
+    let repo = open(&fx);
+    let long_ago = std::time::UNIX_EPOCH;
+    let report = repo.prune(&PruneOptions::new().expire(long_ago)).unwrap();
+    assert_eq!(report.objects, 0);
+}
+
+#[test]
+fn prune_can_be_cancelled() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let cancel = rgit::Cancel::new();
+    cancel.cancel();
+    let err = repo.prune(&PruneOptions::new().cancel(cancel)).unwrap_err();
+    assert!(matches!(err, rgit::Error::Cancelled), "{err:?}");
+}
+
+#[test]
+fn commit_graph_write_is_verified_by_git() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let report = repo.commit_graph_write(&CommitGraphOptions::new()).unwrap();
+    assert_eq!(report.commits, 3);
+    let verify = fx.git_output(["commit-graph", "verify"]);
+    assert!(verify.status.success(), "{verify:?}");
+    assert!(
+        fx.work_dir()
+            .join(".git/objects/info/commit-graph")
+            .exists()
+    );
+}
+
+#[test]
+fn multi_pack_index_write_is_verified_by_git() {
+    let fx = small_history().git(["repack", "-q", "-d"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .write("c.txt", "sea\n")
+        .git(["add", "c.txt"])
+        .git(["commit", "-q", "-m", "fourth"])
+        .git(["repack", "-q", "-d"]);
+    let repo = open(&fx);
+    let sum = repo
+        .multi_pack_index_write(&MultiPackIndexOptions::new())
+        .unwrap();
+    assert!(sum.is_some());
+    let verify = fx.git_output(["multi-pack-index", "verify", "--no-progress"]);
+    assert!(verify.status.success(), "{verify:?}");
+}
