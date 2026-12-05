@@ -195,7 +195,7 @@ impl<'a> Client<'a> {
             return false;
         }
         let opts = UnbundleOptions {
-            progress: false,
+            progress: rgit_progress::Meters::hidden(),
             title: None,
             fsck: FsckCheck::from_config(&repo.config, repo.hash, messages::INDEX_PACK_FAILED),
         };

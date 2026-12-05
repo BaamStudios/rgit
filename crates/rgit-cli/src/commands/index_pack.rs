@@ -669,7 +669,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut meter = rgit_pack::index_pack::meter::PackMeter::new(
         args.progress_title.as_deref(),
         args.stdin,
-        true,
+        crate::callbacks::meters(true),
     );
     let progress: Option<&mut (dyn Progress + 'static)> =
         args.verbose.then_some(&mut meter as &mut (dyn Progress + 'static));

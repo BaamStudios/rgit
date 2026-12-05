@@ -193,7 +193,7 @@ fn unbundle(ctx: &Context, argv: &[String]) -> CmdResult {
         return Ok(1);
     }
     let opts = fb::UnbundleOptions {
-        progress: progress.get() > 0,
+        progress: crate::callbacks::meters(progress.get() > 0),
         title: Some(msg::UNBUNDLING.to_owned()),
         fsck: None,
     };
@@ -416,6 +416,7 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
     let mut opts = super::pack_objects::config_options(&config)?;
     opts.ofs_delta = true;
     opts.progress = pw::WriteProgress {
+        meters: crate::callbacks::meters(show_progress),
         compress: show_progress,
         write: show_progress,
         throughput: show_progress,

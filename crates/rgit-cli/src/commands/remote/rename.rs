@@ -72,7 +72,7 @@ pub fn rename(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let to = format!(":refs/remotes/{new}/");
     if specs.iter().any(|s| s.contains(&from)) {
         let show = match progress.get() {
-            -1 => rgit_progress::stderr_is_terminal(),
+            -1 => crate::callbacks::stderr_is_terminal(),
             n => n != 0,
         };
         rename_refs(&repo, old, new, show)?;
@@ -135,7 +135,7 @@ fn rename_refs(repo: &Repo, old: &str, new: &str, show_progress: bool) -> Result
     let mut meter = rgit_progress::Progress::start_delayed(
         msg::PROGRESS_RENAMING_REFS,
         refs.len() as u64,
-        show_progress,
+        &crate::callbacks::meters(show_progress),
     );
     for (name, target) in &refs {
         meter.inc();

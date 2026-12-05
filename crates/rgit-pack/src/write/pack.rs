@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use rgit_hash::{HashKind, ObjectId};
-use rgit_progress::Progress;
+use rgit_progress::{Meters, Progress};
 
 use super::entry::{TYPE_OFS_DELTA, TYPE_REF_DELTA, push_base_distance, push_entry_header};
 use super::island::Islands;
@@ -64,10 +64,13 @@ pub struct WriteOptions {
     pub islands: Option<Arc<Islands>>,
 }
 
-/// Which progress meters [`write_pack`] shows on standard error
+/// Which progress meters [`write_pack`] shows, and where
 /// (`pack-objects --progress`/`--all-progress`, push).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct WriteProgress {
+    /// Where the meters are drawn; the line `Delta compression using up
+    /// to N threads` goes to its sink as an info line.
+    pub meters: Meters,
     /// `Compressing objects` over the delta search.
     pub compress: bool,
     /// `Writing objects`, and `Delta compression using up to N threads`
@@ -380,10 +383,17 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             let targets = cands.iter().filter(|c| search_opts.counted(c)).count() as u64;
             let meter = (opts.progress.compress && targets > 0).then(|| {
                 if !threads_shown {
-                    eprintln!("{}", messages::delta_threads(search_opts.threads));
+                    opts.progress
+                        .meters
+                        .sink()
+                        .info(&messages::delta_threads(search_opts.threads));
                     threads_shown = true;
                 }
-                Mutex::new(Progress::start(title, total.unwrap_or(targets), true))
+                Mutex::new(Progress::start(
+                    title,
+                    total.unwrap_or(targets),
+                    &opts.progress.meters,
+                ))
             });
             let found = search(source, packs, cands, &search_opts, meter.as_ref());
             if let Some(m) = meter {
@@ -441,10 +451,13 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     }
 
     let mut stream = PackStream::new(out, hash, count)?;
-    let mut meter = opts
-        .progress
-        .write
-        .then(|| Progress::start(messages::PROGRESS_WRITING, u64::from(count), true));
+    let mut meter = opts.progress.write.then(|| {
+        Progress::start(
+            messages::PROGRESS_WRITING,
+            u64::from(count),
+            &opts.progress.meters,
+        )
+    });
     if opts.progress.throughput {
         if let Some(m) = &mut meter {
             m.throughput(0);

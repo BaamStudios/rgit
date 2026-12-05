@@ -249,7 +249,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         references: references.get(),
         progress: !verbose.get()
             && match progress.get() {
-                -1 => rgit_progress::stderr_is_terminal(),
+                -1 => crate::callbacks::stderr_is_terminal(),
                 v => v != 0,
             },
     };
@@ -279,7 +279,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         let meter = opts
             .progress
-            .then(|| rgit_progress::Progress::start(msg::CHECKING_REF_DATABASE, 1, true));
+            .then(|| rgit_progress::Progress::start(msg::CHECKING_REF_DATABASE, 1, &crate::callbacks::meters(true)));
         f.errors |= refs::verify(&repo, &f);
         if let Some(mut m) = meter {
             m.set(1);
@@ -705,7 +705,7 @@ fn verify_midx(repo: &Repo, opts: &Options) -> i32 {
     let mut errors = 0;
     for dir in dirs {
         let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
-        match rgit_pack::midx::verify::verify(&dir.join("pack"), repo.hash, opts.progress, &mut notice) {
+        match rgit_pack::midx::verify::verify(&dir.join("pack"), repo.hash, &crate::callbacks::meters(opts.progress), &mut notice) {
             Ok(r) if r.failed() => errors |= ERROR_PACK,
             Ok(_) => {}
             Err(e) => {

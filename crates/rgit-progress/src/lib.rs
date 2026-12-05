@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Progress meters on standard error, as git shows them.
+//! Progress meters as git shows them on standard error.
 //!
 //! Behaviour observed from git 2.56.1 and its test suite (t0500):
 //!
@@ -13,20 +13,24 @@
 //!   indented by two spaces.
 //! * Byte counts and a throughput averaged over the last eight samples can
 //!   be appended (`, 1.17 MiB | 400.00 KiB/s`).
-//! * Delayed meters (`GIT_PROGRESS_DELAY`, default two seconds) only appear
+//! * Delayed meters (`GIT_PROGRESS_DELAY`, default two seconds, see
+//!   [`Meters::delay`]) only appear
 //!   for operations that take that long.
 //! * trace2: each meter is a `progress` region labelled with its title; the
 //!   total and the byte count are logged as `total_objects`/`total_bytes`.
 //!
-//! The meter writes to standard error and is for the command line. The
+//! A meter writes its lines to the [`Sink`] of the [`Meters`] it is
+//! started with; the command line hands in one that prints on standard
+//! error, with the terminal width and `GIT_PROGRESS_DELAY`. The
 //! callbacks a library passes to its long operations instead (progress,
 //! messages, cancellation) are in [`callback`].
 
 pub mod callback;
 pub mod messages;
 
-use std::io::Write;
 use std::time::Instant;
+
+use callback::Sink;
 
 use rgit_trace::trace2;
 
@@ -35,43 +39,97 @@ const NS: u64 = 1_000_000_000;
 /// Samples the throughput is averaged over.
 const TP_SAMPLES: usize = 8;
 
-/// The terminal width for line breaking: `COLUMNS`, else the width of the
-/// terminal on standard error, else 80.
-pub fn term_columns() -> usize {
-    if let Some(n) = std::env::var("COLUMNS")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|&n| n > 0)
-    {
-        return n;
+/// Where progress meters are drawn: the receiver of their text, the
+/// terminal width for line breaking and the delay of delayed meters.
+///
+/// The meters write their lines as [`Level::Partial`](callback::Level)
+/// messages (with the `\r` that redraws a line and the final line feed) to
+/// the [`Sink`]; the command line hands in one that prints on standard
+/// error. A hidden meter ([`Meters::hidden`], the default) draws nothing
+/// but still writes its trace2 region.
+///
+/// ```
+/// use std::sync::{Arc, Mutex};
+/// use rgit_progress::callback::{Level, Messages, Sink};
+/// use rgit_progress::{Meters, Progress};
+///
+/// #[derive(Default)]
+/// struct Screen(Mutex<String>);
+/// impl Messages for Screen {
+///     fn message(&self, _: Level, text: &str) {
+///         self.0.lock().unwrap().push_str(text);
+///     }
+/// }
+///
+/// let screen = Arc::new(Screen::default());
+/// let meters = Meters::new(Sink::new(screen.clone()), 80);
+/// let mut p = Progress::start("Counting", 0, &meters);
+/// p.set(3);
+/// p.stop();
+/// assert_eq!(*screen.0.lock().unwrap(), "Counting: 3, done.\n");
+/// ```
+#[derive(Debug, Clone)]
+pub struct Meters {
+    sink: Sink,
+    columns: usize,
+    delay: u64,
+}
+
+impl Default for Meters {
+    fn default() -> Meters {
+        Meters::hidden()
     }
-    #[cfg(unix)]
-    {
-        // SAFETY: TIOCGWINSZ fills the winsize struct we own; an fd that is
-        // not a terminal makes the call fail and the struct is ignored.
-        unsafe {
-            let mut ws: libc::winsize = std::mem::zeroed();
-            if libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 {
-                return usize::from(ws.ws_col);
-            }
+}
+
+impl Meters {
+    /// Meters drawn to `sink`, broken into lines for a terminal `columns`
+    /// wide, with delayed meters appearing after two seconds.
+    #[must_use]
+    pub fn new(sink: Sink, columns: usize) -> Meters {
+        Meters {
+            sink,
+            columns,
+            delay: 2,
         }
     }
-    80
-}
 
-/// Whether standard error is a terminal (where meters are shown unless
-/// asked otherwise).
-pub fn stderr_is_terminal() -> bool {
-    use std::io::IsTerminal;
-    std::io::stderr().is_terminal()
-}
+    /// Meters that draw nothing (only trace2 sees them).
+    #[must_use]
+    pub const fn hidden() -> Meters {
+        Meters {
+            sink: Sink::discard(),
+            columns: 80,
+            delay: 2,
+        }
+    }
 
-/// `GIT_PROGRESS_DELAY` in seconds (default 2).
-fn delay_seconds() -> u64 {
-    std::env::var("GIT_PROGRESS_DELAY")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(2)
+    /// Delayed meters ([`Progress::start_delayed`]) appear only after
+    /// `seconds` (git's `GIT_PROGRESS_DELAY`).
+    #[must_use]
+    pub fn delay(mut self, seconds: u64) -> Meters {
+        self.delay = seconds;
+        self
+    }
+
+    /// Whether the meters are drawn at all.
+    #[must_use]
+    pub fn is_shown(&self) -> bool {
+        !self.sink.is_discarded()
+    }
+
+    /// The receiver of the meters' text, for the lines an operation
+    /// prints next to its meters (`Delta compression using up to N
+    /// threads`).
+    #[must_use]
+    pub fn sink(&self) -> &Sink {
+        &self.sink
+    }
+
+    /// These meters when `show`, else hidden ones.
+    #[must_use]
+    pub fn when(&self, show: bool) -> Meters {
+        if show { self.clone() } else { Meters::hidden() }
+    }
 }
 
 #[derive(Debug)]
@@ -118,8 +176,9 @@ fn misecs(ns: u64) -> u64 {
 pub struct Progress {
     title: String,
     total: u64,
-    /// Display enabled (else only the trace2 region is written).
-    show: bool,
+    /// Where the meter is drawn (discarded: only the trace2 region is
+    /// written).
+    sink: Sink,
     last_value: Option<u64>,
     last_percent: Option<u64>,
     /// Earliest time (ns) a delayed meter may appear.
@@ -138,7 +197,7 @@ pub struct Progress {
 }
 
 impl Progress {
-    fn new(title: &str, total: u64, show: bool, delay: Option<u64>, clock: Clock) -> Progress {
+    fn new(title: &str, total: u64, meters: &Meters, delayed: bool, clock: Clock) -> Progress {
         let traced = trace2::enabled();
         if traced {
             trace2::region_enter("progress", title, None, true);
@@ -146,7 +205,7 @@ impl Progress {
         let mut p = Progress {
             title: title.to_string(),
             total,
-            show,
+            sink: meters.sink.clone(),
             last_value: None,
             last_percent: None,
             delay_until: None,
@@ -157,37 +216,35 @@ impl Progress {
             clock,
             start_ns: 0,
             throughput: None,
-            columns: term_columns(),
+            columns: meters.columns,
             traced,
             stopped: false,
         };
         p.start_ns = p.now();
         p.last_tick = p.start_ns;
-        p.delay_until = delay.map(|d| p.start_ns + d * NS);
+        p.delay_until = delayed.then(|| p.start_ns + meters.delay * NS);
         p
     }
 
-    /// A meter shown at once when `show` (`total` 0: no total).
-    pub fn start(title: &str, total: u64, show: bool) -> Progress {
-        Progress::new(title, total, show, None, Clock::Real(Instant::now()))
+    /// A meter drawn at once to `meters` (`total` 0: no total).
+    #[must_use]
+    pub fn start(title: &str, total: u64, meters: &Meters) -> Progress {
+        Progress::new(title, total, meters, false, Clock::Real(Instant::now()))
     }
 
-    /// A meter that only appears after `GIT_PROGRESS_DELAY` seconds.
-    pub fn start_delayed(title: &str, total: u64, show: bool) -> Progress {
-        Progress::new(
-            title,
-            total,
-            show,
-            Some(delay_seconds()),
-            Clock::Real(Instant::now()),
-        )
+    /// A meter that only appears after the delay of `meters`
+    /// ([`Meters::delay`]).
+    #[must_use]
+    pub fn start_delayed(title: &str, total: u64, meters: &Meters) -> Progress {
+        Progress::new(title, total, meters, true, Clock::Real(Instant::now()))
     }
 
     /// A meter on a clock set with [`Progress::set_test_time`] (for
     /// `test-tool progress`), starting at `now_ns`; no automatic redraws,
     /// no delay.
-    pub fn start_for_test(title: &str, total: u64, now_ns: u64) -> Progress {
-        Progress::new(title, total, true, None, Clock::Test(now_ns))
+    #[must_use]
+    pub fn start_for_test(title: &str, total: u64, now_ns: u64, meters: &Meters) -> Progress {
+        Progress::new(title, total, meters, false, Clock::Test(now_ns))
     }
 
     /// Set the test clock (nanoseconds since the start).
@@ -288,7 +345,7 @@ impl Progress {
         self.last_percent = pct;
         let mut counters = self.counters(n);
         self.update = false;
-        if !self.show {
+        if self.sink.is_discarded() {
             return;
         }
         if let Some(tp) = &self.throughput {
@@ -311,9 +368,7 @@ impl Progress {
             format!("{}: {counters}{pad}{eol}", self.title)
         };
         self.last_len = counters.len();
-        let mut err = std::io::stderr().lock();
-        let _ = err.write_all(line.as_bytes());
-        let _ = err.flush();
+        self.sink.partial(&line);
     }
 
     /// Finish the meter: the last state with `, done.` (when anything was
@@ -368,7 +423,7 @@ impl Progress {
 
     fn display_final(&mut self, n: u64, msg: &str) {
         let mut counters = self.counters(n);
-        if !self.show {
+        if self.sink.is_discarded() {
             return;
         }
         if let Some(tp) = &self.throughput {
@@ -380,7 +435,7 @@ impl Progress {
         } else {
             format!("{}: {counters}{pad}, {msg}.\n", self.title)
         };
-        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+        self.sink.partial(&line);
     }
 }
 

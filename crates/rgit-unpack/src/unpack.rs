@@ -57,6 +57,9 @@ pub struct Worktree<'a> {
     /// Compares index entries with their files; its options give
     /// `core.symlinks` for writing.
     pub checker: &'a Checker,
+    /// Receives the warnings about files and directories that could not
+    /// be removed and stay (git only warns about them).
+    pub sink: &'a rgit_progress::callback::Sink,
 }
 
 /// How to merge (the `read-tree` switches).
@@ -379,7 +382,7 @@ impl Plan {
     /// directories that become empty), then every update, in index order.
     /// Written entries get the `lstat` data of their new files.
     pub fn apply(self, odb: &dyn Objects, wt: &Worktree<'_>, filter: &dyn Filter) -> Applied {
-        self.apply_with_progress(odb, wt, filter, false)
+        self.apply_with_progress(odb, wt, filter, &rgit_progress::Meters::hidden())
     }
 
     /// Whether the plan moves submodules (then [`Plan::apply_submodules`]
@@ -397,7 +400,7 @@ impl Plan {
         odb: &dyn Objects,
         wt: &Worktree<'_>,
         filter: &dyn Filter,
-        progress: bool,
+        progress: &rgit_progress::Meters,
         submodules: &dyn Submodules,
         force: bool,
     ) -> Applied {
@@ -406,7 +409,7 @@ impl Plan {
         let (gone, stay): (Vec<Move>, Vec<Move>) = moves.into_iter().partition(|m| m.new.is_none());
         let remove = std::mem::take(&mut self.remove);
         for (path, gitlink) in &remove {
-            if let Err(e) = checkout::remove_entry(wt.root, path, *gitlink) {
+            if let Err(e) = checkout::remove_entry(wt.root, path, *gitlink, wt.sink) {
                 errors.push(msg::unable_to_unlink(&lossy(path), &checkout::strerror(&e)));
             }
         }
@@ -414,7 +417,7 @@ impl Plan {
             match submodules.update(&m.path, m.old.as_ref(), None, force) {
                 // The emptied directory goes, unless a file takes its place.
                 Ok(()) if !self.update.contains(&m.path) => {
-                    if let Err(e) = checkout::remove_entry(wt.root, &m.path, true) {
+                    if let Err(e) = checkout::remove_entry(wt.root, &m.path, true, wt.sink) {
                         errors.push(msg::unable_to_unlink(
                             &lossy(&m.path),
                             &checkout::strerror(&e),
@@ -436,14 +439,14 @@ impl Plan {
         applied
     }
 
-    /// [`Plan::apply`] with git's delayed `Updating files` meter when
-    /// `progress`.
+    /// [`Plan::apply`] with git's delayed `Updating files` meter drawn to
+    /// `progress` (hidden: no meter).
     pub fn apply_with_progress(
         self,
         odb: &dyn Objects,
         wt: &Worktree<'_>,
         filter: &dyn Filter,
-        progress: bool,
+        progress: &rgit_progress::Meters,
     ) -> Applied {
         let Plan {
             mut index,
@@ -453,11 +456,11 @@ impl Plan {
             warnings,
             collisions,
         } = self;
-        let mut meter = progress.then(|| {
+        let mut meter = progress.is_shown().then(|| {
             rgit_progress::Progress::start_delayed(
                 msg::PROGRESS_UPDATING_FILES,
                 (remove.len() + update.len()) as u64,
-                true,
+                progress,
             )
         });
         let mut done = 0u64;
@@ -470,7 +473,7 @@ impl Plan {
         let mut errors = Vec::new();
         for (path, gitlink) in &remove {
             tick(&mut meter);
-            if let Err(e) = checkout::remove_entry(wt.root, path, *gitlink) {
+            if let Err(e) = checkout::remove_entry(wt.root, path, *gitlink, wt.sink) {
                 errors.push(msg::unable_to_unlink(&lossy(path), &checkout::strerror(&e)));
             }
         }
@@ -581,8 +584,8 @@ impl Plan {
             m.stop();
         }
         if delayed > 0 {
-            let mut filtering = progress.then(|| {
-                rgit_progress::Progress::start_delayed(msg::PROGRESS_FILTERING, delayed, true)
+            let mut filtering = progress.is_shown().then(|| {
+                rgit_progress::Progress::start_delayed(msg::PROGRESS_FILTERING, delayed, progress)
             });
             let mut filtered = 0u64;
             let mut filtered_bytes = 0u64;

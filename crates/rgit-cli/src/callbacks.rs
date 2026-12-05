@@ -33,3 +33,52 @@ pub fn stderr_sink() -> Sink {
 pub fn remote_progress() -> rgit_protocol::Progress<std::io::Stderr> {
     rgit_protocol::Progress::stderr()
 }
+
+/// Progress meters on standard error when `show` (else hidden ones that
+/// only trace2 sees): broken into lines for the terminal width and with
+/// the delay of `GIT_PROGRESS_DELAY`.
+pub fn meters(show: bool) -> rgit_progress::Meters {
+    if !show {
+        return rgit_progress::Meters::hidden();
+    }
+    rgit_progress::Meters::new(stderr_sink(), term_columns()).delay(progress_delay())
+}
+
+/// Whether standard error is a terminal (where meters are shown unless
+/// asked otherwise).
+pub fn stderr_is_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stderr().is_terminal()
+}
+
+/// The terminal width for the meters: `COLUMNS`, else the width of the
+/// terminal on standard error, else 80.
+fn term_columns() -> usize {
+    if let Some(n) = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+    {
+        return n;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: TIOCGWINSZ fills the winsize struct we own; an fd that is
+        // not a terminal makes the call fail and the struct is ignored.
+        unsafe {
+            let mut ws: libc::winsize = std::mem::zeroed();
+            if libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 {
+                return usize::from(ws.ws_col);
+            }
+        }
+    }
+    80
+}
+
+/// `GIT_PROGRESS_DELAY` in seconds (default 2).
+fn progress_delay() -> u64 {
+    std::env::var("GIT_PROGRESS_DELAY")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(2)
+}

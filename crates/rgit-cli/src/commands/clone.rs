@@ -1341,6 +1341,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         crate::switch_branch::set_progress(i32::from(show_progress), false);
         let pack_opts = PackOptions {
             no_progress: !show_progress,
+            meters: crate::callbacks::meters(show_progress),
             // git asks for tags with --single-branch also under --no-tags
             // (the tag objects arrive, no tag refs are written).
             include_tag: single_ref.is_some() && !opts.mirror,
@@ -1768,6 +1769,7 @@ fn initial_checkout(
     let wt = Worktree {
         root: &root,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let sparse = if sparse {
         Some(crate::commands::sparse_checkout::init_for_clone(&repo)?)
@@ -1789,7 +1791,7 @@ fn initial_checkout(
         repo.odb(),
         &wt,
         &conv,
-        crate::switch_branch::progress(),
+        &crate::callbacks::meters(crate::switch_branch::progress()),
     );
     for e in &applied.errors {
         eprintln!("error: {e}");

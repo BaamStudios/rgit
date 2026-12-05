@@ -177,6 +177,7 @@ fn update_worktree(repo: &Repo, sparse: &Sparse, sparse_index: Option<bool>) -> 
     let wt = Worktree {
         root: &root,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let plan = rgit_unpack::reapply_sparse(repo.odb(), &index, &wt, sparse)
         .map_err(crate::commands::read_tree::unpack_failed)?;

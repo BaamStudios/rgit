@@ -801,6 +801,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         append: args.append,
         reflog_action,
         no_progress: !show_progress,
+        meters: crate::callbacks::meters(show_progress),
         server_options: args.server_options.clone(),
         keep: args.keep,
         refmap: args.refmap.clone(),

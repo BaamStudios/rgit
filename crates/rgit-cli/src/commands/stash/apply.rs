@@ -339,6 +339,7 @@ fn checkout_result(
     let wt = Worktree {
         root: &work_tree,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let sparse_patterns = crate::sparse::load(repo);
     // Files the merge changes are written even outside the sparse

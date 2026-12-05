@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use rgit_hash::HashKind;
-use rgit_progress::Progress;
+use rgit_progress::{Meters, Progress};
 
 use super::messages as m;
 use super::{MidxChain, MultiPackIndex, OpenError};
@@ -51,7 +51,7 @@ impl VerifyReport {
 /// let report = rgit_pack::midx::verify::verify(
 ///     std::path::Path::new(".git/objects/pack"),
 ///     HashKind::Sha1,
-///     false,
+///     &rgit_progress::Meters::hidden(),
 ///     &mut |n| eprintln!("{n}"),
 /// )?;
 /// assert!(!report.failed());
@@ -60,7 +60,7 @@ impl VerifyReport {
 pub fn verify(
     pack_dir: &Path,
     kind: HashKind,
-    progress: bool,
+    progress: &Meters,
     notice: NoticeSink<'_>,
 ) -> Result<VerifyReport, OpenError> {
     let mut report = VerifyReport::default();
@@ -115,7 +115,7 @@ fn verify_layer(
     pack_dir: &Path,
     kind: HashKind,
     midx: &MultiPackIndex,
-    progress: bool,
+    progress: &Meters,
     report: &mut VerifyReport,
     say: &mut Say<'_>,
 ) -> Result<(), OpenError> {

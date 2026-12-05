@@ -1015,7 +1015,6 @@ dependencies = [
 name = "rgit-progress"
 version = "0.1.0"
 dependencies = [
- "libc",
  "rgit-trace",
 ]
 

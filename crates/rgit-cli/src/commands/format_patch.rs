@@ -1302,7 +1302,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut progress = rgit_progress::Progress::start_delayed(
         msg::GENERATING_PATCHES,
         u64::try_from(count).unwrap_or(u64::MAX),
-        o.progress,
+        &crate::callbacks::meters(o.progress),
     );
     for (i, p) in patches.iter().enumerate() {
         let n = s.start + i;

@@ -696,7 +696,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             &odb,
             &idx,
             &walk_commits,
-            !quiet.get() && rgit_progress::stderr_is_terminal(),
+            !quiet.get() && crate::callbacks::stderr_is_terminal(),
         )?;
     }
     // A pack written again under its old name keeps only the files this run
@@ -1023,7 +1023,7 @@ impl LayerPlan {
                 incremental: true,
                 no_chain_file: true,
                 base: Some((staying > 0).then(|| layers[staying - 1].checksum().to_hex())),
-                progress: !quiet && rgit_progress::stderr_is_terminal(),
+                progress: crate::callbacks::meters(!quiet && crate::callbacks::stderr_is_terminal()),
                 only: Some(only),
                 preferred: preferred.map(|(_, n)| n),
                 drop: self.drop.clone(),
@@ -1126,7 +1126,7 @@ fn write_midx_after(
         },
         bitmap,
         incremental: mode == "incremental",
-        progress: !quiet && rgit_progress::stderr_is_terminal(),
+        progress: crate::callbacks::meters(!quiet && crate::callbacks::stderr_is_terminal()),
         // A new incremental layer leaves out kept packs.
         only: (mode == "incremental")
             .then(|| {

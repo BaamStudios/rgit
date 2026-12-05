@@ -167,8 +167,9 @@ pub fn check_prerequisites(repo: &LocalRepo, header: &Header) -> Prerequisites {
 /// How to store the pack of a bundle.
 #[derive(Default)]
 pub struct UnbundleOptions {
-    /// Show the index-pack meters.
-    pub progress: bool,
+    /// Where the index-pack meters are drawn (hidden: only trace2 sees
+    /// them).
+    pub progress: rgit_progress::Meters,
     /// The title of the reading meter (`Unbundling objects` for `git
     /// bundle unbundle`, default `Receiving objects`).
     pub title: Option<String>,
@@ -188,7 +189,7 @@ pub fn unbundle(
         repo,
         &mut bundle.reader,
         opts.title.as_deref(),
-        opts.progress,
+        &opts.progress,
         opts.fsck.as_ref(),
     )?;
     if bundle.header.filter.is_some() {

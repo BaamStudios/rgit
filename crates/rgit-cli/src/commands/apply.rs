@@ -749,7 +749,7 @@ impl State<'_> {
                 // with it the leading directories that become empty.
                 let full = os_path(&self.root, path);
                 let dir = std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir());
-                let _ = rgit_unpack::remove_entry(&self.root, path, dir);
+                let _ = rgit_unpack::remove_entry(&self.root, path, dir, &crate::callbacks::stderr_sink());
             }
             if to_index {
                 if let Some(index) = &mut self.index {

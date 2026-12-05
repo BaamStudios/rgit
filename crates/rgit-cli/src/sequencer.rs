@@ -1707,6 +1707,7 @@ pub(crate) fn two_way(
     let wt = Worktree {
         root: &work_tree,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let sparse_patterns = crate::sparse::load(repo);
     // Conflicted paths are written even outside the sparse checkout.

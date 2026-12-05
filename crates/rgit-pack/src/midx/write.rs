@@ -270,8 +270,9 @@ pub struct WriteOptions {
     pub no_chain_file: bool,
     /// `--base=<checksum>`: `Some(None)` for `none`.
     pub base: Option<Option<String>>,
-    /// Show `Adding packfiles to multi-pack-index`.
-    pub progress: bool,
+    /// Where `Adding packfiles to multi-pack-index` is shown (hidden:
+    /// only trace2 sees it).
+    pub progress: rgit_progress::Meters,
     /// Packs to leave out although present (deleted by `expire`).
     pub drop: BTreeSet<String>,
 }
@@ -321,8 +322,8 @@ pub fn idx_names(pack_dir: &Path) -> Vec<String> {
 /// `display_dir` is the pack directory as git names it in messages (for
 /// example `.git/objects/pack`). Errors loading the existing MIDX and the
 /// warnings are passed to `notice` when git prints them (they are also in
-/// [`WriteOutcome::warnings`]); the progress meter goes to standard error
-/// when [`WriteOptions::progress`] is set. The checksum of a layer written
+/// [`WriteOutcome::warnings`]); the progress meter is drawn to
+/// [`WriteOptions::progress`]. The checksum of a layer written
 /// with `no_chain_file` is the caller's to print.
 ///
 /// # Errors
@@ -428,7 +429,7 @@ pub fn write(
 
     // The packs of the directory.
     let mut packs: Vec<Found> = Vec::new();
-    let mut progress = rgit_progress::Progress::start(m::PROGRESS_ADDING, 0, opts.progress);
+    let mut progress = rgit_progress::Progress::start(m::PROGRESS_ADDING, 0, &opts.progress);
     for name in idx_names(pack_dir) {
         if opts.drop.contains(&name) {
             continue;

@@ -14,14 +14,36 @@
 //! standard error, on a clock that only the `throughput` lines move, and
 //! trace2 (`GIT_TRACE2_EVENT`) gets its `progress` region.
 
-use std::io::BufRead;
+use std::io::{BufRead, Write};
+use std::sync::Arc;
 
-use rgit_progress::Progress;
+use rgit_progress::callback::{Level, Messages, Sink};
+use rgit_progress::{Meters, Progress};
 use rgit_trace::trace2;
 
 use crate::messages;
 
 const DEFAULT_TITLE: &str = "Working hard";
+
+/// The meter's lines, written to standard error as they are.
+struct Stderr;
+
+impl Messages for Stderr {
+    fn message(&self, _: Level, text: &str) {
+        let _ = std::io::stderr().lock().write_all(text.as_bytes());
+    }
+}
+
+/// Meters on standard error, as wide as `COLUMNS` (else 80; the tests
+/// set it).
+fn meters() -> Meters {
+    let columns = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(80);
+    Meters::new(Sink::new(Arc::new(Stderr)), columns)
+}
 
 pub fn progress(args: &[String]) -> i32 {
     if !args.is_empty() {
@@ -32,6 +54,7 @@ pub fn progress(args: &[String]) -> i32 {
     argv.extend(args.iter().cloned());
     trace2::init(&argv, &rgit_version::version(), &|_| None);
     trace2::cmd_name("progress");
+    let meters = meters();
     let mut meter: Option<Progress> = None;
     let mut test_ns = 0u64;
     let stdin = std::io::stdin();
@@ -44,7 +67,7 @@ pub fn progress(args: &[String]) -> i32 {
                 let total = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
                 let title = words.next().unwrap_or(DEFAULT_TITLE);
                 // A running meter is left as it is (its region stays open).
-                meter = Some(Progress::start_for_test(title, total, test_ns));
+                meter = Some(Progress::start_for_test(title, total, test_ns, &meters));
             }
             "progress" => {
                 let n = words.next().and_then(|w| w.parse().ok()).unwrap_or(0);

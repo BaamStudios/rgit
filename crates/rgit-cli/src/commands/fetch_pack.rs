@@ -329,6 +329,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let pack_opts = PackOptions {
         no_progress: args.no_progress,
+        meters: crate::callbacks::meters(!args.no_progress),
         include_tag: args.include_tag,
         unpack_limit: (args.keep == 0).then(|| rgit_fetch::unpack_limit(&repo.config)),
         deepen: args.depth,

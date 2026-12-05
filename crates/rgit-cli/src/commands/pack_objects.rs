@@ -421,6 +421,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let show_progress = level > 0;
     opts.progress = pw::WriteProgress {
+        meters: crate::callbacks::meters(true),
         compress: show_progress,
         write: level > 1 || (show_progress && !stdout.get()),
         throughput: level > 1 && stdout.get(),
@@ -923,11 +924,11 @@ fn show_enumerated_reused(listed: &[ListedObject], bases: &[ListedObject], reuse
             .iter()
             .filter(|b| paths.contains(&b.name_hash))
             .count()) as u64;
-    let mut meter = rgit_progress::Progress::start(push_msg::PROGRESS_ENUMERATING, 0, true);
+    let mut meter = rgit_progress::Progress::start(push_msg::PROGRESS_ENUMERATING, 0, &crate::callbacks::meters(true));
     meter.set(n);
     meter.stop();
     let counted = n.saturating_sub(reused as u64);
-    let mut meter = rgit_progress::Progress::start(push_msg::PROGRESS_COUNTING, counted, true);
+    let mut meter = rgit_progress::Progress::start(push_msg::PROGRESS_COUNTING, counted, &crate::callbacks::meters(true));
     for i in 1..=counted {
         meter.set(i);
     }

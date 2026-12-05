@@ -3,7 +3,7 @@
 //! objects` (or `Indexing objects`) and `Resolving deltas`, drawn by
 //! `rgit-progress`.
 
-use rgit_progress::Progress as Meter;
+use rgit_progress::{Meters, Progress as Meter};
 
 use super::messages as m;
 use super::{Phase, Progress};
@@ -15,7 +15,7 @@ const FIRST_READ: u64 = 1 << 20;
 /// Progress meters for indexing a pack.
 pub struct PackMeter {
     reading_title: String,
-    show: bool,
+    show: Meters,
     throughput: bool,
     phase: Phase,
     meter: Option<Meter>,
@@ -25,10 +25,10 @@ pub struct PackMeter {
 
 impl PackMeter {
     /// Meters titled `reading_title` (default: `Receiving objects` when
-    /// `stream`, else `Indexing objects`) and `Resolving deltas`; `show`:
-    /// draw them (else only trace2 sees them). Received streams show their
+    /// `stream`, else `Indexing objects`) and `Resolving deltas`, drawn to
+    /// `show` (hidden: only trace2 sees them). Received streams show their
     /// throughput.
-    pub fn new(reading_title: Option<&str>, stream: bool, show: bool) -> PackMeter {
+    pub fn new(reading_title: Option<&str>, stream: bool, show: Meters) -> PackMeter {
         let title = reading_title.unwrap_or(if stream {
             m::PROGRESS_RECEIVING
         } else {
@@ -68,7 +68,7 @@ impl Progress for PackMeter {
                 self.meter = Some(Meter::start_delayed(
                     m::PROGRESS_UNPACKING,
                     total,
-                    self.show,
+                    &self.show,
                 ));
             }
             return;
@@ -77,7 +77,7 @@ impl Progress for PackMeter {
             Phase::Reading => self.reading_title.as_str(),
             Phase::Resolving => m::PROGRESS_RESOLVING,
         };
-        let mut meter = Meter::start(title, total, self.show);
+        let mut meter = Meter::start(title, total, &self.show);
         if phase == Phase::Resolving {
             // git draws the empty state of this meter at once.
             meter.set(0);

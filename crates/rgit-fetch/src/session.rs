@@ -696,7 +696,7 @@ impl Session {
                 }
             };
             let uopts = crate::bundle::UnbundleOptions {
-                progress: !opts.no_progress,
+                progress: opts.meters.when(!opts.no_progress),
                 title: None,
                 fsck: opts.fsck.clone(),
             };
@@ -844,6 +844,7 @@ impl Session {
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
         let proto = &mut self.proto;
         let show_progress = !opts.no_progress;
+        let meters = opts.meters.when(show_progress);
         // A promisor pack is always kept; with object checks git hands the
         // pack to `index-pack --strict`, which keeps it too.
         let unpack_limit = if opts.promisor.is_some() || opts.fsck.is_some() {
@@ -865,7 +866,7 @@ impl Session {
         let (outcome, indexed) = std::thread::scope(|s| {
             let worker = s.spawn(move || {
                 let mut meter =
-                    ip::meter::PackMeter::new(None, true, show_progress).unpack_below(unpack_limit);
+                    ip::meter::PackMeter::new(None, true, meters).unpack_below(unpack_limit);
                 let mut reader = ChannelReader {
                     rx,
                     buf: Vec::new(),
@@ -1499,6 +1500,9 @@ fn helper_fetch(
 pub struct PackOptions {
     /// Ask the server not to send progress (`no-progress`).
     pub no_progress: bool,
+    /// Where the meters of the received pack are drawn when progress is
+    /// shown (not `no_progress`).
+    pub meters: rgit_progress::Meters,
     /// Ask for tags pointing at sent objects (`include-tag`).
     pub include_tag: bool,
     /// `server-option=` lines.
@@ -1945,17 +1949,17 @@ fn trace_packfile() -> Option<std::fs::File> {
 }
 
 pub fn store_pack_stream(repo: &LocalRepo, reader: &mut dyn Read) -> Result<ReceivedPack> {
-    index_stream(repo, reader, None, false, None)
+    index_stream(repo, reader, None, &rgit_progress::Meters::hidden(), None)
 }
 
-/// Index the pack read from `reader` (with meters titled `title` when
-/// `progress`, objects checked with `fsck`) and store it like a fetched
+/// Index the pack read from `reader` (with meters titled `title` drawn
+/// to `progress`, objects checked with `fsck`) and store it like a fetched
 /// pack, kept until the caller releases it.
 pub(crate) fn index_stream(
     repo: &LocalRepo,
     reader: &mut dyn Read,
     title: Option<&str>,
-    progress: bool,
+    progress: &rgit_progress::Meters,
     fsck: Option<&FsckCheck>,
 ) -> Result<ReceivedPack> {
     let pack_dir = repo.objects_dir().join("pack");
@@ -1973,7 +1977,7 @@ pub(crate) fn index_stream(
         }),
         None => None,
     };
-    let mut meter = ip::meter::PackMeter::new(title, true, progress);
+    let mut meter = ip::meter::PackMeter::new(title, true, progress.clone());
     let indexed = ip::index_pack(
         Input::Stream {
             reader,

@@ -52,7 +52,7 @@ impl Common {
 
     fn show_progress(&self) -> bool {
         match self.progress.get() {
-            -1 => rgit_progress::stderr_is_terminal(),
+            -1 => crate::callbacks::stderr_is_terminal(),
             v => v != 0,
         }
     }
@@ -220,7 +220,7 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         incremental: incremental.get() != 0,
         no_chain_file: chain_file.get() == 0,
         base: base.take().map(|b| (b != "none" && !b.is_empty()).then_some(b)),
-        progress: common.show_progress(),
+        progress: crate::callbacks::meters(common.show_progress()),
         drop: BTreeSet::new(),
         write_rev: std::env::var("GIT_TEST_MIDX_WRITE_REV").is_ok_and(|v| v == "1" || v == "true"),
     };
@@ -274,7 +274,7 @@ fn verify(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     drop(parser);
     let (_setup, target) = target(ctx, common)?;
     let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
-    let report = midx::verify::verify(&target.pack_dir(), target.kind, common.show_progress(), &mut notice)
+    let report = midx::verify::verify(&target.pack_dir(), target.kind, &crate::callbacks::meters(common.show_progress()), &mut notice)
         .map_err(|e| Die::Fatal(e.0))?;
     Ok(i32::from(report.failed()))
 }
@@ -300,7 +300,7 @@ fn referenced_counts(m: &midx::MultiPackIndex, progress: bool) -> Result<Vec<u64
     let mut p = rgit_progress::Progress::start(
         msg::PROGRESS_COUNTING_REFERENCED,
         u64::from(m.len()),
-        progress,
+        &crate::callbacks::meters(progress),
     );
     for i in 0..m.len() {
         let pack = m.pack_id(i).map_err(Die::Fatal)?;
@@ -331,7 +331,7 @@ fn expire(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     let mut p = rgit_progress::Progress::start(
         msg::PROGRESS_FINDING_UNREFERENCED,
         u64::from(m.num_packs()),
-        progress,
+        &crate::callbacks::meters(progress),
     );
     for (i, name) in m.pack_names().iter().enumerate() {
         p.inc();
@@ -356,7 +356,7 @@ fn expire(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     }
     let opts = mw::WriteOptions {
         version: m.version(),
-        progress,
+        progress: crate::callbacks::meters(progress),
         drop: dropped,
         ..Default::default()
     };
@@ -476,7 +476,7 @@ fn repack(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
 
     let opts = mw::WriteOptions {
         version: m.version(),
-        progress,
+        progress: crate::callbacks::meters(progress),
         ..Default::default()
     };
     let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");

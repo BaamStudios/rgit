@@ -275,8 +275,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if let Some(u) = &updater {
             opts.submodules = Some(u);
         }
+        let sink = crate::callbacks::stderr_sink();
         let wt = match (&root, &checker) {
-            (Some(root), Some(checker)) => Some(Worktree { root, checker }),
+            (Some(root), Some(checker)) => Some(Worktree {
+                root,
+                checker,
+                sink: &sink,
+            }),
             _ => None,
         };
         let plan = rgit_unpack::plan(repo.odb(), &old, &merge, wt.as_ref(), &mut opts)
@@ -309,7 +314,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             (Some(wt), true) => {
                 let conv = crate::convert::Converter::checkout(&repo, plan.index())?;
                 let applied = match &updater {
-                    Some(u) => plan.apply_submodules(repo.odb(), wt, &conv, false, u, opts.reset),
+                    Some(u) => plan.apply_submodules(repo.odb(), wt, &conv, &rgit_progress::Meters::hidden(), u, opts.reset),
                     None => plan.apply(repo.odb(), wt, &conv),
                 };
                 crate::sparse::print_warnings(&applied.sparse_warnings, false);

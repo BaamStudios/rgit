@@ -82,7 +82,7 @@ pub(crate) fn scan(f: &mut Fsck, repo: &Repo) {
         let store = LooseStore::new(dir, f.hash, LooseOptions::default());
         // One step per fan-out directory, shown as its objects are read.
         let mut meter = progress
-            .then(|| rgit_progress::Progress::start(msg::CHECKING_OBJECT_DIRECTORIES, 256, true));
+            .then(|| rgit_progress::Progress::start(msg::CHECKING_OBJECT_DIRECTORIES, 256, &crate::callbacks::meters(true)));
         for (oid, path) in loose_ids(dir, f.hash) {
             if let Some(m) = &mut meter {
                 m.set(u64::from(oid.as_bytes()[0]) + 1);
@@ -101,7 +101,7 @@ pub(crate) fn scan(f: &mut Fsck, repo: &Repo) {
     let total: u64 = packs.iter().map(|p| p.index().len() as u64).sum();
     // The packed objects, counted pack by pack.
     let mut meter = (progress && f.opts.full && total > 0)
-        .then(|| rgit_progress::Progress::start(msg::CHECKING_OBJECTS, total, true));
+        .then(|| rgit_progress::Progress::start(msg::CHECKING_OBJECTS, total, &crate::callbacks::meters(true)));
     let mut done = 0u64;
     if let Some(m) = &mut meter {
         m.set(0);

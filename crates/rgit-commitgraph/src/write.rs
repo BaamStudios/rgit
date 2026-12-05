@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use rgit_hash::{HashKind, Hasher, ObjectId};
 use rgit_object::TreeIter;
-use rgit_progress::Progress;
+use rgit_progress::{Meters, Progress};
 use rgit_trace::trace2;
 
 use crate::bloom::{self, Built};
@@ -67,8 +67,8 @@ pub struct WriteOptions {
     pub bloom_bits_per_entry: Option<u32>,
     /// See [`Self::bloom_num_hashes`].
     pub bloom_max_changed_paths: Option<u32>,
-    /// Show progress.
-    pub progress: bool,
+    /// Where progress is shown (hidden: none).
+    pub progress: Meters,
     /// Permission bits of the written files.
     pub file_mode: u32,
 }
@@ -91,7 +91,7 @@ impl WriteOptions {
             bloom_num_hashes: None,
             bloom_bits_per_entry: None,
             bloom_max_changed_paths: None,
-            progress: false,
+            progress: Meters::hidden(),
             file_mode: 0o444,
         }
     }
@@ -312,8 +312,9 @@ fn diff_trees(
     }
 }
 
-fn progress(title: &str, total: u64, show: bool) -> Option<Progress> {
-    show.then(|| Progress::start_delayed(title, total, true))
+fn progress(title: &str, total: u64, show: &Meters) -> Option<Progress> {
+    show.is_shown()
+        .then(|| Progress::start_delayed(title, total, show))
 }
 
 fn read_commit(objects: &dyn Objects, id: &ObjectId) -> Result<ParsedCommit, WriteError> {
@@ -337,7 +338,7 @@ pub fn write(
 ) -> Result<WriteReport, WriteError> {
     let hash = opts.hash;
     let settings = bloom_settings(opts, existing);
-    let show = opts.progress;
+    let show = &opts.progress;
 
     // Layers a split write may build on: a chain, or the repository's own
     // single file. A single file of an alternate is not a base.
@@ -724,7 +725,7 @@ fn compute(
     n: usize,
     parents: &[Vec<ParentRef>],
     title: &str,
-    show: bool,
+    show: &Meters,
     value: impl Fn(usize, &[u64]) -> u64,
     base: impl Fn(u32) -> u64,
 ) -> Vec<u64> {
@@ -787,7 +788,7 @@ fn assemble(
     corrected: Option<&[u64]>,
     bloom: Option<(&bloom::Settings, &[Option<Vec<u8>>])>,
     base_hashes: &[ObjectId],
-    show: bool,
+    show: &Meters,
 ) -> Vec<u8> {
     let n = entries.len();
     let pos = |r: &ParentRef| match *r {

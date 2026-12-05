@@ -371,7 +371,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
             Action::Write(_) | Action::Merge(_) => continue,
         };
         if how.worktree {
-            if let Err(e) = rgit_unpack::remove_entry(&work_tree, path, *gitlink) {
+            if let Err(e) = rgit_unpack::remove_entry(&work_tree, path, *gitlink, &crate::callbacks::stderr_sink()) {
                 eprintln!(
                     "error: {}",
                     rgit_unpack::messages::unable_to_unlink(&String::from_utf8_lossy(path), &crate::global::strerror(&e))
@@ -533,7 +533,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
             rgit_progress::Progress::start_delayed(
                 rgit_unpack::messages::PROGRESS_FILTERING,
                 delayed.len() as u64,
-                true,
+                &crate::callbacks::meters(true),
             )
         });
         let mut filtered = 0u64;

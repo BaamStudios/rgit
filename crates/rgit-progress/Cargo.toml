@@ -1,6 +1,6 @@
 [package]
 name = "rgit-progress"
-description = "Progress meters on standard error, and the progress, message and cancel callbacks of long operations, for rgit (clean-room, not affiliated with the Git project)"
+description = "Progress meters (drawn through a message sink), and the progress, message and cancel callbacks of long operations, for rgit (clean-room, not affiliated with the Git project)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,3 @@ workspace = true
 
 [dependencies]
 rgit-trace = { path = "../rgit-trace" }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"

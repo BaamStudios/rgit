@@ -548,6 +548,7 @@ fn would_move(repo: &Repo, old: ObjectId, new: ObjectId) -> Result<bool, Die> {
     let wt = rgit_unpack::Worktree {
         root: &work_tree,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let mut opts = rgit_unpack::Options {
         update: true,

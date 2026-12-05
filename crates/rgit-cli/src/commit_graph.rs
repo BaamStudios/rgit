@@ -246,7 +246,7 @@ pub fn write_reachable(
         let mut p = rgit_progress::Progress::start_delayed(
             crate::messages::commit_graph::COLLECTING_REFS,
             0,
-            true,
+            &crate::callbacks::meters(true),
         );
         let distinct: std::collections::HashSet<_> = start.iter().collect();
         p.set(distinct.len() as u64);
@@ -254,7 +254,7 @@ pub fn write_reachable(
     }
     let mut opts = write_options(config, hash, file_mode(config));
     opts.split = split;
-    opts.progress = progress;
+    opts.progress = crate::callbacks::meters(progress);
     let existing = load(&objects_dir, load_options_for_write(config, hash));
     let objects = DbObjects { odb: &odb };
     if let Err(e) =

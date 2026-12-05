@@ -134,6 +134,7 @@ fn write_pack(w: &mut dyn Write, out: &Outgoing<'_>, adv: &Advertisement) -> Res
     let opts = WriteOptions {
         ofs_delta: adv.caps.contains("ofs-delta"),
         progress: WriteProgress {
+            meters: crate::callbacks::meters(out.progress),
             compress: out.progress,
             write: out.progress,
             throughput: out.progress,

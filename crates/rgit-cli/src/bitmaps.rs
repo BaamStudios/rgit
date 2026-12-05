@@ -107,7 +107,11 @@ pub fn write_for_pack(
     };
     if progress {
         let n = written.selected as u64;
-        let mut meter = rgit_progress::Progress::start(msg::PROGRESS_BUILDING, n, true);
+        let mut meter = rgit_progress::Progress::start(
+            msg::PROGRESS_BUILDING,
+            n,
+            &crate::callbacks::meters(true),
+        );
         meter.set(n);
         meter.stop();
     }

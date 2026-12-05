@@ -43,6 +43,9 @@ pub struct FetchOptions {
     pub reflog_action: String,
     /// Ask the server not to send progress.
     pub no_progress: bool,
+    /// Where the meters of the received pack are drawn when progress is
+    /// shown (not `no_progress`).
+    pub meters: rgit_progress::Meters,
     /// `-o` / `--server-option`.
     pub server_options: Vec<String>,
     /// `-k` / `--keep`: always keep the received pack.
@@ -642,6 +645,7 @@ pub fn fetch(
     wants.retain(|w| !by_name.contains(w) || by_id.contains(w));
     let pack_opts = PackOptions {
         no_progress: opts.no_progress,
+        meters: opts.meters.clone(),
         include_tag: follow_tags,
         server_options: server_options.clone(),
         unpack_limit: (!opts.keep).then(|| unpack_limit(&repo.config)),

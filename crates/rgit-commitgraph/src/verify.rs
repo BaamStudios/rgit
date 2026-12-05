@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use rgit_hash::{HashKind, Hasher};
-use rgit_progress::Progress;
+use rgit_progress::{Meters, Progress};
 
 use crate::file::{Layer, ReadOptions};
 use crate::graph::{
@@ -45,7 +45,7 @@ pub fn verify(
     dirs: &[PathBuf],
     opts: LoadOptions,
     shallow: bool,
-    progress: bool,
+    progress: &Meters,
     out: &mut dyn FnMut(&str),
 ) -> Outcome {
     let ropts = ReadOptions {
@@ -116,7 +116,9 @@ pub fn verify(
         .iter()
         .map(|l| u64::from(l.num_commits()))
         .sum();
-    let mut p = progress.then(|| Progress::start(msg::VERIFYING, total, true));
+    let mut p = progress
+        .is_shown()
+        .then(|| Progress::start(msg::VERIFYING, total, progress));
     let mut done = 0u64;
     let mut code = 0;
     let mut offset: u32 = layers[..first].iter().map(|l| l.num_commits()).sum();

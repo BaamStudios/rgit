@@ -82,7 +82,7 @@ static PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// `option` is `--[no-]progress` (-1 when not given).
 pub fn set_progress(option: i32, quiet: bool) {
     let on = match option {
-        -1 => !quiet && rgit_progress::stderr_is_terminal(),
+        -1 => !quiet && crate::callbacks::stderr_is_terminal(),
         n => n != 0,
     };
     PROGRESS.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -324,6 +324,7 @@ fn move_index_inner(
     let wt = Worktree {
         root: &work_tree,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let merge = if force {
         Merge::OneWay(new)
@@ -372,10 +373,10 @@ fn move_index_inner(
     };
     crate::sparse_index::unpacked();
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;
-    let progress = PROGRESS.load(std::sync::atomic::Ordering::Relaxed);
+    let progress = crate::callbacks::meters(PROGRESS.load(std::sync::atomic::Ordering::Relaxed));
     let applied = match &updater {
-        Some(u) => plan.apply_submodules(repo.odb(), &wt, &conv, progress, u, force),
-        None => plan.apply_with_progress(repo.odb(), &wt, &conv, progress),
+        Some(u) => plan.apply_submodules(repo.odb(), &wt, &conv, &progress, u, force),
+        None => plan.apply_with_progress(repo.odb(), &wt, &conv, &progress),
     };
     crate::sparse::print_warnings(&applied.sparse_warnings, true);
     let mut index = applied.index;

@@ -769,6 +769,7 @@ fn reset_worktree(
     let wt = Worktree {
         root: &work_tree,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let merge = match mode {
         KEEP => Merge::TwoWay {
@@ -821,7 +822,7 @@ fn reset_worktree(
     crate::sparse_index::unpacked();
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;
     let applied = match &updater {
-        Some(u) => plan.apply_submodules(repo.odb(), &wt, &conv, false, u, mode == HARD),
+        Some(u) => plan.apply_submodules(repo.odb(), &wt, &conv, &rgit_progress::Meters::hidden(), u, mode == HARD),
         None => plan.apply(repo.odb(), &wt, &conv),
     };
     crate::sparse::print_warnings(&applied.sparse_warnings, false);

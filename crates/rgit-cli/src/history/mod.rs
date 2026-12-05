@@ -4110,11 +4110,9 @@ fn list_objects(
     let mut count = 0usize;
     // `--progress=<header>`: the meter is brought up to date at the end;
     // it shows only when listing took longer than the progress delay.
-    let progress = p
-        .opts
-        .progress
-        .as_deref()
-        .map(|title| rgit_progress::Progress::start_delayed(title, 0, true));
+    let progress = p.opts.progress.as_deref().map(|title| {
+        rgit_progress::Progress::start_delayed(title, 0, &crate::callbacks::meters(true))
+    });
     let counting = p.opts.count;
     let missing_only = p.opts.missing_only;
     let quiet_objects = counting || missing_only;
