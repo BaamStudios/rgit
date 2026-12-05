@@ -445,6 +445,7 @@ pub fn init(
             work_tree: opts.work_tree.as_deref(),
             fresh: !reinitialized,
             shared,
+            precompose: precompose_supported(env),
         },
     )?;
 
@@ -753,6 +754,9 @@ struct ConfigValues<'a> {
     work_tree: Option<&'a Path>,
     fresh: bool,
     shared: SharedRepository,
+    /// Whether `core.precomposeUnicode` exists here
+    /// ([`precompose_supported`]).
+    precompose: bool,
 }
 
 /// Write the `core.*` settings git records, one key at a time and in git's
@@ -821,7 +825,7 @@ fn write_config(path: &Path, config: &ConfigSet, v: &ConfigValues<'_>) -> Result
         if probe_ignorecase(path) {
             set("core.ignorecase", "true")?;
         }
-        if precompose_supported() {
+        if v.precompose {
             set(
                 "core.precomposeunicode",
                 bool_str(probe_precompose(v.git_dir)),
@@ -878,10 +882,12 @@ fn probe_symlinks(dir: &Path) -> bool {
 }
 
 /// Whether `core.precomposeUnicode` exists on this platform (macOS; the
-/// test switch `RGIT_TEST_PRECOMPOSE_UNICODE=1` elsewhere).
-fn precompose_supported() -> bool {
+/// test switch `RGIT_TEST_PRECOMPOSE_UNICODE=1` in `env` elsewhere).
+fn precompose_supported(env: &dyn Environment) -> bool {
     cfg!(target_os = "macos")
-        || std::env::var_os("RGIT_TEST_PRECOMPOSE_UNICODE").is_some_and(|v| v == "1")
+        || env
+            .var("RGIT_TEST_PRECOMPOSE_UNICODE")
+            .is_some_and(|v| v == "1")
 }
 
 /// Whether the file system does not tell precomposed and decomposed names
