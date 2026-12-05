@@ -1097,7 +1097,7 @@ impl<'a> Output<'a> {
         let Some(repo) = self.repo else {
             return;
         };
-        if !rgit_odb::lazy::enabled() {
+        if !crate::promisor::lazy().enabled() {
             return;
         }
         let blob = |s: &Option<Side>| {

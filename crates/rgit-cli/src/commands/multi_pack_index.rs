@@ -96,7 +96,7 @@ impl Target {
 fn target(ctx: &Context, common: &Common) -> Result<(rgit_repo::Setup, Target), Die> {
     let setup = repo::setup(ctx, Mode::Required)?;
     let kind = setup.format.object_format;
-    let own = rgit_odb::objects_dir(&setup.common_dir);
+    let own = crate::odb_env::objects_dir(&setup.common_dir);
     let Some(given) = common.object_dir.borrow().clone() else {
         let display = own.display().to_string();
         return Ok((
@@ -119,7 +119,7 @@ fn target(ctx: &Context, common: &Common) -> Result<(rgit_repo::Setup, Target), 
     let canon = |p: &Path| rgit_fs::path::canonicalize(p).ok();
     let want = canon(&path);
     let mut candidates = vec![own.clone()];
-    candidates.extend(rgit_odb::resolve_alternates(&own));
+    candidates.extend(crate::odb_env::resolve_alternates(&own));
     let ok = want.is_some() && candidates.iter().any(|c| canon(c) == want);
     if !ok {
         let shown = want.unwrap_or_else(|| normalize(&path));

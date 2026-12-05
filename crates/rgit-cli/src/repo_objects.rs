@@ -86,12 +86,15 @@ impl DerefMut for Repo {
 impl Repo {
     /// Open the object database of a set-up repository:
     /// [`rgit_porcelain::Repo::open`] with [`open_options`], its
-    /// diagnostics printed, and the repository watched for index writes
+    /// diagnostics printed, its object database given the command line's
+    /// error sink and lazy fetcher ([`crate::odb_env::prepare`]), and the
+    /// repository watched for index writes
     /// (`post-index-change`, [`crate::hooks::watch_index`]).
     pub fn open(ctx: &Context, setup: Setup) -> Result<Repo, Die> {
         let env = SystemEnv::default();
         let mut inner = rgit_porcelain::Repo::open(setup, &open_options(ctx, &env)).map_err(die)?;
         print_diagnostics(&inner.take_diagnostics());
+        crate::odb_env::prepare(&mut inner.odb);
         let repo = Repo { inner };
         crate::hooks::watch_index(&repo);
         Ok(repo)
@@ -155,7 +158,7 @@ pub fn max_tree_depth(config: &ConfigSet) -> Result<i64, Die> {
 /// The objects directory of a repository (`GIT_OBJECT_DIRECTORY` or
 /// `<common dir>/objects`).
 pub fn objects_dir(setup: &Setup) -> PathBuf {
-    rgit_odb::objects_dir(&setup.common_dir)
+    crate::odb_env::objects_dir(&setup.common_dir)
 }
 
 /// Replace refs: object to replacement.

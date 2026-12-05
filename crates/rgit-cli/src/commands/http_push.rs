@@ -608,7 +608,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let specs = &argv[i + 1..];
     let setup = repo::setup(ctx, repo::Mode::Required)?;
     let config = repo::config(ctx, &setup);
-    let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
+    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
     let env = SystemEnv::default();
     let settings = Settings {
         env: &env,

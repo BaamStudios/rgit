@@ -186,7 +186,7 @@ impl Objects {
     /// Opens the object directory of `setup`.
     pub fn open(setup: &Setup) -> Objects {
         let hash = setup.format.object_format;
-        let dir = rgit_odb::objects_dir(&setup.common_dir);
+        let dir = crate::odb_env::objects_dir(&setup.common_dir);
         Objects::at(&dir, hash)
     }
 
@@ -196,7 +196,11 @@ impl Objects {
             loose: LooseStore::new(d, hash, LooseOptions::default()),
         };
         let mut layers = vec![layer(dir)];
-        layers.extend(rgit_odb::resolve_alternates(dir).iter().map(|d| layer(d)));
+        layers.extend(
+            crate::odb_env::resolve_alternates(dir)
+                .iter()
+                .map(|d| layer(d)),
+        );
         Objects {
             layers,
             hash,

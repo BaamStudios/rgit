@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use rgit_config::{ConfigSet, SystemEnv};
 use rgit_hash::{HashKind, ObjectId};
 use rgit_object::ObjectKind;
-use rgit_odb::ObjectDatabase;
+use rgit_odb::{ObjectDatabase, ObjectDirs};
 use rgit_refs::files::{FilesOptions, FilesStore};
 use rgit_refs::reflog::{Committer, FilesReflog, ReflogWriter};
 use rgit_refs::{IterItem, IterOptions, LogAllRefUpdates, RefStore, Target};
@@ -54,15 +54,41 @@ pub type TransactionHook =
     dyn Fn(rgit_refs::HookState, &[(String, String, String)]) -> std::result::Result<(), String>;
 
 impl LocalRepo {
-    /// Open the repository described by `setup` with its configuration;
-    /// messages go to `sink` ([`Sink::discard`] drops them).
+    /// Open the repository described by `setup` with its configuration,
+    /// its objects in the directories `dirs` (`GIT_OBJECT_DIRECTORY` and
+    /// `GIT_ALTERNATE_OBJECT_DIRECTORIES` on the command line;
+    /// [`ObjectDirs::default`] for where the layout puts them). Messages go
+    /// to `sink` ([`Sink::discard`] drops them): problems with a
+    /// multi-pack index found while opening (also when opening fails) and,
+    /// later, object copies the database skips because they are damaged
+    /// (one [`Sink::error`] per line, as git prints them).
+    ///
+    /// The object database fetches nothing lazily; the caller hands it a
+    /// [`rgit_odb::lazy::LazyFetch`] if it should.
     ///
     /// # Errors
     ///
     /// The object database cannot be opened.
-    pub fn open(setup: &rgit_repo::Setup, config: ConfigSet, sink: Sink) -> Result<LocalRepo> {
+    pub fn open(
+        setup: &rgit_repo::Setup,
+        config: ConfigSet,
+        dirs: &ObjectDirs,
+        sink: Sink,
+    ) -> Result<LocalRepo> {
         let mut warnings = Vec::new();
-        let odb = ObjectDatabase::open_for_repo(setup, &config, &mut warnings)?;
+        let mut errors = Vec::new();
+        let opened =
+            ObjectDatabase::open_for_repo(setup, &config, dirs, &mut warnings, &mut errors);
+        for e in &errors {
+            sink.error(e);
+        }
+        let mut odb = opened?;
+        let skipped = sink.clone();
+        odb.set_error_sink(move |e| {
+            for line in e.skipped_copy_lines() {
+                skipped.error(&line);
+            }
+        });
         let refs = ref_store(setup, &config);
         let committer = committer(&config);
         let abs = |p: &Path| std::path::absolute(setup.cwd.join(p)).unwrap_or(p.to_path_buf());
@@ -86,12 +112,11 @@ impl LocalRepo {
         self.work_tree.is_none()
     }
 
-    /// The `objects` directory new packs are written to.
+    /// The `objects` directory new packs are written to
+    /// ([`ObjectDirs::objects_dir`] of the directories the repository was
+    /// opened with).
     pub fn objects_dir(&self) -> PathBuf {
-        match std::env::var_os("GIT_OBJECT_DIRECTORY").filter(|v| !v.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => rgit_fs::path::join(&self.common_dir, "objects"),
-        }
+        self.odb.object_dirs().objects_dir(&self.common_dir)
     }
 
     /// The branch `HEAD` points to (`refs/heads/...`), also when unborn.
@@ -150,7 +175,7 @@ impl LocalRepo {
     /// holding each alternate object directory (`<repo>/objects`), as an
     /// absolute path.
     pub fn alternate_repositories(&self) -> Vec<PathBuf> {
-        alternate_repositories(&self.objects_dir())
+        alternate_repositories(&self.objects_dir(), self.odb.object_dirs())
     }
 
     /// The reference tips of the alternate repositories ("alternate
@@ -158,7 +183,12 @@ impl LocalRepo {
     /// `core.alternateRefsPrefixes` in git-config), which a fetch may
     /// announce as `have`s.
     pub fn alternate_tips(&self) -> Vec<ObjectId> {
-        alternate_tips(&self.config, self.hash, &self.objects_dir())
+        alternate_tips(
+            &self.config,
+            self.hash,
+            &self.objects_dir(),
+            self.odb.object_dirs(),
+        )
     }
 
     /// See packs written since the database was opened.
@@ -222,11 +252,11 @@ impl From<String> for Error {
     }
 }
 
-/// The repositories whose objects the object directory `objects` borrows:
-/// the directory holding each alternate object directory
-/// (`<repo>/objects`), as an absolute path.
-pub fn alternate_repositories(objects: &Path) -> Vec<PathBuf> {
-    rgit_odb::resolve_alternates(objects)
+/// The repositories whose objects the object directory `objects` borrows
+/// (with the extra alternates of `dirs`): the directory holding each
+/// alternate object directory (`<repo>/objects`), as an absolute path.
+pub fn alternate_repositories(objects: &Path, dirs: &ObjectDirs) -> Vec<PathBuf> {
+    rgit_odb::resolve_alternates(objects, dirs)
         .into_iter()
         .filter(|d| d.file_name().is_some_and(|n| n == "objects"))
         .filter_map(|d| {
@@ -240,7 +270,13 @@ pub fn alternate_repositories(objects: &Path) -> Vec<PathBuf> {
 /// borrows from ("alternate refs"): the output of
 /// `core.alternateRefsCommand` run with each repository, or else their
 /// references, limited to `core.alternateRefsPrefixes` when that is set.
-pub fn alternate_tips(config: &ConfigSet, hash: HashKind, objects: &Path) -> Vec<ObjectId> {
+/// `dirs` adds alternates ([`rgit_odb::resolve_alternates`]).
+pub fn alternate_tips(
+    config: &ConfigSet,
+    hash: HashKind,
+    objects: &Path,
+    dirs: &ObjectDirs,
+) -> Vec<ObjectId> {
     let mut out = Vec::new();
     let command = config
         .string("core.alternaterefscommand")
@@ -259,7 +295,7 @@ pub fn alternate_tips(config: &ConfigSet, hash: HashKind, objects: &Path) -> Vec
                 .collect()
         })
         .unwrap_or_default();
-    for repo in alternate_repositories(objects) {
+    for repo in alternate_repositories(objects, dirs) {
         match &command {
             Some(cmd) => {
                 let output = std::process::Command::new(rgit_fs::spawn::shell_path())

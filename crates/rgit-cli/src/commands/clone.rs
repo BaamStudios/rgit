@@ -792,7 +792,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     if let Some(uri) = &opts.bundle_uri {
         let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
         let config = refs_support::load_config(ctx, &setup)?;
-        let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
+        let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
         let bundle_settings = ConnectSettings {
             env: &env,
             config: &repo.config,
@@ -816,7 +816,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
                 setup.format.object_format = hash;
             }
             let config = refs_support::load_config(ctx, &setup).ok()?;
-            LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).ok()
+            crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).ok()
         };
         let o = rgit_fetch::bundle_uri::fetch_bundle_uri_adopting(
             &repo,
@@ -890,7 +890,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     rgit_protocol::sideband::set_remote_colors(crate::color::remote_colors(&config));
     crate::color::set_sideband_controls(&config, Some(&source.url));
     let fatal = |e: &dyn std::fmt::Display| Die::Fatal(e.to_string());
-    let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
+    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
     for w in &repo.warnings {
         eprintln!("warning: {w}");
     }
@@ -916,7 +916,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     // A partial clone: the server filters, the pack is a promisor pack.
     // Nothing is fetched lazily before the checkout.
     let partial = opts.filter.is_some() && !local_mode;
-    let lazy_before = rgit_odb::lazy::set_enabled(false);
+    let lazy_before = crate::promisor::lazy().set_enabled(false);
 
     // Talk to the remote.
     let connect = ConnectSettings {
@@ -1048,7 +1048,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             drop(repo);
             let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
             let config = refs_support::load_config(ctx, &setup)?;
-            let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
+            let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
             (setup, repo)
         } else {
             (setup, repo)
@@ -1215,7 +1215,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         drop(repo);
         let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
         let config = refs_support::load_config(ctx, &setup)?;
-        let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
+        let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
         (setup, repo)
     };
 
@@ -1609,7 +1609,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
 
     // From here on the repository stays, even when the checkout fails.
     junk.armed = false;
-    rgit_odb::lazy::set_enabled(lazy_before);
+    crate::promisor::lazy().set_enabled(lazy_before);
     // `--recurse-submodules`: the submodules to initialise are the active
     // ones.
     if work_tree.is_some() && !opts.no_checkout {
@@ -2322,7 +2322,7 @@ fn dissociate(repo: &LocalRepo, tips: &[ObjectId], alternates_file: &Path) -> Re
         .packs()
         .map(|p| p.set().packs())
         .unwrap_or_default();
-    for dir in rgit_odb::resolve_alternates(&repo.objects_dir()) {
+    for dir in crate::odb_env::resolve_alternates(&repo.objects_dir()) {
         packs.extend(rgit_pack::PackSet::open(dir.join("pack"), hash).packs());
     }
     let opts = WriteOptions {

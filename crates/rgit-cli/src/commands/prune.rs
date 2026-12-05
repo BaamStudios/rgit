@@ -72,7 +72,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let odb = repo::odb_with_config(&setup, &config)?;
     let kind = setup.format.object_format;
-    let objects = rgit_odb::objects_dir(&setup.common_dir);
+    let objects = crate::odb_env::objects_dir(&setup.common_dir);
 
     let roots = reach::roots(&setup, &odb).map_err(|e| match e {
         BadRef::Unparsable(n) | BadRef::Missing(n) => Die::Fatal(msg::unable_to_parse(&n)),

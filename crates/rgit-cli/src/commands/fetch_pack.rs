@@ -24,7 +24,7 @@ use std::io::{BufRead, Write};
 
 use bstr::ByteSlice;
 use rgit_config::SystemEnv;
-use rgit_fetch::{ConnectSettings, LocalRepo, PackOptions, Session, graph, shallow};
+use rgit_fetch::{ConnectSettings, PackOptions, Session, graph, shallow};
 use rgit_hash::ObjectId;
 use rgit_protocol::ProtocolVersion;
 use rgit_transport::IpVersion;
@@ -189,7 +189,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return diag(&args.url);
     }
     let config = repo::config(ctx, &setup);
-    let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
+    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
     let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
 
     // The refs asked for, duplicates dropped.

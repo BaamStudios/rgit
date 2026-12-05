@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: MIT
+//! What the command line hands the object database (`rgit-odb` reads no
+//! environment, prints nothing and keeps no process-wide hook):
+//!
+//! - `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` from
+//!   the environment of the process ([`object_dirs`]), read when needed;
+//! - an error sink printing the object copies skipped during lookups as
+//!   `error: ...`, as git does ([`print_error`]);
+//! - the lazy fetcher of a partial clone ([`crate::promisor::lazy`]),
+//!   shared by every database of the process.
+//!
+//! Every database a command opens goes through [`prepare`] (the `open_*`
+//! functions here do that).
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use rgit_config::ConfigSet;
+use rgit_hash::HashKind;
+use rgit_odb::{LooseOptions, ObjectDatabase, ObjectDirs};
+
+/// `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` of the
+/// process.
+pub fn object_dirs() -> ObjectDirs {
+    ObjectDirs::from_env(&rgit_config::SystemEnv::default())
+}
+
+/// The `objects` directory of the repository with common directory
+/// `common_dir`: `$GIT_OBJECT_DIRECTORY` if set and not empty, else
+/// `<common_dir>/objects`.
+pub fn objects_dir(common_dir: &Path) -> PathBuf {
+    object_dirs().objects_dir(common_dir)
+}
+
+/// The alternate object directories of `objects_dir`, those of
+/// `$GIT_ALTERNATE_OBJECT_DIRECTORIES` first.
+pub fn resolve_alternates(objects_dir: &Path) -> Vec<PathBuf> {
+    rgit_odb::resolve_alternates(objects_dir, &object_dirs())
+}
+
+/// The error sink of the command line: every line of
+/// [`rgit_odb::Error::skipped_copy_lines`] as `error: <line>` on standard
+/// error, like git.
+pub fn print_error(e: &rgit_odb::Error) {
+    let mut err = std::io::stderr().lock();
+    for line in e.skipped_copy_lines() {
+        let _ = writeln!(err, "error: {line}");
+    }
+}
+
+/// Print problems with a multi-pack index as `error: <text>`.
+fn print_midx_errors(errors: &[String]) {
+    let mut err = std::io::stderr().lock();
+    for e in errors {
+        let _ = writeln!(err, "error: {e}");
+    }
+}
+
+/// Give `odb` the error sink and the lazy fetcher of the command line.
+pub fn prepare(odb: &mut ObjectDatabase) {
+    odb.set_error_sink(print_error);
+    odb.set_lazy_fetch(Some(crate::promisor::lazy().clone()));
+}
+
+/// [`ObjectDatabase::open_with_packs`] with the alternates of the
+/// environment, [`prepare`]d.
+pub fn open_with_packs(
+    dir: impl Into<PathBuf>,
+    hash: HashKind,
+    options: LooseOptions,
+) -> ObjectDatabase {
+    let mut odb = ObjectDatabase::open_with_packs(dir, hash, options, &object_dirs());
+    prepare(&mut odb);
+    odb
+}
+
+/// [`ObjectDatabase::open_with_midx`] with the alternates of the
+/// environment, [`prepare`]d; problems with a multi-pack index are printed
+/// as `error: ...`.
+pub fn open_with_midx(
+    dir: impl Into<PathBuf>,
+    hash: HashKind,
+    options: LooseOptions,
+) -> Result<ObjectDatabase, rgit_odb::Error> {
+    let mut errors = Vec::new();
+    let result = ObjectDatabase::open_with_midx(dir, hash, options, &object_dirs(), &mut errors);
+    print_midx_errors(&errors);
+    let mut odb = result?;
+    prepare(&mut odb);
+    Ok(odb)
+}
+
+/// [`ObjectDatabase::open_for_repo`] with the object directories of the
+/// environment, [`prepare`]d; problems with a multi-pack index are printed
+/// as `error: ...`, configuration warnings are appended to `warnings`.
+pub fn open_for_repo(
+    setup: &rgit_repo::Setup,
+    config: &ConfigSet,
+    warnings: &mut Vec<String>,
+) -> Result<ObjectDatabase, rgit_odb::Error> {
+    let mut errors = Vec::new();
+    let result =
+        ObjectDatabase::open_for_repo(setup, config, &object_dirs(), warnings, &mut errors);
+    print_midx_errors(&errors);
+    let mut odb = result?;
+    prepare(&mut odb);
+    Ok(odb)
+}
+
+/// [`rgit_fetch::LocalRepo::open`] with the object directories of the
+/// environment and the lazy fetcher of the process; its messages (problems
+/// with a multi-pack index, skipped object copies) go to `sink`.
+pub fn local_repo(
+    setup: &rgit_repo::Setup,
+    config: ConfigSet,
+    sink: rgit_progress::callback::Sink,
+) -> rgit_fetch::Result<rgit_fetch::LocalRepo> {
+    let mut repo = rgit_fetch::LocalRepo::open(setup, config, &object_dirs(), sink)?;
+    repo.odb
+        .set_lazy_fetch(Some(crate::promisor::lazy().clone()));
+    Ok(repo)
+}

@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use rgit_hash::{HashKind, ObjectId, Prefix};
 use rgit_object::ObjectKind;
-use rgit_odb::{LooseOptions, ObjectDatabase};
+use rgit_odb::{LooseOptions, ObjectDatabase, ObjectDirs};
 use rgit_pack::{DeltaBaseCache, PackSet};
 
 /// The objects of one repository.
@@ -23,17 +23,28 @@ pub struct Objects {
 }
 
 impl Objects {
-    /// Objects below `dir` (`$GIT_DIR/objects`) and its alternates.
-    pub fn open(dir: impl Into<PathBuf>, kind: HashKind) -> Self {
+    /// Objects below `dir` (`$GIT_DIR/objects`) and its alternates (those
+    /// of `dirs` first, see [`rgit_odb::resolve_alternates`]). Each loose
+    /// object database is passed to `prepare` once (to give it an error
+    /// sink or a lazy fetcher).
+    pub fn open(
+        dir: impl Into<PathBuf>,
+        kind: HashKind,
+        dirs: &ObjectDirs,
+        prepare: impl Fn(&mut ObjectDatabase),
+    ) -> Self {
         let dir = dir.into();
         let layer = |d: &std::path::Path| {
-            (
-                ObjectDatabase::open(d, kind, LooseOptions::default()),
-                PackSet::open(d.join("pack"), kind),
-            )
+            let mut odb = ObjectDatabase::open(d, kind, LooseOptions::default());
+            prepare(&mut odb);
+            (odb, PackSet::open(d.join("pack"), kind))
         };
         let mut layers = vec![layer(&dir)];
-        layers.extend(rgit_odb::resolve_alternates(&dir).iter().map(|d| layer(d)));
+        layers.extend(
+            rgit_odb::resolve_alternates(&dir, dirs)
+                .iter()
+                .map(|d| layer(d)),
+        );
         Objects { layers, kind }
     }
 

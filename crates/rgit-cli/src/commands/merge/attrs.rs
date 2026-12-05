@@ -218,7 +218,7 @@ impl RepoPathMerge {
         let odb = rgit_submodule::gitdir::git_dir_of(&dir).and_then(|g| {
             let objects = g.join("objects");
             objects.is_dir().then(|| {
-                Rc::new(rgit_odb::ObjectDatabase::open_with_packs(
+                Rc::new(crate::odb_env::open_with_packs(
                     objects,
                     self.hash,
                     rgit_odb::LooseOptions::default(),

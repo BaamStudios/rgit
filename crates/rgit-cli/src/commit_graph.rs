@@ -59,7 +59,7 @@ pub fn load_options_for_write(config: &ConfigSet, hash: HashKind) -> LoadOptions
 /// The object directory and its alternates.
 pub fn object_dirs(objects_dir: &Path) -> Vec<PathBuf> {
     let mut v = vec![objects_dir.to_path_buf()];
-    v.extend(rgit_odb::resolve_alternates(objects_dir));
+    v.extend(crate::odb_env::resolve_alternates(objects_dir));
     v
 }
 

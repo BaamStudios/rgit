@@ -674,7 +674,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         }
     }
 
-    let mut repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
+    let mut repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
     let hooks = crate::hooks::for_repo(ctx, &setup, &repo.config)?;
     repo.transaction_hook = Some(Box::new(move |state, updates| {
         let mut input = Vec::new();

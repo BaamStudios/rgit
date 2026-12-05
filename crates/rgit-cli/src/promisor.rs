@@ -15,7 +15,7 @@
 use crate::argv::CommandArgs as _;
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use bstr::ByteSlice;
 use rgit_config::ConfigSet;
@@ -103,7 +103,19 @@ const NO_FETCH: &[&str] = &[
     "pack-redundant",
 ];
 
-/// Install the lazy fetcher for this process (`rgit_odb::lazy`), unless
+/// The lazy-fetch hook of the process (`rgit_odb::lazy`): every object
+/// database the command line opens gets it ([`crate::odb_env::prepare`]),
+/// so they share the fetcher, the on/off switch and the objects asked for
+/// in vain.
+static LAZY: LazyLock<Arc<rgit_odb::lazy::LazyFetch>> =
+    LazyLock::new(|| Arc::new(rgit_odb::lazy::LazyFetch::default()));
+
+/// The lazy-fetch hook of the process (see [`install`]).
+pub fn lazy() -> &'static Arc<rgit_odb::lazy::LazyFetch> {
+    &LAZY
+}
+
+/// Install the lazy fetcher for this process ([`lazy`]), unless
 /// `--no-lazy-fetch` or `GIT_NO_LAZY_FETCH` forbid it, and turn it off for
 /// the commands that never fetch.
 pub fn install(ctx: &Context, command: &str) {
@@ -112,19 +124,19 @@ pub fn install(ctx: &Context, command: &str) {
             // pack-objects asks for missing promisor objects itself (as
             // under upload-pack, which forbids lazy fetches): it is told
             // no and fails on promisor objects.
-            rgit_odb::lazy::set_fetcher(Arc::new(|objects: &Path, ids: &[ObjectId]| {
+            lazy().set_fetcher(Arc::new(|objects: &Path, ids: &[ObjectId]| {
                 refuse(objects, ids)
             }));
         } else {
-            rgit_odb::lazy::clear_fetcher();
+            lazy().clear_fetcher();
         }
         return;
     }
     let child = ctx.clone();
-    rgit_odb::lazy::set_fetcher(Arc::new(move |objects: &Path, ids: &[ObjectId]| {
+    lazy().set_fetcher(Arc::new(move |objects: &Path, ids: &[ObjectId]| {
         fetch_missing(&child, objects, ids)
     }));
-    rgit_odb::lazy::set_enabled(!NO_FETCH.contains(&command));
+    lazy().set_enabled(!NO_FETCH.contains(&command));
 }
 
 /// The fetcher when lazy fetching is forbidden.
@@ -134,8 +146,7 @@ fn refuse(objects: &Path, ids: &[ObjectId]) -> bool {
         return false;
     };
     eprintln!("warning: {}", msg::LAZY_FETCH_DISABLED);
-    let odb =
-        rgit_odb::ObjectDatabase::open_with_packs(objects, hash, rgit_odb::LooseOptions::default());
+    let odb = crate::odb_env::open_with_packs(objects, hash, rgit_odb::LooseOptions::default());
     if let Some(id) = ids.iter().find(|id| odb.is_promisor_object(id)) {
         crate::convert::die_now(&msg::could_not_fetch(&id.to_hex()));
     }
@@ -186,8 +197,7 @@ fn fetch_missing(ctx: &Context, objects: &Path, ids: &[ObjectId]) -> bool {
     let Some(hash) = ids.first().map(|i| i.kind()) else {
         return false;
     };
-    let odb =
-        rgit_odb::ObjectDatabase::open_with_packs(objects, hash, rgit_odb::LooseOptions::default());
+    let odb = crate::odb_env::open_with_packs(objects, hash, rgit_odb::LooseOptions::default());
     let quiet = config.bool("promisor.quiet").ok().flatten() == Some(true);
     let mut remaining: Vec<ObjectId> = ids.to_vec();
     for remote in &remotes {

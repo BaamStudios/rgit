@@ -13,7 +13,7 @@ use rgit_config::{CommandLine, ConfigSet, Environment, LoadOptions, MapEnv, Stat
 use rgit_hash::{HashKind, ObjectId};
 use rgit_index::{Index, ReadOptions};
 use rgit_object::ObjectKind;
-use rgit_odb::{LargeObjectOptions, LooseOptions, ObjectDatabase};
+use rgit_odb::{ObjectDatabase, ObjectDirs};
 use rgit_refs::files::FilesStore;
 use rgit_repo::safe::Owner;
 use rgit_repo::{Setup, SetupOptions, StandardProtectedConfig, Support};
@@ -220,39 +220,6 @@ impl OpenOptions {
     }
 }
 
-/// The object database of the repository `setup` describes: the objects
-/// directory of its common directory with packs and alternates, and the
-/// settings of `config`.
-///
-/// Like `ObjectDatabase::open_for_repo`, but the directory is the one of
-/// the repository whatever `GIT_OBJECT_DIRECTORY` says in the process.
-fn open_objects(
-    setup: &Setup,
-    config: &ConfigSet,
-    warnings: &mut Vec<String>,
-) -> std::result::Result<ObjectDatabase, rgit_odb::Error> {
-    let config_error = |e: rgit_config::ValueError| rgit_odb::Error::Config(e.to_string());
-    let options = LooseOptions::from_config(config, warnings)?;
-    let large = LargeObjectOptions::from_config(config)?;
-    let hash = setup.format.object_format;
-    let dir = setup.common_dir.join("objects");
-    let use_midx = config
-        .bool("core.multiPackIndex")
-        .map_err(config_error)?
-        .unwrap_or(true);
-    let mut db = if use_midx {
-        ObjectDatabase::open_with_midx(dir, hash, options)?
-    } else {
-        ObjectDatabase::open_with_packs(dir, hash, options)
-    };
-    db.set_large_object_options(large);
-    let limit = config.int("core.deltaBaseCacheLimit").ok().flatten();
-    if let (Some(limit), Some(packs)) = (limit, db.packs()) {
-        packs.set_cache_limit(usize::try_from(limit).unwrap_or(0));
-    }
-    Ok(db)
-}
-
 /// A setup error as an [`Error::Open`]: git's last line is the message,
 /// the lines before it are the diagnostics.
 fn open_error(path: &Path, e: &rgit_repo::Error) -> Error {
@@ -387,12 +354,26 @@ impl Repository {
         )
         .map_err(Error::config)?;
 
-        let mut warnings = Vec::new();
-        let mut odb = open_objects(&setup, &config, &mut warnings).map_err(|e| match e {
+        // The objects directory is the repository's own: the library
+        // does not take `GIT_OBJECT_DIRECTORY` or
+        // `GIT_ALTERNATE_OBJECT_DIRECTORIES` from the process.
+        let (mut warnings, mut errors) = (Vec::new(), Vec::new());
+        let mut odb = ObjectDatabase::open_for_repo(
+            &setup,
+            &config,
+            &ObjectDirs::default(),
+            &mut warnings,
+            &mut errors,
+        )
+        .map_err(|e| match e {
             rgit_odb::Error::Config(message) => Error::Config { message },
             e => Error::corrupt(e),
         })?;
         diagnostics.extend(warnings.into_iter().map(Diagnostic::warning));
+        diagnostics.extend(errors.into_iter().map(|text| Diagnostic {
+            level: Level::Error,
+            text,
+        }));
         let diagnostics = Arc::new(Mutex::new(diagnostics));
         let sink = Arc::clone(&diagnostics);
         // Copies of an object that are skipped because they are damaged:

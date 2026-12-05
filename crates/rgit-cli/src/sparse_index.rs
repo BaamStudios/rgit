@@ -143,7 +143,7 @@ pub fn install_reader(setup: &rgit_repo::Setup) {
     if rgit_index::has_tree_reader() {
         return;
     }
-    let objects = rgit_odb::objects_dir(&setup.cwd.join(&setup.common_dir));
+    let objects = crate::odb_env::objects_dir(&setup.cwd.join(&setup.common_dir));
     let hash = setup.format.object_format;
     let odb: std::cell::OnceCell<ObjectDatabase> = std::cell::OnceCell::new();
     // Indexes of other repositories (submodules) next to their objects.
@@ -154,7 +154,7 @@ pub fn install_reader(setup: &rgit_repo::Setup) {
     };
     rgit_index::set_tree_reader(Some(Box::new(move |index: &Path, id: &ObjectId| {
         let main = odb.get_or_init(|| {
-            ObjectDatabase::open_with_packs(&objects, hash, rgit_odb::LooseOptions::default())
+            crate::odb_env::open_with_packs(&objects, hash, rgit_odb::LooseOptions::default())
         });
         if let Some(data) = read(main, id) {
             return Some(data);
@@ -165,7 +165,7 @@ pub fn install_reader(setup: &rgit_repo::Setup) {
         }
         let mut others = others.borrow_mut();
         if !others.iter().any(|(d, _)| *d == dir) {
-            let db = ObjectDatabase::open_with_packs(&dir, hash, rgit_odb::LooseOptions::default());
+            let db = crate::odb_env::open_with_packs(&dir, hash, rgit_odb::LooseOptions::default());
             others.push((dir.clone(), db));
         }
         let (_, db) = others.iter().find(|(d, _)| *d == dir)?;
@@ -190,8 +190,8 @@ pub fn install(repo: &Repo) {
         return;
     }
     let hash = repo.hash;
-    let objects = rgit_odb::objects_dir(&repo.setup.cwd.join(&repo.setup.common_dir));
-    let odb = Rc::new(ObjectDatabase::open_with_packs(
+    let objects = crate::odb_env::objects_dir(&repo.setup.cwd.join(&repo.setup.common_dir));
+    let odb = Rc::new(crate::odb_env::open_with_packs(
         objects,
         hash,
         rgit_odb::LooseOptions::default(),

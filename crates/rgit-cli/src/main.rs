@@ -80,6 +80,7 @@ mod maintenance;
 mod messages;
 mod notes;
 use rgit_porcelain::objects;
+mod odb_env;
 mod pager;
 mod patch_id;
 mod promisor;

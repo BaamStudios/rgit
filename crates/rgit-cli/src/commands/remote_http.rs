@@ -10,7 +10,6 @@
 use std::io::{BufRead, Read, Write};
 
 use rgit_config::SystemEnv;
-use rgit_fetch::LocalRepo;
 use rgit_fetch::dumb::DumbRemote;
 use rgit_hash::ObjectId;
 use rgit_http::DumbHttp;
@@ -144,7 +143,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let Some(setup) = &setup else {
                 return Err(Die::Fatal("not a git repository".into()));
             };
-            let repo = LocalRepo::open(setup, config.clone(), crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
+            let repo = crate::odb_env::local_repo(setup, config.clone(), crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
             let http = match session.take() {
                 Some(r) => r.into_http(),
                 None => DumbHttp::connect(&url, &settings).map_err(|e| fatal(&e))?,
@@ -205,7 +204,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let Some(setup) = &setup else {
                 return Err(Die::Fatal("not a git repository".into()));
             };
-            let repo = LocalRepo::open(setup, config.clone(), crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
+            let repo = crate::odb_env::local_repo(setup, config.clone(), crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
             let remote = match session.as_mut() {
                 Some(r) => r,
                 None => {

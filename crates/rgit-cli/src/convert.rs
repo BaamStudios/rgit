@@ -355,7 +355,7 @@ impl Converter {
         self.odb
             .get_or_init(|| {
                 let mut warnings = Vec::new();
-                ObjectDatabase::open_for_repo(&self.setup, &self.git_config, &mut warnings).ok()
+                crate::odb_env::open_for_repo(&self.setup, &self.git_config, &mut warnings).ok()
             })
             .as_ref()
     }

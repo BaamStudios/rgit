@@ -45,14 +45,14 @@
 //!   through the [`rgit_config::Environment`] the caller hands over
 //!   ([`OpenOptions::new`]); the command line passes the process
 //!   environment, a server a fixed [`rgit_config::MapEnv`].
-//! - **installs nothing process-wide.** Hooks into plumbing crates that
-//!   are still global (the sparse index reader, the index write observer,
-//!   path protection settings of `rgit-index`) are installed by the
-//!   caller, explicitly; the command line does so after opening.
+//! - **installs nothing process-wide.** The object database prints
+//!   nothing and fetches nothing lazily unless the caller hands it an
+//!   error sink and a `rgit_odb::lazy::LazyFetch`; the command line does
+//!   so after opening. `GIT_OBJECT_DIRECTORY` and
+//!   `GIT_ALTERNATE_OBJECT_DIRECTORIES` come from the environment of the
+//!   [`OpenOptions`].
 //!
-//! The crates below are being brought to the same rules (#724); until
-//! then a few of them still read variables such as
-//! `GIT_ALTERNATE_OBJECT_DIRECTORIES` from the process.
+//! Some crates below are still being brought to the same rules (#724).
 //!
 //! # Example
 //!

@@ -3226,7 +3226,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     // `--missing=<action>` other than `error` and
     // `--exclude-promisor-objects` never fetch missing objects.
     if opts.exclude_promisor || opts.missing.is_some_and(|m| m != options::Missing::Error) {
-        rgit_odb::lazy::set_enabled(false);
+        crate::promisor::lazy().set_enabled(false);
     }
     let mut resolved = tips::resolve(repo, opts)?;
     if opts.merge {

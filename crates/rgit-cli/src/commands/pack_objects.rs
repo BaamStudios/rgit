@@ -440,7 +440,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // Allowing missing objects means not fetching them; so does leaving
     // out the promisor objects.
     if missing_action != Missing::Error || omit_promisor {
-        rgit_odb::lazy::set_enabled(false);
+        crate::promisor::lazy().set_enabled(false);
     }
     let allow_missing = |id: &ObjectId| match missing_action {
         Missing::Error => false,
@@ -606,7 +606,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut listed = listed;
     if pack_loose_unreachable.get() {
         // `--pack-loose-unreachable`: the loose objects not listed go in too.
-        let objects = rgit_odb::objects_dir(&setup.cwd.join(&setup.common_dir));
+        let objects = crate::odb_env::objects_dir(&setup.cwd.join(&setup.common_dir));
         let have: std::collections::HashSet<ObjectId> = listed.iter().map(|o| o.id).collect();
         let mut extra: Vec<ObjectId> =
             crate::housekeeping::store::loose_objects(&objects, hash)
@@ -860,9 +860,9 @@ fn loosen_unreachable(
     reachable: &std::collections::HashSet<ObjectId>,
     expiry: Option<u64>,
 ) -> Result<(), Die> {
-    let objects = rgit_odb::objects_dir(&setup.cwd.join(&setup.common_dir));
+    let objects = crate::odb_env::objects_dir(&setup.cwd.join(&setup.common_dir));
     let pack_dir = objects.join("pack");
-    let alternates = rgit_odb::resolve_alternates(&objects);
+    let alternates = crate::odb_env::resolve_alternates(&objects);
     let alt_packs: Vec<std::sync::Arc<rgit_pack::Pack>> = alternates
         .iter()
         .flat_map(|alt| rgit_pack::PackSet::open(alt.join("pack"), odb.hash_kind()).packs())
@@ -1676,9 +1676,9 @@ impl Skip {
 
     fn apply(&self, odb: &ObjectDatabase, setup: &rgit_repo::Setup, listed: &mut Vec<ListedObject>) {
         let local_packs = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
-        let objects = rgit_odb::objects_dir(&setup.cwd.join(&setup.common_dir));
+        let objects = crate::odb_env::objects_dir(&setup.cwd.join(&setup.common_dir));
         let alternates = if self.packed || self.local {
-            rgit_odb::resolve_alternates(&objects)
+            crate::odb_env::resolve_alternates(&objects)
         } else {
             Vec::new()
         };

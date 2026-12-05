@@ -157,7 +157,8 @@ fn filter_for_commit(out: &mut impl Write, hex: &str) -> i32 {
     let objects: PathBuf = std::env::var_os("GIT_OBJECT_DIRECTORY")
         .map(PathBuf::from)
         .unwrap_or_else(|| repo.abs_git_dir.join("objects"));
-    let mut odb = ObjectDatabase::open_with_packs(objects, hash, LooseOptions::default());
+    let dirs = rgit_odb::ObjectDirs::from_env(&rgit_config::SystemEnv::default());
+    let mut odb = ObjectDatabase::open_with_packs(objects, hash, LooseOptions::default(), &dirs);
     odb.quiet();
     let db = Db(odb);
     let commit = match db.commit(&id) {

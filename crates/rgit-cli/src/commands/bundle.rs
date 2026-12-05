@@ -111,7 +111,7 @@ fn print_refs(header: &Header, names: &[String]) {
 
 fn open_repo(ctx: &Context, setup: &rgit_repo::Setup) -> Result<LocalRepo, Die> {
     let config = crate::repo::load_config(ctx, setup)?;
-    LocalRepo::open(setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))
+    crate::odb_env::local_repo(setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))
 }
 
 fn list_heads(argv: &[String]) -> CmdResult {

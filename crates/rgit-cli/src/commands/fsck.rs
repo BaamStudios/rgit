@@ -630,7 +630,7 @@ impl StrictSettings {
 /// Check the `.rev` files and the trailing checksums of the `.bitmap`
 /// files of the repository's packs and MIDX.
 fn verify_rev_and_bitmaps(repo: &Repo) -> i32 {
-    let pack_dir = rgit_fs::path::join(rgit_odb::objects_dir(&repo.setup.common_dir), "pack");
+    let pack_dir = rgit_fs::path::join(crate::odb_env::objects_dir(&repo.setup.common_dir), "pack");
     let mut names: Vec<String> = std::fs::read_dir(&pack_dir)
         .into_iter()
         .flatten()
@@ -699,9 +699,9 @@ fn verify_midx(repo: &Repo, opts: &Options) -> i32 {
     if !enabled {
         return 0;
     }
-    let objects = rgit_odb::objects_dir(&repo.setup.common_dir);
+    let objects = crate::odb_env::objects_dir(&repo.setup.common_dir);
     let mut dirs = vec![objects.clone()];
-    dirs.extend(rgit_odb::resolve_alternates(&objects));
+    dirs.extend(crate::odb_env::resolve_alternates(&objects));
     let mut errors = 0;
     for dir in dirs {
         let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");

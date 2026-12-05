@@ -32,7 +32,7 @@ pub fn show(ctx: &mut Context, argv: &[String], verbose: bool) -> CmdResult {
     let no_query = no_query.get();
     let repo = Repo::open(ctx)?;
     let remotes = repo.remotes()?;
-    let local = LocalRepo::open(&repo.setup, repo.config.clone(), crate::callbacks::stderr_sink())
+    let local = crate::odb_env::local_repo(&repo.setup, repo.config.clone(), crate::callbacks::stderr_sink())
         .map_err(|e| Die::Fatal(e.to_string()))?;
     let revs = Revs::new(ctx, &repo.setup)?;
     for name in &args {
@@ -387,7 +387,7 @@ pub fn prune(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let dry_run = dry_run.get() > 0;
     let repo = Repo::open(ctx)?;
     let remotes = repo.remotes()?;
-    let local = LocalRepo::open(&repo.setup, repo.config.clone(), crate::callbacks::stderr_sink())
+    let local = crate::odb_env::local_repo(&repo.setup, repo.config.clone(), crate::callbacks::stderr_sink())
         .map_err(|e| Die::Fatal(e.to_string()))?;
     for name in &args {
         let remote = repo.remote(&remotes, name)?;

@@ -75,7 +75,7 @@ pub fn update(
         write_atomic(&refs_file, &refs, shared).map_err(|e| (refs_path, e))?;
     }
 
-    let objects = rgit_odb::objects_dir(&setup.common_dir);
+    let objects = crate::odb_env::objects_dir(&setup.common_dir);
     let packs_path = objects.join("info").join("packs");
     let order = pack_order(odb, packs);
     let old = std::fs::read(&packs_path).ok();

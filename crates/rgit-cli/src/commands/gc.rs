@@ -141,7 +141,7 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let log_expiry = config_expiry(&config, "gc.logexpiry", "1.day")?;
     let gc_auto = config.int("gc.auto").ok().flatten().unwrap_or(6700);
     let auto_pack_limit = config.int("gc.autopacklimit").ok().flatten().unwrap_or(50);
-    let objects = rgit_odb::objects_dir(&setup.common_dir);
+    let objects = crate::odb_env::objects_dir(&setup.common_dir);
     let common = setup.absolute_common_dir();
     let quiet = quiet.get();
     let mut full_repack = true;

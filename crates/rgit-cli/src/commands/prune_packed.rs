@@ -26,7 +26,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = repo::load_config(ctx, &setup)?;
     let odb = repo::odb_with_config(&setup, &config)?;
-    let objects = rgit_odb::objects_dir(&setup.common_dir);
+    let objects = crate::odb_env::objects_dir(&setup.common_dir);
     let packs = store::local_packs(&odb, &[]);
     store::prune_packed(
         &objects,

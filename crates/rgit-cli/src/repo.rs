@@ -362,7 +362,7 @@ pub fn odb_with_midx_or_die(
     kind: rgit_hash::HashKind,
     options: rgit_odb::LooseOptions,
 ) -> rgit_odb::ObjectDatabase {
-    match rgit_odb::ObjectDatabase::open_with_midx(dir, kind, options.clone()) {
+    match crate::odb_env::open_with_midx(dir, kind, options.clone()) {
         Ok(db) => db,
         Err(e) => {
             crate::argv::errln(&format!("fatal: {e}"));
@@ -376,7 +376,7 @@ pub fn odb_with_config(
     config: &rgit_config::ConfigSet,
 ) -> Result<rgit_odb::ObjectDatabase, Die> {
     let mut warnings = Vec::new();
-    let odb = rgit_odb::ObjectDatabase::open_for_repo(setup, config, &mut warnings)
+    let odb = crate::odb_env::open_for_repo(setup, config, &mut warnings)
         .map_err(|e| Die::Fatal(e.to_string()))?;
     let mut err = std::io::stderr();
     for w in warnings {

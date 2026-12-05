@@ -345,7 +345,7 @@ pub fn name_revs(ctx: &Context, opts: &Options, args: &[String]) -> CmdResult {
     let revs = Revs::new(ctx, &setup)?;
     // Commits read through a commit-graph file do not bring their trees
     // into git's object table, which changes the `--all` order.
-    let info = rgit_odb::objects_dir(&setup.common_dir).join("info");
+    let info = crate::odb_env::objects_dir(&setup.common_dir).join("info");
     let graph = (info.join("commit-graph").exists() || info.join("commit-graphs").exists())
         && crate::commit_graph::enabled(&config);
     // With a usable commit-graph the walk stops at generation numbers
@@ -361,7 +361,7 @@ pub fn name_revs(ctx: &Context, opts: &Options, args: &[String]) -> CmdResult {
             .then(|| {
                 let hash = r.repo().objects.hash_kind();
                 crate::commit_graph::load(
-                    &rgit_odb::objects_dir(&setup.common_dir),
+                    &crate::odb_env::objects_dir(&setup.common_dir),
                     crate::commit_graph::load_options(&config, hash),
                 )
             })

@@ -628,7 +628,12 @@ fn indexed_objects(repo: &Repo<'_>) -> Vec<(Vec<u8>, ObjectId)> {
 /// directories are alternates of ours.
 fn alternate_refs(repo: &Repo<'_>) -> Vec<ObjectId> {
     let objects = crate::revisions::objects_dir(repo.setup);
-    rgit_fetch::alternate_tips(repo.config, repo.objects.hash_kind(), &objects)
+    rgit_fetch::alternate_tips(
+        repo.config,
+        repo.objects.hash_kind(),
+        &objects,
+        &crate::odb_env::object_dirs(),
+    )
 }
 
 /// Resolve the starting points in command-line order. Without `--`, an

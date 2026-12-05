@@ -331,7 +331,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let odb = repo::odb_with_config(&setup, &config)?;
     let kind = setup.format.object_format;
-    let objects_dir = rgit_odb::objects_dir(&setup.common_dir);
+    let objects_dir = crate::odb_env::objects_dir(&setup.common_dir);
     let pack_dir = objects_dir.join("pack");
     let common = setup.absolute_common_dir();
 
@@ -432,7 +432,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if midx_bitmap
             && midx_mode.is_some()
             && local.get()
-            && !rgit_odb::resolve_alternates(&objects_dir).is_empty()
+            && !crate::odb_env::resolve_alternates(&objects_dir).is_empty()
         {
             eprintln!(
                 "warning: {}",
@@ -666,7 +666,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // With -l, an alternate's objects stay out of the pack, even when it has
     // none yet (and it may gain some later).
     let complete = chosen.len() >= walk.listed.len()
-        && !(local.get() && !rgit_odb::resolve_alternates(&objects_dir).is_empty());
+        && !(local.get() && !crate::odb_env::resolve_alternates(&objects_dir).is_empty());
     let pack_bitmap = !filtered && write_bitmaps && write_midx.borrow().is_none();
     if pack_bitmap && explicit_bitmaps {
         if !complete {
@@ -1519,7 +1519,7 @@ impl Geometric {
         if !self.local {
             let local_names: HashSet<String> =
                 local_packs.iter().map(|p| p.file_name.clone()).collect();
-            for alt in rgit_odb::resolve_alternates(objects_dir) {
+            for alt in crate::odb_env::resolve_alternates(objects_dir) {
                 let set = rgit_pack::PackSet::open(alt.join("pack"), kind);
                 for p in set.packs() {
                     let name = p

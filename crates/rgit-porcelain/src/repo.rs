@@ -8,7 +8,7 @@ use std::sync::Arc;
 use rgit_config::{CommandLine, ConfigSet, Environment, LoadOptions, sources};
 use rgit_hash::{HashKind, ObjectId, Prefix};
 use rgit_object::{Object, ObjectKind};
-use rgit_odb::{LooseOptions, LooseStore, ObjectDatabase, ObjectStore};
+use rgit_odb::{LooseOptions, LooseStore, ObjectDatabase, ObjectDirs, ObjectStore};
 use rgit_repo::Setup;
 
 use crate::error::{Diagnostic, Error};
@@ -165,10 +165,10 @@ impl Repo {
                 .into_iter()
                 .map(|w| Diagnostic::warning(w.to_string())),
         );
-        let objects = match non_empty(env, "GIT_OBJECT_DIRECTORY") {
-            Some(d) => PathBuf::from(d),
-            None => rgit_fs::path::join(&setup.common_dir, "objects"),
-        };
+        // `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`
+        // of the environment the repository is opened with.
+        let object_dirs = ObjectDirs::from_env(env);
+        let objects = object_dirs.objects_dir(&setup.common_dir);
         let mut odb = ObjectDatabase::open(&objects, hash, loose_opts.clone());
         odb.set_large_object_options(
             rgit_odb::LargeObjectOptions::from_config(&config)
@@ -189,7 +189,7 @@ impl Repo {
             loose: Arc::new(LooseStore::new(&objects, hash, loose_opts.clone())),
             packs: main_packs,
         });
-        let alternates = rgit_odb::resolve_alternates_reporting(&objects, &mut |e| {
+        let alternates = rgit_odb::resolve_alternates_reporting(&objects, &object_dirs, &mut |e| {
             diagnostics.push(Diagnostic::error(e.to_string()));
         });
         for dir in alternates {

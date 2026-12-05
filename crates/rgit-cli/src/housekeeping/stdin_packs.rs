@@ -53,7 +53,7 @@ fn all_packs(odb: &ObjectDatabase) -> Vec<(String, Arc<Pack>)> {
         .map(|p| named(p.pack))
         .collect();
     let objects_dir = odb.loose().objects_dir();
-    for alt in rgit_odb::resolve_alternates(objects_dir) {
+    for alt in crate::odb_env::resolve_alternates(objects_dir) {
         let alt_store = rgit_odb::PackStore::open(alt.join("pack"), odb.hash_kind());
         out.extend(alt_store.set().packs().into_iter().map(named));
     }

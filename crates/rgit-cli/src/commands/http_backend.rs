@@ -43,7 +43,7 @@ impl CliHost<'_> {
         let config = repo::load_config(self.ctx, &setup).ok()?;
         let odb = repo::odb_with_config(&setup, &config).ok()?;
         let refs = FilesStore::new(&setup.common_dir, hash).with_worktree(&setup.git_dir);
-        let objects_dir = git_dir.join(rgit_odb::objects_dir(&setup.common_dir));
+        let objects_dir = git_dir.join(crate::odb_env::objects_dir(&setup.common_dir));
         Some(Repository {
             git_dir,
             objects_dir,

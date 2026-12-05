@@ -31,7 +31,7 @@ use rgit_pack::index_pack::{
     self as ip, IndexVersion, IndexedPack, Input, ObjectDb, ObjectHook, Options, Progress,
     messages as m,
 };
-use rgit_odb::{LooseOptions, ObjectDatabase};
+use rgit_odb::LooseOptions;
 use rgit_pack::ObjectKind;
 
 use crate::commands::fsck::StrictSettings;
@@ -632,7 +632,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // Packs, loose objects and alternates of the repository.
     let odb = repo
         .as_ref()
-        .map(|r| ObjectDatabase::open_with_packs(r.objects_dir(), hash, LooseOptions::default()));
+        .map(|r| crate::odb_env::open_with_packs(r.objects_dir(), hash, LooseOptions::default()));
     let checks = Checks {
         hash,
         fsck: args.fsck,

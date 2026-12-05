@@ -334,7 +334,8 @@ fn open_store(setup: &Setup, spec: &str) -> Result<Store, Fatal> {
         logs: FilesReflog::new(&git_dir, &common, kind),
         config,
         bare,
-        objects: rgit_odb::objects_dir(&common),
+        objects: rgit_odb::ObjectDirs::from_env(&rgit_config::SystemEnv::default())
+            .objects_dir(&common),
         read_only: false,
     })
 }
@@ -370,7 +371,8 @@ fn open_submodule_store(setup: &Setup, path: &str) -> Result<Store, Fatal> {
         logs: FilesReflog::new(&git_dir, &common, kind),
         config,
         bare,
-        objects: rgit_odb::objects_dir(&common),
+        objects: rgit_odb::ObjectDirs::from_env(&rgit_config::SystemEnv::default())
+            .objects_dir(&common),
         read_only: true,
     })
 }
@@ -750,6 +752,7 @@ fn update_ref(store: &Store, a: &[String]) -> Res {
             store.objects.clone(),
             store.kind(),
             rgit_odb::LooseOptions::default(),
+            &rgit_odb::ObjectDirs::from_env(&rgit_config::SystemEnv::default()),
         );
         objects.quiet();
         let mut hooks = VerifyingHooks { writer, objects };

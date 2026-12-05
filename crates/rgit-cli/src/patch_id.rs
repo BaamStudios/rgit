@@ -388,7 +388,7 @@ impl<'r> CommitIds<'r> {
     /// In a partial clone, fetch the blobs the patch ids of `ids` read in
     /// one batch instead of one request per diff.
     fn prefetch(&self, ids: &[ObjectId]) {
-        if !rgit_odb::lazy::enabled() {
+        if !crate::promisor::lazy().enabled() {
             return;
         }
         let cached = self.full.borrow();
