@@ -68,6 +68,7 @@
 //! structs that will grow are `#[non_exhaustive]` already.
 
 mod cancel;
+mod config;
 mod convert;
 mod error;
 mod init;
@@ -79,6 +80,7 @@ mod revision;
 mod status;
 
 pub use cancel::Cancel;
+pub use config::{Config, ConfigEditor, ConfigEntry, ConfigScope};
 pub use error::{Diagnostic, Error, Level, Result, Source};
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
@@ -102,4 +104,5 @@ const _: () = {
     shared::<Error>();
     shared::<Cancel>();
     shared::<InitOptions>();
+    shared::<ConfigEditor>();
 };

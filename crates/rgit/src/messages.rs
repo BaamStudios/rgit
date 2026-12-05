@@ -50,6 +50,18 @@ pub fn bad_tree(id: &ObjectId) -> String {
     format!("corrupt tree {id}")
 }
 
+/// `git config --global` without a home directory.
+pub const HOME_NOT_SET: &str = "$HOME not set";
+
+/// `git config --worktree` in a repository with linked work trees but
+/// without `extensions.worktreeConfig`.
+pub const WORKTREE_MULTIPLE: &str = "--worktree cannot be used with multiple working trees unless the config\nextension worktreeConfig is enabled. Please read \"CONFIGURATION FILE\"\nsection in \"git help worktree\" for details";
+
+/// The library's own text: a configuration scope that has no file.
+pub fn not_a_config_file(scope: &str) -> String {
+    format!("the {scope} configuration is not a file that can be changed")
+}
+
 /// The directory given to `git init` cannot be created.
 pub fn cannot_mkdir(dir: &std::path::Path, reason: &str) -> String {
     format!("cannot mkdir {}: {reason}", dir.display())
