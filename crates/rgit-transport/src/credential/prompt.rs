@@ -15,6 +15,7 @@ use std::process::Stdio;
 
 use bstr::{BString, ByteSlice};
 use rgit_config::{ConfigSet, Environment};
+use rgit_progress::callback::Sink;
 
 use super::{CredentialContext, fatal};
 use crate::command::Command;
@@ -24,7 +25,7 @@ use crate::{Result, messages};
 /// How the user is asked; replaceable for tests.
 pub trait Prompter {
     /// Run `program` with `prompt`; the answer, or `None` if it failed
-    /// (after printing git's message).
+    /// (after reporting git's message).
     fn askpass(
         &mut self,
         program: &[u8],
@@ -46,11 +47,18 @@ pub fn askpass_program(env: &dyn Environment, config: &ConfigSet) -> Option<BStr
 }
 
 /// Ask for `what` (e.g. `Username for 'https://host'`); the prompt is
-/// `what` followed by `: `.
+/// `what` followed by `: `. Without a prompter nothing is asked and the
+/// answer is the error git gives with `GIT_TERMINAL_PROMPT=0`.
 pub fn ask(ctx: &mut CredentialContext<'_>, what: &str, echo: bool) -> Result<BString> {
+    let Some(prompter) = ctx.prompter.as_deref_mut() else {
+        return Err(fatal(messages::could_not_read(
+            what,
+            messages::TERMINAL_PROMPTS_DISABLED,
+        )));
+    };
     let prompt = format!("{what}: ");
     if let Some(program) = askpass_program(ctx.env, ctx.config) {
-        if let Some(answer) = ctx.prompter.askpass(&program, &prompt, &ctx.base_env) {
+        if let Some(answer) = prompter.askpass(&program, &prompt, ctx.base_env) {
             return Ok(answer);
         }
     }
@@ -72,7 +80,7 @@ pub fn ask(ctx: &mut CredentialContext<'_>, what: &str, echo: bool) -> Result<BS
             Some(true) => {}
         }
     }
-    ctx.prompter.terminal(&prompt, echo).map_err(|e| {
+    prompter.terminal(&prompt, echo).map_err(|e| {
         fatal(messages::could_not_read(
             what,
             &rgit_trace::messages::strerror(&e),
@@ -89,9 +97,19 @@ fn first_line(out: &[u8]) -> BString {
     line.strip_suffix(b"\r").unwrap_or(line).into()
 }
 
-/// The real prompter: runs askpass programs and uses `/dev/tty`.
-#[derive(Debug, Default)]
-pub struct SystemPrompter;
+/// The real prompter: runs askpass programs and uses `/dev/tty`. An
+/// askpass program that cannot be started or fails is reported to the
+/// sink (git prints it on standard error).
+pub struct SystemPrompter {
+    sink: Sink,
+}
+
+impl SystemPrompter {
+    /// A prompter that reports askpass failures to `sink`.
+    pub fn new(sink: Sink) -> SystemPrompter {
+        SystemPrompter { sink }
+    }
+}
 
 impl Prompter for SystemPrompter {
     fn askpass(
@@ -107,11 +125,10 @@ impl Prompter for SystemPrompter {
         let mut child = match cmd.to_std().stdout(Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(e) => {
-                let _ = writeln!(
-                    io::stderr(),
-                    "fatal: {}",
-                    messages::cannot_exec(&display, &rgit_trace::messages::strerror(&e))
-                );
+                self.sink.fatal(&messages::cannot_exec(
+                    &display,
+                    &rgit_trace::messages::strerror(&e),
+                ));
                 return None;
             }
         };
@@ -125,11 +142,7 @@ impl Prompter for SystemPrompter {
         match (read, status) {
             (Ok(_), Ok(s)) if s.success() => Some(first_line(&out)),
             _ => {
-                let _ = writeln!(
-                    io::stderr(),
-                    "error: {}",
-                    messages::askpass_failed(&display)
-                );
+                self.sink.error(&messages::askpass_failed(&display));
                 None
             }
         }

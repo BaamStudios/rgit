@@ -588,6 +588,7 @@ dependencies = [
  "rgit-refs",
  "rgit-repo",
  "rgit-revwalk",
+ "rgit-transport",
  "rgit-worktree",
  "tempfile",
  "thiserror",

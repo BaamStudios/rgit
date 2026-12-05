@@ -31,6 +31,7 @@ rgit-porcelain = { path = "../rgit-porcelain" }
 rgit-refs = { path = "../rgit-refs" }
 rgit-repo = { path = "../rgit-repo" }
 rgit-revwalk = { path = "../rgit-revwalk" }
+rgit-transport = { path = "../rgit-transport" }
 rgit-worktree = { path = "../rgit-worktree" }
 thiserror = "2"
 

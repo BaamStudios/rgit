@@ -190,6 +190,7 @@ impl Repo {
             verbose: false,
             sink: crate::callbacks::stderr_sink(),
             cancel: None,
+            credentials: rgit_transport::credential::CredentialSource::Interactive,
         };
         let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
         let mut session = Session::connect(&url, &settings, "remote").map_err(fatal)?;

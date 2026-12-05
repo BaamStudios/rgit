@@ -9,10 +9,12 @@
 //! scripts; they are noted at the code that implements them.
 
 pub mod cache;
+mod callback;
 mod pattern;
 mod prompt;
 pub mod store;
 
+pub use callback::{CredentialSource, Credentials, HelperCredentials, SharedCredentials, shared};
 pub use pattern::Pattern;
 pub use prompt::{Prompter, SystemPrompter, askpass_program};
 
@@ -23,6 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bstr::{BStr, BString, ByteSlice};
 use rgit_config::{ConfigSet, Entry, Environment, Origin};
+use rgit_progress::callback::Sink;
 
 use crate::command::Command;
 use crate::os::os_string;
@@ -127,21 +130,26 @@ pub struct Credential {
 /// What credential operations need from the outside world.
 pub struct CredentialContext<'a> {
     /// The environment (`GIT_ASKPASS`, `SSH_ASKPASS`,
-    /// `GIT_TERMINAL_PROMPT`).
+    /// `GIT_TERMINAL_PROMPT`); only read when there is a `prompter`.
     pub env: &'a dyn Environment,
     /// The configuration.
     pub config: &'a ConfigSet,
     /// Extra environment for helpers and askpass (the global options'
     /// exports, `GIT_EXEC_PATH`, `PATH`).
-    pub base_env: Vec<(OsString, OsString)>,
-    /// How to ask the user.
-    pub prompter: &'a mut dyn Prompter,
+    pub base_env: &'a [(OsString, OsString)],
+    /// How to ask the user; `None` never asks: what the helpers do not
+    /// supply is an error (`could not read Username for '<url>':
+    /// terminal prompts disabled`).
+    pub prompter: Option<&'a mut dyn Prompter>,
+    /// Where warnings and errors about helpers and the configuration go
+    /// (git prints them on standard error).
+    pub sink: &'a Sink,
 }
 
 /// Why reading a credential stopped early.
 #[derive(Debug)]
 pub enum ReadError {
-    /// A line without `=` (the warning was printed).
+    /// A line without `=` (the warning went to the sink).
     InvalidLine,
     /// A fatal problem (bad `url=`), with git's message.
     Fatal(Error),
@@ -151,8 +159,8 @@ fn fatal(msg: impl Into<String>) -> Error {
     Error::Other(msg.into())
 }
 
-fn warn(msg: &str) {
-    let _ = writeln!(io::stderr(), "warning: {msg}");
+fn warn(sink: &Sink, msg: &str) {
+    sink.warning(msg);
 }
 
 fn now() -> u64 {
@@ -242,8 +250,8 @@ fn split_authority(rest: &[u8]) -> UrlParts {
     }
 }
 
-/// Reject decoded components with a newline (warning printed).
-fn check_newlines(parts: &UrlParts, url: &[u8]) -> bool {
+/// Reject decoded components with a newline (warning to `sink`).
+fn check_newlines(parts: &UrlParts, url: &[u8], sink: &Sink) -> bool {
     let url = url.to_str_lossy();
     let checks: [(&str, Option<&BString>); 4] = [
         ("username", parts.username.as_ref()),
@@ -253,23 +261,23 @@ fn check_newlines(parts: &UrlParts, url: &[u8]) -> bool {
     ];
     for (name, v) in checks {
         if v.is_some_and(|v| v.contains(&b'\n')) {
-            warn(&messages::url_newline(name, &url));
+            warn(sink, &messages::url_newline(name, &url));
             return false;
         }
     }
     true
 }
 
-/// Parse a credential URL like `git credential` does for `url=`. Prints
-/// git's warning and returns `None` if it cannot be used.
-pub fn parse_url(url: &[u8]) -> Option<UrlParts> {
+/// Parse a credential URL like `git credential` does for `url=`. Passes
+/// git's warning to `sink` and returns `None` if it cannot be used.
+pub fn parse_url(url: &[u8], sink: &Sink) -> Option<UrlParts> {
     let Some(sep) = url.find(b"://").filter(|&i| i > 0) else {
-        warn(&messages::url_has_no_scheme(&url.to_str_lossy()));
+        warn(sink, &messages::url_has_no_scheme(&url.to_str_lossy()));
         return None;
     };
     let mut parts = split_authority(&url[sep + 3..]);
     parts.protocol = url[..sep].into();
-    if !check_newlines(&parts, url) {
+    if !check_newlines(&parts, url, sink) {
         return None;
     }
     Some(parts)
@@ -282,14 +290,15 @@ impl Credential {
     }
 
     /// Apply a `url=` value: the URL replaces protocol, host, path, user
-    /// name and password (missing parts become unset).
-    pub fn set_url(&mut self, url: &[u8]) -> Result<()> {
+    /// name and password (missing parts become unset). Warnings about
+    /// the URL go to `sink`.
+    pub fn set_url(&mut self, url: &[u8], sink: &Sink) -> Result<()> {
         self.protocol = None;
         self.host = None;
         self.path = None;
         self.username = None;
         self.password = None;
-        let Some(p) = parse_url(url) else {
+        let Some(p) = parse_url(url, sink) else {
             return Err(fatal(messages::url_cannot_be_parsed(&url.to_str_lossy())));
         };
         self.protocol = Some(p.protocol);
@@ -301,7 +310,13 @@ impl Credential {
     }
 
     /// Read `key=value` lines up to an empty line or end of input.
-    pub fn read_from(&mut self, input: &mut dyn BufRead, source: Source) -> Result<(), ReadError> {
+    /// Warnings (a line without `=`, a bad `url=`) go to `sink`.
+    pub fn read_from(
+        &mut self,
+        input: &mut dyn BufRead,
+        source: Source,
+        sink: &Sink,
+    ) -> Result<(), ReadError> {
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -317,16 +332,25 @@ impl Credential {
                 return Ok(());
             }
             let Some(eq) = line.find_byte(b'=') else {
-                warn(&messages::invalid_credential_line(&line.to_str_lossy()));
+                warn(
+                    sink,
+                    &messages::invalid_credential_line(&line.to_str_lossy()),
+                );
                 return Err(ReadError::InvalidLine);
             };
             let (key, value) = (&line[..eq], &line[eq + 1..]);
-            self.set_attribute(key, value, source)
+            self.set_attribute(key, value, source, sink)
                 .map_err(ReadError::Fatal)?;
         }
     }
 
-    fn set_attribute(&mut self, key: &[u8], value: &[u8], source: Source) -> Result<()> {
+    fn set_attribute(
+        &mut self,
+        key: &[u8],
+        value: &[u8],
+        source: Source,
+        sink: &Sink,
+    ) -> Result<()> {
         let v = || Some(BString::from(value));
         match key {
             b"protocol" => self.protocol = v(),
@@ -353,7 +377,7 @@ impl Credential {
                     Source::Helper => capa.helper = true,
                 }
             }
-            b"url" => self.set_url(value)?,
+            b"url" => self.set_url(value, sink)?,
             b"quit" => self.quit = parse_flag(value),
             _ => {}
         }
@@ -452,8 +476,9 @@ impl Credential {
     /// Read `credential.*` and `credential.<url>.*` once: helpers, default
     /// user name, `useHttpPath` (drops the path of http/https credentials
     /// unless set) and the prompt settings. Entries apply in configuration
-    /// order; a later matching value wins.
-    pub fn apply_config(&mut self, config: &ConfigSet) -> Result<()> {
+    /// order; a later matching value wins. Warnings and the error line
+    /// before a fatal configuration problem go to `sink`.
+    pub fn apply_config(&mut self, config: &ConfigSet, sink: &Sink) -> Result<()> {
         if self.config.is_some() {
             return Ok(());
         }
@@ -465,31 +490,34 @@ impl Credential {
                 continue;
             }
             if let Some(sub) = sub {
-                match Pattern::parse(sub) {
+                match Pattern::parse(sub, sink) {
                     Some(p) => {
                         if !p.matches(self) {
                             continue;
                         }
                     }
                     None => {
-                        warn(&messages::skipping_credential_lookup(&format!(
-                            "credential.{}",
-                            sub.to_str_lossy()
-                        )));
+                        warn(
+                            sink,
+                            &messages::skipping_credential_lookup(&format!(
+                                "credential.{}",
+                                sub.to_str_lossy()
+                            )),
+                        );
                         continue;
                     }
                 }
             }
             match key.as_bytes() {
                 b"helper" => {
-                    let v = required_value(entry)?;
+                    let v = required_value(entry, sink)?;
                     if v.is_empty() {
                         cc.helpers.clear();
                     } else {
                         cc.helpers.push(v.into());
                     }
                 }
-                b"username" => username = Some(required_value(entry)?.into()),
+                b"username" => username = Some(required_value(entry, sink)?.into()),
                 b"usehttppath" => cc.use_http_path = config_bool(entry)?,
                 b"sanitizeprompt" => cc.sanitize_prompt = config_bool(entry)?,
                 b"protectprotocol" => cc.protect_protocol = config_bool(entry)?,
@@ -571,7 +599,7 @@ impl Credential {
         if self.is_complete() {
             return Ok(());
         }
-        self.apply_config(ctx.config)?;
+        self.apply_config(ctx.config, ctx.sink)?;
         self.check_context()?;
         let settings = self.settings();
         for helper in &settings.helpers {
@@ -614,7 +642,7 @@ impl Credential {
         if !self.is_complete() || self.password_expired() {
             return Ok(());
         }
-        self.apply_config(ctx.config)?;
+        self.apply_config(ctx.config, ctx.sink)?;
         self.check_context()?;
         let settings = self.settings();
         for helper in &settings.helpers {
@@ -625,7 +653,7 @@ impl Credential {
 
     /// `git credential reject`: ask every helper to `erase` the credential.
     pub fn reject(&mut self, ctx: &mut CredentialContext<'_>) -> Result<()> {
-        self.apply_config(ctx.config)?;
+        self.apply_config(ctx.config, ctx.sink)?;
         self.check_context()?;
         let settings = self.settings();
         for helper in &settings.helpers {
@@ -697,7 +725,7 @@ impl Credential {
         let mut input = Vec::new();
         self.write_to(&mut input, Audience::Helper, protect_protocol)?;
         let mut cmd = Command::shell(os_string(&Self::helper_command(helper, op)));
-        cmd.base_env(&ctx.base_env);
+        cmd.base_env(ctx.base_env);
         cmd.trace();
         let get = op == "get";
         let mut child = match cmd
@@ -708,14 +736,10 @@ impl Credential {
         {
             Ok(c) => c,
             Err(e) => {
-                let _ = writeln!(
-                    io::stderr(),
-                    "error: {}",
-                    messages::cannot_run(
-                        &cmd.program_display(),
-                        &rgit_trace::messages::strerror(&e)
-                    )
-                );
+                ctx.sink.error(&messages::cannot_run(
+                    &cmd.program_display(),
+                    &rgit_trace::messages::strerror(&e),
+                ));
                 return Ok(());
             }
         };
@@ -728,7 +752,7 @@ impl Credential {
         let mut result = Ok(());
         if let Some(stdout) = child.stdout.take() {
             let mut reader = BufReader::new(stdout);
-            match self.read_from(&mut reader, Source::Helper) {
+            match self.read_from(&mut reader, Source::Helper, ctx.sink) {
                 Ok(()) | Err(ReadError::InvalidLine) => {}
                 Err(ReadError::Fatal(e)) => result = Err(e),
             }
@@ -740,10 +764,14 @@ impl Credential {
     }
 }
 
-fn required_value(entry: &Entry) -> Result<&BStr> {
+fn required_value<'e>(entry: &'e Entry, sink: &Sink) -> Result<&'e BStr> {
     match &entry.value {
         Some(v) => Ok(v.as_bstr()),
-        None => Err(config_error(entry, entry.string().unwrap_err().to_string())),
+        None => Err(config_error(
+            entry,
+            entry.string().unwrap_err().to_string(),
+            sink,
+        )),
     }
 }
 
@@ -753,8 +781,8 @@ fn config_bool(entry: &Entry) -> Result<bool> {
 
 /// git reports a missing value as `error: <msg>` followed by a fatal line
 /// naming the source.
-fn config_error(entry: &Entry, msg: String) -> Error {
-    let _ = writeln!(io::stderr(), "error: {msg}");
+fn config_error(entry: &Entry, msg: String, sink: &Sink) -> Error {
+    sink.error(&msg);
     let name = entry.name.to_str_lossy();
     match &entry.source.origin {
         Origin::File(p) => fatal(messages::bad_config_variable(
@@ -772,11 +800,11 @@ pub fn write_capabilities(out: &mut dyn Write) -> io::Result<()> {
 }
 
 /// Read a credential from `input` for `git credential`. Invalid lines and
-/// bad URLs are fatal.
-pub fn read_caller_credential(input: &mut dyn Read) -> Result<Credential> {
+/// bad URLs are fatal; their warnings go to `sink`.
+pub fn read_caller_credential(input: &mut dyn Read, sink: &Sink) -> Result<Credential> {
     let mut cred = Credential::new();
     let mut reader = BufReader::new(input);
-    match cred.read_from(&mut reader, Source::Caller) {
+    match cred.read_from(&mut reader, Source::Caller, sink) {
         Ok(()) => Ok(cred),
         Err(ReadError::InvalidLine) => Err(fatal(messages::UNABLE_TO_READ_CREDENTIAL)),
         Err(ReadError::Fatal(e)) => Err(e),
@@ -804,12 +832,12 @@ pub(crate) fn strip_cr(data: &[u8]) -> Vec<u8> {
 /// etc.) from `input`: like [`read_caller_credential`], but carriage
 /// returns before line ends are ignored and a bad line gives the helpers'
 /// message.
-pub fn read_helper_request(input: &mut dyn Read) -> Result<Credential> {
+pub fn read_helper_request(input: &mut dyn Read, sink: &Sink) -> Result<Credential> {
     let mut data = Vec::new();
     input.read_to_end(&mut data)?;
     let data = strip_cr(&data);
     let mut cred = Credential::new();
-    match cred.read_from(&mut data.as_slice(), Source::Caller) {
+    match cred.read_from(&mut data.as_slice(), Source::Caller, sink) {
         Ok(()) => Ok(cred),
         Err(ReadError::InvalidLine) => Err(fatal(messages::UNABLE_TO_READ_HELPER_CREDENTIAL)),
         Err(ReadError::Fatal(e)) => Err(e),

@@ -616,6 +616,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ip: IpVersion::Any,
         base_env: ctx.child_env(),
         sink: crate::callbacks::stderr_sink(),
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     let mut http = DumbHttp::connect(url, &settings).map_err(|e| Die::Fatal(e.to_string()))?;
     let remote = remote_refs(

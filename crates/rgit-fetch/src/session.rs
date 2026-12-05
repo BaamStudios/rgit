@@ -32,6 +32,7 @@ use rgit_protocol::v2::{
     ShallowInfo, SkippingNegotiator,
 };
 use rgit_protocol::{Capabilities, Packet, ProtocolVersion, Reader};
+use rgit_transport::credential::CredentialSource;
 use rgit_transport::helper::{Helper, HelperContext, Target};
 use rgit_transport::{ConnectOptions, Connection, IpVersion, Service, Settings, Transport};
 
@@ -61,6 +62,10 @@ pub struct ConnectSettings<'a> {
     /// Stops a running fetch at the next packet or pack
     /// ([`Error::Cancelled`]); `None`: cannot be cancelled.
     pub cancel: Option<Cancel>,
+    /// Where an HTTP connection gets a password: the configured helpers
+    /// only (the default), git's prompts as well (the command line), or
+    /// a callback.
+    pub credentials: CredentialSource,
 }
 
 /// The protocol name `protocol.<name>.allow` uses for `url`.
@@ -165,6 +170,8 @@ pub struct Session {
     sideband_all: bool,
     /// From [`ConnectSettings::cancel`].
     cancel: Option<Cancel>,
+    /// From [`ConnectSettings::credentials`], for `packfile-uris`.
+    credentials: CredentialSource,
 }
 
 /// `fetch.uriProtocols`: the protocols for `packfile-uris`. git keeps
@@ -328,6 +335,7 @@ impl Session {
             ip: settings.ip,
             base_env: settings.base_env.clone(),
             sink: settings.sink.clone(),
+            credentials: settings.credentials.clone(),
         };
         let mut transport = match rgit_http::target_for(url, &tsettings, ctx)? {
             Some(Target::Transport(t)) => t,
@@ -419,6 +427,7 @@ impl Session {
             uri_protocols: uri_protocols(settings.config),
             sideband_all: want_sideband_all(settings.env),
             cancel: settings.cancel.clone(),
+            credentials: settings.credentials.clone(),
         })
     }
 
@@ -471,6 +480,7 @@ impl Session {
             uri_protocols: None,
             sideband_all: false,
             cancel: settings.cancel.clone(),
+            credentials: settings.credentials.clone(),
         })
     }
 
@@ -1125,6 +1135,7 @@ impl Session {
             ip: self.ip,
             base_env: self.base_env.clone(),
             sink: sink.clone(),
+            credentials: self.credentials.clone(),
         };
         let pack_dir = repo.objects_dir().join("pack");
         for (hash, uri) in uris {
@@ -1298,6 +1309,7 @@ impl Session {
             uri_protocols: None,
             sideband_all: false,
             cancel: settings.cancel.clone(),
+            credentials: settings.credentials.clone(),
         })
     }
 
@@ -1339,6 +1351,7 @@ impl Session {
             uri_protocols: None,
             sideband_all: false,
             cancel: settings.cancel.clone(),
+            credentials: settings.credentials.clone(),
         })
     }
 

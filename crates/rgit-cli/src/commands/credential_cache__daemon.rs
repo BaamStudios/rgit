@@ -192,7 +192,7 @@ mod imp {
             if stream.read_to_end(&mut data).is_err() {
                 continue;
             }
-            let request = match parse_request(&data) {
+            let request = match parse_request(&data, &crate::callbacks::stderr_sink()) {
                 Ok(r) => r,
                 Err(e) => {
                     let _ = writeln!(io::stderr(), "error: {e}");

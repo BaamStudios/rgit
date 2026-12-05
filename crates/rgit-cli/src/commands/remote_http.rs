@@ -42,6 +42,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ip: IpVersion::Any,
         base_env: ctx.child_env(),
         sink: crate::callbacks::stderr_sink(),
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     let fatal = |e: &dyn std::fmt::Display| Die::Fatal(e.to_string());
     let mut session: Option<DumbRemote> = None;

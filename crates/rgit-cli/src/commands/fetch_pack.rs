@@ -224,6 +224,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         verbose: false,
         sink: crate::callbacks::stderr_sink(),
         cancel: None,
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     let negotiation = rgit_fetch::Negotiation::from_config(&repo.config).map_err(fatal)?;
     let mut session = Session::connect(&args.url, &connect, "fetch-pack").map_err(fatal)?;

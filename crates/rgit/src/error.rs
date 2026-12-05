@@ -283,6 +283,15 @@ pub enum Error {
         /// git's message (`no such path <path> in <rev>`).
         message: String,
     },
+    /// No credential could be had: the credential helpers supplied none
+    /// (the library does not prompt), the URL cannot be used, or the
+    /// `credential.*` configuration is invalid. Exit code 128.
+    #[error("{message}")]
+    Credential {
+        /// git's message, e.g. `could not read Username for
+        /// 'https://example.com': terminal prompts disabled`.
+        message: String,
+    },
 }
 
 impl Error {

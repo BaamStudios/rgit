@@ -1157,6 +1157,7 @@ impl Push<'_> {
             ip: f.ip,
             base_env: self.ctx.child_env(),
             sink: crate::callbacks::stderr_sink(),
+            credentials: rgit_transport::credential::CredentialSource::Interactive,
         };
         let vcs = self.remote.vcs.as_ref().map(|v| v.to_str_lossy().into_owned());
         let helper_ctx = HelperContext {

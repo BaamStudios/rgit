@@ -802,6 +802,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             verbose: opts.verbose,
             sink: crate::callbacks::stderr_sink(),
             cancel: None,
+            credentials: rgit_transport::credential::CredentialSource::Interactive,
         };
         // The bundles are unbundled in their own object format (the
         // remote's, normally). Like git, the configuration records it once
@@ -928,6 +929,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         verbose: opts.verbose,
         sink: crate::callbacks::stderr_sink(),
         cancel: None,
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     // `--server-option` replaces `remote.<name>.serverOption` (given with
     // `-c`); a bad `remote.*` entry is fatal here like in git.
@@ -1249,6 +1251,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
                     verbose: opts.verbose,
                     sink: crate::callbacks::stderr_sink(),
                     cancel: None,
+                    credentials: rgit_transport::credential::CredentialSource::Interactive,
                 };
                 let o =
                     rgit_fetch::bundle_uri::fetch_bundle_list(&repo, &bundle_settings, &list);

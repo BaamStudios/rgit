@@ -2,7 +2,7 @@
 use super::*;
 
 fn read(input: &str) -> Credential {
-    read_caller_credential(&mut input.as_bytes()).unwrap()
+    read_caller_credential(&mut input.as_bytes(), &Sink::discard()).unwrap()
 }
 
 fn out(c: &Credential, a: Audience) -> String {
@@ -58,7 +58,7 @@ fn url_attribute() {
 #[test]
 fn bad_input() {
     let e = |s: &str| {
-        read_caller_credential(&mut s.as_bytes())
+        read_caller_credential(&mut s.as_bytes(), &Sink::discard())
             .unwrap_err()
             .to_string()
     };
@@ -160,7 +160,7 @@ fn config_application() {
         ("credential.https://example.com.username", "alice"),
     ]);
     let mut c = read("url=https://example.com/path.git\n");
-    c.apply_config(&cfg).unwrap();
+    c.apply_config(&cfg, &Sink::discard()).unwrap();
     let s = c.settings();
     assert_eq!(s.helpers, ["a", "b"]);
     assert_eq!(c.username.as_ref().unwrap(), "alice");
@@ -173,7 +173,7 @@ fn config_application() {
         ("credential.https://*.org.useHttpPath", "true"),
     ]);
     let mut c = read("protocol=https\nhost=example.org\npath=foo.git\nusername=me\n");
-    c.apply_config(&cfg).unwrap();
+    c.apply_config(&cfg, &Sink::discard()).unwrap();
     assert_eq!(c.settings().helpers, ["c"]);
     assert_eq!(c.path.as_ref().unwrap(), "foo.git");
     assert_eq!(c.username.as_ref().unwrap(), "me");
@@ -181,7 +181,9 @@ fn config_application() {
     let cfg = config(&[("credential.useHttpPath", "maybe")]);
     let mut c = read("protocol=https\nhost=h\n");
     assert_eq!(
-        c.apply_config(&cfg).unwrap_err().to_string(),
+        c.apply_config(&cfg, &Sink::discard())
+            .unwrap_err()
+            .to_string(),
         "bad boolean config value 'maybe' for 'credential.usehttppath'"
     );
 }
@@ -220,8 +222,9 @@ fn fill_prompts_via_askpass() {
     let mut ctx = CredentialContext {
         env: &env,
         config: &cfg,
-        base_env: Vec::new(),
-        prompter: &mut p,
+        base_env: &[],
+        prompter: Some(&mut p),
+        sink: &Sink::discard(),
     };
     let mut c = read("protocol=http\nhost=example.com\n");
     c.fill(&mut ctx).unwrap();
@@ -243,8 +246,9 @@ fn fill_without_askpass() {
     let mut ctx = CredentialContext {
         env: &env,
         config: &cfg,
-        base_env: Vec::new(),
-        prompter: &mut p,
+        base_env: &[],
+        prompter: Some(&mut p),
+        sink: &Sink::discard(),
     };
     let mut c = read("protocol=https\nhost=example.com\n");
     assert_eq!(
@@ -276,8 +280,9 @@ fn missing_fields() {
     let mut ctx = CredentialContext {
         env: &env,
         config: &cfg,
-        base_env: Vec::new(),
-        prompter: &mut p,
+        base_env: &[],
+        prompter: Some(&mut p),
+        sink: &Sink::discard(),
     };
     let mut c = read("");
     assert_eq!(

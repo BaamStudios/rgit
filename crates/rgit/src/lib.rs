@@ -141,6 +141,7 @@ struct GettingStartedGuide;
 mod cancel;
 mod config;
 mod convert;
+mod credentials;
 mod diff;
 mod error;
 mod history;
@@ -156,6 +157,7 @@ mod worktree_content;
 
 pub use cancel::Cancel;
 pub use config::{Config, ConfigEditor, ConfigEntry, ConfigScope};
+pub use credentials::{Credential, CredentialError, Credentials, HelperCredentials};
 pub use diff::{
     Diff, DiffAlgorithm, DiffEntry, DiffLine, DiffOptions, DiffStats, DiffStatus, FileStats, Hunk,
     HunkLines, Hunks, LineOrigin, Patch,

@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use bstr::{BString, ByteSlice};
 
+use rgit_progress::callback::Sink;
+
 use super::{Credential, ReadError, Source, strip_cr};
 use crate::messages;
 
@@ -41,7 +43,7 @@ pub fn encode_request(action: &str, timeout: i64, input: &[u8]) -> Vec<u8> {
 
 /// Parse a request; `Err` carries the daemon's complaint (printed only
 /// with `--debug`).
-pub fn parse_request(data: &[u8]) -> Result<Request, String> {
+pub fn parse_request(data: &[u8], sink: &Sink) -> Result<Request, String> {
     let data = strip_cr(data);
     let mut reader: &[u8] = &data;
     let mut line = Vec::new();
@@ -63,7 +65,7 @@ pub fn parse_request(data: &[u8]) -> Result<Request, String> {
     };
     let timeout = parse_seconds(timeout);
     let mut credential = Credential::new();
-    match credential.read_from(&mut reader, Source::Caller) {
+    match credential.read_from(&mut reader, Source::Caller, sink) {
         Ok(()) => {}
         Err(ReadError::InvalidLine) => {
             return Err(messages::UNABLE_TO_READ_HELPER_CREDENTIAL.into());
@@ -236,7 +238,7 @@ mod tests {
     use super::*;
 
     fn run(cache: &mut Cache, now: Instant, req: &str) -> String {
-        let req = parse_request(req.as_bytes()).unwrap();
+        let req = parse_request(req.as_bytes(), &Sink::discard()).unwrap();
         let mut out = Vec::new();
         cache.handle(&req, now, &mut out).unwrap();
         String::from_utf8(out).unwrap()
@@ -322,11 +324,11 @@ mod tests {
         );
         assert_eq!(c.next_expiry(), Some(t + Duration::from_secs(1)));
         assert_eq!(c.prune(t + Duration::from_secs(2)), 1);
-        assert!(parse_request(b"garbage\n").is_err());
-        assert!(parse_request(b"timeout=1\naction=get\n").is_err());
-        assert!(parse_request(b"action=get\nprotocol=https\n").is_err());
+        assert!(parse_request(b"garbage\n", &Sink::discard()).is_err());
+        assert!(parse_request(b"timeout=1\naction=get\n", &Sink::discard()).is_err());
+        assert!(parse_request(b"action=get\nprotocol=https\n", &Sink::discard()).is_err());
         assert_eq!(
-            parse_request(b"action=get\r\ntimeout=-5\r\n")
+            parse_request(b"action=get\r\ntimeout=-5\r\n", &Sink::discard())
                 .unwrap()
                 .timeout,
             -5

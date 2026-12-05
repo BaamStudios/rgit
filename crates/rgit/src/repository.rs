@@ -269,7 +269,7 @@ pub struct Repository {
     pub(crate) odb: Arc<ObjectDatabase>,
     pub(crate) refs: FilesStore,
     pub(crate) env: Arc<Env>,
-    diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
+    pub(crate) diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     shallow: OnceLock<HashSet<ObjectId>>,
 }
 

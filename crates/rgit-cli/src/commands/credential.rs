@@ -36,13 +36,16 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let env = SystemEnv::default();
     let config = load_config(ctx, &env)?;
-    let mut cred = read_caller_credential(&mut io::stdin().lock()).map_err(fatal)?;
-    let mut prompter = SystemPrompter;
+    let sink = crate::callbacks::stderr_sink();
+    let mut cred = read_caller_credential(&mut io::stdin().lock(), &sink).map_err(fatal)?;
+    let mut prompter = SystemPrompter::new(sink.clone());
+    let base_env = ctx.child_env();
     let mut cctx = CredentialContext {
         env: &env,
         config: &config,
-        base_env: ctx.child_env(),
-        prompter: &mut prompter,
+        base_env: &base_env,
+        prompter: Some(&mut prompter),
+        sink: &sink,
     };
     match action {
         "fill" => {

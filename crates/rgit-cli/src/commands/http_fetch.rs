@@ -102,6 +102,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ip: IpVersion::Any,
         base_env: ctx.child_env(),
         sink: crate::callbacks::stderr_sink(),
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     let http = DumbHttp::connect(&args.url, &settings).map_err(|e| Die::Fatal(e.to_string()))?;
     if let Some(name) = &args.packfile {

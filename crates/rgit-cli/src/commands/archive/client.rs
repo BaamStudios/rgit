@@ -66,6 +66,7 @@ pub fn run(
         ip: IpVersion::Any,
         base_env: ctx.child_env(),
         sink: crate::callbacks::stderr_sink(),
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     let Some(mut transport) = rgit_http::transport_for(&url, &settings).map_err(|e| fatal(&e))?
     else {

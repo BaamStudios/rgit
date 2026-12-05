@@ -93,6 +93,12 @@ pub struct Settings<'a> {
     /// Where warnings about the settings go (`http.*` problems,
     /// `transfer.credentialsInUrl=warn`).
     pub sink: Sink,
+    /// Where a transport that needs a password gets it (HTTP): the
+    /// configured helpers only ([`CredentialSource::Helpers`]), git's
+    /// prompts as well, or a callback.
+    ///
+    /// [`CredentialSource::Helpers`]: credential::CredentialSource::Helpers
+    pub credentials: credential::CredentialSource,
 }
 
 /// Choose the transport of this crate for `url`: local paths and

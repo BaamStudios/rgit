@@ -841,6 +841,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         verbose: args.verbose > 0 && !quiet_mode,
         sink: crate::callbacks::stderr_sink(),
         cancel: None,
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     rgit_protocol::sideband::set_remote_colors(crate::color::remote_colors(&repo.config));
     crate::color::set_sideband_controls(&repo.config, None);
@@ -1085,6 +1086,7 @@ fn negotiate_only(
         verbose: false,
         sink: crate::callbacks::stderr_sink(),
         cancel: None,
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
     let negotiation = rgit_fetch::Negotiation::from_config(&repo.config).map_err(fatal)?;
