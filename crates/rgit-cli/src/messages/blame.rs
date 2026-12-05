@@ -84,17 +84,8 @@ pub fn invalid_regex(re: &str, reason: &str) -> String {
     format!("-L parameter '{re}': {reason}")
 }
 
-pub fn only_lines(path: &str, n: usize) -> String {
-    let unit = if n == 1 { "line" } else { "lines" };
-    format!("file {path} has only {n} {unit}")
-}
-
 pub fn no_such_path_in_head(path: &str) -> String {
     format!("no such path '{path}' in HEAD")
-}
-
-pub fn no_such_path_in(path: &str, rev: &str) -> String {
-    format!("no such path {path} in {rev}")
 }
 
 pub fn cannot_lstat(path: &str, err: &str) -> String {
@@ -156,3 +147,5 @@ pub fn invalid_object_name(name: &str) -> String {
 pub fn cannot_read_graft_file(path: &str, err: &str) -> String {
     format!("reading graft file '{path}' failed: {err}")
 }
+
+pub use rgit_porcelain::messages::blame::{no_such_path_in, only_lines};

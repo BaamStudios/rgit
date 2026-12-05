@@ -66,8 +66,14 @@ impl Blob {
         }
     }
 
+    /// The number of lines.
     pub fn len(&self) -> usize {
         self.bounds.len()
+    }
+
+    /// The file is empty.
+    pub fn is_empty(&self) -> bool {
+        self.bounds.is_empty()
     }
 
     pub fn line(&self, i: usize) -> &[u8] {

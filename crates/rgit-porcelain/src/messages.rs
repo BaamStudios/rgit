@@ -36,3 +36,17 @@ pub mod describe {
         format!("tag '{path}' is externally known as '{tag}'")
     }
 }
+
+/// Messages of `blame`.
+pub mod blame {
+    /// The file to blame is not in the commit `rev`.
+    pub fn no_such_path_in(path: &str, rev: &str) -> String {
+        format!("no such path {path} in {rev}")
+    }
+
+    /// A line range that starts after the end of the file.
+    pub fn only_lines(path: &str, n: usize) -> String {
+        let unit = if n == 1 { "line" } else { "lines" };
+        format!("file {path} has only {n} {unit}")
+    }
+}
