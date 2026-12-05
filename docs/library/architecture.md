@@ -226,7 +226,7 @@ library user:
 | `rgit-odb` | `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` read from the process; the lazy-fetch hook for partial clones (`static FETCHER`) | The facade opens the objects directory explicitly, so `GIT_OBJECT_DIRECTORY` does not apply; `GIT_ALTERNATE_OBJECT_DIRECTORIES` still does. The fetch hook is not installed by the facade: a missing object of a partial clone is `Error::ObjectNotFound`. |
 | `rgit-object` | `GIT_ALLOC_LIMIT`, read once per process | applies to every object read |
 | `rgit-index` | `GIT_INDEX_FILE`; `MAX_PATH_LEN`, `PROTECT_NTFS`/`PROTECT_HFS` statics; thread-local sparse-index reader and write transform; a write observer | The facade reads the index by explicit path and does not set the statics or thread-locals (it expands sparse directories itself). |
-| `rgit-refs` | reftable options and the registry of open stacks; `GIT_QUARANTINE_PATH` | reading only; the facade opens the files backend |
+| `rgit-refs` | reftable options; the registry of open stacks (bounded: stacks in use plus the eight most recent); the reference directories of `extensions.refStorage` (`location`); the host's quarantine switch (`set_process_quarantine`, the command line sets it for `GIT_QUARANTINE_PATH`) | reading only; the facade opens the files backend and sets no switch |
 | `rgit-date` | `TZ`, `GIT_TEST_DATE_NOW` in `DateContext::from_env` | dates in revision expressions (`@{yesterday}`) |
 | `rgit-config` | `PWD` for `includeIf "gitdir:"` | not used by the facade: it passes the facts explicitly |
 | `rgit-pathspec` | `GIT_*_PATHSPECS` in `GlobalFlags::from_env` | not used by the facade yet |

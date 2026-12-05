@@ -10,7 +10,7 @@
 //! unless `GIT_TERMINAL_PROMPT` is false. Passwords are read without echo.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::process::Stdio;
 
 use bstr::{BString, ByteSlice};
@@ -155,6 +155,8 @@ impl Prompter for SystemPrompter {
 
 #[cfg(unix)]
 fn terminal_prompt(prompt: &str, echo: bool) -> io::Result<BString> {
+    use std::io::Write as _;
+
     use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
 
     let mut tty = std::fs::OpenOptions::new()

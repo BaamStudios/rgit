@@ -156,9 +156,11 @@ fn hookdir_needs_executable_bit() {
 }
 
 /// A writer whose bytes can be read after it was handed away.
+#[cfg(unix)]
 #[derive(Clone, Default)]
 struct Collected(std::rc::Rc<RefCell<Vec<u8>>>);
 
+#[cfg(unix)]
 impl Write for Collected {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
         self.0.borrow_mut().extend_from_slice(b);
