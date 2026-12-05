@@ -79,6 +79,7 @@
 
 pub mod diff;
 pub mod error;
+pub mod history;
 pub mod messages;
 pub mod objects;
 pub mod options;
