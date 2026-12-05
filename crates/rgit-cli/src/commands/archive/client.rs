@@ -65,6 +65,7 @@ pub fn run(
         config: &config,
         ip: IpVersion::Any,
         base_env: ctx.child_env(),
+        sink: crate::callbacks::stderr_sink(),
     };
     let Some(mut transport) = rgit_http::transport_for(&url, &settings).map_err(|e| fatal(&e))?
     else {
@@ -73,6 +74,7 @@ pub fn run(
         )));
     };
     let mut options = ConnectOptions::new(Service::UploadArchive);
+    options.sink = crate::callbacks::stderr_sink();
     options.program = exec;
     options.trace_name = Some("archive".into());
     // Over HTTP `git-upload-archive` is reached through protocol v2

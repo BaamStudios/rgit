@@ -49,6 +49,6 @@ impl Transport for LocalTransport {
             )));
         }
         let cmd = self.command_for(options);
-        Ok(Box::new(ChildConnection::spawn(&cmd)?))
+        Ok(Box::new(ChildConnection::spawn(&cmd, &options.sink)?))
     }
 }

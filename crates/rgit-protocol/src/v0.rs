@@ -33,7 +33,7 @@
 //!   With `no-done`, a stateless response that said `ready` continues with
 //!   the final `ACK` and the pack.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 
 use rgit_hash::{HashKind, ObjectId};
 
@@ -41,9 +41,9 @@ use crate::agent;
 use crate::capabilities::{Capabilities, NO_REFS_NAME, ProtocolVersion, split_ref_line};
 use crate::error::{Error, Result};
 use crate::pktline::{Packet, Reader, Writer};
-use crate::sideband::Progress;
 use crate::v2::client::{Duplex, FetchArgs, FetchOutcome, RemoteRef, ShallowInfo, read_sideband};
 use crate::v2::negotiate::{INITIAL_HAVES, MAX_IN_VAIN, Negotiator, next_have_count};
+use rgit_progress::callback::Progress as RemoteProgress;
 
 /// A parsed v0/v1 ref advertisement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,11 +346,11 @@ impl<C: Duplex> Client<C> {
         &mut self,
         args: &FetchArgs,
         negotiator: &mut dyn Negotiator,
-        progress: &mut Progress<P>,
+        progress: &mut P,
         mut on_pack: F,
     ) -> Result<FetchOutcome>
     where
-        P: Write,
+        P: RemoteProgress + ?Sized,
         F: FnMut(&[u8]) -> io::Result<()>,
     {
         let mut outcome = FetchOutcome::default();

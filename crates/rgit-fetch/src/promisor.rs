@@ -35,6 +35,7 @@ use std::sync::Mutex;
 
 use bstr::ByteSlice;
 use rgit_config::ConfigSet;
+use rgit_progress::callback::Sink;
 
 use crate::messages;
 
@@ -315,7 +316,7 @@ fn valid_remote_name(name: &str) -> bool {
 }
 
 /// The `promisor.acceptFromServerUrl` patterns; bad ones are reported.
-fn patterns(config: &ConfigSet) -> Vec<Pattern> {
+fn patterns(config: &ConfigSet, sink: &Sink) -> Vec<Pattern> {
     let mut out = Vec::new();
     for e in config.get_all("promisor.acceptfromserverurl") {
         let value = e
@@ -330,17 +331,11 @@ fn patterns(config: &ConfigSet) -> Vec<Pattern> {
         if let Some(n) = &name
             && !valid_remote_name(n)
         {
-            eprintln!(
-                "warning: {}",
-                messages::invalid_promisor_remote_name(n, &value)
-            );
+            sink.warning(&messages::invalid_promisor_remote_name(n, &value));
             continue;
         }
         let Some(url) = parse_url(&pattern) else {
-            eprintln!(
-                "warning: {}",
-                messages::invalid_promisor_url_pattern(&pattern, &value)
-            );
+            sink.warning(&messages::invalid_promisor_url_pattern(&pattern, &value));
             continue;
         };
         out.push(Pattern { name, url });
@@ -414,8 +409,10 @@ fn auto_name(pattern: &Pattern, url: &Url) -> String {
 
 /// Decide which of the remotes in `advertisement` to accept, configuring
 /// them as described in the module documentation (the configuration to
-/// write is returned in [`Accepted::config`]).
-pub fn accept(config: &ConfigSet, advertisement: &str) -> Accepted {
+/// write is returned in [`Accepted::config`]). Bad patterns, fields that
+/// cannot be stored and the remotes that are created or changed are
+/// reported to `sink`.
+pub fn accept(config: &ConfigSet, advertisement: &str, sink: &Sink) -> Accepted {
     let advertised = parse_advertisement(advertisement);
     let policy = match string(config, "promisor.acceptfromserver")
         .map(|v| v.to_ascii_lowercase())
@@ -426,7 +423,7 @@ pub fn accept(config: &ConfigSet, advertisement: &str) -> Accepted {
         Some("knownurl") => Policy::KnownUrl,
         _ => Policy::None,
     };
-    let patterns = patterns(config);
+    let patterns = patterns(config, sink);
     let check = field_list(config, "promisor.checkfields");
     let store = field_list(config, "promisor.storefields");
     // What this function wrote, for later lookups.
@@ -465,7 +462,7 @@ pub fn accept(config: &ConfigSet, advertisement: &str) -> Accepted {
                             }
                             Some(_) => continue,
                             None => {
-                                eprintln!("{}", messages::auto_creating_promisor(&name, &a.url));
+                                sink.info(&messages::auto_creating_promisor(&name, &a.url));
                                 set(&mut written, format!("remote.{name}.url"), &a.url);
                                 set(&mut written, format!("remote.{name}.promisor"), "true");
                                 set(&mut written, format!("remote.{name}.advertisedAs"), &a.name);
@@ -503,7 +500,7 @@ pub fn accept(config: &ConfigSet, advertisement: &str) -> Accepted {
             continue;
         };
         if local_url(config, &written, &local).is_some() {
-            store_fields(config, &store, &a, &local, &mut |k, v| {
+            store_fields(config, &store, &a, &local, sink, &mut |k, v| {
                 set(&mut written, k, v)
             });
         }
@@ -520,6 +517,7 @@ fn store_fields(
     store: &[String],
     a: &Advertised,
     local: &str,
+    sink: &Sink,
     set: &mut dyn FnMut(String, &str),
 ) {
     for f in store {
@@ -537,17 +535,18 @@ fn store_fields(
         }
         if what == "filter" {
             if let Err(e) = rgit_pack::write::ObjectFilter::parse(value) {
-                eprintln!(
-                    "warning: {}",
-                    messages::invalid_stored_filter(value, local, &e.to_string())
-                );
+                sink.warning(&messages::invalid_stored_filter(
+                    value,
+                    local,
+                    &e.to_string(),
+                ));
                 continue;
             }
         } else if value.bytes().any(|b| b.is_ascii_control()) {
-            eprintln!("warning: {}", messages::invalid_stored_token(value, local));
+            sink.warning(&messages::invalid_stored_token(value, local));
             continue;
         }
-        eprintln!("{}", messages::storing_field(what, local, &old, value));
+        sink.info(&messages::storing_field(what, local, &old, value));
         set(format!("remote.{local}.{key}"), value);
     }
 }

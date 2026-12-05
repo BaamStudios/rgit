@@ -96,13 +96,15 @@ impl<'a> Client<'a> {
     fn download(&self, uri: &str) -> Option<Vec<u8>> {
         let remote = uri.starts_with("http://") || uri.starts_with("https://");
         if remote && is_malformed(uri) {
-            eprintln!("error: {}", messages::uri_malformed(uri));
+            self.connect.sink.error(&messages::uri_malformed(uri));
             return None;
         }
         let dir = self.bundles_dir();
         let dir_shown = dir.to_string_lossy();
         if remote && dir_shown.chars().any(|c| c.is_control()) {
-            eprintln!("error: {}", messages::filename_malformed(&dir_shown));
+            self.connect
+                .sink
+                .error(&messages::filename_malformed(&dir_shown));
             return None;
         }
         let data = if uri.starts_with("http://") || uri.starts_with("https://") {
@@ -118,6 +120,7 @@ impl<'a> Client<'a> {
                 config: self.connect.config,
                 ip: self.connect.ip,
                 base_env: self.connect.base_env.clone(),
+                sink: self.connect.sink.clone(),
             };
             let r = rgit_http::download(uri, &settings).ok();
             if let Some(c) = child {
@@ -132,7 +135,9 @@ impl<'a> Client<'a> {
             std::fs::read(uri).ok()
         };
         if data.is_none() {
-            eprintln!("warning: {}", messages::failed_to_download(uri));
+            self.connect
+                .sink
+                .warning(&messages::failed_to_download(uri));
         }
         data
     }
@@ -148,7 +153,9 @@ impl<'a> Client<'a> {
         match self.parse_list(uri, &data) {
             Some(l) => Got::List(l),
             None => {
-                eprintln!("warning: {}", messages::not_bundle_or_list(uri));
+                self.connect
+                    .sink
+                    .warning(&messages::not_bundle_or_list(uri));
                 Got::Failed
             }
         }
@@ -166,7 +173,7 @@ impl<'a> Client<'a> {
             let _ = std::fs::write(t.path(), data);
         }
         list::parse_config(&list::base_of(uri), data, &path, &mut |m| {
-            eprintln!("warning: {m}")
+            self.connect.sink.warning(&m);
         })
         .map_err(|e| e.lines().for_each(|l| eprintln!("{l}")))
         .ok()
@@ -197,7 +204,7 @@ impl<'a> Client<'a> {
             Err(e) => {
                 let m = e.to_string();
                 if !m.is_empty() {
-                    eprintln!("error: {m}");
+                    self.connect.sink.error(&m);
                 }
                 return false;
             }
@@ -212,10 +219,12 @@ impl<'a> Client<'a> {
             };
             let name = format!("refs/bundles/{}", String::from_utf8_lossy(rest));
             if !repo.has_object(&r.id) {
-                eprintln!(
-                    "error: {}",
-                    rgit_refs::messages::nonexistent_object(&name, r.id.to_hex())
-                );
+                self.connect
+                    .sink
+                    .error(&rgit_refs::messages::nonexistent_object(
+                        &name,
+                        r.id.to_hex(),
+                    ));
                 missing = true;
                 continue;
             }
@@ -223,7 +232,7 @@ impl<'a> Client<'a> {
         }
         if !missing {
             if let Err(e) = update::write_all(repo, updates) {
-                eprintln!("error: {e}");
+                self.connect.sink.error(&e.to_string());
             }
         }
         pack.release();
@@ -398,7 +407,7 @@ fn run(client: Client<'_>, uri: &str, stored: Option<u64>) -> Outcome {
     let _region = rgit_trace::trace2::region("fetch", "fetch-bundle-uri", true);
     let o = client.fetch(uri, 0, stored);
     if !o.ok && stored.is_none() {
-        eprintln!("warning: {}", messages::failed_to_fetch(uri));
+        client.connect.sink.warning(&messages::failed_to_fetch(uri));
     }
     o
 }

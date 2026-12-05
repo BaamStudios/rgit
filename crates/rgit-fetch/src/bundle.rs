@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use rgit_bundle::{Header, HeaderError};
 use rgit_hash::ObjectId;
+use rgit_progress::callback::Sink;
 use rgit_protocol::v2::RemoteRef;
 
 use crate::repo::LocalRepo;
@@ -118,17 +119,17 @@ pub enum Prerequisites {
 }
 
 impl Prerequisites {
-    /// Print git's `error:` lines for a failed check.
-    pub fn report(&self) {
+    /// Hand git's `error:` lines for a failed check to `sink`.
+    pub fn report(&self, sink: &Sink) {
         match self {
             Prerequisites::Ok => {}
             Prerequisites::Missing(ids) => {
-                eprintln!("error: {}", crate::messages::LACKS_PREREQUISITES);
+                sink.error(crate::messages::LACKS_PREREQUISITES);
                 for id in ids {
-                    eprintln!("error: {} ", id.to_hex());
+                    sink.error(&format!("{} ", id.to_hex()));
                 }
             }
-            Prerequisites::NotConnected => eprintln!("error: {}", crate::messages::NOT_CONNECTED),
+            Prerequisites::NotConnected => sink.error(crate::messages::NOT_CONNECTED),
         }
     }
 }

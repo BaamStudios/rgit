@@ -24,13 +24,14 @@ use rgit_fs::TempFile;
 use rgit_hash::{HashKind, ObjectId};
 use rgit_object::fsck::{MsgId, Severity};
 use rgit_pack::index_pack::{self as ip, IndexVersion, Input, ObjectDb, Options};
+use rgit_progress::callback::{Cancel, Level, Progress as RemoteProgress, Sink};
 use rgit_protocol::trace::{Direction as TraceDirection, Traced, Tracer};
 use rgit_protocol::v0::{self, Advertisement};
 use rgit_protocol::v2::{
     Client, ConsecutiveNegotiator, FetchArgs, FetchOutcome, LsRefsArgs, Negotiator, RemoteRef,
     ShallowInfo, SkippingNegotiator,
 };
-use rgit_protocol::{Capabilities, Packet, Progress, ProgressStyle, ProtocolVersion, Reader};
+use rgit_protocol::{Capabilities, Packet, ProtocolVersion, Reader};
 use rgit_transport::helper::{Helper, HelperContext, Target};
 use rgit_transport::{ConnectOptions, Connection, IpVersion, Service, Settings, Transport};
 
@@ -52,6 +53,14 @@ pub struct ConnectSettings<'a> {
     pub ip: IpVersion,
     /// `-v`: report connection steps (see [`ConnectOptions::verbose`]).
     pub verbose: bool,
+    /// Where the messages of the remote side go: connection steps, a
+    /// program that cannot be started, helper and HTTP diagnostics,
+    /// warnings about the request ([`Sink::discard`] drops them). The
+    /// command line prints them on standard error.
+    pub sink: Sink,
+    /// Stops a running fetch at the next packet or pack
+    /// ([`Error::Cancelled`]); `None`: cannot be cancelled.
+    pub cancel: Option<Cancel>,
 }
 
 /// The protocol name `protocol.<name>.allow` uses for `url`.
@@ -154,6 +163,8 @@ pub struct Session {
     uri_protocols: Option<String>,
     /// Ask for `sideband-all` (unless `GIT_TEST_SIDEBAND_ALL` is false).
     sideband_all: bool,
+    /// From [`ConnectSettings::cancel`].
+    cancel: Option<Cancel>,
 }
 
 /// `fetch.uriProtocols`: the protocols for `packfile-uris`. git keeps
@@ -201,7 +212,7 @@ fn open(
     };
     let stateless = reader.get_ref().is_stateless();
     // HTTP responses report cut-off packets (observed: t5702).
-    reader.partial_errors(stateless);
+    reader.partial_errors(stateless.then(|| options.sink.clone()));
     // Over HTTP git's remote helper reads the advertisement (traced as
     // `git`); see `after_advertisement` for what follows.
     if stateless {
@@ -301,8 +312,12 @@ impl Session {
         if ctx.vcs.is_none()
             && let Some(path) = crate::bundle::bundle_path(url)
         {
-            return Session::open_bundle(url, path, program);
+            return Session::open_bundle(url, path, settings, program);
         }
+        let ctx = &HelperContext {
+            sink: settings.sink.clone(),
+            ..ctx.clone()
+        };
         let protocol = ctx.vcs.clone().unwrap_or_else(|| protocol_name(url));
         rgit_remote::check_allowed(protocol.as_bytes(), settings.config, settings.env)
             .map_err(|e| Error::fatal(e.to_string()))?;
@@ -312,13 +327,14 @@ impl Session {
             config: settings.config,
             ip: settings.ip,
             base_env: settings.base_env.clone(),
+            sink: settings.sink.clone(),
         };
         let mut transport = match rgit_http::target_for(url, &tsettings, ctx)? {
             Some(Target::Transport(t)) => t,
             Some(Target::Helper(helper)) => {
                 let mut helper = *helper;
                 if helper.capabilities().import && helper.capabilities().refspecs.is_empty() {
-                    eprintln!("warning: {}", messages::HELPER_NEEDS_REFSPEC);
+                    settings.sink.warning(messages::HELPER_NEEDS_REFSPEC);
                 }
                 helper.standard_options(false, if settings.verbose { 2 } else { 1 })?;
                 // Protocol v2 goes through `stateless-connect` when the
@@ -341,6 +357,7 @@ impl Session {
         options.protocol_version = version;
         options.trace_name = Some(program.to_owned());
         options.verbose = settings.verbose;
+        options.sink = settings.sink.clone();
         rgit_protocol::session_id::set_advertise(
             settings
                 .config
@@ -401,11 +418,17 @@ impl Session {
             ip: settings.ip,
             uri_protocols: uri_protocols(settings.config),
             sideband_all: want_sideband_all(settings.env),
+            cancel: settings.cancel.clone(),
         })
     }
 
     /// A session reading the bundle file at `path`.
-    fn open_bundle(url: &str, path: PathBuf, program: &'static str) -> Result<Session> {
+    fn open_bundle(
+        url: &str,
+        path: PathBuf,
+        settings: &ConnectSettings<'_>,
+        program: &'static str,
+    ) -> Result<Session> {
         let header = match crate::bundle::open(&path) {
             Ok(b) => b.header,
             Err(crate::bundle::OpenError::CannotOpen(e)) => return Err(e.into()),
@@ -435,7 +458,10 @@ impl Session {
             },
             url: url.to_owned(),
             transport: None,
-            options: ConnectOptions::new(Service::UploadPack),
+            options: ConnectOptions {
+                sink: settings.sink.clone(),
+                ..ConnectOptions::new(Service::UploadPack)
+            },
             program,
             shallow_info: None,
             // A bundle has no `packfile-uris` section.
@@ -444,7 +470,17 @@ impl Session {
             ip: IpVersion::Any,
             uri_protocols: None,
             sideband_all: false,
+            cancel: settings.cancel.clone(),
         })
+    }
+
+    /// [`Error::Cancelled`] once the [`ConnectSettings::cancel`] token is
+    /// cancelled.
+    fn check_cancel(&self) -> Result<()> {
+        match &self.cancel {
+            Some(c) if c.is_cancelled() => Err(Error::Cancelled),
+            _ => Ok(()),
+        }
     }
 
     /// The header of the bundle this session reads, if it reads one.
@@ -477,7 +513,7 @@ impl Session {
             return None;
         };
         let advertised = c.capabilities().value("promisor-remote")?.to_owned();
-        let accepted = crate::promisor::accept(config, &advertised);
+        let accepted = crate::promisor::accept(config, &advertised, &self.options.sink);
         c.set_promisor_reply(accepted.reply());
         Some(accepted)
     }
@@ -560,7 +596,7 @@ impl Session {
         if cmdline.is_empty() || self.version() == ProtocolVersion::V2 {
             return Ok(());
         }
-        eprintln!("hint: {}", crate::messages::SERVER_OPTIONS_HINT);
+        self.options.sink.hint(crate::messages::SERVER_OPTIONS_HINT);
         Err(crate::Error::fatal(crate::messages::SERVER_OPTIONS_NEED_V2))
     }
 
@@ -598,16 +634,29 @@ impl Session {
     /// remote's advertised tips that exist locally as known common
     /// commits; `None` sends no `have` lines (clone). Returns `None` when
     /// `wants` is empty or the server sent no pack.
+    ///
+    /// The server's messages (sideband channels 2 and 3) go to
+    /// `progress`; the local meters of indexing are shown by the pack
+    /// code. The [`ConnectSettings::cancel`] token is checked before the
+    /// request and for every packet of the pack.
+    ///
+    /// # Errors
+    ///
+    /// The transfer, the protocol, indexing or the object checks failed;
+    /// [`Error::Cancelled`] when the token was cancelled (the partial pack
+    /// is removed).
     pub fn fetch_pack(
         &mut self,
         repo: &LocalRepo,
         wants: &[ObjectId],
         haves: Option<&[ObjectId]>,
         opts: &PackOptions,
+        progress: &mut dyn RemoteProgress,
     ) -> Result<Option<ReceivedPack>> {
         if wants.is_empty() && opts.want_refs.is_empty() {
             return Ok(None);
         }
+        self.check_cancel()?;
         if let Proto::Helper(h) = &mut self.proto {
             return helper_fetch(h, repo, wants);
         }
@@ -636,7 +685,7 @@ impl Session {
             *unbundled = true;
             let check = crate::bundle::check_prerequisites(repo, header);
             if check != crate::bundle::Prerequisites::Ok {
-                check.report();
+                check.report(&repo.sink);
                 return Err(Error::fatal(messages::REMOTE_TRANSPORT_ERROR));
             }
             let mut bundle = match crate::bundle::open(path) {
@@ -690,7 +739,9 @@ impl Session {
             if supported {
                 args.filter = Some(spec.clone());
             } else {
-                eprintln!("warning: {}", crate::messages::FILTER_NOT_RECOGNIZED);
+                self.options
+                    .sink
+                    .warning(crate::messages::FILTER_NOT_RECOGNIZED);
             }
         }
 
@@ -803,12 +854,14 @@ impl Session {
         let fsck_hook = match &opts.fsck {
             Some(check) => Some(FsckHook {
                 hash: repo.hash,
-                check: check.settings(repo.hash)?,
+                check: check.settings(repo.hash, &repo.sink)?,
                 gitmodules: Mutex::new(Vec::new()),
+                sink: repo.sink.clone(),
             }),
             None => None,
         };
         let hook_ref = fsck_hook.as_ref();
+        let cancel = self.cancel.as_ref();
         let (outcome, indexed) = std::thread::scope(|s| {
             let worker = s.spawn(move || {
                 let mut meter =
@@ -830,9 +883,11 @@ impl Session {
                     Some(&mut meter),
                 )
             });
-            let mut progress = Progress::new(io::stderr(), ProgressStyle::detect());
             let trace = std::cell::RefCell::new(trace_packfile());
             let sink = |data: &[u8]| {
+                if let Some(c) = cancel {
+                    c.check()?;
+                }
                 if let Some(f) = trace.borrow_mut().as_mut() {
                     let _ = f.write_all(data);
                 }
@@ -840,10 +895,10 @@ impl Session {
                     .map_err(|_| io::Error::other("index-pack stopped"))
             };
             let outcome: rgit_protocol::Result<FetchOutcome> = match proto {
-                Proto::V2(client) => client.fetch(&args, negotiator, &mut progress, sink),
+                Proto::V2(client) => client.fetch(&args, negotiator, progress, sink),
                 Proto::V0 { client, .. } => {
                     let c = client.as_mut().expect("connected above");
-                    c.fetch(&args, negotiator, &mut progress, sink)
+                    c.fetch(&args, negotiator, progress, sink)
                 }
                 Proto::Helper(_) => unreachable!("helpers fetch above"),
                 Proto::Bundle { .. } | Proto::Dumb { .. } => unreachable!("handled above"),
@@ -858,9 +913,12 @@ impl Session {
         // An object that fsck rejects stops the indexing while the pack
         // may still be coming in: that error is the one to report, not
         // the failed write to the stopped indexer.
+        if outcome.is_err() {
+            self.check_cancel()?;
+        }
         let outcome = match (outcome, &indexed) {
             (Err(_), Err(ip::Error::Hook(msg))) => {
-                eprintln!("fatal: {msg}");
+                repo.sink.fatal(msg);
                 let failed = opts
                     .fsck
                     .as_ref()
@@ -893,7 +951,7 @@ impl Session {
             Err(ip::Error::Hook(msg)) => {
                 // git: `fatal: fsck error in packed object`, then the
                 // caller's own line.
-                eprintln!("fatal: {msg}");
+                repo.sink.fatal(&msg);
                 let failed = opts
                     .fsck
                     .as_ref()
@@ -917,7 +975,7 @@ impl Session {
                 &mut gitmodules_elsewhere,
             )?;
             if failed {
-                eprintln!("fatal: {}", messages::FSCK_ERROR);
+                repo.sink.fatal(messages::FSCK_ERROR);
                 let last = opts
                     .fsck
                     .as_ref()
@@ -1059,26 +1117,29 @@ impl Session {
             );
         }
         let env = rgit_config::SystemEnv::default();
+        let sink = &self.options.sink;
         let settings = Settings {
             env: &env,
             config: &self.config,
             ip: self.ip,
             base_env: self.base_env.clone(),
+            sink: sink.clone(),
         };
         let pack_dir = repo.objects_dir().join("pack");
         for (hash, uri) in uris {
+            self.check_cancel()?;
             let mut body = rgit_http::download_stream(uri, &settings).map_err(|e| {
                 // git's `http-fetch` reports the failure, then fetch-pack
                 // finds no `pack\t<hash>` line in its output.
                 if redact() {
                     let (scheme, host) = uri_scheme_host(uri);
-                    eprintln!("fatal: {}", messages::failed_to_get_url(scheme, host));
+                    sink.fatal(&messages::failed_to_get_url(scheme, host));
                 } else {
-                    eprintln!("fatal: {}", messages::unable_to_get_pack_file(uri));
+                    sink.fatal(&messages::unable_to_get_pack_file(uri));
                 }
                 match &e {
-                    rgit_http::Error::Access { reason, .. } => eprintln!("{reason}"),
-                    other => eprintln!("{other}"),
+                    rgit_http::Error::Access { reason, .. } => sink.info(reason),
+                    other => sink.info(&other.to_string()),
                 }
                 Error::fatal(messages::NO_HTTP_FETCH_OUTPUT)
             })?;
@@ -1098,7 +1159,7 @@ impl Session {
             );
             let indexed = match indexed {
                 Err(ip::Error::Hook(msg)) => {
-                    eprintln!("fatal: {msg}");
+                    repo.sink.fatal(&msg);
                     return Err(Error::fatal(messages::NO_HTTP_FETCH_OUTPUT));
                 }
                 r => r?,
@@ -1108,7 +1169,7 @@ impl Session {
                 let mut elsewhere = Vec::new();
                 if check_gitmodules_in_pack(repo, hook, &tmp_path, &indexed, named, &mut elsewhere)?
                 {
-                    eprintln!("fatal: {}", messages::FSCK_ERROR);
+                    repo.sink.fatal(messages::FSCK_ERROR);
                     return Err(Error::fatal(messages::NO_HTTP_FETCH_OUTPUT));
                 }
                 hook.gitmodules
@@ -1209,7 +1270,7 @@ impl Session {
         settings: &ConnectSettings<'_>,
         program: &'static str,
     ) -> Result<Session> {
-        let mut remote = crate::dumb::DumbRemote::new(http);
+        let mut remote = crate::dumb::DumbRemote::new(http, settings.sink.clone());
         let refs = remote.refs()?;
         let mut caps = Capabilities::new();
         caps.push(
@@ -1218,6 +1279,7 @@ impl Session {
         );
         let mut options = ConnectOptions::new(Service::UploadPack);
         options.trace_name = Some(program.to_owned());
+        options.sink = settings.sink.clone();
         Ok(Session {
             proto: Proto::Dumb {
                 remote: Box::new(remote),
@@ -1234,6 +1296,7 @@ impl Session {
             ip: settings.ip,
             uri_protocols: None,
             sideband_all: false,
+            cancel: settings.cancel.clone(),
         })
     }
 
@@ -1255,6 +1318,7 @@ impl Session {
         let refs = listed_refs(&list, format);
         let mut options = ConnectOptions::new(Service::UploadPack);
         options.trace_name = Some(program.to_owned());
+        options.sink = settings.sink.clone();
         Ok(Session {
             proto: Proto::Helper(HelperSession {
                 helper,
@@ -1273,6 +1337,7 @@ impl Session {
             ip: settings.ip,
             uri_protocols: None,
             sideband_all: false,
+            cancel: settings.cancel.clone(),
         })
     }
 
@@ -1535,17 +1600,17 @@ impl FsckCheck {
     /// unknown ids are skipped with a warning) and hands the rest to
     /// index-pack, which reads the skip lists and refuses to demote the ids
     /// that stop a check; its failures end with [`FsckCheck::failed`].
-    fn settings(&self, hash: HashKind) -> Result<FsckSettings> {
+    fn settings(&self, hash: HashKind, sink: &Sink) -> Result<FsckSettings> {
         let mut passed = Vec::new();
         for (key, value) in &self.entries {
             let Some(value) = value else {
                 let name = format!("fetch.fsck.{key}");
-                eprintln!("error: {}", messages::missing_config_value(&name));
+                sink.error(&messages::missing_config_value(&name));
                 return Err(Error::fatal(messages::unable_to_parse_config(&name)));
             };
             if key != "skiplist" {
                 if !rgit_object::fsck::is_known_id(key) {
-                    eprintln!("warning: {}", messages::skipping_unknown_msg_id(key));
+                    sink.warning(&messages::skipping_unknown_msg_id(key));
                     continue;
                 }
                 if rgit_object::fsck::parse_severity(value).is_none() {
@@ -1557,7 +1622,7 @@ impl FsckCheck {
             passed.push((key, value));
         }
         let child_failed = |msg: String| {
-            eprintln!("fatal: {msg}");
+            sink.fatal(&msg);
             Error::fatal(self.failed.clone())
         };
         let mut out = FsckSettings::default();
@@ -1595,6 +1660,8 @@ struct FsckHook {
     check: FsckSettings,
     /// `.gitmodules` blobs named by the trees seen so far.
     gitmodules: Mutex<Vec<ObjectId>>,
+    /// Where the findings go (from the index-pack thread).
+    sink: Sink,
 }
 
 impl FsckHook {
@@ -1618,10 +1685,10 @@ impl FsckHook {
             match self.check.severity(msg_id) {
                 Severity::Ignore => {}
                 Severity::Warn | Severity::Info => {
-                    eprintln!("warning: {}", messages::fsck_finding(id, &finding));
+                    self.sink.warning(&messages::fsck_finding(id, &finding));
                 }
                 Severity::Error | Severity::Fatal => {
-                    eprintln!("error: {}", messages::fsck_finding(id, &finding));
+                    self.sink.error(&messages::fsck_finding(id, &finding));
                     failed = true;
                 }
             }
@@ -1746,7 +1813,7 @@ impl ip::ObjectHook for FsckHook {
             rgit_pack::ObjectKind::Tag => rgit_object::ObjectKind::Tag,
         };
         let mut failed = false;
-        let mut lines = Vec::new();
+        let mut lines: Vec<(Level, String)> = Vec::new();
         rgit_object::fsck::check_object(
             okind,
             self.hash,
@@ -1756,13 +1823,13 @@ impl ip::ObjectHook for FsckHook {
                 match self.check.severity(f.id) {
                     Severity::Ignore => {}
                     Severity::Warn | Severity::Info => {
-                        lines.push(format!("warning: {}", messages::fsck_finding(id, &f)));
+                        lines.push((Level::Warning, messages::fsck_finding(id, &f)));
                     }
                     Severity::Error | Severity::Fatal => {
                         if let Some(c) = &f.cause {
-                            lines.push(format!("error: {c}"));
+                            lines.push((Level::Error, c.to_string()));
                         }
-                        lines.push(format!("error: {}", messages::fsck_finding(id, &f)));
+                        lines.push((Level::Error, messages::fsck_finding(id, &f)));
                         failed = true;
                         return rgit_object::fsck::Control::Stop;
                     }
@@ -1770,11 +1837,8 @@ impl ip::ObjectHook for FsckHook {
                 rgit_object::fsck::Control::Continue
             },
         );
-        if !lines.is_empty() {
-            let mut err = io::stderr().lock();
-            for l in lines {
-                let _ = writeln!(err, "{l}");
-            }
+        for (level, text) in lines {
+            self.sink.message(level, &text);
         }
         if failed {
             Err(messages::FSCK_ERROR.to_string())
@@ -1903,8 +1967,9 @@ pub(crate) fn index_stream(
     let fsck_hook = match fsck {
         Some(check) => Some(FsckHook {
             hash: repo.hash,
-            check: check.settings(repo.hash)?,
+            check: check.settings(repo.hash, &repo.sink)?,
             gitmodules: Mutex::new(Vec::new()),
+            sink: repo.sink.clone(),
         }),
         None => None,
     };
@@ -1922,7 +1987,7 @@ pub(crate) fn index_stream(
     );
     let indexed = match indexed {
         Err(ip::Error::Hook(msg)) => {
-            eprintln!("fatal: {msg}");
+            repo.sink.fatal(&msg);
             let failed = fsck.map(|c| c.failed.clone()).unwrap_or_default();
             return Err(Error::fatal(failed));
         }

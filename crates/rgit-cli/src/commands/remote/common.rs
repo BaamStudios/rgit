@@ -188,6 +188,8 @@ impl Repo {
                 .map(|u| u.to_str_lossy().into_owned()),
             ip: IpVersion::Any,
             verbose: false,
+            sink: crate::callbacks::stderr_sink(),
+            cancel: None,
         };
         let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
         let mut session = Session::connect(&url, &settings, "remote").map_err(fatal)?;

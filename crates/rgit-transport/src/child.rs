@@ -8,6 +8,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use crate::command::Command;
 use crate::sigpipe::IgnoreSigpipe;
 use crate::{Connection, Error, Result, WriteHalf, messages};
+use rgit_progress::callback::Sink;
 
 /// A running child process speaking the protocol on stdin/stdout. Its
 /// stderr is inherited, so ssh password prompts and remote messages reach
@@ -23,12 +24,14 @@ pub struct ChildConnection {
 }
 
 impl ChildConnection {
-    /// Trace and start `cmd` with piped stdin/stdout.
-    pub fn spawn(cmd: &Command) -> Result<ChildConnection> {
+    /// Trace and start `cmd` with piped stdin/stdout. A program that
+    /// cannot be started is reported to `sink` (`fatal: cannot exec ...`)
+    /// before the error is returned.
+    pub fn spawn(cmd: &Command, sink: &Sink) -> Result<ChildConnection> {
         cmd.trace();
         let mut c = cmd.to_std();
         c.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut child = c.spawn().map_err(|e| spawn_error(cmd, e))?;
+        let mut child = c.spawn().map_err(|e| spawn_error(cmd, e, sink))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(Error::Other(messages::UNABLE_TO_FORK.into()));
         };
@@ -100,9 +103,9 @@ impl WriteHalf for Stdin {
     }
 }
 
-/// Report a failed start like git (`fatal: cannot exec '<prog>': <reason>`
-/// on stderr) and return the error for the caller's final `fatal:` line.
-pub(crate) fn spawn_error(cmd: &Command, e: io::Error) -> Error {
+/// Report a failed start like git (`fatal: cannot exec '<prog>': <reason>`)
+/// to `sink` and return the error for the caller's final `fatal:` line.
+pub(crate) fn spawn_error(cmd: &Command, e: io::Error, sink: &Sink) -> Error {
     let reason = match rgit_fs::spawn::no_shell_hint() {
         Some(hint) if cmd.resolved_argv()[0] == rgit_fs::spawn::shell_path() => hint.to_owned(),
         _ => rgit_trace::messages::strerror(&e),
@@ -110,17 +113,9 @@ pub(crate) fn spawn_error(cmd: &Command, e: io::Error) -> Error {
     // Git for Windows starts the program itself (no fork), so a failed start
     // reads `error: cannot spawn <prog>: <reason>`.
     if cfg!(windows) {
-        let _ = writeln!(
-            io::stderr(),
-            "error: cannot spawn {}: {reason}",
-            cmd.program_display()
-        );
+        sink.error(&format!("cannot spawn {}: {reason}", cmd.program_display()));
     } else {
-        let _ = writeln!(
-            io::stderr(),
-            "fatal: {}",
-            messages::cannot_exec(&cmd.program_display(), &reason)
-        );
+        sink.fatal(&messages::cannot_exec(&cmd.program_display(), &reason));
     }
     Error::Spawn {
         message: messages::UNABLE_TO_FORK.into(),

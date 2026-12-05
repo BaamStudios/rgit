@@ -66,6 +66,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 
 use rgit_config::{ConfigSet, Environment};
+pub use rgit_progress::callback::Sink;
 
 /// A transport connection is the duplex stream of the protocol v2 client
 /// (`rgit_protocol::v2::Client`).
@@ -89,6 +90,9 @@ pub struct Settings<'a> {
     pub ip: IpVersion,
     /// Extra environment for children (the global options' exports).
     pub base_env: Vec<(OsString, OsString)>,
+    /// Where warnings about the settings go (`http.*` problems,
+    /// `transfer.credentialsInUrl=warn`).
+    pub sink: Sink,
 }
 
 /// Choose the transport of this crate for `url`: local paths and

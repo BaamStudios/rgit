@@ -49,6 +49,7 @@ mod attributes;
 mod autocorrect;
 mod bitmaps;
 mod branch_submodules;
+mod callbacks;
 mod cmdlist;
 mod color;
 mod column;

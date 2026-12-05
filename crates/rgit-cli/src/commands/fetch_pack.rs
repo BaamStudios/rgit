@@ -189,7 +189,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return diag(&args.url);
     }
     let config = repo::config(ctx, &setup);
-    let repo = LocalRepo::open(&setup, config).map_err(|e| Die::Fatal(e.to_string()))?;
+    let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
     let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
 
     // The refs asked for, duplicates dropped.
@@ -222,6 +222,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         upload_pack: args.upload_pack.clone(),
         ip: IpVersion::Any,
         verbose: false,
+        sink: crate::callbacks::stderr_sink(),
+        cancel: None,
     };
     let negotiation = rgit_fetch::Negotiation::from_config(&repo.config).map_err(fatal)?;
     let mut session = Session::connect(&args.url, &connect, "fetch-pack").map_err(fatal)?;
@@ -356,7 +358,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         None
     } else {
         session
-            .fetch_pack(&repo, &wants, haves, &pack_opts)
+            .fetch_pack(&repo, &wants, haves, &pack_opts, &mut crate::callbacks::remote_progress())
             .map_err(fatal)?
     };
     let shallow_info = session.take_shallow_info();

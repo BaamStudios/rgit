@@ -232,6 +232,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         config: &config,
         ip: IpVersion::Any,
         base_env: ctx.child_env(),
+        sink: crate::callbacks::stderr_sink(),
     };
     let fatal = |e: &dyn std::fmt::Display| Die::Fatal(e.to_string());
     let helper_ctx = HelperContext {
@@ -240,6 +241,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .then(|| remote.name.to_str_lossy().into_owned()),
         vcs,
         git_dir: setup.as_ref().map(|s| s.git_dir.clone()),
+        sink: crate::callbacks::stderr_sink(),
     };
     let target = rgit_http::target_for(&url, &settings, &helper_ctx).map_err(|e| fatal(&e))?;
     let version = rgit_fetch::protocol_version(&config, &env).map_err(|e| fatal(&e))?;
@@ -274,6 +276,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         )));
     };
     let mut options = ConnectOptions::new(Service::UploadPack);
+    options.sink = crate::callbacks::stderr_sink();
     options.program = upload_pack.borrow().clone().or_else(|| {
         remote
             .upload_pack
@@ -292,7 +295,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             else {
                 return Err(fatal(&e));
             };
-            let mut remote = rgit_fetch::dumb::DumbRemote::new(*dumb);
+            let mut remote = rgit_fetch::dumb::DumbRemote::new(*dumb, crate::callbacks::stderr_sink());
             break 'listed remote.refs().map_err(|e| fatal(&e))?;
         }
     };

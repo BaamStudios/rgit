@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::pktline::encode;
-use crate::sideband::ProgressStyle;
+use crate::sideband::{Progress, ProgressStyle};
 use crate::v2::client::Pipe;
 
 fn id(n: u8) -> ObjectId {

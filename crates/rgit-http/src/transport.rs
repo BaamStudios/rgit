@@ -13,7 +13,9 @@ use std::io::{self, Read, Write};
 use bstr::ByteSlice;
 use rgit_config::{ConfigSet, SystemEnv};
 use rgit_transport::credential as cred;
-use rgit_transport::{ConnectOptions, Connection, Error as TError, Result as TResult, Transport};
+use rgit_transport::{
+    ConnectOptions, Connection, Error as TError, Result as TResult, Sink, Transport,
+};
 
 use crate::auth::{Credential, CredentialProvider};
 use crate::dumb::DumbHttp;
@@ -29,7 +31,7 @@ pub fn transport_for(
     url: &str,
     settings: &rgit_transport::Settings<'_>,
 ) -> TResult<Option<Box<dyn Transport>>> {
-    check_credentials_in_url(url, settings.config)?;
+    check_credentials_in_url(url, settings.config, &settings.sink)?;
     let scheme = url.split_once("://").map(|(s, _)| s);
     if !scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")) {
         return rgit_transport::transport_for(url, settings);
@@ -38,7 +40,7 @@ pub fn transport_for(
     let mut opts = HttpOptions::load(settings.config, &parsed, settings.env).map_err(other)?;
     apply_remote_proxy(&mut opts, settings.config, url, settings.env);
     for w in &opts.warnings {
-        eprintln!("warning: {w}");
+        settings.sink.warning(w);
     }
     let credentials = SystemCredentials {
         config: settings.config.clone(),
@@ -78,14 +80,16 @@ pub(crate) fn session_for(
     let mut opts = HttpOptions::load(settings.config, &parsed, settings.env)?;
     apply_remote_proxy(&mut opts, settings.config, url, settings.env);
     for w in &opts.warnings {
-        eprintln!("warning: {w}");
+        settings.sink.warning(w);
     }
     let credentials = SystemCredentials {
         config: settings.config.clone(),
         base_env: settings.base_env.clone(),
         helper_caps: (false, false),
     };
-    Ok(SmartHttp::new(url, opts)?.with_credentials(credentials))
+    let mut session = SmartHttp::new(url, opts)?.with_credentials(credentials);
+    session.set_diagnostics(diagnostics_to(&settings.sink));
+    Ok(session)
 }
 
 /// Download the file at the `http://` or `https://` URL `url` (a bundle
@@ -101,6 +105,7 @@ pub fn download(url: &str, settings: &rgit_transport::Settings<'_>) -> TResult<V
     let mut session = SmartHttp::new(url, opts)
         .map_err(other)?
         .with_credentials(credentials);
+    session.set_diagnostics(diagnostics_to(&settings.sink));
     session.get_file().map_err(other)
 }
 
@@ -118,9 +123,16 @@ pub fn download_stream(
         base_env: settings.base_env.clone(),
         helper_caps: (false, false),
     };
-    SmartHttp::new(url, opts)?
-        .with_credentials(credentials)
-        .download()
+    let mut session = SmartHttp::new(url, opts)?.with_credentials(credentials);
+    session.set_diagnostics(diagnostics_to(&settings.sink));
+    session.download()
+}
+
+/// The diagnostics of a [`SmartHttp`] session as [`Sink::info`] lines (they
+/// carry their own prefixes).
+fn diagnostics_to(sink: &Sink) -> impl FnMut(&str) + Send + 'static {
+    let sink = sink.clone();
+    move |line| sink.info(line)
 }
 
 /// `remote.<name>.proxy` and `remote.<name>.proxyAuthMethod` of the remote
@@ -160,8 +172,13 @@ fn apply_remote_proxy(
 
 /// `transfer.credentialsInUrl` (`Documentation/config/transfer.adoc`):
 /// a URL with `user:password@` is allowed (default), warned about or
-/// refused. The password is shown as `<redacted>`.
-pub fn check_credentials_in_url(url: &str, config: &ConfigSet) -> TResult<()> {
+/// refused. The password is shown as `<redacted>`; the warning goes to
+/// `sink`.
+///
+/// # Errors
+///
+/// [`TError::Other`] when the setting says `die` or is not recognized.
+pub fn check_credentials_in_url(url: &str, config: &ConfigSet, sink: &Sink) -> TResult<()> {
     let mode = match config.string("transfer.credentialsinurl") {
         Ok(Some(v)) => v.to_str_lossy().into_owned(),
         _ => return Ok(()),
@@ -173,7 +190,7 @@ pub fn check_credentials_in_url(url: &str, config: &ConfigSet) -> TResult<()> {
     match mode.as_str() {
         "allow" => Ok(()),
         "warn" => {
-            eprintln!("warning: {msg}");
+            sink.warning(&msg);
             Ok(())
         }
         "die" => Err(TError::Other(msg)),
@@ -338,6 +355,7 @@ impl Transport for HttpTransport {
         let mut opts = self.opts.clone();
         opts.verbosity = opts.verbosity.max(options.verbosity);
         let mut session = SmartHttp::new(&self.url, opts).map_err(other)?;
+        session.set_diagnostics(diagnostics_to(&options.sink));
         if let Some(p) = self.provider.take() {
             session = session.with_credentials(p);
         }
@@ -358,6 +376,7 @@ impl Transport for HttpTransport {
                 service,
                 request: Vec::new(),
                 response: Box::new(io::empty()),
+                sink: options.sink.clone(),
             }));
         }
         let adv = match session.discover_any(service).map_err(other)? {
@@ -373,6 +392,7 @@ impl Transport for HttpTransport {
             service,
             request: Vec::new(),
             response: Box::new(io::Cursor::new(adv.data)),
+            sink: options.sink.clone(),
         }))
     }
     fn take_dumb(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
@@ -414,6 +434,8 @@ struct HttpConnection {
     service: Service,
     request: Vec<u8>,
     response: Box<dyn Read + Send>,
+    /// Where a failed `upload-archive` request is reported.
+    sink: Sink,
 }
 
 impl Read for HttpConnection {
@@ -444,7 +466,7 @@ impl Connection for HttpConnection {
             // As through git's helper: the failure is reported and the
             // response ends at once, which `archive` reports in turn.
             Err(e @ crate::Error::Rpc { .. }) if self.service == Service::UploadArchive => {
-                eprintln!("error: {e}");
+                self.sink.error(&e.to_string());
                 self.response = Box::new(io::Cursor::new(b"0000".to_vec()));
                 return Ok(());
             }

@@ -26,12 +26,15 @@ use rgit_pack::PackIndex;
 use rgit_protocol::v2::RemoteRef;
 
 use crate::{Error, LocalRepo, Result};
+use rgit_progress::callback::Sink;
 
 /// A dumb HTTP remote.
 pub struct DumbRemote {
     http: DumbHttp,
     hash: HashKind,
     verbose: bool,
+    /// Where the steps and problems of the walk are reported.
+    sink: Sink,
     /// The repository first, then its alternates.
     bases: Vec<Base>,
     alternates_loaded: bool,
@@ -65,13 +68,16 @@ pub struct Walked {
 }
 
 impl DumbRemote {
-    /// A remote reached through `http`.
-    pub fn new(http: DumbHttp) -> DumbRemote {
+    /// A remote reached through `http`; its messages (alternates added,
+    /// objects not found, the steps with [`DumbRemote::set_verbose`]) go
+    /// to `sink`.
+    pub fn new(http: DumbHttp, sink: Sink) -> DumbRemote {
         let url = http.url().clone();
         DumbRemote {
             http,
             hash: HashKind::Sha1,
             verbose: false,
+            sink,
             bases: vec![Base { url, packs: None }],
             alternates_loaded: false,
         }
@@ -82,7 +88,7 @@ impl DumbRemote {
         self.http
     }
 
-    /// Report each step on stderr (`http-fetch -v`).
+    /// Report each step to the sink (`http-fetch -v`).
     pub fn set_verbose(&mut self, verbose: bool) {
         self.verbose = verbose;
     }
@@ -199,7 +205,7 @@ impl DumbRemote {
                     self.obtain(repo, &oid, &mut out)?;
                 }
                 if self.verbose {
-                    eprintln!("walk {}", oid.to_hex());
+                    self.sink.info(&format!("walk {}", oid.to_hex()));
                 }
                 let Some(raw) = repo.odb.read(&oid)? else {
                     return Err(missing(&oid));
@@ -255,7 +261,7 @@ impl DumbRemote {
                 self.store_loose(repo, oid, &data)?;
                 out.objects.insert(*oid);
                 if self.verbose {
-                    eprintln!("got {hex}");
+                    self.sink.info(&format!("got {hex}"));
                 }
                 return Ok(());
             }
@@ -269,10 +275,10 @@ impl DumbRemote {
                 return Ok(());
             }
         }
-        eprintln!(
-            "error: {}",
-            crate::messages::dumb_unable_to_find(&hex, &self.display_url())
-        );
+        self.sink.error(&crate::messages::dumb_unable_to_find(
+            &hex,
+            &self.display_url(),
+        ));
         Err(missing(oid))
     }
 
@@ -301,7 +307,8 @@ impl DumbRemote {
         self.alternates_loaded = true;
         let base = self.bases[0].url.clone();
         if self.verbose {
-            eprintln!("Getting alternates list for {}", trimmed(&base));
+            self.sink
+                .info(&format!("Getting alternates list for {}", trimmed(&base)));
         }
         let http = self
             .http
@@ -336,10 +343,9 @@ impl DumbRemote {
             if self.bases.iter().any(|b| b.url == url) {
                 continue;
             }
-            eprintln!(
-                "{}",
-                crate::messages::adding_alternate(&trimmed(&url.without_credentials()))
-            );
+            self.sink.info(&crate::messages::adding_alternate(&trimmed(
+                &url.without_credentials(),
+            )));
             self.bases.push(Base { url, packs: None });
         }
         Ok(())
@@ -356,7 +362,8 @@ impl DumbRemote {
         if self.bases[b].packs.is_none() {
             let url = self.bases[b].url.clone();
             if self.verbose {
-                eprintln!("Getting pack list for {}", trimmed(&url));
+                self.sink
+                    .info(&format!("Getting pack list for {}", trimmed(&url)));
             }
             let list = self
                 .http
@@ -418,8 +425,8 @@ impl DumbRemote {
                 continue;
             }
             if self.verbose {
-                eprintln!("Getting pack {name}");
-                eprintln!(" which contains {}", oid.to_hex());
+                self.sink.info(&format!("Getting pack {name}"));
+                self.sink.info(&format!(" which contains {}", oid.to_hex()));
             }
             let url = self.bases[b]
                 .url
@@ -443,7 +450,7 @@ impl DumbRemote {
     /// Download and check the index of pack `name` of store `b`.
     fn fetch_index(&mut self, b: usize, name: &str) -> Result<PackIndex> {
         if self.verbose {
-            eprintln!("Getting index for pack {name}");
+            self.sink.info(&format!("Getting index for pack {name}"));
         }
         let url = self.bases[b]
             .url

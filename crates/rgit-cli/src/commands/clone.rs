@@ -792,7 +792,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     if let Some(uri) = &opts.bundle_uri {
         let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
         let config = refs_support::load_config(ctx, &setup)?;
-        let repo = LocalRepo::open(&setup, config).map_err(|e| Die::Fatal(e.to_string()))?;
+        let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
         let bundle_settings = ConnectSettings {
             env: &env,
             config: &repo.config,
@@ -800,6 +800,8 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             upload_pack: None,
             ip: opts.ip,
             verbose: opts.verbose,
+            sink: crate::callbacks::stderr_sink(),
+            cancel: None,
         };
         // The bundles are unbundled in their own object format (the
         // remote's, normally). Like git, the configuration records it once
@@ -814,7 +816,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
                 setup.format.object_format = hash;
             }
             let config = refs_support::load_config(ctx, &setup).ok()?;
-            LocalRepo::open(&setup, config).ok()
+            LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).ok()
         };
         let o = rgit_fetch::bundle_uri::fetch_bundle_uri_adopting(
             &repo,
@@ -888,7 +890,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     rgit_protocol::sideband::set_remote_colors(crate::color::remote_colors(&config));
     crate::color::set_sideband_controls(&config, Some(&source.url));
     let fatal = |e: &dyn std::fmt::Display| Die::Fatal(e.to_string());
-    let repo = LocalRepo::open(&setup, config).map_err(|e| fatal(&e))?;
+    let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
     for w in &repo.warnings {
         eprintln!("warning: {w}");
     }
@@ -924,6 +926,8 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         upload_pack: opts.upload_pack.clone(),
         ip: opts.ip,
         verbose: opts.verbose,
+        sink: crate::callbacks::stderr_sink(),
+        cancel: None,
     };
     // `--server-option` replaces `remote.<name>.serverOption` (given with
     // `-c`); a bad `remote.*` entry is fatal here like in git.
@@ -949,6 +953,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             .flatten()
             .map(|v| v.to_str_lossy().into_owned()),
         git_dir: Some(repo.git_dir.clone()),
+        sink: crate::callbacks::stderr_sink(),
     };
     let mut session = Session::connect_with(&source.connect_url, &connect, "clone", &helper_ctx)
         .map_err(|e| fatal(&e))?;
@@ -1043,7 +1048,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             drop(repo);
             let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
             let config = refs_support::load_config(ctx, &setup)?;
-            let repo = LocalRepo::open(&setup, config).map_err(|e| fatal(&e))?;
+            let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
             (setup, repo)
         } else {
             (setup, repo)
@@ -1210,7 +1215,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         drop(repo);
         let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
         let config = refs_support::load_config(ctx, &setup)?;
-        let repo = LocalRepo::open(&setup, config).map_err(|e| fatal(&e))?;
+        let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
         (setup, repo)
     };
 
@@ -1242,6 +1247,8 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
                     upload_pack: None,
                     ip: opts.ip,
                     verbose: opts.verbose,
+                    sink: crate::callbacks::stderr_sink(),
+                    cancel: None,
                 };
                 let o =
                     rgit_fetch::bundle_uri::fetch_bundle_list(&repo, &bundle_settings, &list);
@@ -1351,7 +1358,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         };
         packs.extend(
             session
-                .fetch_pack(&repo, &wants, haves, &pack_opts)
+                .fetch_pack(&repo, &wants, haves, &pack_opts, &mut crate::callbacks::remote_progress())
                 .map_err(|e| fatal(&e))?,
         );
 
@@ -1382,7 +1389,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             }
             packs.extend(
                 session
-                    .fetch_pack(&repo, &more, Some(&advertised), &tag_opts)
+                    .fetch_pack(&repo, &more, Some(&advertised), &tag_opts, &mut crate::callbacks::remote_progress())
                     .map_err(|e| fatal(&e))?,
             );
         }

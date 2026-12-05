@@ -674,7 +674,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         }
     }
 
-    let mut repo = LocalRepo::open(&setup, config).map_err(|e| Die::Fatal(e.to_string()))?;
+    let mut repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
     let hooks = crate::hooks::for_repo(ctx, &setup, &repo.config)?;
     repo.transaction_hook = Some(Box::new(move |state, updates| {
         let mut input = Vec::new();
@@ -838,6 +838,8 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
             IpVersion::Any
         },
         verbose: args.verbose > 0 && !quiet_mode,
+        sink: crate::callbacks::stderr_sink(),
+        cancel: None,
     };
     rgit_protocol::sideband::set_remote_colors(crate::color::remote_colors(&repo.config));
     crate::color::set_sideband_controls(&repo.config, None);
@@ -868,7 +870,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         fetch_bundle_uri_once(&repo, &connect)?;
     }
     let mut result =
-        rgit_fetch::fetch(&repo, &remote, &opts, &connect).map_err(|e| Die::Fatal(e.to_string()))?;
+        rgit_fetch::fetch(&repo, &remote, &opts, &connect, &mut crate::callbacks::remote_progress()).map_err(|e| Die::Fatal(e.to_string()))?;
     let new_tips: Vec<rgit_hash::ObjectId> = result
         .lines
         .iter()
@@ -1080,6 +1082,8 @@ fn negotiate_only(
             .or_else(|| remote.upload_pack.as_ref().map(|u| u.to_str_lossy().into_owned())),
         ip: IpVersion::Any,
         verbose: false,
+        sink: crate::callbacks::stderr_sink(),
+        cancel: None,
     };
     let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
     let negotiation = rgit_fetch::Negotiation::from_config(&repo.config).map_err(fatal)?;

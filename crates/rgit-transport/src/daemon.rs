@@ -21,6 +21,7 @@ use rgit_config::{ConfigSet, Environment};
 
 use crate::command::Command;
 use crate::{ChildConnection, ConnectOptions, Connection, Error, Result, Transport, messages};
+use rgit_progress::callback::Sink;
 
 /// Default port of `git daemon`.
 pub const DEFAULT_PORT: u16 = 9418;
@@ -160,7 +161,7 @@ pub fn proxy_for(host: &str, env: &dyn Environment, config: &ConfigSet) -> Optio
 
 impl DaemonTransport {
     /// Run the proxy command for the target.
-    fn open_proxy(&self, proxy: &str) -> Result<Box<dyn Connection>> {
+    fn open_proxy(&self, proxy: &str, sink: &Sink) -> Result<Box<dyn Connection>> {
         let host = self.target.host.as_str();
         if host.starts_with('-') {
             return Err(Error::Other(messages::strange_hostname(host)));
@@ -168,34 +169,34 @@ impl DaemonTransport {
         let port = self.target.port.unwrap_or(DEFAULT_PORT).to_string();
         let mut cmd = Command::new(proxy);
         cmd.arg(host).arg(port);
-        match ChildConnection::spawn(&cmd) {
+        match ChildConnection::spawn(&cmd, sink) {
             Ok(c) => Ok(Box::new(c)),
             Err(_) => Err(Error::Other(messages::cannot_start_proxy(proxy))),
         }
     }
 
-    /// Connect to the first address of the host that accepts.
-    fn open(&self, verbose: bool) -> Result<TcpStream> {
+    /// Connect to the first address of the host that accepts. With
+    /// `verbose` the steps go to `sink` (`Looking up <host> ... done.`).
+    fn open(&self, verbose: bool, sink: &Sink) -> Result<TcpStream> {
         let host = self.target.host.as_str();
         let port = self.target.port.unwrap_or(DEFAULT_PORT);
-        let mut err = io::stderr();
         if verbose {
-            let _ = write!(err, "{}", messages::looking_up(host));
+            sink.partial(&messages::looking_up(host));
         }
         let addrs: Vec<SocketAddr> = match (host, port).to_socket_addrs() {
             Ok(a) => a.collect(),
             Err(_) => return Err(Error::Other(messages::unable_to_look_up(host, port))),
         };
         if verbose {
-            let _ = writeln!(err, "{}", messages::DONE);
-            let _ = write!(err, "{}", messages::connecting_to(host, port));
+            sink.partial(&format!("{}\n", messages::DONE));
+            sink.partial(&messages::connecting_to(host, port));
         }
         let mut failures = String::new();
         for (i, addr) in addrs.iter().enumerate() {
             match TcpStream::connect(addr) {
                 Ok(s) => {
                     if verbose {
-                        let _ = writeln!(err, "{} {}", addr.ip(), messages::DONE);
+                        sink.partial(&format!("{} {}\n", addr.ip(), messages::DONE));
                     }
                     return Ok(s);
                 }
@@ -217,9 +218,9 @@ impl Transport for DaemonTransport {
             return Err(Error::Other(messages::NEWLINE_FORBIDDEN.into()));
         }
         let mut conn: Box<dyn Connection> = match &self.proxy {
-            Some(proxy) => self.open_proxy(proxy)?,
+            Some(proxy) => self.open_proxy(proxy, &options.sink)?,
             None => {
-                let stream = self.open(options.verbose)?;
+                let stream = self.open(options.verbose, &options.sink)?;
                 let read = stream.try_clone()?;
                 Box::new(TcpConnection {
                     read,

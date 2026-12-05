@@ -35,6 +35,7 @@ use std::sync::Mutex;
 use crate::error::{Error, Result};
 use crate::messages::{ANSI_CLEAR_LINE, REMOTE_PREFIX, SPACES_SUFFIX};
 use crate::pktline::{Packet, Reader, Writer};
+use rgit_progress::callback::Progress as RemoteProgress;
 
 /// The escape sequences for the keywords of remote messages
 /// (`color.remote.<slot>`).
@@ -193,6 +194,11 @@ impl ProgressStyle {
 
 /// Writes remote progress (channel 2) and errors (channel 3) the way git
 /// shows them.
+///
+/// This is the command line's rendering of the remote's messages; the
+/// protocol code itself only hands them to a
+/// [`callback::Progress`](rgit_progress::callback::Progress), which this
+/// type implements for any `W`.
 #[derive(Debug)]
 pub struct Progress<W> {
     out: W,
@@ -201,7 +207,8 @@ pub struct Progress<W> {
 }
 
 impl Progress<io::Stderr> {
-    /// Progress on stderr with the detected style.
+    /// Progress on stderr with the detected style (for the command line:
+    /// it looks at the process's standard error and `TERM`).
     pub fn stderr() -> Progress<io::Stderr> {
         Progress::new(io::stderr(), ProgressStyle::detect())
     }
@@ -291,6 +298,23 @@ impl<W: Write> Progress<W> {
     }
 }
 
+/// The remote's messages as git shows them: [`Progress::feed`],
+/// [`Progress::finish`] and [`Progress::remote_error`]. A failed write is
+/// dropped (a callback has no way to fail the operation).
+impl<W: Write + Send> rgit_progress::callback::Progress for Progress<W> {
+    fn remote_message(&mut self, text: &[u8]) {
+        let _ = self.feed(text);
+    }
+
+    fn remote_end(&mut self) {
+        let _ = Progress::finish(self);
+    }
+
+    fn remote_error(&mut self, text: &[u8]) {
+        let _ = Progress::remote_error(self, text);
+    }
+}
+
 /// What one sideband packet carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Band<'a> {
@@ -313,25 +337,26 @@ pub fn demux(payload: &[u8]) -> Result<Band<'_>> {
     }
 }
 
-/// Reads channel 1 data from a sideband stream, writing progress to a
-/// [`Progress`]. The stream ends at a flush packet (or any other special
+/// Reads channel 1 data from a sideband stream, handing the remote's
+/// messages to a [`callback::Progress`](rgit_progress::callback::Progress)
+/// (for the command line: a [`Progress`]). The stream ends at a flush packet (or any other special
 /// packet). Implements [`Read`]; protocol errors surface as
 /// [`io::Error`]s wrapping [`Error`] (see [`SidebandReader::take_error`]).
 #[derive(Debug)]
-pub struct SidebandReader<R, W> {
+pub struct SidebandReader<R, P> {
     reader: Reader<R>,
-    progress: Progress<W>,
+    progress: P,
     buf: Vec<u8>,
     pos: usize,
     done: bool,
     error: Option<Error>,
 }
 
-impl<R: Read, W: Write> SidebandReader<R, W> {
+impl<R: Read, P: RemoteProgress> SidebandReader<R, P> {
     /// Demultiplex the packets of `reader`. The reader's trace name becomes
     /// `sideband` (as in git), LF chomping and `ERR` detection are turned
     /// off.
-    pub fn new(mut reader: Reader<R>, progress: Progress<W>) -> SidebandReader<R, W> {
+    pub fn new(mut reader: Reader<R>, progress: P) -> SidebandReader<R, P> {
         reader.chomp_newline(false).err_packets(false);
         reader.tracer_mut().set_name("sideband");
         SidebandReader {
@@ -354,7 +379,7 @@ impl<R: Read, W: Write> SidebandReader<R, W> {
                 Ok(Some(p)) => p,
                 Ok(None) | Err(Error::HungUp) => {
                     self.done = true;
-                    self.progress.finish()?;
+                    self.progress.remote_end();
                     return Err(Error::SidebandDisconnect);
                 }
                 Err(e) => {
@@ -364,7 +389,7 @@ impl<R: Read, W: Write> SidebandReader<R, W> {
             };
             let Packet::Data(payload) = packet else {
                 self.done = true;
-                self.progress.finish()?;
+                self.progress.remote_end();
                 return Ok(None);
             };
             match demux(payload) {
@@ -376,18 +401,19 @@ impl<R: Read, W: Write> SidebandReader<R, W> {
                     self.buf.extend_from_slice(d);
                     return Ok(Some(&self.buf));
                 }
-                Ok(Band::Progress(p)) => self.progress.feed(p)?,
+                Ok(Band::Progress(p)) => self.progress.remote_message(p),
                 Ok(Band::Error(m)) => {
                     self.done = true;
                     let msg = m.to_vec();
-                    self.progress.remote_error(&msg)?;
+                    self.progress.remote_end();
+                    self.progress.remote_error(&msg);
                     let text = String::from_utf8_lossy(&msg);
                     let text = text.strip_suffix('\n').unwrap_or(&text);
                     return Err(Error::SidebandFatal(text.to_owned()));
                 }
                 Err(e) => {
                     self.done = true;
-                    self.progress.finish()?;
+                    self.progress.remote_end();
                     return Err(e);
                 }
             }
@@ -400,13 +426,13 @@ impl<R: Read, W: Write> SidebandReader<R, W> {
         self.error.take()
     }
 
-    /// The packet reader and the progress writer.
-    pub fn into_parts(self) -> (Reader<R>, Progress<W>) {
+    /// The packet reader and the progress callback.
+    pub fn into_parts(self) -> (Reader<R>, P) {
         (self.reader, self.progress)
     }
 }
 
-impl<R: Read, W: Write> Read for SidebandReader<R, W> {
+impl<R: Read, P: RemoteProgress> Read for SidebandReader<R, P> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if self.pos >= self.buf.len() {
             self.pos = 0;

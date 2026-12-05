@@ -13,6 +13,7 @@ use rgit_refs::reflog::{Committer, FilesReflog, ReflogWriter};
 use rgit_refs::{IterItem, IterOptions, LogAllRefUpdates, RefStore, Target};
 
 use crate::{Error, Result};
+use rgit_progress::callback::Sink;
 
 /// Everything a fetch reads and writes locally.
 pub struct LocalRepo {
@@ -38,6 +39,11 @@ pub struct LocalRepo {
     /// Runs the `reference-transaction` hook for the ref updates of the
     /// fetch (set by the caller, which knows how to run hooks).
     pub transaction_hook: Option<Box<TransactionHook>>,
+    /// Where the messages of the local side of a fetch go: ref updates
+    /// that failed, object check findings, promisor remotes accepted,
+    /// bundle prerequisites. The command line prints them on standard
+    /// error with their prefixes.
+    pub sink: Sink,
 }
 
 /// The `reference-transaction` hook: called with the state and the
@@ -48,8 +54,13 @@ pub type TransactionHook =
     dyn Fn(rgit_refs::HookState, &[(String, String, String)]) -> std::result::Result<(), String>;
 
 impl LocalRepo {
-    /// Open the repository described by `setup` with its configuration.
-    pub fn open(setup: &rgit_repo::Setup, config: ConfigSet) -> Result<LocalRepo> {
+    /// Open the repository described by `setup` with its configuration;
+    /// messages go to `sink` ([`Sink::discard`] drops them).
+    ///
+    /// # Errors
+    ///
+    /// The object database cannot be opened.
+    pub fn open(setup: &rgit_repo::Setup, config: ConfigSet, sink: Sink) -> Result<LocalRepo> {
         let mut warnings = Vec::new();
         let odb = ObjectDatabase::open_for_repo(setup, &config, &mut warnings)?;
         let refs = ref_store(setup, &config);
@@ -66,6 +77,7 @@ impl LocalRepo {
             committer,
             warnings,
             transaction_hook: None,
+            sink,
         })
     }
 

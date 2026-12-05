@@ -94,13 +94,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let args = parse(argv)?;
     let config = repo::config(ctx, &setup);
-    let repo = LocalRepo::open(&setup, config).map_err(|e| Die::Fatal(e.to_string()))?;
+    let repo = LocalRepo::open(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
     let env = SystemEnv::default();
     let settings = Settings {
         env: &env,
         config: &repo.config,
         ip: IpVersion::Any,
         base_env: ctx.child_env(),
+        sink: crate::callbacks::stderr_sink(),
     };
     let http = DumbHttp::connect(&args.url, &settings).map_err(|e| Die::Fatal(e.to_string()))?;
     if let Some(name) = &args.packfile {
@@ -123,7 +124,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else if let Some(c) = &args.commit {
         targets.push((c.clone(), args.write_ref.clone()));
     }
-    let mut remote = DumbRemote::new(http);
+    let mut remote = DumbRemote::new(http, crate::callbacks::stderr_sink());
     remote.set_object_format(repo.hash);
     remote.set_verbose(args.verbose);
     let mut wants = Vec::new();

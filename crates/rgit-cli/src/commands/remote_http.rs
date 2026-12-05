@@ -42,6 +42,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         config: &config,
         ip: IpVersion::Any,
         base_env: ctx.child_env(),
+        sink: crate::callbacks::stderr_sink(),
     };
     let fatal = |e: &dyn std::fmt::Display| Die::Fatal(e.to_string());
     let mut session: Option<DumbRemote> = None;
@@ -90,7 +91,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             writeln!(out, "{reply}").map_err(|e| fatal(&e))?;
         } else if cmd == "list" || cmd == "list for-push" {
             let dumb = DumbHttp::connect(&url, &settings).map_err(|e| fatal(&e))?;
-            let mut remote = DumbRemote::new(dumb);
+            let mut remote = DumbRemote::new(dumb, crate::callbacks::stderr_sink());
             remote.set_verbose(verbose);
             let refs = remote.refs().map_err(|e| fatal(&e))?;
             if object_format {
@@ -143,7 +144,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let Some(setup) = &setup else {
                 return Err(Die::Fatal("not a git repository".into()));
             };
-            let repo = LocalRepo::open(setup, config.clone()).map_err(|e| fatal(&e))?;
+            let repo = LocalRepo::open(setup, config.clone(), crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
             let http = match session.take() {
                 Some(r) => r.into_http(),
                 None => DumbHttp::connect(&url, &settings).map_err(|e| fatal(&e))?,
@@ -204,12 +205,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let Some(setup) = &setup else {
                 return Err(Die::Fatal("not a git repository".into()));
             };
-            let repo = LocalRepo::open(setup, config.clone()).map_err(|e| fatal(&e))?;
+            let repo = LocalRepo::open(setup, config.clone(), crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
             let remote = match session.as_mut() {
                 Some(r) => r,
                 None => {
                     let dumb = DumbHttp::connect(&url, &settings).map_err(|e| fatal(&e))?;
-                    let mut r = DumbRemote::new(dumb);
+                    let mut r = DumbRemote::new(dumb, crate::callbacks::stderr_sink());
                     r.set_object_format(repo.hash);
                     session.insert(r)
                 }
@@ -252,6 +253,7 @@ fn stateless_connect(
         return Err(Die::Fatal(format!("unsupported URL {url}")));
     };
     let mut options = ConnectOptions::new(service);
+    options.sink = crate::callbacks::stderr_sink();
     options.protocol_version = rgit_protocol::ProtocolVersion::V2;
     let mut conn = match transport.connect(&options) {
         Ok(c) => c,

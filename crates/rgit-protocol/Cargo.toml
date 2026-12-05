@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 rgit-bstr = { path = "../rgit-bstr" }
 rgit-hash = { path = "../rgit-hash" }
+rgit-progress = { path = "../rgit-progress" }
 rgit-trace = { path = "../rgit-trace" }
 rgit-version = { path = "../rgit-version" }
 thiserror = "2"

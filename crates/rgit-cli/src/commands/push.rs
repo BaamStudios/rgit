@@ -1156,6 +1156,7 @@ impl Push<'_> {
             config: self.config,
             ip: f.ip,
             base_env: self.ctx.child_env(),
+            sink: crate::callbacks::stderr_sink(),
         };
         let vcs = self.remote.vcs.as_ref().map(|v| v.to_str_lossy().into_owned());
         let helper_ctx = HelperContext {
@@ -1165,6 +1166,7 @@ impl Push<'_> {
                 .then(|| self.remote.name.to_str_lossy().into_owned()),
             vcs,
             git_dir: Some(self.setup.git_dir.clone()),
+            sink: crate::callbacks::stderr_sink(),
         };
         if helper_ctx.vcs.is_some() || rgit_transport::helper::spec_for(url, &helper_ctx).is_some()
         {
@@ -1192,6 +1194,7 @@ impl Push<'_> {
         )
         .map_err(fatal)?;
         let mut opts = ConnectOptions::new(Service::ReceivePack);
+        opts.sink = crate::callbacks::stderr_sink();
         opts.program = f.receive_pack.clone();
         // There is no protocol v2 push: asking for 2 asks for nothing.
         opts.protocol_version = match rgit_fetch::protocol_version(self.config, &env)

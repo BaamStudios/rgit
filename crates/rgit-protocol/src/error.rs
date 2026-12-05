@@ -31,9 +31,11 @@ pub enum Error {
     MissingBand,
     /// A sideband packet for an unknown channel.
     BadBand(u8),
-    /// A message on sideband channel 3. It has already been written to the
-    /// progress output as `remote: <msg>`, so callers should not print it
-    /// again.
+    /// A message on sideband channel 3. It has already been handed to the
+    /// progress callback
+    /// ([`remote_error`](rgit_progress::callback::Progress::remote_error)),
+    /// which the command line prints as `remote: <msg>`, so callers should
+    /// not print it again.
     SidebandFatal(String),
     /// A packet the caller did not expect, as it would appear in a trace.
     Unexpected(String),
