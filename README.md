@@ -43,6 +43,7 @@ written from git's public documentation and from the observable behaviour of the
 | `crates/` | Library crates, one per subsystem (objects, packs, refs, index, protocol, ...) |
 | `conformance.lock` | Pinned commit of the conformance suite ([rgit-conformance](https://github.com/BaamStudios/rgit-conformance), GPL-2.0, separate repository) |
 | `docs/` | Design notes and architecture decision records |
+| `docs/library/` | Using rgit as a Rust library: [overview](docs/library/README.md), getting started, architecture, roadmap |
 | `scripts/fetch-upstream.sh` | Fetches the reference git version into `upstream/git` (not committed) |
 | `bench/` | Benchmark suite rgit vs. git (hyperfine) and results per version |
 | `scripts/check-*.sh` | License guards run in CI: SPDX headers, banned dependencies, DCO sign-off |

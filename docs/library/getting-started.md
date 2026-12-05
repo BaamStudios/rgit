@@ -1,0 +1,513 @@
+# Getting started
+
+This page walks through the API of the facade crate `rgit` as it is today
+(step 1 of [ADR 0005](../adr/0005-library-api.md)). Everything shown here
+compiles against the current code; the code blocks are compiled as doc tests
+of `crates/rgit`. API that does not exist yet is marked **planned** and
+shown only in prose.
+
+The complete reference is the rustdoc (`cargo doc -p rgit --open`); small
+programs are in [`crates/rgit/examples`](../../crates/rgit/examples/):
+
+| Example | Shows |
+|---|---|
+| `status` | open a repository found from a directory, print the branch and `git status --short` |
+| `log_range` | the history of a range (`v1.0..main`), one line per commit |
+| `references` | `HEAD` and the references under a prefix |
+| `cancel_log` | stop a long history walk from another thread |
+
+Run one with `cargo run -p rgit --example status -- /path/to/checkout`.
+
+## Adding the dependency
+
+The facade is not on crates.io yet (`publish = false`; the package name is
+open, #735). Depend on the repository instead, pinned to a commit because
+the API is `0.x` and changes:
+
+```toml
+[dependencies]
+rgit = { git = "https://github.com/BaamStudios/rgit", rev = "<commit>" }
+```
+
+or, with a local checkout next to your project:
+
+```toml
+[dependencies]
+rgit = { path = "../rgit/crates/rgit" }
+```
+
+Inside the rgit workspace, crates use `rgit = { path = "../rgit" }`.
+
+The library name is `rgit` in every case; only the package name on
+crates.io may change, so code written today keeps compiling (`use rgit::...`).
+The minimum Rust version is the workspace's `rust-version` (1.88).
+
+## Opening a repository
+
+There are two ways to find a repository, both on `Repository` (with the
+default options) and on `OpenOptions`:
+
+- `open(path)`: `path` is the top of a work tree, its `.git` directory or a
+  bare repository. Directories above it are not searched.
+- `discover(path)`: `path` or the nearest directory above it that is a
+  repository, the way the `git` command finds its repository from the
+  current directory.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    // The top of a work tree, a `.git` directory or a bare repository.
+    let repo = rgit::Repository::open("/srv/checkout")?;
+
+    // Anywhere inside a work tree.
+    let repo2 = rgit::Repository::discover("/srv/checkout/src/deep/dir")?;
+
+    // Facts about the repository; all paths are absolute.
+    println!("git dir:    {}", repo.git_dir().display());
+    println!("common dir: {}", repo.common_dir().display());
+    match repo.work_dir() {
+        Some(top) => println!("work tree:  {}", top.display()),
+        None => println!("bare repository"),
+    }
+    assert_eq!(repo.is_bare(), repo.work_dir().is_none());
+    println!("hash:       {:?}", repo2.object_format());
+    Ok(())
+}
+```
+
+A relative path is resolved against the current directory once, inside
+`open`/`discover`. The handle never changes the current directory and never
+reads it again, and `GIT_DIR`, `GIT_WORK_TREE` and the other variables that
+select a repository for the `git` command play no part: the repository is
+the one you name.
+
+Opening reads the configuration and locates the object database and the
+references. The index and the work tree are read by each operation that
+needs them, every time it runs, so a handle that is kept for hours sees what
+other processes do to the repository. Configuration is a snapshot taken at
+open time; open again to see changed configuration.
+
+`discover` stops at ceiling directories (git's `GIT_CEILING_DIRECTORIES`),
+which are an option here:
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::OpenOptions::new()
+        .ceiling_dir("/home")
+        .discover("/home/me/project/src")?;
+    println!("{}", repo.git_dir().display());
+    Ok(())
+}
+```
+
+## Environment: like git, isolated, or exactly what you list
+
+The environment decides where the system and user configuration are
+(`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_*`), the global attributes and
+ignore files, and the owner check of `safe.directory`. The library reads
+it only through the `Environment` of the `OpenOptions`:
+
+| Options | Environment | Use it for |
+|---|---|---|
+| `OpenOptions::new()` (and `Repository::open`/`discover`) | the process (`SystemEnv`) | tools that run on behalf of the user and should see the user's configuration, as `git` does |
+| `OpenOptions::isolated()` | empty, plus `GIT_CONFIG_NOSYSTEM=1` and `GIT_ATTR_NOSYSTEM=1`: no system configuration and attributes, no user configuration | servers and tests: only the repository and what you set explicitly |
+| `OpenOptions::new().environment(env)` | exactly the variables in `env` (a `MapEnv`, or your own `Environment`) | a host that wants a defined `HOME`, a chosen system configuration, a fixed set of `GIT_CONFIG_*` |
+
+`config_override(key, value)` sets a value that wins over every file, like
+`git -c key=value`. `None` is the value-less form (true for a boolean).
+
+```rust,no_run
+use rgit::{MapEnv, OpenOptions};
+
+fn main() -> rgit::Result<()> {
+    // A server: nothing from the process, settings given here.
+    let repo = OpenOptions::isolated()
+        .config_override("core.abbrev", Some("12"))
+        // Without user configuration there is no safe.directory, so a
+        // repository owned by another user is refused unless allowed here.
+        .config_override("safe.directory", Some("*"))
+        .open("/srv/git/project.git")?;
+    println!("bare: {}", repo.is_bare());
+
+    // A host that provides its own environment: this HOME's ~/.gitconfig
+    // applies, nothing else of the process does.
+    let env = MapEnv::new([
+        ("HOME", "/var/lib/myservice"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+    ]);
+    let repo = OpenOptions::new().environment(env).open("/srv/checkout")?;
+    println!("{:?}", repo.work_dir());
+    Ok(())
+}
+```
+
+`OpenOptions` is `Clone + Send + Sync`: build it once and open many
+repositories with it.
+
+Known gaps (#724): a few plumbing crates still read variables of the process
+directly on these paths: `GIT_ALTERNATE_OBJECT_DIRECTORIES` when the object
+database opens, `GIT_ALLOC_LIMIT`, and `TZ` for dates in revision
+expressions such as `main@{yesterday}`. They are not set in a normal server
+process; see [the overview](README.md#guarantees).
+
+**Planned** (ADR 0005, "No process-wide state"): further setters on
+`OpenOptions` for what the `git` command takes from `GIT_INDEX_FILE`,
+`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`
+and an explicit work tree, added when the first caller needs them.
+
+## HEAD and references
+
+```rust,no_run
+use rgit::{Head, Repository, Target};
+
+fn main() -> rgit::Result<()> {
+    let repo = Repository::open(".")?;
+
+    match repo.head()? {
+        Head::Branch { name, id: Some(id) } => println!("on {name} at {id:.7}"),
+        Head::Branch { name, id: None } => println!("on {name}, no commits yet"),
+        Head::Detached(id) => println!("detached at {id}"),
+        // Head is #[non_exhaustive]: later versions may add cases.
+        _ => {}
+    }
+
+    // The same facts through the helpers.
+    let head = repo.head()?;
+    println!("{:?} {:?} {}", head.shorthand(), head.id(), head.is_detached());
+
+    // One reference by its full name; None if it does not exist.
+    if let Some(main) = repo.find_reference("refs/heads/main")? {
+        match &main.target {
+            Target::Object(id) => println!("main is at {id}"),
+            Target::Symbolic(to) => println!("main points to {to}"),
+            _ => {}
+        }
+    }
+
+    // All references under a prefix, sorted by name.
+    for tag in repo.references("refs/tags/")? {
+        println!("{} -> {:?}", tag.shorthand(), tag.id);
+    }
+    Ok(())
+}
+```
+
+- Names are byte strings (`BString`): git does not require reference names
+  or file names to be UTF-8. Pass `&str`, `&[u8]` or `BString`; print them
+  with `Display` (lossy) or look at the bytes.
+- `Reference::id` is the object after following symbolic references;
+  `None` for a symbolic reference to a branch that does not exist yet.
+- `find_reference` takes full names only (`refs/heads/main`, `HEAD`). To
+  resolve a short name the way git does (`main`, `origin/main`, `v1.0`), use
+  `rev_parse`.
+- `references` returns a `Vec` for now. Reference names that are not UTF-8
+  are refused with `Error::InvalidRefName` until #214 and #736.
+
+**Planned** (step 8, #730): `branches()`, `tags()`, creating, deleting and
+renaming branches and tags, `switch`, and reference transactions.
+
+## Revisions
+
+`rev_parse` takes any expression of `gitrevisions(7)` and returns the
+object it names:
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+
+    let tip = repo.rev_parse("HEAD")?;
+    let parent = repo.rev_parse("HEAD~1")?;
+    let tree = repo.rev_parse("HEAD^{tree}")?;
+    let file = repo.rev_parse("HEAD:Cargo.toml")?; // a path from the top of the work tree
+    let tag = repo.rev_parse("v1.0")?; // the tag object of an annotated tag
+    let commit = repo.rev_parse("v1.0^{commit}")?; // the commit it points to
+    println!("{tip:.7} {parent:.7} {tree:.7} {file:.7} {tag:.7} {commit:.7}");
+
+    // A name that does not exist is an error you can match.
+    match repo.rev_parse("no-such-branch") {
+        Ok(id) => println!("{id}"),
+        Err(rgit::Error::RevisionNotFound { spec }) => println!("unknown revision {spec}"),
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+```
+
+Paths in expressions (`HEAD:src/lib.rs`, `:README`) count from the top of
+the work tree: the library has no current directory. A caller that wants
+"relative to here" adds the prefix itself.
+
+Ambiguous short ids, reflogs that are too short, a branch without upstream
+and similar cases are `Error::Revision` with git's message; what git prints
+before the message (for example the candidates of an ambiguous id) is in
+`Error::diagnostics()`.
+
+**Not yet** (step 2, #723): replace references, grafts and the
+commit-graph are not used by `rev_parse`, `log` and `status`.
+
+## History
+
+`log` walks commits like `git log` (and `git rev-list`) and returns a lazy
+iterator of `Result<Commit>`:
+
+```rust,no_run
+use rgit::{LogOptions, Order, Repository};
+
+fn main() -> rgit::Result<()> {
+    let repo = Repository::open(".")?;
+
+    // git log --first-parent -n 20 v1.0..main
+    let options = LogOptions::new()
+        .rev("v1.0..main")
+        .first_parent(true)
+        .max_count(20);
+    for commit in repo.log(options)? {
+        let commit = commit?;
+        let when = commit.author.time.map_or(0, |t| t.seconds);
+        println!(
+            "{:.7} {} <{}> {} {}",
+            commit.id,
+            commit.author.name,
+            commit.author.email,
+            when,
+            commit.summary()
+        );
+    }
+
+    // Several revisions and exclusions: git log --topo-order main topic ^v1.0
+    let count = repo
+        .log(LogOptions::new().rev("main").rev("topic").rev("^v1.0").order(Order::Topological))?
+        .count();
+    println!("{count} commits");
+    Ok(())
+}
+```
+
+- Without `rev`, the walk starts at `HEAD`. Revision arguments are the ones
+  `git log` takes: `<rev>`, `^<rev>`, `A..B`, `A...B`.
+- Options: `order` (`CommitDate`, `DateTopological`, `Topological`),
+  `reverse`, `first_parent`, `max_count`, `skip`, `cancel`.
+- The walk is lazy where the order allows: with the default order and no
+  exclusions, taking ten commits reads about ten commits.
+- `Commit` holds the id, tree, parents, author, committer, `encoding` and
+  the raw message. Names and messages are bytes: old commits are not always
+  UTF-8 (the `encoding` header says what they are).
+- After an error (a missing or damaged commit, a cancelled walk) the
+  iterator returns it once and then ends.
+- Bad revision arguments fail at `log(...)`, before the first commit.
+
+**Planned** (step 6, #728): path limiting, `--grep`/`--author`, merge
+bases, `describe`, blame.
+
+## Status
+
+`status` computes what `git status --short` shows, as data:
+
+```rust,no_run
+use rgit::{Change, Repository, State, StatusOptions, UntrackedFiles};
+
+fn main() -> rgit::Result<()> {
+    let repo = Repository::open(".")?;
+    let status = repo.status(StatusOptions::new().untracked_files(UntrackedFiles::All))?;
+
+    println!("HEAD: {:?}", status.head.shorthand());
+    if status.is_clean() {
+        println!("nothing to commit, working tree clean");
+    }
+    for entry in &status.entries {
+        match entry.state {
+            State::Tracked { index, worktree } => {
+                if index != Change::Unmodified {
+                    println!("staged:    {:?} {}", index, entry.path);
+                }
+                if worktree != Change::Unmodified {
+                    println!("unstaged:  {:?} {}", worktree, entry.path);
+                }
+            }
+            State::Conflicted(how) => println!("conflict:  {:?} {}", how, entry.path),
+            State::Untracked => println!("untracked: {}", entry.path),
+            _ => {}
+        }
+        // Or the two letters of `git status --short`:
+        let [x, y] = entry.code();
+        println!("{}{} {}", x as char, y as char, entry.path);
+    }
+
+    // Anything the git command would have warned about on the way.
+    for diagnostic in repo.take_diagnostics() {
+        eprintln!("{diagnostic}");
+    }
+    Ok(())
+}
+```
+
+- Entries come in the order of `git status --short`: tracked and conflicted
+  paths sorted by name, then untracked paths sorted by name. Paths are
+  relative to the top of the work tree, with `/`.
+- `UntrackedFiles::No` skips the search for untracked files (the fastest
+  status), `Normal` (default) collapses untracked directories into one
+  entry ending in `/`, `All` lists every file.
+- `status` only reads. It does not refresh the cached file times in the
+  index as `git status` does, so on a work tree whose index is stale every
+  call has to read and hash the files the cached times do not prove
+  unchanged.
+- A bare repository gives `Error::BareRepository`.
+
+Limits of this version: renames are a deletion plus an addition; no
+ahead/behind counts and no state of a merge or rebase in progress; a
+submodule is reported when its checked-out commit differs, not for changes
+inside it (step 4, #726). A file that has to be read and goes through a
+`filter.<name>.clean`/`.process` driver gives `Error::Unsupported` instead
+of a possibly wrong answer (step 3, #725); line endings, `ident` and
+`working-tree-encoding` are handled.
+
+## Cancelling from another thread
+
+`status` and `log` take a `Cancel` token. Clone it, give one copy to the
+operation and keep the other; `cancel()` makes the operation return
+`Error::Cancelled` at its next check (between commits of a log, between
+entries and directories of a status). `Cancel` is a shared atomic flag:
+cloning and checking are cheap, and any thread can cancel.
+
+```rust,no_run
+use std::time::Duration;
+
+use rgit::{Cancel, Error, LogOptions, Repository};
+
+fn main() -> rgit::Result<()> {
+    let repo = Repository::open(".")?;
+    let cancel = Cancel::new();
+
+    // Somebody else decides when to stop: here a timer thread, in an
+    // editor the user moving on, in a server a closed connection.
+    let stopper = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        stopper.cancel();
+    });
+
+    let mut seen = 0usize;
+    // Starting the walk already reads the commits it starts from, so the
+    // call itself can return `Error::Cancelled` as well.
+    let walk = match repo.log(LogOptions::new().cancel(cancel)) {
+        Ok(walk) => walk,
+        Err(Error::Cancelled) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for commit in walk {
+        match commit {
+            Ok(_) => seen += 1,
+            Err(Error::Cancelled) => {
+                println!("stopped after {seen} commits");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    println!("walked all {seen} commits");
+    Ok(())
+}
+```
+
+A token stays cancelled; use a new one for the next operation. Nothing is
+left half done: the operations of this version only read, and the writing
+operations of later steps take their locks with guards that are released on
+the way out.
+
+`head`, `find_reference`, `references` and `rev_parse` take no token; they
+do a bounded amount of work.
+
+**Planned** (ADR 0005, "Callbacks"): a `Progress` callback on every long
+operation, called on the calling thread at coarse granularity, and a
+`Credentials` callback for fetch and push (#732).
+
+## Sharing a handle between threads
+
+`Repository` is `Send + Sync` and every operation takes `&self`. Open once,
+use from as many threads as you like:
+
+```rust,no_run
+use rgit::{LogOptions, Repository, StatusOptions};
+
+fn main() -> rgit::Result<()> {
+    let repo = Repository::open(".")?;
+    std::thread::scope(|s| {
+        let status = s.spawn(|| repo.status(StatusOptions::new()));
+        let log = s.spawn(|| repo.log(LogOptions::new().max_count(100)).map(Iterator::count));
+        let status = status.join().expect("status thread")?;
+        let commits = log.join().expect("log thread")?;
+        println!("{} changed paths, {commits} commits", status.entries.len());
+        Ok(())
+    })
+}
+```
+
+For an async runtime, move an `Arc<Repository>` into the runtime's blocking
+pool (`spawn_blocking`); there is no async API.
+
+## Errors
+
+Every call returns `rgit::Result<T>`, with one error enum, `rgit::Error`
+(`#[non_exhaustive]`: new variants can come in minor versions, so a `match`
+needs a catch-all arm).
+
+| Variant | When |
+|---|---|
+| `NotARepository { path, message }` | no repository at (or, for `discover`, above) the path |
+| `Open { path, message, diagnostics }` | a repository was found but cannot be used: unknown format version or extension, owned by another user (`safe.directory`), a broken `.git` file |
+| `Config { message }` | configuration that cannot be read or a value that is not valid for its key |
+| `BareRepository` | the operation needs a work tree |
+| `RevisionNotFound { spec }` | a revision expression names nothing |
+| `Revision { spec, message, diagnostics }` | a revision cannot be resolved for a reason git reports (ambiguous, reflog too short, no upstream, wrong type) |
+| `InvalidRefName { name }` | a reference name that is not valid or cannot be represented yet |
+| `ObjectNotFound { id }` | an object something points to is missing |
+| `Corrupt { message, source }` | an object, the index or a reference is damaged |
+| `Io { path, source }` | a file system operation failed |
+| `Unsupported { feature, detail }` | the repository needs something this version cannot do; returned instead of an answer that could be wrong |
+| `Cancelled` | the `Cancel` token was cancelled |
+
+- `Display` is git's message for the situation, the text git prints after
+  `fatal: `. A command line client prints `error.diagnostics()`, then
+  `fatal: {error}`, and exits with `error.exit_code()` (128, or 130 for
+  `Cancelled`). That is exactly what `rgit-cli/src/library.rs` does.
+- The error of the crate below, where there is one, is available through
+  `std::error::Error::source()`. Its type is not part of the API.
+- Warnings that did not stop the operation (git's `warning:` and `error:`
+  lines) are collected on the handle: `Repository::take_diagnostics()`
+  returns and clears them. Each `Diagnostic` has a `level` and a `text`;
+  `Display` adds git's prefix (`warning: `, `error: `, `hint: `).
+
+```rust,no_run
+use rgit::{Error, OpenOptions};
+
+fn branch_tip(path: &str, branch: &str) -> Result<Option<rgit::ObjectId>, String> {
+    let repo = match OpenOptions::isolated().open(path) {
+        Ok(repo) => repo,
+        Err(Error::NotARepository { .. }) => return Ok(None),
+        Err(e) => {
+            let mut text = String::new();
+            for d in e.diagnostics() {
+                text.push_str(&format!("{d}\n"));
+            }
+            return Err(format!("{text}fatal: {e}"));
+        }
+    };
+    match repo.rev_parse(format!("refs/heads/{branch}")) {
+        Ok(id) => Ok(Some(id)),
+        Err(Error::RevisionNotFound { .. }) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn main() {
+    println!("{:?}", branch_tip("/srv/git/project.git", "main"));
+}
+```
+
+## What comes next
+
+The [API roadmap](api-roadmap.md) lists every area with its status. In
+short: configuration, objects and `init` are being added now; the
+repository handle moves into `rgit-porcelain` (#723), and with each group of
+modules that follows (#725 to #733) the facade grows the methods of that
+area: diff, the rest of history, add and commit, branches and switch,
+merge and rebase, fetch and push.
