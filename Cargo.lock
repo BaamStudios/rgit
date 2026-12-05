@@ -1003,6 +1003,7 @@ dependencies = [
 name = "rgit-porcelain"
 version = "0.1.0"
 dependencies = [
+ "bstr",
  "rgit-attr",
  "rgit-bstr",
  "rgit-config",

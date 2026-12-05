@@ -77,6 +77,7 @@
 //!
 //! [`Setup::cwd`]: rgit_repo::Setup::cwd
 
+pub mod blame;
 pub mod diff;
 pub mod error;
 pub mod history;

@@ -8,14 +8,10 @@
 //! blamed: lines that differ from `HEAD` belong to a pseudo commit "Not
 //! Committed Yet" with the null object name.
 
-#[path = "blame/fuzzy.rs"]
-mod fuzzy;
 #[path = "blame/output.rs"]
 mod output;
 #[path = "blame/range.rs"]
 pub(crate) mod range;
-#[path = "blame/score.rs"]
-mod score;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -33,7 +29,7 @@ use crate::repo::Mode;
 use crate::repository::Repo;
 use output::{Coloring, Format, Info, Printer};
 use range::RangeError;
-use score::{Blob, Entry, Scoreboard, Settings};
+use rgit_porcelain::blame::{self as score, Blob, Entry, Scoreboard, Settings};
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     main(ctx, argv, false)
@@ -390,7 +386,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
         None
     };
 
-    let mut sb = Scoreboard::new(&repo, settings);
+    let mut sb = Scoreboard::new(repo.odb(), repo.hash, &repo.setup.common_dir, settings);
     if let Some(file) = cli.revs_file.borrow().as_deref() {
         let data = std::fs::read(file).map_err(|e| {
             Die::Fatal(msg::cannot_read_graft_file(file, &rgit_messages::strerror(&e)))
@@ -520,22 +516,8 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
     if ranges.is_empty() {
         ranges.push((0, lines.len()));
     }
-    let entries: Vec<Entry> = range::normalize(ranges)
-        .into_iter()
-        .filter(|(a, b)| b > a)
-        .map(|(a, b)| Entry {
-            lno: a,
-            num: b - a,
-            suspect: final_origin,
-            s_lno: a,
-            ignored: false,
-            unblamable: false,
-        })
-        .collect();
     drop(lines);
-    let total: usize = entries.iter().map(|e| e.num).sum();
-    sb.final_blob = Some(final_blob.clone());
-    sb.add(final_origin, entries);
+    let total = sb.start(final_origin, final_blob.clone(), &range::normalize(ranges));
     sb.run().map_err(score_error)?;
     // Progress appears after GIT_PROGRESS_DELAY seconds (default 2); only
     // the final state is shown, and only when asked for explicitly.

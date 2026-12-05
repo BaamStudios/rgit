@@ -21,7 +21,7 @@
 //! lines as they are in the final file.
 //!
 //! For an ignored commit (`--ignore-rev`) the changed lines are matched
-//! with parent lines by similarity ([`super::fuzzy`]): matched lines pass
+//! with parent lines by similarity (`fuzzy`): matched lines pass
 //! to the parent marked as ignored, the others stay marked as unblamable.
 
 use std::cell::{OnceCell, RefCell};
@@ -34,7 +34,10 @@ use rgit_diff::DiffOptions;
 use rgit_hash::ObjectId;
 use rgit_object::{Commit, ObjectKind, TreeIter};
 
-use crate::repository::Repo;
+use rgit_hash::HashKind;
+use rgit_odb::ObjectDatabase;
+
+mod fuzzy;
 
 /// The contents of one version of the file, split into lines.
 pub struct Blob {
@@ -201,8 +204,10 @@ struct Match {
     len: usize,
 }
 
+/// The state of one blame computation.
 pub struct Scoreboard<'r> {
-    repo: &'r Repo,
+    odb: &'r ObjectDatabase,
+    hash: HashKind,
     pub nodes: Vec<Node>,
     ids: HashMap<ObjectId, usize>,
     pub origins: Vec<Origin>,
@@ -247,15 +252,22 @@ pub enum Error {
 type Res<T> = Result<T, Error>;
 
 impl<'r> Scoreboard<'r> {
-    pub fn new(repo: &'r Repo, settings: Settings) -> Scoreboard<'r> {
-        let kind = repo.hash;
-        let shallow = std::fs::read_to_string(repo.setup.common_dir.join("shallow"))
+    /// A scoreboard reading objects from `odb`. The shallow boundary and
+    /// `info/grafts` are read from `common_dir`.
+    pub fn new(
+        odb: &'r ObjectDatabase,
+        hash: HashKind,
+        common_dir: &std::path::Path,
+        settings: Settings,
+    ) -> Scoreboard<'r> {
+        let shallow = std::fs::read_to_string(common_dir.join("shallow"))
             .unwrap_or_default()
             .lines()
-            .filter_map(|l| ObjectId::from_hex(kind, l.trim().as_bytes()).ok())
+            .filter_map(|l| ObjectId::from_hex(hash, l.trim().as_bytes()).ok())
             .collect();
         Scoreboard {
-            repo,
+            odb,
+            hash,
             nodes: Vec::new(),
             ids: HashMap::new(),
             origins: Vec::new(),
@@ -267,7 +279,7 @@ impl<'r> Scoreboard<'r> {
             batches: Vec::new(),
             settings,
             shallow,
-            grafts: read_grafts(repo),
+            grafts: read_grafts(hash, common_dir),
             textconv: None,
             interner: RefCell::new(rgit_diff::Interner::new()),
             final_blob: None,
@@ -278,7 +290,7 @@ impl<'r> Scoreboard<'r> {
     }
 
     fn read(&self, id: &ObjectId) -> Res<(ObjectKind, Vec<u8>)> {
-        match self.repo.odb().read(id) {
+        match self.odb.read(id) {
             Ok(Some(raw)) => Ok((raw.kind, raw.data)),
             _ => Err(Error::Missing(*id)),
         }
@@ -293,7 +305,7 @@ impl<'r> Scoreboard<'r> {
         if kind != ObjectKind::Commit {
             return Err(Error::Missing(*id));
         }
-        let commit = Commit::parse(self.repo.hash, &data).map_err(|_| Error::Missing(*id))?;
+        let commit = Commit::parse(self.hash, &data).map_err(|_| Error::Missing(*id))?;
         let time = commit
             .committer()
             .and_then(|s| s.time())
@@ -335,7 +347,7 @@ impl<'r> Scoreboard<'r> {
         paths: std::collections::BTreeMap<Vec<u8>, (u32, ObjectId)>,
     ) -> usize {
         self.nodes.push(Node {
-            id: ObjectId::null(self.repo.hash),
+            id: ObjectId::null(self.hash),
             commit: None,
             parents: Some(parents),
             tree: None,
@@ -350,7 +362,13 @@ impl<'r> Scoreboard<'r> {
     }
 
     /// An origin with known contents (the final version).
-    pub fn origin_with(&mut self, commit: usize, path: &[u8], blob: ObjectId, data: Rc<Blob>) -> usize {
+    pub fn origin_with(
+        &mut self,
+        commit: usize,
+        path: &[u8],
+        blob: ObjectId,
+        data: Rc<Blob>,
+    ) -> usize {
         let o = self.origin(commit, path, blob);
         let _ = self.origins[o].content.set(data);
         o
@@ -409,7 +427,7 @@ impl<'r> Scoreboard<'r> {
 
     /// `-S <revs-file>`: more grafts (commits and their parents).
     pub fn add_grafts(&mut self, data: &[u8]) {
-        parse_grafts(self.repo.hash, data, &mut self.grafts);
+        parse_grafts(self.hash, data, &mut self.grafts);
     }
 
     /// `--reverse`: walk from commits to the given children.
@@ -426,6 +444,29 @@ impl<'r> Scoreboard<'r> {
     }
 
     /// Start with `entries` suspecting origin `o`.
+    /// Blame the line ranges `ranges` (sorted, not overlapping, end
+    /// exclusive, empty ones skipped) of `final_blob`, the contents of
+    /// origin `o`; then [`Scoreboard::run`] does the work. Returns the
+    /// number of lines to blame.
+    pub fn start(&mut self, o: usize, final_blob: Rc<Blob>, ranges: &[(usize, usize)]) -> usize {
+        let entries: Vec<Entry> = ranges
+            .iter()
+            .filter(|(a, b)| b > a)
+            .map(|&(a, b)| Entry {
+                lno: a,
+                num: b - a,
+                suspect: o,
+                s_lno: a,
+                ignored: false,
+                unblamable: false,
+            })
+            .collect();
+        let total = entries.iter().map(|e| e.num).sum();
+        self.final_blob = Some(final_blob);
+        self.add(o, entries);
+        total
+    }
+
     pub fn add(&mut self, o: usize, entries: Vec<Entry>) {
         let c = self.origins[o].commit;
         self.pending.entry(c).or_default().extend(entries);
@@ -593,7 +634,7 @@ impl<'r> Scoreboard<'r> {
             if kind != ObjectKind::Tree {
                 return Ok(None);
             }
-            let Some(e) = TreeIter::new(self.repo.hash, &data)
+            let Some(e) = TreeIter::new(self.hash, &data)
                 .filter_map(Result::ok)
                 .find(|e| e.name == *comp)
             else {
@@ -625,7 +666,7 @@ impl<'r> Scoreboard<'r> {
 
     fn flatten(&self, tree: ObjectId, base: &[u8], out: &mut Flat) -> Res<()> {
         let (_, data) = self.read(&tree)?;
-        for e in TreeIter::new(self.repo.hash, &data).filter_map(Result::ok) {
+        for e in TreeIter::new(self.hash, &data).filter_map(Result::ok) {
             let mut path = base.to_vec();
             path.extend_from_slice(e.name);
             if e.is_tree() {
@@ -651,14 +692,14 @@ impl<'r> Scoreboard<'r> {
         let theirs: HashMap<Vec<u8>, (bool, ObjectId)> = match new {
             Some(t) => {
                 let (_, d) = self.read(&t)?;
-                TreeIter::new(self.repo.hash, &d)
+                TreeIter::new(self.hash, &d)
                     .filter_map(Result::ok)
                     .map(|e| (e.name.to_vec(), (e.is_tree(), e.oid)))
                     .collect()
             }
             None => HashMap::new(),
         };
-        for e in TreeIter::new(self.repo.hash, &data).filter_map(Result::ok) {
+        for e in TreeIter::new(self.hash, &data).filter_map(Result::ok) {
             let mut path = base.to_vec();
             path.extend_from_slice(e.name);
             let other = theirs.get(e.name);
@@ -760,7 +801,7 @@ impl<'r> Scoreboard<'r> {
             {
                 return c.data.clone();
             }
-            match self.repo.odb().read(&s.oid) {
+            match self.odb.read(&s.oid) {
                 Ok(Some(raw)) if raw.kind == ObjectKind::Blob => raw.data,
                 _ => Vec::new(),
             }
@@ -839,7 +880,7 @@ impl<'r> Scoreboard<'r> {
         if t0 < target.len() || p0 < parent.len() {
             hunks.push((t0..target.len(), p0..parent.len()));
         }
-        let mut lines = super::fuzzy::Parent::new(&parent.lines());
+        let mut lines = fuzzy::Parent::new(&parent.lines());
         // Where each target line of the changed regions goes, region by
         // region (the parent lines remember what was matched before).
         let mut to: HashMap<usize, Option<usize>> = HashMap::new();
@@ -884,13 +925,21 @@ impl<'r> Scoreboard<'r> {
                     Some(r) if r.joins(&line) => r.num += 1,
                     _ => {
                         if let Some(r) = run.replace(line) {
-                            if r.suspect == po { passed.push(r) } else { out.push(r) }
+                            if r.suspect == po {
+                                passed.push(r)
+                            } else {
+                                out.push(r)
+                            }
                         }
                     }
                 }
             }
             if let Some(r) = run {
-                if r.suspect == po { passed.push(r) } else { out.push(r) }
+                if r.suspect == po {
+                    passed.push(r)
+                } else {
+                    out.push(r)
+                }
             }
         }
         if !passed.is_empty() {
@@ -1071,16 +1120,46 @@ impl<'r> Scoreboard<'r> {
     }
 }
 
+/// The final entries in line order, with neighbours that continue each
+/// other in the same suspect joined.
+pub fn coalesce(mut entries: Vec<Entry>) -> Vec<Entry> {
+    entries.sort_by_key(|e| e.lno);
+    let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
+    for e in entries {
+        // Where the previous entry would continue, in both files.
+        let next = out.last().map(|p| {
+            (
+                p.suspect,
+                p.lno + p.num,
+                p.s_lno + p.num,
+                p.ignored,
+                p.unblamable,
+            )
+        });
+        match out.last_mut() {
+            Some(p) if next == Some((e.suspect, e.lno, e.s_lno, e.ignored, e.unblamable)) => {
+                p.num += e.num
+            }
+            _ => out.push(e),
+        }
+    }
+    out
+}
+
 /// The grafts of `info/grafts`.
-fn read_grafts(repo: &Repo) -> HashMap<ObjectId, Vec<ObjectId>> {
-    let data = std::fs::read(repo.setup.common_dir.join("info").join("grafts")).unwrap_or_default();
+fn read_grafts(hash: HashKind, common_dir: &std::path::Path) -> HashMap<ObjectId, Vec<ObjectId>> {
+    let data = std::fs::read(common_dir.join("info").join("grafts")).unwrap_or_default();
     let mut out = HashMap::new();
-    parse_grafts(repo.hash, &data, &mut out);
+    parse_grafts(hash, &data, &mut out);
     out
 }
 
 /// Graft lines: a commit and its parents.
-fn parse_grafts(kind: rgit_hash::HashKind, data: &[u8], out: &mut HashMap<ObjectId, Vec<ObjectId>>) {
+fn parse_grafts(
+    kind: rgit_hash::HashKind,
+    data: &[u8],
+    out: &mut HashMap<ObjectId, Vec<ObjectId>>,
+) {
     for line in data.split(|&b| b == b'\n') {
         if line.starts_with(b"#") {
             continue;

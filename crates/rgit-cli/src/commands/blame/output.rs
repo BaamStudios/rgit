@@ -14,7 +14,7 @@ use rgit_date::{DateContext, DateMode, DateStyle};
 use rgit_hash::ObjectId;
 use unicode_width::UnicodeWidthStr;
 
-use super::score::{Blob, Entry, Scoreboard};
+use rgit_porcelain::blame::{Blob, Entry, Scoreboard};
 use crate::history::mailmap::Mailmap;
 
 /// Colouring of the annotations in the default format.
@@ -137,25 +137,7 @@ fn tz_int(tz: &[u8]) -> i32 {
         .unwrap_or(0)
 }
 
-/// Sort entries by final line and merge neighbours that continue each other
-/// in the same suspect.
-pub fn coalesce(mut entries: Vec<Entry>) -> Vec<Entry> {
-    entries.sort_by_key(|e| e.lno);
-    let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
-    for e in entries {
-        // Where the previous entry would continue, in both files.
-        let next = out.last().map(|p| {
-            (p.suspect, p.lno + p.num, p.s_lno + p.num, p.ignored, p.unblamable)
-        });
-        match out.last_mut() {
-            Some(p) if next == Some((e.suspect, e.lno, e.s_lno, e.ignored, e.unblamable)) => {
-                p.num += e.num
-            }
-            _ => out.push(e),
-        }
-    }
-    out
-}
+pub use rgit_porcelain::blame::coalesce;
 
 fn push_line(out: &mut Vec<u8>, line: &[u8]) {
     out.extend_from_slice(line);

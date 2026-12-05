@@ -218,13 +218,22 @@ mod tests {
 
     #[test]
     fn order_and_ties() {
-        assert_eq!(run(&["abc", "abc"], &["abcd", "abcd"]), vec![Some(0), Some(1)]);
-        assert_eq!(run(&["abcdef", "ghijkl", "ab"], &["ghijk", "abcd"]), vec![Some(1), Some(2)]);
+        assert_eq!(
+            run(&["abc", "abc"], &["abcd", "abcd"]),
+            vec![Some(0), Some(1)]
+        );
+        assert_eq!(
+            run(&["abcdef", "ghijkl", "ab"], &["ghijk", "abcd"]),
+            vec![Some(1), Some(2)]
+        );
         assert_eq!(
             run(&["abcdefg", "ijklmn", "abcdefgh"], &["abcdefghx", "ijklm"]),
             vec![Some(0), Some(1)]
         );
-        assert_eq!(run(&["abcdef", "abcdef", "ghijkl"], &["gh", "abcdefx"]), vec![None, Some(1)]);
+        assert_eq!(
+            run(&["abcdef", "abcdef", "ghijkl"], &["gh", "abcdefx"]),
+            vec![None, Some(1)]
+        );
         assert_eq!(run(&["ab"], &["ba"]), vec![None]);
     }
 }
