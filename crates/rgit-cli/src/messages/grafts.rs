@@ -12,8 +12,3 @@ to convert the grafts into replace refs.\n\
 \n\
 Turn this message off by running\n\
 \"git config set advice.graftFileDeprecated false\"";
-
-/// `bad graft data: <line>`.
-pub fn bad_graft_data(line: &str) -> String {
-    format!("bad graft data: {line}")
-}

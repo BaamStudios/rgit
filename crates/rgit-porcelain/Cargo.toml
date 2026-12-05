@@ -15,9 +15,11 @@ workspace = true
 [dependencies]
 rgit-attr = { path = "../rgit-attr" }
 bstr = { version = "1.13", default-features = false, features = ["std"] }
+rgit-commitgraph = { path = "../rgit-commitgraph" }
 rgit-config = { path = "../rgit-config" }
 rgit-convert = { path = "../rgit-convert" }
 rgit-bstr = { path = "../rgit-bstr" }
+rgit-date = { path = "../rgit-date" }
 rgit-diff = { path = "../rgit-diff" }
 rgit-fs = { path = "../rgit-fs" }
 rgit-hash = { path = "../rgit-hash" }

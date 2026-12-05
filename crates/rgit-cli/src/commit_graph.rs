@@ -15,46 +15,9 @@ use rgit_hash::{HashKind, ObjectId};
 use rgit_object::{Commit, ObjectKind};
 use rgit_odb::ObjectDatabase;
 
-/// `core.commitGraph` (default true).
-pub fn enabled(config: &ConfigSet) -> bool {
-    config
-        .bool("core.commitgraph")
-        .ok()
-        .flatten()
-        .unwrap_or(true)
-}
-
-/// `commitGraph.changedPathsVersion`, falling back to the deprecated
-/// `commitGraph.readChangedPaths`.
-pub fn changed_paths_version(config: &ConfigSet) -> i32 {
-    if let Ok(Some(v)) = config.int("commitgraph.changedpathsversion") {
-        return v as i32;
-    }
-    match config.bool("commitgraph.readchangedpaths").ok().flatten() {
-        Some(false) => 0,
-        _ => -1,
-    }
-}
-
-/// How to load the graph of a repository with `config`.
-pub fn load_options(config: &ConfigSet, hash: HashKind) -> LoadOptions {
-    let mut o = LoadOptions::new(hash);
-    if let Ok(Some(v)) = config.int("commitgraph.generationversion") {
-        o.generation_version = v as u32;
-    }
-    o.changed_paths_version = changed_paths_version(config);
-    o
-}
-
-/// How to load the existing graph for a write: filters of any version
-/// (they may be reused when the paths allow it).
-pub fn load_options_for_write(config: &ConfigSet, hash: HashKind) -> LoadOptions {
-    let mut o = load_options(config, hash);
-    if o.changed_paths_version != 0 {
-        o.changed_paths_version = -1;
-    }
-    o
-}
+pub use rgit_porcelain::commit_graph::{
+    changed_paths_version, enabled, load_options, load_options_for_write,
+};
 
 /// The object directory and its alternates.
 pub fn object_dirs(objects_dir: &Path) -> Vec<PathBuf> {
@@ -80,9 +43,11 @@ pub fn print_diags(diags: Vec<Diag>) {
 
 /// Load the graph of `objects_dir`, printing what was wrong with it.
 pub fn load(objects_dir: &Path, opts: LoadOptions) -> Option<Graph> {
-    let mut diags = Vec::new();
-    let g = Graph::load(&object_dirs(objects_dir), opts, &mut diags);
-    print_diags(diags);
+    let (g, diags) = rgit_porcelain::commit_graph::load(&object_dirs(objects_dir), opts);
+    let mut err = std::io::stderr();
+    for d in diags {
+        let _ = writeln!(err, "{d}");
+    }
     g
 }
 
@@ -92,19 +57,13 @@ pub fn history_unchanged(common_dir: &Path, shallow_file: &Path) -> bool {
     let grafts = std::env::var_os("GIT_GRAFT_FILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| common_dir.join("info").join("grafts"));
-    if grafts.exists() {
-        return false;
-    }
-    !std::fs::metadata(shallow_file).is_ok_and(|m| m.len() > 0)
+    rgit_porcelain::commit_graph::history_unchanged(&grafts, shallow_file)
 }
 
 /// `GIT_COMMIT_GRAPH_PARANOIA`: check that commits read from the graph
 /// exist in the object database.
 pub fn paranoid() -> bool {
-    std::env::var("GIT_COMMIT_GRAPH_PARANOIA")
-        .ok()
-        .and_then(|v| rgit_config::value::parse_bool(Some(v.as_bytes())))
-        .unwrap_or(false)
+    rgit_porcelain::commit_graph::paranoid(&rgit_config::SystemEnv::default())
 }
 
 /// Objects for writing and verifying: straight from the object database
