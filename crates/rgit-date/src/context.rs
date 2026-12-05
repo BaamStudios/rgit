@@ -216,8 +216,12 @@ fn ruleless_posix(tz: &str) -> Option<TimeZone> {
         return None;
     }
     let us = TimeZone::posix(&format!("{spec}{DEFAULT_RULES}")).ok()?;
-    // The Windows C library applies the plain rules (2:00 local time).
-    if cfg!(windows) {
+    // The Windows C library and macOS's libc (tzcode) apply the plain
+    // rules: 2:00 local time, standard time in March and summer time in
+    // November. On macOS this matches all five points of the i18n
+    // `posix_tz_without_rules` test (summer time from before 2024-03-10
+    // 13:00 UTC, standard time again by 2024-11-03 07:59:59 UTC).
+    if cfg!(any(windows, target_os = "macos")) {
         return Some(us);
     }
     // glibc moves the US transition instants by the zone's offsets: summer
@@ -248,18 +252,22 @@ mod ruleless_tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn cet_without_rules_windows() {
-        // The Windows C library: the US rules at 2:00 local time.
+        // The Windows C library and macOS: the US rules at 2:00 local time.
         let z = ruleless_posix("CET-1CEST").expect("rule-less POSIX zone");
         assert_eq!(offset(&z, 1_710_000_000), 3600);
         assert_eq!(offset(&z, 1_710_200_000), 7200);
         assert_eq!(offset(&z, 1_730_620_799), 3600);
         assert_eq!(offset(&z, 1_730_592_000), 3600);
+        // The transitions: 2024-03-10 02:00 CET, 2024-11-03 02:00 CEST.
+        assert_eq!(offset(&z, 1_710_032_399), 3600);
+        assert_eq!(offset(&z, 1_710_032_400), 7200);
+        assert_eq!(offset(&z, 1_730_591_999), 7200);
     }
 
     #[test]
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn cet_without_rules() {
         let z = ruleless_posix("CET-1CEST").expect("rule-less POSIX zone");
         // 2024-03-09 16:00 UTC: before the second Sunday in March.
