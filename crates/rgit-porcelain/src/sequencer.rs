@@ -171,3 +171,78 @@ pub fn revert_body(name: &str, mainline_parent: Option<&str>) -> Vec<u8> {
     m.extend_from_slice(b".\n");
     m
 }
+
+/// A value for a configuration file (`sequencer/opts`), quoted when
+/// needed.
+pub fn config_quote(v: &str) -> String {
+    let needs =
+        v.starts_with(' ') || v.ends_with(' ') || v.contains(['"', '\\', '#', ';', '\n', '\t']);
+    if !needs {
+        return v.to_owned();
+    }
+    let mut out = String::from("\"");
+    for c in v.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The value of a configuration file line written by [`config_quote`].
+pub fn config_unquote(v: &str) -> String {
+    let mut out = String::new();
+    let mut quoted = false;
+    let mut chars = v.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => quoted = !quoted,
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(c) => out.push(c),
+                None => {}
+            },
+            '#' | ';' if !quoted => break,
+            c => out.push(c),
+        }
+    }
+    if !quoted {
+        let trimmed = out.trim_end().len();
+        out.truncate(trimmed);
+    }
+    out
+}
+
+/// The `key = value` lines of the `[options]` section of
+/// `sequencer/opts`, keys in lower case, values unquoted (a key without
+/// value is `true`).
+pub fn options_file_entries(data: &[u8]) -> Vec<(String, String)> {
+    let text = String::from_utf8_lossy(data);
+    let mut out = Vec::new();
+    let mut in_options = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_options = line
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim()
+                .eq_ignore_ascii_case("options");
+            continue;
+        }
+        if !in_options || line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        out.push(match line.split_once('=') {
+            Some((k, v)) => (k.trim().to_ascii_lowercase(), config_unquote(v.trim())),
+            None => (line.to_ascii_lowercase(), "true".to_owned()),
+        });
+    }
+    out
+}

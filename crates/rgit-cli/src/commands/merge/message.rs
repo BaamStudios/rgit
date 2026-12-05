@@ -11,7 +11,7 @@
 
 use rgit_hash::ObjectId;
 use rgit_object::{Commit, Object, ObjectKind};
-use rgit_porcelain::merge::{Slot, fetch_origin, strip_ancestry};
+use rgit_porcelain::merge::{Slot, fetch_origin};
 use rgit_revwalk::walk::{CommitInfo, CommitSource, Walk, WalkOptions};
 
 use crate::history::pretty;
@@ -89,43 +89,18 @@ pub(super) fn name_head(repo: &Repo, arg: &str, object: ObjectId, commit: Object
         }
         _ => (None, false),
     };
-    let mut head = Head {
+    let (kind, name) = rgit_porcelain::merge::name_head(arg, &commit, tag_message.is_some(), |r| {
+        repo.refs.resolve(r)
+    });
+    Head {
         arg: arg.to_string(),
-        name: arg.to_string(),
-        kind: Kind::Commit,
+        name,
+        kind,
         commit,
         tag_message,
         signed_tag: signed_tag(repo, object, commit),
         misplaced_tag,
-    };
-    if let Some(full) = dwim(repo, arg) {
-        head.kind = if full.starts_with("refs/heads/") {
-            Kind::Branch
-        } else if full.starts_with("refs/tags/") {
-            Kind::Tag
-        } else if full.starts_with("refs/remotes/") {
-            Kind::Remote
-        } else {
-            Kind::Commit
-        };
-        return head;
     }
-    if head.tag_message.is_some() {
-        // An annotated tag named otherwise (by its id): a tag.
-        head.kind = Kind::Tag;
-        return head;
-    }
-    if let Some(base) = strip_ancestry(arg) {
-        if let Some(full) = dwim(repo, base).filter(|f| f.starts_with("refs/heads/")) {
-            head.name = base.to_string();
-            head.kind = if repo.refs.resolve(&full) == Some(commit) {
-                Kind::Branch
-            } else {
-                Kind::EarlyPart
-            };
-        }
-    }
-    head
 }
 
 

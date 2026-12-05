@@ -39,6 +39,7 @@ use rgit_hook::RunOptions;
 use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role, Strictness};
 use rgit_merge::MergeResult;
 use rgit_object::{Commit, Object, ObjectKind, Signature};
+use rgit_porcelain::sequencer::{config_quote, options_file_entries};
 use rgit_refs::{RefUpdate, Transaction};
 use rgit_unpack::{Merge, Porcelain, Worktree};
 use rgit_worktree::stat::smudge_racy_entries;
@@ -200,25 +201,7 @@ impl Opts {
 
     /// Reads the `opts` file into `self` (missing keys keep their value).
     fn read_file(&mut self, data: &[u8]) {
-        let text = String::from_utf8_lossy(data);
-        let mut in_options = false;
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with('[') {
-                in_options = line
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .trim()
-                    .eq_ignore_ascii_case("options");
-                continue;
-            }
-            if !in_options || line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-                continue;
-            }
-            let (key, value) = match line.split_once('=') {
-                Some((k, v)) => (k.trim().to_ascii_lowercase(), config_unquote(v.trim())),
-                None => (line.to_ascii_lowercase(), "true".to_owned()),
-            };
+        for (key, value) in options_file_entries(data) {
             let truth = || rgit_config::value::parse_bool(Some(value.as_bytes())).unwrap_or(false);
             match key.as_str() {
                 "no-commit" => self.no_commit = truth(),
@@ -240,51 +223,6 @@ impl Opts {
             }
         }
     }
-}
-
-/// A value for a configuration file, quoted when needed.
-fn config_quote(v: &str) -> String {
-    let needs =
-        v.starts_with(' ') || v.ends_with(' ') || v.contains(['"', '\\', '#', ';', '\n', '\t']);
-    if !needs {
-        return v.to_owned();
-    }
-    let mut out = String::from("\"");
-    for c in v.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn config_unquote(v: &str) -> String {
-    let mut out = String::new();
-    let mut quoted = false;
-    let mut chars = v.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => quoted = !quoted,
-            '\\' => match chars.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some(c) => out.push(c),
-                None => {}
-            },
-            '#' | ';' if !quoted => break,
-            c => out.push(c),
-        }
-    }
-    if !quoted {
-        let trimmed = out.trim_end().len();
-        out.truncate(trimmed);
-    }
-    out
 }
 
 /// One line of the todo list.

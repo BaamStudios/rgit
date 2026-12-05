@@ -465,3 +465,50 @@ pub fn strip_ancestry(name: &str) -> Option<&str> {
     let base = name.trim_end_matches('^');
     (base.len() < name.len() && !base.is_empty()).then_some(base)
 }
+
+/// How the merge message names the argument `arg` that resolved to
+/// `commit`: the kind and the name (`<branch>~<n>` and `<branch>^` name
+/// the branch, "(early part)" unless they are its tip). `annotated_tag`
+/// tells whether `arg` named an annotated tag; `resolve` reads a full
+/// reference name.
+pub fn name_head(
+    arg: &str,
+    commit: &ObjectId,
+    annotated_tag: bool,
+    resolve: impl Fn(&str) -> Option<ObjectId>,
+) -> (HeadKind, String) {
+    if let Some(full) = dwim_candidates(arg).find(|c| resolve(c).is_some()) {
+        let kind = if full.starts_with("refs/heads/") {
+            HeadKind::Branch
+        } else if full.starts_with("refs/tags/") {
+            HeadKind::Tag
+        } else if full.starts_with("refs/remotes/") {
+            HeadKind::Remote
+        } else {
+            HeadKind::Commit
+        };
+        return (kind, arg.to_owned());
+    }
+    if annotated_tag {
+        // An annotated tag named otherwise (by its id): a tag.
+        return (HeadKind::Tag, arg.to_owned());
+    }
+    if let Some(base) = strip_ancestry(arg) {
+        if let Some(full) = dwim_candidates(base)
+            .find(|c| resolve(c).is_some())
+            .filter(|f| f.starts_with("refs/heads/"))
+        {
+            let kind = if resolve(&full) == Some(*commit) {
+                HeadKind::Branch
+            } else {
+                HeadKind::EarlyPart
+            };
+            return (kind, base.to_owned());
+        }
+    }
+    (HeadKind::Commit, arg.to_owned())
+}
+
+/// Refreshes the stat data of entries whose files changed only in their
+/// stat data (shared with switch).
+pub use crate::switch::refresh_stat;

@@ -233,8 +233,6 @@ fn parse_oid(repo: &Repo, text: &str) -> Option<ObjectId> {
     ObjectId::from_hex(repo.hash, text.trim().as_bytes()).ok()
 }
 
-/// A value of the `author-script` (shell single quotes).
-
 /// Checks that `author-script` names the author's name, email and date
 /// exactly once each and nothing else.
 fn check_author_script(path: &Path) -> Result<(), String> {
