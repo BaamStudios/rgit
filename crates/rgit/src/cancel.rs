@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Cancelling a running operation (ADR 0005, "Cancellation").
+//!
+//! The token is the one the plumbing crates take
+//! ([`rgit_progress::callback::Cancel`]), so a caller hands the same copy
+//! to every layer.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use crate::{Error, Result};
+use crate::Error;
 
 /// A token that stops an operation from another thread.
 ///
@@ -21,33 +22,13 @@ use crate::{Error, Result};
 /// cancel.cancel();
 /// assert!(for_worker.is_cancelled());
 /// ```
-#[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub use rgit_progress::callback::Cancel;
 
-impl Cancel {
-    /// A token that is not cancelled.
-    #[must_use]
-    pub fn new() -> Cancel {
-        Cancel::default()
-    }
+use rgit_progress::callback::Cancelled;
 
-    /// Ask every operation that holds a copy of this token to stop.
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    /// Whether [`Cancel::cancel`] was called.
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    /// `Err(Error::Cancelled)` once the token is cancelled.
-    pub(crate) fn check(&self) -> Result<()> {
-        if self.is_cancelled() {
-            Err(Error::Cancelled)
-        } else {
-            Ok(())
-        }
+/// The plumbing crates' "cancelled" error, as the library reports it.
+impl From<Cancelled> for Error {
+    fn from(_: Cancelled) -> Error {
+        Error::Cancelled
     }
 }

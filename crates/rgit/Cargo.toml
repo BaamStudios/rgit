@@ -24,6 +24,7 @@ rgit-hash = { path = "../rgit-hash" }
 rgit-index = { path = "../rgit-index" }
 rgit-object = { path = "../rgit-object" }
 rgit-odb = { path = "../rgit-odb" }
+rgit-progress = { path = "../rgit-progress" }
 rgit-refs = { path = "../rgit-refs" }
 rgit-repo = { path = "../rgit-repo" }
 rgit-revwalk = { path = "../rgit-revwalk" }
