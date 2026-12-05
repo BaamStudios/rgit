@@ -146,10 +146,41 @@ pub struct Remotes {
 }
 
 impl Remotes {
+    /// [`Remotes::from_config_env`] with the process environment
+    /// (what the command line uses).
+    ///
+    /// # Errors
+    ///
+    /// As [`Remotes::from_config_env`].
+    pub fn from_config(config: &ConfigSet) -> Result<Remotes, RemoteError> {
+        Remotes::from_config_env(config, &rgit_config::SystemEnv::default())
+    }
+
     /// Read every `remote.*` and `url.*` entry. Like git, any invalid
     /// entry of any remote is an error, also for commands that use another
     /// remote.
-    pub fn from_config(config: &ConfigSet) -> Result<Remotes, RemoteError> {
+    ///
+    /// `env` is asked for `GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME` only (the
+    /// branch a `$GIT_DIR/branches/<name>` file without `#<head>` names,
+    /// before `init.defaultBranch`); a library caller passes the
+    /// environment its repository was opened with.
+    ///
+    /// # Errors
+    ///
+    /// [`RemoteError`] for the first invalid entry.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// let config = rgit_config::ConfigSet::default();
+    /// let env = rgit_config::MapEnv::default();
+    /// let remotes = rgit_remote::Remotes::from_config_env(&config, &env).unwrap();
+    /// assert_eq!(remotes.names().count(), 0);
+    /// ```
+    pub fn from_config_env(
+        config: &ConfigSet,
+        env: &dyn rgit_config::Environment,
+    ) -> Result<Remotes, RemoteError> {
         let rewrites = UrlRewrites::from_config(config)?;
         let mut raw: Vec<RawRemote> = Vec::new();
         let mut fetch: Vec<Vec<BString>> = Vec::new();
@@ -245,8 +276,9 @@ impl Remotes {
         // A branches file without `#<head>` names the default branch of
         // new repositories (`GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME`, which
         // the test suite pins, `init.defaultBranch`, else `master`).
-        let default_branch = std::env::var("GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME")
-            .ok()
+        let default_branch = env
+            .var("GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME")
+            .and_then(|v| v.into_string().ok())
             .filter(|v| !v.is_empty())
             .map(BString::from)
             .or_else(|| {
