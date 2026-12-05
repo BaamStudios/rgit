@@ -167,12 +167,10 @@ impl EditorError {
         &self.lines
     }
 
-    /// Print [`EditorError::report`] to stderr.
-    pub fn print(&self) {
-        let mut err = std::io::stderr().lock();
-        for (level, line) in &self.lines {
-            let _ = writeln!(err, "{} {line}", level.prefix());
-        }
+    /// [`EditorError::report`] as git prints it to stderr: one line per
+    /// message with its level prefix, each ending in a newline.
+    pub fn stderr_text(&self) -> String {
+        crate::config::stderr_text(&self.lines)
     }
 }
 

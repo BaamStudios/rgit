@@ -34,7 +34,7 @@ pub(crate) fn run(ctx: &Context, repo: &Repo, pathspec: &[String]) -> CmdResult 
     })?;
     let env = rgit_config::SystemEnv::default();
     let editor = rgit_ident::editor::editor(&repo.config, &env).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let launch = rgit_ident::editor::LaunchOptions {
@@ -43,7 +43,7 @@ pub(crate) fn run(ctx: &Context, repo: &Repo, pathspec: &[String]) -> CmdResult 
         cwd: None,
     };
     if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &launch) {
-        e.print();
+        eprint!("{}", e.stderr_text());
         let _ = std::fs::remove_file(&path);
         return Err(Die::Fatal(msg::EDITING_PATCH_FAILED.to_owned()));
     }

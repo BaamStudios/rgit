@@ -1978,7 +1978,7 @@ impl Session<'_> {
     fn ident(&self, role: Role) -> Result<Signature, Die> {
         let env = SystemEnv::default();
         let icfg = IdentConfig::from_config(&self.repo.config).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let resolver = IdentResolver::new(&icfg, &env);
@@ -2263,7 +2263,7 @@ impl Session<'_> {
         if use_editor {
             let env = SystemEnv::default();
             let editor = rgit_ident::editor::editor(&self.repo.config, &env).map_err(|p| {
-                p.print();
+                eprint!("{}", p.stderr_text());
                 Die::Exit(rgit_options::EXIT_FATAL)
             })?;
             let advisor = self.ctx.advisor(&self.repo.config)?;
@@ -2276,7 +2276,7 @@ impl Session<'_> {
             };
             let path = rgit_fs::path::join(&self.git_dir, "MERGE_MSG");
             if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &opts) {
-                e.print();
+                eprint!("{}", e.stderr_text());
                 eprintln!("{}", msg::NOT_COMMITTING);
                 return Ok(1);
             }

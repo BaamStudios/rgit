@@ -177,7 +177,7 @@ impl Store {
         match ident_from(&self.config, &env, Role::Committer, Strictness::Lenient) {
             Ok(id) => Ok(Committer::new(&id.name, &id.email, id.time, id.tz)),
             Err(e) => {
-                e.print();
+                eprint!("{}", e.stderr_text());
                 Err(Fatal(String::new()))
             }
         }

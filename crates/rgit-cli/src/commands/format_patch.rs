@@ -180,7 +180,7 @@ fn bool_or_word<'w>(
 fn committer(repo: &Repo) -> Result<(Person, u64, i32), Die> {
     let env = SystemEnv::default();
     let icfg = IdentConfig::from_config(&repo.config).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let ident = IdentResolver::new(&icfg, &env)

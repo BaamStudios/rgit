@@ -11,7 +11,7 @@ use rgit_config::{ConfigSet, Entry, Environment, Level, Origin, ValueErrorKind};
 use crate::messages as msg;
 
 /// A configuration or environment value that cannot be used. The command
-/// prints [`Problem::report`] and exits with 128.
+/// prints [`Problem::stderr_text`] and exits with 128.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     lines: Vec<(Level, String)>,
@@ -30,12 +30,23 @@ impl Problem {
         &self.lines
     }
 
-    /// Print [`Problem::report`] to stderr.
-    pub fn print(&self) {
-        for (level, line) in &self.lines {
-            eprintln!("{} {line}", level.prefix());
-        }
+    /// [`Problem::report`] as git prints it to stderr: one line per
+    /// message with its level prefix, each ending in a newline.
+    pub fn stderr_text(&self) -> String {
+        stderr_text(&self.lines)
     }
+}
+
+/// `<prefix> <line>\n` for each line.
+pub(crate) fn stderr_text(lines: &[(Level, String)]) -> String {
+    let mut out = String::new();
+    for (level, line) in lines {
+        out.push_str(level.prefix());
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 impl fmt::Display for Problem {

@@ -1308,7 +1308,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // -C/-c, unless --reset-author.
     let env = SystemEnv::default();
     let icfg = IdentConfig::from_config(&repo.config).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let resolver = Resolver::new(&icfg, &env);
@@ -2019,7 +2019,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     if use_editor {
         let editor = rgit_ident::editor::editor(&repo.config, &env).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let opts = rgit_ident::editor::LaunchOptions {
@@ -2030,7 +2030,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             cwd: None,
         };
         if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &editmsg, &opts) {
-            e.print();
+            eprint!("{}", e.stderr_text());
             eprintln!("{}", msg::SUPPLY_MESSAGE);
             return Ok(1);
         }

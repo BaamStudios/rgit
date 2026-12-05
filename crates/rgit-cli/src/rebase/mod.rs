@@ -1392,7 +1392,7 @@ fn sequence_edit(ctx: &Context, repo: &Repo, path: &Path) -> Result<(), i32> {
     let editor = match rgit_ident::editor::sequence_editor(&repo.config, &env) {
         Ok(e) => e,
         Err(p) => {
-            p.print();
+            eprint!("{}", p.stderr_text());
             return Err(rgit_options::EXIT_FATAL);
         }
     };
@@ -1408,7 +1408,7 @@ fn sequence_edit(ctx: &Context, repo: &Repo, path: &Path) -> Result<(), i32> {
     };
     let _ = std::io::stdout().flush();
     if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), path, &opts) {
-        e.print();
+        eprint!("{}", e.stderr_text());
         return Err(1);
     }
     Ok(())

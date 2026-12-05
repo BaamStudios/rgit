@@ -921,7 +921,7 @@ impl Create<'_> {
             std::fs::write(editmsg, &message).map_err(|e| fatal(e.to_string()))?;
             let env = SystemEnv::default();
             let editor = rgit_ident::editor::editor(config, &env).map_err(|p| {
-                p.print();
+                eprint!("{}", p.stderr_text());
                 Die::Exit(rgit_options::EXIT_FATAL)
             })?;
             let advisor = ctx.advisor(config)?;
@@ -933,7 +933,7 @@ impl Create<'_> {
                 cwd: None,
             };
             if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), editmsg, &opts) {
-                e.print();
+                eprint!("{}", e.stderr_text());
                 crate::argv::errln(msg::SUPPLY_MESSAGE);
                 return Err(Die::Exit(1));
             }
@@ -945,7 +945,7 @@ impl Create<'_> {
         }
 
         let icfg = IdentConfig::from_config(config).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let env = SystemEnv::default();

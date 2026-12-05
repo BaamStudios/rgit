@@ -610,7 +610,7 @@ fn edit_message(
     std::fs::write(&editmsg, &file).map_err(|e| Die::Fatal(e.to_string()))?;
     let env = rgit_config::SystemEnv::default();
     let editor = rgit_ident::editor::editor(&repo.config, &env).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let launch = rgit_ident::editor::LaunchOptions {
@@ -619,7 +619,7 @@ fn edit_message(
         cwd: None,
     };
     if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &editmsg, &launch) {
-        e.print();
+        eprint!("{}", e.stderr_text());
         eprintln!("{}", msg::EDITOR_FAILED);
         return Err(error(failed));
     }

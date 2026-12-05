@@ -343,7 +343,7 @@ impl Cmd<'_> {
         std::fs::write(&path, &text).map_err(|e| fatal(e.to_string()))?;
         let env = rgit_config::SystemEnv::default();
         let editor = rgit_ident::editor::editor(config, &env).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let advisor = self.ctx.advisor(config)?;
@@ -353,7 +353,7 @@ impl Cmd<'_> {
             cwd: None,
         };
         if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &opts) {
-            e.print();
+            eprint!("{}", e.stderr_text());
             return Err(fatal(msg::SUPPLY_CONTENTS));
         }
         let data = std::fs::read(&path).map_err(|e| fatal(e.to_string()))?;

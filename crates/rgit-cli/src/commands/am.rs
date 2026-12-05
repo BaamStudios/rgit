@@ -779,7 +779,7 @@ impl<'c> Am<'c> {
     fn edit_message(&self) -> Result<(), Die> {
         let env = SystemEnv::default();
         let editor = rgit_ident::editor::editor(&self.config, &env).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let opts = rgit_ident::editor::LaunchOptions {
@@ -788,7 +788,7 @@ impl<'c> Am<'c> {
             cwd: None,
         };
         if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &self.path("final-commit"), &opts) {
-            e.print();
+            eprint!("{}", e.stderr_text());
             return Err(Die::Exit(rgit_options::EXIT_FATAL));
         }
         Ok(())
@@ -967,7 +967,7 @@ impl<'c> Am<'c> {
         let author_data = std::fs::read(self.path("author-script")).unwrap_or_default();
         let a = read_author_script(&author_data);
         let icfg = IdentConfig::from_config(&repo.config).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let author_env = Overlay {

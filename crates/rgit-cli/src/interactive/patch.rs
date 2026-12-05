@@ -1116,7 +1116,7 @@ impl Session<'_> {
             let edited = match rgit_ident::editor::launch(editor.as_deref(), &path, &launch) {
                 Ok(()) => std::fs::read(&path).ok(),
                 Err(e) => {
-                    e.print();
+                    eprint!("{}", e.stderr_text());
                     None
                 }
             };

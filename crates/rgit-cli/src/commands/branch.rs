@@ -694,7 +694,7 @@ fn edit_branch_description(ctx: &Context, c: &Ctx<'_>, args: &[String]) -> CmdRe
     std::fs::write(&path, &text).map_err(|e| Die::Fatal(e.to_string()))?;
     let env = rgit_config::SystemEnv::default();
     let editor = rgit_ident::editor::editor(c.config, &env).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let opts = rgit_ident::editor::LaunchOptions {
@@ -706,7 +706,7 @@ fn edit_branch_description(ctx: &Context, c: &Ctx<'_>, args: &[String]) -> CmdRe
         cwd: None,
     };
     if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &opts) {
-        e.print();
+        eprint!("{}", e.stderr_text());
         return Err(Die::Exit(1));
     }
     let edited = std::fs::read(&path).map_err(|e| Die::Fatal(e.to_string()))?;

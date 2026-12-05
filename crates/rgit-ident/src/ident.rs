@@ -457,11 +457,11 @@ pub enum IdentResolveError {
 }
 
 impl IdentResolveError {
-    /// Print the error to stderr the way git does.
-    pub fn print(&self) {
+    /// The error as git prints it to stderr (complete lines).
+    pub fn stderr_text(&self) -> String {
         match self {
-            IdentResolveError::Config(p) => p.print(),
-            IdentResolveError::Ident(e) => eprint!("{}", e.stderr_text()),
+            IdentResolveError::Config(p) => p.stderr_text(),
+            IdentResolveError::Ident(e) => e.stderr_text(),
         }
     }
 }

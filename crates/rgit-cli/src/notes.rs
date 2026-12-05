@@ -89,7 +89,7 @@ pub fn load(repo: &mut Repo, name: &str, writable: bool) -> Result<Loaded, Die> 
 /// An identity for notes commits.
 pub fn signature(config: &ConfigSet, role: Role) -> Result<Signature, Die> {
     let icfg = IdentConfig::from_config(config).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let env = SystemEnv::default();

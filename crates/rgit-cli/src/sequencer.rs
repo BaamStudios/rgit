@@ -1650,7 +1650,7 @@ pub(crate) fn conflicts_block(comment: &str, paths: &[Vec<u8>], quote: bool) -> 
 pub(crate) fn ident(repo: &Repo, role: Role) -> Result<Signature, Die> {
     let env = SystemEnv::default();
     let icfg = IdentConfig::from_config(&repo.config).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let resolver = IdentResolver::new(&icfg, &env);

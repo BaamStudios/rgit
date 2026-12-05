@@ -201,7 +201,7 @@ fn write_commit(
 ) -> Result<ObjectId, Die> {
     let env = rgit_config::SystemEnv::default();
     let icfg = IdentConfig::from_config(&repo.config).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let resolver = IdentResolver::new(&icfg, &env);

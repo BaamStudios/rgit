@@ -858,7 +858,7 @@ impl Push<'_> {
     ) -> Result<Vec<u8>, Die> {
         use rgit_ident::ident::{IdentConfig, Resolver, Role, Strictness};
         let icfg = IdentConfig::from_config(self.config).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let env = SystemEnv::default();
