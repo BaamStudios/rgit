@@ -46,9 +46,9 @@
 //!   `GIT_DIR` play no part. Environment variables are read through the
 //!   [`Environment`] of [`OpenOptions`], which [`OpenOptions::isolated`]
 //!   leaves empty.
-//! - **It does not write unless asked to.** The operations of this
-//!   version only read; [`Repository::status`] does not refresh the index
-//!   file.
+//! - **It does not write unless asked to.** Only [`Repository::init`],
+//!   [`Repository::write_blob`] and the [`ConfigEditor`] write;
+//!   [`Repository::status`] does not refresh the index file.
 //!
 //! # Names are byte strings
 //!
@@ -74,6 +74,7 @@ mod error;
 mod init;
 mod log;
 mod messages;
+mod object;
 mod refs;
 mod repository;
 mod revision;
@@ -84,6 +85,9 @@ pub use config::{Config, ConfigEditor, ConfigEntry, ConfigScope};
 pub use error::{Diagnostic, Error, Level, Result, Source};
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
+pub use object::{
+    Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,
+};
 pub use refs::{Head, Reference, Target};
 pub use repository::{OpenOptions, Repository};
 pub use status::{Change, Conflict, State, Status, StatusEntry, StatusOptions, UntrackedFiles};
@@ -105,4 +109,8 @@ const _: () = {
     shared::<Cancel>();
     shared::<InitOptions>();
     shared::<ConfigEditor>();
+    shared::<Blob>();
+    shared::<Tree>();
+    const fn sendable<T: Send>() {}
+    sendable::<BlobReader>();
 };

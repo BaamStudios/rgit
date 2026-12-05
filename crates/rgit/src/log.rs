@@ -130,7 +130,7 @@ pub struct Signature {
 }
 
 impl Signature {
-    fn parse(raw: Option<rgit_object::SignatureRef<'_>>) -> Signature {
+    pub(crate) fn parse(raw: Option<rgit_object::SignatureRef<'_>>) -> Signature {
         match raw {
             Some(s) => Signature {
                 name: s.name.into(),

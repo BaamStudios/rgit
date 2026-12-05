@@ -62,6 +62,11 @@ pub fn not_a_config_file(scope: &str) -> String {
     format!("the {scope} configuration is not a file that can be changed")
 }
 
+/// A tag that cannot be parsed.
+pub fn bad_tag(id: &ObjectId) -> String {
+    format!("could not parse tag {id}")
+}
+
 /// The directory given to `git init` cannot be created.
 pub fn cannot_mkdir(dir: &std::path::Path, reason: &str) -> String {
     format!("cannot mkdir {}: {reason}", dir.display())
