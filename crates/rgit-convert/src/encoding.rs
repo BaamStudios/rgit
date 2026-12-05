@@ -11,7 +11,7 @@
 //!
 //! - `UTF-16` / `UTF-32` require a BOM in the work tree file; checkout
 //!   writes a little-endian BOM and little-endian content (what glibc's
-//!   iconv writes; on Windows libiconv writes big-endian).
+//!   iconv writes; on Windows and macOS libiconv writes big-endian).
 //! - `UTF-16BE`, `UTF-16LE`, `UTF-32BE`, `UTF-32LE` forbid one.
 //! - `UTF-16LE-BOM` etc. are the endian forms with a BOM written on
 //!   checkout.
@@ -19,9 +19,10 @@
 use crate::messages;
 
 /// What `UTF-16` and `UTF-32` write on checkout: glibc's iconv writes a
-/// little-endian BOM and content, the libiconv of Git for Windows a
-/// big-endian one (observed with the `git` binary on both).
-const DEFAULT_ENDIAN: Endian = if cfg!(windows) {
+/// little-endian BOM and content, the libiconv of Git for Windows and the
+/// system iconv of macOS a big-endian one (observed with the `git` binary
+/// on all three).
+const DEFAULT_ENDIAN: Endian = if cfg!(any(windows, target_os = "macos")) {
     Endian::Big
 } else {
     Endian::Little
@@ -38,7 +39,7 @@ enum Endian {
 enum Kind {
     Utf8,
     /// UTF-16 (`width` 2) or UTF-32 (`width` 4). `endian` `None`: a BOM is
-    /// required (and written as little endian); `bom` writes one with the
+    /// required (and written in `DEFAULT_ENDIAN`); `bom` writes one with the
     /// given endianness.
     Unicode {
         width: usize,
