@@ -12,9 +12,10 @@
 use std::collections::HashMap;
 
 use rgit_hash::ObjectId;
-use rgit_object::{ObjectKind, TreeIter};
+use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
 use rgit_pathspec::{DirInterest, Pathspec};
 use rgit_revwalk::revision::ObjectLookup;
+use rgit_revwalk::walk::{CommitInfo, CommitSource};
 
 /// One tree entry.
 struct Item {
@@ -167,4 +168,50 @@ pub fn tree_has_match<O: ObjectLookup + ?Sized>(
     }
     base.truncate(len);
     Ok(false)
+}
+
+/// Commits read through an [`ObjectLookup`] for the walks of `describe`
+/// and `name-rev`: parents adjusted for the shallow boundary and grafts,
+/// committer time. The error is the id of a commit that cannot be read.
+pub struct Commits<'a> {
+    /// Where the commits are read.
+    pub objects: &'a dyn ObjectLookup,
+}
+
+impl CommitSource for Commits<'_> {
+    type Error = ObjectId;
+    fn load(&mut self, id: &ObjectId) -> Result<CommitInfo, ObjectId> {
+        let (kind, data) = self.objects.read(id).ok().flatten().ok_or(*id)?;
+        if kind != ObjectKind::Commit {
+            return Err(*id);
+        }
+        let commit = Commit::parse(self.objects.hash_kind(), &data).map_err(|_| *id)?;
+        let parents = if self.objects.is_shallow(id) {
+            Vec::new()
+        } else if let Some(grafted) = self.objects.grafted_parents(id) {
+            grafted
+        } else {
+            commit.parents().map_err(|_| *id)?
+        };
+        let time = commit
+            .committer()
+            .and_then(|c| c.time())
+            .map_or(0, |t| t.seconds);
+        Ok(CommitInfo { parents, time })
+    }
+}
+
+/// Follow tags to the first object that is not a tag (`None` if one on
+/// the way is missing).
+#[must_use]
+pub fn peel(objects: &dyn ObjectLookup, id: &ObjectId) -> Option<ObjectId> {
+    let mut cur = *id;
+    for _ in 0..64 {
+        let (kind, data) = objects.read(&cur).ok().flatten()?;
+        if kind != ObjectKind::Tag {
+            return Some(cur);
+        }
+        cur = Tag::parse(objects.hash_kind(), &data).ok()?.object().ok()?;
+    }
+    None
 }

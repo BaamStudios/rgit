@@ -87,51 +87,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 }
 
 /// Commits read from the object database for the naming walk.
-pub(crate) struct Source<'a> {
-    pub objects: &'a dyn ObjectLookup,
-}
-
-impl CommitSource for Source<'_> {
-    type Error = ObjectId;
-    fn load(&mut self, id: &ObjectId) -> Result<CommitInfo, ObjectId> {
-        let (kind, data) = self.objects.read(id).ok().flatten().ok_or(*id)?;
-        if kind != ObjectKind::Commit {
-            return Err(*id);
-        }
-        let commit = Commit::parse(self.objects.hash_kind(), &data).map_err(|_| *id)?;
-        let parents = if self.objects.is_shallow(id) {
-            Vec::new()
-        } else if let Some(grafted) = self.objects.grafted_parents(id) {
-            grafted
-        } else {
-            commit.parents().map_err(|_| *id)?
-        };
-        let time = commit
-            .committer()
-            .and_then(|c| c.time())
-            .map_or(0, |t| t.seconds);
-        Ok(CommitInfo { parents, time })
-    }
-}
+pub(crate) use rgit_porcelain::history::Commits as Source;
 
 /// `fatal: bad object <id>` for an unreadable commit.
 pub(crate) fn bad_object(id: ObjectId) -> Die {
     Die::Fatal(msg::bad_object(&id.to_hex()))
 }
 
-/// Follow tags to the first object that is not a tag (`None` if one on
-/// the way is missing).
-pub(crate) fn peel(objects: &dyn ObjectLookup, id: &ObjectId) -> Option<ObjectId> {
-    let mut cur = *id;
-    for _ in 0..64 {
-        let (kind, data) = read(objects, &cur)?;
-        if kind != ObjectKind::Tag {
-            return Some(cur);
-        }
-        cur = Tag::parse(objects.hash_kind(), &data).ok()?.object().ok()?;
-    }
-    None
-}
+pub(crate) use rgit_porcelain::history::peel;
 
 /// Where `pattern` matches `path` or one of its tails after a `/`: the
 /// offset of the first matching tail.

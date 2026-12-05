@@ -8,10 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 use rgit_hash::ObjectId;
-use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
-use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
-use rgit_refs::{IterItem, IterOptions, RefStore};
-use rgit_revwalk::describe::{self, NameUse};
+use rgit_object::{Commit, ObjectKind, TreeIter};
+use rgit_porcelain::describe::{self, Name};
+use rgit_revwalk::describe::MAX_CANDIDATES;
 use rgit_revwalk::revision::{Flags, ObjectLookup, Resolver};
 use rgit_revwalk::walk::{Walk, WalkOptions};
 
@@ -23,16 +22,6 @@ use crate::repo::{self, Mode};
 
 const DEFAULT_CANDIDATES: i32 = 10;
 const MIN_ABBREV: usize = 4;
-
-/// A name found for an object.
-struct Name {
-    /// As printed (`v1.0`, or `tags/v1.0` with `--all`).
-    path: String,
-    /// 2 annotated tag, 1 lightweight tag, 0 other reference.
-    prio: u8,
-    /// The tag object of an annotated tag.
-    tag: Option<ObjectId>,
-}
 
 struct Settings {
     all: bool,
@@ -186,7 +175,16 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     revs.with_resolver(|r| {
         let objects = r.repo().objects;
-        let names = collect_names(objects, &store, &settings, &patterns, &excludes)?;
+        let names = describe::collect_names(
+            objects,
+            &store,
+            &describe::Names {
+                all: settings.all,
+                patterns: &patterns,
+                excludes: &excludes,
+            },
+        )
+        .map_err(Die::Fatal)?;
         if names.is_empty() && !settings.always {
             return Err(Die::Fatal(msg::NO_NAMES.to_owned()));
         }
@@ -244,93 +242,7 @@ fn work_tree_suffix(
     }
 }
 
-/// The names describe may use, keyed by the (peeled) object they name.
-fn collect_names(
-    objects: &dyn ObjectLookup,
-    store: &rgit_refs::files::FilesStore,
-    s: &Settings,
-    patterns: &[String],
-    excludes: &[String],
-) -> Result<HashMap<ObjectId, Name>, Die> {
-    let listed = store
-        .iter(&IterOptions {
-            prefix: String::new(),
-            include_root_refs: false,
-        })
-        .map_err(|e| Die::Fatal(e.to_string()))?;
-    let filtered = !patterns.is_empty() || !excludes.is_empty();
-    let mut names: HashMap<ObjectId, Name> = HashMap::new();
-    for item in listed {
-        let IterItem::Ref(r) = item else { continue };
-        let Some(oid) = r.oid else { continue };
-        let refname = r.name.as_str();
-        let is_tag = refname.starts_with("refs/tags/");
-        if !s.all && !is_tag {
-            continue;
-        }
-        let matched_path = ["refs/tags/", "refs/heads/", "refs/remotes/"]
-            .iter()
-            .find_map(|p| refname.strip_prefix(p));
-        match matched_path {
-            Some(path) => {
-                let hit = |p: &String| wildmatch(p.as_bytes(), path.as_bytes(), WildmatchFlags::NONE);
-                if excludes.iter().any(hit) {
-                    continue;
-                }
-                if !patterns.is_empty() && !patterns.iter().any(hit) {
-                    continue;
-                }
-            }
-            None if filtered => continue,
-            None => {}
-        }
-        let peeled = peel(objects, &oid).unwrap_or(oid);
-        let annotated = peeled != oid;
-        let prio = match (is_tag, annotated) {
-            (true, true) => 2,
-            (true, false) => 1,
-            _ => 0,
-        };
-        let path = if s.all {
-            refname.strip_prefix("refs/").unwrap_or(refname)
-        } else {
-            refname.strip_prefix("refs/tags/").unwrap_or(refname)
-        };
-        let new = Name {
-            path: path.to_owned(),
-            prio,
-            tag: annotated.then_some(oid),
-        };
-        let replace = match names.get(&peeled) {
-            None => true,
-            Some(old) if old.prio < prio => true,
-            Some(old) if old.prio == 2 && prio == 2 => {
-                match tag_date(objects, old.tag.as_ref()) {
-                    None => true,
-                    Some(od) => tag_date(objects, new.tag.as_ref()).is_some_and(|nd| nd > od),
-                }
-            }
-            _ => false,
-        };
-        if replace {
-            names.insert(peeled, new);
-        }
-    }
-    Ok(names)
-}
-
-fn read_tag(objects: &dyn ObjectLookup, id: Option<&ObjectId>) -> Option<Vec<u8>> {
-    let (kind, data) = objects.read(id?).ok().flatten()?;
-    (kind == ObjectKind::Tag).then_some(data)
-}
-
-/// Tagger date of a tag object; `None` if it cannot be read.
-fn tag_date(objects: &dyn ObjectLookup, id: Option<&ObjectId>) -> Option<i64> {
-    let data = read_tag(objects, id)?;
-    let tag = Tag::parse(objects.hash_kind(), &data).ok()?;
-    Some(tag.tagger().and_then(|s| s.time()).map_or(0, |t| t.seconds))
-}
-
+/// Describes the arguments of the command.
 struct Describer<'a, 'r> {
     r: &'a Resolver<'r>,
     objects: &'a dyn ObjectLookup,
@@ -376,29 +288,11 @@ impl Describer<'_, '_> {
     /// The name to print for `n`, warning when an annotated tag's own name
     /// differs from its reference (such names always get the long form).
     fn display(&self, n: &Name) -> (String, bool) {
-        if n.prio != 2 {
-            return (n.path.clone(), false);
+        let (shown, own) = describe::display(self.objects, n, self.s.all);
+        if let Some(own) = &own {
+            eprintln!("warning: {}", msg::externally_known(&n.path, own));
         }
-        let own = read_tag(self.objects, n.tag.as_ref())
-            .and_then(|d| {
-                Tag::parse(self.objects.hash_kind(), &d)
-                    .ok()
-                    .and_then(|t| t.name().map(|b| String::from_utf8_lossy(b).into_owned()))
-            });
-        let Some(own) = own else {
-            return (n.path.clone(), false);
-        };
-        let short = if self.s.all {
-            n.path.strip_prefix("tags/").unwrap_or(&n.path)
-        } else {
-            n.path.as_str()
-        };
-        if own == short {
-            return (n.path.clone(), false);
-        }
-        eprintln!("warning: {}", msg::externally_known(&n.path, &own));
-        let shown = if self.s.all { format!("tags/{own}") } else { own };
-        (shown, true)
+        (shown, own.is_some())
     }
 
     fn format(&self, n: &Name, depth: usize, commit: &ObjectId) -> String {
@@ -416,7 +310,7 @@ impl Describer<'_, '_> {
             eprintln!("{}", msg::debug_describe(arg));
         }
         if let Some(n) = self.names.get(commit) {
-            if s.tags || s.all || n.prio == 2 {
+            if search_usable(s, n) {
                 return Ok(self.format(n, 0, commit));
             }
         }
@@ -429,31 +323,13 @@ impl Describer<'_, '_> {
         if self.names.is_empty() {
             return Ok(self.hex(commit));
         }
-        let use_of = |id: &ObjectId| {
-            self.names.get(id).map(|n| {
-                if s.tags || s.all || n.prio == 2 {
-                    NameUse::Usable {
-                        annotated: n.prio == 2,
-                    }
-                } else {
-                    NameUse::Unusable
-                }
-            })
+        let search = describe::Search {
+            tags: s.tags,
+            all: s.all,
+            first_parent: s.first_parent,
+            candidates: s.candidates,
         };
-        let mut source = Source {
-            objects: self.objects,
-        };
-        let out = describe::describe(
-            &mut source,
-            commit,
-            use_of,
-            describe::Options {
-                max_candidates: s.candidates,
-                first_parent: s.first_parent,
-                total_names: self.names.len(),
-            },
-        )
-        .map_err(bad_object)?;
+        let out = describe::search(self.objects, self.names, commit, &search).map_err(bad_object)?;
         if out.candidates.is_empty() {
             if s.always {
                 return Ok(self.hex(commit));
@@ -480,7 +356,7 @@ impl Describer<'_, '_> {
             }
             eprintln!("{}", msg::debug_traversed(out.traversed));
             if let Some(g) = &out.gave_up_at {
-                let max = s.candidates.min(describe::MAX_CANDIDATES);
+                let max = s.candidates.min(MAX_CANDIDATES);
                 eprintln!("{}", msg::debug_gave_up(max, &g.to_hex()));
             }
         }
@@ -554,4 +430,9 @@ impl Describer<'_, '_> {
         }
         None
     }
+}
+
+/// Whether `n` may describe a commit under `s`.
+fn search_usable(s: &Settings, n: &Name) -> bool {
+    s.tags || s.all || n.prio == 2
 }

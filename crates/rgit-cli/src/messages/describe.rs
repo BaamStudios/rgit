@@ -23,7 +23,6 @@ pub const HELP_ALWAYS: &str = "show abbreviated commit object as fallback";
 pub const HELP_DIRTY: &str = "append <mark> on dirty working tree (default: \"-dirty\")";
 pub const HELP_BROKEN: &str = "append <mark> on broken working tree (default: \"-broken\")";
 
-pub const NO_NAMES: &str = "No names found, cannot describe anything.";
 pub const SEARCHING: &str = "No exact match on refs or tags, searching to describe";
 
 pub fn incompatible(a: &str, b: &str) -> String {
@@ -40,24 +39,6 @@ pub fn not_a_valid_object(name: &str) -> String {
 
 pub fn neither_commit_nor_blob(name: &str) -> String {
     format!("{name} is neither a commit nor blob")
-}
-
-pub fn no_exact_match(hex: &str) -> String {
-    format!("no tag exactly matches '{hex}'")
-}
-
-pub fn no_annotated_tags(hex: &str) -> String {
-    format!(
-        "No annotated tags can describe '{hex}'.\nHowever, there were unannotated tags: try --tags."
-    )
-}
-
-pub fn no_tags(hex: &str) -> String {
-    format!("No tags can describe '{hex}'.\nTry --always, or create some tags.")
-}
-
-pub fn externally_known(path: &str, tag: &str) -> String {
-    format!("tag '{path}' is externally known as '{tag}'")
 }
 
 pub fn blob_unreachable(hex: &str) -> String {
@@ -93,3 +74,7 @@ pub fn debug_finished(hex: &str) -> String {
 pub const KIND_HEAD: &str = "head";
 pub const KIND_LIGHTWEIGHT: &str = "lightweight";
 pub const KIND_ANNOTATED: &str = "annotated";
+
+pub use rgit_porcelain::messages::describe::{
+    NO_NAMES, externally_known, no_annotated_tags, no_exact_match, no_tags,
+};
