@@ -704,7 +704,8 @@ fn verify_midx(repo: &Repo, opts: &Options) -> i32 {
     dirs.extend(rgit_odb::resolve_alternates(&objects));
     let mut errors = 0;
     for dir in dirs {
-        match rgit_pack::midx::verify::verify(&dir.join("pack"), repo.hash, opts.progress) {
+        let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+        match rgit_pack::midx::verify::verify(&dir.join("pack"), repo.hash, opts.progress, &mut notice) {
             Ok(r) if r.failed() => errors |= ERROR_PACK,
             Ok(_) => {}
             Err(e) => {

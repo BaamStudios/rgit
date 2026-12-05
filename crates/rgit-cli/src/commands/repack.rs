@@ -1030,7 +1030,8 @@ impl LayerPlan {
                 ..Default::default()
             };
             let display = pack_dir.display().to_string();
-            let outcome = mw::write(pack_dir, &display, kind, &opts).map_err(map_err)?;
+            let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+            let outcome = mw::write(pack_dir, &display, kind, &opts, &mut notice).map_err(map_err)?;
             chain.extend(outcome.written);
         }
         let unchanged = chain.len() == layers.len()
@@ -1144,8 +1145,9 @@ fn write_midx_after(
     } else {
         Default::default()
     };
+    let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
     let outcome =
-        rgit_pack::midx::write::write(pack_dir, &display, kind, &opts).map_err(|e| match e {
+        rgit_pack::midx::write::write(pack_dir, &display, kind, &opts, &mut notice).map_err(|e| match e {
             rgit_pack::midx::write::WriteError::Error(m) => Die::Error(m, 255),
             rgit_pack::midx::write::WriteError::Fatal(m) => Die::Fatal(m),
         })?;

@@ -236,7 +236,8 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     } else {
         Default::default()
     };
-    let outcome = mw::write(&target.pack_dir(), &target.pack_display(), target.kind, &opts)
+    let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+    let outcome = mw::write(&target.pack_dir(), &target.pack_display(), target.kind, &opts, &mut notice)
         .map_err(map_write_error)?;
     if opts.bitmap
         && let Some(sum) = outcome.written
@@ -272,7 +273,8 @@ fn verify(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     }
     drop(parser);
     let (_setup, target) = target(ctx, common)?;
-    let report = midx::verify::verify(&target.pack_dir(), target.kind, common.show_progress())
+    let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+    let report = midx::verify::verify(&target.pack_dir(), target.kind, common.show_progress(), &mut notice)
         .map_err(|e| Die::Fatal(e.0))?;
     Ok(i32::from(report.failed()))
 }
@@ -359,7 +361,8 @@ fn expire(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         ..Default::default()
     };
     let _ = &config;
-    mw::write(&pack_dir, &target.pack_display(), target.kind, &opts).map_err(map_write_error)?;
+    let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+    mw::write(&pack_dir, &target.pack_display(), target.kind, &opts, &mut notice).map_err(map_write_error)?;
     Ok(0)
 }
 
@@ -476,7 +479,8 @@ fn repack(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         progress,
         ..Default::default()
     };
-    mw::write(&pack_dir, &target.pack_display(), target.kind, &opts).map_err(map_write_error)?;
+    let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+    mw::write(&pack_dir, &target.pack_display(), target.kind, &opts, &mut notice).map_err(map_write_error)?;
     Ok(0)
 }
 
