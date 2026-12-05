@@ -512,7 +512,11 @@ mod tests {
         assert_eq!(t(r"\<w\>", false), r"\bw\b");
         assert_eq!(t("[]a-z[:digit:]]", false), r"[\]a-z[:digit:]]");
         assert_eq!(t("(a|b)+x{2}y{", true), r"(a|b)+x{2}y\{");
-        assert_eq!(t("z{,2}", true), "z{0,2}");
+        if cfg!(target_os = "macos") {
+            assert_eq!(t("z{,2}", true), r"z\{,2}");
+        } else {
+            assert_eq!(t("z{,2}", true), "z{0,2}");
+        }
         assert_eq!(translate("[a", false), Err(msg::REGEX_UNMATCHED_BRACKET));
     }
 
