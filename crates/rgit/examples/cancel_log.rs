@@ -41,9 +41,8 @@ fn main() -> ExitCode {
     match repo.references("refs/") {
         Ok(refs) => {
             for name in refs
-                .iter()
                 .filter(|r| r.name.starts_with(b"refs/heads/") || r.name.starts_with(b"refs/tags/"))
-                .map(|r| &r.name)
+                .map(|r| r.name)
             {
                 options = options.rev(name);
             }

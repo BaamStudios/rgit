@@ -248,7 +248,6 @@ fn reftable_repositories_are_read() {
     let names: Vec<String> = repo
         .references("refs/")
         .expect("references")
-        .into_iter()
         .map(|r| r.name.to_string())
         .collect();
     assert_eq!(

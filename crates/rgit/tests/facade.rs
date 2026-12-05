@@ -169,7 +169,6 @@ fn references_are_listed_with_byte_string_names() {
     let listed: Vec<String> = repo
         .references("refs/")
         .unwrap()
-        .iter()
         .map(|r| format!("{} {}", r.id.unwrap(), r.name))
         .collect();
     let expected = text(fx.git_stdout(["for-each-ref", "--format=%(objectname) %(refname)"]));

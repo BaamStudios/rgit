@@ -188,7 +188,11 @@ impl Repository {
 
     /// The references whose full name starts with `prefix`
     /// (`refs/heads/`, `refs/tags/v1.`; `refs/` for all of them), sorted
-    /// by name.
+    /// by name, as an iterator ([`References`]).
+    ///
+    /// The names are listed when this is called; each [`Reference`] is
+    /// made only when the iterator reaches it, so stopping early or
+    /// filtering costs nothing for the rest. `collect()` gives a `Vec`.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -196,35 +200,66 @@ impl Repository {
     /// for branch in repo.references("refs/heads/")? {
     ///     println!("{} {:?}", branch.shorthand(), branch.id);
     /// }
+    /// let tags: Vec<rgit::Reference> = repo.references("refs/tags/")?.collect();
+    /// # let _ = tags;
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
     /// As [`Repository::find_reference`].
-    pub fn references(&self, prefix: impl AsRef<[u8]>) -> Result<Vec<Reference>> {
-        let prefix = backend_name(prefix.as_ref())?;
-        let items = self
+    pub fn references(&self, prefix: impl AsRef<[u8]>) -> Result<References> {
+        Ok(References {
+            items: self.reference_items(prefix.as_ref())?,
+        })
+    }
+
+    /// The backend's items below `prefix`, sorted by name.
+    pub(crate) fn reference_items(&self, prefix: &[u8]) -> Result<std::vec::IntoIter<IterItem>> {
+        let prefix = backend_name(prefix)?;
+        Ok(self
             .refs
             .iter(&IterOptions::prefix(prefix))
-            .map_err(refs_error)?;
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            let IterItem::Ref(r) = item else {
-                // A reference file the backend could not read; git warns
-                // and goes on.
-                continue;
-            };
-            let target = match r.target {
-                rgit_refs::Target::Object(id) => Target::Object(id),
-                rgit_refs::Target::Symbolic(to) => Target::Symbolic(api_name(&to)),
-            };
-            out.push(Reference {
-                name: api_name(&r.name),
-                target,
-                id: r.oid,
-            });
-        }
-        Ok(out)
+            .map_err(refs_error)?
+            .into_iter())
     }
 }
+
+/// The references below a prefix, sorted by name: the iterator of
+/// [`Repository::references`].
+#[derive(Debug)]
+pub struct References {
+    items: std::vec::IntoIter<IterItem>,
+}
+
+/// A reference of the backend as this API gives it out.
+pub(crate) fn api_reference(r: rgit_refs::Reference) -> Reference {
+    let target = match r.target {
+        rgit_refs::Target::Object(id) => Target::Object(id),
+        rgit_refs::Target::Symbolic(to) => Target::Symbolic(api_name(&to)),
+    };
+    Reference {
+        name: api_name(&r.name),
+        target,
+        id: r.oid,
+    }
+}
+
+impl Iterator for References {
+    type Item = Reference;
+
+    fn next(&mut self) -> Option<Reference> {
+        // A reference file the backend could not read is skipped; git
+        // warns and goes on.
+        self.items.find_map(|item| match item {
+            IterItem::Ref(r) => Some(api_reference(r)),
+            _ => None,
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, self.items.size_hint().1)
+    }
+}
+
+impl std::iter::FusedIterator for References {}

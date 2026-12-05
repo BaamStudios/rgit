@@ -171,7 +171,7 @@ pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
 pub use object::{
     Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,
 };
-pub use refs::{Head, Reference, Target};
+pub use refs::{Head, Reference, References, Target};
 pub use repository::{OpenOptions, Repository};
 pub use status::{
     AheadBehind, BranchStatus, Change, Conflict, IgnoreSubmodules, InProgress, RebaseInProgress,
