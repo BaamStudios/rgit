@@ -290,8 +290,8 @@ pub fn plan(
             }
             eprintln!("fatal: {}", msg::upstream_does_not_exist(start));
             // `--no-advice` reaches this advisor through
-            // `rgit_messages::advice::disable_all`.
-            rgit_messages::Advisor::new(repo.config, &rgit_config::SystemEnv::default(), false)
+            // `crate::global::advisor`.
+            crate::global::advisor(repo.config)
                 .and_then(|a| {
                     a.advise(
                         rgit_messages::Advice::SetUpstreamFailure,
@@ -573,13 +573,12 @@ pub fn guess_remote_branch(repo: &Repo<'_>, name: &str) -> Result<Guess, Die> {
 /// [`Guess::Ambiguous`] and return the fatal error. `command` is `switch`
 /// or `checkout`, used in the hint.
 pub fn ambiguous_guess(config: &ConfigSet, name: &str, remotes: &[String], command: &str) -> Die {
-    let advised = rgit_messages::Advisor::new(config, &rgit_config::SystemEnv::default(), false)
-        .and_then(|a| {
-            a.advise_without_footer(
-                rgit_messages::Advice::CheckoutAmbiguousRemoteBranchName,
-                &msg::hint_ambiguous_remote_branch(name, remotes, command),
-            )
-        });
+    let advised = crate::global::advisor(config).and_then(|a| {
+        a.advise_without_footer(
+            rgit_messages::Advice::CheckoutAmbiguousRemoteBranchName,
+            &msg::hint_ambiguous_remote_branch(name, remotes, command),
+        )
+    });
     if let Err(e) = advised {
         return Die::Fatal(e);
     }

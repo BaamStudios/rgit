@@ -4,6 +4,7 @@
 //! no abbreviation, and most take their value as the next word.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::context::Context;
 use crate::messages as msg;
@@ -18,6 +19,18 @@ pub enum Action {
     NoCommand,
     /// Done (e.g. `--exec-path` printed it).
     Exit(i32),
+}
+
+/// `--no-advice`, for advisors built where the [`Context`] is not at hand.
+/// The command line owns the process, so this switch lives here and not in
+/// `rgit_messages`.
+static NO_ADVICE: AtomicBool = AtomicBool::new(false);
+
+/// The advice settings of `config` and the process environment, off when
+/// `--no-advice` was given (see [`NO_ADVICE`]).
+pub fn advisor(config: &rgit_config::ConfigSet) -> Result<rgit_messages::Advisor, String> {
+    let off = NO_ADVICE.load(Ordering::Relaxed);
+    rgit_messages::Advisor::new(config, &rgit_config::SystemEnv::default(), off)
 }
 
 fn usage_error(text: &str) -> Die {
@@ -110,7 +123,7 @@ pub fn parse(ctx: &mut Context, args: &[String]) -> Result<Action, Die> {
             "--no-optional-locks" => ctx.no_optional_locks = true,
             "--no-advice" => {
                 ctx.no_advice = true;
-                rgit_messages::advice::disable_all();
+                NO_ADVICE.store(true, Ordering::Relaxed);
             }
             "--literal-pathspecs" => ctx.literal_pathspecs = true,
             "--glob-pathspecs" => ctx.glob_pathspecs = true,

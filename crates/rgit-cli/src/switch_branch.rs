@@ -1033,8 +1033,7 @@ pub fn check_new_branch_name(repo: &Repo, name: &str) -> Result<(), Die> {
 
 /// The advice settings of `repo` (`--no-advice` is known process-wide).
 fn advisor(repo: &Repo) -> Result<rgit_messages::Advisor, Die> {
-    rgit_messages::Advisor::new(&repo.config, &rgit_config::SystemEnv::default(), false)
-        .map_err(Die::Fatal)
+    crate::global::advisor(&repo.config).map_err(Die::Fatal)
 }
 
 /// `--orphan <name>`: `HEAD` becomes the unborn branch `name`; with

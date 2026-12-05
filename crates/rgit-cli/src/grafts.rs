@@ -82,8 +82,7 @@ pub fn read(path: &Path, hash: HashKind, advice: Option<&Advisor>) -> Option<Gra
 
 /// The advisor for the deprecation hint.
 pub fn advisor(config: &ConfigSet) -> Advisor {
-    Advisor::new(config, &rgit_config::SystemEnv::default(), false)
-        .unwrap_or_else(|_| Advisor::silent())
+    crate::global::advisor(config).unwrap_or_else(|_| Advisor::silent())
 }
 
 /// Do not print the deprecation hint in this process.

@@ -196,8 +196,7 @@ pub fn install(repo: &Repo) {
         hash,
         rgit_odb::LooseOptions::default(),
     ));
-    let advisor =
-        rgit_messages::Advisor::new(&repo.config, &rgit_config::SystemEnv::default(), false).ok();
+    let advisor = crate::global::advisor(&repo.config).ok();
     let settings = Settings {
         index,
         work_tree: repo
