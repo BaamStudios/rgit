@@ -1072,12 +1072,8 @@ impl<'a> Output<'a> {
 
     /// The contents of a side for diffcore (unreadable contents are empty;
     /// the output reports the error later).
-    fn core_contents(&self, side: &diffcore::Side<(usize, Option<std::path::PathBuf>)>) -> Vec<u8> {
-        let s = Side {
-            mode: side.mode,
-            oid: side.oid,
-            file: side.extra.1.clone(),
-        };
+    fn core_contents(&self, side: &rgit_porcelain::diff::core::CoreSide) -> Vec<u8> {
+        let s = rgit_porcelain::diff::core::side_of(side);
         self.load(&s, &side.path)
             .map(|l| l.data)
             .unwrap_or_default()
@@ -1169,53 +1165,9 @@ impl<'a> Output<'a> {
         if !self.core.active() && pick.is_none() && !self.filter.is_active() {
             return Ok(pairs);
         }
-        type Extra = (usize, Option<std::path::PathBuf>);
-        let side = |i: usize, path: &[u8], s: &Option<Side>| {
-            s.as_ref().map(|s| diffcore::Side {
-                path: path.to_vec(),
-                mode: s.mode,
-                oid: s.oid,
-                extra: (i, s.file.clone()),
-            })
-        };
-        let mut unmerged: Vec<(usize, Pair)> = Vec::new();
-        let mut input: Vec<diffcore::FilePair<Extra>> = Vec::new();
-        // The command's pairs, to keep their names (`--no-index` shows
-        // `/dev/null` for a missing side).
-        let mut originals: Vec<Option<Pair>> = Vec::with_capacity(pairs.len());
-        // With copy detection the old side of an unmerged path is a copy
-        // source like a modified file's; the pair itself is not shown.
-        let unmerged_sources = self.core.detect == Detect::Copies;
-        let mut source_only = std::collections::HashSet::new();
-        for (i, p) in pairs.into_iter().enumerate() {
-            if p.unmerged {
-                if unmerged_sources && let Some(old) = &p.old {
-                    let one = side(i, &p.old_path, &p.old);
-                    let two = diffcore::Side {
-                        path: p.path.clone(),
-                        mode: old.mode,
-                        oid: ObjectId::null(self.hash),
-                        extra: (i, None),
-                    };
-                    input.push(diffcore::FilePair::new(one, Some(two)));
-                    source_only.insert(i);
-                }
-                unmerged.push((i, p));
-                originals.push(None);
-                continue;
-            }
-            let one = side(i, &p.old_path, &p.old);
-            let mut two = side(i, &p.path, &p.new);
-            if p.dirty_submodule != 0 {
-                // A dirty submodule keeps the recorded commit; diffcore
-                // must not drop it as unmodified.
-                if let Some(t) = two.as_mut() {
-                    t.oid = ObjectId::null(self.hash);
-                }
-            }
-            input.push(diffcore::FilePair::new(one, two));
-            originals.push(Some(p));
-        }
+        type Extra = rgit_porcelain::diff::core::Extra;
+        let (input, restore) =
+            rgit_porcelain::diff::core::split(pairs, self.core.detect == Detect::Copies, self.hash);
         let contents = |s: &diffcore::Side<Extra>| self.core_contents(s);
         let (mut result, report) = diffcore::run(input, &self.core, &contents);
         if let Some(n) = report.rename_limit_needed {
@@ -1275,64 +1227,8 @@ impl<'a> Output<'a> {
             pickaxe_hit = !result.is_empty();
         }
         // Back to the command's pairs, in order (unmerged paths where they
-        // were).
-        let mut out: Vec<(usize, Pair)> = Vec::with_capacity(result.len() + unmerged.len());
-        for fp in result {
-            let anchor = fp.two.as_ref().or(fp.one.as_ref()).map_or(0, |s| s.extra.0);
-            let back = |s: &Option<diffcore::Side<Extra>>| {
-                s.as_ref().map(|s| Side {
-                    mode: s.mode,
-                    oid: s.oid,
-                    file: s.extra.1.clone(),
-                })
-            };
-            let path = fp
-                .two
-                .as_ref()
-                .or(fp.one.as_ref())
-                .map(|s| s.path.clone())
-                .unwrap_or_default();
-            let old_path = fp
-                .one
-                .as_ref()
-                .map_or_else(|| path.clone(), |s| s.path.clone());
-            let renamed = match fp.status {
-                diffcore::Status::Renamed => Some(b'R'),
-                diffcore::Status::Copied => Some(b'C'),
-                _ => None,
-            };
-            if renamed.is_none() && source_only.contains(&anchor) {
-                continue;
-            }
-            if renamed.is_none() {
-                if let Some(mut p) = originals.get_mut(anchor).and_then(Option::take) {
-                    p.score = fp.score;
-                    out.push((anchor, p));
-                    continue;
-                }
-            }
-            out.push((
-                anchor,
-                Pair {
-                    old_path,
-                    path,
-                    old: back(&fp.one),
-                    new: back(&fp.two),
-                    unmerged: false,
-                    renamed,
-                    score: fp.score,
-                    dirty_submodule: 0,
-                },
-            ));
-        }
-        // Unmerged paths never match a pickaxe.
-        if pick.is_none() || (self.pickaxe_all && pickaxe_hit) {
-            for (i, p) in unmerged {
-                let pos = out.partition_point(|(a, _)| *a < i);
-                out.insert(pos, (i, p));
-            }
-        }
-        let pairs = out.into_iter().map(|(_, p)| p).collect();
+        // were; they never match a pickaxe).
+        let pairs = restore.restore(result, pick.is_none() || (self.pickaxe_all && pickaxe_hit));
         Ok(self
             .filter
             .apply_by(pairs, |p: &Pair| (p.status(), p.is_rewrite())))

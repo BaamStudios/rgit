@@ -9,13 +9,12 @@ use std::path::{Path, PathBuf};
 
 use rgit_hash::ObjectId;
 use rgit_index::{Entry, Index};
-use rgit_object::{EntryMode, Object, TreeEntry, TreeEntryRef, TreeIter, entry_cmp};
+use rgit_object::{EntryMode, TreeEntry, TreeEntryRef, TreeIter, entry_cmp};
 use rgit_pathspec::{DirInterest, Pathspec};
 use rgit_worktree::stat::{Checker, Status, mode_from_metadata};
 
-use crate::Die;
-use crate::messages::diff as msg;
-use crate::repository::Repo;
+use super::messages as msg;
+use super::{DiffError as Die, SubmoduleCheck, TreeSource};
 
 /// One side of a file pair.
 #[derive(Debug, Clone)]
@@ -147,17 +146,20 @@ pub fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
     }
 }
 
-fn read_tree(repo: &Repo, id: &ObjectId) -> Result<Vec<TreeEntry>, Die> {
-    match repo.read_object(id) {
-        Some(Object::Tree(t)) => Ok(t.entries),
+fn read_tree<R: TreeSource + ?Sized>(repo: &R, id: &ObjectId) -> Result<Vec<TreeEntry>, Die> {
+    match repo.tree_entries(id) {
+        Some(entries) => Ok(entries),
         None if rgit_hash::hash_object(id.kind(), "tree", b"").ok() == Some(*id) => Ok(Vec::new()),
-        _ => Err(Die::Fatal(msg::could_not_read(&id.to_hex()))),
+        None => Err(Die::Fatal(msg::could_not_read(&id.to_hex()))),
     }
 }
 
 /// The content of tree `id` (for [`TreeEntryRef`]s borrowing from it).
-fn read_tree_data(repo: &Repo, id: &ObjectId) -> Result<std::rc::Rc<[u8]>, Die> {
-    match repo.read_tree_data(id) {
+fn read_tree_data<R: TreeSource + ?Sized>(
+    repo: &R,
+    id: &ObjectId,
+) -> Result<std::rc::Rc<[u8]>, Die> {
+    match repo.tree_data(id) {
         Some(data) => Ok(data),
         None if rgit_hash::hash_object(id.kind(), "tree", b"").ok() == Some(*id) => {
             Ok(Vec::new().into())
@@ -294,8 +296,8 @@ fn leads_to(ps: &Pathspec, dir: &[u8]) -> bool {
 }
 
 /// Tree against tree (`diff-tree`, `diff <commit> <commit>`).
-pub struct TreeDiff<'a> {
-    pub repo: &'a Repo,
+pub struct TreeDiff<'a, R: TreeSource + ?Sized> {
+    pub repo: &'a R,
     pub pathspec: &'a Pathspec,
     pub recursive: bool,
     pub show_trees: bool,
@@ -305,7 +307,7 @@ pub struct TreeDiff<'a> {
     pub pairs: Vec<Pair>,
 }
 
-impl TreeDiff<'_> {
+impl<R: TreeSource + ?Sized> TreeDiff<'_, R> {
     /// The depth of the directory `path` for `--max-depth`: below the
     /// closest pathspec item that contains it (top-level entries count 0
     /// without pathspecs); `None` for a directory leading to an item.
@@ -404,9 +406,7 @@ impl TreeDiff<'_> {
         // compared.
         let depth = base.iter().filter(|&&c| c == b'/').count();
         if i64::try_from(depth).unwrap_or(i64::MAX) > self.repo.max_tree_depth()? {
-            return Err(Die::Fatal(
-                crate::messages::objects::TREE_DEPTH_EXCEEDED.to_string(),
-            ));
+            return Err(Die::Fatal(msg::TREE_DEPTH_EXCEEDED.to_string()));
         }
         // The entries borrow from the tree contents; only changed ones
         // are copied.
@@ -461,8 +461,8 @@ impl TreeDiff<'_> {
 
 /// Every file of a tree (recursively), in path order, limited to the
 /// pathspec: `(path, mode, id)`.
-pub fn tree_files(
-    repo: &Repo,
+pub fn tree_files<R: TreeSource + ?Sized>(
+    repo: &R,
     tree: &ObjectId,
     pathspec: &Pathspec,
 ) -> Result<Vec<(Vec<u8>, u32, ObjectId)>, Die> {
@@ -471,14 +471,14 @@ pub fn tree_files(
 
 /// [`tree_files`] leaving out the directories (paths with trailing `/`)
 /// for which `skip` is true.
-fn tree_files_skipping(
-    repo: &Repo,
+fn tree_files_skipping<R: TreeSource + ?Sized>(
+    repo: &R,
     tree: &ObjectId,
     pathspec: &Pathspec,
     skip: &dyn Fn(&[u8]) -> bool,
 ) -> Result<Vec<(Vec<u8>, u32, ObjectId)>, Die> {
-    fn walk(
-        repo: &Repo,
+    fn walk<R: TreeSource + ?Sized>(
+        repo: &R,
         tree: &ObjectId,
         base: &[u8],
         ps: &Pathspec,
@@ -548,9 +548,9 @@ pub struct WorkTree<'a> {
     pub root: &'a Path,
     pub checker: &'a Checker,
     pub hash: rgit_hash::HashKind,
-    /// The `ignore` settings of submodules (none: count everything but
-    /// untracked content).
-    pub submodules: Option<&'a crate::submodules::IgnoreRules>,
+    /// How the work trees of submodules are checked (their `ignore`
+    /// settings and what counts as modified).
+    pub submodules: &'a dyn SubmoduleCheck,
     /// Dirty submodules found so far (path, `DIRTY_*` flags).
     pub dirty: std::cell::RefCell<Vec<(Vec<u8>, u8)>>,
 }
@@ -583,10 +583,7 @@ impl WorkTree<'_> {
                 return Ok(Some(Some(self.file_side(e.path(), &meta, None))));
             }
             let dir = os_path(self.root, e.path());
-            let ignore = self
-                .submodules
-                .map_or(rgit_submodule::Ignore::Untracked, |r| r.for_path(e.path()));
-            let st = crate::submodules::worktree_state(&dir, &e.id, self.hash, ignore, true);
+            let st = self.submodules.state(e.path(), &dir, &e.id)?;
             if !st.changed() {
                 return Ok(None);
             }
@@ -610,7 +607,7 @@ impl WorkTree<'_> {
         if meta.is_dir() && !e.mode.is_symlink() {
             // A file replaced by a repository: a submodule now.
             let dir = os_path(self.root, e.path());
-            if crate::repository::submodule_head(&dir, self.hash).is_some() {
+            if crate::submodule::submodule_head(&dir, self.hash).is_some() {
                 return Ok(Some(Some(Side {
                     mode: GITLINK_MODE,
                     oid: ObjectId::null(self.hash),
@@ -785,8 +782,8 @@ pub fn unmerged(index: &Index, ps: &Pathspec, wt: &WorkTree<'_>) -> Result<Vec<U
 
 /// Tree against index (`diff-index --cached`, `diff --cached`), or
 /// against the work tree when `wt` is given (`diff-index`, `diff <commit>`).
-pub fn index(
-    repo: &Repo,
+pub fn index<R: TreeSource + ?Sized>(
+    repo: &R,
     tree: &ObjectId,
     index: &Index,
     ps: &Pathspec,
@@ -809,10 +806,7 @@ pub fn index(
     // A tree with duplicate entries cannot match the index (observed:
     // t4058 "git diff HEAD does not segfault").
     if wt.is_some() && files.windows(2).any(|w| w[0].0 == w[1].0) {
-        return Err(Die::Error(
-            crate::messages::diff::CORRUPTED_CACHE_TREE.into(),
-            128,
-        ));
+        return Err(Die::Error(msg::CORRUPTED_CACHE_TREE.into(), 128));
     }
     let mut paths = index_paths(index, ps);
     paths.retain(|p| p.stage0.is_none_or(|e| !e.mode.is_dir()));

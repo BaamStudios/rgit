@@ -85,7 +85,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             root: &root,
             checker: &checker,
             hash: repo.hash,
-            submodules: submodules.as_ref(),
+            submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
             dirty: Default::default(),
         };
         let mut pairs = collect::index(&repo, &tree, &index, &pathspec, Some(&wt), false)?;

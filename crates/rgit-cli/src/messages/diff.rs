@@ -76,10 +76,6 @@ pub fn could_not_access(path: &str) -> String {
     format!("Could not access '{path}'")
 }
 
-pub fn could_not_read(id: &str) -> String {
-    format!("unable to read tree ({id})")
-}
-
 pub fn unable_to_read_blob(hex: &str) -> String {
     format!("unable to read {hex}")
 }
@@ -91,25 +87,7 @@ pub fn read_failed(path: &str) -> String {
 pub const UNMERGED_PATH: &str = "* Unmerged path ";
 
 /// The last line of `--stat` and `--shortstat`.
-pub fn stat_summary(files: usize, insertions: usize, deletions: usize) -> String {
-    let mut s = format!(" {files} file{} changed", if files == 1 { "" } else { "s" });
-    if files == 0 {
-        return s;
-    }
-    if insertions > 0 || deletions == 0 {
-        s.push_str(&format!(
-            ", {insertions} insertion{}(+)",
-            if insertions == 1 { "" } else { "s" }
-        ));
-    }
-    if deletions > 0 || insertions == 0 {
-        s.push_str(&format!(
-            ", {deletions} deletion{}(-)",
-            if deletions == 1 { "" } else { "s" }
-        ));
-    }
-    s
-}
+pub use rgit_porcelain::diff::messages::stat_summary;
 
 pub fn binary_stat(old: usize, new: usize) -> String {
     format!("Bin {old} -> {new} bytes")
@@ -188,8 +166,6 @@ pub fn unable_to_resolve(name: &str) -> String {
 pub fn invalid_regex(_pattern: &str, reason: &str) -> String {
     format!("invalid regex: {reason}")
 }
-
-pub const CORRUPTED_CACHE_TREE: &str = "corrupted cache-tree has entries not present in index";
 
 pub fn pickaxe_needs_argument(option: &str) -> String {
     format!("error: {option} requires a non-empty argument\n")
