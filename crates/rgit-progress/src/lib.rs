@@ -17,7 +17,12 @@
 //!   for operations that take that long.
 //! * trace2: each meter is a `progress` region labelled with its title; the
 //!   total and the byte count are logged as `total_objects`/`total_bytes`.
+//!
+//! The meter writes to standard error and is for the command line. The
+//! callbacks a library passes to its long operations instead (progress,
+//! messages, cancellation) are in [`callback`].
 
+pub mod callback;
 pub mod messages;
 
 use std::io::Write;
