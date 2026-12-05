@@ -1,0 +1,288 @@
+# Allowlist of scripts/check-lib-purity.py (issue #734, docs/library/purity.md).
+#
+# Findings in the library crates that are known and tolerated until the issue
+# named in the comment removes them. One line per occurrence:
+#
+#     <path>:<pattern>  #<issue> <reason>
+#
+# The check fails on findings that are not listed and prints a notice for
+# entries that no longer match. `scripts/check-lib-purity.py --update`
+# rewrites this file from the current findings and keeps the reasons of the
+# entries that still match.
+
+crates/rgit-bundle/src/list.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-bundle/src/list.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-bundle/src/list.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-bundle/src/list.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-config/src/env.rs:std::env::var_os  #734 SystemEnv: the process Environment that OpenOptions::new() hands in (ADR 0005 section 5)
+crates/rgit-config/src/env.rs:std::env::current_exe  #734 SystemEnv: runtime prefix of a relocatable installation (Windows)
+crates/rgit-config/src/include.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-convert/src/encoding.rs:static MAP  #734 immutable lazy table (JIS X 0212), no settings
+crates/rgit-convert/src/filter.rs:static BASE_ENV  #724 mutable process-wide state
+crates/rgit-convert/src/filter.rs:static PROCESSES  #724 mutable process-wide state
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-convert/src/filter.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-date/src/context.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-date/src/context.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-diff/src/binary/delta.rs:static TABLES  #734 immutable lazy hash tables, no settings
+crates/rgit-diff/src/lines.rs:thread_local! SLOTS  #734 per-thread buffer reuse for speed, no settings
+crates/rgit-fetch/src/bundle.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle_uri.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle_uri.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle_uri.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle_uri.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle_uri.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle_uri.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle_uri.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle_uri.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/bundle_uri.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/dumb.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/dumb.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/dumb.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/dumb.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/dumb.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/dumb.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/dumb.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/dumb.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/dumb.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/fetch.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/promisor.rs:static ACCEPTED  #724 mutable process-wide state
+crates/rgit-fetch/src/promisor.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/promisor.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/promisor.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/promisor.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/promisor.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/promisor.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 uses the current directory
+crates/rgit-fetch/src/repo.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 uses the current directory
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-fetch/src/session.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-fetch/src/session.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-fetch/src/session.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/shallow.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-fetch/src/update.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/update.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/update.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/update.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/update.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fetch/src/update.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-fs/src/cwd.rs:static STARTUP  #724 mutable process-wide state
+crates/rgit-fs/src/cwd.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-fs/src/cwd.rs:std::env::current_dir  #724 uses the current directory
+crates/rgit-fs/src/fsync.rs:static HARDWARE_FLUSHES  #724 mutable process-wide state
+crates/rgit-fs/src/fsync.rs:static WRITEOUTS  #724 mutable process-wide state
+crates/rgit-fs/src/fsync.rs:static DISABLED  #724 mutable process-wide state
+crates/rgit-fs/src/fsync.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-fs/src/fsync.rs:static BATCH_DIR  #724 mutable process-wide state
+crates/rgit-fs/src/hidden.rs:static MODE  #724 mutable process-wide state
+crates/rgit-fs/src/path.rs:std::env::current_dir  #724 uses the current directory
+crates/rgit-fs/src/redirect.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-fs/src/redirect.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-fs/src/redirect.rs:std::process::exit  #724 ends the process
+crates/rgit-fs/src/registry.rs:static INNER  #724 mutable process-wide state
+crates/rgit-fs/src/registry.rs:static CURRENT  #724 mutable process-wide state
+crates/rgit-fs/src/registry.rs:static FILE_CHUNKS  #724 mutable process-wide state
+crates/rgit-fs/src/registry.rs:static FILE_PID  #724 mutable process-wide state
+crates/rgit-fs/src/registry.rs:static READERS  #724 mutable process-wide state
+crates/rgit-fs/src/registry.rs:static PREVIOUS  #724 mutable process-wide state
+crates/rgit-fs/src/registry.rs:libc::sigaction  #724 installs a signal handler or exit hook
+crates/rgit-fs/src/registry.rs:libc::sigaction  #724 installs a signal handler or exit hook
+crates/rgit-fs/src/registry.rs:libc::sigaction  #724 installs a signal handler or exit hook
+crates/rgit-fs/src/registry.rs:libc::atexit  #724 installs a signal handler or exit hook
+crates/rgit-fs/src/spawn.rs:static UNSET_ENV_VARS  #724 mutable process-wide state
+crates/rgit-fs/src/spawn.rs:std::env::current_exe  #724 reads or changes the process environment
+crates/rgit-fs/src/spawn.rs:static SH  #724 mutable process-wide state
+crates/rgit-fs/src/spawn.rs:std::env::current_exe  #724 reads or changes the process environment
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-hook/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-hook/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-hook/src/lib.rs:std::io::stdout  #724 prints to the standard streams
+crates/rgit-hook/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-hook/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-hook/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-hook/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-hook/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-hook/src/lib.rs:libc::signal  #724 installs a signal handler or exit hook
+crates/rgit-hook/src/lib.rs:libc::signal  #724 installs a signal handler or exit hook
+crates/rgit-http/src/gss.rs:static LIB  #734 lazily loaded GSS-API library handle, no settings
+crates/rgit-http/src/hpack.rs:static TREE  #734 immutable lazy Huffman tree, no settings
+crates/rgit-http/src/netrc.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-http/src/smart.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-http/src/trace.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-http/src/trace.rs:static VERBOSE  #724 mutable process-wide state
+crates/rgit-http/src/trace.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-http/src/transport.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-http/src/transport.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-http/src/transport.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-http/src/transport.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-ident/src/config.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-ident/src/editor.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-ident/src/editor.rs:std::path::absolute  #724 uses the current directory
+crates/rgit-ident/src/editor.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-ident/src/editor.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-ident/src/ident.rs:eprint!  #724 prints to the standard streams
+crates/rgit-ident/src/system.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-index/src/entry.rs:static MAX_PATH_LEN  #724 mutable process-wide state
+crates/rgit-index/src/entry.rs:static PROTECT_NTFS  #724 mutable process-wide state
+crates/rgit-index/src/entry.rs:static PROTECT_HFS  #724 mutable process-wide state
+crates/rgit-index/src/file.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-index/src/file.rs:static WRITE_OBSERVER  #724 mutable process-wide state
+crates/rgit-index/src/sparse.rs:thread_local! TREE_READER  #724 mutable process-wide state
+crates/rgit-index/src/sparse.rs:thread_local! WRITE_TRANSFORM  #724 mutable process-wide state
+crates/rgit-messages/src/advice.rs:static NO_ADVICE  #724 mutable process-wide state
+crates/rgit-messages/src/advice.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-messages/src/advice.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-messages/src/gettext/locale.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-messages/src/gettext/mod.rs:static STATE  #724 mutable process-wide state
+crates/rgit-messages/src/gettext/mod.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-object/src/alloc.rs:static LIMIT  #724 mutable process-wide state
+crates/rgit-object/src/alloc.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-odb/src/alternates.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-odb/src/db.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-odb/src/db.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-odb/src/db.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-odb/src/db.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-odb/src/lazy.rs:static FETCHER  #724 mutable process-wide state
+crates/rgit-odb/src/lazy.rs:static ENABLED  #724 mutable process-wide state
+crates/rgit-odb/src/lazy.rs:static FAILED  #724 mutable process-wide state
+crates/rgit-odb/src/lazy.rs:thread_local! ACTIVE  #724 mutable process-wide state
+crates/rgit-options/src/lib.rs:std::io::stdout  #724 prints to the standard streams
+crates/rgit-options/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-options/src/lib.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-pack/src/data.rs:thread_local! INFLATER  #734 per-thread inflater reuse for speed, no settings
+crates/rgit-pack/src/midx/verify.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pack/src/midx/verify.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pack/src/midx/verify.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pack/src/midx/verify.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pack/src/midx/write.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pack/src/midx/write.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pack/src/midx/write.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pack/src/midx/write.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pack/src/pack.rs:static NEXT_UID  #734 unique id counter for open packs, no settings
+crates/rgit-pack/src/store.rs:std::io::stdout  #724 prints to the standard streams
+crates/rgit-pack/src/store.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pack/src/store.rs:std::process::exit  #724 ends the process
+crates/rgit-pack/src/write/pack.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pathspec/src/global.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-progress/src/lib.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-progress/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-progress/src/lib.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-progress/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-progress/src/lib.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-protocol/src/pktline.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-protocol/src/pktline.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-protocol/src/session_id.rs:static ADVERTISE  #724 mutable process-wide state
+crates/rgit-protocol/src/sideband.rs:static REMOTE_COLORS  #724 mutable process-wide state
+crates/rgit-protocol/src/sideband.rs:static ALLOWED  #724 mutable process-wide state
+crates/rgit-protocol/src/sideband.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-protocol/src/sideband.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-protocol/src/sideband.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-protocol/src/trace.rs:static ON  #724 mutable process-wide state
+crates/rgit-protocol/src/trace.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-refs/src/files/mod.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-refs/src/files/pack.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-refs/src/location.rs:static DIRS  #724 mutable process-wide state
+crates/rgit-refs/src/reftable/backend.rs:thread_local! CAPTURE  #724 mutable process-wide state
+crates/rgit-refs/src/reftable/stack.rs:static OPTIONS  #724 mutable process-wide state
+crates/rgit-refs/src/reftable/stack.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-refs/src/reftable/stack.rs:static STACKS  #724 mutable process-wide state
+crates/rgit-remote/src/remote.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-repo/src/init/mod.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-server/src/receive_pack/mod.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-server/src/upload_pack/bundle_uri.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-server/src/upload_pack/mod.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-server/src/upload_pack/mod.rs:std::env::current_dir  #724 uses the current directory
+crates/rgit-server/src/upload_pack/pack.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-server/src/upload_pack/pack.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-trace/src/key.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-trace/src/key.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-trace/src/key.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-trace/src/trace2/dest.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-trace/src/trace2/dest.rs:eprint!  #724 prints to the standard streams
+crates/rgit-trace/src/trace2/dest.rs:eprint!  #724 prints to the standard streams
+crates/rgit-trace/src/trace2/dest.rs:eprint!  #724 prints to the standard streams
+crates/rgit-trace/src/trace2/dest.rs:eprint!  #724 prints to the standard streams
+crates/rgit-trace/src/trace2/mod.rs:static ENABLED  #724 mutable process-wide state
+crates/rgit-trace/src/trace2/mod.rs:static STATE  #724 mutable process-wide state
+crates/rgit-trace/src/trace2/mod.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-trace/src/trace2/mod.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-trace/src/trace2/mod.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-trace/src/trace2/mod.rs:static SID  #724 mutable process-wide state
+crates/rgit-trace/src/trace2/mod.rs:std::env::set_var  #724 reads or changes the process environment
+crates/rgit-trace/src/trace2/mod.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-trace/src/trace2/mod.rs:std::env::set_var  #724 reads or changes the process environment
+crates/rgit-trace/src/trace2/mod.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-trace/src/trace2/stats.rs:thread_local! LOCAL  #724 mutable process-wide state
+crates/rgit-transport/src/child.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-transport/src/child.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-transport/src/command.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-transport/src/command.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-transport/src/credential/mod.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-transport/src/credential/mod.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-transport/src/credential/mod.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-transport/src/credential/prompt.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-transport/src/credential/prompt.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-transport/src/daemon.rs:std::env::var  #724 reads or changes the process environment
+crates/rgit-transport/src/daemon.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-transport/src/helper.rs:std::env::current_dir  #724 uses the current directory
+crates/rgit-transport/src/helper.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/helper.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-transport/src/sigpipe.rs:static STATE  #724 mutable process-wide state
+crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #724 installs a signal handler or exit hook
+crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #724 installs a signal handler or exit hook
+crates/rgit-transport/src/ssh.rs:std::io::stderr  #724 prints to the standard streams
+crates/rgit-unpack/src/checkout.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-unpack/src/checkout.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-version/src/lib.rs:static AGENT  #724 mutable process-wide state
+crates/rgit-version/src/lib.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit-worktree/src/precompose.rs:static ENABLED  #724 mutable process-wide state
+crates/rgit-worktree/src/precompose.rs:static SUPPORTED  #724 mutable process-wide state
+crates/rgit-worktree/src/precompose.rs:std::env::var_os  #724 reads or changes the process environment
+crates/rgit/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)
