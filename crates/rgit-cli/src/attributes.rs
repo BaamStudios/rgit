@@ -10,7 +10,6 @@
 //! ignored). A name that resolves to something other than a tree-ish
 //! stands for the empty tree.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rgit_attr::{Attributes, Options, Order, Source};
@@ -23,9 +22,6 @@ use crate::messages::check_attr as msg;
 use crate::repository::Repo;
 use crate::{Context, Die};
 
-/// The compiled-in system attributes file.
-const SYSTEM_ATTRIBUTES: &str = "/etc/gitattributes";
-
 /// The files outside the work tree and `core.ignoreCase`.
 pub fn options(repo: &crate::repo_objects::Repo) -> Options {
     config_options(&repo.config, Some(&repo.setup.common_dir))
@@ -34,47 +30,13 @@ pub fn options(repo: &crate::repo_objects::Repo) -> Options {
 /// The files outside the work tree by `config`; `common_dir` adds
 /// `info/attributes`.
 fn config_options(config: &rgit_config::ConfigSet, common_dir: Option<&Path>) -> Options {
-    let env = SystemEnv::default();
-    let nosystem = std::env::var_os("GIT_ATTR_NOSYSTEM")
-        .and_then(|v| rgit_config::value::parse_bool(Some(v.as_encoded_bytes())))
-        .unwrap_or(false);
-    let system = (!nosystem).then(|| shown(PathBuf::from(SYSTEM_ATTRIBUTES)));
-    let global = match config.path("core.attributesfile", &env) {
-        Ok(Some(p)) => Some(p),
-        _ => default_global(|k| std::env::var_os(k)),
-    }
-    .map(shown);
-    let info = common_dir.map(|d| shown(rgit_fs::path::join(d, "info/attributes")));
-    Options {
-        system,
-        global,
-        info,
-        ignore_case: config
-            .bool("core.ignorecase")
-            .ok()
-            .flatten()
-            .unwrap_or(false),
-    }
+    rgit_porcelain::worktree_content::attribute_options(config, common_dir, &SystemEnv::default())
 }
 
 /// The attributes outside a repository (`diff --no-index`): only the
 /// system and the global file apply (checked against the `git` binary).
 pub fn outside_repository(config: &rgit_config::ConfigSet) -> Attributes<'static> {
     Attributes::new(&config_options(config, None), Source::None)
-}
-
-fn shown(p: PathBuf) -> (PathBuf, String) {
-    let s = p.display().to_string();
-    (p, s)
-}
-
-/// `$XDG_CONFIG_HOME/git/attributes`, else `$HOME/.config/git/attributes`.
-fn default_global(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    if let Some(x) = env("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(x).join("git").join("attributes"));
-    }
-    let home = env("HOME").filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(home).join(".config/git/attributes"))
 }
 
 /// The tree attributes are read from instead of the work tree, if any:

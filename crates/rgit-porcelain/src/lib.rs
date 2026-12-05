@@ -86,6 +86,7 @@ mod repo;
 pub mod setup;
 pub mod store;
 pub mod submodule;
+pub mod worktree_content;
 
 pub use error::{Diagnostic, Error, ErrorKind, Level, Result};
 pub use options::{HookContext, OpenOptions};

@@ -23,7 +23,7 @@ use std::rc::Rc;
 use rgit_attr::{AttrId, Attributes, Order, Source};
 use rgit_config::ConfigSet;
 use rgit_convert::filter::{self, Direction, Driver, FilterSession, Meta, Outcome};
-use rgit_convert::{AutoCrlf, Config, Conversion, Eol, Notice, Options, SafeCrlf, Stats};
+use rgit_convert::{Config, Conversion, Notice, Options, SafeCrlf, Stats};
 use rgit_hash::ObjectId;
 use rgit_index::{Index, ReadOptions, Stage};
 use rgit_object::ObjectKind;
@@ -40,45 +40,7 @@ use crate::repo_objects::Repo;
 /// Values git rejects (`core.autocrlf` and `core.safecrlf` must be
 /// booleans or `input` / `warn`).
 pub fn config(cfg: &ConfigSet) -> Result<Config, Die> {
-    let mut out = Config::default();
-    let bad = |e: rgit_config::ValueError| Die::Fatal(e.to_string());
-    if let Some(e) = cfg.get("core.autocrlf") {
-        out.autocrlf = if e.value.as_deref().map(|v| v.as_slice()) == Some(b"input".as_slice()) {
-            AutoCrlf::Input
-        } else if e.bool().map_err(bad)? {
-            AutoCrlf::True
-        } else {
-            AutoCrlf::False
-        };
-    }
-    if let Ok(Some(v)) = cfg.string("core.eol") {
-        // Unlike the `eol` attribute, `core.eol` ignores case.
-        match v.to_ascii_lowercase().as_slice() {
-            b"native" => out.eol = Eol::native(),
-            v => {
-                if let Some(e) = Eol::parse(v) {
-                    out.eol = e;
-                }
-            }
-        }
-    }
-    if let Some(e) = cfg.get("core.safecrlf") {
-        out.safecrlf = if e.value.as_deref().map(|v| v.as_slice()) == Some(b"warn".as_slice()) {
-            SafeCrlf::Warn
-        } else if e.bool().map_err(bad)? {
-            SafeCrlf::Fail
-        } else {
-            SafeCrlf::False
-        };
-    }
-    if let Ok(Some(v)) = cfg.string("core.checkroundtripencoding") {
-        out.roundtrip = String::from_utf8_lossy(v.as_ref())
-            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-    }
-    Ok(out)
+    rgit_porcelain::worktree_content::conversion_config(cfg).map_err(|e| Die::Fatal(e.to_string()))
 }
 
 /// What `process` filters are told about the commit being checked out.
@@ -499,16 +461,7 @@ impl Converter {
         if let Some(d) = self.drivers.borrow().get(name) {
             return d.clone();
         }
-        let shown = String::from_utf8_lossy(name).into_owned();
-        let cfg = &self.git_config;
-        let d = filter::driver(
-            &shown,
-            |key| {
-                cfg.get(format!("filter.{shown}.{key}"))
-                    .map(|e| e.value.as_ref().map(|v| v.to_vec()))
-            },
-            cfg.bool(format!("filter.{shown}.required")).ok().flatten(),
-        );
+        let d = rgit_porcelain::worktree_content::filter_driver(&self.git_config, name);
         self.drivers.borrow_mut().insert(name.clone(), d.clone());
         d
     }
@@ -588,17 +541,9 @@ impl Converter {
                 });
                 Ok(None)
             }
-            Outcome::NotRun | Outcome::Failed if driver.required => {
-                let shown = String::from_utf8_lossy(path);
-                Err(match dir {
-                    Direction::Clean => {
-                        rgit_convert::messages::clean_filter_failed(&shown, &driver.name)
-                    }
-                    Direction::Smudge => {
-                        rgit_convert::messages::smudge_filter_failed(&shown, &driver.name)
-                    }
-                })
-            }
+            Outcome::NotRun | Outcome::Failed if driver.required => Err(
+                rgit_porcelain::worktree_content::filter_failed(dir, path, &driver.name),
+            ),
             Outcome::NotRun | Outcome::Failed => Ok(Some(data)),
         }
     }

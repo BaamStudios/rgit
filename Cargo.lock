@@ -1000,15 +1000,19 @@ dependencies = [
 name = "rgit-porcelain"
 version = "0.1.0"
 dependencies = [
+ "rgit-attr",
  "rgit-config",
+ "rgit-convert",
  "rgit-fs",
  "rgit-hash",
+ "rgit-index",
  "rgit-messages",
  "rgit-object",
  "rgit-odb",
  "rgit-pack",
  "rgit-refs",
  "rgit-repo",
+ "rgit-worktree",
 ]
 
 [[package]]
