@@ -355,10 +355,10 @@ fn main() -> rgit::Result<()> {
 Limits of this version: renames are a deletion plus an addition; no
 ahead/behind counts and no state of a merge or rebase in progress; a
 submodule is reported when its checked-out commit differs, not for changes
-inside it (step 4, #726). A file that has to be read and goes through a
-`filter.<name>.clean`/`.process` driver gives `Error::Unsupported` instead
-of a possibly wrong answer (step 3, #725); line endings, `ident` and
-`working-tree-encoding` are handled.
+inside it (step 4, #726). Files that have to be read are compared after
+their conversions: filter drivers (`filter.<name>.clean`/`.process`), line
+endings, `ident` and `working-tree-encoding` (see the
+[work tree content](worktree_content.md) guide).
 
 ## Cancelling from another thread
 

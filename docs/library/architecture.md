@@ -153,11 +153,11 @@ and the work tree are not read at open time.
 5. **Index against the work tree** (`rgit-worktree`). For every stage-0
    entry, `stat::Checker` compares the cached file data with `lstat` of the
    file (with git's racy-timestamp rules). Only files the cached data does
-   not prove unchanged are read; their content goes through the conversion
-   of `crates/rgit/src/convert.rs` (`rgit-attr` for the attributes,
-   `rgit-convert` for line endings, `ident` and encodings) and is hashed. A
-   file that would need a filter driver ends the status with
-   `Error::Unsupported`. Gitlinks (submodules) compare the checked-out
+   not prove unchanged are read; their content goes through the converter
+   of `rgit_porcelain::worktree_content` (`rgit-attr` for the attributes,
+   `rgit-convert` for filter drivers, line endings, `ident` and encodings)
+   and is hashed. A `required` filter driver that fails ends the status
+   with `Error::Conversion`. Gitlinks (submodules) compare the checked-out
    commit of the submodule.
 6. **Untracked files** (unless `UntrackedFiles::No`). A walk of the work
    tree that skips the git directory and tracked paths, with the ignore
@@ -224,7 +224,7 @@ library user:
 | `rgit-config` | `PWD` for `includeIf "gitdir:"` | not used by the facade: it passes the facts explicitly |
 | `rgit-pathspec` | `GIT_*_PATHSPECS` in `GlobalFlags::from_env` | not used by the facade yet |
 | `rgit-worktree` | the `core.precomposeUnicode` switch | not set by the facade |
-| `rgit-convert` | running filter processes and their base environment | not used: the facade runs no filter drivers yet |
+| `rgit-convert` | running filter processes and their base environment | per operation: each `ContentConverter` (and each status) owns its `FilterSession`; filters inherit the process environment plus `GIT_DIR`/`GIT_WORK_TREE` |
 | `rgit-protocol`, `rgit-http`, `rgit-trace` | `GIT_TRACE*`, `GIT_CURL_VERBOSE` | not used by the facade |
 | `rgit-fs` | the lock file registry with an exit hook and signal handlers; fsync counters | the facade writes nothing, so it registers nothing |
 | `rgit-messages` | `NO_ADVICE` | not used by the facade |

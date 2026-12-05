@@ -13,6 +13,7 @@ people who work on it.
 | Page | For |
 |---|---|
 | [Getting started](getting-started.md) | Adding the dependency, opening a repository, the operations of today, cancellation, errors |
+| [Work tree content](worktree_content.md) | Attributes of paths, converting content between work tree and repository, filter drivers |
 | [Architecture](architecture.md) | The crates, the data flow of `open`, `status` and `log`, process-wide state, how the command line uses the same code |
 | [Performance](performance.md) | The rules that keep the library layer as fast as the command line, and how they relate to M8 |
 | [API roadmap](api-roadmap.md) | Every area of the API with its status (done, in progress, planned) and issue |
