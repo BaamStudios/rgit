@@ -1024,6 +1024,7 @@ dependencies = [
  "rgit-hash",
  "rgit-ident",
  "rgit-index",
+ "rgit-merge",
  "rgit-messages",
  "rgit-object",
  "rgit-odb",
@@ -1033,6 +1034,7 @@ dependencies = [
  "rgit-remote",
  "rgit-repo",
  "rgit-revwalk",
+ "rgit-unpack",
  "rgit-worktree",
 ]
 

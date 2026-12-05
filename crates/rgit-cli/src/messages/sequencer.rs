@@ -156,40 +156,9 @@ pub fn could_not_read(path: &str) -> String {
     format!("could not read '{path}'.")
 }
 
-/// The reflog message of a commit made by the sequencer.
-pub fn reflog(action: &str, subject: &str) -> String {
-    format!("{action}: {subject}")
-}
-
-pub const FAST_FORWARD: &str = "fast-forward";
-
-/// The label of a missing parent (a root commit).
-pub const EMPTY_TREE_LABEL: &str = "(empty tree)";
-
-/// The labels of the conflict markers.
-pub fn parent_of(label: &str) -> String {
-    format!("parent of {label}")
-}
-
-/// `-x`.
-pub fn cherry_picked_from(id: &str) -> String {
-    format!("(cherry picked from commit {id})")
-}
-
-pub fn revert_subject(subject: &[u8]) -> Vec<u8> {
-    [b"Revert \"".as_slice(), subject, b"\""].concat()
-}
-
-/// Replaces "Revert " at the start of the subject of a revert of a revert.
-pub const REAPPLY: &str = "Reapply ";
-
-pub fn this_reverts(id: &str) -> String {
-    format!("This reverts commit {id}")
-}
-
-pub fn reversing_changes(parent: &str) -> String {
-    format!(", reversing\nchanges made to {parent}")
-}
+pub use rgit_porcelain::messages::sequencer::{
+    EMPTY_TREE_LABEL, FAST_FORWARD, cherry_picked_from, parent_of, reflog,
+};
 
 /// The first line of a `--reference` revert, after the comment string.
 pub const SAY_WHY: &str = " *** SAY WHY WE ARE REVERTING ON THE TITLE LINE ***";

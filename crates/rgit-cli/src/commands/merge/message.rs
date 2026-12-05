@@ -11,7 +11,7 @@
 
 use rgit_hash::ObjectId;
 use rgit_object::{Commit, Object, ObjectKind};
-use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
+use rgit_porcelain::merge::{Slot, fetch_origin, strip_ancestry};
 use rgit_revwalk::walk::{CommitInfo, CommitSource, Walk, WalkOptions};
 
 use crate::history::pretty;
@@ -19,17 +19,7 @@ use crate::messages::merge as msg;
 use crate::repository::Repo;
 
 /// How the merge message calls a head.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Branch,
-    EarlyPart,
-    Tag,
-    Remote,
-    Commit,
-    /// A head from `FETCH_HEAD`; the name is its description
-    /// ("branch 'x' of <url>").
-    Fetch,
-}
+pub(crate) use rgit_porcelain::merge::HeadKind as Kind;
 
 /// A commit to merge, with the name it was given.
 #[derive(Debug, Clone)]
@@ -82,36 +72,9 @@ pub(super) fn mergetags(heads: &[Head], parents: &[ObjectId]) -> Vec<rgit_object
 
 /// The full ref name `name` stands for, if any.
 pub(super) fn dwim(repo: &Repo, name: &str) -> Option<String> {
-    let pseudo = name.starts_with("refs/")
-        || (!name.is_empty()
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_uppercase() || c == b'_' || c == b'-')
-            && name.ends_with("HEAD"));
-    [
-        pseudo.then(|| name.to_string()),
-        Some(format!("refs/{name}")),
-        Some(format!("refs/tags/{name}")),
-        Some(format!("refs/heads/{name}")),
-        Some(format!("refs/remotes/{name}")),
-        Some(format!("refs/remotes/{name}/HEAD")),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|c| repo.refs.resolve(c).is_some())
+    rgit_porcelain::merge::dwim_candidates(name).find(|c| repo.refs.resolve(c).is_some())
 }
 
-/// `name` without a trailing `~<n>` or `^...^`.
-fn strip_ancestry(name: &str) -> Option<&str> {
-    if let Some(p) = name.rfind('~') {
-        let digits = &name[p + 1..];
-        if p > 0 && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-            return Some(&name[..p]);
-        }
-    }
-    let base = name.trim_end_matches('^');
-    (base.len() < name.len() && !base.is_empty()).then_some(base)
-}
 
 /// Names the head `arg` (resolved to `commit`; `object` is what the name
 /// resolved to before peeling).
@@ -165,155 +128,18 @@ pub(super) fn name_head(repo: &Repo, arg: &str, object: ObjectId, commit: Object
     head
 }
 
-/// Whether `merge.suppressDest` leaves " into <name>" out.
-fn suppressed(repo: &Repo, into: &str) -> bool {
-    let mut globs: Option<Vec<Vec<u8>>> = None;
-    for e in repo.config.get_all("merge.suppressdest") {
-        let list = globs.get_or_insert_with(Vec::new);
-        match e.value.as_ref().map(|v| v.to_vec()) {
-            Some(v) if !v.is_empty() => list.push(v),
-            _ => list.clear(),
-        }
-    }
-    let globs = globs.unwrap_or_else(|| vec![b"main".to_vec(), b"master".to_vec()]);
-    globs
-        .iter()
-        .any(|g| wildmatch(g, into.as_bytes(), WildmatchFlags::NONE))
-}
 
-/// The groups of the title line, in this order within one source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Slot {
-    /// A `FETCH_HEAD` line naming only a URL (its `HEAD`).
-    Head,
-    Branch,
-    Remote,
-    Tag,
-    Commit,
-}
-
-/// Where a head comes from (`.` for this repository, empty for a commit
-/// named locally, which is shown without a source) and how the title line
-/// calls it (the name keeps its quotes).
-struct Origin {
-    src: String,
-    slot: Slot,
-    name: String,
-}
-
-/// Splits a `FETCH_HEAD` description ("branch 'x' of <url>", "tag 't' of
-/// <url>", "remote-tracking branch 'r' of <url>", "'<name>' of <url>" or
-/// just "<url>").
-fn fetch_origin(desc: &str) -> Origin {
-    let typed = [
-        ("branch ", Slot::Branch),
-        ("remote-tracking branch ", Slot::Remote),
-        ("tag ", Slot::Tag),
-    ];
-    for (prefix, slot) in typed {
-        if let Some(rest) = desc.strip_prefix(prefix) {
-            let (name, src) = rest.split_once(" of ").unwrap_or((rest, "."));
-            return Origin {
-                src: src.to_owned(),
-                slot,
-                name: name.to_owned(),
-            };
-        }
-    }
-    match desc.split_once(" of ") {
-        Some((name, src)) => Origin {
-            src: src.to_owned(),
-            slot: Slot::Commit,
-            name: name.to_owned(),
-        },
-        None => Origin {
-            src: desc.to_owned(),
-            slot: Slot::Head,
-            name: "HEAD".to_owned(),
-        },
-    }
-}
-
-fn origin(head: &Head) -> Origin {
-    let quoted = format!("'{}'", head.name);
-    let (src, slot, name) = match head.kind {
-        Kind::Fetch => return fetch_origin(&head.name),
-        Kind::Branch => (".", Slot::Branch, quoted),
-        Kind::EarlyPart => (".", Slot::Branch, format!("{quoted} {}", msg::EARLY_PART)),
-        Kind::Remote => (".", Slot::Remote, quoted),
-        Kind::Tag => (".", Slot::Tag, quoted),
-        Kind::Commit => ("", Slot::Commit, quoted),
-    };
-    Origin {
-        src: src.to_owned(),
-        slot,
-        name,
-    }
-}
 
 /// The title line (git-fmt-merge-msg(1)): per source in the order of
 /// appearance "HEAD, branches 'a' and 'b', remote-tracking branch 'r',
 /// tag 't', commit 'c' of <url>", sources separated by "; ", then " into
 /// <branch>".
 fn title(repo: &Repo, heads: &[Head], into: &str) -> String {
-    let mut sources: Vec<(String, Vec<Origin>)> = Vec::new();
-    for o in heads.iter().map(origin) {
-        match sources.iter_mut().find(|(s, _)| *s == o.src) {
-            Some((_, list)) => list.push(o),
-            None => sources.push((o.src.clone(), vec![o])),
-        }
-    }
-    let mut t = String::from("Merge ");
-    for (i, (src, list)) in sources.iter().enumerate() {
-        if i > 0 {
-            t.push_str("; ");
-        }
-        let mut parts = Vec::new();
-        for slot in [Slot::Head, Slot::Branch, Slot::Remote, Slot::Tag, Slot::Commit] {
-            let names: Vec<&str> = list
-                .iter()
-                .filter(|o| o.slot == slot)
-                .map(|o| o.name.as_str())
-                .collect();
-            if names.is_empty() {
-                continue;
-            }
-            let (one, many) = match slot {
-                Slot::Head => {
-                    parts.push("HEAD".to_owned());
-                    continue;
-                }
-                Slot::Branch => (msg::KIND_BRANCH, msg::KIND_BRANCHES),
-                Slot::Remote => (msg::KIND_REMOTE, msg::KIND_REMOTES),
-                Slot::Tag => (msg::KIND_TAG, msg::KIND_TAGS),
-                Slot::Commit => (msg::KIND_COMMIT, msg::KIND_COMMITS),
-            };
-            let mut p = String::from(if names.len() > 1 { many } else { one });
-            p.push(' ');
-            for (j, n) in names.iter().enumerate() {
-                if j > 0 {
-                    p.push_str(if j + 1 == names.len() { " and " } else { ", " });
-                }
-                p.push_str(n);
-            }
-            parts.push(p);
-        }
-        // Only the HEAD of a URL: the URL alone.
-        if parts.len() == 1 && list.iter().all(|o| o.slot == Slot::Head) {
-            t.push_str(src);
-            continue;
-        }
-        t.push_str(&parts.join(", "));
-        if !src.is_empty() && src != "." {
-            t.push_str(" of ");
-            t.push_str(src);
-        }
-    }
-    if !suppressed(repo, into) {
-        t.push_str(" into ");
-        t.push_str(into);
-    }
-    t
+    rgit_porcelain::merge::title(
+        &repo.config,
+        heads.iter().map(|h| (&h.kind, h.name.as_str())),
+        into,
+    )
 }
 
 /// The heading of a fetched head in the `--log` part: "<name>" from this
@@ -631,17 +457,5 @@ pub(super) fn squash_message(repo: &Repo, theirs: &[ObjectId], ours: Option<&Obj
 /// The comment block listing the conflicted paths (appended to
 /// `MERGE_MSG`).
 pub(super) fn conflicts_block(comment: &str, paths: &[Vec<u8>], quote: bool) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.push(b'\n');
-    out.extend_from_slice(comment.as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(msg::CONFLICTS.as_bytes());
-    out.push(b'\n');
-    for p in paths {
-        out.extend_from_slice(comment.as_bytes());
-        out.push(b'\t');
-        crate::quote::write_quoted(&mut out, p, quote);
-        out.push(b'\n');
-    }
-    out
+    rgit_porcelain::merge::conflicts_block(comment, paths.iter().map(Vec::as_slice), quote)
 }

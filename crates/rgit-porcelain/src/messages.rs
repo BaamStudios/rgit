@@ -293,3 +293,72 @@ pub fn rm_problem(kind: RmProblem, paths: &[String], cached: bool, hints: bool) 
     }
     s
 }
+
+/// The words of merge messages (`merge`, `fmt-merge-msg`, the conflict
+/// list of `MERGE_MSG`).
+pub mod merge {
+    /// The heading of the conflicted paths in `MERGE_MSG`.
+    pub const CONFLICTS: &str = "Conflicts:";
+
+    /// The title line names a local branch.
+    pub const KIND_BRANCH: &str = "branch";
+    /// The title line names a tag.
+    pub const KIND_TAG: &str = "tag";
+    /// The title line names a remote-tracking branch.
+    pub const KIND_REMOTE: &str = "remote-tracking branch";
+    /// The title line names a commit.
+    pub const KIND_COMMIT: &str = "commit";
+    /// [`KIND_BRANCH`], several.
+    pub const KIND_BRANCHES: &str = "branches";
+    /// [`KIND_TAG`], several.
+    pub const KIND_TAGS: &str = "tags";
+    /// [`KIND_REMOTE`], several.
+    pub const KIND_REMOTES: &str = "remote-tracking branches";
+    /// [`KIND_COMMIT`], several.
+    pub const KIND_COMMITS: &str = "commits";
+    /// After a branch named `<branch>~<n>` that is not its tip.
+    pub const EARLY_PART: &str = "(early part)";
+}
+
+/// The words of the sequencer (`cherry-pick`, `revert`, `rebase`).
+pub mod sequencer {
+    /// The reflog message of a commit made by the sequencer.
+    pub fn reflog(action: &str, subject: &str) -> String {
+        format!("{action}: {subject}")
+    }
+
+    /// The reflog subject of a fast-forward pick.
+    pub const FAST_FORWARD: &str = "fast-forward";
+
+    /// The label of a missing parent (a root commit).
+    pub const EMPTY_TREE_LABEL: &str = "(empty tree)";
+
+    /// The label of the merge base of a pick: the parent of `label`.
+    pub fn parent_of(label: &str) -> String {
+        format!("parent of {label}")
+    }
+
+    /// The line `-x` appends.
+    pub fn cherry_picked_from(id: &str) -> String {
+        format!("(cherry picked from commit {id})")
+    }
+
+    /// The subject of a revert.
+    pub fn revert_subject(subject: &[u8]) -> Vec<u8> {
+        [b"Revert \"".as_slice(), subject, b"\""].concat()
+    }
+
+    /// Replaces "Revert " at the start of the subject of a revert of a
+    /// revert.
+    pub const REAPPLY: &str = "Reapply ";
+
+    /// The body of a revert.
+    pub fn this_reverts(id: &str) -> String {
+        format!("This reverts commit {id}")
+    }
+
+    /// The body of a revert of a merge, after [`this_reverts`].
+    pub fn reversing_changes(parent: &str) -> String {
+        format!(", reversing\nchanges made to {parent}")
+    }
+}

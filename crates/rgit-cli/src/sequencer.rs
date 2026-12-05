@@ -29,7 +29,7 @@
 
 use crate::argv::CommandArgs as _;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use rgit_commit::message::{self as cmsg, Cleanup};
 use rgit_config::SystemEnv;
@@ -37,7 +37,6 @@ use rgit_fs::{LockFile, LockOptions};
 use rgit_hash::ObjectId;
 use rgit_hook::RunOptions;
 use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role, Strictness};
-use rgit_index::Stage;
 use rgit_merge::MergeResult;
 use rgit_object::{Commit, Object, ObjectKind, Signature};
 use rgit_refs::{RefUpdate, Transaction};
@@ -328,11 +327,7 @@ pub(crate) fn lossy(b: &[u8]) -> String {
 }
 
 /// The first line of a commit message.
-pub(crate) fn subject_line(message: &[u8]) -> &[u8] {
-    let m = message.strip_prefix(b"\n").unwrap_or(message);
-    let end = m.iter().position(|&b| b == b'\n').unwrap_or(m.len());
-    &m[..end]
-}
+pub(crate) use rgit_porcelain::sequencer::subject_line;
 
 /// The sequencer working on one repository.
 pub struct Sequencer<'c> {
@@ -851,20 +846,12 @@ impl<'c> Sequencer<'c> {
         mainline_parent: Option<ObjectId>,
         comment: &str,
     ) -> Result<Vec<u8>, Fail> {
-        let subject = subject_line(commit.message());
         let mut m = Vec::new();
         if self.opts.reference {
             m.extend_from_slice(comment.as_bytes());
             m.extend_from_slice(msg::SAY_WHY.as_bytes());
-        } else if let Some(rest) = subject
-            .strip_prefix(b"Revert ")
-            .filter(|s| s.starts_with(b"\"") && !s.starts_with(b"\"Revert \""))
-        {
-            // A revert of a revert reapplies (git-revert(1), DISCUSSION).
-            m.extend_from_slice(msg::REAPPLY.as_bytes());
-            m.extend_from_slice(rest);
         } else {
-            m.extend_from_slice(&msg::revert_subject(subject));
+            m = rgit_porcelain::sequencer::revert_title(commit.message());
         }
         m.extend_from_slice(b"\n\n");
         let name = if self.opts.reference {
@@ -872,19 +859,20 @@ impl<'c> Sequencer<'c> {
         } else {
             id.to_hex()
         };
-        m.extend_from_slice(msg::this_reverts(&name).as_bytes());
-        if let Some(p) = mainline_parent {
-            let pname = if self.opts.reference {
+        let pname = mainline_parent.map(|p| {
+            if self.opts.reference {
                 match repo.read_object(&p) {
                     Some(Object::Commit(pc)) => reference_name(repo, &p, &pc),
                     _ => p.to_hex(),
                 }
             } else {
                 p.to_hex()
-            };
-            m.extend_from_slice(msg::reversing_changes(&pname).as_bytes());
-        }
-        m.extend_from_slice(b".\n");
+            }
+        });
+        m.extend_from_slice(&rgit_porcelain::sequencer::revert_body(
+            &name,
+            pname.as_deref(),
+        ));
         Ok(m)
     }
 
@@ -1479,18 +1467,7 @@ pub(crate) fn index_matches_tree(
     index: &rgit_index::Index,
     tree: &ObjectId,
 ) -> Result<bool, Die> {
-    let entries = rgit_unpack::tree_entries(repo.odb(), tree).map_err(unpack_failed)?;
-    let ours: Vec<&rgit_index::Entry> = index.entries().iter().collect();
-    if ours.len() != entries.len() {
-        return Ok(false);
-    }
-    Ok(ours.iter().zip(entries.iter()).all(|(e, t)| {
-        e.stage() == Stage::MERGED
-            && !e.flags.intent_to_add
-            && e.path() == t.path()
-            && e.mode == t.mode
-            && e.id == t.id
-    }))
+    rgit_porcelain::merge::index_matches_tree(repo.odb(), index, tree).map_err(unpack_failed)
 }
 
 /// The commit `HEAD` points to; `None` on an unborn branch.
@@ -1631,19 +1608,7 @@ pub(crate) fn trailer_config(repo: &Repo) -> Result<rgit_trailer::Config, Die> {
 
 /// The "Conflicts:" block of `MERGE_MSG`.
 pub(crate) fn conflicts_block(comment: &str, paths: &[Vec<u8>], quote: bool) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.push(b'\n');
-    out.extend_from_slice(comment.as_bytes());
-    out.push(b' ');
-    out.extend_from_slice(crate::messages::merge::CONFLICTS.as_bytes());
-    out.push(b'\n');
-    for p in paths {
-        out.extend_from_slice(comment.as_bytes());
-        out.push(b'\t');
-        crate::quote::write_quoted(&mut out, p, quote);
-        out.push(b'\n');
-    }
-    out
+    rgit_porcelain::merge::conflicts_block(comment, paths.iter().map(Vec::as_slice), quote)
 }
 
 /// The user's identity.
@@ -1760,31 +1725,4 @@ pub(crate) fn two_way(
     Ok(())
 }
 
-/// Whether the sequence in `git_dir` stops at its last commit (the todo
-/// list holds at most one line): committing or resetting then ends it.
-pub fn at_last_pick(git_dir: &Path) -> bool {
-    let Ok(data) = std::fs::read(git_dir.join("sequencer/todo")) else {
-        return false;
-    };
-    let count = String::from_utf8_lossy(&data)
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .count();
-    count <= 1
-}
-
-/// After `git commit` concluded a stopped pick (or `git reset` dropped
-/// it): remove the pseudo-ref, and the sequencer state when that was the
-/// last commit of the sequence.
-pub fn post_commit_cleanup(git_dir: &Path) {
-    let had = ["CHERRY_PICK_HEAD", "REVERT_HEAD"]
-        .iter()
-        .any(|f| rgit_refs::root_ref_exists(git_dir, f));
-    for f in ["CHERRY_PICK_HEAD", "REVERT_HEAD"] {
-        let _ = rgit_refs::remove_root_ref_file(git_dir, f);
-    }
-    if had && at_last_pick(git_dir) {
-        let _ = std::fs::remove_dir_all(git_dir.join("sequencer"));
-    }
-}
+pub use rgit_porcelain::sequencer::{at_last_pick, post_commit_cleanup};

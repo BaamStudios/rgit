@@ -2402,14 +2402,7 @@ fn engine_lines(result: &MergeResult) -> Vec<resolve::Line> {
         .collect()
 }
 
-/// `merge.renormalize`.
-pub(crate) fn renormalize_config(config: &rgit_config::ConfigSet) -> bool {
-    config
-        .bool("merge.renormalize")
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-}
+pub(crate) use rgit_porcelain::merge::renormalize_config;
 
 /// The built-in strategies.
 fn is_builtin_strategy(name: &str) -> bool {
@@ -2473,26 +2466,6 @@ pub(crate) fn scissors_block(comment: &str) -> Vec<u8> {
 
 /// Replaces the result's conflicted paths in `index` by their stages.
 pub(crate) fn add_conflicts(index: &mut Index, result: &MergeResult) -> Result<(), Die> {
-    let add = AddOptions {
-        paths: crate::index_config::path_options(),
-        ok_to_replace: false,
-        skip_df_check: true,
-        skip_path_check: true,
-    };
-    for c in &result.conflicts {
-        index.remove_path(&c.path);
-        index.invalidate_path(&c.path);
-        for (i, v) in c.stages.iter().enumerate() {
-            if let Some(v) = v {
-                let stage = Stage::new(i as u8 + 1).expect("stages 1 to 3");
-                index
-                    .add(
-                        Entry::new(c.path.clone(), stage, rgit_index::Mode(v.mode), v.oid),
-                        add,
-                    )
-                    .map_err(|e| fatal(e.to_string()))?;
-            }
-        }
-    }
-    Ok(())
+    rgit_porcelain::merge::add_conflicts(index, result, crate::index_config::path_options())
+        .map_err(|e| fatal(e.to_string()))
 }

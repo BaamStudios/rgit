@@ -65,6 +65,9 @@ use crate::repo::Mode;
 use crate::repository::Repo;
 use crate::sequencer::{self, Fail};
 use crate::signing::{self, Sign, SignError};
+use rgit_porcelain::sequencer::{
+    self as sequencer_state, author_script, parse_quoted_list, sq_quote,
+};
 
 /// What happens to commits that become empty (`--empty`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -231,45 +234,6 @@ fn parse_oid(repo: &Repo, text: &str) -> Option<ObjectId> {
 }
 
 /// A value of the `author-script` (shell single quotes).
-fn sq_quote(v: &[u8]) -> String {
-    let mut out = String::from("'");
-    for c in lossy(v).chars() {
-        if c == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(c);
-        }
-    }
-    out.push('\'');
-    out
-}
-
-fn sq_unquote(v: &str) -> String {
-    let mut out = String::new();
-    let mut quoted = false;
-    let mut chars = v.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => quoted = !quoted,
-            '\\' if !quoted => {
-                if let Some(n) = chars.next() {
-                    out.push(n);
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn author_script(author: &Signature) -> String {
-    format!(
-        "GIT_AUTHOR_NAME={}\nGIT_AUTHOR_EMAIL={}\nGIT_AUTHOR_DATE={}\n",
-        sq_quote(&author.name),
-        sq_quote(&author.email),
-        sq_quote(format!("@{}", author.time).as_bytes()),
-    )
-}
 
 /// Checks that `author-script` names the author's name, email and date
 /// exactly once each and nothing else.
@@ -292,11 +256,7 @@ fn check_author_script(path: &Path) -> Result<(), String> {
 }
 
 fn read_author_script(path: &Path) -> Vec<(String, String)> {
-    let text = read_text(path).unwrap_or_default();
-    text.lines()
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.trim().to_owned(), sq_unquote(v)))
-        .collect()
+    rgit_porcelain::sequencer::parse_author_script(&read_text(path).unwrap_or_default())
 }
 
 /// The current time in the local time zone (`--reset-author-date`).
@@ -1775,12 +1735,7 @@ fn write_state(
         write(&f("strategy"), format!("{st}\n"))?;
     }
     if !s.xopts.is_empty() {
-        let quoted: Vec<String> = s
-            .xopts
-            .iter()
-            .map(|x| format!("\"{}\"", x.replace('\\', "\\\\").replace('"', "\\\"")))
-            .collect();
-        write(&f("strategy_opts"), format!("{}\n", quoted.join(" ")))?;
+        write(&f("strategy_opts"), sequencer_state::quoted_list(&s.xopts))?;
     }
     if let Some(a) = &s.autostash {
         write(&f("autostash"), format!("{a}\n"))?;
@@ -1878,41 +1833,6 @@ fn read_state(repo: &Repo, dir: &Path) -> Result<State, Die> {
             _ => None,
         },
     })
-}
-
-fn parse_quoted_list(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut any = false;
-    let mut chars = s.trim_end().chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                any = true;
-            }
-            '\\' if quoted => {
-                if let Some(n) = chars.next() {
-                    cur.push(n);
-                }
-            }
-            ' ' if !quoted => {
-                if any {
-                    out.push(std::mem::take(&mut cur));
-                    any = false;
-                }
-            }
-            c => {
-                cur.push(c);
-                any = true;
-            }
-        }
-    }
-    if any {
-        out.push(cur);
-    }
-    out
 }
 
 // ----------------------------------------------------------------------

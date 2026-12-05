@@ -222,17 +222,7 @@ pub fn edit_template(c: &str) -> String {
 }
 
 pub const SQUASHED_HEADER: &str = "Squashed commit of the following:";
-pub const CONFLICTS: &str = "Conflicts:";
-
-pub const KIND_BRANCH: &str = "branch";
-pub const KIND_TAG: &str = "tag";
-pub const KIND_REMOTE: &str = "remote-tracking branch";
-pub const KIND_COMMIT: &str = "commit";
-pub const KIND_BRANCHES: &str = "branches";
-pub const KIND_TAGS: &str = "tags";
-pub const KIND_REMOTES: &str = "remote-tracking branches";
-pub const KIND_COMMITS: &str = "commits";
-pub const EARLY_PART: &str = "(early part)";
+pub use rgit_porcelain::messages::merge::{CONFLICTS, EARLY_PART, KIND_COMMIT, KIND_TAG};
 
 // Credit lines of the merge message log.
 pub fn credit_by_one(name: &str) -> String {
