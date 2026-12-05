@@ -142,7 +142,12 @@ pub fn new_session(command: &mut Command) {
 }
 
 /// The canonical name of `host` (`getaddrinfo` with `AI_CANONNAME`).
+///
+/// glibc names a numeric address itself; the C library of macOS gives no
+/// canonical name for one (only the address), and git then shows the
+/// host as it was given (`host=[::1]:55` interpolates `%CH` as `::1`).
 pub fn canonical_name(host: &str) -> Option<String> {
+    let given = host;
     let host = CString::new(host).ok()?;
     // SAFETY: zeroed is a valid `addrinfo` (all-null pointers, no flags).
     let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
@@ -159,6 +164,9 @@ pub fn canonical_name(host: &str) -> Option<String> {
         let name = (*result).ai_canonname;
         let text = (!name.is_null()).then(|| CStr::from_ptr(name).to_string_lossy().into_owned());
         libc::freeaddrinfo(result);
+        if cfg!(target_os = "macos") {
+            return Some(text.unwrap_or_else(|| given.to_owned()));
+        }
         text
     }
 }
