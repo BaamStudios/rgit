@@ -252,6 +252,37 @@ pub enum Error {
         /// The name.
         name: BString,
     },
+    /// An argument given to the call is not valid: a pathspec or a
+    /// regular expression of [`LogOptions`](crate::LogOptions), a line
+    /// range of [`BlameOptions`](crate::BlameOptions) (git: exit code 128,
+    /// like every `fatal:`).
+    #[error("{message}")]
+    InvalidArgument {
+        /// The argument as given.
+        argument: String,
+        /// git's message for the problem.
+        message: String,
+    },
+    /// [`Repository::describe`](crate::Repository::describe) found no
+    /// name for the commit (git: exit code 128).
+    #[error("{message}")]
+    NoName {
+        /// The commit.
+        id: ObjectId,
+        /// git's message (`No names found, cannot describe anything.`,
+        /// `No tags can describe '<id>'.` ...).
+        message: String,
+    },
+    /// The path is not in the commit
+    /// ([`Repository::blame`](crate::Repository::blame); git: exit code
+    /// 128).
+    #[error("{message}")]
+    PathNotFound {
+        /// The path.
+        path: BString,
+        /// git's message (`no such path <path> in <rev>`).
+        message: String,
+    },
 }
 
 impl Error {

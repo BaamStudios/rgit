@@ -33,7 +33,7 @@ fn fatal(e: impl std::fmt::Display) -> LookupError {
 }
 
 /// The object database of a [`Repository`].
-struct Objects<'r>(&'r Repository);
+pub(crate) struct Objects<'r>(pub(crate) &'r Repository);
 
 impl ObjectLookup for Objects<'_> {
     fn hash_kind(&self) -> HashKind {

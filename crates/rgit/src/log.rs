@@ -44,6 +44,8 @@ pub struct LogOptions {
     max_count: Option<usize>,
     skip: usize,
     cancel: Option<Cancel>,
+    /// Path limiting and text filters ([`crate::history`]).
+    pub(crate) history: crate::history::LogFilters,
 }
 
 impl LogOptions {
@@ -182,6 +184,7 @@ impl Commit {
 struct Source<'r> {
     repo: &'r Repository,
     cancel: Option<Cancel>,
+    filter: Option<crate::history::Filter>,
 }
 
 impl CommitSource for Source<'_> {
@@ -192,6 +195,9 @@ impl CommitSource for Source<'_> {
             cancel.check()?;
         }
         let commit = self.repo.parse_commit(id)?;
+        if let Some(filter) = &mut self.filter {
+            filter.note_tree(id, commit.tree);
+        }
         let parents = if self.repo.shallow().contains(id) {
             Vec::new()
         } else {
@@ -201,6 +207,20 @@ impl CommitSource for Source<'_> {
             parents,
             time: commit.committer.time.map_or(0, |t| t.seconds),
         })
+    }
+
+    fn include(&mut self, id: &ObjectId) -> Result<bool> {
+        match &mut self.filter {
+            Some(filter) => filter.include(self.repo, id),
+            None => Ok(true),
+        }
+    }
+
+    fn treesame(&mut self, id: &ObjectId, parent: Option<&ObjectId>) -> Result<bool> {
+        match &mut self.filter {
+            Some(filter) => filter.treesame(self.repo, id, parent),
+            None => Ok(false),
+        }
     }
 }
 
@@ -276,7 +296,7 @@ impl Repository {
     /// that does not name a commit; reading commits can fail later, see
     /// [`Log`].
     pub fn log(&self, options: LogOptions) -> Result<Log<'_>> {
-        let walk_options = WalkOptions {
+        let mut walk_options = WalkOptions {
             order: match options.order {
                 Order::CommitDate => walk::Order::Default,
                 Order::DateTopological => walk::Order::Date,
@@ -288,10 +308,12 @@ impl Repository {
             skip: options.skip,
             ..WalkOptions::default()
         };
+        let filter = crate::history::Filter::new(self, options.history, &mut walk_options)?;
         let mut walk = Walk::new(
             Source {
                 repo: self,
                 cancel: options.cancel,
+                filter,
             },
             walk_options,
         );

@@ -143,6 +143,7 @@ mod config;
 mod convert;
 mod diff;
 mod error;
+mod history;
 mod init;
 mod log;
 mod messages;
@@ -160,6 +161,9 @@ pub use diff::{
     HunkLines, Hunks, LineOrigin, Patch,
 };
 pub use error::{Diagnostic, Error, Level, Result, Source};
+pub use history::{
+    Blame, BlameHunk, BlameLine, BlameOptions, DescribeOptions, Description, PatternSyntax,
+};
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
 pub use object::{
