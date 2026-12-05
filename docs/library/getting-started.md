@@ -352,10 +352,10 @@ fn main() -> rgit::Result<()> {
   unchanged.
 - A bare repository gives `Error::BareRepository`.
 
-Limits of this version: renames are a deletion plus an addition; no
-ahead/behind counts and no state of a merge or rebase in progress; a
-submodule is reported when its checked-out commit differs, not for changes
-inside it (step 4, #726). Files that have to be read are compared after
+Renames (`StatusOptions::renames`), the upstream with ahead/behind
+(`Status::upstream`), the operation in progress (`Status::operation`) and
+what changed inside submodules (`StatusEntry::submodule`) are described in
+the [status guide](status.md). Files that have to be read are compared after
 their conversions: filter drivers (`filter.<name>.clean`/`.process`), line
 endings, `ident` and `working-tree-encoding` (see the
 [work tree content](worktree_content.md) guide).

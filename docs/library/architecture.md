@@ -144,37 +144,44 @@ and the work tree are not read at open time.
 2. `head()`: read `HEAD` from the reference store and resolve it.
 3. Read the index (`rgit-index`) from `<git dir>/index`, by explicit path:
    `GIT_INDEX_FILE` is not consulted. The file is memory-mapped.
-4. **`HEAD` against the index.** The tree of the `HEAD` commit is flattened
-   into a sorted map of path to (mode, object) by reading tree objects from
-   the object database (`rgit-object` tree iterator). Index entries of stage
-   0 form the other side (directory entries of a sparse index are expanded
-   from their trees); entries of stages 1 to 3 are collected as conflicts.
-   The two maps are compared path by path.
-5. **Index against the work tree** (`rgit-worktree`). For every stage-0
-   entry, `stat::Checker` compares the cached file data with `lstat` of the
-   file (with git's racy-timestamp rules). Only files the cached data does
-   not prove unchanged are read; their content goes through the converter
-   of `rgit_porcelain::worktree_content` (`rgit-attr` for the attributes,
+4. **`HEAD` against the index** (`rgit_porcelain::status::head_changes`,
+   the code of `rgit status`). The tree of `HEAD` is walked directory by
+   directory against the sorted index entries; a directory whose tree the
+   cache tree of the index records is skipped without being read, and only
+   the paths that differ are collected (a sparse index is expanded first).
+5. **Index against the work tree** (`rgit-worktree`), assembled per path
+   by `rgit_porcelain::status::assemble`. For every stage-0 entry,
+   `stat::Checker` compares the cached file data with `lstat` of the file
+   (with git's racy-timestamp rules). Only files the cached data does not
+   prove unchanged are read; their content goes through the converter of
+   `rgit_porcelain::worktree_content` (`rgit-attr` for the attributes,
    `rgit-convert` for filter drivers, line endings, `ident` and encodings)
    and is hashed. A `required` filter driver that fails ends the status
-   with `Error::Conversion`. Gitlinks (submodules) compare the checked-out
-   commit of the submodule.
-6. **Untracked files** (unless `UntrackedFiles::No`). A walk of the work
+   with `Error::Conversion`. A gitlink compares the checked-out commit of the
+   submodule and, unless `ignore_submodules` says otherwise, takes a status
+   of the submodule opened with the same environment.
+6. **Renames** (with `StatusOptions::renames`):
+   `rgit_porcelain::status::renames` over the changed paths only.
+7. **Untracked files** (unless `UntrackedFiles::No`). A walk of the work
    tree that skips the git directory and tracked paths, with the ignore
    rules of `rgit-worktree` (`.gitignore` files, `.git/info/exclude`,
    `core.excludesFile` or the default excludes file found through the
    `Environment`).
-7. The result is a `Status { head, entries }` in the order of
-   `git status --short`. Warnings of the ignore machinery go to the
-   handle's diagnostics. The index file is not written.
+8. **Branch and operation**: the upstream and ahead/behind through the
+   revision resolver (`rgit_porcelain::status::upstream`), the operation in
+   progress from the files in the git directory
+   (`rgit_porcelain::status::operation`).
+9. The result is a `Status` with the entries in the order of `git status
+   --short`. Warnings of the ignore machinery go to the handle's
+   diagnostics. The index file is not written.
 
-`Cancel` is checked while flattening trees, for every index entry of the
+`Cancel` is checked for every tree read, for every index entry of the
 work tree comparison and for every directory of the untracked walk.
 
-This walk is the step-1 glue of the facade. With step 4 (#726) the facade
-calls the status of `rgit-porcelain` instead, the same code `rgit status`
-runs, which adds renames, ahead/behind, the state of a merge or rebase in
-progress, submodule detail and the untracked cache.
+The status walk, the assembly, renames, the upstream and the operation
+banners are the code `rgit status` runs (step 4, #726); the untracked walk
+of the facade and its content conversion are still its own (the command
+line has the untracked cache and its own conversion).
 
 ### Open, then log
 
