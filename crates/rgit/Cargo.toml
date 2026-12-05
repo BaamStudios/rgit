@@ -22,6 +22,7 @@ rgit-convert = { path = "../rgit-convert" }
 rgit-date = { path = "../rgit-date" }
 rgit-diff = { path = "../rgit-diff" }
 rgit-hash = { path = "../rgit-hash" }
+rgit-ident = { path = "../rgit-ident" }
 rgit-index = { path = "../rgit-index" }
 rgit-object = { path = "../rgit-object" }
 rgit-odb = { path = "../rgit-odb" }
@@ -29,9 +30,11 @@ rgit-progress = { path = "../rgit-progress" }
 rgit-pathspec = { path = "../rgit-pathspec" }
 rgit-porcelain = { path = "../rgit-porcelain" }
 rgit-refs = { path = "../rgit-refs" }
+rgit-remote = { path = "../rgit-remote" }
 rgit-repo = { path = "../rgit-repo" }
 rgit-revwalk = { path = "../rgit-revwalk" }
 rgit-transport = { path = "../rgit-transport" }
+rgit-unpack = { path = "../rgit-unpack" }
 rgit-worktree = { path = "../rgit-worktree" }
 thiserror = "2"
 

@@ -1,0 +1,218 @@
+# Branches, tags, switching and worktrees
+
+How to work with branches, tags, `HEAD` and worktrees through the `rgit`
+library (ADR 0005, step 8, #730). Every snippet on this page is compiled
+with the doc tests of `crates/rgit`.
+
+The operations write to the repository the way `git` does: through the
+same reference transactions (locks, then checks, then all values at
+once), with the same reflog messages, and they refuse in the same
+situations with git's messages. What git prints before refusing
+(`error:` lines) comes back as the diagnostics of the error.
+
+## List branches
+
+`Repository::branches` is an iterator over local, remote-tracking or
+all branches, sorted by name; each `Branch` knows its commit, whether
+`HEAD` is on it and (for local branches) its upstream.
+
+```rust,no_run
+use rgit::{BranchFilter, Repository};
+
+fn main() -> rgit::Result<()> {
+    let repo = Repository::open("/path/to/checkout")?;
+    for branch in repo.branches(BranchFilter::All)? {
+        let mark = if branch.is_head { '*' } else { ' ' };
+        let upstream = branch.upstream.as_ref().map(|u| format!(" [{u}]"));
+        println!("{mark} {}{}", branch.shorthand(), upstream.unwrap_or_default());
+    }
+    Ok(())
+}
+```
+
+Any other part of the reference namespace is listed with
+`Repository::references(prefix)`, which is an iterator as well: the
+references are made one by one as the loop asks for them, so a loop that
+stops early pays for nothing more.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+let first_note = repo.references("refs/notes/")?.next();
+let all: Vec<rgit::Reference> = repo.references("refs/")?.collect();
+# let _ = (first_note, all);
+# Ok(())
+# }
+```
+
+## Create, rename and delete branches
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+
+// `git branch topic HEAD~2`: any revision expression as start point.
+repo.create_branch("topic", "HEAD~2", false)?;
+
+// `git branch -m topic feature`: reflog, configuration and the HEADs of
+// worktrees on it move along.
+repo.rename_branch("topic", "feature", false)?;
+
+// `git branch --set-upstream-to=origin/main feature`
+for warning in repo.set_upstream("feature", Some("origin/main"))? {
+    eprintln!("{warning}");
+}
+
+// `git branch -d feature`; `true` for `-D` (also when not merged).
+repo.delete_branch("feature", false)?;
+# Ok(())
+# }
+```
+
+`delete_branch` without `force` refuses a branch that is not merged into
+its upstream (or into `HEAD` when it has none) with
+`Error::Conflict` ("the branch 'feature' is not fully merged"). A branch
+that a worktree has checked out is never deleted or force-moved.
+
+## Tags
+
+```rust,no_run
+use rgit::TagOptions;
+
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+
+// Lightweight (`git tag last-good HEAD~3`) and annotated
+// (`git tag -a -m "Release 1.0" v1.0`); the tagger is the committer of
+// the configuration and environment.
+repo.create_tag("last-good", "HEAD~3", TagOptions::new())?;
+repo.create_tag("v1.0", "HEAD", TagOptions::new().message("Release 1.0"))?;
+
+for tag in repo.tags()? {
+    println!("{} -> {} (annotated: {})", tag.shorthand(), tag.target, tag.is_annotated());
+}
+
+repo.delete_tag("last-good")?;
+# Ok(())
+# }
+```
+
+Signed tags are not made by the library.
+
+## Switch branches
+
+`Repository::switch` does what `git switch` does: a two-way merge of the
+index and the work tree from the commit of `HEAD` to the new one, which
+keeps local changes to files that are the same in both commits and
+refuses to overwrite the others; then `HEAD` and its reflog.
+
+```rust,no_run
+use rgit::{Error, SwitchOptions};
+
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+
+match repo.switch(SwitchOptions::branch("main")) {
+    Ok(outcome) => println!("from {:?} to {:?}", outcome.previous, outcome.head),
+    Err(Error::Conflict { message, diagnostics, .. }) => {
+        // The files that would be overwritten, as git lists them (the
+        // bare paths are in `paths`).
+        for d in diagnostics {
+            eprintln!("{d}");
+        }
+        eprintln!("{message}");
+    }
+    Err(e) => return Err(e),
+}
+
+// `git switch -c topic origin/main`, `git switch -C topic`,
+// `git switch --detach v1.0`, `git switch --discard-changes main`.
+repo.switch(SwitchOptions::create("topic", Some(b"origin/main")))?;
+repo.switch(SwitchOptions::create("topic", None).reset_existing(true))?;
+repo.switch(SwitchOptions::detach("v1.0"))?;
+repo.switch(SwitchOptions::branch("main").force(true))?;
+# Ok(())
+# }
+```
+
+Like `git switch`, it refuses while a merge, rebase, cherry-pick, revert
+or `am` session is in progress, and it does not check out a branch that
+another worktree has checked out (unless
+`SwitchOptions::ignore_other_worktrees`). Files are written through the
+same conversions as `git switch` (line endings, `ident`,
+`working-tree-encoding`, `smudge` and `process` filter drivers); a
+`required` driver that fails gives `Error::Conversion`. Repositories with
+a sparse checkout are refused with `Error::Unsupported` before anything
+is written. The library runs no hooks here (`post-checkout`,
+`reference-transaction`).
+
+## Reference transactions
+
+Several updates that happen together or not at all, each with the value
+the reference must have (`git update-ref --stdin`):
+
+```rust,no_run
+use rgit::Expected;
+
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+let old = repo.rev_parse("refs/heads/main")?;
+let new = repo.rev_parse("refs/heads/next")?;
+
+repo.transaction()
+    .update("refs/heads/main", new, Expected::Value(old))
+    .create("refs/heads/previous-main", old)
+    .delete("refs/heads/next", Expected::Value(new))
+    .symbolic("refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    .message("rotate main")
+    .commit()?;
+# Ok(())
+# }
+```
+
+A reference that does not hold the expected value fails the whole
+transaction with `Error::Conflict` (git's "cannot lock ref ... is at ...
+but expected ..."); a lock another writer holds is `Error::Locked`.
+
+## Worktrees
+
+```rust,no_run
+use rgit::WorktreeAddOptions;
+
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/src/project")?;
+
+// `git worktree add -b hotfix ../project-hotfix v1.0`; a relative path
+// counts from the top of the work tree.
+let wt = repo.add_worktree(
+    "../project-hotfix",
+    WorktreeAddOptions::new().new_branch("hotfix").commit("v1.0"),
+)?;
+
+for w in repo.worktrees()? {
+    println!("{} {:?} locked: {:?}", w.path.display(), w.branch, w.locked);
+}
+
+// `git worktree remove`: refused when the worktree has changes, unless
+// forced.
+repo.remove_worktree(&wt.path, false)?;
+# Ok(())
+# }
+```
+
+`add_worktree` refuses repositories with the reftable format, with
+per-worktree configuration (`extensions.worktreeConfig`) or a sparse
+checkout for now (`Error::Unsupported`), and writes absolute links
+(`worktree.useRelativePaths` is not applied).
+
+## Errors at a glance
+
+| Situation | Error |
+|---|---|
+| Name that is not a valid branch or reference name | `InvalidRefName` |
+| Branch or tag to delete, rename or switch to does not exist | `ReferenceNotFound` |
+| Exists already, checked out elsewhere, not merged, local changes in the way, reference not at the expected value | `Conflict` (with diagnostics) |
+| A lock file held by another writer | `Locked` |
+| Bare repository for `switch` | `BareRepository` |
+| A `required` filter driver failed | `Conversion` |
+| Sparse checkout, reftable worktrees | `Unsupported` |

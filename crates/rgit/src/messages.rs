@@ -76,3 +76,9 @@ pub fn bad_tag(id: &ObjectId) -> String {
 pub fn cannot_mkdir(dir: &std::path::Path, reason: &str) -> String {
     format!("cannot mkdir {}: {reason}", dir.display())
 }
+
+/// A revision that must name a commit (a start point, a commit to
+/// switch to) names another kind of object.
+pub fn not_a_commit(spec: &bstr::BStr) -> String {
+    format!("'{spec}' is not a commit")
+}

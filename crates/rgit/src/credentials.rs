@@ -42,7 +42,9 @@ impl Messages for ToDiagnostics {
 }
 
 impl Repository {
-    fn credential_sink(&self) -> Sink {
+    /// A sink whose messages become [`Repository::take_diagnostics`]
+    /// (credential helpers, checkout warnings).
+    pub(crate) fn credential_sink(&self) -> Sink {
         Sink::new(Arc::new(ToDiagnostics(Arc::clone(&self.diagnostics))))
     }
 

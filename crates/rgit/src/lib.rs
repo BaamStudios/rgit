@@ -138,6 +138,7 @@
 #[doc = include_str!("../../../docs/library/getting-started.md")]
 struct GettingStartedGuide;
 
+mod branch;
 mod cancel;
 mod config;
 mod convert;
@@ -155,6 +156,10 @@ mod revision;
 mod status;
 mod worktree_content;
 
+pub use branch::{
+    Branch, BranchFilter, BranchKind, Branches, Expected, ReferenceTransaction, SwitchOptions,
+    SwitchOutcome, TagOptions, TagReference, Tags, Worktree, WorktreeAddOptions,
+};
 pub use cancel::Cancel;
 pub use config::{Config, ConfigEditor, ConfigEntry, ConfigScope};
 pub use credentials::{Credential, CredentialError, Credentials, HelperCredentials};

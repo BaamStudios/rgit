@@ -292,12 +292,50 @@ pub enum Error {
         /// 'https://example.com': terminal prompts disabled`.
         message: String,
     },
+    /// A lock file another writer holds (another process, thread or
+    /// handle): `index.lock`, the lock of a reference or of
+    /// `packed-refs`. Nothing was changed; the call can be repeated once
+    /// the other writer is done (`core.filesRefLockTimeout` and
+    /// `core.packedRefsTimeout` say how long reference locks are waited
+    /// for).
+    #[error("{message}")]
+    Locked {
+        /// The lock file.
+        path: BString,
+        /// git's message for the situation.
+        message: String,
+    },
+    /// The operation conflicts with the state of the repository and was
+    /// refused without changing anything: local changes a switch would
+    /// overwrite, a reference that is not at the expected value, a branch
+    /// that exists already or is checked out in another worktree.
+    #[error("{message}")]
+    Conflict {
+        /// git's message for the situation.
+        message: String,
+        /// The paths in the way (the files a switch would overwrite);
+        /// empty when the conflict is not about files.
+        paths: Vec<BString>,
+        /// What git prints before the message (the files a switch would
+        /// overwrite, for example).
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// A reference the operation works on does not exist (a branch or tag
+    /// to delete, rename or switch to).
+    #[error("{message}")]
+    ReferenceNotFound {
+        /// The name as given to the call.
+        name: BString,
+        /// git's message for the situation.
+        message: String,
+    },
 }
 
 impl Error {
     /// The exit code a command line client uses for this error: git's 128
-    /// for everything it reports with `fatal:`, and 130 (interrupted) for a
-    /// cancelled operation.
+    /// for everything it reports with `fatal:` (also [`Error::Locked`],
+    /// [`Error::Conflict`] and [`Error::ReferenceNotFound`]), and 130
+    /// (interrupted) for a cancelled operation.
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         match self {
@@ -313,7 +351,8 @@ impl Error {
             Error::Open { diagnostics, .. }
             | Error::Create { diagnostics, .. }
             | Error::Revision { diagnostics, .. }
-            | Error::Conversion { diagnostics, .. } => diagnostics,
+            | Error::Conversion { diagnostics, .. }
+            | Error::Conflict { diagnostics, .. } => diagnostics,
             _ => &[],
         }
     }
