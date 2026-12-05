@@ -191,6 +191,9 @@ pub fn write_options(
     })
 }
 
+/// A question about a path (`true`: yes).
+pub type PathTest<'a> = &'a dyn Fn(&[u8]) -> bool;
+
 /// How [`reset_entries`] reads trees and treats new entries.
 pub struct ResetContext<'a> {
     /// The object format.
@@ -202,7 +205,7 @@ pub struct ResetContext<'a> {
     pub read_tree: &'a mut dyn FnMut(&ObjectId) -> Option<Tree>,
     /// Whether a path is outside the sparse checkout: a new entry there
     /// gets the skip-worktree bit. `None` without a sparse checkout.
-    pub outside_sparse: Option<&'a dyn Fn(&[u8]) -> bool>,
+    pub outside_sparse: Option<PathTest<'a>>,
     /// The path checks of the index (`core.protectNTFS`, ...).
     pub paths: PathOptions,
 }
@@ -356,4 +359,52 @@ pub fn reset_entries(
             })?;
     }
     Ok(())
+}
+
+/// Forget the state of an operation in progress, as `git reset` (and a
+/// switch of branches) does: `CHERRY_PICK_HEAD` and `REVERT_HEAD`, the
+/// files of a merge (`MERGE_HEAD`, `MERGE_MSG`, `MERGE_MODE`, `MERGE_RR`,
+/// `SQUASH_MSG`) and `AUTO_MERGE`. `at_last_pick` says whether a running
+/// sequence is at its last pick (then `sequencer/` goes too).
+///
+/// Returns what was cancelled (`"cherry picking"`, `"revert"`), for the
+/// warning git prints.
+pub fn remove_branch_state(
+    git_dir: &std::path::Path,
+    hash: HashKind,
+    at_last_pick: impl FnOnce(&std::path::Path) -> bool,
+) -> Option<&'static str> {
+    let holds_oid = |name: &str| {
+        rgit_refs::read_root_ref_text(git_dir, name)
+            .ok()
+            .is_some_and(|s| ObjectId::from_hex(hash, s.trim_end().as_bytes()).is_ok())
+    };
+    let mut cancelled = None;
+    for (name, what) in [
+        ("CHERRY_PICK_HEAD", "cherry picking"),
+        ("REVERT_HEAD", "revert"),
+    ] {
+        if holds_oid(name) {
+            cancelled = cancelled.or(Some(what));
+            let _ = rgit_refs::remove_root_ref_file(git_dir, name);
+        }
+    }
+    // The sequence ends with its last commit (sequencer.adoc: a reset
+    // after the final pick forgets the cherry-pick).
+    if cancelled.is_some() && at_last_pick(git_dir) {
+        let _ = std::fs::remove_dir_all(git_dir.join("sequencer"));
+    }
+    for name in [
+        "MERGE_HEAD",
+        "MERGE_RR",
+        "MERGE_MSG",
+        "MERGE_MODE",
+        "SQUASH_MSG",
+    ] {
+        let _ = std::fs::remove_file(git_dir.join(name));
+    }
+    if holds_oid("AUTO_MERGE") {
+        let _ = rgit_refs::remove_root_ref_file(git_dir, "AUTO_MERGE");
+    }
+    cancelled
 }

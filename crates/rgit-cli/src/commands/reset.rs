@@ -742,36 +742,11 @@ fn save_merge_autostash(ctx: &Context, git_dir: &Path) -> Result<(), Die> {
     crate::rebase::store_autostash(ctx, &stash)
 }
 
-/// Forgets an operation in progress after a whole reset: the merge state
-/// files, and a cherry-pick or revert (with its sequencer directory).
-/// Returns what was cancelled ("cherry picking" or "revert"), for
-/// `checkout`'s warning.
+/// Forget the state of an operation in progress
+/// ([`rgit_porcelain::index::remove_branch_state`]).
 pub(crate) fn remove_branch_state(
     git_dir: &Path,
     hash: rgit_hash::HashKind,
 ) -> Option<&'static str> {
-    let holds_oid = |name: &str| {
-        rgit_refs::read_root_ref_text(git_dir, name)
-            .ok()
-            .is_some_and(|s| ObjectId::from_hex(hash, s.trim_end().as_bytes()).is_ok())
-    };
-    let mut cancelled = None;
-    for (name, what) in [("CHERRY_PICK_HEAD", "cherry picking"), ("REVERT_HEAD", "revert")] {
-        if holds_oid(name) {
-            cancelled = cancelled.or(Some(what));
-            let _ = rgit_refs::remove_root_ref_file(git_dir, name);
-        }
-    }
-    // The sequence ends with its last commit (sequencer.adoc: a reset
-    // after the final pick forgets the cherry-pick).
-    if cancelled.is_some() && crate::sequencer::at_last_pick(git_dir) {
-        let _ = std::fs::remove_dir_all(git_dir.join("sequencer"));
-    }
-    for name in ["MERGE_HEAD", "MERGE_RR", "MERGE_MSG", "MERGE_MODE", "SQUASH_MSG"] {
-        let _ = std::fs::remove_file(git_dir.join(name));
-    }
-    if holds_oid("AUTO_MERGE") {
-        let _ = rgit_refs::remove_root_ref_file(git_dir, "AUTO_MERGE");
-    }
-    cancelled
+    rgit_porcelain::index::remove_branch_state(git_dir, hash, crate::sequencer::at_last_pick)
 }

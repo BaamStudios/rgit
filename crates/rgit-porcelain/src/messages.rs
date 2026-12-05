@@ -248,3 +248,48 @@ pub fn make_cache_entry_failed(path: &str) -> String {
 /// The commit object could not be written (a NUL in the message, signing
 /// failed).
 pub const FAILED_TO_WRITE_COMMIT: &str = "failed to write commit object";
+
+/// Kinds of the up-to-date check failure of `git rm`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RmProblem {
+    /// The index differs from both the file and `HEAD`.
+    Both,
+    /// The index differs from `HEAD`.
+    Staged,
+    /// The file differs from the index.
+    Local,
+}
+
+/// The up-to-date check failure of `git rm` for `paths`; `hints` adds
+/// the `(use ...)` line (advice `rmHints`).
+#[must_use]
+pub fn rm_problem(kind: RmProblem, paths: &[String], cached: bool, hints: bool) -> String {
+    let many = paths.len() > 1;
+    let head = match (kind, many) {
+        (RmProblem::Both, false) => {
+            "the following file has staged content different from both the\nfile and the HEAD:"
+        }
+        (RmProblem::Both, true) => {
+            "the following files have staged content different from both the\nfile and the HEAD:"
+        }
+        (RmProblem::Staged, false) => "the following file has changes staged in the index:",
+        (RmProblem::Staged, true) => "the following files have changes staged in the index:",
+        (RmProblem::Local, false) => "the following file has local modifications:",
+        (RmProblem::Local, true) => "the following files have local modifications:",
+    };
+    let hint = if kind == RmProblem::Both || cached {
+        "(use -f to force removal)"
+    } else {
+        "(use --cached to keep the file, or -f to force removal)"
+    };
+    let mut s = head.to_string();
+    for p in paths {
+        s.push_str("\n    ");
+        s.push_str(p);
+    }
+    if hints {
+        s.push('\n');
+        s.push_str(hint);
+    }
+    s
+}
