@@ -527,9 +527,9 @@ impl IndexFile {
 
 impl IndexLookup for IndexFile {
     fn entry(&self, path: &[u8], stage: u8) -> Option<ObjectId> {
-        let index = self
-            .index
-            .get_or_init(|| Index::read_file(&self.path, self.kind, &ReadOptions::default()).ok());
+        let index = self.index.get_or_init(|| {
+            crate::sparse_index::read_file(&self.path, self.kind, &ReadOptions::default()).ok()
+        });
         let stage = match stage {
             1 => Stage::BASE,
             2 => Stage::OURS,

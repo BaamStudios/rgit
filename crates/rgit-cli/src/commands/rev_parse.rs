@@ -511,8 +511,8 @@ impl State<'_, '_> {
             },
             // The shared index of a split index; nothing otherwise.
             "--shared-index-path" => {
-                let path = setup.cwd.join(rgit_index::index_path(&setup.git_dir));
-                let index = rgit_index::Index::read_file_in(
+                let path = setup.cwd.join(crate::index_config::index_path(&setup.git_dir));
+                let index = crate::sparse_index::read_file_in(
                     &path,
                     setup.format.object_format,
                     &rgit_index::ReadOptions::default(),
@@ -1203,8 +1203,8 @@ fn superproject_working_tree(setup: &Setup, command_line: &rgit_config::CommandL
     let rel = top.strip_prefix(&sup_top).ok()?;
     let rel = rgit_fs::path::to_slash(rel.to_path_buf());
     let git_dir = rgit_repo::path::absolute(&sup.git_dir, &sup.cwd);
-    let index = rgit_index::Index::read_file_in(
-        rgit_index::index_path(&git_dir),
+    let index = crate::sparse_index::read_file_in(
+        crate::index_config::index_path(&git_dir),
         sup.format.object_format,
         &rgit_index::ReadOptions::default(),
         Some(&git_dir),

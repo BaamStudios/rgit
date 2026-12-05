@@ -6,8 +6,13 @@
 //! `index.threads`, `index.recordEndOfIndexEntries` and
 //! `index.recordOffsetTable`.
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use rgit_config::{BoolOrInt, ConfigSet};
-use rgit_index::{Index, OffsetTable, ReadOptions, SplitMode, SplitOptions, WriteOptions};
+use rgit_index::{
+    AddOptions, Index, OffsetTable, PathOptions, ReadOptions, SplitMode, SplitOptions, WriteOptions,
+};
 
 use crate::Die;
 use crate::messages::index_files as msg;
@@ -37,14 +42,47 @@ fn threads(config: &ConfigSet) -> Result<Option<usize>, Die> {
     }))
 }
 
+/// The index file of the repository with git directory `git_dir`:
+/// `$GIT_INDEX_FILE` if set and not empty, else `<git_dir>/index`.
+pub fn index_path(git_dir: &Path) -> PathBuf {
+    let file = std::env::var_os(rgit_index::INDEX_FILE_ENV).map(PathBuf::from);
+    rgit_index::index_path(git_dir, file.as_deref())
+}
+
+/// The path checks of the index for this process (`index.maxPathLen`,
+/// `core.protectNTFS`, `core.protectHFS` of the repository the command
+/// opened, see [`apply_path_protection`] and [`apply_max_path_len`]);
+/// passed to rgit-index with every check.
+static MAX_PATH_LEN: AtomicUsize = AtomicUsize::new(PathOptions::DEFAULT.max_len);
+static PROTECT_NTFS: AtomicBool = AtomicBool::new(PathOptions::DEFAULT.protect_ntfs);
+static PROTECT_HFS: AtomicBool = AtomicBool::new(PathOptions::DEFAULT.protect_hfs);
+
+/// The settings of the index path checks of this process.
+pub fn path_options() -> PathOptions {
+    PathOptions {
+        max_len: MAX_PATH_LEN.load(Ordering::Relaxed),
+        protect_ntfs: PROTECT_NTFS.load(Ordering::Relaxed),
+        protect_hfs: PROTECT_HFS.load(Ordering::Relaxed),
+    }
+}
+
+/// [`AddOptions::default`] with the path checks of [`path_options`].
+pub fn add_options() -> AddOptions {
+    AddOptions {
+        paths: path_options(),
+        ..AddOptions::default()
+    }
+}
+
 /// Applies `core.protectNTFS` and `core.protectHFS` to the path checks of
 /// the index (git-config(1); the defaults are NTFS protection everywhere
 /// and HFS+ protection on macOS).
 pub fn apply_path_protection(config: &ConfigSet) {
     let setting = |key: &str, default: bool| config.bool(key).ok().flatten().unwrap_or(default);
-    rgit_index::set_path_protection(
-        setting("core.protectntfs", true),
+    PROTECT_NTFS.store(setting("core.protectntfs", true), Ordering::Relaxed);
+    PROTECT_HFS.store(
         setting("core.protecthfs", cfg!(target_os = "macos")),
+        Ordering::Relaxed,
     );
 }
 
@@ -104,7 +142,7 @@ const MAX_PATH_LEN_LIMIT: i64 = 2_147_483_647;
 /// value ends the command, as in git.
 pub fn apply_max_path_len(config: &ConfigSet) -> Result<(), Die> {
     let Some(entry) = config.get("index.maxpathlen") else {
-        rgit_index::set_max_path_len(rgit_index::DEFAULT_MAX_PATH_LEN);
+        MAX_PATH_LEN.store(rgit_index::DEFAULT_MAX_PATH_LEN, Ordering::Relaxed);
         return Ok(());
     };
     let n = entry.int(rgit_config::IntWidth::U64).map_err(config_err)?;
@@ -118,7 +156,7 @@ pub fn apply_max_path_len(config: &ConfigSet) -> Result<(), Die> {
             entry,
         )));
     }
-    rgit_index::set_max_path_len(usize::try_from(n).unwrap_or(usize::MAX));
+    MAX_PATH_LEN.store(usize::try_from(n).unwrap_or(usize::MAX), Ordering::Relaxed);
     Ok(())
 }
 

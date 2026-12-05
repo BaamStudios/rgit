@@ -11,12 +11,10 @@
 //! and [`Index::collapse_sparse`] turns directories back into sparse
 //! directory entries before the index is written.
 //!
-//! Reading through [`Index::read_file`] expands automatically when the
-//! program registered a tree reader with [`set_tree_reader`] (and
-//! [`ReadOptions::keep_sparse`](crate::ReadOptions) is off); the index then
-//! remembers what the file held ([`Index::sparse_origin`]).
-
-use std::cell::RefCell;
+//! Reading through [`Index::read_file_with`] expands automatically when
+//! the caller passes a tree reader in [`IndexHooks`](crate::IndexHooks)
+//! (and [`ReadOptions::keep_sparse`](crate::ReadOptions) is off); the
+//! index then remembers what the file held ([`Index::sparse_origin`]).
 
 use rgit_hash::{HashKind, ObjectId};
 
@@ -25,53 +23,21 @@ use crate::tree::TreeNode;
 use crate::{Error, Index};
 
 /// Reads the raw data of a tree object for the index file at the given
-/// path.
-pub type TreeReader = Box<dyn Fn(&std::path::Path, &ObjectId) -> Option<Vec<u8>>>;
-
-thread_local! {
-    static TREE_READER: RefCell<Option<TreeReader>> = const { RefCell::new(None) };
-}
-
-/// Registers the function that reads tree objects for expanding sparse
-/// directory entries when an index file is read (see the module
-/// documentation). Replaces an earlier one; `None` removes it.
-pub fn set_tree_reader(reader: Option<TreeReader>) {
-    TREE_READER.with(|r| *r.borrow_mut() = reader);
-}
+/// path (see [`IndexHooks::tree_reader`](crate::IndexHooks)).
+pub type TreeReader = dyn Fn(&std::path::Path, &ObjectId) -> Option<Vec<u8>>;
 
 /// Turns the index about to be written to the given file into the form
 /// to write (e.g. collapsed into a sparse index), or `None` to write it as
-/// it is.
-pub type WriteTransform = Box<dyn Fn(&std::path::Path, &Index) -> Option<Index>>;
+/// it is (see [`IndexHooks::write_transform`](crate::IndexHooks)).
+pub type WriteTransform = dyn Fn(&std::path::Path, &Index) -> Option<Index>;
 
-thread_local! {
-    static WRITE_TRANSFORM: RefCell<Option<WriteTransform>> = const { RefCell::new(None) };
-}
-
-/// Registers the function [`Index::write_file`] and [`Index::write_locked`]
-/// pass every index through before writing it (see [`WriteTransform`]).
-pub fn set_write_transform(transform: Option<WriteTransform>) {
-    WRITE_TRANSFORM.with(|t| *t.borrow_mut() = transform);
-}
-
-/// The index to write to `path` instead of `index`, if the registered
-/// transform changes it.
-pub(crate) fn transform_for_write(path: &std::path::Path, index: &Index) -> Option<Index> {
-    WRITE_TRANSFORM.with(|t| t.borrow().as_ref().and_then(|f| f(path, index)))
-}
-
-/// Expands `index`, read from `path`, with the registered tree reader, if
-/// there is one.
-pub(crate) fn expand_with_reader(path: &std::path::Path, index: &mut Index) -> Result<(), Error> {
-    TREE_READER.with(|r| match r.borrow().as_ref() {
-        Some(read) => index.expand_sparse(&mut |id| read(path, id)),
-        None => Ok(()),
-    })
-}
-
-/// True while a tree reader is registered.
-pub fn has_tree_reader() -> bool {
-    TREE_READER.with(|r| r.borrow().is_some())
+/// Expands `index`, read from `path`, with `read`.
+pub(crate) fn expand_with_reader(
+    path: &std::path::Path,
+    index: &mut Index,
+    read: &TreeReader,
+) -> Result<(), Error> {
+    index.expand_sparse(&mut |id| read(path, id))
 }
 
 /// What a sparse index file held before [`Index::expand_sparse`].

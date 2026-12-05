@@ -167,7 +167,7 @@ pub fn watch_index(repo: &crate::repo_objects::Repo) {
         if h.is_some() {
             return;
         }
-        let path = rgit_index::index_path(&repo.setup.git_dir);
+        let path = crate::index_config::index_path(&repo.setup.git_dir);
         *h = Some(IndexHook {
             index: absolute(&repo.setup.cwd.join(path)),
             hc: repo.hook_context.clone(),
@@ -175,7 +175,6 @@ pub fn watch_index(repo: &crate::repo_objects::Repo) {
             config: repo.config.clone(),
         });
     });
-    rgit_index::set_write_observer(index_written);
 }
 
 /// What hooks of the command inherit (from the first repository it
@@ -208,7 +207,7 @@ fn absolute(p: &Path) -> PathBuf {
 
 /// Runs `post-index-change <updated-workdir> <updated-skipworktree>`
 /// after the watched index file was written.
-fn index_written(path: &Path) {
+pub(crate) fn index_written(path: &Path) {
     let path = absolute(path);
     INDEX_HOOK.with(|h| {
         let h = h.borrow();

@@ -29,7 +29,11 @@
 //!   read with, or a new shared index.
 //! - In-memory editing: lookup, add/replace with file/directory conflict
 //!   detection, removal, directory ranges, unmerged stages.
-//! - On disk: `$GIT_INDEX_FILE`, writing through `index.lock`.
+//! - On disk: [`index_path`] (`$GIT_INDEX_FILE` as the caller's value),
+//!   writing through `index.lock`; the caller's hooks for sparse indexes
+//!   and written files are passed per call ([`IndexHooks`]).
+//! - No process-wide state: the path checks take [`PathOptions`], the
+//!   crate reads no environment and prints nothing.
 //!
 //! ```
 //! use rgit_hash::HashKind;
@@ -63,21 +67,15 @@ mod varint;
 mod write;
 
 pub use entry::{
-    DEFAULT_MAX_PATH_LEN, Entry, Flags, MAX_ENTRY_PATH_LEN, Mode, Stage, Stat, Time,
-    path_protection, set_max_path_len, set_path_protection, verify_path, verify_path_mode,
-    verify_path_with,
+    DEFAULT_MAX_PATH_LEN, Entry, Flags, MAX_ENTRY_PATH_LEN, Mode, PathOptions, Stage, Stat, Time,
+    verify_path, verify_path_mode, verify_path_with,
 };
 pub use error::{AddError, Error, OrderError};
-pub use file::{
-    INDEX_FILE_ENV, WriteError, index_path, notify_written, set_write_observer, shared_index_name,
-};
+pub use file::{INDEX_FILE_ENV, IndexHooks, WriteError, index_path, shared_index_name};
 pub use index::{AddOptions, Index, ResolveUndo};
 pub use name_hash::NameHash;
 pub use read::ReadOptions;
-pub use sparse::{
-    CollapseRules, SparseOrigin, TreeReader, WriteTransform, has_tree_reader, set_tree_reader,
-    set_write_transform,
-};
+pub use sparse::{CollapseRules, SparseOrigin, TreeReader, WriteTransform};
 pub use split::{SplitMode, SplitOptions};
 pub use tree::{CacheTree, TreeNode};
 pub use untracked::{CacheDir, CacheStat, ExcludeFile, UntrackedCache};

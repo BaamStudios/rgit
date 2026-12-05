@@ -18,7 +18,7 @@
 
 use rgit_index::Mode;
 
-/// The `core.protect*` switches and `core.ignoreCase`.
+/// The `core.protect*` switches, `index.maxPathLen` and `core.ignoreCase`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PathOptions {
     /// `core.ignoreCase`: a work tree file is tracked if the index has its
@@ -29,6 +29,8 @@ pub struct PathOptions {
     pub protect_ntfs: bool,
     /// `core.protectHFS` (default true on macOS only).
     pub protect_hfs: bool,
+    /// `index.maxPathLen` (default [`rgit_index::DEFAULT_MAX_PATH_LEN`]).
+    pub max_path_len: usize,
 }
 
 impl Default for PathOptions {
@@ -37,6 +39,7 @@ impl Default for PathOptions {
             ignore_case: false,
             protect_ntfs: true,
             protect_hfs: cfg!(target_os = "macos"),
+            max_path_len: rgit_index::DEFAULT_MAX_PATH_LEN,
         }
     }
 }
@@ -44,7 +47,12 @@ impl Default for PathOptions {
 /// Whether a tree entry at `path` with `mode` may enter the index and the
 /// work tree.
 pub fn verify_checkout_path(path: &[u8], mode: Mode, opts: PathOptions) -> bool {
-    rgit_index::verify_path_with(path, Some(mode), opts.protect_ntfs, opts.protect_hfs)
+    let paths = rgit_index::PathOptions {
+        max_len: opts.max_path_len,
+        protect_ntfs: opts.protect_ntfs,
+        protect_hfs: opts.protect_hfs,
+    };
+    rgit_index::verify_path_mode(path, mode, &paths)
 }
 
 #[cfg(test)]
@@ -59,6 +67,7 @@ mod tests {
                 ignore_case: false,
                 protect_ntfs: true,
                 protect_hfs: false,
+                max_path_len: rgit_index::DEFAULT_MAX_PATH_LEN,
             },
         )
     }
@@ -96,6 +105,7 @@ mod tests {
             ignore_case: false,
             protect_ntfs: false,
             protect_hfs: true,
+            max_path_len: rgit_index::DEFAULT_MAX_PATH_LEN,
         };
         assert!(!verify_checkout_path(
             ".g\u{200c}it".as_bytes(),
@@ -109,6 +119,7 @@ mod tests {
                 ignore_case: false,
                 protect_ntfs: true,
                 protect_hfs: false,
+                max_path_len: rgit_index::DEFAULT_MAX_PATH_LEN,
             }
         ));
     }

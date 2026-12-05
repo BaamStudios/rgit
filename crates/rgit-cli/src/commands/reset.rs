@@ -194,7 +194,7 @@ fn reset_index(
             let mut entry = Entry::new(path, Stage::MERGED, mode, empty_blob);
             entry.flags.intent_to_add = true;
             index
-                .add(entry, AddOptions::default())
+                .add(entry, crate::index_config::add_options())
                 .map_err(|e| Die::Fatal(e.to_string()))?;
         } else {
             index.remove_path(&path);
@@ -226,6 +226,7 @@ fn reset_index(
             .add(
                 entry,
                 AddOptions {
+                    paths: crate::index_config::path_options(),
                     ok_to_replace: true,
                     ..Default::default()
                 },
@@ -360,7 +361,7 @@ fn split_args(repo: &Repo, revs: &Revs, args: &[String]) -> Result<Args, Die> {
 fn write_index(repo: &Repo, index: &Index) -> Result<(), Die> {
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, index)?;
-    match index.write_file(&path, &rgit_fs::LockOptions::default(), &opts) {
+    match crate::sparse_index::write_file(index, &path, &rgit_fs::LockOptions::default(), &opts) {
         Ok(()) => Ok(()),
         Err(rgit_index::WriteError::Lock(e)) => {
             if let Some(w) = e.warning() {

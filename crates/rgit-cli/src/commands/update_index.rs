@@ -175,7 +175,7 @@ impl State<'_> {
     /// Handle one path (relative to the top).
     fn update_one(&mut self, path: &[u8]) -> Result<(), Stop> {
         let shown = lossy(path);
-        if !rgit_index::verify_path(path) {
+        if !rgit_index::verify_path(path, &crate::index_config::path_options()) {
             eprintln!("{}", msg::ignoring_path(&shown));
             return Ok(());
         }
@@ -410,6 +410,7 @@ impl State<'_> {
     /// Add a stage-0 entry, dropping the path's other stages.
     fn add_entry(&mut self, entry: Entry, path: &[u8]) -> Result<(), Option<String>> {
         let opts = AddOptions {
+            paths: crate::index_config::path_options(),
             ok_to_replace: self.flag(Flag::Replace),
             ..Default::default()
         };
@@ -433,7 +434,7 @@ impl State<'_> {
         let mode = u32::from_str_radix(mode, 8).map_err(|_| bad())?;
         let id = ObjectId::from_hex(self.repo.hash, sha.as_bytes()).map_err(|_| bad())?;
         let p = path.as_bytes();
-        if !rgit_index::verify_path(p) {
+        if !rgit_index::verify_path(p, &crate::index_config::path_options()) {
             eprintln!("error: {}", msg::invalid_path(path));
             return Err(fatal(msg::cacheinfo_cannot_add(path)));
         }
@@ -632,7 +633,7 @@ impl State<'_> {
             let mode = u32::from_str_radix(mode, 8).map_err(|_| malformed())?;
             let id = ObjectId::from_hex(hash, sha.as_bytes()).map_err(|_| malformed())?;
             let stage = Stage::new(stage).ok_or_else(malformed)?;
-            if !rgit_index::verify_path(&path) {
+            if !rgit_index::verify_path(&path, &crate::index_config::path_options()) {
                 return Err(fatal(msg::malformed_index_info(&lossy(&raw))));
             }
             if mode == 0 {
@@ -643,6 +644,7 @@ impl State<'_> {
             }
             let entry = Entry::new(path.clone(), stage, IndexMode(canonical_mode(mode)), id);
             let opts = AddOptions {
+                paths: crate::index_config::path_options(),
                 ok_to_replace: true,
                 ..Default::default()
             };
@@ -684,9 +686,7 @@ impl State<'_> {
             None => {}
         }
         crate::hooks::index_changes(crate::hooks::IndexChange::SkipWorktree);
-        match self
-            .index
-            .write_file(&path, &self.repo.index_lock_options(), &opts)
+        match crate::sparse_index::write_file(&self.index, &path, &self.repo.index_lock_options(), &opts)
         {
             Ok(()) => Ok(()),
             Err(rgit_index::WriteError::Lock(e)) => {

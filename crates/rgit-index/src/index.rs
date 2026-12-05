@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use rgit_hash::{HashKind, ObjectId};
 
-use crate::entry::{Entry, Mode, Stage, verify_path_mode};
+use crate::entry::{Entry, Mode, PathOptions, Stage, verify_path_mode};
 use crate::error::{AddError, OrderError};
 use crate::read::{self, ReadOptions};
 use crate::write::{self, WriteOptions};
@@ -23,6 +23,9 @@ pub struct AddOptions {
     pub skip_df_check: bool,
     /// Do not check the path with [`verify_path_mode`].
     pub skip_path_check: bool,
+    /// The settings of the path check (`index.maxPathLen`,
+    /// `core.protectNTFS`, `core.protectHFS`); git's defaults unless set.
+    pub paths: PathOptions,
 }
 
 /// The index: sorted entries plus extensions.
@@ -225,11 +228,12 @@ impl Index {
     /// stage. Other stages of the path are left alone; remove them with
     /// [`Index::remove`] when resolving a conflict.
     ///
-    /// Fails if the path is invalid, or if the path is below an existing
+    /// Fails if the path is invalid ([`verify_path_mode`] with
+    /// [`AddOptions::paths`]), or if the path is below an existing
     /// file or is an existing directory at the same stage (unless
     /// [`AddOptions::ok_to_replace`] removes those entries).
     pub fn add(&mut self, entry: Entry, opts: AddOptions) -> Result<(), AddError> {
-        if !opts.skip_path_check && !verify_path_mode(&entry.path, entry.mode) {
+        if !opts.skip_path_check && !verify_path_mode(&entry.path, entry.mode, &opts.paths) {
             return Err(AddError::InvalidPath(entry.path));
         }
         let stage = entry.stage;

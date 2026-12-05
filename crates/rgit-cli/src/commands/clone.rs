@@ -1803,9 +1803,7 @@ fn initial_checkout(
     report_collisions(&root, &applied.index, &applied.collided, ignore_case);
     let opts = crate::index_config::write_options(&repo.config, &applied.index)?;
     let unable = || Die::Fatal(crate::messages::read_tree::UNABLE_TO_WRITE_INDEX.into());
-    applied
-        .index
-        .write_locked(&mut lock, &opts)
+    crate::sparse_index::write_locked(&applied.index, &mut lock, &opts)
         .map_err(|_| unable())?;
     lock.commit().map_err(|_| unable())?;
     if applied.errors.is_empty() {

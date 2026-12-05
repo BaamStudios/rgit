@@ -26,7 +26,8 @@ const MODE_MERGE: u8 = 1;
 const MODE_RESET: u8 = 2;
 const MODE_PREFIX: u8 = 3;
 
-/// `core.ignoreCase`, `core.protectNTFS` and `core.protectHFS`.
+/// `core.ignoreCase`, `core.protectNTFS`, `core.protectHFS` and
+/// `index.maxPathLen`.
 pub fn path_options(repo: &Repo) -> PathOptions {
     let d = PathOptions::default();
     PathOptions {
@@ -43,6 +44,7 @@ pub fn path_options(repo: &Repo) -> PathOptions {
             .ok()
             .flatten()
             .unwrap_or(d.protect_hfs),
+        max_path_len: crate::index_config::path_options().max_len,
     }
 }
 
@@ -370,11 +372,10 @@ fn write_index(
     match output {
         Some(path) => {
             let path: PathBuf = repo.setup.cwd.join(Path::new(path));
-            index
-                .write_file(&path, &LockOptions::default(), &opts)
+            crate::sparse_index::write_file(index, &path, &LockOptions::default(), &opts)
                 .map_err(|_| fail())
         }
-        None => index.write_locked(lock, &opts).map_err(|_| fail()),
+        None => crate::sparse_index::write_locked(index, lock, &opts).map_err(|_| fail()),
     }
 }
 
@@ -417,6 +418,7 @@ fn bind(index: &mut Index, e: Entry) -> Result<(), Die> {
         return Ok(());
     }
     let opts = AddOptions {
+        paths: crate::index_config::path_options(),
         ok_to_replace: true,
         skip_path_check: true,
         ..AddOptions::default()
@@ -574,6 +576,7 @@ fn read_plain(
     }
     index.set_cache_tree(None);
     let add = AddOptions {
+        paths: crate::index_config::path_options(),
         skip_path_check: true,
         ..AddOptions::default()
     };

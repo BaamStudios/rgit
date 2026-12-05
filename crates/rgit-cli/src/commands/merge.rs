@@ -1889,7 +1889,11 @@ impl Session<'_> {
                 Ok(_) => {
                     dirty.push(pos);
                     if let Ok(Some(n)) = super::add::entry_for(repo, &checker, &root, e.path(), Some(e), false, true) {
-                        let _ = snapshot.add(n, AddOptions { ok_to_replace: true, ..Default::default() });
+                        let _ = snapshot.add(n, AddOptions {
+                            paths: crate::index_config::path_options(),
+                            ok_to_replace: true,
+                            ..Default::default()
+                        });
                     }
                     snapshot.invalidate_path(e.path());
                 }
@@ -1911,8 +1915,7 @@ impl Session<'_> {
         }
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, &index)?;
-        index
-            .write_file(&path, &repo.index_lock_options(), &opts)
+        crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
             .map_err(|e| fatal(e.to_string()))
     }
 
@@ -2468,6 +2471,7 @@ pub(crate) fn scissors_block(comment: &str) -> Vec<u8> {
 /// Replaces the result's conflicted paths in `index` by their stages.
 pub(crate) fn add_conflicts(index: &mut Index, result: &MergeResult) -> Result<(), Die> {
     let add = AddOptions {
+        paths: crate::index_config::path_options(),
         ok_to_replace: false,
         skip_df_check: true,
         skip_path_check: true,

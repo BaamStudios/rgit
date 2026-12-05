@@ -378,6 +378,7 @@ fn read_blob(repo: &Repo, oid: &ObjectId) -> Result<Vec<u8>, Die> {
 fn write_tree(repo: &Repo, entries: &[(Vec<u8>, Version)]) -> Result<ObjectId, Die> {
     let mut index = Index::new(repo.hash);
     let add = AddOptions {
+        paths: crate::index_config::path_options(),
         ok_to_replace: true,
         skip_df_check: false,
         skip_path_check: true,

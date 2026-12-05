@@ -1142,7 +1142,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 // A path the index refuses is reported when it is added.
                 let valid = n
                     .as_ref()
-                    .is_none_or(|n| rgit_index::verify_path_mode(n.path(), n.mode));
+                    .is_none_or(|n| rgit_index::verify_path_mode(n.path(), n.mode, &crate::index_config::path_options()));
                 if show && valid {
                     println!("{}", msg::add(&lossy(path)));
                 }
@@ -1190,7 +1190,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         for e in updates {
             let path = e.path().to_vec();
-            match index.add(e, AddOptions { ok_to_replace: true, ..Default::default() }) {
+            match index.add(e, AddOptions {
+                paths: crate::index_config::path_options(),
+                ok_to_replace: true,
+                ..Default::default()
+            }) {
                 Ok(()) => {}
                 // A path the index refuses (e.g. longer than index.maxPathLen).
                 Err(rgit_index::AddError::InvalidPath(p)) => {
@@ -1262,8 +1266,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, &index)?;
-        index
-            .write_file(&path, &repo.index_lock_options(), &opts)
+        crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
             .map_err(|e| Die::Fatal(e.to_string()))?;
     }
     Ok(code)
@@ -1336,8 +1339,7 @@ fn refresh(
         }
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, index)?;
-        index
-            .write_file(&path, &repo.index_lock_options(), &opts)
+        crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
             .map_err(|e| Die::Fatal(e.to_string()))?;
     }
     Ok(0)

@@ -701,6 +701,7 @@ fn work_tree_state(repo: &Repo, git: &Git, ps: &[String]) -> Result<ObjectId, Fa
                 .add(
                     e,
                     AddOptions {
+                        paths: crate::index_config::path_options(),
                         ok_to_replace: true,
                         ..Default::default()
                     },

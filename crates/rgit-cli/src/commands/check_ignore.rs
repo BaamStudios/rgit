@@ -83,9 +83,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let index = if no_index.get() {
         None
     } else {
-        let path = rgit_index::index_path(&setup.git_dir);
+        let path = crate::index_config::index_path(&setup.git_dir);
         let kind = setup.format.object_format;
-        match Index::read_file(&path, kind, &ReadOptions::default()) {
+        match crate::sparse_index::read_file(&path, kind, &ReadOptions::default()) {
             Ok(i) => Some(i),
             Err(e) => return Err(Die::Fatal(e.to_string())),
         }

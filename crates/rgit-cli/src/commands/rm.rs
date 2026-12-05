@@ -443,8 +443,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, &index)?;
-    index
-        .write_file(&path, &repo.index_lock_options(), &opts)
+    crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
         .map_err(|e| Die::Fatal(e.to_string()))?;
     Ok(code)
 }

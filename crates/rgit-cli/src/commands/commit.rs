@@ -173,7 +173,7 @@ fn patch_index(
     if !tmp.exists() {
         return Ok(Index::new(repo.hash));
     }
-    Index::read_file(&tmp, repo.hash, &rgit_index::ReadOptions::default())
+    crate::sparse_index::read_file(&tmp, repo.hash, &rgit_index::ReadOptions::default())
         .map_err(|e| fatal(e.to_string()))
 }
 
@@ -678,7 +678,7 @@ fn index_from_flat(hash: rgit_hash::HashKind, flat: &Flat) -> Result<Index, Die>
         index
             .add(
                 Entry::new(path.clone(), Stage::MERGED, IndexMode(side.mode), side.oid),
-                AddOptions::default(),
+                crate::index_config::add_options(),
             )
             .map_err(|e| fatal(e.to_string()))?;
     }
@@ -693,8 +693,7 @@ fn write_index(repo: &Repo, index: &mut Index, mtime: Option<rgit_index::Time>) 
     }
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, index)?;
-    index
-        .write_file(&path, &repo.index_lock_options(), &opts)
+    crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
         .map_err(|e| fatal(e.to_string()))
 }
 
@@ -723,6 +722,7 @@ fn update_path(
                         .add(
                             n,
                             AddOptions {
+                                paths: crate::index_config::path_options(),
                                 ok_to_replace: true,
                                 ..Default::default()
                             },
@@ -748,6 +748,7 @@ fn update_path(
                     .add(
                         n,
                         AddOptions {
+                            paths: crate::index_config::path_options(),
                             ok_to_replace: true,
                             ..Default::default()
                         },
@@ -781,6 +782,7 @@ fn update_path(
                 .add(
                     e,
                     AddOptions {
+                        paths: crate::index_config::path_options(),
                         ok_to_replace: true,
                         ..Default::default()
                     },
@@ -851,6 +853,7 @@ fn update_all(
             .add(
                 n,
                 AddOptions {
+                    paths: crate::index_config::path_options(),
                     ok_to_replace: true,
                     ..Default::default()
                 },
@@ -1480,7 +1483,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             for p in &matched {
                 temp.remove_path(p);
                 for e in index.entries_for_path(p) {
-                    temp.add(e.clone(), AddOptions::default())
+                    temp.add(e.clone(), crate::index_config::add_options())
                         .map_err(|err| fatal(err.to_string()))?;
                 }
             }
@@ -1643,7 +1646,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             // Take over what the hook changed.
             let reread = |p: &Path| {
-                Index::read_file(p, repo.hash, &Default::default())
+                crate::sparse_index::read_file(p, repo.hash, &Default::default())
                     .map_err(|e| fatal(e.to_string()))
             };
             if let Some(temp) = &hook_index.temp {

@@ -398,7 +398,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 checker.refresh(&mut entry, &meta);
             }
         }
-        match index.add(entry, AddOptions { ok_to_replace: true, ..Default::default() }) {
+        match index.add(entry, AddOptions {
+            paths: crate::index_config::path_options(),
+            ok_to_replace: true,
+            ..Default::default()
+        }) {
             Ok(()) => {}
             Err(rgit_index::AddError::InvalidPath(p)) => {
                 eprintln!("error: {}", msg::invalid_path(&lossy(&p)));
@@ -460,8 +464,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let _ = smudge_racy_entries(&mut index, reference, &checker);
     }
     let opts = crate::index_config::write_options(&repo.config, &index)?;
-    index
-        .write_locked(&mut lock, &opts)
+    crate::sparse_index::write_locked(&index, &mut lock, &opts)
         .and_then(|()| lock.commit())
         .map_err(|e| Die::Fatal(e.to_string()))?;
     Ok(0)

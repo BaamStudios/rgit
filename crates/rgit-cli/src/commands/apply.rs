@@ -469,7 +469,7 @@ impl State<'_> {
             for p in patches.iter() {
                 for name in [&p.old_name, &p.new_name].into_iter().flatten() {
                     // An empty name fails later, as a missing file.
-                    if !name.is_empty() && !rgit_index::verify_path(name) {
+                    if !name.is_empty() && !rgit_index::verify_path(name, &crate::index_config::path_options()) {
                         return Err(Die::Error(msg::invalid_path(&lossy(name)), 128));
                     }
                 }
@@ -875,7 +875,7 @@ impl State<'_> {
                     let Some(id) = id else { continue };
                     let entry = Entry::new(path.clone(), stage, IndexMode(*mode), id);
                     if let Some(index) = &mut self.index {
-                        if let Err(e) = index.add(entry, AddOptions::default()) {
+                        if let Err(e) = index.add(entry, crate::index_config::add_options()) {
                             eprintln!("error: {e}");
                             return Err(Die::Error(msg::unable_to_add(&lossy(path)), 128));
                         }
@@ -1277,7 +1277,7 @@ impl State<'_> {
         };
         index.remove_path(entry.path());
         let path = lossy(entry.path());
-        if let Err(e) = index.add(entry, AddOptions::default()) {
+        if let Err(e) = index.add(entry, crate::index_config::add_options()) {
             eprintln!("error: {e}");
             return Err(Die::Error(msg::unable_to_add(&path), 128));
         }
@@ -1531,6 +1531,7 @@ impl State<'_> {
             out.add(
                 entry,
                 AddOptions {
+                    paths: crate::index_config::path_options(),
                     ok_to_replace: true,
                     ..Default::default()
                 },
@@ -1970,8 +1971,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let _ = rgit_worktree::stat::smudge_racy_entries(index, reference, checker);
         }
         let opts = crate::index_config::write_options(&r.config, index)?;
-        index
-            .write_locked(&mut lock, &opts)
+        crate::sparse_index::write_locked(index, &mut lock, &opts)
             .and_then(|()| lock.commit())
             .map_err(|e| Die::Fatal(e.to_string()))?;
     }

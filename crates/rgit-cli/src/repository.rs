@@ -296,8 +296,9 @@ impl Repo {
         let mtime = index_mtime(&path).ok().flatten();
         let mut opts = crate::index_config::read_options(&self.config);
         opts.keep_sparse = keep_sparse;
-        let mut index = Index::read_file_in(&path, self.hash, &opts, Some(&self.setup.git_dir))
-            .map_err(|e| self.index_error(&e))?;
+        let mut index =
+            crate::sparse_index::read_file_in(&path, self.hash, &opts, Some(&self.setup.git_dir))
+                .map_err(|e| self.index_error(&e))?;
         if keep_sparse {
             crate::sparse_index::before_sparse_read(&mut index);
         }

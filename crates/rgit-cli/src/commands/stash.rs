@@ -824,8 +824,7 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
     };
     match index {
         Some(index) => {
-            index
-                .write_file(&tmp.path, &rgit_fs::LockOptions::default(), &Default::default())
+            crate::sparse_index::write_file(&index, &tmp.path, &rgit_fs::LockOptions::default(), &Default::default())
                 .map_err(|e| Die::Fatal(e.to_string()))?;
             argv.push("--cached".to_owned());
             argv.push(if untracked == Untracked::Only {
@@ -883,6 +882,7 @@ fn untracked_index(
     flatten(repo, &u, b"", &mut extra)?;
     let mut index = Index::new(repo.hash);
     let opts = AddOptions {
+        paths: crate::index_config::path_options(),
         ok_to_replace: true,
         ..Default::default()
     };

@@ -275,7 +275,7 @@ impl Converter {
             IndexSource::File(
                 repo.setup
                     .cwd
-                    .join(rgit_index::index_path(&repo.setup.git_dir)),
+                    .join(crate::index_config::index_path(&repo.setup.git_dir)),
             ),
         )
     }
@@ -366,7 +366,7 @@ impl Converter {
         }
         let loaded = match &self.index_source {
             // Sparse directory entries stay (see `sparse_dirs`).
-            IndexSource::File(p) => Index::read_file(
+            IndexSource::File(p) => crate::sparse_index::read_file(
                 p,
                 self.hash,
                 &ReadOptions {

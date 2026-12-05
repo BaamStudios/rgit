@@ -6,8 +6,12 @@
 //! On disk, a directory outside a cone-mode sparse checkout is stored as
 //! one sparse directory entry. [`Repo::read_index`] expands sparse
 //! directory entries from their trees (rgit-index, with the tree reader
-//! registered by [`install`]); writing the repository's index collapses
-//! directories again (the write transform registered by [`install`]).
+//! registered by [`install_reader`]); writing the repository's index
+//! collapses directories again (the write transform set up by
+//! [`install`]). rgit-index keeps no such state: the command line reads
+//! and writes index files through [`read_file`], [`read_file_in`],
+//! [`write_file`] and [`write_locked`], which pass these hooks (and the
+//! `post-index-change` observer of [`crate::hooks`]) along.
 //!
 //! The commands git keeps sparse in memory on their hot paths (`status`,
 //! `diff`, `add`, `commit`, `reset`, `checkout`/`switch` through
@@ -137,10 +141,76 @@ fn cone_patterns(repo: &Repo) -> Option<Sparse> {
     crate::sparse::load(repo).filter(Sparse::is_cone)
 }
 
+thread_local! {
+    /// Reads trees to expand sparse indexes ([`install_reader`]).
+    static TREE_READER: RefCell<Option<Box<rgit_index::TreeReader>>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with the hooks of the command line for index files: the tree
+/// reader of [`install_reader`], the write transform of [`install`] and
+/// the `post-index-change` observer ([`crate::hooks::index_written`]).
+fn with_hooks<T>(f: impl FnOnce(&rgit_index::IndexHooks<'_>) -> T) -> T {
+    TREE_READER.with(|reader| {
+        let reader = reader.borrow();
+        let hooks = rgit_index::IndexHooks {
+            tree_reader: reader.as_deref(),
+            write_transform: Some(&transform),
+            write_observer: Some(&crate::hooks::index_written),
+        };
+        f(&hooks)
+    })
+}
+
+/// [`Index::read_file`] with the hooks of the command line (a sparse index
+/// is expanded unless `opts.keep_sparse`).
+pub fn read_file(
+    path: impl AsRef<Path>,
+    kind: rgit_hash::HashKind,
+    opts: &rgit_index::ReadOptions,
+) -> Result<Index, rgit_index::Error> {
+    read_file_in(path, kind, opts, None)
+}
+
+/// [`Index::read_file_in`] with the hooks of the command line.
+pub fn read_file_in(
+    path: impl AsRef<Path>,
+    kind: rgit_hash::HashKind,
+    opts: &rgit_index::ReadOptions,
+    git_dir: Option<&Path>,
+) -> Result<Index, rgit_index::Error> {
+    with_hooks(|hooks| Index::read_file_with(path, kind, opts, git_dir, hooks))
+}
+
+/// [`Index::write_file`] with the hooks of the command line (collapsing
+/// the repository's sparse index, running `post-index-change`).
+pub fn write_file(
+    index: &Index,
+    path: impl AsRef<Path>,
+    lock: &rgit_fs::LockOptions,
+    opts: &rgit_index::WriteOptions,
+) -> Result<(), rgit_index::WriteError> {
+    with_hooks(|hooks| index.write_file_with(path, lock, opts, hooks))
+}
+
+/// [`Index::write_locked`] with the hooks of the command line.
+pub fn write_locked(
+    index: &Index,
+    file: &mut rgit_fs::LockFile,
+    opts: &rgit_index::WriteOptions,
+) -> std::io::Result<()> {
+    with_hooks(|hooks| index.write_locked_with(file, opts, hooks))
+}
+
+/// Tell the `post-index-change` observer that the index file at `path`
+/// was written (after committing a lock filled by [`write_locked`]).
+pub fn notify_written(path: &Path) {
+    with_hooks(|hooks| hooks.notify_written(path));
+}
+
 /// Registers the tree reader expanding sparse indexes when they are read,
 /// for the first repository the process sets up.
 pub fn install_reader(setup: &rgit_repo::Setup) {
-    if rgit_index::has_tree_reader() {
+    if TREE_READER.with(|r| r.borrow().is_some()) {
         return;
     }
     let objects = crate::odb_env::objects_dir(&setup.cwd.join(&setup.common_dir));
@@ -152,7 +222,7 @@ pub fn install_reader(setup: &rgit_repo::Setup) {
         Ok(Some(raw)) if raw.kind == ObjectKind::Tree => Some(raw.data.to_vec()),
         _ => None,
     };
-    rgit_index::set_tree_reader(Some(Box::new(move |index: &Path, id: &ObjectId| {
+    let reader: Box<rgit_index::TreeReader> = Box::new(move |index: &Path, id: &ObjectId| {
         let main = odb.get_or_init(|| {
             crate::odb_env::open_with_packs(&objects, hash, rgit_odb::LooseOptions::default())
         });
@@ -170,7 +240,8 @@ pub fn install_reader(setup: &rgit_repo::Setup) {
         }
         let (_, db) = others.iter().find(|(d, _)| *d == dir)?;
         read(db, id)
-    })));
+    });
+    TREE_READER.with(|r| *r.borrow_mut() = Some(reader));
 }
 
 /// Registers the write transform (collapsing the repository's index) for
@@ -220,7 +291,6 @@ pub fn install(repo: &Repo) {
             ..State::default()
         };
     });
-    rgit_index::set_write_transform(Some(Box::new(transform)));
 }
 
 /// Sets the patterns the index is written for after `git sparse-checkout`

@@ -268,9 +268,9 @@ pub fn refresh_stat(index: &mut Index, checker: &Checker) {
 pub fn write_index(repo: &Repo, index: &Index, mut lock: LockFile) -> Result<(), Die> {
     let opts = crate::index_config::write_options(&repo.config, index)?;
     let fail = || Die::Fatal(crate::messages::read_tree::UNABLE_TO_WRITE_INDEX.into());
-    index.write_locked(&mut lock, &opts).map_err(|_| fail())?;
+    crate::sparse_index::write_locked(index, &mut lock, &opts).map_err(|_| fail())?;
     lock.commit().map_err(|_| fail())?;
-    rgit_index::notify_written(&repo.setup.cwd.join(repo.index_path()));
+    crate::sparse_index::notify_written(&repo.setup.cwd.join(repo.index_path()));
     Ok(())
 }
 

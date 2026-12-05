@@ -757,6 +757,7 @@ pub fn plan(
         ok_to_replace: true,
         skip_df_check: false,
         skip_path_check: true,
+        ..AddOptions::default()
     };
     // The untracked cache carries over; rebuilding entry by entry must
     // not invalidate it (the work tree tells it what changed).
@@ -1062,6 +1063,7 @@ fn three_way(
         ok_to_replace: true,
         skip_df_check: true,
         skip_path_check: true,
+        ..AddOptions::default()
     };
     // The untracked cache carries over; rebuilding entry by entry must
     // not invalidate it (the work tree tells it what changed).

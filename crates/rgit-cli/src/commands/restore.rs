@@ -194,6 +194,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
                         .add(
                             e,
                             AddOptions {
+                                paths: crate::index_config::path_options(),
                                 ok_to_replace: true,
                                 ..Default::default()
                             },
@@ -228,6 +229,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
                         .add(
                             e.clone(),
                             AddOptions {
+                                paths: crate::index_config::path_options(),
                                 ok_to_replace: true,
                                 ..Default::default()
                             },

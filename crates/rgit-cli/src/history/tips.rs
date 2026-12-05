@@ -606,7 +606,8 @@ fn indexed_objects(repo: &Repo<'_>) -> Vec<(Vec<u8>, ObjectId)> {
     let path = std::env::var_os("GIT_INDEX_FILE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repo.setup.git_dir.join("index"));
-    let Ok(index) = rgit_index::Index::read_file(&path, kind, &rgit_index::ReadOptions::default())
+    let Ok(index) =
+        crate::sparse_index::read_file(&path, kind, &rgit_index::ReadOptions::default())
     else {
         return Vec::new();
     };
@@ -783,7 +784,8 @@ pub fn merge_paths(repo: &Repo<'_>, paths: &rgit_pathspec::Pathspec) -> Vec<Stri
     let path = std::env::var_os("GIT_INDEX_FILE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repo.setup.git_dir.join("index"));
-    let Ok(index) = rgit_index::Index::read_file(&path, kind, &rgit_index::ReadOptions::default())
+    let Ok(index) =
+        crate::sparse_index::read_file(&path, kind, &rgit_index::ReadOptions::default())
     else {
         return Vec::new();
     };

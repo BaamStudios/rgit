@@ -225,8 +225,8 @@ impl<'a> Resolver<'a> {
         };
         let path = self.relative_path(path);
         let setup = &self.repo.setup;
-        let index_file = rgit_index::index_path(&setup.git_dir);
-        let index = rgit_index::Index::read_file(
+        let index_file = crate::index_config::index_path(&setup.git_dir);
+        let index = crate::sparse_index::read_file(
             &index_file,
             self.repo.hash,
             &rgit_index::ReadOptions::default(),

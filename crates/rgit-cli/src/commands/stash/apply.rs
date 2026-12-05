@@ -390,6 +390,7 @@ fn checkout_result(
                     .add(
                         e,
                         AddOptions {
+                            paths: crate::index_config::path_options(),
                             ok_to_replace: true,
                             skip_df_check: true,
                             ..Default::default()
@@ -462,6 +463,7 @@ fn reset_index_keep_new(repo: &Repo, c_tree: ObjectId) -> Result<(), Die> {
             .add(
                 entry,
                 AddOptions {
+                    paths: crate::index_config::path_options(),
                     ok_to_replace: true,
                     ..Default::default()
                 },
@@ -473,6 +475,7 @@ fn reset_index_keep_new(repo: &Repo, c_tree: ObjectId) -> Result<(), Die> {
             .add(
                 e,
                 AddOptions {
+                    paths: crate::index_config::path_options(),
                     ok_to_replace: true,
                     ..Default::default()
                 },

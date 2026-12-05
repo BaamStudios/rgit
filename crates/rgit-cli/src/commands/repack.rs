@@ -1287,8 +1287,8 @@ fn check_drop_safe(setup: &rgit_repo::Setup, candidates: &[ObjectId]) -> Result<
         return Ok(());
     }
     let wanted: HashSet<&ObjectId> = candidates.iter().collect();
-    let index = rgit_index::Index::read_file(
-        rgit_index::index_path(dir),
+    let index = crate::sparse_index::read_file(
+        crate::index_config::index_path(dir),
         setup.format.object_format,
         &rgit_index::ReadOptions::default(),
     );

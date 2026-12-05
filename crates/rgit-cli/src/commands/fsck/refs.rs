@@ -337,7 +337,7 @@ pub(crate) fn index_heads(f: &mut Fsck, repo: &Repo, heads: &mut Vec<(ObjectId, 
         if !path.exists() {
             continue;
         }
-        let index = match rgit_index::Index::read_file(&path, repo.hash, &rgit_index::ReadOptions::verified()) {
+        let index = match crate::sparse_index::read_file(&path, repo.hash, &rgit_index::ReadOptions::verified()) {
             Ok(i) => i,
             Err(e) => {
                 eprintln!("error: {e}");

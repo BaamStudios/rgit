@@ -156,6 +156,7 @@ fn add_attribute_files(repo: &Repo, index: &mut rgit_index::Index, tree: &Object
         return;
     };
     let add = rgit_index::AddOptions {
+        paths: crate::index_config::path_options(),
         ok_to_replace: false,
         skip_df_check: true,
         skip_path_check: true,

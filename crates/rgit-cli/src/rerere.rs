@@ -281,6 +281,7 @@ impl Host for RepoHost<'_> {
                 .add(
                     entry,
                     AddOptions {
+                        paths: crate::index_config::path_options(),
                         ok_to_replace: true,
                         ..Default::default()
                     },
@@ -290,8 +291,7 @@ impl Host for RepoHost<'_> {
         let path = self.repo.setup.cwd.join(self.repo.index_path());
         let opts =
             crate::index_config::write_options(&self.repo.config, &index).map_err(die_text)?;
-        index
-            .write_file(&path, &self.repo.index_lock_options(), &opts)
+        crate::sparse_index::write_file(&index, &path, &self.repo.index_lock_options(), &opts)
             .map_err(|e| e.to_string())?;
         self.index = index;
         Ok(())

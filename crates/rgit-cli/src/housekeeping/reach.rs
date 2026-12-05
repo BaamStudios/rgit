@@ -22,7 +22,7 @@ use std::collections::{BinaryHeap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rgit_hash::{HashKind, ObjectId};
-use rgit_index::{Index, ReadOptions};
+use rgit_index::ReadOptions;
 use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
 use rgit_odb::ObjectDatabase;
 use rgit_pack::write::{ListedObject, name_hash as name_hash_of};
@@ -187,7 +187,7 @@ pub fn all_index_objects(setup: &Setup) -> Vec<ObjectId> {
 
 fn worktree_index(wt: &worktrees::Worktree) -> PathBuf {
     if wt.current {
-        rgit_index::index_path(&wt.git_dir)
+        crate::index_config::index_path(&wt.git_dir)
     } else {
         wt.git_dir.join("index")
     }
@@ -230,7 +230,7 @@ fn index_objects(
     odb: Option<&ObjectDatabase>,
     out: &mut Vec<ObjectId>,
 ) {
-    let Ok(mut index) = Index::read_file(path, kind, &ReadOptions::default()) else {
+    let Ok(mut index) = crate::sparse_index::read_file(path, kind, &ReadOptions::default()) else {
         return;
     };
     if let Some(odb) = odb

@@ -285,6 +285,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .ok()
             .flatten()
             .unwrap_or(rgit_unpack::PathOptions::default().protect_hfs),
+        max_path_len: crate::index_config::path_options().max_len,
     };
     let stdin: &'static std::io::Stdin = Box::leak(Box::new(std::io::stdin()));
     let mut imp = Importer {

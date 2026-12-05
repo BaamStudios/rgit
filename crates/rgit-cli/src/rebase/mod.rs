@@ -446,7 +446,8 @@ fn local_changes(repo: &mut Repo) -> Result<(bool, bool), Die> {
     if smudged > 0 || index.entries().iter().map(|e| e.stat).ne(before) {
         if let Ok(opts) = crate::index_config::write_options(&repo.config, &index) {
             let path = repo.setup.cwd.join(repo.index_path());
-            let _ = index.write_file(&path, &repo.index_lock_options(), &opts);
+            let _ =
+                crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts);
         }
     }
     let staged = match head {
