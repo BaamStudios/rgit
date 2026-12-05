@@ -484,9 +484,13 @@ fn name_and_print<S: CommitSource<Error = ObjectId>>(
     }
     // Tags first (lightweight ones too), then the other references, each
     // group oldest first (tagger date for annotated tags, else the commit
-    // date).
+    // date). Tips of the same kind and date stay in an order git leaves to
+    // the C library's `qsort`: ref order with glibc's merge sort, the
+    // quicksort's order on macOS.
     let mut tips = names.tips.clone();
-    tips.sort_by_key(|t| (!t.from_tag, t.date));
+    rgit_fs::qsort::system_qsort_by(&mut tips, |a, b| {
+        (!a.from_tag, a.date).cmp(&(!b.from_tag, b.date))
+    });
     for tip in &tips {
         namer.name_tip(tip).map_err(bad_object)?;
     }
