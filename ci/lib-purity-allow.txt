@@ -20,7 +20,6 @@ crates/rgit-diff/src/binary/delta.rs:static TABLES  #734 immutable lazy hash tab
 crates/rgit-diff/src/lines.rs:thread_local! SLOTS  #734 per-thread buffer reuse for speed, no settings
 crates/rgit-fetch/src/promisor.rs:static ACCEPTED  #724 mutable process-wide state
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 uses the current directory
-crates/rgit-fetch/src/repo.rs:std::env::var_os  #724 reads or changes the process environment
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 uses the current directory
 crates/rgit-fetch/src/session.rs:std::env::var_os  #724 reads or changes the process environment
 crates/rgit-fetch/src/shallow.rs:std::env::var_os  #724 reads or changes the process environment
@@ -72,27 +71,12 @@ crates/rgit-ident/src/editor.rs:std::path::absolute  #724 uses the current direc
 crates/rgit-ident/src/editor.rs:std::io::stderr  #724 prints to the standard streams
 crates/rgit-ident/src/editor.rs:std::io::stderr  #724 prints to the standard streams
 crates/rgit-ident/src/system.rs:std::env::var  #724 reads or changes the process environment
-crates/rgit-index/src/entry.rs:static MAX_PATH_LEN  #724 mutable process-wide state
-crates/rgit-index/src/entry.rs:static PROTECT_NTFS  #724 mutable process-wide state
-crates/rgit-index/src/entry.rs:static PROTECT_HFS  #724 mutable process-wide state
-crates/rgit-index/src/file.rs:std::env::var_os  #724 reads or changes the process environment
-crates/rgit-index/src/file.rs:static WRITE_OBSERVER  #724 mutable process-wide state
-crates/rgit-index/src/sparse.rs:thread_local! TREE_READER  #724 mutable process-wide state
-crates/rgit-index/src/sparse.rs:thread_local! WRITE_TRANSFORM  #724 mutable process-wide state
 crates/rgit-messages/src/advice.rs:std::io::stderr  #724 prints to the standard streams
 crates/rgit-messages/src/advice.rs:std::io::stderr  #724 prints to the standard streams
 crates/rgit-messages/src/gettext/locale.rs:std::env::var  #724 reads or changes the process environment
 crates/rgit-messages/src/gettext/mod.rs:static STATE  #724 mutable process-wide state
 crates/rgit-messages/src/gettext/mod.rs:std::env::var  #724 reads or changes the process environment
 crates/rgit-object/src/alloc.rs:static LIMIT  #724 mutable process-wide state
-crates/rgit-odb/src/alternates.rs:std::env::var_os  #724 reads or changes the process environment
-crates/rgit-odb/src/db.rs:std::env::var_os  #724 reads or changes the process environment
-crates/rgit-odb/src/db.rs:std::io::stderr  #724 prints to the standard streams
-crates/rgit-odb/src/db.rs:std::io::stderr  #724 prints to the standard streams
-crates/rgit-odb/src/db.rs:eprintln!  #724 prints to the standard streams
-crates/rgit-odb/src/lazy.rs:static FETCHER  #724 mutable process-wide state
-crates/rgit-odb/src/lazy.rs:static ENABLED  #724 mutable process-wide state
-crates/rgit-odb/src/lazy.rs:static FAILED  #724 mutable process-wide state
 crates/rgit-odb/src/lazy.rs:thread_local! ACTIVE  #724 mutable process-wide state
 crates/rgit-options/src/lib.rs:std::io::stdout  #724 prints to the standard streams
 crates/rgit-options/src/lib.rs:std::io::stderr  #724 prints to the standard streams
