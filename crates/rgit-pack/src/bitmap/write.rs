@@ -100,8 +100,11 @@ pub fn select_commits(
     commits: &[(ObjectId, i64, bool)],
     preferred: &dyn Fn(&ObjectId) -> bool,
 ) -> Vec<usize> {
+    // Newest first; git leaves commits of the same date to the C
+    // library's `qsort` (pack order with glibc, the quicksort's order on
+    // macOS).
     let mut sorted: Vec<usize> = (0..commits.len()).collect();
-    sorted.sort_by(|&a, &b| commits[b].1.cmp(&commits[a].1));
+    rgit_fs::qsort::system_qsort_by(&mut sorted, |&a, &b| commits[b].1.cmp(&commits[a].1));
     let mut out = Vec::new();
     let mut i = 0;
     while i < sorted.len() {
@@ -726,8 +729,10 @@ pub fn write_bitmap<S: ObjectSource + ?Sized>(
         dated.push((*c, graph.commit_date(c)?, merge));
     }
     let mut picked = select_commits(&dated, preferred);
-    // Written oldest first; equal dates keep pack order.
-    picked.sort_by_key(|&i| (dated[i].1, i));
+    // Written oldest first, sorted from the order of selection with the
+    // C library's `qsort` again: equal dates stay in selection (pack)
+    // order with glibc, macOS's quicksort reorders them.
+    rgit_fs::qsort::system_qsort_by(&mut picked, |&a, &b| dated[a].1.cmp(&dated[b].1));
     let selected: Vec<ObjectId> = picked.iter().map(|&i| dated[i].0).collect();
     let maximal = count_maximal(&mut graph, &selected)?;
     let entries = build(&mut graph, &selected, n, &bit_of)?;
