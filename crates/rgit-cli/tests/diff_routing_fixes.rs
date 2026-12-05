@@ -181,13 +181,30 @@ fn icase_pathspec_in_tree_diff() {
     if cfg!(windows) {
         return;
     }
+    // The paths differ only in case, which a case-insensitive file system
+    // (macOS) cannot hold side by side: the blobs go into the index
+    // directly, without work-tree files, and `core.ignorecase` is off so
+    // that git keeps the case of every path as given.
     let mut fx = rgit_fixture();
-    for p in ["foo/bar", "FOO/bar", "FOO/BAR"] {
-        fx = fx
-            .write(p, p)
-            .git(["add", p])
-            .git(["commit", "-q", "-m", p]);
+    if fx.is_skipped() {
+        return;
     }
+    for p in ["foo/bar", "FOO/bar", "FOO/BAR"] {
+        fx = fx.write("blob", p);
+        let oid = String::from_utf8(fx.git_stdout(["hash-object", "-w", "blob"])).unwrap();
+        let entry = format!("100644,{},{p}", oid.trim());
+        fx = fx
+            .git([
+                "-c",
+                "core.ignorecase=false",
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &entry,
+            ])
+            .git(["-c", "core.ignorecase=false", "commit", "-q", "-m", p]);
+    }
+    fx = fx.remove("blob");
     compare_all(
         &mut fx,
         &[
