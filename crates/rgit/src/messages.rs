@@ -82,3 +82,42 @@ pub fn cannot_mkdir(dir: &std::path::Path, reason: &str) -> String {
 pub fn not_a_commit(spec: &bstr::BStr) -> String {
     format!("'{spec}' is not a commit")
 }
+
+/// The library's own text: a hook refused (git prints only the hook's
+/// output and exits with 1).
+pub fn hook_failed(hook: &str, code: i32) -> String {
+    format!("the {hook} hook failed (exit code {code})")
+}
+
+/// `git commit` with nothing staged.
+pub const NOTHING_TO_COMMIT: &str = "nothing to commit";
+
+/// `git commit` with an index that has conflicts.
+pub const UNMERGED_FILES: &str = "Committing is not possible because you have unmerged files.";
+
+/// `git commit` whose message is empty after the cleanup.
+pub const EMPTY_MESSAGE: &str = "Aborting commit due to empty commit message.";
+
+/// `git reset --soft`/`--hard` with paths.
+pub fn reset_with_paths(mode: &str) -> String {
+    format!("Cannot do {mode} reset with paths.")
+}
+
+/// `git reset --soft` while a merge is going on.
+pub const SOFT_RESET_IN_MERGE: &str = "Cannot do a soft reset in the middle of a merge.";
+
+/// `git restore` (or `checkout`) of a conflicted path from the index.
+pub fn path_unmerged(path: &[u8]) -> String {
+    format!("path '{}' is unmerged", BStr::new(path))
+}
+
+/// `git rm` of a directory without `-r`.
+pub fn not_removing_recursively(path: &[u8]) -> String {
+    format!("not removing '{}' recursively without -r", BStr::new(path))
+}
+
+/// `git restore` without `--worktree` and `--staged`... (both off).
+pub const RESTORE_NOTHING: &str = "you must specify path(s) to restore";
+
+/// `git commit --amend` on an unborn branch.
+pub const NOTHING_TO_AMEND: &str = "You have nothing to amend.";

@@ -17,13 +17,16 @@ workspace = true
 rgit-fs = { path = "../rgit-fs" }
 bstr = { version = "1.13", default-features = false, features = ["std"] }
 rgit-attr = { path = "../rgit-attr" }
+rgit-commit = { path = "../rgit-commit" }
 rgit-config = { path = "../rgit-config" }
 rgit-convert = { path = "../rgit-convert" }
 rgit-date = { path = "../rgit-date" }
 rgit-diff = { path = "../rgit-diff" }
 rgit-hash = { path = "../rgit-hash" }
+rgit-hook = { path = "../rgit-hook" }
 rgit-ident = { path = "../rgit-ident" }
 rgit-index = { path = "../rgit-index" }
+rgit-messages = { path = "../rgit-messages" }
 rgit-object = { path = "../rgit-object" }
 rgit-odb = { path = "../rgit-odb" }
 rgit-progress = { path = "../rgit-progress" }
@@ -33,6 +36,7 @@ rgit-refs = { path = "../rgit-refs" }
 rgit-remote = { path = "../rgit-remote" }
 rgit-repo = { path = "../rgit-repo" }
 rgit-revwalk = { path = "../rgit-revwalk" }
+rgit-trailer = { path = "../rgit-trailer" }
 rgit-transport = { path = "../rgit-transport" }
 rgit-unpack = { path = "../rgit-unpack" }
 rgit-worktree = { path = "../rgit-worktree" }

@@ -189,7 +189,7 @@ impl EntryMode {
     /// A submodule: the commit of another repository, `160000`.
     pub const COMMIT: EntryMode = EntryMode(0o160000);
 
-    /// The mode of the number `bits`.
+    /// The mode of the number `bits`, as stored.
     pub(crate) const fn from_bits(bits: u32) -> EntryMode {
         EntryMode(bits)
     }

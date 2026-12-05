@@ -329,17 +329,44 @@ pub enum Error {
         /// git's message for the situation.
         message: String,
     },
+    /// A hook the operation runs (`pre-commit`, `commit-msg`) refused:
+    /// it exited with a code other than 0.
+    #[error("{}", messages::hook_failed(.hook, *.code))]
+    HookFailed {
+        /// The hook event (`pre-commit`).
+        hook: String,
+        /// Its exit code.
+        code: i32,
+        /// What the hook wrote to its standard output and standard error.
+        output: BString,
+    },
+    /// A commit would record no change ([`CommitOptions::allow_empty`](crate::CommitOptions::allow_empty)
+    /// allows it).
+    #[error("{}", messages::NOTHING_TO_COMMIT)]
+    NothingToCommit,
+    /// The operation refuses the request as given: an empty commit
+    /// message, a reset mode that does not go with paths, a work tree file
+    /// that could not be written.
+    #[error("{message}")]
+    Refused {
+        /// git's message for the problem.
+        message: String,
+        /// What git prints before the message.
+        diagnostics: Vec<Diagnostic>,
+    },
 }
 
 impl Error {
     /// The exit code a command line client uses for this error: git's 128
     /// for everything it reports with `fatal:` (also [`Error::Locked`],
-    /// [`Error::Conflict`] and [`Error::ReferenceNotFound`]), and 130
-    /// (interrupted) for a cancelled operation.
+    /// [`Error::Conflict`] and [`Error::ReferenceNotFound`]), 130
+    /// (interrupted) for a cancelled operation, and 1 for a failed hook and
+    /// for a commit with nothing to commit (`git commit` exits with 1 there).
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         match self {
             Error::Cancelled => 130,
+            Error::HookFailed { .. } | Error::NothingToCommit => 1,
             _ => 128,
         }
     }
@@ -352,7 +379,8 @@ impl Error {
             | Error::Create { diagnostics, .. }
             | Error::Revision { diagnostics, .. }
             | Error::Conversion { diagnostics, .. }
-            | Error::Conflict { diagnostics, .. } => diagnostics,
+            | Error::Conflict { diagnostics, .. }
+            | Error::Refused { diagnostics, .. } => diagnostics,
             _ => &[],
         }
     }

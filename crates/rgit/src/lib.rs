@@ -84,8 +84,13 @@
 //!   read `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_ALLOC_LIMIT` and `TZ`
 //!   from the process; issue #724 removes that.)
 //! - **It does not write unless asked to.** Only [`Repository::init`],
-//!   [`Repository::write_blob`] and the [`ConfigEditor`] write;
-//!   [`Repository::status`] does not refresh the index file.
+//!   [`Repository::write_blob`], the [`ConfigEditor`], the
+//!   [`IndexEditor`] and the operations of the index and commit area
+//!   ([`Repository::add`], [`Repository::remove`],
+//!   [`Repository::commit`], [`Repository::reset`],
+//!   [`Repository::restore`]) write; [`Repository::status`] does not
+//!   refresh the index file. Hooks run only when asked
+//!   ([`CommitOptions::run_hooks`]).
 //!
 //! The exact state of each guarantee, and what is planned, is in the
 //! [library overview].
@@ -146,6 +151,7 @@ mod credentials;
 mod diff;
 mod error;
 mod history;
+mod index;
 mod init;
 mod log;
 mod messages;
@@ -170,6 +176,10 @@ pub use diff::{
 pub use error::{Diagnostic, Error, Level, Result, Source};
 pub use history::{
     Blame, BlameHunk, BlameLine, BlameOptions, DescribeOptions, Description, PatternSyntax,
+};
+pub use index::{
+    AddOptions, AddOutcome, CommitOptions, Index, IndexEditor, IndexEntries, IndexEntry,
+    MessageCleanup, RemoveOptions, ResetMode, RestoreOptions,
 };
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};

@@ -86,6 +86,57 @@ impl Filter {
         }
         Ok(())
     }
+
+    /// The blob form of the work tree content `data` of `path` for
+    /// storing it (`git add`): the `clean` or `process` filter driver, and
+    /// `core.safecrlf` as configured. Messages go to `notes`.
+    ///
+    /// # Errors
+    /// [`Error::Conversion`] for a conversion git refuses (a `required`
+    /// filter driver failed, `core.safecrlf`, an encoding that does not
+    /// fit).
+    pub(crate) fn to_git_checked(
+        &self,
+        path: &[u8],
+        data: Vec<u8>,
+        notes: &mut Vec<crate::Diagnostic>,
+    ) -> Result<Vec<u8>> {
+        let r = self.0.to_git(path, data, self.0.store_options());
+        self.result(path, r, notes)
+    }
+
+    /// The work tree form of blob `id` with content `data` at `path`
+    /// (line endings, `ident`, `working-tree-encoding`, the `smudge` or
+    /// `process` filter driver). Messages go to `notes`.
+    ///
+    /// # Errors
+    /// [`Error::Conversion`] if a `required` filter driver fails.
+    pub(crate) fn to_worktree(
+        &self,
+        path: &[u8],
+        id: &rgit_hash::ObjectId,
+        data: Vec<u8>,
+        notes: &mut Vec<crate::Diagnostic>,
+    ) -> Result<Vec<u8>> {
+        let r = self.0.to_worktree(path, data, Some(id));
+        self.result(path, r, notes)
+    }
+
+    fn result(
+        &self,
+        path: &[u8],
+        r: rgit_porcelain::Result<Vec<u8>>,
+        notes: &mut Vec<crate::Diagnostic>,
+    ) -> Result<Vec<u8>> {
+        let messages = self.0.take_diagnostics();
+        match r {
+            Ok(data) => {
+                notes.extend(messages.into_iter().map(diagnostic));
+                Ok(data)
+            }
+            Err(e) => Err(conversion_error(path, e, messages)),
+        }
+    }
 }
 
 impl ContentFilter for Filter {

@@ -1,0 +1,603 @@
+// SPDX-License-Identifier: MIT
+//! `git commit` ([`Repository::commit`]).
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use bstr::{BStr, BString, ByteSlice};
+use rgit_commit::NewCommit;
+use rgit_commit::message::{self as cmsg, Cleanup};
+use rgit_config::Environment;
+use rgit_hash::ObjectId;
+use rgit_ident::{IdentConfig, Resolver, Role, Strictness};
+use rgit_object::ObjectKind;
+use rgit_porcelain::commit as pc;
+use rgit_refs::reflog::Committer;
+
+use crate::error::Diagnostic;
+use crate::{Error, Repository, Result, Signature, Time, messages};
+
+/// How [`Repository::commit`] cleans up the message
+/// (`git commit --cleanup`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MessageCleanup {
+    /// Remove leading and trailing empty lines, trailing whitespace and
+    /// repeated empty lines; add the final line feed (`whitespace`, what
+    /// `git commit -m` does).
+    #[default]
+    Whitespace,
+    /// [`MessageCleanup::Whitespace`] and remove lines that start with the
+    /// comment character (`strip`).
+    Strip,
+    /// Store the message exactly as given (`verbatim`).
+    Verbatim,
+}
+
+/// A callback that gets the output of each hook that ran.
+type HookOutput = Box<dyn FnMut(&str, &BStr) + Send>;
+
+/// The options of [`Repository::commit`]. There is no editor in the
+/// library: the message is given ([`CommitOptions::message`]) or, for
+/// an amend, taken over from the amended commit.
+///
+/// ```
+/// let options = rgit::CommitOptions::new()
+///     .message("Fix the frobnicator\n\nIt frobbed twice.")
+///     .signoff(true);
+/// ```
+#[derive(Default)]
+pub struct CommitOptions {
+    message: Option<BString>,
+    author: Option<Signature>,
+    committer: Option<Signature>,
+    amend: bool,
+    allow_empty: bool,
+    allow_empty_message: bool,
+    parents: Option<Vec<ObjectId>>,
+    signoff: bool,
+    run_hooks: bool,
+    cleanup: MessageCleanup,
+    hook_output: Option<HookOutput>,
+}
+
+impl std::fmt::Debug for CommitOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommitOptions")
+            .field("message", &self.message)
+            .field("author", &self.author)
+            .field("committer", &self.committer)
+            .field("amend", &self.amend)
+            .field("allow_empty", &self.allow_empty)
+            .field("allow_empty_message", &self.allow_empty_message)
+            .field("parents", &self.parents)
+            .field("signoff", &self.signoff)
+            .field("run_hooks", &self.run_hooks)
+            .field("cleanup", &self.cleanup)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CommitOptions {
+    /// Commit the index on top of `HEAD`, without hooks.
+    #[must_use]
+    pub fn new() -> CommitOptions {
+        CommitOptions::default()
+    }
+
+    /// The commit message (`-m`); cleaned up as
+    /// [`CommitOptions::cleanup`] says.
+    #[must_use]
+    pub fn message(mut self, message: impl AsRef<[u8]>) -> CommitOptions {
+        self.message = Some(message.as_ref().into());
+        self
+    }
+
+    /// The author instead of the configured identity (`--author`); a
+    /// signature without time gets the current time (or
+    /// `GIT_AUTHOR_DATE` of the repository's environment).
+    #[must_use]
+    pub fn author(mut self, author: Signature) -> CommitOptions {
+        self.author = Some(author);
+        self
+    }
+
+    /// The committer instead of the configured identity.
+    #[must_use]
+    pub fn committer(mut self, committer: Signature) -> CommitOptions {
+        self.committer = Some(committer);
+        self
+    }
+
+    /// Replace the commit at `HEAD` (`--amend`): its parents, its author
+    /// and, unless a message is given, its message are taken over.
+    #[must_use]
+    pub fn amend(mut self, yes: bool) -> CommitOptions {
+        self.amend = yes;
+        self
+    }
+
+    /// Make the commit even when its tree is that of its parent
+    /// (`--allow-empty`).
+    #[must_use]
+    pub fn allow_empty(mut self, yes: bool) -> CommitOptions {
+        self.allow_empty = yes;
+        self
+    }
+
+    /// Accept a message that is empty after the cleanup
+    /// (`--allow-empty-message`).
+    #[must_use]
+    pub fn allow_empty_message(mut self, yes: bool) -> CommitOptions {
+        self.allow_empty_message = yes;
+        self
+    }
+
+    /// The parents instead of `HEAD` (and `MERGE_HEAD`), in order. An
+    /// empty list makes a root commit.
+    #[must_use]
+    pub fn parents(mut self, parents: impl IntoIterator<Item = ObjectId>) -> CommitOptions {
+        self.parents = Some(parents.into_iter().collect());
+        self
+    }
+
+    /// Add a `Signed-off-by` trailer for the committer (`-s`).
+    #[must_use]
+    pub fn signoff(mut self, yes: bool) -> CommitOptions {
+        self.signoff = yes;
+        self
+    }
+
+    /// Run the `pre-commit`, `prepare-commit-msg`, `commit-msg` and
+    /// `post-commit` hooks of the repository, as `git commit` does
+    /// (without `--no-verify`). Off by default: a library call runs no
+    /// programs unless asked to.
+    #[must_use]
+    pub fn run_hooks(mut self, yes: bool) -> CommitOptions {
+        self.run_hooks = yes;
+        self
+    }
+
+    /// How the message is cleaned up.
+    #[must_use]
+    pub fn cleanup(mut self, cleanup: MessageCleanup) -> CommitOptions {
+        self.cleanup = cleanup;
+        self
+    }
+
+    /// Get the output of every hook that ran successfully: the name of
+    /// the hook and what it wrote to standard output and standard error.
+    /// Without it the output is dropped (a failing hook's output is in
+    /// [`Error::HookFailed`]).
+    #[must_use]
+    pub fn on_hook_output(mut self, f: impl FnMut(&str, &BStr) + Send + 'static) -> CommitOptions {
+        self.hook_output = Some(Box::new(f));
+        self
+    }
+}
+
+/// git's `±hhmm` offset as minutes.
+fn tz_minutes(tz: i32) -> i32 {
+    let sign = if tz < 0 { -1 } else { 1 };
+    let abs = tz.abs();
+    sign * (abs / 100 * 60 + abs % 100)
+}
+
+/// Collects what the hooks write (an [`rgit_hook::Output`] writer).
+#[derive(Clone, Default)]
+struct Collected(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+impl std::io::Write for Collected {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(b);
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The hooks of the repository, if asked to run them.
+struct Hooks<'a> {
+    hooks: rgit_hook::Hooks,
+    collected: Collected,
+    output: &'a mut Option<HookOutput>,
+}
+
+impl Hooks<'_> {
+    /// Run `event` with `args`; a failure is [`Error::HookFailed`].
+    fn run(
+        &mut self,
+        event: &str,
+        args: &[&std::ffi::OsStr],
+        env: &[(OsString, OsString)],
+    ) -> Result<()> {
+        let mut opts = rgit_hook::RunOptions::with_args(args.iter().copied());
+        opts.env = env.to_vec();
+        let outcome = self
+            .hooks
+            .run(event, &opts)
+            .map_err(|message| Error::Config { message })?;
+        let output = std::mem::take(&mut *self.collected.0.borrow_mut());
+        if !outcome.ok() {
+            return Err(Error::HookFailed {
+                hook: event.to_string(),
+                code: outcome.code,
+                output: output.into(),
+            });
+        }
+        if outcome.ran > 0 {
+            if let Some(f) = self.output.as_mut() {
+                f(event, output.as_bstr());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Repository {
+    /// The identity of `role`: `given`, or the configuration and the
+    /// environment of the handle (`user.name`, `GIT_AUTHOR_NAME`, ...).
+    fn signature(
+        &self,
+        role: Role,
+        given: Option<Signature>,
+        resolver: &Resolver<'_>,
+    ) -> Result<rgit_object::Signature> {
+        let ident_err = |e: rgit_ident::IdentError| Error::Config { message: e.message };
+        let (name, email, time) = match given {
+            Some(sig) => {
+                let time = match sig.time {
+                    Some(t) => rgit_object::Time {
+                        seconds: t.seconds,
+                        offset_minutes: t.offset_minutes,
+                        negative: t.offset_minutes < 0,
+                    },
+                    None => {
+                        let (secs, tz) = resolver.date(role).map_err(ident_err)?;
+                        rgit_object::Time {
+                            seconds: secs as i64,
+                            offset_minutes: tz_minutes(tz),
+                            negative: tz < 0,
+                        }
+                    }
+                };
+                (sig.name.to_vec(), sig.email.to_vec(), time)
+            }
+            None => {
+                let id = resolver
+                    .ident(role, Strictness::Strict)
+                    .map_err(ident_err)?;
+                let time = rgit_object::Time {
+                    seconds: id.time as i64,
+                    offset_minutes: tz_minutes(id.tz),
+                    negative: id.tz < 0,
+                };
+                (id.name.to_vec(), id.email.to_vec(), time)
+            }
+        };
+        Ok(rgit_object::Signature { name, email, time })
+    }
+
+    /// The hooks of the repository (`core.hooksPath` or `hooks/`), run
+    /// at the top of the work tree.
+    fn hooks<'o>(&self, output: &'o mut Option<HookOutput>) -> Result<Hooks<'o>> {
+        let env: &dyn Environment = &*self.env;
+        let run_dir: PathBuf = self
+            .work_dir()
+            .unwrap_or_else(|| self.git_dir())
+            .to_path_buf();
+        let dir = match self
+            .config
+            .path("core.hookspath", env)
+            .map_err(Error::config)?
+        {
+            Some(p) if p.is_absolute() => rgit_hook::HookDir {
+                shown: p.clone(),
+                path: p,
+            },
+            Some(p) => rgit_hook::HookDir {
+                path: run_dir.join(&p),
+                shown: p,
+            },
+            None => {
+                let path = self.common_dir().join("hooks");
+                rgit_hook::HookDir {
+                    shown: path.clone(),
+                    path,
+                }
+            }
+        };
+        let hooks = rgit_hook::Hooks::new(
+            &self.config,
+            Some(dir),
+            run_dir,
+            Vec::new(),
+            rgit_messages::Advisor::default(),
+            None,
+        );
+        let collected = Collected::default();
+        let hooks = hooks.with_output(rgit_hook::Output::writer(collected.clone()));
+        Ok(Hooks {
+            hooks,
+            collected,
+            output,
+        })
+    }
+
+    /// Record the index as a new commit on the current branch (or the
+    /// detached `HEAD`) and return its id, as `git commit -m <message>`
+    /// does. A merge in progress (`MERGE_HEAD`) becomes a merge commit,
+    /// and its state is removed.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open("/path/to/checkout")?;
+    /// repo.add(["."], rgit::AddOptions::new())?;
+    /// let id = repo.commit(rgit::CommitOptions::new().message("Update the docs"))?;
+    /// println!("[{:.7}] Update the docs", id);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// [`Error::NothingToCommit`] when the tree is that of the parent
+    /// (see [`CommitOptions::allow_empty`]); [`Error::Conflict`] for an
+    /// index with unmerged paths; [`Error::Refused`] for an empty message
+    /// or no message without [`CommitOptions::amend`];
+    /// [`Error::Config`] when no identity is configured;
+    /// [`Error::HookFailed`] when `pre-commit` or `commit-msg` refuses;
+    /// [`Error::Locked`] when another writer holds the index or the
+    /// branch.
+    pub fn commit(&self, mut options: CommitOptions) -> Result<ObjectId> {
+        let env: &dyn Environment = &*self.env;
+        let ident_config = IdentConfig::from_config(&self.config).map_err(|p| Error::Config {
+            message: p
+                .stderr_text()
+                .trim_end()
+                .trim_start_matches("fatal: ")
+                .to_string(),
+        })?;
+        let resolver = Resolver::new(&ident_config, env);
+        let head = self.head()?.id();
+        let old = match (options.amend, head) {
+            (true, Some(id)) => Some(self.parse_commit(&id)?),
+            (true, None) => {
+                return Err(Error::Refused {
+                    message: messages::NOTHING_TO_AMEND.to_string(),
+                    diagnostics: Vec::new(),
+                });
+            }
+            (false, _) => None,
+        };
+        let author = match (options.author.take(), &old) {
+            (Some(a), _) => self.signature(Role::Author, Some(a), &resolver)?,
+            (None, Some(old)) if old.author.time.is_some() => {
+                self.signature(Role::Author, Some(old.author.clone()), &resolver)?
+            }
+            (None, _) => self.signature(Role::Author, None, &resolver)?,
+        };
+        let committer = self.signature(Role::Committer, options.committer.take(), &resolver)?;
+        let hook_env: Vec<(OsString, OsString)> = vec![
+            (
+                "GIT_AUTHOR_NAME".into(),
+                author.name.to_os_str_lossy().into_owned(),
+            ),
+            (
+                "GIT_AUTHOR_EMAIL".into(),
+                author.email.to_os_str_lossy().into_owned(),
+            ),
+            ("GIT_AUTHOR_DATE".into(), format!("@{}", author.time).into()),
+            ("GIT_EDITOR".into(), ":".into()),
+        ];
+        let mut hooks = if options.run_hooks {
+            let mut hooks = self.hooks(&mut options.hook_output)?;
+            hooks.run("pre-commit", &[], &hook_env)?;
+            Some(hooks)
+        } else {
+            None
+        };
+
+        let (mut index, lock, mtime) = self.read_index_locked()?;
+        if index.has_conflicts() {
+            let mut paths: Vec<BString> = Vec::new();
+            for e in index.entries().iter().filter(|e| e.stage().get() != 0) {
+                if paths.last().map(|p| p.as_slice()) != Some(e.path()) {
+                    paths.push(e.path().into());
+                }
+            }
+            return Err(Error::Conflict {
+                message: messages::UNMERGED_FILES.to_string(),
+                paths,
+                diagnostics: Vec::new(),
+            });
+        }
+        let (tree, cache_tree) = rgit_commit::write_tree_cached(
+            &self.odb,
+            &index,
+            &rgit_commit::WriteTreeOptions::default(),
+        )
+        .map_err(Error::corrupt)?;
+        if cache_tree.is_some() {
+            index.set_cache_tree(cache_tree);
+        }
+
+        let git_dir = self.git_dir();
+        let merge_heads: Vec<ObjectId> = if options.amend || options.parents.is_some() {
+            Vec::new()
+        } else {
+            std::fs::read(git_dir.join("MERGE_HEAD"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| ObjectId::from_hex(self.object_format(), l.trim_ascii()).ok())
+                .collect()
+        };
+        let parents: Vec<ObjectId> = match (options.parents.take(), &old) {
+            (Some(p), _) => p,
+            (None, Some(old)) => old.parents.clone(),
+            (None, None) => head
+                .into_iter()
+                .chain(merge_heads.iter().copied())
+                .collect(),
+        };
+        if !options.allow_empty && !options.amend && parents.len() < 2 {
+            let parent_tree = match parents.first() {
+                Some(p) => self.parse_commit(p)?.tree,
+                None => self.object_format().empty_tree(),
+            };
+            if parent_tree == tree {
+                return Err(Error::NothingToCommit);
+            }
+        }
+
+        // The message.
+        let comment = self
+            .config
+            .string("core.commentchar")
+            .ok()
+            .flatten()
+            .filter(|c| c.as_bytes() != b"auto" && !c.is_empty())
+            .map_or_else(|| "#".to_string(), |c| c.to_string());
+        let mut message: Vec<u8> = match (options.message.take(), &old) {
+            (Some(m), _) => m.into(),
+            (None, Some(old)) => old.message.to_vec(),
+            (None, None) => {
+                return Err(Error::Refused {
+                    message: messages::EMPTY_MESSAGE.to_string(),
+                    diagnostics: Vec::new(),
+                });
+            }
+        };
+        let mode = match options.cleanup {
+            MessageCleanup::Whitespace => Cleanup::Whitespace,
+            MessageCleanup::Strip => Cleanup::Strip,
+            MessageCleanup::Verbatim => Cleanup::Verbatim,
+        };
+        message = cmsg::cleanup(&message, mode, &comment);
+        if options.signoff {
+            let (trailers, warnings) =
+                rgit_trailer::Config::from_config(&self.config).unwrap_or_default();
+            self.push_diagnostics(warnings.into_iter().map(Diagnostic::warning));
+            message = rgit_trailer::append_signoff(
+                &message,
+                &pc::signoff_line(&committer),
+                &trailers,
+                comment.as_bytes(),
+            );
+        }
+        if let Some(hooks) = hooks.as_mut() {
+            let editmsg = git_dir.join("COMMIT_EDITMSG");
+            std::fs::write(&editmsg, &message).map_err(|e| Error::io(&editmsg, e))?;
+            hooks.run(
+                "prepare-commit-msg",
+                &[editmsg.as_os_str(), "message".as_ref()],
+                &hook_env,
+            )?;
+            hooks.run("commit-msg", &[editmsg.as_os_str()], &hook_env)?;
+            let edited = std::fs::read(&editmsg).map_err(|e| Error::io(&editmsg, e))?;
+            message = cmsg::cleanup(&edited, mode, &comment);
+        }
+        let empty = if mode == Cleanup::Verbatim {
+            message.is_empty()
+        } else {
+            cmsg::is_empty(&message, None)
+        };
+        if empty && !options.allow_empty_message {
+            return Err(Error::Refused {
+                message: messages::EMPTY_MESSAGE.to_string(),
+                diagnostics: Vec::new(),
+            });
+        }
+
+        // The object and the reference.
+        let encoding = pc::commit_encoding(&self.config);
+        let new = NewCommit {
+            tree,
+            parents: &parents,
+            author: &author,
+            committer: &committer,
+            encoding: encoding.as_deref(),
+            message: &message,
+        };
+        let prepared = pc::prepare(&new).map_err(|e| Error::Refused {
+            message: e.to_string(),
+            diagnostics: e
+                .diagnostics()
+                .iter()
+                .map(|d| Diagnostic {
+                    level: crate::Level::Error,
+                    text: d.text.clone(),
+                })
+                .collect(),
+        })?;
+        if prepared.not_utf8 {
+            self.push_diagnostics([Diagnostic::warning(
+                rgit_commit::messages::NOT_UTF8_WARNING
+                    .trim_start_matches("Warning: ")
+                    .to_string(),
+            )]);
+        }
+        let id = self
+            .odb
+            .write(ObjectKind::Commit, &prepared.commit.serialize())
+            .map_err(Error::corrupt)?;
+        let kind = if options.amend {
+            pc::REFLOG_AMEND
+        } else if parents.len() > 1 && !merge_heads.is_empty() {
+            pc::REFLOG_MERGE
+        } else if head.is_none() {
+            pc::REFLOG_INITIAL
+        } else {
+            pc::REFLOG_COMMIT
+        };
+        let reflog = pc::reflog_message(kind, &String::from_utf8_lossy(cmsg::first_line(&message)));
+        let reflog_committer = Committer::new(
+            &committer.name,
+            &committer.email,
+            committer.time.seconds.max(0) as u64,
+            {
+                let m = committer.time.offset_minutes;
+                let sign = if m < 0 { -1 } else { 1 };
+                sign * (m.abs() / 60 * 100 + m.abs() % 60)
+            },
+        );
+        self.update_ref("HEAD", id, head, &reflog, Some(reflog_committer), false)?;
+        if !merge_heads.is_empty() {
+            for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
+                let _ = rgit_refs::remove_root_ref_file(git_dir, name);
+            }
+        }
+        self.write_locked_index(&mut index, mtime, lock)?;
+        if let Some(hooks) = hooks.as_mut() {
+            // Its failure does not undo the commit (githooks(5)).
+            let _ = hooks.run("post-commit", &[], &hook_env);
+        }
+        Ok(id)
+    }
+}
+
+impl Signature {
+    /// A signature with `name` and `email`; without a time,
+    /// [`Repository::commit`] stamps it with the current time.
+    ///
+    /// ```
+    /// let me = rgit::Signature::new("A U Thor", "author@example.com");
+    /// assert_eq!(me.time, None);
+    /// ```
+    #[must_use]
+    pub fn new(name: impl AsRef<[u8]>, email: impl AsRef<[u8]>) -> Signature {
+        Signature {
+            name: name.as_ref().into(),
+            email: email.as_ref().into(),
+            time: None,
+        }
+    }
+
+    /// The signature with `time`.
+    #[must_use]
+    pub fn with_time(mut self, time: Time) -> Signature {
+        self.time = Some(time);
+        self
+    }
+}
