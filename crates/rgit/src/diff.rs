@@ -302,7 +302,7 @@ impl DiffOptions {
 
     fn check_cancel(&self) -> Result<()> {
         match &self.cancel {
-            Some(c) => c.check(),
+            Some(c) => Ok(c.check()?),
             None => Ok(()),
         }
     }
@@ -1110,8 +1110,8 @@ impl Repository {
     /// bare repository; [`Error::ObjectNotFound`] or [`Error::Corrupt`]
     /// for objects that are missing or damaged, an index that cannot be
     /// read, an invalid pathspec; [`Error::Config`] for a diff setting
-    /// that is not valid; [`Error::Unsupported`] when a work tree file
-    /// needs a `filter.<name>.clean` driver; [`Error::Cancelled`].
+    /// that is not valid; [`Error::Conversion`] when a `required` filter
+    /// driver fails on a work tree file; [`Error::Cancelled`].
     pub fn diff(&self, options: DiffOptions) -> Result<Diff<'_>> {
         let (pair_options, core) = settings(self, &options)?;
         let work_tree = matches!(
@@ -1245,11 +1245,8 @@ impl Repository {
                 loaded: Some((o, n)),
             });
         }
-        if let Some(path) = source.filter.as_ref().and_then(|f| f.unsupported()) {
-            return Err(Error::Unsupported {
-                feature: "filter drivers (filter.<name>.clean, filter.<name>.process)",
-                detail: path.to_string(),
-            });
+        if let Some(filter) = source.filter.as_ref() {
+            filter.finish(self)?;
         }
         let abbrev = options.full_index.then_some(0);
         Ok(Diff {
