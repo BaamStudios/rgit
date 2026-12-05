@@ -21,7 +21,6 @@ use rgit_revwalk::walk::WalkOptions;
 use rgit_revwalk::walk::grep::{CommitGrep, GrepOptions, Syntax};
 
 use crate::error::Diagnostic;
-use crate::revision::Objects;
 use crate::{Cancel, Error, LogOptions, Repository, Result, messages};
 
 /// The syntax of the patterns of [`LogOptions::grep`],
@@ -235,13 +234,25 @@ impl Filter {
         Ok(tree)
     }
 
-    /// The text filters pass commit `id`.
-    pub(crate) fn include(&mut self, repo: &Repository, id: &ObjectId) -> Result<bool> {
+    /// Whether [`Filter::include`] matches the raw commit (text filters).
+    pub(crate) fn wants_raw(&self) -> bool {
+        self.grep.is_some()
+    }
+
+    /// The text filters pass commit `id`; `raw` is its content when the
+    /// walk kept it (read here otherwise, after a commit-graph hit).
+    pub(crate) fn include(
+        &mut self,
+        repo: &Repository,
+        id: &ObjectId,
+        raw: Option<&[u8]>,
+    ) -> Result<bool> {
         let Some(grep) = &self.grep else {
             return Ok(true);
         };
-        // The walk handed out parsed commits only; the filters match the
-        // raw object (one more read of a commit that is usually cached).
+        if let Some(raw) = raw {
+            return Ok(grep.matches(raw));
+        }
         let raw = repo.read_kind(id, rgit_object::ObjectKind::Commit)?;
         Ok(grep.matches(&raw))
     }
@@ -269,7 +280,7 @@ impl Filter {
             return Ok(false);
         };
         let differ = rgit_porcelain::history::trees_differ(
-            &Objects(repo),
+            &repo.objects(),
             pathspec,
             Some(&a),
             b.as_ref(),

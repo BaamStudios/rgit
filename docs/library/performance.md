@@ -110,10 +110,6 @@ The step-1 glue of the facade (ADR 0005) is correct but not tuned. It is
 replaced by the porcelain code of the command line in steps 2 to 4 (#723,
 #725, #726), which is already measured by the benchmark suite. Until then:
 
-- **`log` parses every commit twice**: once to give the walk its parents
-  and time, once to build the `Commit` that is handed out. It also does not
-  use the commit-graph (step 2, #723), so the walk reads every commit object
-  even where the graph has parents and dates.
 - **`log` hands out owned commits**: each `Commit` owns its parents, names
   and message (several allocations per commit). That is the price of a
   simple, `'static` result type; a borrowed or lazily parsed view for

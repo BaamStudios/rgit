@@ -78,9 +78,10 @@ Every crate in `crates/`, with what it owns and its tier.
 | `rgit-test-tool` | development | MIT stand-ins for git's `test-tool` helpers, used by the conformance suite |
 | `rgit-simcheck` | development | license guard: flags code that is suspiciously similar to git's GPL sources |
 
-The facade depends on `rgit-hash`, `rgit-object`, `rgit-odb`, `rgit-refs`,
-`rgit-config`, `rgit-repo`, `rgit-revwalk`, `rgit-index`, `rgit-worktree`,
-`rgit-attr`, `rgit-convert`, `rgit-date` and `rgit-fs` (plus `bstr` and
+The facade depends on `rgit-porcelain`, `rgit-hash`, `rgit-object`,
+`rgit-odb`, `rgit-refs`, `rgit-config`, `rgit-repo`, `rgit-revwalk`,
+`rgit-index`, `rgit-worktree`, `rgit-attr`, `rgit-convert`, `rgit-date`
+and `rgit-fs` (plus `bstr` and
 `thiserror`). It does not pull in the transport, HTTP, server or mail
 crates.
 
@@ -117,24 +118,37 @@ crates.
    the work tree and the branch from `HEAD` as explicit facts, not from the
    process. The result is a `ConfigSet`: a snapshot for the life of the
    handle.
-5. **Open the object database** (`rgit-odb`, `rgit-pack`). The objects
-   directory of the common directory (whatever `GIT_OBJECT_DIRECTORY` says),
-   with the multi-pack index unless `core.multiPackIndex` is false, packs,
-   alternates (`objects/info/alternates`; `GIT_ALTERNATE_OBJECT_DIRECTORIES`
-   is still read from the process here, #724), loose-object and large-object
-   settings, and `core.deltaBaseCacheLimit`. Pack index and pack data are
-   memory-mapped (with a plain read as fallback). The database's report of damaged
-   object copies is routed into the handle's diagnostics instead of
-   standard error.
-6. **Open the reference store** (`rgit-refs`): the files backend for the
-   common directory, with the per-work-tree references of the git
-   directory.
+5. **Open the repository handle** shared with the command line,
+   `rgit_porcelain::Repo::open_with_config` (#723), with
+   `repository_variables(false)`: `GIT_OBJECT_DIRECTORY`,
+   `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_INDEX_FILE` and
+   `GIT_GRAFT_FILE` are not read.
+   - The **object database** (`rgit-odb`, `rgit-pack`): the objects
+     directory of the common directory with the multi-pack index unless
+     `core.multiPackIndex` is false, packs, alternates
+     (`objects/info/alternates`), loose-object and large-object settings
+     and `core.deltaBaseCacheLimit`. Pack index and pack data are
+     memory-mapped (with a plain read as fallback). Objects are read
+     through the replace refs (`refs/replace/`, loaded with the first
+     object) unless `core.useReplaceRefs` is false or
+     `GIT_NO_REPLACE_OBJECTS` is set in the options' environment. The
+     database's report of damaged object copies is routed into the
+     handle's diagnostics instead of standard error.
+   - The **reference store** (`rgit-refs`): the common directory with the
+     per-work-tree references of the git directory, in the files or the
+     reftable format (the store finds a `reftable/` directory and reads
+     the stack).
+   - The **history** (`rgit_porcelain::revision::History`), on first use:
+     the shallow commits, the graft file and the commit-graph. The graph
+     is used when `core.commitGraph` allows it and nothing changes the
+     history it describes (replace refs in use, a graft file, a shallow
+     repository), as in git.
 
-The handle holds `Setup`, `ConfigSet`, the object database (in an `Arc`),
-the reference store, the `Environment` (in an `Arc`), the collected
-diagnostics (a `Mutex<Vec<Diagnostic>>`, touched only when there is
-something to report) and a lazily read list of shallow commits. The index
-and the work tree are not read at open time.
+The handle holds the porcelain `Repo` (setup, configuration, the object
+database in an `Arc`, the references, the history), the `Environment`
+(in an `Arc`) and the collected diagnostics (a `Mutex<Vec<Diagnostic>>`,
+touched only when there is something to report). The index and the work
+tree are not read at open time.
 
 ### Open, then status
 
@@ -195,17 +209,24 @@ line has the untracked cache and its own conversion).
 2. The commits are pushed into a `rgit_revwalk::walk::Walk` with the order,
    `first_parent`, `reverse`, `skip` and `max_count` of the options. The walk
    asks a `CommitSource` of the facade for each commit it needs: the source
-   checks the `Cancel` token, reads and parses the commit and returns its
-   parents (none for a shallow boundary) and committer time.
+   checks the `Cancel` token and takes parents and committer time from the
+   commit-graph when it has the commit (no object is read). Otherwise it
+   reads the commit (through the replace refs), parses it, applies the
+   graft file and shallow boundaries to its parents and keeps the parsed
+   commit for step 3 (two generations of at most 1,024 commits).
 3. The returned `Log` is an iterator. Each `next()` takes the next commit id
-   from the walk and parses it into a `Commit` (id, tree, parents, author,
-   committer, encoding, message). With the default order and no exclusions
-   the walk is lazy; the topological orders and exclusions need to see more
-   of the graph before the first commit comes out, as in git.
+   from the walk and turns the kept commit (or, after a commit-graph hit or
+   when it fell out of the cache, a freshly read one) into a `Commit` (id,
+   tree, the parents the walk used, author, committer, encoding, message):
+   every commit is read and parsed once. With the default order and no
+   exclusions the walk is lazy; the topological orders and exclusions
+   need to see more of the graph before the first commit comes out, as in
+   git.
 
-Replace references, grafts and the commit-graph are not used yet; they come
-with the handle of step 2 (#723), which already applies them for the
-command line.
+The revision parser reads objects through the lookups of
+`rgit_porcelain::revision` (`Objects`, `Refs`, `Config`, `WorkTree`), the
+same code `rgit rev-parse` and `rgit log` use; generation numbers of the
+commit-graph reach it through `commit_summary` (merge bases).
 
 ### rev-parse, head, references
 
@@ -223,10 +244,10 @@ library user:
 
 | Where | State | Effect on the facade today |
 |---|---|---|
-| `rgit-odb` | `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` read from the process; the lazy-fetch hook for partial clones (`static FETCHER`) | The facade opens the objects directory explicitly, so `GIT_OBJECT_DIRECTORY` does not apply; `GIT_ALTERNATE_OBJECT_DIRECTORIES` still does. The fetch hook is not installed by the facade: a missing object of a partial clone is `Error::ObjectNotFound`. |
+| `rgit-odb` | `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` read from the process; the lazy-fetch hook for partial clones (`static FETCHER`) | The facade opens the objects directory explicitly: neither `GIT_OBJECT_DIRECTORY` nor `GIT_ALTERNATE_OBJECT_DIRECTORIES` applies. The fetch hook is not installed by the facade: a missing object of a partial clone is `Error::ObjectNotFound`. |
 | `rgit-object` | `GIT_ALLOC_LIMIT`, read once per process | applies to every object read |
 | `rgit-index` | `GIT_INDEX_FILE`; `MAX_PATH_LEN`, `PROTECT_NTFS`/`PROTECT_HFS` statics; thread-local sparse-index reader and write transform; a write observer | The facade reads the index by explicit path and does not set the statics or thread-locals (it expands sparse directories itself). |
-| `rgit-refs` | reftable options; the registry of open stacks (bounded: stacks in use plus the eight most recent); the reference directories of `extensions.refStorage` (`location`); the host's quarantine switch (`set_process_quarantine`, the command line sets it for `GIT_QUARANTINE_PATH`) | reading only; the facade opens the files backend and sets no switch |
+| `rgit-refs` | reftable options; the registry of open stacks (bounded: stacks in use plus the eight most recent); the reference directories of `extensions.refStorage` (`location`); the host's quarantine switch (`set_process_quarantine`, the command line sets it for `GIT_QUARANTINE_PATH`) | reading only (files and reftable format); the facade sets no reftable options and no switch |
 | `rgit-date` | `TZ`, `GIT_TEST_DATE_NOW` in `DateContext::from_env` | dates in revision expressions (`@{yesterday}`) |
 | `rgit-config` | `PWD` for `includeIf "gitdir:"` | not used by the facade: it passes the facts explicitly |
 | `rgit-pathspec` | `GIT_*_PATHSPECS` in `GlobalFlags::from_env` | not used by the facade yet |
@@ -270,11 +291,13 @@ Today (step 1):
   packs, references, configuration, index, revision parser, ignore rules,
   conversion). Every bug fix and every performance improvement there reaches
   both.
-- The **porcelain** of the command line still lives in `rgit-cli`, with its
-  own handle (`repository::Repo`), which changes the current directory,
-  installs process-wide hooks and prints while opening. The facade has its
-  own small handle and about 1,200 lines of glue (revisions, conversion,
-  status) instead.
+- Both open the **same repository handle**, `rgit_porcelain::Repo`: the
+  facade's `Repository` wraps it, the command line's `repository::Repo`
+  wraps it too and adds what is still command line code (moving into the
+  directory of the command, printing, the process-wide hooks of the index
+  and the sparse index). The revision lookups, the graft file and reading
+  the commit-graph are porcelain code both call. The facade still has
+  glue of its own for conversion and status.
 - `rgit-cli` already depends on the facade: `src/library.rs` turns an
   `rgit::Error` into the command line's error (`impl From<rgit::Error> for
   Die`: print the diagnostics, then `fatal: <message>`, exit 128 or 130),

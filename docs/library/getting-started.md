@@ -241,8 +241,10 @@ and similar cases are `Error::Revision` with git's message; what git prints
 before the message (for example the candidates of an ambiguous id) is in
 `Error::diagnostics()`.
 
-**Not yet** (step 2, #723): replace references, grafts and the
-commit-graph are not used by `rev_parse`, `log` and `status`.
+Objects are read through replace references, parents through the graft
+file and shallow boundaries, as in git; `log` takes parents and dates
+from the commit-graph where it has them. See
+[Revisions and history sources](revisions.md).
 
 ## History
 

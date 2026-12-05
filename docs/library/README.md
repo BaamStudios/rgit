@@ -14,6 +14,7 @@ people who work on it.
 |---|---|
 | [Getting started](getting-started.md) | Adding the dependency, opening a repository, the operations of today, cancellation, errors |
 | [Work tree content](worktree_content.md) | Attributes of paths, converting content between work tree and repository, filter drivers |
+| [Revisions and history sources](revisions.md) | `rev_parse` and `log` with replace refs, grafts, shallow clones, the commit-graph and reftable; which variables are read |
 | [Architecture](architecture.md) | The crates, the data flow of `open`, `status` and `log`, process-wide state, how the command line uses the same code |
 | [Status](status.md) | `Repository::status`: entries, renames, upstream and ahead/behind, operations in progress, submodules, cost |
 | [Performance](performance.md) | The rules that keep the library layer as fast as the command line, and how they relate to M8 |

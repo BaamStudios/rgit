@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Opening a repository (ADR 0005, "Repository handle" and "I/O").
 
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use bstr::BString;
 use rgit_config::cmdline::Parameter;
@@ -13,7 +12,7 @@ use rgit_config::{CommandLine, ConfigSet, Environment, LoadOptions, MapEnv, Stat
 use rgit_hash::{HashKind, ObjectId};
 use rgit_index::{Index, ReadOptions};
 use rgit_object::ObjectKind;
-use rgit_odb::{ObjectDatabase, ObjectDirs};
+use rgit_odb::ObjectDatabase;
 use rgit_refs::files::FilesStore;
 use rgit_repo::safe::Owner;
 use rgit_repo::{Setup, SetupOptions, StandardProtectedConfig, Support};
@@ -220,6 +219,31 @@ impl OpenOptions {
     }
 }
 
+/// A diagnostic of the porcelain handle as one of the facade.
+fn diagnostic(d: rgit_porcelain::Diagnostic) -> Diagnostic {
+    let level = match d.level {
+        rgit_porcelain::Level::Warning => Level::Warning,
+        rgit_porcelain::Level::Hint => Level::Hint,
+        _ => Level::Error,
+    };
+    Diagnostic {
+        level,
+        text: d.text,
+    }
+}
+
+/// An error of opening the porcelain handle: a configuration value git
+/// refuses, or object storage it cannot use (a damaged multi-pack index).
+fn porcelain_error(e: rgit_porcelain::Error) -> Error {
+    let message = e.to_string();
+    match e.kind() {
+        rgit_porcelain::ErrorKind::Config(_) | rgit_porcelain::ErrorKind::ConfigValue(_) => {
+            Error::Config { message }
+        }
+        _ => Error::corrupt_message(message),
+    }
+}
+
 /// A setup error as an [`Error::Open`]: git's last line is the message,
 /// the lines before it are the diagnostics.
 fn open_error(path: &Path, e: &rgit_repo::Error) -> Error {
@@ -264,13 +288,20 @@ fn open_error(path: &Path, e: &rgit_repo::Error) -> Error {
 /// # }
 /// ```
 pub struct Repository {
+    /// The repository handle shared with the command line: setup,
+    /// configuration, object database (with replace refs), references and
+    /// the history (shallow commits, grafts, commit-graph).
+    pub(crate) repo: rgit_porcelain::Repo,
+    // Short names for the parts of `repo` the facade modules use. `odb`
+    // and `refs` share their state with `repo` (the same database, the
+    // same `packed-refs` cache); `setup` and `config` are copies of the
+    // same snapshot, read once at open time.
     pub(crate) setup: Setup,
     pub(crate) config: ConfigSet,
     pub(crate) odb: Arc<ObjectDatabase>,
     pub(crate) refs: FilesStore,
     pub(crate) env: Arc<Env>,
     pub(crate) diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
-    shallow: OnceLock<HashSet<ObjectId>>,
 }
 
 impl std::fmt::Debug for Repository {
@@ -354,49 +385,39 @@ impl Repository {
         )
         .map_err(Error::config)?;
 
-        // The objects directory is the repository's own: the library
-        // does not take `GIT_OBJECT_DIRECTORY` or
-        // `GIT_ALTERNATE_OBJECT_DIRECTORIES` from the process.
-        let (mut warnings, mut errors) = (Vec::new(), Vec::new());
-        let mut odb = ObjectDatabase::open_for_repo(
-            &setup,
-            &config,
-            &ObjectDirs::default(),
-            &mut warnings,
-            &mut errors,
-        )
-        .map_err(|e| match e {
-            rgit_odb::Error::Config(message) => Error::Config { message },
-            e => Error::corrupt(e),
-        })?;
-        diagnostics.extend(warnings.into_iter().map(Diagnostic::warning));
-        diagnostics.extend(errors.into_iter().map(|text| Diagnostic {
-            level: Level::Error,
-            text,
-        }));
+        // The handle shared with the command line. The objects directory,
+        // the index and the graft file are the repository's own: the
+        // library does not take `GIT_OBJECT_DIRECTORY`,
+        // `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_INDEX_FILE` or
+        // `GIT_GRAFT_FILE` from the environment.
+        let options = rgit_porcelain::OpenOptions::new(&*env)
+            .config_overrides(command_line.clone())
+            .repository_variables(false);
+        let mut repo = rgit_porcelain::Repo::open_with_config(setup, config, &options)
+            .map_err(porcelain_error)?;
+        diagnostics.extend(repo.take_diagnostics().into_iter().map(diagnostic));
         let diagnostics = Arc::new(Mutex::new(diagnostics));
         let sink = Arc::clone(&diagnostics);
         // Copies of an object that are skipped because they are damaged:
         // git prints them, the library hands them to the caller.
-        odb.set_error_sink(move |e| {
-            if let Ok(mut list) = sink.lock() {
-                list.extend(e.skipped_copy_lines().into_iter().map(|text| Diagnostic {
-                    level: Level::Error,
-                    text,
-                }));
-            }
-        });
-
-        let hash = setup.format.object_format;
-        let refs = FilesStore::new(&setup.common_dir, hash).with_worktree(&setup.git_dir);
+        if let Some(odb) = repo.odb_mut() {
+            odb.set_error_sink(move |e| {
+                if let Ok(mut list) = sink.lock() {
+                    list.extend(e.skipped_copy_lines().into_iter().map(|text| Diagnostic {
+                        level: Level::Error,
+                        text,
+                    }));
+                }
+            });
+        }
         Ok(Repository {
-            setup,
-            config,
-            odb: Arc::new(odb),
-            refs,
+            setup: repo.setup.clone(),
+            config: repo.config.clone(),
+            odb: Arc::clone(&repo.odb),
+            refs: repo.refs.store().clone(),
+            repo,
             env,
             diagnostics,
-            shallow: OnceLock::new(),
         })
     }
 
@@ -437,10 +458,17 @@ impl Repository {
     /// `git` command would have printed to standard error while opening
     /// the repository and reading objects.
     pub fn take_diagnostics(&self) -> Vec<Diagnostic> {
-        self.diagnostics
+        let mut list = self
+            .diagnostics
             .lock()
             .map(|mut list| std::mem::take(&mut *list))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // What reading the history found (a damaged commit-graph, bad
+        // lines of the graft file).
+        if let Some(history) = self.repo.loaded_history() {
+            list.extend(crate::revision::history_diagnostics(history));
+        }
+        list
     }
 
     pub(crate) fn push_diagnostics(&self, more: impl IntoIterator<Item = Diagnostic>) {
@@ -475,19 +503,5 @@ impl Repository {
             Ok(None) => Err(Error::ObjectNotFound { id: *id }),
             Err(e) => Err(Error::corrupt(e)),
         }
-    }
-
-    /// The commits a shallow clone ends at (`$GIT_DIR/shallow`): their
-    /// parents are not in the repository.
-    pub(crate) fn shallow(&self) -> &HashSet<ObjectId> {
-        self.shallow.get_or_init(|| {
-            let Ok(data) = std::fs::read(self.setup.common_dir.join("shallow")) else {
-                return HashSet::new();
-            };
-            let hash = self.object_format();
-            data.split(|&b| b == b'\n')
-                .filter_map(|line| ObjectId::from_hex(hash, line.trim_ascii()).ok())
-                .collect()
-        })
     }
 }

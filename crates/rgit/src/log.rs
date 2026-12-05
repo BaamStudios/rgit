@@ -2,13 +2,21 @@
 //! History: [`Repository::log`] walks commits like `git rev-list` and
 //! hands out each one parsed.
 
+use std::collections::HashMap;
+
 use bstr::{BStr, BString, ByteSlice};
 use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
+use rgit_porcelain::revision::History;
 use rgit_revwalk::revision::{Flags, Resolver};
 use rgit_revwalk::walk::{self, CommitSource, Walk, WalkOptions};
 
 use crate::{Cancel, Error, Repository, Result, messages};
+
+// The code of the revisions guide is compiled with the doc tests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/library/revisions.md")]
+struct RevisionsGuide;
 
 /// The order commits come out of a [`Log`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -159,7 +167,9 @@ pub struct Commit {
     pub id: ObjectId,
     /// The tree of the commit.
     pub tree: ObjectId,
-    /// The parents as recorded in the commit, first parent first.
+    /// The parents, first parent first, as the history has them: as
+    /// recorded in the commit, unless the graft file gives others or the
+    /// commit is a shallow boundary (no parents), like `git log`.
     pub parents: Vec<ObjectId>,
     /// Who wrote the change.
     pub author: Signature,
@@ -180,11 +190,88 @@ impl Commit {
     }
 }
 
-/// Reads commits for the walk.
+/// Commits the walk has read and not handed out yet, parsed: the walk
+/// reads a commit when it reaches it from a child and hands it out a
+/// little later, so each commit is read and parsed once. Two generations
+/// of at most [`PENDING_MAX`] commits bound the memory (the topological
+/// orders read the whole graph before the first commit comes out; what
+/// falls out is read again).
+#[derive(Default)]
+struct Pending {
+    cur: HashMap<ObjectId, Kept>,
+    old: HashMap<ObjectId, Kept>,
+}
+
+/// A parsed commit and, while the text filters of the log need it, its
+/// raw content.
+type Kept = (rgit_object::Commit, Option<Vec<u8>>);
+
+const PENDING_MAX: usize = 1024;
+
+impl Pending {
+    fn insert(&mut self, id: ObjectId, commit: rgit_object::Commit, raw: Option<Vec<u8>>) {
+        if self.cur.len() >= PENDING_MAX {
+            self.old = std::mem::take(&mut self.cur);
+        }
+        self.cur.insert(id, (commit, raw));
+    }
+
+    fn take(&mut self, id: &ObjectId) -> Option<rgit_object::Commit> {
+        self.cur
+            .remove(id)
+            .or_else(|| self.old.remove(id))
+            .map(|(c, _)| c)
+    }
+
+    /// The raw content of commit `id`, if it was kept.
+    fn raw(&self, id: &ObjectId) -> Option<&[u8]> {
+        self.cur
+            .get(id)
+            .or_else(|| self.old.get(id))
+            .and_then(|(_, raw)| raw.as_deref())
+    }
+}
+
+/// Reads commits for the walk: parents and time from the commit-graph
+/// where it has them (no object is read), else from the commit, which is
+/// kept for [`Log::next`]. Grafts and shallow boundaries change the
+/// parents (the commit-graph is not used while they exist).
 struct Source<'r> {
     repo: &'r Repository,
+    history: &'r History,
     cancel: Option<Cancel>,
     filter: Option<crate::history::Filter>,
+    pending: Pending,
+}
+
+impl Source<'_> {
+    /// Read and parse commit `id`.
+    fn read(&self, id: &ObjectId) -> Result<rgit_object::Commit> {
+        Ok(self.read_raw(id)?.0)
+    }
+
+    /// Read and parse commit `id`, with its raw content.
+    fn read_raw(&self, id: &ObjectId) -> Result<(rgit_object::Commit, Vec<u8>)> {
+        let data = self.repo.read_kind(id, ObjectKind::Commit)?;
+        let commit = rgit_object::Commit::parse(self.repo.object_format(), &data)
+            .map_err(|_| Error::corrupt_message(messages::bad_commit(id)))?;
+        Ok((commit, data))
+    }
+
+    /// The parents of `id` as the history sees them: none at a shallow
+    /// boundary, the grafted ones for a commit of the graft file, else
+    /// those of `commit`.
+    fn parents(&self, id: &ObjectId, commit: &rgit_object::Commit) -> Result<Vec<ObjectId>> {
+        if self.history.shallow().contains(id) {
+            return Ok(Vec::new());
+        }
+        if let Some(grafted) = self.history.grafted_parents(id) {
+            return Ok(grafted.to_vec());
+        }
+        commit
+            .parents()
+            .map_err(|_| Error::corrupt_message(messages::bad_commit(id)))
+    }
 }
 
 impl CommitSource for Source<'_> {
@@ -194,24 +281,45 @@ impl CommitSource for Source<'_> {
         if let Some(cancel) = &self.cancel {
             cancel.check()?;
         }
-        let commit = self.repo.parse_commit(id)?;
-        if let Some(filter) = &mut self.filter {
-            filter.note_tree(id, commit.tree);
+        match self.history.graph_commit(&self.repo.odb, id) {
+            Ok(Some(c)) => {
+                if let Some(filter) = &mut self.filter {
+                    filter.note_tree(id, c.tree);
+                }
+                return Ok(walk::CommitInfo {
+                    parents: c.parents,
+                    time: c.time,
+                });
+            }
+            Ok(None) => {}
+            Err(e) => return Err(lookup_error(e)),
         }
-        let parents = if self.repo.shallow().contains(id) {
-            Vec::new()
-        } else {
-            commit.parents
+        let (commit, data) = self.read_raw(id)?;
+        if let Some(filter) = &mut self.filter {
+            if let Ok(tree) = commit.tree() {
+                filter.note_tree(id, tree);
+            }
+        }
+        // The text filters match the raw commit: keep it until they ask.
+        let raw = self
+            .filter
+            .as_ref()
+            .is_some_and(crate::history::Filter::wants_raw)
+            .then_some(data);
+        let info = walk::CommitInfo {
+            parents: self.parents(id, &commit)?,
+            time: commit
+                .committer()
+                .and_then(|c| c.time())
+                .map_or(0, |t| t.seconds),
         };
-        Ok(walk::CommitInfo {
-            parents,
-            time: commit.committer.time.map_or(0, |t| t.seconds),
-        })
+        self.pending.insert(*id, commit, raw);
+        Ok(info)
     }
 
     fn include(&mut self, id: &ObjectId) -> Result<bool> {
         match &mut self.filter {
-            Some(filter) => filter.include(self.repo, id),
+            Some(filter) => filter.include(self.repo, id, self.pending.raw(id)),
             None => Ok(true),
         }
     }
@@ -224,12 +332,16 @@ impl CommitSource for Source<'_> {
     }
 }
 
+/// A failure of the commit-graph as an error of the facade.
+fn lookup_error(e: rgit_revwalk::revision::LookupError) -> Error {
+    Error::corrupt_message(e.fatal.unwrap_or_else(|| e.errors.join("\n")))
+}
+
 /// The commits of a [`Repository::log`], in order. An iterator of
 /// `Result<Commit>`: after an error (a missing or damaged commit, a
 /// cancelled walk) it ends.
 pub struct Log<'r> {
     walk: Walk<Source<'r>>,
-    repo: &'r Repository,
     failed: bool,
 }
 
@@ -247,12 +359,38 @@ impl Iterator for Log<'_> {
             return None;
         }
         let next = match self.walk.next_commit() {
-            Ok(Some(id)) => self.repo.parse_commit(&id),
+            Ok(Some(id)) => self.commit(id),
             Ok(None) => return None,
             Err(e) => Err(e),
         };
         self.failed = next.is_err();
         Some(next)
+    }
+}
+
+impl Log<'_> {
+    /// Commit `id` for handing out: the one the walk read (when it did
+    /// not come from the commit-graph), with the parents the walk used.
+    fn commit(&mut self, id: ObjectId) -> Result<Commit> {
+        let source = self.walk.source_mut();
+        let parsed = match source.pending.take(&id) {
+            Some(c) => c,
+            None => source.read(&id)?,
+        };
+        let parents = match self.walk.parents(&id) {
+            Some(p) => p.to_vec(),
+            None => self.walk.source().parents(&id, &parsed)?,
+        };
+        let bad = |_| Error::corrupt_message(messages::bad_commit(&id));
+        Ok(Commit {
+            id,
+            tree: parsed.tree().map_err(bad)?,
+            parents,
+            author: Signature::parse(parsed.author()),
+            committer: Signature::parse(parsed.committer()),
+            encoding: parsed.encoding().map(BString::from),
+            message: parsed.message().into(),
+        })
     }
 }
 
@@ -312,8 +450,10 @@ impl Repository {
         let mut walk = Walk::new(
             Source {
                 repo: self,
+                history: self.repo.history(),
                 cancel: options.cancel,
                 filter,
+                pending: Pending::default(),
             },
             walk_options,
         );
@@ -329,7 +469,6 @@ impl Repository {
         }
         Ok(Log {
             walk,
-            repo: self,
             failed: false,
         })
     }
