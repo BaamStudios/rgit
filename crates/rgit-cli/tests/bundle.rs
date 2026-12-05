@@ -84,6 +84,14 @@ fn headers_match() {
         if cfg!(windows) && args[0] == "--version=3" {
             continue;
         }
+        // The same memory error kills git by a signal on macOS, after it
+        // has printed its message: only the message can be compared.
+        if cfg!(target_os = "macos") && args[0] == "--version=3" {
+            let mut argv = vec!["bundle", "create", "-q", "-"];
+            argv.extend_from_slice(args);
+            fx.compare(&argv).checks([Check::Stderr]).run();
+            continue;
+        }
         create(&mut fx, args);
     }
 }
