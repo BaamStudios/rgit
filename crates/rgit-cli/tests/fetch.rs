@@ -421,12 +421,18 @@ fn git_daemon_details() {
 
 /// `git://` through `core.gitProxy`: a proxy script that runs the
 /// requested `upload-pack` locally (as in t5532).
+///
+/// The script reads the request packet with `dd bs=1`, one byte per read:
+/// BSD `head -c` (macOS) reads its input through stdio buffers, takes the
+/// whole packet to print the length, and the next read then waits for
+/// bytes the client never sends (the test hung on macOS).
 #[test]
 fn git_proxy() {
     let fx = fixture().write_executable(
         "proxy",
-        "#!/bin/sh\necho >&2 \"proxying for $*\"\nlen=$(head -c 4)\n\
-         req=$(head -c $((0x$len - 4)) | tr '\\0' '\\n' | head -n 1)\n\
+        "#!/bin/sh\necho >&2 \"proxying for $*\"\n\
+         len=$(dd bs=1 count=4 2>/dev/null)\n\
+         req=$(dd bs=1 count=$((0x$len - 4)) 2>/dev/null | tr '\\0' '\\n' | head -n 1)\n\
          set -- $req\ncd \"$(dirname \"$0\")\" && exec \"$1\" \"${2#/}\"\n",
     );
     if fx.is_skipped() {

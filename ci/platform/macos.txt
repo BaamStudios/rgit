@@ -1,9 +1,6 @@
 # Test targets known to fail on macOS (format: scripts/platform-tests.py).
 # Recorded from the run of 2026-11-26 (349 targets pass).
 
-# A test of the fetch suite never returns on macOS.
-skip -p rgit-cli --test fetch  #680 hangs
-
 # Fixtures that need GNU tools or a short temporary directory.
 -p rgit-cli --test branch              #680 fixture script uses GNU sed -i
 -p rgit-cli --test cruft               #680 fixture script uses GNU touch/date options
