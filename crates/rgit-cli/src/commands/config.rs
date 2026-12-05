@@ -1744,6 +1744,12 @@ fn path_bytes(p: &Path) -> BString {
 /// global config template. Identity handling proper is #122.
 fn default_name() -> String {
     let user = std::env::var("USER").unwrap_or_default();
+    // macOS keeps people in Directory Services, not /etc/passwd.
+    #[cfg(target_os = "macos")]
+    if let Some(e) = rgit_fs::passwd::by_name(user.as_bytes()) {
+        let gecos = String::from_utf8_lossy(&e.gecos);
+        return gecos.split(',').next().unwrap_or("").to_string();
+    }
     let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
     passwd
         .lines()
