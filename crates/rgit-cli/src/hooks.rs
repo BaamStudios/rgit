@@ -83,7 +83,14 @@ pub fn with_context(hc: &HookContext, setup: &Setup, config: &ConfigSet) -> Resu
         child_env.push(("GIT_PREFIX".into(), p.clone()));
     }
     let advisor = rgit_messages::Advisor::new(config, &env, hc.no_advice()).map_err(Die::Fatal)?;
-    Ok(Hooks::new(config, Some(dir), run_dir, child_env, advisor))
+    Ok(Hooks::new(
+        config,
+        Some(dir),
+        run_dir,
+        child_env,
+        advisor,
+        notices(),
+    ))
 }
 
 /// The configured hooks outside a repository (they run in `cwd`).
@@ -94,7 +101,16 @@ pub fn outside_repo(ctx: &Context, cwd: PathBuf, config: &ConfigSet) -> Result<H
         cwd,
         ctx.child_env(),
         ctx.advisor(config)?,
+        notices(),
     ))
+}
+
+/// The hooks' warnings and hints go to standard error.
+fn notices() -> Option<rgit_hook::Notices> {
+    Some(Box::new(|n| {
+        use std::io::Write as _;
+        let _ = std::io::stderr().write_all(n.stderr_text().as_bytes());
+    }))
 }
 
 /// Runs `event` with `opts`; a configuration error is fatal.

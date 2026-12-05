@@ -86,9 +86,36 @@ pub fn is_known(name: &str) -> bool {
     KNOWN_HOOKS.contains(&name)
 }
 
-fn warn(text: &str) {
-    let _ = writeln!(std::io::stderr(), "warning: {text}");
+/// A message for the user that does not stop the hooks: a configuration
+/// warning or the `advice.ignoredHook` hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Notice<'a> {
+    /// `warning: <text>`; the text has no prefix and no newline.
+    Warning(&'a str),
+    /// An advice hint, already rendered as git prints it (`hint: ` lines
+    /// in the advice colour, newline-terminated).
+    Hint(&'a str),
 }
+
+impl Notice<'_> {
+    /// The bytes git writes to standard error for the notice.
+    ///
+    /// ```
+    /// use rgit_hook::Notice;
+    /// assert_eq!(Notice::Warning("w").stderr_text(), "warning: w\n");
+    /// assert_eq!(Notice::Hint("hint: h\n").stderr_text(), "hint: h\n");
+    /// ```
+    pub fn stderr_text(&self) -> String {
+        match self {
+            Notice::Warning(t) => format!("warning: {t}\n"),
+            Notice::Hint(t) => (*t).to_owned(),
+        }
+    }
+}
+
+/// Receives the [`Notice`]s of a [`Hooks`] when git would print them.
+pub type Notices = Box<dyn Fn(Notice<'_>)>;
 
 fn cpus() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
@@ -233,25 +260,42 @@ pub struct Hooks {
     env: Vec<(OsString, OsString)>,
     advisor: Advisor,
     warned: std::cell::Cell<bool>,
+    notices: Option<Notices>,
 }
 
 impl Hooks {
     /// Hooks configured in `config`, the hook directory `dir`, run in
     /// `run_dir` (absolute) with the extra environment `env`.
+    ///
+    /// Warnings about the configuration and advice hints go to `notices`
+    /// when git prints them (the first ones while reading `config`, here);
+    /// `None` drops them. The output of the hooks themselves goes to
+    /// standard error.
     pub fn new(
         config: &ConfigSet,
         dir: Option<HookDir>,
         run_dir: PathBuf,
         env: Vec<(OsString, OsString)>,
         advisor: Advisor,
+        notices: Option<Notices>,
     ) -> Hooks {
-        Hooks {
-            config: HookConfig::read(config),
+        let mut hooks = Hooks {
+            config: HookConfig::default(),
             dir,
             run_dir,
             env,
             advisor,
             warned: std::cell::Cell::new(false),
+            notices,
+        };
+        hooks.config = HookConfig::read(config, &|t| hooks.warn(t));
+        hooks
+    }
+
+    /// Pass `warning: <text>` to the notice sink.
+    fn warn(&self, text: &str) {
+        if let Some(n) = &self.notices {
+            n(Notice::Warning(text));
         }
     }
 
@@ -264,7 +308,7 @@ impl Hooks {
     fn check(&self) -> Result<(), String> {
         self.config.check()?;
         if !self.warned.replace(true) {
-            self.config.warn_misplaced_jobs();
+            self.config.warn_misplaced_jobs(&|t| self.warn(t));
         }
         Ok(())
     }
@@ -282,7 +326,9 @@ impl Hooks {
     fn advise_ignored(&self, shown: &Path) {
         if self.advisor.enabled(Advice::IgnoredHook).unwrap_or(false) {
             let text = msg::ignored_hook(&shown.to_string_lossy());
-            let _ = std::io::stderr().write_all(self.advisor.hint(&text).as_bytes());
+            if let Some(n) = &self.notices {
+                n(Notice::Hint(&self.advisor.hint(&text)));
+            }
         }
     }
 
@@ -296,7 +342,7 @@ impl Hooks {
             let n = &self.config.named[name];
             if n.enabled == Some(false) {
                 if n.command.is_none() {
-                    warn(&msg::disabled_without_command(name));
+                    self.warn(&msg::disabled_without_command(name));
                 }
                 continue;
             }
@@ -304,7 +350,7 @@ impl Hooks {
                 continue;
             }
             if name == event && !is_known(event) {
-                warn(&msg::same_as_event(name));
+                self.warn(&msg::same_as_event(name));
             }
             let Some((command, _)) = &n.command else {
                 continue;
@@ -354,7 +400,7 @@ impl Hooks {
         for name in self.config.events.get(event).into_iter().flatten() {
             let n = &self.config.named[name];
             if n.enabled == Some(false) && n.command.is_none() {
-                warn(&msg::disabled_without_command(name));
+                self.warn(&msg::disabled_without_command(name));
             }
             let state = if event_off {
                 State::EventDisabled
@@ -393,7 +439,7 @@ impl Hooks {
         }
         // Like git, the job settings are checked (and warned about) even
         // when no hook runs.
-        let configured_jobs = self.config.jobs_for(event);
+        let configured_jobs = self.config.jobs_for(event, &|t| self.warn(t));
         let hooks = self.find(event)?;
         if hooks.is_empty() {
             let found = self.config.events.get(event).is_some_and(|l| !l.is_empty());
@@ -416,7 +462,7 @@ impl Hooks {
                     // Every configured hook of the event, enabled or not.
                     for name in self.config.events.get(event).into_iter().flatten() {
                         if self.config.named[name].parallel != Some(true) {
-                            warn(&msg::not_marked_parallel(name, &j.to_string()));
+                            self.warn(&msg::not_marked_parallel(name, &j.to_string()));
                         }
                     }
                 }

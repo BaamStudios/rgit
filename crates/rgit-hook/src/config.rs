@@ -40,7 +40,9 @@ pub(crate) struct HookConfig {
 }
 
 impl HookConfig {
-    pub fn read(config: &ConfigSet) -> HookConfig {
+    /// Read the `hook.*` variables; warnings (without `warning: `) go to
+    /// `warn`.
+    pub fn read(config: &ConfigSet, warn: &dyn Fn(&str)) -> HookConfig {
         let mut hc = HookConfig::default();
         for e in config.entries() {
             let Some(rest) = e.name.strip_prefix(b"hook.") else {
@@ -80,7 +82,7 @@ impl HookConfig {
                     n.parallel = match e.bool() {
                         Ok(b) => Some(b),
                         Err(_) => {
-                            crate::warn(&msg::not_boolean(
+                            warn(&msg::not_boolean(
                                 &format!("hook.{name}.parallel"),
                                 value.as_deref().unwrap_or(""),
                             ));
@@ -111,11 +113,11 @@ impl HookConfig {
     }
 
     /// Warnings about `hook.<friendly-name>.jobs`.
-    pub fn warn_misplaced_jobs(&self) {
+    pub fn warn_misplaced_jobs(&self, warn: &dyn Fn(&str)) {
         for name in &self.order {
             let n = &self.named[name];
             if n.jobs.is_some() && (n.command.is_some() || n.has_event || n.parallel.is_some()) {
-                crate::warn(&msg::jobs_on_friendly_name(name));
+                warn(&msg::jobs_on_friendly_name(name));
             }
         }
     }
@@ -135,16 +137,16 @@ impl HookConfig {
 
     /// A jobs value: `Some(n)` for a positive count or -1 (CPU count),
     /// `None` (with a warning) for anything else.
-    pub fn parse_jobs(key: &str, value: &str) -> Option<usize> {
+    pub fn parse_jobs(key: &str, value: &str, warn: &dyn Fn(&str)) -> Option<usize> {
         match value.trim().parse::<i64>() {
             Ok(-1) => Some(crate::cpus()),
             Ok(n) if n > 0 => Some(n as usize),
             Ok(_) => {
-                crate::warn(&msg::jobs_not_positive(key, value));
+                warn(&msg::jobs_not_positive(key, value));
                 None
             }
             Err(_) => {
-                crate::warn(&msg::jobs_not_integer(key, value));
+                warn(&msg::jobs_not_integer(key, value));
                 None
             }
         }
@@ -152,16 +154,16 @@ impl HookConfig {
 
     /// The configured job count for `event`: `hook.<event>.jobs`, then
     /// `hook.jobs`.
-    pub fn jobs_for(&self, event: &str) -> Option<usize> {
+    pub fn jobs_for(&self, event: &str, warn: &dyn Fn(&str)) -> Option<usize> {
         let per_event = self
             .named
             .get(event)
             .and_then(|n| n.jobs.as_deref())
-            .and_then(|v| Self::parse_jobs(&format!("hook.{event}.jobs"), v));
+            .and_then(|v| Self::parse_jobs(&format!("hook.{event}.jobs"), v, warn));
         per_event.or_else(|| {
             self.jobs
                 .as_deref()
-                .and_then(|v| Self::parse_jobs("hook.jobs", v))
+                .and_then(|v| Self::parse_jobs("hook.jobs", v, warn))
         })
     }
 }

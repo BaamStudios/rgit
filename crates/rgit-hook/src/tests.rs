@@ -23,6 +23,7 @@ fn hooks(text: &str, dir: Option<&Path>, run_dir: &Path) -> Hooks {
         run_dir.to_path_buf(),
         Vec::new(),
         Advisor::silent(),
+        None,
     )
 }
 
