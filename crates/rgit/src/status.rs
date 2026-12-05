@@ -4,24 +4,32 @@
 //! Three comparisons: the tree of `HEAD` with the index (what the next
 //! commit changes), the index with the work tree (what is not staged),
 //! and the work tree with the index and the ignore rules (what is not
-//! tracked). Written from `Documentation/git-status.adoc` (short format)
-//! and checked against `git status --porcelain` in the differential tests.
+//! tracked); plus the upstream of the branch and the operation in
+//! progress. Written from `Documentation/git-status.adoc` and checked
+//! against `git status --porcelain` in the differential tests.
+//!
+//! The comparison of `HEAD` with the index, the assembly of the changed
+//! paths, rename detection, the upstream and the operation in progress
+//! are the code of `rgit status` (`rgit_porcelain::status`); this module
+//! reads the objects and the work tree for it and turns its result into
+//! the types of the API.
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use bstr::BString;
+use bstr::{BString, ByteSlice};
 use rgit_config::Environment;
 use rgit_hash::ObjectId;
-use rgit_index::{Index, Stage};
-use rgit_object::{ObjectKind, TreeIter};
+use rgit_index::{Entry, Index};
+use rgit_object::ObjectKind;
+use rgit_porcelain::status as core;
 use rgit_worktree::ignore::{Excludes, default_excludes_file};
-use rgit_worktree::stat::{CheckStat, Checker, StatOptions, index_mtime};
+use rgit_worktree::stat::{CheckStat, Checker, ContentFilter, StatOptions, index_mtime};
 
 use crate::convert::Filter;
 use crate::error::Diagnostic;
-use crate::{Cancel, Error, Head, Repository, Result, messages};
+use crate::{Cancel, Error, Head, OpenOptions, Repository, Result, messages};
 
 /// How one side of a path differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,6 +45,13 @@ pub enum Change {
     Deleted,
     /// A file became a symbolic link or a submodule, or the reverse.
     TypeChanged,
+    /// The path is the new name of another one (with
+    /// [`StatusOptions::renames`]); [`StatusEntry::source`] or
+    /// [`StatusEntry::worktree_source`] names the old one.
+    Renamed,
+    /// The path is a copy of another one (`status.renames=copies`);
+    /// [`StatusEntry::source`] names the original.
+    Copied,
 }
 
 impl Change {
@@ -47,6 +62,20 @@ impl Change {
             Change::Modified => b'M',
             Change::Deleted => b'D',
             Change::TypeChanged => b'T',
+            Change::Renamed => b'R',
+            Change::Copied => b'C',
+        }
+    }
+
+    fn from_letter(letter: u8) -> Change {
+        match letter {
+            b'A' => Change::Added,
+            b'M' => Change::Modified,
+            b'D' => Change::Deleted,
+            b'T' => Change::TypeChanged,
+            b'R' => Change::Renamed,
+            b'C' => Change::Copied,
+            _ => Change::Unmodified,
         }
     }
 }
@@ -119,6 +148,31 @@ pub enum State {
     Untracked,
 }
 
+/// Where a renamed or copied path came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RenameSource {
+    /// The old path, relative to the top of the work tree.
+    pub path: BString,
+    /// How similar the contents are, in percent (100: identical).
+    pub similarity: u8,
+}
+
+/// What changed inside a submodule (a path whose index entry is a
+/// gitlink), as `git status --porcelain=v2` reports it (`S<c><m><u>`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct SubmoduleStatus {
+    /// The commit checked out in the submodule is not the one the index
+    /// records.
+    pub new_commits: bool,
+    /// Tracked files in the submodule are modified or staged (or a nested
+    /// submodule is).
+    pub modified: bool,
+    /// The submodule has untracked files.
+    pub untracked: bool,
+}
+
 /// One line of a status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -128,11 +182,21 @@ pub struct StatusEntry {
     pub path: BString,
     /// What is the matter with it.
     pub state: State,
+    /// For a staged rename or copy ([`Change::Renamed`] or
+    /// [`Change::Copied`] on the index side): the old path.
+    pub source: Option<RenameSource>,
+    /// For a rename in the work tree ([`Change::Renamed`] on the work tree
+    /// side: a deleted file whose content reappears at a path added with
+    /// `git add --intent-to-add`): the old path.
+    pub worktree_source: Option<RenameSource>,
+    /// For a submodule: what changed inside it, if the work tree was
+    /// looked at.
+    pub submodule: Option<SubmoduleStatus>,
 }
 
 impl StatusEntry {
     /// The two status letters of `git status --short` (`XY`): `M `, ` M`,
-    /// `A `, `??`, `UU`, ...
+    /// `A `, `R `, `??`, `UU`, ...
     #[must_use]
     pub fn code(&self) -> [u8; 2] {
         match self.state {
@@ -157,15 +221,68 @@ pub enum UntrackedFiles {
     All,
 }
 
+/// Whether a status looks for renames ([`StatusOptions::renames`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Renames {
+    /// A rename is a deletion and an addition (`git status
+    /// --no-renames`).
+    #[default]
+    Off,
+    /// As `git status` without options: `status.renames` (else
+    /// `diff.renames`, default on; `copies` also finds copies),
+    /// `status.renameLimit` (else `diff.renameLimit`).
+    FromConfig,
+    /// Always look for renames (`git status -M`); copies too when
+    /// `status.renames` is `copies`.
+    On,
+}
+
+/// How much of a submodule's work tree a status looks at
+/// (`--ignore-submodules=<when>`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IgnoreSubmodules {
+    /// `diff.ignoreSubmodules` from the configuration, else
+    /// [`IgnoreSubmodules::None`] ([`IgnoreSubmodules::Untracked`] with
+    /// [`UntrackedFiles::No`]).
+    #[default]
+    FromConfig,
+    /// New commits, modified and untracked content.
+    None,
+    /// New commits and modified content, not untracked files.
+    Untracked,
+    /// Only new commits: the submodule's files are not looked at.
+    Dirty,
+    /// Nothing: submodules never show up, not even staged changes.
+    All,
+}
+
 /// What [`Repository::status`] computes.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct StatusOptions {
     untracked: UntrackedFiles,
+    renames: Renames,
+    ahead_behind: bool,
+    submodules: IgnoreSubmodules,
     cancel: Option<Cancel>,
 }
 
+impl Default for StatusOptions {
+    fn default() -> StatusOptions {
+        StatusOptions {
+            untracked: UntrackedFiles::default(),
+            renames: Renames::default(),
+            ahead_behind: true,
+            submodules: IgnoreSubmodules::default(),
+            cancel: None,
+        }
+    }
+}
+
 impl StatusOptions {
-    /// The defaults of `git status`.
+    /// The defaults of `git status`, except that renames are off (see
+    /// [`StatusOptions::renames`]).
     #[must_use]
     pub fn new() -> StatusOptions {
         StatusOptions::default()
@@ -178,12 +295,150 @@ impl StatusOptions {
         self
     }
 
+    /// Whether to look for renames and copies. Off by default, so that a
+    /// status costs no content comparison unless asked for;
+    /// [`Renames::FromConfig`] is what `git status` does.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// use rgit::{Change, Renames, State, StatusOptions};
+    /// let repo = rgit::Repository::open(".")?;
+    /// let status = repo.status(StatusOptions::new().renames(Renames::FromConfig))?;
+    /// for entry in &status.entries {
+    ///     if let (State::Tracked { index: Change::Renamed, .. }, Some(from)) =
+    ///         (entry.state, &entry.source)
+    ///     {
+    ///         println!("{} -> {} ({}%)", from.path, entry.path, from.similarity);
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn renames(mut self, renames: Renames) -> StatusOptions {
+        self.renames = renames;
+        self
+    }
+
+    /// Whether to count the commits ahead of and behind the upstream
+    /// (default: yes; `--no-ahead-behind` only tells whether they
+    /// differ, which costs no walk of the history).
+    #[must_use]
+    pub fn ahead_behind(mut self, count: bool) -> StatusOptions {
+        self.ahead_behind = count;
+        self
+    }
+
+    /// How much of the submodules' work trees to look at.
+    #[must_use]
+    pub fn ignore_submodules(mut self, when: IgnoreSubmodules) -> StatusOptions {
+        self.submodules = when;
+        self
+    }
+
     /// Stop with [`Error::Cancelled`] once `cancel` is cancelled.
     #[must_use]
     pub fn cancel(mut self, cancel: Cancel) -> StatusOptions {
         self.cancel = Some(cancel);
         self
     }
+}
+
+/// How the current branch relates to its upstream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AheadBehind {
+    /// The upstream branch does not exist (or the branch has no commit
+    /// yet).
+    Gone,
+    /// Commits on the branch that the upstream does not have, and the
+    /// reverse.
+    Counts {
+        /// Commits only on the branch.
+        ahead: usize,
+        /// Commits only on the upstream.
+        behind: usize,
+    },
+    /// Different commits, not counted
+    /// ([`StatusOptions::ahead_behind`] off).
+    Different,
+}
+
+/// The upstream of the current branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UpstreamStatus {
+    /// Its full name (`refs/remotes/origin/main`).
+    pub name: String,
+    /// Its short name as git shows it (`origin/main`).
+    pub shorthand: String,
+    /// How the branch relates to it.
+    pub ahead_behind: AheadBehind,
+}
+
+/// The branch part of a status (`git status --branch`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BranchStatus {
+    /// Where `HEAD` points (the same as [`Status::head`]).
+    pub head: Head,
+    /// The upstream of the branch (`branch.<name>.remote` and
+    /// `branch.<name>.merge`); `None` when detached or not configured.
+    pub upstream: Option<UpstreamStatus>,
+}
+
+/// A rebase in progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RebaseInProgress {
+    /// `git rebase --apply` (no todo list).
+    pub apply: bool,
+    /// The new base.
+    pub onto: Option<ObjectId>,
+    /// The branch being rebased (short name); `None` for a detached
+    /// `HEAD`.
+    pub branch: Option<String>,
+    /// The commands done so far (`pick <id> <subject>`, ...).
+    pub done: Vec<String>,
+    /// The commands still to do.
+    pub todo: Vec<String>,
+    /// Stopped for the user to edit a commit (`edit`, `break`, a failed
+    /// `exec`), not at a conflict.
+    pub editing: bool,
+}
+
+/// An operation that was started and has not finished: what the banners of
+/// the long `git status` tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InProgress {
+    /// A merge waits to be concluded (`MERGE_HEAD`).
+    Merge,
+    /// `git am` stopped; `empty_patch`: the current patch is empty.
+    ApplyMailbox {
+        /// The current patch is empty.
+        empty_patch: bool,
+    },
+    /// A cherry-pick: the commit being picked, `None` when only the rest
+    /// of a sequence is left.
+    CherryPick {
+        /// The commit being picked.
+        commit: Option<ObjectId>,
+    },
+    /// A revert: the commit being reverted, `None` when only the rest of a
+    /// sequence is left.
+    Revert {
+        /// The commit being reverted.
+        commit: Option<ObjectId>,
+    },
+    /// A rebase.
+    Rebase(RebaseInProgress),
+    /// A bisection; `start`: the branch (or commit) it started from, if
+    /// known.
+    Bisect {
+        /// The branch or the full commit id it started from.
+        start: Option<String>,
+    },
 }
 
 /// The result of [`Repository::status`].
@@ -196,6 +451,8 @@ pub struct Status {
     /// --short`: tracked and conflicted paths sorted by name, then the
     /// untracked ones sorted by name.
     pub entries: Vec<StatusEntry>,
+    upstream: Option<UpstreamStatus>,
+    operations: Vec<InProgress>,
 }
 
 impl Status {
@@ -204,39 +461,60 @@ impl Status {
     pub fn is_clean(&self) -> bool {
         self.entries.is_empty()
     }
-}
 
-/// Mode and object of a path in a tree or in the index.
-type Side = (u32, ObjectId);
-
-/// The mode as git compares it: permission bits of files reduced to the
-/// executable bit.
-fn canonical_mode(mode: u32) -> u32 {
-    if mode & 0o170_000 == 0o100_000 {
-        if mode & 0o100 != 0 {
-            0o100_755
-        } else {
-            0o100_644
+    /// The branch, its upstream and how far ahead and behind it is.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let status = repo.status(rgit::StatusOptions::new())?;
+    /// if let Some(up) = &status.branch().upstream {
+    ///     if let rgit::AheadBehind::Counts { ahead, behind } = up.ahead_behind {
+    ///         println!("{}: ahead {ahead}, behind {behind}", up.shorthand);
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn branch(&self) -> BranchStatus {
+        BranchStatus {
+            head: self.head.clone(),
+            upstream: self.upstream.clone(),
         }
-    } else {
-        mode & 0o170_000
     }
-}
 
-fn compare(old: Option<&Side>, new: Option<&Side>) -> Change {
-    match (old, new) {
-        (None, None) => Change::Unmodified,
-        (None, Some(_)) => Change::Added,
-        (Some(_), None) => Change::Deleted,
-        (Some(a), Some(b)) => {
-            if a.0 & 0o170_000 != b.0 & 0o170_000 {
-                Change::TypeChanged
-            } else if a != b {
-                Change::Modified
-            } else {
-                Change::Unmodified
-            }
-        }
+    /// The upstream of the current branch (see [`Status::branch`]).
+    #[must_use]
+    pub fn upstream(&self) -> Option<&UpstreamStatus> {
+        self.upstream.as_ref()
+    }
+
+    /// The operation in progress that `git status` names first, if any
+    /// (a merge, `am`, cherry-pick or revert, rebase, then bisection).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// match repo.status(rgit::StatusOptions::new())?.operation() {
+    ///     Some(rgit::InProgress::Merge) => println!("You have unmerged paths."),
+    ///     Some(rgit::InProgress::Rebase(r)) => println!("rebasing, {} to do", r.todo.len()),
+    ///     Some(other) => println!("{other:?}"),
+    ///     None => {}
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn operation(&self) -> Option<&InProgress> {
+        self.operations.first()
+    }
+
+    /// Every operation in progress, in the order of the banners of `git
+    /// status` (a bisection can run alongside a merge or a rebase).
+    #[must_use]
+    pub fn operations(&self) -> &[InProgress] {
+        &self.operations
     }
 }
 
@@ -350,41 +628,9 @@ impl UntrackedWalk<'_> {
 }
 
 impl Repository {
-    /// The entries of tree `id` and of the trees below it, by full path.
-    fn flatten_tree(
-        &self,
-        id: &ObjectId,
-        prefix: &mut Vec<u8>,
-        out: &mut BTreeMap<Vec<u8>, Side>,
-        cancel: Option<&Cancel>,
-    ) -> Result<()> {
-        if let Some(cancel) = cancel {
-            cancel.check()?;
-        }
-        let hash = self.object_format();
-        let data = match self.read_kind(id, ObjectKind::Tree) {
-            Ok(data) => data,
-            // The empty tree exists without being stored.
-            Err(Error::ObjectNotFound { .. }) if *id == hash.empty_tree() => Vec::new(),
-            Err(e) => return Err(e),
-        };
-        for entry in TreeIter::new(hash, &data) {
-            let entry = entry.map_err(|_| Error::corrupt_message(messages::bad_tree(id)))?;
-            let len = prefix.len();
-            prefix.extend_from_slice(entry.name);
-            if entry.is_tree() {
-                prefix.push(b'/');
-                self.flatten_tree(&entry.oid, prefix, out, cancel)?;
-            } else {
-                out.insert(prefix.clone(), (canonical_mode(entry.mode_bits), entry.oid));
-            }
-            prefix.truncate(len);
-        }
-        Ok(())
-    }
-
-    /// The status of the work tree: staged changes, unstaged changes and
-    /// untracked files.
+    /// The status of the work tree: staged changes, unstaged changes,
+    /// untracked files, the upstream of the branch and the operation in
+    /// progress.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -404,143 +650,387 @@ impl Repository {
     /// The index file is not rewritten (the `git` command refreshes the
     /// cached file times as a side effect; the library reads only).
     ///
-    /// Limits of this version, each an item of ADR 0005: renames are
-    /// reported as a deletion and an addition (`git status
-    /// --no-renames`); a submodule is reported when its checked-out
-    /// commit differs from the index, not for changes inside it. Files
-    /// whose cached file times do not prove them unchanged are read and
-    /// go through their filter driver (`filter.<name>.clean` or
-    /// `.process`) and the other conversions before they are compared.
+    /// The work is that of `git status`: a directory whose tree the cache
+    /// tree of the index records as `HEAD` has it is not read, and only
+    /// the paths that are not clean are collected. A submodule is looked
+    /// into by opening it with the same environment
+    /// ([`StatusOptions::ignore_submodules`]); `submodule.<name>.ignore`
+    /// is not read yet.
     ///
     /// # Errors
     /// [`Error::BareRepository`] without a work tree;
     /// [`Error::Conversion`] if a `required` filter driver fails on a
     /// file that has to be read to be compared;
-    /// [`Error::Corrupt`] for a damaged index or tree;
-    /// [`Error::Io`] if a tracked file cannot be examined.
+    /// [`Error::Config`] for a rename setting that does not parse;
+    /// [`Error::Corrupt`] for a damaged index, tree or commit;
+    /// [`Error::Io`] if a tracked file cannot be examined;
+    /// [`Error::Cancelled`].
     pub fn status(&self, options: StatusOptions) -> Result<Status> {
         let top = self.require_work_dir()?.to_path_buf();
         let cancel = options.cancel.as_ref();
+        let hash = self.object_format();
         let head = self.head()?;
-        let index = Rc::new(self.read_index()?);
-
-        let mut head_tree = BTreeMap::new();
-        if let Some(id) = head.id() {
-            let tree = self.parse_commit(&id)?.tree;
-            self.flatten_tree(&tree, &mut Vec::new(), &mut head_tree, cancel)?;
+        let mut index = self.read_index()?;
+        if index.is_sparse_index() {
+            let mut read = |id: &ObjectId| self.read_kind(id, ObjectKind::Tree).ok();
+            index.expand_sparse(&mut read).map_err(Error::corrupt)?;
         }
+        let index = Rc::new(index);
 
-        // The index side of the first comparison, and the conflicts.
-        let mut staged: BTreeMap<Vec<u8>, Side> = BTreeMap::new();
-        let mut conflicts: BTreeMap<Vec<u8>, u8> = BTreeMap::new();
-        for entry in index.entries() {
-            let stage = entry.stage().get();
-            if stage != 0 {
-                *conflicts.entry(entry.path().to_vec()).or_default() |= 1 << (stage - 1);
-            } else if entry.mode.is_dir() {
-                // A directory of a sparse index stands for its tree.
-                let mut prefix = entry.path().to_vec();
-                if prefix.last() != Some(&b'/') {
-                    prefix.push(b'/');
-                }
-                self.flatten_tree(&entry.id, &mut prefix, &mut staged, cancel)?;
-            } else if !entry.flags.intent_to_add {
-                staged.insert(
-                    entry.path().to_vec(),
-                    (canonical_mode(entry.mode.0), entry.id),
-                );
+        // HEAD against the index: only the paths that differ.
+        let heads = match head.id() {
+            Some(id) => {
+                let tree = self.parse_commit(&id)?.tree;
+                self.head_changes(&tree, &index, cancel)?
             }
-        }
+            None => Vec::new(),
+        };
 
-        let mut tracked: BTreeMap<Vec<u8>, State> = BTreeMap::new();
-        for path in head_tree.keys().chain(staged.keys()) {
-            if conflicts.contains_key(path) || tracked.contains_key(path) {
-                continue;
-            }
-            let change = compare(head_tree.get(path), staged.get(path));
-            if change != Change::Unmodified {
-                tracked.insert(
-                    path.clone(),
-                    State::Tracked {
-                        index: change,
-                        worktree: Change::Unmodified,
-                    },
-                );
-            }
-        }
-        for (path, mask) in &conflicts {
-            tracked.insert(
-                path.clone(),
-                State::Conflicted(Conflict::from_stages(*mask)),
-            );
-        }
-
-        // The index compared with the work tree.
+        // The index against the work tree.
         let filter = Rc::new(Filter::new(self, Rc::clone(&index))?);
         let index_file = self.git_dir().join("index");
         let checker = Checker::new(
             &top,
-            self.object_format(),
+            hash,
             stat_options(self),
             index_mtime(&index_file).map_err(|e| Error::io(&index_file, e))?,
         )
         .with_filter(Rc::clone(&filter) as Rc<dyn rgit_worktree::stat::ContentFilter>);
-        for entry in index.entries() {
-            if entry.stage() != Stage::MERGED || entry.mode.is_dir() {
-                continue;
-            }
-            if let Some(cancel) = cancel {
-                cancel.check()?;
-            }
-            use rgit_worktree::stat::Status as Checked;
-            let checked = checker
-                .check(entry)
-                .map_err(|e| Error::io(os_path(&top, entry.path()), e))?;
-            let mut change = match checked {
-                Checked::Unchanged | Checked::StatOnly => Change::Unmodified,
-                Checked::Modified if entry.flags.intent_to_add => Change::Added,
-                Checked::Modified => Change::Modified,
-                Checked::TypeChanged => Change::TypeChanged,
-                Checked::Deleted => Change::Deleted,
-            };
-            if change == Change::Unmodified && entry.mode.is_gitlink() {
-                let checked_out = self.checked_out_commit(&os_path(&top, entry.path()));
-                if checked_out.is_some_and(|id| id != entry.id) {
-                    change = Change::Modified;
+        let submodules = self.submodule_rule(&options);
+        let mut changes = core::assemble(
+            &index,
+            &heads,
+            head.id().is_none(),
+            |_, _| None,
+            |_, entry, change| {
+                if let Some(cancel) = cancel {
+                    cancel.check()?;
+                }
+                self.worktree_change(&top, &checker, entry, change, submodules)
+            },
+        )?;
+
+        // Staged submodule changes are hidden too with `all`.
+        if submodules == IgnoreSubmodules::All {
+            for c in changes.values_mut() {
+                if let (Some((0o160_000, _)), Some((0o160_000, id, _))) = (c.head, c.index) {
+                    c.head = Some((0o160_000, id));
                 }
             }
-            if change == Change::Unmodified {
-                continue;
-            }
-            let state = tracked
-                .entry(entry.path().to_vec())
-                .or_insert(State::Tracked {
-                    index: Change::Unmodified,
-                    worktree: change,
-                });
-            if let State::Tracked { worktree, .. } = state {
-                *worktree = change;
-            }
         }
+        self.renames(&top, &filter, &options, &mut changes)?;
         filter.finish(self)?;
 
-        let mut entries: Vec<StatusEntry> = tracked
+        let mut entries: Vec<StatusEntry> = changes
             .into_iter()
-            .map(|(path, state)| StatusEntry {
-                path: path.into(),
-                state,
-            })
+            .filter_map(|(path, c)| entry(path, &c))
             .collect();
-
         if options.untracked != UntrackedFiles::No {
             let mut untracked = self.untracked(&top, &index, options.untracked, cancel)?;
             untracked.sort();
             entries.extend(untracked.into_iter().map(|path| StatusEntry {
                 path,
                 state: State::Untracked,
+                source: None,
+                worktree_source: None,
+                submodule: None,
             }));
         }
-        Ok(Status { head, entries })
+        let upstream = self.upstream(&head, options.ahead_behind)?;
+        let operations = self.operations();
+        Ok(Status {
+            head,
+            entries,
+            upstream,
+            operations,
+        })
+    }
+
+    /// The paths whose `HEAD` entry (in `tree`) and index entry differ.
+    fn head_changes(
+        &self,
+        tree: &ObjectId,
+        index: &Index,
+        cancel: Option<&Cancel>,
+    ) -> Result<Vec<(Vec<u8>, core::HeadEntry)>> {
+        let hash = self.object_format();
+        let cancelled = Cell::new(false);
+        let failed = Cell::new(None);
+        let mut read = |id: &ObjectId| {
+            if cancel.is_some_and(|c| c.check().is_err()) {
+                cancelled.set(true);
+                return None;
+            }
+            match self.read_kind(id, ObjectKind::Tree) {
+                Ok(data) => Some(data),
+                // The empty tree exists without being stored.
+                Err(Error::ObjectNotFound { .. }) if *id == hash.empty_tree() => Some(Vec::new()),
+                Err(e) => {
+                    failed.set(Some(e));
+                    None
+                }
+            }
+        };
+        let result = match core::head_changes(hash, &mut read, tree, index) {
+            Ok(Some(out)) => Ok(out),
+            Ok(None) => core::head_changes_flat(hash, &mut read, tree, index),
+            Err(e) => Err(e),
+        };
+        result.map_err(|core::UnreadableTree(id)| {
+            if cancelled.get() {
+                Error::Cancelled
+            } else {
+                failed
+                    .take()
+                    .unwrap_or_else(|| Error::corrupt_message(messages::bad_tree(&id)))
+            }
+        })
+    }
+
+    /// The work tree side of the stage-0 entry `entry`.
+    fn worktree_change(
+        &self,
+        top: &Path,
+        checker: &Checker,
+        entry: &Entry,
+        change: &mut core::Change,
+        submodules: IgnoreSubmodules,
+    ) -> Result<()> {
+        use rgit_worktree::stat::Status as Checked;
+        // Outside a sparse checkout the file is missing on purpose.
+        if entry.flags.skip_worktree {
+            change.wt_mode = Some(entry.mode.0);
+            return Ok(());
+        }
+        let path = os_path(top, entry.path());
+        if entry.flags.intent_to_add || entry.mode.is_gitlink() {
+            let Some(meta) = checker
+                .lstat(entry.path())
+                .map_err(|e| Error::io(&path, e))?
+            else {
+                change.wt = b'D';
+                return Ok(());
+            };
+            change.wt_mode = Some(worktree_mode(self, &meta, entry.mode.0));
+            if entry.flags.intent_to_add {
+                change.wt = b'A';
+            } else {
+                let state = self.submodule_state(&path, &entry.id, submodules);
+                if state.changed() {
+                    change.wt = b'M';
+                }
+                change.sub = Some(state);
+            }
+            return Ok(());
+        }
+        change.wt_mode = Some(entry.mode.0);
+        change.wt = match checker.check(entry).map_err(|e| Error::io(&path, e))? {
+            Checked::Unchanged | Checked::StatOnly => b' ',
+            Checked::TypeChanged => b'T',
+            Checked::Deleted => {
+                change.wt_mode = None;
+                b'D'
+            }
+            Checked::Modified => b'M',
+        };
+        Ok(())
+    }
+
+    /// The setting for submodules: the option, else
+    /// `diff.ignoreSubmodules`, else `none` (`untracked` without untracked
+    /// files).
+    fn submodule_rule(&self, options: &StatusOptions) -> IgnoreSubmodules {
+        if options.submodules != IgnoreSubmodules::FromConfig {
+            return options.submodules;
+        }
+        let configured = self
+            .config
+            .string("diff.ignoresubmodules")
+            .ok()
+            .flatten()
+            .and_then(|v| match v.as_bytes() {
+                b"none" => Some(IgnoreSubmodules::None),
+                b"untracked" => Some(IgnoreSubmodules::Untracked),
+                b"dirty" => Some(IgnoreSubmodules::Dirty),
+                b"all" => Some(IgnoreSubmodules::All),
+                _ => None,
+            });
+        configured.unwrap_or(if options.untracked == UntrackedFiles::No {
+            IgnoreSubmodules::Untracked
+        } else {
+            IgnoreSubmodules::None
+        })
+    }
+
+    /// The state of the submodule checked out at `dir` whose recorded
+    /// commit is `recorded`. Its files are compared by a status of the
+    /// submodule, opened with the environment of this handle; a submodule
+    /// that cannot be opened counts as clean.
+    fn submodule_state(
+        &self,
+        dir: &Path,
+        recorded: &ObjectId,
+        rule: IgnoreSubmodules,
+    ) -> rgit_porcelain::submodule::WtState {
+        let mut st = rgit_porcelain::submodule::WtState::default();
+        if rule == IgnoreSubmodules::All {
+            return st;
+        }
+        let Some(head) = rgit_porcelain::submodule::submodule_head(dir, self.object_format())
+        else {
+            return st;
+        };
+        st.head = Some(head);
+        st.new_commits = head != *recorded;
+        if rule == IgnoreSubmodules::Dirty {
+            return st;
+        }
+        let untracked = rule != IgnoreSubmodules::Untracked;
+        let mut options = OpenOptions::new();
+        options.env = std::sync::Arc::clone(&self.env);
+        let Ok(sub) = options.open(dir) else {
+            return st;
+        };
+        let sub_options = StatusOptions::new().untracked_files(if untracked {
+            UntrackedFiles::Normal
+        } else {
+            UntrackedFiles::No
+        });
+        let Ok(status) = sub.status(sub_options) else {
+            return st;
+        };
+        for e in &status.entries {
+            match (e.state, e.submodule) {
+                (State::Untracked, _) => st.untracked = true,
+                // A nested submodule with only untracked content counts as
+                // untracked content here.
+                (
+                    State::Tracked {
+                        index: Change::Unmodified,
+                        ..
+                    },
+                    Some(SubmoduleStatus {
+                        new_commits: false,
+                        modified: false,
+                        untracked: true,
+                    }),
+                ) => st.untracked = true,
+                _ => st.modified = true,
+            }
+        }
+        st.untracked &= untracked;
+        st
+    }
+
+    /// Staged renames and work tree renames, as asked for.
+    fn renames(
+        &self,
+        top: &Path,
+        filter: &Filter,
+        options: &StatusOptions,
+        changes: &mut core::Changes,
+    ) -> Result<()> {
+        let find = match options.renames {
+            Renames::Off => return Ok(()),
+            Renames::FromConfig => None,
+            Renames::On => Some(None),
+        };
+        let config = |e: rgit_porcelain::Error| Error::Config {
+            message: e.to_string(),
+        };
+        let core_options = core::renames::options(&self.config, None, find).map_err(config)?;
+        let blob = |id: &ObjectId| self.read_kind(id, ObjectKind::Blob).unwrap_or_default();
+        core::renames::staged(changes, &core_options, blob);
+        let hash = self.object_format();
+        let worktree = |path: &[u8], mode: u32| -> Result<Option<(ObjectId, Vec<u8>)>> {
+            let file = os_path(top, path);
+            let data = if core::type_bits(mode) == 0o120_000 {
+                match std::fs::read_link(&file) {
+                    Ok(t) => t.into_os_string().into_encoded_bytes(),
+                    Err(_) => return Ok(None),
+                }
+            } else {
+                match std::fs::read(&file) {
+                    Ok(d) => filter.to_git(path, d),
+                    Err(_) => return Ok(None),
+                }
+            };
+            let id = rgit_hash::hash_object(hash, "blob", &data).map_err(Error::corrupt)?;
+            Ok(Some((id, data)))
+        };
+        core::renames::worktree(changes, &core_options, blob, worktree)
+    }
+
+    /// The upstream of the branch `HEAD` is on.
+    fn upstream(&self, head: &Head, count: bool) -> Result<Option<UpstreamStatus>> {
+        let Some(branch) = head.branch() else {
+            return Ok(None);
+        };
+        let Some(branch) = branch
+            .strip_prefix(b"refs/heads/")
+            .and_then(|b| b.to_str().ok())
+        else {
+            return Ok(None);
+        };
+        let resolve = |name: &str| self.refs_resolve(name);
+        let found = self
+            .with_resolver(|r| core::upstream::upstream(r, resolve, branch, head.id(), count))
+            .map_err(|e| Error::corrupt_message(e.to_string()))?;
+        Ok(found.map(|up| UpstreamStatus {
+            name: up.full,
+            shorthand: up.short,
+            ahead_behind: match up.tracking {
+                core::upstream::Tracking::Gone => AheadBehind::Gone,
+                core::upstream::Tracking::Counts(ahead, behind) => {
+                    AheadBehind::Counts { ahead, behind }
+                }
+                core::upstream::Tracking::Different => AheadBehind::Different,
+            },
+        }))
+    }
+
+    /// The object a full reference name leads to.
+    fn refs_resolve(&self, name: &str) -> Option<ObjectId> {
+        use rgit_refs::RefStore;
+        self.refs.resolve_oid(name).ok().flatten()
+    }
+
+    /// The operations in progress, in the order of git's banners.
+    fn operations(&self) -> Vec<InProgress> {
+        use core::operation as op;
+        let dir = self.git_dir();
+        let hash = self.object_format();
+        let full = |id: ObjectId| id.to_hex();
+        let parse = |hex: String| ObjectId::from_hex(hash, hex.as_bytes()).ok();
+        let mut out = Vec::new();
+        if op::merging(dir) {
+            out.push(InProgress::Merge);
+        }
+        if let Some(empty_patch) = op::am_session(dir) {
+            out.push(InProgress::ApplyMailbox { empty_patch });
+        }
+        if let Some(s) = op::sequencing(dir, hash, full) {
+            let commit = s.commit.and_then(parse);
+            out.push(if s.revert {
+                InProgress::Revert { commit }
+            } else {
+                InProgress::CherryPick { commit }
+            });
+        }
+        if let Some(r) = op::rebasing(dir, hash, full) {
+            out.push(InProgress::Rebase(RebaseInProgress {
+                apply: r.apply,
+                onto: r.onto,
+                branch: r.branch,
+                done: r.done,
+                todo: r.todo,
+                editing: r.editing,
+            }));
+        }
+        if let Some(start) = op::bisecting(dir, hash, full) {
+            out.push(InProgress::Bisect { start });
+        }
+        out
     }
 
     fn untracked(
@@ -588,4 +1078,89 @@ impl Repository {
         );
         Ok(walk.out)
     }
+}
+
+/// The mode of a work tree file as git records it (`ce_mode_from_stat`).
+fn worktree_mode(repo: &Repository, meta: &std::fs::Metadata, index_mode: u32) -> u32 {
+    let kind = meta.file_type();
+    if kind.is_file()
+        && core::type_bits(index_mode) == 0o100_000
+        && !repo
+            .config
+            .bool("core.filemode")
+            .ok()
+            .flatten()
+            .unwrap_or(true)
+    {
+        return index_mode;
+    }
+    if kind.is_symlink() {
+        0o120_000
+    } else if kind.is_dir() {
+        if core::type_bits(index_mode) == 0o160_000 {
+            0o160_000
+        } else {
+            0o040_000
+        }
+    } else if is_executable(meta) {
+        0o100_755
+    } else {
+        0o100_644
+    }
+}
+
+#[cfg(unix)]
+fn is_executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o100 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+fn source(path: &[u8], score: u32) -> RenameSource {
+    RenameSource {
+        path: path.into(),
+        similarity: u8::try_from(score.min(100)).unwrap_or(100),
+    }
+}
+
+/// The entry of the status for one assembled path; `None` when it shows
+/// nothing (the source of a rename, an unchanged submodule, ...).
+fn entry(path: Vec<u8>, c: &core::Change) -> Option<StatusEntry> {
+    let submodule = c.sub.map(|s| SubmoduleStatus {
+        new_commits: s.new_commits,
+        modified: s.modified,
+        untracked: s.untracked,
+    });
+    if c.conflict_code().is_some() {
+        let mask = c
+            .stages
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.is_some())
+            .fold(0, |m, (i, _)| m | 1 << i);
+        let conflict = Conflict::from_stages(mask);
+        return Some(StatusEntry {
+            path: path.into(),
+            state: State::Conflicted(conflict),
+            source: None,
+            worktree_source: None,
+            submodule: None,
+        });
+    }
+    let index = Change::from_letter(c.index_letter());
+    let worktree = Change::from_letter(c.wt);
+    if index == Change::Unmodified && worktree == Change::Unmodified {
+        return None;
+    }
+    Some(StatusEntry {
+        path: path.into(),
+        state: State::Tracked { index, worktree },
+        source: c.rename.as_ref().map(|r| source(&r.0, r.2)),
+        worktree_source: c.wt_rename.as_ref().map(|r| source(&r.from, r.score)),
+        submodule,
+    })
 }

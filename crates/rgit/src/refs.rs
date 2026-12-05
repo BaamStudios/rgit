@@ -126,24 +126,6 @@ impl Head {
 }
 
 impl Repository {
-    /// The commit checked out in the repository whose work tree is `dir`
-    /// (a submodule): its `.git` directory or `gitdir:` file, then
-    /// `HEAD`. `None` if there is no repository or no commit.
-    pub(crate) fn checked_out_commit(&self, dir: &std::path::Path) -> Option<ObjectId> {
-        let dot_git = dir.join(".git");
-        let git_dir = if std::fs::metadata(&dot_git).ok()?.is_dir() {
-            dot_git
-        } else {
-            let data = std::fs::read(&dot_git).ok()?;
-            let target = data.strip_prefix(b"gitdir:")?.to_str().ok()?.trim();
-            dir.join(target)
-        };
-        rgit_refs::files::FilesStore::new(git_dir, self.object_format())
-            .resolve_oid("HEAD")
-            .ok()
-            .flatten()
-    }
-
     /// Where `HEAD` points.
     ///
     /// ```no_run

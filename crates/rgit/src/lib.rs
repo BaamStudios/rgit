@@ -162,7 +162,11 @@ pub use object::{
 };
 pub use refs::{Head, Reference, Target};
 pub use repository::{OpenOptions, Repository};
-pub use status::{Change, Conflict, State, Status, StatusEntry, StatusOptions, UntrackedFiles};
+pub use status::{
+    AheadBehind, BranchStatus, Change, Conflict, IgnoreSubmodules, InProgress, RebaseInProgress,
+    RenameSource, Renames, State, Status, StatusEntry, StatusOptions, SubmoduleStatus,
+    UntrackedFiles, UpstreamStatus,
+};
 pub use worktree_content::{
     AttrState, AttrValue, AttributeChecker, AttributeSource, ContentConverter,
 };

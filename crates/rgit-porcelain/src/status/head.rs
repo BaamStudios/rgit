@@ -14,7 +14,7 @@ pub type HeadEntry = Option<(u32, ObjectId)>;
 pub type HeadChanges = Vec<(Vec<u8>, HeadEntry)>;
 
 /// A tree of `HEAD` could not be read or parsed (git: "could not read
-/// '<id>'").
+/// '`<id>`'").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnreadableTree(pub ObjectId);
 
