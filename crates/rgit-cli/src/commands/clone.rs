@@ -2344,7 +2344,7 @@ fn dissociate(repo: &LocalRepo, tips: &[ObjectId], alternates_file: &Path) -> Re
     }
     store::remove_pack_garbage(&pack_dir);
     let packs_now = store::local_packs(&repo.odb, &[]);
-    store::prune_packed(&objects, &objects, hash, &packs_now, false)?;
+    store::prune_packed(&objects, &objects, hash, &packs_now, false, &mut |_| {})?;
     match std::fs::remove_file(alternates_file) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

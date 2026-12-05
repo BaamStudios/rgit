@@ -89,6 +89,7 @@ pub mod error;
 pub mod grafts;
 pub mod history;
 pub mod index;
+pub mod maintenance;
 pub mod merge;
 pub mod messages;
 pub mod objects;

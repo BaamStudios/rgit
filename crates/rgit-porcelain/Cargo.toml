@@ -32,6 +32,7 @@ rgit-object = { path = "../rgit-object" }
 rgit-odb = { path = "../rgit-odb" }
 rgit-pack = { path = "../rgit-pack" }
 rgit-pathspec = { path = "../rgit-pathspec" }
+rgit-progress = { path = "../rgit-progress" }
 rgit-refs = { path = "../rgit-refs" }
 rgit-remote = { path = "../rgit-remote" }
 rgit-repo = { path = "../rgit-repo" }

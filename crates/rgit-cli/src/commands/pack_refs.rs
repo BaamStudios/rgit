@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! `git pack-refs` (Documentation/git-pack-refs.adoc) for the files
-//! backend: `--all`, `--[no-]prune`, `--include`, `--exclude` and `--auto`
-//! (see [`needs_packing`]). In a reftable repository the command compacts
-//! the stack of tables, with `--auto` as far as the geometric heuristic
-//! asks for.
+//! `git pack-refs` (Documentation/git-pack-refs.adoc): the options; the
+//! work is `rgit_porcelain::maintenance::pack_refs`.
 
-use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
+use rgit_porcelain::maintenance::pack_refs::{PackRefsError, PackRefsOptions, pack_refs};
 
 use crate::messages::pack_refs as msg;
 use crate::prelude::*;
@@ -41,83 +38,24 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
     let config = refs_support::load_config(ctx, &setup)?;
     let store = refs_support::ref_store(&setup, &config);
     let objects = Objects::open(&setup);
-
-    let includes = includes.borrow().clone();
-    let excludes = excludes.borrow().clone();
-    let all = all.get();
-    let matches = |pats: &[String], name: &str| {
-        pats.iter()
-            .any(|p| wildmatch(p.as_bytes(), name.as_bytes(), WildmatchFlags::NONE))
-    };
-    let filter = |name: &str| -> bool {
-        if matches(&excludes, name) {
-            return false;
-        }
-        // `--include` replaces the default of packing the tags.
-        all || matches(&includes, name) || (includes.is_empty() && name.starts_with("refs/tags/"))
+    let includes = includes.borrow();
+    let excludes = excludes.borrow();
+    let options = PackRefsOptions {
+        all: all.get(),
+        prune: prune.get(),
+        auto: auto.get(),
+        includes: &includes,
+        excludes: &excludes,
     };
     // A tag whose target is not of the type it claims gets no peeled
     // value.
     let peel = |id: &rgit_hash::ObjectId| objects.peel_tag(id);
-    if store.is_reftable() {
-        // Nothing is loose in a reftable repository: the tables of the
-        // stack are merged instead.
-        return match store.compact(auto.get()) {
-            Ok(()) => Ok(0),
-            Err(e) => {
-                eprintln!("error: {}", msg::unable_to_compact(&e.to_string()));
-                Err(Die::Exit(255))
-            }
-        };
+    match pack_refs(&store, &setup.absolute_common_dir(), &options, &peel) {
+        Ok(()) => Ok(0),
+        Err(PackRefsError::Compact(e)) => {
+            eprintln!("error: {}", msg::unable_to_compact(&e));
+            Err(Die::Exit(255))
+        }
+        Err(PackRefsError::Pack(e)) => Err(Die::Fatal(e)),
     }
-    if auto.get() && !needs_packing(&setup) {
-        return Ok(0);
-    }
-    store
-        .pack_refs(&filter, prune.get(), &peel)
-        .map(|()| 0)
-        .map_err(|e| Die::Fatal(e.to_string()))
-}
-
-/// `--auto` for the files backend: pack only when there are at least 16
-/// loose references, and more the bigger `packed-refs` is (five more per
-/// doubling of its size beyond 6400 bytes, as the reference git does).
-pub(crate) fn needs_packing(setup: &rgit_repo::Setup) -> bool {
-    fn count(dir: &std::path::Path) -> usize {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return 0;
-        };
-        entries
-            .flatten()
-            .map(|e| match e.file_type() {
-                Ok(t) if t.is_dir() => count(&e.path()),
-                Ok(_) => usize::from(!e.file_name().to_string_lossy().ends_with(".lock")),
-                Err(_) => 0,
-            })
-            .sum()
-    }
-    let common = setup.absolute_common_dir();
-    // Per-worktree references are never packed and do not count.
-    let refs = common.join("refs");
-    let loose: usize = std::fs::read_dir(&refs)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| !matches!(e.file_name().to_str(), Some("bisect" | "worktree" | "rewritten")))
-                .map(|e| match e.file_type() {
-                    Ok(t) if t.is_dir() => count(&e.path()),
-                    Ok(_) => 1,
-                    Err(_) => 0,
-                })
-                .sum()
-        })
-        .unwrap_or(0);
-    let size = std::fs::metadata(common.join("packed-refs")).map_or(0, |m| m.len());
-    let hundreds = size / 100;
-    let limit = if hundreds == 0 {
-        0
-    } else {
-        5 * u64::from(hundreds.ilog2())
-    };
-    loose as u64 >= limit.max(16)
 }

@@ -6,13 +6,63 @@
 //! and the catalog files of `update-server-info` ([`server_info`]).
 
 use crate::argv::CommandArgs as _;
-pub mod cruft;
-pub mod reach;
 pub mod server_info;
 pub mod stdin_packs;
-pub mod store;
 
-use std::time::{SystemTime, UNIX_EPOCH};
+pub use rgit_porcelain::maintenance::{cruft, reach, secs, store};
+
+/// The starting points of the walks of `repack`, `prune` and
+/// `pack-objects` as the command line sees them: the work trees of
+/// [`crate::worktrees::list`], the index of the current one at
+/// `GIT_INDEX_FILE`, a sparse index expanded with the hooks of the
+/// command line, and `GIT_REF_PARANOIA` (on unless set to false).
+pub fn sources(setup: &rgit_repo::Setup) -> reach::Sources<'static> {
+    let worktrees = crate::worktrees::list(setup, false)
+        .into_iter()
+        .map(|wt| reach::WorktreeDir {
+            index: if wt.current {
+                crate::index_config::index_path(&wt.git_dir)
+            } else {
+                wt.git_dir.join("index")
+            },
+            linked: wt.id.is_some(),
+            git_dir: wt.git_dir,
+        })
+        .collect();
+    let paranoia = std::env::var("GIT_REF_PARANOIA")
+        .map(|v| {
+            !matches!(
+                v.to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        })
+        .unwrap_or(true);
+    reach::Sources {
+        common: setup.absolute_common_dir(),
+        kind: setup.format.object_format,
+        worktrees,
+        read_index: &read_index,
+        paranoia,
+    }
+}
+
+/// An index for the walk, a sparse one expanded as git does (which
+/// writes the trees of its cache tree) when `odb` is given.
+fn read_index(
+    path: &std::path::Path,
+    kind: rgit_hash::HashKind,
+    odb: Option<&rgit_odb::ObjectDatabase>,
+) -> Option<rgit_index::Index> {
+    let mut index =
+        crate::sparse_index::read_file(path, kind, &rgit_index::ReadOptions::default()).ok()?;
+    if let Some(odb) = odb
+        && (index.is_sparse_index() || index.sparse_origin().is_some())
+        && let Some(tree) = crate::sparse_index::write_cache_tree(odb, &index)
+    {
+        index.set_cache_tree(Some(tree));
+    }
+    Some(index)
+}
 
 /// The objects named by the `gc.recentObjectsHook` commands
 /// (`config/gc.adoc`): each runs through the shell and prints one object
@@ -104,11 +154,4 @@ pub fn run_pack_objects(
         .lines()
         .map(str::to_string)
         .collect())
-}
-
-/// Seconds since the epoch of a file time (0 when unknown).
-pub fn secs(t: std::io::Result<SystemTime>) -> u64 {
-    t.ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs())
 }

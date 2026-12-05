@@ -52,6 +52,12 @@ pub fn die(e: rgit_porcelain::Error) -> Die {
     }
 }
 
+impl From<rgit_porcelain::Error> for Die {
+    fn from(e: rgit_porcelain::Error) -> Die {
+        die(e)
+    }
+}
+
 /// What [`Repo::open`] passes to [`rgit_porcelain::Repo::open`]: the
 /// process environment, the `-c` settings, `--no-replace-objects` and what
 /// hooks inherit.

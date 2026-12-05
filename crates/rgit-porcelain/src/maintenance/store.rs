@@ -15,9 +15,9 @@ use rgit_pack::Pack;
 use rgit_pack::index_pack::{self as ip, IndexVersion, Input};
 use rgit_pack::write::{self as pw, ListedObject, WriteOptions};
 
+use super::messages as msg;
 use super::secs;
-use crate::Die;
-use crate::messages::housekeeping as msg;
+use crate::Error;
 
 /// One file in a loose-object fan-out directory.
 #[derive(Debug, Clone)]
@@ -246,7 +246,7 @@ impl PackOptions {
     /// Defaults from the configuration. Deltas use offsets unless
     /// `repack.useDeltaBaseOffset` is false.
     #[allow(clippy::field_reassign_with_default)]
-    pub fn from_config(config: &ConfigSet) -> Result<PackOptions, Die> {
+    pub fn from_config(config: &ConfigSet) -> Result<PackOptions, Error> {
         let mut write = WriteOptions::default();
         write.ofs_delta = config
             .bool("repack.usedeltabaseoffset")
@@ -258,14 +258,14 @@ impl PackOptions {
                 write.compression = match v {
                     -1 => None,
                     0..=9 => Some(v as u32),
-                    _ => return Err(Die::Fatal(msg::bad_compression(v))),
+                    _ => return Err(Error::fatal(msg::bad_compression(v))),
                 };
                 break;
             }
         }
         if let Some(v) = config
             .ulong("core.bigfilethreshold")
-            .map_err(|e| Die::Fatal(e.to_string()))?
+            .map_err(|e| Error::fatal(e.to_string()))?
         {
             write.big_file_threshold = v;
         }
@@ -285,13 +285,13 @@ impl PackOptions {
             write,
             rev,
             idx_version,
-            shared: crate::refs_support::shared_repository(config),
+            shared: super::shared_repository(config),
         })
     }
 }
 
-fn io_fatal(path: &Path, e: std::io::Error) -> Die {
-    Die::Fatal(msg::cannot_write(
+fn io_fatal(path: &Path, e: std::io::Error) -> Error {
+    Error::fatal(msg::cannot_write(
         &path.display().to_string(),
         &e.to_string(),
     ))
@@ -306,7 +306,7 @@ pub fn write_pack(
     pack_dir: &Path,
     objects: &[ListedObject],
     opts: &PackOptions,
-) -> Result<Option<ObjectId>, Die> {
+) -> Result<Option<ObjectId>, Error> {
     Ok(write_packs(odb, pack_dir, objects, opts, None)?
         .into_iter()
         .next())
@@ -322,7 +322,7 @@ pub fn write_packs(
     objects: &[ListedObject],
     opts: &PackOptions,
     max_size: Option<u64>,
-) -> Result<Vec<ObjectId>, Die> {
+) -> Result<Vec<ObjectId>, Error> {
     if objects.is_empty() {
         return Ok(Vec::new());
     }
@@ -340,7 +340,7 @@ pub fn write_packs(
                 let out = std::io::BufWriter::with_capacity(1 << 16, tmp.file_mut());
                 let (_summary, mut out) =
                     pw::write_pack(out, hash, objects, odb, &packs, &opts.write)
-                        .map_err(|e| Die::Fatal(e.to_string()))?;
+                        .map_err(|e| Error::fatal(e.to_string()))?;
                 out.flush().map_err(|e| io_fatal(&tmp_path, e))?;
             }
             temps.push(tmp);
@@ -354,7 +354,7 @@ pub fn write_packs(
             };
             let written =
                 pw::write_pack_files(&mut open, hash, objects, odb, &packs, &opts.write, limit)
-                    .map_err(|e| Die::Fatal(e.to_string()))?;
+                    .map_err(|e| Error::fatal(e.to_string()))?;
             for (_summary, file) in written {
                 file.sync_all().map_err(|e| io_fatal(pack_dir, e))?;
             }
@@ -374,13 +374,13 @@ fn install_pack(
     pack_dir: &Path,
     hash: HashKind,
     opts: &PackOptions,
-) -> Result<ObjectId, Die> {
+) -> Result<ObjectId, Error> {
     let tmp_path = tmp.path().to_path_buf();
     let mut ip_opts = ip::Options::new(hash);
     // Large blobs are hashed while streaming, as git does (GIT_ALLOC_LIMIT).
     ip_opts.big_file_threshold = opts.write.big_file_threshold;
     let indexed = ip::index_pack(Input::File(&tmp_path), &ip_opts, None, None, None)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Error::fatal(e.to_string()))?;
     let checksum = indexed.checksum();
     let base = pack_dir.join(format!("pack-{}", checksum.to_hex()));
     let with = |ext: &str| base.with_extension(ext);
@@ -389,7 +389,9 @@ fn install_pack(
         // missing `.rev` is added (`pack.writeReverseIndex`).
         drop(tmp);
         if opts.rev && !with("rev").exists() {
-            let bytes = indexed.rev_bytes().map_err(|e| Die::Fatal(e.to_string()))?;
+            let bytes = indexed
+                .rev_bytes()
+                .map_err(|e| Error::fatal(e.to_string()))?;
             write_file(&with("rev"), "tmp_rev_", &bytes, opts.shared)?;
         }
         return Ok(checksum);
@@ -398,12 +400,14 @@ fn install_pack(
     tmp.persist(with("pack"))
         .map_err(|e| io_fatal(&with("pack"), e))?;
     if opts.rev {
-        let bytes = indexed.rev_bytes().map_err(|e| Die::Fatal(e.to_string()))?;
+        let bytes = indexed
+            .rev_bytes()
+            .map_err(|e| Error::fatal(e.to_string()))?;
         write_file(&with("rev"), "tmp_rev_", &bytes, opts.shared)?;
     }
     let bytes = indexed
         .index_bytes(opts.idx_version)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+        .map_err(|e| Error::fatal(e.to_string()))?;
     write_file(&with("idx"), "tmp_idx_", &bytes, opts.shared)?;
     Ok(checksum)
 }
@@ -413,7 +417,7 @@ fn write_file(
     prefix: &str,
     data: &[u8],
     shared: rgit_fs::SharedRepository,
-) -> Result<(), Die> {
+) -> Result<(), Error> {
     let dir = dest.parent().unwrap_or(Path::new("."));
     let mut tmp = rgit_fs::TempFile::with_mode(dir, prefix, 0o444).map_err(|e| io_fatal(dir, e))?;
     tmp.file_mut()
@@ -444,7 +448,7 @@ pub fn share(path: &Path, shared: rgit_fs::SharedRepository) {
 
 /// Write `id` as a loose object with modification time `mtime` (seconds),
 /// unless a loose copy exists already.
-pub fn loosen(odb: &ObjectDatabase, id: &ObjectId, mtime: u64) -> Result<(), Die> {
+pub fn loosen(odb: &ObjectDatabase, id: &ObjectId, mtime: u64) -> Result<(), Error> {
     let loose = odb.loose();
     if loose.contains(id) {
         return Ok(());
@@ -458,20 +462,20 @@ pub fn loosen(odb: &ObjectDatabase, id: &ObjectId, mtime: u64) -> Result<(), Die
         // Large objects are copied as a stream.
         let mut r = odb
             .stream(id)
-            .map_err(|e| Die::Fatal(e.to_string()))?
-            .ok_or_else(|| Die::Fatal(msg::unable_to_read(&id.to_hex())))?;
+            .map_err(|e| Error::fatal(e.to_string()))?
+            .ok_or_else(|| Error::fatal(msg::unable_to_read(&id.to_hex())))?;
         let (kind, size) = (r.kind(), r.size());
         loose
             .write_stream(kind, size, &mut r)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Error::fatal(e.to_string()))?;
     } else {
         let o = odb
             .read(id)
-            .map_err(|e| Die::Fatal(e.to_string()))?
-            .ok_or_else(|| Die::Fatal(msg::unable_to_read(&id.to_hex())))?;
+            .map_err(|e| Error::fatal(e.to_string()))?
+            .ok_or_else(|| Error::fatal(msg::unable_to_read(&id.to_hex())))?;
         loose
             .write(o.kind, &o.data)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
+            .map_err(|e| Error::fatal(e.to_string()))?;
     }
     let path = loose.path_of(id);
     let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime);
@@ -480,16 +484,20 @@ pub fn loosen(odb: &ObjectDatabase, id: &ObjectId, mtime: u64) -> Result<(), Die
 }
 
 /// `git prune-packed`: remove loose objects that a local pack also holds.
-/// With `dry_run` only print `rm -f <path>` for each. Empty fan-out
-/// directories are removed. `display` is how `objects` is shown.
+/// With `dry_run` only hand each file to `would_remove` (shown below
+/// `display`, how `objects` is shown; git prints `rm -f <path>`). Empty
+/// fan-out directories are removed.
+///
+/// # Errors
+/// None at the moment; files that cannot be removed are left.
 pub fn prune_packed(
     objects: &Path,
     display: &Path,
     hash: HashKind,
     packs: &[LocalPack],
     dry_run: bool,
-) -> Result<(), Die> {
-    let mut out = std::io::stdout().lock();
+    would_remove: &mut dyn FnMut(&Path),
+) -> Result<(), Error> {
     for fan in 0..=255u8 {
         let entries = fan_entries(objects, fan, hash);
         if entries.is_empty() {
@@ -504,7 +512,7 @@ pub fn prune_packed(
                 let shown = display
                     .join(format!("{fan:02x}"))
                     .join(e.path.file_name().unwrap_or_default());
-                let _ = writeln!(out, "rm -f {}", shown.display());
+                would_remove(&shown);
             } else {
                 let _ = std::fs::remove_file(&e.path);
             }

@@ -26,9 +26,9 @@ use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
 use rgit_odb::ObjectDatabase;
 use rgit_pack::write::{self as pw, ListedObject};
 
+use super::messages as msg;
 use super::store::{self, LocalPack};
-use crate::Die;
-use crate::messages::housekeeping as msg;
+use crate::Error;
 
 /// The objects of a cruft pack in pack order, with their times.
 pub struct Selection {
@@ -38,7 +38,7 @@ pub struct Selection {
 
 /// Read the pack list of `pack-objects --cruft`: returns per pack of
 /// `packs` whether it is about to be deleted. An unknown name is fatal.
-pub fn read_pack_list(input: &mut dyn BufRead, packs: &[LocalPack]) -> Result<Vec<bool>, Die> {
+pub fn read_pack_list(input: &mut dyn BufRead, packs: &[LocalPack]) -> Result<Vec<bool>, Error> {
     let mut discarded = vec![false; packs.len()];
     let mut line = String::new();
     loop {
@@ -46,7 +46,7 @@ pub fn read_pack_list(input: &mut dyn BufRead, packs: &[LocalPack]) -> Result<Ve
         match input.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {}
-            Err(e) => return Err(Die::Fatal(e.to_string())),
+            Err(e) => return Err(Error::fatal(e.to_string())),
         }
         let name = line.trim_end_matches(['\n', '\r']);
         if name.is_empty() {
@@ -57,7 +57,7 @@ pub fn read_pack_list(input: &mut dyn BufRead, packs: &[LocalPack]) -> Result<Ve
             None => (false, name),
         };
         let Some(i) = packs.iter().position(|p| p.file_name == name) else {
-            return Err(Die::Fatal(msg::could_not_find_pack(name)));
+            return Err(Error::fatal(msg::could_not_find_pack(name)));
         };
         if gone {
             discarded[i] = true;
@@ -82,7 +82,7 @@ pub fn select(
     expire: Option<u64>,
     recent: &[ObjectId],
     local: bool,
-) -> Result<Selection, Die> {
+) -> Result<Selection, Error> {
     let kind = odb.hash_kind();
     let staying: Vec<&LocalPack> = packs
         .iter()
@@ -184,7 +184,7 @@ pub fn select(
         .into_iter()
         .filter(|id| chosen.contains_key(id))
         .collect();
-    let described = pw::describe(odb, kind, &ids).map_err(|e| Die::Fatal(e.to_string()))?;
+    let described = pw::describe(odb, kind, &ids).map_err(|e| Error::fatal(e.to_string()))?;
     Ok(Selection {
         objects: pw::pack_order(&described),
         mtimes: chosen,
@@ -194,7 +194,7 @@ pub fn select(
 /// The objects `id` refers to (parents and tree of a commit, entries of a
 /// tree without gitlinks, the target of a tag). Nothing when it cannot be
 /// read.
-pub(crate) fn references(odb: &ObjectDatabase, id: &ObjectId) -> Vec<ObjectId> {
+pub fn references(odb: &ObjectDatabase, id: &ObjectId) -> Vec<ObjectId> {
     let hash = odb.hash_kind();
     let Ok(Some(o)) = odb.read(id) else {
         return Vec::new();

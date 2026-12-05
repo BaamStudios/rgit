@@ -424,7 +424,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if delete {
             store::remove_pack_garbage(&pack_dir);
             let packs_now = store::local_packs(&odb, &keep_names);
-            store::prune_packed(&objects_dir, &objects_dir, kind, &packs_now, false)?;
+            store::prune_packed(&objects_dir, &objects_dir, kind, &packs_now, false, &mut |_| {})?;
         }
         // With -l, the objects of an alternate are not in the MIDX: a bitmap
         // would not cover everything.
@@ -514,10 +514,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let needs_walk = pack_everything || !loose_ids.is_empty();
     if needs_walk {
-        let roots = reach::roots(&setup, &odb).map_err(|e| match e {
+        let roots = reach::roots(&crate::housekeeping::sources(&setup), &odb).map_err(|e| match e {
             BadRef::Unparsable(n) | BadRef::Missing(n) => Die::Fatal(msg::bad_object(&n)),
         })?;
-        for name in reach::pruned_reflogs(&setup, &odb) {
+        for name in reach::pruned_reflogs(&crate::housekeeping::sources(&setup), &odb) {
             eprintln!("warning: {}", msg::reflog_references_pruned(&name));
         }
         // Missing reflog entries are skipped, but not a missing parent of
@@ -870,7 +870,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         store::remove_pack_garbage(&pack_dir);
         let packs_now = store::local_packs(&odb, &keep_names);
-        store::prune_packed(&objects_dir, &objects_dir, kind, &packs_now, false)?;
+        store::prune_packed(&objects_dir, &objects_dir, kind, &packs_now, false, &mut |_| {})?;
         if pack_everything {
             // Commits dropped with the old packs leave `.git/shallow`.
             let fresh = repo::odb_with_config(&setup, &config)?;
@@ -1069,7 +1069,7 @@ fn cruft_only_reachable(
     let kind = odb.hash_kind();
     let common = setup.absolute_common_dir();
     let mut walk = Walk::new(odb, reach::shallow_commits(&common, kind));
-    let roots = reach::roots(setup, odb).map_err(|e| match e {
+    let roots = reach::roots(&crate::housekeeping::sources(setup), odb).map_err(|e| match e {
         BadRef::Unparsable(n) | BadRef::Missing(n) => Die::Fatal(msg::bad_object(&n)),
     })?;
     let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();

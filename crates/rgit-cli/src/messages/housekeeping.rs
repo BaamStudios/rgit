@@ -10,36 +10,8 @@ pub fn bad_object(name: &str) -> String {
     format!("bad object {name}")
 }
 
-pub fn unable_to_read(hex: &str) -> String {
-    format!("unable to read {hex}")
-}
-
-pub fn unable_to_read_tree(hex: &str) -> String {
-    format!("unable to read tree ({hex})")
-}
-
-pub fn could_not_read(hex: &str) -> String {
-    format!("Could not read {hex}")
-}
-
-pub fn failed_to_traverse(hex: &str) -> String {
-    format!("Failed to traverse parents of commit {hex}")
-}
-
 pub fn reflog_references_pruned(name: &str) -> String {
     format!("reflog of '{name}' references pruned commits")
-}
-
-pub fn unable_to_parse(name: &str) -> String {
-    format!("unable to parse object: {name}")
-}
-
-pub fn bad_compression(level: i64) -> String {
-    format!("bad pack compression level {level}")
-}
-
-pub fn cannot_write(path: &str, err: &str) -> String {
-    format!("unable to write {path}: {err}")
 }
 
 pub fn malformed_expiration(v: &str) -> String {

@@ -9,15 +9,16 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use rgit_commitgraph::{Diag, Graph, LoadOptions, ParsedCommit, write::WriteOptions};
+use rgit_commitgraph::{Diag, Graph, LoadOptions, write::WriteOptions};
 use rgit_config::ConfigSet;
 use rgit_hash::{HashKind, ObjectId};
-use rgit_object::{Commit, ObjectKind};
 use rgit_odb::ObjectDatabase;
 
 pub use rgit_porcelain::commit_graph::{
     changed_paths_version, enabled, load_options, load_options_for_write,
 };
+use rgit_porcelain::maintenance::commit_graph;
+pub use rgit_porcelain::maintenance::commit_graph::{DbObjects, file_mode, peel_to_commit};
 
 /// The object directory and its alternates.
 pub fn object_dirs(objects_dir: &Path) -> Vec<PathBuf> {
@@ -66,82 +67,19 @@ pub fn paranoid() -> bool {
     rgit_porcelain::commit_graph::paranoid(&rgit_config::SystemEnv::default())
 }
 
-/// Objects for writing and verifying: straight from the object database
-/// (no replacements).
-pub struct DbObjects<'a> {
-    pub odb: &'a ObjectDatabase,
-}
-
-impl rgit_commitgraph::Objects for DbObjects<'_> {
-    fn commit(&self, id: &ObjectId) -> Result<Option<ParsedCommit>, rgit_commitgraph::Unparsable> {
-        let obj = match self.odb.read(id) {
-            Ok(Some(o)) => o,
-            _ => return Ok(None),
-        };
-        if obj.kind != ObjectKind::Commit {
-            return Ok(None);
-        }
-        let c = Commit::parse(self.odb.hash_kind(), &obj.data)
-            .map_err(|_| rgit_commitgraph::Unparsable)?;
-        let tree = c.tree().map_err(|_| rgit_commitgraph::Unparsable)?;
-        let parents = c.parents().map_err(|_| rgit_commitgraph::Unparsable)?;
-        let date = c
-            .committer()
-            .and_then(|s| s.time())
-            .map_or(0, |t| u64::try_from(t.seconds).unwrap_or(0));
-        Ok(Some(ParsedCommit {
-            tree,
-            parents,
-            date,
-        }))
-    }
-
-    fn tree(&self, id: &ObjectId) -> Option<Vec<u8>> {
-        match self.odb.read(id) {
-            Ok(Some(o)) if o.kind == ObjectKind::Tree => Some(o.data),
-            _ => None,
-        }
-    }
-}
-
 /// `GIT_TEST_BLOOM_SETTINGS_*` as a number.
 fn env_u32(name: &str) -> Option<u32> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
 
-/// Write options from the configuration and environment.
+/// Write options from the configuration and environment (the
+/// `GIT_TEST_BLOOM_SETTINGS_*` switches of git's test suite).
 pub fn write_options(config: &ConfigSet, hash: HashKind, shared_mode: u32) -> WriteOptions {
-    let mut o = WriteOptions::new(hash);
-    if let Ok(Some(v)) = config.int("commitgraph.generationversion") {
-        o.generation_version = v as u32;
-    }
-    o.changed_paths_version = changed_paths_version(config);
-    o.changed_paths_config = config
-        .bool("commitgraph.changedpaths")
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-    if let Ok(Some(v)) = config.int("commitgraph.maxnewfilters") {
-        o.max_new_filters = u32::try_from(v).ok();
-    }
+    let mut o = rgit_porcelain::maintenance::commit_graph::write_options(config, hash, shared_mode);
     o.bloom_num_hashes = env_u32("GIT_TEST_BLOOM_SETTINGS_NUM_HASHES");
     o.bloom_bits_per_entry = env_u32("GIT_TEST_BLOOM_SETTINGS_BITS_PER_ENTRY");
     o.bloom_max_changed_paths = env_u32("GIT_TEST_BLOOM_SETTINGS_MAX_CHANGED_PATHS");
-    o.file_mode = shared_mode;
     o
-}
-
-/// Permission bits for commit-graph files (`core.sharedRepository`).
-pub fn file_mode(config: &ConfigSet) -> u32 {
-    let shared = config
-        .string("core.sharedrepository")
-        .ok()
-        .flatten()
-        .and_then(|v| rgit_fs::SharedRepository::parse(&v.to_string()).ok());
-    match shared {
-        Some(s) => s.adjust_file_mode(0o444) & 0o444,
-        None => 0o444,
-    }
 }
 
 /// The commits the refs point to (tags peeled; other objects left out),
@@ -159,23 +97,6 @@ pub fn ref_commits(
         }
     }
     out
-}
-
-/// Peel tags until a commit; `None` for other objects or missing ones.
-pub fn peel_to_commit(odb: &ObjectDatabase, id: &ObjectId) -> Option<ObjectId> {
-    let mut id = *id;
-    for _ in 0..64 {
-        let obj = odb.read(&id).ok()??;
-        match obj.kind {
-            ObjectKind::Commit => return Some(id),
-            ObjectKind::Tag => {
-                let tag = rgit_object::Tag::parse(odb.hash_kind(), &obj.data).ok()?;
-                id = tag.object().ok()?;
-            }
-            _ => return None,
-        }
-    }
-    None
 }
 
 /// `gc.writeCommitGraph` / `fetch.writeCommitGraph`: write the graph of
@@ -200,25 +121,26 @@ pub fn write_reachable(
         return;
     };
     let refs = crate::revisions::Refs::new(setup, hash);
-    let start = ref_commits(&odb, &refs);
-    if progress {
-        let mut p = rgit_progress::Progress::start_delayed(
-            crate::messages::commit_graph::COLLECTING_REFS,
-            0,
-            &crate::callbacks::meters(true),
-        );
-        let distinct: std::collections::HashSet<_> = start.iter().collect();
-        p.set(distinct.len() as u64);
-        p.stop();
-    }
+    let mut tips = Vec::new();
+    let _ = rgit_revwalk::revision::RefLookup::for_each_ref(&refs, "refs/", &mut |_, id| {
+        tips.push(*id);
+    });
     let mut opts = write_options(config, hash, file_mode(config));
     opts.split = split;
     opts.progress = crate::callbacks::meters(progress);
-    let existing = load(&objects_dir, load_options_for_write(config, hash));
-    let objects = DbObjects { odb: &odb };
-    if let Err(e) =
-        rgit_commitgraph::write::write(&objects, &objects_dir, existing.as_ref(), &start, &opts)
-    {
+    let written = commit_graph::write_reachable(
+        commit_graph::ReachableWrite {
+            odb: &odb,
+            objects_dir: &objects_dir,
+            object_dirs: &object_dirs(&objects_dir),
+            tips: &tips,
+            options: opts,
+            load: load_options_for_write(config, hash),
+            meters: &crate::callbacks::meters(progress),
+        },
+        &mut print_diags,
+    );
+    if let Err(e) = written {
         crate::argv::errln(&format!("error: {e}"));
     }
 }

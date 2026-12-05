@@ -22,18 +22,100 @@ use std::collections::{BinaryHeap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rgit_hash::{HashKind, ObjectId};
-use rgit_index::ReadOptions;
+use rgit_index::{Index, ReadOptions};
 use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
 use rgit_odb::ObjectDatabase;
 use rgit_pack::write::{ListedObject, name_hash as name_hash_of};
 use rgit_refs::files::FilesStore;
 use rgit_refs::reflog::FilesReflog;
 use rgit_refs::{IterItem, IterOptions, RefStore};
-use rgit_repo::Setup;
 
-use crate::Die;
-use crate::messages::housekeeping as msg;
-use crate::worktrees;
+use super::messages as msg;
+use crate::Error;
+
+/// A work tree as the walk sees it.
+#[derive(Debug, Clone)]
+pub struct WorktreeDir {
+    /// Its git directory, absolute.
+    pub git_dir: PathBuf,
+    /// A linked work tree (not the main one).
+    pub linked: bool,
+    /// Its index file.
+    pub index: PathBuf,
+}
+
+/// Reads an index file for the walk; with an object database, a sparse
+/// index is to be expanded as git does for the walk (which writes the
+/// trees of its cache tree). `None`: no usable index.
+pub type ReadIndex<'a> = &'a dyn Fn(&Path, HashKind, Option<&ObjectDatabase>) -> Option<Index>;
+
+/// Where the starting points of the walks come from.
+pub struct Sources<'a> {
+    /// The common directory, absolute.
+    pub common: PathBuf,
+    /// The object format.
+    pub kind: HashKind,
+    /// The main work tree first, then the linked ones.
+    pub worktrees: Vec<WorktreeDir>,
+    /// How index files are read.
+    pub read_index: ReadIndex<'a>,
+    /// Stop at broken references (git's `GIT_REF_PARANOIA`, on by
+    /// default) instead of skipping them.
+    pub paranoia: bool,
+}
+
+impl Sources<'_> {
+    /// The sources of the repository whose common directory is `common`
+    /// (absolute): its work trees as [`worktree_dirs`] finds them, index
+    /// files read as they are ([`read_index`]), references checked.
+    pub fn of_repository(common: &Path, kind: HashKind) -> Sources<'static> {
+        Sources {
+            common: common.to_path_buf(),
+            kind,
+            worktrees: worktree_dirs(common),
+            read_index: &read_index,
+            paranoia: true,
+        }
+    }
+}
+
+/// The work trees of the repository whose common directory is `common`:
+/// the main one, then the linked ones below `worktrees/` (sorted by name)
+/// whose `gitdir` file names a work tree. Each with its `index` file.
+pub fn worktree_dirs(common: &Path) -> Vec<WorktreeDir> {
+    let mut out = vec![WorktreeDir {
+        git_dir: common.to_path_buf(),
+        linked: false,
+        index: common.join("index"),
+    }];
+    let mut ids: Vec<String> = std::fs::read_dir(common.join("worktrees"))
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    for id in ids {
+        let admin = rgit_fs::path::join(rgit_fs::path::join(common, "worktrees"), &id);
+        let named =
+            std::fs::read(admin.join("gitdir")).is_ok_and(|text| !text.trim_ascii().is_empty());
+        if !admin.is_dir() || !named {
+            continue;
+        }
+        out.push(WorktreeDir {
+            index: admin.join("index"),
+            git_dir: admin,
+            linked: true,
+        });
+    }
+    out
+}
+
+/// An index file as it is (a sparse index is not expanded).
+pub fn read_index(path: &Path, kind: HashKind, _odb: Option<&ObjectDatabase>) -> Option<Index> {
+    Index::read_file(path, kind, &ReadOptions::default()).ok()
+}
 
 /// A reference that cannot be used as a starting point.
 #[derive(Debug)]
@@ -54,23 +136,15 @@ pub struct Roots {
 }
 
 /// Collect the starting points of the repository.
-pub fn roots(setup: &Setup, odb: &ObjectDatabase) -> Result<Roots, BadRef> {
-    let kind = setup.format.object_format;
-    let common = setup.absolute_common_dir();
+pub fn roots(sources: &Sources<'_>, odb: &ObjectDatabase) -> Result<Roots, BadRef> {
+    let kind = sources.kind;
+    let common = &sources.common;
     let mut out = Roots::default();
     let mut seen_refs: HashSet<String> = HashSet::new();
-    // GIT_REF_PARANOIA (git(1)): on unless set to false.
-    let paranoia = std::env::var("GIT_REF_PARANOIA")
-        .map(|v| {
-            !matches!(
-                v.to_ascii_lowercase().as_str(),
-                "0" | "false" | "no" | "off"
-            )
-        })
-        .unwrap_or(true);
-    for wt in worktrees::list(setup, false) {
-        let store = FilesStore::new(&common, kind).with_worktree(&wt.git_dir);
-        let linked = wt.id.is_some();
+    let paranoia = sources.paranoia;
+    for wt in &sources.worktrees {
+        let store = FilesStore::new(common, kind).with_worktree(&wt.git_dir);
+        let linked = wt.linked;
         // HEAD of the worktree.
         match store.read_raw("HEAD") {
             Ok(Some(_)) => {
@@ -110,7 +184,7 @@ pub fn roots(setup: &Setup, odb: &ObjectDatabase) -> Result<Roots, BadRef> {
                 IterItem::Broken(_) | IterItem::BadName(_) => {}
             }
         }
-        reflog_objects(&wt.git_dir, &common, kind, linked, &mut out.weak);
+        reflog_objects(&wt.git_dir, common, kind, linked, &mut out.weak);
         // A rebase in progress keeps its original HEAD and autostash.
         for dir in ["rebase-merge", "rebase-apply"] {
             for file in ["orig-head", "autostash"] {
@@ -121,7 +195,7 @@ pub fn roots(setup: &Setup, odb: &ObjectDatabase) -> Result<Roots, BadRef> {
                 }
             }
         }
-        index_objects(&worktree_index(&wt), kind, Some(odb), &mut out.weak);
+        index_objects(sources, &wt.index, Some(odb), &mut out.weak);
     }
     if paranoia {
         if let Some((name, _)) = out.refs.iter().find(|(_, id)| !odb.contains(id)) {
@@ -135,12 +209,16 @@ pub fn roots(setup: &Setup, odb: &ObjectDatabase) -> Result<Roots, BadRef> {
 
 /// The objects of every reflog entry of every worktree, without null
 /// ids (`rev-list --reflog`, `pack-objects --reflog`).
-pub fn all_reflog_objects(setup: &Setup) -> Vec<ObjectId> {
-    let kind = setup.format.object_format;
-    let common = setup.absolute_common_dir();
+pub fn all_reflog_objects(sources: &Sources<'_>) -> Vec<ObjectId> {
     let mut out = Vec::new();
-    for wt in worktrees::list(setup, false) {
-        reflog_objects(&wt.git_dir, &common, kind, wt.id.is_some(), &mut out);
+    for wt in &sources.worktrees {
+        reflog_objects(
+            &wt.git_dir,
+            &sources.common,
+            sources.kind,
+            wt.linked,
+            &mut out,
+        );
     }
     out
 }
@@ -148,13 +226,11 @@ pub fn all_reflog_objects(setup: &Setup) -> Vec<ObjectId> {
 /// The reflogs (as git names them in messages) with an entry whose object
 /// is missing, in the order they are walked: git warns that they
 /// "reference pruned commits".
-pub fn pruned_reflogs(setup: &Setup, odb: &ObjectDatabase) -> Vec<String> {
-    let kind = setup.format.object_format;
-    let common = setup.absolute_common_dir();
+pub fn pruned_reflogs(sources: &Sources<'_>, odb: &ObjectDatabase) -> Vec<String> {
     let mut out = Vec::new();
-    for wt in worktrees::list(setup, false) {
-        let linked = wt.id.is_some();
-        let logs = FilesReflog::new(&wt.git_dir, &common, kind);
+    for wt in &sources.worktrees {
+        let linked = wt.linked;
+        let logs = FilesReflog::new(&wt.git_dir, &sources.common, sources.kind);
         let Ok(names) = logs.list() else { continue };
         for name in names {
             if linked && !rgit_refs::name::is_per_worktree(&name) {
@@ -176,21 +252,12 @@ pub fn pruned_reflogs(setup: &Setup, odb: &ObjectDatabase) -> Vec<String> {
 }
 
 /// The objects named by the index of every worktree (`--indexed-objects`).
-pub fn all_index_objects(setup: &Setup) -> Vec<ObjectId> {
-    let kind = setup.format.object_format;
+pub fn all_index_objects(sources: &Sources<'_>) -> Vec<ObjectId> {
     let mut out = Vec::new();
-    for wt in worktrees::list(setup, false) {
-        index_objects(&worktree_index(&wt), kind, None, &mut out);
+    for wt in &sources.worktrees {
+        index_objects(sources, &wt.index, None, &mut out);
     }
     out
-}
-
-fn worktree_index(wt: &worktrees::Worktree) -> PathBuf {
-    if wt.current {
-        crate::index_config::index_path(&wt.git_dir)
-    } else {
-        wt.git_dir.join("index")
-    }
 }
 
 /// Reflogs: the shared ones once (from the main worktree), the
@@ -222,23 +289,16 @@ fn reflog_objects(
 }
 
 /// The objects an index file names. With `odb`, a sparse index is
-/// expanded as git does for the walk, which writes the trees of its cache
-/// tree.
+/// expanded as git does for the walk ([`Sources::read_index`]).
 fn index_objects(
+    sources: &Sources<'_>,
     path: &Path,
-    kind: HashKind,
     odb: Option<&ObjectDatabase>,
     out: &mut Vec<ObjectId>,
 ) {
-    let Ok(mut index) = crate::sparse_index::read_file(path, kind, &ReadOptions::default()) else {
+    let Some(index) = (sources.read_index)(path, sources.kind, odb) else {
         return;
     };
-    if let Some(odb) = odb
-        && (index.is_sparse_index() || index.sparse_origin().is_some())
-        && let Some(tree) = crate::sparse_index::write_cache_tree(odb, &index)
-    {
-        index.set_cache_tree(Some(tree));
-    }
     for e in index.entries() {
         if !e.mode.is_gitlink() {
             out.push(e.id);
@@ -373,17 +433,17 @@ impl<'a> Walk<'a> {
         });
     }
 
-    fn queue_commit(&mut self, id: ObjectId, data: &[u8]) -> Result<Queued, Die> {
+    fn queue_commit(&mut self, id: ObjectId, data: &[u8]) -> Result<Queued, Error> {
         let c = Commit::parse(self.hash, data)
-            .map_err(|_| Die::Fatal(msg::bad_object(&id.to_hex())))?;
+            .map_err(|_| Error::fatal(msg::bad_object(&id.to_hex())))?;
         let tree = c
             .tree()
-            .map_err(|_| Die::Fatal(msg::bad_object(&id.to_hex())))?;
+            .map_err(|_| Error::fatal(msg::bad_object(&id.to_hex())))?;
         let parents = if self.shallow.contains(&id) {
             Vec::new()
         } else {
             c.parents()
-                .map_err(|_| Die::Fatal(msg::bad_object(&id.to_hex())))?
+                .map_err(|_| Error::fatal(msg::bad_object(&id.to_hex())))?
         };
         let time = c
             .committer()
@@ -401,7 +461,7 @@ impl<'a> Walk<'a> {
 
     /// Mark everything reachable from `tips`. With `lenient`, missing
     /// objects are skipped; otherwise they are fatal.
-    pub fn walk(&mut self, tips: &[ObjectId], lenient: bool) -> Result<(), Die> {
+    pub fn walk(&mut self, tips: &[ObjectId], lenient: bool) -> Result<(), Error> {
         let mut queue: BinaryHeap<Queued> = BinaryHeap::new();
         let mut trees: Vec<ObjectId> = Vec::new();
         for &tip in tips {
@@ -423,7 +483,7 @@ impl<'a> Walk<'a> {
                     if lenient {
                         break;
                     }
-                    return Err(Die::Fatal(msg::unable_to_read(&id.to_hex())));
+                    return Err(Error::fatal(msg::unable_to_read(&id.to_hex())));
                 };
                 match o.kind {
                     ObjectKind::Commit => {
@@ -443,7 +503,7 @@ impl<'a> Walk<'a> {
                     ObjectKind::Tag => {
                         let target = Tag::parse(self.hash, &o.data)
                             .and_then(|t| t.object())
-                            .map_err(|_| Die::Fatal(msg::bad_object(&id.to_hex())))?;
+                            .map_err(|_| Error::fatal(msg::bad_object(&id.to_hex())))?;
                         self.list(id, ObjectKind::Tag, Some(target));
                         id = target;
                     }
@@ -468,8 +528,10 @@ impl<'a> Walk<'a> {
                         self.seen.remove(&p);
                     }
                     None => {
-                        eprintln!("error: {}", msg::could_not_read(&p.to_hex()));
-                        return Err(Die::Fatal(msg::failed_to_traverse(&q.id.to_hex())));
+                        return Err(Error::fatal(msg::failed_to_traverse(&q.id.to_hex()))
+                            .with_diagnostics(vec![crate::Diagnostic::error(
+                                msg::could_not_read(&p.to_hex()),
+                            )]));
                     }
                 }
             }
@@ -481,7 +543,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Mark `root` and everything below it (pre-order).
-    fn walk_tree(&mut self, root: ObjectId, lenient: bool) -> Result<(), Die> {
+    fn walk_tree(&mut self, root: ObjectId, lenient: bool) -> Result<(), Error> {
         // Entries are listed with the hash of their name, which orders the
         // delta search (`git repack` packs with names too).
         let mut stack = vec![(root, 0)];
@@ -495,7 +557,7 @@ impl<'a> Walk<'a> {
                     self.seen.remove(&id);
                     continue;
                 }
-                _ => return Err(Die::Fatal(msg::unable_to_read_tree(&id.to_hex()))),
+                _ => return Err(Error::fatal(msg::unable_to_read_tree(&id.to_hex()))),
             };
             self.list_named(id, ObjectKind::Tree, name_hash);
             let mut subtrees = Vec::new();
@@ -504,7 +566,7 @@ impl<'a> Walk<'a> {
                     if lenient {
                         break;
                     }
-                    return Err(Die::Fatal(msg::bad_object(&id.to_hex())));
+                    return Err(Error::fatal(msg::bad_object(&id.to_hex())));
                 };
                 match e.mode_bits & 0o170000 {
                     0o160000 => {}

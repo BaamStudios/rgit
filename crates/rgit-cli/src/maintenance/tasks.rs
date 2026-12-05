@@ -835,7 +835,9 @@ pub fn auto_condition(repo: &Repo, task: Task) -> Result<bool, Die> {
             rgit_repo::RefStorage::Reftable => {
                 crate::refs_support::ref_store(&repo.setup, config).needs_compaction()
             }
-            _ => crate::commands::pack_refs::needs_packing(&repo.setup),
+            _ => rgit_porcelain::maintenance::pack_refs::needs_packing(
+                &repo.setup.absolute_common_dir(),
+            ),
         },
         Task::ReflogExpire => {
             let limit = auto_limit(config, task, 100)?;
@@ -986,7 +988,9 @@ fn graph_commits(objects: &Path, hash: HashKind) -> HashSet<ObjectId> {
 /// commit-graph does not contain; counting stops at `limit`.
 fn commits_outside_graph(repo: &Repo, objects: &Path, limit: u64) -> u64 {
     let graph = graph_commits(objects, repo.hash);
-    let Ok(roots) = crate::housekeeping::reach::roots(&repo.setup, repo.odb()) else {
+    let Ok(roots) =
+        crate::housekeeping::reach::roots(&crate::housekeeping::sources(&repo.setup), repo.odb())
+    else {
         return 0;
     };
     let mut seen: HashSet<ObjectId> = HashSet::new();

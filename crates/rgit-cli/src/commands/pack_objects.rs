@@ -511,10 +511,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         let mut extra = Vec::new();
         if reflog.get() {
-            extra.extend(crate::housekeeping::reach::all_reflog_objects(&setup));
+            extra.extend(crate::housekeeping::reach::all_reflog_objects(&crate::housekeeping::sources(&setup)));
         }
         if indexed_objects.get() {
-            extra.extend(crate::housekeeping::reach::all_index_objects(&setup));
+            extra.extend(crate::housekeeping::reach::all_index_objects(&crate::housekeeping::sources(&setup)));
         }
         for id in extra {
             if odb.contains(&id) {

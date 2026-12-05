@@ -34,6 +34,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         setup.format.object_format,
         &packs,
         dry_run.get() != 0,
+        &mut |shown| {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stdout().lock(), "rm -f {}", shown.display());
+        },
     )?;
     Ok(0)
 }
