@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(e.decode("p", b"\xfe\xff\0a\0b", false).unwrap(), b"ab");
         let err = e.decode("p", b"\0a\0b", false).unwrap_err();
         assert!(err.hint.is_some());
-        let default: &[u8] = if cfg!(windows) {
+        let default: &[u8] = if cfg!(any(windows, target_os = "macos")) {
             b"\xfe\xff\0a\0b"
         } else {
             b"\xff\xfea\0b\0"
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn utf32() {
         let e = Encoding::new("UTF-32");
-        let default: &[u8] = if cfg!(windows) {
+        let default: &[u8] = if cfg!(any(windows, target_os = "macos")) {
             b"\0\0\xfe\xff\0\0\x04\x22"
         } else {
             b"\xff\xfe\0\0\x22\x04\0\0"

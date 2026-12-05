@@ -7,7 +7,7 @@
 //! what git does with index entries below `d/`, so every case runs with
 //! and without such siblings.
 
-use rgit_difftest::Fixture;
+use rgit_difftest::{Fixture, Normalizer};
 
 /// `main`: d/a, d/b/c, e, z (and with `sib` d-, d.x, e-, e.x);
 /// `f`: d is a file; `g`: e is a directory (e/x); `gx`: e/x and e/y;
@@ -79,7 +79,11 @@ fn cases(start: &str, prep: fn(Fixture) -> Fixture, target: &str, cmds: &[&str])
                     }
                 })
                 .collect();
-            fx.compare(&args).run();
+            // The progress meter depends on timing (git may print the 100 %
+            // line before the "done" line on a slow machine): not compared.
+            fx.compare(&args)
+                .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
+                .run();
         }
     }
 }
