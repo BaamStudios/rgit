@@ -119,9 +119,17 @@ fn person_and_message_atoms() {
                 "for-each-ref",
                 "--format=%(author)|%(authorname)|%(authoremail)|%(authoremail:trim)|%(authoremail:localpart)|%(authordate)|%(authordate:iso8601)|%(authordate:unix)",
             ],
+            // `%(creator)` stays out of the formats with mailmap atoms: git
+            // reads freed memory for `%(creator)` after a committer mailmap
+            // atom (AddressSanitizer: heap-use-after-free), so its output
+            // there depends on the allocator (empty on macOS).
             &[
                 "for-each-ref",
-                "--format=%(committer)|%(committername:mailmap)|%(committeremail:mailmap,trim)|%(tagger)|%(taggerdate:short)|%(creator)|%(creatordate:rfc2822)|%(authorname:mailmap)|%(authoremail:mailmap)",
+                "--format=%(committer)|%(committername:mailmap)|%(committeremail:mailmap,trim)|%(tagger)|%(taggerdate:short)|%(authorname:mailmap)|%(authoremail:mailmap)",
+            ],
+            &[
+                "for-each-ref",
+                "--format=%(committer)|%(tagger)|%(taggerdate:short)|%(creator)|%(creatordate:rfc2822)",
             ],
             &[
                 "for-each-ref",
