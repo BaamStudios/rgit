@@ -92,5 +92,8 @@ pub mod worktree_content;
 
 pub use error::{Diagnostic, Error, ErrorKind, Level, Result};
 pub use options::{HookContext, OpenOptions};
-pub use repo::{DEFAULT_REPLACE_REF_BASE, MIN_ABBREV, Repo, load_config, load_replace_refs};
+pub use repo::{
+    DEFAULT_REPLACE_REF_BASE, MIN_ABBREV, Repo, default_abbrev, load_config, load_replace_refs,
+    unique_abbrev,
+};
 pub use store::{Location, PackStore};

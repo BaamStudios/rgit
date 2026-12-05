@@ -463,27 +463,55 @@ impl Repo {
     /// `id` abbreviated to at least `len` digits (full when `len` is 0 or
     /// at least the full length), unique among all objects.
     pub fn abbrev(&self, id: &ObjectId, len: usize) -> String {
-        let hex = id.to_hex();
-        if len == 0 || len >= hex.len() {
-            return hex;
-        }
-        let mut len = len.max(MIN_ABBREV);
-        while len < hex.len() {
-            let Ok(prefix) = Prefix::new(*id, len) else {
-                break;
-            };
-            let mut other = false;
-            for store in self.odb().stores() {
-                let _ = store.for_each_prefix_match(&prefix, &mut |o| other |= o != *id);
-                if other {
-                    break;
-                }
-            }
-            if !other {
-                break;
-            }
-            len += 1;
-        }
-        hex[..len].to_string()
+        unique_abbrev(self.odb(), id, len)
     }
+}
+
+/// `id` abbreviated to at least `len` digits (full when `len` is 0 or
+/// at least the full length), unique among the objects of `odb`.
+pub fn unique_abbrev(odb: &ObjectDatabase, id: &ObjectId, len: usize) -> String {
+    let hex = id.to_hex();
+    if len == 0 || len >= hex.len() {
+        return hex;
+    }
+    let mut len = len.max(MIN_ABBREV);
+    while len < hex.len() {
+        let Ok(prefix) = Prefix::new(*id, len) else {
+            break;
+        };
+        let mut other = false;
+        for store in odb.stores() {
+            let _ = store.for_each_prefix_match(&prefix, &mut |o| other |= o != *id);
+            if other {
+                break;
+            }
+        }
+        if !other {
+            break;
+        }
+        len += 1;
+    }
+    hex[..len].to_string()
+}
+
+/// The default abbreviation length: `core.abbrev`, else derived from the
+/// number of objects (`count`, asked only then; at least 7).
+pub fn default_abbrev(
+    config: &rgit_config::ConfigSet,
+    hash: HashKind,
+    count: impl FnOnce() -> usize,
+) -> usize {
+    let hex_len = hash.hex_len();
+    if let Ok(Some(v)) = config.string("core.abbrev") {
+        let v = v.to_string();
+        if v.eq_ignore_ascii_case("no") {
+            return hex_len;
+        }
+        if let Ok(n) = v.parse::<usize>() {
+            return n.clamp(MIN_ABBREV, hex_len);
+        }
+    }
+    let count = count().max(1) as u64;
+    let bits = 64 - count.leading_zeros() as usize;
+    bits.div_ceil(2).max(7).min(hex_len)
 }

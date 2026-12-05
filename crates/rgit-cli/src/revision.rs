@@ -865,19 +865,7 @@ enum Followed {
 /// The default abbreviation length: `core.abbrev`, else derived from the
 /// number of objects (at least 7).
 pub fn default_abbrev(repo: &Repo) -> usize {
-    let hex_len = repo.hash.hex_len();
-    if let Ok(Some(v)) = repo.config.string("core.abbrev") {
-        let v = v.to_string();
-        if v.eq_ignore_ascii_case("no") {
-            return hex_len;
-        }
-        if let Ok(n) = v.parse::<usize>() {
-            return n.clamp(MIN_ABBREV, hex_len);
-        }
-    }
-    let count = repo.approximate_object_count().max(1) as u64;
-    let bits = 64 - count.leading_zeros() as usize;
-    bits.div_ceil(2).max(7).min(hex_len)
+    rgit_porcelain::default_abbrev(&repo.config, repo.hash, || repo.approximate_object_count())
 }
 
 /// The position of the `:` separating `<rev>` from `<path>`, outside of
