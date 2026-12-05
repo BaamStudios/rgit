@@ -187,7 +187,8 @@ pub fn bundle_uri_unexpected_argument(arg: &str) -> String {
     format!("bundle-uri: unexpected argument: '{arg}'")
 }
 
-/// A `bundle.*` key without a value is left out of the bundle list.
+/// A `bundle.*` key without a value is left out of the bundle list
+/// (printed as `warning: <text>`).
 pub fn config_has_no_value(key: &str) -> String {
-    format!("warning: config '{key}' has no value")
+    format!("config '{key}' has no value")
 }

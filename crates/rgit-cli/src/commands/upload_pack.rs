@@ -230,6 +230,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     opts.sideband_all = std::env::var("GIT_TEST_SIDEBAND_ALL")
         .ok()
         .and_then(|v| rgit_config::value::parse_bool(Some(v.as_bytes())));
+    opts.on_diagnostic = Some(Box::new(|level, text| {
+        eprintln!("{}", rgit_messages::prefixed(level, text))
+    }));
+    opts.message_dir = std::env::current_dir().ok();
     let seconds = timeout.get().max(0) as u32;
     if seconds > 0 {
         restart_timer(seconds);

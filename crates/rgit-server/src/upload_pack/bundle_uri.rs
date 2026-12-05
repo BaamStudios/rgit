@@ -7,6 +7,7 @@
 use std::io::{Read, Write};
 
 use rgit_config::ConfigSet;
+use rgit_messages::Level;
 
 use super::serve::{END_WITHOUT_FLUSH, Session};
 use super::{Error, Result, messages as msg};
@@ -22,15 +23,16 @@ pub(crate) fn run<R: Read, W: Write>(s: &mut Session<'_, R, W>, args: &[String])
         }
         return Err(Error::fatal(msg::bundle_uri_unexpected_argument(arg)));
     }
-    for line in lines(s.repo.config) {
+    for line in lines(s.repo.config, &|t| s.opts.diagnostic(Level::Warning, t)) {
         s.out.data(&line)?;
     }
     s.out.flush()
 }
 
 /// The lines of the bundle list. A key without a value, or with an empty
-/// one, is no part of a bundle list: it is left out with a warning.
-fn lines(config: &ConfigSet) -> Vec<Vec<u8>> {
+/// one, is no part of a bundle list: it is left out with a warning, which
+/// goes to `warn`.
+fn lines(config: &ConfigSet, warn: &dyn Fn(&str)) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for entry in config.entries() {
         if !entry.name.starts_with(b"bundle.") {
@@ -44,10 +46,9 @@ fn lines(config: &ConfigSet) -> Vec<Vec<u8>> {
                 line.extend_from_slice(value);
                 out.push(line);
             }
-            None => eprintln!(
-                "{}",
-                msg::config_has_no_value(&String::from_utf8_lossy(&entry.name))
-            ),
+            None => warn(&msg::config_has_no_value(&String::from_utf8_lossy(
+                &entry.name,
+            ))),
         }
     }
     out
@@ -69,7 +70,7 @@ mod tests {
             rgit_config::Scope::Local,
         )
         .unwrap();
-        let got: Vec<String> = lines(&config)
+        let got: Vec<String> = lines(&config, &|_| {})
             .into_iter()
             .map(|l| String::from_utf8(l).unwrap())
             .collect();
