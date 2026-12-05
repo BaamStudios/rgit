@@ -161,7 +161,7 @@ impl<'a> Client<'a> {
         }
     }
 
-    /// Parse `data` as a bundle list found at `uri`; errors are printed.
+    /// Parse `data` as a bundle list found at `uri`; errors go to the sink.
     fn parse_list(&self, uri: &str, data: &[u8]) -> Option<BundleList> {
         let dir = self.bundles_dir();
         let _ = std::fs::create_dir_all(&dir);
@@ -175,7 +175,7 @@ impl<'a> Client<'a> {
         list::parse_config(&list::base_of(uri), data, &path, &mut |m| {
             self.connect.sink.warning(&m);
         })
-        .map_err(|e| e.lines().for_each(|l| eprintln!("{l}")))
+        .map_err(|e| e.lines().for_each(|l| self.connect.sink.info(&l)))
         .ok()
     }
 
