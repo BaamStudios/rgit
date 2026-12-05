@@ -321,7 +321,7 @@ fn print_main_help() {
 /// out file names) are converted to the precomposed form the index uses.
 /// Only looks at the configuration when an argument is not ASCII.
 fn precompose_arguments(ctx: &Context, argv: &mut [String]) {
-    if !rgit_worktree::precompose::supported() || argv.iter().all(|a| a.is_ascii()) {
+    if !crate::index_config::precompose_supported() || argv.iter().all(|a| a.is_ascii()) {
         return;
     }
     let Ok(early) = alias::EarlyConfig::load(ctx) else {

@@ -48,6 +48,21 @@ pub fn apply_path_protection(config: &ConfigSet) {
     );
 }
 
+/// `core.precomposeUnicode` of the repository of this process, set by
+/// [`apply_precompose_unicode`].
+static PRECOMPOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `core.precomposeUnicode` applies here: on macOS, and with
+/// `RGIT_TEST_PRECOMPOSE_UNICODE=1` everywhere (to test the conversion on
+/// file systems that do not tell the forms apart, docs/platforms.md).
+pub fn precompose_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        rgit_worktree::precompose::supported()
+            || std::env::var_os("RGIT_TEST_PRECOMPOSE_UNICODE").is_some_and(|v| v == "1")
+    })
+}
+
 /// Applies `core.precomposeUnicode` (macOS: names read from directories
 /// and from the command line are converted to precomposed form).
 pub fn apply_precompose_unicode(config: &ConfigSet) {
@@ -56,7 +71,18 @@ pub fn apply_precompose_unicode(config: &ConfigSet) {
         .ok()
         .flatten()
         .unwrap_or(false);
-    rgit_worktree::precompose::set_enabled(on);
+    PRECOMPOSE.store(
+        on && precompose_supported(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The `core.precomposeUnicode` value applied last
+/// ([`apply_precompose_unicode`]).
+pub fn precompose() -> rgit_worktree::precompose::Precompose {
+    rgit_worktree::precompose::Precompose::new(
+        PRECOMPOSE.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 /// Applies `core.hideDotFiles` (Windows: the hidden attribute of dot

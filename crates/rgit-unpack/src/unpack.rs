@@ -1782,7 +1782,7 @@ impl<'o> Unpacker<'_, 'o, '_> {
         };
         let mut names: Vec<Vec<u8>> = read
             .flatten()
-            .map(|e| rgit_worktree::precompose::file_name(&e.file_name()))
+            .map(|e| wt.checker.precompose().file_name(&e.file_name()))
             .collect();
         names.sort();
         for name in names {

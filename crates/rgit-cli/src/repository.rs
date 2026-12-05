@@ -92,7 +92,7 @@ impl DerefMut for Repo {
 /// compared with these to find their place in the work tree.
 fn precompose_setup(setup: &mut rgit_repo::Setup) {
     use std::borrow::Cow;
-    if !rgit_worktree::precompose::enabled() {
+    if !crate::index_config::precompose().enabled() {
         return;
     }
     fn nfc(text: &std::ffi::OsStr) -> Option<String> {
@@ -348,7 +348,9 @@ impl Repo {
             self.stat_options(),
             index_mtime,
         );
-        Ok(checker.with_filter(self.converter()?))
+        Ok(checker
+            .with_filter(self.converter()?)
+            .with_precompose(crate::index_config::precompose()))
     }
 
     /// The conversion of work tree files into blobs (line endings,

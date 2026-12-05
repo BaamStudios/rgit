@@ -665,7 +665,7 @@ fn walk_dir(
     let mut entries: Vec<(Vec<u8>, std::fs::FileType)> = rd
         .flatten()
         .filter_map(|e| {
-            let name = rgit_worktree::precompose::file_name(&e.file_name());
+            let name = crate::index_config::precompose().file_name(&e.file_name());
             Some((name, e.file_type().ok()?))
         })
         .filter(|(n, _)| n != b".git")

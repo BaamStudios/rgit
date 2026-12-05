@@ -8,37 +8,73 @@
 //! names on every system.
 //!
 //! git only implements the setting on macOS; elsewhere it is ignored, and
-//! so it is here. `RGIT_TEST_PRECOMPOSE_UNICODE=1` makes the other
-//! platforms honour it too, to test this code on a file system that does
-//! not tell the two forms apart (docs/platforms.md).
+//! so it is here ([`supported`], [`Precompose::for_platform`]). The
+//! setting is a value the caller holds per repository ([`Precompose`]) and
+//! passes where names are read, for example with
+//! [`Checker::with_precompose`](crate::stat::Checker::with_precompose); nothing
+//! here is process-wide. (The command line's test switch
+//! `RGIT_TEST_PRECOMPOSE_UNICODE=1`, which makes other platforms honour
+//! the setting to test this code on a file system that does not tell the
+//! two forms apart, docs/platforms.md, is read by the command line and
+//! applied with [`Precompose::new`].)
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
-
-/// Whether this platform implements `core.precomposeUnicode`.
-pub fn supported() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        cfg!(target_os = "macos")
-            || std::env::var_os("RGIT_TEST_PRECOMPOSE_UNICODE").is_some_and(|v| v == "1")
-    })
+/// Whether this platform implements `core.precomposeUnicode` (macOS).
+pub const fn supported() -> bool {
+    cfg!(target_os = "macos")
 }
 
-/// Applies `core.precomposeUnicode` to the whole process (ignored where
-/// the setting is not [`supported`]).
-pub fn set_enabled(on: bool) {
-    ENABLED.store(on && supported(), Ordering::Relaxed);
+/// Whether names read from directories are converted to precomposed form:
+/// `core.precomposeUnicode` as it applies to one repository. The default
+/// converts nothing.
+///
+/// ```
+/// use rgit_worktree::precompose::Precompose;
+///
+/// let on = Precompose::new(true);
+/// assert_eq!(on.file_name("A\u{308}".as_ref()), "\u{c4}".as_bytes());
+/// assert_eq!(Precompose::default().file_name("A\u{308}".as_ref()), "A\u{308}".as_bytes());
+/// ```
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Precompose {
+    on: bool,
 }
 
-/// Whether names are converted.
-pub fn enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
+impl Precompose {
+    /// Converts names when `on`, on every platform.
+    #[must_use]
+    pub const fn new(on: bool) -> Self {
+        Precompose { on }
+    }
+
+    /// The value of the setting `core.precomposeUnicode` on this platform:
+    /// on where it is [`supported`] and `setting` is true.
+    #[must_use]
+    pub const fn for_platform(setting: bool) -> Self {
+        Precompose::new(setting && supported())
+    }
+
+    /// Whether names are converted.
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        self.on
+    }
+
+    /// The bytes of a name read from a directory, precomposed when
+    /// [`enabled`](Precompose::enabled).
+    #[must_use]
+    pub fn file_name(self, name: &OsStr) -> Vec<u8> {
+        let bytes = name.as_encoded_bytes();
+        if self.on {
+            to_nfc(bytes).into_owned()
+        } else {
+            bytes.to_vec()
+        }
+    }
 }
 
 /// `name` in precomposed form (NFC). Names that are ASCII, already
@@ -58,17 +94,6 @@ pub fn to_nfc(name: &[u8]) -> Cow<'_, [u8]> {
         Cow::Borrowed(name)
     } else {
         Cow::Owned(composed.into_bytes())
-    }
-}
-
-/// The bytes of a name read from a directory, precomposed when the setting
-/// is [`enabled`].
-pub fn file_name(name: &OsStr) -> Vec<u8> {
-    let bytes = name.as_encoded_bytes();
-    if enabled() {
-        to_nfc(bytes).into_owned()
-    } else {
-        bytes.to_vec()
     }
 }
 

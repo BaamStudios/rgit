@@ -340,7 +340,7 @@ fn read_sorted(dir: &Path) -> Vec<(Vec<u8>, bool)> {
     let mut out: Vec<(Vec<u8>, bool)> = rd
         .flatten()
         .filter_map(|e| {
-            let name = rgit_worktree::precompose::file_name(&e.file_name());
+            let name = crate::index_config::precompose().file_name(&e.file_name());
             if name == b".git" {
                 return None;
             }

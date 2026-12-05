@@ -171,7 +171,7 @@ impl Walk<'_, '_> {
                 return true;
             };
             if !rd.any(|e| {
-                e.is_ok_and(|e| rgit_worktree::precompose::file_name(&e.file_name()) == name)
+                e.is_ok_and(|e| crate::index_config::precompose().file_name(&e.file_name()) == name)
             }) {
                 return false;
             }
@@ -187,7 +187,7 @@ impl Walk<'_, '_> {
         let mut entries: Vec<(Vec<u8>, std::fs::FileType)> = rd
             .flatten()
             .filter_map(|e| {
-                let name = rgit_worktree::precompose::file_name(&e.file_name());
+                let name = crate::index_config::precompose().file_name(&e.file_name());
                 Some((name, e.file_type().ok()?))
             })
             .collect();
