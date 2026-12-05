@@ -529,7 +529,7 @@ fn os_path(top: &Path, rel: &[u8]) -> PathBuf {
     top.join(String::from_utf8_lossy(rel).as_ref())
 }
 
-fn stat_options(repo: &Repository) -> StatOptions {
+pub(crate) fn stat_options(repo: &Repository) -> StatOptions {
     let flag = |key: &str| repo.config.bool(key).ok().flatten().unwrap_or(true);
     StatOptions {
         trust_ctime: flag("core.trustctime"),

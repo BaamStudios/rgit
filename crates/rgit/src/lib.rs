@@ -141,6 +141,7 @@ struct GettingStartedGuide;
 mod cancel;
 mod config;
 mod convert;
+mod diff;
 mod error;
 mod init;
 mod log;
@@ -154,6 +155,10 @@ mod worktree_content;
 
 pub use cancel::Cancel;
 pub use config::{Config, ConfigEditor, ConfigEntry, ConfigScope};
+pub use diff::{
+    Diff, DiffAlgorithm, DiffEntry, DiffLine, DiffOptions, DiffStats, DiffStatus, FileStats, Hunk,
+    HunkLines, Hunks, LineOrigin, Patch,
+};
 pub use error::{Diagnostic, Error, Level, Result, Source};
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
