@@ -1038,7 +1038,7 @@ impl<'o> Cmd<'o> {
     fn repo_facts(&self) -> Option<StaticRepoFacts> {
         let repo = self.repo.as_ref()?;
         Some(StaticRepoFacts {
-            git_dir: Some(rgit_config::include::absolute(&repo.git_dir)),
+            git_dir: Some(rgit_config::include::absolute(&repo.git_dir, &self.env)),
             worktree: repo.worktree.clone(),
             branch: current_branch(&repo.git_dir),
         })
