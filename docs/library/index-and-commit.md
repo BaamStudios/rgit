@@ -1,0 +1,292 @@
+# Index and commit
+
+How to stage changes, make commits and undo them with the `rgit`
+library: the API of step 7 of [ADR 0005](../adr/0005-library-api.md)
+(#729). Everything here works on an open
+[`Repository`](getting-started.md); the examples use `rgit::Result` and
+`?`.
+
+| Task | `git` | API |
+|---|---|---|
+| Read the index | `git ls-files --stage` | `Repository::index()` → `Index`, `IndexEntry` |
+| Change single entries | `git update-index` | `Repository::index_editor()` → `IndexEditor` |
+| Stage changes | `git add` | `Repository::add(pathspecs, AddOptions)` → `AddOutcome` |
+| Remove files | `git rm` | `Repository::remove(pathspecs, RemoveOptions)` |
+| Commit | `git commit -m` | `Repository::commit(CommitOptions)` → `ObjectId` |
+| Move `HEAD` back | `git reset` | `Repository::reset(target, ResetMode, pathspecs)` |
+| Restore files | `git restore` | `Repository::restore(RestoreOptions)` |
+
+A complete program is in `crates/rgit/examples/commit.rs`
+(`cargo run -p rgit --example commit -- <dir> <message>`).
+
+## Reading the index
+
+`Repository::index()` reads the index file once and returns a snapshot.
+The entries are borrowed from it; iterating copies nothing.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+let index = repo.index()?;
+println!("{} entries", index.len());
+for entry in index.entries() {
+    // `git ls-files --stage`
+    println!("{} {} {}\t{}", entry.mode(), entry.id(), entry.stage(), entry.path());
+}
+if index.has_conflicts() {
+    println!("a merge is not finished");
+}
+if let Some(readme) = index.get("README.md") {
+    println!("README.md is staged as {}", readme.id());
+}
+# Ok(())
+# }
+```
+
+## Staging changes
+
+`add` stages what `git add` stages: new and modified files below the
+pathspecs, and removes the entries of deleted files. No pathspecs means
+the whole work tree (`git add -A`). Pathspecs count from the top of the
+work tree and use git's syntax (`*.rs`, `:(glob)src/**`, `:!vendor`).
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::AddOptions;
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+let done = repo.add(["src", "Cargo.toml"], AddOptions::new())?;
+for path in &done.added {
+    println!("add '{path}'");
+}
+for path in &done.removed {
+    println!("remove '{path}'");
+}
+// Ignored files a pathspec named are left out and listed; git exits
+// with 1 in that case.
+if !done.ignored.is_empty() {
+    eprintln!("ignored: {:?}", done.ignored);
+}
+
+// `git add -u`: tracked files only. `git add -N`: record new files
+// without their content. `git add -n`: report only.
+repo.add([] as [&str; 0], AddOptions::new().update(true))?;
+repo.add(["new.rs"], AddOptions::new().intent_to_add(true))?;
+let would = repo.add(["."], AddOptions::new().dry_run(true))?;
+# let _ = would;
+# Ok(())
+# }
+```
+
+File content goes through the same conversion as in git (the `clean` or
+`process` filter driver, `working-tree-encoding`, line endings, `ident`);
+checking files out (`reset --hard`, `restore`) runs the `smudge` side.
+A conversion git refuses (a `required` filter driver that fails,
+`core.safecrlf=true`) is `Error::Conversion`.
+
+A pathspec that is not valid or matches nothing is
+`Error::InvalidArgument` with git's message (`pathspec 'x' did not match
+any files`).
+
+## Editing entries directly
+
+For tools that compute content themselves (generators, merge tools), the
+`IndexEditor` holds `index.lock` while it works and replaces the index on
+`write()`. Dropping it without `write()` changes nothing.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::EntryMode;
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+let blob = repo.write_blob(b"generated\n")?;
+let mut editor = repo.index_editor()?;
+editor.add_entry("gen/data.txt", EntryMode::BLOB, blob)?; // no work tree file needed
+editor.add_path("README.md")?;                            // from the work tree
+editor.remove("old.txt");
+editor.write()?;
+# Ok(())
+# }
+```
+
+While an editor is open, other writers (another editor, `add`,
+`commit`, a `git` process) get `Error::Locked`; the library does not
+wait. Retry later or serialise the writers of one repository yourself.
+
+## Removing files
+
+`remove` is `git rm`. Unless `force` is set it refuses, before changing
+anything, to lose content: a file that differs from the index, or an
+index entry that differs from `HEAD` (`Error::Conflict` with git's
+message and the paths).
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{Error, RemoveOptions};
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+match repo.remove(["build/"], RemoveOptions::new().recursive(true)) {
+    Ok(removed) => println!("{} files removed", removed.len()),
+    Err(Error::Conflict { paths, .. }) => eprintln!("would lose changes in {paths:?}"),
+    Err(e) => return Err(e),
+}
+// Stop tracking a file but keep it: `git rm --cached`.
+repo.remove(["secrets.env"], RemoveOptions::new().cached(true))?;
+# Ok(())
+# }
+```
+
+## Committing
+
+`commit` records the index on the current branch (or a detached `HEAD`)
+and returns the new commit. There is no editor: the message is given.
+It is cleaned up like `git commit -m` (`MessageCleanup::Whitespace`;
+`Strip` also removes comment lines, `Verbatim` keeps it as it is).
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{CommitOptions, Error};
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.add([] as [&str; 0], rgit::AddOptions::new())?;
+match repo.commit(CommitOptions::new().message("Update the docs")) {
+    Ok(id) => println!("committed {id:.7}"),
+    Err(Error::NothingToCommit) => println!("nothing to commit"),
+    Err(e) => return Err(e),
+}
+# Ok(())
+# }
+```
+
+**Identity.** Author and committer come from the repository's
+configuration (`user.name`, `user.email`, `author.*`, `committer.*`) and
+the environment of the handle (`GIT_AUTHOR_NAME`, `GIT_COMMITTER_DATE`,
+...; see `OpenOptions::environment`). Without one, `commit` fails with
+`Error::Config` and git's message. A server sets them per call:
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{CommitOptions, Signature, Time};
+
+let repo = rgit::OpenOptions::isolated().open("/srv/git/project")?;
+let bot = Signature::new("Release Bot", "bot@example.com");
+let id = repo.commit(
+    CommitOptions::new()
+        .message("Release 1.2.0")
+        .author(bot.clone())
+        .committer(bot)
+        .signoff(true),
+)?;
+# let _ = (id, Time { seconds: 0, offset_minutes: 0 });
+# Ok(())
+# }
+```
+
+A signature without a time is stamped with the current time (or
+`GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE` of the handle's environment), so
+commits made with a fixed environment are reproducible: the tests make
+the same commit ids as git.
+
+**Amend, merges, parents.** `amend(true)` replaces `HEAD`, keeping its
+parents, author and (without `message`) message. A merge in progress
+(`MERGE_HEAD`) becomes a merge commit and its state is removed.
+`parents([...])` sets the parents explicitly (an empty list makes a root
+commit). `allow_empty(true)` records a commit without changes;
+otherwise that is `Error::NothingToCommit` (exit code 1, like git). An
+index with conflicts is `Error::Conflict`.
+
+**Hooks.** A library call runs no programs unless asked. With
+`run_hooks(true)`, `pre-commit`, `prepare-commit-msg`, `commit-msg` and
+`post-commit` run as in `git commit` (the message file is
+`.git/COMMIT_EDITMSG`, `GIT_EDITOR=:`). Their output never reaches the
+standard streams of your process: a failing hook is
+`Error::HookFailed { hook, code, output }`, the output of successful
+ones goes to the `on_hook_output` callback.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{CommitOptions, Error};
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+let options = CommitOptions::new()
+    .message("Fix the parser")
+    .run_hooks(true)
+    .on_hook_output(|hook, output| eprint!("[{hook}] {output}"));
+match repo.commit(options) {
+    Err(Error::HookFailed { hook, output, .. }) => eprintln!("{hook} refused:\n{output}"),
+    other => { other?; }
+}
+# Ok(())
+# }
+```
+
+## Resetting
+
+`reset` is `git reset`: `ResetMode::Soft` moves `HEAD` only, `Mixed`
+also resets the index, `Hard` the index and the work tree. `ORIG_HEAD`
+keeps the old position, the reflog gets `reset: moving to <target>`,
+and the state of a merge, cherry-pick or revert in progress is
+forgotten. With pathspecs only index entries are reset and `HEAD` stays
+(only `Mixed`; other modes are `Error::Refused` with git's message).
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::ResetMode;
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.reset("HEAD", ResetMode::Mixed, ["src/"])?;               // unstage src/
+repo.reset("HEAD~1", ResetMode::Soft, [] as [&str; 0])?;       // undo the last commit, keep its changes staged
+repo.reset("origin/main", ResetMode::Hard, [] as [&str; 0])?; // discard everything local
+# Ok(())
+# }
+```
+
+## Restoring files
+
+`restore` is `git restore`: from the index into the work tree (the
+default), from `HEAD` or another tree into the index (`staged`), or into
+both. Paths the source does not have are removed (git's no-overlay
+mode).
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::RestoreOptions;
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.restore(RestoreOptions::new(["src/lib.rs"]))?;                             // discard unstaged changes
+repo.restore(RestoreOptions::new(["src/lib.rs"]).staged(true).worktree(false))?; // unstage
+repo.restore(RestoreOptions::new(["docs/"]).source("v1.0").staged(true))?;       // both, from a tag
+# Ok(())
+# }
+```
+
+Restoring a conflicted path from the index is `Error::Conflict`
+(`path 'x' is unmerged`).
+
+## Errors of this area
+
+| Error | When | `git` exit code |
+|---|---|---|
+| `Locked` | `index.lock` (or a reference lock) is held by another writer | 128 |
+| `InvalidArgument` | invalid pathspec, or one that matches nothing | 128 |
+| `Conflict` | unmerged paths; `remove` would lose changes | 128 (`rm`: 1) |
+| `NothingToCommit` | the commit would record no change | 1 |
+| `HookFailed` | `pre-commit` or `commit-msg` exited with non-zero | 1 |
+| `Refused` | empty message, reset mode with paths, soft reset during a merge, a work tree file that cannot be written | 128 |
+| `Conversion` | a `required` filter driver failed; `core.safecrlf=true` refuses a conversion | 128 |
+| `Unsupported` | a sparse index | 128 |
+
+## Limits of this version
+
+- The library does not evaluate `attr:` pathspec magic; it does not
+  write a sparse index
+  (`index.sparse`) and does not follow the sparse-checkout patterns when
+  it adds new entries.
+- `add` reads every file whole; large files are not streamed into the
+  object database as the command line does (`core.bigFileThreshold`).
+- `commit` does not sign (`commit.gpgSign` is not applied), does not
+  run `post-rewrite` and does not copy notes on `amend`; the `rerere`
+  and `gc --auto` steps of the command are left out.
+- `reset` and `restore` do not recurse into submodules.
+- Hooks run with the environment of the process plus the identity of
+  the commit, not with the `Environment` of the handle.
