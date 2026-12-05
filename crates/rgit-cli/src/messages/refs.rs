@@ -157,12 +157,6 @@ pub fn packed_unsorted(name: &str, previous: &str) -> String {
     format!("refname '{name}' is less than previous refname '{previous}'")
 }
 
-/// `reftable.blockSize` above the largest block the format can describe.
-pub const REFTABLE_BLOCK_SIZE_TOO_LARGE: &str = "reftable block size cannot exceed 16MB";
-/// `reftable.restartInterval` above 65535 (git's wording names the block
-/// size here as well).
-pub const REFTABLE_RESTART_INTERVAL_TOO_LARGE: &str = "reftable block size cannot exceed 65535";
-
 pub const USAGE_MIGRATE: &str = "git refs migrate --ref-format=<format> [--no-reflog] [--dry-run]";
 pub const HELP_REF_FORMAT: &str = "specify the reference format to convert to";
 pub const HELP_DRY_RUN: &str = "perform a non-destructive dry-run";

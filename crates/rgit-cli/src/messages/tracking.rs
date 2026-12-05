@@ -5,8 +5,6 @@
 pub const HELP_TRACK: &str = "set branch tracking configuration";
 pub const TRACK_ARGH: &str = "(direct|inherit)";
 pub const TRACK_EXPECTS: &str = "option `--track' expects \"direct\" or \"inherit\"";
-pub const MULTIPLE_REFS_REBASE: &str =
-    "cannot inherit upstream tracking configuration of multiple refs when rebasing is requested";
 
 pub fn malformed_auto_setup_rebase() -> String {
     "malformed value for branch.autosetuprebase".to_owned()

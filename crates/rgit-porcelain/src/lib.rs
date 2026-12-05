@@ -78,6 +78,7 @@
 //! [`Setup::cwd`]: rgit_repo::Setup::cwd
 
 pub mod blame;
+pub mod branch;
 pub mod commit_graph;
 pub mod describe;
 pub mod diff;
@@ -87,6 +88,7 @@ pub mod history;
 pub mod messages;
 pub mod objects;
 pub mod options;
+pub mod ref_update;
 pub mod refs;
 mod repo;
 pub mod revision;
@@ -95,6 +97,7 @@ pub mod status;
 pub mod store;
 pub mod submodule;
 pub mod worktree_content;
+pub mod worktrees;
 
 pub use error::{Diagnostic, Error, ErrorKind, Level, Result};
 pub use options::{HookContext, OpenOptions};

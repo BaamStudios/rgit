@@ -20,11 +20,10 @@
 //! `--guess` DWIM) and [`derive_branch_name`] (`-t` without `-c`/`-b`).
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use bstr::ByteSlice;
-use rgit_config::write as config_write;
-use rgit_config::{ConfigSet, EditError, SetRequest, ValuePattern};
+use rgit_config::ConfigSet;
 use rgit_options::{CallbackError, Opt};
 use rgit_refs::files::FilesStore;
 use rgit_refs::{RefStore, Target};
@@ -203,21 +202,8 @@ impl Repo<'_> {
     /// Remotes whose fetch refspecs map remote-tracking ref `full` back to
     /// a remote ref: `(remote, remote ref)` in configuration order.
     fn remotes_mapping(&self, full: &str) -> Result<Vec<(String, String)>, Die> {
-        let remotes = self.remotes()?;
-        let names: Vec<String> = remotes
-            .names()
-            .map(|n| n.to_str_lossy().into_owned())
-            .collect();
-        let mut out = Vec::new();
-        for n in names {
-            let Ok(r) = remotes.get(n.as_bytes(), Some(&self.setup.git_dir)) else {
-                continue;
-            };
-            if let Some(src) = r.fetch.map_dst(full.as_bytes()) {
-                out.push((n, src.to_str_lossy().into_owned()));
-            }
-        }
-        Ok(out)
+        rgit_porcelain::branch::remotes_mapping(self.config, &self.setup.git_dir, full)
+            .map_err(crate::repo_objects::die)
     }
 
     fn ref_exists(&self, full: &str) -> bool {
@@ -424,28 +410,15 @@ impl Plan {
             return Ok(());
         };
         let rebase = auto.rebase(up.local);
-        if rebase && up.merges.len() > 1 {
-            return Err(Die::Fatal(msg::MULTIPLE_REFS_REBASE.to_owned()));
-        }
-        let path = repo.config_path();
-        config_edit(
-            &path,
-            &format!("branch.{branch}.remote"),
-            Some(&up.remote),
-            false,
-        )?;
-        config_edit(&path, &format!("branch.{branch}.merge"), None, false)?;
-        for m in &up.merges {
-            config_edit(&path, &format!("branch.{branch}.merge"), Some(m), true)?;
-        }
-        if rebase {
-            config_edit(
-                &path,
-                &format!("branch.{branch}.rebase"),
-                Some("true"),
-                false,
-            )?;
-        }
+        let warnings = rgit_porcelain::branch::write_upstream(
+            &repo.config_path(),
+            branch,
+            &up.remote,
+            &up.merges,
+            rebase,
+        )
+        .map_err(crate::repo_objects::die)?;
+        crate::repo_objects::print_diagnostics(&warnings);
         if quiet {
             return Ok(());
         }
@@ -470,48 +443,10 @@ impl Plan {
     }
 }
 
-/// Set (`add` false: replace a single value), add or unset (`value` None)
-/// one variable. More than one existing value is only warned about.
-fn config_edit(path: &Path, key: &str, value: Option<&str>, add: bool) -> Result<(), Die> {
-    let pattern = if add {
-        ValuePattern::Never
-    } else {
-        ValuePattern::Any
-    };
-    // Names that are not UTF-8 go into the file as their raw bytes.
-    let key = rgit_bstr::to_bytes(key);
-    let value = value.map(rgit_bstr::to_bytes);
-    let req = SetRequest {
-        key: &key,
-        value: value.as_deref(),
-        pattern: &pattern,
-        all: false,
-        comment: None,
-    };
-    match config_write::set_in_file(path, &Default::default(), &req) {
-        Ok(()) => Ok(()),
-        Err(e) => match e.edit_error() {
-            Some(EditError::NothingToUnset) => Ok(()),
-            Some(err @ EditError::MultipleValues { .. }) => {
-                eprintln!("warning: {err}");
-                Ok(())
-            }
-            _ => Err(Die::Fatal(e.to_string())),
-        },
-    }
-}
-
-/// The configuration key `branch.<name>.<var>` as the bytes git uses: a
-/// branch name that is not UTF-8 (escaped by [`rgit_bstr`]) is spelled
-/// with its raw bytes in the section header.
+/// The configuration key `branch.<name>.<var>` as the bytes git uses
+/// ([`rgit_porcelain::branch::config_key`]).
 pub fn branch_key(name: &str, var: &str) -> Vec<u8> {
-    let mut key = b"branch.".to_vec();
-    key.extend_from_slice(&rgit_bstr::to_bytes(name));
-    if !var.is_empty() {
-        key.push(b'.');
-        key.extend_from_slice(var.as_bytes());
-    }
-    key
+    rgit_porcelain::branch::config_key(name, var)
 }
 
 /// Result of [`guess_remote_branch`].

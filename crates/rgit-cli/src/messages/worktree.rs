@@ -52,11 +52,7 @@ pub const ARGH_BRANCH: &str = "branch";
 pub const NEED_SUBCOMMAND: &str = "need a subcommand";
 
 // Prune reasons (`prune -v`, `list -v`).
-pub const PRUNE_NOT_DIR: &str = "not a valid directory";
-pub const PRUNE_NO_GITDIR: &str = "gitdir file does not exist";
-pub const PRUNE_UNREADABLE_GITDIR: &str = "unable to read gitdir file";
-pub const PRUNE_INVALID_GITDIR: &str = "invalid gitdir file";
-pub const PRUNE_NONEXISTENT: &str = "gitdir file points to non-existent location";
+pub use rgit_porcelain::messages::worktree::already_used_by;
 pub const PRUNE_DUPLICATE: &str = "duplicate entry";
 
 pub fn removing(id: &str, reason: &str) -> String {
@@ -100,10 +96,6 @@ pub fn already_exists(path: &str) -> String {
 
 pub fn invalid_reference(name: &str) -> String {
     format!("invalid reference: {name}")
-}
-
-pub fn already_used_by(branch: &str, path: &str) -> String {
-    format!("'{branch}' is already used by worktree at '{path}'")
 }
 
 pub fn missing_locked(path: &str, cmd: &str) -> String {
