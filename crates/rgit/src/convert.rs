@@ -31,6 +31,12 @@ pub(crate) struct Filter(
 
 impl Filter {
     pub(crate) fn new(repo: &Repository, index: Rc<Index>) -> Result<Filter> {
+        Filter::with_order(repo, index, Order::WorkTreeFirst)
+    }
+
+    /// [`Filter::new`] with `.gitattributes` read in `order` (a checkout
+    /// takes them from the new index first).
+    pub(crate) fn with_order(repo: &Repository, index: Rc<Index>, order: Order) -> Result<Filter> {
         Converter::new(
             &repo.config,
             &repo.attribute_options(),
@@ -38,7 +44,7 @@ impl Filter {
             repo.git_dir(),
             Arc::clone(&repo.odb),
             Some(index),
-            Order::WorkTreeFirst,
+            order,
         )
         .map(|c| Filter(c, RefCell::new(None)))
         .map_err(Error::config)

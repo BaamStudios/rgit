@@ -27,6 +27,7 @@ rgit-hook = { path = "../rgit-hook" }
 rgit-ident = { path = "../rgit-ident" }
 rgit-index = { path = "../rgit-index" }
 rgit-messages = { path = "../rgit-messages" }
+rgit-merge = { path = "../rgit-merge" }
 rgit-object = { path = "../rgit-object" }
 rgit-odb = { path = "../rgit-odb" }
 rgit-progress = { path = "../rgit-progress" }

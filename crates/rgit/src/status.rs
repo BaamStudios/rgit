@@ -1033,13 +1033,9 @@ impl Repository {
         out
     }
 
-    fn untracked(
-        &self,
-        top: &Path,
-        index: &Index,
-        mode: UntrackedFiles,
-        cancel: Option<&Cancel>,
-    ) -> Result<Vec<BString>> {
+    /// The ignore rules of the work tree `top`: `.gitignore` files,
+    /// `info/exclude` and `core.excludesFile` (or its default).
+    pub(crate) fn excludes(&self, top: &Path) -> Excludes {
         let env: &dyn Environment = &*self.env;
         let mut excludes = Excludes::new(top);
         excludes.set_ignore_case(
@@ -1060,6 +1056,17 @@ impl Repository {
                 .map(|p| (p, p.display().to_string().into_bytes())),
             (&info_exclude, b".git/info/exclude".to_vec()),
         );
+        excludes
+    }
+
+    fn untracked(
+        &self,
+        top: &Path,
+        index: &Index,
+        mode: UntrackedFiles,
+        cancel: Option<&Cancel>,
+    ) -> Result<Vec<BString>> {
+        let excludes = self.excludes(top);
         let mut walk = UntrackedWalk {
             top,
             index,

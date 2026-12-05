@@ -154,6 +154,7 @@ mod history;
 mod index;
 mod init;
 mod log;
+mod merge;
 mod messages;
 mod object;
 mod refs;
@@ -183,6 +184,10 @@ pub use index::{
 };
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
+pub use merge::{
+    ConflictSide, FastForward, MergeConflict, MergeOptions, MergeOutcome, Operation, PickOptions,
+    RebaseOptions, RebaseOutcome, SequenceOutcome, TreeMerge,
+};
 pub use object::{
     Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,
 };

@@ -306,9 +306,13 @@ pub enum Error {
         message: String,
     },
     /// The operation conflicts with the state of the repository and was
-    /// refused without changing anything: local changes a switch would
-    /// overwrite, a reference that is not at the expected value, a branch
-    /// that exists already or is checked out in another worktree.
+    /// refused without changing anything: local changes a switch, merge or
+    /// pick would overwrite, a reference that is not at the expected value,
+    /// a branch that exists already or is checked out in another worktree,
+    /// unmerged paths, another operation in progress (or none, for
+    /// [`Repository::continue_operation`](crate::Repository::continue_operation)),
+    /// an impossible fast-forward. Conflicts of a merge itself are not an
+    /// error but an outcome ([`MergeOutcome::Conflicts`](crate::MergeOutcome::Conflicts)).
     #[error("{message}")]
     Conflict {
         /// git's message for the situation.
