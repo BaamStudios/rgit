@@ -22,6 +22,10 @@ rgit-messages = { path = "../rgit-messages" }
 # Safe getuid(2) and uname(2) for the guessed identity.
 rustix = { version = "1", default-features = false, features = ["std", "process", "system"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# getpwuid_r(3): macOS keeps users in Directory Services, not /etc/passwd.
+libc = "0.2.186"
+
 [dev-dependencies]
 rgit-difftest = { path = "../rgit-difftest" }
 tempfile = "3"
