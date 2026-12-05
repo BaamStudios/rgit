@@ -26,7 +26,8 @@ pub struct ParseOptions {
     /// Absolute path of the work tree. Absolute pathspecs below it are made
     /// relative; it also appears in "outside repository" messages.
     pub root: Option<Vec<u8>>,
-    /// Global switches, usually [`GlobalFlags::from_env`].
+    /// Global switches (default: all off); the command line reads them
+    /// with [`GlobalFlags::from_env`].
     pub globals: GlobalFlags,
     /// Magic the command supports. Anything else is
     /// [`PathspecError::UnsupportedMagic`].
