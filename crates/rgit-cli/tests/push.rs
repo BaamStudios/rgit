@@ -317,9 +317,10 @@ fn push_progress_meters() {
         "main",
     ])
     .checks([Check::ExitCode, Check::Stderr])
-    // Other delta bases are written ahead at other places.
+    // Other delta bases are written ahead at other places, and on a slow
+    // machine a meter line with size and rate shows before the last one.
     .normalize_stderr(Normalizer::regex(
-        r"Writing objects: +\d+% \(\d+/\d+\)\r",
+        r"Writing objects: +\d+% \(\d+/\d+\)[^\r\n]*\r",
         "",
     ))
     .normalize_stderr(Normalizer::regex(

@@ -543,11 +543,12 @@ fn split_packs() {
 /// `Writing objects`, and the delta counts of the `Total` line (the delta
 /// search need not find the same deltas as git, so delta bases may be
 /// written ahead at other places, and `Writing objects` may skip other
-/// counts).
+/// counts; on a slow machine an intermediate line also carries size and
+/// rate).
 fn progress_normalizers() -> [rgit_difftest::Normalizer; 3] {
     use rgit_difftest::Normalizer;
     [
-        Normalizer::regex(r"Writing objects: +\d+% \(\d+/\d+\)\r", ""),
+        Normalizer::regex(r"Writing objects: +\d+% \(\d+/\d+\)[^\r\n]*\r", ""),
         Normalizer::regex(
             r", [0-9.]+ (bytes|KiB|MiB) \| [0-9.]+ (bytes|KiB|MiB)/s",
             ", <SIZE> | <RATE>",
