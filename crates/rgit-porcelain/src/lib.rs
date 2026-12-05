@@ -84,6 +84,7 @@ pub mod options;
 pub mod refs;
 mod repo;
 pub mod setup;
+pub mod status;
 pub mod store;
 pub mod submodule;
 pub mod worktree_content;

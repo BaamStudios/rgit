@@ -229,31 +229,7 @@ impl IgnoreRules {
     }
 }
 
-/// The state of a submodule's work tree against the commit recorded in
-/// the superproject.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct WtState {
-    /// The commit checked out in the submodule, if it is populated.
-    pub head: Option<ObjectId>,
-    /// `HEAD` differs from the recorded commit.
-    pub new_commits: bool,
-    /// Tracked files are modified or staged (or a nested submodule is).
-    pub modified: bool,
-    /// There are untracked files.
-    pub untracked: bool,
-}
-
-impl WtState {
-    /// Modified or untracked content.
-    pub fn dirty(&self) -> bool {
-        self.modified || self.untracked
-    }
-
-    /// Anything to report.
-    pub fn changed(&self) -> bool {
-        self.new_commits || self.dirty()
-    }
-}
+pub use rgit_porcelain::submodule::WtState;
 
 /// The state of the submodule work tree at `dir` whose recorded commit is
 /// `recorded`, as far as `ignore` lets it count. `untracked_files` is false

@@ -19,6 +19,7 @@ use rgit_hash::ObjectId;
 use rgit_index::Entry;
 use rgit_object::{Object, ObjectKind};
 use rgit_pathspec::{ParseOptions, Pathspec};
+use rgit_porcelain::status::{HeadEntry, type_bits};
 use rgit_worktree::ignore::Excludes;
 use rgit_worktree::stat::{Checker, FileStat, Status};
 
@@ -38,38 +39,7 @@ pub(crate) enum Untracked {
     All,
 }
 
-/// One tracked path with its HEAD, index and work tree state.
-#[derive(Default, Clone)]
-pub(crate) struct Change {
-    pub(crate) head: Option<(u32, ObjectId)>,
-    /// Stage 0 entry (mode, id, intent-to-add).
-    pub(crate) index: Option<(u32, ObjectId, bool)>,
-    /// Conflict stages 1..=3.
-    pub(crate) stages: [Option<(u32, ObjectId)>; 3],
-    /// Work tree mode; `None` when deleted.
-    pub(crate) wt_mode: Option<u32>,
-    pub(crate) wt: u8,
-    /// A staged rename or copy to this path: source path, `R`/`C`, score
-    /// (percent) and the source's HEAD mode and id.
-    pub(crate) rename: Option<(Vec<u8>, u8, u32, u32, ObjectId)>,
-    /// The source of a staged rename (shown at the new path only).
-    pub(crate) renamed_away: bool,
-    /// An intent-to-add path found to be a work tree rename of a deleted
-    /// file: source path, score (percent), and the source's HEAD and
-    /// index sides (mode, id).
-    pub(crate) wt_rename: Option<WtRename>,
-    /// The work tree state of a submodule (gitlink in the index).
-    pub(crate) sub: Option<crate::submodules::WtState>,
-}
-
-/// See [`Change::wt_rename`].
-#[derive(Debug, Clone)]
-pub(crate) struct WtRename {
-    pub(crate) from: Vec<u8>,
-    pub(crate) score: u32,
-    pub(crate) head: (u32, ObjectId),
-    pub(crate) index: (u32, ObjectId),
-}
+pub(crate) use rgit_porcelain::status::Change;
 
 /// How submodules are inspected (see [`check_worktree`]).
 pub(crate) struct SubContext<'a> {
@@ -79,50 +49,12 @@ pub(crate) struct SubContext<'a> {
 }
 
 
-fn type_bits(mode: u32) -> u32 {
-    mode & 0o170000
-}
-
 fn index_letter(c: &Change) -> u8 {
-    if let Some(r) = &c.rename {
-        return r.1;
-    }
-    if c.renamed_away {
-        return b' ';
-    }
-    match (c.head, c.index) {
-        (None, Some((_, _, false))) => b'A',
-        (Some(_), None) => b'D',
-        (Some(_), Some((_, _, true))) => b'D',
-        (Some((hm, hid)), Some((im, iid, false))) => {
-            if type_bits(hm) != type_bits(im) {
-                b'T'
-            } else if hm != im || hid != iid {
-                b'M'
-            } else {
-                b' '
-            }
-        }
-        _ => b' ',
-    }
+    c.index_letter()
 }
 
 fn conflict_code(c: &Change) -> Option<&'static str> {
-    let s = [
-        c.stages[0].is_some(),
-        c.stages[1].is_some(),
-        c.stages[2].is_some(),
-    ];
-    Some(match s {
-        [false, false, false] => return None,
-        [true, false, false] => "DD",
-        [false, true, false] => "AU",
-        [false, false, true] => "UA",
-        [true, true, false] => "UD",
-        [true, false, true] => "DU",
-        [false, true, true] => "AA",
-        [true, true, true] => "UU",
-    })
+    c.conflict_code()
 }
 
 /// The untracked and the ignored paths of the work tree, as `status`
@@ -387,16 +319,7 @@ impl Printer {
     }
 }
 
-/// How the branch relates to its upstream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tracking {
-    /// The upstream ref does not exist.
-    Gone,
-    /// Ahead and behind counts.
-    Counts(usize, usize),
-    /// Different commits, not counted (`--no-ahead-behind`).
-    Different,
-}
+pub(crate) use rgit_porcelain::status::upstream::Tracking;
 
 /// The branch header data.
 pub(crate) struct BranchInfo {
@@ -417,31 +340,14 @@ pub(crate) fn branch_info(repo: &mut Repo, revs: &Revs, count: bool) -> Result<B
     let mut upstream = None;
     let mut upstream_full = None;
     if let Some(b) = &branch {
-        let names = revs.with_resolver(|r| {
-            let full = r.upstream_ref(b)?;
-            let short = r.shorten_ref(&full, false).unwrap_or_else(|_| full.clone());
-            let _ = r.take_diagnostics();
-            Some((full, short))
-        });
-        if let Some((full, short)) = names {
-            upstream_full = Some(full.clone());
-            let state = match (repo.refs.resolve(&full), head) {
-                (None, _) => Tracking::Gone,
-                (Some(u), Some(h)) if u == h => Tracking::Counts(0, 0),
-                (Some(_), Some(_)) if !count => Tracking::Different,
-                (Some(u), Some(h)) => {
-                    let counts = revs.with_resolver(|r| -> Result<(usize, usize), Die> {
-                        let fatal = |e: rgit_revwalk::revision::Error| Die::Fatal(e.to_string());
-                        let u = r.peel_to_commit(&u).map_err(fatal)?;
-                        let h = r.peel_to_commit(&h).map_err(fatal)?;
-                        r.ahead_behind(&h, &u).map_err(fatal)
-                    })?;
-                    Tracking::Counts(counts.0, counts.1)
-                }
-                // git reports the upstream of an unborn branch as gone.
-                (Some(_), None) => Tracking::Gone,
-            };
-            upstream = Some((short, state));
+        let found = revs
+            .with_resolver(|r| {
+                rgit_porcelain::status::upstream::upstream(r, |n| repo.refs.resolve(n), b, head, count)
+            })
+            .map_err(crate::repo_objects::die)?;
+        if let Some(up) = found {
+            upstream = Some((up.short, up.tracking));
+            upstream_full = Some(up.full);
         }
     }
     let compare = match &branch {
@@ -875,10 +781,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let index = index;
     let mut heads = heads?;
     heads.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let mut changes: BTreeMap<Vec<u8>, Change> = BTreeMap::new();
-    for (path, head) in &heads {
-        changes.entry(path.clone()).or_default().head = *head;
-    }
     let attrs = attr_tree.map(|t| RefCell::new(crate::attributes::PathspecAttrs::new(&repo, &index, t)));
     let ignore_cli = ignore_submodules
         .borrow()
@@ -907,47 +809,25 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         untracked: true,
     });
     // Only paths with something to show get a `Change`: those that differ
-    // from HEAD (above), conflicts, intent-to-add entries, submodules and
-    // files changed in the work tree.
-    let mut next_head = 0;
-    for (pos, e) in index.entries().iter().enumerate() {
-        let meta = metas[pos].as_ref();
-        // `heads` and the index are both sorted by path.
-        while heads.get(next_head).is_some_and(|h| h.0.as_slice() < e.path()) {
-            next_head += 1;
-        }
-        let listed = unborn || heads.get(next_head).is_some_and(|h| h.0 == e.path());
-        if e.stage().is_conflict() {
-            let c = changes.entry(e.path().to_vec()).or_default();
-            c.stages[usize::from(e.stage().get()) - 1] = Some((e.mode.0, e.id));
-            if let Some(meta) = meta {
-                c.wt_mode = Some(wt_mode(&repo, meta, e.mode.0));
+    // from HEAD, conflicts, intent-to-add entries, submodules and files
+    // changed in the work tree.
+    let mut changes = rgit_porcelain::status::assemble(
+        &index,
+        &heads,
+        unborn,
+        |pos, e| metas[pos].as_ref().map(|meta| wt_mode(&repo, meta, e.mode.0)),
+        |pos, e, wt| {
+            let meta = metas[pos].as_ref();
+            let status = statuses.status[pos].unwrap_or(Status::Modified);
+            if meta.is_none() && checker.fsmonitor_valid(e) && !e.flags.intent_to_add {
+                // Not examined: the file system monitor saw no change.
+                wt.wt_mode = Some(e.mode.0);
+                Ok(())
+            } else {
+                check_worktree_with(&repo, &work_tree, e, wt, sub_ctx.as_ref(), meta, || Ok(status))
             }
-            continue;
-        }
-        let mut wt = Change::default();
-        let status = statuses.status[pos].unwrap_or(Status::Modified);
-        if meta.is_none() && checker.fsmonitor_valid(e) && !e.flags.intent_to_add {
-            // Not examined: the file system monitor saw no change.
-            wt.wt_mode = Some(e.mode.0);
-        } else {
-            check_worktree_with(&repo, &work_tree, e, &mut wt, sub_ctx.as_ref(), meta, || Ok(status))?;
-        }
-        let c = if listed {
-            changes.entry(e.path().to_vec()).or_default()
-        } else if wt.wt != b' ' || e.flags.intent_to_add || e.mode.is_gitlink() {
-            let c = changes.entry(e.path().to_vec()).or_default();
-            // Not among the HEAD changes: HEAD has the same entry.
-            c.head = Some((e.mode.0, e.id));
-            c
-        } else {
-            continue;
-        };
-        c.index = Some((e.mode.0, e.id, e.flags.intent_to_add));
-        c.wt = wt.wt;
-        c.wt_mode = wt.wt_mode;
-        c.sub = wt.sub;
-    }
+        },
+    )?;
 
     // `--ignore-submodules=all` also hides staged submodule changes.
     if ignore_cli == Some(rgit_submodule::Ignore::All) {
@@ -1026,7 +906,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 hints: advisor
                     .enabled(Advice::StatusHints)
                     .map_err(Die::Fatal)?,
-                merging: repo.setup.git_dir.join("MERGE_HEAD").exists(),
+                merging: rgit_porcelain::status::operation::merging(&repo.setup.git_dir),
                 sequencing: crate::wt_status::sequencing(&repo),
                 rebasing: crate::wt_status::rebasing(&repo),
                 am: crate::wt_status::am_session(&repo),
@@ -1173,32 +1053,19 @@ fn compare_worktree(
     out
 }
 
-/// A `HEAD` entry: mode and id.
-type HeadEntry = Option<(u32, ObjectId)>;
-
-/// The paths whose `HEAD` entry and index entry differ (staged changes,
-/// conflicts, intent-to-add entries), with the `HEAD` side (`None` when
-/// the path is not in `HEAD`). Like git, a subtree is not read at all when
-/// the cache tree (`TREE` extension) of the index records it as `HEAD` has
-/// it.
+/// The paths whose `HEAD` entry and index entry differ (see
+/// [`rgit_porcelain::status::head_changes`]).
 fn head_changes(
     repo: &Repo,
     tree: &ObjectId,
     index: &rgit_index::Index,
 ) -> Result<Vec<(Vec<u8>, HeadEntry)>, Die> {
-    // The cache tree leaves out conflicts and intent-to-add entries; with
-    // those every tree is read.
-    let exact = index
-        .entries()
-        .iter()
-        .any(|e| e.stage().is_conflict() || e.flags.intent_to_add);
-    let node = if exact {
-        None
-    } else {
-        index.cache_tree().map(|t| &t.root)
+    use rgit_porcelain::status::{UnreadableTree, head_changes, head_changes_flat};
+    let unreadable = |UnreadableTree(id): UnreadableTree| {
+        Die::Fatal(crate::messages::ls_tree::could_not_read(&id.to_hex()))
     };
-    let mut out = Vec::new();
-    if head_walk(repo, tree, b"", index.entries(), node, &mut out)? {
+    let mut read = |id: &ObjectId| repo.read_tree_data(id);
+    if let Some(out) = head_changes(repo.hash, &mut read, tree, index).map_err(unreadable)? {
         return Ok(out);
     }
     // A tree with duplicate names: like a map from path to entry, the
@@ -1212,139 +1079,7 @@ fn head_changes(
     } else {
         index
     };
-    let mut head = BTreeMap::new();
-    collect_tree(repo, tree, b"", &mut head)?;
-    let entries = index.entries();
-    let mut out = Vec::new();
-    for (path, &(mode, id)) in &head {
-        let same = match &entries[index.path_range(path)] {
-            [x] => {
-                !x.stage().is_conflict() && !x.flags.intent_to_add && x.mode.0 == mode && x.id == id
-            }
-            _ => false,
-        };
-        if !same {
-            out.push((path.clone(), Some((mode, id))));
-        }
-    }
-    let mut last: Option<&[u8]> = None;
-    for e in entries {
-        if last != Some(e.path()) && !head.contains_key(e.path()) {
-            out.push((e.path().to_vec(), None));
-        }
-        last = Some(e.path());
-    }
-    Ok(out)
-}
-
-/// Every blob and gitlink of `tree` below `base` (empty or ending in `/`),
-/// by path; for duplicate names the last entry counts.
-fn collect_tree(
-    repo: &Repo,
-    tree: &ObjectId,
-    base: &[u8],
-    out: &mut BTreeMap<Vec<u8>, (u32, ObjectId)>,
-) -> Result<(), Die> {
-    let Some(Object::Tree(t)) = repo.read_object(tree) else {
-        return Err(Die::Fatal(crate::messages::ls_tree::could_not_read(
-            &tree.to_hex(),
-        )));
-    };
-    for e in t.entries {
-        let mut path = base.to_vec();
-        path.extend_from_slice(&e.name);
-        let mode = e.mode.canonical();
-        if mode.is_tree() {
-            path.push(b'/');
-            collect_tree(repo, &e.oid, &path, out)?;
-        } else {
-            out.insert(path, (mode.bits(), e.oid));
-        }
-    }
-    Ok(())
-}
-
-/// [`head_changes`] for `tree` at `prefix` (empty or ending in `/`);
-/// `entries` are the index entries below `prefix`, `node` the cache tree
-/// node of the directory. `false` when a tree has a name twice (then the
-/// result is incomplete).
-fn head_walk(
-    repo: &Repo,
-    tree: &ObjectId,
-    prefix: &[u8],
-    entries: &[Entry],
-    node: Option<&rgit_index::TreeNode>,
-    out: &mut Vec<(Vec<u8>, HeadEntry)>,
-) -> Result<bool, Die> {
-    if let Some(n) = node {
-        let count = n.entry_count().and_then(|c| usize::try_from(c).ok());
-        if n.id() == Some(tree) && count == Some(entries.len()) {
-            return Ok(true);
-        }
-    }
-    // A sparse directory entry holding this tree (the caller expanded
-    // those holding another one).
-    if let [e] = entries
-        && e.mode.is_dir()
-        && e.path() == prefix
-        && e.id == *tree
-    {
-        return Ok(true);
-    }
-    let Some(Object::Tree(t)) = repo.read_object(tree) else {
-        return Err(Die::Fatal(crate::messages::ls_tree::could_not_read(
-            &tree.to_hex(),
-        )));
-    };
-    let mut names: Vec<&[u8]> = t.entries.iter().map(|e| e.name.as_slice()).collect();
-    names.sort_unstable();
-    if names.windows(2).any(|w| w[0] == w[1]) {
-        return Ok(false);
-    }
-    // Index entries that HEAD has at their path or below a directory.
-    let mut covered = vec![false; entries.len()];
-    let mut path = prefix.to_vec();
-    for e in t.entries {
-        path.truncate(prefix.len());
-        path.extend_from_slice(&e.name);
-        let mode = e.mode.canonical();
-        if mode.is_tree() {
-            path.push(b'/');
-            let start = entries.partition_point(|x| x.path() < path.as_slice());
-            let len = entries[start..].partition_point(|x| x.path().starts_with(&path));
-            covered[start..start + len].fill(true);
-            let child = node.and_then(|n| n.child(&e.name));
-            if !head_walk(repo, &e.oid, &path, &entries[start..start + len], child, out)? {
-                return Ok(false);
-            }
-            continue;
-        }
-        let start = entries.partition_point(|x| x.path() < path.as_slice());
-        let len = entries[start..].partition_point(|x| x.path() == path.as_slice());
-        covered[start..start + len].fill(true);
-        let head = (mode.bits(), e.oid);
-        let same = match &entries[start..start + len] {
-            [x] => {
-                !x.stage().is_conflict()
-                    && !x.flags.intent_to_add
-                    && x.mode.0 == head.0
-                    && x.id == head.1
-            }
-            _ => false,
-        };
-        if !same {
-            out.push((path.clone(), Some(head)));
-        }
-    }
-    // Index paths HEAD does not have.
-    let mut last: Option<&[u8]> = None;
-    for (e, covered) in entries.iter().zip(covered) {
-        if !covered && last != Some(e.path()) {
-            out.push((e.path().to_vec(), None));
-            last = Some(e.path());
-        }
-    }
-    Ok(true)
+    head_changes_flat(repo.hash, &mut read, tree, index).map_err(unreadable)
 }
 
 /// Rename detection for the staged changes: `--no-renames`,
@@ -1355,52 +1090,21 @@ pub(crate) fn rename_options(
     no_renames: i32,
     find: Option<&Option<String>>,
 ) -> Result<rgit_diff::diffcore::Options, Die> {
-    use rgit_diff::diffcore::{Detect, Options, parse_score};
-    let mut core = Options::default();
-    let entry = repo
-        .config
-        .get("status.renames")
-        .or_else(|| repo.config.get("diff.renames"));
-    core.detect = match entry {
-        None => Detect::Renames,
-        Some(e) => {
-            let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
-            match v.to_ascii_lowercase().as_str() {
-                "copies" | "copy" => Detect::Copies,
-                _ if e.bool().map_err(|e| Die::Fatal(e.to_string()))? => Detect::Renames,
-                _ => Detect::Off,
-            }
-        }
+    let no_renames = match no_renames {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
     };
-    let limit = repo
-        .config
-        .get("status.renamelimit")
-        .or_else(|| repo.config.get("diff.renamelimit"));
-    if let Some(e) = limit {
-        let n = e
-            .int(rgit_config::IntWidth::I32)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-        core.rename_limit = usize::try_from(n.max(0)).unwrap_or(0);
+    rgit_porcelain::status::renames::options(&repo.config, no_renames, find.map(Option::as_deref))
+        .map_err(crate::repo_objects::die)
+}
+
+/// The content of blob `id`, empty when it cannot be read.
+fn blob_data(repo: &Repo, id: &ObjectId) -> Vec<u8> {
+    match repo.read_object(id) {
+        Some(Object::Blob(b)) => b.data,
+        _ => Vec::new(),
     }
-    match no_renames {
-        1 => core.detect = Detect::Off,
-        0 if core.detect == Detect::Off => core.detect = Detect::Renames,
-        _ => {}
-    }
-    if let Some(score) = find {
-        // `-M` keeps copy detection from `status.renames=copies`.
-        if core.detect == Detect::Off {
-            core.detect = Detect::Renames;
-        }
-        // Unlike the diff commands, status takes `-M=<n>` and ignores
-        // what does not parse (observed).
-        if let Some(v) = score {
-            if let (Some(s), _) = parse_score(v.trim_start_matches('=')) {
-                core.rename_score = s;
-            }
-        }
-    }
-    Ok(core)
 }
 
 /// Find staged renames and copies (HEAD against the index).
@@ -1409,52 +1113,7 @@ pub(crate) fn staged_renames(
     changes: &mut BTreeMap<Vec<u8>, Change>,
     core: &rgit_diff::diffcore::Options,
 ) {
-    use rgit_diff::diffcore::{self, FilePair, Side};
-    if core.detect == diffcore::Detect::Off {
-        return;
-    }
-    let side = |path: &[u8], mode: u32, oid: ObjectId| Side {
-        path: path.to_vec(),
-        mode,
-        oid,
-        extra: (),
-    };
-    let mut input: Vec<FilePair<()>> = Vec::new();
-    for (path, c) in changes.iter() {
-        if conflict_code(c).is_some() || index_letter(c) == b' ' {
-            continue;
-        }
-        let one = c.head.map(|(m, id)| side(path, m, id));
-        let two = match c.index {
-            Some((m, id, false)) => Some(side(path, m, id)),
-            _ => None,
-        };
-        input.push(FilePair::new(one, two));
-    }
-    let contents = |s: &Side<()>| match repo.read_object(&s.oid) {
-        Some(Object::Blob(b)) => b.data,
-        _ => Vec::new(),
-    };
-    // status does not warn about the rename limit.
-    let (out, _) = diffcore::run(input, core, &contents);
-    for p in out {
-        let letter = match p.status {
-            diffcore::Status::Renamed => b'R',
-            diffcore::Status::Copied => b'C',
-            _ => continue,
-        };
-        let (Some(one), Some(two)) = (&p.one, &p.two) else {
-            continue;
-        };
-        if letter == b'R' {
-            if let Some(src) = changes.get_mut(&one.path) {
-                src.renamed_away = true;
-            }
-        }
-        if let Some(dst) = changes.get_mut(&two.path) {
-            dst.rename = Some((one.path.clone(), letter, p.percent(), one.mode, one.oid));
-        }
-    }
+    rgit_porcelain::status::renames::staged(changes, core, |id| blob_data(repo, id));
 }
 
 /// Find work tree renames: a file deleted from the work tree whose
@@ -1467,97 +1126,32 @@ fn worktree_renames(
     changes: &mut BTreeMap<Vec<u8>, Change>,
     core: &rgit_diff::diffcore::Options,
 ) -> Result<(), Die> {
-    use rgit_diff::diffcore::{self, FilePair, Side};
-    if core.detect == diffcore::Detect::Off {
-        return Ok(());
-    }
-    let side = |path: &[u8], mode: u32, oid: ObjectId| Side {
-        path: path.to_vec(),
-        mode,
-        oid,
-        extra: (),
-    };
-    let mut sources = Vec::new();
-    let mut targets = Vec::new();
-    for (path, c) in changes.iter() {
-        if conflict_code(c).is_some() {
-            continue;
-        }
-        match (c.wt, c.index) {
-            (b'D', Some((m, id, false))) if type_bits(m) != 0o160000 => {
-                sources.push(side(path, m, id));
-            }
-            (b'A', Some((_, _, true))) => {
-                if let Some(m) = c.wt_mode.filter(|m| type_bits(*m) != 0o160000) {
-                    targets.push((path.clone(), m));
-                }
-            }
-            _ => {}
-        }
-    }
-    if sources.is_empty() || targets.is_empty() {
-        return Ok(());
-    }
     // The blob form of the work tree files.
-    let conv = repo.converter()?;
-    let opts = rgit_convert::Options::inspect(conv.config());
-    let mut blobs: std::collections::HashMap<ObjectId, Vec<u8>> = Default::default();
-    let mut input: Vec<FilePair<()>> = sources.into_iter().map(|s| FilePair::new(Some(s), None)).collect();
-    for (path, mode) in targets {
-        let file = crate::diff::collect::os_path(work_tree, &path);
+    let mut conv = None;
+    let read = |path: &[u8], mode: u32| -> Result<Option<(ObjectId, Vec<u8>)>, Die> {
+        if conv.is_none() {
+            let c = repo.converter()?;
+            let opts = rgit_convert::Options::inspect(c.config());
+            conv = Some((c, opts));
+        }
+        let (conv, opts) = conv.as_ref().expect("set above");
+        let file = crate::diff::collect::os_path(work_tree, path);
         let data = if type_bits(mode) == 0o120000 {
             match std::fs::read_link(&file) {
                 Ok(t) => t.into_os_string().into_encoded_bytes(),
-                Err(_) => continue,
+                Err(_) => return Ok(None),
             }
         } else {
             match std::fs::read(&file) {
-                Ok(d) => conv.to_git(&path, d, opts)?,
-                Err(_) => continue,
+                Ok(d) => conv.to_git(path, d, *opts)?,
+                Err(_) => return Ok(None),
             }
         };
         let oid = rgit_hash::hash_object(repo.hash, "blob", &data)
             .map_err(|e| Die::Fatal(e.to_string()))?;
-        blobs.insert(oid, data);
-        input.push(FilePair::new(None, Some(side(&path, mode, oid))));
-    }
-    let contents = |s: &Side<()>| match blobs.get(&s.oid) {
-        Some(d) => d.clone(),
-        None => match repo.read_object(&s.oid) {
-            Some(Object::Blob(b)) => b.data,
-            _ => Vec::new(),
-        },
+        Ok(Some((oid, data)))
     };
-    let (out, _) = diffcore::run(input, core, &contents);
-    for p in out {
-        if p.status != diffcore::Status::Renamed {
-            continue;
-        }
-        let (Some(one), Some(two)) = (&p.one, &p.two) else {
-            continue;
-        };
-        let Some(src) = changes.get_mut(&one.path) else {
-            continue;
-        };
-        let index = (one.mode, one.oid);
-        let head = match &src.rename {
-            Some((_, _, _, m, id)) => (*m, *id),
-            None => src.head.unwrap_or(index),
-        };
-        // The source is where the content went: no work tree change.
-        src.wt = b' ';
-        src.wt_mode = Some(one.mode);
-        if let Some(dst) = changes.get_mut(&two.path) {
-            dst.wt = b'R';
-            dst.wt_rename = Some(WtRename {
-                from: one.path.clone(),
-                score: p.percent(),
-                head,
-                index,
-            });
-        }
-    }
-    Ok(())
+    rgit_porcelain::status::renames::worktree(changes, core, |id| blob_data(repo, id), read)
 }
 
 /// Short format and porcelain v1: `XY <path>`.

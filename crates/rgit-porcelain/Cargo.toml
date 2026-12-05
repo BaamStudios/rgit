@@ -16,6 +16,8 @@ workspace = true
 rgit-attr = { path = "../rgit-attr" }
 rgit-config = { path = "../rgit-config" }
 rgit-convert = { path = "../rgit-convert" }
+rgit-bstr = { path = "../rgit-bstr" }
+rgit-diff = { path = "../rgit-diff" }
 rgit-fs = { path = "../rgit-fs" }
 rgit-hash = { path = "../rgit-hash" }
 rgit-index = { path = "../rgit-index" }
@@ -26,3 +28,4 @@ rgit-pack = { path = "../rgit-pack" }
 rgit-refs = { path = "../rgit-refs" }
 rgit-repo = { path = "../rgit-repo" }
 rgit-worktree = { path = "../rgit-worktree" }
+rgit-revwalk = { path = "../rgit-revwalk" }

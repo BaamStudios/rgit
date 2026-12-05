@@ -1002,8 +1002,10 @@ name = "rgit-porcelain"
 version = "0.1.0"
 dependencies = [
  "rgit-attr",
+ "rgit-bstr",
  "rgit-config",
  "rgit-convert",
+ "rgit-diff",
  "rgit-fs",
  "rgit-hash",
  "rgit-index",
@@ -1013,6 +1015,7 @@ dependencies = [
  "rgit-pack",
  "rgit-refs",
  "rgit-repo",
+ "rgit-revwalk",
  "rgit-worktree",
 ]
 
