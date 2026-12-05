@@ -119,10 +119,11 @@ replaced by the porcelain code of the command line in steps 2 to 4 (#723,
   compared, where a merge of the two sorted sides would need no copies.
   Step 4 (#726) switches to the command line's status code, which also
   brings the untracked cache.
-- **`references` returns a `Vec`** of all matching references instead of an
-  iterator. Fine for branch lists; for repositories with very many
-  references a streaming variant may follow (not scheduled yet; the
-  branch and tag API of step 8, #730, is the natural place).
+- **`references` lists in the backend**: `references(prefix)` (and
+  `branches`, `tags`) is an iterator that makes each `Reference` only
+  when it is reached (#730), but the reference backend still lists all
+  matching names (loose files and `packed-refs`) into one `Vec` before
+  the first item; a streaming `RefStore::iter` is the next step.
 - Objects are read into an owned `Vec<u8>` per object.
 
 These are listed so that nobody measures the facade against `rgit` today
