@@ -10,20 +10,25 @@
 //! `advice.ignoredHook` hint.
 //!
 //! Hooks run in the given directory (the top of the work tree, or the git
-//! directory of a bare repository) with the caller's environment. Their
-//! standard output goes to standard error unless the caller keeps it apart
-//! (`pre-push`); standard input is empty, a file or bytes fed through a
-//! pipe. The exit codes of all hooks of an event are or-ed together.
+//! directory of a bare repository) with the caller's environment; standard
+//! input is empty, a file or bytes fed through a pipe. The exit codes of
+//! all hooks of an event are or-ed together.
+//!
+//! Their output goes where the caller's [`Output`] says: nowhere (the
+//! default), collected into a writer, or (the command line) straight to
+//! the process's standard error, with standard output kept apart when the
+//! caller asks (`pre-push`).
 //!
 //! With more than one job (`-j`, `hook.<event>.jobs`, `hook.jobs`; the
 //! configured values only when every configured hook has
 //! `hook.<name>.parallel`), the output of each hook is collected and
-//! written to standard error in one piece; events that work on shared
-//! state still run one hook at a time.
+//! written in one piece; events that work on shared state still run one
+//! hook at a time.
 
 mod config;
 pub mod messages;
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -116,6 +121,84 @@ impl Notice<'_> {
 
 /// Receives the [`Notice`]s of a [`Hooks`] when git would print them.
 pub type Notices = Box<dyn Fn(Notice<'_>)>;
+
+/// Where the output of the hooks goes (see [`Hooks::with_output`]).
+///
+/// Without one, the hooks' standard output and standard error are
+/// dropped. With [`Output::writer`], each hook's output (both streams) is
+/// collected through a pipe and written to the writer when the hook ends,
+/// together with the messages about hooks that cannot be started or die
+/// of a signal.
+///
+/// ```
+/// use std::sync::{Arc, Mutex};
+///
+/// #[derive(Clone, Default)]
+/// struct Shared(Arc<Mutex<Vec<u8>>>);
+/// impl std::io::Write for Shared {
+///     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+///         self.0.lock().unwrap().extend_from_slice(b);
+///         Ok(b.len())
+///     }
+///     fn flush(&mut self) -> std::io::Result<()> {
+///         Ok(())
+///     }
+/// }
+///
+/// let collected = Shared::default();
+/// let output = rgit_hook::Output::writer(collected.clone());
+/// # let _ = output;
+/// ```
+pub struct Output {
+    writer: RefCell<Box<dyn Write>>,
+    /// Hooks run one at a time get this as standard output (unless kept
+    /// apart) and inherit standard error.
+    direct: Option<Box<dyn Fn() -> Stdio>>,
+    /// Called before the hooks of an event start.
+    before: Option<Box<dyn Fn()>>,
+}
+
+impl Output {
+    /// Collect the hooks' output into `writer`.
+    pub fn writer(writer: impl Write + 'static) -> Output {
+        Output {
+            writer: RefCell::new(Box::new(writer)),
+            direct: None,
+            before: None,
+        }
+    }
+
+    /// What the command line does: a hook that runs alone writes its
+    /// standard output to `direct()` (the process's standard error) and
+    /// inherits standard error; with [`RunOptions::separate_stdout`] it
+    /// inherits standard output too. The output of hooks run in parallel
+    /// and the messages about hooks go to `writer`. `before` runs before
+    /// the hooks of an event start (the command line flushes its standard
+    /// output).
+    pub fn direct(
+        writer: impl Write + 'static,
+        direct: impl Fn() -> Stdio + 'static,
+        before: impl Fn() + 'static,
+    ) -> Output {
+        Output {
+            writer: RefCell::new(Box::new(writer)),
+            direct: Some(Box::new(direct)),
+            before: Some(Box::new(before)),
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        let mut w = self.writer.borrow_mut();
+        let _ = w.write_all(bytes);
+        let _ = w.flush();
+    }
+
+    fn line(&self, text: &str) {
+        let mut w = self.writer.borrow_mut();
+        let _ = writeln!(w, "{text}");
+        let _ = w.flush();
+    }
+}
 
 fn cpus() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
@@ -261,6 +344,7 @@ pub struct Hooks {
     advisor: Advisor,
     warned: std::cell::Cell<bool>,
     notices: Option<Notices>,
+    output: Option<Output>,
 }
 
 impl Hooks {
@@ -269,8 +353,8 @@ impl Hooks {
     ///
     /// Warnings about the configuration and advice hints go to `notices`
     /// when git prints them (the first ones while reading `config`, here);
-    /// `None` drops them. The output of the hooks themselves goes to
-    /// standard error.
+    /// `None` drops them. The output of the hooks themselves is dropped
+    /// unless [`Hooks::with_output`] says where it goes.
     pub fn new(
         config: &ConfigSet,
         dir: Option<HookDir>,
@@ -287,9 +371,17 @@ impl Hooks {
             advisor,
             warned: std::cell::Cell::new(false),
             notices,
+            output: None,
         };
         hooks.config = HookConfig::read(config, &|t| hooks.warn(t));
         hooks
+    }
+
+    /// Send the output of the hooks to `output` instead of dropping it.
+    #[must_use]
+    pub fn with_output(mut self, output: Output) -> Hooks {
+        self.output = Some(output);
+        self
     }
 
     /// Pass `warning: <text>` to the notice sink.
@@ -479,7 +571,9 @@ impl Hooks {
         } else {
             jobs
         };
-        let _ = std::io::stdout().flush();
+        if let Some(before) = self.output.as_ref().and_then(|o| o.before.as_ref()) {
+            before();
+        }
         let _sigpipe = SigpipeIgnored::new();
         rgit_trace::trace2::region_enter("hook", event, Some(&format!("max:{width}")), false);
         let mut code = 0;
@@ -487,7 +581,7 @@ impl Hooks {
         for hook in &hooks {
             while running.len() >= width {
                 if let Some(r) = running.pop_front() {
-                    code |= r.finish();
+                    code |= r.finish(self.output.as_ref());
                 }
             }
             match self.start(event, hook, opts, piped) {
@@ -496,7 +590,7 @@ impl Hooks {
             }
         }
         while let Some(r) = running.pop_front() {
-            code |= r.finish();
+            code |= r.finish(self.output.as_ref());
         }
         rgit_trace::trace2::region_leave();
         Ok(Outcome {
@@ -559,8 +653,17 @@ impl Hooks {
             }
         };
         let mut reader = None;
-        if piped {
-            match std::io::pipe() {
+        let direct = self.output.as_ref().and_then(|o| o.direct.as_ref());
+        match (&self.output, direct) {
+            (None, _) => {
+                cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+            (Some(_), Some(direct)) if !piped => {
+                if !opts.separate_stdout {
+                    cmd.stdout(direct());
+                }
+            }
+            (Some(_), _) => match std::io::pipe() {
                 Ok((r, w)) => {
                     if let Ok(w2) = w.try_clone() {
                         cmd.stdout(w2);
@@ -569,11 +672,12 @@ impl Hooks {
                     reader = Some(r);
                 }
                 Err(_) => {
-                    cmd.stdout(stderr_stdio());
+                    match direct {
+                        Some(direct) => cmd.stdout(direct()),
+                        None => cmd.stdout(Stdio::null()).stderr(Stdio::null()),
+                    };
                 }
-            }
-        } else if !opts.separate_stdout {
-            cmd.stdout(stderr_stdio());
+            },
         }
         let traced = if rgit_trace::trace2::enabled() {
             let mut argv = vec![shown.clone()];
@@ -599,11 +703,9 @@ impl Hooks {
                 if let Some(t) = traced {
                     t.exit(-1, -1);
                 }
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "{}",
-                    msg::cannot_exec(&shown, &strerror(&e))
-                );
+                if let Some(o) = &self.output {
+                    o.line(&msg::cannot_exec(&shown, &strerror(&e)));
+                }
                 return Err(1);
             }
         };
@@ -641,8 +743,9 @@ struct Running {
 }
 
 impl Running {
-    /// Waits for the hook and returns its exit code.
-    fn finish(mut self) -> i32 {
+    /// Waits for the hook, passes on its collected output, and returns
+    /// its exit code.
+    fn finish(mut self, out: Option<&Output>) -> i32 {
         let status = self.child.wait();
         if let Some(t) = self.traced.take() {
             match &status {
@@ -654,8 +757,8 @@ impl Running {
             let _ = f.join();
         }
         if let Some(o) = self.output.take() {
-            if let Ok(buf) = o.join() {
-                let _ = std::io::stderr().write_all(&buf);
+            if let (Ok(buf), Some(out)) = (o.join(), out) {
+                out.write(&buf);
             }
         }
         match status {
@@ -666,11 +769,9 @@ impl Running {
                     {
                         use std::os::unix::process::ExitStatusExt;
                         if let Some(sig) = s.signal() {
-                            let _ = writeln!(
-                                std::io::stderr(),
-                                "{}",
-                                msg::died_of_signal(&self.shown, sig)
-                            );
+                            if let Some(out) = out {
+                                out.line(&msg::died_of_signal(&self.shown, sig));
+                            }
                             return 128 + sig;
                         }
                     }
@@ -686,25 +787,6 @@ impl Running {
 /// [`rgit_fs::spawn`]).
 pub fn file_command(path: &Path) -> Command {
     rgit_fs::spawn::command(path)
-}
-
-/// Standard error of this process as a child's standard output.
-fn stderr_stdio() -> Stdio {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        if let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() {
-            return Stdio::from(fd);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        if let Ok(handle) = std::io::stderr().as_handle().try_clone_to_owned() {
-            return Stdio::from(handle);
-        }
-    }
-    Stdio::inherit()
 }
 
 /// The system's description of an I/O error, without Rust's

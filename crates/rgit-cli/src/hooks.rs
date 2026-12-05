@@ -83,14 +83,7 @@ pub fn with_context(hc: &HookContext, setup: &Setup, config: &ConfigSet) -> Resu
         child_env.push(("GIT_PREFIX".into(), p.clone()));
     }
     let advisor = rgit_messages::Advisor::new(config, &env, hc.no_advice()).map_err(Die::Fatal)?;
-    Ok(Hooks::new(
-        config,
-        Some(dir),
-        run_dir,
-        child_env,
-        advisor,
-        notices(),
-    ))
+    Ok(Hooks::new(config, Some(dir), run_dir, child_env, advisor, notices()).with_output(output()))
 }
 
 /// The configured hooks outside a repository (they run in `cwd`).
@@ -102,7 +95,8 @@ pub fn outside_repo(ctx: &Context, cwd: PathBuf, config: &ConfigSet) -> Result<H
         ctx.child_env(),
         ctx.advisor(config)?,
         notices(),
-    ))
+    )
+    .with_output(output()))
 }
 
 /// The hooks' warnings and hints go to standard error.
@@ -111,6 +105,34 @@ fn notices() -> Option<rgit_hook::Notices> {
         use std::io::Write as _;
         let _ = std::io::stderr().write_all(n.stderr_text().as_bytes());
     }))
+}
+
+/// The hooks' output goes to standard error as git sends it: a hook run
+/// alone writes there directly, and our standard output is flushed first.
+fn output() -> rgit_hook::Output {
+    rgit_hook::Output::direct(std::io::stderr(), stderr_stdio, || {
+        use std::io::Write as _;
+        let _ = std::io::stdout().flush();
+    })
+}
+
+/// Standard error of this process as a child's standard output.
+fn stderr_stdio() -> std::process::Stdio {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        if let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() {
+            return std::process::Stdio::from(fd);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        if let Ok(handle) = std::io::stderr().as_handle().try_clone_to_owned() {
+            return std::process::Stdio::from(handle);
+        }
+    }
+    std::process::Stdio::inherit()
 }
 
 /// Runs `event` with `opts`; a configuration error is fatal.
