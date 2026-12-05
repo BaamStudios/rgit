@@ -111,6 +111,18 @@ pub enum Error {
         /// What git prints before the message.
         diagnostics: Vec<Diagnostic>,
     },
+    /// A repository cannot be created ([`Repository::init`](crate::Repository::init)):
+    /// the directory cannot be made, the options do not fit a repository
+    /// that is there already, the configuration for `init` is invalid.
+    #[error("{message}")]
+    Create {
+        /// The directory given to the call.
+        path: PathBuf,
+        /// git's message for the problem.
+        message: String,
+        /// What git prints before the message.
+        diagnostics: Vec<Diagnostic>,
+    },
     /// The configuration cannot be read or holds a value that is not
     /// valid for its key.
     #[error("{message}")]
@@ -203,7 +215,9 @@ impl Error {
     #[must_use]
     pub fn diagnostics(&self) -> &[Diagnostic] {
         match self {
-            Error::Open { diagnostics, .. } | Error::Revision { diagnostics, .. } => diagnostics,
+            Error::Open { diagnostics, .. }
+            | Error::Create { diagnostics, .. }
+            | Error::Revision { diagnostics, .. } => diagnostics,
             _ => &[],
         }
     }

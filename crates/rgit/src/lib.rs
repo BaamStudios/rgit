@@ -70,6 +70,7 @@
 mod cancel;
 mod convert;
 mod error;
+mod init;
 mod log;
 mod messages;
 mod refs;
@@ -79,6 +80,7 @@ mod status;
 
 pub use cancel::Cancel;
 pub use error::{Diagnostic, Error, Level, Result, Source};
+pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
 pub use refs::{Head, Reference, Target};
 pub use repository::{OpenOptions, Repository};
@@ -99,4 +101,5 @@ const _: () = {
     shared::<OpenOptions>();
     shared::<Error>();
     shared::<Cancel>();
+    shared::<InitOptions>();
 };

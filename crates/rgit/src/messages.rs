@@ -49,3 +49,8 @@ pub fn not_a(id: &ObjectId, kind: &str) -> String {
 pub fn bad_tree(id: &ObjectId) -> String {
     format!("corrupt tree {id}")
 }
+
+/// The directory given to `git init` cannot be created.
+pub fn cannot_mkdir(dir: &std::path::Path, reason: &str) -> String {
+    format!("cannot mkdir {}: {reason}", dir.display())
+}

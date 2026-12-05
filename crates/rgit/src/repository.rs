@@ -47,7 +47,7 @@ pub(crate) type Env = dyn Environment + Send + Sync;
 /// ```
 #[derive(Clone)]
 pub struct OpenOptions {
-    env: Arc<Env>,
+    pub(crate) env: Arc<Env>,
     overrides: Vec<(BString, Option<BString>)>,
     ceiling_dirs: Vec<PathBuf>,
 }
@@ -156,7 +156,7 @@ impl OpenOptions {
         self.open_at(path.as_ref(), true)
     }
 
-    fn command_line(&self) -> CommandLine {
+    pub(crate) fn command_line(&self) -> CommandLine {
         CommandLine {
             parameters: self
                 .overrides
