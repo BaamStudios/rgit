@@ -230,11 +230,15 @@ impl FilesStore {
     }
 
     /// Hands the `reftable` settings of the store's options, if any, to
-    /// the stack in the git directory `dir`.
-    pub(crate) fn rt_apply_options(&self, dir: &Path) {
-        if let (true, Some(o)) = (self.reftable, self.options().reftable) {
-            Stack::open(dir.join(REFTABLE_DIR), self.hash_kind()).set_options(o);
-        }
+    /// the stack in the git directory `dir`; that stack, for the store to
+    /// hold.
+    pub(crate) fn rt_apply_options(&self, dir: &Path) -> Option<Arc<Stack>> {
+        let (true, Some(o)) = (self.reftable, self.options().reftable) else {
+            return None;
+        };
+        let stack = Stack::open(dir.join(REFTABLE_DIR), self.hash_kind());
+        stack.set_options(o);
+        Some(stack)
     }
 
     /// The stack of this worktree's own references.

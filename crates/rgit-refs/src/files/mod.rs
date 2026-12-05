@@ -115,6 +115,10 @@ pub struct FilesStore {
     /// The repository keeps its references in a reftable stack
     /// ([`crate::reftable::backend`]); the methods forward to it.
     pub(crate) reftable: bool,
+    /// The reftable stacks this store gave its settings to, held so that
+    /// they keep them while the store lives (the registry of stacks drops
+    /// stacks nobody holds).
+    rt_pins: Vec<Arc<crate::reftable::stack::Stack>>,
 }
 
 /// The parsed `packed-refs` with the stamp of the file it came from.
@@ -176,15 +180,18 @@ impl FilesStore {
         options: FilesOptions,
     ) -> Self {
         let git_dir = crate::location::resolve(&git_dir.into());
-        let store = Self {
+        let mut store = Self {
             reftable: crate::reftable::backend::uses_reftable(&git_dir),
             git_dir,
             worktree_dir: None,
             kind,
             options,
             packed_cache: Arc::default(),
+            rt_pins: Vec::new(),
         };
-        store.rt_apply_options(&store.git_dir);
+        if let Some(stack) = store.rt_apply_options(&store.git_dir) {
+            store.rt_pins.push(stack);
+        }
         store
     }
 
@@ -200,7 +207,9 @@ impl FilesStore {
             );
         self.worktree_dir = (!same).then_some(dir);
         if let Some(dir) = &self.worktree_dir {
-            self.rt_apply_options(dir);
+            if let Some(stack) = self.rt_apply_options(dir) {
+                self.rt_pins.push(stack);
+            }
         }
         self
     }

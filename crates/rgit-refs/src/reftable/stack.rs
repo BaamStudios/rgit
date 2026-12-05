@@ -4,11 +4,11 @@
 //! table and replace the list; compaction merges neighbouring tables into
 //! one while holding a `<table>.lock` for each of them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use rgit_fs::{FsyncMethod, LockError, LockFile, LockOptions, SharedRepository, TempFile, Timeout};
 use rgit_hash::HashKind;
@@ -174,6 +174,12 @@ pub struct Stack {
     options: RwLock<ReftableOptions>,
 }
 
+/// How many stacks stay open after nothing uses them any more: the most
+/// recently opened ones keep their parsed tables and settings, so that a
+/// command opening the same repository again and again does not parse
+/// its tables again.
+const KEEP_RECENT: usize = 8;
+
 /// The stacks opened by this process, by directory and object format.
 ///
 /// The registry is a cache of parsed tables shared by every reference
@@ -182,12 +188,61 @@ pub struct Stack {
 /// with the cached one (under the stack's mutex) and every write holds
 /// `tables.list.lock`, so a handle never sees stale data because another
 /// one shares its stack. Stacks of different directories share nothing,
-/// settings included. Entries are kept for the life of the process.
-type Registry = Mutex<HashMap<(PathBuf, HashKind), Arc<Stack>>>;
+/// settings included.
+///
+/// It is bounded: a stack lives while a store or caller holds it, and the
+/// [`KEEP_RECENT`] most recently opened ones are held here as well; the
+/// entries of the others are dropped. A process that works with many
+/// repositories (a server) therefore keeps the tables of only those in
+/// use.
+#[derive(Default)]
+struct Registry {
+    open: HashMap<(PathBuf, HashKind), Weak<Stack>>,
+    /// Most recent first.
+    recent: VecDeque<Arc<Stack>>,
+    /// Size of `open` at which entries of dropped stacks are removed.
+    prune_at: usize,
+}
 
-fn registry() -> &'static Registry {
-    static STACKS: OnceLock<Registry> = OnceLock::new();
+impl Registry {
+    /// Keep `stack` among the recent ones.
+    fn touch(&mut self, stack: &Arc<Stack>) {
+        if self.recent.front().is_some_and(|f| Arc::ptr_eq(f, stack)) {
+            return;
+        }
+        match self.recent.iter().position(|r| Arc::ptr_eq(r, stack)) {
+            Some(i) => {
+                if let Some(r) = self.recent.remove(i) {
+                    self.recent.push_front(r);
+                }
+            }
+            None => {
+                self.recent.push_front(Arc::clone(stack));
+                self.recent.truncate(KEEP_RECENT);
+            }
+        }
+    }
+
+    /// Drop the entries of stacks nobody holds, once `open` has grown to
+    /// twice its size after the last pruning (amortized constant time).
+    fn prune(&mut self) {
+        if self.open.len() < self.prune_at.max(4 * KEEP_RECENT) {
+            return;
+        }
+        self.open.retain(|_, w| w.strong_count() > 0);
+        self.prune_at = 2 * self.open.len();
+    }
+}
+
+fn registry() -> &'static Mutex<Registry> {
+    static STACKS: OnceLock<Mutex<Registry>> = OnceLock::new();
     STACKS.get_or_init(Mutex::default)
+}
+
+/// The number of stacks the registry knows (open or recently dropped).
+#[cfg(test)]
+fn registry_len() -> usize {
+    registry().lock().map_or(0, |r| r.open.len())
 }
 
 /// A random table name suffix.
@@ -207,25 +262,30 @@ fn table_name(min: u64, max: u64) -> String {
 
 impl Stack {
     /// The stack in `dir` (a `reftable/` directory). Stacks are shared by
-    /// everything in the process that opens the same directory (see the
-    /// registry notes on [`Stack`]); a stack opened for the first time
-    /// has the default [`ReftableOptions`] (or those of
-    /// [`set_initial_options`]).
+    /// everything in the process that opens the same directory while it
+    /// is open (see the registry notes on [`Stack`]); a stack opened for
+    /// the first time, or again after it was dropped, has the default
+    /// [`ReftableOptions`] (or those of [`set_initial_options`]).
     pub fn open(dir: impl Into<PathBuf>, kind: HashKind) -> Arc<Stack> {
-        let dir = dir.into();
-        let key = (dir.clone(), kind);
+        let key = (dir.into(), kind);
         let mut reg = match registry().lock() {
             Ok(r) => r,
             Err(e) => e.into_inner(),
         };
-        Arc::clone(reg.entry(key).or_insert_with(|| {
-            Arc::new(Stack {
-                dir,
-                kind,
-                cache: Mutex::default(),
-                options: RwLock::new(initial_options()),
-            })
-        }))
+        if let Some(stack) = reg.open.get(&key).and_then(Weak::upgrade) {
+            reg.touch(&stack);
+            return stack;
+        }
+        let stack = Arc::new(Stack {
+            dir: key.0.clone(),
+            kind,
+            cache: Mutex::default(),
+            options: RwLock::new(initial_options()),
+        });
+        reg.prune();
+        reg.open.insert(key, Arc::downgrade(&stack));
+        reg.touch(&stack);
+        stack
     }
 
     /// The directory.
@@ -248,8 +308,9 @@ impl Stack {
     }
 
     /// Replaces the settings of this stack. They apply to every store of
-    /// the process that uses the directory, until set again; stacks of
-    /// other directories (other repositories) are not affected.
+    /// the process that uses the directory while the stack is open (see
+    /// [`Stack::open`]), until set again; stacks of other directories
+    /// (other repositories) are not affected.
     ///
     /// ```
     /// use rgit_hash::HashKind;
@@ -708,7 +769,37 @@ pub fn suggest_compaction(sizes: &[u64], factor: u64) -> Option<(usize, usize)> 
 
 #[cfg(test)]
 mod tests {
-    use super::suggest_compaction;
+    use super::{ReftableOptions, Stack, registry_len, suggest_compaction};
+    use rgit_hash::HashKind;
+    use std::sync::Arc;
+
+    #[test]
+    fn the_registry_keeps_held_and_recent_stacks_only() {
+        // Other tests of this process open stacks too: only bounds hold.
+        let base = std::env::temp_dir().join(format!("rgit-stack-registry-{}", std::process::id()));
+        let held = Stack::open(base.join("held"), HashKind::Sha1);
+        let options = ReftableOptions {
+            auto_compact: false,
+            ..ReftableOptions::default()
+        };
+        held.set_options(options);
+        for i in 0..500 {
+            drop(Stack::open(base.join(format!("s{i}")), HashKind::Sha1));
+        }
+        assert!(registry_len() < 200, "{}", registry_len());
+        // A stack somebody holds is shared and keeps its settings.
+        let again = Stack::open(base.join("held"), HashKind::Sha1);
+        assert!(Arc::ptr_eq(&held, &again));
+        assert_eq!(again.options(), options);
+        // A recently opened one is still the same stack.
+        let last = base.join("s499");
+        let a = Stack::open(&last, HashKind::Sha1);
+        let b = Stack::open(&last, HashKind::Sha1);
+        assert!(Arc::ptr_eq(&a, &b));
+        // One dropped long ago starts afresh.
+        let old = Stack::open(base.join("s0"), HashKind::Sha1);
+        assert_eq!(old.options(), ReftableOptions::default());
+    }
 
     #[test]
     fn geometric_sequences_are_left_alone() {
