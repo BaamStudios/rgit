@@ -229,6 +229,29 @@ pub enum Error {
     /// [`Cancel`](crate::Cancel) token.
     #[error("{}", messages::CANCELLED)]
     Cancelled,
+    /// Content could not be converted between the work tree and the
+    /// repository (gitattributes(5)): a `required` filter driver failed,
+    /// `working-tree-encoding` names an encoding the content is not in, or
+    /// `core.safecrlf=true` refuses a line ending conversion that would
+    /// not survive a round trip. Exit code 128.
+    #[error("{message}")]
+    Conversion {
+        /// The file, relative to the top of the work tree.
+        path: BString,
+        /// git's message for the problem.
+        message: String,
+        /// What git prints before the message (a `hint:`, the messages of
+        /// a failing filter).
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// A name that is not a valid attribute name (gitattributes(5): ASCII
+    /// letters, digits, `-`, `_` and `.`, not starting with `-`; the
+    /// `builtin_` prefix is reserved). Exit code 128.
+    #[error("{}", messages::invalid_attribute(.name))]
+    InvalidAttribute {
+        /// The name.
+        name: BString,
+    },
 }
 
 impl Error {
@@ -249,7 +272,8 @@ impl Error {
         match self {
             Error::Open { diagnostics, .. }
             | Error::Create { diagnostics, .. }
-            | Error::Revision { diagnostics, .. } => diagnostics,
+            | Error::Revision { diagnostics, .. }
+            | Error::Conversion { diagnostics, .. } => diagnostics,
             _ => &[],
         }
     }

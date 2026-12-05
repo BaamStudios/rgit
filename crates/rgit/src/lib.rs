@@ -150,6 +150,7 @@ mod refs;
 mod repository;
 mod revision;
 mod status;
+mod worktree_content;
 
 pub use cancel::Cancel;
 pub use config::{Config, ConfigEditor, ConfigEntry, ConfigScope};
@@ -162,6 +163,9 @@ pub use object::{
 pub use refs::{Head, Reference, Target};
 pub use repository::{OpenOptions, Repository};
 pub use status::{Change, Conflict, State, Status, StatusEntry, StatusOptions, UntrackedFiles};
+pub use worktree_content::{
+    AttrState, AttrValue, AttributeChecker, AttributeSource, ContentConverter,
+};
 
 /// Byte strings: the type of reference names and repository paths.
 pub use bstr::{BStr, BString};

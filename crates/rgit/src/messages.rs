@@ -27,6 +27,11 @@ pub fn unable_to_read(id: &ObjectId) -> String {
     format!("unable to read {id}")
 }
 
+/// A name that is not a valid attribute name (`git check-attr`).
+pub fn invalid_attribute(name: &[u8]) -> String {
+    format!("{}: not a valid attribute name", BStr::new(name))
+}
+
 /// The library's own text (git has no such situation).
 pub fn unsupported(feature: &str, detail: &str) -> String {
     format!("not supported by the rgit library yet: {feature} ({detail})")

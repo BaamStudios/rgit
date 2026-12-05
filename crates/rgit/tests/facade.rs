@@ -693,9 +693,8 @@ fn status_reports_a_submodule_with_another_commit() {
 }
 
 #[test]
-fn status_refuses_what_it_cannot_compare() {
-    // A file that has to go through a clean filter to be compared: the
-    // library says so instead of guessing.
+fn status_runs_clean_filters() {
+    // A file that has to go through a clean filter to be compared.
     let fx = Fixture::new()
         .git(["init", "-q"])
         .git(["config", "filter.upper.clean", "tr a-z A-Z"])
@@ -710,12 +709,16 @@ fn status_refuses_what_it_cannot_compare() {
     }
     // Same size, so the content decides, and the content has to go through
     // the filter first.
-    let fx = fx.write("word.up", "jello\n");
-    let err = open(&fx).status(StatusOptions::new()).unwrap_err();
-    match &err {
-        Error::Unsupported { detail, .. } => assert_eq!(detail, "word.up"),
-        other => panic!("expected Unsupported, got {other:?}"),
-    }
+    let fx = fx.tick().write("word.up", "jello\n");
+    assert_status_like_git(&fx);
+    assert_eq!(
+        status_lines(&open(&fx), StatusOptions::new()),
+        [" M word.up"]
+    );
+    // Content that cleans to the blob is unchanged, whatever the file says.
+    let fx = fx.tick().write("word.up", "HELLO\n");
+    assert_status_like_git(&fx);
+    assert!(status_lines(&open(&fx), StatusOptions::new()).is_empty());
 
     // Another size is a modification for git without looking at the
     // content, and for the library as well.

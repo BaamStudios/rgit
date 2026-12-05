@@ -407,14 +407,15 @@ impl Repository {
     /// Limits of this version, each an item of ADR 0005: renames are
     /// reported as a deletion and an addition (`git status
     /// --no-renames`); a submodule is reported when its checked-out
-    /// commit differs from the index, not for changes inside it; filter
-    /// drivers are not run (see the errors).
+    /// commit differs from the index, not for changes inside it. Files
+    /// whose cached file times do not prove them unchanged are read and
+    /// go through their filter driver (`filter.<name>.clean` or
+    /// `.process`) and the other conversions before they are compared.
     ///
     /// # Errors
     /// [`Error::BareRepository`] without a work tree;
-    /// [`Error::Unsupported`] if a file has to be read to be compared
-    /// (its cached file times do not prove it unchanged) and its content
-    /// goes through a `filter.<name>.clean` or `.process` driver;
+    /// [`Error::Conversion`] if a `required` filter driver fails on a
+    /// file that has to be read to be compared;
     /// [`Error::Corrupt`] for a damaged index or tree;
     /// [`Error::Io`] if a tracked file cannot be examined.
     pub fn status(&self, options: StatusOptions) -> Result<Status> {
@@ -521,12 +522,7 @@ impl Repository {
                 *worktree = change;
             }
         }
-        if let Some(path) = filter.unsupported() {
-            return Err(Error::Unsupported {
-                feature: "filter drivers (filter.<name>.clean, filter.<name>.process)",
-                detail: path.to_string(),
-            });
-        }
+        filter.finish(self)?;
 
         let mut entries: Vec<StatusEntry> = tracked
             .into_iter()
