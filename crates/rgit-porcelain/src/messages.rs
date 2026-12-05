@@ -69,6 +69,52 @@ pub mod worktree {
     pub fn already_used_by(branch: &str, path: &str) -> String {
         format!("'{branch}' is already used by worktree at '{path}'")
     }
+
+    /// A branch or commit that does not exist.
+    pub fn invalid_reference(name: &str) -> String {
+        format!("invalid reference: {name}")
+    }
+
+    pub const LOCKED_BY_ADD: &str = "added with --lock";
+    pub const INITIALIZING: &str = "initializing";
+    pub fn already_exists(path: &str) -> String {
+        format!("'{path}' already exists")
+    }
+    pub fn missing_locked(path: &str, cmd: &str) -> String {
+        format!(
+            "'{path}' is a missing but locked worktree;\nuse '{cmd} -f -f' to override, or 'unlock' and 'prune' or 'remove' to clear"
+        )
+    }
+    pub fn missing_registered(path: &str, cmd: &str) -> String {
+        format!(
+            "'{path}' is a missing but already registered worktree;\nuse '{cmd} -f' to override, or 'prune' or 'remove' to clear"
+        )
+    }
+    pub fn not_a_working_tree(arg: &str) -> String {
+        format!("'{arg}' is not a working tree")
+    }
+    pub fn is_main(arg: &str) -> String {
+        format!("'{arg}' is a main working tree")
+    }
+    pub const CONTAINS_SUBMODULES: &str =
+        "working trees containing submodules cannot be moved or removed";
+    pub fn cannot_locked(cmd: &str, reason: &str) -> String {
+        if reason.is_empty() {
+            format!(
+                "cannot {cmd} a locked working tree;\nuse '{cmd} -f -f' to override or unlock first"
+            )
+        } else {
+            format!(
+                "cannot {cmd} a locked working tree, lock reason: {reason}\nuse '{cmd} -f -f' to override or unlock first"
+            )
+        }
+    }
+    pub fn dirty(arg: &str) -> String {
+        format!("'{arg}' contains modified or untracked files, use --force to delete it")
+    }
+    pub fn failed_to_delete(path: &str, err: &str) -> String {
+        format!("failed to delete '{path}': {err}")
+    }
 }
 
 /// Messages of the branch operations ([`crate::branch`]).
@@ -157,4 +203,14 @@ pub mod refs {
     /// `reftable.restartInterval` above 65535 (git's wording names the block
     /// size here as well).
     pub const REFTABLE_RESTART_INTERVAL_TOO_LARGE: &str = "reftable block size cannot exceed 65535";
+}
+
+/// Messages of tags (`git tag`, the library's tag operations).
+pub mod tag {
+    pub fn already_exists(name: &str) -> String {
+        format!("tag '{name}' already exists")
+    }
+    pub fn not_found(name: &str) -> String {
+        format!("tag '{name}' not found.")
+    }
 }

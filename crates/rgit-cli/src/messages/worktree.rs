@@ -52,7 +52,11 @@ pub const ARGH_BRANCH: &str = "branch";
 pub const NEED_SUBCOMMAND: &str = "need a subcommand";
 
 // Prune reasons (`prune -v`, `list -v`).
-pub use rgit_porcelain::messages::worktree::already_used_by;
+pub use rgit_porcelain::messages::worktree::{
+    CONTAINS_SUBMODULES, INITIALIZING, LOCKED_BY_ADD, already_exists, already_used_by,
+    cannot_locked, dirty, failed_to_delete, invalid_reference, is_main, missing_locked,
+    missing_registered, not_a_working_tree,
+};
 pub const PRUNE_DUPLICATE: &str = "duplicate entry";
 
 pub fn removing(id: &str, reason: &str) -> String {
@@ -87,29 +91,6 @@ pub fn orphan_hint(example: &str) -> String {
     )
 }
 
-pub const LOCKED_BY_ADD: &str = "added with --lock";
-pub const INITIALIZING: &str = "initializing";
-
-pub fn already_exists(path: &str) -> String {
-    format!("'{path}' already exists")
-}
-
-pub fn invalid_reference(name: &str) -> String {
-    format!("invalid reference: {name}")
-}
-
-pub fn missing_locked(path: &str, cmd: &str) -> String {
-    format!(
-        "'{path}' is a missing but locked worktree;\nuse '{cmd} -f -f' to override, or 'unlock' and 'prune' or 'remove' to clear"
-    )
-}
-
-pub fn missing_registered(path: &str, cmd: &str) -> String {
-    format!(
-        "'{path}' is a missing but already registered worktree;\nuse '{cmd} -f' to override, or 'prune' or 'remove' to clear"
-    )
-}
-
 pub fn could_not_create_dir(path: &str, err: &str) -> String {
     format!("could not create directory of '{path}': {err}")
 }
@@ -125,9 +106,6 @@ pub const Z_NEEDS_PORCELAIN: &str = "the option '-z' requires '--porcelain'";
 pub const VERBOSE_PORCELAIN: &str = "options '--verbose' and '--porcelain' cannot be used together";
 
 // lock / unlock / move / remove
-pub fn not_a_working_tree(arg: &str) -> String {
-    format!("'{arg}' is not a working tree")
-}
 
 pub const MAIN_LOCK: &str = "The main working tree cannot be locked or unlocked";
 
@@ -143,39 +121,12 @@ pub fn not_locked(arg: &str) -> String {
     format!("'{arg}' is not locked")
 }
 
-pub fn is_main(arg: &str) -> String {
-    format!("'{arg}' is a main working tree")
-}
-
-pub const CONTAINS_SUBMODULES: &str =
-    "working trees containing submodules cannot be moved or removed";
-
-pub fn cannot_locked(cmd: &str, reason: &str) -> String {
-    if reason.is_empty() {
-        format!(
-            "cannot {cmd} a locked working tree;\nuse '{cmd} -f -f' to override or unlock first"
-        )
-    } else {
-        format!(
-            "cannot {cmd} a locked working tree, lock reason: {reason}\nuse '{cmd} -f -f' to override or unlock first"
-        )
-    }
-}
-
 pub fn target_exists(path: &str) -> String {
     format!("target '{path}' already exists")
 }
 
 pub fn failed_to_move(from: &str, to: &str, err: &str) -> String {
     format!("failed to move '{from}' to '{to}': {err}")
-}
-
-pub fn dirty(arg: &str) -> String {
-    format!("'{arg}' contains modified or untracked files, use --force to delete it")
-}
-
-pub fn failed_to_delete(path: &str, err: &str) -> String {
-    format!("failed to delete '{path}': {err}")
 }
 
 pub fn status_failed(path: &str) -> String {

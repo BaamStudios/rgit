@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use rgit_fs::path::JoinGit as _;
 use rgit_hash::{HashKind, ObjectId};
 use rgit_refs::files::FilesStore;
 use rgit_refs::{RefStore, Target};
@@ -336,4 +337,88 @@ pub fn rebasing(setup: &Setup, refname: &str) -> Option<PathBuf> {
         });
         rebasing.then_some(w.path)
     })
+}
+
+/// The final component of `path` (git names the branch and the admin
+/// directory after it).
+pub fn basename(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// A name for `worktrees/<id>` of the work tree `path`: the base name,
+/// with a number appended while it is taken.
+pub fn new_id(common: &Path, path: &Path) -> String {
+    let mut base = sanitize_id(&basename(path));
+    if base.is_empty() {
+        base = "worktree".into();
+    }
+    let dir = common.join_git("worktrees");
+    if !dir.join_git(&base).exists() {
+        return base;
+    }
+    let mut n = 1;
+    loop {
+        let id = format!("{base}{n}");
+        if !dir.join_git(&id).exists() {
+            return id;
+        }
+        n += 1;
+    }
+}
+
+/// The base name made a valid ref name component, the way git names the
+/// admin directory: characters a ref cannot hold and a leading dot
+/// become `-`, runs of dots collapse, `@{` loses its brace and trailing
+/// `.lock` goes.
+fn sanitize_id(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        let prev = out.chars().last();
+        let bad = c.is_ascii_control() || " ~^:?*[\\".contains(c);
+        if bad || (c == '.' && prev.is_none()) || (c == '{' && prev == Some('@')) {
+            out.push('-');
+        } else if c == '.' && prev == Some('.') {
+            continue;
+        } else {
+            out.push(c);
+        }
+    }
+    while let Some(stripped) = out.strip_suffix(".lock") {
+        out = stripped.to_string();
+    }
+    out
+}
+
+/// Writes the two links between the admin directory `admin` and the work
+/// tree `wt`: `<admin>/gitdir` and `<wt>/.git`, relative to each other
+/// with `relative`.
+///
+/// # Errors
+/// The file that could not be written, with the reason.
+pub fn write_links(
+    admin: &Path,
+    wt: &Path,
+    relative: bool,
+) -> Result<(), (PathBuf, std::io::Error)> {
+    let admin = real(admin);
+    let wt = real(wt);
+    let dot_git = wt.join_git(".git");
+    let (to_admin, to_wt) = if relative {
+        (
+            rgit_fs::path::relative(&admin, &wt),
+            rgit_fs::path::relative(&dot_git, &admin),
+        )
+    } else {
+        (admin.clone(), dot_git.clone())
+    };
+    let write = |path: PathBuf, data: String| std::fs::write(&path, data).map_err(|e| (path, e));
+    write(dot_git, format!("gitdir: {}\n", to_admin.display()))?;
+    write(admin.join_git("gitdir"), format!("{}\n", to_wt.display()))
+}
+
+/// Removes `$GIT_COMMON_DIR/worktrees` when it is empty.
+pub fn prune_worktrees_dir(common: &Path) {
+    let _ = std::fs::remove_dir(common.join_git("worktrees"));
 }

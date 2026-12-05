@@ -77,10 +77,6 @@ fn display(p: &Path) -> String {
     p.display().to_string()
 }
 
-/// `target` relative to the directory `base` (both absolute, normalised).
-fn relative_path(target: &Path, base: &Path) -> PathBuf {
-    rgit_fs::path::relative(target, base)
-}
 
 /// Whether links are written with relative paths: `--[no-]relative-paths`,
 /// else `worktree.useRelativePaths`.
@@ -100,16 +96,9 @@ fn use_relative(repo: &Repo, opt: i32) -> bool {
 /// Write the two links between the admin directory `admin` and the work
 /// tree `wt`: `<admin>/gitdir` and `<wt>/.git`.
 fn write_links(admin: &Path, wt: &Path, relative: bool) -> Result<(), Die> {
-    let admin = worktrees::real(admin);
-    let wt = worktrees::real(wt);
-    let dot_git = wt.join_git(".git");
-    let (to_admin, to_wt) = if relative {
-        (relative_path(&admin, &wt), relative_path(&dot_git, &admin))
-    } else {
-        (admin.clone(), dot_git.clone())
-    };
-    write_file(&dot_git, format!("gitdir: {}\n", to_admin.display()).as_bytes())?;
-    write_file(&admin.join_git("gitdir"), format!("{}\n", to_wt.display()).as_bytes())
+    worktrees::write_links(admin, wt, relative).map_err(|(path, e)| {
+        fatal(format!("could not write '{}': {}", path.display(), strerror(&e)))
+    })
 }
 
 fn write_file(path: &Path, data: &[u8]) -> Result<(), Die> {
@@ -287,57 +276,7 @@ fn branch_exists(repo: &Repo, name: &str) -> bool {
     repo.refs.resolve(&format!("refs/heads/{name}")).is_some()
 }
 
-/// The final component of `path` (git names the branch and the admin
-/// directory after it).
-fn basename(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-/// A name for `worktrees/<id>`: the base name, with a number appended
-/// while it is taken.
-fn new_id(common: &Path, path: &Path) -> String {
-    let mut base = sanitize_id(&basename(path));
-    if base.is_empty() {
-        base = "worktree".into();
-    }
-    let dir = common.join_git("worktrees");
-    if !dir.join_git(&base).exists() {
-        return base;
-    }
-    let mut n = 1;
-    loop {
-        let id = format!("{base}{n}");
-        if !dir.join_git(&id).exists() {
-            return id;
-        }
-        n += 1;
-    }
-}
-
-/// The base name made a valid ref name component, the way git names the
-/// admin directory: characters a ref cannot hold and a leading dot
-/// become `-`, runs of dots collapse, `@{` loses its brace and trailing
-/// `.lock` goes.
-fn sanitize_id(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars() {
-        let prev = out.chars().last();
-        let bad = c.is_ascii_control() || " ~^:?*[\\".contains(c);
-        if bad || (c == '.' && prev.is_none()) || (c == '{' && prev == Some('@')) {
-            out.push('-');
-        } else if c == '.' && prev == Some('.') {
-            continue;
-        } else {
-            out.push(c);
-        }
-    }
-    while let Some(stripped) = out.strip_suffix(".lock") {
-        out = stripped.to_string();
-    }
-    out
-}
+use worktrees::{basename, new_id};
 
 /// Refuses a path that exists (unless it is an empty directory) or that
 /// belongs to a registered worktree which is missing (unless forced).
@@ -845,9 +784,7 @@ fn run_post_checkout(
 }
 
 /// Removes `worktrees/` when it is empty.
-fn prune_worktrees_dir(common: &Path) {
-    let _ = std::fs::remove_dir(common.join_git("worktrees"));
-}
+use worktrees::prune_worktrees_dir;
 
 // --------------------------------------------------------------- list
 

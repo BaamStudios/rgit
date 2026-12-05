@@ -3,6 +3,8 @@
 //! reference git (CLEANROOM.md: user-visible strings are reproduced
 //! verbatim and collected here).
 
+pub use rgit_porcelain::messages::tag::{already_exists, not_found};
+
 pub const USAGE: &[&str] = &[
     "git tag [-a | -s | -u <key-id>] [-f] [-m <msg> | -F <file>] [-e]
                [(--trailer <token>[(=|:)<value>])...]
@@ -75,16 +77,8 @@ pub fn failed_to_resolve(name: &str) -> String {
     format!("Failed to resolve '{name}' as a valid ref.")
 }
 
-pub fn already_exists(name: &str) -> String {
-    format!("tag '{name}' already exists")
-}
-
 pub fn invalid_name(name: &str) -> String {
     format!("'{name}' is not a valid tag name.")
-}
-
-pub fn not_found(name: &str) -> String {
-    format!("tag '{name}' not found.")
 }
 
 pub fn deleted(name: &str, abbrev: &str) -> String {
