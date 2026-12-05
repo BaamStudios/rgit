@@ -30,6 +30,12 @@ pub const REGEX_BAD_INTERVAL: &str =
 /// `REG_ECTYPE`.
 pub const REGEX_BAD_CLASS: &str =
     regerror("Invalid character class name", "invalid character class");
+/// `REG_EBRACK`, an unterminated bracket expression. glibc's reason
+/// for `x[` (the case the scripts compare) is the generic one; the
+/// C library of macOS (TRE) gives `REG_EBRACK` for every unterminated
+/// bracket expression.
+pub const REGEX_UNMATCHED_BRACKET: &str =
+    regerror("Invalid regular expression", "brackets ([ ]) not balanced");
 /// `REG_ESUBREG`.
 pub const REGEX_BAD_BACKREF: &str =
     regerror("Invalid back reference", "invalid backreference number");

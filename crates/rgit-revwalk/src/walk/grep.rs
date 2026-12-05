@@ -300,6 +300,19 @@ fn posix(pattern: &str, extended: bool, base: Option<usize>) -> Result<Translate
                 let d = chars[i + 1];
                 i += 2;
                 match d {
+                    // macOS (TRE): `\{` must be followed by a number,
+                    // else the bound is invalid (`REG_BADBR`), or
+                    // unbalanced at the end of the pattern (`REG_EBRACE`).
+                    '{' if !extended
+                        && cfg!(target_os = "macos")
+                        && !chars.get(i).is_some_and(char::is_ascii_digit) =>
+                    {
+                        return Err(if i < chars.len() {
+                            msg::REGEX_BAD_INTERVAL
+                        } else {
+                            msg::REGEX_UNMATCHED_BRACE
+                        });
+                    }
                     '(' | ')' | '{' | '}' | '|' | '+' | '?' if !extended => {
                         out.push(d);
                         at_start = d == '(' || d == '|';
@@ -357,11 +370,17 @@ fn posix(pattern: &str, extended: bool, base: Option<usize>) -> Result<Translate
                 out.push(c);
                 groups.see(c);
             }
-            // `.` matches neither a newline nor a NUL byte (`git grep .fi`
-            // does not match `\0file`).
+            // `.` matches neither a newline nor a NUL byte with glibc
+            // (`git grep .fi` does not match `\0file`). The C library of
+            // macOS (TRE) lets `.` match every character but the newline,
+            // NUL included (git hands it the line's length).
+            '.' if cfg!(target_os = "macos") => out.push_str(r"[^\n]"),
             '.' => out.push_str(r"[^\n\x00]"),
-            // `{,n}` is `{0,n}` (GNU extension).
+            // `{,n}` is `{0,n}` (GNU extension). On macOS (TRE, BSD
+            // compatible) a `{` not followed by a digit is a literal brace
+            // in ERE, so `z{,2}` matches the text `z{,2}`.
             '{' if extended
+                && !cfg!(target_os = "macos")
                 && chars.get(i + 1) == Some(&',')
                 && chars.get(i + 2).is_some_and(char::is_ascii_digit) =>
             {
@@ -462,7 +481,7 @@ fn bracket(chars: &[char], i: usize, out: &mut String) -> Result<usize, &'static
         }
         j += 1;
     }
-    Err(msg::REGEX_INVALID)
+    Err(msg::REGEX_UNMATCHED_BRACKET)
 }
 
 fn push_set_char(set: &mut String, c: char) {
@@ -494,7 +513,7 @@ mod tests {
         assert_eq!(t("[]a-z[:digit:]]", false), r"[\]a-z[:digit:]]");
         assert_eq!(t("(a|b)+x{2}y{", true), r"(a|b)+x{2}y\{");
         assert_eq!(t("z{,2}", true), "z{0,2}");
-        assert_eq!(translate("[a", false), Err(msg::REGEX_INVALID));
+        assert_eq!(translate("[a", false), Err(msg::REGEX_UNMATCHED_BRACKET));
     }
 
     #[test]
@@ -561,7 +580,10 @@ mod tests {
             ..Default::default()
         })
         .unwrap_err();
-        assert_eq!(header, "header, '[': Invalid regular expression");
+        assert_eq!(
+            header,
+            format!("header, '[': {}", msg::REGEX_UNMATCHED_BRACKET)
+        );
     }
 
     #[test]
