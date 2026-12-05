@@ -96,6 +96,7 @@ pub mod setup;
 pub mod status;
 pub mod store;
 pub mod submodule;
+pub mod switch;
 pub mod worktree_content;
 pub mod worktrees;
 

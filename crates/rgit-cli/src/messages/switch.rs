@@ -3,9 +3,7 @@
 //! git-checkout.adoc), reproduced verbatim as the `git` binary prints them.
 
 pub use rgit_porcelain::messages::branch::{created_from, reset_to};
-pub use rgit_porcelain::messages::switch::{
-    SWITCHING_WHILE_BISECTING, cannot_switch_in_progress, reflog_moving,
-};
+pub use rgit_porcelain::messages::switch::reflog_moving;
 
 pub const USAGE: &[&str] = &["git switch [<options>] [<branch>]"];
 pub const CHECKOUT_USAGE: &[&str] = &[

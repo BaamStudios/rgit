@@ -166,31 +166,11 @@ fn check_other_worktrees(repo: &Repo, branch: &str) -> Result<(), Die> {
 /// `switch` refuses to leave a merge, rebase, am session, cherry-pick or
 /// revert in progress (git-switch.adoc); bisecting only gets a warning.
 pub fn check_in_progress(repo: &Repo) -> Result<(), Die> {
-    let dir = &repo.setup.git_dir;
     let store = refs_support::ref_store(&repo.setup, &repo.config);
-    let pseudo = |name: &str| store.resolve_oid(name).ok().flatten().is_some();
-    let refuse =
-        |what: &str, command: &str| Err(Die::Fatal(msg::cannot_switch_in_progress(what, command)));
-    if dir.join("MERGE_HEAD").is_file() {
-        return refuse("while merging", "merge");
-    }
-    if dir.join("rebase-apply").is_dir() {
-        if dir.join("rebase-apply/applying").exists() {
-            return refuse("in the middle of an am session", "am");
-        }
-        return refuse("while rebasing", "rebase");
-    }
-    if dir.join("rebase-merge").is_dir() {
-        return refuse("while rebasing", "rebase");
-    }
-    if pseudo("CHERRY_PICK_HEAD") {
-        return refuse("while cherry-picking", "cherry-pick");
-    }
-    if pseudo("REVERT_HEAD") {
-        return refuse("while reverting", "revert");
-    }
-    if dir.join("BISECT_LOG").is_file() {
-        eprintln!("warning: {}", msg::SWITCHING_WHILE_BISECTING);
+    let warning = rgit_porcelain::switch::check_in_progress(&repo.setup.git_dir, &store)
+        .map_err(crate::repo_objects::die)?;
+    if let Some(w) = warning {
+        eprintln!("{w}");
     }
     Ok(())
 }
@@ -244,24 +224,7 @@ pub fn subject_in(objects: &Objects, id: &ObjectId, output: &[u8]) -> Vec<u8> {
 /// the merge does not take them for local changes (porcelain refreshes
 /// before merging).
 pub fn refresh_stat(index: &mut Index, checker: &Checker) {
-    for pos in 0..index.len() {
-        let e = &index.entries()[pos];
-        if e.stage() != Stage::MERGED
-            || e.flags.skip_worktree
-            || e.flags.assume_valid
-            || e.flags.intent_to_add
-            || e.mode.is_gitlink()
-        {
-            continue;
-        }
-        if let Ok(Status::StatOnly) = checker.check(e) {
-            if let Ok(Some(meta)) = checker.lstat(e.path()) {
-                if let Some(entry) = index.entry_mut(pos) {
-                    checker.refresh(entry, &meta);
-                }
-            }
-        }
-    }
+    rgit_porcelain::switch::refresh_stat(index, checker);
 }
 
 /// Writes `index` into the held `index.lock` and commits it.
