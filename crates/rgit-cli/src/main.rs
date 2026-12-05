@@ -191,12 +191,58 @@ fn reset_sigpipe() {
 #[cfg(not(unix))]
 fn reset_sigpipe() {}
 
-/// Signals that end the process and that the lock/temp file cleanup
-/// (`rgit_fs`) handles. SIGPIPE is not among them: it goes to the thread
-/// that wrote to the closed pipe anyway.
+/// Makes a panic of `print!` on a broken pipe end the process by SIGPIPE,
+/// silently, like the signal would have done.
+///
+/// A write to a pipe without reader raises SIGPIPE, which kills rgit
+/// before the write returns. Where the system sends that signal to the
+/// process instead of the writing thread (macOS), another thread may take
+/// it, and the writer sees EPIPE first: `print!` then panicked with
+/// "failed printing to stdout: Broken pipe" before the process died
+/// (#966). The hook raises SIGPIPE on the panicking thread instead.
 #[cfg(unix)]
-const TERMINATING_SIGNALS: [libc::c_int; 4] =
-    [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+fn die_by_sigpipe_on_broken_stdout() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied());
+        let broken = std::io::Error::from_raw_os_error(libc::EPIPE).to_string();
+        if payload
+            .is_some_and(|m| m.starts_with("failed printing to stdout") && m.contains(&broken))
+        {
+            // SAFETY: plain libc calls on a stack-allocated, initialised
+            // sigset; SIG_DFL has no memory-safety impact.
+            unsafe {
+                libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGPIPE);
+                libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+                libc::raise(libc::SIGPIPE);
+            }
+        }
+        previous(info);
+    }));
+}
+
+#[cfg(not(unix))]
+fn die_by_sigpipe_on_broken_stdout() {}
+
+/// Signals that end the process and that the lock/temp file cleanup
+/// (`rgit_fs`) handles, and SIGPIPE. Linux sends the SIGPIPE of a write to
+/// the writing thread, macOS to the process, where the waiting main thread
+/// could take it while the writer goes on with EPIPE (#966).
+#[cfg(unix)]
+const TERMINATING_SIGNALS: [libc::c_int; 5] = [
+    libc::SIGINT,
+    libc::SIGTERM,
+    libc::SIGHUP,
+    libc::SIGQUIT,
+    libc::SIGPIPE,
+];
 
 /// The calling thread's signal mask before [`block_terminating_signals`].
 #[cfg(unix)]
@@ -595,6 +641,7 @@ fn adjust_msys_environment() {
 fn main() {
     let start = std::time::Instant::now();
     reset_sigpipe();
+    die_by_sigpipe_on_broken_stdout();
     #[cfg(windows)]
     rgit_fs::redirect_std_handles();
     // Before `-C`: the directory changes made later must not remove.

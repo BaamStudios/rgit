@@ -246,3 +246,39 @@ fn dies_quietly_on_sigpipe() {
     assert_eq!(o.status.signal(), Some(libc::SIGPIPE), "{:?}", o.status);
     assert_eq!(text(&o.stderr), "");
 }
+
+/// A write that fails with EPIPE without the signal reaching the writing
+/// thread (macOS may give a write's SIGPIPE to another thread, #966; here
+/// the signal is blocked) still ends rgit by SIGPIPE, without a panic
+/// message.
+#[cfg(unix)]
+#[test]
+fn dies_quietly_on_epipe_without_signal() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let mut reader = Command::new("true").stdin(Stdio::piped()).spawn().unwrap();
+    let write_end = reader.stdin.take().unwrap();
+    reader.wait().unwrap();
+    let mut cmd = Command::new(RGIT);
+    cmd.args(["version", "--build-options"])
+        .env("HOME", std::env::temp_dir().join("rgit-cli-home-sigpipe"))
+        .env(
+            "XDG_CONFIG_HOME",
+            std::env::temp_dir().join("rgit-cli-home-sigpipe/.config"),
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdout(Stdio::from(write_end))
+        .stderr(Stdio::piped());
+    // SAFETY: only async-signal-safe libc calls between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGPIPE);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let o = cmd.output().unwrap();
+    assert_eq!(o.status.signal(), Some(libc::SIGPIPE), "{:?}", o.status);
+    assert_eq!(text(&o.stderr), "");
+}
