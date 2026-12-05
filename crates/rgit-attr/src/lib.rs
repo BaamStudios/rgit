@@ -296,19 +296,42 @@ impl<'a> Attributes<'a> {
     /// `/`-separated, without trailing `/`). `is_dir`: the path names a
     /// directory (patterns ending in `/` match only then).
     pub fn lookup(&mut self, path: &[u8], is_dir: bool) -> Outcome {
+        let mut out = Outcome::default();
+        self.lookup_into(path, is_dir, &mut out);
+        out
+    }
+
+    /// [`Attributes::lookup`] into `out`, whose storage is reused: a loop
+    /// over many paths allocates nothing per path except for the values
+    /// of valued attributes (`diff=cpp`).
+    ///
+    /// ```
+    /// use rgit_attr::{Attributes, Options, Outcome, Source, State};
+    ///
+    /// let mut attrs = Attributes::new(&Options::default(), Source::None);
+    /// attrs.add_lines(b"*.c text\n", "attributes");
+    /// let text = attrs.id(b"text");
+    /// let mut out = Outcome::default();
+    /// for path in [b"a.c".as_slice(), b"b.h"] {
+    ///     attrs.lookup_into(path, false, &mut out);
+    ///     println!("{:?}", out.get(text));
+    /// }
+    /// assert_eq!(out.get(text), &State::Unspecified);
+    /// ```
+    pub fn lookup_into(&mut self, path: &[u8], is_dir: bool, out: &mut Outcome) {
         self.enter(path);
-        let mut out = Outcome {
-            states: vec![None; self.names.len()],
-        };
-        let mut files: Vec<&File> = Vec::new();
-        files.extend(self.info.as_ref());
-        files.extend(
-            self.stack
-                .iter()
-                .rev()
-                .filter_map(|&(_, f)| f.map(|i| &self.dir_files[i])),
-        );
-        files.extend(self.outer.iter().rev());
+        out.states.clear();
+        out.states.resize(self.names.len(), None);
+        let per_dir = self
+            .stack
+            .iter()
+            .rev()
+            .filter_map(|&(_, f)| f.map(|i| &self.dir_files[i]));
+        let files = self
+            .info
+            .iter()
+            .chain(per_dir)
+            .chain(self.outer.iter().rev());
         for f in files {
             let Some(rel) = path.strip_prefix(f.base.as_slice()) else {
                 continue;
@@ -319,7 +342,6 @@ impl<'a> Attributes<'a> {
                 }
             }
         }
-        out
     }
 
     /// Whether `path` meets all requirements of a pathspec's `attr:` magic.
@@ -349,14 +371,37 @@ pub fn requirement_met(req: &AttrRequirement, state: &State) -> bool {
 }
 
 /// Applies `assignments` (last first) to the undecided attributes,
-/// expanding macros that get set. Iterative, so deep macro chains need no
-/// deep stack.
+/// expanding macros that get set (depth first, right where they are set).
+/// Iterative, so deep macro chains need no deep stack.
 fn apply(
     states: &mut [Option<State>],
     macros: &HashMap<AttrId, Assignments>,
     assignments: &[(AttrId, State)],
 ) {
-    let mut stack = vec![assignments.iter().rev()];
+    // The assignments of the rule itself need no stack; one is made only
+    // when a macro is set (`binary`).
+    let mut expand = Vec::new();
+    for (id, state) in assignments.iter().rev() {
+        let slot = &mut states[id.index()];
+        if slot.is_some() {
+            continue;
+        }
+        *slot = Some(state.clone());
+        if state.is_set() {
+            if let Some(expansion) = macros.get(id) {
+                expand.push(expansion.iter().rev());
+                apply_expansions(states, macros, &mut expand);
+            }
+        }
+    }
+}
+
+/// Applies the macro expansions on `stack` (each last first), depth first.
+fn apply_expansions<'m>(
+    states: &mut [Option<State>],
+    macros: &'m HashMap<AttrId, Assignments>,
+    stack: &mut Vec<std::iter::Rev<std::slice::Iter<'m, (AttrId, State)>>>,
+) {
     while let Some(top) = stack.last_mut() {
         let Some((id, state)) = top.next() else {
             stack.pop();
@@ -376,7 +421,7 @@ fn apply(
 }
 
 /// The attributes of one path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Outcome {
     states: Vec<Option<State>>,
 }
