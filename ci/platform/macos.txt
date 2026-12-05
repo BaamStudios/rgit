@@ -25,7 +25,6 @@ skip -p rgit-cli --test fetch  #680 hangs
 # Differences that were not looked into yet.
 -p rgit-cli --test bitmaps             #680 multi-pack bitmap differs from git's
 -p rgit-pack --test bitmap_git         #680 bitmap differs from git's
--p rgit-cli --test bundle              #680 bundle create --version=3
 -p rgit-cli --test daemon              #680 --interpolated-path with an IPv6 host
 -p rgit-cli --test maintenance_cmd     #680 maintenance start/stop use launchctl on macOS
 -p rgit-cli --test name_rev_ties       #680
