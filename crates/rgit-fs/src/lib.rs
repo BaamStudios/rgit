@@ -37,6 +37,8 @@ mod fsync;
 mod hidden;
 mod lock;
 pub mod messages;
+#[cfg(target_os = "macos")]
+pub mod passwd;
 pub mod path;
 mod perm;
 #[cfg(windows)]

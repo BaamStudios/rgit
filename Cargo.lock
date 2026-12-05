@@ -858,7 +858,6 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "jiff",
- "libc",
  "rgit-config",
  "rgit-date",
  "rgit-difftest",

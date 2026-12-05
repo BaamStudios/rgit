@@ -55,7 +55,13 @@ impl Environment for SystemEnv {
     }
 
     fn user_home(&self, user: &str) -> Option<PathBuf> {
-        passwd_home(&std::fs::read("/etc/passwd").ok()?, user)
+        // macOS keeps people in Directory Services, not /etc/passwd.
+        #[cfg(target_os = "macos")]
+        let home =
+            rgit_fs::passwd::by_name(user.as_bytes()).map(|e| crate::value::bytes_to_path(&e.dir));
+        #[cfg(not(target_os = "macos"))]
+        let home = passwd_home(&std::fs::read("/etc/passwd").ok()?, user);
+        home
     }
 
     fn runtime_prefix(&self) -> Option<PathBuf> {
@@ -89,6 +95,7 @@ fn exe_prefix() -> Option<PathBuf> {
 ///
 /// This does not consult NSS (LDAP and similar); rgit avoids `unsafe` FFI to
 /// `getpwnam`, see ADR 0003.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn passwd_home(passwd: &[u8], user: &str) -> Option<PathBuf> {
     for line in passwd.split(|&b| b == b'\n') {
         let fields: Vec<&[u8]> = line.split(|&b| b == b':').collect();

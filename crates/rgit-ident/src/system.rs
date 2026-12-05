@@ -43,7 +43,8 @@ impl UserInfo {
         #[cfg(not(windows))]
         let (login, full_name) = {
             #[cfg(target_os = "macos")]
-            let entry = system_passwd_entry(current_uid());
+            let entry = rgit_fs::passwd::by_uid(current_uid())
+                .map(|e| (BString::from(e.name), BString::from(e.gecos)));
             #[cfg(not(target_os = "macos"))]
             let entry = {
                 let passwd = std::fs::read("/etc/passwd").unwrap_or_default();
@@ -77,39 +78,6 @@ fn current_uid() -> u32 {
 #[cfg(not(any(unix, windows)))]
 fn current_uid() -> u32 {
     u32::MAX
-}
-
-/// The (login, GECOS) of `uid` from the system's password database
-/// (Directory Services on macOS).
-#[cfg(target_os = "macos")]
-fn system_passwd_entry(uid: u32) -> Option<(BString, BString)> {
-    use std::ffi::CStr;
-    // SAFETY: `passwd` is plain old data; all-zero is a valid value.
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut result: *mut libc::passwd = std::ptr::null_mut();
-    let mut buf: Vec<libc::c_char> = vec![0; 4096];
-    loop {
-        // SAFETY: every pointer refers to live storage of the given size.
-        let rc =
-            unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
-        if rc == libc::ERANGE && buf.len() < 1 << 20 {
-            buf.resize(buf.len() * 2, 0);
-            continue;
-        }
-        break;
-    }
-    if result.is_null() || pwd.pw_name.is_null() {
-        return None;
-    }
-    // SAFETY: on success the strings are NUL-terminated and live in `buf`.
-    let login = unsafe { CStr::from_ptr(pwd.pw_name) }.to_bytes().into();
-    let gecos = if pwd.pw_gecos.is_null() {
-        BString::default()
-    } else {
-        // SAFETY: as above.
-        unsafe { CStr::from_ptr(pwd.pw_gecos) }.to_bytes().into()
-    };
-    Some((login, gecos))
 }
 
 /// The host name (`uname -n`).
