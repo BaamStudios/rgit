@@ -59,11 +59,13 @@
 //! | Revisions | [`Repository::rev_parse`] |
 //! | History | [`Repository::log`] with [`LogOptions`] and [`Order`]; an iterator ([`Log`]) of [`Commit`] |
 //! | Status | [`Repository::status`] with [`StatusOptions`] and [`UntrackedFiles`]; a [`Status`] of [`StatusEntry`] ([`State`], [`Change`], [`Conflict`]) |
+//! | Create a repository | [`Repository::init`] with [`InitOptions`] ([`RefFormat`]) |
+//! | Configuration | [`Repository::config`] ([`Config`], [`ConfigEntry`]), [`Repository::config_mut`] ([`ConfigEditor`], [`ConfigScope`]) |
+//! | Objects | [`Repository::find_object`], [`Repository::find_commit`], [`Repository::find_tree`], [`Repository::find_blob`], [`Repository::find_tag`], [`Repository::blob_reader`], [`Repository::exists`], [`Repository::write_blob`], [`Repository::write_blob_from`] |
 //! | Cancelling | [`Cancel`], passed in the options of [`Repository::status`] and [`Repository::log`] |
 //! | Errors and warnings | [`Error`], [`Result`], [`Diagnostic`] ([`Level`]), [`Repository::take_diagnostics`] |
 //!
-//! Further areas (configuration, objects, creating repositories, diff,
-//! commit, branches, merge, fetch and push) are added step by step; the
+//! Further areas (diff, commit, branches, merge, fetch and push) are added step by step; the
 //! [API roadmap] lists each with its status and issue.
 //!
 //! # What a library call does not do

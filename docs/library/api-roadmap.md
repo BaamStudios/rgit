@@ -70,21 +70,21 @@ maintenance).
 
 | API | Status | Issue |
 |---|---|---|
-| `Repository::init(path, InitOptions)` | in progress | library wave; the `init` command moves with step 10 (#732) |
+| `Repository::init(path, InitOptions)` | done (library wave 2026-12-06) | the `init` command moves with step 10 (#732) |
 | `Repository::clone(url, path, CloneOptions)` | planned | step 10, #732 |
 
 ### Configuration
 
 | API | Status | Issue |
 |---|---|---|
-| `config() -> Config` (typed getters) | in progress | library wave, with #723 |
-| `config_mut()` (set and unset in a chosen file) | in progress | library wave, with #723 |
+| `config() -> Config` (typed getters) | done (library wave 2026-12-06) | |
+| `config_mut(ConfigScope) -> ConfigEditor` (set and unset in a chosen file) | done (library wave 2026-12-06) | |
 
 ### Objects
 
 | API | Status | Issue |
 |---|---|---|
-| `find_object(id)`, `find_commit`, `find_tree`, `find_blob`, `write_blob` | in progress | library wave, with #723 |
+| `find_object(id)`, `find_commit`, `find_tree`, `find_blob`, `find_tag`, `blob_reader`, `exists`, `write_blob`, `write_blob_from` | done (library wave 2026-12-06) | |
 
 ### Diff
 
