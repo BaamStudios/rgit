@@ -70,7 +70,6 @@ crates/rgit-http/src/trace.rs:static VERBOSE  #724 mutable process-wide state
 crates/rgit-ident/src/editor.rs:std::path::absolute  #724 uses the current directory
 crates/rgit-ident/src/editor.rs:std::io::stderr  #724 prints to the standard streams
 crates/rgit-ident/src/editor.rs:std::io::stderr  #724 prints to the standard streams
-crates/rgit-ident/src/system.rs:std::env::var  #724 reads or changes the process environment
 crates/rgit-messages/src/advice.rs:std::io::stderr  #724 prints to the standard streams
 crates/rgit-messages/src/advice.rs:std::io::stderr  #724 prints to the standard streams
 crates/rgit-messages/src/gettext/locale.rs:std::env::var  #724 reads or changes the process environment
@@ -83,17 +82,11 @@ crates/rgit-options/src/lib.rs:std::io::stderr  #724 prints to the standard stre
 crates/rgit-options/src/lib.rs:std::env::var  #724 reads or changes the process environment
 crates/rgit-pack/src/data.rs:thread_local! INFLATER  #734 per-thread inflater reuse for speed, no settings
 crates/rgit-pack/src/pack.rs:static NEXT_UID  #734 unique id counter for open packs, no settings
-crates/rgit-pack/src/store.rs:std::io::stdout  #724 prints to the standard streams
-crates/rgit-pack/src/store.rs:eprintln!  #724 prints to the standard streams
-crates/rgit-pack/src/store.rs:std::process::exit  #724 ends the process
-crates/rgit-pack/src/write/pack.rs:eprintln!  #724 prints to the standard streams
+crates/rgit-pack/src/store.rs:std::io::stdout  #724 git dies inside an object read on a corrupt MIDX large offset; needs a fatal error path through the rgit-odb readers
+crates/rgit-pack/src/store.rs:eprintln!  #724 git dies inside an object read on a corrupt MIDX large offset; needs a fatal error path through the rgit-odb readers
+crates/rgit-pack/src/store.rs:std::process::exit  #724 git dies inside an object read on a corrupt MIDX large offset; needs a fatal error path through the rgit-odb readers
 crates/rgit-pathspec/src/global.rs:std::env::var_os  #724 reads or changes the process environment
 crates/rgit-porcelain/src/repo.rs:static EMPTY  #724 mutable process-wide state
-crates/rgit-progress/src/lib.rs:std::env::var  #724 reads or changes the process environment
-crates/rgit-progress/src/lib.rs:std::io::stderr  #724 prints to the standard streams
-crates/rgit-progress/src/lib.rs:std::env::var  #724 reads or changes the process environment
-crates/rgit-progress/src/lib.rs:std::io::stderr  #724 prints to the standard streams
-crates/rgit-progress/src/lib.rs:std::io::stderr  #724 prints to the standard streams
 crates/rgit-protocol/src/session_id.rs:static ADVERTISE  #724 mutable process-wide state
 crates/rgit-protocol/src/sideband.rs:static REMOTE_COLORS  #724 mutable process-wide state
 crates/rgit-protocol/src/sideband.rs:static ALLOWED  #724 mutable process-wide state
@@ -138,8 +131,6 @@ crates/rgit-transport/src/helper.rs:std::env::var_os  #724 reads or changes the 
 crates/rgit-transport/src/sigpipe.rs:static STATE  #724 mutable process-wide state
 crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #724 installs a signal handler or exit hook
 crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #724 installs a signal handler or exit hook
-crates/rgit-unpack/src/checkout.rs:eprintln!  #724 prints to the standard streams
-crates/rgit-unpack/src/checkout.rs:eprintln!  #724 prints to the standard streams
 crates/rgit-version/src/lib.rs:static AGENT  #724 mutable process-wide state
 crates/rgit/src/init.rs:std::path::absolute  #724 uses the current directory
 crates/rgit/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)
