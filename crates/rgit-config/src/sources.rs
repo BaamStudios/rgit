@@ -54,6 +54,42 @@ pub fn global_config_paths(env: &dyn Environment) -> Vec<PathBuf> {
     out
 }
 
+/// The system file `git config --system` reads and writes:
+/// `GIT_CONFIG_SYSTEM`, else [`DEFAULT_SYSTEM_CONFIG`].
+/// `GIT_CONFIG_NOSYSTEM` does not matter here.
+pub fn system_config_file(env: &dyn Environment) -> PathBuf {
+    env.var("GIT_CONFIG_SYSTEM")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_SYSTEM_CONFIG))
+}
+
+/// The one global file `git config --global` writes (and reads):
+/// `GIT_CONFIG_GLOBAL`, else `~/.gitconfig`, or the XDG file when only
+/// that one exists. `None` when `HOME` is unset or empty (git's
+/// `$HOME not set`).
+pub fn global_config_file(env: &dyn Environment) -> Option<PathBuf> {
+    if let Some(g) = env.var("GIT_CONFIG_GLOBAL") {
+        return Some(PathBuf::from(g));
+    }
+    // Git for Windows turns the backslashes of HOME into slashes.
+    let home = env
+        .var("HOME")
+        .filter(|h| !h.is_empty())
+        .map(|h| rgit_fs::path::to_slash(PathBuf::from(h)))?;
+    let user = rgit_fs::path::join(home, ".gitconfig");
+    Some(match global_config_paths(env).first() {
+        Some(xdg) if *xdg != user && xdg.exists() && !user.exists() => xdg.clone(),
+        _ => user,
+    })
+}
+
+/// Whether the repository whose common directory is `common_dir` keeps
+/// per-worktree configuration (`extensions.worktreeConfig` in its
+/// `config`), so `config.worktree` is read and written.
+pub fn worktree_config_enabled_in(common_dir: &Path) -> bool {
+    worktree_config_enabled(&rgit_fs::path::join(common_dir, "config"))
+}
+
 /// `git_env_bool`: an unset or unparsable variable is false.
 fn env_bool(env: &dyn Environment, name: &str) -> bool {
     env.var_bytes(name)
