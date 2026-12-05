@@ -26,6 +26,7 @@ fn alternates_are_per_database() {
     let tmp = scratch("alternates");
     let (main, other) = (tmp.join("main/objects"), tmp.join("other/objects"));
     std::fs::create_dir_all(&main).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
     let hash = HashKind::Sha1;
     let id = ObjectDatabase::open(&other, hash, LooseOptions::default())
         .write(ObjectKind::Blob, b"borrowed\n")
