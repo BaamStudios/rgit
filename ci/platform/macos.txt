@@ -27,7 +27,6 @@ skip -p rgit-cli --test fetch  #680 hangs
 -p rgit-pack --test bitmap_git         #680 bitmap differs from git's
 -p rgit-cli --test bundle              #680 bundle create --version=3
 -p rgit-cli --test daemon              #680 --interpolated-path with an IPv6 host
--p rgit-cli --test for_each_ref        #680
 -p rgit-cli --test maintenance_cmd     #680 maintenance start/stop use launchctl on macOS
 -p rgit-cli --test name_rev_ties       #680
 -p rgit-cli --test ref_backend_uri     #680 tag in a repository with an alternate ref directory: git fails to resolve HEAD
