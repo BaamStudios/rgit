@@ -66,8 +66,12 @@ pub fn bundle_uri(args: &[String]) -> i32 {
                     print(&l);
                     0
                 }
-                Err(ListError::Fatal) => 128,
-                Err(ListError::Invalid) => {
+                Err(e @ ListError::Fatal(_)) => {
+                    e.lines().for_each(|l| eprintln!("{l}"));
+                    128
+                }
+                Err(e @ ListError::Invalid(_)) => {
+                    e.lines().for_each(|l| eprintln!("{l}"));
                     print(&BundleList::new(BASE));
                     1
                 }

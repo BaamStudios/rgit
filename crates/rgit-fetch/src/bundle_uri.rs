@@ -168,6 +168,7 @@ impl<'a> Client<'a> {
         list::parse_config(&list::base_of(uri), data, &path, &mut |m| {
             eprintln!("warning: {m}")
         })
+        .map_err(|e| e.lines().for_each(|l| eprintln!("{l}")))
         .ok()
     }
 

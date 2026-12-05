@@ -235,18 +235,55 @@ impl BundleList {
     }
 }
 
-/// Why a bundle list file could not be used (the messages are printed).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a bundle list file could not be used, with the messages git prints
+/// for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListError {
-    /// `error:` lines were printed.
-    Invalid,
-    /// A `fatal:` line was printed (git dies here).
-    Fatal,
+    /// The list is invalid. Each entry is printed as `error: <text>`; git
+    /// goes on without the list.
+    Invalid(Vec<String>),
+    /// git dies with this message (`fatal: <text>`).
+    Fatal(String),
 }
 
+impl ListError {
+    /// The lines git prints for the error, each with its `error: ` or
+    /// `fatal: ` prefix and without newline.
+    ///
+    /// ```
+    /// use rgit_bundle::list::ListError;
+    /// let e = ListError::Invalid(vec!["a".into(), "b".into()]);
+    /// assert_eq!(e.lines().collect::<Vec<_>>(), ["error: a", "error: b"]);
+    /// ```
+    pub fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        let (prefix, texts) = match self {
+            ListError::Invalid(v) => ("error: ", v.as_slice()),
+            ListError::Fatal(m) => ("fatal: ", std::slice::from_ref(m)),
+        };
+        texts.iter().map(move |t| format!("{prefix}{t}"))
+    }
+}
+
+impl std::fmt::Display for ListError {
+    /// The last message, without prefix.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ListError::Invalid(v) => f.write_str(v.last().map_or("", String::as_str)),
+            ListError::Fatal(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for ListError {}
+
 /// Parse a bundle list file (`data`, saved at `path` for messages) whose
-/// relative URIs are relative to `base`. Errors (`error:` lines) are
-/// printed; warnings go to `warn`.
+/// relative URIs are relative to `base`. Warnings go to `warn` as they
+/// are found (without `warning: `).
+///
+/// # Errors
+///
+/// [`ListError`] with the `error:` or `fatal:` messages git prints; the
+/// caller prints them ([`ListError::lines`]).
 pub fn parse_config(
     base: &str,
     data: &[u8],
@@ -260,10 +297,7 @@ pub fn parse_config(
     );
     let set = match set {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return Err(ListError::Invalid);
-        }
+        Err(e) => return Err(ListError::Invalid(vec![e.to_string()])),
     };
     let mut list = BundleList::new(base);
     for e in set.entries() {
@@ -282,25 +316,23 @@ pub fn parse_config(
         match result {
             Ok(()) => {}
             Err(KeyError::Bad) => {
-                eprintln!(
-                    "error: bad config line {} in file {}",
+                return Err(ListError::Invalid(vec![format!(
+                    "bad config line {} in file {}",
                     e.line,
                     path.display()
-                );
-                return Err(ListError::Invalid);
+                )]));
             }
-            Err(KeyError::Fatal(m)) => {
-                eprintln!("fatal: {m}");
-                return Err(ListError::Fatal);
-            }
+            Err(KeyError::Fatal(m)) => return Err(ListError::Fatal(m)),
         }
     }
     let missing = list.missing_uris();
     if !missing.is_empty() {
-        for id in missing {
-            eprintln!("error: {}", messages::bundle_has_no_uri(id));
-        }
-        return Err(ListError::Invalid);
+        return Err(ListError::Invalid(
+            missing
+                .into_iter()
+                .map(messages::bundle_has_no_uri)
+                .collect(),
+        ));
     }
     Ok(list)
 }
