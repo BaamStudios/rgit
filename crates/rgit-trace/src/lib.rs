@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! `GIT_TRACE*` tracing for rgit.
 //!
-//! Each trace variable is a static [`TraceKey`]. The environment is read on
-//! first use; the destination rules are in [`target`]. Lines are written as
+//! Each trace variable is a static [`TraceKey`]. Its setting is read on
+//! first use from the source the program configured ([`configure`]; the
+//! command line uses [`configure_from_env`]). Without a configuration all
+//! tracing is off and nothing reads the environment. The destination rules
+//! are in [`target`]. Lines are written as
 //!
 //! ```text
 //! 19:46:55.692038 setup.rs:42             setup: git_dir: .git
@@ -25,6 +28,7 @@ pub mod format;
 mod key;
 pub mod messages;
 pub mod quote;
+mod settings;
 pub mod target;
 pub mod trace2;
 
@@ -34,6 +38,7 @@ use std::time::{Duration, Instant};
 
 pub use key::{Location, TraceKey};
 pub use quote::{quote_arg_into, quote_argv};
+pub use settings::{TraceSettings, configure, configure_from_env, setting};
 pub use target::Target;
 
 /// `GIT_TRACE`: general messages (built-ins, alias expansion, exec, run_command).

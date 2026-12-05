@@ -645,6 +645,8 @@ fn main() {
     // Lock and temp files go away on exit and on a terminating signal
     // (the hooks are installed with the first lock, see `rgit_fs`).
     rgit_fs::enable_cleanup_on_exit();
+    // `GIT_TRACE*` and trace2 settings come from the environment.
+    rgit_trace::configure_from_env();
     #[cfg(windows)]
     rgit_fs::redirect_std_handles();
     // Before `-C`: the directory changes made later must not remove.

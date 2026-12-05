@@ -13,6 +13,12 @@
 //! does ([`cmd_name`], [`def_repo`], [`child_start`], [`region_enter`],
 //! [`data`], ...) and finally [`exit`]. Every function is a cheap no-op
 //! while no target is enabled.
+//!
+//! The `GIT_TRACE2*` variables (and `GIT_TRACE2_PARENT_SID` for
+//! [`session_id`]) are read through [`crate::setting`]: without a
+//! configured source they are unset. Once tracing runs, the session id and
+//! command hierarchy are exported to the process environment for child
+//! processes, as git does.
 
 mod dest;
 mod json;
@@ -130,7 +136,7 @@ fn split_list(v: &str) -> Vec<String> {
 impl Settings {
     fn read(config: &dyn Fn(&str) -> Option<String>) -> Settings {
         let get = |env: &str, key: &str| -> Option<String> {
-            std::env::var_os(env)
+            crate::setting(env)
                 .map(|v| v.to_string_lossy().into_owned())
                 .or_else(|| config(key))
         };
@@ -180,8 +186,8 @@ impl Settings {
             max_files: get("GIT_TRACE2_MAX_FILES", "trace2.maxfiles")
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(0),
-            redact: std::env::var("GIT_TRACE2_REDACT")
-                .ok()
+            redact: crate::setting("GIT_TRACE2_REDACT")
+                .and_then(|v| v.into_string().ok())
                 .and_then(|v| parse_bool(&v))
                 .unwrap_or(true),
         }
@@ -216,8 +222,8 @@ fn new_sid() -> String {
         host_hash(),
         std::process::id()
     );
-    match std::env::var("GIT_TRACE2_PARENT_SID") {
-        Ok(parent) if !parent.is_empty() => format!("{parent}/{own}"),
+    match crate::setting("GIT_TRACE2_PARENT_SID").and_then(|v| v.into_string().ok()) {
+        Some(parent) if !parent.is_empty() => format!("{parent}/{own}"),
         _ => own,
     }
 }
@@ -233,8 +239,9 @@ pub fn session_id() -> String {
     SID.get_or_init(new_sid).clone()
 }
 
-/// Start tracing: read the settings (environment first, then `config`,
-/// which answers lower-case `trace2.*` keys from the system and global
+/// Start tracing: read the settings (the `GIT_TRACE2*` settings from the
+/// configured source, see [`crate::configure`], then `config`, which
+/// answers lower-case `trace2.*` keys from the system and global
 /// configuration), open the targets and write `version`, `start` and
 /// `cmd_ancestry`. `version` is what `git version` prints after
 /// `git version `.
@@ -670,10 +677,11 @@ pub fn cmd_name(name: &str) {
     if !enabled() {
         return;
     }
-    let hierarchy = match std::env::var("GIT_TRACE2_PARENT_NAME") {
-        Ok(p) if !p.is_empty() => format!("{p}/{name}"),
-        _ => name.to_string(),
-    };
+    let hierarchy =
+        match crate::setting("GIT_TRACE2_PARENT_NAME").and_then(|v| v.into_string().ok()) {
+            Some(p) if !p.is_empty() => format!("{p}/{name}"),
+            _ => name.to_string(),
+        };
     // SAFETY: the main thread names the command before starting threads.
     unsafe { std::env::set_var("GIT_TRACE2_PARENT_NAME", &hierarchy) };
     emit(Location::caller(), |_| {
@@ -762,7 +770,7 @@ pub fn def_params(params: &[(String, String, String)]) {
         def_param_at(loc, scope, key, value, redact);
     }
     for name in env_vars {
-        if let Some(v) = std::env::var_os(&name) {
+        if let Some(v) = crate::setting(&name) {
             def_param_at(loc, "command", &name, &v.to_string_lossy(), redact);
         }
     }

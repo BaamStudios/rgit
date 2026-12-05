@@ -21,6 +21,7 @@ fn child_entry() {
     let Ok(mode) = std::env::var("RGIT_TRACE_CHILD") else {
         return;
     };
+    rgit_trace::configure_from_env();
     match mode.as_str() {
         "setup" => {
             rgit_trace::trace_setup(

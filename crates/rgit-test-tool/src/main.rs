@@ -82,6 +82,7 @@ fn main() {
     reftable_test_switch();
     // Like `rgit`: locks are removed on exit and on a terminating signal.
     rgit_fs::enable_cleanup_on_exit();
+    rgit_trace::configure_from_env();
     let mut args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())

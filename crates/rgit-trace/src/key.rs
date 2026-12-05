@@ -5,8 +5,8 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::messages;
 use crate::target::Target;
@@ -93,27 +93,36 @@ pub(crate) fn write_fd(_fd: i32, _buf: &[u8]) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(INVALID_HANDLE))
 }
 
-struct State {
-    enabled: AtomicBool,
-    sink: Mutex<Option<Sink>>,
-}
+/// [`TraceKey::state`] before the key's setting was read.
+const UNRESOLVED: u8 = 0;
+/// The key writes nothing.
+const OFF: u8 = 1;
+/// The key writes to its sink.
+const ON: u8 = 2;
 
 /// One `GIT_TRACE*` variable.
 ///
-/// Declare keys as `static`; the environment is read the first time the key
-/// is used. Checking [`TraceKey::enabled`] after that is a single atomic
-/// load, so call sites stay cheap when tracing is off.
+/// Declare keys as `static`. The key's setting is looked up through
+/// [`setting`](crate::setting) the first time the key is used, so it is off
+/// unless the program configured tracing ([`configure`](crate::configure));
+/// a library never reads `GIT_TRACE*` on its own. Checking
+/// [`TraceKey::enabled`] after that is one relaxed atomic load and one
+/// branch, so call sites stay cheap when tracing is off.
 pub struct TraceKey {
     name: &'static str,
-    state: OnceLock<State>,
+    /// [`UNRESOLVED`], [`OFF`] or [`ON`].
+    state: AtomicU8,
+    /// The destination while [`ON`]. Also serialises the resolution.
+    sink: Mutex<Option<Sink>>,
 }
 
 impl TraceKey {
-    /// A key for the environment variable `name`.
+    /// A key for the setting (environment variable) `name`.
     pub const fn new(name: &'static str) -> TraceKey {
         TraceKey {
             name,
-            state: OnceLock::new(),
+            state: AtomicU8::new(UNRESOLVED),
+            sink: Mutex::new(None),
         }
     }
 
@@ -122,20 +131,34 @@ impl TraceKey {
         self.name
     }
 
-    /// Resolve the key from an explicit value instead of the environment.
-    /// Has no effect if the key was already resolved. Meant for tests and
-    /// for callers that compute the value themselves.
+    /// Resolve the key from an explicit value (parsed like the variable,
+    /// see [`Target::parse`]) instead of the configured settings. Has no
+    /// effect if the key was already resolved. Meant for tests and for
+    /// callers that compute the value themselves.
     pub fn init_from(&self, value: Option<&OsStr>) {
-        self.state.get_or_init(|| self.resolve(value));
+        self.resolve_with(|| value.map(OsStr::to_os_string));
     }
 
-    fn state(&self) -> &State {
+    /// Reads the setting (once, under the sink lock) unless another thread
+    /// already did, and returns whether the key is on.
+    #[cold]
+    #[inline(never)]
+    fn resolve_with(&self, value: impl FnOnce() -> Option<std::ffi::OsString>) -> bool {
+        let mut guard = self.sink.lock().unwrap_or_else(|p| p.into_inner());
+        let state = self.state.load(Ordering::Relaxed);
+        if state != UNRESOLVED {
+            return state == ON;
+        }
+        let sink = self.resolve(value().as_deref());
+        let on = sink.is_some();
+        *guard = sink;
         self.state
-            .get_or_init(|| self.resolve(std::env::var_os(self.name).as_deref()))
+            .store(if on { ON } else { OFF }, Ordering::Relaxed);
+        on
     }
 
-    fn resolve(&self, value: Option<&OsStr>) -> State {
-        let sink = match Target::parse(value) {
+    fn resolve(&self, value: Option<&OsStr>) -> Option<Sink> {
+        match Target::parse(value) {
             Target::Disabled => None,
             Target::Unknown(v) => {
                 warn(&messages::unknown_value(self.name, &v));
@@ -150,27 +173,30 @@ impl TraceKey {
                     None
                 }
             },
-        };
-        State {
-            enabled: AtomicBool::new(sink.is_some()),
-            sink: Mutex::new(sink),
         }
     }
 
     /// Whether this key currently produces output.
+    ///
+    /// The first call reads the key's setting; later calls are one atomic
+    /// load and one branch.
     #[inline]
     pub fn enabled(&self) -> bool {
-        self.state().enabled.load(Ordering::Relaxed)
+        match self.state.load(Ordering::Relaxed) {
+            OFF => false,
+            ON => true,
+            _ => self.resolve_with(|| crate::setting(self.name)),
+        }
     }
 
     /// Turn the key off for the rest of the process (for example
     /// `GIT_TRACE_PACKET` once pack data starts).
     pub fn disable(&self) {
-        let st = self.state();
-        st.enabled.store(false, Ordering::Relaxed);
-        if let Ok(mut s) = st.sink.lock() {
-            *s = None;
-        }
+        // Resolve first: an unusable value still warns once.
+        self.enabled();
+        let mut guard = self.sink.lock().unwrap_or_else(|p| p.into_inner());
+        self.state.store(OFF, Ordering::Relaxed);
+        *guard = None;
     }
 
     /// Write bytes exactly as given: no header, no newline. Used for
@@ -179,8 +205,7 @@ impl TraceKey {
         if !self.enabled() {
             return;
         }
-        let st = self.state();
-        let mut guard = match st.sink.lock() {
+        let mut guard = match self.sink.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
@@ -189,7 +214,7 @@ impl TraceKey {
         };
         if let Err(e) = sink.write_all(buf) {
             *guard = None;
-            st.enabled.store(false, Ordering::Relaxed);
+            self.state.store(OFF, Ordering::Relaxed);
             drop(guard);
             warn(&messages::cannot_write(self.name, &e));
         }
@@ -224,7 +249,10 @@ impl fmt::Debug for TraceKey {
             .field("name", &self.name)
             .field(
                 "enabled",
-                &self.state.get().map(|s| s.enabled.load(Ordering::Relaxed)),
+                &match self.state.load(Ordering::Relaxed) {
+                    UNRESOLVED => None,
+                    s => Some(s == ON),
+                },
             )
             .finish()
     }
