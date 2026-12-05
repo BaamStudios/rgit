@@ -32,6 +32,7 @@ pub struct Refs {
 }
 
 impl Refs {
+    /// The refs of the repository of `setup`.
     pub fn new(setup: &Setup) -> Refs {
         let hash = setup.format.object_format;
         Refs {

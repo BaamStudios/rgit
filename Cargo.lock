@@ -673,6 +673,7 @@ dependencies = [
  "rgit-options",
  "rgit-pack",
  "rgit-pathspec",
+ "rgit-porcelain",
  "rgit-progress",
  "rgit-protocol",
  "rgit-refs",
@@ -990,6 +991,21 @@ dependencies = [
  "rgit-bstr",
  "rgit-fs",
  "thiserror",
+]
+
+[[package]]
+name = "rgit-porcelain"
+version = "0.1.0"
+dependencies = [
+ "rgit-config",
+ "rgit-fs",
+ "rgit-hash",
+ "rgit-messages",
+ "rgit-object",
+ "rgit-odb",
+ "rgit-pack",
+ "rgit-refs",
+ "rgit-repo",
 ]
 
 [[package]]

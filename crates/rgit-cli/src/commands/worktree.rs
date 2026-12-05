@@ -832,7 +832,7 @@ fn run_post_checkout(
     setup.work_tree = Some(wt.to_path_buf());
     setup.cwd = wt.to_path_buf();
     setup.prefix = None;
-    let hc = crate::hooks::HookContext::new(ctx);
+    let hc = crate::hooks::hook_context(ctx);
     let hooks = crate::hooks::with_context(&hc, &setup, &repo.config)?;
     let args = [
         null.to_hex(),

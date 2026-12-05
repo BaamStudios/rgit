@@ -3,7 +3,6 @@
 //! (`core.hooksPath` or `$GIT_DIR/hooks`), the directory hooks run in and
 //! the environment they inherit (githooks(5)).
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rgit_config::{ConfigSet, SystemEnv};
@@ -20,21 +19,12 @@ fn tidy(p: &Path) -> PathBuf {
         .unwrap_or_else(|_| p.to_path_buf())
 }
 
+pub use rgit_porcelain::HookContext;
+
 /// What hooks inherit from the command line: the environment of child
 /// processes (`-c` settings, `--git-dir`, ...) and `--no-advice`.
-#[derive(Debug, Clone, Default)]
-pub struct HookContext {
-    env: Vec<(OsString, OsString)>,
-    no_advice: bool,
-}
-
-impl HookContext {
-    pub fn new(ctx: &Context) -> Self {
-        HookContext {
-            env: ctx.child_env(),
-            no_advice: ctx.no_advice,
-        }
-    }
+pub fn hook_context(ctx: &Context) -> HookContext {
+    HookContext::new(ctx.child_env(), ctx.no_advice)
 }
 
 /// The hooks of an opened repository.
@@ -44,7 +34,7 @@ pub fn of(repo: &crate::repo_objects::Repo) -> Result<Hooks, Die> {
 
 /// The hooks of the repository of `setup`.
 pub fn for_repo(ctx: &Context, setup: &Setup, config: &ConfigSet) -> Result<Hooks, Die> {
-    with_context(&HookContext::new(ctx), setup, config)
+    with_context(&hook_context(ctx), setup, config)
 }
 
 /// The hooks of the repository of `setup`, for `hc`.
@@ -80,7 +70,7 @@ pub fn with_context(hc: &HookContext, setup: &Setup, config: &ConfigSet) -> Resu
             HookDir { shown, path }
         }
     };
-    let mut child_env = hc.env.clone();
+    let mut child_env = hc.env().to_vec();
     // In a bare repository the hooks run in the git directory, and git
     // tells them so.
     if setup.work_tree.is_none()
@@ -92,7 +82,7 @@ pub fn with_context(hc: &HookContext, setup: &Setup, config: &ConfigSet) -> Resu
     if let Some(p) = &setup.prefix {
         child_env.push(("GIT_PREFIX".into(), p.clone()));
     }
-    let advisor = rgit_messages::Advisor::new(config, &env, hc.no_advice).map_err(Die::Fatal)?;
+    let advisor = rgit_messages::Advisor::new(config, &env, hc.no_advice()).map_err(Die::Fatal)?;
     Ok(Hooks::new(config, Some(dir), run_dir, child_env, advisor))
 }
 

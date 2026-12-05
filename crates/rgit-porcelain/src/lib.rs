@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+//! The git operations of rgit as library code.
+//!
+//! # Where this crate sits
+//!
+//! ADR 0005 (`docs/adr/0005-library-api.md`) splits rgit into three tiers:
+//!
+//! ```text
+//! rgit-cli          argv, options, help, pager, colour, rendering, exit codes
+//!    │
+//!    ▼
+//! rgit              the facade: a small, documented, semver API
+//!    │
+//!    ▼
+//! rgit-porcelain    this crate: the operations, moved out of rgit-cli
+//!    │              group by group; no stability promise
+//!    ▼
+//! rgit-repo, rgit-odb, rgit-refs, rgit-index, rgit-config, ...  (plumbing)
+//! ```
+//!
+//! Dependencies point downwards only. Programs that embed rgit use the
+//! facade `rgit`; the command line uses the facade where its data is
+//! enough and this crate for what only git's output formats need.
+//!
+//! This crate starts with what every command takes: the repository handle
+//! [`Repo`] (ADR 0005, step 2, #723). The operations (status, diff,
+//! history, commit, merge, transfer, ...) follow in the later steps.
+//!
+//! # Rules
+//!
+//! Code in this crate is called by programs that are not `git`, possibly
+//! on many repositories and threads at once. It therefore:
+//!
+//! - **does not print.** What git writes to standard error comes back as
+//!   a [`Diagnostic`] (on the handle, [`Repo::take_diagnostics`], or on
+//!   the [`Error`]); output is a return value or a `&mut dyn Write`
+//!   argument.
+//! - **does not exit** and does not panic on bad input. Every failure is
+//!   an [`Error`] whose `Display` is the text git prints after `fatal: `.
+//! - **does not use the current directory.** It is neither read nor
+//!   changed; the directory to work in is an argument ([`Setup::cwd`] of
+//!   [`setup::discover`]), and [`setup::make_absolute`] makes a handle
+//!   independent of it.
+//! - **does not read the environment on its own.** Variables are read
+//!   through the [`rgit_config::Environment`] the caller hands over
+//!   ([`OpenOptions::new`]); the command line passes the process
+//!   environment, a server a fixed [`rgit_config::MapEnv`].
+//! - **installs nothing process-wide.** Hooks into plumbing crates that
+//!   are still global (the sparse index reader, the index write observer,
+//!   path protection settings of `rgit-index`) are installed by the
+//!   caller, explicitly; the command line does so after opening.
+//!
+//! The crates below are being brought to the same rules (#724); until
+//! then a few of them still read variables such as
+//! `GIT_ALTERNATE_OBJECT_DIRECTORIES` from the process.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use rgit_config::{CommandLine, SystemEnv};
+//! use rgit_porcelain::setup::{Discovery, discover, make_absolute};
+//! use rgit_porcelain::{OpenOptions, Repo};
+//! use rgit_repo::SetupOptions;
+//!
+//! let env = SystemEnv::default();
+//! let opts = SetupOptions::from_env(&env, "/path/to/checkout/src".into());
+//! let Discovery::Found(mut setup) = discover(&opts, &env, CommandLine::default(), true)? else {
+//!     unreachable!("a required setup finds a repository or fails")
+//! };
+//! make_absolute(&mut setup);
+//! let repo = Repo::open(setup, &OpenOptions::new(&env))?;
+//! if let Some(head) = repo.refs.resolve("HEAD") {
+//!     println!("HEAD is {}", repo.abbrev(&head, 7));
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! [`Setup::cwd`]: rgit_repo::Setup::cwd
+
+pub mod error;
+pub mod messages;
+pub mod objects;
+pub mod options;
+pub mod refs;
+mod repo;
+pub mod setup;
+pub mod store;
+pub mod submodule;
+
+pub use error::{Diagnostic, Error, ErrorKind, Level, Result};
+pub use options::{HookContext, OpenOptions};
+pub use repo::{DEFAULT_REPLACE_REF_BASE, MIN_ABBREV, Repo, load_config, load_replace_refs};
+pub use store::{Location, PackStore};

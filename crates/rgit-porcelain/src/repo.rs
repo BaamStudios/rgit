@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: MIT
+//! The repository handle: [`Repo`].
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rgit_config::{CommandLine, ConfigSet, Environment, LoadOptions, sources};
+use rgit_hash::{HashKind, ObjectId, Prefix};
+use rgit_object::{Object, ObjectKind};
+use rgit_odb::{LooseOptions, LooseStore, ObjectDatabase, ObjectStore};
+use rgit_repo::Setup;
+
+use crate::error::{Diagnostic, Error};
+use crate::options::{HookContext, OpenOptions};
+use crate::refs::Refs;
+use crate::store::{Location, ObjectDir, PackStore, pack_set};
+
+/// Shortest abbreviation git prints.
+pub const MIN_ABBREV: usize = 4;
+
+/// The namespace of replace refs when `GIT_REPLACE_REF_BASE` does not
+/// name another.
+pub const DEFAULT_REPLACE_REF_BASE: &str = "refs/replace/";
+
+/// An opened repository: where it is ([`Setup`]), its configuration, its
+/// objects (loose, packed, alternates; read through replace refs unless
+/// switched off) and its references.
+///
+/// Opening does not change the current directory, does not print and
+/// installs nothing process-wide; what git would print while opening is
+/// kept for [`Repo::take_diagnostics`].
+///
+/// The fields are public while the commands of `rgit-cli` move into this
+/// crate (ADR 0005, step 2); they become accessors once they have.
+pub struct Repo {
+    /// Where the repository is. Relative paths in it are relative to
+    /// [`Setup::cwd`] (see [`crate::setup::make_absolute`]).
+    pub setup: Setup,
+    /// The configuration (system, global, local, worktree, overrides),
+    /// read once when the repository was opened.
+    pub config: ConfigSet,
+    /// The object format.
+    pub hash: HashKind,
+    /// The object database.
+    pub odb: ObjectDatabase,
+    dirs: Vec<ObjectDir>,
+    /// The references.
+    pub refs: Refs,
+    /// What hooks inherit from the caller (#76).
+    pub hook_context: HookContext,
+    /// `GIT_INDEX_FILE` of the environment the repository was opened with.
+    index_file: Option<PathBuf>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+// One handle may serve several threads (ADR 0005, "Threads").
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Repo>();
+};
+
+/// Load the configuration (system, global, local and worktree of the
+/// repository of `setup` if given, then `overrides`), reading the
+/// environment `env` only.
+///
+/// # Errors
+/// A file that cannot be read or parsed, a bad include or override.
+pub fn load_config(
+    env: &dyn Environment,
+    overrides: &CommandLine,
+    setup: Option<&Setup>,
+) -> Result<ConfigSet, rgit_config::Error> {
+    let opts = LoadOptions {
+        env,
+        repo: None,
+        includes: true,
+    };
+    let repo_cfg = setup.map(|s| sources::RepoConfig {
+        common_dir: s.common_dir.clone(),
+        git_dir: s.git_dir.clone(),
+        worktree_config: None,
+    });
+    let mut set = ConfigSet::new();
+    sources::load_standard(
+        opts,
+        repo_cfg.as_ref(),
+        overrides,
+        sources::ScopeFilter::default(),
+        &mut set,
+    )?;
+    Ok(set)
+}
+
+/// The value of the variable `name` in `env` when it is set and not
+/// empty.
+fn non_empty(env: &dyn Environment, name: &str) -> Option<std::ffi::OsString> {
+    env.var(name).filter(|v| !v.is_empty())
+}
+
+/// The replace refs of the repository of `setup` below `base` as
+/// `original -> replacement` (refs whose name is not an object id are
+/// ignored).
+pub fn load_replace_refs(setup: &Setup, base: &str) -> HashMap<ObjectId, ObjectId> {
+    let hash = setup.format.object_format;
+    let mut map = HashMap::new();
+    for (name, target) in Refs::new(setup).list(base) {
+        let hex = &name[base.len().min(name.len())..];
+        if let Ok(from) = ObjectId::from_hex(hash, hex.as_bytes()) {
+            map.insert(from, target);
+        }
+    }
+    map
+}
+
+impl Repo {
+    /// Open the repository of `setup` (from [`crate::setup::discover`]):
+    /// read its configuration and open its object database and
+    /// references.
+    ///
+    /// Warnings about the configuration and problems with packs and
+    /// alternates that git reports while it goes on are kept for
+    /// [`Repo::take_diagnostics`].
+    ///
+    /// # Errors
+    /// The configuration cannot be read ([`crate::ErrorKind::Config`]), an
+    /// invalid object setting (`core.looseCompression`, ...), a
+    /// multi-pack index git refuses ([`crate::ErrorKind::Fatal`]); the
+    /// diagnostics up to the failure are on the error.
+    ///
+    /// # Example
+    /// ```no_run
+    /// use rgit_config::{CommandLine, MapEnv};
+    /// use rgit_porcelain::setup::{Discovery, discover, make_absolute};
+    /// use rgit_porcelain::{OpenOptions, Repo};
+    /// use rgit_repo::SetupOptions;
+    ///
+    /// let env = MapEnv::default();
+    /// let found = discover(
+    ///     &SetupOptions::from_env(&env, "/path/to/checkout".into()),
+    ///     &env,
+    ///     CommandLine::default(),
+    ///     true,
+    /// )?;
+    /// let Discovery::Found(mut setup) = found else { unreachable!() };
+    /// make_absolute(&mut setup);
+    /// let mut repo = Repo::open(setup, &OpenOptions::new(&env))?;
+    /// for d in repo.take_diagnostics() {
+    ///     eprintln!("{d}");
+    /// }
+    /// let head = repo.refs.resolve("HEAD");
+    /// # let _ = head;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn open(setup: Setup, options: &OpenOptions<'_>) -> Result<Repo, Error> {
+        let env = options.env;
+        let config = load_config(env, &options.overrides, Some(&setup))?;
+        let hash = setup.format.object_format;
+        let mut diagnostics = Vec::new();
+        let mut warnings = Vec::new();
+        let loose_opts = LooseOptions::from_config(&config, &mut warnings)
+            .map_err(|e| Error::fatal(e.to_string()))?;
+        diagnostics.extend(
+            warnings
+                .into_iter()
+                .map(|w| Diagnostic::warning(w.to_string())),
+        );
+        let objects = match non_empty(env, "GIT_OBJECT_DIRECTORY") {
+            Some(d) => PathBuf::from(d),
+            None => rgit_fs::path::join(&setup.common_dir, "objects"),
+        };
+        let mut odb = ObjectDatabase::open(&objects, hash, loose_opts.clone());
+        odb.set_large_object_options(
+            rgit_odb::LargeObjectOptions::from_config(&config)
+                .map_err(|e| Error::fatal(e.to_string()).with_diagnostics(diagnostics.clone()))?,
+        );
+        let mut dirs = Vec::new();
+        let use_midx = config
+            .bool("core.multiPackIndex")
+            .ok()
+            .flatten()
+            .unwrap_or(true);
+        let main = pack_set(objects.join("pack"), hash, use_midx, &mut diagnostics);
+        let main_packs = Arc::new(PackStore::new(Arc::new(
+            main.map_err(|e| e.with_diagnostics(diagnostics.clone()))?,
+        )));
+        odb.push_store(main_packs.clone());
+        dirs.push(ObjectDir {
+            loose: Arc::new(LooseStore::new(&objects, hash, loose_opts.clone())),
+            packs: main_packs,
+        });
+        let alternates = rgit_odb::resolve_alternates_reporting(&objects, &mut |e| {
+            diagnostics.push(Diagnostic::error(e.to_string()));
+        });
+        for dir in alternates {
+            let loose = Arc::new(LooseStore::new(&dir, hash, loose_opts.clone()));
+            let set = pack_set(dir.join("pack"), hash, use_midx, &mut diagnostics);
+            let packs = Arc::new(PackStore::new(Arc::new(
+                set.map_err(|e| e.with_diagnostics(diagnostics.clone()))?,
+            )));
+            odb.push_store(loose.clone());
+            odb.push_store(packs.clone());
+            dirs.push(ObjectDir { loose, packs });
+        }
+        if options.replace_refs {
+            let enabled = env.var("GIT_NO_REPLACE_OBJECTS").is_none()
+                && config.bool("core.useReplaceRefs").ok().flatten() != Some(false);
+            if enabled {
+                let base = non_empty(env, "GIT_REPLACE_REF_BASE")
+                    .and_then(|v| v.into_string().ok())
+                    .unwrap_or_else(|| DEFAULT_REPLACE_REF_BASE.to_owned());
+                let setup = setup.clone();
+                // The refs are read when the first object is.
+                odb.set_replacements(move || load_replace_refs(&setup, &base));
+            } else {
+                odb.clear_replacements();
+            }
+        }
+        let refs = Refs::new(&setup);
+        Ok(Repo {
+            index_file: non_empty(env, "GIT_INDEX_FILE").map(PathBuf::from),
+            setup,
+            config,
+            hash,
+            odb,
+            dirs,
+            refs,
+            hook_context: options.hook_context.clone(),
+            diagnostics,
+        })
+    }
+
+    /// The messages git would have printed while the repository was
+    /// opened (and since), oldest first; the list is empty afterwards.
+    pub fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
+        std::mem::take(&mut self.diagnostics)
+    }
+
+    /// The packs of the repository's own object directory.
+    pub fn local_packs(&self) -> &Arc<rgit_pack::PackSet> {
+        &self.dirs[0].packs.set
+    }
+
+    /// The replacement of `oid` (following chains), or `oid` itself.
+    ///
+    /// # Errors
+    /// A chain of replace refs that is too long or loops.
+    pub fn try_replaced(&self, oid: &ObjectId) -> Result<ObjectId, rgit_odb::Error> {
+        self.odb.replaced(oid)
+    }
+
+    /// Replace refs as `original -> replacement` (empty when replacing is
+    /// disabled).
+    pub fn replacements(&mut self) -> &HashMap<ObjectId, ObjectId> {
+        static EMPTY: std::sync::OnceLock<HashMap<ObjectId, ObjectId>> = std::sync::OnceLock::new();
+        match self.odb.replacements() {
+            Some(m) => m,
+            None => EMPTY.get_or_init(HashMap::new),
+        }
+    }
+
+    /// Stop following replace refs (commands that check or transfer the
+    /// stored objects).
+    pub fn no_replace(&mut self) {
+        self.odb.clear_replacements();
+    }
+
+    /// The alternate object directories in lookup order (without the
+    /// repository's own).
+    pub fn alternate_dirs(&self) -> Vec<PathBuf> {
+        self.dirs[1..]
+            .iter()
+            .map(|d| d.loose.objects_dir().to_path_buf())
+            .collect()
+    }
+
+    /// Whether a pack (local or of an alternate) holds `oid`.
+    pub fn is_packed(&self, oid: &ObjectId) -> bool {
+        self.dirs.iter().any(|d| d.packs.contains(oid))
+    }
+
+    /// Where the first copy of `oid` lives (loose before packed, local
+    /// before alternates, as lookups go).
+    pub fn locate(&self, oid: &ObjectId) -> Option<Location> {
+        for d in &self.dirs {
+            if d.loose.contains(oid) {
+                return Some(Location::Loose(d.loose.path_of(oid)));
+            }
+            if let Some((p, off)) = d.packs.locate(oid) {
+                return Some(Location::Packed(p, off));
+            }
+        }
+        None
+    }
+
+    /// Whether a pack with a `.keep` file holds `oid`.
+    pub fn in_kept_pack(&self, oid: &ObjectId) -> bool {
+        self.dirs.iter().any(|d| {
+            d.packs
+                .set
+                .packs()
+                .iter()
+                .any(|p| p.is_keep() && p.contains(oid))
+        })
+    }
+
+    /// Bytes the copy of `oid` takes on disk.
+    pub fn disk_size(&self, oid: &ObjectId) -> u64 {
+        match self.locate(oid) {
+            Some(Location::Loose(path)) => std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+            Some(Location::Packed(p, off)) => p.entry_end(off).map(|e| e - off).unwrap_or(0),
+            None => 0,
+        }
+    }
+
+    /// The delta base of the stored copy of `oid` (null if not a delta).
+    pub fn delta_base(&self, oid: &ObjectId) -> ObjectId {
+        match self.locate(oid) {
+            Some(Location::Packed(p, off)) => p.delta_base(off).ok().flatten(),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.hash.null())
+    }
+
+    /// Number of objects (for the default abbreviation length).
+    pub fn approximate_object_count(&self) -> usize {
+        let mut n = 0usize;
+        for d in &self.dirs {
+            for p in d.packs.set.packs() {
+                n += p.index().len() as usize;
+            }
+            let _ = d.loose.for_each_object(&mut |_| n += 1);
+        }
+        n
+    }
+
+    /// The object database (loose objects, packs, alternates).
+    pub fn odb(&self) -> &ObjectDatabase {
+        &self.odb
+    }
+
+    /// The type of an object, `None` if it is missing.
+    pub fn object_kind(&self, id: &ObjectId) -> Option<ObjectKind> {
+        self.odb.header(id).ok().flatten().map(|h| h.kind)
+    }
+
+    /// Read and parse an object.
+    pub fn read_object(&self, id: &ObjectId) -> Option<Object> {
+        self.odb.read_object(id).ok().flatten()
+    }
+
+    /// The directory the caller started in relative to the top of the
+    /// work tree, with a trailing `/`, or empty.
+    pub fn prefix(&self) -> Vec<u8> {
+        self.setup
+            .prefix
+            .as_ref()
+            .map(|p| p.as_encoded_bytes().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// A path given relative to the directory the caller started in (or
+    /// absolute) as a path relative to the top of the work tree: `.` and
+    /// empty components dropped, `..` resolved, a trailing `/` kept.
+    ///
+    /// # Errors
+    /// The path lies outside the work tree (or there is none and the path
+    /// is absolute).
+    // The unit error keeps the call sites of `rgit-cli` as they are; it
+    // becomes a typed error when the commands that use it move here.
+    #[allow(clippy::result_unit_err)]
+    pub fn prefix_path(&self, arg: &[u8]) -> Result<Vec<u8>, ()> {
+        let mut full: Vec<u8> = Vec::new();
+        // On Windows `\` separates directories as well and a drive letter
+        // starts an absolute path (`C:/work/tree/file`).
+        let typed: Vec<u8> = if cfg!(windows) {
+            arg.iter()
+                .map(|&b| if b == b'\\' { b'/' } else { b })
+                .collect()
+        } else {
+            arg.to_vec()
+        };
+        let arg = typed.as_slice();
+        if arg.first() == Some(&b'/') || rgit_fs::path::drive_prefix_len(arg) == 2 {
+            let top = self
+                .setup
+                .work_tree
+                .as_ref()
+                .map(|w| w.as_os_str().as_encoded_bytes().to_vec())
+                .ok_or(())?;
+            let top: Vec<u8> = if cfg!(windows) {
+                top.iter()
+                    .map(|&b| if b == b'\\' { b'/' } else { b })
+                    .collect()
+            } else {
+                top
+            };
+            // A Windows path differs in case only at most: `c:/x` is `C:/x`.
+            let same = arg.len() >= top.len()
+                && if cfg!(windows) {
+                    arg[..top.len()].eq_ignore_ascii_case(&top)
+                } else {
+                    arg[..top.len()] == top[..]
+                };
+            if !same {
+                return Err(());
+            }
+            let rest = &arg[top.len()..];
+            if !(rest.is_empty() || rest.starts_with(b"/")) {
+                return Err(());
+            }
+            full.extend_from_slice(rest);
+        } else {
+            full.extend_from_slice(&self.prefix());
+            full.extend_from_slice(arg);
+        }
+        let trailing = full.ends_with(b"/") && !full.is_empty();
+        let mut parts: Vec<&[u8]> = Vec::new();
+        for c in full.split(|&b| b == b'/') {
+            match c {
+                b"" | b"." => {}
+                b".." => {
+                    parts.pop().ok_or(())?;
+                }
+                c => parts.push(c),
+            }
+        }
+        let mut out = parts.join(&b'/');
+        if trailing && !out.is_empty() {
+            out.push(b'/');
+        }
+        Ok(out)
+    }
+
+    /// The index file: `GIT_INDEX_FILE` of the environment the repository
+    /// was opened with, else `<git-dir>/index`.
+    pub fn index_path(&self) -> PathBuf {
+        match &self.index_file {
+            Some(p) => p.clone(),
+            None => rgit_fs::path::join(&self.setup.git_dir, "index"),
+        }
+    }
+
+    /// `core.ignoreCase`: the work tree's file system folds case, so paths
+    /// that differ only in case name the same file (git-config(1)).
+    pub fn ignore_case(&self) -> bool {
+        self.config
+            .bool("core.ignorecase")
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    }
+
+    /// `core.quotePath` (default true).
+    pub fn quote_path(&self) -> bool {
+        self.config
+            .bool("core.quotepath")
+            .ok()
+            .flatten()
+            .unwrap_or(true)
+    }
+
+    /// `id` abbreviated to at least `len` digits (full when `len` is 0 or
+    /// at least the full length), unique among all objects.
+    pub fn abbrev(&self, id: &ObjectId, len: usize) -> String {
+        let hex = id.to_hex();
+        if len == 0 || len >= hex.len() {
+            return hex;
+        }
+        let mut len = len.max(MIN_ABBREV);
+        while len < hex.len() {
+            let Ok(prefix) = Prefix::new(*id, len) else {
+                break;
+            };
+            let mut other = false;
+            for store in self.odb().stores() {
+                let _ = store.for_each_prefix_match(&prefix, &mut |o| other |= o != *id);
+                if other {
+                    break;
+                }
+            }
+            if !other {
+                break;
+            }
+            len += 1;
+        }
+        hex[..len].to_string()
+    }
+}

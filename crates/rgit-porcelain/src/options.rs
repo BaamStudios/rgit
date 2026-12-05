@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: MIT
+//! The explicit inputs of [`crate::Repo::open`].
+
+use std::ffi::{OsStr, OsString};
+
+use rgit_config::{CommandLine, Environment};
+
+/// What hooks and other programs a repository starts inherit from the
+/// caller: environment variables to set for them (the command line
+/// exports its global options this way, githooks(5)) and whether advice
+/// is switched off (`--no-advice`).
+///
+/// The default is empty: children get no extra variables.
+#[derive(Debug, Clone, Default)]
+pub struct HookContext {
+    env: Vec<(OsString, OsString)>,
+    no_advice: bool,
+}
+
+impl HookContext {
+    /// Children get the variables `env` (in this order) and, with
+    /// `no_advice`, no advice.
+    pub fn new(env: Vec<(OsString, OsString)>, no_advice: bool) -> HookContext {
+        HookContext { env, no_advice }
+    }
+
+    /// The variables children get, in order.
+    pub fn env(&self) -> &[(OsString, OsString)] {
+        &self.env
+    }
+
+    /// Whether `name` is among [`HookContext::env`].
+    pub fn sets(&self, name: impl AsRef<OsStr>) -> bool {
+        let name = name.as_ref();
+        self.env.iter().any(|(k, _)| k == name)
+    }
+
+    /// Advice is switched off (`--no-advice`).
+    pub fn no_advice(&self) -> bool {
+        self.no_advice
+    }
+}
+
+/// How [`crate::Repo::open`] opens a repository: every input that git
+/// takes from the process (environment, `-c`, `--no-replace-objects`) is
+/// given here.
+///
+/// ```
+/// use rgit_config::{CommandLine, MapEnv};
+/// use rgit_porcelain::OpenOptions;
+///
+/// let env = MapEnv::default();
+/// let opts = OpenOptions::new(&env)
+///     .config_overrides(CommandLine::default())
+///     .replace_refs(false);
+/// # let _ = opts;
+/// ```
+#[derive(Clone)]
+pub struct OpenOptions<'a> {
+    pub(crate) env: &'a dyn Environment,
+    pub(crate) overrides: CommandLine,
+    pub(crate) replace_refs: bool,
+    pub(crate) hook_context: HookContext,
+}
+
+impl std::fmt::Debug for OpenOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenOptions")
+            .field("overrides", &self.overrides)
+            .field("replace_refs", &self.replace_refs)
+            .field("hook_context", &self.hook_context)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> OpenOptions<'a> {
+    /// Options that read environment variables from `env` only: the
+    /// configuration files (`HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_*`),
+    /// `GIT_OBJECT_DIRECTORY`, `GIT_INDEX_FILE`, `GIT_NO_REPLACE_OBJECTS`
+    /// and `GIT_REPLACE_REF_BASE`. Pass [`rgit_config::SystemEnv`] for the
+    /// process environment, [`rgit_config::MapEnv`] for a fixed one.
+    pub fn new(env: &'a dyn Environment) -> OpenOptions<'a> {
+        OpenOptions {
+            env,
+            overrides: CommandLine::default(),
+            replace_refs: true,
+            hook_context: HookContext::default(),
+        }
+    }
+
+    /// Configuration that overrides the files, with the precedence of
+    /// `git -c`.
+    #[must_use]
+    pub fn config_overrides(mut self, overrides: CommandLine) -> Self {
+        self.overrides = overrides;
+        self
+    }
+
+    /// Whether objects are read through replace refs (default true;
+    /// `false` is `git --no-replace-objects`). `GIT_NO_REPLACE_OBJECTS`
+    /// in the environment and `core.useReplaceRefs=false` switch them off
+    /// as well.
+    #[must_use]
+    pub fn replace_refs(mut self, on: bool) -> Self {
+        self.replace_refs = on;
+        self
+    }
+
+    /// What hooks run for this repository inherit.
+    #[must_use]
+    pub fn hook_context(mut self, hc: HookContext) -> Self {
+        self.hook_context = hc;
+        self
+    }
+
+    /// The environment the repository is opened with.
+    pub fn env(&self) -> &'a dyn Environment {
+        self.env
+    }
+}

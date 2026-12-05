@@ -14,18 +14,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rgit_config::ConfigSet;
 use rgit_hash::ObjectId;
-use rgit_odb::ObjectDatabase;
 use rgit_repo::Setup;
 
 /// `--no-replace-objects` was given.
 static DISABLED: AtomicBool = AtomicBool::new(false);
 
 /// The default namespace of replace refs.
-pub const DEFAULT_BASE: &str = "refs/replace/";
+pub const DEFAULT_BASE: &str = rgit_porcelain::DEFAULT_REPLACE_REF_BASE;
 
 /// Turn replacement off for this process (`git --no-replace-objects`).
 pub fn disable() {
     DISABLED.store(true, Ordering::Relaxed);
+}
+
+/// Whether [`disable`] was called.
+pub fn disabled() -> bool {
+    DISABLED.load(Ordering::Relaxed)
 }
 
 /// Whether commands follow replace refs: not with `--no-replace-objects`,
@@ -49,25 +53,5 @@ pub fn ref_base() -> String {
 /// `original -> replacement` (refs whose name is not an object id are
 /// ignored).
 pub fn load(setup: &Setup) -> HashMap<ObjectId, ObjectId> {
-    let base = ref_base();
-    let hash = setup.format.object_format;
-    let mut map = HashMap::new();
-    for (name, target) in crate::refs::Refs::new(setup).list(&base) {
-        let hex = &name[base.len().min(name.len())..];
-        if let Ok(from) = ObjectId::from_hex(hash, hex.as_bytes()) {
-            map.insert(from, target);
-        }
-    }
-    map
-}
-
-/// Let `odb` read objects through the replace refs of `setup`, if
-/// replacement is enabled. The refs are read when the first object is.
-pub fn install(odb: &mut ObjectDatabase, setup: &Setup, config: &ConfigSet) {
-    if !enabled(config) {
-        odb.clear_replacements();
-        return;
-    }
-    let setup = setup.clone();
-    odb.set_replacements(move || load(&setup));
+    rgit_porcelain::load_replace_refs(setup, &ref_base())
 }

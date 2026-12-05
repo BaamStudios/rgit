@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MIT
+//! The object stores of a repository: [`PackStore`] plugs a
+//! [`rgit_pack::PackSet`] into [`rgit_odb::ObjectStore`], [`pack_set`]
+//! opens one with its multi-pack index.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use rgit_hash::{HashKind, ObjectId, Prefix};
+use rgit_object::{ObjectHeader, ObjectKind};
+use rgit_odb::{LooseStore, ObjectReader, ObjectStore, RawObject};
+use rgit_pack::{DeltaBaseCache, PackSet};
+
+use crate::error::{Diagnostic, Error};
+
+/// A pack directory as an [`ObjectStore`].
+#[derive(Debug)]
+pub struct PackStore {
+    pub(crate) set: Arc<PackSet>,
+    cache: Mutex<DeltaBaseCache>,
+}
+
+impl PackStore {
+    /// The store of the packs in `set`, with a delta base cache of the
+    /// default size.
+    pub fn new(set: Arc<PackSet>) -> PackStore {
+        PackStore {
+            set,
+            cache: Mutex::new(DeltaBaseCache::new(
+                rgit_pack::DEFAULT_DELTA_BASE_CACHE_LIMIT,
+            )),
+        }
+    }
+
+    /// The pack holding `oid` and the offset of its entry.
+    pub(crate) fn locate(&self, oid: &ObjectId) -> Option<(Arc<rgit_pack::Pack>, u64)> {
+        for pack in self.set.packs() {
+            if let Some(pos) = pack.index().lookup(oid) {
+                if let Ok(off) = pack.index().offset_at(pos) {
+                    return Some((pack, off));
+                }
+            }
+        }
+        None
+    }
+}
+
+fn kind_of(k: rgit_pack::ObjectKind) -> ObjectKind {
+    ObjectKind::from_pack_type(k.pack_type()).expect("pack kinds are object kinds")
+}
+
+fn store_err(e: rgit_pack::Error) -> rgit_odb::Error {
+    rgit_odb::Error::Store(Box::new(e))
+}
+
+impl ObjectStore for PackStore {
+    fn hash_kind(&self) -> HashKind {
+        self.set.hash_kind()
+    }
+
+    fn contains(&self, oid: &ObjectId) -> bool {
+        self.set.contains(oid) || (self.set.rescan_if_changed() && self.set.contains(oid))
+    }
+
+    /// A copy in a cruft pack does not count (see `PackSet::freshen`).
+    fn freshen(&self, oid: &ObjectId) -> bool {
+        self.set.freshen(oid)
+    }
+
+    fn header(&self, oid: &ObjectId) -> Result<Option<ObjectHeader>, rgit_odb::Error> {
+        if !self.contains(oid) {
+            return Ok(None);
+        }
+        if let Some((pack, off)) = self.locate(oid) {
+            if let Ok((kind, size)) = pack.object_info(off) {
+                return Ok(Some(ObjectHeader {
+                    kind: kind_of(kind),
+                    size,
+                }));
+            }
+        }
+        Ok(self.read(oid)?.map(|o| o.header()))
+    }
+
+    fn read(&self, oid: &ObjectId) -> Result<Option<RawObject>, rgit_odb::Error> {
+        self.read_with_bases(oid, &mut |_| {}, &mut |_| None)
+    }
+
+    fn read_with_bases(
+        &self,
+        oid: &ObjectId,
+        _report: &mut dyn FnMut(&rgit_odb::Error),
+        bases: &mut dyn FnMut(&ObjectId) -> Option<RawObject>,
+    ) -> Result<Option<RawObject>, rgit_odb::Error> {
+        rgit_odb::check_pack_alloc(&self.set, oid)?;
+        let mut cache = self.cache.lock().expect("cache lock");
+        let obj = self
+            .set
+            .read_with_fallback(oid, &mut cache, &mut |_| {}, bases)
+            .map_err(store_err)?;
+        Ok(obj.map(|o| RawObject {
+            kind: kind_of(o.kind),
+            data: o.data,
+        }))
+    }
+
+    fn stream(&self, oid: &ObjectId) -> Result<Option<ObjectReader>, rgit_odb::Error> {
+        if !self.contains(oid) {
+            return Ok(None);
+        }
+        match rgit_odb::stream_from_packs(&self.set, oid) {
+            Some(r) => Ok(Some(r)),
+            None => Ok(self.read(oid)?.map(ObjectReader::from_raw)),
+        }
+    }
+
+    fn for_each_prefix_match(
+        &self,
+        prefix: &Prefix,
+        f: &mut dyn FnMut(ObjectId),
+    ) -> Result<(), rgit_odb::Error> {
+        for id in self.set.lookup_prefix(prefix, usize::MAX) {
+            f(id);
+        }
+        Ok(())
+    }
+
+    fn for_each_object(&self, f: &mut dyn FnMut(ObjectId)) -> Result<(), rgit_odb::Error> {
+        for id in self.set.all_ids() {
+            f(id);
+        }
+        Ok(())
+    }
+}
+
+/// One object directory: its loose objects and packs.
+pub(crate) struct ObjectDir {
+    pub(crate) loose: Arc<LooseStore>,
+    pub(crate) packs: Arc<PackStore>,
+}
+
+/// Where a copy of an object is stored.
+pub enum Location {
+    /// A loose object file.
+    Loose(PathBuf),
+    /// An entry of a pack, at this offset.
+    Packed(Arc<rgit_pack::Pack>, u64),
+}
+
+/// The pack set of `pack_dir`, with its multi-pack index when `use_midx`
+/// (`core.multiPackIndex`). Problems that make the multi-pack index
+/// unusable are added to `diagnostics` as errors (git goes on without
+/// it).
+///
+/// # Errors
+/// A multi-pack index git refuses to go on with.
+pub fn pack_set(
+    pack_dir: PathBuf,
+    kind: HashKind,
+    use_midx: bool,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<PackSet, Error> {
+    if !use_midx {
+        return Ok(PackSet::open(pack_dir, kind));
+    }
+    let mut errors = Vec::new();
+    let set = PackSet::open_with_midx(pack_dir, kind, &mut errors);
+    diagnostics.extend(errors.into_iter().map(Diagnostic::error));
+    set.map_err(|e| Error::fatal(e.0))
+}
