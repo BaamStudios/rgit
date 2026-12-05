@@ -13,29 +13,25 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use rgit_difftest::Fixture;
 use rgit_hash::{HashKind, ObjectId};
 use rgit_refs::files::{FilesOptions, FilesStore};
 use rgit_refs::reflog::{Committer, Entry, FilesReflog, ReflogWriter};
-use rgit_refs::reftable::stack::{self, ReftableOptions};
+use rgit_refs::reftable::stack::{ReftableOptions, Stack};
 use rgit_refs::reftable::{RefValue, Table};
 use rgit_refs::{
     IterItem, IterOptions, LogAllRefUpdates, RefHooks, RefStore, RefUpdate, ReflogUpdate, Target,
     Transaction,
 };
 
-/// The stack settings are per process: tests that depend on them take
-/// this lock and set them.
-fn settings(auto_compact: bool) -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    stack::set_options(ReftableOptions {
+/// The settings of the stack in `git_dir`.
+fn settings(git_dir: &Path, auto_compact: bool) {
+    Stack::open(git_dir.join("reftable"), HashKind::Sha1).set_options(ReftableOptions {
         auto_compact,
         ..ReftableOptions::default()
     });
-    guard
 }
 
 const NAME: &str = "C O Mitter";
@@ -99,6 +95,7 @@ impl Twins {
         let (git, rgit) = (base.join("git/.git"), base.join("rgit/.git"));
         copy_dir(&fx.work_dir().join(".git"), &git);
         copy_dir(&fx.work_dir().join(".git"), &rgit);
+        settings(&rgit, auto_compact);
         Some(Twins {
             fx,
             git,
@@ -297,7 +294,6 @@ fn shape(git_dir: &Path) -> String {
 
 #[test]
 fn transactions_write_the_tables_git_writes() {
-    let _guard = settings(false);
     let Some(t) = Twins::new(false, true) else {
         return;
     };
@@ -470,7 +466,6 @@ fn transactions_write_the_tables_git_writes() {
 
 #[test]
 fn compaction_follows_git() {
-    let _guard = settings(true);
     // Without log blocks the file sizes, which steer compaction, do not
     // depend on the deflater.
     let Some(t) = Twins::new(true, false) else {
@@ -523,7 +518,6 @@ fn compaction_follows_git() {
 
 #[test]
 fn reflog_edits_match_git() {
-    let _guard = settings(false);
     let Some(t) = Twins::new(false, true) else {
         return;
     };
@@ -579,7 +573,6 @@ fn reflog_edits_match_git() {
 
 #[test]
 fn rename_and_copy_match_git() {
-    let _guard = settings(false);
     let Some(t) = Twins::new(false, true) else {
         return;
     };
@@ -636,7 +629,6 @@ fn rename_and_copy_match_git() {
 
 #[test]
 fn a_locked_stack_is_left_alone() {
-    let _guard = settings(false);
     let Some(t) = Twins::new(false, true) else {
         return;
     };

@@ -646,6 +646,7 @@ fn main() {
     rgit_fs::redirect_std_handles();
     // Before `-C`: the directory changes made later must not remove.
     rgit_fs::cwd::record();
+    refs_support::init_reftable_defaults();
     #[allow(unused_mut)]
     let mut args: Vec<String> = std::env::args_os().map(argv::to_string).collect();
     #[cfg(windows)]

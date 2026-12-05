@@ -60,7 +60,26 @@ fn usage_and_exit(unknown: Option<&str>) -> ! {
     exit(128);
 }
 
+/// `GIT_TEST_REFTABLE_AUTOCOMPACTION=false` (anything but a false value
+/// leaves it on) switches the compaction of reftable stacks off, as in the
+/// `rgit` binary.
+fn reftable_test_switch() {
+    let Some(v) = std::env::var_os("GIT_TEST_REFTABLE_AUTOCOMPACTION") else {
+        return;
+    };
+    let v = v.to_string_lossy().to_ascii_lowercase();
+    if matches!(v.as_str(), "false" | "no" | "off" | "0") {
+        rgit_refs::reftable::stack::set_initial_options(Some(
+            rgit_refs::reftable::stack::ReftableOptions {
+                auto_compact: false,
+                ..Default::default()
+            },
+        ));
+    }
+}
+
 fn main() {
+    reftable_test_switch();
     let mut args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())

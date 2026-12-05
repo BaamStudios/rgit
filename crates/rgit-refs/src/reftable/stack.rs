@@ -21,6 +21,22 @@ use super::writer::{
 };
 
 /// The `reftable.*` settings (`Documentation/config/reftable.adoc`).
+///
+/// Each [`Stack`] has its own settings ([`Stack::options`]); a reference
+/// store opened with
+/// [`FilesOptions::reftable`](crate::files::FilesOptions::reftable) hands
+/// them to the stacks it uses. Reading them from the configuration is the
+/// caller's job. Nothing in this crate reads them from the environment.
+///
+/// ```
+/// use rgit_refs::reftable::stack::ReftableOptions;
+///
+/// let options = ReftableOptions {
+///     auto_compact: false,
+///     ..ReftableOptions::default()
+/// };
+/// assert!(options.index_objects);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReftableOptions {
     /// `reftable.blockSize`.
@@ -33,8 +49,9 @@ pub struct ReftableOptions {
     pub geometric_factor: u8,
     /// `reftable.lockTimeout`.
     pub lock_timeout: Timeout,
-    /// Compact after every write (switched off by
-    /// `GIT_TEST_REFTABLE_AUTOCOMPACTION=false`).
+    /// Compact after every write. On by default; the command line
+    /// switches it off for `GIT_TEST_REFTABLE_AUTOCOMPACTION=false`, the
+    /// switch of git's test suite.
     pub auto_compact: bool,
 }
 
@@ -51,33 +68,30 @@ impl Default for ReftableOptions {
     }
 }
 
-fn global_options() -> &'static RwLock<ReftableOptions> {
-    static OPTIONS: OnceLock<RwLock<ReftableOptions>> = OnceLock::new();
-    OPTIONS.get_or_init(|| {
-        let mut o = ReftableOptions::default();
-        // The switch of git's test suite; anything but a false value
-        // leaves compaction on.
-        if let Some(v) = std::env::var_os("GIT_TEST_REFTABLE_AUTOCOMPACTION") {
-            let v = v.to_string_lossy().to_ascii_lowercase();
-            if matches!(v.as_str(), "false" | "no" | "off" | "0") {
-                o.auto_compact = false;
-            }
-        }
-        RwLock::new(o)
-    })
+/// The settings a stack starts with when this process opens it for the
+/// first time, if the host set them ([`set_initial_options`]).
+static INITIAL: Mutex<Option<ReftableOptions>> = Mutex::new(None);
+
+/// Sets the settings every stack starts with when this process opens it
+/// for the first time, in place of [`ReftableOptions::default`]; `None`
+/// goes back to the defaults. Stacks opened before keep theirs.
+///
+/// Library code never calls this, and nothing here reads the
+/// environment: it is for a host that wants one setting for all
+/// repositories of the process, such as the command line, which switches
+/// compaction off for `GIT_TEST_REFTABLE_AUTOCOMPACTION=false` (git's test
+/// suite). Per repository, use
+/// [`FilesOptions::reftable`](crate::files::FilesOptions::reftable) or
+/// [`Stack::set_options`].
+pub fn set_initial_options(options: Option<ReftableOptions>) {
+    *INITIAL.lock().unwrap_or_else(|e| e.into_inner()) = options;
 }
 
-/// The settings used by every stack of this process.
-pub fn options() -> ReftableOptions {
-    global_options().read().map(|o| *o).unwrap_or_default()
-}
-
-/// Replaces the settings used by every stack of this process (the caller
-/// reads them from the configuration).
-pub fn set_options(options: ReftableOptions) {
-    if let Ok(mut o) = global_options().write() {
-        *o = options;
-    }
+fn initial_options() -> ReftableOptions {
+    INITIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_default()
 }
 
 /// Errors of stack operations.
@@ -156,9 +170,19 @@ pub struct Stack {
     dir: PathBuf,
     kind: HashKind,
     cache: Mutex<Cache>,
+    /// The settings for writing and compacting this stack.
+    options: RwLock<ReftableOptions>,
 }
 
 /// The stacks opened by this process, by directory and object format.
+///
+/// The registry is a cache of parsed tables shared by every reference
+/// store that opens the same directory, also from several threads or
+/// repository handles: each read compares the stamp of `tables.list`
+/// with the cached one (under the stack's mutex) and every write holds
+/// `tables.list.lock`, so a handle never sees stale data because another
+/// one shares its stack. Stacks of different directories share nothing,
+/// settings included. Entries are kept for the life of the process.
 type Registry = Mutex<HashMap<(PathBuf, HashKind), Arc<Stack>>>;
 
 fn registry() -> &'static Registry {
@@ -183,7 +207,10 @@ fn table_name(min: u64, max: u64) -> String {
 
 impl Stack {
     /// The stack in `dir` (a `reftable/` directory). Stacks are shared by
-    /// everything in the process that opens the same directory.
+    /// everything in the process that opens the same directory (see the
+    /// registry notes on [`Stack`]); a stack opened for the first time
+    /// has the default [`ReftableOptions`] (or those of
+    /// [`set_initial_options`]).
     pub fn open(dir: impl Into<PathBuf>, kind: HashKind) -> Arc<Stack> {
         let dir = dir.into();
         let key = (dir.clone(), kind);
@@ -196,6 +223,7 @@ impl Stack {
                 dir,
                 kind,
                 cache: Mutex::default(),
+                options: RwLock::new(initial_options()),
             })
         }))
     }
@@ -208,6 +236,38 @@ impl Stack {
     /// The object format.
     pub fn hash_kind(&self) -> HashKind {
         self.kind
+    }
+
+    /// The settings this stack is written and compacted with: the
+    /// defaults, or what [`Stack::set_options`] set last.
+    pub fn options(&self) -> ReftableOptions {
+        match self.options.read() {
+            Ok(o) => *o,
+            Err(e) => *e.into_inner(),
+        }
+    }
+
+    /// Replaces the settings of this stack. They apply to every store of
+    /// the process that uses the directory, until set again; stacks of
+    /// other directories (other repositories) are not affected.
+    ///
+    /// ```
+    /// use rgit_hash::HashKind;
+    /// use rgit_refs::reftable::stack::{ReftableOptions, Stack};
+    ///
+    /// let dir = std::env::temp_dir().join("rgit-doc-stack-options/reftable");
+    /// let stack = Stack::open(&dir, HashKind::Sha1);
+    /// stack.set_options(ReftableOptions {
+    ///     auto_compact: false,
+    ///     ..ReftableOptions::default()
+    /// });
+    /// assert!(!stack.options().auto_compact);
+    /// ```
+    pub fn set_options(&self, options: ReftableOptions) {
+        match self.options.write() {
+            Ok(mut o) => *o = options,
+            Err(e) => *e.into_inner() = options,
+        }
     }
 
     fn list_path(&self) -> PathBuf {
@@ -306,8 +366,10 @@ impl Stack {
     }
 
     /// Takes `tables.list.lock` and reads the stack as it is then.
+    /// The lock timeout and the settings of the locked stack are the
+    /// stack's [`options`](Stack::options).
     pub fn lock(self: &Arc<Self>, shared: SharedRepository) -> Result<LockedStack, StackError> {
-        let opts = options();
+        let opts = self.options();
         if let Err(e) = std::fs::create_dir_all(&self.dir) {
             return Err(self.io(&self.dir, e));
         }
@@ -342,7 +404,7 @@ impl Stack {
     /// Whether the geometric heuristic would merge any tables.
     pub fn needs_compaction(&self) -> Result<bool, StackError> {
         let sizes: Vec<u64> = self.tables()?.iter().map(|t| table_size(t)).collect();
-        Ok(suggest_compaction(&sizes, u64::from(options().geometric_factor)).is_some())
+        Ok(suggest_compaction(&sizes, u64::from(self.options().geometric_factor)).is_some())
     }
 
     /// Compacts as the geometric heuristic asks for. Tables locked by
@@ -415,6 +477,11 @@ impl LockedStack {
     /// The stack.
     pub fn stack(&self) -> &Arc<Stack> {
         &self.stack
+    }
+
+    /// The settings of the stack, as they were when it was locked.
+    pub fn options(&self) -> &ReftableOptions {
+        &self.opts
     }
 
     /// Sync new files to disk with `method` (`core.fsync=reference`).

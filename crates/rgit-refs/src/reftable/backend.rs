@@ -33,7 +33,7 @@ use rgit_hash::{HashKind, ObjectId};
 
 use super::merged;
 use super::record::{LogRecord, LogUpdate, RefRecord, RefValue};
-use super::stack::{LockedStack, Stack, StackError, options};
+use super::stack::{LockedStack, ReftableOptions, Stack, StackError};
 use super::table::Table;
 use super::writer::Writer;
 use crate::error::{Error, LockReason, TransactionError};
@@ -107,10 +107,10 @@ fn broken_symref(rec: &RefRecord) -> bool {
 
 /// The log record data of a reflog entry. git stores the message with a
 /// line feed at its end, and no more of it than half a block so that
-/// the record fits into one.
-fn update_of(entry: &Entry) -> LogUpdate {
+/// the record fits into one (`options` are those of the stack written to).
+fn update_of(entry: &Entry, options: &ReftableOptions) -> LogUpdate {
     let mut message = entry.message.clone();
-    message.truncate((options().block_size / 2) as usize);
+    message.truncate((options.block_size / 2) as usize);
     message.push(b'\n');
     LogUpdate {
         old: entry.old,
@@ -218,7 +218,23 @@ impl FilesStore {
     /// The stack that holds `name` and the name inside it.
     pub(crate) fn rt_stack<'n>(&self, name: &'n str) -> (Arc<Stack>, &'n str) {
         let (dir, rel) = self.locate(name);
-        (Stack::open(dir.join(REFTABLE_DIR), self.hash_kind()), rel)
+        let stack = Stack::open(dir.join(REFTABLE_DIR), self.hash_kind());
+        // The stacks of the store's own directories got the settings when
+        // the store was opened; another worktree's stack gets them here.
+        if let Some(o) = self.options().reftable
+            && (name.starts_with("main-worktree/") || name.starts_with("worktrees/"))
+        {
+            stack.set_options(o);
+        }
+        (stack, rel)
+    }
+
+    /// Hands the `reftable` settings of the store's options, if any, to
+    /// the stack in the git directory `dir`.
+    pub(crate) fn rt_apply_options(&self, dir: &Path) {
+        if let (true, Some(o)) = (self.reftable, self.options().reftable) {
+            Stack::open(dir.join(REFTABLE_DIR), self.hash_kind()).set_options(o);
+        }
     }
 
     /// The stack of this worktree's own references.
@@ -814,7 +830,7 @@ impl Prepared<'_> {
                 let rec = LogRecord {
                     refname: raw(&rel),
                     update_index: index,
-                    update: Some(update_of(entry)),
+                    update: Some(update_of(entry, locked.options())),
                 };
                 logs.insert(rec.key(), rec);
             }
@@ -836,15 +852,16 @@ impl Prepared<'_> {
             }
             let data = writer.finish().map_err(|e| write_error(e.into()))?;
             let stack = Arc::clone(locked.stack());
+            let auto_compact = locked.options().auto_compact;
             locked.add_table(&data, index, index).map_err(write_error)?;
-            touched.push(stack);
+            if auto_compact {
+                touched.push(stack);
+            }
         }
         let _ = kind;
-        if options().auto_compact {
-            for stack in touched {
-                // A failed compaction leaves a longer but valid stack.
-                let _ = stack.auto_compact(shared, self.store.options().fsync);
-            }
+        for stack in touched {
+            // A failed compaction leaves a longer but valid stack.
+            let _ = stack.auto_compact(shared, self.store.options().fsync);
         }
         Ok(())
     }
@@ -950,10 +967,11 @@ impl Logs<'_> {
             writer.add_log(rec).map_err(io_error)?;
         }
         let data = writer.finish().map_err(io_error)?;
+        let auto_compact = locked.options().auto_compact;
         locked
             .add_table(&data, index, max.max(index))
             .map_err(io_error)?;
-        if options().auto_compact {
+        if auto_compact {
             let _ = stack.auto_compact(self.shared, None);
         }
         Ok(())
@@ -979,7 +997,7 @@ impl Logs<'_> {
                 vec![LogRecord {
                     refname: rel.to_vec(),
                     update_index: index,
-                    update: Some(update_of(entry)),
+                    update: Some(update_of(entry, locked.options())),
                 }],
                 index,
             ))
@@ -1055,7 +1073,7 @@ impl Logs<'_> {
                         Some(k) => out.push(LogRecord {
                             refname: rel.to_vec(),
                             update_index: rec.update_index,
-                            update: Some(update_of(&entries[k])),
+                            update: Some(update_of(&entries[k], locked.options())),
                         }),
                         None => out.push(LogRecord {
                             refname: rel.to_vec(),
@@ -1078,7 +1096,7 @@ impl Logs<'_> {
                     out.push(LogRecord {
                         refname: rel.to_vec(),
                         update_index: max,
-                        update: Some(update_of(e)),
+                        update: Some(update_of(e, locked.options())),
                     });
                 }
             }
@@ -1160,6 +1178,7 @@ impl FilesStore {
             .map_err(write_error)?
             .fsync(self.options().fsync);
         let tables = locked.tables().to_vec();
+        let rt_options = *locked.options();
         let read = |name: &str| merged::read_ref(&tables, &raw(name));
         let fmt = |e: super::FormatError| write_error(e.into());
         let value = match read(old_rel).map_err(fmt)? {
@@ -1226,12 +1245,10 @@ impl FilesStore {
         let entry = |name: &str, index: u64, from: ObjectId, to: ObjectId| LogRecord {
             refname: raw(name),
             update_index: index,
-            update: Some(update_of(&Entry::new(
-                from,
-                to,
-                committer,
-                &rgit_bstr::to_bytes(message),
-            ))),
+            update: Some(update_of(
+                &Entry::new(from, to, committer, &rgit_bstr::to_bytes(message)),
+                &rt_options,
+            )),
         };
         for rec in &old_logs {
             if is_marker(rec) {
@@ -1270,7 +1287,7 @@ impl FilesStore {
         }
         let data = writer.finish().map_err(|e| write_error(e.into()))?;
         locked.add_table(&data, first, last).map_err(write_error)?;
-        if options().auto_compact {
+        if rt_options.auto_compact {
             let _ = stack.auto_compact(self.options().shared, self.options().fsync);
         }
         Ok(())
@@ -1418,7 +1435,7 @@ pub fn import(
             log_records.push(LogRecord {
                 refname: raw(name),
                 update_index: index,
-                update: Some(update_of(entry)),
+                update: Some(update_of(entry, locked.options())),
             });
         }
     }

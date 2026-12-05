@@ -90,7 +90,7 @@ pub fn ref_store(setup: &Setup, config: &ConfigSet) -> FilesStore {
         options.ref_lock_timeout = rgit_fs::Timeout::from_millis(ms);
     }
     if setup.format.ref_storage == rgit_repo::RefStorage::Reftable {
-        reftable_options(config);
+        options.reftable = Some(reftable_options(config));
     }
     FilesStore::with_options(
         setup.common_dir.clone(),
@@ -100,12 +100,37 @@ pub fn ref_store(setup: &Setup, config: &ConfigSet) -> FilesStore {
     .with_worktree(setup.git_dir.clone())
 }
 
-/// Applies the `reftable.*` settings to the reftable stacks of this
-/// process. Values outside of the format's limits end the command, as in
-/// git, which checks them when it opens the reference store.
-fn reftable_options(config: &ConfigSet) {
+/// The default reftable settings of this process: compaction switched
+/// off by `GIT_TEST_REFTABLE_AUTOCOMPACTION` (the switch of git's test
+/// suite; anything but a false value leaves it on).
+fn reftable_defaults() -> rgit_refs::reftable::stack::ReftableOptions {
+    let mut o = rgit_refs::reftable::stack::ReftableOptions::default();
+    if let Some(v) = std::env::var_os("GIT_TEST_REFTABLE_AUTOCOMPACTION") {
+        let v = v.to_string_lossy().to_ascii_lowercase();
+        if matches!(v.as_str(), "false" | "no" | "off" | "0") {
+            o.auto_compact = false;
+        }
+    }
+    o
+}
+
+/// Makes every reftable stack of this process start with
+/// [`reftable_defaults`], so that the test switch applies also to stacks
+/// written before a reference store with the configuration is opened.
+pub fn init_reftable_defaults() {
+    let o = reftable_defaults();
+    if o != rgit_refs::reftable::stack::ReftableOptions::default() {
+        rgit_refs::reftable::stack::set_initial_options(Some(o));
+    }
+}
+
+/// The `reftable.*` settings for the reftable stacks of the repository,
+/// on top of [`reftable_defaults`]. Values outside of the format's limits
+/// end the command, as in git, which checks them when it opens the
+/// reference store.
+fn reftable_options(config: &ConfigSet) -> rgit_refs::reftable::stack::ReftableOptions {
     use crate::messages::refs as msg;
-    let mut o = rgit_refs::reftable::stack::options();
+    let mut o = reftable_defaults();
     let die = |text: &str| -> ! {
         eprintln!("fatal: {text}");
         std::process::exit(128);
@@ -137,7 +162,7 @@ fn reftable_options(config: &ConfigSet) {
     if let Ok(Some(ms)) = config.int("reftable.locktimeout") {
         o.lock_timeout = rgit_fs::Timeout::from_millis(ms);
     }
-    rgit_refs::reftable::stack::set_options(o);
+    o
 }
 
 /// The packs and loose objects of one object directory.

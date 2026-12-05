@@ -33,6 +33,7 @@ use crate::error::{Error, TransactionError};
 use crate::loose;
 use crate::name::{RefNameFlags, is_root_ref, is_valid_refname};
 use crate::packed::PackedRefs;
+use crate::reftable::stack::ReftableOptions;
 use crate::store::{
     IterItem, IterOptions, LogAllRefUpdates, MAX_SYMREF_DEPTH, PreparedTransaction, RefHooks,
     RefStore, RefUpdate,
@@ -56,6 +57,16 @@ pub struct FilesOptions {
     /// `core.ignorecase`: the file system treats names that differ in
     /// case as the same file, so conflicts can arise between them.
     pub ignore_case: bool,
+    /// The `reftable.*` settings for a repository in the reftable format.
+    /// `Some` hands them to the stacks of the store's repository (the
+    /// common directory and the worktree's own directory) when the store
+    /// is opened, and to the stack of another worktree when a name like
+    /// `worktrees/<id>/HEAD` reaches it; stores opened later with `None`
+    /// on the same repository use them too. `None` (the default) leaves
+    /// the stacks as they are: the default settings, or those an earlier
+    /// store of this process gave the same directory. Ignored for the
+    /// files format.
+    pub reftable: Option<ReftableOptions>,
 }
 
 impl Default for FilesOptions {
@@ -67,6 +78,7 @@ impl Default for FilesOptions {
             shared: SharedRepository::Umask,
             fsync: None,
             ignore_case: false,
+            reftable: None,
         }
     }
 }
@@ -139,14 +151,16 @@ impl FilesStore {
         options: FilesOptions,
     ) -> Self {
         let git_dir = crate::location::resolve(&git_dir.into());
-        Self {
+        let store = Self {
             reftable: crate::reftable::backend::uses_reftable(&git_dir),
             git_dir,
             worktree_dir: None,
             kind,
             options,
             packed_cache: Arc::default(),
-        }
+        };
+        store.rt_apply_options(&store.git_dir);
+        store
     }
 
     /// Per-worktree references of a linked worktree live in `dir` (its git
@@ -160,6 +174,9 @@ impl FilesStore {
                 (Ok(a), Ok(b)) if a == b
             );
         self.worktree_dir = (!same).then_some(dir);
+        if let Some(dir) = &self.worktree_dir {
+            self.rt_apply_options(dir);
+        }
         self
     }
 
