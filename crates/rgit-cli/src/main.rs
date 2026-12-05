@@ -664,6 +664,13 @@ fn main() {
     take_dashed_argv0(&mut args);
     #[cfg(windows)]
     adjust_msys_environment();
+    // Process settings the library leaves to the host.
+    rgit_version::set_user_agent(std::env::var_os("GIT_USER_AGENT").as_deref());
+    rgit_object::alloc::set_limit(rgit_object::alloc::limit_from_env_value(
+        std::env::var(rgit_object::alloc::ALLOC_LIMIT_ENV)
+            .ok()
+            .as_deref(),
+    ));
     telemetry::init(&args);
     // The command runs on a thread with a stack of its own: scripts start
     // git under a small stack limit (t5551/t5559 clone under
