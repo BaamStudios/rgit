@@ -807,3 +807,32 @@ fn random_transactions() {
     );
     eprintln!("{ok} of {count} random transactions succeeded");
 }
+
+#[test]
+fn a_quarantined_store_refuses_updates() {
+    use rgit_refs::files::FilesOptions;
+    use rgit_refs::{NoHooks, RefUpdate, Transaction, TransactionError};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("refs/heads")).unwrap();
+    let id = ObjectId::from_hex_any(b"1111111111111111111111111111111111111111").unwrap();
+    let options = FilesOptions {
+        quarantine: true,
+        ..FilesOptions::default()
+    };
+    let store = FilesStore::with_options(dir.path(), rgit_hash::HashKind::Sha1, options);
+    let mut tx = Transaction::new(&store);
+    let err = tx
+        .push(RefUpdate::update("refs/heads/main", id, None))
+        .and_then(|()| tx.commit(&mut NoHooks))
+        .unwrap_err();
+    assert!(matches!(err, TransactionError::Quarantine), "{err:?}");
+    assert!(!dir.path().join("refs/heads/main").exists());
+
+    // The same store without the setting writes.
+    let store = FilesStore::new(dir.path(), rgit_hash::HashKind::Sha1);
+    let mut tx = Transaction::new(&store);
+    tx.push(RefUpdate::update("refs/heads/main", id, None))
+        .and_then(|()| tx.commit(&mut NoHooks))
+        .unwrap();
+    assert!(dir.path().join("refs/heads/main").exists());
+}

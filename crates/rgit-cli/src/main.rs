@@ -662,6 +662,7 @@ fn main() {
     adjust_msys_environment();
     // Process settings the library leaves to the host.
     rgit_version::set_user_agent(std::env::var_os("GIT_USER_AGENT").as_deref());
+    rgit_refs::files::set_process_quarantine(std::env::var_os("GIT_QUARANTINE_PATH").is_some());
     rgit_object::alloc::set_limit(rgit_object::alloc::limit_from_env_value(
         std::env::var(rgit_object::alloc::ALLOC_LIMIT_ENV)
             .ok()

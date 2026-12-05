@@ -80,6 +80,7 @@ fn reftable_test_switch() {
 
 fn main() {
     reftable_test_switch();
+    rgit_refs::files::set_process_quarantine(std::env::var_os("GIT_QUARANTINE_PATH").is_some());
     // Like `rgit`: locks are removed on exit and on a terminating signal.
     rgit_fs::enable_cleanup_on_exit();
     rgit_trace::configure_from_env();

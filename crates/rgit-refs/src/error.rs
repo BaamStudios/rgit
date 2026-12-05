@@ -189,7 +189,9 @@ pub enum TransactionError {
     #[error("{}", messages::TRANSACTION_CLOSED)]
     Closed,
     /// Reference updates are refused while objects are quarantined
-    /// (`GIT_QUARANTINE_PATH` is set, even to an empty value).
+    /// ([`FilesOptions::quarantine`](crate::files::FilesOptions::quarantine);
+    /// the command line sets it when `GIT_QUARANTINE_PATH` is set, even
+    /// to an empty value).
     #[error("{}", messages::QUARANTINE)]
     Quarantine,
 }

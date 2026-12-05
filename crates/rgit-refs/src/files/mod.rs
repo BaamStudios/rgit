@@ -24,6 +24,7 @@ pub(crate) use transaction::check_old;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rgit_fs::{FsyncMethod, SharedRepository, Timeout};
@@ -67,6 +68,23 @@ pub struct FilesOptions {
     /// store of this process gave the same directory. Ignored for the
     /// files format.
     pub reftable: Option<ReftableOptions>,
+    /// The objects of a push are quarantined (git's `GIT_QUARANTINE_PATH`,
+    /// set for the hooks of `receive-pack`): every transaction and
+    /// `pack_refs` is refused ([`TransactionError::Quarantine`]). Also
+    /// true for every store while [`set_process_quarantine`] is on.
+    pub quarantine: bool,
+}
+
+/// See [`set_process_quarantine`].
+static PROCESS_QUARANTINE: AtomicBool = AtomicBool::new(false);
+
+/// Refuse reference updates in every store of this process, as if each
+/// had [`FilesOptions::quarantine`]. Library code never calls this and
+/// nothing here reads the environment: it is for a host whose whole
+/// process runs inside a quarantine, such as the command line started by
+/// a `pre-receive` hook with `GIT_QUARANTINE_PATH` set.
+pub fn set_process_quarantine(on: bool) {
+    PROCESS_QUARANTINE.store(on, Ordering::Relaxed);
 }
 
 impl Default for FilesOptions {
@@ -79,6 +97,7 @@ impl Default for FilesOptions {
             fsync: None,
             ignore_case: false,
             reftable: None,
+            quarantine: false,
         }
     }
 }
@@ -139,6 +158,12 @@ enum LooseRead {
 }
 
 impl FilesStore {
+    /// Whether reference updates are refused ([`FilesOptions::quarantine`],
+    /// [`set_process_quarantine`]).
+    pub(crate) fn quarantined(&self) -> bool {
+        self.options.quarantine || PROCESS_QUARANTINE.load(Ordering::Relaxed)
+    }
+
     /// A store for the repository at `git_dir`.
     pub fn new(git_dir: impl Into<PathBuf>, kind: HashKind) -> Self {
         Self::with_options(git_dir, kind, FilesOptions::default())
@@ -604,7 +629,7 @@ impl RefStore for FilesStore {
         updates: Vec<RefUpdate>,
         hooks: &mut dyn RefHooks,
     ) -> Result<Box<dyn PreparedTransaction + 's>, TransactionError> {
-        if std::env::var_os("GIT_QUARANTINE_PATH").is_some() {
+        if self.quarantined() {
             return Err(TransactionError::Quarantine);
         }
         if self.reftable {
