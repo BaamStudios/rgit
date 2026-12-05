@@ -121,8 +121,14 @@ pub const TOO_MANY_CHILDREN: &str = "Too many children, dropping connection";
 
 /// A listening address could not be resolved.
 /// The reason the C library gives when the port it is asked for is not a
-/// number it takes (`--port` beyond 2^31 - 1; `EAI_SERVICE`).
-pub const SERVNAME_NOT_SUPPORTED: &str = "Servname not supported for ai_socktype";
+/// number it takes (`--port` beyond 2^31 - 1). glibc answers
+/// `EAI_SERVICE`; the C library of macOS (Libinfo) answers `EAI_NONAME`
+/// for a service that is neither a port number nor a known service name.
+pub const BAD_SERVICE: &str = if cfg!(target_os = "macos") {
+    "nodename nor servname provided, or not known"
+} else {
+    "Servname not supported for ai_socktype"
+};
 
 /// The host name of the lookup without `--listen`.
 pub const ANY_HOST: &str = "(null)";

@@ -53,11 +53,11 @@ pub fn bind(opts: &Options, log: &Logger, port: u32) -> Result<Vec<TcpListener>,
         if opts.listen.is_empty() {
             log.error(&msg::getaddrinfo_failed(
                 msg::ANY_HOST,
-                msg::SERVNAME_NOT_SUPPORTED,
+                msg::BAD_SERVICE,
             ));
         }
         for host in &opts.listen {
-            log.error(&msg::getaddrinfo_failed(host, msg::SERVNAME_NOT_SUPPORTED));
+            log.error(&msg::getaddrinfo_failed(host, msg::BAD_SERVICE));
             log.error(&msg::no_sockets_for_host(host, port));
         }
         return Err(log.fatal(msg::no_listen_sockets(port)));
