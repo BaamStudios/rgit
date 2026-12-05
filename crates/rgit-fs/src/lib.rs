@@ -11,6 +11,8 @@
 //!   and `core.fsyncMethod` ([`FsyncComponents`], [`FsyncMethod`]) and the
 //!   ref/config lock timeouts ([`Timeout`]). Reading these from the
 //!   configuration is the caller's job.
+//! * [`qsort`]: the order the platform's C `qsort` leaves equal elements
+//!   in, for call sites that stand for a `qsort` in git.
 //!
 //! Every lock, PID and temp file still open is removed when the value is
 //! dropped, when the process calls `exit` (also via
@@ -41,6 +43,7 @@ pub mod messages;
 pub mod passwd;
 pub mod path;
 mod perm;
+pub mod qsort;
 #[cfg(windows)]
 mod redirect;
 mod registry;
