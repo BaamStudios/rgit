@@ -645,7 +645,10 @@ pub(crate) fn unable_to_parse(key: &str, e: &rgit_config::Entry) -> String {
 /// The revision settings from the configuration, ignoring invalid values
 /// (for lookups inside commands that do not report them).
 pub fn options_lenient(config: &ConfigSet, kind: HashKind) -> Options {
-    let mut o = Options::default();
+    let mut o = Options {
+        date: rgit_date::DateContext::from_env(),
+        ..Options::default()
+    };
     if let Ok(Some(b)) = config.bool("core.warnAmbiguousRefs") {
         o.warn_ambiguous_refs = b;
     }
@@ -673,7 +676,10 @@ pub fn options_lenient(config: &ConfigSet, kind: HashKind) -> Options {
 /// Read the revision settings from the configuration. Invalid values end
 /// the command like git does.
 pub fn options(ctx: &Context, config: &ConfigSet, kind: HashKind) -> Result<Options, Die> {
-    let mut o = Options::default();
+    let mut o = Options {
+        date: rgit_date::DateContext::from_env(),
+        ..Options::default()
+    };
     let bool_of = |key: &str| -> Result<Option<bool>, Die> {
         config.bool(key).map_err(|e| Die::Fatal(e.to_string()))
     };
@@ -808,6 +814,12 @@ pub fn with_resolver<T>(
             info
         }),
     };
-    let resolver = rgit_revwalk::revision::Resolver::new(repo, Options::default());
+    let resolver = rgit_revwalk::revision::Resolver::new(
+        repo,
+        Options {
+            date: rgit_date::DateContext::from_env(),
+            ..Options::default()
+        },
+    );
     Some(f(&resolver, &objects))
 }

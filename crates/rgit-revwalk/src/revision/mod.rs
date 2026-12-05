@@ -162,7 +162,10 @@ pub struct Options {
     pub abbrev: Option<usize>,
     /// `push.default` (default simple).
     pub push_default: PushDefault,
-    /// Current time and local zone, for `@{<date>}`.
+    /// Current time and local zone, for `@{<date>}`. The default reads
+    /// the clock and the zone of the system configuration, not the
+    /// process environment (`TZ`, `GIT_TEST_DATE_NOW`); a caller with an
+    /// environment passes [`DateContext::from_vars`].
     pub date: DateContext,
 }
 
@@ -174,7 +177,7 @@ impl Default for Options {
             disambiguate: Hint::None,
             abbrev: None,
             push_default: PushDefault::Simple,
-            date: DateContext::from_env(),
+            date: DateContext::from_vars(|_| None),
         }
     }
 }

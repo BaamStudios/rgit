@@ -391,14 +391,17 @@ impl<'a> Resolver<'a> {
     }
 
     /// The time stamp of `role`: `GIT_*_DATE` when set and not empty,
-    /// else now.
+    /// else now. The local zone (for a date without offset and for now)
+    /// and `GIT_TEST_DATE_NOW` come from the resolver's environment.
     pub fn date(&self, role: Role) -> Result<(u64, i32), IdentError> {
         if let Some(d) = config::env_string(self.env, role.date_var()).filter(|d| !d.is_empty()) {
-            let ctx = DateContext::from_env();
+            let ctx = DateContext::from_vars(|name| self.env.var(name));
             return rgit_date::parse_date(&d, &ctx)
                 .ok_or_else(|| IdentError::plain(msg::invalid_date(&d)));
         }
-        Ok(self.now.unwrap_or_else(now))
+        Ok(self
+            .now
+            .unwrap_or_else(|| now_in(&rgit_date::zone_from_tz(self.env.var("TZ").as_deref()))))
     }
 
     /// The full identity of `role`.
@@ -414,13 +417,18 @@ impl<'a> Resolver<'a> {
     }
 }
 
-/// The current time and local offset.
+/// The current time and local offset, in the zone of `TZ` of the process
+/// (for the command line; see [`now_in`]).
 pub fn now() -> (u64, i32) {
+    now_in(&rgit_date::local_zone())
+}
+
+/// The current time and its offset in `zone`.
+pub fn now_in(zone: &rgit_date::TimeZone) -> (u64, i32) {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let zone = rgit_date::local_zone();
     let offset = jiff::Timestamp::from_second(secs as i64)
         .map(|ts| zone.to_offset(ts).seconds())
         .unwrap_or(0);

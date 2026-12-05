@@ -18,7 +18,8 @@ mod parse;
 mod strftime;
 
 pub use context::{
-    DateContext, TEST_DATE_NOW_ENV, local_zone, now_from_env, secs_to_tz, tz_to_minutes,
+    DateContext, TEST_DATE_NOW_ENV, local_zone, now_from_env, now_from_vars, secs_to_tz,
+    tz_to_minutes, zone_from_tz,
 };
 pub use format::{DateMode, DateStyle, parse_date_mode, show_date, show_date_relative};
 pub use jiff::tz::TimeZone;

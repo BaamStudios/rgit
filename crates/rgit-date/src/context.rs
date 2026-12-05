@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The two external inputs of every date operation: "now" and the local time zone.
 
+use std::ffi::{OsStr, OsString};
+
 use jiff::Timestamp as JTimestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
@@ -14,29 +16,56 @@ pub const TEST_DATE_NOW_ENV: &str = "GIT_TEST_DATE_NOW";
 /// "Now" plus the local time zone, the inputs every date operation depends on.
 ///
 /// Library code never reads the clock or `TZ` by itself; callers build a
-/// context once (usually with [`DateContext::from_env`]) and pass it down.
+/// context once and pass it down: with [`DateContext::new`] or
+/// [`DateContext::utc`] from fixed values, with [`DateContext::from_vars`]
+/// from an environment they hand over, or (the command line) with
+/// [`DateContext::from_env`] from the process environment.
+///
+/// ```
+/// use rgit_date::{DateContext, TimeZone};
+///
+/// let ctx = DateContext::new(1_700_000_000, TimeZone::UTC);
+/// assert_eq!(ctx.local_tz(ctx.now), 0);
+/// ```
 #[derive(Clone, Debug)]
 pub struct DateContext {
     /// Current time in seconds since the epoch.
     pub now: i64,
     /// The local time zone (`TZ`), used by the `-local` modes and the
-    /// parser; looked up on first use for [`DateContext::from_env`] (that
-    /// reads the system time zone database, which most commands never
-    /// need).
+    /// parser; looked up on first use for [`DateContext::from_env`] and
+    /// [`DateContext::from_vars`] (that reads the system time zone
+    /// database, which most commands never need).
     zone: std::sync::OnceLock<TimeZone>,
+    /// Where the zone comes from when it is looked up.
+    zone_from: ZoneFrom,
+}
+
+/// The source of a [`DateContext`]'s zone that is looked up on first use.
+#[derive(Clone, Debug)]
+enum ZoneFrom {
+    /// `TZ` of the process ([`local_zone`]).
+    Process,
+    /// The value of `TZ` the caller handed over ([`zone_from_tz`]).
+    Value(Option<OsString>),
 }
 
 impl DateContext {
+    /// A context with the fixed time `now` (seconds since the epoch) and
+    /// the local zone `zone`.
     pub fn new(now: i64, zone: TimeZone) -> Self {
         DateContext {
             now,
             zone: std::sync::OnceLock::from(zone),
+            zone_from: ZoneFrom::Value(None),
         }
     }
 
     /// The local time zone.
     pub fn zone(&self) -> &TimeZone {
-        self.zone.get_or_init(local_zone)
+        self.zone.get_or_init(|| match &self.zone_from {
+            ZoneFrom::Process => local_zone(),
+            ZoneFrom::Value(tz) => zone_from_tz(tz.as_deref()),
+        })
     }
 
     /// A context in UTC.
@@ -44,12 +73,41 @@ impl DateContext {
         DateContext::new(now, TimeZone::UTC)
     }
 
-    /// Current time from `GIT_TEST_DATE_NOW` or the system clock, local zone
-    /// from `TZ` / the system configuration.
+    /// A context from the environment `var` hands over (a lookup of
+    /// variables by name): the current time from `GIT_TEST_DATE_NOW` or
+    /// the system clock, the local zone from `TZ` or, when `var` has no
+    /// `TZ`, the system configuration ([`zone_from_tz`]). The process
+    /// environment is not consulted; the zone is looked up on first use.
+    ///
+    /// ```
+    /// use rgit_date::DateContext;
+    ///
+    /// let ctx = DateContext::from_vars(|name| match name {
+    ///     "GIT_TEST_DATE_NOW" => Some("1700000000".into()),
+    ///     "TZ" => Some("UTC".into()),
+    ///     _ => None,
+    /// });
+    /// assert_eq!(ctx.now, 1_700_000_000);
+    /// assert_eq!(ctx.local_tz(ctx.now), 0);
+    /// ```
+    pub fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Self {
+        DateContext {
+            now: now_from_vars(&var),
+            zone: std::sync::OnceLock::new(),
+            zone_from: ZoneFrom::Value(var("TZ")),
+        }
+    }
+
+    /// [`DateContext::from_vars`] with the process environment, for the
+    /// command line: current time from `GIT_TEST_DATE_NOW` or the system
+    /// clock, local zone from `TZ` / the system configuration
+    /// ([`local_zone`]). Library code takes a context from its caller
+    /// instead.
     pub fn from_env() -> Self {
         DateContext {
             now: now_from_env(),
             zone: std::sync::OnceLock::new(),
+            zone_from: ZoneFrom::Process,
         }
     }
 
@@ -155,9 +213,22 @@ impl DateContext {
     }
 }
 
-/// Read `GIT_TEST_DATE_NOW`, falling back to the system clock.
+/// Read `GIT_TEST_DATE_NOW` of the process, falling back to the system
+/// clock (for the command line; see [`now_from_vars`]).
 pub fn now_from_env() -> i64 {
-    if let Ok(v) = std::env::var(TEST_DATE_NOW_ENV) {
+    now_from_vars(|name| std::env::var_os(name))
+}
+
+/// `GIT_TEST_DATE_NOW` of the environment `var` hands over (a lookup by
+/// name), falling back to the system clock. A value that is not valid
+/// Unicode is ignored.
+///
+/// ```
+/// let now = rgit_date::now_from_vars(|_| Some("42 seconds".into()));
+/// assert_eq!(now, 42);
+/// ```
+pub fn now_from_vars(var: impl Fn(&str) -> Option<OsString>) -> i64 {
+    if let Some(v) = var(TEST_DATE_NOW_ENV).and_then(|v| v.into_string().ok()) {
         return leading_number(&v);
     }
     std::time::SystemTime::now()
@@ -195,14 +266,95 @@ pub fn tz_to_minutes(tz: i32) -> i64 {
 /// in November) on current systems.
 const DEFAULT_RULES: &str = ",M3.2.0,M11.1.0";
 
-/// The local time zone from `TZ` / the system configuration, like the C
-/// library git uses: a POSIX `TZ` value with a summer time name but no
-/// rules gets [`DEFAULT_RULES`] instead of being ignored.
+/// The local time zone from `TZ` of the process / the system
+/// configuration, like the C library git uses: a POSIX `TZ` value with a
+/// summer time name but no rules gets [`DEFAULT_RULES`] instead of being
+/// ignored. For the command line; see [`zone_from_tz`].
 pub fn local_zone() -> TimeZone {
     if let Some(z) = std::env::var("TZ").ok().as_deref().and_then(ruleless_posix) {
         return z;
     }
     TimeZone::system()
+}
+
+/// The local time zone for the value `tz` of `TZ` (`None`: not set), as
+/// [`local_zone`] finds it for the process: a zone name (`Europe/Berlin`,
+/// also with a leading `:` or as a path below a `zoneinfo/` directory), a
+/// POSIX rule (`CET-1CEST,M3.5.0,M10.5.0/3`, also without rules as in
+/// [`local_zone`]), a path to a TZif file; empty is UTC, a value that
+/// names no zone is UTC as well. Without `TZ` the zone of the system
+/// configuration applies (`/etc/localtime`; UTC on systems without it,
+/// where the process zone cannot be found without the process
+/// environment).
+///
+/// The result depends on `tz` only. When `tz` equals `TZ` of the process,
+/// the shared lookup of [`local_zone`] is used, which gives the same zone
+/// and caches the system configuration.
+///
+/// ```
+/// use rgit_date::{DateContext, zone_from_tz};
+///
+/// let utc = DateContext::new(0, zone_from_tz(Some("UTC".as_ref())));
+/// assert_eq!(utc.local_tz(0), 0);
+/// let east = DateContext::new(0, zone_from_tz(Some("XYZ-2".as_ref())));
+/// assert_eq!(east.local_tz(0), 200);
+/// ```
+pub fn zone_from_tz(tz: Option<&OsStr>) -> TimeZone {
+    if std::env::var_os("TZ").as_deref() == tz {
+        return local_zone();
+    }
+    let Some(tz) = tz else {
+        return configured_zone();
+    };
+    let Some(tz) = tz.to_str() else {
+        return TimeZone::UTC;
+    };
+    if let Some(z) = ruleless_posix(tz) {
+        return z;
+    }
+    if tz.is_empty() {
+        return TimeZone::UTC;
+    }
+    let name = match tz.strip_prefix(':') {
+        Some(rest) => rest,
+        None => match TimeZone::posix(tz) {
+            Ok(z) => return z,
+            Err(_) => tz,
+        },
+    };
+    if let Some(at) = name.rfind("zoneinfo/")
+        && let Ok(z) = TimeZone::get(&name[at + "zoneinfo/".len()..])
+    {
+        return z;
+    }
+    if let Ok(z) = TimeZone::get(name) {
+        return z;
+    }
+    std::fs::read(name)
+        .ok()
+        .and_then(|data| TimeZone::tzif(name, &data).ok())
+        .unwrap_or(TimeZone::UTC)
+}
+
+/// The zone of the system configuration, without `TZ`.
+fn configured_zone() -> TimeZone {
+    #[cfg(unix)]
+    {
+        let path = std::path::Path::new("/etc/localtime");
+        if let Ok(target) = std::fs::read_link(path)
+            && let Some(target) = target.to_str()
+            && let Some(at) = target.rfind("zoneinfo/")
+            && let Ok(z) = TimeZone::get(&target[at + "zoneinfo/".len()..])
+        {
+            return z;
+        }
+        if let Ok(data) = std::fs::read(path)
+            && let Ok(z) = TimeZone::tzif("Local", &data)
+        {
+            return z;
+        }
+    }
+    TimeZone::UTC
 }
 
 /// `TZ=CET-1CEST`-style values with [`DEFAULT_RULES`] added; `None` for
