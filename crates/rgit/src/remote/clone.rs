@@ -213,15 +213,16 @@ impl Repository {
             ),
             None => None,
         };
-        let cwd = std::env::current_dir().map_err(|e| Error::io(".", e))?;
         let mut alternates: Vec<PathBuf> = Vec::new();
         for r in &options.references {
-            let dir = steps::reference_objects(&r.to_string_lossy(), &cwd).map_err(|message| {
-                Error::InvalidArgument {
+            // The path argument is resolved once (ADR 0005 section 5).
+            let r = std::path::absolute(r).map_err(|e| Error::io(r, e))?;
+            let dir = steps::reference_objects(&r.to_string_lossy(), Path::new("/")).map_err(
+                |message| Error::InvalidArgument {
                     argument: r.to_string_lossy().into_owned(),
                     message,
-                }
-            })?;
+                },
+            )?;
             if !alternates.contains(&dir) {
                 alternates.push(dir);
             }

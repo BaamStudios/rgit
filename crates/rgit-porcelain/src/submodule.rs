@@ -365,9 +365,9 @@ pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<()> {
     }
 }
 
-/// Make `p` absolute and drop `.` and `..` components lexically.
-pub fn absolute(p: &Path) -> PathBuf {
-    let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+/// Drop `.` and `..` components of `p` lexically (`p` should be
+/// absolute; nothing here looks at the current directory).
+pub fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -381,9 +381,10 @@ pub fn absolute(p: &Path) -> PathBuf {
     rgit_fs::path::to_slash(out)
 }
 
-/// The real path of `p` when it exists, else `p` made absolute.
+/// The real path of `p` when it exists, else `p` normalized
+/// ([`normalize`]).
 pub fn real(p: &Path) -> PathBuf {
-    rgit_fs::path::canonicalize(p).unwrap_or_else(|_| absolute(p))
+    rgit_fs::path::canonicalize(p).unwrap_or_else(|_| normalize(p))
 }
 
 /// The configuration of the submodule repository with git directory
@@ -400,7 +401,7 @@ pub fn sub_config(git_dir: &Path) -> ConfigSet {
 
 /// Connect a work tree and a git directory: a `.git` file in the work tree
 /// pointing at the git directory and `core.worktree` pointing back, both
-/// relative.
+/// relative. Both paths should be absolute.
 ///
 /// # Errors
 ///
@@ -447,7 +448,7 @@ pub fn move_git_dir(from: &Path, target: &Path) -> Result<()> {
         .into_iter()
         .filter_map(|g| {
             let wt = get_string(&sub_config(&g), "core.worktree")?;
-            let wt = absolute(&g.join_git(wt));
+            let wt = normalize(&g.join_git(wt));
             let rel = g.strip_prefix(from).ok()?.to_path_buf();
             Some((rel, wt))
         })

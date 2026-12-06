@@ -114,5 +114,6 @@ crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #734 IgnoreSigpipe guard: 
 crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #734 IgnoreSigpipe guard: ignores SIGPIPE while writing to a child, restores it on drop
 crates/rgit-version/src/lib.rs:static AGENT  #724 GIT_USER_AGENT set once by the host (rgit_version::set_user_agent)
 crates/rgit/src/init.rs:std::path::absolute  #734 resolves the path argument once (ADR 0005 section 5)
-crates/rgit/src/remote.rs:std::path::absolute  #732 resolves the clone source path argument once (ADR 0005 section 5)
+crates/rgit/src/remote/clone.rs:std::path::absolute  #732 resolves the clone reference path argument once (ADR 0005 section 5)
+crates/rgit/src/remote/clone.rs:std::path::absolute  #732 resolves the clone source path argument once (ADR 0005 section 5)
 crates/rgit/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)

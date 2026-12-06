@@ -57,9 +57,18 @@ pub struct Super {
     pub super_prefix: String,
 }
 
-pub use rgit_porcelain::submodule::{
-    Gitmodules, Module, absolute, default_remote, get_string, real, sub_config,
-};
+pub use rgit_porcelain::submodule::{Gitmodules, Module, default_remote, get_string, sub_config};
+
+/// Make `p` absolute and drop `.` and `..` components lexically.
+pub fn absolute(p: &Path) -> PathBuf {
+    let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    rgit_porcelain::submodule::normalize(&p)
+}
+
+/// The real path of `p` when it exists, else `p` made absolute.
+pub fn real(p: &Path) -> PathBuf {
+    rgit_fs::path::canonicalize(p).unwrap_or_else(|_| absolute(p))
+}
 
 /// Write `key` into the configuration file `path`
 /// ([`rgit_porcelain::submodule::set_in_file`]).
