@@ -173,7 +173,8 @@ pub struct ApplyOptions {
     /// `--allow-overlap`.
     pub allow_overlap: bool,
     /// `--ignore-space-change`: lines match when they differ only in the
-    /// amount of whitespace; context lines keep the file's whitespace.
+    /// amount of whitespace (not in whether there is any) or in their
+    /// line ends; context lines keep the file's whitespace.
     pub ignore_whitespace: bool,
 }
 
@@ -246,26 +247,51 @@ fn split_image(data: &[u8]) -> Vec<Line> {
     out
 }
 
-/// `line` with each run of whitespace as one space and none at the end.
-fn squeeze(line: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(line.len());
-    let mut space = false;
-    for &c in line {
-        if c.is_ascii_whitespace() {
-            space = true;
-        } else {
-            if space {
-                out.push(b' ');
+/// Whitespace for `--ignore-whitespace` matching: space, tab, CR, LF
+/// (form feed and vertical tab are not).
+fn is_ws(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// `line` without its line end: every trailing CR and LF.
+fn strip_eol(line: &[u8]) -> &[u8] {
+    let n = line
+        .iter()
+        .rposition(|&c| c != b'\r' && c != b'\n')
+        .map_or(0, |i| i + 1);
+    &line[..n]
+}
+
+/// Whether `p` and `l` differ only in the amount of whitespace, as
+/// `--ignore-whitespace` matches lines (determined against the reference
+/// git): the line ends (trailing CRs and LFs) are ignored; elsewhere a
+/// run of whitespace matches any other run, but whitespace on one side
+/// never matches none on the other, at the start and end of the line
+/// as well as inside it.
+fn same_but_whitespace(p: &[u8], l: &[u8]) -> bool {
+    let (p, l) = (strip_eol(p), strip_eol(l));
+    let (mut i, mut j) = (0, 0);
+    while i < p.len() && j < l.len() {
+        let (a, b) = (p[i], l[j]);
+        if is_ws(a) && is_ws(b) {
+            while i < p.len() && is_ws(p[i]) {
+                i += 1;
             }
-            space = false;
-            out.push(c);
+            while j < l.len() && is_ws(l[j]) {
+                j += 1;
+            }
+        } else if a == b {
+            i += 1;
+            j += 1;
+        } else {
+            return false;
         }
     }
-    out
+    i == p.len() && j == l.len()
 }
 
 fn same_line(p: &[u8], l: &[u8], ignore_ws: bool) -> bool {
-    p == l || (ignore_ws && squeeze(p) == squeeze(l))
+    p == l || (ignore_ws && same_but_whitespace(p, l))
 }
 
 /// Fixes the whitespace of one line (`--whitespace=fix`).

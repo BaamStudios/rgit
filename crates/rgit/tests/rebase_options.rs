@@ -705,17 +705,17 @@ fn ignore_whitespace_and_apply_options_like_git() {
     };
     for (main_line, options, args) in [
         (
-            "one\ntwo  \nthree\n",
+            "one\ntwo  \nthree x\n",
             RebaseOptions::new("main").ignore_whitespace(true),
             &["--ignore-whitespace"][..],
         ),
         (
-            "one  \ntwo\nthree\n",
+            "one  \ntwo\nthree x\n",
             RebaseOptions::new("main").whitespace(rgit::WhitespaceAction::Fix),
             &["--whitespace=fix"][..],
         ),
         (
-            "one  \ntwo\nthree\n",
+            "one  \ntwo\nthree x\n",
             RebaseOptions::new("main").context(1),
             &["-C1"][..],
         ),
@@ -725,6 +725,49 @@ fn ignore_whitespace_and_apply_options_like_git() {
             return;
         }
         let (fx, lib, _) = rebase_both(fx, options, args);
+        assert_same(&fx, &lib, &["a.txt"]);
+    }
+}
+
+/// The apply back end with `--ignore-whitespace` matches lines as git
+/// does: whitespace runs of any length (CR included) match, line ends
+/// are ignored, but trailing or leading whitespace never matches none.
+#[test]
+fn apply_ignore_whitespace_matching_like_git() {
+    for main_file in [
+        "one\ntwo  \nthree x\n",
+        "one  \ntwo\nthree x\n",
+        "  one\ntwo\nthree x\n",
+        "one\r\ntwo\r\nthree x\n",
+        "one\ntwo\nthree x\n",
+    ] {
+        let fx = Fixture::new()
+            .git(["init", "-q", "-b", "main"])
+            .write("a.txt", "one\ntwo\nthree x\n")
+            .git(["add", "a.txt"])
+            .git(["commit", "-q", "-m", "base"])
+            .tick()
+            .git(["branch", "topic"])
+            .write("a.txt", main_file.replace("three x", "three \t x"))
+            .git(["commit", "-q", "-am", "main: whitespace"])
+            .tick()
+            .git(["switch", "-q", "topic"])
+            .write("a.txt", "one\nTWO\nthree x\n")
+            .git(["commit", "-q", "-am", "topic: two"])
+            .tick();
+        if fx.is_skipped() {
+            return;
+        }
+        let options = RebaseOptions::new("main")
+            .apply_backend(true)
+            .ignore_whitespace(true);
+        let (fx, lib, outcome) = rebase_both(fx, options, &["--apply", "--ignore-whitespace"]);
+        let git_stopped = fx.work_dir().join(".git/rebase-apply").exists();
+        assert_eq!(
+            matches!(outcome, RebaseOutcome::Rebased { .. }),
+            !git_stopped,
+            "{main_file:?}: {outcome:?}"
+        );
         assert_same(&fx, &lib, &["a.txt"]);
     }
 }
