@@ -504,6 +504,11 @@ pub struct Checker {
     /// file had then. Like git's "up to date" mark, it spares reading a
     /// racily clean file more than once per process.
     verified: RefCell<HashMap<Vec<u8>, (ObjectId, u32, Stat)>>,
+    /// Entries found up to date (or written) by this process, by path:
+    /// the blob, mode and stat data the entry had then. An entry that
+    /// still has them is taken as unchanged without looking at the file
+    /// again, like git's in-core "up to date" mark.
+    uptodate: RefCell<HashMap<Vec<u8>, (ObjectId, u32, Stat)>>,
 }
 
 impl std::fmt::Debug for Checker {
@@ -539,7 +544,27 @@ impl Checker {
             filter: None,
             precompose: Precompose::default(),
             verified: RefCell::new(HashMap::new()),
+            uptodate: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Marks `entry` as up to date: its file was just found unchanged, or
+    /// written, with the stat data the entry records. [`Checker::check`]
+    /// and the racy smudging then take it as unchanged while the entry
+    /// keeps its blob, mode and stat data. Only for code that changes no
+    /// work tree file behind the checker's back afterwards.
+    pub fn note_uptodate(&self, entry: &Entry) {
+        self.uptodate
+            .borrow_mut()
+            .insert(entry.path().to_vec(), (entry.id, entry.mode.0, entry.stat));
+    }
+
+    /// Whether `entry` was marked with [`Checker::note_uptodate`] and still
+    /// has the blob, mode and stat data it had then.
+    #[must_use]
+    pub fn is_uptodate(&self, entry: &Entry) -> bool {
+        let map = self.uptodate.borrow();
+        !map.is_empty() && map.get(entry.path()) == Some(&(entry.id, entry.mode.0, entry.stat))
     }
 
     /// Notes that the file of `entry` was just written from its blob and
@@ -662,7 +687,11 @@ impl Checker {
     /// # Errors
     /// If the file cannot be examined or read.
     pub fn check(&self, entry: &Entry) -> io::Result<Status> {
-        if entry.flags.skip_worktree || entry.flags.assume_valid || self.fsmonitor_valid(entry) {
+        if entry.flags.skip_worktree
+            || entry.flags.assume_valid
+            || self.fsmonitor_valid(entry)
+            || self.is_uptodate(entry)
+        {
             return Ok(Status::Unchanged);
         }
         let Some(meta) = self.lstat(entry.path())? else {
@@ -929,6 +958,7 @@ pub fn smudge_racy_entries_with(
             || e.flags.assume_valid
             || e.stat.size == 0
             || !is_racy(e, reference, checker.options())
+            || checker.is_uptodate(e)
         {
             continue;
         }

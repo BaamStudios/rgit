@@ -62,12 +62,17 @@ pub fn refresh_stat(index: &mut Index, checker: &Checker) {
         {
             continue;
         }
-        if let Ok(Status::StatOnly) = checker.check(e) {
-            if let Ok(Some(meta)) = checker.lstat(e.path()) {
-                if let Some(entry) = index.entry_mut(pos) {
-                    checker.refresh(entry, &meta);
+        match checker.check(e) {
+            Ok(Status::Unchanged) => checker.note_uptodate(e),
+            Ok(Status::StatOnly) => {
+                if let Ok(Some(meta)) = checker.lstat(e.path()) {
+                    if let Some(entry) = index.entry_mut(pos) {
+                        checker.refresh(entry, &meta);
+                        checker.note_uptodate(entry);
+                    }
                 }
             }
+            _ => {}
         }
     }
 }

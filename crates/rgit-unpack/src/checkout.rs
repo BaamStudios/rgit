@@ -7,7 +7,7 @@
 //! (or reported), and the file itself is created with `O_EXCL` after
 //! whatever was at its place has been removed.
 
-use std::fs::{self, Metadata};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -186,6 +186,53 @@ pub(crate) fn strerror(e: &io::Error) -> String {
 /// # Errors
 /// [`CheckoutError::LeadingDirectory`].
 pub fn create_leading_dirs(root: &Path, rel: &[u8], force: bool) -> Result<(), CheckoutError> {
+    let Some(last) = rel.iter().rposition(|&b| b == b'/') else {
+        return Ok(());
+    };
+    let parent = join(root, &rel[..last]);
+    if KNOWN_DIR.with_borrow(|k| k.as_ref() == Some(&parent)) {
+        return Ok(());
+    }
+    create_leading_dirs_uncached(root, rel, force)?;
+    KNOWN_DIR.set(Some(parent));
+    Ok(())
+}
+
+thread_local! {
+    /// The directory [`create_leading_dirs`] last found (or made) to be a
+    /// real directory with real leading directories: index order puts
+    /// the files of a directory together, and git, too, does not look at
+    /// the same leading directories again for each of them. Forgotten
+    /// whenever this module removes a directory or a file in the way; a
+    /// file that cannot be created for a missing or non-directory leading
+    /// component is tried once more after the directories are checked.
+    static KNOWN_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Forgets the directory [`create_leading_dirs`] knows to be there.
+fn forget_known_dir() {
+    KNOWN_DIR.set(None);
+}
+
+/// Opens `full` (the file of `rel` below `root`) with `opts`; when that
+/// fails for a leading directory that is not (or no longer) there, the
+/// leading directories are made afresh and it is tried once more.
+fn open_new(root: &Path, rel: &[u8], full: &Path, opts: &fs::OpenOptions) -> io::Result<File> {
+    match opts.open(full) {
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound || e.kind() == io::ErrorKind::NotADirectory =>
+        {
+            forget_known_dir();
+            if create_leading_dirs_uncached(root, rel, true).is_err() {
+                return Err(e);
+            }
+            opts.open(full)
+        }
+        r => r,
+    }
+}
+
+fn create_leading_dirs_uncached(root: &Path, rel: &[u8], force: bool) -> Result<(), CheckoutError> {
     for (i, &b) in rel.iter().enumerate() {
         if b != b'/' {
             continue;
@@ -205,6 +252,7 @@ pub fn create_leading_dirs(root: &Path, rel: &[u8], force: bool) -> Result<(), C
                         error: "File exists".into(),
                     });
                 }
+                forget_known_dir();
                 fs::remove_file(&full).map_err(|e| fail(&e))?;
             }
             Err(_) => {}
@@ -216,9 +264,25 @@ pub fn create_leading_dirs(root: &Path, rel: &[u8], force: bool) -> Result<(), C
 
 /// Removes whatever is at `full` (a file, symbolic link or directory tree).
 pub(crate) fn remove_any(full: &Path) -> io::Result<()> {
+    // Mostly a file is there, or nothing: unlink it right away, as git
+    // does, and look closer only when that fails.
+    let unlinked = match rgit_fs::remove_file(full) {
+        Ok(()) => return Ok(()),
+        // Nothing there; a leading directory that is not one is dealt
+        // with when the file is created.
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound || e.kind() == io::ErrorKind::NotADirectory =>
+        {
+            return Ok(());
+        }
+        Err(e) => e,
+    };
     match fs::symlink_metadata(full) {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(full),
-        Ok(_) => rgit_fs::remove_file(full),
+        Ok(m) if m.is_dir() => {
+            forget_known_dir();
+            fs::remove_dir_all(full)
+        }
+        Ok(_) => Err(unlinked),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
@@ -276,10 +340,16 @@ pub fn write_entry(
             let exec = entry.mode.0 & 0o111 != 0 && entry.mode.is_file();
             opts.mode(if exec { 0o777 } else { 0o666 });
         }
-        let mut f = opts.open(&full).map_err(|e| create_err(&e))?;
+        let mut f = open_new(root, rel, &full, &opts).map_err(|e| create_err(&e))?;
         f.write_all(data).map_err(|e| create_err(&e))?;
+        // The new file's data, as git takes it: from the descriptor.
+        let meta = f.metadata();
         drop(f);
         rgit_fs::hide_if_dot_file(&full, rel);
+        #[cfg(unix)]
+        return meta.map(Some).map_err(|e| create_err(&e));
+        #[cfg(not(unix))]
+        let _ = meta;
     }
     fs::symlink_metadata(&full)
         .map(Some)
@@ -331,7 +401,7 @@ fn write_file_from(
             0o666
         });
     }
-    let mut f = opts.open(&full).map_err(|e| create_err(&e))?;
+    let mut f = open_new(root, rel, &full, &opts).map_err(|e| create_err(&e))?;
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = match reader.read(&mut buf) {
@@ -378,11 +448,25 @@ pub fn remove_entry(
     if beyond_non_dir(root, rel) {
         return Ok(());
     }
+    remove_file_only(root, rel, gitlink, sink)?;
+    remove_empty_parents(root, rel);
+    Ok(())
+}
+
+/// [`remove_entry`] without the check of the leading directories and
+/// without removing the ones that become empty.
+fn remove_file_only(
+    root: &Path,
+    rel: &[u8],
+    gitlink: bool,
+    sink: &rgit_progress::callback::Sink,
+) -> io::Result<()> {
     let full = join(root, rel);
     match fs::symlink_metadata(&full) {
         Ok(m) if m.is_dir() => {
             // A populated submodule stays; git warns about it.
             if gitlink {
+                forget_known_dir();
                 if let Err(e) = fs::remove_dir(&full) {
                     sink.warning(&crate::messages::unable_to_rmdir(
                         &String::from_utf8_lossy(rel),
@@ -401,13 +485,87 @@ pub fn remove_entry(
         Ok(_) => fs::remove_file(&full)?,
         Err(_) => {}
     }
-    remove_empty_parents(root, rel);
     Ok(())
+}
+
+/// [`remove_entry`] for many paths in index order, as git does it: the
+/// leading directories found to be real are not looked at again for the
+/// next path in them, and the directories that become empty are removed
+/// once the paths move on to another directory (and at [`Remover::finish`])
+/// instead of after every file.
+pub(crate) struct Remover<'a> {
+    root: &'a Path,
+    /// A directory (relative, no trailing slash) whose leading components,
+    /// and itself, are known to be real directories.
+    known: Option<Vec<u8>>,
+    /// The directory of the last removed file, to be pruned.
+    pending: Option<Vec<u8>>,
+}
+
+impl<'a> Remover<'a> {
+    pub(crate) fn new(root: &'a Path) -> Remover<'a> {
+        Remover {
+            root,
+            known: None,
+            pending: None,
+        }
+    }
+
+    /// Removes the file of `rel` like [`remove_entry`].
+    pub(crate) fn remove(
+        &mut self,
+        rel: &[u8],
+        gitlink: bool,
+        sink: &rgit_progress::callback::Sink,
+    ) -> io::Result<()> {
+        let dir = rel
+            .iter()
+            .rposition(|&b| b == b'/')
+            .map_or(&rel[..0], |i| &rel[..i]);
+        if self.pending.as_deref().is_some_and(|p| p != dir) {
+            self.prune();
+        }
+        let known = dir.is_empty()
+            || self.known.as_deref().is_some_and(|k| {
+                k.starts_with(dir) && (k.len() == dir.len() || k[dir.len()] == b'/')
+            });
+        if !known {
+            if beyond_non_dir(self.root, rel) {
+                return Ok(());
+            }
+            self.known = Some(dir.to_vec());
+        }
+        let res = remove_file_only(self.root, rel, gitlink, sink);
+        if !dir.is_empty() {
+            self.pending = Some(dir.to_vec());
+        }
+        res
+    }
+
+    /// Removes the directories left empty by the last paths.
+    pub(crate) fn finish(mut self) {
+        self.prune();
+    }
+
+    fn prune(&mut self) {
+        let Some(dir) = self.pending.take() else {
+            return;
+        };
+        let first = join(self.root, &dir);
+        if rgit_fs::cwd::is_startup_dir(&first) || fs::remove_dir(&first).is_err() {
+            return;
+        }
+        // Directories went: nothing is known about them any more.
+        self.known = None;
+        forget_known_dir();
+        remove_empty_parents(self.root, &dir);
+    }
 }
 
 /// `rmdir` the leading directories of `rel`, deepest first, until one is
 /// not empty or is the directory the command was started in.
 pub fn remove_empty_parents(root: &Path, rel: &[u8]) {
+    forget_known_dir();
     let mut end = rel.len();
     while let Some(slash) = rel[..end].iter().rposition(|&b| b == b'/') {
         let dir = join(root, &rel[..slash]);

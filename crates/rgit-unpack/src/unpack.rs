@@ -408,11 +408,13 @@ impl Plan {
         let mut errors = Vec::new();
         let (gone, stay): (Vec<Move>, Vec<Move>) = moves.into_iter().partition(|m| m.new.is_none());
         let remove = std::mem::take(&mut self.remove);
+        let mut remover = checkout::Remover::new(wt.root);
         for (path, gitlink) in &remove {
-            if let Err(e) = checkout::remove_entry(wt.root, path, *gitlink, wt.sink) {
+            if let Err(e) = remover.remove(path, *gitlink, wt.sink) {
                 errors.push(msg::unable_to_unlink(&lossy(path), &checkout::strerror(&e)));
             }
         }
+        remover.finish();
         for m in &gone {
             match submodules.update(&m.path, m.old.as_ref(), None, force) {
                 // The emptied directory goes, unless a file takes its place.
@@ -471,12 +473,14 @@ impl Plan {
             }
         };
         let mut errors = Vec::new();
+        let mut remover = checkout::Remover::new(wt.root);
         for (path, gitlink) in &remove {
             tick(&mut meter);
-            if let Err(e) = checkout::remove_entry(wt.root, path, *gitlink, wt.sink) {
+            if let Err(e) = remover.remove(path, *gitlink, wt.sink) {
                 errors.push(msg::unable_to_unlink(&lossy(path), &checkout::strerror(&e)));
             }
         }
+        remover.finish();
         let symlinks = wt.checker.options().symlinks;
         // A partial clone fetches the missing blobs in one batch.
         let wanted: Vec<ObjectId> = update
@@ -509,6 +513,7 @@ impl Plan {
                         if let Some(e) = index.entry_mut(pos) {
                             e.stat = stat_at(wt.root, path, &meta);
                             wt.checker.note_clean(e);
+                            wt.checker.note_uptodate(e);
                         }
                     }
                     Err(e) => errors.push(e.to_string()),
@@ -556,6 +561,7 @@ impl Plan {
                     if let Some(e) = index.entry_mut(pos) {
                         e.stat = stat_at(wt.root, path, &meta);
                         wt.checker.note_clean(e);
+                        wt.checker.note_uptodate(e);
                     }
                 }
                 Ok(None) => {}
@@ -568,6 +574,7 @@ impl Plan {
                     if let Some(e) = index.entry_mut(o.key) {
                         e.stat = stat_at(wt.root, e.path(), &meta);
                         wt.checker.note_clean(e);
+                        wt.checker.note_uptodate(e);
                     }
                 }
                 Err(e) => errors.push(e.to_string()),
@@ -611,6 +618,7 @@ impl Plan {
                         if let Some(e) = index.entry_mut(pos) {
                             e.stat = stat_at(wt.root, path, &meta);
                             wt.checker.note_clean(e);
+                            wt.checker.note_uptodate(e);
                         }
                     }
                     Ok(None) => {}
