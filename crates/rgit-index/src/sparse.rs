@@ -24,18 +24,25 @@ use crate::{Error, Index};
 
 /// Reads the raw data of a tree object for the index file at the given
 /// path (see [`IndexHooks::tree_reader`](crate::IndexHooks)).
-pub type TreeReader = dyn Fn(&std::path::Path, &ObjectId) -> Option<Vec<u8>>;
+pub type TreeReader = ScopedTreeReader<'static>;
+
+/// A [`TreeReader`] that may borrow data living for `'a` (what
+/// [`IndexHooks::tree_reader`](crate::IndexHooks) holds).
+pub type ScopedTreeReader<'a> = dyn Fn(&std::path::Path, &ObjectId) -> Option<Vec<u8>> + 'a;
 
 /// Turns the index about to be written to the given file into the form
 /// to write (e.g. collapsed into a sparse index), or `None` to write it as
 /// it is (see [`IndexHooks::write_transform`](crate::IndexHooks)).
-pub type WriteTransform = dyn Fn(&std::path::Path, &Index) -> Option<Index>;
+pub type WriteTransform = ScopedWriteTransform<'static>;
+
+/// A [`WriteTransform`] that may borrow data living for `'a`.
+pub type ScopedWriteTransform<'a> = dyn Fn(&std::path::Path, &Index) -> Option<Index> + 'a;
 
 /// Expands `index`, read from `path`, with `read`.
 pub(crate) fn expand_with_reader(
     path: &std::path::Path,
     index: &mut Index,
-    read: &TreeReader,
+    read: &ScopedTreeReader<'_>,
 ) -> Result<(), Error> {
     index.expand_sparse(&mut |id| read(path, id))
 }

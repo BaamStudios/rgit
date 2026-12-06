@@ -75,7 +75,9 @@ pub use file::{INDEX_FILE_ENV, IndexHooks, WriteError, index_path, shared_index_
 pub use index::{AddOptions, Index, ResolveUndo};
 pub use name_hash::NameHash;
 pub use read::ReadOptions;
-pub use sparse::{CollapseRules, SparseOrigin, TreeReader, WriteTransform};
+pub use sparse::{
+    CollapseRules, ScopedTreeReader, ScopedWriteTransform, SparseOrigin, TreeReader, WriteTransform,
+};
 pub use split::{SplitMode, SplitOptions};
 pub use tree::{CacheTree, TreeNode};
 pub use untracked::{CacheDir, CacheStat, ExcludeFile, UntrackedCache};

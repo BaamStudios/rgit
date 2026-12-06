@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use rgit_fs::{LockError, LockFile, LockOptions};
 use rgit_hash::HashKind;
 
-use crate::sparse::{TreeReader, WriteTransform};
+use crate::sparse::{ScopedTreeReader, ScopedWriteTransform};
+
 use crate::{Error, Index, ReadOptions, WriteOptions};
 
 /// Environment variable naming an alternative index file. The crate does
@@ -56,10 +57,10 @@ pub struct IndexHooks<'a> {
     /// Reads tree objects to expand the sparse directory entries of an
     /// index read without [`ReadOptions::keep_sparse`]. Without it, the
     /// sparse directory entries stay as they are.
-    pub tree_reader: Option<&'a TreeReader>,
+    pub tree_reader: Option<&'a ScopedTreeReader<'a>>,
     /// Turns an index about to be written into the form to write (e.g.
     /// collapsed into a sparse index).
-    pub write_transform: Option<&'a WriteTransform>,
+    pub write_transform: Option<&'a ScopedWriteTransform<'a>>,
     /// Told the path of every index file written by
     /// [`Index::write_file_with`] (e.g. to run the `post-index-change`
     /// hook); see also [`IndexHooks::notify_written`].
