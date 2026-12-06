@@ -25,6 +25,7 @@ use rgit_hash::{HashKind, ObjectId};
 use rgit_index::{Index, ReadOptions};
 use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
 use rgit_odb::ObjectDatabase;
+use rgit_pack::bitmap::name_hash_v1_continue;
 use rgit_pack::write::{ListedObject, name_hash as name_hash_of};
 use rgit_refs::files::FilesStore;
 use rgit_refs::reflog::FilesReflog;
@@ -363,8 +364,20 @@ pub struct Walk<'a> {
     /// Everything marked so far.
     pub seen: rgit_hash::OidSet,
     /// The marked objects in walk order: per call the commits newest
-    /// first and the tags, then trees and blobs.
+    /// first and the tags, then trees and blobs (depth first, in tree
+    /// order).
     pub listed: Vec<ListedObject>,
+    /// Per object of `listed`, the name hash a `.bitmap` stores for it
+    /// ([`rgit_pack::bitmap::name_hash_v1`] of its whole path), 0 when
+    /// it was not found in the tree of a commit.
+    pub bitmap_names: Vec<u32>,
+    /// Trees and blobs marked outside the trees of commits (tips, trees
+    /// that tags point to); a bitmap names them by the path they are
+    /// found under first in the trees of the commits.
+    foreign: rgit_hash::OidSet,
+    /// Whether `bitmap_names` are those of a walk over the trees of the
+    /// listed commits alone: not when such a walk met a foreign object.
+    names_exact: bool,
     seq: u64,
     /// A missing parent of a commit is fatal also in a lenient walk (only
     /// missing tips are skipped there), as for git's `repack`.
@@ -379,6 +392,9 @@ impl<'a> Walk<'a> {
             shallow,
             seen: HashSet::default(),
             listed: Vec::new(),
+            bitmap_names: Vec::new(),
+            foreign: rgit_hash::OidSet::default(),
+            names_exact: true,
             seq: 0,
             strict_parents: false,
         }
@@ -398,6 +414,9 @@ impl<'a> Walk<'a> {
     }
 
     fn list(&mut self, id: ObjectId, kind: ObjectKind, tag_target: Option<ObjectId>) {
+        if kind == ObjectKind::Blob {
+            self.foreign.insert(id);
+        }
         self.listed.push(ListedObject {
             id,
             kind,
@@ -405,16 +424,32 @@ impl<'a> Walk<'a> {
             // No path: the delta search orders these by type and size.
             name_hash: 0,
         });
+        self.bitmap_names.push(0);
     }
 
-    /// List a tree or blob met under a name in a tree.
-    fn list_named(&mut self, id: ObjectId, kind: ObjectKind, name_hash: u32) {
+    /// List a tree or blob met under a name in a tree; `full` is the
+    /// bitmap name hash of its path.
+    fn list_named(&mut self, id: ObjectId, kind: ObjectKind, name_hash: u32, full: u32) {
         self.listed.push(ListedObject {
             id,
             kind,
             tag_target: None,
             name_hash,
         });
+        self.bitmap_names.push(full);
+    }
+
+    /// The bitmap name hashes of the listed objects (see
+    /// [`Walk::bitmap_names`]), or `None` when they may differ from those
+    /// of a walk over the trees of the listed commits.
+    pub fn exact_bitmap_names(&self) -> Option<&[u32]> {
+        self.names_exact.then_some(&self.bitmap_names[..])
+    }
+
+    /// Mark the bitmap names as inexact (when objects were marked before
+    /// the walk).
+    pub fn names_inexact(&mut self) {
+        self.names_exact = false;
     }
 
     fn queue_commit(&mut self, id: ObjectId, data: &[u8]) -> Result<Queued, Error> {
@@ -520,51 +555,104 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        for t in commit_trees.into_iter().chain(trees) {
-            self.walk_tree(t, lenient)?;
+        for t in commit_trees {
+            self.walk_tree(t, lenient, true)?;
+        }
+        for t in trees {
+            self.walk_tree(t, lenient, false)?;
         }
         Ok(())
     }
 
-    /// Mark `root` and everything below it (pre-order).
-    fn walk_tree(&mut self, root: ObjectId, lenient: bool) -> Result<(), Error> {
+    /// Mark `root` and everything below it: depth first, entries in tree
+    /// order (as `git rev-list --objects` lists them). `of_commit`: the
+    /// root tree of a commit (else everything marked is foreign).
+    fn walk_tree(&mut self, root: ObjectId, lenient: bool, of_commit: bool) -> Result<(), Error> {
+        if !self.seen.insert(root) {
+            self.met_seen(&root, of_commit);
+            return Ok(());
+        }
+        let Some(data) = self.read_tree(root, lenient)? else {
+            return Ok(());
+        };
+        self.list_tree(root, 0, 0, of_commit);
         // Entries are listed with the hash of their name, which orders the
-        // delta search (`git repack` packs with names too).
-        let mut stack = vec![(root, 0)];
-        while let Some((id, name_hash)) = stack.pop() {
-            if !self.seen.insert(id) {
+        // delta search (`git repack` packs with names too), and with the
+        // bitmap name hash of their path. Per tree: its id, content, how
+        // far it is walked, and the bitmap name hash of its path
+        // continued by `/` (0 for a root tree).
+        let mut stack = vec![(root, data, 0usize, 0u32)];
+        while let Some((tree, data, pos, prefix)) = stack.last_mut() {
+            let mut iter = TreeIter::new(self.hash, &data[*pos..]);
+            let Some(entry) = iter.next() else {
+                stack.pop();
                 continue;
-            }
-            let data = match self.read(&id) {
-                Some(o) if o.kind == ObjectKind::Tree => o.data,
-                _ if lenient => {
-                    self.seen.remove(&id);
+            };
+            *pos = data.len() - iter.rest().len();
+            let Ok(e) = entry else {
+                if lenient {
+                    stack.pop();
                     continue;
                 }
-                _ => return Err(Error::fatal(msg::unable_to_read_tree(&id.to_hex()))),
+                return Err(Error::fatal(msg::bad_object(&tree.to_hex())));
             };
-            self.list_named(id, ObjectKind::Tree, name_hash);
-            let mut subtrees = Vec::new();
-            for entry in TreeIter::new(self.hash, &data) {
-                let Ok(e) = entry else {
-                    if lenient {
-                        break;
-                    }
-                    return Err(Error::fatal(msg::bad_object(&id.to_hex())));
-                };
-                match e.mode_bits & 0o170000 {
-                    0o160000 => {}
-                    0o040000 => subtrees.push((e.oid, name_hash_of(e.name))),
-                    _ => {
-                        if self.seen.insert(e.oid) {
-                            self.list_named(e.oid, ObjectKind::Blob, name_hash_of(e.name));
-                        }
-                    }
-                }
+            let is_tree = match e.mode_bits & 0o170000 {
+                0o160000 => continue,
+                0o040000 => true,
+                _ => false,
+            };
+            let oid = e.oid;
+            if !self.seen.insert(oid) {
+                self.met_seen(&oid, of_commit);
+                continue;
             }
-            // Visit the subtrees in tree order.
-            stack.extend(subtrees.into_iter().rev());
+            let name_hash = name_hash_of(e.name);
+            let full = if of_commit {
+                name_hash_v1_continue(*prefix, e.name)
+            } else {
+                0
+            };
+            if !is_tree {
+                if !of_commit {
+                    self.foreign.insert(oid);
+                }
+                self.list_named(oid, ObjectKind::Blob, name_hash, full);
+                continue;
+            }
+            let Some(sub) = self.read_tree(oid, lenient)? else {
+                continue;
+            };
+            self.list_tree(oid, name_hash, full, of_commit);
+            stack.push((oid, sub, 0, name_hash_v1_continue(full, b"/")));
         }
         Ok(())
+    }
+
+    /// An object met again in a tree: a walk over the trees of the
+    /// commits alone would name it here when it was foreign.
+    fn met_seen(&mut self, id: &ObjectId, of_commit: bool) {
+        if of_commit && !self.foreign.is_empty() && self.foreign.contains(id) {
+            self.names_exact = false;
+        }
+    }
+
+    fn list_tree(&mut self, id: ObjectId, name_hash: u32, full: u32, of_commit: bool) {
+        if !of_commit {
+            self.foreign.insert(id);
+        }
+        self.list_named(id, ObjectKind::Tree, name_hash, full);
+    }
+
+    /// The content of tree `id` (just marked; unmarked again when it is
+    /// missing in a lenient walk, `None` then).
+    fn read_tree(&mut self, id: ObjectId, lenient: bool) -> Result<Option<Vec<u8>>, Error> {
+        match self.read(&id) {
+            Some(o) if o.kind == ObjectKind::Tree => Ok(Some(o.data)),
+            _ if lenient => {
+                self.seen.remove(&id);
+                Ok(None)
+            }
+            _ => Err(Error::fatal(msg::unable_to_read_tree(&id.to_hex()))),
+        }
     }
 }

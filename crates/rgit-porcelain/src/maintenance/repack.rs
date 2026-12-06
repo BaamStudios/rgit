@@ -106,6 +106,7 @@ pub fn select<'a>(
         // here outside the promisor packs (a blob in the index, say) is
         // still packed when reachable.
         let in_packs = odb.promisor_pack_objects();
+        walk.names_inexact();
         walk.seen.extend(
             odb.promisor_objects()
                 .iter()

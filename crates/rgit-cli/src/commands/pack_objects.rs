@@ -796,6 +796,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 &odb,
                 &files.final_name(&summaries[0].checksum, "idx"),
                 &walk_commits,
+                None,
                 show_progress,
             )?;
         }

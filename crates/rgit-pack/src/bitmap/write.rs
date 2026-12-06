@@ -32,7 +32,7 @@ use rgit_object::{Commit, Tag, TreeIter};
 
 use super::{
     Bitmap, FLAG_FULL_DAG, FLAG_HASH_CACHE, FLAG_LOOKUP_TABLE, FLAG_PSEUDO_MERGES, SIGNATURE,
-    name_hash_v1, pseudo, type_slot,
+    name_hash_v1, name_hash_v1_continue, pseudo, type_slot,
 };
 use crate::ObjectKind;
 use crate::write::ObjectSource;
@@ -402,9 +402,13 @@ impl<S: ObjectSource + ?Sized> Graph<'_, S> {
     ) -> Result<Vec<NamedEntry>, BuildError> {
         let mut out = Vec::new();
         if let Node::Tree(data) = &*self.node(id, ObjectKind::Tree)? {
-            let prefix = path.map_or(0, |h| name_hash_continue(h, b"/"));
+            let prefix = path.map_or(0, |h| name_hash_v1_continue(h, b"/"));
             tree_entries(self.hash, id, data, |oid, k, name| {
-                out.push((oid, k == ObjectKind::Tree, name_hash_continue(prefix, name)));
+                out.push((
+                    oid,
+                    k == ObjectKind::Tree,
+                    name_hash_v1_continue(prefix, name),
+                ));
             })?;
         }
         Ok(out)
@@ -472,18 +476,6 @@ fn tree_entries(
     Ok(())
 }
 
-/// [`name_hash_v1`] of `prefix` followed by `more`, from the hash of
-/// `prefix`.
-fn name_hash_continue(mut hash: u32, more: &[u8]) -> u32 {
-    for &c in more {
-        if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
-            continue;
-        }
-        hash = (hash >> 2).wrapping_add(u32::from(c) << 24);
-    }
-    hash
-}
-
 /// One selected commit and its bitmap.
 pub struct Selected {
     /// The commit.
@@ -492,31 +484,175 @@ pub struct Selected {
     pub bitmap: std::sync::Arc<Bitmap>,
 }
 
+/// Maps the ids of the objects of a bitmap to their bits: an open
+/// addressing table of 8 bytes a slot (the bit and four more bytes of
+/// the id) over the object list, instead of a hash map holding every id.
+pub struct BitTable<'o> {
+    objects: &'o [(ObjectId, ObjectKind)],
+    /// Bit + 1 (0: empty) and bytes 8..12 of the id.
+    slots: Vec<(u32, u32)>,
+    mask: usize,
+}
+
+impl<'o> BitTable<'o> {
+    /// The table of `objects` (bit `n` is `objects[n]`; ids are unique).
+    pub fn new(objects: &'o [(ObjectId, ObjectKind)]) -> BitTable<'o> {
+        let size = (objects.len() * 2).next_power_of_two().max(16);
+        let mut t = BitTable {
+            objects,
+            slots: vec![(0, 0); size],
+            mask: size - 1,
+        };
+        for (bit, (id, _)) in objects.iter().enumerate() {
+            let (mut i, tag) = t.start(id);
+            while t.slots[i].0 != 0 {
+                i = (i + 1) & t.mask;
+            }
+            t.slots[i] = (bit as u32 + 1, tag);
+        }
+        t
+    }
+
+    fn start(&self, id: &ObjectId) -> (usize, u32) {
+        let b = id.as_bytes();
+        let h = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        let tag = u32::from_le_bytes([b[8], b[9], b[10], b[11]]);
+        (h as usize & self.mask, tag)
+    }
+
+    /// The bit of `id`, if it is one of the objects.
+    pub fn get(&self, id: &ObjectId) -> Option<usize> {
+        let (mut i, tag) = self.start(id);
+        loop {
+            let (b, t) = self.slots[i];
+            if b == 0 {
+                return None;
+            }
+            if t == tag && self.objects[b as usize - 1].0 == *id {
+                return Some(b as usize - 1);
+            }
+            i = (i + 1) & self.mask;
+        }
+    }
+}
+
+/// The objects a commit, tree or tag refers to, as bits, for the walks of
+/// [`build`]: each is read and looked up once, not once per bitmap, as
+/// long as the lists fit into [`Children::BUDGET`].
+struct Children {
+    /// Per bit: where its list starts in `lists`; [`Children::NEW`]: not
+    /// walked yet, [`Children::ONCE`]: walked once (a list is kept from
+    /// the second time on: most trees are walked once only).
+    at: Vec<u32>,
+    /// Per list its length, then the bits.
+    lists: Vec<u32>,
+}
+
+impl Children {
+    /// At most this many `u32`s are kept (128 MiB; git.git needs about
+    /// 80 MiB).
+    const BUDGET: usize = 32 << 20;
+    const NEW: u32 = u32::MAX;
+    const ONCE: u32 = u32::MAX - 1;
+
+    fn new(n: usize) -> Children {
+        Children {
+            at: vec![Self::NEW; n],
+            lists: Vec::new(),
+        }
+    }
+
+    /// Push the children of `bit` onto `stack`, in reverse (to be walked
+    /// in order).
+    fn push<S: ObjectSource + ?Sized>(
+        &mut self,
+        graph: &mut Graph<'_, S>,
+        table: &BitTable<'_>,
+        bit: usize,
+        stack: &mut Vec<u32>,
+    ) -> Result<(), BuildError> {
+        let at = self.at[bit];
+        if at < Self::ONCE {
+            let at = at as usize;
+            let len = self.lists[at] as usize;
+            stack.extend(self.lists[at + 1..at + 1 + len].iter().rev());
+            return Ok(());
+        }
+        let (id, kind) = table.objects[bit];
+        let first = stack.len();
+        let mut missing = None;
+        let mut add = |oid: &ObjectId| match table.get(oid) {
+            Some(b) => stack.push(b as u32),
+            None => {
+                missing.get_or_insert(*oid);
+            }
+        };
+        match &*graph.node(&id, kind)? {
+            Node::Commit { tree, parents, .. } => {
+                add(tree);
+                for p in parents.iter().rev() {
+                    add(p);
+                }
+            }
+            Node::Tree(data) => {
+                tree_entries(graph.hash, &id, data, |oid, _, _| add(&oid))?;
+                stack[first..].reverse();
+            }
+            Node::Tag(target) => add(target),
+            Node::Blob => {}
+        }
+        if let Some(id) = missing {
+            return Err(BuildError::Missing(id));
+        }
+        let len = stack.len() - first;
+        if at == Self::NEW {
+            self.at[bit] = Self::ONCE;
+        } else if self.lists.len() + len < Self::BUDGET {
+            self.at[bit] = self.lists.len() as u32;
+            self.lists.push(len as u32);
+            self.lists.extend(stack[first..].iter().rev());
+        }
+        Ok(())
+    }
+}
+
 /// Compute the bitmaps of `selected`, in that order (the order they are
-/// written in). `bit_of` maps the ids of the pack (MIDX) to bits. A
+/// written in). `table` maps the ids of the pack (MIDX) to bits. A
 /// bitmap has as many words as its last set bit needs.
 pub fn build<S: ObjectSource + ?Sized>(
     graph: &mut Graph<'_, S>,
     selected: &[ObjectId],
-    num_objects: usize,
-    bit_of: &dyn Fn(&ObjectId) -> Option<usize>,
+    table: &BitTable<'_>,
 ) -> Result<Vec<Selected>, BuildError> {
-    let mut done: HashMap<ObjectId, std::sync::Arc<Bitmap>> = HashMap::new();
+    let n = table.objects.len();
+    let mut done: Vec<Option<std::sync::Arc<Bitmap>>> = vec![None; n];
+    let mut children = Children::new(n);
     let mut out = Vec::with_capacity(selected.len());
-    let _ = num_objects;
+    let mut stack: Vec<u32> = Vec::new();
     for c in selected {
         let mut bm = Bitmap::new();
-        let mut lookup = |id: &ObjectId, _k: ObjectKind| bit_of(id);
-        let mut stored = |id: &ObjectId| done.get(id).cloned();
-        graph.fill(
-            &[(*c, ObjectKind::Commit)],
-            &mut bm,
-            &mut stored,
-            &mut lookup,
-        )?;
+        let start = table.get(c).ok_or(BuildError::Missing(*c))?;
+        stack.push(start as u32);
+        while let Some(bit) = stack.pop() {
+            let bit = bit as usize;
+            if bm.get(bit) {
+                continue;
+            }
+            let kind = table.objects[bit].1;
+            if kind == ObjectKind::Commit
+                && let Some(b) = &done[bit]
+            {
+                bm.or(b);
+                continue;
+            }
+            bm.set(bit);
+            if kind != ObjectKind::Blob {
+                children.push(graph, table, bit, &mut stack)?;
+            }
+        }
         bm.trim();
         let bm = std::sync::Arc::new(bm);
-        done.insert(*c, bm.clone());
+        done[start] = Some(bm.clone());
         out.push(Selected { id: *c, bitmap: bm });
     }
     Ok(out)
@@ -802,13 +938,8 @@ pub fn write_bitmap<S: ObjectSource + Sync + ?Sized>(
     opts: Options,
 ) -> Result<Written, BuildError> {
     let n = objs.objects.len();
-    let bit_map: OidMap<usize> = objs
-        .objects
-        .iter()
-        .enumerate()
-        .map(|(b, (id, _))| (*id, b))
-        .collect();
-    let bit_of = |id: &ObjectId| bit_map.get(id).copied();
+    let table = BitTable::new(objs.objects);
+    let bit_of = |id: &ObjectId| table.get(id);
     let mut graph = Graph::new(source, hash);
     let mut dated = Vec::with_capacity(candidates.len());
     for c in candidates {
@@ -828,17 +959,7 @@ pub fn write_bitmap<S: ObjectSource + Sync + ?Sized>(
             NameHashes::Given(v) => Ok(v),
             NameHashes::Walk if opts.hash_cache => {
                 let mut v = Graph::new(source, hash).name_hashes(candidates, n, &bit_of)?;
-                // Annotated tags are named by their `tag` header.
-                for (bit, (id, kind)) in objs.objects.iter().enumerate() {
-                    if *kind != ObjectKind::Tag {
-                        continue;
-                    }
-                    if let Ok(Some(obj)) = source.read(id)
-                        && let Ok(t) = Tag::parse(hash, &obj.data)
-                    {
-                        v[bit] = t.name().map_or(0, name_hash_v1);
-                    }
-                }
+                name_tags(source, hash, objs.objects, &mut v);
                 Ok(v)
             }
             NameHashes::Walk => Ok(Vec::new()),
@@ -848,7 +969,7 @@ pub fn write_bitmap<S: ObjectSource + Sync + ?Sized>(
         let names = s.spawn(move || walk_names(names));
         let bitmaps = (|| {
             let maximal = count_maximal(&mut graph, &selected)?;
-            let entries = build(&mut graph, &selected, n, &bit_of)?;
+            let entries = build(&mut graph, &selected, &table)?;
             Ok((maximal, entries))
         })();
         let hashes = names.join().expect("name hash thread");
@@ -895,14 +1016,38 @@ pub fn write_bitmap<S: ObjectSource + Sync + ?Sized>(
     })
 }
 
+/// Name the annotated tags of `objects` by their `tag` header in `names`
+/// (by bit).
+fn name_tags<S: ObjectSource + ?Sized>(
+    source: &S,
+    hash: HashKind,
+    objects: &[(ObjectId, ObjectKind)],
+    names: &mut [u32],
+) {
+    for (bit, (id, kind)) in objects.iter().enumerate() {
+        if *kind != ObjectKind::Tag {
+            continue;
+        }
+        if let Ok(Some(obj)) = source.read(id)
+            && let Ok(t) = Tag::parse(hash, &obj.data)
+        {
+            names[bit] = t.name().map_or(0, name_hash_v1);
+        }
+    }
+}
+
 /// [`write_bitmap`] for one pack: every commit of the pack is a
 /// candidate. `walk_order` is the order the commits were found in when
 /// the pack was built (git's revision walk order); without it, pack order
-/// is used.
+/// is used. `names` gives the name hashes of the objects found in the
+/// trees of the commits (as a walk over them in `walk_order` finds them,
+/// see the [module](self) docs; objects not given get 0, annotated tags
+/// their tag name); without it the trees are walked here.
 pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
     pack: &crate::Pack,
     source: &S,
     walk_order: Option<&[ObjectId]>,
+    names: Option<&mut dyn Iterator<Item = (ObjectId, u32)>>,
     preferred: &dyn Fn(&ObjectId) -> bool,
     pseudo_input: &pseudo::Input,
     opts: Options,
@@ -970,13 +1115,28 @@ pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
         source,
         caches: [(); 2].map(|_| std::sync::Mutex::new(crate::DeltaBaseCache::new(32 << 20))),
     };
+    let names = match names {
+        Some(given) if opts.hash_cache => {
+            let mut by_pos = vec![0u32; objects.len()];
+            for (id, h) in given {
+                if let Some(p) = idx.lookup(&id) {
+                    by_pos[p as usize] = h;
+                }
+            }
+            let mut v: Vec<u32> = index_pos.iter().map(|&p| by_pos[p as usize]).collect();
+            name_tags(&source, hash, &objects, &mut v);
+            NameHashes::Given(v)
+        }
+        Some(_) => NameHashes::Given(Vec::new()),
+        None => NameHashes::Walk,
+    };
     write_bitmap(
         &source,
         hash,
         &objs,
         &commits,
         preferred,
-        NameHashes::Walk,
+        names,
         pseudo_input,
         opts,
     )
@@ -987,11 +1147,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn name_hash_continues() {
+    fn name_hash_v1_continues() {
         let full = b"some dir/sub/a longer file name.txt";
-        let mut h = name_hash_continue(0, b"some dir");
-        h = name_hash_continue(h, b"/");
-        h = name_hash_continue(h, b"sub/a longer file name.txt");
+        let mut h = name_hash_v1_continue(0, b"some dir");
+        h = name_hash_v1_continue(h, b"/");
+        h = name_hash_v1_continue(h, b"sub/a longer file name.txt");
         assert_eq!(h, name_hash_v1(full));
     }
 

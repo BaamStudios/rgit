@@ -877,8 +877,14 @@ pub fn read_midx_rev(path: &Path, midx: &MultiPackIndex) -> Option<Vec<u32>> {
 /// The name hash git stores in the hash cache (`bitmap-format.adoc`,
 /// appendix B): over the whole path, whitespace skipped.
 pub fn name_hash_v1(path: &[u8]) -> u32 {
-    let mut hash: u32 = 0;
-    for &c in path {
+    name_hash_v1_continue(0, path)
+}
+
+/// [`name_hash_v1`] of a path followed by `more`, from the hash of the
+/// path (the hash is a fold over the bytes): the hash of `dir/name` is
+/// `name_hash_v1_continue(name_hash_v1_continue(name_hash_v1(dir), b"/"), name)`.
+pub fn name_hash_v1_continue(mut hash: u32, more: &[u8]) -> u32 {
+    for &c in more {
         if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
             continue;
         }

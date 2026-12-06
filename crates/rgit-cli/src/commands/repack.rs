@@ -634,12 +634,27 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .map(|o| o.id)
             .collect();
         let idx = pack_dir.join(format!("pack-{}.idx", sum.to_hex()));
+        // The walk named the objects of the trees as the bitmap does,
+        // unless objects outside the walk were added.
+        let names = walk
+            .exact_bitmap_names()
+            .filter(|_| chosen.len() == walk.listed.len());
+        let mut given = names.map(|n| {
+            walk.listed
+                .iter()
+                .zip(n)
+                .filter(|(_, h)| **h != 0)
+                .map(|(o, h)| (o.id, *h))
+        });
         crate::bitmaps::write_for_pack(
             &setup,
             &config,
             &odb,
             &idx,
             &walk_commits,
+            given
+                .as_mut()
+                .map(|g| g as &mut dyn Iterator<Item = (ObjectId, u32)>),
             !quiet.get() && crate::callbacks::stderr_is_terminal(),
         )?;
     }
