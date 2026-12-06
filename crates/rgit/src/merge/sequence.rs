@@ -37,6 +37,9 @@ pub enum Operation {
     Revert,
     /// A rebase stopped (`.git/rebase-merge` or `.git/rebase-apply`).
     Rebase,
+    /// An `am` session stopped (`.git/rebase-apply`;
+    /// [`Repository::am`](crate::Repository::am)).
+    Am,
 }
 
 /// How to cherry-pick or revert ([`Repository::cherry_pick`],
@@ -365,6 +368,7 @@ pub struct RebaseOptions {
     root: bool,
     fork_point: Option<bool>,
     update_refs: Option<bool>,
+    apply_backend: bool,
 }
 
 impl RebaseOptions {
@@ -533,6 +537,36 @@ impl RebaseOptions {
     #[must_use]
     pub fn update_refs(mut self, update_refs: bool) -> RebaseOptions {
         self.update_refs = Some(update_refs);
+        self
+    }
+
+    /// `--apply`: replay the commits with the `apply` back end, as `git
+    /// rebase --apply` does: each commit becomes a patch (`format-patch
+    /// --full-index --no-renames`) that an `am` session in
+    /// `.git/rebase-apply` applies, with a three-way merge from the
+    /// blobs of the patch when it does not apply cleanly. The commits
+    /// keep their messages and authors. A stop is
+    /// [`RebaseOutcome::Conflicts`]; [`Repository::continue_operation`],
+    /// [`Repository::skip_operation`] and [`Repository::abort_operation`]
+    /// go on with it, and so does `git rebase --continue`.
+    ///
+    /// The apply back end has no todo list: it does not go with
+    /// [`RebaseOptions::todo`], [`RebaseOptions::rebase_merges`],
+    /// [`RebaseOptions::autosquash`], [`RebaseOptions::update_refs`],
+    /// [`RebaseOptions::strategy_option`] or [`RebaseOptions::root`]
+    /// without [`RebaseOptions::onto`].
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let outcome = repo.rebase(&rgit::RebaseOptions::new("main").apply_backend(true))?;
+    /// println!("{outcome:?}");
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn apply_backend(mut self, apply: bool) -> RebaseOptions {
+        self.apply_backend = apply;
         self
     }
 }
@@ -713,6 +747,11 @@ enum Step {
 
 pub(super) const REBASE_DIR: &str = "rebase-merge";
 
+/// [`Repository::continue_operation`] and
+/// [`Repository::skip_operation`] on an `am` session.
+const AM_IN_PROGRESS: &str =
+    "an am session is in progress: use Repository::am_continue or Repository::am_skip";
+
 impl Repository {
     /// The operation in progress, if any: a merge, cherry-pick, revert or
     /// rebase that stopped (for conflicts, or before its commit).
@@ -730,7 +769,9 @@ impl Repository {
     pub fn operation(&self) -> Option<Operation> {
         let dir = |name: &str| self.state_path(name).is_dir();
         let exists = |name: &str| rgit_refs::root_ref_exists(self.git_dir(), name);
-        if dir(REBASE_DIR) || dir("rebase-apply") {
+        if dir("rebase-apply") && self.state_path("rebase-apply/applying").exists() {
+            Some(Operation::Am)
+        } else if dir(REBASE_DIR) || dir("rebase-apply") {
             Some(Operation::Rebase)
         } else if exists("CHERRY_PICK_HEAD") {
             Some(Operation::CherryPick)
@@ -758,6 +799,7 @@ impl Repository {
             Some(Operation::CherryPick) => crate::messages::CHERRY_PICK_IN_PROGRESS,
             Some(Operation::Revert) => "a revert is already in progress",
             Some(Operation::Rebase) => "a rebase is already in progress",
+            Some(Operation::Am) => "an am session is already in progress",
         };
         Err(conflict(message))
     }
@@ -933,7 +975,8 @@ impl Repository {
     }
 
     /// Rebases the current branch, as `git rebase <upstream>` (with the
-    /// merge back end, without hooks or an editor) does: the commits of
+    /// merge back end, or the `apply` back end of
+    /// [`RebaseOptions::apply_backend`]; without hooks or an editor) does: the commits of
     /// the branch that are not in the upstream (merges, commits that are
     /// empty and commits whose change is upstream already left out) are
     /// replayed onto the upstream or [`RebaseOptions::onto`] in
@@ -975,6 +1018,29 @@ impl Repository {
     pub fn rebase(&self, options: &RebaseOptions) -> Result<RebaseOutcome> {
         crate::cancel::check(options.cancel.as_ref())?;
         self.require_work_dir()?;
+        if options.apply_backend {
+            let other = if options.todo.is_some() {
+                Some("todo")
+            } else if options.rebase_merges == Some(true) {
+                Some("rebase_merges")
+            } else if options.autosquash {
+                Some("autosquash")
+            } else if options.update_refs == Some(true) {
+                Some("update_refs")
+            } else if !options.strategy_options.is_empty() {
+                Some("strategy_option")
+            } else if options.root && options.onto.is_none() {
+                Some("root")
+            } else {
+                None
+            };
+            if let Some(other) = other {
+                return Err(Error::InvalidArgument {
+                    argument: other.into(),
+                    message: format!("{other} cannot be used with the apply back end"),
+                });
+            }
+        }
         self.refuse_in_progress()?;
         let plan = self.plan_rebase(options)?;
         let orig_head = plan.orig_head;
@@ -1009,6 +1075,32 @@ impl Repository {
         }
         let fast_forward =
             self.merge_bases(&orig_head, std::slice::from_ref(&onto))? == [orig_head];
+        if options.apply_backend {
+            let commits: Vec<ObjectId> = plan
+                .todo
+                .commands()
+                .iter()
+                .filter_map(|c| match c {
+                    RebaseCommand::Pick(id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            let head_name = plan
+                .branch
+                .clone()
+                .unwrap_or_else(|| "detached HEAD".to_owned());
+            return self.rebase_with_apply(
+                &commits,
+                super::am::ApplyPlan {
+                    orig_head,
+                    onto,
+                    onto_arg: &plan.onto_arg,
+                    head_tree,
+                    head_name: &head_name,
+                    fast_forward,
+                },
+            );
+        }
         let todo = self.todo_text(options.todo.as_ref().unwrap_or(&plan.todo))?;
         self.check_todo(&todo, &options.callbacks)?;
 
@@ -1590,11 +1682,12 @@ impl Repository {
     /// ```
     ///
     /// # Errors
-    /// [`Error::Conflict`] when no operation is in progress or the index
-    /// still has unmerged paths, [`Error::Unsupported`] for a rebase of
-    /// the `apply` back end or with todo commands the library does not
-    /// run (`exec` without [`RebaseCallbacks::exec`], a `merge` of several
-    /// heads), and the errors of the operation itself.
+    /// [`Error::Conflict`] when no operation is in progress, the index
+    /// still has unmerged paths or an `am` session is in progress (go on
+    /// with [`Repository::am_continue`]), [`Error::Unsupported`] for a
+    /// rebase with todo commands the library does not run (`exec` without
+    /// [`RebaseCallbacks::exec`], a `merge` of several heads), and the
+    /// errors of the operation itself.
     pub fn continue_operation(&self) -> Result<SequenceOutcome> {
         self.continue_operation_with(&RebaseCallbacks::default())
     }
@@ -1623,6 +1716,7 @@ impl Repository {
             )),
             Some(Operation::Merge) => self.continue_merge(),
             Some(Operation::Rebase) => self.continue_rebase(callbacks),
+            Some(Operation::Am) => Err(conflict(AM_IN_PROGRESS)),
             Some(op @ (Operation::CherryPick | Operation::Revert)) => {
                 let action = if op == Operation::Revert {
                     Action::Revert
@@ -1795,10 +1889,7 @@ impl Repository {
     fn continue_rebase(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
         let dir = self.state_path(REBASE_DIR);
         if !dir.is_dir() {
-            return Err(Error::Unsupported {
-                feature: "rebase with the apply back end",
-                detail: "rebase-apply".into(),
-            });
+            return self.continue_rebase_apply();
         }
         let tree = self.resolved_tree()?;
         let head = self.rebase_head()?;
@@ -1917,10 +2008,7 @@ impl Repository {
     fn skip_rebase(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
         let dir = self.state_path(REBASE_DIR);
         if !dir.is_dir() {
-            return Err(Error::Unsupported {
-                feature: "rebase with the apply back end",
-                detail: "rebase-apply".into(),
-            });
+            return self.skip_rebase_apply();
         }
         // A pick skipped after it stopped on conflicts counts as rewritten
         // to the commit it was dropped on; an `edit` stop was recorded
@@ -1996,6 +2084,7 @@ impl Repository {
                 "There is no cherry-pick, revert or rebase in progress.",
             )),
             Some(Operation::Rebase) => self.skip_rebase(callbacks),
+            Some(Operation::Am) => Err(conflict(AM_IN_PROGRESS)),
             Some(_) => {
                 let options = self.read_sequencer_options();
                 self.rollback_to_head()?;
@@ -2006,7 +2095,7 @@ impl Repository {
 
     /// Throws away a stopped step: `reset --merge HEAD` and the
     /// pseudo-refs of the stop.
-    fn rollback_to_head(&self) -> Result<()> {
+    pub(super) fn rollback_to_head(&self) -> Result<()> {
         for f in ["CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_MSG", "AUTO_MERGE"] {
             self.remove_state(f);
         }
@@ -2034,8 +2123,7 @@ impl Repository {
     ///
     /// # Errors
     /// [`Error::Conflict`] when no operation is in progress or local
-    /// changes are in the way, [`Error::Unsupported`] for a rebase of the
-    /// `apply` back end.
+    /// changes are in the way.
     pub fn abort_operation(&self) -> Result<()> {
         self.require_work_dir()?;
         match self.operation() {
@@ -2053,13 +2141,11 @@ impl Repository {
                 }
                 self.finish_merge_autostash()
             }
+            Some(Operation::Am) => self.am_abort(),
             Some(Operation::Rebase) => {
                 let dir = self.state_path(REBASE_DIR);
                 if !dir.is_dir() {
-                    return Err(Error::Unsupported {
-                        feature: "rebase with the apply back end",
-                        detail: "rebase-apply".into(),
-                    });
+                    return self.abort_rebase_apply();
                 }
                 let orig = self.state_id("rebase-merge/orig-head").ok_or_else(|| {
                     Error::corrupt_message("could not read 'rebase-merge/orig-head'")
@@ -2107,7 +2193,7 @@ impl Repository {
 
     /// `reset --merge <commit>`: the index and the work tree move to
     /// `commit` (keeping unrelated local changes) and `HEAD` follows.
-    fn reset_to(&self, commit: ObjectId) -> Result<()> {
+    pub(super) fn reset_to(&self, commit: ObjectId) -> Result<()> {
         let head = self.head_state()?.0;
         let tree = self.merge_commit_tree(&commit)?;
         let old = match head {
@@ -2127,7 +2213,7 @@ impl Repository {
 
     /// The index and the work tree of `commit`, discarding the stop's
     /// conflicts (for `rebase --abort`; `HEAD` is set by the caller).
-    fn reset_hard_to(&self, commit: ObjectId) -> Result<()> {
+    pub(super) fn reset_hard_to(&self, commit: ObjectId) -> Result<()> {
         let tree = self.merge_commit_tree(&commit)?;
         let head = self.head_state()?.0;
         let old = match head {

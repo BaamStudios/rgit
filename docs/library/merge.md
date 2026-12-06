@@ -444,6 +444,39 @@ if let RebaseOutcome::ExecFailed { command, .. } = repo.rebase(&options)? {
 the rest of the list; `continue_operation` and `skip_operation` go on
 without them.
 
+### The apply back end
+
+`RebaseOptions::apply_backend(true)` is `git rebase --apply`: each commit
+becomes a patch (as `format-patch --full-index --no-renames` writes it)
+and an `am` session in `.git/rebase-apply` replays them, with a
+three-way merge from the blobs of the patch where one does not apply
+cleanly ([apply](apply.md#mailboxes-am)). The commits keep their
+messages and authors; the reflog reads `rebase (pick): <subject>` as
+with git.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{RebaseOptions, RebaseOutcome};
+
+let repo = rgit::Repository::open(".")?;
+match repo.rebase(&RebaseOptions::new("main").apply_backend(true))? {
+    RebaseOutcome::Conflicts { commit, conflicts } => {
+        println!("{commit}: {} conflicts", conflicts.len());
+        // Resolve, add, then:
+        repo.continue_operation()?;
+    }
+    outcome => println!("{outcome:?}"),
+}
+# Ok(())
+# }
+```
+
+`continue_operation`, `skip_operation` and `abort_operation` go on with a
+rebase of either back end, and so does `git rebase --continue`. The apply
+back end has no todo list, so it does not go with `todo`,
+`rebase_merges`, `autosquash`, `update_refs`, `strategy_option` or `root`
+without `onto` (`Error::InvalidArgument`).
+
 ### One loop for the library and the command line
 
 `cherry-pick`, `revert` and `rebase` run through the same loop in
@@ -470,21 +503,14 @@ messages, the library its callbacks and nothing else. The todo list parser
 
 | Call | git |
 |---|---|
-| `operation()` | which of `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `.git/sequencer`, `.git/rebase-merge` is there |
+| `operation()` | which of `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `.git/sequencer`, `.git/rebase-merge`, `.git/rebase-apply` is there (`Operation::Am` for a session of `git am`) |
 | `continue_operation()` | `git merge --continue`, `git cherry-pick --continue`, `git revert --continue`, `git rebase --continue` (no editor) |
 | `skip_operation()` | `--skip` of cherry-pick, revert and rebase |
-| `abort_operation()` | `--abort` of all four |
+| `abort_operation()` | `--abort` of all four, and `git am --abort` |
+| `am_continue()`, `am_skip()`, `am_abort()` | `git am --continue`, `--skip`, `--abort` |
 
 ## Not yet
 
-- The `apply` back end of rebase (`--apply`, `-C`, `--whitespace`). It
-  needs `git am` in the library: the command line turns the commits into
-  patches with `format-patch` and replays them with `am --rebasing` in
-  `.git/rebase-apply`. The plan: move the `am` session (mailbox split,
-  `rebase-apply` state, `--3way` fallback) from the command line into
-  `rgit_porcelain`, as was done for `apply::session`; then the library
-  writes the patches with its diff, applies them with the shared session
-  and commits with the original authors.
 - `continue_operation` of a cherry-pick sequence does not edit or sign
   the remaining commits (the callbacks are not stored).
 - Rebase: hooks, signing and `--committer-date-is-author-date` and the

@@ -137,7 +137,77 @@ for d in repo.take_diagnostics() {
 `Repository::take_diagnostics`. `report` holds the output of `stat`,
 `numstat` and `summary`.
 
-## Not yet
+## Mailboxes: `am`
 
-- `git am` stays with the command line (mailbox splitting and parsing);
-  it applies each message with the command's `apply`.
+`Repository::am` is `git am`: it splits a mailbox (an mbox as `git
+format-patch` writes it, an mboxrd, a StGit patch or an `hg export`) into
+mails and makes one commit of each, with the author, date and message of
+the mail and its patch applied to the index and the work tree.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{AmOptions, AmOutcome};
+
+let repo = rgit::Repository::open(".")?;
+let mbox = std::fs::read("series.mbox").unwrap();
+let options = AmOptions::new().three_way(true).signoff(true);
+match repo.am(&mbox, &options)? {
+    AmOutcome::Applied { head } => println!("all applied, now at {head:?}"),
+    AmOutcome::Conflicts { patch, subject, conflicts } => {
+        println!("patch {patch} ({subject}): {} conflicts", conflicts.len());
+    }
+    AmOutcome::Failed { patch, .. } => println!("patch {patch} does not apply"),
+    AmOutcome::Empty { patch, .. } => println!("patch {patch} is empty"),
+    _ => {}
+}
+# Ok(())
+# }
+```
+
+The session lives in `.git/rebase-apply` in git's layout, so `git am
+--continue` can pick up a session the library started and the other way
+round. A stop leaves it in progress (`Repository::operation` says
+`Operation::Am`); then:
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{AmOptions, AmOutcome};
+
+let repo = rgit::Repository::open(".")?;
+// After the conflicts are resolved and the files added to the index:
+match repo.am_continue(&AmOptions::new())? {
+    AmOutcome::Applied { .. } => {}
+    // A later patch stopped; or give up on this one ...
+    _ => {
+        repo.am_skip(&AmOptions::new())?;
+    }
+}
+// ... or go back to where the session started:
+if repo.operation() == Some(rgit::Operation::Am) {
+    repo.am_abort()?;
+}
+# Ok(())
+# }
+```
+
+The options are those of `git am`: `three_way` (`-3`, falling back to a
+three-way merge from the blobs the patch names), `signoff`,
+`keep_subject` and `keep_non_patch` (`-k`, `--keep-non-patch`),
+`message_id`, `scissors`, `utf8`, `empty` (`--empty=stop|drop|keep`),
+`ignore_date`, `committer_date_is_author_date`, the `apply` options
+`whitespace`, `strip`, `context`, `ignore_space_change`, `directory`,
+`include` and `exclude`, `format` and `keep_cr` for the mailbox, and
+`run_hooks` for `applypatch-msg`, `pre-applypatch` and
+`post-applypatch`. `am.threeWay`, `am.messageId` and `am.keepCR` give the
+defaults. Options given to `am_continue` or `am_skip` hold for the
+current mail only, as with `git am --continue -3`. The interactive mode
+(`-i`) and `--show-current-patch` stay with the command line: the
+current patch is `.git/rebase-apply/patch`. The library prints nothing;
+what `git am` reports goes to `Repository::take_diagnostics`.
+
+The session itself is `rgit_porcelain::am`, shared with the `rgit am`
+command and with the `apply` back end of rebase
+([merge](merge.md#the-apply-back-end)): the mailbox formats, the state
+files, the loop over the mails, the three-way fallback and `--continue`,
+`--skip` and `--abort` run the same code, with a `Host` for applying,
+merging, committing, hooks and output.

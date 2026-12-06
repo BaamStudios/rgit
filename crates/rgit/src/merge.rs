@@ -25,6 +25,7 @@
 //! ([`MergeOptions::custom_strategy`]) and signing ([`PickOptions::sign`])
 //! are callbacks too.
 
+mod am;
 mod custom;
 mod heads;
 mod pick_commit;
@@ -43,6 +44,7 @@ use self::work::conflict;
 use crate::object::EntryMode;
 use crate::{Error, Repository, Result};
 
+pub use self::am::{AmEmpty, AmFormat, AmOptions, AmOutcome};
 pub use self::custom::{StrategyRequest, StrategyResult};
 pub use self::rebase_steps::{MessageKind, MessageRequest, RebaseCallbacks};
 pub use self::sequence::FixupMessage;

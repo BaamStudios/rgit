@@ -267,6 +267,7 @@ pub use maintenance::{
     GcReport, MaintenanceTask, MultiPackIndexOptions, ObjectCounts, PackRefsOptions, PruneOptions,
     PruneReport, Pruned, RepackOptions, RepackReport,
 };
+pub use merge::{AmEmpty, AmFormat, AmOptions, AmOutcome};
 pub use merge::{
     ConflictSide, FastForward, MergeConflict, MergeOptions, MergeOutcome, MergeStrategy, Operation,
     PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo, SequenceOutcome,

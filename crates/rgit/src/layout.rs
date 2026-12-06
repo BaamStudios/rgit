@@ -183,6 +183,12 @@ impl Layout {
 
     /// The index file, resolved against `base` (the top of the work
     /// tree, or the git directory).
+    /// This layout with the index file `path`.
+    pub(crate) fn with_index_file(mut self, path: &Path) -> Layout {
+        self.index_file = Some(path.to_path_buf());
+        self
+    }
+
     pub(crate) fn index_file(&self, base: &Path) -> Option<PathBuf> {
         self.index_file.as_ref().map(|f| base.join(f))
     }

@@ -107,10 +107,7 @@ facilities of the process (see
 **Merge, sequencer, apply, bisect** ([merge](merge.md), [apply](apply.md),
 [bisect](bisect.md))
 
-- Rebase: the `apply` back end (needs `git am` in `rgit_porcelain`; plan
-  in [merge](merge.md#not-yet)).
-- `bisect`: `visualize` stays with the command line. `git am` stays with
-  the command line.
+- `bisect`: `visualize` stays with the command line.
 
 **Transfer** ([transfer](transfer.md))
 

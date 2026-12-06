@@ -414,6 +414,9 @@ pub struct Repository {
     /// and the configuration: it keeps the stacks of the repository open
     /// with these settings while the handle lives.
     _reftable_store: Option<FilesStore>,
+    /// Where the parts of the repository are ([`OpenOptions::index_file`],
+    /// ...), for [`Repository::with_index_file`].
+    pub(crate) layout: crate::layout::Layout,
 }
 
 impl std::fmt::Debug for Repository {
@@ -534,7 +537,20 @@ impl Repository {
             namespace: layout.namespace().map(str::to_owned),
             reftable,
             _reftable_store: reftable_store,
+            layout: layout.clone(),
         })
+    }
+
+    /// The same repository with the index file `path` (a temporary index,
+    /// as `GIT_INDEX_FILE` gives one to a child of the `git` command).
+    pub(crate) fn with_index_file(&self, path: &Path) -> Result<Repository> {
+        let layout = self.layout.clone().with_index_file(path);
+        Repository::from_setup(
+            self.setup.clone(),
+            Arc::clone(&self.env),
+            &self.command_line,
+            &layout,
+        )
     }
 
     /// The git directory (`.git`, or the repository itself when it is
