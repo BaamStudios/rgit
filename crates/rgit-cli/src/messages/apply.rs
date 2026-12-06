@@ -41,10 +41,6 @@ pub const HELP_DIRECTORY: &str = "prepend <root> to all filenames";
 pub const HELP_ALLOW_EMPTY: &str = "don't return error for empty patches";
 
 pub const OURS_NEEDS_3WAY: &str = "--ours, --theirs, and --union require --3way";
-pub const WHILE_SEARCHING: &str = "while searching for:";
-
-pub const PERFORMING_3WAY: &str = "Performing three-way merge...";
-pub const FALLING_BACK: &str = "Falling back to direct application...";
 
 pub fn outside_repository(option: &str) -> String {
     format!("'{option}' outside a repository")
@@ -66,71 +62,8 @@ pub fn cannot_open(name: &str, err: &str) -> String {
     format!("can't open patch '{name}': {err}")
 }
 
-pub fn checking(name: &str) -> String {
-    format!("Checking patch {name}...")
-}
-
-pub fn applied_cleanly(name: &str) -> String {
-    format!("Applied patch {name} cleanly.")
-}
-
-pub fn skipped(name: &str) -> String {
-    format!("Skipped patch '{name}'.")
-}
-
-pub fn hunk_offset(n: usize, line: usize, offset: i64) -> String {
-    let s = if offset == 1 { "" } else { "s" };
-    format!("Hunk #{n} succeeded at {line} (offset {offset} line{s}).")
-}
-
-pub fn context_reduced(leading: usize, trailing: usize, line: usize) -> String {
-    format!("Context reduced to ({leading}/{trailing}) to apply fragment at {line}")
-}
-
-pub fn applying_with_rejects(name: &str, n: usize) -> String {
-    let s = if n == 1 { "" } else { "s" };
-    format!("Applying patch {name} with {n} reject{s}...")
-}
-
-pub fn hunk_applied(n: usize) -> String {
-    format!("Hunk #{n} applied cleanly.")
-}
-
-pub fn hunk_rejected(n: usize) -> String {
-    format!("Rejected hunk #{n}.")
-}
-
-pub fn unable_to_write(name: &str, mode: u32, err: &str) -> String {
-    format!("unable to write file '{name}' mode {mode:o}: {err}")
-}
-
-pub fn sha1_lacking(name: &str) -> String {
-    format!("sha1 information is lacking or useless ({name}).")
-}
-
-/// The header of a `.rej` file.
-pub fn rej_header(name: &str) -> String {
-    format!("diff a/{name} b/{name}\t(rejected hunks)\n")
-}
-
 pub fn bad_ignore_whitespace(arg: &str) -> String {
     format!("unrecognized whitespace ignore option '{arg}'")
 }
 
-pub fn ws_squelched(n: usize) -> String {
-    format!(
-        "squelched {n} whitespace error{}",
-        if n == 1 { "" } else { "s" }
-    )
-}
-
-pub fn unable_to_rmdir(path: &str, err: &str) -> String {
-    format!("unable to rmdir '{path}': {err}")
-}
-
-pub use rgit_porcelain::messages::apply::{
-    LACKS_BLOB, NO_VALID_PATCHES, REJECT_AND_3WAY, REMOVAL_LEAVES_CONTENTS, applied_3way_cleanly,
-    applied_3way_conflicts, bad_gitlink, beyond_symlink, does_not_apply, does_not_match_index,
-    exists_in_index, exists_in_worktree, invalid_path, not_in_index, patch_failed, path_error,
-    renamed_or_deleted, unable_to_add, wrong_mode, ws_lines_add, ws_lines_fixed,
-};
+pub use rgit_porcelain::messages::apply::REJECT_AND_3WAY;

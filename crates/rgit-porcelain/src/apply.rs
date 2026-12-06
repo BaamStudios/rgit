@@ -12,6 +12,8 @@ use rgit_hash::{HashKind, ObjectId};
 use rgit_object::ObjectKind;
 use rgit_odb::{ObjectDatabase, PrefixMatch};
 
+pub mod session;
+
 use crate::messages::apply as msg;
 
 /// File type bits of a mode.

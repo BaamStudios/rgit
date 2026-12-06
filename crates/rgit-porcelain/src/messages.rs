@@ -1705,4 +1705,68 @@ pub mod apply {
     pub fn bad_gitlink(path: &str) -> String {
         format!("invalid submodule commit in the patch for '{path}'")
     }
+
+    /// `apply --verbose`: before the preimage of a hunk that failed.
+    pub const WHILE_SEARCHING: &str = "while searching for:";
+    /// `apply --3way`: the merge starts.
+    pub const PERFORMING_3WAY: &str = "Performing three-way merge...";
+    /// `apply --3way`: no merge possible.
+    pub const FALLING_BACK: &str = "Falling back to direct application...";
+    /// `apply --verbose`: a patch is checked.
+    pub fn checking(name: &str) -> String {
+        format!("Checking patch {name}...")
+    }
+    /// `apply --verbose`: a patch applied.
+    pub fn applied_cleanly(name: &str) -> String {
+        format!("Applied patch {name} cleanly.")
+    }
+    /// `apply --verbose`: a patch left out by `--include`/`--exclude`.
+    pub fn skipped(name: &str) -> String {
+        format!("Skipped patch '{name}'.")
+    }
+    /// `apply --verbose`: a hunk applied elsewhere.
+    pub fn hunk_offset(n: usize, line: usize, offset: i64) -> String {
+        let s = if offset == 1 { "" } else { "s" };
+        format!("Hunk #{n} succeeded at {line} (offset {offset} line{s}).")
+    }
+    /// `apply --verbose`: a hunk applied with less context.
+    pub fn context_reduced(leading: usize, trailing: usize, line: usize) -> String {
+        format!("Context reduced to ({leading}/{trailing}) to apply fragment at {line}")
+    }
+    /// `apply --reject`: a patch with rejected hunks.
+    pub fn applying_with_rejects(name: &str, n: usize) -> String {
+        let s = if n == 1 { "" } else { "s" };
+        format!("Applying patch {name} with {n} reject{s}...")
+    }
+    /// `apply --reject`: a hunk applied.
+    pub fn hunk_applied(n: usize) -> String {
+        format!("Hunk #{n} applied cleanly.")
+    }
+    /// `apply --reject`: a hunk rejected.
+    pub fn hunk_rejected(n: usize) -> String {
+        format!("Rejected hunk #{n}.")
+    }
+    /// A file could not be written.
+    pub fn unable_to_write(name: &str, mode: u32, err: &str) -> String {
+        format!("unable to write file '{name}' mode {mode:o}: {err}")
+    }
+    /// `--build-fake-ancestor` without the preimage.
+    pub fn sha1_lacking(name: &str) -> String {
+        format!("sha1 information is lacking or useless ({name}).")
+    }
+    /// The header of a `.rej` file.
+    pub fn rej_header(name: &str) -> String {
+        format!("diff a/{name} b/{name}\t(rejected hunks)\n")
+    }
+    /// Whitespace errors not shown.
+    pub fn ws_squelched(n: usize) -> String {
+        format!(
+            "squelched {n} whitespace error{}",
+            if n == 1 { "" } else { "s" }
+        )
+    }
+    /// A submodule directory could not be removed.
+    pub fn unable_to_rmdir(path: &str, err: &str) -> String {
+        format!("unable to rmdir '{path}': {err}")
+    }
 }

@@ -86,9 +86,6 @@ pub fn read_failed(path: &str) -> String {
 
 pub const UNMERGED_PATH: &str = "* Unmerged path ";
 
-/// The last line of `--stat` and `--shortstat`.
-pub use rgit_porcelain::diff::messages::stat_summary;
-
 pub const NO_INDEX_USAGE: &str =
     "usage: git diff --no-index [<options>] <path> <path> [<pathspec>...]\n";
 /// The hidden option `diff --help-all` lists outside a repository.
