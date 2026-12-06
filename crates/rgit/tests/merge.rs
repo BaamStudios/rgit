@@ -824,7 +824,7 @@ fn rebase_todo_edit_and_break_like_git() {
     // git works through the same list.
     let list = fx.work_dir().parent().unwrap().join("todo");
     std::fs::copy(lib.join(".git/rebase-merge/git-rebase-todo.backup"), &list).unwrap();
-    let editor = format!("sequence.editor=cp {}", list.display());
+    let editor = format!("sequence.editor=cp {}", shell_path(&list));
     let fx = fx.git(["-c", editor.as_str(), "rebase", "-q", "-i", "main"]);
     assert_same(&fx, &lib, &state);
 
@@ -915,7 +915,15 @@ fn editor(fx: &Fixture) -> String {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    path.display().to_string()
+    shell_path(&path)
+}
+
+/// `path` for a shell command line: the shell of Git for Windows reads a
+/// backslash as an escape, so it gets forward slashes there.
+fn shell_path(path: &Path) -> String {
+    rgit_fs::path::to_slash(path.to_path_buf())
+        .display()
+        .to_string()
 }
 
 /// The message callback of the tests: `topic` becomes `TOPIC`.
@@ -1011,7 +1019,7 @@ fn rebase_squash_fixup_and_reword_like_git() {
 fn git_todo(fx: Fixture, text: &str, args: &[&str]) -> Fixture {
     let list = fx.work_dir().parent().unwrap().join("todo");
     std::fs::write(&list, text).unwrap();
-    let sequence = format!("sequence.editor=cp {}", list.display());
+    let sequence = format!("sequence.editor=cp {}", shell_path(&list));
     let edit = editor(&fx);
     let mut all = vec!["-c", sequence.as_str()];
     all.extend_from_slice(args);
@@ -1164,7 +1172,7 @@ fn rebase_exec_needs_a_callback_and_stops_like_git() {
     );
     let list = fx.work_dir().parent().unwrap().join("todo");
     std::fs::write(&list, text).unwrap();
-    let sequence = format!("sequence.editor=cp {}", list.display());
+    let sequence = format!("sequence.editor=cp {}", shell_path(&list));
     git_fails(
         &fx,
         &["-c", sequence.as_str(), "rebase", "-q", "-i", "main"],
@@ -1220,7 +1228,7 @@ fn rebase_conflicted_squash_continues_like_git() {
     );
     let list = fx.work_dir().parent().unwrap().join("todo");
     std::fs::write(&list, text).unwrap();
-    let sequence = format!("sequence.editor=cp {}", list.display());
+    let sequence = format!("sequence.editor=cp {}", shell_path(&list));
     git_fails(
         &fx,
         &["-c", sequence.as_str(), "rebase", "-q", "-i", "main"],
