@@ -1,0 +1,221 @@
+# Maintenance: counting, packing, pruning, gc and fsck
+
+This page shows how to keep a repository in shape with the `rgit` facade
+(ADR 0005, step 11, #733): count its objects, pack its references and
+objects, drop unreachable objects, write the commit-graph and the
+multi-pack index, run `gc` and the tasks of `git maintenance`, and check
+it with `fsck`. Everything runs in the calling process; nothing is
+printed and no background process is started.
+
+Every long operation takes progress meters and a [`Cancel`] token in its
+options. The defaults are hidden meters and no token.
+
+## How big is the repository?
+
+`count_objects` answers like `git count-objects -v`. Files that do not
+belong in the object directory are counted as garbage and come back as
+warnings.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    let counts = repo.count_objects()?;
+    println!(
+        "{} loose objects ({} KiB), {} objects in {} packs ({} KiB)",
+        counts.loose,
+        counts.loose_size / 1024,
+        counts.in_pack,
+        counts.packs,
+        counts.pack_size / 1024
+    );
+    for warning in repo.take_diagnostics() {
+        eprintln!("{warning}");
+    }
+    Ok(())
+}
+```
+
+## Clean up: gc
+
+`gc` does what `git gc` does with the settings of the repository: it
+packs the references (`gc.packRefs`), repacks everything reachable into
+one pack, keeps unreachable objects younger than the prune date
+(`gc.pruneExpire`, two weeks) as loose objects and deletes the older
+ones, and writes the commit-graph (`gc.writeCommitGraph`). A `gc.pid`
+file keeps two runs apart, also with a `git gc` of another process.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+
+    // `git gc --auto`: only when there are many loose objects or packs.
+    let report = repo.gc(&rgit::GcOptions::new().auto(true))?;
+    if !report.ran {
+        println!("nothing to do");
+    }
+
+    // `git gc --aggressive --prune=now`.
+    let now = std::time::SystemTime::now();
+    let report = repo.gc(&rgit::GcOptions::new().aggressive(true).prune_before(now))?;
+    println!(
+        "{} packs written, {} objects pruned, commit-graph of {} commits",
+        report.repack.packs.len(),
+        report.prune.objects,
+        report.commit_graph.commits
+    );
+    Ok(())
+}
+```
+
+Where the library differs from `git gc` for now:
+
+- Unreachable objects are kept as loose objects, as with
+  `gc.cruftPacks=false`; the library does not write cruft packs yet.
+- Reflogs are not expired, stale work trees and `rerere` records stay;
+  the `pre-auto-gc` hook does not run.
+- `gc.repackFilter` is refused with `Error::Unsupported`.
+
+## Packing: repack
+
+`repack` takes the options of `git repack`. Without options the
+reachable loose objects that no pack has go into a new pack; `all`
+packs everything reachable into one pack, and `delete` removes what the
+new pack makes redundant. `loosen_unreachable` keeps the unreachable
+objects of the replaced packs as loose objects (`-A`).
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    let options = rgit::RepackOptions::new()
+        .all(true)
+        .delete(true)
+        .local(true)
+        .write_midx(true);
+    let report = repo.repack(&options)?;
+    println!("{} new packs, {} deleted", report.packs.len(), report.deleted_packs);
+    Ok(())
+}
+```
+
+Geometric repacks, `--filter`, cruft packs and reachability bitmaps are
+left to the `rgit` command.
+
+## Dropping unreachable objects: prune
+
+`prune` deletes loose objects that nothing reaches and that are older
+than the expiry (all of them by default, like `git prune`). Reflogs,
+indexes and `HEAD` of every work tree count as reaching. `prune_each`
+hands over what goes, before it goes; with `dry_run` nothing is deleted.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    let week = std::time::Duration::from_secs(7 * 24 * 3600);
+    let options = rgit::PruneOptions::new()
+        .expire(std::time::SystemTime::now() - week)
+        .dry_run(true);
+    repo.prune_each(&options, |pruned| {
+        if let rgit::Pruned::Object(id) = pruned {
+            println!("would remove {id}");
+        }
+    })?;
+    Ok(())
+}
+```
+
+A repository with `extensions.preciousObjects` refuses `prune` and a
+deleting `repack`.
+
+## References, commit-graph and multi-pack index
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    // `git pack-refs --all`.
+    repo.pack_refs(&rgit::PackRefsOptions::new().all(true))?;
+    // `git commit-graph write --reachable --split`.
+    let graph = repo.commit_graph_write(&rgit::CommitGraphOptions::new().split(true))?;
+    println!("commit-graph of {} commits", graph.commits);
+    // `git multi-pack-index write`.
+    if let Some(checksum) = repo.multi_pack_index_write(&rgit::MultiPackIndexOptions::new())? {
+        println!("multi-pack index {checksum}");
+    }
+    Ok(())
+}
+```
+
+## Scheduled maintenance
+
+`maintenance_run` runs tasks of `git maintenance run` in the order
+given: `Gc`, `CommitGraph` and `PackRefs`. The other tasks of git
+(`incremental-repack`, `loose-objects`, `prefetch`, ...) return
+`Error::Unsupported` for now.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    use rgit::MaintenanceTask;
+    let repo = rgit::Repository::open(".")?;
+    repo.maintenance_run(&[MaintenanceTask::PackRefs, MaintenanceTask::CommitGraph])?;
+    Ok(())
+}
+```
+
+## Checking: fsck
+
+`fsck_each` reads every object once, checks its hash and its content
+(the checks of fsck-msgids, with `fsck.<msg-id>` and `strict`), follows
+its links and reports what it finds as typed values; `fsck` only counts.
+Problems of the repository are findings, not errors.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    use rgit::FsckFinding;
+    let repo = rgit::Repository::open(".")?;
+    let report = repo.fsck_each(&rgit::FsckOptions::new().strict(true), |finding| match finding {
+        FsckFinding::Object { id, message_id, detail, .. } => {
+            println!("object {id}: {message_id}: {detail}")
+        }
+        FsckFinding::Missing { from, id, kind } => println!("broken link from {from} to {kind} {id}"),
+        FsckFinding::Dangling { id, kind } => println!("dangling {kind} {id}"),
+        other => println!("{other:?}"),
+    })?;
+    println!("{} objects, {} errors", report.objects, report.errors);
+    Ok(())
+}
+```
+
+Not checked yet: the reference database (`--references`), the index and
+its cache trees, `.gitmodules` blobs, pack, reverse index, bitmap and
+multi-pack index files, and `fsck.skipList`.
+
+## Progress and cancelling
+
+Options of `repack`, `gc`, `commit_graph_write`, `multi_pack_index_write`
+and `fsck` take `Meters`; hidden meters are the default. Drawing them
+needs a receiver of their text (`rgit_progress::callback::Sink`), which is
+not part of the stable API yet.
+
+A `Cancel` token stops `prune`, `repack`, `gc`, `commit_graph_write` and
+`fsck` with `Error::Cancelled` between steps. A cancelled `repack` never
+deletes anything before its new pack is complete.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    let cancel = rgit::Cancel::new();
+    let stopper = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        stopper.cancel();
+    });
+    match repo.gc(&rgit::GcOptions::new().cancel(cancel)) {
+        Err(rgit::Error::Cancelled) => println!("stopped after a minute"),
+        other => {
+            other?;
+        }
+    }
+    Ok(())
+}
+```
+
+[`Cancel`]: https://docs.rs/rgit/latest/rgit/struct.Cancel.html

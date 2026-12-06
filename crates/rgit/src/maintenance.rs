@@ -1842,3 +1842,8 @@ impl Repository {
         Ok(report)
     }
 }
+
+// The code of the guide is compiled with the doc tests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/library/maintenance.md")]
+struct MaintenanceGuide;
