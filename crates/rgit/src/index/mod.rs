@@ -32,7 +32,7 @@ use rgit_worktree::stat::{
     Checker, Status as Checked, index_mtime, mode_from_metadata, smudge_racy_entries, stat_at,
 };
 
-pub use commit::{CommitOptions, MessageCleanup};
+pub use commit::{CommitOptions, CommitSigner, MessageCleanup};
 pub use rename::MoveOptions;
 pub use reset::{ResetMode, ResetOptions, RestoreOptions};
 pub use sparse_checkout::{SparseCheckoutOptions, SparsePatterns};

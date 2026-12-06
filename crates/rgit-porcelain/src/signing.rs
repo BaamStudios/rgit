@@ -15,7 +15,8 @@
 //! The key is `-S<key>`, else `user.signingKey`, else for SSH the output
 //! of `gpg.ssh.defaultKeyCommand` and for the other formats the committer
 //! identity. What git prints on the way comes back as diagnostics; the
-//! caller decides about SIGPIPE (see [`crate::signature::run`]).
+//! caller decides about SIGPIPE (see [`crate::signature::run`]). The programs
+//! start from [`Settings::child_env`].
 
 use std::process::Stdio;
 
@@ -23,7 +24,7 @@ use rgit_hash::HashKind;
 use rgit_object::{Commit, Header};
 
 use crate::Diagnostic;
-use crate::signature::{Format, Settings, run, strip_cr, temp_arg, temp_file};
+use crate::signature::{Format, Settings, run_with, strip_cr, temp_arg, temp_file};
 
 /// Shown instead of the signing program's standard error when it printed
 /// nothing.
@@ -135,8 +136,10 @@ pub fn signing_key(
             std::mem::take(said),
         ));
     };
-    let mut shell = std::process::Command::new(rgit_fs::spawn::shell_path());
-    if let Some(dir) = &settings.program_dir {
+    let dir = settings.program_dir.as_deref();
+    let mut shell =
+        rgit_fs::spawn::command_with(rgit_fs::spawn::shell_path(), dir, &settings.child_env);
+    if let Some(dir) = dir {
         shell.current_dir(dir);
     }
     let out = shell.arg("-c").arg(command).stdin(Stdio::null()).output();
@@ -177,12 +180,13 @@ pub fn sign_buffer(
         return sign_ssh(settings, &program, payload, key, said);
     }
     let dir = settings.program_dir.as_deref();
-    let (ok, signature, status) = run(
+    let (ok, signature, status) = run_with(
         dir,
         &program,
         &["--status-fd=2", "-bsau", key],
         Some(payload),
         said,
+        &settings.child_env,
     );
     let status = if status.is_empty() {
         NO_GPG_OUTPUT.as_bytes().to_vec()
@@ -233,7 +237,14 @@ fn sign_ssh(
         args.push("-U");
     }
     args.push(&buffer_path);
-    let (ok, _, stderr) = run(settings.program_dir.as_deref(), program, &args, None, said);
+    let (ok, _, stderr) = run_with(
+        settings.program_dir.as_deref(),
+        program,
+        &args,
+        None,
+        said,
+        &settings.child_env,
+    );
     let sig_path = format!("{buffer_path}.sig");
     if !ok {
         let _ = std::fs::remove_file(&sig_path);

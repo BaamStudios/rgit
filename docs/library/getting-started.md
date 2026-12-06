@@ -574,11 +574,13 @@ The writing operations take a token too: `add`, `remove`, `rename`,
 `restore`, `commit`, `create_branch_with`, `create_tag`, `switch`,
 `add_worktree`, `merge`, `cherry_pick`, `revert`, `rebase` and `apply`,
 and the listing of `for_each_ref`, and the stash operations through
-`StashOptions::cancel` and `StashApplyOptions::cancel`. The operations
-without an options type have a `_with` form that takes the token:
-`reset_with`, `delete_branch_with`, `rename_branch_with`,
-`delete_tag_with`, `stash_drop_with`, `stash_clear_with`,
-`stash_store_with` and `stash_branch_with`. They check it before they
+`StashOptions::cancel` and `StashApplyOptions::cancel`. `reset_with`,
+`delete_branch_with`, `rename_branch_with` and `delete_tag_with` take it
+in their options (`ResetOptions::cancel`, `DeleteBranchOptions::cancel`,
+`RenameBranchOptions::cancel`, `DeleteTagOptions::cancel`); the stash
+operations without an options type have a `_with` form that takes the
+token: `stash_drop_with`, `stash_clear_with`, `stash_store_with` and
+`stash_branch_with`. They check it before they
 start and again before they write, so a cancelled one leaves the
 repository as it was. A sequence of picks and a rebase check it before each commit: they
 stop with `Error::Cancelled` and stay in progress, to be continued with
@@ -594,7 +596,8 @@ fn main() -> rgit::Result<()> {
         Err(Error::Cancelled) => println!("nothing was staged"),
         other => println!("{other:?}"),
     }
-    match repo.reset_with("HEAD~1", rgit::ResetMode::Hard, [] as [&str; 0], &cancel) {
+    let options = rgit::ResetOptions::new().cancel(cancel.clone());
+    match repo.reset_with("HEAD~1", rgit::ResetMode::Hard, [] as [&str; 0], options) {
         Err(Error::Cancelled) => println!("HEAD, index and work tree unchanged"),
         other => println!("{other:?}"),
     }

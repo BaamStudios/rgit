@@ -5,10 +5,11 @@
 //! and ends like `git rebase` once continued.
 
 use rgit::{
-    AddOptions, ApplyOptions, BranchOptions, Cancel, CommitOptions, Error, MapEnv, MergeOptions,
-    MoveOptions, OpenOptions, PickOptions, RebaseCallbacks, RebaseCommand, RebaseOptions,
-    RebaseTodo, RefFilterOptions, RemoveOptions, Repository, ResetMode, RestoreOptions,
-    StashApplyOptions, StashOptions, SwitchOptions, TagOptions,
+    AddOptions, ApplyOptions, BranchOptions, Cancel, CommitOptions, DeleteBranchOptions,
+    DeleteTagOptions, Error, MapEnv, MergeOptions, MoveOptions, OpenOptions, PickOptions,
+    RebaseCallbacks, RebaseCommand, RebaseOptions, RebaseTodo, RefFilterOptions, RemoveOptions,
+    RenameBranchOptions, Repository, ResetMode, ResetOptions, RestoreOptions, StashApplyOptions,
+    StashOptions, SwitchOptions, TagOptions,
 };
 use rgit_difftest::Fixture;
 use rgit_difftest::env::{AUTHOR_EMAIL, AUTHOR_NAME, COMMITTER_EMAIL, COMMITTER_NAME};
@@ -146,24 +147,31 @@ fn cancelled_writes_change_nothing() {
         r.for_each_ref(&RefFilterOptions::new().cancel(c()))
             .map(|refs| refs.count())
     ));
-    let c = &cancelled();
+    let c = cancelled;
     assert!(is_cancelled(r.reset_with(
         "HEAD~1",
         ResetMode::Hard,
         [] as [&str; 0],
-        c
+        ResetOptions::new().cancel(c())
     )));
     assert!(is_cancelled(r.reset_with(
         "HEAD~1",
         ResetMode::Mixed,
         ["a.txt"],
-        c
+        ResetOptions::new().cancel(c())
     )));
-    assert!(is_cancelled(r.delete_branch_with("side", true, c)));
+    assert!(is_cancelled(r.delete_branch_with(
+        "side",
+        DeleteBranchOptions::new().force(true).cancel(c())
+    )));
+    assert!(is_cancelled(r.rename_branch_with(
+        "side",
+        "other",
+        RenameBranchOptions::new().cancel(c())
+    )));
     assert!(is_cancelled(
-        r.rename_branch_with("side", "other", false, c)
+        r.delete_tag_with("t1", DeleteTagOptions::new().cancel(c()))
     ));
-    assert!(is_cancelled(r.delete_tag_with("t1", c)));
     let c = cancelled;
     assert!(is_cancelled(r.stash_push(StashOptions::new().cancel(c()))));
     assert!(is_cancelled(

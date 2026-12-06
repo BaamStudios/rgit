@@ -255,10 +255,10 @@ pub use history::{
     Blame, BlameHunk, BlameLine, BlameOptions, DescribeOptions, Description, PatternSyntax,
 };
 pub use index::{
-    AddOptions, AddOutcome, CommitOptions, Index, IndexEditor, IndexEntries, IndexEntry,
-    MessageCleanup, MoveOptions, RemoveOptions, ResetMode, ResetOptions, RestoreOptions,
-    SparseCheckoutOptions, SparsePatterns, Stash, StashApplyOptions, StashHunk, StashOptions,
-    StashOutcome, StashShow, StashShowSettings,
+    AddOptions, AddOutcome, CommitOptions, CommitSigner, Index, IndexEditor, IndexEntries,
+    IndexEntry, MessageCleanup, MoveOptions, RemoveOptions, ResetMode, ResetOptions,
+    RestoreOptions, SparseCheckoutOptions, SparsePatterns, Stash, StashApplyOptions, StashHunk,
+    StashOptions, StashOutcome, StashShow, StashShowSettings,
 };
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};

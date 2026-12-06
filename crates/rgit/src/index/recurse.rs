@@ -64,9 +64,12 @@ impl<'a> Recurse<'a> {
         super::os_path(&self.top, path)
     }
 
-    /// The submodule at `dir` opened like the superproject.
+    /// The submodule at `dir` opened like the superproject (with its
+    /// environment).
     fn open(&self, dir: &Path) -> Result<Repository> {
-        OpenOptions::new().open(dir)
+        let mut open = OpenOptions::new();
+        open.env = std::sync::Arc::clone(&self.repo.env);
+        open.open(dir)
     }
 
     /// git does not work in a submodule whose path is, or leads through,
