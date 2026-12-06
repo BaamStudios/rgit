@@ -41,6 +41,12 @@ pub fn raw_ellipsis(mut id: String, hash: HashKind) -> String {
     id
 }
 
+/// Starts the output of an external program in rendered bytes
+/// ([`Output::mark_external`]).
+pub const EXTERNAL_START: &[u8] = b"\x00\x01rgit-external-start\x01\x00";
+/// Ends it.
+pub const EXTERNAL_END: &[u8] = b"\x00\x01rgit-external-end\x01\x00";
+
 /// Output settings, resolved from options and configuration.
 pub struct Output<'a> {
     pub repo: Option<&'a Repo>,
@@ -118,6 +124,10 @@ pub struct Output<'a> {
     /// rendered bytes (for commands that write it with other output
     /// later: log, show, diff-tree) instead of straight to the output.
     pub capture_external: bool,
+    /// With [`Output::capture_external`]: the captured output of each
+    /// program is put between [`EXTERNAL_START`] and [`EXTERNAL_END`]
+    /// (for `log --graph`, which draws no graph beside it, like git).
+    pub mark_external: bool,
     /// The index and its mtime, read when an external program first
     /// asks for a work tree file.
     ext_index: std::cell::OnceCell<Option<(rgit_index::Index, Option<rgit_index::Time>)>>,
@@ -585,6 +595,7 @@ impl<'a> Output<'a> {
             streams: Vec::new(),
             worktree_files: true,
             capture_external: false,
+            mark_external: false,
             ext_index: std::cell::OnceCell::new(),
             line_prefix: opts.line_prefix.clone(),
             indicators: [
@@ -1411,6 +1422,9 @@ impl<'a> Output<'a> {
                     // far goes first (patches waiting for --color-moved
                     // keep their place).
                     if self.capture_external {
+                        if self.mark_external {
+                            out.extend_from_slice(EXTERNAL_START);
+                        }
                         item_changed[idx] = self.run_external(
                             &prog,
                             p,
@@ -1421,6 +1435,9 @@ impl<'a> Output<'a> {
                             false,
                             Some(&mut out),
                         )?;
+                        if self.mark_external {
+                            out.extend_from_slice(EXTERNAL_END);
+                        }
                         continue;
                     }
                     if pending.is_empty() {

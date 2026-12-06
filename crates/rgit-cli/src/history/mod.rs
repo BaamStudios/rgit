@@ -2248,6 +2248,7 @@ impl Printer<'_, '_> {
         // The program's output goes between the commits; like git, log
         // and show hand over blobs, never work tree files.
         out.capture_external = true;
+        out.mark_external = self.graph.is_some();
         out.worktree_files = plumbing;
         // The terminal width for --stat leaves room for the graph.
         if let (Some(g), None) = (&self.graph, diff_opts.stat_width) {
@@ -2463,12 +2464,8 @@ impl Printer<'_, '_> {
             }
             self.out.push(end);
         }
-        for line in diff.split_inclusive(|&b| b == b'\n') {
-            self.out.extend_from_slice(&g.next_line());
-            self.out.extend_from_slice(line);
-        }
-        if !diff.is_empty() {
-            self.ended_line = diff.ends_with(b"\n");
+        if let Some(own_end) = graph_diff(&mut self.out, g, diff) {
+            self.ended_line = own_end;
             return;
         }
         self.ended_line = ended;
@@ -2496,14 +2493,9 @@ impl Printer<'_, '_> {
         if !text.is_empty() && !text.ends_with(b"\n") {
             self.out.push(b'\n');
         }
-        for line in diff.split_inclusive(|&b| b == b'\n') {
-            self.out.extend_from_slice(&g.next_line());
-            self.out.extend_from_slice(line);
-        }
-        self.ended_line = if diff.is_empty() {
-            text.is_empty() || text.ends_with(b"\n")
-        } else {
-            diff.ends_with(b"\n")
+        self.ended_line = match graph_diff(&mut self.out, g, diff) {
+            Some(own_end) => own_end,
+            None => text.is_empty() || text.ends_with(b"\n"),
         };
     }
 
@@ -4293,6 +4285,43 @@ fn list_objects(
     };
     missing::print_tail(&omitted, &tracker.borrow(), missing_only, p.opts.zero);
     Ok(0)
+}
+
+/// Appends `diff` with the graph `g` beside each line, except the output
+/// of external diff programs (between the markers of
+/// [`crate::diff::output::Output::mark_external`]): git lets them write
+/// straight to its output, without a graph (and what they write does not
+/// count for the end of the line). Returns whether the last of the
+/// other bytes ends a line, `None` without any.
+fn graph_diff(out: &mut Vec<u8>, g: &mut graph::Graph, diff: &[u8]) -> Option<bool> {
+    let mut own_end = None;
+    use crate::diff::output::{EXTERNAL_END, EXTERNAL_START};
+    let mut rest = diff;
+    while !rest.is_empty() {
+        let (drawn, raw, next) = match find(rest, EXTERNAL_START) {
+            Some(i) => {
+                let after = &rest[i + EXTERNAL_START.len()..];
+                let end = find(after, EXTERNAL_END).unwrap_or(after.len());
+                let next = after.get(end + EXTERNAL_END.len()..).unwrap_or_default();
+                (&rest[..i], &after[..end], next)
+            }
+            None => (rest, &[][..], &[][..]),
+        };
+        for line in drawn.split_inclusive(|&b| b == b'\n') {
+            out.extend_from_slice(&g.next_line());
+            out.extend_from_slice(line);
+        }
+        if let Some(&last) = drawn.last() {
+            own_end = Some(last == b'\n');
+        }
+        out.extend_from_slice(raw);
+        rest = next;
+    }
+    own_end
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]

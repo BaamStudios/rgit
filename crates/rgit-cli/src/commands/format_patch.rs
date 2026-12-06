@@ -836,7 +836,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     pairs = crate::diff::collect::with_unmodified(pairs, files);
                 }
             }
-            let out = Output::new(Some(&repo), repo.hash, &o.diff, formats, false)?;
+            let mut out = Output::new(Some(&repo), repo.hash, &o.diff, formats, false)?;
+            // External programs (`--ext-diff`) write into the patch and
+            // get temporary files, as in git.
+            out.capture_external = true;
+            out.worktree_files = false;
             Ok(out.render(pairs)?.0)
         };
 

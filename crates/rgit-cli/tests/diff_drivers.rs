@@ -513,3 +513,78 @@ fn external_diff_files_and_order_per_command() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n\n"));
 }
+
+/// `format-patch --ext-diff` puts the program's output into the patch
+/// (temporary files, as in git); `log --graph --ext-diff` draws no graph
+/// beside it.
+#[test]
+fn external_diff_in_format_patch_and_graphs() {
+    let fx = || {
+        Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q", "-b", "main"])
+            .write_executable(
+                "kind",
+                "#!/bin/sh\nk() { case $1 in /dev/null) echo null;; /*) echo tmp;; *) echo \"$1\";; esac; }\necho \"$1 $(k \"$2\") $(k \"$5\")\"\nprintf 'no newline'\n",
+            )
+            .write("a", "one\n")
+            .git(["add", "a"])
+            .git(["commit", "-q", "-m", "one"])
+            .tick()
+            .git(["checkout", "-q", "-b", "side"])
+            .write("b", "bee\n")
+            .git(["add", "b"])
+            .git(["commit", "-q", "-m", "side"])
+            .tick()
+            .git(["checkout", "-q", "main"])
+            .write("a", "two\n")
+            .git(["commit", "-q", "-a", "-m", "two"])
+            .tick()
+            .git(["merge", "-q", "--no-edit", "side"])
+            .tick()
+            .write("a", "three\n")
+            .git(["commit", "-q", "-a", "-m", "three"])
+    };
+    let mut failed = Vec::new();
+    for argv in [
+        &[
+            "format-patch",
+            "--stdout",
+            "--signature=s",
+            "--ext-diff",
+            "-2",
+        ][..],
+        &[
+            "format-patch",
+            "--stdout",
+            "--signature=s",
+            "--ext-diff",
+            "--no-stat",
+            "-1",
+        ],
+        &["format-patch", "--stdout", "--signature=s", "-1"],
+        &["log", "--graph", "-p", "--ext-diff", "--format=%s"],
+        &["log", "--graph", "-p", "--ext-diff", "--stat"],
+        &["log", "--graph", "-p", "-m", "--ext-diff", "--oneline"],
+        &["log", "--graph", "-p", "-m", "--ext-diff"],
+        &["log", "--graph", "-p", "-c", "--ext-diff"],
+        &[
+            "log",
+            "--graph",
+            "-p",
+            "--ext-diff",
+            "--oneline",
+            "--first-parent",
+        ],
+    ] {
+        if let Err(m) = fx()
+            .compare(argv)
+            .env("GIT_EXTERNAL_DIFF", "./kind")
+            .checks(Check::OUTPUT)
+            .try_run()
+        {
+            failed.push(m.to_string());
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+}
