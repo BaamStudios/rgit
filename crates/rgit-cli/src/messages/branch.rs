@@ -2,8 +2,8 @@
 //! Messages of `git branch`, as printed by the reference git.
 
 pub use rgit_porcelain::messages::branch::{
-    already_exists, deleted, deleted_remote, hint_force_delete, ignoring_dangling_symref,
-    no_branch_named, no_commit_on_branch, not_valid_branch_name, not_valid_object_name,
+    already_exists, deleted, deleted_remote, hint_force_delete, no_branch_named,
+    no_commit_on_branch, not_valid_branch_name, not_valid_object_name,
 };
 
 pub const USAGE: &[&str] = &[
