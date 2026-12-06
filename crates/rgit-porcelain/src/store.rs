@@ -4,7 +4,7 @@
 //! opens one with its multi-pack index.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rgit_hash::{HashKind, ObjectId, Prefix};
 use rgit_object::{ObjectHeader, ObjectKind};
@@ -17,7 +17,26 @@ use crate::error::{Diagnostic, Error};
 #[derive(Debug)]
 pub struct PackStore {
     pub(crate) set: Arc<PackSet>,
-    cache: Mutex<DeltaBaseCache>,
+    /// Delta base caches, one per reading thread (up to [`CACHE_SHARDS`],
+    /// then shared): a read holds its cache while it inflates, so one
+    /// cache for all would let only one thread read at a time. Made on
+    /// first use, so a single-threaded command has just one.
+    caches: [OnceLock<Mutex<DeltaBaseCache>>; CACHE_SHARDS],
+    limit: usize,
+}
+
+/// The most delta base caches of one [`PackStore`].
+const CACHE_SHARDS: usize = 8;
+
+/// The cache slot of the calling thread: threads are numbered in the
+/// order they first read from any pack store.
+fn cache_slot() -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static SLOT: usize = NEXT.fetch_add(1, Ordering::Relaxed) % CACHE_SHARDS;
+    }
+    SLOT.with(|s| *s)
 }
 
 impl PackStore {
@@ -32,7 +51,8 @@ impl PackStore {
     pub fn with_cache_limit(set: Arc<PackSet>, limit: usize) -> PackStore {
         PackStore {
             set,
-            cache: Mutex::new(DeltaBaseCache::new(limit)),
+            caches: std::array::from_fn(|_| OnceLock::new()),
+            limit,
         }
     }
 
@@ -100,7 +120,10 @@ impl ObjectStore for PackStore {
         bases: &mut dyn FnMut(&ObjectId) -> Option<RawObject>,
     ) -> Result<Option<RawObject>, rgit_odb::Error> {
         rgit_odb::check_pack_alloc(&self.set, oid)?;
-        let mut cache = self.cache.lock().expect("cache lock");
+        let mut cache = self.caches[cache_slot()]
+            .get_or_init(|| Mutex::new(DeltaBaseCache::new(self.limit)))
+            .lock()
+            .expect("cache lock");
         let obj = self
             .set
             .read_with_fallback(oid, &mut cache, &mut |_| {}, bases)
