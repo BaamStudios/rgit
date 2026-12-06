@@ -203,46 +203,102 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
     };
     // Read as it goes (loose references merged with packed-refs).
     let listed = Select::new(&store, &objects, selection, filters)?;
-    let mut out = std::io::stdout().lock();
-    let mut shown = 0;
-    let mut show = |line: Option<Vec<u8>>| {
-        let Some(mut line) = line else { return };
-        if omit_empty.get() && line.is_empty() {
-            return;
-        }
-        line.push(b'\n');
-        let _ = out.write_all(&line);
-    };
-    if ref_filter::in_store_order(&keys, icase, fmt.atoms()) {
-        // Already in order: each reference is formatted as it is read.
-        for entry in listed {
-            if max.is_some_and(|m| shown >= m) {
-                break;
+    let mut out = Output::new();
+    let listing = || -> Result<(), Die> {
+        let mut shown = 0;
+        let show = |out: &mut Output, mut line: Vec<u8>| {
+            if omit_empty.get() && line.is_empty() {
+                return;
             }
-            let Some(it) = report(entry?) else { continue };
-            shown += 1;
-            show(Some(env.render(&fmt.pieces, &it, &ItemCache::default(), fmt.reset_at_eol)?));
-        }
-    } else {
-        let mut items = Vec::new();
-        for entry in listed {
-            if let Some(it) = report(entry?) {
-                items.push(it);
-            }
-        }
-        env.choose_bases(items.iter().map(|it| (it.name.as_str(), it.oid)));
-        let suffixes = if keys.iter().any(|k| k.version) {
-            ref_filter::version_suffixes(&config)
-        } else {
-            Vec::new()
+            line.push(b'\n');
+            out.write(&line);
         };
-        let items = env.sort(items, &keys, icase, &suffixes)?;
-        for (it, cache) in items.iter().take(max.unwrap_or(usize::MAX)) {
-            show(Some(env.render(&fmt.pieces, it, cache, fmt.reset_at_eol)?));
+        if ref_filter::in_store_order(&keys, icase, fmt.atoms()) {
+            // Already in order: each reference is formatted as it is read
+            // (git does the same, also with the reachability filters).
+            for entry in listed {
+                if max.is_some_and(|m| shown >= m) {
+                    break;
+                }
+                let Some(it) = report(entry?) else { continue };
+                shown += 1;
+                let line = env.render(&fmt.pieces, &it, &ItemCache::default(), fmt.reset_at_eol)?;
+                show(&mut out, line);
+            }
+        } else {
+            let mut items = Vec::new();
+            for entry in listed {
+                if let Some(it) = report(entry?) {
+                    items.push(it);
+                }
+            }
+            env.choose_bases(items.iter().map(|it| (it.name.as_str(), it.oid)));
+            let suffixes = if keys.iter().any(|k| k.version) {
+                ref_filter::version_suffixes(&config)
+            } else {
+                Vec::new()
+            };
+            let items = env.sort(items, &keys, icase, &suffixes)?;
+            for (it, cache) in items.iter().take(max.unwrap_or(usize::MAX)) {
+                let line = env.render(&fmt.pieces, it, cache, fmt.reset_at_eol)?;
+                show(&mut out, line);
+            }
+        }
+        Ok(())
+    };
+    match listing() {
+        Ok(()) => {
+            out.finish();
+            Ok(0)
+        }
+        Err(die) => {
+            // git's buffered standard output reaches a pipe or file when
+            // it exits, after the messages on standard error.
+            let code = die.emit();
+            out.finish();
+            Err(Die::Exit(code))
         }
     }
-    let _ = out.flush();
-    Ok(0)
+}
+
+/// Standard output as git's stdio has it: written line by line on a
+/// terminal, else in blocks of [`Output::BLOCK`] bytes and at the end.
+struct Output {
+    buf: Vec<u8>,
+    tty: bool,
+}
+
+impl Output {
+    const BLOCK: usize = 4096;
+
+    fn new() -> Output {
+        Output {
+            buf: Vec::new(),
+            tty: std::io::IsTerminal::is_terminal(&std::io::stdout()),
+        }
+    }
+
+    fn write(&mut self, line: &[u8]) {
+        self.buf.extend_from_slice(line);
+        if self.tty {
+            self.finish();
+            return;
+        }
+        if self.buf.len() >= Self::BLOCK {
+            let whole = self.buf.len() / Self::BLOCK * Self::BLOCK;
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(&self.buf[..whole]);
+            let _ = out.flush();
+            self.buf.drain(..whole);
+        }
+    }
+
+    fn finish(&mut self) {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(&self.buf);
+        let _ = out.flush();
+        self.buf.clear();
+    }
 }
 
 /// Warns about a broken reference; the listed reference otherwise.
