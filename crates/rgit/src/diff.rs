@@ -31,6 +31,7 @@ use rgit_porcelain::diff::collect::{self, Pair, TREE_MODE, TreeDiff, WorkTree};
 use rgit_porcelain::diff::color;
 use rgit_porcelain::diff::combined::{self, UnmergedAs};
 use rgit_porcelain::diff::driver::{self, DiffAttr, Drivers};
+use rgit_porcelain::diff::external;
 use rgit_porcelain::diff::format::{self, PathStyle};
 use rgit_porcelain::diff::patch::{self, BlobSource, Contents, PairOptions};
 use rgit_porcelain::diff::settings::Settings;
@@ -110,6 +111,7 @@ pub struct DiffOptions {
     word_regex: Option<BString>,
     pub(crate) select: crate::diff_select::Selection,
     color: bool,
+    external: bool,
     submodules: crate::IgnoreSubmodules,
     refresh: bool,
     cancel: Option<Cancel>,
@@ -141,6 +143,7 @@ impl DiffOptions {
             word_regex: None,
             select: crate::diff_select::Selection::default(),
             color: false,
+            external: false,
             submodules: crate::IgnoreSubmodules::FromConfig,
             refresh: false,
             cancel: None,
@@ -409,6 +412,39 @@ impl DiffOptions {
     #[must_use]
     pub fn color(mut self, color: bool) -> DiffOptions {
         self.color = color;
+        self
+    }
+
+    /// `--ext-diff`: let [`Diff::write_patch`] run the external diff
+    /// programs git would run instead of writing a patch: the `command`
+    /// of the path's `diff.<driver>` first, else `GIT_EXTERNAL_DIFF` of
+    /// the repository's environment, else `diff.external`. Off by
+    /// default (the library starts no programs unless asked).
+    ///
+    /// The program runs at the top of the work tree with git's arguments
+    /// (`<path> <old-file> <old-hex> <old-mode> <new-file> <new-hex>
+    /// <new-mode>`, plus the new name and the extended header of a
+    /// rename), `GIT_DIFF_PATH_COUNTER` and `GIT_DIFF_PATH_TOTAL`; what it
+    /// prints goes to the writer of [`Diff::write_patch`]. A side that is
+    /// not the work tree file is handed over as a temporary file in its
+    /// work tree form.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let diff = repo.diff(rgit::DiffOptions::index_to_work_tree().external_diff(true))?;
+    /// diff.write_patch(&mut std::io::stdout().lock())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// [`Diff::write_patch`] fails with [`Error::Conversion`] (`external
+    /// diff died, stopping at <path>`) when a program cannot run or exits
+    /// with a code other than 0 (with `diff.<driver>.trustExitCode` or
+    /// `diff.trustExitCode`, 1 is fine too).
+    #[must_use]
+    pub fn external_diff(mut self, on: bool) -> DiffOptions {
+        self.external = on;
         self
     }
 
@@ -822,6 +858,9 @@ pub struct Diff<'r> {
     relative: Option<BString>,
     /// The colours of [`DiffOptions::color`].
     colors: Option<Box<Paint>>,
+    /// The program of `GIT_EXTERNAL_DIFF` / `diff.external`
+    /// ([`DiffOptions::external_diff`]; `None`: not allowed).
+    external: Option<Option<external::Program>>,
     /// The textconv caches read (`diff.<driver>.cachetextconv`), by
     /// driver name.
     textconv_caches: RefCell<std::collections::HashMap<String, textconv_cache::Cache>>,
@@ -1747,23 +1786,178 @@ impl<'r> Diff<'r> {
     /// [`Error::Cancelled`].
     pub fn write_patch(&self, out: &mut impl Write) -> Result<()> {
         let mut buf = Vec::new();
+        let programs = match &self.external {
+            Some(_) => self
+                .entries
+                .iter()
+                .map(|e| Ok(self.external_program(&self.diff_attr(&e.pair.old_path)?)))
+                .collect::<Result<Vec<_>>>()?,
+            None => Vec::new(),
+        };
+        let program = |k: usize| programs.get(k).and_then(Option::as_ref);
         for f in &self.combined {
             self.check_cancel()?;
+            let k = self.entries.iter().position(|e| e.pair.path == f.path);
+            if k.is_some_and(|k| program(k).is_some()) {
+                continue;
+            }
             buf.clear();
             self.write_combined(&mut buf, f)?;
             write_out(out, &buf)?;
         }
-        for entry in &self.entries {
+        for (k, entry) in self.entries.iter().enumerate() {
             self.check_cancel()?;
+            buf.clear();
+            if let Some(prog) = program(k) {
+                self.run_external(prog, entry, k, &mut buf)?;
+                write_out(out, &buf)?;
+                continue;
+            }
             if !self.combined.is_empty() && self.combined.iter().any(|f| f.path == entry.pair.path)
             {
                 continue;
             }
-            buf.clear();
             self.write_entry(&mut buf, entry)?;
             write_out(out, &buf)?;
         }
         Ok(())
+    }
+
+    /// The external program for a path with `attr` (its driver's
+    /// `command` first), when external programs are allowed.
+    fn external_program(&self, attr: &DiffAttr) -> Option<external::Program> {
+        let global = self.external.as_ref()?;
+        if let Some(d) = attr.driver() {
+            if let Some(cmd) = &d.command {
+                return Some(external::Program {
+                    cmd: cmd.clone(),
+                    trust_exit_code: d.trust_exit_code,
+                });
+            }
+        }
+        global.clone()
+    }
+
+    /// Run `prog` for entry `k`, its output into `out`.
+    fn run_external(
+        &self,
+        prog: &external::Program,
+        entry: &DiffEntry,
+        k: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let p = &entry.pair;
+        let sides = if p.unmerged {
+            None
+        } else {
+            // The whole contents, also of large files.
+            let both = match &entry.loaded {
+                Some(loaded) => Cow::Borrowed(loaded),
+                None => Cow::Owned(load_pair(&self.source, p)?),
+            };
+            Some((
+                self.external_side(p.old.as_ref(), both.0.as_ref(), &p.old_path)?,
+                self.external_side(p.new.as_ref(), both.1.as_ref(), &p.path)?,
+            ))
+        };
+        let quote = self.pair_options.patch.quote_path;
+        let rename = match p.renamed {
+            Some(_) => Some((
+                &p.path[..],
+                external::rename_header(
+                    p,
+                    |path| {
+                        let mut v = Vec::new();
+                        rgit_diff::quote_path(&mut v, path, quote);
+                        String::from_utf8_lossy(&v).into_owned()
+                    },
+                    |id| self.abbrev(id),
+                ),
+            )),
+            None if !p.unmerged && p.old_path != p.path => Some((&p.path[..], String::new())),
+            None => None,
+        };
+        let call = external::Call {
+            path: &p.old_path,
+            sides,
+            rename,
+            counter: k + 1,
+            total: self.entries.len(),
+        };
+        let repo = self.source.repo;
+        external::run(
+            prog,
+            &call,
+            repo.work_dir(),
+            None,
+            external::Output::Capture(out),
+            &self.tmp_dir(),
+        )
+        .map(|_| ())
+        .map_err(|died| Error::Conversion {
+            path: p.old_path.clone().into(),
+            message: died.to_string(),
+            diagnostics: Vec::new(),
+        })
+    }
+
+    /// A side as the external program sees it: the work tree file when
+    /// it holds the contents, else the contents in their work tree form.
+    fn external_side<'x>(
+        &self,
+        side: Option<&collect::Side>,
+        contents: Option<&Contents>,
+        path: &'x [u8],
+    ) -> Result<Option<external::ExtSide<'x>>> {
+        let Some(side) = side else {
+            return Ok(None);
+        };
+        let regular = patch::is_file_mode(side.mode) && side.mode & 0o170000 != 0o160000;
+        let symlink = side.mode & 0o170000 == 0o120000;
+        // The file as the program (run at the top) finds it.
+        let file = match &self.relative {
+            Some(prefix) => [prefix.as_slice(), path].concat(),
+            None => path.to_vec(),
+        };
+        let data = contents.map(|c| c.data.clone()).unwrap_or_default();
+        let repo = self.source.repo;
+        let mut in_worktree = side.file.is_some() && regular;
+        // (Only diffs that read the index, as git.)
+        if !in_worktree && regular && !symlink && self.index.is_some() {
+            // git hands over the work tree file when it has the same
+            // contents.
+            if let Some(top) = repo.work_dir() {
+                let full = top.join(external::os(&file));
+                if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) {
+                    if let Ok(raw) = std::fs::read(&full) {
+                        let blob = match &self.source.filter {
+                            Some(f) => rgit_worktree::stat::ContentFilter::to_git(&**f, &file, raw),
+                            None => raw,
+                        };
+                        in_worktree = rgit_hash::hash_object(repo.object_format(), "blob", &blob)
+                            .ok()
+                            == Some(side.oid);
+                    }
+                }
+            }
+        }
+        let data = match (&self.source.filter, in_worktree || symlink || !regular) {
+            (Some(f), false) => {
+                let mut notes = Vec::new();
+                let d = f.to_worktree(&file, &side.oid, data, &mut notes)?;
+                repo.push_diagnostics(notes);
+                d
+            }
+            _ => data,
+        };
+        Ok(Some(external::ExtSide {
+            data,
+            oid: side.oid,
+            mode: side.mode,
+            in_worktree,
+            path,
+            file,
+        }))
     }
 }
 
@@ -2476,6 +2670,9 @@ impl Repository {
                 None
             },
             textconv_caches: RefCell::default(),
+            external: options
+                .external
+                .then(|| external::global(Some(&self.config), &*self.env)),
         })
     }
 }

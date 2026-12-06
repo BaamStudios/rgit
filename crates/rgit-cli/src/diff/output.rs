@@ -1910,21 +1910,16 @@ impl Output<'_> {
         // name follows, without an extended header.
         let renamed_names = (p.renamed.is_none() && !p.unmerged && p.old_path != p.path)
             .then(|| (&p.path[..], String::new()));
-        let rename = p.renamed.map(|c| {
-            let word = if c == b'C' { "copy" } else { "rename" };
+        let rename = p.renamed.map(|_| {
             let q = |path: &[u8]| {
                 let mut v = Vec::new();
                 quote_path(&mut v, path, self.quote_high);
                 String::from_utf8_lossy(&v).into_owned()
             };
+            let abbrev = |id: &ObjectId| self.abbrev(id, self.index_abbrev);
             (
                 &p.path[..],
-                format!(
-                    "similarity index {}%\n{word} from {}\n{word} to {}\n",
-                    p.percent(),
-                    q(&p.old_path),
-                    q(&p.path)
-                ),
+                rgit_porcelain::diff::external::rename_header(p, q, abbrev),
             )
         });
         let rename = rename.or(renamed_names);

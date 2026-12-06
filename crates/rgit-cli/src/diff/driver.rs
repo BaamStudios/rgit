@@ -37,9 +37,3 @@ impl Drivers {
 pub fn run_textconv(cmd: &str, data: &[u8]) -> Result<Vec<u8>, ()> {
     shared::run_textconv(cmd, data, &std::env::temp_dir()).map_err(|_| ())
 }
-
-/// A temporary file for an external diff program, named like the last
-/// component of `path` inside a new temporary directory.
-pub fn temp_file(data: &[u8], path: &[u8]) -> std::io::Result<shared::BlobFile> {
-    shared::BlobFile::new(data, path, &std::env::temp_dir())
-}

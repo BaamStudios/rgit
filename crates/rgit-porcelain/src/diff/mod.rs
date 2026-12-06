@@ -23,6 +23,7 @@ pub mod combined;
 pub mod core;
 pub mod dirstat;
 pub mod driver;
+pub mod external;
 pub mod format;
 pub mod messages;
 pub mod order;

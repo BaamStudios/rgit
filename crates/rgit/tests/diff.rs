@@ -1072,3 +1072,70 @@ fn textconv_cache_is_read_and_written_like_git() {
     let repo = open(&fx);
     rgit_difftest::assert_same_text("diff (git's cache)", &git, &patch(&repo, o()));
 }
+
+#[test]
+fn external_diff_programs_run_like_git() {
+    let fx = two_commits();
+    if fx.is_skipped() {
+        return;
+    }
+    // Prints its arguments, temporary files by their contents.
+    let script = fx.home_dir().join("ext.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n\
+         show() { case $1 in /dev/null) echo null;; /*) echo tmp; cat \"$1\";; *) echo \"work tree $1\"; cat \"$1\";; esac; }\n\
+         echo \"path $1 ($GIT_DIFF_PATH_COUNTER/$GIT_DIFF_PATH_TOTAL) ${OWN:-global}\"\n\
+         show \"$2\"; echo \"$3 $4\"; show \"$5\"; echo \"$6 $7\"\n\
+         [ $# -gt 7 ] && printf '%s\\n%s' \"$8\" \"$9\"\n\
+         exit 0\n",
+    )
+    .unwrap();
+    let command = format!("sh '{}'", script.display());
+    let fx = fx
+        .write(".gitattributes", "dir/* diff=own\n")
+        .git(["config", "diff.external", command.as_str()])
+        .git([
+            "config",
+            "diff.own.command",
+            format!("OWN=own {command}").as_str(),
+        ])
+        .write("a.txt", lines(21, "a"));
+    let repo = open(&fx);
+    let (one, two) = (id(&repo, "HEAD~1"), id(&repo, "HEAD"));
+    let o = || DiffOptions::tree_to_tree(Some(one), Some(two)).external_diff(true);
+    same(&fx, &repo, o(), &["diff", "HEAD~1", "HEAD"]);
+    same(
+        &fx,
+        &repo,
+        o().renames(false),
+        &["diff", "--no-renames", "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        DiffOptions::index_to_work_tree().external_diff(true),
+        &["diff"],
+    );
+    same(
+        &fx,
+        &repo,
+        DiffOptions::tree_to_index(two).external_diff(true),
+        &["diff", "--cached"],
+    );
+    // Off by default.
+    same(
+        &fx,
+        &repo,
+        DiffOptions::tree_to_tree(Some(one), Some(two)),
+        &["diff", "--no-ext-diff", "HEAD~1", "HEAD"],
+    );
+    // A failing program.
+    let fx = fx.git(["config", "diff.external", "false"]);
+    let repo = open(&fx);
+    let diff = repo
+        .diff(DiffOptions::tree_to_tree(Some(one), Some(two)).external_diff(true))
+        .unwrap();
+    let err = diff.write_patch(&mut Vec::new()).unwrap_err();
+    assert!(err.to_string().contains("external diff died"), "{err}");
+}

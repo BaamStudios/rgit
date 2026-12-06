@@ -131,3 +131,9 @@ pub fn orderfile_failed(path: &str) -> String {
 /// `core.whitespace` (or the attribute) asks for two rules that exclude
 /// each other.
 pub const WS_RULE_CONFLICT: &str = "cannot enforce both tab-in-indent and indent-with-non-tab";
+
+/// An external diff program died or failed.
+#[must_use]
+pub fn external_diff_died(path: &str) -> String {
+    format!("external diff died, stopping at {path}")
+}
