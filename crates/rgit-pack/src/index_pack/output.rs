@@ -71,14 +71,36 @@ fn hash_id(kind: HashKind) -> u32 {
 }
 
 impl IndexedPack {
-    /// Object positions in index order: by id, then by offset.
-    fn sorted(&self) -> Vec<u32> {
-        let mut order: Vec<u32> = (0..self.objects.len() as u32).collect();
-        order.sort_unstable_by(|&a, &b| {
-            let (a, b) = (&self.objects[a as usize], &self.objects[b as usize]);
-            a.id.cmp(&b.id).then(a.offset.cmp(&b.offset))
-        });
-        order
+    /// Object positions in index order: by id, then by offset. Sorted by
+    /// the leading eight bytes of the ids first (a key next to the
+    /// position, not a look-up per comparison), then runs with equal
+    /// leading bytes by the whole id.
+    fn sorted(&self) -> &[u32] {
+        self.order.get_or_init(|| {
+            let objs = &self.objects;
+            let lead = |i: u32| {
+                let b = objs[i as usize].id.as_bytes();
+                u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+            };
+            let mut keyed: Vec<(u64, u32)> = (0..objs.len() as u32).map(|i| (lead(i), i)).collect();
+            keyed.sort_unstable();
+            let mut order: Vec<u32> = keyed.iter().map(|&(_, i)| i).collect();
+            let mut start = 0;
+            while start < keyed.len() {
+                let mut end = start + 1;
+                while end < keyed.len() && keyed[end].0 == keyed[start].0 {
+                    end += 1;
+                }
+                if end - start > 1 {
+                    order[start..end].sort_unstable_by(|&a, &b| {
+                        let (a, b) = (&objs[a as usize], &objs[b as usize]);
+                        a.id.cmp(&b.id).then(a.offset.cmp(&b.offset))
+                    });
+                }
+                start = end;
+            }
+            order
+        })
     }
 
     /// The `.idx` file content.
@@ -97,7 +119,7 @@ impl IndexedPack {
             out.extend_from_slice(&[0xff, b't', b'O', b'c', 0, 0, 0, 2]);
         }
         let mut fanout = [0u32; 256];
-        for &i in &order {
+        for &i in order {
             fanout[objs[i as usize].id.as_bytes()[0] as usize] += 1;
         }
         let mut total = 0u32;
@@ -106,21 +128,21 @@ impl IndexedPack {
             out.extend_from_slice(&total.to_be_bytes());
         }
         if version == 1 {
-            for &i in &order {
+            for &i in order {
                 let o = &objs[i as usize];
                 let off = u32::try_from(o.offset).map_err(|_| Error::OffsetTooLarge)?;
                 out.extend_from_slice(&off.to_be_bytes());
                 out.extend_from_slice(o.id.as_bytes());
             }
         } else {
-            for &i in &order {
+            for &i in order {
                 out.extend_from_slice(objs[i as usize].id.as_bytes());
             }
-            for &i in &order {
+            for &i in order {
                 out.extend_from_slice(&objs[i as usize].crc32.to_be_bytes());
             }
             let mut large = Vec::new();
-            for &i in &order {
+            for &i in order {
                 let off = objs[i as usize].offset;
                 if off > limit {
                     let n = (large.len() / 8) as u32;

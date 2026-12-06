@@ -424,6 +424,8 @@ pub struct Walk<'a> {
     /// A missing parent of a commit is fatal also in a lenient walk (only
     /// missing tips are skipped there), as for git's `repack`.
     pub strict_parents: bool,
+    /// Objects read, to let go of the pages of the packs now and then.
+    reads: std::cell::Cell<u32>,
 }
 
 impl<'a> Walk<'a> {
@@ -440,10 +442,27 @@ impl<'a> Walk<'a> {
             names_exact: true,
             seq: 0,
             strict_parents: false,
+            reads: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Let go of the pages of the packs read through so far: the walk
+    /// reads every object once, keeping them would make the whole of the
+    /// packs resident.
+    fn release_pages(&self) {
+        if let Some(packs) = self.odb.packs() {
+            for p in packs.set().packs_shared_list().iter() {
+                p.release_pages();
+            }
         }
     }
 
     fn read(&self, id: &ObjectId) -> Option<rgit_object::RawObject> {
+        let reads = self.reads.get().wrapping_add(1);
+        self.reads.set(reads);
+        if reads % (1 << 16) == 0 {
+            self.release_pages();
+        }
         // Packs first, as git reads: in a packed repository asking the
         // loose store first costs a failed `open` per object.
         if !self.odb.has_replacements() {
@@ -601,6 +620,7 @@ impl<'a> Walk<'a> {
         for t in trees {
             self.walk_tree(t, lenient, false)?;
         }
+        self.release_pages();
         Ok(())
     }
 

@@ -54,6 +54,12 @@ pub struct PackData {
 }
 
 impl PackData {
+    /// Let go of the pages of the mapped file read so far (see
+    /// [`crate::Pack::release_pages`]).
+    pub(crate) fn release_pages(&self) {
+        self.data.release();
+    }
+
     /// Open the pack at `path` and check its header.
     pub fn open(path: impl AsRef<Path>, kind: HashKind) -> Result<PackData, Error> {
         let path = path.as_ref();

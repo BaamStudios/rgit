@@ -123,6 +123,17 @@ impl Pack {
         }
     }
 
+    /// Let go of the pages of the mapped `.pack` file this process has
+    /// read so far; they are read again from the page cache when needed.
+    /// For long passes over a large pack: it keeps the resident size from
+    /// growing by the size of the pack. (The `.idx`, smaller and looked
+    /// up all over, stays.)
+    pub fn release_pages(&self) {
+        if let Some(Ok(d)) = self.data.get() {
+            d.release_pages();
+        }
+    }
+
     /// The index.
     pub fn index(&self) -> &PackIndex {
         &self.index
@@ -219,6 +230,12 @@ impl Pack {
         })
     }
 
+    /// The offsets of the entries in pack order, each with its position
+    /// in the index.
+    pub fn entries_by_offset(&self) -> &[(u64, u32)] {
+        self.revindex()
+    }
+
     /// The ids of the pack's objects and the offsets of their entries,
     /// in the order of the entries.
     pub fn objects_in_pack_order(&self) -> impl Iterator<Item = (ObjectId, u64)> + '_ {
@@ -233,6 +250,27 @@ impl Pack {
         r.binary_search_by_key(&offset, |e| e.0)
             .ok()
             .map(|i| self.index.id_at(r[i].1))
+    }
+
+    /// The position of the entry at `offset` among the entries in offset
+    /// order (for [`Pack::rev_entry`]).
+    pub fn rev_position(&self, offset: u64) -> Option<u32> {
+        self.revindex()
+            .binary_search_by_key(&offset, |e| e.0)
+            .ok()
+            .map(|i| i as u32)
+    }
+
+    /// The `rev`-th entry in offset order: its offset, where it ends (the
+    /// next entry or the trailer) and its position in the index.
+    pub fn rev_entry(&self, rev: u32) -> Option<(u64, u64, u32)> {
+        let r = self.revindex();
+        let &(offset, pos) = r.get(rev as usize)?;
+        let end = match r.get(rev as usize + 1) {
+            Some(e) => e.0,
+            None => self.data().ok()?.entries_end(),
+        };
+        Some((offset, end, pos))
     }
 
     /// Offset where the entry at `offset` ends (the next entry or the

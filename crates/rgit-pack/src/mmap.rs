@@ -39,6 +39,20 @@ impl FileData {
         Ok(FileData::Owned(buf))
     }
 
+    /// Let go of the pages of the mapping this process has touched: they
+    /// are read from the file (the page cache) again when touched next.
+    /// Keeps the resident size of a process that reads through a large
+    /// pack once from growing by the whole pack.
+    pub(crate) fn release(&self) {
+        #[cfg(unix)]
+        if let FileData::Mapped(m) = self {
+            // SAFETY: the mapping is private and read-only, of a file that
+            // does not change while mapped (see `open`): dropping its pages
+            // loses nothing, a later access reads the same bytes again.
+            let _ = unsafe { m.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
+        }
+    }
+
     pub(crate) fn as_slice(&self) -> &[u8] {
         match self {
             FileData::Mapped(m) => m,
