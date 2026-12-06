@@ -27,6 +27,8 @@ const PIECE: usize = 64;
 pub struct Pieces {
     pub size: u64,
     counts: Vec<(u64, u64)>,
+    /// The sum of the weights.
+    total: u64,
 }
 
 fn mix(h: u64, c: u8) -> u64 {
@@ -40,7 +42,8 @@ impl Pieces {
     /// Cut `data` into pieces.
     pub fn new(data: &[u8]) -> Pieces {
         let text = !is_binary(data);
-        let mut map: std::collections::HashMap<u64, u64> = std::collections::HashMap::new();
+        // (hash, weight) of every piece; sorted and summed per hash below.
+        let mut all: Vec<(u64, u64)> = Vec::with_capacity(data.len() / 32 + 1);
         let mut h = SEED;
         let mut len = 0usize;
         let mut i = 0;
@@ -53,45 +56,73 @@ impl Pieces {
             h = mix(h, c);
             len += 1;
             if c == b'\n' || len == PIECE {
-                *map.entry(h ^ ((len as u64) << 56)).or_insert(0) += len as u64;
+                all.push((h ^ ((len as u64) << 56), len as u64));
                 h = SEED;
                 len = 0;
             }
         }
         if len > 0 {
-            *map.entry(h ^ ((len as u64) << 56)).or_insert(0) += len as u64;
+            all.push((h ^ ((len as u64) << 56), len as u64));
         }
-        let mut counts: Vec<(u64, u64)> = map.into_iter().collect();
-        counts.sort_unstable();
+        all.sort_unstable_by_key(|c| c.0);
+        let mut counts: Vec<(u64, u64)> = Vec::with_capacity(all.len());
+        for (h, w) in all {
+            match counts.last_mut() {
+                Some(last) if last.0 == h => last.1 += w,
+                _ => counts.push((h, w)),
+            }
+        }
+        let total = counts.iter().map(|c| c.1).sum();
         Pieces {
             size: data.len() as u64,
             counts,
+            total,
         }
     }
 
     /// The total weight of all pieces (the size without the carriage
     /// returns that are left out).
     pub fn total(&self) -> u64 {
-        self.counts.iter().map(|c| c.1).sum()
+        self.total
     }
 
     /// The amount of material of `self` found in `other`.
     pub fn copied(&self, other: &Pieces) -> u64 {
+        self.copied_reaching(other, 0).unwrap_or(0)
+    }
+
+    /// [`Pieces::copied`], or `None` as soon as it cannot reach `need`:
+    /// what is left on either side bounds what can still be copied.
+    fn copied_reaching(&self, other: &Pieces, need: u64) -> Option<u64> {
         let (a, b) = (&self.counts, &other.counts);
         let (mut i, mut j) = (0, 0);
+        let (mut left_a, mut left_b) = (self.total, other.total);
         let mut sum = 0;
+        let mut steps = 0u32;
         while i < a.len() && j < b.len() {
+            steps += 1;
+            if need > 0 && steps % 64 == 0 && sum + left_a.min(left_b) < need {
+                return None;
+            }
             match a[i].0.cmp(&b[j].0) {
-                std::cmp::Ordering::Less => i += 1,
-                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Less => {
+                    left_a -= a[i].1;
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    left_b -= b[j].1;
+                    j += 1;
+                }
                 std::cmp::Ordering::Equal => {
                     sum += a[i].1.min(b[j].1);
+                    left_a -= a[i].1;
+                    left_b -= b[j].1;
                     i += 1;
                     j += 1;
                 }
             }
         }
-        sum
+        (sum >= need).then_some(sum)
     }
 }
 
@@ -107,7 +138,11 @@ pub fn similarity(src: &Pieces, dst: &Pieces, minimum: u32) -> u32 {
     if min * max_score < u64::from(minimum) * max {
         return 0;
     }
-    let copied = src.copied(dst);
+    // The copied amount the score needs: copied * MAX / max >= minimum.
+    let need = (u64::from(minimum) * max).div_ceil(max_score);
+    let Some(copied) = src.copied_reaching(dst, need) else {
+        return 0;
+    };
     u32::try_from(copied * max_score / max).unwrap_or(super::MAX_SCORE)
 }
 

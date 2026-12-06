@@ -27,8 +27,22 @@ use crate::myers;
 const MAX_CHAIN: usize = 64;
 
 pub(crate) fn diff(a: &[u32], b: &[u32], classes: usize, minimal: bool) -> (Vec<bool>, Vec<bool>) {
+    // Small parts of large files (hunks diffed again, blame's ids shared by
+    // all versions of a file) get dense ids of their own, so that the
+    // index below does not cost the number of all distinct lines.
+    if classes > 2 * (a.len() + b.len()) + 64 {
+        let mut map: crate::lines::FastMap<u32, u32> = Default::default();
+        let mut id = |x: &u32| -> u32 {
+            let next = map.len() as u32;
+            *map.entry(*x).or_insert(next)
+        };
+        let la: Vec<u32> = a.iter().map(&mut id).collect();
+        let lb: Vec<u32> = b.iter().map(&mut id).collect();
+        return diff(&la, &lb, map.len(), minimal);
+    }
     let mut ca = vec![false; a.len()];
     let mut cb = vec![false; b.len()];
+    let mut index = Index::new(classes, a.len());
     let mut stack = vec![(0usize, a.len(), 0usize, b.len())];
     while let Some((a0, a1, b0, b1)) = stack.pop() {
         if a0 == a1 {
@@ -39,7 +53,7 @@ pub(crate) fn diff(a: &[u32], b: &[u32], classes: usize, minimal: bool) -> (Vec<
             ca[a0..a1].iter_mut().for_each(|f| *f = true);
             continue;
         }
-        match best_run(a, a0, a1, b, b0, b1) {
+        match index.best_run(a, a0, a1, b, b0, b1) {
             Lcs::Fallback => {
                 let (fa, fb) = myers::diff(&a[a0..a1], &b[b0..b1], classes, minimal);
                 ca[a0..a1].copy_from_slice(&fa);
@@ -70,78 +84,118 @@ enum Lcs {
     },
 }
 
-struct Occ {
-    count: usize,
-    /// Positions in the old side, ascending.
-    pos: Vec<usize>,
+/// No position.
+const NONE: u32 = u32::MAX;
+
+/// The old side of a region, indexed by line id: how often each line
+/// occurs and its positions (ascending, as a chain through `next`). The
+/// arrays are allocated once per diff; only the ids of a region are reset
+/// after it.
+struct Index {
+    count: Vec<u32>,
+    head: Vec<u32>,
+    next: Vec<u32>,
+    touched: Vec<u32>,
 }
 
-fn best_run(a: &[u32], a0: usize, a1: usize, b: &[u32], b0: usize, b1: usize) -> Lcs {
-    let mut index: crate::lines::FastMap<u32, Occ> = Default::default();
-    for (i, &id) in a.iter().enumerate().take(a1).skip(a0) {
-        let e = index.entry(id).or_insert(Occ {
-            count: 0,
-            pos: Vec::new(),
-        });
-        e.count += 1;
-        e.pos.push(i);
+impl Index {
+    fn new(classes: usize, len: usize) -> Index {
+        Index {
+            count: vec![0; classes],
+            head: vec![NONE; classes],
+            next: vec![NONE; len],
+            touched: Vec::new(),
+        }
     }
-    let count = |i: usize| index[&a[i]].count;
-    let mut best: Option<(usize, usize, usize, usize)> = None;
-    let mut best_count = MAX_CHAIN + 1;
-    let mut has_common = false;
-    let mut j = b0;
-    while j < b1 {
-        let mut j_next = j + 1;
-        if let Some(occ) = index.get(&b[j]) {
-            has_common = true;
-            if occ.count <= best_count {
-                let mut p = 0;
-                while p < occ.pos.len() {
-                    let start = occ.pos[p];
-                    let (mut rs, mut ss) = (start, j);
-                    let (mut re, mut se) = (start + 1, j + 1);
-                    let mut rc = occ.count;
-                    while rs > a0 && ss > b0 && a[rs - 1] == b[ss - 1] {
-                        rs -= 1;
-                        ss -= 1;
-                        if rc > 1 {
-                            rc = rc.min(count(rs));
+
+    fn count(&self, id: u32) -> usize {
+        self.count.get(id as usize).map_or(0, |&c| c as usize)
+    }
+
+    fn best_run(
+        &mut self,
+        a: &[u32],
+        a0: usize,
+        a1: usize,
+        b: &[u32],
+        b0: usize,
+        b1: usize,
+    ) -> Lcs {
+        for i in (a0..a1).rev() {
+            let id = a[i] as usize;
+            if self.count[id] == 0 {
+                self.touched.push(a[i]);
+            }
+            self.count[id] += 1;
+            self.next[i] = self.head[id];
+            self.head[id] = i as u32;
+        }
+        let found = self.search(a, a0, a1, b, b0, b1);
+        for id in self.touched.drain(..) {
+            self.count[id as usize] = 0;
+            self.head[id as usize] = NONE;
+        }
+        found
+    }
+
+    fn search(&self, a: &[u32], a0: usize, a1: usize, b: &[u32], b0: usize, b1: usize) -> Lcs {
+        let mut best: Option<(usize, usize, usize, usize)> = None;
+        let mut best_count = MAX_CHAIN + 1;
+        let mut has_common = false;
+        let mut j = b0;
+        while j < b1 {
+            let mut j_next = j + 1;
+            let occ = self.count(b[j]);
+            if occ > 0 {
+                has_common = true;
+                if occ <= best_count {
+                    let mut p = self.head[b[j] as usize];
+                    while p != NONE {
+                        let start = p as usize;
+                        let (mut rs, mut ss) = (start, j);
+                        let (mut re, mut se) = (start + 1, j + 1);
+                        let mut rc = occ;
+                        while rs > a0 && ss > b0 && a[rs - 1] == b[ss - 1] {
+                            rs -= 1;
+                            ss -= 1;
+                            if rc > 1 {
+                                rc = rc.min(self.count(a[rs]));
+                            }
                         }
-                    }
-                    while re < a1 && se < b1 && a[re] == b[se] {
-                        if rc > 1 {
-                            rc = rc.min(count(re));
+                        while re < a1 && se < b1 && a[re] == b[se] {
+                            if rc > 1 {
+                                rc = rc.min(self.count(a[re]));
+                            }
+                            re += 1;
+                            se += 1;
                         }
-                        re += 1;
-                        se += 1;
-                    }
-                    if j_next < se {
-                        j_next = se;
-                    }
-                    let len = best.map_or(0, |r| r.1 - r.0);
-                    if len < re - rs || rc < best_count {
-                        best = Some((rs, re, ss, se));
-                        best_count = rc;
-                    }
-                    // Later positions inside this run were covered by it.
-                    p += 1;
-                    while p < occ.pos.len() && occ.pos[p] < re {
-                        p += 1;
+                        if j_next < se {
+                            j_next = se;
+                        }
+                        let len = best.map_or(0, |r| r.1 - r.0);
+                        if len < re - rs || rc < best_count {
+                            best = Some((rs, re, ss, se));
+                            best_count = rc;
+                        }
+                        // Later positions inside this run were covered by it.
+                        p = self.next[start];
+                        while p != NONE && (p as usize) < re {
+                            p = self.next[p as usize];
+                        }
                     }
                 }
             }
+            j = j_next;
         }
-        j = j_next;
-    }
-    if has_common && best_count > MAX_CHAIN {
-        return Lcs::Fallback;
-    }
-    match best {
-        Some((rs, re, ss, se)) => Lcs::Run {
-            a: (rs, re),
-            b: (ss, se),
-        },
-        None => Lcs::None,
+        if has_common && best_count > MAX_CHAIN {
+            return Lcs::Fallback;
+        }
+        match best {
+            Some((rs, re, ss, se)) => Lcs::Run {
+                a: (rs, re),
+                b: (ss, se),
+            },
+            None => Lcs::None,
+        }
     }
 }
