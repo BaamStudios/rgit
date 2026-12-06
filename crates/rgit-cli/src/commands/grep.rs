@@ -908,7 +908,32 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 queue.extend(files);
             }
             let mut queue = untracked.then_some(&mut queue);
-            grep_index(&mut g, &repo, &replace, &index, Some(&root), b"", &mut queue)?;
+            // Threads read the files and rule out those without a match;
+            // what is printed is decided in order as before. Only when
+            // nothing else needs the files without a match (`-L`, textconv)
+            // and no untracked files or submodules are interleaved.
+            let threads = match args.threads.or_else(|| {
+                config.int("grep.threads").ok().flatten().map(|n| n as i32)
+            }) {
+                Some(n) if n > 0 => n as usize,
+                _ => std::thread::available_parallelism()
+                    .map_or(1, |n| n.get())
+                    .min(MAX_GREP_THREADS),
+            };
+            let parallel = (threads > 1
+                && queue.is_none()
+                && !recurse_submodules
+                && !args.textconv
+                && !g.printer.opts.files_without_match)
+                .then_some(Parallel {
+                    threads,
+                    max_count: g.printer.opts.max_count,
+                    after: g.printer.opts.after,
+                });
+            match parallel {
+                Some(p) => grep_worktree_parallel(&mut g, &repo, &replace, &index, &root, &p)?,
+                None => grep_index(&mut g, &repo, &replace, &index, Some(&root), b"", &mut queue)?,
+            }
             if let Some(q) = queue {
                 grep_untracked(&mut g, &root, q, None)?;
             }
@@ -972,6 +997,136 @@ fn grep_untracked(
         g.search(&name, Some(&path), &data)?;
     }
     Ok(())
+}
+
+/// The default number of threads at most: on the git.git and gitea work
+/// trees more save at most a few milliseconds, and every thread costs
+/// memory (its own regex caches and buffers).
+const MAX_GREP_THREADS: usize = 4;
+
+/// What the threads of [`grep_worktree_parallel`] need.
+struct Parallel {
+    threads: usize,
+    max_count: Option<usize>,
+    after: usize,
+}
+
+/// [`grep_index`] of the work tree files, without untracked files and
+/// submodules, with threads reading the files and dropping those without
+/// a selected line (they print nothing); the rest is searched and printed
+/// in index order as before.
+fn grep_worktree_parallel(
+    g: &mut Grepper<'_>,
+    repo: &Repo,
+    replace: &Replacements,
+    index: &Index,
+    root: &Path,
+    p: &Parallel,
+) -> Result<(), Die> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
+    /// How far the workers may run ahead of the output (bounds the
+    /// matching file contents held at once).
+    const AHEAD: usize = 1024;
+    let mut items = Vec::new();
+    let mut walk = IndexWalk::new(true);
+    while let Some(item) = walk.next(index.entries(), |p| g.wanted(p)) {
+        if let IndexItem::File {
+            entry,
+            from_worktree,
+        } = item
+        {
+            items.push((entry, from_worktree));
+        }
+    }
+    // Per item, once a worker is done with it: the contents if they have
+    // a selected line.
+    let found: Vec<Mutex<Option<Option<Vec<u8>>>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let consumed = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    // Signals a finished item (to the output) and output progress (to
+    // the workers); conditions are changed before and checked under it.
+    let gate = (Mutex::new(()), Condvar::new());
+    fn lock(m: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    let threads = p.threads.min(items.len().div_ceil(32)).max(1);
+    std::thread::scope(|s| -> Result<(), Die> {
+        for _ in 0..threads {
+            // Each worker has its own matcher (sharing the compiled
+            // patterns).
+            let m = g.matcher.clone();
+            let (items, found, next, consumed, stop, gate) =
+                (&items, &found, &next, &consumed, &stop, &gate);
+            s.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((e, from_worktree)) = items.get(i) else {
+                        break;
+                    };
+                    {
+                        let mut guard = lock(&gate.0);
+                        while i >= consumed.load(Ordering::Acquire) + AHEAD && !stop.load(Ordering::Acquire) {
+                            guard = gate.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if !from_worktree {
+                        continue;
+                    }
+                    let data = read_worktree_file(root, e.path()).filter(|d| {
+                        rgit_porcelain::grep::search(&m, d, p.max_count, p.after).count > 0
+                    });
+                    *found[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(data);
+                    let _guard = lock(&gate.0);
+                    gate.1.notify_all();
+                }
+            });
+        }
+        let finish = || {
+            stop.store(true, Ordering::Release);
+            let _guard = lock(&gate.0);
+            gate.1.notify_all();
+        };
+        for (i, (e, from_worktree)) in items.iter().enumerate() {
+            if g.done() {
+                break;
+            }
+            let data = if *from_worktree {
+                let mut guard = lock(&gate.0);
+                let data = loop {
+                    if let Some(d) = found[i].lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        break d;
+                    }
+                    guard = gate.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                };
+                consumed.store(i + 1, Ordering::Release);
+                gate.1.notify_all();
+                drop(guard);
+                match data {
+                    Some(d) => d,
+                    None => continue,
+                }
+            } else {
+                consumed.store(i + 1, Ordering::Release);
+                match repo.odb().read(&replace.get(&e.id)).ok().flatten() {
+                    Some(o) => o.data,
+                    None => continue,
+                }
+            };
+            let path = e.path().to_vec();
+            let name = g.shown(b"", &path);
+            if let Err(err) = g.search(&name, Some(&path), &data) {
+                finish();
+                return Err(err);
+            }
+        }
+        finish();
+        Ok(())
+    })
 }
 
 /// Search the index entries: the work tree files when `root` is given
