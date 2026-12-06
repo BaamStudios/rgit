@@ -263,7 +263,6 @@ pub fn read_ignore_revs(
 /// once; `None`: no filter), run with its temporary file in `tmp_dir` and
 /// the environment `env` (a library passes [`crate::Repo::child_env`]). A
 /// failing program leaves the content as it is.
-#[must_use]
 pub fn textconv_filter<'r>(
     lookup: impl Fn(&[u8]) -> Option<String> + 'r,
     tmp_dir: PathBuf,

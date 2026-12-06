@@ -1107,6 +1107,11 @@ fn due_for_maintenance() -> Fixture {
     many_packs()
         .git(["config", "--unset", "maintenance.auto"])
         .git(["config", "--unset", "gc.auto"])
+        // git runs the automatic maintenance of a commit in the
+        // background; in the foreground the state can be compared as soon
+        // as the commit returns.
+        .git(["config", "maintenance.autoDetach", "false"])
+        .git(["config", "gc.autoDetach", "false"])
         .git(["config", "user.name", "A U Thor"])
         .git(["config", "user.email", "author@example.com"])
         .write("a.txt", "changed\n")
