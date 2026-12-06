@@ -25,19 +25,17 @@ pub use tag::{TagOptions, TagReference, Tags};
 pub use transaction::{Expected, ReferenceTransaction};
 pub use worktree::{Worktree, WorktreeAddOptions};
 
-use bstr::{BStr, BString, ByteSlice};
-use rgit_hash::ObjectId;
-use rgit_object::ObjectKind;
-use rgit_odb::ObjectDatabase;
-use rgit_porcelain::ref_update::{ObjectInfo, UpdateHooks};
-
 pub(crate) use hooks::RefHooks;
-use rgit_refs::files::FilesStore;
-use rgit_refs::{IterItem, RefStore, RefUpdate, Transaction, TransactionError};
-use rgit_remote::{BranchConfig, Remotes};
 
-use crate::refs::{RefItems, api_name, api_name_owned, backend_name};
-use crate::{Diagnostic, Error, Level, Repository, Result};
+use crate::{
+    Diagnostic, Error, Level, Repository, Result,
+    refs::{RefItems, api_name, api_name_owned, backend_name},
+};
+use bstr::{BStr, BString, ByteSlice};
+use rgit_porcelain::ref_update::{ObjectInfo, UpdateHooks};
+use rgit_refs::{IterItem, RefStore, RefUpdate, Transaction, TransactionError, files::FilesStore};
+use rgit_remote::{BranchConfig, Remotes};
+use {rgit_hash::ObjectId, rgit_object::ObjectKind, rgit_odb::ObjectDatabase};
 
 /// Object lookups for the hooks of a reference transaction.
 pub(crate) struct Kinds<'r>(pub(crate) &'r ObjectDatabase);
