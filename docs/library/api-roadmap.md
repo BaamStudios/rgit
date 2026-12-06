@@ -81,9 +81,8 @@ statics that remain in plumbing are switches of the command line and
 facilities of the process (see
 [architecture](architecture.md#process-wide-state)).
 
-**Status and diff** ([status](status.md), [diff](diff.md))
-
-- `diff`: `--color-moved` and colours of combined diffs (`diff --cc`).
+**Status and diff** ([status](status.md), [diff](diff.md)): nothing left
+for the facade.
 
 **Merge, sequencer, apply, bisect** ([merge](merge.md), [apply](apply.md),
 [bisect](bisect.md))

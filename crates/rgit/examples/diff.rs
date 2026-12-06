@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cargo run -p rgit --example diff -- [--cached | <rev> | <rev> <rev>] [--stat | --dirstat]
-//!     [--color] [--ext-diff] [--reverse] [--pickaxe=<string>]
+//!     [--color] [--color-moved] [--ext-diff] [--reverse] [--pickaxe=<string>]
 //! ```
 //!
 //! Without a revision the index is compared with the work tree, with
@@ -11,7 +11,8 @@
 //! with the work tree, with two the two revisions. `--stat` prints one
 //! line per file with its line counts and the `--shortstat` line instead
 //! of the patch, `--dirstat` git's directory shares. `--color` colours
-//! the patch as `git diff --color=always`, `--ext-diff` runs the
+//! the patch as `git diff --color=always` (with `--color-moved` also
+//! the moved lines, `zebra`), `--ext-diff` runs the
 //! configured external diff programs, `--reverse` swaps the sides and
 //! `--pickaxe=<string>` keeps the files where the count of `<string>`
 //! changed (`-S`).
@@ -54,6 +55,9 @@ fn run(args: &[String]) -> rgit::Result<()> {
         .color(has("--color"))
         .external_diff(has("--ext-diff"))
         .reverse(has("--reverse"));
+    if has("--color-moved") {
+        options = options.color_moved(rgit::ColorMoved::Zebra);
+    }
     if let Some(s) = args.iter().find_map(|a| a.strip_prefix("--pickaxe=")) {
         options = options.pickaxe(s);
     }

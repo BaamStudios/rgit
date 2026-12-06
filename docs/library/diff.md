@@ -194,7 +194,8 @@ graph print what `git diff --color=always` prints: the slots of
 `color.diff.<slot>` (git's defaults otherwise) and whitespace errors
 (`core.whitespace`, the `whitespace` attribute) highlighted on the lines
 `diff.wsErrorHighlight` names. Whether to colour at all (`color.ui`, a
-terminal) is the caller's decision. `--color-moved` is not offered yet.
+terminal) is the caller's decision. The combined diffs of conflicts are
+coloured as git colours them: whole lines, without whitespace errors.
 
 ```rust,no_run
 # fn main() -> rgit::Result<()> {
@@ -204,6 +205,35 @@ let repo = rgit::Repository::open(".")?;
 let tty = std::io::stdout().is_terminal();
 let diff = repo.diff(rgit::DiffOptions::index_to_work_tree().color(tty))?;
 diff.write_patch(&mut std::io::stdout().lock())?;
+# Ok(())
+# }
+```
+
+### Moved lines
+
+`color_moved(ColorMoved::...)` is `--color-moved=<mode>`: lines removed in
+one place and added in another, across all files of `write_patch`, get the
+`color.diff.oldMoved*`/`newMoved*` slots. `Plain` marks every such line,
+`Blocks` runs of at least 20 alphanumeric characters, `Zebra` (git's
+`default`) alternates the colours of adjacent blocks and `DimmedZebra`
+dims their inner lines. `color_moved_ws(ColorMovedWs::...)` is
+`--color-moved-ws`: the whitespace ignored when lines are compared, or
+`allow_indentation_change` for blocks indented differently where they were
+added. Both default to `diff.colorMoved` and `diff.colorMovedWS`; a value
+git rejects is `Error::Config`, `allow_indentation_change` with another
+mode `Error::InvalidArgument`. With moved lines `write_patch` writes
+everything at the end, once all patches are known.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{ColorMoved, ColorMovedWs, DiffOptions};
+
+let repo = rgit::Repository::open(".")?;
+let options = DiffOptions::tree_to_index(repo.rev_parse("HEAD")?)
+    .color(true)
+    .color_moved(ColorMoved::DimmedZebra)
+    .color_moved_ws(ColorMovedWs::new().allow_indentation_change(true));
+repo.diff(options)?.write_patch(&mut std::io::stdout().lock())?;
 # Ok(())
 # }
 ```
@@ -270,8 +300,11 @@ git would run: the `command` of the path's diff driver, else
 `GIT_EXTERNAL_DIFF` of the handle's environment, else `diff.external`.
 The program gets git's seven arguments (plus the new name and the extended
 header of a rename), runs at the top of the work tree, and what it prints
-goes into the writer. It is off by default: the library starts no
-programs unless asked.
+goes into the writer. Like git, a side whose file in the work tree has its
+contents (its index entry matches by stat data, in diffs that read the
+index) is handed over as that file; other sides are temporary files. The
+program runs with the handle's environment (`OpenOptions::environment`).
+It is off by default: the library starts no programs unless asked.
 
 ```rust,no_run
 # fn main() -> rgit::Result<()> {
@@ -307,7 +340,8 @@ In `index_to_work_tree` an unmerged path is an `Unmerged` entry followed
 by "ours" against the work tree. `write_patch` (and `patch` of the
 `Unmerged` entry) shows it as `git diff` does: the combined diff of stages
 2 and 3 with the work tree file (`diff --cc`), first, when the file
-differs from both.
+differs from both, with the configured prefixes and coloured with
+`color(true)`.
 
 ## Options
 
@@ -337,6 +371,8 @@ differs from both.
 | `word_diff(WordDiff::...)` | `--word-diff=<mode>` | off |
 | `word_regex(pattern)` | `--word-diff-regex` | `diff.wordRegex` |
 | `color(bool)` | `--color=always` | off |
+| `color_moved(ColorMoved)` | `--color-moved[=<mode>]` | `diff.colorMoved`, else no |
+| `color_moved_ws(ColorMovedWs)` | `--color-moved-ws=<modes>` | `diff.colorMovedWS`, else none |
 | `pickaxe(s)`, `pickaxe_regex(re)`, `pickaxe_grep(re)` | `-S`, `-S --pickaxe-regex`, `-G` | none |
 | `pickaxe_all(bool)`, `pickaxe_ignore_case(bool)` | `--pickaxe-all`, `-i` (log) | off |
 | `find_object(id)` | `--find-object` | none |
@@ -352,4 +388,4 @@ differs from both.
 
 ## Not yet
 
-- `--color-moved` and colours of combined diffs (`diff --cc`).
+Nothing: everything `git diff` offers for a library is there.

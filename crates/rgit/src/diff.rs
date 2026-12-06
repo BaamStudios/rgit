@@ -435,7 +435,7 @@ impl DiffOptions {
     /// use rgit::{ColorMoved, ColorMovedWs, DiffOptions};
     ///
     /// let repo = rgit::Repository::open(".")?;
-    /// let options = DiffOptions::tree_to_index(None)
+    /// let options = DiffOptions::tree_to_index(repo.rev_parse("HEAD")?)
     ///     .color(true)
     ///     .color_moved(ColorMoved::Zebra)
     ///     .color_moved_ws(ColorMovedWs::new().allow_indentation_change(true));
