@@ -46,24 +46,10 @@ pub const HELP_LABEL_THEIRS: &str = "label for the stashed side in conflict mark
 pub const HELP_LABEL_BASE: &str = "label for the base in diff3 conflict markers";
 
 pub const NO_BRANCH_NAME: &str = "No branch name specified";
-pub const COULD_NOT_WRITE_INDEX: &str = "could not write index";
-pub const CANNOT_SAVE_INDEX: &str = "Cannot save the current index state";
-pub const CANNOT_SAVE_UNTRACKED: &str = "Cannot save the untracked files";
-pub const CANNOT_SAVE_WORKTREE: &str = "Cannot save the current worktree state";
-pub const CANNOT_RECORD_WORKTREE: &str = "Cannot record working tree state";
-pub const CANNOT_SAVE_STATUS: &str = "Cannot save the current status";
-pub const CANNOT_REMOVE_WORKTREE: &str = "Cannot remove worktree changes";
-pub const NO_CHANGES_SELECTED: &str = "No changes selected";
 pub const STORE_NEEDS_ONE: &str = "\"git stash store\" requires one <commit> argument";
-pub const STORE_DEFAULT_MSG: &str = "Created via \"git stash store\".";
 pub const CLEAR_WITH_ARGS: &str = "git stash clear with arguments is unimplemented";
 pub const FORGET_ADD: &str = "Did you forget to 'git add'?";
-pub const ALREADY_UP_TO_DATE: &str = "Already up to date.";
 pub const ENTRY_KEPT: &str = "The stash entry is kept in case you need it again.";
-
-pub fn saved(msg: &str) -> String {
-    format!("Saved working directory and index state {msg}")
-}
 
 pub fn no_assumed_push(token: &str) -> String {
     format!(
@@ -111,10 +97,6 @@ pub fn duplicate_untracked(path: &str) -> String {
     format!("worktree and untracked commit have duplicate entries: {path}")
 }
 
-pub fn entry_not_uptodate(path: &str) -> String {
-    format!("Entry '{path}' not uptodate. Cannot merge.")
-}
-
 pub const HELP_EXPORT_PRINT: &str = "print the object ID instead of writing it to a ref";
 pub const HELP_EXPORT_TO_REF: &str = "save the data to the given ref";
 pub const EXPORT_PRINT_OR_REF: &str = "exactly one of --print and --to-ref is required";
@@ -145,8 +127,8 @@ pub fn without_prefix(oid: &str) -> String {
 }
 
 pub use rgit_porcelain::messages::stash::{
-    CONFLICTS_IN_INDEX, COULD_NOT_RESTORE_UNTRACKED, FALLBACK_EMAIL, FALLBACK_NAME,
-    IN_MIDDLE_OF_MERGE, LABEL_BASE, LABEL_OURS, LABEL_THEIRS, NO_BRANCH, NO_ENTRIES,
-    NO_INITIAL_COMMIT, NO_LOCAL_CHANGES, NO_STAGED_CHANGES, STAGED_WITH_UNTRACKED, index_on,
-    not_stash_like, on_branch, untracked_on, wip_on,
+    CANNOT_RECORD_WORKTREE, CANNOT_REMOVE_WORKTREE, CANNOT_SAVE_WORKTREE, COULD_NOT_WRITE_INDEX,
+    FALLBACK_EMAIL, FALLBACK_NAME, LABEL_BASE, LABEL_OURS, LABEL_THEIRS, NO_BRANCH,
+    NO_CHANGES_SELECTED, NO_ENTRIES, NO_INITIAL_COMMIT, STAGED_WITH_UNTRACKED, STORE_DEFAULT_MSG,
+    entry_not_uptodate, not_stash_like,
 };

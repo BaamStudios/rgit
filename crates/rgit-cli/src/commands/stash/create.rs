@@ -5,14 +5,17 @@
 
 use rgit_hash::ObjectId;
 use rgit_pathspec::{ParseOptions, Pathspec};
+use rgit_porcelain::stash::{self as ps, Out};
 
 use super::child::{Git, TempIndex};
 use super::{Head, commit_parts, do_store, head, open, parse, refresh_index, say, write_commit};
+use crate::attributes::PathspecAttrs;
 use crate::messages::reset as rmsg;
 use crate::messages::stash as msg;
 use crate::prelude::*;
-use crate::attributes::PathspecAttrs;
 use crate::repository::{self, Repo};
+
+pub(crate) use rgit_porcelain::stash::Untracked;
 
 /// How `push` was invoked; failures exit with different codes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,14 +26,6 @@ pub(crate) enum PushKind {
     Push,
     /// `git stash save`.
     Save,
-}
-
-/// `-u` / `-a`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Untracked {
-    None,
-    Normal,
-    All,
 }
 
 pub(crate) struct CreateOptions {
@@ -52,17 +47,6 @@ pub(crate) struct PatchSpec {
     pub(crate) context: i32,
     pub(crate) inter_hunk: i32,
     pub(crate) auto_advance: bool,
-}
-
-/// The commits of a new entry.
-pub(crate) struct Created {
-    pub(crate) w: ObjectId,
-    pub(crate) i: ObjectId,
-    /// The untracked files commit.
-    pub(crate) u: Option<ObjectId>,
-    pub(crate) head: ObjectId,
-    /// The reflog message (the subject of `W`).
-    pub(crate) message: String,
 }
 
 /// A step failed after printing its message; push exits with 1 (128
@@ -227,15 +211,24 @@ pub(crate) fn push(ctx: &mut Context, args: &[String], kind: PushKind) -> CmdRes
         }),
     };
     let quiet = quiet.get() > 0;
-    let git = Git::new(ctx, &repo)?;
     // With -p the index is kept unless --no-keep-index is given.
     let keep = if patch.get() {
         keep_index.get() != 0
     } else {
         keep_index.get() > 0
     };
-    match do_push(&mut repo, &git, &opts, keep, quiet) {
-        Ok(()) => Ok(0),
+    let options = ps::PushOptions {
+        message: opts.message.as_deref(),
+        untracked: opts.untracked,
+        keep_index: keep,
+        staged: opts.staged,
+        patch: opts.patch.is_some(),
+        pathspec: !opts.pathspec.is_empty(),
+        quiet,
+    };
+    let mut steps = Steps::new(ctx, &mut repo, &opts, quiet)?;
+    match ps::push(&mut steps, &options) {
+        Ok(_) => Ok(0),
         Err(Failed) => Err(Die::Exit(fail_code)),
     }
 }
@@ -314,46 +307,6 @@ fn parse_pathspec(repo: &Repo, opts: &CreateOptions) -> Result<Pathspec, Failed>
     })
 }
 
-fn do_push(
-    repo: &mut Repo,
-    git: &Git,
-    opts: &CreateOptions,
-    keep_index: bool,
-    quiet: bool,
-) -> Result<(), Failed> {
-    if refresh_index(repo).is_err() {
-        eprintln!("error: {}", msg::COULD_NOT_WRITE_INDEX);
-        return Err(Failed);
-    }
-    let Some(head) = head(repo) else {
-        if !quiet {
-            eprintln!("{}", msg::NO_INITIAL_COMMIT);
-        }
-        return Err(Failed);
-    };
-    // With -u/-a a pathspec that matches nothing is not an error.
-    if !opts.pathspec.is_empty() && opts.untracked == Untracked::None {
-        check_pathspec_matches(repo, opts)?;
-    }
-    let Some(created) = create_stash(repo, git, &head, opts)? else {
-        if !quiet {
-            say(msg::NO_LOCAL_CHANGES);
-        }
-        return Ok(());
-    };
-    if let Err(e) = do_store(repo, created.w, &created.message, quiet) {
-        if let Die::Fatal(m) = e {
-            eprintln!("fatal: {m}");
-        }
-        eprintln!("{}", msg::CANNOT_SAVE_STATUS);
-        return Err(Failed);
-    }
-    if !quiet {
-        say(&msg::saved(&created.message));
-    }
-    revert(repo, git, opts, &created, keep_index)
-}
-
 /// Without `-u`/`-a`, every pathspec must match a tracked file.
 fn check_pathspec_matches(repo: &Repo, opts: &CreateOptions) -> Result<(), Failed> {
     let ps = parse_pathspec(repo, opts)?;
@@ -385,39 +338,6 @@ fn check_pathspec_matches(repo: &Repo, opts: &CreateOptions) -> Result<(), Faile
     Ok(())
 }
 
-fn nul_split(data: &[u8]) -> Vec<Vec<u8>> {
-    data.split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect()
-}
-
-fn with_pathspec(mut args: Vec<String>, ps: &[String]) -> Vec<String> {
-    args.push("--".to_owned());
-    args.extend(ps.iter().cloned());
-    args
-}
-
-/// The untracked (with `-a` also the ignored) files `opts` selects.
-fn untracked_files(repo: &Repo, git: &Git, opts: &CreateOptions) -> Result<Vec<Vec<u8>>, Failed> {
-    let mut args = vec!["ls-files".to_owned(), "-z".to_owned(), "--others".to_owned()];
-    if opts.untracked == Untracked::Normal {
-        args.push("--exclude-standard".to_owned());
-    }
-    let (code, out) = git.cmd(&args).output().map_err(|_| Failed)?;
-    if code != 0 {
-        return Err(Failed);
-    }
-    let mut files = nul_split(&out);
-    if !opts.pathspec.is_empty() {
-        let spec = parse_pathspec(repo, opts)?;
-        let (index, _) = repo.read_index().map_err(|_| Failed)?;
-        let attrs = RefCell::new(PathspecAttrs::new(repo, &index, None));
-        files.retain(|p| spec_matches(&spec, &attrs, p, None));
-    }
-    Ok(files)
-}
-
 /// Whether `path` is selected by `spec`, evaluating `attr:` magic.
 fn spec_matches(
     spec: &Pathspec,
@@ -440,123 +360,6 @@ fn base_message(repo: &Repo, head: &Head) -> String {
     let abbrev = repo.abbrev(&head.commit, repo.default_abbrev());
     let subject = crate::switch_branch::subject(&objects, &head.commit);
     format!("{}: {abbrev} {subject}", head.branch)
-}
-
-/// Records the stash commits; `None` when there is nothing to save.
-pub(crate) fn create_stash(
-    repo: &Repo,
-    git: &Git,
-    head: &Head,
-    opts: &CreateOptions,
-) -> Result<Option<Created>, Failed> {
-    let ps = &opts.pathspec;
-    let diff_index = git
-        .cmd(&with_pathspec(
-            vec![
-                "diff-index".into(),
-                "--quiet".into(),
-                "--cached".into(),
-                "HEAD".into(),
-            ],
-            ps,
-        ))
-        .status()
-        .map_err(|_| Failed)?;
-    let diff_files = git
-        .cmd(&with_pathspec(
-            vec![
-                "diff-files".into(),
-                "--quiet".into(),
-            ],
-            ps,
-        ))
-        .status()
-        .map_err(|_| Failed)?;
-    let untracked = if opts.untracked != Untracked::None {
-        untracked_files(repo, git, opts)?
-    } else {
-        Vec::new()
-    };
-    if diff_index == 0 && diff_files == 0 && untracked.is_empty() {
-        return Ok(None);
-    }
-
-    let base = base_message(repo, head);
-    let (index, _) = repo.read_index().map_err(|_| Failed)?;
-    let i_tree = match rgit_commit::write_tree(repo.odb(), &index, &Default::default()) {
-        Ok(t) => t,
-        Err(_) => {
-            eprintln!("{}", msg::CANNOT_SAVE_INDEX);
-            return Err(Failed);
-        }
-    };
-    let i_commit = write_commit(repo, i_tree, &[head.commit], &rgit_bstr::to_bytes(&msg::index_on(&base)))
-        .map_err(report)?;
-
-    // With -u/-a the untracked commit is written even when there is
-    // nothing untracked (its tree is then empty), as git does.
-    let mut u_commit = None;
-    if opts.untracked != Untracked::None {
-        let tmp = TempIndex::new(repo, "stash-untracked-index");
-        let mut list = Vec::new();
-        for p in &untracked {
-            list.extend_from_slice(p);
-            list.push(0);
-        }
-        let ok = git
-            .cmd(&["update-index", "-z", "--add", "--remove", "--stdin"])
-            .index(&tmp.path)
-            .stdin(list)
-            .status()
-            .map_err(|_| Failed)?
-            == 0;
-        let tree = if ok {
-            let (code, out) = git
-                .cmd(&["write-tree"])
-                .index(&tmp.path)
-                .output()
-                .map_err(|_| Failed)?;
-            (code == 0).then(|| hex_line(&out)).flatten()
-        } else {
-            None
-        };
-        let Some(tree) = tree.and_then(|t| ObjectId::from_hex(repo.hash, t.as_bytes()).ok())
-        else {
-            eprintln!("{}", msg::CANNOT_SAVE_UNTRACKED);
-            return Err(Failed);
-        };
-        u_commit = Some(
-            write_commit(repo, tree, &[], &rgit_bstr::to_bytes(&msg::untracked_on(&base))).map_err(report)?,
-        );
-    }
-
-    let w_tree = if opts.staged {
-        let head_tree = commit_parts(repo, &head.commit).map(|(t, _)| t);
-        if head_tree == Some(i_tree) {
-            eprintln!("{}", msg::NO_STAGED_CHANGES);
-            return Err(Failed);
-        }
-        i_tree
-    } else if let Some(spec) = &opts.patch {
-        patch_tree(repo, git, head, opts, spec)?
-    } else {
-        work_tree_state(repo, git, ps)?
-    };
-
-    let message = match &opts.message {
-        Some(m) => msg::on_branch(&head.branch, m),
-        None => msg::wip_on(&base),
-    };
-    let mut parents = vec![head.commit, i_commit];
-    parents.extend(u_commit);
-    let w = write_commit(repo, w_tree, &parents, &rgit_bstr::to_bytes(&message)).map_err(report)?;
-    Ok(Some(Created {
-        w,
-        i: i_commit,
-        u: u_commit,
-        head: head.commit,
-        message,
-    }))
 }
 
 /// `-p`: the tree of `HEAD` with the hunks the user selects.
@@ -614,140 +417,286 @@ fn report(e: Die) -> Failed {
     Failed
 }
 
-/// The tree of the index with the work tree versions of the tracked
-/// files that `ps` selects (also files removed from the index that are
-/// still in `HEAD`). A file replaced by a directory counts as deleted.
-fn work_tree_state(repo: &Repo, git: &Git, ps: &[String]) -> Result<ObjectId, Failed> {
-    use rgit_index::{AddOptions, Stage};
-    let names = |args: Vec<String>| -> Result<Vec<Vec<u8>>, Failed> {
-        let (code, out) = git
-            .cmd(&with_pathspec(args, ps))
-            .output()
-            .map_err(|_| Failed)?;
-        if code != 0 {
-            eprintln!("{}", msg::CANNOT_SAVE_WORKTREE);
-            return Err(Failed);
-        }
-        Ok(nul_split(&out))
-    };
-    let mut changed: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
-    let modified: std::collections::BTreeSet<Vec<u8>> = names(vec![
-        "diff-files".into(),
-        "--name-only".into(),
-        "-z".into(),
-    ])?
-    .into_iter()
-    .collect();
-    changed.extend(modified.iter().cloned());
-    changed.extend(names(vec![
-        "diff-index".into(),
-        "--name-only".into(),
-        "-z".into(),
-        "HEAD".into(),
-    ])?);
-    let (mut index, mtime) = repo.read_index().map_err(|_| Failed)?;
-    // Staged files whose work tree copy matches the index are kept as
-    // they are, not hashed again (no core.safecrlf warning for them).
-    changed.retain(|p| modified.contains(p) || index.get(p, Stage::MERGED).is_none());
-    for p in &changed {
-        if let Some(e) = index.get(p, Stage::MERGED) {
-            if e.flags.intent_to_add {
-                eprintln!(
-                    "error: {}",
-                    msg::entry_not_uptodate(&String::from_utf8_lossy(p))
-                );
-                eprintln!("{}", msg::CANNOT_SAVE_WORKTREE);
-                return Err(Failed);
-            }
-        }
-    }
-    let root = repo.work_tree().map_err(|_| Failed)?;
-    let checker = repo.checker(mtime).map_err(|_| Failed)?;
-    for p in changed {
-        let old = index.get(&p, Stage::MERGED).cloned();
-        if old
-            .as_ref()
-            .is_some_and(|e| e.mode.is_gitlink() || e.flags.skip_worktree)
-        {
-            continue;
-        }
-        let is_dir = checker
-            .lstat(&p)
-            .ok()
-            .flatten()
-            .is_some_and(|m| m.is_dir());
-        let entry = if is_dir {
-            None
-        } else {
-            // Not quiet: core.safecrlf warns (or refuses) as with add.
-            match crate::commands::add::entry_for(repo, &checker, &root, &p, old.as_ref(), false, false)
-            {
-                Ok(e) => e,
-                Err(crate::commands::add::EntryError::Read(m)) => {
-                    eprintln!("error: {m}");
-                    eprintln!("{}", msg::CANNOT_SAVE_WORKTREE);
-                    return Err(Failed);
-                }
-                Err(crate::commands::add::EntryError::Fatal(d)) => {
-                    report(d);
-                    eprintln!("{}", msg::CANNOT_SAVE_WORKTREE);
-                    return Err(Failed);
-                }
-            }
+/// The command line's side of [`rgit_porcelain::stash::push`]: every
+/// step runs in this process (the commands `reset`, `read-tree` and
+/// `restore` through their entry points), except the hunk selection of
+/// `-p`.
+pub(crate) struct Steps<'a> {
+    ctx: &'a mut Context,
+    repo: &'a mut Repo,
+    opts: &'a CreateOptions,
+    quiet: bool,
+    /// For `-p` only.
+    git: Option<Git>,
+    head: Option<Head>,
+    /// The tracked paths whose work tree state differs ([`ps::Changes`]).
+    changed: Vec<Vec<u8>>,
+}
+
+impl<'a> Steps<'a> {
+    pub(crate) fn new(
+        ctx: &'a mut Context,
+        repo: &'a mut Repo,
+        opts: &'a CreateOptions,
+        quiet: bool,
+    ) -> Result<Steps<'a>, Die> {
+        let git = match opts.patch {
+            Some(_) => Some(Git::new(ctx, repo)?),
+            None => None,
         };
-        index.remove_path(&p);
-        if let Some(e) = entry {
-            if index
-                .add(
-                    e,
-                    AddOptions {
-                        paths: crate::index_config::path_options(),
-                        ok_to_replace: true,
-                        ..Default::default()
-                    },
-                )
-                .is_err()
-            {
-                eprintln!("{}", msg::CANNOT_SAVE_WORKTREE);
-                return Err(Failed);
+        Ok(Steps {
+            ctx,
+            repo,
+            opts,
+            quiet,
+            git,
+            head: None,
+            changed: Vec::new(),
+        })
+    }
+
+    /// Runs one of rgit's commands in this process; `Failed` when it
+    /// fails (after its messages).
+    fn run(
+        &mut self,
+        command: fn(&mut Context, &[String]) -> CmdResult,
+        argv: &[&str],
+    ) -> Result<(), Failed> {
+        let argv: Vec<String> = argv.iter().map(|a| (*a).to_owned()).collect();
+        match command(self.ctx, &argv) {
+            Ok(0) => Ok(()),
+            Ok(_) => Err(Failed),
+            Err(e) => {
+                e.emit();
+                Err(Failed)
             }
         }
     }
-    index.set_cache_tree(None);
-    match rgit_commit::write_tree(repo.odb(), &index, &Default::default()) {
-        Ok(t) => Ok(t),
-        Err(_) => {
-            eprintln!("{}", msg::CANNOT_RECORD_WORKTREE);
-            Err(Failed)
+
+    fn git(&self) -> Result<&Git, Failed> {
+        self.git.as_ref().ok_or(Failed)
+    }
+
+    /// `restore --source=<source> --staged --worktree` (`--staged` only
+    /// without `worktree`) for exactly `paths`.
+    fn restore_paths(&mut self, source: ObjectId, paths: &[Vec<u8>], worktree: bool) -> Result<(), Failed> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        crate::recurse_submodules::declare(None);
+        let objects = crate::refs_support::Objects::open(&self.repo.setup);
+        let tree = crate::commands::restore::tree_of(self.repo, &objects, &source).ok_or(Failed)?;
+        let what = crate::commands::restore::PathCheckout {
+            how: rgit_porcelain::restore::PathCheckout {
+                source: Some(tree),
+                worktree,
+                index: true,
+                overlay: false,
+                stage: None,
+                ignore_unmerged: false,
+                ignore_skip_worktree: false,
+                quiet: false,
+                merge: None,
+            },
+            report: false,
+        };
+        let globals = rgit_pathspec::GlobalFlags {
+            literal: true,
+            ..Default::default()
+        };
+        // The paths are relative to the top of the work tree.
+        let prefix = self.repo.setup.prefix.take();
+        let r = crate::commands::restore::checkout_paths(globals, self.repo, &objects, paths, &what);
+        self.repo.setup.prefix = prefix;
+        match r {
+            Ok(0) => Ok(()),
+            Ok(_) => Err(Failed),
+            Err(e) => {
+                e.emit();
+                Err(Failed)
+            }
         }
     }
 }
 
-/// Rolls the work tree (and index) back after the entry is stored.
-fn revert(
-    repo: &Repo,
-    git: &Git,
-    opts: &CreateOptions,
-    created: &Created,
-    keep_index: bool,
-) -> Result<(), Failed> {
-    let ps = &opts.pathspec;
-    if opts.patch.is_some() {
+impl ps::PushSteps for Steps<'_> {
+    type Error = Failed;
+
+    fn say(&mut self, to: Out, text: &str) {
+        match to {
+            Out::Stdout => say(text),
+            Out::Stderr => eprintln!("{text}"),
+            Out::Error => eprintln!("error: {text}"),
+        }
+    }
+
+    fn fail(&mut self, _failure: ps::Failure) -> Failed {
+        Failed
+    }
+
+    fn refresh(&mut self) -> Result<bool, Failed> {
+        Ok(refresh_index(self.repo).is_ok())
+    }
+
+    fn head(&mut self) -> Result<Option<ps::Head>, Failed> {
+        let Some(h) = head(self.repo) else {
+            return Ok(None);
+        };
+        let tree = commit_parts(self.repo, &h.commit).map(|(t, _)| t).ok_or(Failed)?;
+        let out = ps::Head {
+            commit: h.commit,
+            tree,
+            branch: h.branch.clone(),
+        };
+        self.head = Some(h);
+        Ok(Some(out))
+    }
+
+    fn check_pathspec(&mut self) -> Result<(), Failed> {
+        check_pathspec_matches(self.repo, self.opts)
+    }
+
+    fn changes(&mut self, untracked: Untracked) -> Result<ps::Changes, Failed> {
+        use crate::diff::collect::{self, WorkTree};
+        let head = self.head.as_ref().ok_or(Failed)?.commit;
+        let tree = commit_parts(self.repo, &head).map(|(t, _)| t).ok_or(Failed)?;
+        let (index, mtime) = self.repo.read_index().map_err(report)?;
+        let die = |e: rgit_porcelain::diff::DiffError| report(e.into());
+        // Staged: `diff-index --cached HEAD`.
+        let spec = parse_pathspec(self.repo, self.opts)?;
+        let (spec, filter) = crate::diff::attr_split(self.ctx, self.repo, spec).map_err(report)?;
+        let mut staged = collect::index(&*self.repo, &tree, &index, &spec, None, false).map_err(die)?;
+        crate::submodules::IgnoreRules::drop_ignored(self.repo, &mut staged, None, false).map_err(report)?;
+        crate::diff::attr_retain(self.repo, &mut staged, filter).map_err(report)?;
+        // Unstaged: `diff-files`.
+        let spec = parse_pathspec(self.repo, self.opts)?;
+        let (spec, filter) = crate::diff::attr_split(self.ctx, self.repo, spec).map_err(report)?;
+        let root = self.repo.work_tree().map_err(report)?;
+        let checker = self.repo.checker(mtime).map_err(report)?;
+        let rules = crate::submodules::IgnoreRules::for_index(self.repo, &index, None, false).map_err(report)?;
+        let wt = WorkTree {
+            root: &root,
+            checker: &checker,
+            hash: self.repo.hash,
+            submodules: &crate::diff::Submodules::new(rules.as_ref(), self.repo.hash),
+            dirty: Default::default(),
+        };
+        let mut unstaged = collect::files(&index, &spec, &wt, false).map_err(die)?;
+        crate::submodules::IgnoreRules::drop_ignored(self.repo, &mut unstaged, None, false).map_err(report)?;
+        crate::diff::attr_retain(self.repo, &mut unstaged, filter).map_err(report)?;
+        // The work tree state records the modified files and the files
+        // removed from the index that are still in `HEAD`.
+        let mut changed: Vec<Vec<u8>> = unstaged.iter().map(|p| p.path.clone()).collect();
+        changed.extend(
+            staged
+                .iter()
+                .filter(|p| p.new.is_none() && !p.unmerged)
+                .map(|p| p.path.clone()),
+        );
+        changed.sort();
+        changed.dedup();
+        self.changed = changed;
+        let untracked = match untracked {
+            Untracked::None => Vec::new(),
+            u => untracked_files(self.repo, self.opts, &index, &root, u == Untracked::All)?,
+        };
+        Ok(ps::Changes {
+            staged: !staged.is_empty(),
+            unstaged: !unstaged.is_empty(),
+            untracked,
+        })
+    }
+
+    fn base(&mut self, _head: &ps::Head) -> String {
+        match &self.head {
+            Some(h) => base_message(self.repo, h),
+            None => String::new(),
+        }
+    }
+
+    fn index_tree(&mut self) -> Option<ObjectId> {
+        let (index, _) = self.repo.read_index().ok()?;
+        rgit_commit::write_tree(self.repo.odb(), &index, &Default::default()).ok()
+    }
+
+    fn untracked_tree(&mut self, files: &[Vec<u8>]) -> Option<ObjectId> {
+        untracked_tree(self.repo, files)
+    }
+
+    fn worktree_tree(&mut self) -> Result<ObjectId, Failed> {
+        work_tree_state(self.repo, &self.changed)
+    }
+
+    fn patch_tree(&mut self, _head: &ps::Head) -> Result<ObjectId, Failed> {
+        let (Some(spec), Some(head)) = (&self.opts.patch, &self.head) else {
+            return Err(Failed);
+        };
+        patch_tree(self.repo, self.git()?, head, self.opts, spec)
+    }
+
+    fn write_commit(&mut self, tree: ObjectId, parents: &[ObjectId], message: &[u8]) -> Result<ObjectId, Failed> {
+        write_commit(self.repo, tree, parents, message).map_err(report)
+    }
+
+    fn store(&mut self, w: ObjectId, message: &str) -> Result<(), Failed> {
+        do_store(self.repo, w, message, self.quiet).map_err(|e| {
+            if let Die::Fatal(m) = e {
+                eprintln!("fatal: {m}");
+            }
+            Failed
+        })
+    }
+
+    fn reset_hard(&mut self) -> Result<(), Failed> {
+        self.run(
+            crate::commands::reset::run,
+            &["reset", "--hard", "-q", "--no-recurse-submodules"],
+        )
+    }
+
+    fn clean(&mut self, _untracked: Untracked, files: &[Vec<u8>]) -> Result<(), Failed> {
+        let root = self.repo.work_tree().map_err(|_| Failed)?;
+        ps::remove_untracked(&root, files);
+        let (index, _) = self.repo.read_index().map_err(|_| Failed)?;
+        ps::remove_empty_dirs(&root, &index);
+        Ok(())
+    }
+
+    fn reset_to_index(&mut self, i: ObjectId) -> Result<(), Failed> {
+        let hex = i.to_hex();
+        self.run(crate::commands::read_tree::run, &["read-tree", "--reset", "-u", &hex])
+    }
+
+    fn restore(&mut self, source: ObjectId, head: ObjectId) -> Result<(), Failed> {
+        let paths = tracked_matches(self.repo, self.opts, head)?;
+        self.restore_paths(source, &paths, true)
+    }
+
+    fn remove_untracked(&mut self, files: &[Vec<u8>]) -> Result<(), Failed> {
+        let root = self.repo.work_tree().map_err(|_| Failed)?;
+        ps::remove_untracked(&root, files);
+        Ok(())
+    }
+
+    fn revert_staged(&mut self, created: &ps::Created) -> Result<(), Failed> {
+        revert_staged(self, created)
+    }
+
+    fn revert_patch(&mut self, created: &ps::Created, keep_index: bool) -> Result<(), Failed> {
+        let git = self.git()?;
+        let ps_args = &self.opts.pathspec;
         // The stashed hunks leave the work tree; the index stays unless
         // --no-keep-index.
-        let (code, diff) = git
-            .cmd(&with_pathspec(
-                vec![
-                    "diff-tree".into(),
-                    "-p".into(),
-                    "-U1".into(),
-                    created.head.to_hex(),
-                    created.w.to_hex(),
-                ],
-                ps,
-            ))
-            .output()
-            .map_err(|_| Failed)?;
+        let mut args = vec![
+            "diff-tree".to_owned(),
+            "-p".to_owned(),
+            "-U1".to_owned(),
+            created.head.to_hex(),
+            created.w.to_hex(),
+            "--".to_owned(),
+        ];
+        args.extend(ps_args.iter().cloned());
+        let (code, diff) = git.cmd(&args).output().map_err(|_| Failed)?;
         if code != 0 {
             return Err(Failed);
         }
@@ -761,87 +710,188 @@ fn revert(
             }
         }
         if !keep_index {
-            let _ = git
-                .cmd(&with_pathspec(vec!["reset".into(), "-q".into()], ps))
-                .status();
-            super::refresh_after(repo);
+            let mut args = vec!["reset".to_owned(), "-q".to_owned(), "--".to_owned()];
+            args.extend(ps_args.iter().cloned());
+            let _ = git.cmd(&args).status();
+            super::refresh_after(self.repo);
         }
         // With the index kept it is not written again: `apply -R` leaves
         // it alone, and a refresh here would smudge the entries whose
         // files the reverse apply rewrote within the index's timestamp
         // granularity (racily clean), which git does not do.
-        return Ok(());
+        Ok(())
     }
-    if opts.staged {
-        let r = revert_staged(repo, git, created, opts);
-        super::refresh_after(repo);
-        return r;
+
+    fn refresh_after(&mut self) {
+        super::refresh_after(self.repo);
     }
-    let run = |args: Vec<String>| -> Result<(), Failed> {
-        match git.cmd(&args).status() {
-            Ok(0) => Ok(()),
-            _ => Err(Failed),
-        }
-    };
-    let clean = || -> Result<(), Failed> {
-        if opts.untracked == Untracked::None {
-            return Ok(());
-        }
-        let mut args = vec![
-            "clean".to_owned(),
-            "--force".to_owned(),
-            "--quiet".to_owned(),
-            "-d".to_owned(),
-        ];
-        if opts.untracked == Untracked::All {
-            args.push("-x".to_owned());
-        }
-        // With a pathspec only the stashed files go (the pathspec may use
-        // magic that `clean` does not evaluate the same way).
-        if ps.is_empty() {
-            run(args)?;
-        }
-        remove_stashed_untracked(repo, created)
-    };
-    if ps.is_empty() {
-        run(vec!["reset".into(), "--hard".into(), "-q".into(), "--no-recurse-submodules".into()])?;
-        clean()?;
-        if keep_index {
-            run(vec![
-                "read-tree".into(),
-                "--reset".into(),
-                "-u".into(),
-                created.i.to_hex(),
-            ])?;
-        }
-        return Ok(());
-    }
-    let source = if keep_index { created.i } else { created.head };
-    let paths = tracked_matches(repo, opts, created.head)?;
-    restore_paths(git, source, &paths)?;
-    clean()
 }
 
-/// Removes the files recorded in the untracked commit that are still
-/// there after `clean` (and the directories that became empty).
-fn remove_stashed_untracked(repo: &Repo, created: &Created) -> Result<(), Failed> {
-    let Some(u) = created.u else {
-        return Ok(());
+/// The untracked files `opts` selects (`ls-files --others`, with
+/// `--exclude-standard` unless `all`), sorted; an embedded repository as
+/// `<path>/`.
+fn untracked_files(
+    repo: &Repo,
+    opts: &CreateOptions,
+    index: &rgit_index::Index,
+    root: &std::path::Path,
+    all: bool,
+) -> Result<Vec<Vec<u8>>, Failed> {
+    let spec = parse_pathspec(repo, opts)?;
+    let attrs = RefCell::new(PathspecAttrs::new(repo, index, None));
+    let names = repo
+        .ignore_case()
+        .then(|| rgit_index::NameHash::new(index));
+    let mut walk = rgit_porcelain::add::Walk {
+        root: root.to_path_buf(),
+        index,
+        pathspec: &spec,
+        matcher: |p: &[u8], seen: Option<&mut [bool]>| {
+            spec.match_path_with(p, seen, &mut |p, a| attrs.borrow_mut().check(p, a))
+        },
+        excludes: crate::commands::add::build_excludes(repo, root),
+        force: all,
+        seen: vec![false; spec.items().len()],
+        found: Vec::new(),
+        ignored: Vec::new(),
+        names: names.as_ref(),
+        precompose: crate::index_config::precompose(),
+        is_main_git_dir: &crate::repo::is_main_git_dir,
     };
-    let Some((tree, _)) = commit_parts(repo, &u) else {
-        return Ok(());
+    if walk.names.is_some() {
+        walk.walk_typed_directories();
+    }
+    walk.walk(b"", false);
+    let mut files: Vec<Vec<u8>> = walk
+        .found
+        .into_iter()
+        .map(|(mut p, repository)| {
+            if repository {
+                p.push(b'/');
+            }
+            p
+        })
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// The tree of the untracked files `files` (`update-index --add` into an
+/// empty index); embedded repositories are left out.
+fn untracked_tree(repo: &Repo, files: &[Vec<u8>]) -> Option<ObjectId> {
+    use rgit_index::{AddOptions, Index};
+    let root = repo.work_tree().ok()?;
+    let checker = repo.checker(None).ok()?;
+    let mut index = Index::new(repo.hash);
+    let opts = AddOptions {
+        paths: crate::index_config::path_options(),
+        ok_to_replace: true,
+        ..Default::default()
     };
-    let root = repo.work_tree().map_err(|_| Failed)?;
-    let mut files = Vec::new();
-    super::flatten(repo, &tree, b"", &mut files).map_err(|_| Failed)?;
-    for (p, _, _) in files {
-        let full = root.join(String::from_utf8_lossy(&p).as_ref());
-        if std::fs::symlink_metadata(&full).is_ok_and(|m| !m.is_dir()) {
-            let _ = std::fs::remove_file(&full);
-            rgit_unpack::remove_empty_parents(&root, &p);
+    for p in files {
+        if p.ends_with(b"/") {
+            eprintln!("{}", rgit_porcelain::messages::stash::ignoring_path(&String::from_utf8_lossy(p)));
+            continue;
+        }
+        match crate::commands::add::entry_for(repo, &checker, &root, p, None, false, false) {
+            Ok(Some(e)) => index.add(e, opts).ok()?,
+            Ok(None) => {}
+            Err(crate::commands::add::EntryError::Read(m)) => {
+                eprintln!("error: {m}");
+                return None;
+            }
+            Err(crate::commands::add::EntryError::Fatal(d)) => {
+                report(d);
+                return None;
+            }
         }
     }
-    Ok(())
+    // The blobs were just written.
+    let opts = rgit_commit::WriteTreeOptions {
+        missing_ok: true,
+        prefix: None,
+    };
+    rgit_commit::write_tree(repo.odb(), &index, &opts).ok()
+}
+
+/// The tree of the index with the work tree versions of the tracked
+/// files `changed` (modified, or removed from the index but still in
+/// `HEAD`). A file replaced by a directory counts as deleted.
+fn work_tree_state(repo: &Repo, changed: &[Vec<u8>]) -> Result<ObjectId, Failed> {
+    use rgit_index::{AddOptions, Stage};
+    let (mut index, mtime) = repo.read_index().map_err(|_| Failed)?;
+    for p in changed {
+        if let Some(e) = index.get(p, Stage::MERGED) {
+            if e.flags.intent_to_add {
+                eprintln!(
+                    "error: {}",
+                    msg::entry_not_uptodate(&String::from_utf8_lossy(p))
+                );
+                eprintln!("{}", msg::CANNOT_SAVE_WORKTREE);
+                return Err(Failed);
+            }
+        }
+    }
+    let root = repo.work_tree().map_err(|_| Failed)?;
+    let checker = repo.checker(mtime).map_err(|_| Failed)?;
+    let add = AddOptions {
+        paths: crate::index_config::path_options(),
+        ok_to_replace: true,
+        ..Default::default()
+    };
+    for p in changed {
+        let old = index.get(p, Stage::MERGED).cloned();
+        if old
+            .as_ref()
+            .is_some_and(|e| e.mode.is_gitlink() || e.flags.skip_worktree)
+        {
+            continue;
+        }
+        let is_dir = checker
+            .lstat(p)
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.is_dir());
+        let entry = if is_dir {
+            None
+        } else {
+            // Not quiet: core.safecrlf warns (or refuses) as with add.
+            match crate::commands::add::entry_for(repo, &checker, &root, p, old.as_ref(), false, false) {
+                Ok(e) => e,
+                Err(crate::commands::add::EntryError::Read(m)) => {
+                    eprintln!("error: {m}");
+                    eprintln!("{}", msg::CANNOT_SAVE_WORKTREE);
+                    return Err(Failed);
+                }
+                Err(crate::commands::add::EntryError::Fatal(d)) => {
+                    report(d);
+                    eprintln!("{}", msg::CANNOT_SAVE_WORKTREE);
+                    return Err(Failed);
+                }
+            }
+        };
+        index.remove_path(p);
+        if let Some(e) = entry {
+            if index.add(e, add).is_err() {
+                eprintln!("{}", msg::CANNOT_SAVE_WORKTREE);
+                return Err(Failed);
+            }
+        }
+    }
+    index.set_cache_tree(None);
+    // The index tree (`I`) already checked that its blobs exist; the
+    // others were just written.
+    let opts = rgit_commit::WriteTreeOptions {
+        missing_ok: true,
+        prefix: None,
+    };
+    match rgit_commit::write_tree(repo.odb(), &index, &opts) {
+        Ok(t) => Ok(t),
+        Err(_) => {
+            eprintln!("{}", msg::CANNOT_RECORD_WORKTREE);
+            Err(Failed)
+        }
+    }
 }
 
 /// Tracked paths (in the index or in `HEAD`) that the pathspec selects.
@@ -871,125 +921,75 @@ fn tracked_matches(
     Ok(paths.into_iter().collect())
 }
 
-/// `--staged`: removes the staged changes from the work tree and the
-/// index. Files whose work tree version is the staged one go back to
-/// `HEAD`; the staged changes of the others are applied in reverse, so
-/// that later work tree changes stay.
-fn revert_staged(
-    repo: &Repo,
-    git: &Git,
-    created: &Created,
-    opts: &CreateOptions,
-) -> Result<(), Failed> {
-    use rgit_index::Stage;
-    use rgit_worktree::stat::Status;
-    let spec = if opts.pathspec.is_empty() {
-        None
-    } else {
-        Some(parse_pathspec(repo, opts)?)
-    };
-    let (index0, _) = repo.read_index().map_err(|_| Failed)?;
-    let attrs = RefCell::new(PathspecAttrs::new(repo, &index0, None));
-    let wanted = |p: &[u8]| {
-        spec.as_ref()
-            .is_none_or(|s| spec_matches(s, &attrs, p, None))
-    };
-    let mut head_files = Vec::new();
-    let mut index_files = Vec::new();
-    if let Some((t, _)) = commit_parts(repo, &created.head) {
-        super::flatten(repo, &t, b"", &mut head_files).map_err(|_| Failed)?;
-    }
-    if let Some((t, _)) = commit_parts(repo, &created.i) {
-        super::flatten(repo, &t, b"", &mut index_files).map_err(|_| Failed)?;
-    }
-    let mut versions: std::collections::BTreeMap<Vec<u8>, [Option<(u32, ObjectId)>; 2]> =
-        std::collections::BTreeMap::new();
-    for (p, m, id) in head_files {
-        versions.entry(p).or_default()[0] = Some((m, id));
-    }
-    for (p, m, id) in index_files {
-        versions.entry(p).or_default()[1] = Some((m, id));
-    }
-    let (index, mtime) = repo.read_index().map_err(|_| Failed)?;
-    let checker = repo.checker(mtime).map_err(|_| Failed)?;
-    let mut clean = Vec::new();
-    let mut dirty = Vec::new();
-    for (p, [h, i]) in versions {
-        if h == i || !wanted(&p) {
-            continue;
-        }
-        let same = match index.get(&p, Stage::MERGED) {
-            Some(e) => matches!(checker.check(e), Ok(Status::Unchanged | Status::StatOnly)),
-            None => checker.lstat(&p).ok().flatten().is_none(),
-        };
-        if same {
-            clean.push(p);
-        } else {
-            dirty.push(String::from_utf8_lossy(&p).into_owned());
-        }
-    }
-    if !dirty.is_empty() {
-        let mut args = vec![
-            "diff-tree".to_owned(),
-            "-p".to_owned(),
-            "--full-index".to_owned(),
-            created.head.to_hex(),
-            format!("{}^{{tree}}", created.i.to_hex()),
-        ];
-        args.push("--".to_owned());
-        args.extend(dirty);
-        let (code, patch) = git
-            .cmd(&args)
-            .env("GIT_LITERAL_PATHSPECS", "1")
-            .output()
-            .map_err(|_| Failed)?;
-        if code != 0 {
+/// `--staged`: takes the staged changes out of the work tree
+/// ([`ps::unapply_staged`], what `diff-tree -p HEAD <I> | apply -R`
+/// does, whatever the pathspecs say), then resets the index (`reset -q`,
+/// with pathspecs only their paths).
+fn revert_staged(steps: &mut Steps<'_>, created: &ps::Created) -> Result<(), Failed> {
+    let repo = &*steps.repo;
+    let root = repo.work_tree().map_err(|_| Failed)?;
+    let tree = |c: &ObjectId| commit_parts(repo, c).map(|(t, _)| t).ok_or(Failed);
+    let (head_tree, i_tree) = (tree(&created.head)?, tree(&created.i)?);
+    let mut read = |p: &[u8]| std::fs::read(crate::diff::collect::os_path(&root, p)).ok();
+    let changes = match ps::unapply_staged(repo.odb(), &head_tree, &i_tree, &mut read) {
+        Ok(c) => c,
+        Err(e) => {
+            for l in e.lines {
+                eprintln!("error: {l}");
+            }
             eprintln!("{}", msg::CANNOT_REMOVE_WORKTREE);
             return Err(Failed);
         }
-        for args in [&["apply", "-R"][..], &["apply", "-R", "--cached"][..]] {
-            let code = git
-                .cmd(args)
-                .stdin(patch.clone())
-                .status()
-                .map_err(|_| Failed)?;
-            if code != 0 {
-                eprintln!("{}", msg::CANNOT_REMOVE_WORKTREE);
-                return Err(Failed);
+    };
+    for change in changes {
+        let ok = match change {
+            ps::WorktreeChange::Write { path, data, mode } => {
+                let full = crate::diff::collect::os_path(&root, &path);
+                if let Some(dir) = full.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let ok = std::fs::write(&full, data).is_ok();
+                set_executable(&full, mode);
+                ok
             }
+            ps::WorktreeChange::Remove(path) => {
+                let ok = std::fs::remove_file(crate::diff::collect::os_path(&root, &path)).is_ok();
+                rgit_unpack::remove_empty_parents(&root, &path);
+                ok
+            }
+        };
+        if !ok {
+            eprintln!("{}", msg::CANNOT_REMOVE_WORKTREE);
+            return Err(Failed);
         }
     }
-    restore_paths(git, created.head, &clean)
+    if steps.opts.pathspec.is_empty() {
+        return steps.run(crate::commands::reset::run, &["reset", "-q"]);
+    }
+    let paths = tracked_matches(steps.repo, steps.opts, created.head)?;
+    steps.restore_paths(created.head, &paths, false)
 }
 
-/// `restore --source=<source> --staged --worktree` for exactly `paths`.
-fn restore_paths(git: &Git, source: ObjectId, paths: &[Vec<u8>]) -> Result<(), Failed> {
-    if paths.is_empty() {
-        return Ok(());
+#[cfg(unix)]
+fn set_executable(path: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perm = meta.permissions();
+        let old = perm.mode();
+        let new = if mode == 0o100755 {
+            old | ((old & 0o444) >> 2)
+        } else {
+            old & !0o111
+        };
+        if new != old {
+            perm.set_mode(new);
+            let _ = std::fs::set_permissions(path, perm);
+        }
     }
-    let mut list = Vec::new();
-    for p in paths {
-        list.extend_from_slice(p);
-        list.push(0);
-    }
-    let code = git
-        .cmd(&[
-            "restore".to_owned(),
-            format!("--source={}", source.to_hex()),
-            "--staged".to_owned(),
-            "--worktree".to_owned(),
-            "--pathspec-from-file=-".to_owned(),
-            "--pathspec-file-nul".to_owned(),
-        ])
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .stdin(list)
-        .status()
-        .map_err(|_| Failed)?;
-    if code != 0 {
-        return Err(Failed);
-    }
-    Ok(())
 }
+
+#[cfg(not(unix))]
+fn set_executable(_path: &std::path::Path, _mode: u32) {}
 
 /// `git stash create [<message>]`: prints the commit of a new entry
 /// without storing it.
@@ -997,15 +997,10 @@ pub(crate) fn create(ctx: &mut Context, args: &[String]) -> CmdResult {
     let message = args[1..].join(" ");
     let mut repo = open(ctx)?;
     repo.work_tree()?;
-    let git = Git::new(ctx, &repo)?;
     if refresh_index(&repo).is_err() {
         eprintln!("error: {}", msg::COULD_NOT_WRITE_INDEX);
         return Err(Die::Exit(1));
     }
-    let Some(head) = head(&mut repo) else {
-        eprintln!("{}", msg::NO_INITIAL_COMMIT);
-        return Err(Die::Exit(128));
-    };
     let opts = CreateOptions {
         message: (!message.is_empty()).then_some(message),
         untracked: Untracked::None,
@@ -1015,7 +1010,16 @@ pub(crate) fn create(ctx: &mut Context, args: &[String]) -> CmdResult {
         globals: repository::pathspec_globals(ctx),
         patch: None,
     };
-    match create_stash(&repo, &git, &head, &opts) {
+    let options = ps::PushOptions {
+        message: opts.message.as_deref(),
+        ..Default::default()
+    };
+    let mut steps = Steps::new(ctx, &mut repo, &opts, false)?;
+    let Ok(Some(head)) = ps::PushSteps::head(&mut steps) else {
+        eprintln!("{}", msg::NO_INITIAL_COMMIT);
+        return Err(Die::Exit(128));
+    };
+    match ps::create(&mut steps, &head, &options) {
         Ok(Some(c)) => {
             say(&c.w.to_hex());
             Ok(0)

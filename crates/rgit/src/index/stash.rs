@@ -5,27 +5,19 @@
 //! [`rgit_porcelain::stash`], the merge of the facade and
 //! [`Repository::restore`].
 
-use std::path::Path;
-use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+mod steps;
 
-use bstr::{BString, ByteSlice};
+use bstr::BString;
 use rgit_hash::ObjectId;
-use rgit_index::{AddOptions as IndexAddOptions, Index, Stage};
 use rgit_merge::MergeResult;
 use rgit_object::ObjectKind;
 use rgit_porcelain::messages::stash as msg;
 use rgit_porcelain::stash as ps;
-use rgit_progress::callback::Sink;
 use rgit_refs::reflog::FilesReflog;
-use rgit_worktree::stat::index_mtime;
 
-use super::RestoreOptions;
-use super::reset::{Collect, Smudge};
-use crate::error::Diagnostic;
-use crate::merge::{MergeConflict, Move};
-use crate::status::{Change, State, StatusOptions, UntrackedFiles};
-use crate::{Error, Head, Repository, Result};
+use crate::diff::{Diff, DiffOptions};
+use crate::merge::MergeConflict;
+use crate::{Error, Repository, Result, SwitchOptions};
 
 // The code of the guides is compiled with the doc tests.
 #[cfg(doctest)]
@@ -50,8 +42,10 @@ pub struct StashOptions {
     message: Option<String>,
     keep_index: bool,
     include_untracked: bool,
+    include_ignored: bool,
     staged: bool,
     paths: Vec<BString>,
+    run_hooks: bool,
 }
 
 impl StashOptions {
@@ -86,7 +80,26 @@ impl StashOptions {
         self
     }
 
-    /// Stash only the staged changes (`--staged`).
+    /// Stash the untracked files including the ignored ones and remove
+    /// them (`--all`).
+    #[must_use]
+    pub fn include_ignored(mut self, yes: bool) -> StashOptions {
+        self.include_ignored = yes;
+        self
+    }
+
+    /// Run the `reference-transaction` hook for the update of
+    /// `refs/stash`, as `git stash` does (default: no hooks). What it
+    /// writes goes to [`Repository::take_diagnostics`].
+    #[must_use]
+    pub fn run_hooks(mut self, yes: bool) -> StashOptions {
+        self.run_hooks = yes;
+        self
+    }
+
+    /// Stash only the staged changes (`--staged`). They are taken out of
+    /// the work tree by applying them in reverse, so later changes to
+    /// the same files stay.
     #[must_use]
     pub fn staged(mut self, yes: bool) -> StashOptions {
         self.staged = yes;
@@ -114,6 +127,7 @@ impl StashOptions {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StashApplyOptions {
     index: bool,
+    run_hooks: bool,
 }
 
 impl StashApplyOptions {
@@ -130,6 +144,27 @@ impl StashApplyOptions {
         self.index = yes;
         self
     }
+
+    /// Run the `reference-transaction` hook when a pop drops the entry
+    /// (default: no hooks).
+    #[must_use]
+    pub fn run_hooks(mut self, yes: bool) -> StashApplyOptions {
+        self.run_hooks = yes;
+        self
+    }
+}
+
+/// Which files [`Repository::stash_show`] compares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StashShow {
+    /// The tracked files (`git stash show`).
+    #[default]
+    Tracked,
+    /// The tracked and the untracked files (`--include-untracked`).
+    IncludeUntracked,
+    /// Only the untracked files (`--only-untracked`).
+    OnlyUntracked,
 }
 
 /// One entry of the stash ([`Repository::stashes`]).
@@ -179,18 +214,6 @@ fn literal(path: &[u8]) -> BString {
     s
 }
 
-/// Removes the empty directories from the parent of `path` up to (not
-/// including) `top`.
-fn remove_empty_parents(top: &Path, path: &[u8]) {
-    let mut rel = path;
-    while let Some(slash) = rel.rfind_byte(b'/') {
-        rel = &rel[..slash];
-        if std::fs::remove_dir(super::os_path(top, rel)).is_err() {
-            break;
-        }
-    }
-}
-
 impl Repository {
     /// The stash reflog of the repository.
     fn stash_reflog(&self) -> FilesReflog {
@@ -222,208 +245,183 @@ impl Repository {
     /// too (they would be lost); [`Error::Locked`] when another writer
     /// holds the index.
     pub fn stash_push(&self, options: StashOptions) -> Result<Option<ObjectId>> {
-        let top = self.require_work_dir()?.to_path_buf();
-        if options.staged && options.include_untracked {
+        Ok(self.stash_new(&options, true)?.map(|c| c.w))
+    }
+
+    /// Records the commits of a new entry like [`Repository::stash_push`]
+    /// and returns the stash commit, but neither stores it in the stash
+    /// nor removes the changes (`git stash create`); store it with
+    /// [`Repository::stash_store`]. `None` when there is nothing to save.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open("/path/to/checkout")?;
+    /// if let Some(id) = repo.stash_create(rgit::StashOptions::new())? {
+    ///     repo.stash_store(id, Some("snapshot"))?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::stash_push`].
+    pub fn stash_create(&self, options: StashOptions) -> Result<Option<ObjectId>> {
+        Ok(self.stash_new(&options, false)?.map(|c| c.w))
+    }
+
+    /// `push` (with `store`) or `create`.
+    fn stash_new(&self, options: &StashOptions, push: bool) -> Result<Option<ps::Created>> {
+        self.require_work_dir()?;
+        if options.staged && (options.include_untracked || options.include_ignored) {
             return Err(Error::InvalidArgument {
                 argument: "staged".into(),
                 message: msg::STAGED_WITH_UNTRACKED.into(),
             });
         }
-        let head = self.head()?;
-        let Some(head_id) = head.id() else {
-            return Err(refused(msg::NO_INITIAL_COMMIT));
-        };
-        let branch = match &head {
-            Head::Branch { name, .. } => name
-                .strip_prefix(b"refs/heads/")
-                .unwrap_or(name)
-                .to_str_lossy()
-                .into_owned(),
-            Head::Detached(_) => msg::NO_BRANCH.to_owned(),
-        };
-        let pathspec = self.pathspec(&top, &options.paths)?;
-        let wanted = |p: &[u8]| pathspec.is_empty() || pathspec.match_path(p).is_some();
-
-        let index = self.read_index()?;
-        if index.has_conflicts() {
-            let mut paths: Vec<BString> = Vec::new();
-            for e in index.entries() {
-                if e.stage() != Stage::MERGED && paths.last().is_none_or(|p| p != e.path()) {
-                    paths.push(e.path().into());
-                }
-            }
-            return Err(conflict("Cannot save the current index state", paths));
-        }
-        let status = self.status(StatusOptions::new().untracked_files(
-            if options.include_untracked {
-                UntrackedFiles::All
+        let opts = ps::PushOptions {
+            message: options.message.as_deref(),
+            untracked: if options.include_ignored {
+                ps::Untracked::All
+            } else if options.include_untracked {
+                ps::Untracked::Normal
             } else {
-                UntrackedFiles::No
+                ps::Untracked::None
             },
-        ))?;
-        // (path, staged change, unstaged change)
-        let mut tracked: Vec<(Vec<u8>, Change, Change)> = Vec::new();
-        let mut untracked: Vec<Vec<u8>> = Vec::new();
-        for e in &status.entries {
-            if !wanted(&e.path) {
-                continue;
-            }
-            match e.state {
-                State::Tracked { index, worktree } => {
-                    tracked.push((e.path.to_vec(), index, worktree));
-                }
-                // A nested repository is not stashed.
-                State::Untracked if !e.path.ends_with(b"/") => untracked.push(e.path.to_vec()),
-                _ => {}
-            }
+            keep_index: options.keep_index,
+            staged: options.staged,
+            patch: false,
+            pathspec: !options.paths.is_empty(),
+            quiet: true,
+        };
+        let mut steps = steps::Push::new(self, &options.paths, options.run_hooks)?;
+        if push {
+            return ps::push(&mut steps, &opts);
         }
-        if tracked.is_empty() && untracked.is_empty() {
-            return Ok(None);
+        use ps::PushSteps;
+        if !steps.refresh()? {
+            return Err(steps.fail(ps::Failure::CannotSaveIndex));
         }
+        let Some(head) = steps.head()? else {
+            return Err(steps.fail(ps::Failure::NoInitialCommit));
+        };
+        ps::create(&mut steps, &head, &opts)
+    }
 
-        let write_tree = |index: &Index| {
-            rgit_commit::write_tree(&self.odb, index, &Default::default())
-                .map_err(|e| Error::corrupt_message(e.to_string()))
-        };
-        let i_tree = write_tree(&index)?;
-        let head_commit = self.parse_commit(&head_id)?;
-        if options.staged {
-            if head_commit.tree == i_tree {
-                return Err(refused(msg::NO_STAGED_CHANGES));
-            }
-            let both: Vec<BString> = tracked
-                .iter()
-                .filter(|t| t.1 != Change::Unmodified && t.2 != Change::Unmodified)
-                .map(|t| t.0.as_slice().into())
-                .collect();
-            if !both.is_empty() {
-                return Err(conflict(
-                    "staged paths with unstaged changes cannot be stashed with --staged",
-                    both,
-                ));
-            }
+    /// Stores the stash commit `id` (from [`Repository::stash_create`]) as
+    /// `stash@{0}` with `message` (default `Created via "git stash
+    /// store".`), as `git stash store` does.
+    ///
+    /// # Errors
+    /// [`Error::InvalidArgument`] when `id` is not a stash commit (a
+    /// commit with at least two parents); [`Error::Refused`] when the
+    /// reference cannot be updated.
+    pub fn stash_store(&self, id: ObjectId, message: Option<&str>) -> Result<()> {
+        let stash_like = self
+            .read_kind(&id, ObjectKind::Commit)
+            .ok()
+            .and_then(|data| rgit_object::Commit::parse(self.object_format(), &data).ok())
+            .is_some_and(|c| c.parents().is_ok_and(|p| p.len() >= 2));
+        if !stash_like {
+            return Err(Error::InvalidArgument {
+                argument: id.to_hex(),
+                message: msg::not_stash_like(&id.to_hex()),
+            });
         }
+        steps::store(self, id, message.unwrap_or(msg::STORE_DEFAULT_MSG), false)
+    }
 
-        let index_path = self.index_file();
-        let mtime = index_mtime(&index_path).map_err(|e| Error::io(&index_path, e))?;
-        let work = self.work(Rc::new(index.clone()), mtime)?;
-        let mut notes = Vec::new();
-        let add = IndexAddOptions {
-            ok_to_replace: true,
-            ..Default::default()
-        };
-        let w_tree = if options.staged {
-            i_tree
-        } else {
-            let mut w = index.clone();
-            for (path, _, unstaged) in &tracked {
-                if *unstaged == Change::Unmodified {
-                    continue;
-                }
-                let old = w.get(path, Stage::MERGED).map(|e| e.mode);
-                match self.worktree_entry(&work, path, old, true, &mut notes)? {
-                    Some(e) => w.add(e, add).map_err(Error::corrupt)?,
-                    None => {
-                        w.remove_path(path);
-                    }
-                }
-            }
-            write_tree(&w)?
-        };
-        let u_tree = if options.include_untracked {
-            let mut u = Index::new(self.object_format());
-            for path in &untracked {
-                if let Some(e) = self.worktree_entry(&work, path, None, true, &mut notes)? {
-                    u.add(e, add).map_err(Error::corrupt)?;
-                }
-            }
-            Some(write_tree(&u)?)
-        } else {
-            None
-        };
-        work.filter.finish(self)?;
-        drop(work);
-        self.push_diagnostics(notes);
-
-        // The commits, with git's fallback identity when none is set.
-        use rgit_ident::ident::{IdentConfig, Resolver, Role};
-        let ident_config = IdentConfig::from_config(&self.config)
-            .map_err(|p| Error::config(p.stderr_text().trim_end()))?;
-        let resolver = Resolver::new(&ident_config, &*self.env);
-        let signature = |role| {
-            ps::signature(&resolver, role).map_err(|e| match e {
-                ps::SignatureError::Date(t) | ps::SignatureError::Invalid(t) => {
-                    Error::config(t.trim_end().trim_start_matches("fatal: "))
-                }
-            })
-        };
-        let author = signature(Role::Author)?;
-        let committer = signature(Role::Committer)?;
-        let subject = rgit_commit::message::subject(&head_commit.message);
-        let base = ps::base_message(
-            &branch,
-            &self.abbrev(&head_id),
-            &String::from_utf8_lossy(&subject),
-        );
-        let mut write = |tree: ObjectId, parents: &[ObjectId], message: &[u8]| {
-            let new = rgit_commit::NewCommit {
-                tree,
-                parents,
-                author: &author,
-                committer: &committer,
-                encoding: None,
-                message,
-            };
-            rgit_commit::create_commit(&self.odb, &new)
-        };
-        let created = ps::write_commits(
-            &mut write,
-            head_id,
-            &base,
-            &branch,
-            options.message.as_deref(),
-            ps::Trees {
-                i_tree,
-                u_tree,
-                w_tree,
-            },
-        )
-        .map_err(Error::corrupt)?;
-        let kinds = crate::branch::Kinds(&self.odb);
-        let mut hooks = self.update_hooks(&kinds, None)?;
-        ps::store(&self.ref_store()?, &mut hooks, created.w, &created.message).map_err(refused)?;
-
-        // Remove what was stashed.
-        let restore = |paths: Vec<BString>, source: String| {
-            if paths.is_empty() {
-                return Ok(());
-            }
-            self.restore(
-                RestoreOptions::new(paths)
-                    .source(source)
-                    .staged(true)
-                    .worktree(true),
-            )
-        };
-        if options.staged {
-            let staged = tracked.iter().filter(|t| t.1 != Change::Unmodified);
-            restore(staged.map(|t| literal(&t.0)).collect(), "HEAD".into())?;
-        } else if options.keep_index {
-            let unstaged = tracked.iter().filter(|t| t.2 != Change::Unmodified);
-            restore(unstaged.map(|t| literal(&t.0)).collect(), i_tree.to_hex())?;
-        } else {
-            restore(
-                tracked.iter().map(|t| literal(&t.0)).collect(),
-                "HEAD".into(),
-            )?;
+    /// Removes all stash entries (`git stash clear`).
+    ///
+    /// # Errors
+    /// [`Error::Refused`] when `refs/stash` cannot be deleted;
+    /// [`Error::Locked`] when another writer holds it.
+    pub fn stash_clear(&self) -> Result<()> {
+        let store = self.ref_store()?;
+        if rgit_refs::RefStore::resolve_oid(&store, ps::STASH_REF)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            let kinds = crate::branch::Kinds(&self.odb);
+            let mut hooks = self.update_hooks(&kinds, None)?.without_reflogs();
+            let mut tx = rgit_refs::Transaction::new(&store);
+            tx.push(rgit_refs::RefUpdate::delete(
+                ps::STASH_REF,
+                self.object_format(),
+                None,
+            ))
+            .and_then(|()| tx.commit(&mut hooks))
+            .map_err(|e| refused(e.to_string()))?;
         }
-        for path in &untracked {
-            let full = super::os_path(&top, path);
-            if std::fs::remove_file(&full).is_ok() {
-                remove_empty_parents(&top, path);
+        let _ = self.stash_reflog().delete(ps::STASH_REF);
+        Ok(())
+    }
+
+    /// The changes `stash@{n}` saved, as `git stash show` compares them:
+    /// the commit `HEAD` was at against the stashed work tree, with
+    /// [`StashShow`] the untracked files too or only them. Show it with
+    /// [`Diff::write_stat`] (the default of `git stash show`) or
+    /// [`Diff::write_patch`] (`-p`).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open("/path/to/checkout")?;
+    /// let diff = repo.stash_show(0, rgit::StashShow::Tracked)?;
+    /// diff.write_stat(&mut std::io::stdout(), &Default::default())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// With [`StashShow::IncludeUntracked`] the combined tree of the
+    /// tracked and untracked files is written to the object database
+    /// (git keeps it in a temporary index).
+    ///
+    /// # Errors
+    /// [`Error::Refused`] without stash entries;
+    /// [`Error::RevisionNotFound`] for a missing `n`; as
+    /// [`Repository::diff`].
+    pub fn stash_show(&self, n: usize, show: StashShow) -> Result<Diff<'_>> {
+        let p = self.stash_parts(n)?;
+        let options = match (show, p.u_tree) {
+            (StashShow::Tracked, _) | (StashShow::IncludeUntracked, None) => {
+                DiffOptions::tree_to_tree(Some(p.b_tree), Some(p.w_tree))
             }
-        }
-        Ok(Some(created.w))
+            (StashShow::OnlyUntracked, None) => DiffOptions::tree_to_tree(None, None),
+            (StashShow::OnlyUntracked, Some(u)) => DiffOptions::tree_to_tree(None, Some(u)),
+            (StashShow::IncludeUntracked, Some(u)) => {
+                let odb = &*self.odb;
+                let corrupt = |e: rgit_unpack::Error| Error::corrupt_message(e.to_string());
+                let mut index = rgit_index::Index::new(self.object_format());
+                let add = rgit_index::AddOptions {
+                    ok_to_replace: true,
+                    ..Default::default()
+                };
+                for e in rgit_unpack::tree_entries(odb, &p.w_tree).map_err(corrupt)? {
+                    index.add(e, add).map_err(Error::corrupt)?;
+                }
+                for e in rgit_unpack::tree_entries(odb, &u).map_err(corrupt)? {
+                    index.add(e, add).map_err(Error::corrupt)?;
+                }
+                let tree = rgit_commit::write_tree(&self.odb, &index, &Default::default())
+                    .map_err(|e| Error::corrupt_message(e.to_string()))?;
+                DiffOptions::tree_to_tree(Some(p.b_tree), Some(tree))
+            }
+        };
+        self.diff(options)
+    }
+
+    /// Creates the branch `name` at the commit `stash@{n}` was made on,
+    /// switches to it, applies the entry with its index and drops it when
+    /// it applied cleanly (`git stash branch`).
+    ///
+    /// # Errors
+    /// As [`Repository::switch`] (an existing branch, local changes in
+    /// the way) and [`Repository::stash_pop`].
+    pub fn stash_branch(&self, name: impl AsRef<[u8]>, n: usize) -> Result<StashOutcome> {
+        let p = self.stash_parts(n)?;
+        let start = p.b_commit.to_hex();
+        self.switch(SwitchOptions::create(name, Some(start.as_bytes())))?;
+        self.stash_pop(n, StashApplyOptions::new().index(true))
     }
 
     /// The stash entries, newest (`stash@{0}`) first, as `git stash list`
@@ -520,139 +518,25 @@ impl Repository {
     /// changed then. [`Error::Locked`] when another writer holds the
     /// index.
     pub fn stash_apply(&self, n: usize, options: StashApplyOptions) -> Result<StashOutcome> {
-        let top = self.require_work_dir()?.to_path_buf();
         let p = self.stash_parts(n)?;
-        let index = self.read_index()?;
-        if index.has_conflicts() {
-            return Err(conflict(msg::IN_MIDDLE_OF_MERGE, Vec::new()));
+        let mut steps = steps::Apply::new(self)?;
+        let applied = ps::apply(
+            &mut steps,
+            &p,
+            ps::ApplyOptions {
+                index: options.index,
+                quiet: true,
+            },
+        )?;
+        match applied {
+            ps::Applied::Clean => Ok(StashOutcome::Applied),
+            ps::Applied::Conflicts => Ok(StashOutcome::Conflicts {
+                conflicts: steps.conflicts,
+            }),
+            // `--index` that does not merge exits with 1 before anything
+            // is changed; a refused merge says why itself.
+            ps::Applied::Failed(code) => Err(steps.failure(code == 1)),
         }
-        let c_tree = rgit_commit::write_tree(&self.odb, &index, &Default::default())
-            .map_err(|e| Error::corrupt_message(e.to_string()))?;
-        let untracked = match &p.u_tree {
-            Some(u) => rgit_unpack::tree_entries(&*self.odb, u)
-                .map_err(|e| Error::corrupt_message(e.to_string()))?,
-            None => Vec::new(),
-        };
-        let existing: Vec<BString> = untracked
-            .iter()
-            .filter(|e| std::fs::symlink_metadata(super::os_path(&top, e.path())).is_ok())
-            .map(|e| e.path().into())
-            .collect();
-        if !existing.is_empty() {
-            return Err(conflict(msg::COULD_NOT_RESTORE_UNTRACKED, existing));
-        }
-
-        let mut index_target = None;
-        if options.index {
-            if p.b_tree == p.i_tree || c_tree == p.i_tree {
-                index_target = Some(c_tree);
-            } else {
-                let r = self.stash_merge(p.b_tree, c_tree, p.i_tree)?;
-                if !r.clean {
-                    return Err(conflict(msg::CONFLICTS_IN_INDEX, Vec::new()));
-                }
-                index_target = Some(r.tree);
-            }
-        }
-
-        let mut conflicts = Vec::new();
-        if p.w_tree != p.b_tree {
-            let result = self.stash_merge(p.b_tree, c_tree, p.w_tree)?;
-            self.move_to(c_tree, result.tree, Some(&result), Move::Keep)?;
-            let _ = rgit_refs::write_root_ref_file(
-                self.git_dir(),
-                "AUTO_MERGE",
-                format!("{}\n", result.tree.to_hex()).as_bytes(),
-            );
-            self.push_diagnostics(
-                result
-                    .messages
-                    .iter()
-                    .map(|m| Diagnostic::warning(m.text.to_str_lossy().into_owned())),
-            );
-            conflicts = crate::merge::conflicts_of(&result);
-        }
-        if !untracked.is_empty() {
-            self.write_untracked(&top, untracked)?;
-        }
-        if !conflicts.is_empty() {
-            return Ok(StashOutcome::Conflicts { conflicts });
-        }
-        let (current, lock, mtime) = self.read_index_locked()?;
-        let mut new = match index_target {
-            Some(tree) => {
-                let entries = rgit_unpack::tree_entries(&*self.odb, &tree)
-                    .map_err(|e| Error::corrupt_message(e.to_string()))?;
-                let mut new = current.clone();
-                new.clear_entries();
-                for mut e in entries {
-                    if let Some(old) = current
-                        .get(e.path(), Stage::MERGED)
-                        .filter(|o| o.mode == e.mode && o.id == e.id)
-                    {
-                        e = old.clone();
-                    }
-                    new.add(
-                        e,
-                        IndexAddOptions {
-                            ok_to_replace: true,
-                            ..Default::default()
-                        },
-                    )
-                    .map_err(Error::corrupt)?;
-                }
-                new.set_cache_tree(None);
-                new
-            }
-            None => {
-                let old = rgit_unpack::tree_entries(&*self.odb, &c_tree)
-                    .map_err(|e| Error::corrupt_message(e.to_string()))?
-                    .into_iter()
-                    .map(|e| (e.path().to_vec(), e.mode.0, e.id))
-                    .collect();
-                ps::keep_new(&current, old, rgit_index::PathOptions::default())
-                    .map_err(|e| Error::corrupt_message(e.to_string()))?
-            }
-        };
-        self.write_locked_index(&mut new, mtime, lock)?;
-        Ok(StashOutcome::Applied)
-    }
-
-    /// Writes the stashed untracked files `entries` into the work tree.
-    fn write_untracked(&self, top: &Path, entries: Vec<rgit_index::Entry>) -> Result<()> {
-        let mut tmp = Index::new(self.object_format());
-        let mut paths = Vec::with_capacity(entries.len());
-        for e in entries {
-            paths.push(e.path().to_vec());
-            tmp.add(
-                e,
-                IndexAddOptions {
-                    ok_to_replace: true,
-                    ..Default::default()
-                },
-            )
-            .map_err(Error::corrupt)?;
-        }
-        let tmp = Rc::new(tmp);
-        let work = self.work(Rc::clone(&tmp), None)?;
-        let mut tmp = (*tmp).clone();
-        let collected = Arc::new(Mutex::new(Vec::new()));
-        let sink = Sink::new(Arc::new(Collect(Arc::clone(&collected))));
-        let smudge = Smudge::new(&work.filter);
-        let symlinks = crate::status::stat_options(self).symlinks;
-        rgit_porcelain::mv::write_entries(
-            top, &mut tmp, &self.odb, &paths, &&smudge, symlinks, &sink,
-        );
-        self.push_diagnostics(smudge.notes.into_inner());
-        if let Some(e) = smudge.failed.into_inner() {
-            return Err(e);
-        }
-        work.filter.finish(self)?;
-        let said = std::mem::take(&mut *collected.lock().unwrap_or_else(|e| e.into_inner()));
-        if let Some(first) = said.first() {
-            return Err(refused(first.text.clone()));
-        }
-        Ok(())
     }
 
     /// [`Repository::stash_apply`], then drop the entry unless the
@@ -663,7 +547,7 @@ impl Repository {
     pub fn stash_pop(&self, n: usize, options: StashApplyOptions) -> Result<StashOutcome> {
         let outcome = self.stash_apply(n, options)?;
         if outcome == StashOutcome::Applied {
-            self.stash_drop(n)?;
+            self.stash_drop_with(n, options.run_hooks)?;
         }
         Ok(outcome)
     }
@@ -685,6 +569,10 @@ impl Repository {
     /// cannot be updated; [`Error::RevisionNotFound`] for a missing `n`;
     /// [`Error::Locked`] when another writer holds `refs/stash`.
     pub fn stash_drop(&self, n: usize) -> Result<ObjectId> {
+        self.stash_drop_with(n, false)
+    }
+
+    fn stash_drop_with(&self, n: usize, run_hooks: bool) -> Result<ObjectId> {
         let logs = self.stash_reflog();
         let entries = ps::entries(&logs);
         let Some(id) = entries.get(n).map(|e| e.new) else {
@@ -696,8 +584,11 @@ impl Repository {
                 }
             });
         };
+        let ref_hooks = self.ref_hooks(run_hooks)?;
         let kinds = crate::branch::Kinds(&self.odb);
-        let mut hooks = self.update_hooks(&kinds, None)?.without_reflogs();
+        let mut hooks = self
+            .update_hooks(&kinds, ref_hooks.as_ref())?
+            .without_reflogs();
         ps::drop_entry(
             &self.ref_store()?,
             &mut hooks,

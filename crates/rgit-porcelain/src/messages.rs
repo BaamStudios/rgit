@@ -640,6 +640,34 @@ pub mod stash {
     pub fn not_stash_like(rev: &str) -> String {
         format!("'{rev}' is not a stash-like commit")
     }
+
+    pub const COULD_NOT_WRITE_INDEX: &str = "could not write index";
+    pub const CANNOT_SAVE_INDEX: &str = "Cannot save the current index state";
+    pub const CANNOT_SAVE_UNTRACKED: &str = "Cannot save the untracked files";
+    pub const CANNOT_SAVE_WORKTREE: &str = "Cannot save the current worktree state";
+    pub const CANNOT_RECORD_WORKTREE: &str = "Cannot record working tree state";
+    pub const CANNOT_SAVE_STATUS: &str = "Cannot save the current status";
+    pub const CANNOT_REMOVE_WORKTREE: &str = "Cannot remove worktree changes";
+    pub const NO_CHANGES_SELECTED: &str = "No changes selected";
+    pub const ALREADY_UP_TO_DATE: &str = "Already up to date.";
+    /// The reflog message of `git stash store` without `-m`.
+    pub const STORE_DEFAULT_MSG: &str = "Created via \"git stash store\".";
+
+    pub fn saved(msg: &str) -> String {
+        format!("Saved working directory and index state {msg}")
+    }
+
+    pub fn already_exists(path: &str) -> String {
+        format!("{path} already exists, no checkout")
+    }
+
+    pub fn ignoring_path(path: &str) -> String {
+        format!("Ignoring path {path}")
+    }
+
+    pub fn entry_not_uptodate(path: &str) -> String {
+        format!("Entry '{path}' not uptodate. Cannot merge.")
+    }
 }
 
 /// The words of merge messages (`merge`, `fmt-merge-msg`, the conflict

@@ -554,7 +554,6 @@ fn list(ctx: &mut Context, args: &[String]) -> CmdResult {
         patch = false;
     }
     let native = extra.is_empty() && is_simple_format(&format);
-    let git = child::Git::new(ctx, &repo)?;
     for (n, e) in entries.iter().take(count).enumerate() {
         let line = expand_reflog_format(&format, n, e);
         if native {
@@ -567,48 +566,57 @@ fn list(ctx: &mut Context, args: &[String]) -> CmdResult {
             // literal text by now.
             let mut fmt = b"--format=tformat:".to_vec();
             fmt.extend_from_slice(&line);
-            let mut argv: Vec<std::ffi::OsString> = vec![
+            let mut argv: Vec<String> = vec![
                 "log".into(),
                 "--no-walk".into(),
                 "--first-parent".into(),
                 // Diffs against the first parent, like git's `log -g
                 // --first-parent -m`.
                 "-m".into(),
-                os_from_bytes(fmt),
+                rgit_bstr::from_bytes(&fmt).into_owned(),
             ];
-            argv.extend(extra.iter().map(Into::into));
-            argv.push(e.new.to_hex().into());
+            argv.extend(extra.iter().cloned());
+            argv.push(e.new.to_hex());
             argv.push("--".into());
-            let code = git.cmd(&argv).status()?;
+            let code = run_command(ctx, crate::commands::log::run, &argv)?;
             if code != 0 {
                 return Ok(code);
             }
         }
         if patch {
-            let base = format!("{}^1", e.new.to_hex());
-            let (_, diff) = git
-                .cmd(&["diff-tree", "-p", base.as_str(), &e.new.to_hex()])
-                .output()?;
-            if !diff.is_empty() {
-                let mut out = std::io::stdout().lock();
-                let _ = out.write_all(b"\n");
-                let _ = out.write_all(&diff);
-                let _ = out.flush();
+            // The diff against the first parent, after an empty line
+            // unless there is none.
+            let parts = commit_parts(&repo, &e.new);
+            let base = parts.as_ref().and_then(|(_, p)| p.first().copied());
+            let differs = match (&parts, base.and_then(|b| commit_parts(&repo, &b))) {
+                (Some((w, _)), Some((b, _))) => *w != b,
+                _ => true,
+            };
+            if differs {
+                say("");
+                let base = format!("{}^1", e.new.to_hex());
+                let argv = ["diff-tree".to_owned(), "-p".to_owned(), base, e.new.to_hex()];
+                run_command(ctx, crate::commands::diff_tree::run, &argv)?;
             }
         }
     }
     Ok(0)
 }
 
-#[cfg(unix)]
-fn os_from_bytes(b: Vec<u8>) -> std::ffi::OsString {
-    use std::os::unix::ffi::OsStringExt;
-    std::ffi::OsString::from_vec(b)
-}
-
-#[cfg(not(unix))]
-fn os_from_bytes(b: Vec<u8>) -> std::ffi::OsString {
-    String::from_utf8_lossy(&b).into_owned().into()
+/// Runs one of rgit's commands in this process (its output goes where
+/// ours goes); its exit code, its error printed.
+fn run_command(
+    ctx: &mut Context,
+    command: fn(&mut Context, &[String]) -> CmdResult,
+    argv: &[String],
+) -> Result<i32, Die> {
+    let _ = std::io::stdout().flush();
+    let code = match command(ctx, argv) {
+        Ok(code) => code,
+        Err(e) => e.emit(),
+    };
+    let _ = std::io::stdout().flush();
+    Ok(code)
 }
 
 /// A format that uses only the reflog placeholders.
@@ -741,18 +749,38 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
         }
     }
     // With untracked files the stashed state is put into a temporary
-    // index and compared with `diff --cached`, so that no objects are
-    // written.
-    let git = child::Git::new(ctx, &repo)?;
+    // index and compared with `diff --cached` (in a child process, which
+    // reads that index), so that no objects are written; otherwise
+    // `diff` runs here.
     let mut argv: Vec<String> = vec!["diff".to_owned()];
     argv.extend(diff_opts);
-    let tmp = child::TempIndex::new(&repo, "stash-show-index");
     let index = match (untracked, info.u_tree) {
         (Untracked::Only, Some(u)) => Some(untracked_index(&repo, None, u)?),
         (Untracked::Only, None) => return Ok(0),
         (Untracked::Include, Some(u)) => Some(untracked_index(&repo, Some(info.w_tree), u)?),
         _ => None,
     };
+    if index.is_none() {
+        // An option `diff` does not know: the usage of `stash show`
+        // instead of the one of `diff`.
+        let known = |a: &str| {
+            Ok(matches!(a, "-c" | "--cc" | "--cached" | "--staged" | "--merge-base")
+                || crate::diff::stage_option(a).is_some())
+        };
+        if crate::diff::parse_args(&argv[1..], known, |_| Die::Exit(rgit_options::EXIT_USAGE))
+            .is_err()
+        {
+            eprint!("{}", show_usage());
+            return Ok(rgit_options::EXIT_USAGE);
+        }
+        argv.push(info.b_commit.to_hex());
+        argv.push(info.w.to_hex());
+        argv.push("--".to_owned());
+        let _ = std::io::stdout().flush();
+        return crate::commands::diff::run(ctx, &argv);
+    }
+    let git = child::Git::new(ctx, &repo)?;
+    let tmp = child::TempIndex::new(&repo, "stash-show-index");
     match index {
         Some(index) => {
             crate::sparse_index::write_file(&index, &tmp.path, &rgit_fs::LockOptions::default(), &Default::default())

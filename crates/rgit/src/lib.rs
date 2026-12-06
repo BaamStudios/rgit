@@ -200,7 +200,7 @@ pub use history::{
 pub use index::{
     AddOptions, AddOutcome, CommitOptions, Index, IndexEditor, IndexEntries, IndexEntry,
     MessageCleanup, MoveOptions, RemoveOptions, ResetMode, RestoreOptions, Stash,
-    StashApplyOptions, StashOptions, StashOutcome,
+    StashApplyOptions, StashOptions, StashOutcome, StashShow,
 };
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};

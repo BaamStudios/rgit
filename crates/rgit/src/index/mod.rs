@@ -31,7 +31,7 @@ use rgit_worktree::stat::{
 pub use commit::{CommitOptions, MessageCleanup};
 pub use rename::MoveOptions;
 pub use reset::{ResetMode, RestoreOptions};
-pub use stash::{Stash, StashApplyOptions, StashOptions, StashOutcome};
+pub use stash::{Stash, StashApplyOptions, StashOptions, StashOutcome, StashShow};
 
 use crate::convert::Filter;
 use crate::error::{Diagnostic, Level};
