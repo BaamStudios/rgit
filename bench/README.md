@@ -75,3 +75,27 @@ Each result file keeps its raw hyperfine and validation data in
   hyperfine's `--prepare` and are not timed.
 - `--check CMD` runs before and after every scenario; when it fails afterwards
   the scenario is repeated. Use it to make sure no other workload ran meanwhile.
+
+## Build variants (target-cpu, PGO)
+
+The default release profile (`Cargo.toml`) is fat LTO with one codegen unit
+and `panic = "unwind"` (#592): rgit relies on unwinding, for example lock
+files are removed by `Drop` when a command panics, and the main thread turns
+a panic of the command thread into exit code 101 after waiting for the pager.
+Two further build-level options were measured against that baseline (#593,
+#594); neither is the default and CI does not use them.
+
+- `RUSTFLAGS=-Ctarget-cpu=x86-64-v3 cargo build --release -p rgit-cli`
+  (AVX2): within noise for most scenarios, 1-3 % faster on some read paths,
+  but about 3 % slower on `index-pack` and slower on `repack -a -d` of git.git.
+  Not worth a separate distribution build.
+- PGO, `scripts/pgo-build.sh --repos DIR`: builds an instrumented binary,
+  runs every scenario of `scenarios.sh` once on gitea and git (about two
+  minutes), merges the profiles with the `llvm-profdata` of rustc's LLVM
+  (`rustup component add llvm-tools`) and rebuilds with `-Cprofile-use`
+  (`--target-cpu CPU` adds a target CPU to both builds; `--help` lists the
+  options). Measured on the desk PC (2026-12-07, interleaved runs, medians,
+  identical output): 5-9 % faster for `status`, `log`, `rev-list --objects`,
+  `cat-file --batch-check` and `grep`, 2-5 % for blame, diff, checkout,
+  pack-objects and gitea's repack; `index-pack` about 2 % faster, `repack -a -d`
+  of git.git about 7 % slower. Peak RSS slightly lower (smaller binary).

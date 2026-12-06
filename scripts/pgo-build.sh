@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Profile-guided release build of rgit (issue #594).
+#
+#   scripts/pgo-build.sh --repos DIR [options]
+#
+# 1. Builds an instrumented release binary (-Cprofile-generate) in its own
+#    target directory.
+# 2. Trains it: every scenario of bench/scenarios.sh runs once with that
+#    binary on the bare repositories DIR/<repo>.git (default: gitea and git;
+#    linux.git works but makes training slow). Setup and preparation steps run
+#    with the reference git, like bench/run.sh does.
+# 3. Merges the raw profiles with llvm-profdata and rebuilds with
+#    -Cprofile-use. The result is copied to --out.
+#
+# Options:
+#   --repos DIR        directory with the bare training repositories (required)
+#   --repo-list LIST   comma-separated repositories (default: gitea,git)
+#   --git PATH         reference git for setup and preparation (default: git in PATH)
+#   --target-cpu CPU   also pass -Ctarget-cpu=CPU to both builds (e.g. x86-64-v3)
+#   --work DIR         scratch space for clones and profiles (default:
+#                      DIR/../pgo-work); must be on the file system of DIR,
+#                      the repack/gc scenarios hard-link the repositories
+#   --out FILE         where to copy the optimised binary (default: target/pgo/rgit)
+#   --jobs N           cargo build jobs (default: 8)
+#
+# llvm-profdata must come from the LLVM release rustc uses (`rustc -vV`): the
+# script takes $LLVM_PROFDATA, else the one of the rustup component
+# `llvm-tools` (rustup component add llvm-tools), else llvm-profdata in PATH,
+# and refuses a different LLVM major version. Extra flags in $RUSTFLAGS are
+# kept. The default release build is not affected; the PGO builds use the
+# target directories target/pgo-gen and target/pgo-use.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+bench_dir=$root/bench
+
+die() {
+    echo "pgo-build.sh: $*" >&2
+    exit 1
+}
+log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
+
+repos='' repo_list=gitea,git git='' target_cpu='' work='' out=$root/target/pgo/rgit jobs=8
+while (($#)); do
+    case $1 in
+    --repos) repos=$2 ;;
+    --repo-list) repo_list=$2 ;;
+    --git) git=$2 ;;
+    --target-cpu) target_cpu=$2 ;;
+    --work) work=$2 ;;
+    --out) out=$2 ;;
+    --jobs) jobs=$2 ;;
+    -h | --help)
+        sed -n '3,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'
+        exit 0
+        ;;
+    *) die "unknown option '$1' (see --help)" ;;
+    esac
+    shift 2 || die "option '$1' needs a value"
+done
+[[ -n $repos ]] || die "--repos is required"
+repos=$(cd "$repos" && pwd)
+[[ -n $git ]] || git=$(command -v git) || die "no git in PATH (use --git)"
+[[ -n $work ]] || work=$(dirname "$repos")/pgo-work
+mkdir -p "$work" "$(dirname "$out")"
+work=$(cd "$work" && pwd)
+
+# ------------------------------------------------------------ llvm-profdata
+
+llvm_major() { "$1" --version 2>/dev/null | sed -n 's/.*LLVM version \([0-9]*\).*/\1/p' | head -n 1; }
+rustc_major=$(rustc -vV | sed -n 's/^LLVM version: \([0-9]*\).*/\1/p')
+host=$(rustc -vV | sed -n 's/^host: //p')
+profdata=''
+for cand in "${LLVM_PROFDATA:-}" "$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-profdata" \
+    "$(command -v llvm-profdata || true)"; do
+    [[ -n $cand && -x $cand ]] || continue
+    if [[ $(llvm_major "$cand") == "$rustc_major" ]]; then
+        profdata=$cand
+        break
+    fi
+    log "skip $cand: LLVM $(llvm_major "$cand"), rustc uses LLVM $rustc_major"
+done
+[[ -n $profdata ]] || die "no llvm-profdata for LLVM $rustc_major (rustup component add llvm-tools)"
+log "llvm-profdata: $profdata (LLVM $rustc_major)"
+
+base_flags=${RUSTFLAGS:-}
+[[ -n $target_cpu ]] && base_flags+=" -Ctarget-cpu=$target_cpu"
+prof=$work/profiles
+rm -rf "$prof"
+mkdir -p "$prof"
+
+# ------------------------------------------------------------ 1. instrumented
+
+log "instrumented build (target/pgo-gen)"
+(cd "$root" && RUSTFLAGS="$base_flags -Cprofile-generate=$prof" \
+    cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-gen)
+# rgit dispatches on argv[0]: the training binary must be called `rgit`.
+mkdir -p "$work/bin"
+ln -sf "$root/target/pgo-gen/release/rgit" "$work/bin/rgit"
+rgit=$work/bin/rgit
+
+# ------------------------------------------------------------ 2. training
+
+# Same isolated environment as bench/run.sh. cargo/rustup keep their homes.
+export RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup} CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
+export BENCH_GIT=$git
+export HOME=$work/home XDG_CONFIG_HOME=$work/home/.config GIT_CONFIG_NOSYSTEM=1
+export LC_ALL=C TZ=UTC PAGER=cat GIT_PAGER=cat GIT_TERMINAL_PROMPT=0
+export GIT_AUTHOR_NAME=bench GIT_AUTHOR_EMAIL=bench@example.com
+export GIT_COMMITTER_NAME=bench GIT_COMMITTER_EMAIL=bench@example.com
+export GIT_AUTHOR_DATE='2026-01-01T00:00:00Z' GIT_COMMITTER_DATE='2026-01-01T00:00:00Z'
+export PATH=$(dirname "$git"):$PATH
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_EXEC_PATH
+mkdir -p "$HOME/.config"
+printf '[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[core]\n\tpager = cat\n[advice]\n\tdetachedHead = false\n[init]\n\tdefaultBranch = main\n' \
+    >"$HOME/.gitconfig"
+
+prep() { [[ -z $1 ]] || bash "$bench_dir/lib/prep.sh" $1 >/dev/null; }
+
+# sc NAME [--prep A] [--cleanup A] [--input F] -- ARGS...: one training run.
+sc() {
+    local name=$1 p='' c='' in=/dev/null
+    shift
+    while [[ $1 != -- ]]; do
+        case $1 in
+        --prep) p=$2 ;;
+        --cleanup) c=$2 ;;
+        --input) in=$2 ;;
+        esac
+        shift 2
+    done
+    shift
+    if ! prep "$p"; then
+        log "  $name/$REPO: preparation failed, skipped"
+        return 0
+    fi
+    local t0=$SECONDS ec=0
+    "$rgit" "$@" <"$in" >/dev/null 2>"$work/last.err" || ec=$?
+    prep "$c" || true
+    log "  $name/$REPO: exit $ec, $((SECONDS - t0)) s"
+}
+
+IFS=, read -r -a repo_names <<<"$repo_list"
+for REPO in "${repo_names[@]}"; do
+    BARE=$repos/$REPO.git
+    [[ -d $BARE ]] || die "$BARE does not exist"
+    WT=$work/wt/$REPO DIRTY=$work/dirty/$REPO MUT=$work/mut/$REPO TMP=$work/tmp/$REPO
+    OBJS=$work/input/$REPO.objects DIRTY_FILES=1000
+    mkdir -p "$TMP" "$work/input"
+    log "training on $REPO"
+    for d in "$WT" "$DIRTY" "$MUT"; do
+        [[ -d $d ]] || "$git" clone -q "$BARE" "$d"
+    done
+    BASE=$("$git" -C "$WT" rev-parse HEAD)
+    prep "reset $WT $BASE"
+    prep "reset $MUT $BASE"
+    prep "dirty $DIRTY $BASE $DIRTY_FILES"
+    [[ -s $OBJS ]] || "$git" -C "$BARE" rev-list --objects --all >"$OBJS"
+    PACK=$(ls -S "$BARE"/objects/pack/*.pack | head -n 1)
+    # The copies for repack/gc are hard links: keep the source read-only.
+    find "$BARE" -type f -perm /222 -exec chmod a-w {} +
+    # shellcheck source=bench/scenarios.sh
+    source "$bench_dir/scenarios.sh"
+done
+
+# ------------------------------------------------------------ 3. optimised
+
+log "merging $(ls "$prof"/*.profraw | wc -l) raw profiles"
+"$profdata" merge -o "$prof/rgit.profdata" "$prof"/*.profraw
+log "optimised build (target/pgo-use)"
+(cd "$root" && RUSTFLAGS="$base_flags -Cprofile-use=$prof/rgit.profdata" \
+    cargo build --release -j "$jobs" -p rgit-cli --target-dir target/pgo-use)
+cp "$root/target/pgo-use/release/rgit" "$out"
+log "wrote $out (profile: $prof/rgit.profdata)"
