@@ -54,6 +54,9 @@ pub struct LogOptions {
     cancel: Option<Cancel>,
     /// Path limiting and text filters ([`crate::history`]).
     pub(crate) history: crate::history::LogFilters,
+    /// `--parents` with paths: the parents of each commit are the
+    /// commits of the walk they lead to (bisect).
+    pub(crate) rewrite_parents: bool,
 }
 
 impl LogOptions {
@@ -444,6 +447,7 @@ impl Repository {
             first_parent: options.first_parent,
             max_count: options.max_count,
             skip: options.skip,
+            rewrite_parents: options.rewrite_parents,
             ..WalkOptions::default()
         };
         let filter = crate::history::Filter::new(self, options.history, &mut walk_options)?;

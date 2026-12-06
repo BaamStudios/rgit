@@ -1472,6 +1472,10 @@ pub mod pull {
 
 /// Messages of `bisect` ([`crate::bisect`]).
 pub mod bisect {
+    /// `bisect replay`: a command of the log it does not know.
+    pub fn what_are_you_talking_about(word: &str) -> String {
+        format!("'{word}'?? what are you talking about?")
+    }
     /// `bisect`: need both.
     pub fn need_both(new: &str, old: &str) -> String {
         format!(

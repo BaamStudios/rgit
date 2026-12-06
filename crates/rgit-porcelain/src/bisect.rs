@@ -750,6 +750,127 @@ pub struct Start<'a> {
     pub names: &'a [String],
 }
 
+/// The arguments of `git bisect start` (as the command line and a
+/// replayed log give them), parsed ([`parse_start_args`]).
+#[derive(Debug, Clone, Default)]
+pub struct StartArgs {
+    /// The terms (`--term-new`/`--term-bad`, `--term-old`/`--term-good`).
+    pub terms: Terms,
+    /// Whether terms were given.
+    pub terms_given: bool,
+    /// `--no-checkout`.
+    pub no_checkout: bool,
+    /// `--first-parent`.
+    pub first_parent: bool,
+    /// `--reset-when-found[=original|found]`.
+    pub reset_when_found: Option<String>,
+    /// The marks: the first new, the others old.
+    pub revs: Vec<ObjectId>,
+    /// The pathspec, from the `--` or the first argument that is not a
+    /// revision on (empty for a lone such argument, as git ignores it).
+    pub names: Vec<String>,
+}
+
+/// Why [`parse_start_args`] refused the arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StartArgError {
+    /// An empty term.
+    Term(String),
+    /// An option `git bisect start` does not know.
+    Unrecognized(String),
+    /// An argument before `--` that names no commit.
+    NotARevision(String),
+    /// `--reset-when-found` with a value other than `original` and
+    /// `found`.
+    ResetWhenFound(String),
+    /// `--reset-when-found` with `--no-checkout`.
+    ResetWhenFoundNoCheckout,
+}
+
+/// Parses the arguments of `git bisect start`; `commit` names the commit
+/// an argument names, if any.
+///
+/// ```
+/// use rgit_porcelain::bisect::parse_start_args;
+/// let args = ["--no-checkout".to_owned(), "--".to_owned(), "src".to_owned()];
+/// let parsed = parse_start_args(&args, |_| None).unwrap();
+/// assert!(parsed.no_checkout);
+/// assert_eq!(parsed.names, ["--", "src"]);
+/// ```
+///
+/// # Errors
+/// [`StartArgError`].
+pub fn parse_start_args(
+    args: &[String],
+    mut commit: impl FnMut(&str) -> Option<ObjectId>,
+) -> Result<StartArgs, StartArgError> {
+    let mut out = StartArgs::default();
+    let has_dashdash = args.iter().any(|a| a == "--");
+    let mut names_at: Option<usize> = None;
+    let term = |t: &str| {
+        if t.is_empty() {
+            Err(StartArgError::Term(t.to_owned()))
+        } else {
+            Ok(t.to_owned())
+        }
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let value = |prefix: &str| a.strip_prefix(prefix).and_then(|r| r.strip_prefix('='));
+        if a == "--" {
+            names_at = Some(i);
+            break;
+        } else if a == "--no-checkout" {
+            out.no_checkout = true;
+        } else if a == "--first-parent" {
+            out.first_parent = true;
+        } else if a == "--term-good" || a == "--term-old" {
+            i += 1;
+            out.terms.old = term(args.get(i).map_or("", String::as_str))?;
+            out.terms_given = true;
+        } else if a == "--term-bad" || a == "--term-new" {
+            i += 1;
+            out.terms.new = term(args.get(i).map_or("", String::as_str))?;
+            out.terms_given = true;
+        } else if let Some(v) = value("--term-good").or_else(|| value("--term-old")) {
+            out.terms.old = term(v)?;
+            out.terms_given = true;
+        } else if let Some(v) = value("--term-bad").or_else(|| value("--term-new")) {
+            out.terms.new = term(v)?;
+            out.terms_given = true;
+        } else if a == "--reset-when-found" {
+            out.reset_when_found = Some("original".into());
+        } else if let Some(v) = value("--reset-when-found") {
+            out.reset_when_found = Some(v.to_string());
+        } else if a.starts_with("--") {
+            return Err(StartArgError::Unrecognized(a.to_owned()));
+        } else if let Some(id) = commit(a) {
+            out.revs.push(id);
+        } else if has_dashdash {
+            return Err(StartArgError::NotARevision(a.to_owned()));
+        } else {
+            names_at = Some(i);
+            break;
+        }
+        i += 1;
+    }
+    if let Some(w) = &out.reset_when_found {
+        if w != "original" && w != "found" {
+            return Err(StartArgError::ResetWhenFound(w.clone()));
+        }
+        if out.no_checkout {
+            return Err(StartArgError::ResetWhenFoundNoCheckout);
+        }
+    }
+    // A lone argument after the revisions is not kept as a pathspec.
+    if let Some(n) = names_at.filter(|n| args.len() - n > 1) {
+        out.names = args[n..].to_vec();
+    }
+    Ok(out)
+}
+
 /// The subject of the raw commit `data` as the bisect log shows it: the
 /// first paragraph of the message, lines trimmed and joined by spaces.
 pub fn log_subject(data: &[u8]) -> String {

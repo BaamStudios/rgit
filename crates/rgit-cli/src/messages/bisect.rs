@@ -105,10 +105,6 @@ pub fn cannot_read_replay(file: &str) -> String {
     format!("cannot read file '{file}' for replaying")
 }
 
-pub fn what_are_you_talking_about(word: &str) -> String {
-    format!("'{word}'?? what are you talking about?")
-}
-
 /// The status banner (`git status`).
 pub fn status_banner(start: &str) -> String {
     format!("You are currently bisecting, started from branch '{start}'.")
@@ -125,5 +121,5 @@ pub use rgit_porcelain::messages::bisect::{
     BAD_HEAD, CANNOT_BISECT_MORE, MERGE_BASE_MUST_BE_TESTED, NO_TERMS, NO_TESTABLE, NOT_BISECTING,
     ONLY_BAD, RESET_WHEN_FOUND_NO_CHECKOUT, bisecting, both_good_and_bad, current_terms, first_bad,
     invalid_reset_when_found, merge_base_is_bad, need_both, not_a_valid_term, not_ancestors,
-    only_skipped,
+    only_skipped, what_are_you_talking_about,
 };

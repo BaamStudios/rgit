@@ -412,14 +412,6 @@ impl<'c> Bisect<'c> {
         self.state().names()
     }
 
-    /// A term given to `start` cannot be empty.
-    fn term_format(term: &str) -> Result<String, Die> {
-        if term.is_empty() {
-            return Err(Die::Error(msg::not_a_valid_term(term), 1));
-        }
-        Ok(term.to_string())
-    }
-
     /// `git bisect start`.
     fn start(&mut self, args: &[String]) -> CmdResult {
         let outcome = self.start_inner(args)?;
@@ -435,68 +427,24 @@ impl<'c> Bisect<'c> {
 
     /// `start` without printing: the outcome of the first step.
     fn start_inner(&mut self, args: &[String]) -> Result<Outcome, Die> {
-        let mut terms = Terms::default();
-        let mut no_checkout = false;
-        let mut first_parent = false;
-        let mut reset_when_found: Option<String> = None;
-        let mut terms_given = false;
-        let has_dashdash = args.iter().any(|a| a == "--");
-        let mut revs: Vec<ObjectId> = Vec::new();
-        let mut names_at: Option<usize> = None;
-        let mut i = 0;
-        while i < args.len() {
-            let a = args[i].as_str();
-            let value = |prefix: &str| a.strip_prefix(prefix).and_then(|r| r.strip_prefix('='));
-            if a == "--" {
-                names_at = Some(i);
-                break;
-            } else if a == "--no-checkout" {
-                no_checkout = true;
-            } else if a == "--first-parent" {
-                first_parent = true;
-            } else if a == "--term-good" || a == "--term-old" {
-                i += 1;
-                terms.old = Self::term_format(args.get(i).map_or("", String::as_str))?;
-                terms_given = true;
-            } else if a == "--term-bad" || a == "--term-new" {
-                i += 1;
-                terms.new = Self::term_format(args.get(i).map_or("", String::as_str))?;
-                terms_given = true;
-            } else if let Some(v) = value("--term-good").or_else(|| value("--term-old")) {
-                terms.old = Self::term_format(v)?;
-                terms_given = true;
-            } else if let Some(v) = value("--term-bad").or_else(|| value("--term-new")) {
-                terms.new = Self::term_format(v)?;
-                terms_given = true;
-            } else if a == "--reset-when-found" {
-                reset_when_found = Some("original".into());
-            } else if let Some(v) = value("--reset-when-found") {
-                reset_when_found = Some(v.to_string());
-            } else if a.starts_with("--") {
-                return Err(Die::Error(msg::unrecognized_option(a), 1));
-            } else if let Some(id) = self.commit(a) {
-                revs.push(id);
-            } else if has_dashdash {
-                return Err(Die::Fatal(msg::not_a_valid_revision(a)));
-            } else {
-                names_at = Some(i);
-                break;
-            }
-            i += 1;
-        }
-        if let Some(w) = &reset_when_found {
-            if w != "original" && w != "found" {
-                return Err(Die::Error(msg::invalid_reset_when_found(w), 1));
-            }
-            if no_checkout {
-                return Err(Die::Error(msg::RESET_WHEN_FOUND_NO_CHECKOUT.into(), 1));
-            }
-        }
-        // A lone argument after the revisions is not kept as a pathspec.
-        let names: &[String] = match names_at {
-            Some(n) if args.len() - n > 1 => &args[n..],
-            _ => &[],
-        };
+        use core::StartArgError as E;
+        let parsed = core::parse_start_args(args, |a| self.commit(a)).map_err(|e| match e {
+            E::Term(t) => Die::Error(msg::not_a_valid_term(&t), 1),
+            E::Unrecognized(a) => Die::Error(msg::unrecognized_option(&a), 1),
+            E::NotARevision(a) => Die::Fatal(msg::not_a_valid_revision(&a)),
+            E::ResetWhenFound(w) => Die::Error(msg::invalid_reset_when_found(&w), 1),
+            _ => Die::Error(msg::RESET_WHEN_FOUND_NO_CHECKOUT.into(), 1),
+        })?;
+        let core::StartArgs {
+            terms,
+            terms_given,
+            mut no_checkout,
+            first_parent,
+            reset_when_found,
+            revs,
+            names,
+        } = parsed;
+        let names: &[String] = &names;
         if self.setup.is_bare() || self.setup.work_tree.is_none() {
             no_checkout = true;
         }

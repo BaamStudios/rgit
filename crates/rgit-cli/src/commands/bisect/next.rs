@@ -155,6 +155,10 @@ impl Bisect<'_> {
         if let Some(w) = self.read("BISECT_RESET_WHEN_FOUND") {
             self.flush();
             if w.trim_end() == "found" {
+                // git leaves HEAD at the first new commit.
+                if !self.no_checkout() {
+                    let _ = self.checkout("refs/bisect/bad", true)?;
+                }
                 self.clean_state();
             } else {
                 self.reset_to_start()?;

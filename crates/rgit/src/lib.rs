@@ -235,7 +235,7 @@ pub use apply::{
     AppliedFile, ApplyFavor, ApplyOptions, ApplyOutcome, ApplyTarget, FileResult, RejectedHunk,
     WhitespaceAction,
 };
-pub use bisect::{BisectMark, BisectOptions, BisectStep};
+pub use bisect::{BisectMark, BisectOptions, BisectStep, BisectVerdict, ResetWhenFound};
 pub use branch::{
     Branch, BranchCreated, BranchFilter, BranchKind, BranchOptions, Branches, DeleteBranchOptions,
     DeleteTagOptions, Expected, ReferenceTransaction, RenameBranchOptions, SwitchOptions,

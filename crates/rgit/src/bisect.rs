@@ -30,6 +30,67 @@ pub struct BisectOptions {
     terms: Option<(String, String)>,
     checkout: bool,
     first_parent: bool,
+    paths: Vec<String>,
+    reset_when_found: Option<ResetWhenFound>,
+}
+
+/// Where [`BisectOptions::reset_when_found`] leaves `HEAD` once the
+/// first new commit is found (`--reset-when-found[=<where>]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResetWhenFound {
+    /// Back where the bisection started, as [`Repository::bisect_reset`]
+    /// (`original`).
+    Original,
+    /// At the first new commit; only the state is removed (`found`).
+    Found,
+}
+
+impl ResetWhenFound {
+    fn name(self) -> &'static str {
+        match self {
+            ResetWhenFound::Original => "original",
+            ResetWhenFound::Found => "found",
+        }
+    }
+}
+
+/// What a test of [`Repository::bisect_run`] says about a commit, the
+/// exit codes of the command of `git bisect run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BisectVerdict {
+    /// The commit does not have the property (exit code 0).
+    Old,
+    /// The commit has it (exit codes 1 to 127 but 125).
+    New,
+    /// The commit cannot be tested (exit code 125).
+    Skip,
+    /// Stop the run (any other exit code); the bisection stays where it
+    /// is.
+    Stop,
+}
+
+impl BisectVerdict {
+    /// The verdict of a test command that exited with `code` (`None`:
+    /// killed by a signal), as `git bisect run` reads it.
+    ///
+    /// ```
+    /// use rgit::BisectVerdict;
+    /// assert_eq!(BisectVerdict::from_exit_code(Some(0)), BisectVerdict::Old);
+    /// assert_eq!(BisectVerdict::from_exit_code(Some(125)), BisectVerdict::Skip);
+    /// assert_eq!(BisectVerdict::from_exit_code(Some(3)), BisectVerdict::New);
+    /// assert_eq!(BisectVerdict::from_exit_code(Some(200)), BisectVerdict::Stop);
+    /// ```
+    #[must_use]
+    pub fn from_exit_code(code: Option<i32>) -> BisectVerdict {
+        match code {
+            Some(0) => BisectVerdict::Old,
+            Some(125) => BisectVerdict::Skip,
+            Some(1..=127) => BisectVerdict::New,
+            _ => BisectVerdict::Stop,
+        }
+    }
 }
 
 impl BisectOptions {
@@ -74,6 +135,47 @@ impl BisectOptions {
     #[must_use]
     pub fn first_parent(mut self, first_parent: bool) -> BisectOptions {
         self.first_parent = first_parent;
+        self
+    }
+
+    /// `git bisect start ... -- <paths>`: only commits that change these
+    /// paths (pathspecs, as [`LogOptions::path`] takes them) are offered
+    /// for testing. Recorded in `BISECT_NAMES`, so `git bisect` goes on
+    /// with them.
+    ///
+    /// ```
+    /// let options = rgit::BisectOptions::new()
+    ///     .bad("HEAD")
+    ///     .good("v1.0")
+    ///     .paths(["src/parser", "Cargo.toml"]);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn paths<I, S>(mut self, paths: I) -> BisectOptions
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.paths.extend(paths.into_iter().map(Into::into));
+        self
+    }
+
+    /// `--reset-when-found[=<where>]`: end the bisection by itself once
+    /// the first new commit is found; `HEAD` goes back to the start
+    /// ([`ResetWhenFound::Original`]) or stays at the found commit
+    /// ([`ResetWhenFound::Found`]). Only with
+    /// [`BisectOptions::checkout`]; without it
+    /// [`Repository::bisect_start`] fails with [`Error::InvalidArgument`].
+    ///
+    /// ```
+    /// let options = rgit::BisectOptions::new()
+    ///     .checkout(true)
+    ///     .reset_when_found(rgit::ResetWhenFound::Original);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn reset_when_found(mut self, place: ResetWhenFound) -> BisectOptions {
+        self.reset_when_found = Some(place);
         self
     }
 }
@@ -156,15 +258,13 @@ impl History for Hist<'_> {
         first_parent: bool,
         paths: &[String],
     ) -> Result<Vec<(ObjectId, Vec<ObjectId>)>> {
-        if !paths.is_empty() {
-            return Err(Error::Unsupported {
-                feature: "bisecting with paths",
-                detail: paths.join(" "),
-            });
-        }
         let mut log = LogOptions::new()
             .rev(bad.to_hex())
             .first_parent(first_parent);
+        for p in paths {
+            log = log.path(p);
+        }
+        log.rewrite_parents = !paths.is_empty();
         for g in goods {
             log = log.rev(format!("^{}", g.to_hex()));
         }
@@ -228,16 +328,19 @@ impl Repository {
     /// one, a new merge base) or nothing is left to test; errors of
     /// [`Repository::switch`] when checking out.
     pub fn bisect_start(&self, options: &BisectOptions) -> Result<BisectStep> {
-        let state = self.bisect_state();
-        let hash = self.object_format();
         let checkout = options.checkout && !self.is_bare();
-        if let Some(old) = state.read("BISECT_START").filter(|s| !s.is_empty()) {
-            if !state.no_checkout() && checkout {
-                self.bisect_switch(old.trim_end_matches('\n'))?;
-            }
-            state.clean_state(hash);
+        if options.reset_when_found.is_some() && !checkout {
+            return Err(Error::InvalidArgument {
+                argument: "reset-when-found".into(),
+                message: msg::RESET_WHEN_FOUND_NO_CHECKOUT.into(),
+            });
         }
-        let mut revs = Vec::new();
+        let mut parsed = core::StartArgs {
+            no_checkout: !checkout,
+            first_parent: options.first_parent,
+            reset_when_found: options.reset_when_found.map(|w| w.name().to_owned()),
+            ..core::StartArgs::default()
+        };
         let mut args: Vec<String> = Vec::new();
         if !checkout {
             args.push("--no-checkout".into());
@@ -245,22 +348,23 @@ impl Repository {
         if options.first_parent {
             args.push("--first-parent".into());
         }
-        let terms = match &options.terms {
-            Some((new, old)) => {
-                args.push(format!("--term-new={new}"));
-                args.push(format!("--term-old={old}"));
-                Terms {
-                    new: new.clone(),
-                    old: old.clone(),
-                }
-            }
-            None => Terms::default(),
-        };
+        if let Some((new, old)) = &options.terms {
+            args.push(format!("--term-new={new}"));
+            args.push(format!("--term-old={old}"));
+            parsed.terms = Terms {
+                new: new.clone(),
+                old: old.clone(),
+            };
+            parsed.terms_given = true;
+        }
+        if let Some(w) = options.reset_when_found {
+            args.push(format!("--reset-when-found={}", w.name()));
+        }
         if let Some(bad) = &options.bad {
-            revs.push(self.bisect_commit(bad)?);
+            parsed.revs.push(self.bisect_commit(bad)?);
             args.push(crate::refs::backend_name(bad).into_owned());
             for g in &options.good {
-                revs.push(self.bisect_commit(g)?);
+                parsed.revs.push(self.bisect_commit(g)?);
                 args.push(crate::refs::backend_name(g).into_owned());
             }
         } else if let Some(g) = options.good.first() {
@@ -268,6 +372,26 @@ impl Repository {
                 argument: String::from_utf8_lossy(g).into_owned(),
                 message: "a good commit needs a bad one".into(),
             });
+        }
+        if !options.paths.is_empty() {
+            args.push("--".into());
+            args.extend(options.paths.iter().cloned());
+            parsed.names = args[args.len() - options.paths.len() - 1..].to_vec();
+        }
+        self.bisect_begin(&args, &parsed)
+    }
+
+    /// Starts a bisection from the parsed arguments `parsed` of `git
+    /// bisect start <args>`.
+    fn bisect_begin(&self, args: &[String], parsed: &core::StartArgs) -> Result<BisectStep> {
+        let state = self.bisect_state();
+        let hash = self.object_format();
+        let checkout = !parsed.no_checkout && !self.is_bare();
+        if let Some(old) = state.read("BISECT_START").filter(|s| !s.is_empty()) {
+            if !state.no_checkout() && checkout {
+                self.bisect_switch(old.trim_end_matches('\n'))?;
+            }
+            state.clean_state(hash);
         }
         let head_id = self.repo.refs.resolve("HEAD");
         let start_head = match self.repo.refs.head_target() {
@@ -278,27 +402,33 @@ impl Repository {
             },
         };
         let start = core::Start {
-            terms: terms.clone(),
-            terms_given: options.terms.is_some(),
+            terms: parsed.terms.clone(),
+            terms_given: parsed.terms_given,
             no_checkout: !checkout,
-            first_parent: options.first_parent,
-            reset_when_found: None,
-            names: &[],
+            first_parent: parsed.first_parent,
+            reset_when_found: parsed.reset_when_found.as_deref(),
+            names: &parsed.names,
         };
         let quoted: String = args
             .iter()
             .map(|a| format!(" {}", core::sq_quote(a)))
             .collect();
         let mut hist = Hist(self);
-        let begun = state.begin(&start, &start_head, head_id, &revs, &quoted, &mut |id| {
-            hist.subject(id)
-        });
+        let begun = state.begin(
+            &start,
+            &start_head,
+            head_id,
+            &parsed.revs,
+            &quoted,
+            &mut |id| hist.subject(id),
+        );
         if let Err(e) = begun {
             state.clean_state(hash);
             return Err(e.into());
         }
-        let next = state.auto_next(&terms, &mut Hist(self))?;
-        self.bisect_go(&state, &terms, next.step)
+        let terms = &parsed.terms;
+        let next = state.auto_next(terms, &mut Hist(self))?;
+        self.bisect_go(&state, terms, next.step)
     }
 
     /// Marks commits, as `git bisect bad|good|skip [<rev>...]` does, and
@@ -407,6 +537,174 @@ impl Repository {
         Some((t.new, t.old))
     }
 
+    /// Tests commits with `test` until the first new commit is found, as
+    /// `git bisect run` does with a command: `test` gets the commit under
+    /// test (`BISECT_HEAD`, or the checked-out `HEAD` with
+    /// [`BisectOptions::checkout`]) and the top of the work tree (the git
+    /// directory of a bare repository), and says what it is
+    /// ([`BisectVerdict`]; [`BisectVerdict::from_exit_code`] reads the exit
+    /// code of a test program). The commit is marked and the next one
+    /// chosen, until the result: [`BisectStep::Found`] (the state is
+    /// reset if the bisection was started with
+    /// [`BisectOptions::reset_when_found`]), [`BisectStep::OnlySkipped`],
+    /// or the step at which `test` said [`BisectVerdict::Stop`]. The
+    /// library runs no program itself.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// use rgit::{BisectOptions, BisectStep, BisectVerdict};
+    /// let repo = rgit::Repository::open(".")?;
+    /// repo.bisect_start(&BisectOptions::new().bad("HEAD").good("v1.0").checkout(true))?;
+    /// let step = repo.bisect_run(|_commit, work_dir| {
+    ///     let status = std::process::Command::new("make")
+    ///         .arg("test")
+    ///         .current_dir(work_dir)
+    ///         .status();
+    ///     BisectVerdict::from_exit_code(status.ok().and_then(|s| s.code()))
+    /// })?;
+    /// if let BisectStep::Found { commit } = step {
+    ///     println!("{commit} is the first bad commit");
+    /// }
+    /// repo.bisect_reset()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// [`Error::Refused`] without a bisection in progress or before both
+    /// kinds of marks are given (nothing to test yet), and the errors of
+    /// [`Repository::bisect_mark`].
+    pub fn bisect_run(
+        &self,
+        mut test: impl FnMut(ObjectId, &std::path::Path) -> BisectVerdict,
+    ) -> Result<BisectStep> {
+        let state = self.bisect_state();
+        if !state.is_bisecting() {
+            return Err(refused(msg_need_start()));
+        }
+        let dir = self
+            .work_dir()
+            .unwrap_or_else(|| self.git_dir())
+            .to_path_buf();
+        let none: &[&str] = &[];
+        loop {
+            let state = self.bisect_state();
+            let head = if state.no_checkout() {
+                "BISECT_HEAD"
+            } else {
+                "HEAD"
+            };
+            let terms = state.terms();
+            let (bad, goods, _) = state.marks(&terms);
+            if bad.is_none() || goods.is_empty() {
+                return Err(refused(msg::need_both(&terms.new, &terms.old)));
+            }
+            let commit = self.bisect_commit(head.as_bytes())?;
+            let mark = match test(commit, &dir) {
+                BisectVerdict::Old => BisectMark::Old,
+                BisectVerdict::New => BisectMark::New,
+                BisectVerdict::Skip => BisectMark::Skip,
+                _ => return self.bisect_next(),
+            };
+            match self.bisect_mark(mark, none)? {
+                BisectStep::Test { .. } | BisectStep::MergeBase { .. } => {}
+                step => return Ok(step),
+            }
+        }
+    }
+
+    /// Replays a bisection log (the text of `.git/BISECT_LOG` or of `git
+    /// bisect log`), as `git bisect replay <file>` does: the bisection in
+    /// progress is reset, then the `git bisect start` line and the marks
+    /// of the log are carried out (the marks are recorded without
+    /// choosing commits in between), and the next step is returned.
+    /// Comment lines and other text are skipped.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let log = std::fs::read("bisect.log").unwrap();
+    /// println!("{:?}", repo.bisect_replay(&log)?);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// [`Error::InvalidArgument`] for a command of the log the bisection
+    /// does not know ("?? what are you talking about?") or bad `start`
+    /// arguments, [`Error::RevisionNotFound`] for a mark that names no
+    /// commit, and the errors of [`Repository::bisect_start`].
+    pub fn bisect_replay(&self, log: &[u8]) -> Result<BisectStep> {
+        self.bisect_reset()?;
+        let text = String::from_utf8_lossy(log);
+        let mut terms = Terms::default();
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            let rest = line
+                .strip_prefix("git bisect ")
+                .or_else(|| line.strip_prefix("git-bisect "));
+            let Some(rest) = rest else {
+                continue;
+            };
+            let (cmd, wargs) = rest.split_once(' ').unwrap_or((rest, ""));
+            if cmd == "start" {
+                // Only fully quoted arguments (as the log writes them).
+                let words = core::sq_dequote(wargs).unwrap_or_default();
+                let parsed =
+                    core::parse_start_args(&words, |a| self.bisect_commit(a.as_bytes()).ok())
+                        .map_err(|e| Error::InvalidArgument {
+                            argument: "start".into(),
+                            message: format!("{e:?}"),
+                        })?;
+                self.bisect_begin(&words, &parsed)?;
+                terms = self.bisect_state().terms();
+                continue;
+            }
+            let state = self.bisect_state();
+            if matches!(cmd, "new" | "old") && state.read_terms().is_none() {
+                // As in a live session, the first mark decides the terms.
+                terms = Terms::new_old();
+            }
+            if cmd == terms.new || cmd == terms.old || cmd == "skip" {
+                self.bisect_replay_mark(&terms, cmd, &core::split_words(wargs))?;
+                continue;
+            }
+            if cmd == "terms" {
+                continue;
+            }
+            return Err(Error::InvalidArgument {
+                argument: cmd.to_owned(),
+                message: msg::what_are_you_talking_about(cmd),
+            });
+        }
+        let state = self.bisect_state();
+        let next = state.auto_next(&terms, &mut Hist(self))?;
+        self.bisect_go(&state, &terms, next.step)
+    }
+
+    /// A mark of a replayed log: recorded without going on. The names
+    /// are used as written (in the ref names and the log), as git does.
+    fn bisect_replay_mark(&self, terms: &Terms, word: &str, args: &[String]) -> Result<()> {
+        let state = self.bisect_state();
+        if state.read_terms().is_none() {
+            state.write_terms(terms)?;
+        }
+        let mut log = String::new();
+        for a in args {
+            let id = self.bisect_commit(a.as_bytes())?;
+            let name = if word == terms.new {
+                format!("refs/bisect/{word}")
+            } else {
+                format!("refs/bisect/{word}-{a}")
+            };
+            state.update_ref(&name, &id)?;
+            let subject = Hist(self).subject(&id);
+            log.push_str(&format!("# {word}: [{}] {subject}\n", id.to_hex()));
+            log.push_str(&format!("git bisect {word} {a}\n"));
+        }
+        Ok(state.append_log(&log)?)
+    }
+
     /// Goes back to `target` (a branch name or a commit id).
     fn bisect_switch(&self, target: &str) -> Result<()> {
         let branch = format!("refs/heads/{target}");
@@ -454,6 +752,20 @@ impl Repository {
             Step::Found(id) => {
                 let subject = Hist(self).subject(&id);
                 state.log_found(terms, &id, &subject)?;
+                if let Some(w) = state.read("BISECT_RESET_WHEN_FOUND") {
+                    if w.trim_end() == "found" {
+                        // git leaves HEAD at the first new commit.
+                        if !state.no_checkout() {
+                            self.switch(
+                                SwitchOptions::detach(format!("refs/bisect/{}", terms.new))
+                                    .ignore_other_worktrees(true),
+                            )?;
+                        }
+                        state.clean_state(self.object_format());
+                    } else {
+                        self.bisect_reset()?;
+                    }
+                }
                 BisectStep::Found { commit: id }
             }
             Step::OnlySkipped(candidates) => BisectStep::OnlySkipped { candidates },
