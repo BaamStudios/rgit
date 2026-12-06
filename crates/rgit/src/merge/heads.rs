@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: MIT
 //! `git merge` without an editor and hooks: one head or several, the
 //! strategies `ort`, `recursive`, `subtree`, `resolve`, `octopus` and
-//! `ours`, the default message with tag messages and the `merge.log`
-//! shortlog (#731). The strategies, the message parts and the merge
-//! drivers are those of `rgit_porcelain::merge`, shared with the command
-//! line.
+//! `ours`, the default message with tag messages (signatures checked)
+//! and the `merge.log` shortlog (#731). The merge itself is the session
+//! of `rgit_porcelain::merge::session`, shared with the command line;
+//! this file is its quiet host.
 
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use rgit_commit::message::Cleanup;
 use rgit_hash::ObjectId;
 use rgit_merge::MergeResult;
 use rgit_porcelain::merge::message::{self as pmsg, Head};
-use rgit_porcelain::merge::strategy::{self, Strategy};
+use rgit_porcelain::merge::session;
 use rgit_porcelain::messages::merge as msg;
 
+use super::conflicts_of;
 use super::work::{Move, conflict};
 use super::{FastForward, LOCAL_CHANGES, MERGING_UNMERGED, MergeOptions, MergeOutcome};
-use super::{commit_cleanup, conflicts_of, merge_error};
 use crate::{Error, Repository, Result};
 
 impl Repository {
@@ -67,328 +69,74 @@ impl Repository {
             let commit = self.rev_parse([arg, b"^{commit}".as_slice()].concat())?;
             heads.push(pmsg::name_head(&self.repo, &name, object, commit));
         }
-        let index = self.require_merged_index(MERGING_UNMERGED)?;
+        drop(self.require_merged_index(MERGING_UNMERGED)?);
+        // Unknown strategy options are refused before anything changes.
+        self.engine_options(&options.strategy_options, [b"", b"", b""], false)?;
         let (head, branch) = self.head_state()?;
-        let mut action = String::from("merge");
-        let mut seen = Vec::new();
-        for h in &heads {
-            if !seen.contains(&h.commit) {
-                seen.push(h.commit);
-                action.push(' ');
-                action.push_str(&h.arg);
-            }
-        }
-
-        let Some(head) = head else {
-            return self.merge_into_unborn(&heads, options);
-        };
-        self.write_orig_head(head)?;
-
-        // Only the heads not contained in HEAD or in another head count.
-        let mut tips: Vec<ObjectId> = vec![head];
-        for h in &heads {
-            if !tips.contains(&h.commit) {
-                tips.push(h.commit);
-            }
-        }
-        let independent =
-            strategy::independent(&self.engine_commits(), &tips).map_err(merge_error)?;
-        let mut kept: Vec<Head> = Vec::new();
-        for h in heads {
-            if h.commit != head
-                && independent.contains(&h.commit)
-                && !kept.iter().any(|k| k.commit == h.commit)
-            {
-                kept.push(h);
-            }
-        }
-        if kept.is_empty() {
-            return Ok(MergeOutcome::UpToDate);
-        }
-        let several = kept.len() > 1;
-        let chosen = self.choose_strategy(options, several);
-        let head_tree = self.merge_commit_tree(&head)?;
-        let ctx = Finish {
-            head,
-            head_tree,
-            branch: branch.as_deref(),
-            action: &action,
-            options,
-        };
-
-        if several {
-            if options.fast_forward == FastForward::Only {
-                return Err(conflict(NOT_POSSIBLE_FF));
-            }
-            if matches!(chosen, Strategy::Ort | Strategy::Recursive) {
-                return Err(conflict(strategy_failed(chosen)));
-            }
-            self.require_index_at(&index, &head_tree, LOCAL_CHANGES)?;
-            drop(index);
-            if chosen == Strategy::Ours {
-                let mut parents = vec![head];
-                parents.extend(kept.iter().map(|h| h.commit));
-                return self.finish_merge(&ctx, chosen, parents, &kept, ours(head_tree), None);
-            }
-            return self.octopus(&ctx, chosen, kept);
-        }
-
-        let theirs = kept.pop().expect("one head");
-        let bases = self.merge_bases(&head, std::slice::from_ref(&theirs.commit))?;
-        let ff_possible = bases == [head];
-        // git-merge(1): an annotated tag that is not in its natural place
-        // gets a merge commit, also with --ff.
-        let no_ff_tag = options.fast_forward == FastForward::Allow && theirs.misplaced_tag;
-        if ff_possible
-            && options.fast_forward != FastForward::Never
-            && !no_ff_tag
-            && chosen != Strategy::Ours
-        {
-            return self.fast_forward_to(
-                head,
-                head_tree,
-                &[theirs.commit],
-                theirs.commit,
-                &action,
-                options,
-            );
-        }
-        if options.fast_forward == FastForward::Only {
-            return Err(conflict(NOT_POSSIBLE_FF));
-        }
-        if bases.is_empty() && !options.allow_unrelated_histories {
-            return Err(conflict(UNRELATED_HISTORIES));
-        }
-        self.require_index_at(&index, &head_tree, LOCAL_CHANGES)?;
-        drop(index);
-        let parents = vec![head, theirs.commit];
-        let theirs = vec![theirs];
-        match chosen {
-            Strategy::Ours => {
-                self.finish_merge(&ctx, chosen, parents, &theirs, ours(head_tree), None)
-            }
-            Strategy::Octopus => Err(conflict(strategy_failed(chosen))),
-            Strategy::Resolve => {
-                if let Some(x) = options.strategy_options.first() {
-                    return Err(Error::Unsupported {
-                        feature: "strategy option with the resolve strategy",
-                        detail: format!("-X{x}"),
-                    });
-                }
-                let paths = rgit_index::PathOptions::DEFAULT;
-                let their_tree = self.merge_commit_tree(&theirs[0].commit)?;
-                if bases.len() == 1 && !options.squash && !options.no_commit {
-                    let base_tree = self.merge_commit_tree(&bases[0])?;
-                    let mut changed = Vec::new();
-                    let tree = rgit_porcelain::merge::resolve::trivial(
-                        &self.odb,
-                        paths,
-                        &base_tree,
-                        &head_tree,
-                        &their_tree,
-                        &mut changed,
-                    )
-                    .map_err(Error::corrupt)?;
-                    if let Some(tree) = tree {
-                        return self.finish_merge(
-                            &ctx,
-                            chosen,
-                            parents,
-                            &theirs,
-                            ours(tree),
-                            Some(msg::IN_INDEX_MERGE),
-                        );
-                    }
-                }
-                let base_trees = bases
-                    .iter()
-                    .map(|b| self.merge_commit_tree(b))
-                    .collect::<Result<Vec<_>>>()?;
-                let style = self.engine_options(&[], [b"", b"", b""], false)?.style;
-                let (result, _, _) = rgit_porcelain::merge::resolve::resolve(
-                    &self.odb,
-                    paths,
-                    &base_trees,
-                    &head_tree,
-                    &their_tree,
-                    style,
-                )
-                .map_err(Error::corrupt)?;
-                self.finish_merge(&ctx, chosen, parents, &theirs, result, None)
-            }
-            Strategy::Ort | Strategy::Recursive | Strategy::Subtree => {
-                let mut opts = self.engine_options(
-                    &options.strategy_options,
-                    [b"", b"HEAD", theirs[0].arg.as_bytes()],
-                    options.allow_unrelated_histories,
-                )?;
-                // The engine names the merge base(s) itself.
-                opts.ancestor = rgit_merge::Options::default().ancestor;
-                if chosen == Strategy::Subtree && opts.subtree == rgit_merge::Subtree::None {
-                    opts.subtree = rgit_merge::Subtree::Guess;
-                }
-                let their_tree = self.merge_commit_tree(&theirs[0].commit)?;
-                opts.path_merge = Some(self.merge_drivers(opts.renormalize, &their_tree)?);
-                let result = rgit_merge::merge_commits_with_bases(
-                    &*self.odb,
-                    &self.engine_commits(),
-                    &head,
-                    &theirs[0].commit,
-                    &bases,
-                    &opts,
-                )
-                .map_err(merge_error)?;
-                self.finish_merge(&ctx, chosen, parents, &theirs, result, None)
-            }
-        }
-    }
-
-    /// The strategy: the one given, else the first built-in one of
-    /// `pull.twohead` / `pull.octopus` (several heads: the first that
-    /// handles several), else `ort` / `octopus`.
-    fn choose_strategy(&self, options: &MergeOptions, several: bool) -> Strategy {
-        if let Some(s) = options.strategy {
-            return s.porcelain();
-        }
-        let key = if several {
-            "pull.octopus"
-        } else {
-            "pull.twohead"
-        };
-        let configured: Vec<String> = self
-            .config
-            .get(key)
-            .and_then(|e| e.value.as_ref())
-            .map(|v| {
-                String::from_utf8_lossy(v)
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let builtin: Vec<Strategy> = configured
-            .iter()
-            .filter_map(|n| Strategy::from_name(n))
-            .collect();
-        if several {
-            if let Some(s) = builtin
-                .iter()
-                .find(|s| matches!(s, Strategy::Octopus | Strategy::Ours))
-            {
-                return *s;
-            }
-        }
-        match builtin.first() {
-            Some(s) => *s,
-            None if several => Strategy::Octopus,
-            None => Strategy::Ort,
-        }
-    }
-
-    /// `git merge <commit>` on an unborn branch: check the commit out and
-    /// point the branch at it.
-    fn merge_into_unborn(&self, heads: &[Head], options: &MergeOptions) -> Result<MergeOutcome> {
-        if options.squash {
-            return Err(conflict("Squash commit into empty head not supported yet"));
-        }
-        if heads.len() != 1 {
-            return Err(conflict(
-                "Can merge only exactly one commit into empty head",
-            ));
-        }
-        if options.fast_forward == FastForward::Never {
+        if head.is_none() && options.fast_forward == FastForward::Never {
             return Err(conflict(
                 "Non-fast-forward commit does not make sense into an empty head",
             ));
         }
-        let theirs = heads[0].commit;
-        let tree = self.merge_commit_tree(&theirs)?;
-        self.move_to(
-            ObjectId::empty_tree(self.object_format()),
-            tree,
-            None,
-            Move::Keep,
-        )?;
-        self.move_head(theirs, None, "initial pull")?;
-        Ok(MergeOutcome::FastForward {
-            from: None,
-            to: theirs,
-        })
-    }
-
-    /// Moves `HEAD` (and the index and the work tree) forward from `head`
-    /// to `to`; with squashing only the index and the work tree.
-    fn fast_forward_to(
-        &self,
-        head: ObjectId,
-        head_tree: ObjectId,
-        theirs: &[ObjectId],
-        to: ObjectId,
-        action: &str,
-        options: &MergeOptions,
-    ) -> Result<MergeOutcome> {
-        let tree = self.merge_commit_tree(&to)?;
-        self.move_to(head_tree, tree, None, Move::Keep)?;
-        if options.squash {
-            self.write_state("SQUASH_MSG", &self.squash_message(head, theirs)?)?;
-            return Ok(MergeOutcome::Staged { tree });
-        }
-        self.move_head(to, Some(head), &format!("{action}: Fast-forward"))?;
-        Ok(MergeOutcome::FastForward {
-            from: Some(head),
-            to,
-        })
-    }
-
-    /// The `octopus` strategy for the heads `kept`.
-    fn octopus(&self, ctx: &Finish<'_>, chosen: Strategy, kept: Vec<Head>) -> Result<MergeOutcome> {
-        let named: Vec<(ObjectId, &str)> =
-            kept.iter().map(|h| (h.commit, h.arg.as_str())).collect();
-        let fast_forward = ctx.options.fast_forward != FastForward::Never;
-        let run = strategy::octopus(
-            &*self.odb,
-            &self.engine_commits(),
-            ctx.head,
-            ctx.head_tree,
-            &named,
-            fast_forward,
-            |i| {
-                let mut opts = self.engine_options(
-                    &ctx.options.strategy_options,
-                    [b"", b"HEAD", kept[i].arg.as_bytes()],
-                    ctx.options.allow_unrelated_histories,
-                )?;
-                let their_tree = self.merge_commit_tree(&kept[i].commit)?;
-                opts.path_merge = Some(self.merge_drivers(opts.renormalize, &their_tree)?);
-                Ok(opts)
+        let cleanup = match self
+            .config
+            .get("commit.cleanup")
+            .and_then(|e| e.value.as_ref())
+        {
+            Some(m) => {
+                let m = String::from_utf8_lossy(m);
+                Cleanup::parse(&m)
+                    .ok_or_else(|| Error::config(format!("Invalid cleanup mode {m}")))?
+            }
+            None => Cleanup::Default,
+        };
+        let opts = session::Options {
+            head,
+            branch,
+            action: session::action(&heads),
+            fast_forward: match options.fast_forward {
+                FastForward::Allow => session::FastForward::Allow,
+                FastForward::Never => session::FastForward::Never,
+                FastForward::Only => session::FastForward::Only,
             },
-            |c| self.merge_commit_tree(c),
-            merge_error,
-        )?;
-        if run.failed {
-            return Err(conflict(format!(
-                "{}\n{}",
-                msg::MERGE_PROGRAM_FAILED,
-                strategy_failed(chosen)
-            )));
+            squash: options.squash,
+            commit: !options.no_commit,
+            allow_unrelated: options.allow_unrelated_histories,
+            strategies: options
+                .strategy
+                .map(|s| vec![s.porcelain().name().to_owned()])
+                .unwrap_or_default(),
+            strategy_options: options.strategy_options.clone(),
+            quiet: true,
+            cleanup,
+            log: options
+                .log
+                .unwrap_or_else(|| pmsg::log_limit(&self.config, &["merge.log"])),
+            verify: false,
+            ..session::Options::default()
+        };
+        let mut host = Host {
+            repo: self,
+            options,
+        };
+        match session::run(&mut host, opts, heads)? {
+            session::Outcome::UpToDate => Ok(MergeOutcome::UpToDate),
+            session::Outcome::FastForward { from, to } => {
+                Ok(MergeOutcome::FastForward { from, to })
+            }
+            session::Outcome::Merged { commit } => Ok(MergeOutcome::Merged { commit }),
+            session::Outcome::Staged { tree } => Ok(MergeOutcome::Staged { tree }),
+            session::Outcome::Conflicts { result } => Ok(MergeOutcome::Conflicts {
+                conflicts: conflicts_of(&result),
+            }),
+            session::Outcome::Failed { message, paths } => Err(Error::Conflict {
+                message,
+                paths: paths.into_iter().map(Into::into).collect(),
+                diagnostics: Vec::new(),
+            }),
+            session::Outcome::Refused => Err(conflict(LOCAL_CHANGES)),
+            _ => Err(conflict(msg::NOT_COMMITTING)),
         }
-        if run.merged.len() == 1 {
-            // Every head was a fast-forward.
-            return self.fast_forward_to(
-                ctx.head,
-                ctx.head_tree,
-                &run.merged,
-                run.merged[0],
-                ctx.action,
-                ctx.options,
-            );
-        }
-        let theirs: Vec<Head> = kept
-            .into_iter()
-            .filter(|h| run.merged.contains(&h.commit))
-            .collect();
-        let result = run.conflicted.unwrap_or_else(|| ours(run.tree));
-        self.finish_merge(ctx, chosen, run.merged, &theirs, result, None)
     }
 
     /// The merge attributes and drivers for a merge with the tree
@@ -449,184 +197,6 @@ impl Repository {
         )))
     }
 
-    /// The common end of a merge that is not a fast-forward: the index
-    /// and the work tree move from `HEAD` to `result`, then the state
-    /// files and the commit with `parents` (or the stop before it).
-    fn finish_merge(
-        &self,
-        ctx: &Finish<'_>,
-        chosen: Strategy,
-        parents: Vec<ObjectId>,
-        theirs: &[Head],
-        result: MergeResult,
-        made_by: Option<&str>,
-    ) -> Result<MergeOutcome> {
-        let options = ctx.options;
-        let head = ctx.head;
-        self.move_to(ctx.head_tree, result.tree, Some(&result), Move::Keep)?;
-        if chosen.is_ort() {
-            self.write_state(
-                "AUTO_MERGE",
-                format!("{}\n", result.tree.to_hex()).as_bytes(),
-            )?;
-        }
-        let their_ids: Vec<ObjectId> = theirs.iter().map(|h| h.commit).collect();
-        let message = match &options.message {
-            Some(m) => {
-                let mut m = m.to_vec();
-                if !m.ends_with(b"\n") {
-                    m.push(b'\n');
-                }
-                m.extend_from_slice(&self.log_part(theirs, head, options)?);
-                m
-            }
-            None => self.default_message(theirs, head, ctx.branch, options)?,
-        };
-        let merge_state = |message: &[u8]| -> Result<()> {
-            let ids: String = parents[1..]
-                .iter()
-                .map(|t| format!("{}\n", t.to_hex()))
-                .collect();
-            self.write_state("MERGE_HEAD", ids.as_bytes())?;
-            self.write_state("MERGE_MSG", message)?;
-            let mode: &[u8] = if options.fast_forward == FastForward::Never {
-                b"no-ff"
-            } else {
-                b""
-            };
-            self.write_state("MERGE_MODE", mode)
-        };
-        if !result.clean {
-            if parents[0] != head {
-                // An octopus fast-forwarded to its first head before the
-                // conflict.
-                self.move_head(
-                    parents[0],
-                    Some(head),
-                    &format!("{}: Fast-forward", ctx.action),
-                )?;
-            }
-            let comment = self.comment_string();
-            let block = rgit_porcelain::merge::conflicts_block(
-                &comment,
-                result.conflicts.iter().map(|c| c.path.as_slice()),
-                self.quote_path(),
-            );
-            if options.squash {
-                self.write_state("SQUASH_MSG", &self.squash_message(head, &their_ids)?)?;
-                self.write_state("MERGE_MSG", &block)?;
-            } else {
-                merge_state(&[message.as_slice(), &block].concat())?;
-            }
-            return Ok(MergeOutcome::Conflicts {
-                conflicts: conflicts_of(&result),
-            });
-        }
-        if options.squash {
-            self.write_state("SQUASH_MSG", &self.squash_message(head, &their_ids)?)?;
-            return Ok(MergeOutcome::Staged { tree: result.tree });
-        }
-        if options.no_commit {
-            merge_state(&message)?;
-            return Ok(MergeOutcome::Staged { tree: result.tree });
-        }
-        let made_by = match made_by {
-            Some(m) => m.to_owned(),
-            None => msg::made_by(chosen.name()),
-        };
-        let commit = self.commit_merge(
-            head,
-            &parents,
-            result.tree,
-            &message,
-            pmsg::mergetags(theirs, &parents),
-            &format!("{}: {made_by}", ctx.action),
-        )?;
-        Ok(MergeOutcome::Merged { commit })
-    }
-
-    /// Creates the merge commit of `tree` with `parents` (and the
-    /// `mergetag` headers `extra`) and moves `HEAD` from `head` to it;
-    /// removes the merge state.
-    fn commit_merge(
-        &self,
-        head: ObjectId,
-        parents: &[ObjectId],
-        tree: ObjectId,
-        message: &[u8],
-        extra: Vec<rgit_object::Header>,
-        reflog: &str,
-    ) -> Result<ObjectId> {
-        use rgit_commit::message::cleanup;
-        use rgit_ident::ident::Role;
-        let comment = self.comment_string();
-        let cleaned = cleanup(message, commit_cleanup(self, false)?, &comment);
-        let author = self.identity(Role::Author)?;
-        let committer = self.identity(Role::Committer)?;
-        let commit = if extra.is_empty() {
-            self.write_commit(tree, parents, &author, &committer, &cleaned)?
-        } else {
-            let new =
-                rgit_object::Commit::new(tree, parents, &author, &committer, None, extra, cleaned);
-            self.odb
-                .write(rgit_object::ObjectKind::Commit, &new.serialize())
-                .map_err(super::work::odb_error)?
-        };
-        self.move_head(commit, Some(head), reflog)?;
-        for f in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
-            self.remove_state(f);
-        }
-        Ok(commit)
-    }
-
-    /// The shortlog part of the message (`merge.log` or
-    /// [`MergeOptions::log`]).
-    fn log_part(&self, theirs: &[Head], head: ObjectId, options: &MergeOptions) -> Result<Vec<u8>> {
-        let log = options
-            .log
-            .unwrap_or_else(|| pmsg::log_limit(&self.config, &["merge.log"]));
-        if log == 0 {
-            return Ok(Vec::new());
-        }
-        use rgit_ident::ident::Role;
-        let me = [Role::Author, Role::Committer].map(|role| {
-            self.identity(role)
-                .ok()
-                .map(|s| (s.name.to_vec(), s.email.to_vec()))
-        });
-        Ok(pmsg::log_part(
-            &self.repo,
-            theirs,
-            Some(&head),
-            log,
-            &me,
-            &self.comment_string(),
-        ))
-    }
-
-    /// git's default message for merging `theirs` into the branch
-    /// `branch`: the title, the messages of annotated tags (signatures
-    /// shown, not checked) and the shortlog.
-    fn default_message(
-        &self,
-        theirs: &[Head],
-        head: ObjectId,
-        branch: Option<&str>,
-        options: &MergeOptions,
-    ) -> Result<Vec<u8>> {
-        let into = match branch {
-            Some(b) => b.strip_prefix("refs/heads/").unwrap_or(b),
-            None => "HEAD",
-        };
-        let title = pmsg::title(&self.config, theirs, into);
-        let mut out = rgit_bstr::to_bytes(&title).into_owned();
-        out.push(b'\n');
-        let comment = self.comment_string();
-        out.extend_from_slice(&pmsg::tag_part(theirs, comment.as_bytes(), |_| None));
-        out.extend_from_slice(&self.log_part(theirs, head, options)?);
-        Ok(out)
-    }
-
     /// `SQUASH_MSG`: the commits of `theirs` not in `head`, in the format
     /// of `git log --no-merges` (medium).
     fn squash_message(&self, head: ObjectId, theirs: &[ObjectId]) -> Result<Vec<u8>> {
@@ -673,30 +243,228 @@ impl Repository {
     }
 }
 
-/// What the end of a merge needs to know.
-struct Finish<'a> {
-    head: ObjectId,
-    head_tree: ObjectId,
-    branch: Option<&'a str>,
-    action: &'a str,
-    options: &'a MergeOptions,
+/// The library's [`session::Host`]: no output, hooks, editor, signing or
+/// stash; custom strategies are not supported.
+struct Host<'r> {
+    repo: &'r Repository,
+    options: &'r MergeOptions,
 }
 
-/// A clean result with the tree `tree`.
-fn ours(tree: ObjectId) -> MergeResult {
-    MergeResult {
-        tree,
-        clean: true,
-        conflicts: Vec::new(),
-        messages: Vec::new(),
-        rename_limit_needed: None,
+impl session::Host for Host<'_> {
+    type Error = Error;
+
+    fn repo(&self) -> &rgit_porcelain::Repo {
+        &self.repo.repo
     }
-}
 
-const NOT_POSSIBLE_FF: &str = "Not possible to fast-forward, aborting.";
+    fn git_dir(&self) -> &Path {
+        self.repo.git_dir()
+    }
 
-const UNRELATED_HISTORIES: &str = "refusing to merge unrelated histories";
+    fn fatal(&mut self, message: String) -> Error {
+        conflict(message)
+    }
 
-fn strategy_failed(s: Strategy) -> String {
-    msg::strategy_failed(s.name())
+    fn unpack_error(&mut self, error: rgit_unpack::Error) -> Error {
+        Error::corrupt(error)
+    }
+
+    fn out(&mut self, _line: &str) {}
+
+    fn out_raw(&mut self, _text: &[u8]) {}
+
+    fn err(&mut self, _line: &str) {}
+
+    fn abbrev(&self, id: &ObjectId) -> String {
+        self.repo.abbrev(id)
+    }
+
+    fn path_options(&self) -> rgit_index::PathOptions {
+        rgit_index::PathOptions::DEFAULT
+    }
+
+    fn advise_diverging(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn check_strategies(&mut self, _names: &[String]) -> Result<()> {
+        Ok(())
+    }
+
+    fn verify_signatures(&mut self, _heads: &[Head]) -> Result<()> {
+        Ok(())
+    }
+
+    fn with_refs<R>(
+        &mut self,
+        f: impl FnOnce(&dyn rgit_refs::RefStore, &mut dyn rgit_refs::RefHooks) -> R,
+    ) -> Result<R> {
+        Ok(self.repo.with_merge_refs(f))
+    }
+
+    fn index(&mut self) -> Result<rgit_index::Index> {
+        self.repo.index_now()
+    }
+
+    fn checkout(
+        &mut self,
+        old: ObjectId,
+        new: ObjectId,
+        result: Option<&MergeResult>,
+        _commit: Option<&ObjectId>,
+    ) -> Result<bool> {
+        self.repo.move_to(old, new, result, Move::Keep)?;
+        Ok(true)
+    }
+
+    fn checkout_unborn(&mut self, tree: ObjectId) -> Result<()> {
+        let empty = ObjectId::empty_tree(self.repo.object_format());
+        self.repo.move_to(empty, tree, None, Move::Keep)
+    }
+
+    fn rewind(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn first_changed(&mut self, paths: Option<&[Vec<u8>]>) -> Result<Option<Vec<u8>>> {
+        self.repo.first_changed(paths)
+    }
+
+    fn keep_local_state(&mut self, _head_tree: ObjectId) -> Result<()> {
+        Ok(())
+    }
+
+    fn conflict_style(&mut self) -> Result<rgit_diff::merge::ConflictStyle> {
+        Ok(self.repo.engine_options(&[], [b"", b"", b""], false)?.style)
+    }
+
+    fn path_merge(
+        &mut self,
+        renormalize: bool,
+        theirs: &ObjectId,
+    ) -> Result<Rc<dyn rgit_merge::PathMerge>> {
+        self.repo.merge_drivers(renormalize, theirs)
+    }
+
+    fn reject_resolve_option(&mut self, option: &str) -> Result<()> {
+        Err(Error::Unsupported {
+            feature: "strategy option with the resolve strategy",
+            detail: format!("-X{option}"),
+        })
+    }
+
+    fn run_strategy(
+        &mut self,
+        name: &str,
+        _options: &[String],
+        _bases: &[ObjectId],
+        _heads: &[Head],
+        _action: &str,
+    ) -> Result<i32> {
+        Err(Error::Unsupported {
+            feature: "custom merge strategy",
+            detail: name.to_owned(),
+        })
+    }
+
+    fn advise_result(&mut self, _result: &MergeResult) -> Result<()> {
+        Ok(())
+    }
+
+    fn comment(&mut self) -> Result<String> {
+        Ok(self.repo.comment_string())
+    }
+
+    fn tag_comment(&mut self) -> Vec<u8> {
+        self.repo.comment_string().into_bytes()
+    }
+
+    fn given_message(&mut self) -> Result<Option<Vec<u8>>> {
+        Ok(self.options.message.as_ref().map(|m| {
+            let mut m = m.to_vec();
+            if !m.ends_with(b"\n") {
+                m.push(b'\n');
+            }
+            m
+        }))
+    }
+
+    fn current_idents(&mut self) -> [Option<pmsg::Ident>; 2] {
+        use rgit_ident::ident::Role;
+        [Role::Author, Role::Committer].map(|role| {
+            self.repo
+                .identity(role)
+                .ok()
+                .map(|s| (s.name.to_vec(), s.email.to_vec()))
+        })
+    }
+
+    fn check_tag_signature(&mut self, payload: &[u8], signature: &[u8]) -> Option<Vec<u8>> {
+        let env = &*self.repo.env;
+        let settings =
+            rgit_porcelain::signature::Settings::from_config(&self.repo.config, env).ok()?;
+        let dates = rgit_date::DateContext::from_vars(|name| env.var(name));
+        let mut check = rgit_porcelain::signature::check(&settings, &dates, payload, signature);
+        self.repo.push_diagnostics(
+            std::mem::take(&mut check.diagnostics)
+                .into_iter()
+                .map(crate::branch::diagnostic),
+        );
+        Some(check.output)
+    }
+
+    fn squash_message(&mut self, theirs: &[ObjectId], head: ObjectId) -> Result<Vec<u8>> {
+        self.repo.squash_message(head, theirs)
+    }
+
+    fn ident(&mut self, role: rgit_ident::ident::Role) -> Result<rgit_object::Signature> {
+        self.repo.identity(role)
+    }
+
+    fn trailer_config(&mut self) -> Result<rgit_trailer::Config> {
+        rgit_trailer::Config::from_config(&self.repo.config)
+            .map(|(c, _)| c)
+            .map_err(|e| Error::config(String::from_utf8_lossy(&e.name)))
+    }
+
+    fn sign(
+        &mut self,
+        _payload: &[u8],
+        _committer: &rgit_object::Signature,
+    ) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    fn rerere(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn hook(
+        &mut self,
+        _name: &str,
+        _args: &[&str],
+        _editor: Option<bool>,
+        _index: bool,
+        _action: &str,
+    ) -> Result<bool> {
+        Ok(true)
+    }
+
+    fn edit(&mut self, _path: &Path) -> Result<bool> {
+        Ok(true)
+    }
+
+    fn print_stat(&mut self, _old: ObjectId, _new: ObjectId, _compact: bool) -> Result<()> {
+        Ok(())
+    }
+
+    fn auto_maintenance(&mut self, _quiet: bool) {}
+
+    fn stash(&mut self) -> Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn apply_stash(&mut self, _stash: &str) -> Result<()> {
+        Ok(())
+    }
 }

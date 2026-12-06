@@ -11,7 +11,7 @@ use rgit_attr::Order;
 use rgit_fs::{LockFile, LockOptions};
 use rgit_hash::ObjectId;
 use rgit_index::{Index, Stage, WriteOptions};
-use rgit_merge::{MergeResult, ObjectCommits};
+use rgit_merge::MergeResult;
 use rgit_object::{ObjectKind, Signature};
 use rgit_refs::reflog::{Committer, FilesReflog, ReflogWriter};
 use rgit_refs::{RefHooks, RefStore, RefUpdate, ReflogUpdate, Transaction};
@@ -95,15 +95,6 @@ impl Repository {
     /// The tree of commit `id`.
     pub(super) fn merge_commit_tree(&self, id: &ObjectId) -> Result<ObjectId> {
         self.commit_object(id)?.tree().map_err(Error::corrupt)
-    }
-
-    /// The commits of the repository as the merge engine reads them.
-    pub(super) fn engine_commits(&self) -> ObjectCommits<'_> {
-        ObjectCommits {
-            objects: &*self.odb,
-            shallow: self.repo.history().shallow().clone(),
-            label: Box::new(|id| self.abbrev(id).into_bytes()),
-        }
     }
 
     /// The unique abbreviation of `id` (at least seven digits).
@@ -237,6 +228,77 @@ impl Repository {
             RecordError::Ref(e) => refs_error(e),
             RecordError::Sign(never) => match never {},
         })
+    }
+
+    /// Runs `f` with the reference store and the hooks
+    /// [`Repository::merge_update_ref`] uses (reflog entries naming the
+    /// committer), for updates that do not make a reference symbolic.
+    pub(super) fn with_merge_refs<R>(
+        &self,
+        f: impl FnOnce(&dyn RefStore, &mut dyn RefHooks) -> R,
+    ) -> R {
+        use rgit_ident::ident::{IdentConfig, Resolver, Role, Strictness};
+        let committer = IdentConfig::from_config(&self.config)
+            .ok()
+            .and_then(|ic| {
+                Resolver::new(&ic, &*self.env)
+                    .ident(Role::Committer, Strictness::Lenient)
+                    .ok()
+            })
+            .map(|id| Committer::new(&id.name, &id.email, id.time, id.tz));
+        let mut hooks = LogHooks {
+            writer: committer.map(|c| {
+                ReflogWriter::new(
+                    FilesReflog::new(self.git_dir(), self.common_dir(), self.object_format()),
+                    c,
+                )
+            }),
+            store: &self.refs,
+            symbolic: None,
+        };
+        f(&self.refs, &mut hooks)
+    }
+
+    /// The first of `paths` (all merged entries when `None`) whose work
+    /// tree file differs from its index entry.
+    pub(super) fn first_changed(&self, paths: Option<&[Vec<u8>]>) -> Result<Option<Vec<u8>>> {
+        use rgit_worktree::stat::Status;
+        let top = self.require_work_dir()?.to_path_buf();
+        let index_path = self.git_dir().join("index");
+        let mtime = index_mtime(&index_path).map_err(|e| Error::io(&index_path, e))?;
+        let index = self.index_now()?;
+        let content = Rc::new(Filter::new(self, Rc::new(index.clone()))?);
+        let checker = Checker::new(
+            &top,
+            self.object_format(),
+            crate::status::stat_options(self),
+            mtime,
+        )
+        .with_filter(Rc::clone(&content) as Rc<dyn rgit_worktree::stat::ContentFilter>);
+        let changed = |e: &rgit_index::Entry| {
+            e.stage() == Stage::MERGED
+                && !e.mode.is_gitlink()
+                && !matches!(checker.check(e), Ok(Status::Unchanged | Status::StatOnly))
+        };
+        let found = match paths {
+            None => index
+                .entries()
+                .iter()
+                .find(|e| changed(e))
+                .map(|e| e.path().to_vec()),
+            Some(paths) => paths
+                .iter()
+                .find(|p| {
+                    index
+                        .entries()
+                        .iter()
+                        .find(|e| e.path() == p.as_slice() && e.stage() == Stage::MERGED)
+                        .is_some_and(changed)
+                })
+                .cloned(),
+        };
+        content.finish(self)?;
+        Ok(found)
     }
 
     /// Moves `HEAD` (its branch, if it is on one) from `old` to `new`.
