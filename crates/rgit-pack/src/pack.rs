@@ -3,7 +3,7 @@
 //! A pack: its index plus the lazily opened `.pack` data.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use rgit_hash::{HashKind, ObjectId, hash_object};
@@ -38,6 +38,8 @@ pub struct Pack {
     uid: u64,
     keep: bool,
     promisor: bool,
+    /// The `.pack` file's modification time was updated by this process.
+    freshened: AtomicBool,
 }
 
 impl Pack {
@@ -93,12 +95,22 @@ impl Pack {
             uid: NEXT_UID.fetch_add(1, Ordering::Relaxed),
             keep,
             promisor,
+            freshened: AtomicBool::new(false),
         };
         if let Some(d) = data {
             let d = d.and_then(|d| pack.check(d));
             let _ = pack.data.set(d);
         }
         pack
+    }
+
+    /// Updates the `.pack` file's modification time, once per process
+    /// (that marks it recent; doing it for every object found in it only
+    /// costs system calls).
+    pub fn freshen_file(&self) {
+        if !self.freshened.swap(true, Ordering::Relaxed) {
+            let _ = rgit_fs::set_modified(&self.pack_path, std::time::SystemTime::now());
+        }
     }
 
     /// The index.

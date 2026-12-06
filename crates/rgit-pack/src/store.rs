@@ -201,7 +201,7 @@ impl PackSet {
         }
         for pack in self.packs() {
             if pack.contains(id) && !pack.is_cruft() {
-                let _ = rgit_fs::set_modified(pack.path(), SystemTime::now());
+                pack.freshen_file();
                 return true;
             }
         }

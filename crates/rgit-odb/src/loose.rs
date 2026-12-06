@@ -8,9 +8,12 @@
 //! deflate implementation and settings); the inflated bytes, the path and
 //! the object id are identical, and both read each other's objects.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -29,12 +32,21 @@ const MAX_LOOSE_HEADER: usize = 32;
 /// Never preallocate more than this for an object, whatever its header claims.
 const MAX_PREALLOC: u64 = 64 << 20;
 
+/// After this many lookups of objects that are not loose, a process
+/// lists a fan-out directory once instead of trying to open a file in it
+/// for every object asked for ([`LooseStore::cached_absent`]).
+const LIST_AFTER_MISSES: usize = 128;
+
 /// The loose objects of one `objects` directory.
 #[derive(Debug)]
 pub struct LooseStore {
     dir: PathBuf,
     hash: HashKind,
     options: LooseOptions,
+    /// Lookups that found no file.
+    misses: AtomicUsize,
+    /// The listed fan-out directories (plus the objects written since).
+    fans: Box<[RwLock<Option<HashSet<ObjectId>>>]>,
 }
 
 impl LooseStore {
@@ -48,6 +60,58 @@ impl LooseStore {
             dir: objects_dir.into(),
             hash,
             options,
+            misses: AtomicUsize::new(0),
+            fans: (0..256).map(|_| RwLock::new(None)).collect(),
+        }
+    }
+
+    fn missed(&self) {
+        self.misses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether `oid` was not among the loose objects when its fan-out
+    /// directory was listed (or written by this process since). Only
+    /// once many lookups have found no file; before that, and when the
+    /// directory cannot be listed, `false`. An object written by another
+    /// process after the listing is missed: a caller that finds the
+    /// object nowhere else asks the store directly (as
+    /// [`crate::ObjectDatabase`] does).
+    pub fn cached_absent(&self, oid: &ObjectId) -> bool {
+        if self.misses.load(Ordering::Relaxed) < LIST_AFTER_MISSES {
+            return false;
+        }
+        let Some(&first) = oid.as_bytes().first() else {
+            return false;
+        };
+        let slot = &self.fans[usize::from(first)];
+        if let Some(set) = slot.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
+            return !set.contains(oid);
+        }
+        let mut set = HashSet::new();
+        if self
+            .scan_dir(&format!("{first:02x}"), &mut |id| {
+                set.insert(id);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        let absent = !set.contains(oid);
+        let mut w = slot.write().unwrap_or_else(|p| p.into_inner());
+        if w.is_none() {
+            *w = Some(set);
+        }
+        absent
+    }
+
+    /// Notes an object this process wrote in its listed fan-out directory.
+    fn note_written(&self, oid: &ObjectId) {
+        let Some(&first) = oid.as_bytes().first() else {
+            return;
+        };
+        let slot = &self.fans[usize::from(first)];
+        if let Some(set) = slot.write().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            set.insert(*oid);
         }
     }
 
@@ -69,14 +133,21 @@ impl LooseStore {
 
     /// Whether the file for `oid` exists.
     pub fn contains(&self, oid: &ObjectId) -> bool {
-        self.path_of(oid).is_file()
+        let found = self.path_of(oid).is_file();
+        if !found {
+            self.missed();
+        }
+        found
     }
 
     fn open_file(&self, oid: &ObjectId) -> Result<Option<(File, PathBuf)>, Error> {
         let path = self.path_of(oid);
         match File::open(&path) {
             Ok(f) => Ok(Some((f, path))),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.missed();
+                Ok(None)
+            }
             Err(e) => Err(Error::io(path.display().to_string(), e)),
         }
     }
@@ -100,7 +171,10 @@ impl LooseStore {
         let path = self.path_of(oid);
         let compressed = match fs::read(&path) {
             Ok(d) => d,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.missed();
+                return Ok(None);
+            }
             Err(e) => return Err(Error::io(path.display().to_string(), e)),
         };
         let (obj, _) = self.inflate_all(oid, &path, &compressed)?;
@@ -319,6 +393,7 @@ impl LooseStore {
     pub fn freshen(&self, oid: &ObjectId) -> bool {
         let path = self.path_of(oid);
         if !path.is_file() {
+            self.missed();
             return false;
         }
         // Like git, a failure to update the time is not fatal; the object
@@ -430,6 +505,7 @@ impl LooseStore {
         })?;
         tmp.persist(&dest)
             .map_err(|e| Error::io(dest.display().to_string(), e))?;
+        self.note_written(&oid);
         Ok(oid)
     }
 }
