@@ -185,11 +185,10 @@ pub fn hg_to_mail(data: &[u8], dates: &rgit_date::DateContext) -> Vec<u8> {
 /// ```
 /// use rgit_porcelain::am::mailbox::split;
 /// let mbox = b"From 1 Mon Sep 17 00:00:00 2001\nSubject: one\n\nbody\n".to_vec();
-/// let mails = split(vec![(None, mbox)], None, false, &rgit_date::DateContext::default(), |_| {
-///     unreachable!()
-/// })
-/// .unwrap()
-/// .unwrap();
+/// let dates = rgit_date::DateContext::from_vars(|_| None);
+/// let mails = split(vec![(None, mbox)], None, false, &dates, |_| unreachable!())
+///     .unwrap()
+///     .unwrap();
 /// assert_eq!(mails.len(), 1);
 /// ```
 ///

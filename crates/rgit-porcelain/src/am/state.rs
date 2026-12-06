@@ -166,7 +166,15 @@ pub fn msgnum(dir: &Path, n: usize) -> String {
 /// # Errors
 /// When a file cannot be written.
 pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
-    let write = |name: &str, data: &str| std::fs::write(dir.join(name), data);
+    // A value ends with a line feed; an empty one is an empty file.
+    let write = |name: &str, data: &str| {
+        let data = if data.is_empty() {
+            String::new()
+        } else {
+            format!("{data}\n")
+        };
+        std::fs::write(dir.join(name), data)
+    };
     write("threeway", tf(s.threeway))?;
     write("quiet", tf(s.quiet))?;
     write("sign", tf(s.sign))?;
@@ -195,7 +203,7 @@ pub fn save(dir: &Path, s: &Settings) -> std::io::Result<()> {
     }
     write("apply-opt", &opts)?;
     if let Some(r) = s.rerere {
-        write("rerere-autoupdate", &format!("{}\n", tf(r)))?;
+        write("rerere-autoupdate", tf(r))?;
     }
     Ok(())
 }

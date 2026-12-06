@@ -306,6 +306,13 @@ fn reset_patch(
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
+    run_as(ctx, argv, None)
+}
+
+/// `reset` run by another command that records the move of `HEAD` with
+/// its own reflog message `reflog` and leaves `ORIG_HEAD` alone (`am
+/// --abort`).
+pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -> CmdResult {
     let quiet = Cell::new(0);
     let no_refresh = Cell::new(false);
     let mode = Cell::new(0);
@@ -599,7 +606,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let config = refs_support::load_config(ctx, &repo.setup)?;
     let store = refs_support::ref_store(&repo.setup, &config);
     let mut hooks = UpdateHooks::new(&repo.setup, &config, &objects);
-    if let Some(old) = head {
+    if let Some(old) = head.filter(|_| reflog.is_none()) {
         let update = RefUpdate::update("ORIG_HEAD", old, None)
             .no_deref(true)
             .message(msg::UPDATING_ORIG_HEAD);
@@ -608,7 +615,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .and_then(|()| tx.commit(&mut hooks))
             .map_err(|e| Die::Error(e.to_string(), 1))?;
     }
-    let update = RefUpdate::update("HEAD", commit, head).message(msg::moving_to(&rev_name));
+    let message = reflog.map_or_else(|| msg::moving_to(&rev_name), str::to_owned);
+    let update = RefUpdate::update("HEAD", commit, head).message(message);
     let mut tx = Transaction::new(&store);
     tx.push(update)
         .and_then(|()| tx.commit(&mut hooks))

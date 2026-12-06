@@ -749,7 +749,12 @@ impl Host for Cli<'_> {
 
     fn reset_to_orig(&mut self, orig: Option<&str>) -> Result<i32, Die> {
         match orig {
-            Some(o) => seq::reset_merge(self.ctx, o),
+            Some(o) => {
+                let argv: Vec<String> = ["reset", "--merge", "-q", o]
+                    .map(str::to_owned)
+                    .to_vec();
+                crate::commands::reset::run_as(self.ctx, &argv, Some("am --abort"))
+            }
             None => {
                 // The session started on an unborn branch.
                 self.clear_index()?;
