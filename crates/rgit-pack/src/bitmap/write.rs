@@ -47,7 +47,8 @@ pub struct Options {
     pub hash_cache: bool,
     /// `pack.writeBitmapLookupTable` (default false).
     pub lookup_table: bool,
-    /// Threads that read the objects (`pack.threads`); 0: one per CPU.
+    /// Threads that read the objects (`pack.threads`); 0: one per CPU,
+    /// at most [`Options::DEFAULT_MAX_THREADS`].
     pub threads: usize,
     /// Bytes the objects read up front may take, for all threads
     /// together: what they refer to, and the delta base caches of the
@@ -60,9 +61,15 @@ impl Options {
     /// Default for [`Options::memory`].
     pub const DEFAULT_MEMORY: usize = 1 << 30;
 
+    /// Default for [`Options::threads`] 0: one per CPU, at most this
+    /// many (more burn CPU for the same wall time).
+    pub const DEFAULT_MAX_THREADS: usize = 8;
+
     fn threads(&self) -> usize {
         match self.threads {
-            0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+            0 => std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(Self::DEFAULT_MAX_THREADS),
             n => n,
         }
     }
