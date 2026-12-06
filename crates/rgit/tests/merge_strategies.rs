@@ -21,8 +21,12 @@ fn copy(fx: &Fixture) -> PathBuf {
             let target = to.join(e.file_name());
             if e.file_type().unwrap().is_dir() {
                 walk(&e.path(), &target);
-            } else {
-                std::fs::copy(e.path(), &target).unwrap();
+            } else if e.file_name().to_string_lossy().ends_with(".lock") {
+                // A lock of git's detached auto maintenance, still running.
+            } else if let Err(err) = std::fs::copy(e.path(), &target) {
+                // The maintenance may also remove a file between listing
+                // and copying it (seen on macOS).
+                assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
             }
         }
     }
