@@ -979,3 +979,51 @@ fn colours_dirstat_and_compact_summary_match_git() {
     }
     assert!(rgit::DirstatOptions::new().parse("bogus").is_err());
 }
+
+#[test]
+fn big_file_threshold_makes_files_binary_like_git() {
+    let fx = Fixture::new()
+        .git(["init", "-q"])
+        .write("big.txt", lines(40, "big"))
+        .write("small.txt", "small\n")
+        .git(["add", "."])
+        .git([
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=b@c",
+            "commit",
+            "-q",
+            "-m",
+            "one",
+        ])
+        .git(["config", "core.bigFileThreshold", "100"])
+        .write("big.txt", lines(41, "big"))
+        .write("small.txt", "smaller\n");
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    same(&fx, &repo, DiffOptions::index_to_work_tree(), &["diff"]);
+    same_with(
+        &fx,
+        &repo,
+        DiffOptions::index_to_work_tree(),
+        &["diff", "--numstat"],
+        |d: &rgit::Diff<'_>, out: &mut Vec<u8>| d.write_numstat(out),
+    );
+    let fx = fx.git(["add", "."]);
+    let repo = open(&fx);
+    same(
+        &fx,
+        &repo,
+        DiffOptions::tree_to_index(id(&repo, "HEAD")),
+        &["diff", "--cached"],
+    );
+    same(
+        &fx,
+        &repo,
+        DiffOptions::tree_to_index(id(&repo, "HEAD")).text(true),
+        &["diff", "--cached", "-a"],
+    );
+}

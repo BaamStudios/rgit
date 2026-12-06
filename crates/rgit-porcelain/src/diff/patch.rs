@@ -56,6 +56,9 @@ pub struct Contents {
     /// `diff.<driver>.binary`) or text (`Some(false)`); `None`: the
     /// contents decide.
     pub binary: Option<bool>,
+    /// The side is above `core.bigFileThreshold`: it counts as binary
+    /// whatever the attributes say, and `data` may be empty (not read).
+    pub big: bool,
 }
 
 impl Contents {
@@ -67,6 +70,21 @@ impl Contents {
             data,
             conv: None,
             binary: None,
+            big: false,
+        }
+    }
+
+    /// A side above `core.bigFileThreshold` ([`big_side`]): binary, its
+    /// contents not read.
+    #[must_use]
+    pub fn big(mode: u32, oid: ObjectId) -> Contents {
+        Contents {
+            mode,
+            oid,
+            data: Vec::new(),
+            conv: None,
+            binary: Some(true),
+            big: true,
         }
     }
 
@@ -363,5 +381,44 @@ pub fn write_pair(
         emit(None, nf.as_ref());
     } else {
         emit(of.as_ref(), nf.as_ref());
+    }
+}
+
+/// A side above `core.bigFileThreshold` (git treats such files as binary
+/// and does not read them for a patch): its id and size. A work tree file
+/// is hashed as a stream unless `converts` says its content would be
+/// converted; a blob is judged by its header. `None` for smaller files,
+/// symbolic links and submodules.
+pub fn big_side(
+    odb: &rgit_odb::ObjectDatabase,
+    hash: HashKind,
+    side: &Side,
+    converts: impl FnOnce() -> bool,
+) -> Option<(ObjectId, u64)> {
+    if !is_file_mode(side.mode)
+        || type_bits(side.mode) == 0o120000
+        || type_bits(side.mode) == GITLINK_MODE
+    {
+        return None;
+    }
+    match &side.file {
+        Some(file) => {
+            let meta = std::fs::metadata(file).ok()?;
+            if !crate::large::streams_file(odb, &meta) || converts() {
+                return None;
+            }
+            let mut f = std::fs::File::open(file).ok()?;
+            let oid =
+                crate::large::hash_stream(hash, rgit_object::ObjectKind::Blob, meta.len(), &mut f)
+                    .ok()?;
+            Some((oid, meta.len()))
+        }
+        None => {
+            let h = odb.header(&side.oid).ok()??;
+            if h.kind != rgit_object::ObjectKind::Blob || !odb.is_big(h.size) {
+                return None;
+            }
+            Some((side.oid, h.size))
+        }
     }
 }

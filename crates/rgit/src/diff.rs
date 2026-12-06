@@ -1063,8 +1063,9 @@ impl<'r> Diff<'r> {
         let Some(c) = c else {
             return Ok(None);
         };
-        // Trees, submodules and symbolic links ignore diff drivers.
-        if !patch::is_file_mode(c.mode) || c.mode & 0o170000 == 0o120000 {
+        // Trees, submodules and symbolic links ignore diff drivers; large
+        // files are binary.
+        if !patch::is_file_mode(c.mode) || c.mode & 0o170000 == 0o120000 || c.big {
             return Ok(Some(Cow::Borrowed(c)));
         }
         let attr = self.diff_attr(path)?;
@@ -1106,9 +1107,52 @@ impl<'r> Diff<'r> {
         &self,
         entry: &'e DiffEntry,
     ) -> Result<Cow<'e, (Option<Contents>, Option<Contents>)>> {
+        // `-a` and `--binary` read and judge large files like others.
+        let whole = self.pair_options.patch.text || self.pair_options.patch.binary;
+        let odb = &self.source.repo.odb;
         Ok(match &entry.loaded {
-            Some(loaded) => Cow::Borrowed(loaded),
-            None => Cow::Owned(load_pair(&self.source, &entry.pair)?),
+            Some(loaded) if whole => Cow::Borrowed(loaded),
+            Some(loaded) => {
+                let is_big =
+                    |c: &Contents| c.mode & 0o170000 == 0o100000 && odb.is_big(c.data.len() as u64);
+                let big = |c: &Option<Contents>| c.as_ref().is_some_and(is_big);
+                if !big(&loaded.0) && !big(&loaded.1) {
+                    return Ok(Cow::Borrowed(loaded));
+                }
+                let mark = |c: &Option<Contents>| {
+                    c.clone().map(|mut c| {
+                        if is_big(&c) {
+                            c.binary = Some(true);
+                            c.big = true;
+                        }
+                        c
+                    })
+                };
+                Cow::Owned((mark(&loaded.0), mark(&loaded.1)))
+            }
+            None if whole => Cow::Owned(load_pair(&self.source, &entry.pair)?),
+            None => {
+                let hash = self.source.repo.object_format();
+                let one = |side: &Option<collect::Side>, path: &[u8]| -> Result<Option<Contents>> {
+                    let Some(side) = side else {
+                        return Ok(None);
+                    };
+                    let converts = || {
+                        self.source
+                            .filter
+                            .as_ref()
+                            .is_some_and(|f| f.converts(path))
+                    };
+                    if let Some((oid, _)) = patch::big_side(odb, hash, side, converts) {
+                        return Ok(Some(Contents::big(side.mode, oid)));
+                    }
+                    patch::load(&self.source, side, path)
+                        .map(Some)
+                        .map_err(diff_error)
+                };
+                let p = &entry.pair;
+                Cow::Owned((one(&p.old, &p.old_path)?, one(&p.new, &p.path)?))
+            }
         })
     }
 

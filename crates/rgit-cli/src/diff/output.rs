@@ -815,43 +815,16 @@ impl<'a> Output<'a> {
 
     fn load_big(&self, side: &Side, path: &[u8]) -> Option<Loaded> {
         let repo = self.repo?;
-        if !is_file_mode(side.mode) || type_bits(side.mode) == 0o120000 {
-            return None;
-        }
-        if type_bits(side.mode) == GITLINK_MODE {
-            return None;
-        }
-        let odb = repo.odb();
-        let (oid, size, from_odb) = match &side.file {
-            Some(file) => {
-                if self.streams.iter().any(|(p, _)| p == file) {
-                    return None;
-                }
-                let meta = std::fs::metadata(file).ok()?;
-                if !crate::large::streams_file(odb, &meta) {
-                    return None;
-                }
-                if self.convert && repo.converter().ok()?.converts(path) {
-                    return None;
-                }
-                let mut f = std::fs::File::open(file).ok()?;
-                let oid = crate::large::hash_stream(
-                    self.hash,
-                    rgit_object::ObjectKind::Blob,
-                    meta.len(),
-                    &mut f,
-                )
-                .ok()?;
-                (oid, meta.len(), false)
+        if let Some(file) = &side.file {
+            if self.streams.iter().any(|(p, _)| p == file) {
+                return None;
             }
-            None => {
-                let h = odb.header(&side.oid).ok()??;
-                if h.kind != rgit_object::ObjectKind::Blob || !odb.is_big(h.size) {
-                    return None;
-                }
-                (side.oid, h.size, true)
-            }
-        };
+        }
+        let (oid, size) =
+            rgit_porcelain::diff::patch::big_side(repo.odb(), self.hash, side, || {
+                self.convert && repo.converter().map_or(true, |c| c.converts(path))
+            })?;
+        let from_odb = side.file.is_none();
         Some(Loaded {
             mode: side.mode,
             oid,
