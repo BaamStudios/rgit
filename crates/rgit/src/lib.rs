@@ -163,6 +163,7 @@ mod messages;
 mod notes;
 mod object;
 mod pretty;
+mod reflog;
 mod refs;
 mod remote;
 mod repository;
@@ -215,6 +216,7 @@ pub use object::{
     Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,
 };
 pub use pretty::CommitFormat;
+pub use reflog::{Reflog, ReflogEntry, ReflogExpireOptions, ReflogExpireReport};
 pub use refs::{Head, Reference, References, Target};
 pub use remote::{
     CloneOptions, FetchOptions, FetchOutcome, FetchStatus, FetchUpdate, LsRemoteOptions,
