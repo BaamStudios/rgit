@@ -2032,19 +2032,8 @@ fn write_branch_config(
     origin: &str,
     full: &str,
 ) -> Result<(), Die> {
-    let short = full.strip_prefix("refs/heads/").unwrap_or(full);
-    config_set(path, &format!("branch.{short}.remote"), origin)?;
-    config_set(path, &format!("branch.{short}.merge"), full)?;
-    let rebase = config
-        .string("branch.autosetuprebase")
-        .ok()
-        .flatten()
-        .is_some_and(|v| {
-            let v = v.to_string();
-            v == "always" || v == "remote"
-        });
-    if rebase {
-        config_set(path, &format!("branch.{short}.rebase"), "true")?;
+    for (key, value) in rgit_porcelain::clone::branch_config(config, origin, full) {
+        config_set(path, &key, &value)?;
     }
     Ok(())
 }

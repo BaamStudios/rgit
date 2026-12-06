@@ -81,6 +81,7 @@ pub mod add;
 pub mod blame;
 pub mod branch;
 pub mod commit;
+pub mod clone;
 pub mod commit_graph;
 pub mod describe;
 pub mod diff;
