@@ -99,7 +99,7 @@ enum Engine {
     },
     /// A backtracking engine, for `-P` look-around, atomic groups and
     /// back-references (in every syntax).
-    Backtrack(fancy_regex::Regex),
+    Backtrack(fancy_regex::Regex, Required),
 }
 
 impl Clone for Engine {
@@ -119,7 +119,7 @@ impl Clone for Engine {
                     Box::new((l.0.clone(), RefCell::new(cache)))
                 }),
             },
-            Engine::Backtrack(r) => Engine::Backtrack(r.clone()),
+            Engine::Backtrack(r, q) => Engine::Backtrack(r.clone(), q.clone()),
         }
     }
 }
@@ -249,6 +249,121 @@ fn backtracking(
     b.build()
 }
 
+/// Literals every match of a backtracking pattern needs in its line: a
+/// cheap test before the backtracking engine runs. Look-around is only
+/// tested within the line, so a positive look-behind or look-ahead of
+/// literal text is needed in the line too, adjacent to what follows or
+/// precedes it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Required(Vec<memchr::memmem::Finder<'static>>);
+
+impl Required {
+    /// Nothing is required when the pattern cannot be analysed or the
+    /// whole pattern is case-insensitive (`-i`).
+    fn of(text: &str, icase: bool) -> Required {
+        if icase {
+            return Required::default();
+        }
+        let Ok(tree) = fancy_regex::Expr::parse_tree(text) else {
+            return Required::default();
+        };
+        let mut runs = Vec::new();
+        let mut cur = Vec::new();
+        collect(&tree.expr, &mut cur, &mut runs);
+        runs.push(cur);
+        runs.retain(|r| !r.is_empty());
+        runs.sort_by_key(|r| std::cmp::Reverse(r.len()));
+        // Runs contained in a longer one add nothing.
+        let mut kept: Vec<Vec<u8>> = Vec::new();
+        for r in runs {
+            if !kept.iter().any(|k| memchr::memmem::find(k, &r).is_some()) {
+                kept.push(r);
+            }
+        }
+        let mut runs = kept;
+        runs.truncate(2);
+        Required(
+            runs.into_iter()
+                .map(|r| memchr::memmem::Finder::new(&r).into_owned())
+                .collect(),
+        )
+    }
+
+    fn found_in(&self, hay: &[u8]) -> bool {
+        self.0.iter().all(|f| f.find(hay).is_some())
+    }
+}
+
+/// Appends the literal text `e` matches for certain to `cur`; what is
+/// not certain ends the run (moved to `runs`).
+fn collect(e: &fancy_regex::Expr, cur: &mut Vec<u8>, runs: &mut Vec<Vec<u8>>) {
+    use fancy_regex::{Expr, LookAround};
+    fn end(cur: &mut Vec<u8>, runs: &mut Vec<Vec<u8>>) {
+        runs.push(std::mem::take(cur));
+    }
+    /// The text of `e` alone: `Ok` when all of it is certain, else the
+    /// runs found inside.
+    fn alone(e: &Expr) -> Result<Vec<u8>, Vec<Vec<u8>>> {
+        let (mut cur, mut runs) = (Vec::new(), Vec::new());
+        collect(e, &mut cur, &mut runs);
+        if runs.is_empty() {
+            Ok(cur)
+        } else {
+            runs.push(cur);
+            Err(runs)
+        }
+    }
+    match e {
+        // Zero-width: what precedes and what follows stay adjacent.
+        Expr::Empty | Expr::Assertion(_) | Expr::KeepOut => {}
+        Expr::LookAround(_, LookAround::LookAheadNeg | LookAround::LookBehindNeg) => {}
+        Expr::Literal { val, casei: false } if val.is_ascii() => {
+            cur.extend_from_slice(val.as_bytes());
+        }
+        Expr::Concat(children) => {
+            for c in children {
+                collect(c, cur, runs);
+            }
+        }
+        Expr::Group(c) => collect(c, cur, runs),
+        Expr::AtomicGroup(c) => collect(c, cur, runs),
+        Expr::Repeat { child, lo, hi, .. } if *lo >= 1 => match alone(child) {
+            Ok(text) if lo == hi && *lo <= 4 => {
+                for _ in 0..*lo {
+                    cur.extend_from_slice(&text);
+                }
+            }
+            // The first repetition follows what came before; nothing
+            // certain follows it.
+            Ok(text) => {
+                cur.extend_from_slice(&text);
+                end(cur, runs);
+            }
+            Err(inner) => {
+                end(cur, runs);
+                runs.extend(inner);
+            }
+        },
+        // A look-behind ends where the match goes on: its text precedes
+        // what follows.
+        Expr::LookAround(c, LookAround::LookBehind) => {
+            end(cur, runs);
+            collect(c, cur, runs);
+        }
+        // A look-ahead starts where the match goes on: its text follows
+        // what came before, and what follows starts at the same place.
+        Expr::LookAround(c, LookAround::LookAhead) => match alone(c) {
+            Ok(text) => {
+                let mut ahead = cur.clone();
+                ahead.extend_from_slice(&text);
+                runs.push(ahead);
+            }
+            Err(inner) => runs.extend(inner),
+        },
+        _ => end(cur, runs),
+    }
+}
+
 /// The message of a backtracking engine error, without its position.
 fn backtrack_reason(e: &fancy_regex::Error) -> String {
     match e {
@@ -366,7 +481,7 @@ impl Atom {
             let re = backtracking(&text, icase, utf8, true)
                 .map_err(|e| rgit_revwalk::walk::grep::reason(&backtrack_reason(&e)).to_string())?;
             return Ok(Atom {
-                engine: Engine::Backtrack(re),
+                engine: Engine::Backtrack(re, Required::of(&text, icase)),
                 word,
                 eof_line,
                 anchored,
@@ -413,7 +528,7 @@ impl Atom {
                         }
                     })?;
                 return Ok(Atom {
-                    engine: Engine::Backtrack(re),
+                    engine: Engine::Backtrack(re, Required::of(&text, icase)),
                     word,
                     eof_line,
                     anchored,
@@ -469,7 +584,8 @@ impl Atom {
                 Some((s, e))
             }
             // A search that gives up (too much backtracking) finds nothing.
-            Engine::Backtrack(re) => re
+            Engine::Backtrack(_, q) if !q.found_in(line) => None,
+            Engine::Backtrack(re, _) => re
                 .find_from_pos(line, from)
                 .ok()
                 .flatten()
@@ -510,8 +626,9 @@ impl Atom {
     pub fn may_match_buffer(&self, buf: &[u8]) -> bool {
         match &self.engine {
             Engine::Automaton { whole, .. } => whole.is_match(buf),
-            // Look-around could see across lines; search line by line.
-            Engine::Backtrack(_) => true,
+            // Look-around could see across lines; search line by line
+            // (unless a literal every match needs is missing).
+            Engine::Backtrack(_, q) => q.found_in(buf),
         }
     }
 }
@@ -795,6 +912,29 @@ impl Matcher {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn required_literals() {
+        let req = |p: &str| -> Vec<String> {
+            let mut v: Vec<String> = super::Required::of(p, false)
+                .0
+                .iter()
+                .map(|f| String::from_utf8_lossy(f.needle()).into_owned())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(req("(?<=a)b"), ["ab"]);
+        assert_eq!(req("(?<=static )int"), ["static int"]);
+        assert_eq!(req("(?<!un)signed long"), ["signed long"]);
+        assert_eq!(req(r"foo(?=\()"), ["foo("]);
+        assert_eq!(req("(?<=a\\w+b)c"), ["a", "bc"]);
+        assert_eq!(req("(?:ab){2}c"), ["ababc"]);
+        assert_eq!(req("(?:a(?=x)b){2}"), ["ab", "ax"]);
+        assert_eq!(req("(?:x|y)z"), ["z"]);
+        assert!(req("(?i)abc").is_empty());
+        assert!(super::Required::of("abc", true).0.is_empty());
+    }
+
     use super::*;
 
     fn tokens(s: &[&str]) -> Vec<Token> {
