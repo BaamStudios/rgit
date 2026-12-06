@@ -17,7 +17,7 @@
 //!   command line).
 //! - [`color`]: the `color` value type and color booleans.
 //! - [`urlmatch`]: `<section>.<url>.<key>` lookups (`http.<url>.*`).
-//! - [`edit`], [`write`]: set/add/replace-all/unset/unset-all and
+//! - [`edit`], [`write`](mod@write): set/add/replace-all/unset/unset-all and
 //!   rename/remove-section, keeping everything else in the file as it was,
 //!   written through `<file>.lock`.
 //!
