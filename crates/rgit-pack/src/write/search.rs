@@ -123,7 +123,15 @@ pub(crate) struct Candidate {
     /// chosen so far (its own when it is no delta): an object must not
     /// become a delta against a base whose chain ends in it.
     pub root: usize,
+    /// The pack (index in the writer's pack list) the object is copied
+    /// from whole, or [`NO_PACK`]. Two objects stored whole in the same
+    /// pack are not compared: the search that wrote that pack found no
+    /// delta between them (git does the same when reusing deltas).
+    pub in_pack: u32,
 }
+
+/// [`Candidate::in_pack`] of an object not copied whole from a pack.
+pub(crate) const NO_PACK: u32 = u32::MAX;
 
 /// A delta found by the search.
 #[derive(Debug, Clone)]
@@ -138,14 +146,42 @@ pub(crate) struct Found {
 
 struct Slot {
     cand: Candidate,
-    data: Vec<u8>,
+    /// The content, read when the slot is first compared.
+    data: Data,
     index: Option<DeltaIndex>,
     depth: u32,
 }
 
+/// Content of a window object, read only when it is needed: in a repack
+/// most pairs are ruled out by size, type or pack without reading.
+enum Data {
+    Unread,
+    Read(Vec<u8>),
+    /// Could not be read (an object that is only a base): never used.
+    Missing,
+}
+
 impl Slot {
     fn memory(&self) -> u64 {
-        (self.data.len() + self.index.as_ref().map_or(0, DeltaIndex::memory)) as u64
+        let data = match &self.data {
+            Data::Read(d) => d.len() as u64,
+            _ => 0,
+        };
+        data + self.index.as_ref().map_or(0, DeltaIndex::memory) as u64
+    }
+
+    /// The content, read now if needed; `None` when it cannot be read.
+    fn data<S: ObjectSource + ?Sized>(&mut self, reader: &mut Reader<'_, S>) -> Option<&[u8]> {
+        if let Data::Unread = self.data {
+            self.data = match reader.read(&self.cand.id) {
+                Ok(d) => Data::Read(d),
+                Err(_) => Data::Missing,
+            };
+        }
+        match &self.data {
+            Data::Read(d) => Some(d),
+            _ => None,
+        }
     }
 }
 
@@ -270,16 +306,14 @@ fn search_piece<S: ObjectSource + ?Sized>(
                 m.lock().unwrap_or_else(|e| e.into_inner()).inc();
             }
         }
-        let data = match reader.read(&cand.id) {
-            Ok(d) => d,
-            // Objects that are only bases (thin bases, and objects that keep
-            // a reused delta) are simply not used when they cannot be read.
-            Err(_) if cand.base_only || cand.fixed_depth.is_some() => continue,
-            Err(e) => return Err(e),
-        };
+        // Objects that are only bases (thin bases, and objects that keep a
+        // delta) are read when first compared, and simply not used when
+        // they cannot be read.
+        let mut data = Data::Unread;
         let mut depth = cand.fixed_depth.unwrap_or(0);
-        if cand.fixed_depth.is_none() && !cand.base_only && data.len() as u64 >= MIN_SIZE {
-            if let Some((slot, delta)) = best_delta(&mut window, cand, &data, opts, &roots) {
+        if cand.fixed_depth.is_none() && !cand.base_only && cand.size >= MIN_SIZE {
+            let found = best_delta(&mut window, cand, &mut data, &mut reader, opts, &roots)?;
+            if let Some((slot, delta)) = found {
                 depth = window[slot].depth + 1;
                 let base = window[slot].cand.pos;
                 roots.0.insert(cand.pos, roots.end(window[slot].cand.root));
@@ -338,14 +372,15 @@ impl Roots {
 }
 
 /// The window slot giving the smallest delta for `target`, with the delta.
-fn best_delta(
+fn best_delta<S: ObjectSource + ?Sized>(
     window: &mut VecDeque<Slot>,
     cand: &Candidate,
-    target: &[u8],
+    target: &mut Data,
+    reader: &mut Reader<'_, S>,
     opts: &SearchOptions,
     roots: &Roots,
-) -> Option<(usize, Vec<u8>)> {
-    let size = target.len();
+) -> Result<Option<(usize, Vec<u8>)>, WriteError> {
+    let size = cand.size as usize;
     // A delta must save at least half of the object (less the cost of
     // naming the base) to be worth the time it takes to apply.
     let limit = (size / 2).saturating_sub(opts.id_len);
@@ -370,6 +405,9 @@ fn best_delta(
         if roots.end(w.cand.root) == cand.pos {
             continue;
         }
+        if cand.in_pack != NO_PACK && w.cand.in_pack == cand.in_pack && !w.cand.base_only {
+            continue;
+        }
         if let Some(islands) = &opts.islands {
             if !w.cand.base_only && !islands.allowed(cand.island, w.cand.island) {
                 continue;
@@ -380,18 +418,30 @@ fn best_delta(
         if let Some((len, left)) = best_cost {
             max = max.min((len * depth_left).saturating_sub(1) / left);
         }
-        let base_len = w.data.len();
+        let base_len = w.cand.size as usize;
         // The delta contains at least the size difference as literals.
         if max == 0 || size.saturating_sub(base_len) >= max || base_len < size / 32 {
             continue;
         }
-        let index = w.index.get_or_insert_with(|| DeltaIndex::new(&w.data));
-        if let Some(d) = create_delta(&w.data, index, target, max, best.is_none()) {
+        if w.data(reader).is_none() {
+            continue;
+        }
+        if let Data::Unread = target {
+            *target = Data::Read(reader.read(&cand.id)?);
+        }
+        let Data::Read(target) = &*target else {
+            unreachable!("read above")
+        };
+        let Data::Read(base) = &w.data else {
+            unreachable!("read above")
+        };
+        let index = w.index.get_or_insert_with(|| DeltaIndex::new(base));
+        if let Some(d) = create_delta(base, index, target, max, best.is_none()) {
             best_cost = Some((d.len(), depth_left));
             best = Some((slot, d));
         }
     }
-    best
+    Ok(best)
 }
 
 #[cfg(test)]
@@ -412,6 +462,7 @@ mod tests {
             base_only: false,
             island: 0,
             root: pos,
+            in_pack: NO_PACK,
         }
     }
 

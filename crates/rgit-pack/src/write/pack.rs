@@ -14,7 +14,7 @@ use rgit_progress::{Meters, Progress};
 use super::entry::{TYPE_OFS_DELTA, TYPE_REF_DELTA, push_base_distance, push_entry_header};
 use super::island::Islands;
 use super::output::PackStream;
-use super::search::{Candidate, SearchOptions, search};
+use super::search::{Candidate, NO_PACK, SearchOptions, search};
 use super::{ListedObject, ObjectSource, PathGroups, WriteError, messages};
 use crate::data::EntryKind;
 use crate::index_pack::{IndexedObject, IndexedPack};
@@ -351,6 +351,19 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         let mut cands = Vec::with_capacity(listed.len() + thin.len());
         for (pos, o) in listed.iter().chain(thin.iter()).enumerate() {
             let base_only = pos >= listed.len();
+            // Like git, a delta copied from a pack is neither searched nor
+            // a base in the window: its chain is settled already, and
+            // reading it would mean resolving that chain.
+            if matches!(reps.get(pos), Some(Rep::PackedDelta { .. })) {
+                continue;
+            }
+            let in_pack = match reps.get(pos) {
+                Some(Rep::PackedWhole { pack, .. }) if opts.reuse_delta => packs
+                    .iter()
+                    .position(|p| Arc::ptr_eq(p, pack))
+                    .map_or(NO_PACK, |i| i as u32),
+                _ => NO_PACK,
+            };
             let Some(size) = object_size(source, &o.id, base_only)? else {
                 continue;
             };
@@ -366,6 +379,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 base_only,
                 island: opts.islands.as_ref().map_or(0, |i| i.set_of(&o.id)),
                 root: pos,
+                in_pack,
             });
         }
         let search_opts = SearchOptions {
