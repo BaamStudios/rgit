@@ -76,9 +76,6 @@ pub fn detach_takes_no_path(arg: &str) -> String {
 pub fn pathspec_no_match(spec: &str) -> String {
     format!("pathspec '{spec}' did not match any file(s) known to git")
 }
-pub fn path_unmerged(path: &str) -> String {
-    format!("path '{path}' is unmerged")
-}
 pub fn updated_paths_from_index(n: usize) -> String {
     if n == 1 {
         "Updated 1 path from the index".to_owned()

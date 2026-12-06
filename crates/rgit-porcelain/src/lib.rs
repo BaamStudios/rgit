@@ -108,6 +108,7 @@ pub mod ref_update;
 pub mod refs;
 pub mod remote;
 mod repo;
+pub mod restore;
 pub mod revision;
 pub mod rm;
 pub mod sequencer;

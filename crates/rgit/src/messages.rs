@@ -106,11 +106,6 @@ pub fn reset_with_paths(mode: &str) -> String {
 /// `git reset --soft` while a merge is going on.
 pub const SOFT_RESET_IN_MERGE: &str = "Cannot do a soft reset in the middle of a merge.";
 
-/// `git restore` (or `checkout`) of a conflicted path from the index.
-pub fn path_unmerged(path: &[u8]) -> String {
-    format!("path '{}' is unmerged", BStr::new(path))
-}
-
 /// `git restore` without `--worktree` and `--staged`... (both off).
 pub const RESTORE_NOTHING: &str = "you must specify path(s) to restore";
 

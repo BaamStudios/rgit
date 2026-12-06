@@ -516,6 +516,27 @@ pub mod rm {
     }
 }
 
+/// The texts of the path checkout of `git restore` and `git checkout`.
+pub mod restore {
+    /// An unmerged path that cannot be restored (or is left alone).
+    #[must_use]
+    pub fn path_unmerged(path: &str) -> String {
+        format!("path '{path}' is unmerged")
+    }
+
+    /// `--ours`/`--theirs` for a path without that side.
+    #[must_use]
+    pub fn no_version(path: &str, side: &str) -> String {
+        format!("path '{path}' does not have {side} version")
+    }
+
+    /// `--merge` for a path without both sides.
+    #[must_use]
+    pub fn not_all_versions(path: &str) -> String {
+        format!("path '{path}' does not have all necessary versions")
+    }
+}
+
 /// The words of merge messages (`merge`, `fmt-merge-msg`, the conflict
 /// list of `MERGE_MSG`).
 pub mod merge {

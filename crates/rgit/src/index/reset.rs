@@ -5,16 +5,16 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use rgit_progress::callback::Sink;
 
 use bstr::BString;
 use rgit_hash::ObjectId;
-use rgit_index::{Entry, Mode, Stage};
 use rgit_object::{ObjectKind, Tree};
-use rgit_pathspec::Pathspec;
 use rgit_refs::reflog::{Committer, FilesReflog, ReflogWriter};
 use rgit_refs::{RefUpdate, Transaction, TransactionError};
 
-use super::{Work, os_path};
 use crate::convert::Filter;
 use crate::error::Diagnostic;
 use crate::{Error, Repository, Result, messages};
@@ -122,6 +122,12 @@ impl rgit_unpack::Filter for Smudge<'_> {
     }
 }
 
+impl rgit_unpack::Filter for &Smudge<'_> {
+    fn to_worktree(&self, path: &[u8], id: &ObjectId, data: Vec<u8>) -> Vec<u8> {
+        (**self).to_worktree(path, id, data)
+    }
+}
+
 fn ref_error(e: TransactionError) -> Error {
     match e {
         TransactionError::CannotLock {
@@ -148,38 +154,6 @@ impl Repository {
         let mut peeled = spec.to_vec();
         peeled.extend_from_slice(b"^{tree}");
         self.rev_parse(peeled).map(Some)
-    }
-
-    /// The entries of `tree` and the trees below it, by full path, in
-    /// tree order.
-    fn tree_files(
-        &self,
-        tree: &ObjectId,
-        base: &mut Vec<u8>,
-        out: &mut Vec<(Vec<u8>, u32, ObjectId)>,
-    ) -> Result<()> {
-        let hash = self.object_format();
-        let data = match self.read_kind(tree, ObjectKind::Tree) {
-            Ok(data) => data,
-            Err(Error::ObjectNotFound { .. }) if *tree == hash.empty_tree() => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        for entry in rgit_object::TreeIter::new(hash, &data) {
-            let entry = entry.map_err(|_| Error::corrupt_message(messages::bad_tree(tree)))?;
-            let len = base.len();
-            base.extend_from_slice(entry.name);
-            if entry.is_tree() {
-                base.push(b'/');
-                self.tree_files(&entry.oid, base, out)?;
-            } else {
-                let mode = rgit_object::EntryMode::from_bits(entry.mode_bits)
-                    .canonical()
-                    .bits();
-                out.push((base.clone(), mode, entry.oid));
-            }
-            base.truncate(len);
-        }
-        Ok(())
     }
 
     /// Make the entries of `index` that `wanted` selects match `tree`
@@ -426,39 +400,6 @@ impl Repository {
         Ok(())
     }
 
-    /// Write the blob of `entry` to its file in the work tree, converted
-    /// to its work tree form; returns the file's data for the index.
-    fn checkout_file(
-        &self,
-        work: &Work,
-        entry: &mut Entry,
-        symlinks: bool,
-        notes: &mut Vec<Diagnostic>,
-    ) -> Result<()> {
-        let path = entry.path().to_vec();
-        let data = if entry.mode.is_gitlink() {
-            Vec::new()
-        } else {
-            let blob = self.read_kind(&entry.id, ObjectKind::Blob)?;
-            if entry.mode.is_file() {
-                work.filter.to_worktree(&path, &entry.id, blob, notes)?
-            } else {
-                blob
-            }
-        };
-        let meta =
-            rgit_unpack::write_entry(&work.top, &path, entry, &data, symlinks).map_err(|e| {
-                Error::Refused {
-                    message: e.to_string(),
-                    diagnostics: Vec::new(),
-                }
-            })?;
-        if let Some(meta) = meta {
-            work.checker.refresh(entry, &meta);
-        }
-        Ok(())
-    }
-
     /// Restore files of the index or the work tree as `git restore` does:
     /// from the index into the work tree (the default), from a tree into
     /// the index ([`RestoreOptions::staged`]), or from a tree into both.
@@ -485,6 +426,7 @@ impl Repository {
     /// for a file that cannot be written; [`Error::Conversion`] if
     /// a `required` filter driver fails.
     pub fn restore(&self, options: RestoreOptions) -> Result<()> {
+        use rgit_porcelain::restore::{self as pr, Restored};
         if options.paths.is_empty() {
             return Err(Error::InvalidArgument {
                 argument: String::new(),
@@ -494,171 +436,120 @@ impl Repository {
         let top = self.require_work_dir()?.to_path_buf();
         let pathspec = self.pathspec(&top, &options.paths)?;
         let (index, lock, mtime) = self.read_index_locked()?;
-
         // The source: a tree, or the index itself.
-        let source_tree = match (&options.source, options.staged) {
-            (Some(spec), _) => Some(self.tree_of_spec(spec)?),
-            (None, true) => Some(self.tree_of_spec(b"HEAD")?),
+        let hash = self.object_format();
+        let source = match (&options.source, options.staged) {
+            (Some(spec), _) => Some(self.tree_of_spec(spec)?.unwrap_or(hash.empty_tree())),
+            (None, true) => Some(self.tree_of_spec(b"HEAD")?.unwrap_or(hash.empty_tree())),
             (None, false) => None,
         };
-        let mut seen = vec![false; pathspec.items().len()];
-        for e in index.entries() {
-            let _ = pathspec.match_path_seen(e.path(), &mut seen);
-        }
-        let mut from_tree: Vec<(Vec<u8>, u32, ObjectId)> = Vec::new();
-        if let Some(Some(tree)) = &source_tree {
-            self.tree_files(tree, &mut Vec::new(), &mut from_tree)?;
-            from_tree.retain(|(p, _, _)| pathspec.match_path_seen(p, &mut seen).is_some());
-        }
-        if let Some(item) = pathspec.unmatched(&seen).next() {
-            return Err(Error::InvalidArgument {
-                argument: String::from_utf8_lossy(item.original()).into_owned(),
-                message: rgit_pathspec::messages::did_not_match_known_to_git(item.original()),
-            });
-        }
-
+        let source_entries = match &source {
+            Some(t) if *t != hash.empty_tree() => rgit_unpack::tree_entries(&*self.odb, t)
+                .map_err(|e| Error::corrupt_message(e.to_string()))?,
+            _ => Vec::new(),
+        };
         let index = Rc::new(index);
         let work = self.work(Rc::clone(&index), mtime)?;
-        let symlinks = crate::status::stat_options(self).symlinks;
-        let mut notes = Vec::new();
-        let result = match &source_tree {
-            None => self.restore_from_index(&work, &index, &pathspec, symlinks, &mut notes),
-            Some(tree) => self.restore_from_tree(
-                &work,
-                &index,
-                &pathspec,
-                tree.as_ref(),
-                &from_tree,
-                (options.staged, options.worktree),
-                symlinks,
-                &mut notes,
-            ),
+        let mut index = (*index).clone();
+        let collected = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink::new(Arc::new(Collect(Arc::clone(&collected))));
+        let cx = pr::Context {
+            root: &top,
+            odb: &self.odb,
+            checker: &work.checker,
+            paths: rgit_index::PathOptions::default(),
+            sink: &sink,
+            submodules: None,
+            remerge: &pr::text_remerge,
+            meters: None,
         };
-        self.push_diagnostics(notes);
-        let new_index = result?;
+        let how = pr::PathCheckout {
+            source,
+            worktree: options.worktree,
+            index: options.staged,
+            ..pr::PathCheckout::default()
+        };
+        let smudge = Smudge {
+            filter: &work.filter,
+            notes: RefCell::new(Vec::new()),
+            failed: RefCell::new(None),
+        };
+        let restored = pr::checkout_paths(&cx, &mut index, &pathspec, &how, source_entries, |_| {
+            Ok::<_, rgit_porcelain::Error>(&smudge)
+        })
+        .map_err(|e| Error::Refused {
+            message: e.to_string(),
+            diagnostics: Vec::new(),
+        })?;
+        self.push_diagnostics(smudge.notes.into_inner());
+        let mut said = std::mem::take(&mut *collected.lock().unwrap_or_else(|e| e.into_inner()));
+        let out = match restored {
+            Restored::Done(out) => out,
+            Restored::Refused(refusal) => {
+                if let Some(item) = refusal.unmatched.first() {
+                    return Err(Error::InvalidArgument {
+                        argument: String::from_utf8_lossy(item).into_owned(),
+                        message: rgit_pathspec::messages::did_not_match_known_to_git(item),
+                    });
+                }
+                let (paths, texts): (Vec<BString>, Vec<String>) = refusal
+                    .errors
+                    .into_iter()
+                    .map(|(p, t)| (BString::from(p), t))
+                    .unzip();
+                return Err(Error::Conflict {
+                    message: texts.first().cloned().unwrap_or_default(),
+                    paths,
+                    diagnostics: texts
+                        .into_iter()
+                        .skip(1)
+                        .map(|text| Diagnostic {
+                            level: crate::Level::Error,
+                            text,
+                        })
+                        .collect(),
+                });
+            }
+        };
+        if let Some(e) = smudge.failed.into_inner() {
+            return Err(e);
+        }
         work.filter.finish(self)?;
         drop(work);
-        let mut index = match new_index {
-            Some(index) => index,
-            None => Rc::try_unwrap(index).unwrap_or_else(|rc| (*rc).clone()),
-        };
-        self.write_locked_index(&mut index, mtime, lock)
-    }
-
-    /// `git restore <pathspec>`: the work tree files from the index. The
-    /// written entries get fresh file data.
-    fn restore_from_index(
-        &self,
-        work: &Work,
-        index: &rgit_index::Index,
-        pathspec: &Pathspec,
-        symlinks: bool,
-        notes: &mut Vec<Diagnostic>,
-    ) -> Result<Option<rgit_index::Index>> {
-        let unmerged: Vec<BString> = index
-            .entries()
-            .iter()
-            .filter(|e| e.stage() != Stage::MERGED && pathspec.match_path(e.path()).is_some())
-            .map(|e| BString::from(e.path()))
-            .collect();
-        if let Some(first) = unmerged.first() {
-            return Err(Error::Conflict {
-                message: messages::path_unmerged(first),
-                paths: unmerged,
-                diagnostics: Vec::new(),
+        if out.write_index {
+            self.write_locked_index(&mut index, mtime, lock)?;
+        }
+        if out.failed {
+            let first = said
+                .iter()
+                .position(|d| d.level == crate::Level::Error)
+                .map(|i| said.remove(i));
+            return Err(Error::Refused {
+                message: first.map(|d| d.text).unwrap_or_default(),
+                diagnostics: said,
             });
         }
-        let mut out = index.clone();
-        let mut changed = false;
-        for pos in 0..out.len() {
-            let e = &out.entries()[pos];
-            if e.flags.skip_worktree
-                || e.flags.intent_to_add
-                || e.mode.is_dir()
-                || pathspec.match_path(e.path()).is_none()
-            {
-                continue;
-            }
-            if matches!(
-                work.checker.check(e),
-                Ok(rgit_worktree::stat::Status::Unchanged)
-            ) {
-                continue;
-            }
-            let mut entry = e.clone();
-            self.checkout_file(work, &mut entry, symlinks, notes)?;
-            *out.entry_mut(pos).expect("in range") = entry;
-            changed = true;
-        }
-        Ok(changed.then_some(out))
+        self.push_diagnostics(said);
+        Ok(())
     }
+}
 
-    /// `git restore --source=<tree>` (with `--staged`, `--worktree` or
-    /// both): the selected paths become what `tree` has.
-    #[allow(clippy::too_many_arguments)]
-    fn restore_from_tree(
-        &self,
-        work: &Work,
-        index: &rgit_index::Index,
-        pathspec: &Pathspec,
-        tree: Option<&ObjectId>,
-        from_tree: &[(Vec<u8>, u32, ObjectId)],
-        (staged, worktree): (bool, bool),
-        symlinks: bool,
-        notes: &mut Vec<Diagnostic>,
-    ) -> Result<Option<rgit_index::Index>> {
-        let selected = |p: &[u8]| pathspec.match_path(p).is_some();
-        let mut out = index.clone();
-        if staged {
-            self.reset_index_entries(&mut out, tree, &selected)?;
+/// Collects the messages of a path checkout as diagnostics.
+struct Collect(Arc<Mutex<Vec<Diagnostic>>>);
+
+impl rgit_progress::callback::Messages for Collect {
+    fn message(&self, level: rgit_progress::callback::Level, text: &str) {
+        use rgit_progress::callback::Level as L;
+        let level = match level {
+            L::Fatal | L::Error => crate::Level::Error,
+            L::Hint => crate::Level::Hint,
+            _ => crate::Level::Warning,
+        };
+        if let Ok(mut list) = self.0.lock() {
+            list.push(Diagnostic {
+                level,
+                text: text.trim_end_matches('\n').to_owned(),
+            });
         }
-        if worktree {
-            // Files the source does not have go (no overlay).
-            let sink = self.credential_sink();
-            for e in index.entries() {
-                if e.stage() == Stage::MERGED
-                    && !e.flags.skip_worktree
-                    && selected(e.path())
-                    && from_tree
-                        .binary_search_by(|t| t.0.as_slice().cmp(e.path()))
-                        .is_err()
-                {
-                    match rgit_unpack::remove_entry(&work.top, e.path(), e.mode.is_gitlink(), &sink)
-                    {
-                        Ok(()) => rgit_unpack::remove_empty_parents(&work.top, e.path()),
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(err) => return Err(Error::io(os_path(&work.top, e.path()), err)),
-                    }
-                }
-            }
-            for (path, mode, id) in from_tree {
-                // Outside the sparse checkout the file stays absent.
-                if index
-                    .entries_for_path(path)
-                    .first()
-                    .is_some_and(|e| e.flags.skip_worktree)
-                {
-                    continue;
-                }
-                let mut entry = Entry::new(path.clone(), Stage::MERGED, Mode(*mode), *id);
-                self.checkout_file(work, &mut entry, symlinks, notes)?;
-                if staged {
-                    let pos = out
-                        .entries()
-                        .partition_point(|e| e.path() < path.as_slice());
-                    if out
-                        .entries()
-                        .get(pos)
-                        .is_some_and(|e| e.path() == path.as_slice() && e.stage() == Stage::MERGED)
-                    {
-                        let slot = out.entry_mut(pos).expect("in range");
-                        if slot.id == entry.id {
-                            slot.stat = entry.stat;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(Some(out))
     }
 }
