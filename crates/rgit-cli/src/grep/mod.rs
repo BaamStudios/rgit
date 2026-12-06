@@ -29,37 +29,21 @@
 //! - A search for exactly `^$` also reports the empty "line" after the
 //!   final newline of a file whose last line is not empty.
 
-pub mod pattern;
+/// The patterns (moved to `rgit_porcelain::grep::pattern`).
+pub mod pattern {
+    pub use rgit_porcelain::grep::pattern::*;
+
+    /// Whether the character type locale of this process is UTF-8.
+    pub fn utf8_locale() -> bool {
+        rgit_porcelain::grep::pattern::utf8_locale(&rgit_config::SystemEnv::default())
+    }
+}
 
 use crate::color::RESET;
 use crate::messages::grep as msg;
 use pattern::Matcher;
-
-/// Bytes looked at to decide whether a file is binary.
-const BINARY_CHECK: usize = 8000;
-
-/// Whether `data` looks binary (a NUL in the first 8000 bytes).
-pub fn looks_binary(data: &[u8]) -> bool {
-    data[..data.len().min(BINARY_CHECK)].contains(&0)
-}
-
-/// How function header lines are recognised (`-p`, `-W`).
-pub enum FuncName {
-    /// The built-in rule: a line starting with a letter, `_` or `$`.
-    Default,
-    /// The patterns of a diff driver (`diff.<driver>.funcname` /
-    /// `xfuncname`, or a built-in driver).
-    Custom(rgit_diff::FuncName),
-}
-
-impl FuncName {
-    fn is_func(&self, line: &[u8]) -> bool {
-        match self {
-            FuncName::Default => rgit_diff::default_funcname(line),
-            FuncName::Custom(f) => f.is_func(line),
-        }
-    }
-}
+use rgit_porcelain::grep::Context;
+pub use rgit_porcelain::grep::{FuncName, looks_binary};
 
 /// Output options.
 #[derive(Debug, Default, Clone)]
@@ -147,19 +131,6 @@ fn seg(out: &mut Vec<u8>, color: &str, text: &[u8]) {
     }
 }
 
-fn is_blank(line: &[u8]) -> bool {
-    line.iter().all(u8::is_ascii_whitespace)
-}
-
-/// Split into lines without their `\n`.
-fn split_lines(data: &[u8]) -> Vec<&[u8]> {
-    let mut lines: Vec<&[u8]> = data.split(|&b| b == b'\n').collect();
-    if data.is_empty() || data.ends_with(b"\n") {
-        lines.pop();
-    }
-    lines
-}
-
 impl Printer {
     pub fn new(opts: Options, colors: Option<Colors>) -> Printer {
         Printer {
@@ -201,40 +172,8 @@ impl Printer {
         if binary && self.opts.skip_binary {
             return;
         }
-        let mut lines = if m.rules_out(src.data) {
-            Vec::new()
-        } else {
-            split_lines(src.data)
-        };
-        let max = self.opts.max_count.unwrap_or(usize::MAX);
-        let mut selected = vec![false; lines.len()];
-        let mut count = 0;
-        let mut hits = vec![false; m.term_count()];
-        for (i, l) in lines.iter().enumerate() {
-            if !hits.is_empty() {
-                m.term_hits(l, &mut hits);
-            }
-            let empty_tail = i + 1 == lines.len() && l.is_empty() && !m.selects_empty_tail();
-            if count < max && !empty_tail && m.matches(l) != m.invert {
-                selected[i] = true;
-                count += 1;
-            }
-        }
-        // git looks ahead only from a line that is neither selected nor
-        // after-context of a selected one.
-        let looks_ahead = match selected.iter().rposition(|s| *s) {
-            Some(l) => selected.len() - 1 > l + self.opts.after,
-            None => !selected.is_empty(),
-        };
-        if m.selects_eof_line() && count < max && src.data.ends_with(b"\n") && looks_ahead {
-            lines.push(&src.data[src.data.len()..]);
-            selected.push(true);
-            count += 1;
-        }
-        if hits.iter().any(|h| !h) {
-            count = 0;
-            selected.iter_mut().for_each(|s| *s = false);
-        }
+        let found = rgit_porcelain::grep::search(m, src.data, self.opts.max_count, self.opts.after);
+        let count = found.count;
         let without = self.opts.files_without_match;
         if self.opts.quiet {
             self.hit |= if without { count == 0 } else { count > 0 };
@@ -276,11 +215,11 @@ impl Printer {
             p: self,
             m,
             src,
-            lines: &lines,
+            lines: &found.lines,
             started: false,
             last: None,
         };
-        f.run(&selected);
+        f.run(&found.selected);
     }
 
     /// `-l`, `-L`: the name alone.
@@ -295,57 +234,18 @@ impl Printer {
 }
 
 impl FileOut<'_, '_> {
-    fn is_func(&self, i: usize) -> bool {
-        self.src.funcname.is_func(self.lines[i])
-    }
-
     fn run(&mut self, selected: &[bool]) {
-        let opts = self.p.opts.clone();
-        let n = self.lines.len();
-        let mut after_end: Option<usize> = None;
-        let last_selected = selected.iter().rposition(|s| *s);
-        for (i, &sel) in selected.iter().enumerate() {
-            if sel {
-                let lo = self.last.map_or(0, |l| l + 1);
-                let mut start = i.saturating_sub(opts.before).max(lo);
-                let mut func = None;
-                if opts.function_context {
-                    let f = (0..=i).rev().find(|&k| self.is_func(k));
-                    let mut s0 = f.unwrap_or(0);
-                    if f.is_some() {
-                        while s0 > 0 && !is_blank(self.lines[s0 - 1]) && !self.is_func(s0 - 1) {
-                            s0 -= 1;
-                        }
-                    }
-                    start = start.min(s0.max(lo));
-                    func = f.filter(|&f| f < i);
-                }
-                if opts.show_function {
-                    func = (0..i).rev().find(|&k| self.is_func(k));
-                }
-                if let Some(f) = func.filter(|&f| f >= lo && f < start) {
-                    self.line(f, b'=');
-                }
-                for k in start..i {
-                    self.line(k, if Some(k) == func { b'=' } else { b'-' });
-                }
-                self.line(i, b':');
-                let mut end = (i + opts.after).min(n - 1);
-                if opts.function_context {
-                    let next = (i + 1..n).find(|&k| self.is_func(k)).unwrap_or(n);
-                    let mut e = next - 1;
-                    while e > i && is_blank(self.lines[e]) {
-                        e -= 1;
-                    }
-                    end = end.max(e);
-                }
-                after_end = Some(after_end.map_or(end, |a| a.max(end)));
-            } else if after_end.is_some_and(|a| i <= a) {
-                self.line(i, b'-');
-            } else if last_selected.is_none_or(|l| i > l) {
-                break;
-            }
-        }
+        let ctx = Context {
+            before: self.p.opts.before,
+            after: self.p.opts.after,
+            show_function: self.p.opts.show_function,
+            function_context: self.p.opts.function_context,
+        };
+        let (lines, funcname) = (self.lines, self.src.funcname);
+        rgit_porcelain::grep::shown_lines(lines, selected, &ctx, funcname, |i, kind| {
+            self.line(i, kind.separator());
+            self.last == Some(i)
+        });
     }
 
     /// Separators before line `i`: between files, and between groups.

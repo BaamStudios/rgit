@@ -362,3 +362,38 @@ pub mod sequencer {
         format!(", reversing\nchanges made to {parent}")
     }
 }
+
+/// Messages of `grep` ([`crate::grep`]).
+pub mod grep {
+    /// No pattern was given.
+    pub const NO_PATTERN: &str = "no pattern given";
+    /// PCRE2's reason for an unknown `(*VERB)` at the start of a `-P` pattern.
+    pub const PCRE_BAD_VERB: &str = "(*VERB) not recognized or malformed";
+    /// `--and` at the start of an expression.
+    pub const AND_NOT_PRECEDED: &str = "--and not preceded by pattern expression";
+    /// `--and` at the end of an expression.
+    pub const AND_NOT_FOLLOWED: &str = "--and not followed by pattern expression";
+    /// `--not` at the end of an expression.
+    pub const NOT_NOT_FOLLOWED: &str = "--not not followed by pattern expression";
+    /// `(` without `)`.
+    pub const UNMATCHED_PAREN: &str = "unmatched ( for expression group";
+    /// An operator where a pattern belongs.
+    pub const NOT_A_PATTERN: &str = "not a pattern expression";
+    /// A pattern with a NUL byte outside `-P`.
+    pub const NUL_IN_PATTERN: &str = "given pattern contains NULL byte (via -f <file>). This is only supported with -P under PCRE v2";
+
+    /// What is left after a complete expression (`)` without `(`).
+    pub fn incomplete_group(token: &str) -> String {
+        format!("incomplete pattern expression group: {token}")
+    }
+
+    /// The pattern that did not compile, as git reports it.
+    pub fn bad_pattern(pattern: &str, reason: &str) -> String {
+        format!("command line, '{pattern}': {reason}")
+    }
+
+    /// A tree that cannot be read.
+    pub fn unable_to_read(path: &str) -> String {
+        format!("unable to read {path}")
+    }
+}

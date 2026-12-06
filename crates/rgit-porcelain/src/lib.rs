@@ -87,6 +87,7 @@ pub mod describe;
 pub mod diff;
 pub mod error;
 pub mod grafts;
+pub mod grep;
 pub mod history;
 pub mod index;
 pub mod maintenance;

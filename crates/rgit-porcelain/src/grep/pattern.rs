@@ -215,15 +215,15 @@ fn backtrack_reason(e: &fancy_regex::Error) -> String {
     }
 }
 
-/// Whether the character type locale is UTF-8 (`LC_ALL`, else
+/// Whether the character type locale of `env` is UTF-8 (`LC_ALL`, else
 /// `LC_CTYPE`, else `LANG`). git's regular expressions then work on
 /// characters, else on bytes.
-pub fn utf8_locale() -> bool {
+pub fn utf8_locale(env: &dyn rgit_config::Environment) -> bool {
     ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
-        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+        .find_map(|k| env.var(k).filter(|v| !v.is_empty()))
         .is_some_and(|v| {
-            let v = v.to_ascii_lowercase();
+            let v = v.to_string_lossy().to_ascii_lowercase();
             v.contains("utf-8") || v.contains("utf8")
         })
 }
@@ -477,11 +477,17 @@ impl Atom {
 /// A command line token of the pattern expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
+    /// A pattern (`-e`).
     Pattern(String),
+    /// `--and`.
     And,
+    /// `--or` (dropped: adjacent expressions are or-ed anyway).
     Or,
+    /// `--not`.
     Not,
+    /// `(`.
     Open,
+    /// `)`.
     Close,
 }
 
@@ -501,9 +507,13 @@ impl Token {
 /// The pattern expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
+    /// The pattern with this index (in the order of [`parse`]).
     Atom(usize),
+    /// The expression does not match.
     Not(Box<Expr>),
+    /// Both match.
     And(Box<Expr>, Box<Expr>),
+    /// Either matches.
     Or(Box<Expr>, Box<Expr>),
 }
 
@@ -622,10 +632,12 @@ pub fn parse(tokens: &[Token]) -> Result<(Expr, Vec<String>), String> {
 
 /// Compiled patterns and their expression.
 pub struct Matcher {
+    /// The compiled patterns.
     pub atoms: Vec<Atom>,
     expr: Expr,
     /// `--all-match`: the top-level "or" terms.
     terms: Option<Vec<Expr>>,
+    /// `-v`: select the lines the expression does not match.
     pub invert: bool,
     has_not: bool,
     /// Whether the empty "line" after the final newline of a file is
@@ -635,6 +647,9 @@ pub struct Matcher {
 }
 
 impl Matcher {
+    /// Combine the compiled patterns `atoms` (one per [`Expr::Atom`] of
+    /// `expr`); `all_match`: `--all-match`; `invert`: `-v`.
+    #[must_use]
     pub fn new(expr: Expr, atoms: Vec<Atom>, all_match: bool, invert: bool) -> Matcher {
         let terms = all_match.then(|| expr.or_terms().into_iter().cloned().collect());
         let has_not = expr.has_not();
@@ -654,18 +669,20 @@ impl Matcher {
         }
     }
 
-    /// git searches ahead from a line that does not match for the next
-    /// match in the rest of the file; with POSIX patterns (no `-w`, no
-    /// `--and`/`--not`, no `-v`) one that matches an empty line then
-    /// finds the empty "line" after the final newline, which is reported
-    /// as one more line.
     /// Whether an empty last line of a file can be selected. Git for
     /// Windows (its own regex library) selects it only for a pattern
     /// anchored at both ends (`^$`), not for `$`, `^` or `z*`.
+    #[must_use]
     pub fn selects_empty_tail(&self) -> bool {
         !cfg!(windows) || self.atoms.iter().any(|a| a.anchored)
     }
 
+    /// git searches ahead from a line that does not match for the next
+    /// match in the rest of the file; with POSIX patterns (no `-w`, no
+    /// `--and`/`--not`, no `-v`) one that matches an empty line then
+    /// finds the empty "line" after the final newline, which is reported
+    /// as one more line. Whether that can happen.
+    #[must_use]
     pub fn selects_eof_line(&self) -> bool {
         self.eof_line
     }

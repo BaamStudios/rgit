@@ -4,7 +4,8 @@
 //! trees and blobs (`<rev>...`), untracked files too (`--untracked`) or a
 //! plain directory (`--no-index`, `grep.fallbackToNoIndex`).
 //!
-//! Matching and printing are in [`crate::grep`]. Behaviour checked against
+//! The search is in `rgit_porcelain::grep` (shared with the library),
+//! printing in [`crate::grep`]. Behaviour checked against
 //! the `git` binary:
 //!
 //! - The work tree search reads the tracked regular files (symbolic links
@@ -39,11 +40,12 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rgit_attr::State;
 use rgit_config::ConfigSet;
 use rgit_index::Index;
 use rgit_object::{Object, ObjectKind};
 use rgit_pathspec::{DirInterest, ParseOptions, Pathspec};
+use rgit_porcelain::grep::diff_attribute;
+use rgit_porcelain::grep::source::{IndexItem, IndexWalk, TreeWalk, read_worktree_file, within_depth};
 
 use crate::grep::pattern::{Atom, Matcher, Syntax, Token};
 use crate::grep::{Colors, FuncName, Options, Printer, Source};
@@ -469,26 +471,11 @@ impl Attrs<'_> {
                 driver: None,
             };
         };
-        match attrs.lookup(path, false).get(id).clone() {
-            State::Unset => PathInfo {
-                binary: Some(true),
-                driver: None,
-            },
-            State::Set => PathInfo {
-                binary: Some(false),
-                driver: None,
-            },
-            State::Value(drv) => {
-                let key = format!("diff.{}.binary", String::from_utf8_lossy(&drv));
-                PathInfo {
-                    binary: self.config.bool(&key).ok().flatten(),
-                    driver: Some(drv),
-                }
-            }
-            _ => PathInfo {
-                binary: None,
-                driver: None,
-            },
+        let found = attrs.lookup(path, false);
+        let (binary, driver) = diff_attribute(found.get(id), self.config);
+        PathInfo {
+            binary,
+            driver: driver.map(<[u8]>::to_vec),
         }
     }
 
@@ -535,27 +522,6 @@ fn run_textconv(cmd: &str, data: &[u8]) -> Result<Vec<u8>, Die> {
         Ok(o) if o.status.success() => Ok(o.stdout),
         _ => Err(failed()),
     }
-}
-
-/// `--max-depth`: whether `path` lies at most `depth` directories below
-/// a pathspec item without wildcards (or matches one with wildcards).
-fn within_depth(pathspec: &Pathspec, path: &[u8], depth: i32) -> bool {
-    if depth < 0 {
-        return true;
-    }
-    let depth = depth as usize;
-    pathspec.items().iter().filter(|i| !i.is_exclude()).any(|item| {
-        if item.match_path(path).is_none() {
-            return false;
-        }
-        if item.has_wildcard() {
-            return true;
-        }
-        let pat = item.pattern();
-        let rest = path.get(pat.len()..).unwrap_or_default();
-        let rest = rest.strip_prefix(b"/").unwrap_or(rest);
-        rest.iter().filter(|&&b| b == b'/').count() <= depth
-    })
 }
 
 struct Grepper<'a> {
@@ -659,37 +625,8 @@ fn walk_dir(
     pathspec: &Pathspec,
     out: &mut Vec<Vec<u8>>,
 ) {
-    let Ok(rd) = std::fs::read_dir(os_path(root, dir)) else {
-        return;
-    };
-    let mut entries: Vec<(Vec<u8>, std::fs::FileType)> = rd
-        .flatten()
-        .filter_map(|e| {
-            let name = crate::index_config::precompose().file_name(&e.file_name());
-            Some((name, e.file_type().ok()?))
-        })
-        .filter(|(n, _)| n != b".git")
-        .collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, ft) in entries {
-        let mut path = dir.to_vec();
-        path.extend_from_slice(&name);
-        if ft.is_dir() {
-            if ex.as_mut().is_some_and(|e| e.is_excluded(&path, true)) {
-                continue;
-            }
-            if pathspec.dir_interest(&path) == DirInterest::None {
-                continue;
-            }
-            path.push(b'/');
-            walk_dir(root, &path, ex, pathspec, out);
-        } else if ft.is_file() {
-            if ex.as_mut().is_some_and(|e| e.is_excluded(&path, false)) {
-                continue;
-            }
-            out.push(path);
-        }
-    }
+    let precompose = crate::index_config::precompose();
+    rgit_porcelain::grep::source::walk_dir(root, dir, precompose, ex, pathspec, out);
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -1053,70 +990,60 @@ fn grep_index(
     root: Option<&Path>,
     base: &[u8],
 ) -> Result<(), Die> {
-    let mut last: Option<&[u8]> = None;
-    for e in index.entries() {
-        if g.done() {
+    let mut walk = IndexWalk::new(root.is_some());
+    while !g.done() {
+        let wanted = |p: &[u8]| {
+            if base.is_empty() {
+                g.wanted(p)
+            } else {
+                g.wanted(&[base, p].concat())
+            }
+        };
+        let Some(item) = walk.next(index.entries(), wanted) else {
             break;
-        }
-        let full = [base, e.path()].concat();
-        let path = full.as_slice();
-        if e.mode.is_gitlink() && !e.stage().is_conflict() {
-            if let Some(ctx) = g.submodules {
-                if g.pathspec.dir_interest(path) != DirInterest::None {
-                    if let Some(mut sub) = open_submodule(ctx, repo, e.path(), root) {
-                        let sub_replace = sub.replacement_lookup();
-                        let (sub_index, _) = sub.read_index()?;
-                        let sub_root = sub.setup.work_tree.clone();
-                        let mut sub_base = path.to_vec();
-                        sub_base.push(b'/');
-                        grep_index(
-                            g,
-                            &sub,
-                            &sub_replace,
-                            &sub_index,
-                            root.and(sub_root.as_deref()),
-                            &sub_base,
-                        )?;
-                    }
+        };
+        let (e, from_worktree) = match item {
+            IndexItem::Submodule(e) => {
+                let Some(ctx) = g.submodules else { continue };
+                let path = [base, e.path()].concat();
+                if g.pathspec.dir_interest(&path) == DirInterest::None {
+                    continue;
                 }
+                if let Some(mut sub) = open_submodule(ctx, repo, e.path(), root) {
+                    let sub_replace = sub.replacement_lookup();
+                    let (sub_index, _) = sub.read_index()?;
+                    let sub_root = sub.setup.work_tree.clone();
+                    let mut sub_base = path;
+                    sub_base.push(b'/');
+                    grep_index(
+                        g,
+                        &sub,
+                        &sub_replace,
+                        &sub_index,
+                        root.and(sub_root.as_deref()),
+                        &sub_base,
+                    )?;
+                }
+                continue;
             }
-            continue;
-        }
-        if last == Some(e.path()) || !e.mode.is_file() {
-            continue;
-        }
-        if root.is_none() && e.stage().is_conflict() {
-            continue;
-        }
-        if !g.wanted(path) {
-            continue;
-        }
-        last = Some(e.path());
-        if e.flags.intent_to_add && (root.is_none() || e.flags.assume_valid || e.flags.skip_worktree)
-        {
-            continue;
-        }
-        // Outside the sparse checkout there is no file to search.
-        if root.is_some() && e.flags.skip_worktree && e.stage() == rgit_index::Stage::MERGED {
-            continue;
-        }
+            IndexItem::File {
+                entry,
+                from_worktree,
+            } => (entry, from_worktree),
+        };
         let data = match root {
-            Some(r) if !(e.flags.assume_valid || e.flags.skip_worktree) => {
-                match std::fs::symlink_metadata(os_path(r, e.path())) {
-                    Ok(m) if m.is_file() => match std::fs::read(os_path(r, e.path())) {
-                        Ok(d) => d,
-                        Err(_) => continue,
-                    },
-                    _ => continue,
-                }
-            }
+            Some(r) if from_worktree => match read_worktree_file(r, e.path()) {
+                Some(d) => d,
+                None => continue,
+            },
             _ => match repo.odb().read(&replace.get(&e.id)).ok().flatten() {
                 Some(o) => o.data,
                 None => continue,
             },
         };
-        let name = g.shown(b"", path);
-        g.search(&name, Some(path), &data)?;
+        let path = [base, e.path()].concat();
+        let name = g.shown(b"", &path);
+        g.search(&name, Some(&path), &data)?;
     }
     Ok(())
 }
@@ -1134,50 +1061,49 @@ fn grep_tree(
     outer: usize,
     label: &[u8],
 ) -> Result<(), Die> {
-    let Some(Object::Tree(t)) = repo.read_object(&replace.get(tree)) else {
-        return Err(Die::Fatal(msg::unable_to_read(&tree.to_hex())));
-    };
-    for e in t.entries {
-        if g.done() {
-            break;
-        }
-        let mut path = base.to_vec();
-        path.extend_from_slice(&e.name);
-        let mode = e.mode.canonical().bits();
-        if mode & 0o170000 == 0o040000 {
-            if g.pathspec.dir_interest(&path) == DirInterest::None {
-                continue;
-            }
-            path.push(b'/');
-            grep_tree(g, repo, replace, &e.oid, &path, outer, label)?;
-        } else if mode & 0o170000 == 0o160000 {
+    let mut walk = TreeWalk::new(*tree, base);
+    let pathspec = g.pathspec;
+    while !g.done() {
+        let read = |id: &rgit_hash::ObjectId| match repo.read_object(&replace.get(id)) {
+            Some(Object::Tree(t)) => Some(t.entries),
+            _ => None,
+        };
+        let dirs = |p: &[u8]| pathspec.dir_interest(p) != DirInterest::None;
+        let item = match walk.next(read, dirs) {
+            None => break,
+            Some(Err(id)) => return Err(Die::Fatal(msg::unable_to_read(&id.to_hex()))),
+            Some(Ok(item)) => item,
+        };
+        let path = item.path;
+        if item.submodule {
             let Some(ctx) = g.submodules else { continue };
-            if g.pathspec.dir_interest(&path) == DirInterest::None {
+            if g.pathspec.dir_interest(path) == DirInterest::None {
                 continue;
             }
             let Some(mut sub) = open_submodule(ctx, repo, &path[outer..], None) else {
                 continue;
             };
             let sub_replace = sub.replacement_lookup();
-            let Some(sub_tree) = sub.read_object(&sub_replace.get(&e.oid)).and_then(|o| match o {
+            let Some(sub_tree) = sub.read_object(&sub_replace.get(&item.id)).and_then(|o| match o {
                 Object::Commit(c) => c.tree().ok(),
                 _ => None,
             }) else {
                 continue;
             };
+            let mut path = path.to_vec();
             path.push(b'/');
             let outer = path.len();
             grep_tree(g, &sub, &sub_replace, &sub_tree, &path, outer, label)?;
-        } else if mode & 0o170000 == 0o100000 {
-            if !g.wanted(&path) {
-                continue;
-            }
-            let Some(obj) = repo.odb().read(&replace.get(&e.oid)).ok().flatten() else {
-                continue;
-            };
-            let name = g.shown(label, &path);
-            g.search(&name, Some(&path), &obj.data)?;
+            continue;
         }
+        if !g.wanted(path) {
+            continue;
+        }
+        let Some(obj) = repo.odb().read(&replace.get(&item.id)).ok().flatten() else {
+            continue;
+        };
+        let name = g.shown(label, path);
+        g.search(&name, Some(path), &obj.data)?;
     }
     Ok(())
 }
@@ -1192,20 +1118,17 @@ fn tree_blobs(
     base: &[u8],
     ids: &mut Vec<rgit_hash::ObjectId>,
 ) {
-    let Some(Object::Tree(t)) = repo.read_object(&replace.get(tree)) else {
-        return;
+    let mut walk = TreeWalk::new(*tree, base);
+    let read = |id: &rgit_hash::ObjectId| match repo.read_object(&replace.get(id)) {
+        Some(Object::Tree(t)) => Some(t.entries),
+        _ => None,
     };
-    for e in t.entries {
-        let mut path = base.to_vec();
-        path.extend_from_slice(&e.name);
-        let mode = e.mode.canonical().bits();
-        if mode & 0o170000 == 0o040000 {
-            if g.pathspec.dir_interest(&path) != DirInterest::None {
-                path.push(b'/');
-                tree_blobs(g, repo, replace, &e.oid, &path, ids);
+    let dirs = |p: &[u8]| g.pathspec.dir_interest(p) != DirInterest::None;
+    while let Some(item) = walk.next(read, dirs) {
+        if let Ok(item) = item {
+            if !item.submodule && g.wanted(item.path) {
+                ids.push(replace.get(&item.id));
             }
-        } else if mode & 0o170000 == 0o100000 && g.wanted(&path) {
-            ids.push(replace.get(&e.oid));
         }
     }
 }
