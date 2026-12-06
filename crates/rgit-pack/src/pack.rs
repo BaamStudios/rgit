@@ -19,6 +19,12 @@ static NEXT_UID: AtomicU64 = AtomicU64::new(1);
 /// `None` if it is not available.
 pub type ExternalBase<'a> = &'a mut dyn FnMut(&ObjectId) -> Option<Object>;
 
+type DeltaKinds = std::collections::HashMap<
+    u64,
+    ObjectKind,
+    std::hash::BuildHasherDefault<crate::cache::KeyHasher>,
+>;
+
 /// One pack: `pack-<hash>.idx` and `pack-<hash>.pack`.
 ///
 /// The index is read when the pack is opened. The `.pack` file is opened on
@@ -33,6 +39,9 @@ pub struct Pack {
     data: OnceLock<Result<PackData, Error>>,
     /// (offset, index position), sorted by offset.
     revindex: OnceLock<Vec<(u64, u32)>>,
+    /// Object types of delta entries found by [`Pack::object_info`], by
+    /// offset: the chains of neighbouring deltas share their ends.
+    delta_kinds: std::sync::Mutex<DeltaKinds>,
     /// The `.mtimes` file, read on first use (`None`: absent or bad).
     mtimes: OnceLock<Option<crate::mtimes::Mtimes>>,
     uid: u64,
@@ -91,6 +100,7 @@ impl Pack {
             pack_path,
             data: OnceLock::new(),
             revindex: OnceLock::new(),
+            delta_kinds: std::sync::Mutex::new(DeltaKinds::default()),
             mtimes: OnceLock::new(),
             uid: NEXT_UID.fetch_add(1, Ordering::Relaxed),
             keep,
@@ -284,6 +294,13 @@ impl Pack {
             match h.kind {
                 EntryKind::Base(k) => {
                     let (bytes, _) = data.inflate(&h).ok()?;
+                    if chain.is_empty() {
+                        // Not a delta: hand the buffer over as it is.
+                        return Some(Object {
+                            kind: k,
+                            data: bytes,
+                        });
+                    }
                     break (k, bytes.into(), false);
                 }
                 EntryKind::OfsDelta { base_offset } => {
@@ -521,11 +538,22 @@ impl Pack {
                 delta_sizes(&head).ok_or(Error::DeltaUnpackInitial)?.1
             }
         };
+        let mut kinds = self.delta_kinds.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(&k) = kinds.get(&offset) {
+            return Ok((k, size));
+        }
+        // The deltas on the way down; they all get the type of the base.
+        let mut chain = vec![offset];
         let mut h = top;
         let max_depth = self.index.len() as usize + 1;
         for _ in 0..=max_depth {
             let next = match h.kind {
-                EntryKind::Base(k) => return Ok((k, size)),
+                EntryKind::Base(k) => {
+                    for o in chain {
+                        kinds.insert(o, k);
+                    }
+                    return Ok((k, size));
+                }
                 EntryKind::OfsDelta { base_offset } => base_offset,
                 EntryKind::RefDelta { base } => match self.index.lookup(&base) {
                     Some(pos) => self.index.offset_at(pos)?,
@@ -537,7 +565,16 @@ impl Pack {
                     }
                 },
             };
+            if let Some(&k) = kinds.get(&next) {
+                for o in chain {
+                    kinds.insert(o, k);
+                }
+                return Ok((k, size));
+            }
             h = data.entry_header(next)?;
+            if !matches!(h.kind, EntryKind::Base(_)) {
+                chain.push(next);
+            }
         }
         Err(Error::DeltaLoop {
             offset,

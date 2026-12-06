@@ -64,7 +64,7 @@ fn decode_hex_into(hex: &[u8], out: &mut [u8]) -> Result<(), Error> {
 ///
 /// [`Display`](fmt::Display) prints lowercase hex; a precision abbreviates,
 /// so `format!("{id:.7}")` gives the first seven hex digits.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectId {
     /// A SHA-1 id.
     Sha1([u8; 20]),
@@ -197,6 +197,18 @@ impl ObjectId {
     }
 }
 
+/// Hashes the first eight bytes of the id only: they are uniformly
+/// distributed already (see [`crate::OidHasher`]). Ids of different kinds
+/// may hash alike; they still compare unequal.
+impl std::hash::Hash for ObjectId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let b = self.as_bytes();
+        state.write_u64(u64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]));
+    }
+}
+
 impl fmt::Display for ObjectId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut buf = [0u8; HashKind::MAX_HEX_LEN];
@@ -310,11 +322,19 @@ impl Prefix {
         if self.kind() != oid.kind() {
             return self.kind().cmp(&oid.kind());
         }
+        self.cmp_bytes(oid.as_bytes())
+    }
+
+    /// [`Prefix::cmp_oid`] for the raw bytes of an id of the same kind
+    /// (e.g. straight from a pack index).
+    ///
+    /// # Panics
+    /// If `bytes` is shorter than the prefix.
+    pub fn cmp_bytes(&self, bytes: &[u8]) -> Ordering {
         let a = self.id.as_bytes();
-        let b = oid.as_bytes();
         let full = self.hex_len / 2;
-        match a[..full].cmp(&b[..full]) {
-            Ordering::Equal if self.hex_len % 2 == 1 => a[full].cmp(&(b[full] & 0xf0)),
+        match a[..full].cmp(&bytes[..full]) {
+            Ordering::Equal if self.hex_len % 2 == 1 => a[full].cmp(&(bytes[full] & 0xf0)),
             other => other,
         }
     }

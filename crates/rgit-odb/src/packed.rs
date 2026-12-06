@@ -173,6 +173,16 @@ impl ObjectStore for PackStore {
         Ok(())
     }
 
+    /// Without looking for new packs, and with duplicates.
+    fn for_each_prefix_match_quick(
+        &self,
+        prefix: &Prefix,
+        f: &mut dyn FnMut(ObjectId),
+    ) -> Result<(), Error> {
+        self.set.for_each_prefix_match(prefix, f);
+        Ok(())
+    }
+
     fn for_each_object(&self, f: &mut dyn FnMut(ObjectId)) -> Result<(), Error> {
         self.set.rescan_if_changed();
         for id in self.set.all_ids() {

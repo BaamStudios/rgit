@@ -52,7 +52,7 @@ mod tag;
 mod tree;
 
 pub use alloc::AllocLimitError;
-pub use commit::Commit;
+pub use commit::{Commit, CommitScan};
 pub use error::Error;
 pub use header::{MAX_HEADER_LEN, ObjectHeader};
 pub use headers::{Header, HeaderBlock};

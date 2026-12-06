@@ -11,6 +11,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -30,11 +31,34 @@ const MAX_LOOSE_HEADER: usize = 32;
 const MAX_PREALLOC: u64 = 64 << 20;
 
 /// The loose objects of one `objects` directory.
+///
+/// The inherent methods ([`LooseStore::read`], [`LooseStore::contains`],
+/// ...) always look at the file system. Lookups through [`ObjectStore`]
+/// (as [`crate::ObjectDatabase`] does them) first consult a listing of the
+/// fan-out directory `objects/xx`, read once per directory and process
+/// (git keeps the same cache), so that objects in packs cost no failed
+/// `open` each. Objects this store writes are added to the listing; for
+/// objects written by other processes meanwhile,
+/// [`ObjectStore::refresh`] reads the directory again (the database does
+/// that when a lookup misses in every store).
 #[derive(Debug)]
 pub struct LooseStore {
     dir: PathBuf,
     hash: HashKind,
     options: LooseOptions,
+    /// Sorted listing of each fan-out directory, `None` until read.
+    listing: Box<[RwLock<Option<Vec<ObjectId>>>]>,
+}
+
+/// Whether a listing says an object may be stored loose.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    /// The directory listing has it.
+    Yes,
+    /// The listing does not have it.
+    No,
+    /// The directory could not be listed: look at the file itself.
+    Unknown,
 }
 
 impl LooseStore {
@@ -48,7 +72,64 @@ impl LooseStore {
             dir: objects_dir.into(),
             hash,
             options,
+            listing: (0..256).map(|_| RwLock::new(None)).collect(),
         }
+    }
+
+    /// Whether the cached listing of `oid`'s fan-out directory has it
+    /// (the directory is listed on first use).
+    fn listed(&self, oid: &ObjectId) -> Listed {
+        let fan = usize::from(oid.as_bytes()[0]);
+        if let Some(ids) = &*self.listing[fan].read().unwrap_or_else(|p| p.into_inner()) {
+            return if ids.binary_search(oid).is_ok() {
+                Listed::Yes
+            } else {
+                Listed::No
+            };
+        }
+        self.relist(oid)
+    }
+
+    /// List `oid`'s fan-out directory again and say whether it has `oid`.
+    fn relist(&self, oid: &ObjectId) -> Listed {
+        let fan = oid.as_bytes()[0];
+        let mut ids = Vec::new();
+        if self
+            .scan_dir(&format!("{fan:02x}"), &mut |id| ids.push(id))
+            .is_err()
+        {
+            *self.listing[usize::from(fan)]
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            return Listed::Unknown;
+        }
+        ids.sort_unstable();
+        let found = if ids.binary_search(oid).is_ok() {
+            Listed::Yes
+        } else {
+            Listed::No
+        };
+        *self.listing[usize::from(fan)]
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(ids);
+        found
+    }
+
+    /// Add a just written object to the listing of its directory (if that
+    /// was read already).
+    fn note_written(&self, oid: &ObjectId) {
+        let fan = usize::from(oid.as_bytes()[0]);
+        let mut slot = self.listing[fan].write().unwrap_or_else(|p| p.into_inner());
+        if let Some(ids) = slot.as_mut() {
+            if let Err(pos) = ids.binary_search(oid) {
+                ids.insert(pos, *oid);
+            }
+        }
+    }
+
+    /// Whether `oid` may be stored loose according to the cached listing.
+    fn maybe_here(&self, oid: &ObjectId) -> bool {
+        self.listed(oid) != Listed::No
     }
 
     /// The `objects` directory.
@@ -437,6 +518,7 @@ impl LooseStore {
         })?;
         tmp.persist(&dest)
             .map_err(|e| Error::io(dest.display().to_string(), e))?;
+        self.note_written(&oid);
         Ok(oid)
     }
 }
@@ -632,19 +714,32 @@ impl ObjectStore for LooseStore {
     }
 
     fn contains(&self, oid: &ObjectId) -> bool {
-        LooseStore::contains(self, oid)
+        self.maybe_here(oid) && LooseStore::contains(self, oid)
     }
 
     fn header(&self, oid: &ObjectId) -> Result<Option<ObjectHeader>, Error> {
+        if !self.maybe_here(oid) {
+            return Ok(None);
+        }
         LooseStore::header(self, oid)
     }
 
     fn read(&self, oid: &ObjectId) -> Result<Option<RawObject>, Error> {
+        if !self.maybe_here(oid) {
+            return Ok(None);
+        }
         LooseStore::read(self, oid)
     }
 
     fn stream(&self, oid: &ObjectId) -> Result<Option<ObjectReader>, Error> {
+        if !self.maybe_here(oid) {
+            return Ok(None);
+        }
         Ok(LooseStore::open(self, oid)?.map(|r| ObjectReader::new(r.header(), Box::new(r))))
+    }
+
+    fn refresh(&self, oid: &ObjectId) -> bool {
+        self.relist(oid) != Listed::No
     }
 
     fn for_each_prefix_match(
@@ -653,6 +748,28 @@ impl ObjectStore for LooseStore {
         f: &mut dyn FnMut(ObjectId),
     ) -> Result<(), Error> {
         LooseStore::for_each_prefix_match(self, prefix, f)
+    }
+
+    fn for_each_prefix_match_quick(
+        &self,
+        prefix: &Prefix,
+        f: &mut dyn FnMut(ObjectId),
+    ) -> Result<(), Error> {
+        if prefix.kind() != self.hash || prefix.hex_len() < 2 {
+            return LooseStore::for_each_prefix_match(self, prefix, f);
+        }
+        let probe = *prefix.as_id();
+        if self.listed(&probe) == Listed::Unknown {
+            return LooseStore::for_each_prefix_match(self, prefix, f);
+        }
+        let fan = usize::from(probe.as_bytes()[0]);
+        let slot = self.listing[fan].read().unwrap_or_else(|p| p.into_inner());
+        for id in slot.iter().flatten() {
+            if id.starts_with(prefix) {
+                f(*id);
+            }
+        }
+        Ok(())
     }
 
     fn for_each_object(&self, f: &mut dyn FnMut(ObjectId)) -> Result<(), Error> {

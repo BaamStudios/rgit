@@ -1216,7 +1216,10 @@ fn show_object(
 fn batch_all(repo: &mut Repo, opts: &BatchOptions) -> CmdResult {
     // Every stored object is shown as it is, replace refs play no part.
     repo.no_replace();
-    let ids = repo.odb.all_objects().map_err(|e| Die::Fatal(e.to_string()))?;
+    let ids = repo
+        .odb
+        .all_object_ids()
+        .map_err(|e| Die::Fatal(e.to_string()))?;
     let mut out = Out::new(if opts.output_nul { 0 } else { b'\n' }, opts.buffer);
     let contents = opts.kind == Batch::Contents;
     for oid in ids {
@@ -1230,7 +1233,10 @@ fn batch_all(repo: &mut Repo, opts: &BatchOptions) -> CmdResult {
             let _ = out.flush();
             return Err(d);
         }
-        out.done()?;
+        // No request is waiting for this answer: the output stays
+        // buffered (git writes it in blocks too, with or without
+        // `--buffer`).
+        out.check()?;
     }
     out.flush()?;
     Ok(0)

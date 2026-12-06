@@ -614,7 +614,7 @@ pub fn unique_abbrev(odb: &ObjectDatabase, id: &ObjectId, len: usize) -> String 
         };
         let mut other = false;
         for store in odb.stores() {
-            let _ = store.for_each_prefix_match(&prefix, &mut |o| other |= o != *id);
+            let _ = store.for_each_prefix_match_quick(&prefix, &mut |o| other |= o != *id);
             if other {
                 break;
             }
