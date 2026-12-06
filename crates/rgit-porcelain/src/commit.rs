@@ -231,21 +231,43 @@ pub fn record<E>(
     odb: &rgit_odb::ObjectDatabase,
     store: &dyn rgit_refs::RefStore,
     hooks: &mut dyn rgit_refs::RefHooks,
-    mut commit: Commit,
+    commit: Commit,
     rec: Record<'_, E>,
 ) -> std::result::Result<rgit_hash::ObjectId, RecordError<E>> {
+    let kind = rec.reflog_kind.unwrap_or(rec.concludes.reflog_kind());
+    let subject = rgit_commit::message::first_line(commit.message());
+    let reflog = reflog_message(kind, &String::from_utf8_lossy(subject));
+    let id = record_head(odb, store, hooks, commit, rec.head, reflog, rec.sign)?;
+    rec.concludes.clean_up(rec.git_dir);
+    Ok(id)
+}
+
+/// The part of [`record`] that leaves the state files alone: writes
+/// `commit` (signed by `sign`) and moves `HEAD` from `head` to it with
+/// the reflog message `reflog`, in one transaction of `store` run with
+/// `hooks`. The sequencer uses it for the commits of a rebase, whose
+/// state it manages itself.
+///
+/// # Errors
+/// [`RecordError`]; the object is written before the reference fails.
+pub fn record_head<E>(
+    odb: &rgit_odb::ObjectDatabase,
+    store: &dyn rgit_refs::RefStore,
+    hooks: &mut dyn rgit_refs::RefHooks,
+    mut commit: Commit,
+    head: Option<rgit_hash::ObjectId>,
+    reflog: String,
+    sign: Option<Sign<'_, E>>,
+) -> std::result::Result<rgit_hash::ObjectId, RecordError<E>> {
     use rgit_refs::{RefUpdate, Transaction};
-    if let Some(sign) = rec.sign {
+    if let Some(sign) = sign {
         let signature = sign(&commit.serialize()).map_err(RecordError::Sign)?;
         add_signature(&mut commit, odb.hash_kind(), signature);
     }
     let id = odb
         .write(rgit_object::ObjectKind::Commit, &commit.serialize())
         .map_err(RecordError::Write)?;
-    let kind = rec.reflog_kind.unwrap_or(rec.concludes.reflog_kind());
-    let subject = rgit_commit::message::first_line(commit.message());
-    let reflog = reflog_message(kind, &String::from_utf8_lossy(subject));
-    let update = match rec.head {
+    let update = match head {
         Some(h) => RefUpdate::update("HEAD", id, Some(h)),
         None => RefUpdate::create("HEAD", id),
     }
@@ -254,7 +276,6 @@ pub fn record<E>(
     tx.push(update)
         .and_then(|()| tx.commit(hooks))
         .map_err(RecordError::Ref)?;
-    rec.concludes.clean_up(rec.git_dir);
     Ok(id)
 }
 

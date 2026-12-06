@@ -5,11 +5,32 @@
 //! back, and the messages of picked and reverted commits.
 
 pub mod engine;
+pub mod merges;
+pub mod steps;
 pub mod todo;
+pub mod update_refs;
 
 use std::path::Path;
 
 use crate::messages::sequencer as msg;
+
+/// Text or bytes for a state file: text that is UTF-8 goes in with the
+/// bytes [`rgit_bstr`] escaped in it restored (names that are not UTF-8),
+/// other data as it is.
+pub fn unescape(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    match std::str::from_utf8(data) {
+        Ok(s) => rgit_bstr::to_bytes(s),
+        Err(_) => std::borrow::Cow::Borrowed(data),
+    }
+}
+
+/// Writes a state file of `.git/rebase-merge` ([`unescape`]d).
+///
+/// # Errors
+/// The file cannot be written.
+pub fn write_state(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    std::fs::write(path, unescape(data.as_ref()))
+}
 
 /// The pseudo-refs of a pick or revert that stopped.
 pub const PICK_HEADS: [&str; 2] = ["CHERRY_PICK_HEAD", "REVERT_HEAD"];

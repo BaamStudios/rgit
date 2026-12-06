@@ -129,10 +129,6 @@ pub fn no_such_parent(id: &str, n: usize) -> String {
     format!("commit {id} does not have parent {n}")
 }
 
-pub fn cannot_get_message(abbrev: &str) -> String {
-    format!("cannot get commit message for {abbrev}")
-}
-
 pub fn unusable_todo(path: &str) -> String {
     format!("unusable instruction sheet: '{path}'")
 }
@@ -140,12 +136,9 @@ pub fn unusable_todo(path: &str) -> String {
 pub const PICK_DURING_REVERT: &str = "cannot cherry-pick during a revert.";
 pub const REVERT_DURING_PICK: &str = "cannot revert during a cherry-pick.";
 
-pub fn could_not_read(path: &str) -> String {
-    format!("could not read '{path}'.")
-}
-
 pub use rgit_porcelain::messages::sequencer::{
-    EMPTY_TREE_LABEL, FAST_FORWARD, cherry_picked_from, could_not_parse, parent_of, reflog,
+    EMPTY_TREE_LABEL, FAST_FORWARD, cannot_get_message, cherry_picked_from, could_not_parse,
+    could_not_read, parent_of, reflog,
 };
 
 /// The first line of a `--reference` revert, after the comment string.

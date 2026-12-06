@@ -222,11 +222,6 @@ pub const AUTOSTASH_MESSAGE: &str = "autostash";
 
 pub const EMPTY_SKIP: &str = "Otherwise, please use 'git rebase --skip'";
 
-/// Reflog messages: `<action> (<what>): <rest>`.
-pub fn reflog(action: &str, what: &str, rest: &str) -> String {
-    format!("{action} ({what}): {rest}")
-}
-
 pub fn checkout(name: &str) -> String {
     format!("checkout {name}")
 }
@@ -448,26 +443,7 @@ pub fn cannot_run(cmd: &str, reason: &str) -> String {
 
 // The message of a squash/fixup chain.
 
-pub fn combination(n: usize) -> String {
-    format!("This is a combination of {n} commits.")
-}
-
-pub const FIRST_MESSAGE: &str = "This is the 1st commit message:";
-pub const FIRST_SKIPPED: &str = "The 1st commit message will be skipped:";
-
-pub fn nth_message(n: usize) -> String {
-    format!("This is the commit message #{n}:")
-}
-
-pub fn nth_skipped(n: usize) -> String {
-    format!("The commit message #{n} will be skipped:")
-}
-
 // --rebase-merges.
-
-pub fn reset_label(label: &str) -> String {
-    format!("'{label}'")
-}
 
 pub fn could_not_resolve(name: &str) -> String {
     format!("could not resolve '{name}'")
@@ -479,14 +455,6 @@ pub fn not_a_commit(oid: &str, kind: &str) -> String {
 
 pub fn unable_to_parse(name: &str) -> String {
     format!("unable to parse '{name}'")
-}
-
-pub fn merge_branches(labels: &str) -> String {
-    format!("Merge branches '{labels}'")
-}
-
-pub fn merge_branch(label: &str) -> String {
-    format!("Merge branch '{label}'")
 }
 
 /// `--update-refs`: a branch checked out in another worktree.
@@ -567,3 +535,5 @@ pub fn invalid_rebase_merges(mode: &str) -> String {
 pub fn ambiguous_refname(name: &str) -> String {
     format!("Ambiguous refname: '{name}'")
 }
+
+pub use rgit_porcelain::messages::sequencer::step_reflog as reflog;

@@ -1023,6 +1023,56 @@ do 'git commit --amend && git rebase --continue'.";
 
     /// `squash`/`fixup` of a merge commit.
     pub const CANNOT_SQUASH_MERGE: &str = "cannot squash merge commit into another commit";
+
+    /// A file (or `HEAD`) the sequencer could not read.
+    pub fn could_not_read(path: &str) -> String {
+        format!("could not read '{path}'.")
+    }
+
+    /// A commit whose author could not be read.
+    pub fn cannot_get_message(abbrev: &str) -> String {
+        format!("cannot get commit message for {abbrev}")
+    }
+
+    /// The reflog message of a rebase step: `<action> (<what>): <rest>`.
+    pub fn step_reflog(action: &str, what: &str, rest: &str) -> String {
+        format!("{action} ({what}): {rest}")
+    }
+
+    /// The first line of the message of a `squash`/`fixup` chain.
+    pub fn combination(n: usize) -> String {
+        format!("This is a combination of {n} commits.")
+    }
+
+    /// The header of the first message of a chain.
+    pub const FIRST_MESSAGE: &str = "This is the 1st commit message:";
+    /// The header of the first message of a chain when it is left out.
+    pub const FIRST_SKIPPED: &str = "The 1st commit message will be skipped:";
+
+    /// The header of message `n` of a chain.
+    pub fn nth_message(n: usize) -> String {
+        format!("This is the commit message #{n}:")
+    }
+
+    /// The header of message `n` of a chain when it is left out.
+    pub fn nth_skipped(n: usize) -> String {
+        format!("The commit message #{n} will be skipped:")
+    }
+
+    /// The name of a label in the reflog message of `reset`.
+    pub fn reset_label(label: &str) -> String {
+        format!("'{label}'")
+    }
+
+    /// The message of a new `merge` of several labels.
+    pub fn merge_branches(labels: &str) -> String {
+        format!("Merge branches '{labels}'")
+    }
+
+    /// The message of a new `merge` of one label.
+    pub fn merge_branch(label: &str) -> String {
+        format!("Merge branch '{label}'")
+    }
 }
 
 /// Messages of `grep` ([`crate::grep`]).
