@@ -45,7 +45,7 @@ line and the facade call the same `rgit-porcelain` code for it.
 | Work tree content | `attributes`, `attribute_checker`, `convert_to_git`, `convert_to_worktree`, `content_converter` | done | #725 | [worktree_content](worktree_content.md) |
 | Diff | `diff(DiffOptions) -> Diff` (tree/tree, tree/index, tree/work tree, index/work tree): entries, lazy hunks, patch, stat, numstat, raw, name-status, summary, word diff, combined diff of conflicts, diff drivers, textconv and its cache, colours, dirstat, pickaxe, `--diff-filter`, `-B`, `--relative`, `-R`, order files, external diff programs, submodule ignore rules | done | #727 | [diff](diff.md) |
 | Search | `grep(GrepOptions) -> GrepMatches` (work tree with untracked files, index, a tree, a plain directory; submodules; patterns, context, function context, counts, textconv) | done | #728 | [grep](grep.md) |
-| Index and commit | `index`, `index_editor`, `add`, `remove`, `rename`, `reset`, `restore`, `commit(CommitOptions)` (amend, signing by callback or the configured program, hooks, rerere, `gc --auto`, notes rewrite on amend) | done | #729 | [index-and-commit](index-and-commit.md) |
+| Index and commit | `index`, `index_editor`, `add`, `remove`, `rename`, `reset`, `restore`, `commit(CommitOptions)` (amend, signing by callback or the configured program, hooks, rerere, automatic maintenance, notes rewrite on amend) | done | #729 | [index-and-commit](index-and-commit.md) |
 | Stash | `stash_push`, `stashes`, `stash_apply`, `stash_pop`, `stash_drop`, `stash_show`, `stash_branch`, `stash_clear`, `stash_create`, `stash_store`; `--patch` through a hunk callback, `write_stash_show` | done | #729 | [stash](stash.md) |
 | Sparse checkout | honoured by status, diff, add, reset, restore, switch, merge and every index write; `sparse_checkout_set`, `add`, `reapply`, `disable`, `list` | done | #729 | [sparse](sparse.md) |
 | Branches and tags | `branches`, `create_branch`, `create_branch_with`, `delete_branch(_with)`, `rename_branch(_with)`, `set_upstream`, `tags`, `create_tag` (signed too), `delete_tag(_with)` | done | #730 | [branches](branches.md) |
@@ -56,7 +56,7 @@ line and the facade call the same `rgit-porcelain` code for it.
 | Bisect | `bisect_start`, `bisect_mark`, `bisect_next`, `bisect_reset`, `bisect_terms` | done | #731 | [bisect](bisect.md) |
 | Transfer | `remotes`, `remote`, `add_remote`, `remove_remote`, `rename_remote`, `fetch(FetchOptions)`, `push(PushOptions)`, `pull(PullOptions)`, `ls_remote(LsRemoteOptions)`, `submodules`, `submodule_init`, `submodule_update` | done | #732 | [transfer](transfer.md) |
 | Credentials | `Credentials` callback, `HelperCredentials`; `credential_helpers`, `fill_credential`, `approve_credential`, `reject_credential` | done | #732 | [credentials](credentials.md) |
-| Maintenance | `gc`, `repack`, `prune`, `prune_each`, `pack_refs`, `commit_graph_write`, `multi_pack_index_write`, `maintenance_run`, `count_objects`, `fsck`, `fsck_each` | done | #733 | [maintenance](maintenance.md) |
+| Maintenance | `gc`, `repack`, `prune`, `prune_each`, `pack_refs`, `commit_graph_write`, `multi_pack_index_write`, `maintenance_run`, `maintenance_run_auto`, `count_objects`, `fsck`, `fsck_each` | done | #733 | [maintenance](maintenance.md) |
 | Setters for what `git` takes from `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, an explicit work tree | left, when a caller needs them | #724 | |
 
 ## Shared building blocks

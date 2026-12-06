@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rgit_hash::ObjectId;
 use rgit_porcelain::maintenance as pm;
 
+mod auto;
 mod modes;
 mod steps;
 
@@ -24,6 +25,8 @@ use crate::{Cancel, Error, ObjectKind, Repository, Result};
 /// (`Counting objects: 42% (21/50)`) as text, and the delay before they
 /// appear. [`Meters::hidden`] (the default) draws nothing.
 pub use rgit_progress::Meters;
+
+pub use auto::{MaintenanceAutoOptions, MaintenanceAutoReport};
 
 /// A porcelain error as the library reports it.
 pub(crate) fn porcelain_error(e: rgit_porcelain::Error) -> Error {
@@ -1773,7 +1776,7 @@ impl Repository {
                 }
                 MaintenanceTask::RerereGc => self.gc_rerere()?,
                 MaintenanceTask::IncrementalRepack => self.incremental_repack_task()?,
-                MaintenanceTask::GeometricRepack => self.geometric_repack_task()?,
+                MaintenanceTask::GeometricRepack => self.geometric_repack_task(false)?,
             }
         }
         Ok(())

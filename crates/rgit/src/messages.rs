@@ -200,7 +200,16 @@ pub fn outside_sparse(paths: &[bstr::BString]) -> String {
     text
 }
 
-/// `gc --auto` after a commit was skipped: the configured
+/// A task of the automatic maintenance was skipped: the configured
 /// `gc.recentObjectsHook` would have to run, and hooks do not.
-pub const AUTO_GC_SKIPPED_HOOK: &str =
-    "skipping gc --auto: gc.recentObjectsHook is configured, but hooks do not run";
+pub fn auto_task_skipped_hook(task: &str) -> String {
+    format!(
+        "skipping maintenance task '{task}': gc.recentObjectsHook is configured, but hooks do not run"
+    )
+}
+
+/// A task of the automatic maintenance failed (git: `error: task '<task>'
+/// failed`).
+pub fn auto_task_failed(task: &str) -> String {
+    format!("task '{task}' failed")
+}

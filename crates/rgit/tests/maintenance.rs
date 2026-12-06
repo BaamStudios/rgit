@@ -1057,18 +1057,96 @@ fn filtered_repack_like_git() {
     assert_fsck(&fx3);
 }
 
+/// What the automatic maintenance leaves behind in `dir`: the packs,
+/// whether there is a multi-pack index and a commit-graph, and the
+/// packed references.
+fn maintained_state(dir: &std::path::Path) -> (Vec<(bool, usize)>, bool, bool, String) {
+    let git = dir.join(".git");
+    let pack_dir = git.join("objects/pack");
+    let graph = git.join("objects/info/commit-graph").exists()
+        || git.join("objects/info/commit-graphs").exists();
+    let packed = std::fs::read_to_string(git.join("packed-refs")).unwrap_or_default();
+    (
+        pack_counts(&pack_dir),
+        pack_dir.join("multi-pack-index").exists(),
+        graph,
+        packed,
+    )
+}
+
+/// A plain `git commit` in a copy of `fx` and the library's commit with
+/// the automatic maintenance in another: the copies' paths.
+fn commit_both(
+    fx: &Fixture,
+    name: &str,
+    run_hooks: bool,
+) -> (std::path::PathBuf, std::path::PathBuf, Vec<String>) {
+    let theirs = twin_named(fx, &format!("{name}-git"));
+    let ours = twin_named(fx, &format!("{name}-lib"));
+    git_in(fx, &theirs, &["commit", "-q", "-m", "change"]);
+    let repo = OpenOptions::isolated().open(&ours).unwrap();
+    repo.take_diagnostics();
+    repo.commit(
+        rgit::CommitOptions::new()
+            .message("change")
+            .auto_maintenance(true)
+            .run_hooks(run_hooks),
+    )
+    .unwrap();
+    let diagnostics = repo
+        .take_diagnostics()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    (theirs, ours, diagnostics)
+}
+
+/// `many_packs` with the automatic maintenance on (git's defaults), an
+/// identity, and a change staged.
+fn due_for_maintenance() -> Fixture {
+    many_packs()
+        .git(["config", "--unset", "maintenance.auto"])
+        .git(["config", "--unset", "gc.auto"])
+        .git(["config", "user.name", "A U Thor"])
+        .git(["config", "user.email", "author@example.com"])
+        .write("a.txt", "changed\n")
+        .git(["add", "a.txt"])
+}
+
 #[test]
-fn commit_auto_gc_runs_the_recent_objects_hook_with_the_commit_hooks() {
-    let fx = small_history();
+fn commit_runs_the_automatic_maintenance_like_git() {
+    let fx = due_for_maintenance();
+    if fx.is_skipped() {
+        return;
+    }
+    let (theirs, ours, diagnostics) = commit_both(&fx, "due", false);
+    let state = maintained_state(&ours);
+    assert_eq!(state, maintained_state(&theirs), "{diagnostics:?}");
+    // The packs were rolled up, with a multi-pack index.
+    assert!(state.0.len() < 5, "{state:?}");
+    assert!(state.1, "{state:?}");
+    // A small repository: nothing is due, nothing changes.
+    let small = small_history()
+        .git(["config", "user.name", "A U Thor"])
+        .git(["config", "user.email", "author@example.com"])
+        .write("a.txt", "changed\n")
+        .git(["add", "a.txt"]);
+    let (theirs, ours, diagnostics) = commit_both(&small, "small", false);
+    assert_eq!(
+        maintained_state(&ours),
+        maintained_state(&theirs),
+        "{diagnostics:?}"
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+#[test]
+fn commit_maintenance_runs_the_recent_objects_hook_with_the_commit_hooks() {
+    let fx = due_for_maintenance();
     if fx.is_skipped() {
         return;
     }
     let fx = fx
-        .git(["repack", "-q", "-d"])
-        .git(["config", "user.name", "A U Thor"])
-        .git(["config", "user.email", "author@example.com"])
-        .git(["config", "gc.autoPackLimit", "1"])
-        .git(["config", "gc.autoDetach", "false"])
         .write("kept.txt", "the hook names me\n")
         .write("lost.txt", "nobody names me\n")
         .git(["hash-object", "-w", "kept.txt", "lost.txt"]);
@@ -1088,59 +1166,23 @@ fn commit_auto_gc_runs_the_recent_objects_hook_with_the_commit_hooks() {
             .unwrap();
         assert!(status.success());
     }
-    // A second pack: two packs make the automatic gc run.
-    sh(
-        &fx,
-        "git rev-parse HEAD | git pack-objects -q .git/objects/pack/pack >/dev/null",
-    );
     let fx = fx
         .write_executable("hook.sh", format!("#!/bin/sh\necho {kept}\n"))
-        .git(["config", "gc.recentObjectsHook", "./hook.sh"])
-        .write("a.txt", "changed\n")
-        .git(["add", "a.txt"]);
-    let twin = twin_named(&fx, "commit-gc");
-    let plain = twin_named(&fx, "commit-no-hooks");
-    // `git commit` followed by `git gc --auto` (the step the library's
-    // commit runs; git 2.56 itself runs `maintenance run --auto`).
-    git_in(
-        &fx,
-        &twin,
-        &[
-            "-c",
-            "maintenance.auto=false",
-            "commit",
-            "-q",
-            "-m",
-            "change",
-        ],
-    );
-    git_in(&fx, &twin, &["gc", "--auto", "--quiet"]);
-    let repo = open(&fx);
-    repo.commit(
-        rgit::CommitOptions::new()
-            .message("change")
-            .auto_gc(true)
-            .run_hooks(true),
-    )
-    .unwrap();
-    let diagnostics = repo.take_diagnostics();
-    let ours = cruft_objects(&fx.work_dir());
-    assert_eq!(ours.1, std::slice::from_ref(&kept), "{diagnostics:?}");
-    assert_eq!(ours, cruft_objects(&twin));
-    let loose =
-        |dir: &std::path::Path| counted(&git_in(&fx, dir, &["count-objects", "-v"]), "count");
-    assert_eq!(loose(&fx.work_dir()), loose(&twin));
-    // Without hooks the gc is skipped with a warning, not failed quietly.
-    let repo = OpenOptions::isolated().open(&plain).unwrap();
-    repo.take_diagnostics();
-    repo.commit(rgit::CommitOptions::new().message("change").auto_gc(true))
-        .unwrap();
-    let warnings = repo.take_diagnostics();
+        .git(["config", "gc.recentObjectsHook", "./hook.sh"]);
+    let (theirs, ours, diagnostics) = commit_both(&fx, "hooked", true);
+    let mine = cruft_objects(&ours);
+    assert_eq!(mine, cruft_objects(&theirs), "{diagnostics:?}");
+    assert_eq!(mine.1, std::slice::from_ref(&kept));
+    assert_eq!(maintained_state(&ours), maintained_state(&theirs));
+    // Without hooks the tasks that need the hook are skipped with a
+    // warning; the others run.
+    let (_, ours, diagnostics) = commit_both(&fx, "unhooked", false);
     assert!(
-        warnings
+        diagnostics
             .iter()
-            .any(|d| d.to_string().contains("gc.recentObjectsHook")),
-        "{warnings:?}"
+            .any(|d| d.contains("gc.recentObjectsHook")),
+        "{diagnostics:?}"
     );
-    assert_eq!(cruft_objects(&plain).0, 0);
+    assert_eq!(cruft_objects(&ours).0, 0);
+    assert!(!maintained_state(&ours).1);
 }

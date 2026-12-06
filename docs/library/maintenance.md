@@ -243,6 +243,43 @@ fn main() -> rgit::Result<()> {
 }
 ```
 
+## Automatic maintenance
+
+`maintenance_run_auto` is `git maintenance run --auto`, the step git
+runs after `commit`, `merge`, `fetch` and others (and the library's
+`commit` with `CommitOptions::auto_maintenance`). It does nothing when
+`maintenance.auto` (else `gc.auto=0`) switches it off or another run
+holds `objects/maintenance.lock`. Otherwise it takes the tasks
+`maintenance.strategy` and `maintenance.<task>.enabled` select (without
+a strategy, as in git 2.56: `pack-refs`, `reflog-expire`,
+`geometric-repack`, `commit-graph`, `worktree-prune`, `rerere-gc`;
+`gc` with the `gc` and `incremental` strategies) and runs those whose
+`maintenance.<task>.auto` threshold is reached (`gc.auto` and
+`gc.autoPackLimit` for `gc`). The selection and the thresholds are the
+code of `rgit maintenance run` (`rgit_porcelain::maintenance::auto`).
+
+With `run_hooks(true)` the `pre-auto-gc` hook is asked first and
+`gc.recentObjectsHook` runs for `gc` and `geometric-repack`; without it,
+those two tasks are skipped with a warning when the hook is configured.
+A failing task does not stop the others: `failed` lists it and the error
+is a warning. There is no detached run; run it on a thread of its own
+as shown for `gc`.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    let options = rgit::MaintenanceAutoOptions::new().run_hooks(true);
+    let report = repo.maintenance_run_auto(&options)?;
+    for task in &report.ran {
+        println!("ran {}", task.name());
+    }
+    for d in repo.take_diagnostics() {
+        eprintln!("{d}");
+    }
+    Ok(())
+}
+```
+
 ## Scheduled maintenance
 
 `maintenance_run` runs tasks of `git maintenance run` in the order

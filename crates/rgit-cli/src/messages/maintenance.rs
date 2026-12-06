@@ -25,10 +25,6 @@ pub const ARGH_FREQUENCY: &str = "frequency";
 pub const ARGH_TASK: &str = "task";
 pub const ARGH_SCHEDULER: &str = "scheduler";
 
-pub fn unknown_strategy(name: &str) -> String {
-    format!("unknown maintenance strategy: '{name}'")
-}
-
 pub fn incompatible(a: &str, b: &str) -> String {
     format!("options '{a}' and '{b}' cannot be used together")
 }

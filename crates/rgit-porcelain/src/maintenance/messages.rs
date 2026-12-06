@@ -112,3 +112,8 @@ pub const REPACK_FILTER_TO_NEEDS_FILTER: &str =
 /// `--geometric` with `-a`, `-A` or `--cruft`.
 pub const REPACK_GEOMETRIC_AND_ALL: &str =
     "options '--geometric' and '-A/-a' cannot be used together";
+
+/// `maintenance.strategy` with an unknown value.
+pub fn unknown_strategy(name: &str) -> String {
+    format!("unknown maintenance strategy: '{name}'")
+}

@@ -71,10 +71,3 @@ fn update_ref(repo: &Repo, log: &Log, new: ObjectId) {
         let _ = tx.commit(&mut hooks);
     }
 }
-
-/// How many entries of the `HEAD` reflog of the worktree are old enough
-/// to go, ignoring reachability (the trigger of the `reflog-expire`
-/// maintenance task).
-pub fn expired_head_entries(repo: &Repo, config: &Config) -> usize {
-    rgit_porcelain::reflog::expired_head_entries(repo, config)
-}

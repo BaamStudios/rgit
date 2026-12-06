@@ -14,6 +14,7 @@
 //! nothing: warnings go to a [`rgit_progress::callback::Sink`], results
 //! are returned.
 
+pub mod auto;
 pub mod commit_graph;
 pub mod count;
 pub mod cruft;

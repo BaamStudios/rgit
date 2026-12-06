@@ -67,7 +67,7 @@ pub struct CommitOptions {
     cancel: Option<crate::Cancel>,
     program_key: Option<Option<String>>,
     config_signing: bool,
-    auto_gc: bool,
+    auto_maintenance: bool,
 }
 
 impl std::fmt::Debug for CommitOptions {
@@ -86,7 +86,7 @@ impl std::fmt::Debug for CommitOptions {
             .field("signed", &self.signer.is_some())
             .field("program_key", &self.program_key)
             .field("config_signing", &self.config_signing)
-            .field("auto_gc", &self.auto_gc)
+            .field("auto_maintenance", &self.auto_maintenance)
             .finish_non_exhaustive()
     }
 }
@@ -244,23 +244,36 @@ impl CommitOptions {
         self
     }
 
-    /// After the commit, run `gc --auto` as `git commit` does
-    /// ([`Repository::gc`](crate::Repository::gc) with
-    /// [`GcOptions::auto`](crate::GcOptions::auto), unless
-    /// `maintenance.auto` or `gc.auto=0` switch it off); its failures are
-    /// not the commit's and come back as warnings
+    /// After the commit, run the automatic maintenance as `git commit`
+    /// does: [`Repository::maintenance_run_auto`](crate::Repository::maintenance_run_auto)
+    /// (`git maintenance run --auto`; nothing when `maintenance.auto` or
+    /// `gc.auto=0` switch it off). Its failures are not the commit's and
+    /// come back as warnings
     /// ([`Repository::take_diagnostics`](crate::Repository::take_diagnostics)).
-    /// With [`CommitOptions::run_hooks`] the gc runs its hooks too
+    /// With [`CommitOptions::run_hooks`] it runs its hooks too
     /// (`pre-auto-gc`, `gc.recentObjectsHook`); without, a configured
-    /// `gc.recentObjectsHook` skips the gc with a warning. Off by default.
+    /// `gc.recentObjectsHook` skips the tasks that would need it, with a
+    /// warning. Off by default.
     ///
     /// ```
-    /// let options = rgit::CommitOptions::new().message("Tidy").auto_gc(true);
+    /// let options = rgit::CommitOptions::new().message("Tidy").auto_maintenance(true);
     /// ```
     #[must_use]
-    pub fn auto_gc(mut self, yes: bool) -> CommitOptions {
-        self.auto_gc = yes;
+    pub fn auto_maintenance(mut self, yes: bool) -> CommitOptions {
+        self.auto_maintenance = yes;
         self
+    }
+
+    /// The former name of [`CommitOptions::auto_maintenance`].
+    ///
+    /// ```
+    /// #[allow(deprecated)]
+    /// let options = rgit::CommitOptions::new().message("Tidy").auto_gc(true);
+    /// ```
+    #[deprecated(note = "use `auto_maintenance`: the step runs `git maintenance run --auto`")]
+    #[must_use]
+    pub fn auto_gc(self, yes: bool) -> CommitOptions {
+        self.auto_maintenance(yes)
     }
 
     /// How the message is cleaned up.
@@ -760,11 +773,10 @@ impl Repository {
             env: &hook_env,
             author: &author,
             committer: &committer,
-            auto_gc: false,
+            auto_maintenance: options.auto_maintenance,
             run_hooks: options.run_hooks,
         };
         let amended = head.filter(|_| options.amend);
-        steps.auto_gc = options.auto_gc;
         pc::after_commit(&mut steps, amended, id, false)?;
         Ok(id)
     }
@@ -773,16 +785,16 @@ impl Repository {
 /// What follows a commit of the library: `rerere` (when it is on), the
 /// `post-commit` and `post-rewrite` hooks (when they run; their failure
 /// does not undo the commit, githooks(5)), the notes of an amended commit
-/// and `gc --auto` (when asked for).
+/// and the automatic maintenance (when asked for).
 struct After<'a, 'h> {
     repo: &'a Repository,
     hooks: Option<&'a mut Hooks<'h>>,
     env: &'a [(OsString, OsString)],
     author: &'a rgit_object::Signature,
     committer: &'a rgit_object::Signature,
-    auto_gc: bool,
-    /// The commit runs hooks: so does its `gc --auto` (`pre-auto-gc`,
-    /// `gc.recentObjectsHook`).
+    auto_maintenance: bool,
+    /// The commit runs hooks: so does its automatic maintenance
+    /// (`pre-auto-gc`, `gc.recentObjectsHook`).
     run_hooks: bool,
 }
 
@@ -813,21 +825,15 @@ impl pc::AfterCommit for After<'_, '_> {
     }
 
     fn auto_gc(&mut self) {
-        let repo = self.repo;
-        if !self.auto_gc || !rgit_porcelain::maintenance::auto_enabled(&repo.config) {
+        if !self.auto_maintenance {
             return;
         }
-        if !self.run_hooks && repo.config.get("gc.recentobjectshook").is_some() {
-            repo.push_diagnostics([crate::Diagnostic::warning(
-                crate::messages::AUTO_GC_SKIPPED_HOOK,
-            )]);
-            return;
-        }
-        // A failing gc does not undo the commit; it is reported, as git
-        // shows the errors of its `gc --auto`.
-        let options = crate::GcOptions::new().auto(true).run_hooks(self.run_hooks);
-        if let Err(e) = repo.gc(&options) {
-            repo.push_diagnostics([crate::Diagnostic::warning(e.to_string())]);
+        // A failing maintenance does not undo the commit; it is reported,
+        // as git shows the errors of its `maintenance run --auto`.
+        let options = crate::MaintenanceAutoOptions::new().run_hooks(self.run_hooks);
+        if let Err(e) = self.repo.maintenance_run_auto(&options) {
+            self.repo
+                .push_diagnostics([crate::Diagnostic::warning(e.to_string())]);
         }
     }
 }

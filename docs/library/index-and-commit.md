@@ -364,23 +364,30 @@ match repo.commit(CommitOptions::new().message("Release").sign_with_key(Some("0x
 # }
 ```
 
-**rerere and `gc --auto`.** With rerere on (`rerere.enabled`, or an
+**rerere and the automatic maintenance.** With rerere on (`rerere.enabled`, or an
 `rr-cache` directory), `commit` records the resolutions of the
 conflicts it concludes, as `git commit` does; git's lines (`Recorded
 resolution for 'f'.`) arrive as `Level::Info` diagnostics.
-`auto_gc(true)` runs `gc --auto` afterwards (off by default). Its
-failures are not the commit's: they come back as warnings. With
-`run_hooks(true)` the gc runs its hooks too (`pre-auto-gc`,
-`gc.recentObjectsHook`, with the handle's child environment); without,
-a configured `gc.recentObjectsHook` skips the gc with a warning rather
-than run a command unasked.
+`auto_maintenance(true)` runs `git maintenance run --auto` afterwards,
+as `git commit` does (`Repository::maintenance_run_auto`; off by
+default; `auto_gc` is the deprecated former name). Its failures are not
+the commit's: they come back as warnings. With `run_hooks(true)` the
+maintenance runs its hooks too (`pre-auto-gc`, `gc.recentObjectsHook`,
+with the handle's child environment); without, a configured
+`gc.recentObjectsHook` skips the tasks that need it (`gc`,
+`geometric-repack`) with a warning rather than run a command unasked.
 
 ```rust,no_run
 # fn main() -> rgit::Result<()> {
 use rgit::CommitOptions;
 
 let repo = rgit::Repository::open("/path/to/checkout")?;
-repo.commit(CommitOptions::new().message("Merge branch 'side'").auto_gc(true))?;
+repo.commit(
+    CommitOptions::new()
+        .message("Merge branch 'side'")
+        .auto_maintenance(true)
+        .run_hooks(true),
+)?;
 for d in repo.take_diagnostics() {
     eprintln!("{d}");
 }
@@ -394,7 +401,7 @@ the new one as `git commit --amend` does (`notes.rewrite.amend`,
 
 The order of the steps after the commit object (sign, write, update
 `HEAD` in one transaction, conclude a merge or pick, then rerere,
-`post-commit`, notes, `post-rewrite`, `gc --auto`) is
+`post-commit`, notes, `post-rewrite`, automatic maintenance) is
 `rgit_porcelain::commit::{record, after_commit}`, the same code as
 `rgit commit`.
 

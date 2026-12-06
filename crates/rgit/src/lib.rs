@@ -266,8 +266,9 @@ pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
 pub use maintenance::{
     CommitGraphOptions, CommitGraphReport, FsckFinding, FsckOptions, FsckReport, GcOptions,
-    GcReport, MaintenanceTask, MultiPackIndexOptions, ObjectCounts, PackRefsOptions, PruneOptions,
-    PruneReport, Pruned, RepackOptions, RepackReport,
+    GcReport, MaintenanceAutoOptions, MaintenanceAutoReport, MaintenanceTask,
+    MultiPackIndexOptions, ObjectCounts, PackRefsOptions, PruneOptions, PruneReport, Pruned,
+    RepackOptions, RepackReport,
 };
 pub use merge::{AmEmpty, AmFormat, AmOptions, AmOutcome, OperationCallbacks, PickCallbacks};
 pub use merge::{

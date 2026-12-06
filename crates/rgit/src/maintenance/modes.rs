@@ -349,7 +349,7 @@ impl Repository {
     /// repack, or, when every pack would be rolled up, a cruft repack
     /// (`gc.pruneExpire`, default two weeks); both write a multi-pack
     /// index.
-    pub(super) fn geometric_repack_task(&self) -> Result<()> {
+    pub(super) fn geometric_repack_task(&self, run_hooks: bool) -> Result<()> {
         let factor = self
             .config
             .int64("maintenance.geometric-repack.splitfactor")
@@ -363,7 +363,8 @@ impl Repository {
         let mut options = RepackOptions::new()
             .delete(true)
             .local(true)
-            .write_midx(true);
+            .write_midx(true)
+            .run_hooks(run_hooks);
         if g.all_into_one {
             options = options.cruft(true);
             let expire = self
