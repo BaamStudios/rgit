@@ -65,51 +65,26 @@ pub struct Sources<'a> {
 }
 
 impl Sources<'_> {
-    /// The sources of the repository whose common directory is `common`
-    /// (absolute): its work trees as [`worktree_dirs`] finds them, index
-    /// files read as they are ([`read_index`]), references checked.
-    pub fn of_repository(common: &Path, kind: HashKind) -> Sources<'static> {
+    /// The sources of the repository of `setup`: its work trees as
+    /// [`crate::worktrees::list`] finds them (each with its own `index`),
+    /// index files read as they are ([`read_index`]), references checked.
+    pub fn of_repository(setup: &rgit_repo::Setup) -> Sources<'static> {
+        let worktrees = crate::worktrees::list(setup, false)
+            .into_iter()
+            .map(|wt| WorktreeDir {
+                index: wt.git_dir.join("index"),
+                linked: wt.id.is_some(),
+                git_dir: wt.git_dir,
+            })
+            .collect();
         Sources {
-            common: common.to_path_buf(),
-            kind,
-            worktrees: worktree_dirs(common),
+            common: setup.absolute_common_dir(),
+            kind: setup.format.object_format,
+            worktrees,
             read_index: &read_index,
             paranoia: true,
         }
     }
-}
-
-/// The work trees of the repository whose common directory is `common`:
-/// the main one, then the linked ones below `worktrees/` (sorted by name)
-/// whose `gitdir` file names a work tree. Each with its `index` file.
-pub fn worktree_dirs(common: &Path) -> Vec<WorktreeDir> {
-    let mut out = vec![WorktreeDir {
-        git_dir: common.to_path_buf(),
-        linked: false,
-        index: common.join("index"),
-    }];
-    let mut ids: Vec<String> = std::fs::read_dir(common.join("worktrees"))
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| e.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    ids.sort();
-    for id in ids {
-        let admin = rgit_fs::path::join(rgit_fs::path::join(common, "worktrees"), &id);
-        let named =
-            std::fs::read(admin.join("gitdir")).is_ok_and(|text| !text.trim_ascii().is_empty());
-        if !admin.is_dir() || !named {
-            continue;
-        }
-        out.push(WorktreeDir {
-            index: admin.join("index"),
-            git_dir: admin,
-            linked: true,
-        });
-    }
-    out
 }
 
 /// An index file as it is (a sparse index is not expanded).

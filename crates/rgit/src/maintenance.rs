@@ -346,7 +346,7 @@ impl Repository {
     /// The reachability walk's starting points as the library sees them:
     /// every work tree, index files as they are, broken references fatal.
     pub(crate) fn reach_sources(&self) -> pm::reach::Sources<'static> {
-        pm::reach::Sources::of_repository(&self.setup.common_dir, self.object_format())
+        pm::reach::Sources::of_repository(&self.setup)
     }
 
     /// Count the objects of the repository, like `git count-objects -v`.
