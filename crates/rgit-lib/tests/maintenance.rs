@@ -952,7 +952,7 @@ fn recent_objects_hook_keeps_what_it_names() {
             .join(&id[..2])
             .join(&id[2..]);
         let status = std::process::Command::new("touch")
-            .args(["-d", "2000-01-01"])
+            .args(["-t", "200001010000"])
             .arg(path)
             .status()
             .unwrap();
@@ -1174,7 +1174,7 @@ fn commit_maintenance_runs_the_recent_objects_hook_with_the_commit_hooks() {
             .join(&id[..2])
             .join(&id[2..]);
         let status = std::process::Command::new("touch")
-            .args(["-d", "2000-01-01"])
+            .args(["-t", "200001010000"])
             .arg(path)
             .status()
             .unwrap();

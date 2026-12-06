@@ -455,7 +455,8 @@ fn reword_and_fixup_run_the_hooks_of_git_commit() {
         .env("GIT_EDITOR", "true")
         .env(
             "GIT_SEQUENCE_EDITOR",
-            "sed -i '1s/^pick/reword/;2s/^pick/fixup/'",
+            // perl, not `sed -i`: BSD sed (macOS) wants a suffix argument.
+            "perl -i -pe 's/^pick/reword/ if $. == 1; s/^pick/fixup/ if $. == 2'",
         )
         .git([
             "rebase",
@@ -853,7 +854,11 @@ fn reschedule_failed_exec_like_git() {
         "{outcome:?}"
     );
     let fx = fx
-        .env("GIT_SEQUENCE_EDITOR", "sed -i '1a exec false'")
+        .env(
+            "GIT_SEQUENCE_EDITOR",
+            // perl, not `sed -i`: BSD sed (macOS) wants a suffix argument.
+            r#"perl -i -pe '$_ .= "exec false\n" if $. == 1'"#,
+        )
         .env("GIT_EDITOR", "true");
     let fx = may_fail(
         fx,
