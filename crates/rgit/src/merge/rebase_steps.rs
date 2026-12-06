@@ -37,6 +37,10 @@ pub enum MessageKind {
     Fixup,
     /// A new `merge` of the todo list, or `merge -c`: the merge message.
     Merge,
+    /// A cherry-pick or revert with [`PickOptions::edit`](crate::PickOptions::edit)
+    /// (`-e`): the message of the new commit (`commit` is the picked or
+    /// reverted commit).
+    Pick,
 }
 
 /// A message for the callback to edit, as git would put it in the editor
@@ -122,6 +126,22 @@ impl RebaseCallbacks {
     ) -> RebaseCallbacks {
         self.exec = Some(Arc::new(run));
         self
+    }
+
+    /// The message callback on `message` (`None`: no callback, or it
+    /// keeps the text).
+    pub(super) fn edit_message(
+        &self,
+        kind: MessageKind,
+        commit: ObjectId,
+        message: &[u8],
+    ) -> Option<Vec<u8>> {
+        let edit = self.message.as_ref()?;
+        edit(&MessageRequest {
+            kind,
+            commit,
+            message,
+        })
     }
 
     /// Whether `exec` commands can run.

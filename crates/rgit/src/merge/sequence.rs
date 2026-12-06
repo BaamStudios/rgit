@@ -58,6 +58,11 @@ pub struct PickOptions {
     reference: Option<bool>,
     strategy_options: Vec<String>,
     cancel: Option<crate::Cancel>,
+    edit: Option<RebaseCallbacks>,
+    cleanup: Option<crate::MessageCleanup>,
+    allow_empty_message: bool,
+    signer: Option<super::pick_commit::Signer>,
+    strategy: Option<super::MergeStrategy>,
 }
 
 /// What a cherry-pick or revert does with a commit whose change is
@@ -184,6 +189,109 @@ impl PickOptions {
     #[must_use]
     pub fn strategy_option(mut self, option: impl Into<String>) -> PickOptions {
         self.strategy_options.push(option.into());
+        self
+    }
+
+    /// `-e`/`--edit`: let `edit` change the message before the commit,
+    /// as git opens the editor. It gets the message git would put in the
+    /// editor ([`MessageKind::Pick`](crate::MessageKind::Pick), the
+    /// picked commit) and returns the new text (`None` keeps it); the
+    /// result is cleaned up as an edited message (comment lines removed,
+    /// unless [`PickOptions::cleanup`] says otherwise). An empty result
+    /// fails with [`Error::Refused`] and leaves the pick in progress
+    /// (`CHERRY_PICK_HEAD`, `MERGE_MSG`), as git aborts the commit.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let topic = repo.rev_parse("topic")?;
+    /// let options = rgit::PickOptions::new().edit(|request| {
+    ///     let mut message = b"backport: ".to_vec();
+    ///     message.extend_from_slice(request.message);
+    ///     Some(message)
+    /// });
+    /// repo.cherry_pick(&[topic], &options)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn edit(
+        mut self,
+        edit: impl Fn(&super::MessageRequest<'_>) -> Option<Vec<u8>> + Send + Sync + 'static,
+    ) -> PickOptions {
+        self.edit = Some(RebaseCallbacks::new().message(edit));
+        self
+    }
+
+    /// `--cleanup=<mode>`: how the message is cleaned up before the
+    /// commit; by default `commit.cleanup`, else whitespace only (comment
+    /// lines are removed only from an edited message). The mode is also
+    /// recorded for a sequence, as git does.
+    ///
+    /// ```
+    /// let options = rgit::PickOptions::new().cleanup(rgit::MessageCleanup::Verbatim);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn cleanup(mut self, cleanup: crate::MessageCleanup) -> PickOptions {
+        self.cleanup = Some(cleanup);
+        self
+    }
+
+    /// `--allow-empty-message`: commit a pick whose message is empty after
+    /// the cleanup instead of failing with [`Error::Refused`]. A message
+    /// emptied by [`PickOptions::edit`] is refused all the same, as git
+    /// aborts such a commit.
+    ///
+    /// ```
+    /// let options = rgit::PickOptions::new().allow_empty_message(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn allow_empty_message(mut self, allow: bool) -> PickOptions {
+        self.allow_empty_message = allow;
+        self
+    }
+
+    /// `-S`: sign each new commit with `signer`. It gets the bytes of the
+    /// commit object and returns the signature (what `gpg -bsa` prints),
+    /// which goes into the `gpgsig` header; an error text fails the pick
+    /// with [`Error::Refused`]. The library runs no `gpg` itself
+    /// (`commit.gpgSign` is not read). A sequence that stopped is not
+    /// signed after [`Repository::continue_operation`] (a callback cannot
+    /// be recorded in `.git/sequencer`).
+    ///
+    /// ```
+    /// let options = rgit::PickOptions::new().sign(|payload: &[u8]| {
+    ///     // Hand `payload` to a signing program or library here.
+    ///     Ok(format!("-----BEGIN PGP SIGNATURE-----\n{} bytes\n-----END PGP SIGNATURE-----\n", payload.len()).into_bytes())
+    /// });
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn sign(
+        mut self,
+        signer: impl Fn(&[u8]) -> std::result::Result<Vec<u8>, String> + Send + Sync + 'static,
+    ) -> PickOptions {
+        self.signer = Some(super::pick_commit::Signer(std::sync::Arc::new(signer)));
+        self
+    }
+
+    /// `-s <strategy>`: [`MergeStrategy::Resolve`](crate::MergeStrategy::Resolve)
+    /// (a revert still merges with `ort`, as git does),
+    /// [`MergeStrategy::Subtree`](crate::MergeStrategy::Subtree),
+    /// [`MergeStrategy::Recursive`](crate::MergeStrategy::Recursive) or
+    /// the default [`MergeStrategy::Ort`](crate::MergeStrategy::Ort).
+    /// `Ours` and `Octopus` fail with [`Error::Unsupported`], as git
+    /// refuses them for a pick.
+    ///
+    /// ```
+    /// let options = rgit::PickOptions::new().strategy(rgit::MergeStrategy::Resolve);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn strategy(mut self, strategy: super::MergeStrategy) -> PickOptions {
+        self.strategy = Some(strategy);
         self
     }
 }
@@ -714,8 +822,13 @@ impl Repository {
                 .flatten()
                 .unwrap_or(false)
         });
+        let cleanup = options.cleanup.map(super::pick_commit::cleanup_name);
         let flags = pick::PickFlags {
             no_commit: options.no_commit,
+            edit: options.edit.is_some(),
+            allow_empty_message: options.allow_empty_message,
+            cleanup,
+            resolve: options.strategy == Some(super::MergeStrategy::Resolve),
             allow_empty: options.allow_empty,
             keep_redundant: options.empty == PickEmpty::Keep,
             drop_redundant: options.empty == PickEmpty::Drop,
@@ -729,7 +842,8 @@ impl Repository {
         let mut host = PickHost {
             repo: self,
             action,
-            strategy_options: &options.strategy_options,
+            options,
+            refused: None,
         };
         Ok(match pick::pick(&mut host, &flags, action, id)? {
             pick::Picked::Done => Step::Done,
@@ -738,6 +852,12 @@ impl Repository {
                     commit: *id,
                     conflicts: conflicts_of(&result),
                 })
+            }
+            pick::Picked::Stopped(pick::PickStop::Failed) => {
+                return Err(host
+                    .refused
+                    .take()
+                    .unwrap_or_else(|| conflict(crate::messages::EMPTY_MESSAGE)));
             }
             pick::Picked::Stopped(_) => Step::Stopped(SequenceOutcome::Empty { commit: *id }),
         })
@@ -1433,6 +1553,11 @@ impl Repository {
                 "allow-ff" => options.fast_forward = truth(),
                 "mainline" => options.mainline = value.parse().unwrap_or(0),
                 "strategy-option" => options.strategy_options.push(value),
+                "allow-empty-message" => options.allow_empty_message = truth(),
+                "strategy" => options.strategy = super::pick_commit::strategy_named(&value),
+                "default-msg-cleanup" => {
+                    options.cleanup = super::pick_commit::cleanup_named(&value);
+                }
                 _ => {}
             }
         }
@@ -1896,8 +2021,14 @@ fn options_file(options: &PickOptions) -> String {
     if options.no_commit {
         kv("no-commit", "true");
     }
+    if options.edit.is_some() {
+        kv("edit", "true");
+    }
     if options.allow_empty {
         kv("allow-empty", "true");
+    }
+    if options.allow_empty_message {
+        kv("allow-empty-message", "true");
     }
     match options.empty {
         PickEmpty::Keep => kv("keep-redundant-commits", "true"),
@@ -1916,8 +2047,14 @@ fn options_file(options: &PickOptions) -> String {
     if options.mainline > 0 {
         kv("mainline", &options.mainline.to_string());
     }
+    if let Some(s) = options.strategy {
+        kv("strategy", s.porcelain().name());
+    }
     for x in &options.strategy_options {
         kv("strategy-option", x);
+    }
+    if let Some(c) = options.cleanup {
+        kv("default-msg-cleanup", super::pick_commit::cleanup_name(c));
     }
     out
 }
@@ -2066,12 +2203,15 @@ impl engine::PickSteps for PickRun<'_> {
     }
 }
 
-/// The library's side of a pick ([`pick::PickHost`]): no hooks, editor,
-/// signing or messages; refusals become errors.
-struct PickHost<'r> {
-    repo: &'r Repository,
-    action: Action,
-    strategy_options: &'r [String],
+/// The library's side of a pick ([`pick::PickHost`]): no hooks or
+/// messages; the editor and signing are the options' callbacks; refusals
+/// become errors.
+pub(super) struct PickHost<'r> {
+    pub(super) repo: &'r Repository,
+    pub(super) action: Action,
+    pub(super) options: &'r PickOptions,
+    /// Why the commit of an edited pick was not made.
+    pub(super) refused: Option<Error>,
 }
 
 impl pick::PickHost for PickHost<'_> {
@@ -2191,24 +2331,19 @@ impl pick::PickHost for PickHost<'_> {
 
     fn merge_trees(
         &mut self,
-        _action: Action,
+        action: Action,
         base: &ObjectId,
         ours: &ObjectId,
         theirs: &ObjectId,
         labels: [&str; 3],
     ) -> Result<Option<rgit_merge::MergeResult>> {
-        let opts = self.repo.engine_options(
-            self.strategy_options,
-            [
-                labels[0].as_bytes(),
-                labels[1].as_bytes(),
-                labels[2].as_bytes(),
-            ],
-            false,
-        )?;
-        rgit_merge::merge_trees(&*self.repo.odb, base, ours, theirs, &opts)
-            .map(Some)
-            .map_err(merge_error)
+        self.repo.pick_merge(
+            self.options.strategy,
+            &self.options.strategy_options,
+            action,
+            [base, ours, theirs],
+            labels,
+        )
     }
 
     fn checkout(
@@ -2220,9 +2355,26 @@ impl pick::PickHost for PickHost<'_> {
         self.repo.move_to(old, new, result, Move::Keep)
     }
 
-    fn finish_commit(&mut self, _edit: bool, _allow_empty: bool) -> Result<bool> {
-        // `git commit` refuses the empty result: the pick stops.
-        Ok(false)
+    fn finish_commit(&mut self, edit: bool, allow_empty: bool) -> Result<bool> {
+        let options = self.options;
+        let edit_fn = options.edit.as_ref().filter(|_| edit);
+        let outcome = self.repo.finish_pick_commit(
+            self.action,
+            edit_fn,
+            super::pick_commit::Finish {
+                allow_empty,
+                cleanup: options.cleanup,
+                signer: options.signer.as_ref(),
+            },
+        );
+        match outcome {
+            Ok(done) => Ok(done),
+            Err(e @ (Error::Refused { .. } | Error::Config { .. })) => {
+                self.refused = Some(e);
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn record(
@@ -2231,11 +2383,42 @@ impl pick::PickHost for PickHost<'_> {
         head: Option<ObjectId>,
         reflog: &str,
     ) -> Result<ObjectId> {
-        self.repo
-            .record_commit(new.to_commit(), head, reflog.to_owned())
+        self.repo.record_signed_commit(
+            new.to_commit(),
+            head,
+            reflog.to_owned(),
+            self.options.signer.as_ref(),
+        )
     }
 
     fn move_head(&mut self, new: ObjectId, old: Option<ObjectId>, reflog: &str) -> Result<()> {
         self.repo.move_head(new, old, reflog)
+    }
+}
+
+impl Repository {
+    /// The merge of a pick with the built-in `ort` strategy.
+    pub(super) fn pick_ort(
+        &self,
+        strategy_options: &[String],
+        subtree: bool,
+        [base, ours, theirs]: [&ObjectId; 3],
+        labels: [&str; 3],
+    ) -> Result<Option<rgit_merge::MergeResult>> {
+        let mut opts = self.engine_options(
+            strategy_options,
+            [
+                labels[0].as_bytes(),
+                labels[1].as_bytes(),
+                labels[2].as_bytes(),
+            ],
+            false,
+        )?;
+        if subtree && opts.subtree == rgit_merge::Subtree::None {
+            opts.subtree = rgit_merge::Subtree::Guess;
+        }
+        rgit_merge::merge_trees(&*self.odb, base, ours, theirs, &opts)
+            .map(Some)
+            .map_err(merge_error)
     }
 }

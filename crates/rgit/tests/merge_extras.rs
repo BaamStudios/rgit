@@ -98,37 +98,6 @@ fn assert_same(fx: &Fixture, lib: &Path, files: &[&str]) {
     }
 }
 
-/// `main` and three topics from a common base, each changing its own
-/// file; `clash` changes `a.txt` against `main`.
-fn topics() -> Fixture {
-    let mut fx = Fixture::new()
-        .git(["init", "-q", "-b", "main"])
-        .write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n")
-        .write("b.txt", "b\n")
-        .git(["add", "."])
-        .git(["commit", "-q", "-m", "base"])
-        .tick();
-    for (t, f) in [("t1", "x.txt"), ("t2", "y.txt"), ("t3", "z.txt")] {
-        fx = fx
-            .git(["switch", "-q", "-c", t, "main"])
-            .write(f, format!("{t}\n"))
-            .git(["add", f])
-            .git(["commit", "-q", "-m", &format!("{t} adds {f}")])
-            .tick()
-            .write(f, format!("{t}\nmore\n"))
-            .git(["commit", "-q", "-am", &format!("{t} extends {f}")])
-            .tick();
-    }
-    fx.git(["switch", "-q", "-c", "clash", "main"])
-        .write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8 clash\n")
-        .git(["commit", "-q", "-am", "clash change"])
-        .tick()
-        .git(["switch", "-q", "main"])
-        .write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8 main\n")
-        .git(["commit", "-q", "-am", "main change"])
-        .tick()
-}
-
 /// `main` and `topic`, each changing its own file.
 fn fixture() -> Fixture {
     Fixture::new()
