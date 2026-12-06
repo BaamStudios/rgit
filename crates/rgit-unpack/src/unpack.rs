@@ -508,6 +508,7 @@ impl Plan {
                     Ok(meta) => {
                         if let Some(e) = index.entry_mut(pos) {
                             e.stat = stat_at(wt.root, path, &meta);
+                            wt.checker.note_clean(e);
                         }
                     }
                     Err(e) => errors.push(e.to_string()),
@@ -554,6 +555,7 @@ impl Plan {
                 Ok(Some(meta)) => {
                     if let Some(e) = index.entry_mut(pos) {
                         e.stat = stat_at(wt.root, path, &meta);
+                        wt.checker.note_clean(e);
                     }
                 }
                 Ok(None) => {}
@@ -565,6 +567,7 @@ impl Plan {
                 Ok(meta) => {
                     if let Some(e) = index.entry_mut(o.key) {
                         e.stat = stat_at(wt.root, e.path(), &meta);
+                        wt.checker.note_clean(e);
                     }
                 }
                 Err(e) => errors.push(e.to_string()),
@@ -607,6 +610,7 @@ impl Plan {
                     Ok(Some(meta)) => {
                         if let Some(e) = index.entry_mut(pos) {
                             e.stat = stat_at(wt.root, path, &meta);
+                            wt.checker.note_clean(e);
                         }
                     }
                     Ok(None) => {}

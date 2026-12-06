@@ -31,6 +31,7 @@
 //! later index writes that advance the index timestamp.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -498,6 +499,11 @@ pub struct Checker {
     dir_cache: RefCell<Vec<u8>>,
     filter: Option<Rc<dyn ContentFilter>>,
     precompose: Precompose,
+    /// Files whose content was found to match (or was written from) a
+    /// blob, by path: the blob, the entry's mode and the `lstat` data the
+    /// file had then. Like git's "up to date" mark, it spares reading a
+    /// racily clean file more than once per process.
+    verified: RefCell<HashMap<Vec<u8>, (ObjectId, u32, Stat)>>,
 }
 
 impl std::fmt::Debug for Checker {
@@ -532,7 +538,17 @@ impl Checker {
             dir_cache: RefCell::new(Vec::new()),
             filter: None,
             precompose: Precompose::default(),
+            verified: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Notes that the file of `entry` was just written from its blob and
+    /// has the `lstat` data recorded in it: a later content comparison
+    /// with that data finds it unchanged without reading it.
+    pub fn note_clean(&self, entry: &Entry) {
+        self.verified
+            .borrow_mut()
+            .insert(entry.path().to_vec(), (entry.id, entry.mode.0, entry.stat));
     }
 
     /// Spells names read from directories of the work tree in precomposed
@@ -731,6 +747,20 @@ impl Checker {
     }
 
     fn content_differs_stat(&self, entry: &Entry, meta: &FileStat) -> io::Result<bool> {
+        let key = (entry.id, entry.mode.0, meta.stat);
+        if self.verified.borrow().get(entry.path()) == Some(&key) {
+            return Ok(false);
+        }
+        let differs = self.content_differs_read(entry, meta)?;
+        if !differs {
+            self.verified
+                .borrow_mut()
+                .insert(entry.path().to_vec(), key);
+        }
+        Ok(differs)
+    }
+
+    fn content_differs_read(&self, entry: &Entry, meta: &FileStat) -> io::Result<bool> {
         let path = os::join(&self.root, entry.path());
         let converts = entry.mode.is_file()
             && self
