@@ -183,9 +183,9 @@ another worktree has checked out (unless
 `SwitchOptions::ignore_other_worktrees`). Files are written through the
 same conversions as `git switch` (line endings, `ident`,
 `working-tree-encoding`, `smudge` and `process` filter drivers); a
-`required` driver that fails gives `Error::Conversion`. Repositories with
-a sparse checkout are refused with `Error::Unsupported` before anything
-is written.
+`required` driver that fails gives `Error::Conversion`. In a sparse
+checkout only the files inside the patterns are written (see
+[sparse](sparse.md)).
 
 ## Hooks
 
@@ -337,4 +337,4 @@ its edge, and for UTF-8 names the conversion borrows and costs nothing.
 | A lock file held by another writer | `Locked` |
 | Bare repository for `switch` | `BareRepository` |
 | A `required` filter driver failed | `Conversion` |
-| Sparse checkout, reftable worktrees | `Unsupported` |
+| `add_worktree` in a sparse checkout, with reftable or per-worktree configuration | `Unsupported` |

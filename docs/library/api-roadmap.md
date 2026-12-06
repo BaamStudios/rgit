@@ -83,10 +83,16 @@ says otherwise.
   `Environment` of the handle.
 - The local time zone comes from the process when the `Environment` sets
   no `TZ`.
+- Transfer still reads `GIT_SHALLOW_FILE`, `HOME` (for `~/.netrc`) and
+  `GIT_EXEC_PATH` from the process; reftable defaults and some protocol
+  settings are statics set by the host (see
+  [architecture](architecture.md#process-wide-state)).
 - Setters on `OpenOptions` for an index file, object directory,
   alternates, namespace and an explicit work tree.
 - A receiver for progress text (`rgit_progress::callback::Sink`) is used
   by `Meters` but is not part of the stable API yet.
+- `Cancel`: the writing operations of the index, branch and merge areas,
+  `for_each_ref` and `apply` take no token yet.
 
 **History and text** ([history](history.md), [pretty](pretty.md))
 
@@ -170,7 +176,8 @@ says otherwise.
 **Performance** ([performance](performance.md))
 
 - `log` hands out owned commits; objects are read into an owned buffer
-  per object (see "Known gaps" there).
+  per object; the untracked walk of `status` has no untracked cache (see
+  "Known gaps" there).
 
 ## Cross-cutting work
 

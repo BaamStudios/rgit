@@ -171,10 +171,10 @@ not support the work tree version, textconv filters, `--reverse`,
 
 - Path limiting compares the trees of a commit and its parent only in
   the directories the pathspec can match. Root trees are taken from the
-  commits the walk has already read. The changed-path Bloom filters of
-  the commit-graph are not used by the library yet. They come with the
-  commit-graph support of the facade's log (#723, #953). Until then,
-  `rgit log -- <path>` can be faster on repositories with a commit-graph.
+  commits the walk has already read. Before the trees are compared, the
+  changed-path Bloom filters of the commit-graph are asked whether the
+  path can have changed in the commit (`rgit_porcelain::bloom`, the code
+  of `rgit log`); a "no" skips the comparison (#953).
 - The text filters read the raw commit a second time per commit (it
   usually comes from the object cache). The commit is read once when the
   log parses commits only once.

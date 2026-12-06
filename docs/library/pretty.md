@@ -85,7 +85,6 @@ those matching `exclude`. The walk always cuts off by commit date (git
 uses generation numbers when a commit-graph exists; the names differ only
 for commits with skewed dates).
 
-## Not yet
-
-The `--format` atoms of `for-each-ref`, `branch` and `tag`
-(`Reference::format`) are still in the command line; see the API roadmap.
+The `--format` atoms of `for-each-ref`, `branch` and `tag` are a
+language of their own: `Repository::for_each_ref` and
+`Repository::format_reference`, see [ref_filter](ref_filter.md).

@@ -354,14 +354,12 @@ Restoring a conflicted path from the index is `Error::Conflict`
 | `HookFailed` | `pre-commit` or `commit-msg` exited with non-zero | 1 |
 | `Refused` | empty message, reset mode with paths, soft reset during a merge, a work tree file that cannot be written | 128 |
 | `Conversion` | a `required` filter driver failed; `core.safecrlf=true` refuses a conversion | 128 |
-| `Unsupported` | a sparse index | 128 |
 
 ## Limits of this version
 
-- The library does not evaluate `attr:` pathspec magic; it does not
-  write a sparse index
-  (`index.sparse`) and does not follow the sparse-checkout patterns when
-  it adds new entries.
+- The library does not evaluate `attr:` pathspec magic. Sparse
+  checkouts and the sparse index are handled as described in
+  [sparse](sparse.md).
 - `commit` signs only through the `sign` callback (`commit.gpgSign`
   and `user.signingKey` are not read); the `rerere` and `gc --auto`
   steps of the command are left out.

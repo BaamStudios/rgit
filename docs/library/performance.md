@@ -99,32 +99,25 @@ eat the gain.
 | #950 | one failed `open` per object in the loose store, one `statx` per commit (30 % kernel time in `log --oneline`) | rule 1: no per-object system calls; the facade's `log` runs into the same costs until it is fixed |
 | #951 | `cat-file --batch-check` writes every line separately | rule 4 and streaming output: writers are buffered, the library writes into the caller's `Write` without flushing per item |
 | #952 | process start 1 to 2 ms and 10 MB over git: the allocator reads the whole environment, `packed-refs` is parsed completely, the path is resolved six times | rule 6: a library handle is opened once; opening must still not parse all of `packed-refs` or resolve the same path repeatedly, since servers open many repositories |
-| #953 | `log -- <path>` 8.2 times slower | path-limited history arrives in the facade with step 6 (#728); it must use the changed-path Bloom filters of the commit-graph |
+| #953 | `log -- <path>` 8.2 times slower | the facade's path-limited `log` asks the changed-path Bloom filters of the commit-graph (#728) |
 | #954 | `rev-list --objects` 3.9 times, `fsck --connectivity-only` 5.9 times slower and 7 GB | rules 1 and 4: no per-object allocation in walks; per-object state in compact, reused structures |
 | #955 | `describe` 11.7 times, `for-each-ref` 4.4 times slower, `blame` 4 times the memory | `references()` and the planned `describe` and blame must not add to this; `for-each-ref`-like listings should stream |
 | #956 | inflating small objects 1.6 times slower than zlib-ng | plumbing only; reaches the library unchanged |
 
 ## Known gaps in the facade today
 
-The step-1 glue of the facade (ADR 0005) is correct but not tuned. It is
-replaced by the porcelain code of the command line in steps 2 to 4 (#723,
-#725, #726), which is already measured by the benchmark suite. Until then:
+The facade calls the porcelain code of the command line for every area
+(status, diff, history, transfer, maintenance, ...), which the benchmark
+suite measures. What is still the facade's own and not tuned:
 
 - **`log` hands out owned commits**: each `Commit` owns its parents, names
   and message (several allocations per commit). That is the price of a
   simple, `'static` result type; a borrowed or lazily parsed view for
   callers that only need the id or the summary is an option for later.
-- **`status` builds maps of all paths**: the tree of `HEAD` and the index
-  are turned into sorted maps with an owned path per entry before they are
-  compared, where a merge of the two sorted sides would need no copies.
-  Step 4 (#726) switches to the command line's status code, which also
-  brings the untracked cache.
-- **`references` lists in the backend**: `references(prefix)` (and
-  `branches`, `tags`) is an iterator that makes each `Reference` only
-  when it is reached (#730), but the reference backend still lists all
-  matching names (loose files and `packed-refs`) into one `Vec` before
-  the first item; a streaming `RefStore::iter` is the next step.
-- Objects are read into an owned `Vec<u8>` per object.
+- **Objects are read into an owned `Vec<u8>`** per object
+  (`find_object`, `find_blob`); `blob_reader` streams large blobs.
+- **The untracked walk of `status`** is the facade's own; the command line
+  also uses the untracked cache.
 
-These are listed so that nobody measures the facade against `rgit` today
-and draws conclusions about the design; they are not design decisions.
+These are listed so that nobody measures the facade against `rgit` and
+draws conclusions about the design; they are not design decisions.
