@@ -291,12 +291,18 @@ fn line_matches(p: &[u8], l: &[u8], opts: &ApplyOptions, fix: Option<Fixer>) -> 
 /// when only after fixing whitespace (which also lets blank lines at the
 /// end of the preimage lie beyond the end of the image, as long as a
 /// non-blank line matches inside it).
+///
+/// Unless `strict_end`, a last preimage line without its line feed (`\ No
+/// newline at end of file`, or `--inaccurate-eof`) also matches the same
+/// line with one, as git matches it (the bytes of the preimage are a
+/// prefix of the image there); the line is then replaced whole.
 fn matches_at(
     img: &[Line],
     pre: &[&[u8]],
     at: usize,
     opts: &ApplyOptions,
     fix: Option<Fixer>,
+    strict_end: bool,
 ) -> Option<bool> {
     let inside = img.len().checked_sub(at)?.min(pre.len());
     let mut exact = true;
@@ -307,9 +313,13 @@ fn matches_at(
         }
         exact = false;
     }
-    for (p, l) in pre[..inside].iter().zip(&img[at..at + inside]) {
+    for (k, (p, l)) in pre[..inside].iter().zip(&img[at..at + inside]).enumerate() {
         if l.patched && !opts.allow_overlap {
             return None;
+        }
+        let last = k + 1 == pre.len();
+        if last && !strict_end && !p.ends_with(b"\n") && l.text.strip_suffix(b"\n") == Some(p) {
+            continue;
         }
         exact &= line_matches(p, &l.text, opts, fix)?;
     }
@@ -335,7 +345,7 @@ fn find_pos(
         (Some(_), Some(over)) => Some(fits.map_or(over, |f| f.max(over))),
         _ => fits,
     }?;
-    let try_at = |at: usize| matches_at(img, pre, at, opts, fix).map(|e| (at, e));
+    let try_at = |at: usize| matches_at(img, pre, at, opts, fix, end).map(|e| (at, e));
     if begin || end {
         let ends = |at: usize| at + pre.len() >= img.len();
         if begin {

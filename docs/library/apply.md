@@ -141,5 +141,3 @@ for d in repo.take_diagnostics() {
 
 - `git am` stays with the command line (mailbox splitting and parsing);
   it applies each message with the command's `apply`.
-- `inaccurate_eof` refuses a patch whose file still has its final line
-  feed, which git applies (the command line behaves the same).

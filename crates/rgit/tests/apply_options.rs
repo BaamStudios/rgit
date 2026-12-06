@@ -175,6 +175,28 @@ fn inaccurate_eof_like_git() {
     assert_same(&fx, &lib, &["a.txt"]);
 }
 
+/// The file still has its last line feed (and a line after the hunk):
+/// git matches the shortened last line and replaces it whole.
+#[test]
+fn inaccurate_eof_on_a_file_with_its_line_feed_like_git() {
+    let patch = b"--- a/a.txt\n+++ b/a.txt\n@@ -3,3 +3,3 @@\n 3\n-4\n+four\n 5\n".to_vec();
+    for content in ["1\n2\n3\n4\n5\n", "1\n2\n3\n4\n5\n6\n"] {
+        let (fx, _) = setup();
+        if fx.is_skipped() {
+            return;
+        }
+        let fx = fx.write("a.txt", content);
+        let lib = copy(&fx);
+        let repo = open(&fx, &lib);
+        let file = write_patch(&fx, &patch);
+        let out = fx.git_output(["apply", "--inaccurate-eof", &file]);
+        assert!(out.status.success());
+        repo.apply(&patch, &ApplyOptions::new().inaccurate_eof(true))
+            .unwrap();
+        assert_same(&fx, &lib, &["a.txt"]);
+    }
+}
+
 #[test]
 fn verbose_reports_the_files() {
     let (fx, patch) = setup();
