@@ -1003,7 +1003,7 @@ fn stash_entries(repo: &mut Repo) -> usize {
 
 /// How many threads look at the work tree files: `core.preloadIndex`
 /// (default on) spreads the `lstat` calls over up to 20 threads.
-fn preload_threads(repo: &Repo) -> usize {
+pub(crate) fn preload_threads(repo: &Repo) -> usize {
     if config_bool(repo, "core.preloadindex").ok().flatten() == Some(false) {
         return 1;
     }

@@ -700,6 +700,25 @@ impl Checker {
         self.check_with(entry, &meta)
     }
 
+    /// [`Checker::check`] with the `lstat` data [`Checker::preload`] found
+    /// for `entry` (`None`: looked at afresh).
+    ///
+    /// # Errors
+    /// If the file cannot be examined or read.
+    pub fn check_preloaded(&self, entry: &Entry, pre: Option<&FileStat>) -> io::Result<Status> {
+        if entry.flags.skip_worktree
+            || entry.flags.assume_valid
+            || self.fsmonitor_valid(entry)
+            || self.is_uptodate(entry)
+        {
+            return Ok(Status::Unchanged);
+        }
+        match pre {
+            Some(fs) => self.check_stat(entry, fs),
+            None => self.check(entry),
+        }
+    }
+
     /// Like [`Checker::check`] with `lstat` data the caller already has,
     /// ignoring the assume-unchanged bit (`--really-refresh`).
     ///

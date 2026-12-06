@@ -17,9 +17,50 @@ use crate::objects::Objects;
 /// The cache tree for `index`: one node per directory, valid where the
 /// tree object exists in `odb`.
 pub fn repair_cache_tree(index: &Index, odb: &dyn Objects) -> CacheTree {
+    repair_cache_tree_reusing(index, odb, &|_, _| None)
+}
+
+/// [`repair_cache_tree`], taking the node `reuse` gives for a directory
+/// (path without trailing slash, and the entries below it) instead of
+/// building it.
+pub fn repair_cache_tree_reusing(index: &Index, odb: &dyn Objects, reuse: Reuse<'_>) -> CacheTree {
     let entries = index.entries();
-    let (root, _) = build(entries, 0, b"", odb.hash_kind(), odb);
+    let (root, _) = build(entries, 0, b"", odb.hash_kind(), odb, reuse);
     CacheTree { root }
+}
+
+/// A node to take over for a directory, see [`repair_cache_tree_reusing`].
+pub type Reuse<'a> = &'a dyn Fn(&[u8], &[Entry]) -> Option<TreeNode>;
+
+/// `old` again for `entries` (all below its directory, whose path prefix
+/// is `strip` bytes long) when it and the nodes below it are valid and
+/// cover just as many entries, with a node for every subdirectory; the
+/// entries must be the ones `old` was made for.
+pub fn reuse_node(old: &TreeNode, entries: &[Entry], strip: usize) -> Option<TreeNode> {
+    if old.entry_count()? as usize != entries.len() {
+        return None;
+    }
+    let mut node = TreeNode::new_valid(old.name.clone(), old.entry_count()?, *old.id()?);
+    let mut i = 0;
+    while i < entries.len() {
+        let rest = &entries[i].path()[strip..];
+        let Some(slash) = rest.iter().position(|&b| b == b'/') else {
+            i += 1;
+            continue;
+        };
+        let dir = &rest[..=slash];
+        let mut j = i + 1;
+        while j < entries.len() && entries[j].path()[strip..].starts_with(dir) {
+            j += 1;
+        }
+        let child = old.child(&rest[..slash])?;
+        node.children
+            .push(reuse_node(child, &entries[i..j], strip + slash + 1)?);
+        i = j;
+    }
+    node.children
+        .sort_by(|a, b| a.name.len().cmp(&b.name.len()).then(a.name.cmp(&b.name)));
+    Some(node)
 }
 
 /// Builds the node for the entries (all below the same directory, whose
@@ -31,6 +72,7 @@ fn build(
     name: &[u8],
     kind: HashKind,
     odb: &dyn Objects,
+    reuse: Reuse<'_>,
 ) -> (TreeNode, Option<ObjectId>) {
     let mut children = Vec::new();
     // (name, is_tree, mode digits, id)
@@ -63,8 +105,22 @@ fn build(
                 while j < entries.len() && entries[j].path()[strip..].starts_with(dir) {
                     j += 1;
                 }
-                let (node, id) =
-                    build(&entries[i..j], strip + slash + 1, &rest[..slash], kind, odb);
+                let full = &entries[i].path()[..strip + slash];
+                let (node, id) = match reuse(full, &entries[i..j]) {
+                    Some(mut node) => {
+                        node.name = rest[..slash].to_vec();
+                        let id = node.id().copied();
+                        (node, id)
+                    }
+                    None => build(
+                        &entries[i..j],
+                        strip + slash + 1,
+                        &rest[..slash],
+                        kind,
+                        odb,
+                        reuse,
+                    ),
+                };
                 children.push(node);
                 match id {
                     Some(id) => items.push((rest[..slash].to_vec(), true, "40000".into(), id)),

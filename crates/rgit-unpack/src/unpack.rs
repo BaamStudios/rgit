@@ -671,7 +671,30 @@ pub fn plan(
     {
         return three_way(odb, index, bases, head, remote, wt, opts);
     }
-    let skip = |dir: &[u8]| whole.binary_search_by(|e| e.path().cmp(dir)).is_ok();
+    // Where both trees of a two-way merge have the same subtree, each
+    // index entry below it stays as it is and a path missing from the
+    // index stays missing: the subtree need not be read. (Not for a first
+    // checkout, which takes the tree's files, nor with conflicts, a reset
+    // or sparse directories, which take the other ways.)
+    let same = match merge {
+        Merge::TwoWay { old, new }
+            if !opts.initial_checkout
+                && !opts.reset
+                && !opts.discard_unmerged
+                && opts.sparse_dirs.is_empty()
+                && whole.is_empty()
+                && !index.has_conflicts() =>
+        {
+            crate::objects::equal_subtrees(odb, old, new)
+        }
+        _ => Vec::new(),
+    };
+    let skip = |dir: &[u8]| {
+        whole.binary_search_by(|e| e.path().cmp(dir)).is_ok()
+            || same
+                .binary_search_by(|(d, _)| d.as_slice().cmp(dir))
+                .is_ok()
+    };
     let (old, new) = match merge {
         Merge::OneWay(t) => (None, tree_entries_skipping(odb, t, &skip)?),
         Merge::TwoWay { old, new } => (
@@ -777,11 +800,23 @@ pub fn plan(
     // The untracked cache carries over; rebuilding entry by entry must
     // not invalidate it (the work tree tells it what changed).
     let untracked = out.take_untracked_cache();
-    for e in u.result {
-        out.add(e, add).map_err(|e| Error::Io(e.to_string()))?;
-    }
+    out.add_all(u.result, add)
+        .map_err(|e| Error::Io(e.to_string()))?;
     out.set_untracked_cache(untracked);
-    let tree = repair_cache_tree(&out, odb);
+    // A directory both trees have the same keeps its index entries, and
+    // with them its cache tree node where that was valid for the tree.
+    let reuse = |dir: &[u8], entries: &[Entry]| {
+        let mut key = dir.to_vec();
+        key.push(b'/');
+        let i = same
+            .binary_search_by(|(d, _)| d.as_slice().cmp(&key))
+            .ok()?;
+        let old = index.cache_tree()?.find(dir)?;
+        (old.id() == Some(&same[i].1))
+            .then(|| crate::cache_tree::reuse_node(old, entries, key.len()))
+            .flatten()
+    };
+    let tree = crate::cache_tree::repair_cache_tree_reusing(&out, odb, &reuse);
     out.set_cache_tree(Some(tree));
     Ok(Plan {
         index: out,
@@ -1083,9 +1118,8 @@ fn three_way(
     // The untracked cache carries over; rebuilding entry by entry must
     // not invalidate it (the work tree tells it what changed).
     let untracked = out.take_untracked_cache();
-    for e in u.result {
-        out.add(e, add).map_err(|e| Error::Io(e.to_string()))?;
-    }
+    out.add_all(u.result, add)
+        .map_err(|e| Error::Io(e.to_string()))?;
     out.set_untracked_cache(untracked);
     if !out.has_conflicts() {
         let tree = repair_cache_tree(&out, odb);

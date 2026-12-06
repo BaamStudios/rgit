@@ -227,6 +227,12 @@ pub fn refresh_stat(index: &mut Index, checker: &Checker) {
     rgit_porcelain::switch::refresh_stat(index, checker);
 }
 
+/// [`refresh_stat`] on several threads unless `core.preloadIndex` is off.
+pub fn refresh_stat_repo(repo: &Repo, index: &mut Index, checker: &Checker) {
+    let threads = crate::commands::status::preload_threads(repo);
+    rgit_porcelain::switch::refresh_stat_threads(index, checker, threads);
+}
+
 /// Writes `index` into the held `index.lock` and commits it.
 pub fn write_index(repo: &Repo, index: &Index, mut lock: LockFile) -> Result<(), Die> {
     let opts = crate::index_config::write_options(&repo.config, index)?;
@@ -299,7 +305,7 @@ fn move_index_inner(
     // Unpacking keeps sparse directory entries the trees agree with.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
-    refresh_stat(&mut index, &checker);
+    refresh_stat_repo(repo, &mut index, &checker);
     let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
     let wt = Worktree {
         root: &work_tree,

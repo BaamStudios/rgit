@@ -428,6 +428,18 @@ impl LooseStore {
         Ok(oid)
     }
 
+    /// [`LooseStore::write`] of content whose id `oid` the caller has
+    /// computed already, for an object no store has (it is not looked
+    /// for again).
+    pub fn write_hashed(
+        &self,
+        oid: ObjectId,
+        kind: ObjectKind,
+        data: &[u8],
+    ) -> Result<ObjectId, Error> {
+        self.write_new(oid, kind, data.len() as u64, &mut &data[..], None)
+    }
+
     /// Write an object of known `size` read from `reader` without holding
     /// it in memory; the id is computed while writing.
     pub fn write_stream(
