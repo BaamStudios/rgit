@@ -79,6 +79,7 @@ pub struct MergeOptions {
     pub(crate) labels: Option<[BString; 3]>,
     pub(crate) strategy: Option<MergeStrategy>,
     pub(crate) log: Option<usize>,
+    cancel: Option<crate::Cancel>,
 }
 
 /// A merge strategy (git-merge(1), MERGE STRATEGIES) for
@@ -117,6 +118,16 @@ impl MergeStrategy {
 }
 
 impl MergeOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    #[must_use]
+    pub fn cancel(mut self, cancel: crate::Cancel) -> MergeOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// git's defaults: fast-forward when possible, commit the merge, the
     /// default message.
     #[must_use]

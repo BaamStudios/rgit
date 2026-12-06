@@ -43,16 +43,26 @@ impl Tracking {
 }
 
 /// How [`Repository::create_branch_with`] makes a branch.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 #[must_use]
 pub struct BranchOptions {
     force: bool,
     tracking: Tracking,
     create_reflog: bool,
     run_hooks: bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl BranchOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    pub fn cancel(mut self, cancel: crate::Cancel) -> BranchOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// A new branch, tracking as `branch.autoSetupMerge` says, no hooks.
     pub fn new() -> BranchOptions {
         BranchOptions::default()
@@ -196,6 +206,7 @@ impl Repository {
         start: Option<&[u8]>,
         options: BranchOptions,
     ) -> Result<BranchCreated> {
+        crate::cancel::check(options.cancel.as_ref())?;
         let (short, _) = branch_ref(name.as_ref())?;
         let start = start.map(backend_name);
         let auto = match AutoSetup::from_config(&self.config) {

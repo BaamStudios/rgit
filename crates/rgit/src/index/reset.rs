@@ -59,9 +59,20 @@ pub struct RestoreOptions {
     source: Option<BString>,
     staged: bool,
     worktree: bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl RestoreOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    #[must_use]
+    pub fn cancel(mut self, cancel: crate::Cancel) -> RestoreOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// Restore the files of the work tree below `pathspecs` from the
     /// index (`git restore <pathspec>...`).
     #[must_use]
@@ -75,6 +86,7 @@ impl RestoreOptions {
             source: None,
             staged: false,
             worktree: true,
+            cancel: None,
         }
     }
 
@@ -436,6 +448,7 @@ impl Repository {
     /// for a file that cannot be written; [`Error::Conversion`] if
     /// a `required` filter driver fails.
     pub fn restore(&self, options: RestoreOptions) -> Result<()> {
+        crate::cancel::check(options.cancel.as_ref())?;
         use rgit_porcelain::restore::{self as pr, Restored};
         if options.paths.is_empty() {
             return Err(Error::InvalidArgument {
@@ -448,6 +461,7 @@ impl Repository {
         let (index, lock, mtime) = self.read_index_locked()?;
         // The source: a tree, or the index itself.
         let hash = self.object_format();
+        crate::cancel::check(options.cancel.as_ref())?;
         let source = match (&options.source, options.staged) {
             (Some(spec), _) => Some(self.tree_of_spec(spec)?.unwrap_or(hash.empty_tree())),
             (None, true) => Some(self.tree_of_spec(b"HEAD")?.unwrap_or(hash.empty_tree())),

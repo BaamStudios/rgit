@@ -62,9 +62,20 @@ pub struct RefFilterOptions {
     omit_empty: bool,
     start_after: Option<String>,
     include_root_refs: bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl RefFilterOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    #[must_use]
+    pub fn cancel(mut self, cancel: crate::Cancel) -> RefFilterOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// Every reference, git's default format, in name order.
     #[must_use]
     pub fn new() -> RefFilterOptions {
@@ -224,6 +235,8 @@ pub struct FormattedRefs<'r> {
     ignore_case: bool,
     omit_empty: bool,
     left: usize,
+    cancel: Option<crate::Cancel>,
+    seen: u32,
 }
 
 enum State<'r> {
@@ -334,6 +347,15 @@ impl Iterator for FormattedRefs<'_> {
     type Item = Result<FormattedRef>;
 
     fn next(&mut self) -> Option<Result<FormattedRef>> {
+        // A coarse check: every 256 references.
+        self.seen = self.seen.wrapping_add(1);
+        if self.seen % 256 == 0
+            && let Err(e) = crate::cancel::check(self.cancel.as_ref())
+        {
+            self.state = State::Done;
+            self.left = 0;
+            return Some(Err(e));
+        }
         match self.step() {
             Ok(r) => r.map(Ok),
             Err(e) => {
@@ -461,6 +483,7 @@ impl Repository {
     /// references are skipped with a warning
     /// ([`Repository::take_diagnostics`]).
     pub fn for_each_ref<'r>(&'r self, options: &'r RefFilterOptions) -> Result<FormattedRefs<'r>> {
+        crate::cancel::check(options.cancel.as_ref())?;
         let fmt_text = options
             .format
             .as_deref()
@@ -551,6 +574,8 @@ impl Repository {
             ignore_case: options.ignore_case,
             omit_empty: options.omit_empty,
             left: options.count.unwrap_or(usize::MAX),
+            cancel: options.cancel.clone(),
+            seen: 0,
         })
     }
 

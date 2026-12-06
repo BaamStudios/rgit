@@ -345,9 +345,20 @@ pub struct AddOptions {
     intent_to_add: bool,
     dry_run: bool,
     sparse: bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl AddOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    #[must_use]
+    pub fn cancel(mut self, cancel: crate::Cancel) -> AddOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// Stage new, modified and deleted files below the pathspecs
     /// (`git add <pathspec>`; `git add -A` without pathspecs).
     #[must_use]
@@ -427,9 +438,20 @@ pub struct RemoveOptions {
     recursive: bool,
     ignore_unmatch: bool,
     dry_run: bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl RemoveOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    #[must_use]
+    pub fn cancel(mut self, cancel: crate::Cancel) -> RemoveOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// Remove the paths from the index and the work tree (`git rm`).
     ///
     /// ```
@@ -726,6 +748,7 @@ impl Repository {
         I: IntoIterator<Item = S>,
         S: AsRef<[u8]>,
     {
+        crate::cancel::check(options.cancel.as_ref())?;
         let top = self.require_work_dir()?.to_path_buf();
         let pathspec = self.pathspec(&top, pathspecs)?;
         let (index, lock, mtime) = self.read_index_locked()?;
@@ -955,6 +978,7 @@ impl Repository {
         if options.dry_run {
             return Ok(out);
         }
+        crate::cancel::check(options.cancel.as_ref())?;
         drop(work);
         let mut index = Rc::try_unwrap(index).unwrap_or_else(|rc| (*rc).clone());
         for path in &removals {
@@ -996,6 +1020,7 @@ impl Repository {
         I: IntoIterator<Item = S>,
         S: AsRef<[u8]>,
     {
+        crate::cancel::check(options.cancel.as_ref())?;
         let top = match self.work_dir() {
             Some(top) => top.to_path_buf(),
             None if options.cached => self.git_dir().to_path_buf(),
@@ -1040,6 +1065,7 @@ impl Repository {
             .cloned()
             .collect();
         rgit_porcelain::rm::remove_from_index(&mut index, &chosen);
+        crate::cancel::check(options.cancel.as_ref())?;
         self.write_locked_index(&mut index, mtime, lock)?;
         if !options.cached {
             for p in &gitlinks {

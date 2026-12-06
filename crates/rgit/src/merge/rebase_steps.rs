@@ -139,6 +139,8 @@ pub(super) struct RebaseRun<'r> {
     pub(super) squash_onto: Option<ObjectId>,
     /// Why the last command could not run (it is rescheduled).
     pub(super) refused: Option<Error>,
+    /// [`crate::RebaseOptions::cancel`]: checked before each command.
+    pub(super) cancel: Option<crate::Cancel>,
 }
 
 impl<'r> RebaseRun<'r> {
@@ -157,6 +159,7 @@ impl<'r> RebaseRun<'r> {
             callbacks,
             squash_onto,
             refused: None,
+            cancel: None,
         }
     }
 
@@ -193,6 +196,13 @@ impl engine::TodoSteps for RebaseRun<'_> {
 
     fn step(&mut self, item: &Item, todo: &mut Todo) -> Result<Flow<SequenceOutcome>> {
         self.refused = None;
+        // A cancelled rebase stops before the command, which goes back on
+        // the list: the rebase stays in progress, to be continued or
+        // aborted.
+        if let Err(e) = crate::cancel::check(self.cancel.as_ref()) {
+            self.refused = Some(e);
+            return Ok(Flow::Reschedule);
+        }
         Ok(match steps::step(self, item, todo)? {
             steps::Step::Done => Flow::Next,
             steps::Step::Stop(stop) => Flow::Stop(self.outcome(stop)?),

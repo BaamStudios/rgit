@@ -51,6 +51,7 @@ impl Repository {
         revs: &[R],
         options: &MergeOptions,
     ) -> Result<MergeOutcome> {
+        crate::cancel::check(options.cancel.as_ref())?;
         self.require_work_dir()?;
         self.refuse_in_progress()?;
         if revs.is_empty() {
@@ -313,11 +314,13 @@ impl session::Host for Host<'_> {
         result: Option<&MergeResult>,
         _commit: Option<&ObjectId>,
     ) -> Result<bool> {
+        crate::cancel::check(self.options.cancel.as_ref())?;
         self.repo.move_to(old, new, result, Move::Keep)?;
         Ok(true)
     }
 
     fn checkout_unborn(&mut self, tree: ObjectId) -> Result<()> {
+        crate::cancel::check(self.options.cancel.as_ref())?;
         let empty = ObjectId::empty_tree(self.repo.object_format());
         self.repo.move_to(empty, tree, None, Move::Keep)
     }

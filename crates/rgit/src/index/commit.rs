@@ -64,6 +64,7 @@ pub struct CommitOptions {
     cleanup: MessageCleanup,
     hook_output: Option<HookOutput>,
     signer: Option<CommitSigner>,
+    cancel: Option<crate::Cancel>,
 }
 
 impl std::fmt::Debug for CommitOptions {
@@ -85,6 +86,16 @@ impl std::fmt::Debug for CommitOptions {
 }
 
 impl CommitOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    #[must_use]
+    pub fn cancel(mut self, cancel: crate::Cancel) -> CommitOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// Commit the index on top of `HEAD`, without hooks.
     #[must_use]
     pub fn new() -> CommitOptions {
@@ -402,6 +413,7 @@ impl Repository {
     /// [`Error::Locked`] when another writer holds the index or the
     /// branch.
     pub fn commit(&self, mut options: CommitOptions) -> Result<ObjectId> {
+        crate::cancel::check(options.cancel.as_ref())?;
         let env: &dyn Environment = &*self.env;
         let ident_config = IdentConfig::from_config(&self.config).map_err(|p| Error::Config {
             message: p
@@ -611,6 +623,7 @@ impl Repository {
             rebase: git_dir.join("rebase-merge").is_dir(),
             initial: head.is_none(),
         };
+        crate::cancel::check(options.cancel.as_ref())?;
         let ref_hooks = self.ref_hooks(options.run_hooks)?;
         let kinds = crate::branch::Kinds(&self.odb);
         let mut update_hooks = self.update_hooks(&kinds, ref_hooks.as_ref())?;

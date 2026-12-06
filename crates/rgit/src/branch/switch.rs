@@ -41,15 +41,26 @@ pub struct SwitchOptions {
     force: bool,
     ignore_other_worktrees: bool,
     run_hooks: bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl SwitchOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    pub fn cancel(mut self, cancel: crate::Cancel) -> SwitchOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     fn new(target: Target) -> SwitchOptions {
         SwitchOptions {
             target,
             force: false,
             ignore_other_worktrees: false,
             run_hooks: false,
+            cancel: None,
         }
     }
 
@@ -330,6 +341,7 @@ impl Repository {
     /// only the files inside the patterns are written; files the update
     /// could not bring in line with them are warnings in the diagnostics.
     pub fn switch(&self, options: SwitchOptions) -> Result<SwitchOutcome> {
+        crate::cancel::check(options.cancel.as_ref())?;
         use rgit_porcelain::messages::{branch as bmsg, worktree as wmsg};
         let top = self.require_work_dir()?.to_path_buf();
         let store = self.ref_store()?;
@@ -428,6 +440,7 @@ impl Repository {
             };
             let new_tree = self.commit_tree(&new_oid)?;
             let refname = branch.as_ref().map(|b| format!("refs/heads/{b}"));
+            crate::cancel::check(options.cancel.as_ref())?;
             self.move_index(&top, old_tree, (new_tree, new_oid, refname), options.force)?;
         }
 

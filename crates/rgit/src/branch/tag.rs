@@ -96,9 +96,19 @@ pub struct TagOptions {
     force: bool,
     create_reflog: bool,
     run_hooks: bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl TagOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    pub fn cancel(mut self, cancel: crate::Cancel) -> TagOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// A lightweight tag (`git tag <name> <target>`), not replacing an
     /// existing one.
     pub fn new() -> TagOptions {
@@ -195,6 +205,7 @@ impl Repository {
         target: impl AsRef<[u8]>,
         options: TagOptions,
     ) -> Result<ObjectId> {
+        crate::cancel::check(options.cancel.as_ref())?;
         use rgit_porcelain::messages::tag as msg;
         let name_bytes = name.as_ref();
         let short = &*backend_name(name_bytes);
@@ -251,6 +262,7 @@ impl Repository {
             self.repo.approximate_object_count()
         });
         let reflog = rgit_porcelain::tag::reflog_message(&self.repo, &object, kind, abbrev);
+        crate::cancel::check(options.cancel.as_ref())?;
         let hooks = self.ref_hooks(options.run_hooks)?;
         let kinds = Kinds(&self.odb);
         let mut update_hooks = self.update_hooks(&kinds, hooks.as_ref())?;

@@ -80,9 +80,19 @@ pub struct WorktreeAddOptions {
     new_branch: Option<BString>,
     force: bool,
     lock: Option<String>,
+    cancel: Option<crate::Cancel>,
 }
 
 impl WorktreeAddOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    pub fn cancel(mut self, cancel: crate::Cancel) -> WorktreeAddOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// `HEAD` of the new worktree detached at the commit of `HEAD`
     /// (`git worktree add --detach <path>`), unless [`Self::branch`] or
     /// [`Self::new_branch`] say otherwise.
@@ -221,6 +231,7 @@ impl Repository {
         path: impl AsRef<Path>,
         options: WorktreeAddOptions,
     ) -> Result<Worktree> {
+        crate::cancel::check(options.cancel.as_ref())?;
         // The library has no current directory: a relative path counts
         // from the top of the work tree (the repository of a bare one).
         let base = self.work_dir().unwrap_or(self.common_dir());

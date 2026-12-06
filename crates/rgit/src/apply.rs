@@ -93,9 +93,19 @@ pub struct ApplyOptions {
     filters: Vec<(bool, String)>,
     intent_to_add: bool,
     reject_files: bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl ApplyOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    pub fn cancel(mut self, cancel: crate::Cancel) -> ApplyOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// Apply to the work tree; no fallback, no rejects.
     pub fn new() -> ApplyOptions {
         ApplyOptions::default()
@@ -454,6 +464,7 @@ impl Repository {
     /// the index; [`Error::Conversion`] for a failing filter driver.
     #[allow(clippy::too_many_lines)]
     pub fn apply(&self, patch: &[u8], options: &ApplyOptions) -> Result<ApplyOutcome> {
+        crate::cancel::check(options.cancel.as_ref())?;
         if options.three_way && options.reject {
             return Err(Error::InvalidArgument {
                 argument: "reject".into(),
@@ -576,6 +587,7 @@ impl Repository {
         s.index = Some(index);
         s.checker = checker;
         s.index_mtime = mtime;
+        crate::cancel::check(options.cancel.as_ref())?;
         let result = s.input(patch, "<stdin>");
         let failures = std::mem::take(&mut s.failures);
         let fatal_ws = result.is_ok() && s.ws_summary() == 128;

@@ -57,6 +57,7 @@ pub struct PickOptions {
     signoff: bool,
     reference: Option<bool>,
     strategy_options: Vec<String>,
+    cancel: Option<crate::Cancel>,
 }
 
 /// What a cherry-pick or revert does with a commit whose change is
@@ -77,6 +78,16 @@ pub enum PickEmpty {
 }
 
 impl PickOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    #[must_use]
+    pub fn cancel(mut self, cancel: crate::Cancel) -> PickOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// git's defaults: commit each change with its message.
     #[must_use]
     pub fn new() -> PickOptions {
@@ -229,9 +240,20 @@ pub struct RebaseOptions {
     rebase_merges: Option<bool>,
     autosquash: bool,
     callbacks: RebaseCallbacks,
+    cancel: Option<crate::Cancel>,
 }
 
 impl RebaseOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    #[must_use]
+    pub fn cancel(mut self, cancel: crate::Cancel) -> RebaseOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// Rebase the commits of the current branch that are not in
     /// `upstream` onto `upstream` (`git rebase <upstream>`).
     #[must_use]
@@ -599,6 +621,7 @@ impl Repository {
         commits: &[ObjectId],
         options: &PickOptions,
     ) -> Result<SequenceOutcome> {
+        crate::cancel::check(options.cancel.as_ref())?;
         self.require_work_dir()?;
         self.refuse_in_progress()?;
         if commits.is_empty() {
@@ -730,6 +753,7 @@ impl Repository {
     /// [`Error::Conversion`] when a `required` filter
     /// driver fails.
     pub fn rebase(&self, options: &RebaseOptions) -> Result<RebaseOutcome> {
+        crate::cancel::check(options.cancel.as_ref())?;
         self.require_work_dir()?;
         self.refuse_in_progress()?;
         let plan = self.plan_rebase(options)?;
@@ -812,27 +836,31 @@ impl Repository {
         self.write_orig_head(orig_head)?;
         let onto_name = crate::refs::backend_name(&plan.onto_arg);
         self.detach_head(onto, &format!("rebase (start): checkout {onto_name}"))?;
-        Ok(match self.run_rebase(todo, &options.callbacks)? {
-            SequenceOutcome::Completed { head } => {
-                let head = head.unwrap_or(onto);
-                if fast_forward {
-                    RebaseOutcome::FastForwarded { head }
-                } else {
-                    RebaseOutcome::Rebased { head }
+        Ok(
+            match self.run_rebase(todo, &options.callbacks, options.cancel.as_ref())? {
+                SequenceOutcome::Completed { head } => {
+                    let head = head.unwrap_or(onto);
+                    if fast_forward {
+                        RebaseOutcome::FastForwarded { head }
+                    } else {
+                        RebaseOutcome::Rebased { head }
+                    }
                 }
-            }
-            SequenceOutcome::Conflicts { commit, conflicts } => {
-                RebaseOutcome::Conflicts { commit, conflicts }
-            }
-            SequenceOutcome::Empty { commit } => RebaseOutcome::Conflicts {
-                commit,
-                conflicts: Vec::new(),
+                SequenceOutcome::Conflicts { commit, conflicts } => {
+                    RebaseOutcome::Conflicts { commit, conflicts }
+                }
+                SequenceOutcome::Empty { commit } => RebaseOutcome::Conflicts {
+                    commit,
+                    conflicts: Vec::new(),
+                },
+                SequenceOutcome::Stopped { commit, head } => {
+                    RebaseOutcome::Stopped { commit, head }
+                }
+                SequenceOutcome::ExecFailed { command, head } => {
+                    RebaseOutcome::ExecFailed { command, head }
+                }
             },
-            SequenceOutcome::Stopped { commit, head } => RebaseOutcome::Stopped { commit, head },
-            SequenceOutcome::ExecFailed { command, head } => {
-                RebaseOutcome::ExecFailed { command, head }
-            }
-        })
+        )
     }
 
     /// The todo list [`Repository::rebase`] would work through for
@@ -1146,8 +1174,15 @@ impl Repository {
 
     /// Works through `rebase-merge/git-rebase-todo` (`todo`) with the
     /// shared loop and steps.
-    fn run_rebase(&self, todo: Todo, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
-        engine::run_todo(&mut RebaseRun::new(self, callbacks), todo)
+    fn run_rebase(
+        &self,
+        todo: Todo,
+        callbacks: &RebaseCallbacks,
+        cancel: Option<&crate::Cancel>,
+    ) -> Result<SequenceOutcome> {
+        let mut run = RebaseRun::new(self, callbacks);
+        run.cancel = cancel.cloned();
+        engine::run_todo(&mut run, todo)
     }
 
     /// Refuses a todo list with commands the library does not run:
@@ -1593,7 +1628,7 @@ impl Repository {
             steps::record_rewritten(&run, &old, &head, next_item.as_ref())?;
         }
         steps::clear_stop(&run);
-        self.run_rebase(next, callbacks)
+        self.run_rebase(next, callbacks, None)
     }
 
     /// `git rebase --skip`.
@@ -1628,7 +1663,7 @@ impl Repository {
                 head: self.rebase_head()?,
             });
         }
-        self.run_rebase(todo, callbacks)
+        self.run_rebase(todo, callbacks, None)
     }
 
     /// The author an `author-script` names.
@@ -1980,6 +2015,7 @@ impl engine::PickSteps for PickRun<'_> {
     }
 
     fn pick(&mut self, pick: &Pick) -> Result<Option<SequenceOutcome>> {
+        crate::cancel::check(self.options.cancel.as_ref())?;
         Ok(
             match self.repo.pick(pick.action, &pick.commit, self.options)? {
                 Step::Done => None,

@@ -18,12 +18,23 @@ use crate::{Error, Repository, Result};
 /// // `git mv -k -f`
 /// let options = rgit::MoveOptions::new().force(true).skip_errors(true);
 /// ```
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct MoveOptions {
     inner: pm::MoveOptions,
+    cancel: Option<crate::Cancel>,
 }
 
 impl MoveOptions {
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts and before it writes, so a cancelled operation leaves the
+    /// repository as it was.
+    #[must_use]
+    pub fn cancel(mut self, cancel: crate::Cancel) -> MoveOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// Move as `git mv` does: refuse to overwrite, stop at the first
     /// move that fails its check.
     #[must_use]
@@ -95,6 +106,7 @@ impl Repository {
         dst: impl AsRef<[u8]>,
         options: MoveOptions,
     ) -> Result<Vec<(BString, BString)>> {
+        crate::cancel::check(options.cancel.as_ref())?;
         let top = self.require_work_dir()?.to_path_buf();
         let (mut index, lock, mtime) = self.read_index_locked()?;
         let patterns = self.sparse_patterns();
@@ -172,6 +184,7 @@ impl Repository {
             &mut |_| {},
         )
         .map_err(refused)?;
+        crate::cancel::check(options.cancel.as_ref())?;
         if options.inner.dry_run {
             return Ok(moved);
         }

@@ -32,3 +32,12 @@ impl From<Cancelled> for Error {
         Error::Cancelled
     }
 }
+
+/// `Err(Error::Cancelled)` once the token of an operation's options is
+/// cancelled (a coarse check: one relaxed load).
+pub(crate) fn check(cancel: Option<&Cancel>) -> crate::Result<()> {
+    match cancel {
+        Some(c) => Ok(c.check()?),
+        None => Ok(()),
+    }
+}
