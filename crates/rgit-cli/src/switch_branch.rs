@@ -598,7 +598,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
                 store: &store,
                 revs,
             };
-            plan.apply(&trepo, &c.name, auto, req.quiet)?;
+            crate::tracking::apply(plan, &trepo, &c.name, auto, req.quiet)?;
         }
     }
 

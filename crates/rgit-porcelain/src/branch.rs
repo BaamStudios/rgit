@@ -15,11 +15,13 @@ use rgit_hash::ObjectId;
 use rgit_refs::files::FilesStore;
 use rgit_refs::name::check_branch_name;
 use rgit_refs::{RefStore, RefUpdate, Target, Transaction};
-use rgit_remote::Remotes;
+use rgit_remote::{BranchConfig, Remotes};
 use rgit_repo::Setup;
+use rgit_revwalk::revision::{Flags, Resolver};
 
 use crate::messages::branch as msg;
 use crate::ref_update::{ObjectInfo, UpdateHooks};
+use crate::tracking::{Applied, AutoSetup, Track, TrackingError};
 use crate::worktrees::{self, Worktree};
 use crate::{Diagnostic, Error, Result};
 
@@ -194,6 +196,8 @@ pub struct Context<'a, O: ObjectInfo + ?Sized> {
     pub config: &'a ConfigSet,
     /// Its reference store.
     pub store: &'a FilesStore,
+    /// The objects (peeling start points).
+    pub objects: &'a O,
     /// The branch `HEAD` points to (short name), also when unborn.
     pub current: Option<&'a str>,
     /// Makes the hooks of one reference transaction.
@@ -232,6 +236,34 @@ impl<O: ObjectInfo + ?Sized> Context<'_, O> {
             .map(|p| p.display().to_string())
     }
 
+    /// Whether `HEAD` is a symbolic reference (not detached).
+    pub fn head_attached(&self) -> bool {
+        matches!(self.store.read_raw("HEAD"), Ok(Some(Target::Symbolic(_))))
+    }
+
+    /// The worktree that has branch `name` checked out (this one, also
+    /// when a rebase here works on it, or another one), as git shows it.
+    pub fn used_by(&self, name: &str) -> Option<String> {
+        if self.current == Some(name) && self.head_attached() {
+            return Some(self.worktree_path());
+        }
+        if worktrees::busy_here(self.setup, &format!("refs/heads/{name}"))
+            == Some(worktrees::Busy::Rebase)
+        {
+            return Some(self.worktree_path());
+        }
+        self.used_elsewhere(name)
+    }
+
+    /// The upstream reference of branch `name` from its configuration.
+    pub fn upstream_of(&self, name: &str) -> Option<String> {
+        let b = BranchConfig::from_config(self.config, &rgit_bstr::to_bytes(name)).ok()?;
+        let remotes = Remotes::from_config(self.config).ok()?;
+        rgit_remote::upstream_ref(&remotes, Some(&self.setup.git_dir), Some(&b))
+            .ok()
+            .map(|r| rgit_bstr::from_vec(r.into()))
+    }
+
     /// Runs one update in its own transaction.
     ///
     /// # Errors
@@ -242,6 +274,369 @@ impl<O: ObjectInfo + ?Sized> Context<'_, O> {
             .and_then(|()| tx.commit(hooks))
             .map_err(|e| Error::fatal(e.to_string()))
     }
+}
+
+/// The commit `spec` names, quietly (`None` if it names nothing).
+fn resolve(r: &Resolver<'_>, spec: &str) -> Option<ObjectId> {
+    let flags = Flags {
+        quiet: true,
+        ..Flags::default()
+    };
+    r.resolve_with(spec, flags).ok()
+}
+
+/// How [`create`] makes a branch.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct CreateOptions {
+    /// Move an existing branch (`-f`), unless a worktree has it checked
+    /// out.
+    pub force: bool,
+    /// Create its reflog whatever `core.logAllRefUpdates` says
+    /// (`--create-reflog`).
+    pub create_reflog: bool,
+    /// The tracking asked for (`--track`, `--no-track`).
+    pub track: Track,
+    /// `branch.autoSetupMerge` and `branch.autoSetupRebase`.
+    pub auto: AutoSetup,
+}
+
+impl CreateOptions {
+    /// Options with the tracking settings `auto`.
+    pub fn new(auto: AutoSetup) -> CreateOptions {
+        CreateOptions {
+            auto,
+            ..CreateOptions::default()
+        }
+    }
+
+    /// [`CreateOptions::force`].
+    #[must_use]
+    pub fn with_force(mut self, force: bool) -> CreateOptions {
+        self.force = force;
+        self
+    }
+
+    /// [`CreateOptions::create_reflog`].
+    #[must_use]
+    pub fn with_create_reflog(mut self, yes: bool) -> CreateOptions {
+        self.create_reflog = yes;
+        self
+    }
+
+    /// [`CreateOptions::track`].
+    #[must_use]
+    pub fn with_track(mut self, track: Track) -> CreateOptions {
+        self.track = track;
+        self
+    }
+}
+
+/// What [`create`] did.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Created {
+    /// The commit the branch points to.
+    pub id: ObjectId,
+    /// What the branch pointed to before (a forced create).
+    pub previous: Option<ObjectId>,
+    /// The tracking set up, if any.
+    pub tracking: Option<Applied>,
+}
+
+/// `git branch [-f] <name> [<start>]`: creates branch `name` (short) at
+/// the commit `start` names (`None`: where `HEAD` is), with the reflog
+/// message `branch: Created from <start>` (or `Reset to` when forced), and
+/// sets up its tracking (`--track`, `branch.autoSetupMerge`).
+///
+/// A start point may also be `<a>...<b>` (their single merge base); a tag
+/// is peeled.
+///
+/// # Errors
+/// `name` is no valid branch name or exists (without `force`) or is
+/// checked out; the start point is ambiguous or names nothing (a
+/// dangling symbolic reference of its name is warned about); tracking
+/// cannot be set up as asked ([`TrackingError`]); the transaction failed.
+pub fn create<O: ObjectInfo + ?Sized>(
+    c: &Context<'_, O>,
+    resolver: &Resolver<'_>,
+    name: &str,
+    start: Option<&str>,
+    options: &CreateOptions,
+) -> std::result::Result<Created, TrackingError> {
+    if !is_valid_name(name) {
+        return Err(Error::fatal(msg::not_valid_branch_name(name)).into());
+    }
+    let refname = format!("refs/heads/{name}");
+    let existing = match c.store.read_raw(&refname) {
+        Ok(Some(_)) if !options.force => {
+            return Err(Error::fatal(msg::already_exists(name)).into());
+        }
+        Ok(Some(_)) => c.store.resolve_oid(&refname).ok().flatten(),
+        _ => None,
+    };
+    if existing.is_some() {
+        if let Some(path) = c.used_by(name) {
+            return Err(Error::fatal(msg::cannot_force_update_checked_out(name, &path)).into());
+        }
+    }
+    // Without a start point the current branch is looked up by its full
+    // name (a tag of the same name must not make it ambiguous).
+    let (start, lookup) = match start {
+        Some(s) => (s.to_owned(), s.to_owned()),
+        None => (
+            crate::tracking::default_start(c.store),
+            crate::tracking::default_start_ref(c.store),
+        ),
+    };
+    let oid = resolve(resolver, &lookup)
+        .or_else(|| merge_base_start(c, resolver, &lookup))
+        .map(|id| c.objects.peel_tag(&id).unwrap_or(id));
+    let dwim = resolver
+        .dwim_ref(&lookup)
+        .map_err(|e| Error::fatal(e.to_string()))?;
+    let plan = crate::tracking::plan(
+        c.config,
+        &c.setup.git_dir,
+        name,
+        &lookup,
+        dwim,
+        oid.is_some(),
+        options.track,
+        &options.auto,
+    )?;
+    let Some(oid) = oid else {
+        // A name that only matches a symbolic reference pointing nowhere.
+        let mut warnings = Vec::new();
+        for pattern in ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/"] {
+            for suffix in ["", "/HEAD"] {
+                if suffix == "/HEAD" && pattern != "refs/remotes/" {
+                    continue;
+                }
+                let full = format!("{pattern}{lookup}{suffix}");
+                if let Ok(Some(Target::Symbolic(_))) = c.store.read_raw(&full) {
+                    if resolve(resolver, &full).is_none() {
+                        warnings.push(Diagnostic::warning(msg::ignoring_dangling_symref(&full)));
+                    }
+                }
+            }
+        }
+        return Err(TrackingError::InvalidStart { start, warnings });
+    };
+    let mut hooks = (c.hooks)();
+    let update = match existing {
+        Some(old) => {
+            RefUpdate::update(refname.as_str(), oid, Some(old)).message(msg::reset_to(&start))
+        }
+        None => RefUpdate::create(refname.as_str(), oid).message(msg::created_from(&start)),
+    };
+    let mut tx = Transaction::new(c.store);
+    tx.push(update.create_reflog(options.create_reflog))
+        .and_then(|()| tx.commit(&mut hooks))
+        .map_err(TrackingError::Transaction)?;
+    let tracking = match plan {
+        Some(plan) => Some(plan.apply(
+            c.config,
+            &c.setup.git_dir,
+            &c.config_path(),
+            name,
+            &options.auto,
+        )?),
+        None => None,
+    };
+    Ok(Created {
+        id: oid,
+        previous: existing,
+        tracking,
+    })
+}
+
+/// `<a>...<b>` as a start point: the single merge base of the two (a
+/// missing side is `HEAD`).
+fn merge_base_start<O: ObjectInfo + ?Sized>(
+    c: &Context<'_, O>,
+    resolver: &Resolver<'_>,
+    start: &str,
+) -> Option<ObjectId> {
+    let (a, b) = start.split_once("...")?;
+    let side = |s: &str| {
+        let s = if s.is_empty() { "HEAD" } else { s };
+        resolve(resolver, s).map(|id| c.objects.peel_tag(&id).unwrap_or(id))
+    };
+    let (a, b) = (side(a)?, side(b)?);
+    let bases = resolver.merge_bases(&a, &b).ok()?;
+    match bases.as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }
+}
+
+/// What [`delete`] deleted.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Deleted {
+    /// The commit the branch pointed to; `None` for a symbolic reference.
+    pub id: Option<ObjectId>,
+    /// What a symbolic branch pointed to.
+    pub target: Option<String>,
+    /// Warnings git prints (merged into its upstream but not into `HEAD`).
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// Why [`delete`] did not delete a branch; [`std::fmt::Display`] gives
+/// git's `error: ` text.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum DeleteError {
+    /// A worktree has it checked out, or a bisection or rebase works on it.
+    CheckedOut(String),
+    /// There is no such branch.
+    NotFound(String),
+    /// Not merged into its upstream (or `HEAD`); git adds the
+    /// `forceDeleteBranch` advice.
+    NotMerged {
+        /// The text of the error.
+        message: String,
+        /// Warnings printed before it.
+        warnings: Vec<Diagnostic>,
+    },
+    /// The reference transaction failed.
+    Failed(rgit_refs::TransactionError),
+}
+
+impl std::fmt::Display for DeleteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DeleteError::CheckedOut(m)
+            | DeleteError::NotFound(m)
+            | DeleteError::NotMerged { message: m, .. } => f.write_str(m),
+            DeleteError::Failed(e) => std::fmt::Display::fmt(e, f),
+        }
+    }
+}
+
+impl std::error::Error for DeleteError {}
+
+/// `git branch -d`/`-D` (`force`) of one branch `name` (short; with
+/// `remote` a remote-tracking branch below `refs/remotes/`): the
+/// reference, its reflog and (local branches) its `branch.<name>`
+/// configuration. A symbolic branch goes by itself, whatever it points
+/// to. Without `force` the branch must be merged into its upstream, or
+/// into `head` when it has none.
+///
+/// # Errors
+/// [`DeleteError`]; the caller goes on with the next branch.
+pub fn delete<O: ObjectInfo + ?Sized>(
+    c: &Context<'_, O>,
+    resolver: &Resolver<'_>,
+    name: &str,
+    force: bool,
+    remote: bool,
+    head: Option<&ObjectId>,
+) -> std::result::Result<Deleted, DeleteError> {
+    let hash = c.setup.format.object_format;
+    let refname = if remote {
+        format!("refs/remotes/{name}")
+    } else {
+        format!("refs/heads/{name}")
+    };
+    // Checked out here, or a rebase or bisect here works on it.
+    let busy = (!remote)
+        .then(|| worktrees::busy_here(c.setup, &refname))
+        .flatten();
+    if busy == Some(worktrees::Busy::Bisect) && c.current != Some(name) {
+        return Err(DeleteError::CheckedOut(msg::cannot_delete_for_bisect(
+            name,
+            &c.worktree_path(),
+        )));
+    }
+    if !remote && ((c.current == Some(name) && !c.setup.is_bare()) || busy.is_some()) {
+        return Err(DeleteError::CheckedOut(msg::cannot_delete_checked_out(
+            name,
+            &c.worktree_path(),
+        )));
+    }
+    let run = |update: RefUpdate| {
+        let mut hooks = (c.hooks)();
+        let mut tx = Transaction::new(c.store);
+        tx.push(update)
+            .and_then(|()| tx.commit(&mut hooks))
+            .map_err(DeleteError::Failed)
+    };
+    let oid = match c.store.read_raw(&refname) {
+        Ok(Some(Target::Object(oid))) => oid,
+        // A symbolic reference goes by itself, whatever it points to.
+        Ok(Some(Target::Symbolic(target))) if !remote => {
+            run(RefUpdate::symref_delete(refname.as_str(), hash, None).no_deref(true))?;
+            return Ok(Deleted {
+                id: None,
+                target: Some(target),
+                warnings: Vec::new(),
+            });
+        }
+        _ if remote => return Err(DeleteError::NotFound(msg::remote_not_found(name))),
+        _ => return Err(DeleteError::NotFound(msg::not_found(name))),
+    };
+    if let Some(path) = (!remote).then(|| c.used_elsewhere(name)).flatten() {
+        let bisecting = worktrees::list(c.setup, false).iter().any(|w| {
+            w.path.display().to_string() == path
+                && std::fs::read_to_string(w.git_dir.join("BISECT_START"))
+                    .is_ok_and(|s| s.trim_end() == name)
+        });
+        if bisecting {
+            return Err(DeleteError::CheckedOut(msg::cannot_delete_for_bisect(
+                name, &path,
+            )));
+        }
+        return Err(DeleteError::CheckedOut(msg::cannot_delete_checked_out(
+            name, &path,
+        )));
+    }
+    let mut warnings = Vec::new();
+    if !force && !remote && !merged_enough(c, resolver, name, &oid, head, &mut warnings) {
+        return Err(DeleteError::NotMerged {
+            message: msg::not_fully_merged(name),
+            warnings,
+        });
+    }
+    run(RefUpdate::delete(refname.as_str(), hash, Some(oid)).no_deref(true))?;
+    if !remote {
+        remove_config(&c.config_path(), name);
+    }
+    Ok(Deleted {
+        id: Some(oid),
+        target: None,
+        warnings,
+    })
+}
+
+/// `branch -d`: the branch must be merged into its upstream, or into
+/// `HEAD` when it has none. Warns when the two answers differ.
+fn merged_enough<O: ObjectInfo + ?Sized>(
+    c: &Context<'_, O>,
+    resolver: &Resolver<'_>,
+    name: &str,
+    oid: &ObjectId,
+    head: Option<&ObjectId>,
+    warnings: &mut Vec<Diagnostic>,
+) -> bool {
+    let ancestor = |a: &ObjectId, b: &ObjectId| resolver.is_ancestor(a, b).unwrap_or(false);
+    let upstream = c
+        .upstream_of(name)
+        .and_then(|r| resolve(resolver, &r).map(|o| (r, o)));
+    let head_merged = head.is_some_and(|h| ancestor(oid, h));
+    let Some((up_name, up_oid)) = upstream else {
+        return head_merged;
+    };
+    let merged = ancestor(oid, &up_oid);
+    if head.is_some() && merged != head_merged {
+        warnings.push(Diagnostic::warning(if merged {
+            msg::merged_to_upstream_not_head(name, &up_name)
+        } else {
+            msg::merged_to_head_not_upstream(name, &up_name)
+        }));
+    }
+    merged
 }
 
 /// `git branch -m`/`-M` (`is_copy` false) and `-c`/`-C`: renames or

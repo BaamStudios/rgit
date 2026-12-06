@@ -274,7 +274,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let repo = Repo::open(ctx, Mode::Required)?;
-    let auto = AutoSetup::from_config(&repo.config)?;
+    let auto = crate::tracking::auto_setup(&repo.config)?;
     let guess = sw::guess_enabled(&repo, guess.get());
     let objects = Objects::open(&repo.setup);
     let revs = Revs::new(ctx, &repo.setup)?;

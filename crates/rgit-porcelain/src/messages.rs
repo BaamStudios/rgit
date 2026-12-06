@@ -177,7 +177,84 @@ pub mod branch {
     pub fn renamed_head_not_updated(new: &str) -> String {
         format!("branch renamed to {new}, but HEAD is not updated")
     }
+    pub fn not_valid_object_name(name: &str) -> String {
+        format!("not a valid object name: '{name}'")
+    }
+
+    pub fn deleted(name: &str, abbrev: &str) -> String {
+        format!("Deleted branch {name} (was {abbrev}).")
+    }
+
+    pub fn remote_not_found(name: &str) -> String {
+        format!("remote-tracking branch '{name}' not found")
+    }
+
+    pub fn deleted_remote(name: &str, abbrev: &str) -> String {
+        format!("Deleted remote-tracking branch {name} (was {abbrev}).")
+    }
+
+    /// Advice `forceDeleteBranch`.
+    pub fn hint_force_delete(name: &str) -> String {
+        format!("If you are sure you want to delete it, run 'git branch -D {name}'")
+    }
+
+    pub fn merged_to_upstream_not_head(name: &str, upstream: &str) -> String {
+        format!(
+            "deleting branch '{name}' that has been merged to\n         '{upstream}', but not yet merged to HEAD"
+        )
+    }
+
+    pub fn merged_to_head_not_upstream(name: &str, upstream: &str) -> String {
+        format!(
+            "not deleting branch '{name}' that is not yet merged to\n         '{upstream}', even though it is merged to HEAD"
+        )
+    }
+
+    pub fn ignoring_dangling_symref(name: &str) -> String {
+        format!("ignoring dangling symref {name}")
+    }
     pub const MULTIPLE_REFS_REBASE: &str = "cannot inherit upstream tracking configuration of multiple refs when rebasing is requested";
+}
+
+/// Messages of upstream tracking of new branches ([`crate::tracking`]).
+pub mod tracking {
+    pub fn refname_ambiguous(name: &str) -> String {
+        format!("refname '{name}' is ambiguous.")
+    }
+    pub fn ambiguous_object_name(name: &str) -> String {
+        format!("ambiguous object name: '{name}'")
+    }
+    pub fn not_a_branch(name: &str) -> String {
+        format!("cannot set up tracking information; starting point '{name}' is not a branch")
+    }
+    pub fn upstream_does_not_exist(name: &str) -> String {
+        format!("the requested upstream branch '{name}' does not exist")
+    }
+    pub fn inherit_no_remote(name: &str) -> String {
+        format!("asked to inherit tracking from '{name}', but no remote is set")
+    }
+    pub fn inherit_no_merge(name: &str) -> String {
+        format!("asked to inherit tracking from '{name}', but no merge configuration is set")
+    }
+    pub fn ambiguous_tracking(full: &str) -> String {
+        format!("not tracking: ambiguous information for ref '{full}'")
+    }
+    pub fn set_up_to_track(branch: &str, upstream: &str, rebase: bool) -> String {
+        if rebase {
+            format!("branch '{branch}' set up to track '{upstream}' by rebasing.")
+        } else {
+            format!("branch '{branch}' set up to track '{upstream}'.")
+        }
+    }
+    /// Several upstreams: a header line followed by one indented line each.
+    pub fn set_up_to_track_many(branch: &str, upstreams: &[String]) -> String {
+        let mut s = format!("branch '{branch}' set up to track:");
+        for u in upstreams {
+            s.push_str("\n  ");
+            s.push_str(u);
+        }
+        s
+    }
 }
 
 /// Messages of switching branches ([`crate::switch`]).
@@ -213,6 +290,44 @@ pub mod tag {
     pub fn not_found(name: &str) -> String {
         format!("tag '{name}' not found.")
     }
+    /// The commented instructions of the editor template (`strip` cleanup).
+    pub fn template_strip(name: &str, comment: &str) -> String {
+        format!(
+            "\nWrite a message for tag:\n  {name}\nLines starting with '{comment}' will be ignored.\n"
+        )
+    }
+    /// The commented instructions of the editor template (other cleanups).
+    pub fn template_keep(name: &str, comment: &str) -> String {
+        format!(
+            "\nWrite a message for tag:\n  {name}\nLines starting with '{comment}' will be kept; you may remove them yourself if you want to.\n"
+        )
+    }
+    pub fn failed_to_resolve(name: &str) -> String {
+        format!("Failed to resolve '{name}' as a valid ref.")
+    }
+    pub fn invalid_name(name: &str) -> String {
+        format!("'{name}' is not a valid tag name.")
+    }
+    pub fn deleted(name: &str, abbrev: &str) -> String {
+        format!("Deleted tag '{name}' (was {abbrev})")
+    }
+    pub fn updated(name: &str, abbrev: &str) -> String {
+        format!("Updated tag '{name}' (was {abbrev})")
+    }
+    pub fn invalid_cleanup(mode: &str) -> String {
+        format!("Invalid cleanup mode {mode}")
+    }
+    /// Reflog message of a tag creation or update.
+    pub fn reflog_tagging(abbrev: &str, what: &str) -> String {
+        format!("tag: tagging {abbrev} ({what})")
+    }
+    pub fn reflog_commit(subject: &str, date: &str) -> String {
+        format!("{subject}, {date}")
+    }
+    pub const NO_TAG_MESSAGE: &str = "no tag message?";
+    pub const REFLOG_TREE: &str = "tree object";
+    pub const REFLOG_BLOB: &str = "blob object";
+    pub const REFLOG_TAG: &str = "other tag object";
 }
 
 /// `GIT_INDEX_VERSION` is not 2, 3 or 4.

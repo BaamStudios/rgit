@@ -2,9 +2,8 @@
 //! Messages of `git branch`, as printed by the reference git.
 
 pub use rgit_porcelain::messages::branch::{
-    already_exists, cannot_delete_checked_out, cannot_delete_for_bisect,
-    cannot_force_update_checked_out, created_from, no_branch_named, no_commit_on_branch, not_found,
-    not_fully_merged, not_valid_branch_name, reset_to,
+    already_exists, deleted, deleted_remote, hint_force_delete, ignoring_dangling_symref,
+    no_branch_named, no_commit_on_branch, not_valid_branch_name, not_valid_object_name,
 };
 
 pub const USAGE: &[&str] = &[
@@ -42,14 +41,6 @@ pub const HELP_FORCE_DELETE: &str = "delete branch (even if not merged)";
 pub const HINT_REF_SYNTAX: &str = "See 'git help check-ref-format'";
 pub const BRANCH_NAME_REQUIRED: &str = "branch name required";
 
-pub fn not_valid_object_name(name: &str) -> String {
-    format!("not a valid object name: '{name}'")
-}
-
-pub fn deleted(name: &str, abbrev: &str) -> String {
-    format!("Deleted branch {name} (was {abbrev}).")
-}
-
 pub fn detached_at(name: &str) -> String {
     format!("(HEAD detached at {name})")
 }
@@ -80,31 +71,6 @@ pub fn ahead_behind(a: usize, b: usize) -> String {
     format!("ahead {a}, behind {b}")
 }
 
-pub fn remote_not_found(name: &str) -> String {
-    format!("remote-tracking branch '{name}' not found")
-}
-
-pub fn deleted_remote(name: &str, abbrev: &str) -> String {
-    format!("Deleted remote-tracking branch {name} (was {abbrev}).")
-}
-
-/// Advice `forceDeleteBranch`.
-pub fn hint_force_delete(name: &str) -> String {
-    format!("If you are sure you want to delete it, run 'git branch -D {name}'")
-}
-
-pub fn merged_to_upstream_not_head(name: &str, upstream: &str) -> String {
-    format!(
-        "deleting branch '{name}' that has been merged to\n         '{upstream}', but not yet merged to HEAD"
-    )
-}
-
-pub fn merged_to_head_not_upstream(name: &str, upstream: &str) -> String {
-    format!(
-        "not deleting branch '{name}' that is not yet merged to\n         '{upstream}', even though it is merged to HEAD"
-    )
-}
-
 pub fn set_upstream_detached(upstream: &str) -> String {
     format!("could not set upstream of HEAD to {upstream} when it does not point to any branch")
 }
@@ -115,10 +81,6 @@ pub fn branch_does_not_exist(name: &str) -> String {
 
 pub fn no_upstream_information(name: &str) -> String {
     format!("branch '{name}' has no upstream information")
-}
-
-pub fn ignoring_dangling_symref(name: &str) -> String {
-    format!("ignoring dangling symref {name}")
 }
 
 pub use crate::messages::tag::{HELP_FORMAT, HELP_IGNORE_CASE, HELP_OMIT_EMPTY, HELP_SORT};

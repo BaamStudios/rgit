@@ -3,7 +3,9 @@
 //! reference git (CLEANROOM.md: user-visible strings are reproduced
 //! verbatim and collected here).
 
-pub use rgit_porcelain::messages::tag::{already_exists, not_found};
+pub use rgit_porcelain::messages::tag::{
+    NO_TAG_MESSAGE, already_exists, deleted, failed_to_resolve, not_found, updated,
+};
 
 pub const USAGE: &[&str] = &[
     "git tag [-a | -s | -u <key-id>] [-f] [-m <msg> | -F <file>] [-e]
@@ -45,23 +47,8 @@ pub const HELP_FORMAT: &str = "format to use for the output";
 pub const HELP_COLOR: &str = "respect format colors";
 pub const HELP_IGNORE_CASE: &str = "sorting and filtering are case insensitive";
 
-pub const NO_TAG_MESSAGE: &str = "no tag message?";
 pub const TOO_MANY_ARGUMENTS: &str = "too many arguments";
 pub const SUPPLY_MESSAGE: &str = "Please supply the message using either -m or -F option.";
-
-/// The commented instructions of the editor template (`strip` cleanup).
-pub fn template_strip(name: &str, comment: &str) -> String {
-    format!(
-        "\nWrite a message for tag:\n  {name}\nLines starting with '{comment}' will be ignored.\n"
-    )
-}
-
-/// The commented instructions of the editor template (other cleanups).
-pub fn template_keep(name: &str, comment: &str) -> String {
-    format!(
-        "\nWrite a message for tag:\n  {name}\nLines starting with '{comment}' will be kept; you may remove them yourself if you want to.\n"
-    )
-}
 
 /// Advice `nestedTag`.
 pub fn hint_nested_tag(name: &str, target: &str) -> String {
@@ -73,32 +60,12 @@ pub fn hint_nested_tag(name: &str, target: &str) -> String {
     )
 }
 
-pub fn failed_to_resolve(name: &str) -> String {
-    format!("Failed to resolve '{name}' as a valid ref.")
-}
-
-pub fn invalid_name(name: &str) -> String {
-    format!("'{name}' is not a valid tag name.")
-}
-
-pub fn deleted(name: &str, abbrev: &str) -> String {
-    format!("Deleted tag '{name}' (was {abbrev})")
-}
-
-pub fn updated(name: &str, abbrev: &str) -> String {
-    format!("Updated tag '{name}' (was {abbrev})")
-}
-
 pub fn only_in_list_mode(opt: &str) -> String {
     format!("the '{opt}' option is only allowed in list mode")
 }
 
 pub fn incompatible(a: &str, b: &str) -> String {
     format!("options '{a}' and '{b}' cannot be used together")
-}
-
-pub fn invalid_cleanup(mode: &str) -> String {
-    format!("Invalid cleanup mode {mode}")
 }
 
 pub fn could_not_read_file(path: &str, err: &str) -> String {
@@ -128,19 +95,6 @@ pub fn must_point_to_commit(opt: &str) -> String {
 pub fn rejected_atom(atom: &str) -> String {
     format!("this command reject atom %({atom})")
 }
-
-/// Reflog message of a tag creation or update.
-pub fn reflog_tagging(abbrev: &str, what: &str) -> String {
-    format!("tag: tagging {abbrev} ({what})")
-}
-
-pub fn reflog_commit(subject: &str, date: &str) -> String {
-    format!("{subject}, {date}")
-}
-
-pub const REFLOG_TREE: &str = "tree object";
-pub const REFLOG_BLOB: &str = "blob object";
-pub const REFLOG_TAG: &str = "other tag object";
 
 /// After a failed signature: where the message was kept.
 pub fn message_left_in(path: &str) -> String {

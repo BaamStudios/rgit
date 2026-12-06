@@ -583,6 +583,7 @@ impl Repository {
             setup: &self.setup,
             config: &self.config,
             store: &store,
+            objects: &kinds,
             current: current.as_deref(),
             hooks: &make,
         };

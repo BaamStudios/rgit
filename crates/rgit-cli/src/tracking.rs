@@ -27,7 +27,7 @@ use rgit_config::ConfigSet;
 use rgit_options::{CallbackError, Opt};
 use rgit_refs::files::FilesStore;
 use rgit_refs::{RefStore, Target};
-use rgit_remote::{BranchConfig, Remotes};
+use rgit_remote::Remotes;
 use rgit_repo::Setup;
 
 use crate::Die;
@@ -87,98 +87,42 @@ impl Track {
     }
 }
 
-/// `branch.autoSetupMerge`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AutoMerge {
-    False,
-    True,
-    Always,
-    Inherit,
-    Simple,
-}
+/// `branch.autoSetupMerge` and `branch.autoSetupRebase`
+/// ([`rgit_porcelain::tracking::AutoSetup`]).
+pub type AutoSetup = rgit_porcelain::tracking::AutoSetup;
 
-/// `branch.autoSetupRebase`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AutoRebase {
-    Never,
-    Local,
-    Remote,
-    Always,
-}
-
-/// `branch.autoSetupMerge` and `branch.autoSetupRebase`.
-#[derive(Debug, Clone, Copy)]
-pub struct AutoSetup {
-    merge: AutoMerge,
-    rebase: AutoRebase,
-}
-
-impl Default for AutoSetup {
-    fn default() -> Self {
-        AutoSetup {
-            merge: AutoMerge::True,
-            rebase: AutoRebase::Never,
+impl Track {
+    /// The library's value.
+    pub fn porcelain(self) -> rgit_porcelain::tracking::Track {
+        use rgit_porcelain::tracking::Track as T;
+        match self {
+            Track::Unspecified => T::Unspecified,
+            Track::Never => T::Never,
+            Track::Direct => T::Direct,
+            Track::Inherit => T::Inherit,
         }
     }
 }
 
-impl AutoSetup {
-    /// Read both settings. An invalid value ends the command like in git,
-    /// which reads them for every `branch`, `switch` and `checkout`, so call
-    /// this early (before the command does anything).
-    pub fn from_config(config: &ConfigSet) -> Result<AutoSetup, Die> {
-        let mut out = AutoSetup::default();
-        for e in config.entries() {
-            match e.name.as_slice() {
-                b"branch.autosetupmerge" => {
-                    out.merge = match e.value.as_deref().map(|v| v.as_bytes()) {
-                        Some(b"always") => AutoMerge::Always,
-                        Some(b"inherit") => AutoMerge::Inherit,
-                        Some(b"simple") => AutoMerge::Simple,
-                        _ => match e.bool() {
-                            Ok(true) => AutoMerge::True,
-                            Ok(false) => AutoMerge::False,
-                            Err(err) => return Err(Die::Fatal(err.to_string())),
-                        },
-                    };
-                }
-                b"branch.autosetuprebase" => {
-                    out.rebase = match e.value.as_deref().map(|v| v.as_bytes()) {
-                        Some(b"never") => AutoRebase::Never,
-                        Some(b"local") => AutoRebase::Local,
-                        Some(b"remote") => AutoRebase::Remote,
-                        Some(b"always") => AutoRebase::Always,
-                        Some(_) => {
-                            eprintln!("error: {}", msg::malformed_auto_setup_rebase());
-                            return Err(Die::Fatal(crate::revisions::unable_to_parse(
-                                "branch.autosetuprebase",
-                                e,
-                            )));
-                        }
-                        None => {
-                            if let Err(err) = e.string() {
-                                eprintln!("error: {err}");
-                            }
-                            return Err(Die::Fatal(crate::revisions::unable_to_parse(
-                                "branch.autosetuprebase",
-                                e,
-                            )));
-                        }
-                    };
-                }
-                _ => {}
+/// Read both settings. An invalid value ends the command like in git,
+/// which reads them for every `branch`, `switch` and `checkout`, so call
+/// this early (before the command does anything).
+pub fn auto_setup(config: &ConfigSet) -> Result<AutoSetup, Die> {
+    use rgit_porcelain::tracking::AutoSetupError;
+    match AutoSetup::from_config(config) {
+        Ok(a) => Ok(a),
+        Err(AutoSetupError::Merge(err)) => Err(Die::Fatal(err.to_string())),
+        Err(AutoSetupError::Rebase(e)) => {
+            match e.string() {
+                Ok(_) => eprintln!("error: {}", msg::malformed_auto_setup_rebase()),
+                Err(err) => eprintln!("error: {err}"),
             }
+            Err(Die::Fatal(crate::revisions::unable_to_parse(
+                "branch.autosetuprebase",
+                e,
+            )))
         }
-        Ok(out)
-    }
-
-    fn rebase(&self, local: bool) -> bool {
-        match self.rebase {
-            AutoRebase::Never => false,
-            AutoRebase::Always => true,
-            AutoRebase::Local => local,
-            AutoRebase::Remote => !local,
-        }
+        Err(_) => Err(Die::Fatal(msg::malformed_auto_setup_rebase())),
     }
 }
 
@@ -199,13 +143,6 @@ impl Repo<'_> {
         Remotes::from_config(self.config).map_err(|e| Die::Fatal(e.to_string()))
     }
 
-    /// Remotes whose fetch refspecs map remote-tracking ref `full` back to
-    /// a remote ref: `(remote, remote ref)` in configuration order.
-    fn remotes_mapping(&self, full: &str) -> Result<Vec<(String, String)>, Die> {
-        rgit_porcelain::branch::remotes_mapping(self.config, &self.setup.git_dir, full)
-            .map_err(crate::repo_objects::die)
-    }
-
     fn ref_exists(&self, full: &str) -> bool {
         match self.store.read_raw(full) {
             Ok(Some(Target::Object(_))) => true,
@@ -215,33 +152,55 @@ impl Repo<'_> {
     }
 }
 
-/// How a new branch will track its start point; made by [`plan`] (or
-/// [`Plan::for_upstream`]) and carried out by [`Plan::apply`].
-#[derive(Debug, Clone)]
-pub struct Plan {
-    kind: Kind,
-}
+/// How a new branch will track its start point
+/// ([`rgit_porcelain::tracking::Plan`]).
+pub type Plan = rgit_porcelain::tracking::Plan;
 
-#[derive(Debug, Clone)]
-enum Kind {
-    /// Track local branch `full` (`refs/heads/...`) with remote `.`.
-    Local(String),
-    /// Track remote-tracking ref `full` through the remote(s) mapping it.
-    Remote(String),
-    /// Copy the tracking configuration of `branch.<from>`.
-    Inherit(String),
+/// Prints what git prints for a tracking error and returns the error to
+/// end the command with.
+pub fn die(e: rgit_porcelain::tracking::TrackingError, config: &ConfigSet) -> Die {
+    use rgit_porcelain::tracking::TrackingError as E;
+    match e {
+        E::Ambiguous(start) => {
+            eprintln!("warning: {}", msg::refname_ambiguous(&start));
+            Die::Fatal(msg::ambiguous_object_name(&start))
+        }
+        E::NotABranch(start) => Die::Fatal(msg::not_a_branch(&start)),
+        E::UpstreamMissing(start) => {
+            eprintln!("fatal: {}", msg::upstream_does_not_exist(&start));
+            // `--no-advice` reaches this advisor through
+            // `crate::global::advisor`.
+            let advised = crate::global::advisor(config).and_then(|a| {
+                a.advise(
+                    rgit_messages::Advice::SetUpstreamFailure,
+                    msg::HINT_SET_UPSTREAM_FAILURE,
+                )
+            });
+            match advised {
+                Ok(()) => Die::Exit(128),
+                Err(e) => Die::Fatal(e),
+            }
+        }
+        E::AmbiguousRemotes { full, remotes } => {
+            eprintln!("fatal: {}", msg::ambiguous_tracking(&full));
+            eprint!("{}", msg::hint_ambiguous_tracking(&full, &remotes));
+            Die::Exit(128)
+        }
+        E::InvalidStart { start, warnings } => {
+            crate::repo_objects::print_diagnostics(&warnings);
+            Die::Fatal(crate::messages::branch::not_valid_object_name(&start))
+        }
+        E::Transaction(e) => Die::Fatal(e.to_string()),
+        E::Other(e) => crate::repo_objects::die(e),
+        _ => Die::Fatal(e.to_string()),
+    }
 }
 
 /// Resolve `start` (as given by the user, `HEAD` or the current branch name
 /// when none was given) for a new branch `new_name`, and decide its
-/// tracking from `track` and `auto`. `resolves` says whether `start` names
-/// an object at all; the caller reports an unresolvable start point itself
-/// (`branch`: "not a valid object name", `switch`: "invalid reference")
-/// when this returns `Ok`.
-///
-/// Errors, as git: an ambiguous ref name; with `--track` (direct) a start
-/// point that is not a branch or does not exist (with the
-/// `advice.setUpstreamFailure` hint).
+/// tracking from `track` and `auto` ([`rgit_porcelain::tracking::plan`]).
+/// `resolves` says whether `start` names an object at all; the caller
+/// reports an unresolvable start point itself when this returns `Ok`.
 pub fn plan(
     repo: &Repo<'_>,
     new_name: &str,
@@ -254,193 +213,51 @@ pub fn plan(
         .revs
         .with_resolver(|r| r.dwim_ref(start))
         .map_err(|e| Die::Fatal(e.to_string()))?;
-    if dwim.count > 1 {
-        eprintln!("warning: {}", msg::refname_ambiguous(start));
-        return Err(Die::Fatal(msg::ambiguous_object_name(start)));
-    }
-    let explicit = matches!(track, Track::Direct | Track::Inherit);
-    let mode = match track {
-        Track::Never => return Ok(None),
-        Track::Direct => AutoMerge::Always,
-        Track::Inherit => AutoMerge::Inherit,
-        Track::Unspecified => auto.merge,
-    };
-    if mode == AutoMerge::False {
-        return Ok(None);
-    }
-    let full = (dwim.count == 1 && dwim.oid.is_some()).then_some(dwim.full_name);
-    let Some(full) = full else {
-        if track == Track::Direct {
-            if resolves {
-                return Err(Die::Fatal(msg::not_a_branch(start)));
-            }
-            eprintln!("fatal: {}", msg::upstream_does_not_exist(start));
-            // `--no-advice` reaches this advisor through
-            // `crate::global::advisor`.
-            crate::global::advisor(repo.config)
-                .and_then(|a| {
-                    a.advise(
-                        rgit_messages::Advice::SetUpstreamFailure,
-                        msg::HINT_SET_UPSTREAM_FAILURE,
-                    )
-                })
-                .map_err(Die::Fatal)?;
-            return Err(Die::Exit(128));
-        }
-        return Ok(None);
-    };
-    // A remote-tracking branch is any ref a remote's fetch refspec maps
-    // to, not only `refs/remotes/...`.
-    let local = full.starts_with("refs/heads/") && repo.remotes_mapping(&full)?.is_empty();
-    if mode == AutoMerge::Inherit {
-        if !local && repo.remotes_mapping(&full)?.is_empty() {
-            return Ok(None);
-        }
-        let from = full.strip_prefix("refs/heads/").unwrap_or(&full).to_owned();
-        return Ok(Some(Plan {
-            kind: Kind::Inherit(from),
-        }));
-    }
-    let not_a_branch = || {
-        if explicit {
-            Err(Die::Fatal(msg::not_a_branch(start)))
-        } else {
-            Ok(None)
-        }
-    };
-    if local {
-        if mode != AutoMerge::Always {
-            return Ok(None);
-        }
-        return Ok(Some(Plan {
-            kind: Kind::Local(full),
-        }));
-    }
-    let mapped = repo.remotes_mapping(&full)?;
-    let Some((_, src)) = mapped.first() else {
-        return not_a_branch();
-    };
-    if mode == AutoMerge::Simple {
-        let short = src.strip_prefix("refs/heads/").unwrap_or(src);
-        if short != new_name {
-            return Ok(None);
-        }
-    }
-    Ok(Some(Plan {
-        kind: Kind::Remote(full),
-    }))
+    rgit_porcelain::tracking::plan(
+        repo.config,
+        &repo.setup.git_dir,
+        new_name,
+        start,
+        dwim,
+        resolves,
+        track.porcelain(),
+        auto,
+    )
+    .map_err(|e| die(e, repo.config))
 }
 
-/// One resolved upstream: remote name and the ref on that remote.
-struct Upstream {
-    remote: String,
-    merges: Vec<String>,
-    /// Shown as `<merge>` instead of `<remote>/<merge>`.
-    local: bool,
-}
-
-impl Plan {
-    /// Whether tracking would make `branch` its own upstream (`-u` warns
-    /// and does nothing then).
-    pub fn is_own_upstream(&self, branch: &str) -> bool {
-        matches!(&self.kind, Kind::Local(full) if full.strip_prefix("refs/heads/") == Some(branch))
-    }
-
-    /// The remote and merge refs; `Ok(None)` with a warning printed when an
-    /// inherited configuration is incomplete.
-    fn resolve(&self, repo: &Repo<'_>) -> Result<Option<Upstream>, Die> {
-        match &self.kind {
-            Kind::Local(full) => Ok(Some(Upstream {
-                remote: ".".to_owned(),
-                merges: vec![full.clone()],
-                local: true,
-            })),
-            Kind::Remote(full) => {
-                let mapped = repo.remotes_mapping(full)?;
-                if mapped.len() > 1 {
-                    eprintln!("fatal: {}", msg::ambiguous_tracking(full));
-                    let names: Vec<String> = mapped.into_iter().map(|(n, _)| n).collect();
-                    eprint!("{}", msg::hint_ambiguous_tracking(full, &names));
-                    return Err(Die::Exit(128));
-                }
-                let Some((remote, src)) = mapped.into_iter().next() else {
-                    return Ok(None);
-                };
-                Ok(Some(Upstream {
-                    remote,
-                    merges: vec![src],
-                    local: false,
-                }))
-            }
-            Kind::Inherit(from) => {
-                let b = BranchConfig::from_config(repo.config, &rgit_bstr::to_bytes(from))
-                    .map_err(|e| Die::Fatal(e.to_string()))?;
-                let Some(remote) = b.remote else {
-                    eprintln!("warning: {}", msg::inherit_no_remote(from));
-                    return Ok(None);
-                };
-                if b.merge.is_empty() {
-                    eprintln!("warning: {}", msg::inherit_no_merge(from));
-                    return Ok(None);
-                }
-                Ok(Some(Upstream {
-                    remote: rgit_bstr::from_vec(remote.into()),
-                    merges: b
-                        .merge
-                        .iter()
-                        .map(|m| rgit_bstr::from_bytes(m).into_owned())
-                        .collect(),
-                    local: false,
-                }))
-            }
+/// Prints the warnings of setting up tracking of `branch` and, unless
+/// `quiet`, "branch '<branch>' set up to track '<upstream>'." on standard
+/// output.
+pub fn report(applied: &rgit_porcelain::tracking::Applied, branch: &str, quiet: bool) {
+    crate::repo_objects::print_diagnostics(&applied.diagnostics);
+    if !quiet {
+        if let Some(line) = applied.message(branch) {
+            crate::argv::outln(&line);
         }
     }
+}
 
-    /// Write the tracking configuration of `branch` (which must exist by
-    /// now) and, unless `quiet`, print "branch '<branch>' set up to track
-    /// '<upstream>'." on standard output.
-    pub fn apply(
-        &self,
-        repo: &Repo<'_>,
-        branch: &str,
-        auto: &AutoSetup,
-        quiet: bool,
-    ) -> Result<(), Die> {
-        let Some(up) = self.resolve(repo)? else {
-            return Ok(());
-        };
-        let rebase = auto.rebase(up.local);
-        let warnings = rgit_porcelain::branch::write_upstream(
+/// Write the tracking configuration of `branch` (which must exist by
+/// now) and report it ([`report`]).
+pub fn apply(
+    plan: &Plan,
+    repo: &Repo<'_>,
+    branch: &str,
+    auto: &AutoSetup,
+    quiet: bool,
+) -> Result<(), Die> {
+    let applied = plan
+        .apply(
+            repo.config,
+            &repo.setup.git_dir,
             &repo.config_path(),
             branch,
-            &up.remote,
-            &up.merges,
-            rebase,
+            auto,
         )
-        .map_err(crate::repo_objects::die)?;
-        crate::repo_objects::print_diagnostics(&warnings);
-        if quiet {
-            return Ok(());
-        }
-        let shown: Vec<String> = up
-            .merges
-            .iter()
-            .map(|m| {
-                let short = m.strip_prefix("refs/heads/").unwrap_or(m);
-                if up.local {
-                    short.to_owned()
-                } else {
-                    format!("{}/{short}", up.remote)
-                }
-            })
-            .collect();
-        if shown.len() == 1 {
-            crate::argv::outln(&msg::set_up_to_track(branch, &shown[0], rebase));
-        } else {
-            crate::argv::outln(&msg::set_up_to_track_many(branch, &shown));
-        }
-        Ok(())
-    }
+        .map_err(|e| die(e, repo.config))?;
+    report(&applied, branch, quiet);
+    Ok(())
 }
 
 /// The configuration key `branch.<name>.<var>` as the bytes git uses
@@ -537,32 +354,10 @@ pub fn missing_branch_name(create_option: &str) -> Die {
     Die::Fatal(msg::missing_branch_name(create_option))
 }
 
-/// The start point shown in messages and the reflog when none was given:
-/// the current branch (also when unborn), else `HEAD`.
-/// The full name of the default start point (`refs/heads/<current>`,
-/// else `HEAD`), for lookups that must not be ambiguous with a tag of the
-/// same short name.
+/// The full name of the default start point
+/// ([`rgit_porcelain::tracking::default_start_ref`]).
 pub fn default_start_ref(store: &FilesStore) -> String {
-    match store.read_raw("HEAD") {
-        // An unborn branch keeps its short name (for the messages).
-        Ok(Some(Target::Symbolic(t))) if t.starts_with("refs/heads/") => {
-            if matches!(store.resolve_oid(&t), Ok(Some(_))) {
-                t
-            } else {
-                default_start(store)
-            }
-        }
-        _ => "HEAD".to_owned(),
-    }
-}
-
-pub fn default_start(store: &FilesStore) -> String {
-    match store.read_raw("HEAD") {
-        Ok(Some(Target::Symbolic(t))) => t
-            .strip_prefix("refs/heads/")
-            .map_or_else(|| "HEAD".to_owned(), str::to_owned),
-        _ => "HEAD".to_owned(),
-    }
+    rgit_porcelain::tracking::default_start_ref(store)
 }
 
 #[cfg(test)]

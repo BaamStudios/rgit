@@ -109,6 +109,9 @@ pub mod status;
 pub mod store;
 pub mod submodule;
 pub mod switch;
+pub mod tag;
+pub mod tracking;
+pub mod update_ref;
 pub mod worktree_content;
 pub mod worktrees;
 
