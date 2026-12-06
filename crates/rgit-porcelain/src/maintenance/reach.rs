@@ -361,7 +361,7 @@ pub struct Walk<'a> {
     hash: HashKind,
     shallow: HashSet<ObjectId>,
     /// Everything marked so far.
-    pub seen: HashSet<ObjectId>,
+    pub seen: HashSet<ObjectId, rgit_hash::IdBuildHasher>,
     /// The marked objects in walk order: per call the commits newest
     /// first and the tags, then trees and blobs.
     pub listed: Vec<ListedObject>,
@@ -377,7 +377,7 @@ impl<'a> Walk<'a> {
             odb,
             hash: odb.hash_kind(),
             shallow,
-            seen: HashSet::new(),
+            seen: HashSet::default(),
             listed: Vec::new(),
             seq: 0,
             strict_parents: false,
