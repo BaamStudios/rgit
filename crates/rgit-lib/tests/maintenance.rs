@@ -683,7 +683,16 @@ fn maintenance_tasks_like_git() {
             &["maintenance", "run", "--quiet", &format!("--task={task}")],
         );
     }
-    let repo = open(&fx);
+    // The prefetch runs `git-upload-pack` from `PATH`: a POSIX shell finds
+    // it in its default search path when the handle has none, the shell of
+    // Git for Windows does not.
+    let mut options = OpenOptions::isolated();
+    for name in ["PATH", "SYSTEMROOT"] {
+        if let Some(value) = std::env::var_os(name) {
+            options = options.env_var(name, value);
+        }
+    }
+    let repo = options.open(fx.work_dir()).unwrap();
     repo.maintenance_run(&[MaintenanceTask::LooseObjects, MaintenanceTask::Prefetch])
         .unwrap();
     let ours = fx.work_dir();
