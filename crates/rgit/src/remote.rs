@@ -195,7 +195,7 @@ mod submodule;
 
 pub use clone::CloneOptions;
 pub use ls_remote::{LsRemoteOptions, RemoteReference};
-pub use pull::{PullOptions, PullOutcome};
+pub use pull::{PullOptions, PullOutcome, PullRebase, TodoEditor};
 pub use push_extra::{PushSigner, SubmodulePush};
 pub use submodule::{Submodule, SubmoduleState, SubmoduleUpdateOptions};
 

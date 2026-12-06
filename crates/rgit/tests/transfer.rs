@@ -361,3 +361,242 @@ fn push_recurse_submodules_like_git() {
     )
     .unwrap();
 }
+
+/// `upstream` with `main` and `side` (both ahead of what `ours` and
+/// `twin` were cloned from), local commits in both clones.
+fn pull_setup() -> Fixture {
+    let fx = Fixture::new()
+        .git(["init", "-q", "-b", "main", "upstream"])
+        .write("upstream/a.txt", "one\n")
+        .git(["-C", "upstream", "add", "."])
+        .git(["-C", "upstream", "commit", "-q", "-m", "first"])
+        .git(["clone", "-q", "upstream", "ours"])
+        .git(["clone", "-q", "upstream", "twin"])
+        .git(["-C", "upstream", "branch", "side"]);
+    let fx = commit(fx, "upstream", "u.txt", "upstream main");
+    let fx = fx.git(["-C", "upstream", "checkout", "-q", "side"]);
+    let fx = commit(fx, "upstream", "s.txt", "upstream side")
+        .git(["-C", "upstream", "checkout", "-q", "main"]);
+    let fx = commit(fx, "ours", "l.txt", "local");
+    commit(fx, "twin", "l.txt", "local")
+}
+
+#[test]
+fn pull_octopus_like_git() {
+    let fx = pull_setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let fx = fx.git([
+        "-C",
+        "twin",
+        "pull",
+        "-q",
+        "--no-rebase",
+        "origin",
+        "main",
+        "side",
+    ]);
+    let repo = open(&root.join("ours"));
+    let outcome = repo
+        .pull(
+            "origin",
+            rgit::PullOptions::new()
+                .refspec("main")
+                .refspec("side")
+                .rebase(false),
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            rgit::PullOutcome::Merged(rgit::MergeOutcome::Merged { .. })
+        ),
+        "{outcome:?}"
+    );
+    let head = |d: &str| text(fx.git_stdout(["-C", d, "log", "-1", "--format=%T %s%n%b"]));
+    assert_eq!(head("ours"), head("twin"));
+    let parents = |d: &str| text(fx.git_stdout(["-C", d, "log", "-1", "--format=%P"]));
+    assert_eq!(parents("ours").split(' ').count(), 3);
+    // Several heads cannot be rebased onto.
+    let err = repo
+        .pull(
+            "origin",
+            rgit::PullOptions::new()
+                .refspec("main")
+                .refspec("side")
+                .rebase(true),
+        )
+        .unwrap_err();
+    assert_eq!(err.to_string(), "Cannot rebase onto multiple branches.");
+}
+
+#[test]
+fn pull_rebase_merges_and_interactive_like_git() {
+    let fx = pull_setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    // A local merge to keep.
+    let mut fx = fx;
+    for d in ["ours", "twin"] {
+        fx = fx.git(["-C", d, "checkout", "-q", "-b", "topic", "HEAD~1"]);
+        fx = commit(fx, d, "t.txt", "topic");
+        fx = fx.git(["-C", d, "checkout", "-q", "main"]).git([
+            "-C",
+            d,
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "merge topic",
+            "topic",
+        ]);
+    }
+    let fx = fx.git([
+        "-C",
+        "twin",
+        "pull",
+        "-q",
+        "--rebase=merges",
+        "origin",
+        "main",
+    ]);
+    let repo = open(&root.join("ours"));
+    let outcome = repo
+        .pull(
+            "origin",
+            rgit::PullOptions::new()
+                .refspec("main")
+                .rebase_mode(rgit::PullRebase::Merges),
+        )
+        .unwrap();
+    assert!(
+        matches!(outcome, rgit::PullOutcome::Rebased(_)),
+        "{outcome:?}"
+    );
+    let log = |d: &str| text(fx.git_stdout(["-C", d, "log", "--graph", "--format=%s %T", "main"]));
+    assert_eq!(log("ours"), log("twin"));
+
+    // Interactive: without an editor it is refused; the editor drops
+    // the local commits here.
+    let err = repo
+        .pull(
+            "origin",
+            rgit::PullOptions::new().rebase_mode(rgit::PullRebase::Interactive),
+        )
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
+    let fx = commit(fx, "ours", "x.txt", "to drop");
+    let outcome = repo
+        .pull(
+            "origin",
+            rgit::PullOptions::new()
+                .refspec("main")
+                .rebase_mode(rgit::PullRebase::Interactive)
+                .interactive(
+                    Arc::new(|mut todo: rgit::RebaseTodo| {
+                        todo.commands_mut().clear();
+                        Ok(todo)
+                    }),
+                    rgit::RebaseCallbacks::new(),
+                ),
+        )
+        .unwrap();
+    assert!(
+        matches!(outcome, rgit::PullOutcome::Rebased(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(rev(&fx, "ours", "main"), rev(&fx, "upstream", "main"));
+}
+
+#[test]
+fn pull_autostash_like_git() {
+    let fx = pull_setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let fx = fx
+        .write("ours/l.txt", "dirty\n")
+        .write("twin/l.txt", "dirty\n")
+        .git([
+            "-C",
+            "twin",
+            "pull",
+            "-q",
+            "--rebase",
+            "--autostash",
+            "origin",
+            "main",
+        ]);
+    let repo = open(&root.join("ours"));
+    let outcome = repo
+        .pull(
+            "origin",
+            rgit::PullOptions::new()
+                .refspec("main")
+                .rebase(true)
+                .autostash(true),
+        )
+        .unwrap();
+    assert!(
+        matches!(outcome, rgit::PullOutcome::Rebased(_)),
+        "{outcome:?}"
+    );
+    let state = |d: &str| {
+        (
+            text(fx.git_stdout(["-C", d, "status", "--porcelain"])),
+            text(fx.git_stdout(["-C", d, "stash", "list"])),
+            text(fx.git_stdout(["-C", d, "log", "--format=%s %T"])),
+            std::fs::read_to_string(root.join(d).join("l.txt")).unwrap(),
+        )
+    };
+    assert_eq!(state("ours"), state("twin"));
+    // Without it a rebase refuses the dirty tree.
+    let fx = fx.write("ours/l.txt", "dirty again\n");
+    assert!(
+        repo.pull(
+            "origin",
+            rgit::PullOptions::new().refspec("main").rebase(true)
+        )
+        .is_err()
+    );
+    drop(fx);
+}
+
+#[test]
+fn pull_into_unborn_branch_like_git() {
+    let fx = pull_setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let up = root.join("upstream").display().to_string();
+    let mut fx = fx;
+    for d in ["empty-ours", "empty-twin"] {
+        fx = fx
+            .git(["init", "-q", "-b", "main", d])
+            .write(format!("{d}/new.txt"), "staged\n")
+            .git(["-C", d, "add", "new.txt"]);
+    }
+    let fx = fx.git(["-C", "empty-twin", "pull", "-q", &up, "main"]);
+    let repo = open(&root.join("empty-ours"));
+    let outcome = repo
+        .pull(&up, rgit::PullOptions::new().refspec("main"))
+        .unwrap();
+    assert_eq!(
+        outcome,
+        rgit::PullOutcome::Started(repo.rev_parse("main").unwrap())
+    );
+    let state = |d: &str| {
+        (
+            text(fx.git_stdout(["-C", d, "status", "--porcelain"])),
+            text(fx.git_stdout(["-C", d, "log", "--format=%H %s"])),
+            text(fx.git_stdout(["-C", d, "reflog", "--format=%gs"])),
+        )
+    };
+    assert_eq!(state("empty-ours"), state("empty-twin"));
+}

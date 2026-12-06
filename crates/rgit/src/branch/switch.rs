@@ -180,7 +180,7 @@ fn lock_error(e: LockError) -> Error {
 
 impl Repository {
     /// The tree of commit `id`.
-    pub(super) fn commit_tree(&self, id: &ObjectId) -> Result<ObjectId> {
+    pub(crate) fn commit_tree(&self, id: &ObjectId) -> Result<ObjectId> {
         let data = self.read_kind(id, rgit_object::ObjectKind::Commit)?;
         rgit_object::Commit::parse(self.object_format(), &data)
             .and_then(|c| c.tree())
@@ -192,7 +192,7 @@ impl Repository {
     /// overwrite them, or with `force` a one-way reset to `new`. `new` is
     /// the tree of `commit`, on the branch `refname` if any (for `process`
     /// filter drivers).
-    pub(super) fn move_index(
+    pub(crate) fn move_index(
         &self,
         top: &Path,
         old: ObjectId,

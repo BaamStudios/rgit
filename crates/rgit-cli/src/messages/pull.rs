@@ -144,13 +144,6 @@ or --ff-only on the command line to override the configured default per
 invocation.";
 pub const NEED_RECONCILE: &str = "Need to specify how to reconcile divergent branches.";
 
-pub const MULTIPLE_INTO_EMPTY: &str = "Cannot merge multiple branches into empty head.";
-pub const REBASE_MULTIPLE: &str = "Cannot rebase onto multiple branches.";
-pub const FF_MULTIPLE: &str = "Cannot fast-forward to multiple branches.";
-
-/// `fatal:` for a rebasing pull into an unborn branch with staged files.
-pub const UNBORN_WITH_STAGED: &str = "Updating an unborn branch with changes added to the index.";
-
 /// `error:` lines when a rebasing pull finds local changes.
 pub fn cannot_rebase(what: &str) -> String {
     format!("cannot pull with rebase: {what}")
@@ -159,9 +152,6 @@ pub const UNSTAGED: &str = "You have unstaged changes.";
 pub const STAGED: &str = "Your index contains uncommitted changes.";
 pub const ADDITIONALLY_STAGED: &str = "additionally, your index contains uncommitted changes.";
 pub const COMMIT_OR_STASH: &str = "Please commit or stash them.";
-
-/// Reflog message of a pull into an unborn branch.
-pub const REFLOG_INITIAL: &str = "initial pull";
 
 /// `pull --rebase --verify-signatures`.
 pub const IGNORING_VERIFY_SIGNATURES: &str = "ignoring --verify-signatures for rebase";

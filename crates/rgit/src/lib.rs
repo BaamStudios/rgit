@@ -291,7 +291,7 @@ pub use remote::{
     PushStatus, PushUpdate, Remote, RemoteReference, SharedCredentials, Submodule, SubmoduleState,
     SubmoduleUpdateOptions, TagFetch, shared_credentials,
 };
-pub use remote::{PushSigner, SubmodulePush};
+pub use remote::{PullRebase, PushSigner, SubmodulePush, TodoEditor};
 pub use repository::{OpenOptions, Repository};
 pub use shortlog::{ShortlogEntry, ShortlogGroup, ShortlogOptions};
 pub use signature::{SignatureCheck, SignatureStatus, TrustLevel};

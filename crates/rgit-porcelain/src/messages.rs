@@ -1468,6 +1468,33 @@ pub mod pull {
     pub fn invalid_option_value(option: &str, value: &str) -> String {
         format!("invalid value for '{option}': '{value}'")
     }
+
+    /// `fatal:` for several heads pulled into an unborn branch.
+    pub const MULTIPLE_INTO_EMPTY: &str = "Cannot merge multiple branches into empty head.";
+    /// `fatal:` for a rebasing pull of several heads.
+    pub const REBASE_MULTIPLE: &str = "Cannot rebase onto multiple branches.";
+    /// `fatal:` for a fast-forward-only pull of several heads.
+    pub const FF_MULTIPLE: &str = "Cannot fast-forward to multiple branches.";
+    /// `fatal:` for a rebasing pull into an unborn branch with staged files.
+    pub const UNBORN_WITH_STAGED: &str =
+        "Updating an unborn branch with changes added to the index.";
+    /// Reflog message of a pull into an unborn branch.
+    pub const REFLOG_INITIAL: &str = "initial pull";
+    /// The message of the entry an automatic stash leaves in the stash
+    /// list (`--autostash`).
+    pub const AUTOSTASH: &str = "autostash";
+    /// rgit: the library's pull stopped (a conflict, an error) with
+    /// local changes in the automatic stash, which stays in the stash list.
+    pub const AUTOSTASH_PENDING: &str = "Your local changes are safe in the stash (stash@{0}).\n\
+You can run \"git stash pop\" when the pull is finished.";
+    /// The automatic stash was applied again.
+    pub const APPLIED_AUTOSTASH: &str = "Applied autostash.";
+    /// The autostash was applied with conflicts, which are left in the index
+    /// and work tree; the stash is kept too.
+    pub const AUTOSTASH_APPLIED_WITH_CONFLICTS: &str = "Your local changes are stashed, however \
+applying them\nresulted in conflicts.  You can either resolve the conflicts\nand then discard \
+the stash with \"git stash drop\", or, if you\ndo not want to resolve them now, run \"git reset \
+--hard\" and\napply the local changes later by running \"git stash pop\".";
 }
 
 /// Messages of `bisect` ([`crate::bisect`]).
