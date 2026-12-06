@@ -498,7 +498,7 @@ impl session::Host for Host<'_> {
     }
 
     fn rerere(&mut self) -> Result<()> {
-        Ok(())
+        self.repo.rerere_auto()
     }
 
     fn hook(

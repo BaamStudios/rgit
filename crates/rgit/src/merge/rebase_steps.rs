@@ -86,6 +86,7 @@ type ExecFn = dyn Fn(&str, &Path) -> bool + Send + Sync;
 pub struct RebaseCallbacks {
     message: Option<Arc<MessageFn>>,
     exec: Option<Arc<ExecFn>>,
+    run_hooks: bool,
 }
 
 impl std::fmt::Debug for RebaseCallbacks {
@@ -93,6 +94,7 @@ impl std::fmt::Debug for RebaseCallbacks {
         f.debug_struct("RebaseCallbacks")
             .field("message", &self.message.is_some())
             .field("exec", &self.exec.is_some())
+            .field("run_hooks", &self.run_hooks)
             .finish()
     }
 }
@@ -128,6 +130,34 @@ impl RebaseCallbacks {
     ) -> RebaseCallbacks {
         self.exec = Some(Arc::new(run));
         self
+    }
+
+    /// Run the `post-rewrite` hook of the repository as git does: with
+    /// `rebase` and the list of rewritten commits when the rebase
+    /// finishes, with `amend` after a `squash`/`fixup` amended a commit.
+    /// With the `apply` back end ([`RebaseOptions::apply_backend`](crate::RebaseOptions::apply_backend))
+    /// `applypatch-msg`, `pre-applypatch` and `post-applypatch` run for
+    /// each commit too, as with `git am`. Off by default. Pass the same
+    /// callbacks to [`Repository::continue_operation_with`](crate::Repository::continue_operation_with)
+    /// after a stop.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let callbacks = rgit::RebaseCallbacks::new().run_hooks(true);
+    /// repo.rebase(&rgit::RebaseOptions::new("main").callbacks(callbacks))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn run_hooks(mut self, run: bool) -> RebaseCallbacks {
+        self.run_hooks = run;
+        self
+    }
+
+    /// Whether the hooks run.
+    pub(super) fn runs_hooks(&self) -> bool {
+        self.run_hooks
     }
 
     /// The message callback on `message` (`None`: no callback, or it
@@ -264,12 +294,24 @@ impl engine::TodoSteps for RebaseRun<'_> {
     }
 
     fn finish(&mut self) -> Result<SequenceOutcome> {
-        self.repo.finish_rebase()
+        self.repo.finish_rebase(self.callbacks)
     }
 }
 
 impl StepHost for RebaseRun<'_> {
     type Error = Error;
+
+    fn rerere(&mut self) -> Result<()> {
+        self.repo.rerere_auto()
+    }
+
+    fn post_rewrite_amend(&mut self, old: &ObjectId, new: &ObjectId) -> Result<()> {
+        if let Some(mut hooks) = self.repo.merge_hooks(self.callbacks.runs_hooks())? {
+            let list = format!("{} {}\n", old.to_hex(), new.to_hex());
+            hooks.run_after(self.repo, "post-rewrite", &["amend"], list.as_bytes())?;
+        }
+        Ok(())
+    }
 
     fn dir(&self) -> &Path {
         &self.dir

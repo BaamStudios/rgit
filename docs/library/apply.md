@@ -202,7 +202,12 @@ three-way merge from the blobs the patch names), `signoff`,
 defaults. Options given to `am_continue` or `am_skip` hold for the
 current mail only, as with `git am --continue -3`. The interactive mode
 (`-i`) and `--show-current-patch` stay with the command line: the
-current patch is `.git/rebase-apply/patch`. The library prints nothing;
+current patch is `.git/rebase-apply/patch`. With rerere on
+(`rerere.enabled`) a conflicted three-way merge records its conflicts and
+replays earlier resolutions (`rerere.autoupdate` stages them),
+`am_continue` records the resolutions and `am_skip`/`am_abort` forget
+them, as with git. `Repository::continue_operation` and `skip_operation`
+go on with a session too ([merge](merge.md#going-on)). The library prints nothing;
 what `git am` reports goes to `Repository::take_diagnostics`.
 
 The session itself is `rgit_porcelain::am`, shared with the `rgit am`

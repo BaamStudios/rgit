@@ -68,6 +68,8 @@ pub(super) struct Finish<'a> {
     pub(super) allow_empty: bool,
     pub(super) cleanup: Option<MessageCleanup>,
     pub(super) signer: Option<&'a Signer>,
+    /// The first words of the reflog message (`None`: the pick's own).
+    pub(super) reflog: Option<&'static str>,
 }
 
 impl Repository {
@@ -194,10 +196,11 @@ impl Repository {
             encoding: None,
             message: &message,
         };
-        let reflog = smsg::reflog(
-            action.name(),
-            &String::from_utf8_lossy(cmsg::first_line(&message)),
-        );
+        let subject = String::from_utf8_lossy(cmsg::first_line(&message));
+        let reflog = match finish.reflog {
+            Some(what) => format!("{what}: {subject}"),
+            None => smsg::reflog(action.name(), &subject),
+        };
         self.record_signed_commit(new.to_commit(), head, reflog, finish.signer)?;
         for f in ["MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "AUTO_MERGE"] {
             self.remove_state(f);

@@ -21,7 +21,9 @@
 //! (with the messages of annotated tags and the `merge.log` shortlog),
 //! unless a message callback edits it ([`PickOptions::edit`],
 //! [`RebaseCallbacks`]). A merge runs git's hooks only with
-//! [`MergeOptions::run_hooks`]; custom strategies
+//! [`MergeOptions::run_hooks`], a rebase only with
+//! [`RebaseCallbacks::run_hooks`]; rerere and the notes copy of a rebase
+//! follow the configuration as in git; custom strategies
 //! ([`MergeOptions::custom_strategy`]) and signing ([`PickOptions::sign`])
 //! are callbacks too.
 
@@ -52,6 +54,7 @@ pub use self::sequence::{
     Operation, PickEmpty, PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo,
     SequenceOutcome,
 };
+pub use self::sequence::{OperationCallbacks, PickCallbacks};
 
 /// When [`Repository::merge`] may move `HEAD` forward instead of creating
 /// a merge commit (`--ff`, `--ff-only`, `--no-ff`).

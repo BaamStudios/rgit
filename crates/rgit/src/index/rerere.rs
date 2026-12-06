@@ -112,6 +112,12 @@ impl Repository {
     /// `Resolved '<path>' using previous resolution.`) goes to the
     /// diagnostics.
     pub(crate) fn rerere_auto(&self) -> Result<()> {
+        self.rerere_auto_with(None)
+    }
+
+    /// [`Repository::rerere_auto`] with `--[no-]rerere-autoupdate`
+    /// (`None`: `rerere.autoUpdate`).
+    pub(crate) fn rerere_auto_with(&self, autoupdate: Option<bool>) -> Result<()> {
         let refused = |e: rgit_porcelain::Error| Error::Refused {
             message: e.to_string(),
             diagnostics: Vec::new(),
@@ -130,9 +136,28 @@ impl Repository {
             drivers: None,
             said: Vec::new(),
         };
-        let autoupdate = rgit_porcelain::rerere::autoupdate(&self.config);
+        let autoupdate =
+            autoupdate.unwrap_or_else(|| rgit_porcelain::rerere::autoupdate(&self.config));
         let done = rr.update(lock, &mut host, self.object_format(), autoupdate);
         self.push_diagnostics(std::mem::take(&mut host.said));
         done.map_err(refused)
+    }
+
+    /// `git rerere clear` as `rebase --skip`, `--abort` and `am --skip`,
+    /// `--abort` run it: forgets the conflicts recorded for the stopped
+    /// step. Nothing when rerere is off.
+    pub(crate) fn rerere_clear(&self) -> Result<()> {
+        let refused = |e: rgit_porcelain::Error| Error::Refused {
+            message: e.to_string(),
+            diagnostics: Vec::new(),
+        };
+        let Some(rr) = Rerere::open(&self.repo).map_err(refused)? else {
+            return Ok(());
+        };
+        let lock = rr.lock().map_err(|e| Error::Locked {
+            path: bstr::BString::from(e.lock_path().as_os_str().as_encoded_bytes()),
+            message: e.to_string(),
+        })?;
+        rr.clear(lock).map_err(refused)
     }
 }

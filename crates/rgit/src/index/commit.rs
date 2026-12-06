@@ -924,12 +924,32 @@ impl Repository {
         author: &rgit_object::Signature,
         committer: &rgit_object::Signature,
     ) -> Result<()> {
+        let message = rgit_porcelain::messages::notes::added_by("commit --amend");
+        self.rewrite_notes("amend", &[(*old, *new)], &message, author, committer)
+    }
+
+    /// Copies the notes of rewritten commits, `pairs` of (old, new), as
+    /// `command` (`amend`, `rebase`) does: [`rgit_porcelain::notes::rewrite`]
+    /// with `notes.rewrite.<command>`, `notes.rewriteRef`,
+    /// `notes.rewriteMode` and `GIT_NOTES_REWRITE_*` of the handle's
+    /// environment. Each changed notes ref gets a commit with `message`.
+    pub(crate) fn rewrite_notes(
+        &self,
+        command: &str,
+        pairs: &[(ObjectId, ObjectId)],
+        message: &str,
+        author: &rgit_object::Signature,
+        committer: &rgit_object::Signature,
+    ) -> Result<()> {
+        if pairs.is_empty() {
+            return Ok(());
+        }
         let said = crate::maintenance::CollectSink::default();
         let settings = rgit_porcelain::notes::rewrite_settings(
             &self.config,
             &*self.env,
             &self.ref_store()?,
-            "amend",
+            command,
             &said.sink(),
         );
         self.push_diagnostics(said.take());
@@ -941,7 +961,6 @@ impl Repository {
             author,
             committer,
         };
-        let message = rgit_porcelain::messages::notes::added_by("commit --amend");
-        rgit_porcelain::notes::rewrite(&mut steps, &self.odb, &settings, &[(*old, *new)], &message)
+        rgit_porcelain::notes::rewrite(&mut steps, &self.odb, &settings, pairs, message)
     }
 }

@@ -252,7 +252,32 @@ as `gpg --detach-sign --armor` writes it), or an error text that stops
 the pick (`Error::Refused`). A sequence remembers `edit`, `cleanup`,
 `allow_empty_message` and the strategy in `.git/sequencer/opts`, as git
 does; the callbacks themselves cannot be stored, so `continue_operation`
-goes on without editing or signing.
+goes on without editing or signing. Give them again with
+`continue_operation_with(&PickCallbacks)` (or `skip_operation_with`): the
+signer signs the commit of the stopped pick and the picks after it; the
+editor is used when the sequence was started with one (`edit` in its
+`opts`), as `git cherry-pick --continue` opens one only then, and gets
+`MERGE_MSG` with git's conflict comments for the stopped pick.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{PickCallbacks, PickOptions, SequenceOutcome};
+let repo = rgit::Repository::open(".")?;
+let picks = [repo.rev_parse("topic~1")?, repo.rev_parse("topic")?];
+let note = |request: &rgit::MessageRequest<'_>| {
+    let mut text = request.message.to_vec();
+    text.extend_from_slice(b"\nBackported.\n");
+    Some(text)
+};
+repo.cherry_pick(&picks, &PickOptions::new().edit(note))?;
+// After a conflict: resolve, add, then go on with the same editor.
+let callbacks = PickCallbacks::new().edit(note);
+if let SequenceOutcome::Conflicts { commit, .. } = repo.continue_operation_with(&callbacks)? {
+    println!("{commit} conflicts again");
+}
+# Ok(())
+# }
+```
 
 ```rust,no_run
 # fn main() -> rgit::Result<()> {
@@ -477,6 +502,47 @@ back end has no todo list, so it does not go with `todo`,
 `rebase_merges`, `autosquash`, `update_refs`, `strategy_option` or `root`
 without `onto` (`Error::InvalidArgument`).
 
+### Notes, `post-rewrite` and rerere
+
+When a rebase of either back end finishes, the notes of the rewritten
+commits are copied as `notes.rewrite.rebase`, `notes.rewriteRef` and
+`notes.rewriteMode` (or `GIT_NOTES_REWRITE_REF`/`GIT_NOTES_REWRITE_MODE`)
+say, as `git rebase` copies them (reflog `Notes added by 'git notes
+copy'` for the merge back end, `'git rebase'` for the apply back end).
+With `RebaseCallbacks::run_hooks(true)` the `post-rewrite` hook runs with
+`rebase` and the `<old> <new>` list on its input, and with `amend` after
+a `squash` or `fixup` amended a commit; with the apply back end
+`applypatch-msg`, `pre-applypatch` and `post-applypatch` run for each
+commit as well. A cherry-pick or revert copies no notes and runs no
+`post-rewrite`, as with git. Hook output goes to
+`Repository::take_diagnostics`.
+
+With rerere on (`rerere.enabled`, or an `rr-cache` directory), a
+conflicted merge, cherry-pick, revert, rebase step or `am` mail records
+the conflicts in `.git/rr-cache` and replays a resolution recorded
+earlier, staging it with `rerere.autoupdate`. `continue_operation` records the
+resolutions before it commits; `skip_operation` and `abort_operation` of
+a rebase and `am_skip`/`am_abort` forget the conflicts of the current
+step, as with git.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{RebaseCallbacks, RebaseOptions, RebaseOutcome};
+let repo = rgit::Repository::open(".")?;
+let callbacks = RebaseCallbacks::new().run_hooks(true);
+let options = RebaseOptions::new("main").callbacks(callbacks.clone());
+if let RebaseOutcome::Conflicts { .. } = repo.rebase(&options)? {
+    // A resolution recorded before may already be in the work tree.
+    repo.add(["."], rgit::AddOptions::default())?;
+    repo.continue_operation_with(&callbacks)?;
+}
+for diagnostic in repo.take_diagnostics() {
+    println!("{}", diagnostic.text);
+}
+# Ok(())
+# }
+```
+
 ### One loop for the library and the command line
 
 `cherry-pick`, `revert` and `rebase` run through the same loop in
@@ -493,8 +559,9 @@ and the messages. The steps of a rebase are shared too
 (`rgit_porcelain::sequencer::steps`): picking, melding `squash`/`fixup`
 chains and their messages, `merge`, `reset`, `label`, `update-ref` and
 `exec` run the same code, with a `StepHost` for what differs: the command
-line brings the editor, hooks, child processes, signing, rerere and its
-messages, the library its callbacks and nothing else. The todo list parser
+line brings the editor, child processes, signing and its messages, the
+library its callbacks; both run the hooks, rerere and the notes copy the
+same way. The todo list parser
 (`rgit_porcelain::sequencer::todo`), the list of `--rebase-merges`
 (`rgit_porcelain::sequencer::merges`) and the patch-id parser
 (`rgit_porcelain::patch_id`) are shared the same way.
@@ -504,14 +571,29 @@ messages, the library its callbacks and nothing else. The todo list parser
 | Call | git |
 |---|---|
 | `operation()` | which of `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `.git/sequencer`, `.git/rebase-merge`, `.git/rebase-apply` is there (`Operation::Am` for a session of `git am`) |
-| `continue_operation()` | `git merge --continue`, `git cherry-pick --continue`, `git revert --continue`, `git rebase --continue` (no editor) |
-| `skip_operation()` | `--skip` of cherry-pick, revert and rebase |
+| `continue_operation()` | `git merge --continue`, `git cherry-pick --continue`, `git revert --continue`, `git rebase --continue` (no editor), `git am --continue` |
+| `skip_operation()` | `--skip` of cherry-pick, revert, rebase and `am` |
+| `continue_operation_with(c)`, `skip_operation_with(c)` | the same with the callbacks of the operation: `&RebaseCallbacks`, `&PickCallbacks` or `&AmOptions` (an `OperationCallbacks`) |
 | `abort_operation()` | `--abort` of all four, and `git am --abort` |
 | `am_continue()`, `am_skip()`, `am_abort()` | `git am --continue`, `--skip`, `--abort` |
 
+An `am` session that stops again comes back as `SequenceOutcome::Am`
+with what `am_continue` or `am_skip` would have returned; one that applied
+every mail is `SequenceOutcome::Completed`.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{AmOptions, SequenceOutcome};
+let repo = rgit::Repository::open(".")?;
+match repo.continue_operation_with(&AmOptions::new().three_way(true))? {
+    SequenceOutcome::Am { outcome } => println!("am stopped: {outcome:?}"),
+    outcome => println!("{outcome:?}"),
+}
+# Ok(())
+# }
+```
+
 ## Not yet
 
-- `continue_operation` of a cherry-pick sequence does not edit or sign
-  the remaining commits (the callbacks are not stored).
-- Rebase: hooks, signing and `--committer-date-is-author-date` and the
+- Rebase: the `pre-rebase` hook, signing and `--committer-date-is-author-date` and the
   other options of the command line that change the commits.

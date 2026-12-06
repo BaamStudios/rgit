@@ -637,12 +637,12 @@ impl session::Host for Lib<'_> {
         Ok(Some(result))
     }
 
-    fn rerere(&mut self, _autoupdate: Option<bool>) -> Result<()> {
-        Ok(())
+    fn rerere(&mut self, autoupdate: Option<bool>) -> Result<()> {
+        self.repo.rerere_auto_with(autoupdate)
     }
 
     fn rerere_clear(&mut self) -> Result<()> {
-        Ok(())
+        self.repo.rerere_clear()
     }
 
     fn commit(&mut self, message: &[u8], a: &Author) -> Result<ObjectId> {
@@ -708,10 +708,15 @@ impl session::Host for Lib<'_> {
         }
     }
 
-    fn rewritten(&mut self, _list: &[u8]) -> Result<()> {
-        // As with the merge back end, the library's rebase runs no
-        // `post-rewrite` hook and copies no notes.
-        Ok(())
+    fn rewritten(&mut self, list: &[u8]) -> Result<()> {
+        // The notes as `notes.rewrite.rebase` says, `post-rewrite` with
+        // the hooks.
+        let run_hooks = self.hooks.is_some();
+        self.repo.after_rewrite(
+            list,
+            run_hooks,
+            &rgit_porcelain::messages::notes::added_by("rebase"),
+        )
     }
 
     fn refresh_index(&mut self) -> Result<()> {
@@ -1106,7 +1111,8 @@ impl Repository {
             head_name: plan.head_name.to_owned(),
             onto: plan.onto,
         };
-        let ended = self.run_am(Run::Start(mails), &AmOptions::new(), true, "rebase (pick)")?;
+        let options = AmOptions::new().run_hooks(plan.run_hooks);
+        let ended = self.run_am(Run::Start(mails), &options, true, "rebase (pick)")?;
         Ok(match self.rebase_apply_outcome(ended, &names)? {
             SequenceOutcome::Completed { head } => {
                 let head = head.unwrap_or(plan.onto);
@@ -1127,6 +1133,8 @@ impl Repository {
             SequenceOutcome::ExecFailed { command, head } => {
                 RebaseOutcome::ExecFailed { command, head }
             }
+            // Only `continue_operation` of an `am` session returns it.
+            SequenceOutcome::Am { .. } => unreachable!("am outcome of a rebase"),
         })
     }
 
@@ -1178,17 +1186,25 @@ impl Repository {
     }
 
     /// `git rebase --continue` of the apply back end.
-    pub(super) fn continue_rebase_apply(&self) -> Result<SequenceOutcome> {
+    pub(super) fn continue_rebase_apply(
+        &self,
+        callbacks: &super::RebaseCallbacks,
+    ) -> Result<SequenceOutcome> {
         self.require_merged_index(msg::UNMERGED)?;
         let names = self.rebase_apply_names()?;
-        let ended = self.run_am(Run::Continue, &AmOptions::new(), true, "rebase (pick)")?;
+        let options = AmOptions::new().run_hooks(callbacks.runs_hooks());
+        let ended = self.run_am(Run::Continue, &options, true, "rebase (pick)")?;
         self.rebase_apply_outcome(ended, &names)
     }
 
     /// `git rebase --skip` of the apply back end.
-    pub(super) fn skip_rebase_apply(&self) -> Result<SequenceOutcome> {
+    pub(super) fn skip_rebase_apply(
+        &self,
+        callbacks: &super::RebaseCallbacks,
+    ) -> Result<SequenceOutcome> {
         let names = self.rebase_apply_names()?;
-        let ended = self.run_am(Run::Skip, &AmOptions::new(), true, "rebase (pick)")?;
+        let options = AmOptions::new().run_hooks(callbacks.runs_hooks());
+        let ended = self.run_am(Run::Skip, &options, true, "rebase (pick)")?;
         self.rebase_apply_outcome(ended, &names)
     }
 
@@ -1270,6 +1286,8 @@ pub(super) struct ApplyPlan<'a> {
     pub(super) head_tree: ObjectId,
     pub(super) head_name: &'a str,
     pub(super) fast_forward: bool,
+    /// [`RebaseCallbacks::run_hooks`](super::RebaseCallbacks::run_hooks).
+    pub(super) run_hooks: bool,
 }
 
 /// `head-name` and `onto` of a rebase.

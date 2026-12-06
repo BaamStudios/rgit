@@ -66,6 +66,8 @@ pub struct PickOptions {
     allow_empty_message: bool,
     signer: Option<super::pick_commit::Signer>,
     strategy: Option<super::MergeStrategy>,
+    /// The `opts` file of a stopped sequence says `edit`.
+    edit_recorded: bool,
 }
 
 /// What a cherry-pick or revert does with a commit whose change is
@@ -346,6 +348,186 @@ pub enum SequenceOutcome {
         /// The commit `HEAD` points to.
         head: ObjectId,
     },
+    /// [`Repository::continue_operation`] or [`Repository::skip_operation`]
+    /// went on with an `am` session ([`Operation::Am`]), which stopped
+    /// again: what [`Repository::am_continue`] or [`Repository::am_skip`]
+    /// would have returned. A session that applied every mail is
+    /// [`SequenceOutcome::Completed`].
+    Am {
+        /// Where and why the session stopped.
+        outcome: super::AmOutcome,
+    },
+}
+
+impl SequenceOutcome {
+    /// An outcome of `am` as one of an operation.
+    pub(super) fn from_am(outcome: super::AmOutcome) -> SequenceOutcome {
+        match outcome {
+            super::AmOutcome::Applied { head } => SequenceOutcome::Completed { head },
+            outcome => SequenceOutcome::Am { outcome },
+        }
+    }
+}
+
+/// The callbacks of a cherry-pick or revert sequence for
+/// [`Repository::continue_operation_with`] and
+/// [`Repository::skip_operation_with`]: the callbacks of
+/// [`PickOptions::edit`] and [`PickOptions::sign`], which cannot be
+/// recorded in `.git/sequencer` with the other options. The signer signs
+/// the commit of the stopped pick and the picks after it. The editor is
+/// used only for a sequence started with [`PickOptions::edit`] (its
+/// `opts` record it), as `git cherry-pick --continue` opens one only
+/// then: for the commit of the stopped pick and the picks after it.
+///
+/// ```no_run
+/// # fn main() -> rgit::Result<()> {
+/// let repo = rgit::Repository::open(".")?;
+/// let callbacks = rgit::PickCallbacks::new().edit(|request| {
+///     let mut message = request.message.to_vec();
+///     message.extend_from_slice(b"\nReviewed-by: Me <me@example.com>\n");
+///     Some(message)
+/// });
+/// repo.continue_operation_with(&callbacks)?;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Default)]
+pub struct PickCallbacks {
+    edit: Option<RebaseCallbacks>,
+    signer: Option<super::pick_commit::Signer>,
+}
+
+impl std::fmt::Debug for PickCallbacks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PickCallbacks")
+            .field("edit", &self.edit.is_some())
+            .field("sign", &self.signer.is_some())
+            .finish()
+    }
+}
+
+impl PickCallbacks {
+    /// No callbacks: the messages are committed as they are, unsigned.
+    #[must_use]
+    pub fn new() -> PickCallbacks {
+        PickCallbacks::default()
+    }
+
+    /// The editor of the messages, as [`PickOptions::edit`], for a
+    /// sequence started with an editor: for the stopped pick it gets
+    /// `MERGE_MSG` (with the conflict comments git puts in the editor).
+    ///
+    /// ```
+    /// let callbacks = rgit::PickCallbacks::new().edit(|_| None);
+    /// # let _ = callbacks;
+    /// ```
+    #[must_use]
+    pub fn edit(
+        mut self,
+        edit: impl Fn(&super::MessageRequest<'_>) -> Option<Vec<u8>> + Send + Sync + 'static,
+    ) -> PickCallbacks {
+        self.edit = Some(RebaseCallbacks::new().message(edit));
+        self
+    }
+
+    /// Sign each new commit with `signer`, as [`PickOptions::sign`].
+    ///
+    /// ```
+    /// let callbacks = rgit::PickCallbacks::new()
+    ///     .sign(|payload: &[u8]| Ok(format!("{} bytes", payload.len()).into_bytes()));
+    /// # let _ = callbacks;
+    /// ```
+    #[must_use]
+    pub fn sign(
+        mut self,
+        signer: impl Fn(&[u8]) -> std::result::Result<Vec<u8>, String> + Send + Sync + 'static,
+    ) -> PickCallbacks {
+        self.signer = Some(super::pick_commit::Signer(std::sync::Arc::new(signer)));
+        self
+    }
+}
+
+/// The callbacks of the operation in progress for
+/// [`Repository::continue_operation_with`] and
+/// [`Repository::skip_operation_with`], made from a
+/// `&`[`RebaseCallbacks`], `&`[`PickCallbacks`] or
+/// `&`[`AmOptions`](crate::AmOptions). Callbacks for another kind of
+/// operation than the one in progress are not used.
+///
+/// ```no_run
+/// # fn main() -> rgit::Result<()> {
+/// let repo = rgit::Repository::open(".")?;
+/// match repo.operation() {
+///     Some(rgit::Operation::Rebase) => {
+///         repo.continue_operation_with(&rgit::RebaseCallbacks::new().run_hooks(true))?;
+///     }
+///     Some(rgit::Operation::Am) => {
+///         repo.continue_operation_with(&rgit::AmOptions::new().signoff(true))?;
+///     }
+///     _ => {
+///         repo.continue_operation()?;
+///     }
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum OperationCallbacks<'c> {
+    /// For a rebase.
+    Rebase(&'c RebaseCallbacks),
+    /// For a cherry-pick or revert.
+    Pick(&'c PickCallbacks),
+    /// For an `am` session: the options of the current mail.
+    Am(&'c super::AmOptions),
+}
+
+impl<'c> From<&'c RebaseCallbacks> for OperationCallbacks<'c> {
+    fn from(c: &'c RebaseCallbacks) -> Self {
+        OperationCallbacks::Rebase(c)
+    }
+}
+
+impl<'c> From<&'c PickCallbacks> for OperationCallbacks<'c> {
+    fn from(c: &'c PickCallbacks) -> Self {
+        OperationCallbacks::Pick(c)
+    }
+}
+
+impl<'c> From<&'c super::AmOptions> for OperationCallbacks<'c> {
+    fn from(c: &'c super::AmOptions) -> Self {
+        OperationCallbacks::Am(c)
+    }
+}
+
+impl<'c> OperationCallbacks<'c> {
+    fn rebase(self) -> Option<&'c RebaseCallbacks> {
+        match self {
+            OperationCallbacks::Rebase(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    fn am(self) -> Option<&'c super::AmOptions> {
+        match self {
+            OperationCallbacks::Am(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The options of a stopped sequence with the pick callbacks: the
+    /// editor only when the sequence was started with it (`edit` in its
+    /// `opts`), as `git cherry-pick --continue` opens one only then.
+    fn pick_options(self, mut options: PickOptions) -> PickOptions {
+        let OperationCallbacks::Pick(c) = self else {
+            return options;
+        };
+        if options.edit_recorded {
+            options.edit.clone_from(&c.edit);
+        }
+        options.signer.clone_from(&c.signer);
+        options
+    }
 }
 
 /// What to rebase onto what ([`Repository::rebase`]).
@@ -747,11 +929,6 @@ enum Step {
 
 pub(super) const REBASE_DIR: &str = "rebase-merge";
 
-/// [`Repository::continue_operation`] and
-/// [`Repository::skip_operation`] on an `am` session.
-const AM_IN_PROGRESS: &str =
-    "an am session is in progress: use Repository::am_continue or Repository::am_skip";
-
 impl Repository {
     /// The operation in progress, if any: a merge, cherry-pick, revert or
     /// rebase that stopped (for conflicts, or before its commit).
@@ -976,11 +1153,15 @@ impl Repository {
 
     /// Rebases the current branch, as `git rebase <upstream>` (with the
     /// merge back end, or the `apply` back end of
-    /// [`RebaseOptions::apply_backend`]; without hooks or an editor) does: the commits of
+    /// [`RebaseOptions::apply_backend`]; without an editor, and without
+    /// hooks unless [`RebaseCallbacks::run_hooks`]) does: the commits of
     /// the branch that are not in the upstream (merges, commits that are
     /// empty and commits whose change is upstream already left out) are
     /// replayed onto the upstream or [`RebaseOptions::onto`] in
-    /// `.git/rebase-merge`, then the branch is moved to the result.
+    /// `.git/rebase-merge`, then the branch is moved to the result and
+    /// the notes of the rewritten commits are copied as
+    /// `notes.rewrite.rebase` says. With rerere on (`rerere.enabled`)
+    /// conflicts are recorded and earlier resolutions replayed.
     /// Commits that become empty are dropped. With [`RebaseOptions::todo`]
     /// the given todo list is worked through instead, as `git rebase -i`
     /// does after the list was edited; [`RebaseOptions::rebase_merges`]
@@ -1098,6 +1279,7 @@ impl Repository {
                     head_tree,
                     head_name: &head_name,
                     fast_forward,
+                    run_hooks: options.callbacks.runs_hooks(),
                 },
             );
         }
@@ -1176,6 +1358,8 @@ impl Repository {
                 SequenceOutcome::ExecFailed { command, head } => {
                     RebaseOutcome::ExecFailed { command, head }
                 }
+                // Only `continue_operation` of an `am` session returns it.
+                SequenceOutcome::Am { .. } => unreachable!("am outcome of a rebase"),
             },
         )
     }
@@ -1616,7 +1800,7 @@ impl Repository {
     /// Moves the branch to the result, removes the labels of
     /// `--rebase-merges`, moves the refs of `update-ref` commands and
     /// removes the state.
-    pub(super) fn finish_rebase(&self) -> Result<SequenceOutcome> {
+    pub(super) fn finish_rebase(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
         let dir = self.state_path(REBASE_DIR);
         let head = self.rebase_head()?;
         let head_name =
@@ -1639,6 +1823,12 @@ impl Repository {
                 &format!("rebase (finish): returning to {head_name}"),
             )?;
         }
+        let rewritten = std::fs::read(dir.join("rewritten-list")).unwrap_or_default();
+        self.after_rewrite(
+            &rewritten,
+            callbacks.runs_hooks(),
+            &rgit_porcelain::messages::notes::added_by("notes copy"),
+        )?;
         self.delete_labels()?;
         for (name, r) in &ref_updates {
             let Some(new) = r.after else {
@@ -1669,7 +1859,10 @@ impl Repository {
     /// resolved (and the results added to the index): commits the merge,
     /// the pick or the revert with the message git prepared (in
     /// `MERGE_MSG`, without its comment lines), then continues the
-    /// sequence or the rebase.
+    /// sequence or the rebase. An `am` session goes on as with
+    /// [`Repository::am_continue`] (its outcome in
+    /// [`SequenceOutcome::Am`] when it stops again). With rerere on
+    /// (`rerere.enabled`) the resolutions are recorded first.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -1683,8 +1876,7 @@ impl Repository {
     ///
     /// # Errors
     /// [`Error::Conflict`] when no operation is in progress, the index
-    /// still has unmerged paths or an `am` session is in progress (go on
-    /// with [`Repository::am_continue`]), [`Error::Unsupported`] for a
+    /// still has unmerged paths, [`Error::Unsupported`] for a
     /// rebase with todo commands the library does not run (`exec` without
     /// [`RebaseCallbacks::exec`], a `merge` of several heads), and the
     /// errors of the operation itself.
@@ -1692,9 +1884,14 @@ impl Repository {
         self.continue_operation_with(&RebaseCallbacks::default())
     }
 
-    /// [`Repository::continue_operation`] with the callbacks a rebase
-    /// uses for the rest of its todo list: the message editor (`reword`,
-    /// `squash`, `fixup -c`, `merge`) and the runner of `exec` commands.
+    /// [`Repository::continue_operation`] with the callbacks of the
+    /// operation ([`OperationCallbacks`]): a `&`[`RebaseCallbacks`] for
+    /// the rest of a rebase's todo list (the message editor of `reword`,
+    /// `squash`, `fixup -c`, `merge`, the runner of `exec` commands, the
+    /// hooks), a `&`[`PickCallbacks`] for a cherry-pick or revert (editor
+    /// and signer), a `&`[`AmOptions`](crate::AmOptions) for the current
+    /// mail of an `am` session. Callbacks of another kind than the
+    /// operation in progress are not used.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -1702,28 +1899,40 @@ impl Repository {
     /// let callbacks = rgit::RebaseCallbacks::new()
     ///     .message(|request| Some(b"New message\n".to_vec()));
     /// repo.continue_operation_with(&callbacks)?;
+    /// let sign = rgit::PickCallbacks::new().sign(|_payload| Err("no key".to_owned()));
+    /// repo.continue_operation_with(&sign)?;
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
     /// As [`Repository::continue_operation`].
-    pub fn continue_operation_with(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
+    pub fn continue_operation_with<'c>(
+        &self,
+        callbacks: impl Into<OperationCallbacks<'c>>,
+    ) -> Result<SequenceOutcome> {
         self.require_work_dir()?;
+        let callbacks = callbacks.into();
+        let none = RebaseCallbacks::default();
+        let rebase = callbacks.rebase().unwrap_or(&none);
         match self.operation() {
             None => Err(conflict(
                 "There is no merge, cherry-pick, revert or rebase in progress.",
             )),
             Some(Operation::Merge) => self.continue_merge(),
-            Some(Operation::Rebase) => self.continue_rebase(callbacks),
-            Some(Operation::Am) => Err(conflict(AM_IN_PROGRESS)),
+            Some(Operation::Rebase) => self.continue_rebase(rebase),
+            Some(Operation::Am) => {
+                let defaults = super::AmOptions::new();
+                let options = callbacks.am().unwrap_or(&defaults);
+                Ok(SequenceOutcome::from_am(self.am_continue(options)?))
+            }
             Some(op @ (Operation::CherryPick | Operation::Revert)) => {
                 let action = if op == Operation::Revert {
                     Action::Revert
                 } else {
                     Action::Pick
                 };
-                let options = self.read_sequencer_options();
+                let options = callbacks.pick_options(self.read_sequencer_options());
                 if let Some(id) = self.state_id(action.head_file()) {
                     if let Some(outcome) = self.commit_resolved_pick(action, &id, &options)? {
                         return Ok(outcome);
@@ -1769,6 +1978,7 @@ impl Repository {
             let truth = || rgit_config::value::parse_bool(Some(value.as_bytes())).unwrap_or(false);
             match key.as_str() {
                 "no-commit" => options.no_commit = truth(),
+                "edit" => options.edit_recorded = truth(),
                 "allow-empty" => options.allow_empty = truth(),
                 "keep-redundant-commits" if truth() => options.empty = PickEmpty::Keep,
                 "drop-redundant-commits" if truth() => options.empty = PickEmpty::Drop,
@@ -1817,6 +2027,7 @@ impl Repository {
         options: &PickOptions,
     ) -> Result<Option<SequenceOutcome>> {
         let tree = self.resolved_tree()?;
+        self.rerere_auto()?;
         let (head, _) = self.head_state()?;
         let head_tree = match head {
             Some(h) => self.merge_commit_tree(&h)?,
@@ -1824,6 +2035,25 @@ impl Repository {
         };
         if tree == head_tree && !options.allow_empty {
             return Ok(Some(SequenceOutcome::Empty { commit: *id }));
+        }
+        if let Some(edit) = options.edit.as_ref() {
+            // The editor of `git commit` on `MERGE_MSG`, then the commit
+            // (signed with the callback, if any).
+            let done = self.finish_pick_commit(
+                action,
+                Some(edit),
+                super::pick_commit::Finish {
+                    allow_empty: options.allow_empty,
+                    cleanup: options.cleanup,
+                    signer: options.signer.as_ref(),
+                    reflog: Some(match action {
+                        Action::Pick => "commit (cherry-pick)",
+                        Action::Revert => "commit",
+                    }),
+                },
+            )?;
+            state::post_commit_cleanup(self.git_dir());
+            return Ok((!done).then_some(SequenceOutcome::Empty { commit: *id }));
         }
         let picked = self.commit_object(id)?;
         let author = match action {
@@ -1835,19 +2065,23 @@ impl Repository {
         let committer = self.identity(Role::Committer)?;
         let message = self.prepared_message(picked.message());
         let parents: Vec<ObjectId> = head.into_iter().collect();
-        let new = self.write_commit(tree, &parents, &author, &committer, &message)?;
         let what = match action {
             Action::Pick => "commit (cherry-pick)",
             Action::Revert => "commit",
         };
-        self.move_head(
-            new,
-            head,
-            &format!(
-                "{what}: {}",
-                String::from_utf8_lossy(rgit_commit::message::first_line(&message))
-            ),
-        )?;
+        let new = rgit_commit::NewCommit {
+            tree,
+            parents: &parents,
+            author: &author,
+            committer: &committer,
+            encoding: None,
+            message: &message,
+        };
+        let reflog = format!(
+            "{what}: {}",
+            String::from_utf8_lossy(rgit_commit::message::first_line(&message))
+        );
+        self.record_signed_commit(new.to_commit(), head, reflog, options.signer.as_ref())?;
         for f in ["MERGE_MSG", "AUTO_MERGE"] {
             self.remove_state(f);
         }
@@ -1857,6 +2091,7 @@ impl Repository {
 
     fn continue_merge(&self) -> Result<SequenceOutcome> {
         let tree = self.resolved_tree()?;
+        self.rerere_auto()?;
         let (head, _) = self.head_state()?;
         let head = head.ok_or_else(|| conflict("cannot conclude a merge on an unborn branch"))?;
         let text = rgit_refs::read_root_ref_text(self.git_dir(), "MERGE_HEAD")
@@ -1889,9 +2124,10 @@ impl Repository {
     fn continue_rebase(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
         let dir = self.state_path(REBASE_DIR);
         if !dir.is_dir() {
-            return self.continue_rebase_apply();
+            return self.continue_rebase_apply(callbacks);
         }
         let tree = self.resolved_tree()?;
+        self.rerere_auto()?;
         let head = self.rebase_head()?;
         let staged = tree != self.merge_commit_tree(&head)?;
         let stopped = self.state_id("rebase-merge/stopped-sha");
@@ -2008,8 +2244,9 @@ impl Repository {
     fn skip_rebase(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
         let dir = self.state_path(REBASE_DIR);
         if !dir.is_dir() {
-            return self.skip_rebase_apply();
+            return self.skip_rebase_apply(callbacks);
         }
+        self.rerere_clear()?;
         // A pick skipped after it stopped on conflicts counts as rewritten
         // to the commit it was dropped on; an `edit` stop was recorded
         // already, and an empty pick is not recorded.
@@ -2063,30 +2300,59 @@ impl Repository {
     /// Drops the commit the operation stopped at and goes on with the
     /// next one (`git cherry-pick --skip`, `git revert --skip`, `git
     /// rebase --skip`): the index and the work tree go back to `HEAD`.
+    /// An `am` session skips its current mail as with
+    /// [`Repository::am_skip`] (its outcome in [`SequenceOutcome::Am`]
+    /// when it stops again).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// println!("{:?}", repo.skip_operation()?);
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
-    /// [`Error::Conflict`] when no cherry-pick, revert or rebase is in
+    /// [`Error::Conflict`] when no cherry-pick, revert, rebase or `am` is in
     /// progress (a merge cannot be skipped), and the errors of the
     /// operation itself.
     pub fn skip_operation(&self) -> Result<SequenceOutcome> {
         self.skip_operation_with(&RebaseCallbacks::default())
     }
 
-    /// [`Repository::skip_operation`] with the callbacks a rebase uses
-    /// for the commands after the skipped one.
+    /// [`Repository::skip_operation`] with the callbacks of the
+    /// operation for the commands after the skipped one, as with
+    /// [`Repository::continue_operation_with`].
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// repo.skip_operation_with(&rgit::RebaseCallbacks::new().run_hooks(true))?;
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
     /// As [`Repository::skip_operation`].
-    pub fn skip_operation_with(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
+    pub fn skip_operation_with<'c>(
+        &self,
+        callbacks: impl Into<OperationCallbacks<'c>>,
+    ) -> Result<SequenceOutcome> {
         self.require_work_dir()?;
+        let callbacks = callbacks.into();
+        let none = RebaseCallbacks::default();
         match self.operation() {
             None | Some(Operation::Merge) => Err(conflict(
                 "There is no cherry-pick, revert or rebase in progress.",
             )),
-            Some(Operation::Rebase) => self.skip_rebase(callbacks),
-            Some(Operation::Am) => Err(conflict(AM_IN_PROGRESS)),
+            Some(Operation::Rebase) => self.skip_rebase(callbacks.rebase().unwrap_or(&none)),
+            Some(Operation::Am) => {
+                let defaults = super::AmOptions::new();
+                let options = callbacks.am().unwrap_or(&defaults);
+                Ok(SequenceOutcome::from_am(self.am_skip(options)?))
+            }
             Some(_) => {
-                let options = self.read_sequencer_options();
+                let options = callbacks.pick_options(self.read_sequencer_options());
                 self.rollback_to_head()?;
                 self.continue_sequence(&options)
             }
@@ -2143,6 +2409,7 @@ impl Repository {
             }
             Some(Operation::Am) => self.am_abort(),
             Some(Operation::Rebase) => {
+                self.rerere_clear()?;
                 let dir = self.state_path(REBASE_DIR);
                 if !dir.is_dir() {
                     return self.abort_rebase_apply();
@@ -2436,6 +2703,10 @@ pub(super) struct PickHost<'r> {
 impl pick::PickHost for PickHost<'_> {
     type Error = Error;
 
+    fn rerere(&mut self) -> Result<()> {
+        self.repo.rerere_auto()
+    }
+
     fn git_dir(&self) -> &Path {
         self.repo.git_dir()
     }
@@ -2584,6 +2855,7 @@ impl pick::PickHost for PickHost<'_> {
                 allow_empty,
                 cleanup: options.cleanup,
                 signer: options.signer.as_ref(),
+                reflog: None,
             },
         );
         match outcome {

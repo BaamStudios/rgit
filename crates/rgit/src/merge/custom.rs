@@ -201,6 +201,30 @@ pub(super) struct MergeHooks {
 }
 
 impl Repository {
+    /// After a rebase: the notes of the rewritten commits (`list`, the
+    /// `<old> <new>` lines of `post-rewrite`) are copied as
+    /// `notes.rewrite.rebase` says, with the reflog message
+    /// `notes_message`, and with `run_hooks` the `post-rewrite` hook runs
+    /// with `rebase` and the list.
+    pub(super) fn after_rewrite(
+        &self,
+        list: &[u8],
+        run_hooks: bool,
+        notes_message: &str,
+    ) -> Result<()> {
+        let pairs = rgit_porcelain::notes::rewritten_pairs(list);
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let author = self.identity(rgit_ident::ident::Role::Author)?;
+        let committer = self.identity(rgit_ident::ident::Role::Committer)?;
+        self.rewrite_notes("rebase", &pairs, notes_message, &author, &committer)?;
+        if let Some(mut hooks) = self.merge_hooks(run_hooks)? {
+            hooks.run_after(self, "post-rewrite", &["rebase"], list)?;
+        }
+        Ok(())
+    }
+
     /// The merge hooks if `run`.
     pub(super) fn merge_hooks(&self, run: bool) -> Result<Option<MergeHooks>> {
         if !run {
@@ -261,6 +285,29 @@ impl Repository {
 }
 
 impl MergeHooks {
+    /// Runs hook `name` with `args` and `input` on its standard input,
+    /// whose result does not matter (`post-rewrite`); its output goes to
+    /// the diagnostics.
+    pub(super) fn run_after(
+        &mut self,
+        repo: &Repository,
+        name: &str,
+        args: &[&str],
+        input: &[u8],
+    ) -> Result<()> {
+        let mut opts = rgit_hook::RunOptions::with_args(args.iter().copied());
+        opts.stdin = rgit_hook::Input::Data(input);
+        self.hooks
+            .run(name, &opts)
+            .map_err(|message| Error::Config { message })?;
+        let output: BString = std::mem::take(&mut *self.collected.0.borrow_mut()).into();
+        repo.push_diagnostics(output.lines().map(|line| Diagnostic {
+            level: Level::HookOutput,
+            text: String::from_utf8_lossy(line).into_owned(),
+        }));
+        Ok(())
+    }
+
     /// Runs hook `name` with `args` for a merge; whether it succeeded (or
     /// there is none). A failure is kept in [`MergeHooks::failed`].
     pub(super) fn run(
