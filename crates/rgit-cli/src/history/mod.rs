@@ -656,6 +656,7 @@ fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| setup.common_dir.join("shallow"));
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -840,6 +841,7 @@ pub fn walk_export(ctx: &Context, args: &[String]) -> Result<ExportWalk, Die> {
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     let cfg = Config(&config);
@@ -938,6 +940,7 @@ pub fn walk_backfill(ctx: &Context, args: &[String], edges: bool) -> Result<Back
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -1053,6 +1056,7 @@ fn walk_args(
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -1221,6 +1225,7 @@ pub fn walk_formatted(
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);

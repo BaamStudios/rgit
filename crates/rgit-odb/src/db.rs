@@ -316,6 +316,14 @@ impl ObjectDatabase {
         Ok(db)
     }
 
+    /// Use delta base caches of `limit` bytes (`core.deltaBaseCacheLimit`)
+    /// for the packs of the main `objects` directory.
+    pub fn set_delta_base_cache_limit(&self, limit: usize) {
+        if let Some(packs) = &self.packs {
+            packs.set_cache_limit(limit);
+        }
+    }
+
     /// The packs of the main `objects` directory, if the database was
     /// opened with them.
     pub fn packs(&self) -> Option<&Arc<PackStore>> {
