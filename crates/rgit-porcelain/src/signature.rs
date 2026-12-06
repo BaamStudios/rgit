@@ -759,7 +759,9 @@ pub fn run(
     input: Option<&[u8]>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (bool, Vec<u8>, Vec<u8>) {
-    let mut command = rgit_fs::spawn::command(program);
+    // On Windows a relative program (`./gpg-stub`) is looked up in `dir`,
+    // where it runs, not in the current directory of the process.
+    let mut command = rgit_fs::spawn::command_in(program, dir);
     if let Some(dir) = dir {
         command.current_dir(dir);
     }

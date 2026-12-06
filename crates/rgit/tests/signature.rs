@@ -121,10 +121,14 @@ fn missing_program_is_reported() {
     let check = repo.verify_commit(&head).unwrap();
     assert!(!check.is_good());
     let diagnostics = repo.take_diagnostics();
+    // Git for Windows starts programs without fork: `cannot spawn`.
+    let expected = if cfg!(windows) {
+        "cannot spawn ./no-such-gpg"
+    } else {
+        "cannot exec './no-such-gpg'"
+    };
     assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.to_string().contains("cannot exec './no-such-gpg'")),
+        diagnostics.iter().any(|d| d.to_string().contains(expected)),
         "{diagnostics:?}"
     );
 }
