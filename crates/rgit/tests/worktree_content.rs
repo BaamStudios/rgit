@@ -161,8 +161,59 @@ fn invalid_and_computed_attribute_names() {
     let err = repo.attributes("a", ["-bad"]).unwrap_err();
     assert!(matches!(err, Error::InvalidAttribute { .. }), "{err:?}");
     assert_eq!(err.to_string(), "-bad: not a valid attribute name");
-    let err = repo.attributes("a", ["builtin_objectmode"]).unwrap_err();
-    assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
+}
+
+#[test]
+fn builtin_objectmode_like_check_attr() {
+    let fx = Fixture::new()
+        .git(["init", "-q"])
+        .write("plain.txt", "x\n")
+        .write_executable("run.sh", "#!/bin/sh\n")
+        .symlink("plain.txt", "link")
+        .write("dir/inner.txt", "y\n")
+        .git(["init", "-q", "sub"])
+        .write("sub/f", "z\n")
+        .git(["-C", "sub", "add", "f"])
+        .git([
+            "-C",
+            "sub",
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=b@c",
+            "commit",
+            "-q",
+            "-m",
+            "s",
+        ])
+        .git(["add", "plain.txt", "run.sh", "link", "dir", "sub"])
+        .write("untracked.txt", "u\n");
+    if fx.is_skipped() {
+        return;
+    }
+    const PATHS: &[&str] = &["plain.txt", "run.sh", "link", "dir", "sub", "untracked.txt"];
+    let repo = open(&fx);
+    for (source, flags) in [
+        (AttributeSource::WorkTree, &[][..]),
+        (AttributeSource::Index, &["--cached"][..]),
+    ] {
+        let mut checker = repo
+            .attribute_checker(["diff", "builtin_objectmode"], source)
+            .unwrap();
+        let mut args = vec!["check-attr"];
+        args.extend(flags.iter().copied());
+        args.extend(["diff", "builtin_objectmode", "--"]);
+        args.extend(PATHS);
+        let git = text(fx.git_stdout(&args));
+        assert_eq!(
+            check_lines(&mut checker, PATHS, false),
+            git.lines().collect::<Vec<_>>(),
+            "{source:?}"
+        );
+    }
+    // A path that exists nowhere: unspecified (git stops).
+    let found = repo.attributes("missing", ["builtin_objectmode"]).unwrap();
+    assert_eq!(found[0].1, AttrState::Unspecified);
 }
 
 /// The blob `git hash-object --path=<path>` makes of `data`.

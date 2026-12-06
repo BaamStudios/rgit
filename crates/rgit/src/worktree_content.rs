@@ -173,6 +173,17 @@ pub struct AttributeChecker<'r> {
     attrs: Attributes<'r>,
     names: Vec<(BString, AttrId)>,
     out: Outcome,
+    /// `builtin_objectmode`, when asked for.
+    object_mode: Option<ObjectMode>,
+}
+
+/// What `builtin_objectmode` needs, and its value for the last path.
+struct ObjectMode {
+    id: AttrId,
+    /// The work tree (`None`: from the index entry only).
+    root: Option<std::path::PathBuf>,
+    index: rgit_index::Index,
+    state: State,
 }
 
 impl std::fmt::Debug for AttributeChecker<'_> {
@@ -189,6 +200,38 @@ impl AttributeChecker<'_> {
         let path = path.strip_suffix(b"/").unwrap_or(path);
         self.attrs.lookup_into(path, is_dir, &mut self.out);
         self.forward_warnings();
+        if let Some(m) = &mut self.object_mode {
+            // The work tree file, else the index entry.
+            let mode = m
+                .root
+                .as_deref()
+                .and_then(|root| {
+                    rgit_porcelain::pathspec_attrs::object_mode(root, &m.index, path, false)
+                        .ok()
+                        .flatten()
+                })
+                .or_else(|| {
+                    rgit_porcelain::pathspec_attrs::object_mode(
+                        std::path::Path::new(""),
+                        &m.index,
+                        path,
+                        true,
+                    )
+                    .ok()
+                    .flatten()
+                });
+            m.state = match mode {
+                Some(mode) => State::Value(mode.into_bytes()),
+                None => State::Unspecified,
+            };
+        }
+    }
+
+    fn state(&self, id: AttrId) -> &State {
+        match &self.object_mode {
+            Some(m) if m.id == id => &m.state,
+            _ => self.out.get(id),
+        }
     }
 
     fn forward_warnings(&mut self) {
@@ -209,17 +252,17 @@ impl AttributeChecker<'_> {
         path: impl AsRef<[u8]>,
     ) -> impl ExactSizeIterator<Item = (&BStr, AttrValue<'_>)> + '_ {
         self.lookup(path.as_ref());
-        let out = &self.out;
+        let this = &*self;
         self.names
             .iter()
-            .map(move |(name, id)| (name.as_bstr(), AttrValue::from_state(out.get(*id))))
+            .map(move |(name, id)| (name.as_bstr(), AttrValue::from_state(this.state(*id))))
     }
 
     /// The state of the first attribute of the checker for `path`
     /// (without converting it to an [`AttrValue`]).
     pub(crate) fn first_state(&mut self, path: &[u8]) -> &State {
         self.lookup(path);
-        self.out.get(self.names[0].1)
+        self.state(self.names[0].1)
     }
 
     /// All attributes `path` has that are not unspecified, in the order
@@ -390,6 +433,24 @@ impl Repository {
     /// A checker for the attributes `names` (gitattributes(5)) of paths,
     /// with `.gitattributes` files from `source`.
     ///
+    /// The computed attribute `builtin_objectmode` is the mode the path
+    /// has: that of the file in the work tree (`100644`, `100755`,
+    /// `120000`, `040000` for a directory, `160000` for a checked-out
+    /// submodule), else that of its index entry ([`AttributeSource::Index`]
+    /// and bare repositories: the index entry only); unspecified when there
+    /// is neither (where `git check-attr` stops with `unable to stat`).
+    ///
+    /// ```
+    /// # fn main() -> rgit::Result<()> {
+    /// # let dir = tempfile::tempdir().unwrap();
+    /// let repo = rgit::Repository::init(dir.path(), rgit::InitOptions::new())?;
+    /// std::fs::write(dir.path().join("notes.txt"), "x\n").unwrap();
+    /// let found = repo.attributes("notes.txt", ["builtin_objectmode"])?;
+    /// assert_eq!(found[0].1, rgit::AttrState::Value("100644".into()));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// ```
     /// # fn main() -> rgit::Result<()> {
     /// # let dir = tempfile::tempdir().unwrap();
@@ -406,16 +467,17 @@ impl Repository {
     ///
     /// # Errors
     /// [`Error::InvalidAttribute`] for a name that is not valid;
-    /// [`Error::Unsupported`] for `builtin_objectmode` (not computed by
-    /// the library yet); [`Error::Corrupt`] if the index cannot be read
-    /// (sources [`AttributeSource::WorkTree`] and
-    /// [`AttributeSource::Index`]).
+    /// [`Error::Corrupt`] if the index cannot be read (sources
+    /// [`AttributeSource::WorkTree`] and [`AttributeSource::Index`], and
+    /// for `builtin_objectmode`).
     pub fn attribute_checker<N: AsRef<[u8]>>(
         &self,
         names: impl IntoIterator<Item = N>,
         source: AttributeSource,
     ) -> Result<AttributeChecker<'_>> {
         let odb: &ObjectDatabase = &self.odb;
+        let source_kind = source;
+        let mut object_mode = None;
         let source = match source {
             AttributeSource::Tree(id) => {
                 Source::Tree(Some(self.rev_parse(format!("{id}^{{tree}}"))?), odb)
@@ -444,19 +506,26 @@ impl Repository {
             if !rgit_attr::is_valid_name(name) {
                 return Err(Error::InvalidAttribute { name: name.into() });
             }
-            if name == rgit_attr::BUILTIN_OBJECTMODE {
-                return Err(Error::Unsupported {
-                    feature: "the computed attribute builtin_objectmode",
-                    detail: "attribute_checker".into(),
+            let id = attrs.id(name);
+            if name == rgit_attr::BUILTIN_OBJECTMODE && object_mode.is_none() {
+                object_mode = Some(ObjectMode {
+                    id,
+                    root: match source_kind {
+                        AttributeSource::Index => None,
+                        _ => self.work_dir().map(std::path::Path::to_path_buf),
+                    },
+                    index: self.read_index()?,
+                    state: State::Unspecified,
                 });
             }
-            ids.push((BString::from(name), attrs.id(name)));
+            ids.push((BString::from(name), id));
         }
         let mut checker = AttributeChecker {
             repo: self,
             attrs,
             names: ids,
             out: Outcome::default(),
+            object_mode,
         };
         checker.forward_warnings();
         Ok(checker)
