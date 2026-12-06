@@ -218,6 +218,7 @@ mod name_rev;
 mod notes;
 mod object;
 mod pretty;
+mod progress;
 mod ref_filter;
 mod reflog;
 mod refs;
@@ -275,6 +276,7 @@ pub use object::{
     Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,
 };
 pub use pretty::CommitFormat;
+pub use progress::Sink;
 pub use ref_filter::{FormattedRef, FormattedRefs, RefFilterOptions, RefQuoting};
 pub use reflog::{Reflog, ReflogEntry, ReflogExpireOptions, ReflogExpireReport};
 pub use refs::{Head, Reference, References, Target};
