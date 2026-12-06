@@ -75,10 +75,13 @@ impl ObjectStore for PackStore {
     }
 
     fn header(&self, oid: &ObjectId) -> Result<Option<ObjectHeader>, rgit_odb::Error> {
-        if !self.contains(oid) {
+        // One index lookup when the object is there (`contains` would be
+        // a second one).
+        let found = self.locate(oid);
+        if found.is_none() && !self.contains(oid) {
             return Ok(None);
         }
-        if let Some((pack, off)) = self.locate(oid) {
+        if let Some((pack, off)) = found {
             if let Ok((kind, size)) = pack.object_info(off) {
                 return Ok(Some(ObjectHeader {
                     kind: kind_of(kind),
@@ -139,6 +142,25 @@ impl ObjectStore for PackStore {
         f: &mut dyn FnMut(ObjectId),
     ) -> Result<(), rgit_odb::Error> {
         self.set.for_each_prefix_match(prefix, f);
+        Ok(())
+    }
+
+    /// Pack by pack ([`PackSet::packs_in_read_order`]), each in entry
+    /// order.
+    fn for_each_object_unordered(
+        &self,
+        f: &mut dyn FnMut(ObjectId, Option<ObjectHeader>),
+    ) -> Result<(), rgit_odb::Error> {
+        self.set.rescan_if_changed();
+        for pack in self.set.packs_in_read_order() {
+            for (oid, off) in pack.objects_in_pack_order() {
+                let header = pack.object_info(off).ok().map(|(kind, size)| ObjectHeader {
+                    kind: kind_of(kind),
+                    size,
+                });
+                f(oid, header);
+            }
+        }
         Ok(())
     }
 

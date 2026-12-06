@@ -110,6 +110,17 @@ pub trait ObjectStore: Send + Sync + fmt::Debug {
         false
     }
 
+    /// [`for_each_object`](ObjectStore::for_each_object) in the order that
+    /// is cheapest to read (packs: entry order), with the header when it
+    /// is known without a lookup. The default is `for_each_object`
+    /// without headers.
+    fn for_each_object_unordered(
+        &self,
+        f: &mut dyn FnMut(ObjectId, Option<ObjectHeader>),
+    ) -> Result<(), Error> {
+        self.for_each_object(&mut |oid| f(oid, None))
+    }
+
     /// Call `f` for every object id in the store.
     fn for_each_object(&self, f: &mut dyn FnMut(ObjectId)) -> Result<(), Error>;
 

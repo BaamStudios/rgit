@@ -126,6 +126,28 @@ impl PackSet {
         self.state.read().expect("lock").packs.clone()
     }
 
+    /// The packs in the order git reads all objects in (`cat-file
+    /// --batch-all-objects --unordered`, as observed): the packs of the
+    /// multi-pack index in its order, then the other packs newest first.
+    pub fn packs_in_read_order(&self) -> Vec<Arc<Pack>> {
+        let (packs, midx_packs) = self.packs_shared();
+        let mut taken = vec![false; packs.len()];
+        let mut out = Vec::with_capacity(packs.len());
+        for i in midx_packs.iter().flatten().flatten() {
+            if !std::mem::replace(&mut taken[*i], true) {
+                out.push(packs[*i].clone());
+            }
+        }
+        out.extend(
+            packs
+                .iter()
+                .zip(&taken)
+                .filter(|(_, t)| !**t)
+                .map(|(p, _)| p.clone()),
+        );
+        out
+    }
+
     /// The packs, newest first, and [`State::midx_packs`] for them,
     /// without copying either.
     fn packs_shared(&self) -> (Arc<[Arc<Pack>]>, MidxPacks) {

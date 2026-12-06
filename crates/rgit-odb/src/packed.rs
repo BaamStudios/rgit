@@ -108,11 +108,13 @@ impl ObjectStore for PackStore {
         oid: &ObjectId,
         report: &mut dyn FnMut(&Error),
     ) -> Result<Option<ObjectHeader>, Error> {
-        if !self.contains(oid) {
-            return Ok(None);
-        }
+        // A found header needs one index lookup, `contains` first would
+        // be a second.
         if let Some(h) = self.header_once(oid) {
             return Ok(Some(h));
+        }
+        if !self.contains(oid) {
+            return Ok(None);
         }
         // Fall back to reading the object, which reports what is broken.
         Ok(self.read_reporting(oid, report)?.map(|o| o.header()))
@@ -180,6 +182,25 @@ impl ObjectStore for PackStore {
         f: &mut dyn FnMut(ObjectId),
     ) -> Result<(), Error> {
         self.set.for_each_prefix_match(prefix, f);
+        Ok(())
+    }
+
+    /// Pack by pack ([`PackSet::packs_in_read_order`]), each in entry
+    /// order.
+    fn for_each_object_unordered(
+        &self,
+        f: &mut dyn FnMut(ObjectId, Option<ObjectHeader>),
+    ) -> Result<(), Error> {
+        self.set.rescan_if_changed();
+        for pack in self.set.packs_in_read_order() {
+            for (oid, off) in pack.objects_in_pack_order() {
+                let header = pack
+                    .object_info(off)
+                    .ok()
+                    .map(|(kind, size)| ObjectHeader { kind, size });
+                f(oid, header);
+            }
+        }
         Ok(())
     }
 

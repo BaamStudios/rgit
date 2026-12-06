@@ -207,6 +207,14 @@ impl Pack {
         })
     }
 
+    /// The ids of the pack's objects and the offsets of their entries,
+    /// in the order of the entries.
+    pub fn objects_in_pack_order(&self) -> impl Iterator<Item = (ObjectId, u64)> + '_ {
+        self.revindex()
+            .iter()
+            .map(|&(off, pos)| (self.index.id_at(pos), off))
+    }
+
     /// Id of the object whose entry starts at `offset`.
     pub fn id_at_offset(&self, offset: u64) -> Option<ObjectId> {
         let r = self.revindex();

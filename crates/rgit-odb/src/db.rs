@@ -774,6 +774,28 @@ impl ObjectDatabase {
         Ok(all)
     }
 
+    /// Every object id in all stores once, in the order that is cheapest
+    /// to read (`cat-file --batch-all-objects --unordered`, as observed
+    /// from git): loose objects by directory, then each pack in entry
+    /// order, newest pack first; ids found again are left out. With each
+    /// the header, if the store knew it without a lookup.
+    pub fn all_objects_unordered(&self) -> Result<Vec<(ObjectId, Option<ObjectHeader>)>, Error> {
+        self.settle_all();
+        let mut all = Vec::new();
+        let mut sources = 0;
+        for store in &self.stores {
+            let before = all.len();
+            store.for_each_object_unordered(&mut |oid, h| all.push((oid, h)))?;
+            sources += usize::from(all.len() > before);
+        }
+        if sources > 1 {
+            let mut seen =
+                rgit_hash::OidSet::with_capacity_and_hasher(all.len(), Default::default());
+            all.retain(|(oid, _)| seen.insert(*oid));
+        }
+        Ok(all)
+    }
+
     /// Every object id in all stores (sorted, without duplicates).
     pub fn all_objects(&self) -> Result<BTreeSet<ObjectId>, Error> {
         self.settle_all();
