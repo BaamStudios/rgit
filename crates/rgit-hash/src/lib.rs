@@ -25,8 +25,10 @@ mod error;
 mod hasher;
 mod kind;
 mod oid;
+mod oidmap;
 
 pub use error::{CollisionError, Error, messages};
 pub use hasher::{Hasher, hash, hash_object, object_hasher};
 pub use kind::HashKind;
 pub use oid::{ObjectId, Prefix};
+pub use oidmap::{BuildOidHasher, OidHasher, OidMap, OidSet};

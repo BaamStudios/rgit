@@ -58,7 +58,7 @@ mod simplify;
 
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
-use rgit_hash::ObjectId;
+use rgit_hash::{ObjectId, OidMap};
 
 /// What the walk needs to know about a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -329,9 +329,9 @@ pub struct Walk<S: CommitSource> {
     source: S,
     opts: WalkOptions,
     nodes: Vec<Node>,
-    index: HashMap<ObjectId, u32>,
+    index: OidMap<u32>,
     /// Flags given to commits before they were read.
-    pending_flags: HashMap<ObjectId, u32>,
+    pending_flags: OidMap<u32>,
     queue: BinaryHeap<Entry>,
     /// Interesting tips in push order (`--no-walk`).
     tips: Vec<u32>,
@@ -403,8 +403,8 @@ impl<S: CommitSource> Walk<S> {
             source,
             opts,
             nodes: Vec::new(),
-            index: HashMap::new(),
-            pending_flags: HashMap::new(),
+            index: OidMap::default(),
+            pending_flags: OidMap::default(),
             queue: BinaryHeap::new(),
             tips: Vec::new(),
             seq: 0,
