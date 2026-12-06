@@ -47,13 +47,19 @@ fn run_auto_with(ctx: &Context, quiet: bool, refetch: bool) {
     let Ok(Some(repo)) = Repo::open_gently(ctx) else {
         return;
     };
-    if !auto_enabled(&repo.config) {
+    run_auto_configured(ctx, &repo.config, quiet, refetch);
+}
+
+/// [`run_auto_quiet`] (`refetch`: [`run_auto_after_refetch`]) for a
+/// caller that already holds the repository's current configuration.
+pub fn run_auto_configured(ctx: &Context, config: &ConfigSet, quiet: bool, refetch: bool) {
+    if !auto_enabled(config) {
         return;
     }
-    let detach = auto_detach(&repo.config);
+    let detach = auto_detach(config);
     let mut overrides: Vec<(&str, &str)> = Vec::new();
     if refetch {
-        let off = |name: &str| repo.config.int(name).ok().flatten() == Some(0);
+        let off = |name: &str| config.int(name).ok().flatten() == Some(0);
         if !off("gc.autopacklimit") {
             overrides.push(("gc.autoPackLimit", "1"));
         }
@@ -61,7 +67,6 @@ fn run_auto_with(ctx: &Context, quiet: bool, refetch: bool) {
             overrides.push(("maintenance.incremental-repack.auto", "-1"));
         }
     }
-    drop(repo);
     let Ok(exe) = rgit_fs::spawn::self_exe() else {
         return;
     };
