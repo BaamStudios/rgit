@@ -109,6 +109,7 @@ pub mod refs;
 pub mod remote;
 mod repo;
 pub mod revision;
+pub mod rm;
 pub mod sequencer;
 pub mod setup;
 pub mod sparse;

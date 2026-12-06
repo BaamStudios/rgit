@@ -507,6 +507,15 @@ pub fn rm_problem(kind: RmProblem, paths: &[String], cached: bool, hints: bool) 
     s
 }
 
+/// The texts of `git rm`.
+pub mod rm {
+    /// A pathspec names a directory and `-r` is missing.
+    #[must_use]
+    pub fn not_recursive(path: &str) -> String {
+        format!("not removing '{path}' recursively without -r")
+    }
+}
+
 /// The words of merge messages (`merge`, `fmt-merge-msg`, the conflict
 /// list of `MERGE_MSG`).
 pub mod merge {

@@ -20,7 +20,7 @@ use rgit_fs::{LockFile, LockOptions};
 use rgit_hash::ObjectId;
 use rgit_index::{Entry, Mode, Stage};
 use rgit_object::ObjectKind;
-use rgit_pathspec::{Magic, MatchKind, ParseOptions, Pathspec};
+use rgit_pathspec::{Magic, ParseOptions, Pathspec};
 use rgit_worktree::ignore::{Excludes, default_excludes_file};
 use rgit_worktree::stat::{
     Checker, Status as Checked, index_mtime, mode_from_metadata, smudge_racy_entries, stat_at,
@@ -31,7 +31,7 @@ pub use reset::{ResetMode, RestoreOptions};
 
 use crate::convert::Filter;
 use crate::error::{Diagnostic, Level};
-use crate::{EntryMode, Error, Repository, Result, messages};
+use crate::{EntryMode, Error, Repository, Result};
 
 #[cfg(unix)]
 fn os_path(top: &Path, rel: &[u8]) -> PathBuf {
@@ -998,185 +998,120 @@ impl Repository {
             None => return Err(Error::BareRepository),
         };
         let pathspec = self.pathspec(&top, pathspecs)?;
-        let (index, lock, mtime) = self.read_index_locked()?;
-        let mut seen = vec![false; pathspec.items().len()];
-        let mut chosen: Vec<&Entry> = Vec::new();
-        for e in index.entries() {
-            if chosen.last().is_some_and(|c| c.path() == e.path()) {
-                continue;
-            }
-            match pathspec.match_path_seen(e.path(), &mut seen) {
-                None => {}
-                Some(MatchKind::Recursive) if !options.recursive => {
-                    // Matched through a leading directory.
-                    let dir = pathspec
-                        .items()
-                        .iter()
-                        .map(|it| it.original())
-                        .find(|o| {
-                            let o = o.strip_suffix(b"/").unwrap_or(o);
-                            e.path().starts_with(o) && e.path().get(o.len()) == Some(&b'/')
-                        })
-                        .unwrap_or(e.path());
-                    let dir = dir.strip_suffix(b"/").unwrap_or(dir);
-                    return Err(Error::Refused {
-                        message: messages::not_removing_recursively(dir),
-                        diagnostics: Vec::new(),
-                    });
-                }
-                Some(_) => chosen.push(e),
-            }
-        }
-        if !options.ignore_unmatch {
-            if let Some(item) = pathspec.unmatched(&seen).next() {
-                return Err(Error::InvalidArgument {
-                    argument: String::from_utf8_lossy(item.original()).into_owned(),
-                    message: rgit_pathspec::messages::did_not_match_any_files(item.original()),
-                });
-            }
-        }
-
+        let (mut index, lock, mtime) = self.read_index_locked()?;
+        let outside = rgit_porcelain::sparse::Outside::new(self.sparse_patterns(), false);
+        let selection = rgit_porcelain::rm::select(
+            &index,
+            &pathspec,
+            &outside,
+            options.recursive,
+            options.ignore_unmatch,
+        )
+        .map_err(|e| match e {
+            rgit_porcelain::rm::SelectError::NotRecursive(_) => Error::Refused {
+                message: e.message(),
+                diagnostics: Vec::new(),
+            },
+            rgit_porcelain::rm::SelectError::Unmatched(ref item) => Error::InvalidArgument {
+                argument: String::from_utf8_lossy(item).into_owned(),
+                message: e.message(),
+            },
+        })?;
+        let chosen = selection.chosen;
         if !options.force {
-            self.check_removable(&index, &chosen, mtime, options.cached)?;
+            self.check_removable(&index, &chosen, &top, mtime, options.cached)?;
         }
-        let removed: Vec<BString> = chosen.iter().map(|e| BString::from(e.path())).collect();
-        let gitlinks: Vec<bool> = chosen.iter().map(|e| e.mode.is_gitlink()).collect();
+        let removed: Vec<BString> = chosen.iter().map(|p| BString::from(p.as_slice())).collect();
         if options.dry_run {
             return Ok(removed);
         }
-        let mut index = index;
-        for path in &removed {
-            index.remove_path(path);
-        }
+        let gitlinks: Vec<Vec<u8>> = chosen
+            .iter()
+            .filter(|p| {
+                index
+                    .entries_for_path(p)
+                    .iter()
+                    .any(|e| e.mode.is_gitlink())
+            })
+            .cloned()
+            .collect();
+        rgit_porcelain::rm::remove_from_index(&mut index, &chosen);
         self.write_locked_index(&mut index, mtime, lock)?;
         if !options.cached {
-            let sink = self.credential_sink();
-            for (path, gitlink) in removed.iter().zip(gitlinks) {
-                match rgit_unpack::remove_entry(&top, path, gitlink, &sink) {
-                    Ok(()) => rgit_unpack::remove_empty_parents(&top, path),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => self.push_diagnostics([Diagnostic::warning(
-                        Error::io(os_path(&top, path), e).to_string(),
-                    )]),
+            for p in &gitlinks {
+                // A submodule with its git directory inside stays (moving
+                // it to `.git/modules` needs the submodule configuration).
+                let dir = os_path(&top, p);
+                if dir.join(".git").is_dir() {
+                    self.push_diagnostics([Diagnostic::warning(format!(
+                        "submodule '{}' keeps its directory: it holds its git directory",
+                        BStr::new(p)
+                    ))]);
+                } else if dir.join(".git").exists() {
+                    let _ = std::fs::remove_dir_all(&dir);
+                } else {
+                    let _ = std::fs::remove_dir(&dir);
                 }
+            }
+            if let Err((p, e)) = rgit_porcelain::rm::remove_files(&top, &chosen, None) {
+                return Err(Error::io(os_path(&top, &p), e));
             }
         }
         Ok(removed)
     }
 
-    /// The up-to-date check of `git rm` for `chosen`.
+    /// The up-to-date check of `git rm` for `chosen`
+    /// ([`rgit_porcelain::rm::check`]).
     fn check_removable(
         &self,
         index: &rgit_index::Index,
-        chosen: &[&Entry],
+        chosen: &[Vec<u8>],
+        top: &Path,
         mtime: Option<rgit_index::Time>,
         cached: bool,
     ) -> Result<()> {
-        use rgit_porcelain::messages::{RmProblem, rm_problem};
-        let head_tree = match self.head()?.id() {
-            Some(id) => Some(self.parse_commit(&id)?.tree),
-            None => None,
-        };
-        let top = self.work_dir();
-        let checker = top.map(|top| {
-            Checker::new(
-                top,
-                self.object_format(),
-                crate::status::stat_options(self),
-                mtime,
-            )
-        });
-        let filter;
-        let checker = match checker {
-            Some(c) => {
-                filter = Rc::new(Filter::new(self, Rc::new(index.clone()))?);
-                Some(c.with_filter(filter as Rc<dyn rgit_worktree::stat::ContentFilter>))
+        use rgit_porcelain::messages::rm_problem;
+        let hash = self.object_format();
+        let head = match self.head()?.id() {
+            Some(id) => {
+                let tree = self.parse_commit(&id)?.tree;
+                let mut read = |id: &ObjectId| {
+                    let data = self.read_kind(id, ObjectKind::Tree).ok()?;
+                    rgit_object::Tree::parse(hash, &data).ok()
+                };
+                Some(rgit_porcelain::rm::tree_files(&mut read, &tree))
             }
             None => None,
         };
-        let mut problems: [Vec<BString>; 3] = Default::default();
-        for e in chosen {
-            if e.stage() != Stage::MERGED {
-                continue;
-            }
-            let in_head = match &head_tree {
-                Some(tree) => self.tree_entry(tree, e.path())?,
-                None => None,
-            };
-            let staged = in_head != Some((e.mode.0, e.id)) && !e.flags.intent_to_add;
-            let local = match &checker {
-                Some(c) if !e.mode.is_gitlink() => !matches!(
-                    c.check(e),
-                    Ok(Checked::Unchanged | Checked::StatOnly | Checked::Deleted)
-                ),
-                _ => false,
-            };
-            let kind = match (staged, local) {
-                (true, true) => Some(0),
-                (true, false) if !cached => Some(1),
-                (false, true) if !cached => Some(2),
-                _ => None,
-            };
-            if let Some(k) = kind {
-                problems[k].push(e.path().into());
-            }
-        }
-        for (k, kind) in [RmProblem::Both, RmProblem::Staged, RmProblem::Local]
-            .into_iter()
-            .enumerate()
-        {
-            if problems[k].is_empty() {
-                continue;
-            }
-            let shown: Vec<String> = problems[k].iter().map(ToString::to_string).collect();
+        let filter = Rc::new(Filter::new(self, Rc::new(index.clone()))?);
+        let checker = Checker::new(top, hash, crate::status::stat_options(self), mtime)
+            .with_filter(filter as Rc<dyn rgit_worktree::stat::ContentFilter>);
+        let mut submodule_changed = |path: &[u8], id: &ObjectId| {
+            rgit_porcelain::submodule::submodule_head(&os_path(top, path), hash)
+                .is_some_and(|h| h != *id)
+        };
+        let problems = rgit_porcelain::rm::check(
+            &mut rgit_porcelain::rm::CheckContext {
+                root: top,
+                head: head.as_ref(),
+                checker: &checker,
+                cached,
+                submodule_changed: &mut submodule_changed,
+            },
+            index,
+            chosen,
+        )
+        .map_err(|e| Error::Refused {
+            message: e.to_string(),
+            diagnostics: Vec::new(),
+        })?;
+        if let Some((kind, paths)) = problems.into_iter().next() {
             return Err(Error::Conflict {
-                message: rm_problem(kind, &shown, cached, true),
-                paths: std::mem::take(&mut problems[k]),
+                message: rm_problem(kind, &paths, cached, true),
+                paths: paths.into_iter().map(BString::from).collect(),
                 diagnostics: Vec::new(),
             });
         }
         Ok(())
-    }
-
-    /// The mode and object of `path` in tree `tree`, if it is there.
-    pub(crate) fn tree_entry(
-        &self,
-        tree: &ObjectId,
-        path: &[u8],
-    ) -> Result<Option<(u32, ObjectId)>> {
-        let mut id = *tree;
-        let mut rest = path;
-        loop {
-            let (name, tail) = match rest.iter().position(|&b| b == b'/') {
-                Some(i) => (&rest[..i], Some(&rest[i + 1..])),
-                None => (rest, None),
-            };
-            let data = match self.read_kind(&id, ObjectKind::Tree) {
-                Ok(data) => data,
-                Err(Error::ObjectNotFound { .. }) if id == self.object_format().empty_tree() => {
-                    return Ok(None);
-                }
-                Err(e) => return Err(e),
-            };
-            let mut found = None;
-            for entry in rgit_object::TreeIter::new(self.object_format(), &data) {
-                let entry = entry.map_err(|_| Error::corrupt_message(messages::bad_tree(&id)))?;
-                if entry.name == name {
-                    found = Some((entry.mode_bits, entry.oid, entry.is_tree()));
-                    break;
-                }
-            }
-            match (found, tail) {
-                (Some((mode, oid, _)), None) => {
-                    let mode = rgit_object::EntryMode::from_bits(mode).canonical().bits();
-                    return Ok(Some((mode, oid)));
-                }
-                (Some((_, oid, true)), Some(tail)) => {
-                    id = oid;
-                    rest = tail;
-                }
-                _ => return Ok(None),
-            }
-        }
     }
 }

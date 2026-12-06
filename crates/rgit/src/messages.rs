@@ -111,11 +111,6 @@ pub fn path_unmerged(path: &[u8]) -> String {
     format!("path '{}' is unmerged", BStr::new(path))
 }
 
-/// `git rm` of a directory without `-r`.
-pub fn not_removing_recursively(path: &[u8]) -> String {
-    format!("not removing '{}' recursively without -r", BStr::new(path))
-}
-
 /// `git restore` without `--worktree` and `--staged`... (both off).
 pub const RESTORE_NOTHING: &str = "you must specify path(s) to restore";
 

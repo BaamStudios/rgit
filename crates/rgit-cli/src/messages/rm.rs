@@ -15,11 +15,6 @@ pub const HELP_IGNORE_UNMATCH: &str = "exit with a zero status even if nothing m
 
 pub const NO_PATHSPEC: &str = "No pathspec was given. Which files should I remove?";
 
-#[must_use]
-pub fn not_recursive(path: &str) -> String {
-    format!("not removing '{path}' recursively without -r")
-}
-
 pub const GITMODULES_UNSTAGED: &str =
     "please stage your changes to .gitmodules or stash them to proceed";
 
@@ -41,7 +36,7 @@ pub fn rm(path: &str) -> String {
 }
 
 // The up-to-date check of `rm` (also done by the library).
-pub use rgit_porcelain::messages::{RmProblem as Problem, rm_problem as problem};
+pub use rgit_porcelain::messages::rm_problem as problem;
 
 pub const HELP_SPARSE: &str = "allow updating entries outside of the sparse-checkout cone";
 
