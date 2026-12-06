@@ -306,6 +306,9 @@ impl CommitSource for Commits<'_, '_> {
                 });
             }
         }
+        if let Some((parents, time)) = self.line_log.as_ref().and_then(|l| l.walked(id)) {
+            return Ok(CommitInfo { parents, time });
+        }
         match self.repo.objects.graph_commit(id) {
             Ok(Some(c)) => {
                 return Ok(CommitInfo {
