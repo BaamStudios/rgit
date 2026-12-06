@@ -1,0 +1,101 @@
+# Sparse checkout and the sparse index
+
+A sparse checkout keeps only part of the tracked files in the work tree
+(git-sparse-checkout(1)): `core.sparseCheckout` is on and
+`$GIT_DIR/info/sparse-checkout` holds the patterns, in cone mode
+(`core.sparseCheckoutCone`, whole directories) or as gitignore-style
+patterns. Index entries outside the patterns carry the skip-worktree bit.
+With `index.sparse` and cone mode, the index file stores a directory
+outside the cone as one *sparse directory entry* (the tree id) instead of
+its files: the sparse index.
+
+The library honours both; nothing has to be switched on.
+
+## What the facade does
+
+| Operation | In a sparse checkout |
+| --- | --- |
+| `Repository::status`, `Repository::diff`, `Repository::index` | read the index with sparse directories expanded; skip-worktree files are not reported as deleted; a skip-worktree file present in the work tree loses the bit (unless `sparse.expectFilesOutsideOfPatterns`) |
+| `Repository::add` | leaves files outside the patterns and skip-worktree entries alone and lists them in `AddOutcome::outside_sparse` (git exits with 1); `AddOptions::sparse(true)` is `git add --sparse` |
+| `Repository::reset`, `Repository::restore` | new entries outside the patterns get the skip-worktree bit; `--hard` and `restore --worktree` write no file outside the patterns |
+| `Repository::switch`, `Repository::merge` (and cherry-pick, revert, rebase) | update only the files inside the patterns; files the update could not bring in line are warnings in the diagnostics |
+| every index write | a sparse index is written sparse again, as git would (new directories outside the cone collapsed, directories listed file by file kept so) |
+
+```rust,no_run
+use rgit::{AddOptions, OpenOptions, SwitchOptions};
+
+fn main() -> rgit::Result<()> {
+    let repo = OpenOptions::new().discover(".")?;
+    let done = repo.add(["."], AddOptions::new())?;
+    for path in &done.outside_sparse {
+        eprintln!("outside of the sparse checkout, not added: {path}");
+    }
+    repo.switch(SwitchOptions::branch("topic"))?;
+    for d in repo.take_diagnostics() {
+        eprintln!("{d}");
+    }
+    Ok(())
+}
+```
+
+## The building blocks (`rgit_porcelain::sparse`)
+
+The command line and the facade share the code in
+`rgit_porcelain::sparse`. Everything is a value of one operation; nothing
+is kept per process:
+
+- `load`, `clear_present`, `Outside`: the patterns, the skip-worktree
+  bits of files that are present after all, and what `add`/`rm`/`mv`
+  leave alone.
+- `SparseIndex` (from `SparseSettings::of`): git's notion of a "sparse"
+  or "expanded" in-memory index and the layout read. It is told what
+  happens to the index (`after_read`, `ensure_full`, `expand_for_path`,
+  `expand_for_pathspec`, `unpacked`) and collapses it when written
+  (`transform`). What git traces or advises on the way arrives as
+  `SparseEvent`s at the callback given to `set_events` (the command line
+  turns them into trace2 regions and `advice.sparseIndexExpanded`).
+- `IndexIo`: the hooks of one index read or write: the tree reader that
+  expands sparse directory entries, the `SparseIndex` and an observer
+  told the path of every index file written.
+- `IndexWatch`: the bookkeeping of the `post-index-change` hook (which
+  index file, what changed besides the entries).
+
+```rust,no_run
+use rgit_porcelain::sparse::{IndexIo, SparseIndex, SparseSettings, tree_reader};
+
+fn stage(repo: &rgit_porcelain::Repo) -> Result<(), Box<dyn std::error::Error>> {
+    let env = rgit_config::SystemEnv::default();
+    let mut sparse = SparseIndex::new(SparseSettings::of(repo, &env), repo.odb.clone());
+    let path = repo.setup.cwd.join(repo.index_path());
+    let reader = tree_reader(&repo.odb);
+    let mut index = IndexIo::new()
+        .tree_reader(&reader)
+        .read(&path, repo.hash, &rgit_index::ReadOptions::default(), None)?;
+    sparse.after_read(&mut index);
+    // ... change `index` ...
+    IndexIo::new().sparse(&sparse).write(
+        &index,
+        &path,
+        &rgit_fs::LockOptions::default(),
+        &rgit_index::WriteOptions::default(),
+    )?;
+    Ok(())
+}
+```
+
+## Performance
+
+Reading expands the sparse directory entries once per operation; the
+per-path work (pattern checks in `add`, the reset and unpack callbacks)
+borrows the patterns and allocates nothing per path. The command line
+additionally keeps sparse directory entries in memory on its hot paths
+(`read_index_sparse`); the facade does not do that yet, so its work is
+O(files in HEAD) rather than O(files checked out).
+
+## Not yet
+
+- `Repository::add_worktree` still refuses a repository with
+  `core.sparseCheckout` (the new worktree would need its own patterns).
+- `Repository::remove` does not refuse paths outside the patterns yet.
+- Changing the patterns (`git sparse-checkout set/add/reapply`) is not
+  part of the facade.

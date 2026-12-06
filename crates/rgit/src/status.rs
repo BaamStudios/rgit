@@ -673,12 +673,7 @@ impl Repository {
         let cancel = options.cancel.as_ref();
         let hash = self.object_format();
         let head = self.head()?;
-        let mut index = self.read_index()?;
-        if index.is_sparse_index() {
-            let mut read = |id: &ObjectId| self.read_kind(id, ObjectKind::Tree).ok();
-            index.expand_sparse(&mut read).map_err(Error::corrupt)?;
-        }
-        let index = Rc::new(index);
+        let index = Rc::new(self.read_index()?);
 
         // HEAD against the index: only the paths that differ.
         let heads = match head.id() {

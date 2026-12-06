@@ -198,11 +198,15 @@ impl Repository {
             let data = self.read_kind(id, ObjectKind::Tree).ok()?;
             Tree::parse(hash, &data).ok()
         };
+        let patterns = self.sparse_patterns();
+        let outside = |p: &[u8]| patterns.as_ref().is_some_and(|s| !s.includes(p));
         let mut cx = rgit_porcelain::index::ResetContext {
             hash,
             odb: &self.odb,
             read_tree: &mut read_tree,
-            outside_sparse: None,
+            outside_sparse: patterns
+                .as_ref()
+                .map(|_| &outside as rgit_porcelain::index::PathTest<'_>),
             paths: rgit_index::PathOptions::default(),
         };
         rgit_porcelain::index::reset_entries(&mut cx, index, tree, wanted, false).map_err(|e| {
@@ -363,11 +367,13 @@ impl Repository {
     fn reset_hard(&self, tree: Option<ObjectId>) -> Result<()> {
         let top = self.require_work_dir()?.to_path_buf();
         let tree = tree.unwrap_or_else(|| self.object_format().empty_tree());
-        let (index, lock, mtime) = self.read_index_locked()?;
+        let (index, mut lock, mtime) = self.read_index_locked()?;
         let index = Rc::new(index);
         let work = self.work(Rc::clone(&index), mtime)?;
         let mut excludes = self.index_excludes(&top);
+        let patterns = self.sparse_patterns();
         let mut opts = rgit_unpack::Options {
+            sparse: patterns.as_ref(),
             reset: true,
             update: true,
             excludes: Some(&mut excludes),
@@ -395,7 +401,9 @@ impl Repository {
             notes: RefCell::new(Vec::new()),
             failed: RefCell::new(None),
         };
+        lock.sparse.unpacked();
         let applied = plan.apply(&*self.odb, &wt, &smudge);
+        self.push_sparse_warnings(&applied.sparse_warnings);
         self.push_diagnostics(smudge.notes.into_inner());
         if let Some(e) = smudge.failed.into_inner() {
             return Err(e);
@@ -624,6 +632,14 @@ impl Repository {
                 }
             }
             for (path, mode, id) in from_tree {
+                // Outside the sparse checkout the file stays absent.
+                if index
+                    .entries_for_path(path)
+                    .first()
+                    .is_some_and(|e| e.flags.skip_worktree)
+                {
+                    continue;
+                }
                 let mut entry = Entry::new(path.clone(), Stage::MERGED, Mode(*mode), *id);
                 self.checkout_file(work, &mut entry, symlinks, notes)?;
                 if staged {

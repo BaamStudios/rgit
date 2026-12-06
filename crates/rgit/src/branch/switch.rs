@@ -172,7 +172,9 @@ impl Repository {
         let index_path = self.git_dir().join("index");
         let mut lock =
             LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_error)?;
-        let mut index = self.read_index()?;
+        let mut sparse = self.sparse_index();
+        let mut index = self.read_index_with(&mut sparse)?;
+        let patterns = self.sparse_patterns();
         let mtime = index_mtime(&index_path).map_err(|e| Error::io(&index_path, e))?;
         // The index as it was gives the attributes for comparing files.
         let compare = Rc::new(Filter::new(self, Rc::new(index.clone()))?);
@@ -193,6 +195,7 @@ impl Repository {
         };
         let defaults = PathOptions::default();
         let mut opts = Options {
+            sparse: patterns.as_ref(),
             reset: force,
             update: true,
             show_all_errors: true,
@@ -242,8 +245,10 @@ impl Repository {
             }
             Err(e) => return Err(Error::corrupt(e)),
         };
+        sparse.unpacked();
         let smudge = Filter::checkout(self, plan.index(), refname, Some(&commit))?;
         let applied = plan.apply(&*self.odb, &wt, &smudge);
+        self.push_sparse_warnings(&applied.sparse_warnings);
         let mut index = applied.index;
         if let Some(reference) = mtime {
             let _ = smudge_racy_entries(&mut index, reference, &checker);
@@ -254,8 +259,9 @@ impl Repository {
             skip_hash,
             ..rgit_index::WriteOptions::default()
         };
-        index
-            .write_locked(&mut lock, &write)
+        rgit_porcelain::sparse::IndexIo::new()
+            .sparse(&sparse)
+            .write_locked(&index, &mut lock, &write)
             .and_then(|()| lock.commit())
             .map_err(|e| Error::io(&index_path, e))?;
         compare.finish(self)?;
@@ -309,17 +315,12 @@ impl Repository {
     /// an operation is in progress, the new branch exists or the branch
     /// is checked out elsewhere; [`Error::Locked`] when `index.lock` or a
     /// reference lock is held; [`Error::Conversion`] when a `required`
-    /// filter driver failed on a file it wrote; [`Error::Unsupported`]
-    /// when the repository uses a sparse checkout.
+    /// filter driver failed on a file it wrote. In a sparse checkout
+    /// only the files inside the patterns are written; files the update
+    /// could not bring in line with them are warnings in the diagnostics.
     pub fn switch(&self, options: SwitchOptions) -> Result<SwitchOutcome> {
         use rgit_porcelain::messages::{branch as bmsg, worktree as wmsg};
         let top = self.require_work_dir()?.to_path_buf();
-        if config_flag(self, "core.sparsecheckout") == Some(true) {
-            return Err(Error::Unsupported {
-                feature: "sparse checkout",
-                detail: "core.sparseCheckout".to_owned(),
-            });
-        }
         let store = self.ref_store()?;
         if let Some(warning) =
             rgit_porcelain::switch::check_in_progress(self.git_dir(), &store).map_err(conflict)?

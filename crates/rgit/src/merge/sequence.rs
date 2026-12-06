@@ -312,7 +312,7 @@ impl Repository {
     /// operation in progress, unmerged paths, local changes, a merge
     /// commit without [`PickOptions::mainline`]), [`Error::ObjectNotFound`]
     /// for a commit that is not there, [`Error::Unsupported`] for an
-    /// unknown strategy option or a sparse checkout, [`Error::Conversion`]
+    /// unknown strategy option, [`Error::Conversion`]
     /// when a `required` filter driver fails.
     pub fn cherry_pick(
         &self,
@@ -621,8 +621,8 @@ impl Repository {
     /// [`Error::RevisionNotFound`] / [`Error::Revision`] for an upstream
     /// that names no commit, [`Error::Conflict`] when the rebase cannot
     /// start (another operation in progress, an unborn branch, uncommitted
-    /// changes), [`Error::Unsupported`] for an unknown strategy option or a
-    /// sparse checkout, [`Error::Conversion`] when a `required` filter
+    /// changes), [`Error::Unsupported`] for an unknown strategy option,
+    /// [`Error::Conversion`] when a `required` filter
     /// driver fails.
     pub fn rebase(&self, options: &RebaseOptions) -> Result<RebaseOutcome> {
         self.require_work_dir()?;

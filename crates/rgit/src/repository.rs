@@ -498,16 +498,66 @@ impl Repository {
     }
 
     /// The index as it is on disk now (an empty index if there is no
-    /// file).
+    /// file), with the directories of a sparse index expanded and, in a
+    /// sparse checkout, the skip-worktree bit of files present in the
+    /// work tree cleared (as git reads it).
     pub(crate) fn read_index(&self) -> Result<Index> {
+        self.read_index_with(&mut rgit_porcelain::sparse::SparseIndex::default())
+    }
+
+    /// The sparse-index state of an operation that writes the index
+    /// ([`rgit_porcelain::sparse::SparseIndex`]).
+    pub(crate) fn sparse_index(&self) -> rgit_porcelain::sparse::SparseIndex {
+        let settings = rgit_porcelain::sparse::SparseSettings::of(&self.repo, &*self.env);
+        rgit_porcelain::sparse::SparseIndex::new(settings, Arc::clone(&self.odb))
+    }
+
+    /// The sparse checkout patterns (`core.sparseCheckout` and
+    /// `$GIT_DIR/info/sparse-checkout`, cone or not); their warnings go to
+    /// the diagnostics.
+    pub(crate) fn sparse_patterns(&self) -> Option<rgit_worktree::sparse::Sparse> {
+        let mut warnings = Vec::new();
+        let patterns = rgit_porcelain::sparse::load(
+            &self.config,
+            &self.setup.git_dir,
+            self.work_dir().is_some(),
+            &mut |w| warnings.push(Diagnostic::warning(w)),
+        );
+        self.push_diagnostics(warnings);
+        patterns
+    }
+
+    /// The paths an update of the work tree left despite the sparse
+    /// patterns, as warnings in the diagnostics.
+    pub(crate) fn push_sparse_warnings(&self, w: &rgit_unpack::SparseWarnings) {
+        if !w.is_empty() {
+            self.push_diagnostics(w.plumbing_messages().into_iter().map(Diagnostic::warning));
+        }
+    }
+
+    /// [`Repository::read_index`], telling `sparse` about the index read.
+    pub(crate) fn read_index_with(
+        &self,
+        sparse: &mut rgit_porcelain::sparse::SparseIndex,
+    ) -> Result<Index> {
         let path = self.setup.git_dir.join("index");
-        Index::read_file_in(
-            &path,
-            self.object_format(),
-            &ReadOptions::default(),
-            Some(&self.setup.git_dir),
-        )
-        .map_err(Error::corrupt)
+        let reader = rgit_porcelain::sparse::tree_reader(&self.odb);
+        let mut index = rgit_porcelain::sparse::IndexIo::new()
+            .tree_reader(&reader)
+            .read(
+                &path,
+                self.object_format(),
+                &ReadOptions::default(),
+                Some(&self.setup.git_dir),
+            )
+            .map_err(Error::corrupt)?;
+        sparse.after_read(&mut index);
+        if let Some(top) = self.work_dir() {
+            if index.entries().iter().any(|e| e.flags.skip_worktree) {
+                rgit_porcelain::sparse::clear_present(&self.config, top, &mut index);
+            }
+        }
+        Ok(index)
     }
 
     /// The content of object `id`, which must be of type `kind`.

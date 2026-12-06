@@ -203,7 +203,7 @@ impl ExactSizeIterator for IndexEntries<'_> {}
 pub struct IndexEditor<'r> {
     repo: &'r Repository,
     index: rgit_index::Index,
-    lock: LockFile,
+    lock: IndexLock,
     mtime: Option<rgit_index::Time>,
     work: Option<Work>,
 }
@@ -211,7 +211,7 @@ pub struct IndexEditor<'r> {
 impl std::fmt::Debug for IndexEditor<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IndexEditor")
-            .field("lock", &self.lock.target())
+            .field("lock", &self.lock.file.target())
             .field("entries", &self.index.len())
             .finish_non_exhaustive()
     }
@@ -340,6 +340,7 @@ pub struct AddOptions {
     force: bool,
     intent_to_add: bool,
     dry_run: bool,
+    sparse: bool,
 }
 
 impl AddOptions {
@@ -379,6 +380,16 @@ impl AddOptions {
         self.dry_run = yes;
         self
     }
+
+    /// Touch paths outside the sparse checkout too (`git add --sparse`).
+    /// Without it, files outside the patterns of `core.sparseCheckout`
+    /// and skip-worktree entries are left alone; pathspecs that match
+    /// only such paths are listed in [`AddOutcome::outside_sparse`].
+    #[must_use]
+    pub fn sparse(mut self, yes: bool) -> AddOptions {
+        self.sparse = yes;
+        self
+    }
 }
 
 /// What [`Repository::add`] did.
@@ -395,6 +406,13 @@ pub struct AddOutcome {
     /// "The following paths are ignored by one of your .gitignore files"
     /// and exits with 1); [`AddOptions::force`] adds them.
     pub ignored: Vec<BString>,
+    /// New files outside the sparse checkout, and pathspecs (as given)
+    /// that matched only tracked paths outside it, which were left alone
+    /// (git lists them under "The
+    /// following paths and/or pathspecs matched paths that exist outside
+    /// of your sparse-checkout definition" and exits with 1);
+    /// [`AddOptions::sparse`] adds them.
+    pub outside_sparse: Vec<BString>,
 }
 
 /// The options of [`Repository::remove`].
@@ -456,6 +474,13 @@ impl RemoveOptions {
     }
 }
 
+/// `index.lock` held by a writer, with the sparse-index state of the
+/// index it read ([`Repository::read_index_locked`]).
+pub(crate) struct IndexLock {
+    pub(crate) file: LockFile,
+    pub(crate) sparse: rgit_porcelain::sparse::SparseIndex,
+}
+
 impl Repository {
     /// The index file of the repository.
     pub(crate) fn index_file(&self) -> PathBuf {
@@ -477,21 +502,18 @@ impl Repository {
     }
 
     /// Lock the index and read it: the start of every writer. A sparse
-    /// index (`index.sparse`) is refused.
+    /// index is read expanded; the returned lock remembers its layout so
+    /// that [`Repository::write_locked_index`] writes it sparse again
+    /// (`index.sparse`, see [`rgit_porcelain::sparse`]).
     pub(crate) fn read_index_locked(
         &self,
-    ) -> Result<(rgit_index::Index, LockFile, Option<rgit_index::Time>)> {
-        let lock = self.lock_index()?;
+    ) -> Result<(rgit_index::Index, IndexLock, Option<rgit_index::Time>)> {
+        let file = self.lock_index()?;
         let path = self.index_file();
         let mtime = index_mtime(&path).map_err(|e| Error::io(&path, e))?;
-        let index = self.read_index()?;
-        if index.is_sparse_index() {
-            return Err(Error::Unsupported {
-                feature: "writing a sparse index",
-                detail: path.display().to_string(),
-            });
-        }
-        Ok((index, lock, mtime))
+        let mut sparse = self.sparse_index();
+        let index = self.read_index_with(&mut sparse)?;
+        Ok((index, IndexLock { file, sparse }, mtime))
     }
 
     /// Write `index` through the held `lock` (with racy entries smudged,
@@ -500,7 +522,7 @@ impl Repository {
         &self,
         index: &mut rgit_index::Index,
         mtime: Option<rgit_index::Time>,
-        mut lock: LockFile,
+        lock: IndexLock,
     ) -> Result<()> {
         if let (Some(reference), Some(top)) = (mtime, self.work_dir()) {
             let checker = Checker::new(
@@ -519,10 +541,12 @@ impl Repository {
             text: w.text,
         }));
         let opts = opts.map_err(Error::config)?;
-        let path = lock.target().to_path_buf();
-        index
-            .write_locked(&mut lock, &opts)
-            .and_then(|()| lock.commit())
+        let IndexLock { mut file, sparse } = lock;
+        let path = file.target().to_path_buf();
+        rgit_porcelain::sparse::IndexIo::new()
+            .sparse(&sparse)
+            .write_locked(index, &mut file, &opts)
+            .and_then(|()| file.commit())
             .map_err(|e| Error::io(path, e))
     }
 
@@ -670,8 +694,7 @@ impl Repository {
     ///
     /// # Errors
     /// [`Error::Locked`] when another writer holds `index.lock`;
-    /// [`Error::Corrupt`] for an index that cannot be read;
-    /// [`Error::Unsupported`] for a sparse index (`index.sparse`).
+    /// [`Error::Corrupt`] for an index that cannot be read.
     pub fn index_editor(&self) -> Result<IndexEditor<'_>> {
         let (index, lock, mtime) = self.read_index_locked()?;
         Ok(IndexEditor {
@@ -727,11 +750,29 @@ impl Repository {
         let mut removals: Vec<Vec<u8>> = Vec::new();
         let mut notes = Vec::new();
         let empty_blob = self.object_format().empty_blob();
+        // Paths outside the sparse checkout are left alone; pathspecs that
+        // only match such paths are reported.
+        let outside = rgit_porcelain::sparse::Outside::new(
+            if options.sparse {
+                None
+            } else {
+                self.sparse_patterns()
+            },
+            options.sparse,
+        );
+        let mut sparse_seen = vec![false; seen.len()];
+        let mut outside_paths: Vec<BString> = Vec::new();
 
         // Tracked paths, in index order.
         let entries = index.entries();
         for (pos, e) in entries.iter().enumerate() {
             let path = e.path();
+            if outside.entry(e) {
+                if !pathspec.is_empty() {
+                    let _ = pathspec.match_path_seen(path, &mut sparse_seen);
+                }
+                continue;
+            }
             if !pathspec.is_empty() && pathspec.match_path_seen(path, &mut seen).is_none() {
                 continue;
             }
@@ -848,8 +889,17 @@ impl Repository {
                     .map(Diagnostic::warning),
             );
             seen = walk.seen;
+            let mut found = walk.found;
+            // New files outside the sparse patterns are not added either;
+            // git names each of them.
+            if found.iter().any(|(p, _)| outside.path(p)) {
+                let (left, kept): (Vec<_>, Vec<_>) =
+                    found.into_iter().partition(|(p, _)| outside.path(p));
+                found = kept;
+                outside_paths = left.into_iter().map(|(p, _)| BString::from(p)).collect();
+            }
             out.ignored = walk.ignored.into_iter().map(BString::from).collect();
-            for (path, _repository) in walk.found {
+            for (path, _repository) in found {
                 let entry = if options.intent_to_add {
                     let Some(meta) = work
                         .checker
@@ -881,6 +931,21 @@ impl Repository {
         self.push_diagnostics(notes);
         work.filter.finish(self)?;
 
+        out.outside_sparse = pathspec
+            .items()
+            .iter()
+            .zip(seen.iter().zip(&sparse_seen))
+            .filter(|(_, (dense, sparse))| **sparse && !**dense)
+            .map(|(item, _)| BString::from(item.original()))
+            .collect();
+        for p in outside_paths {
+            if !out.outside_sparse.contains(&p) {
+                out.outside_sparse.push(p);
+            }
+        }
+        for (s, sparse) in seen.iter_mut().zip(&sparse_seen) {
+            *s |= *sparse;
+        }
         // A pathspec that matches nothing is an error unless it names an
         // existing (ignored) path.
         for item in pathspec.unmatched(&seen) {

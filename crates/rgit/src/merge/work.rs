@@ -10,7 +10,7 @@ use bstr::BString;
 use rgit_attr::Order;
 use rgit_fs::{LockFile, LockOptions};
 use rgit_hash::ObjectId;
-use rgit_index::{Index, ReadOptions, Stage, WriteOptions};
+use rgit_index::{Index, Stage, WriteOptions};
 use rgit_merge::{MergeResult, ObjectCommits};
 use rgit_object::{ObjectKind, Signature};
 use rgit_refs::reflog::{Committer, FilesReflog, ReflogWriter};
@@ -246,14 +246,7 @@ impl Repository {
 
     /// The index file as it is now.
     pub(super) fn index_now(&self) -> Result<Index> {
-        let path = self.git_dir().join("index");
-        Index::read_file_in(
-            &path,
-            self.object_format(),
-            &ReadOptions::default(),
-            Some(self.git_dir()),
-        )
-        .map_err(Error::corrupt)
+        self.read_index()
     }
 
     /// Refuses an index with unmerged paths.
@@ -325,23 +318,13 @@ impl Repository {
         how: Move,
     ) -> Result<()> {
         let top = self.require_work_dir()?.to_path_buf();
-        if self
-            .config
-            .bool("core.sparsecheckout")
-            .ok()
-            .flatten()
-            .unwrap_or(false)
-        {
-            return Err(Error::Unsupported {
-                feature: "sparse checkout",
-                detail: "core.sparseCheckout".into(),
-            });
-        }
         let index_path = self.git_dir().join("index");
         let mut lock = LockFile::acquire(&index_path, &LockOptions::default())
             .map_err(|e| Error::io(&index_path, std::io::Error::other(e.to_string())))?;
         let mtime = index_mtime(&index_path).map_err(|e| Error::io(&index_path, e))?;
-        let mut index = self.index_now()?;
+        let mut sparse = self.sparse_index();
+        let mut index = self.read_index_with(&mut sparse)?;
+        let patterns = self.sparse_patterns();
         let content = Rc::new(Filter::new(self, Rc::new(index.clone()))?);
         let checker = Checker::new(
             &top,
@@ -388,6 +371,7 @@ impl Repository {
             Move::DiscardUnmerged => (Merge::OneWay(new), true),
         };
         let mut opts = rgit_unpack::Options {
+            sparse: patterns.as_ref(),
             visible: &visible,
             update: true,
             show_all_errors: true,
@@ -417,7 +401,9 @@ impl Repository {
         // Attributes come from the new index, so that a `.gitattributes`
         // the result brings applies to its own files.
         let filter = Filter::with_order(self, Rc::new(plan.index().clone()), Order::IndexFirst)?;
+        sparse.unpacked();
         let applied = plan.apply(&*self.odb, &wt, &filter);
+        self.push_sparse_warnings(&applied.sparse_warnings);
         let converted = filter.finish(self);
         let mut index = applied.index;
         if let Some(result) = result {
@@ -431,8 +417,9 @@ impl Repository {
         if let Some(reference) = mtime {
             let _ = smudge_racy_entries(&mut index, reference, &checker);
         }
-        index
-            .write_locked(&mut lock, &WriteOptions::default())
+        rgit_porcelain::sparse::IndexIo::new()
+            .sparse(&sparse)
+            .write_locked(&index, &mut lock, &WriteOptions::default())
             .map_err(|e| Error::io(&index_path, e))?;
         lock.commit()
             .map_err(|e| Error::io(&index_path, std::io::Error::other(e.to_string())))?;

@@ -400,7 +400,7 @@ impl Repository {
     /// (another operation in progress, unmerged paths, staged changes,
     /// local changes the merge would overwrite, no fast-forward with
     /// [`FastForward::Only`], unrelated histories), [`Error::Unsupported`]
-    /// for an unknown strategy option or a sparse checkout,
+    /// for an unknown strategy option,
     /// [`Error::Conversion`] when a `required` filter driver fails.
     pub fn merge(&self, rev: impl AsRef<[u8]>, options: &MergeOptions) -> Result<MergeOutcome> {
         self.require_work_dir()?;
