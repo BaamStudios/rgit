@@ -959,6 +959,7 @@ pub mod pull {
     pub fn invalid_option_value(option: &str, value: &str) -> String {
         format!("invalid value for '{option}': '{value}'")
     }
+}
 
 /// Messages of `bisect` ([`crate::bisect`]).
 pub mod bisect {
