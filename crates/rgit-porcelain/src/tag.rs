@@ -159,6 +159,9 @@ pub struct NewTag<'a> {
     pub message: &'a [u8],
 }
 
+/// Signs the bytes of a tag object: returns the signature to append.
+pub type Sign<'a, E> = &'a mut dyn FnMut(&[u8]) -> std::result::Result<Vec<u8>, E>;
+
 /// Writes the tag object `tag` into the object database of `repo` and
 /// returns its id. `sign` gets the object without signature and returns
 /// the signature to append (`git tag -s`).
@@ -169,7 +172,7 @@ pub struct NewTag<'a> {
 pub fn write_object<E>(
     repo: &Repo,
     tag: &NewTag<'_>,
-    sign: Option<&mut dyn FnMut(&[u8]) -> std::result::Result<Vec<u8>, E>>,
+    sign: Option<Sign<'_, E>>,
 ) -> std::result::Result<ObjectId, ObjectError<E>> {
     let mut data = Tag::new(
         tag.target,

@@ -922,7 +922,7 @@ impl Create<'_> {
                 }
             }
         };
-        let sign: Option<&mut dyn FnMut(&[u8]) -> Result<Vec<u8>, Die>> =
+        let sign: Option<rgit_porcelain::tag::Sign<'_, Die>> =
             if self.sign { Some(&mut sign) } else { None };
         let oid = rgit_porcelain::tag::write_object(repo, &new_tag, sign).map_err(|e| match e {
             rgit_porcelain::tag::ObjectError::Sign(d) => d,
