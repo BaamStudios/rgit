@@ -112,6 +112,19 @@ pub fn prune(
         }
     })?;
     let mut walk = Walk::new(odb, reach::shallow_commits(&sources.common, kind));
+    // Only loose objects are pruned: without any (as after `gc`'s
+    // repack), what is reachable need not be walked. An object that shows
+    // up later on is kept.
+    let no_loose = (0..=255u8).all(|fan| {
+        store::fan_entries(objects, fan, kind)
+            .iter()
+            .all(|e| e.id.is_none())
+    });
+    if no_loose {
+        return finish(
+            objects, kind, odb, sources, dry_run, expire, None, report, check,
+        );
+    }
     if options.promisor {
         walk.seen.extend(odb.promisor_objects().iter().copied());
     }
@@ -146,7 +159,35 @@ pub fn prune(
         walk.walk(&recent, true)?;
     }
     drop(loose);
+    finish(
+        objects,
+        kind,
+        odb,
+        sources,
+        dry_run,
+        expire,
+        Some(&walk.seen),
+        report,
+        check,
+    )
+}
 
+/// Remove the unreachable loose objects older than `expire` (none when
+/// `seen`, the reachable objects, is not known), the loose copies of
+/// packed objects and stale temporary files.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    objects: &Path,
+    kind: rgit_hash::HashKind,
+    odb: &ObjectDatabase,
+    sources: &Sources<'_>,
+    dry_run: bool,
+    expire: u64,
+    seen: Option<&std::collections::HashSet<ObjectId, rgit_hash::IdBuildHasher>>,
+    report: &mut dyn FnMut(Pruned<'_>),
+    check: impl Fn() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let packs = store::local_packs(odb, &[]);
     for fan in 0..=255u8 {
         check()?;
         let entries = store::fan_entries(objects, fan, kind);
@@ -155,7 +196,7 @@ pub fn prune(
         }
         for e in entries {
             if let Some(id) = e.id {
-                if walk.seen.contains(&id) || e.mtime > expire {
+                if seen.is_none_or(|s| s.contains(&id)) || e.mtime > expire {
                     continue;
                 }
                 report(Pruned::Object { id });
