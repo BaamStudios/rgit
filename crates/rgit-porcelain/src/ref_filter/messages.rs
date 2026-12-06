@@ -158,3 +158,8 @@ pub fn cannot_parse_describe(option: &str) -> String {
 pub fn invalid_color(value: &str) -> String {
     format!("invalid color value: {value}")
 }
+
+/// A reference to format does not exist.
+pub fn no_such_ref(name: &str) -> String {
+    format!("no such ref: {name}")
+}
