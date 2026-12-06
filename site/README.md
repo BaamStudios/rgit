@@ -1,13 +1,14 @@
 # rgit website
 
-The project homepage for rgit: a static site for GitHub Pages that shows what
+The project homepage for rgit, online at <https://rgit-scm.org/>: a static site that shows what
 rgit is, how completely it replaces git, how it compares with git in
 benchmarks, and how it is built. `build.py` generates the pages from data that
 already lives in this repository, so the numbers on the site cannot drift away
 from the conformance and benchmark results.
 
-**Status: draft.** The site lives on the `website` branch and is not published.
-The benchmark numbers are placeholders. See [Before publishing](#before-publishing).
+**Status: draft, online since 6 December 2026.** The draft build is served at
+rgit-scm.org (marked as a draft, `noindex`). The sources live on the
+`website` branch. The benchmark numbers are placeholders. See [Before publishing](#before-publishing).
 
 | Path | Contents |
 |---|---|
@@ -18,6 +19,7 @@ The benchmark numbers are placeholders. See [Before publishing](#before-publishi
 | `art/og-card.svg` | Source of the social card `src/assets/og.png` |
 | `data/site.json` | Links, imprint data, and claims that need the owner's confirmation |
 | `data/bench.json` | The benchmark numbers the site shows (currently placeholders) |
+| `deploy/deploy.sh`, `deploy/nginx.conf` | Upload to the server behind rgit-scm.org, and its web server configuration |
 | `dist/` | Build output, not committed |
 
 ## Build and preview
@@ -25,10 +27,29 @@ The benchmark numbers are placeholders. See [Before publishing](#before-publishi
 ```sh
 python3 site/build.py            # draft build into site/dist
 python3 site/build.py --serve    # the same, then serve it on http://127.0.0.1:4173/
-python3 site/build.py --release  # what GitHub Pages runs; fails while anything is unfinished
+python3 site/build.py --release  # final build; fails while anything is unfinished
 ```
 
 The script needs Python 3.9 or newer and nothing else.
+
+## Hosting and deploying
+
+rgit-scm.org points to the Coolify server. There the Coolify service
+`rgit-site` (project `rgit`) runs nginx with the configuration in
+`deploy/nginx.conf`; Coolify's Traefik terminates TLS (Let's Encrypt) and
+`www.rgit-scm.org` redirects to `rgit-scm.org`. nginx serves the files from
+`/data/sites/rgit-scm/html` on the server and keeps no access log, as
+`legal.html` states.
+
+```sh
+site/deploy/deploy.sh            # build the draft and upload it
+site/deploy/deploy.sh --release  # build the final version and upload it
+```
+
+The script builds into a temporary directory, copies the result over ssh and
+replaces the served files; no restart is needed. The workflow
+`.github/workflows/pages.yml` is an alternative for GitHub Pages and is not
+in use.
 
 ## Where the numbers come from
 
@@ -94,12 +115,8 @@ previews the page with any result file without replacing the data.
 - [ ] Decide the trademark question below.
 - [ ] Bring the repository README in line: it currently says that performance
       "is being measured but is not claimed".
-- [ ] Enable GitHub Pages: repository settings, Pages, source "GitHub Actions".
-      Then run the `pages` workflow by hand once. To deploy on every push to
-      `main` that touches the site, set the repository variable
-      `SITE_PUBLISH` to `true`.
-- [ ] If the site gets its own domain, change `site_url` in `data/site.json`.
-- [ ] Enter the site's address as the repository's homepage on GitHub.
+- [ ] Deploy the release build with `site/deploy/deploy.sh --release`.
+- [ ] Enter https://rgit-scm.org/ as the repository's homepage on GitHub.
 
 ## Legal notes
 
@@ -122,7 +139,7 @@ These notes describe what the site does. They are not legal advice.
   to repeat them. Comparative statements are limited to what the data shows.
 - **Privacy.** The site sets no cookies, loads nothing from other servers and
   uses no analytics. A Content-Security-Policy in each page enforces that.
-  `legal.html` names GitHub Pages as the host.
+  `legal.html` names the host (Hetzner) and says that no access log is kept.
 
 ## Changing the logo or the social card
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Builds the rgit project website (GitHub Pages) as plain static files.
+"""Builds the rgit project website (rgit-scm.org) as plain static files.
 
     python3 site/build.py              draft build into site/dist
     python3 site/build.py --serve      draft build, then serve it on localhost
