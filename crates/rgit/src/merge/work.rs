@@ -97,6 +97,15 @@ impl Repository {
         self.commit_object(id)?.tree().map_err(Error::corrupt)
     }
 
+    /// The commits of the repository as the merge engine reads them.
+    pub(super) fn engine_commits(&self) -> rgit_merge::ObjectCommits<'_> {
+        rgit_merge::ObjectCommits {
+            objects: &*self.odb,
+            shallow: self.repo.history().shallow().clone(),
+            label: Box::new(|id| self.abbrev(id).into_bytes()),
+        }
+    }
+
     /// The unique abbreviation of `id` (at least seven digits).
     pub(crate) fn abbrev(&self, id: &ObjectId) -> String {
         let hex = id.to_hex();
