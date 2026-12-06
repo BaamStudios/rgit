@@ -150,6 +150,9 @@ struct HelperSession {
     format: HashKind,
     /// Nothing is advertised (no pack protocol).
     caps: Capabilities,
+    /// `GIT_TRANSPORT_HELPER_DEBUG` is set: `fast-import` prints its
+    /// statistics.
+    debug: bool,
 }
 
 /// An open connection to `upload-pack`.
@@ -1338,6 +1341,7 @@ impl Session {
                 refs,
                 format,
                 caps: Capabilities::default(),
+                debug: settings.env.var("GIT_TRANSPORT_HELPER_DEBUG").is_some(),
             }),
             url: url.to_owned(),
             transport: None,
@@ -1402,11 +1406,7 @@ impl Session {
         if list.is_empty() {
             return Ok(());
         }
-        let stats = if std::env::var_os("GIT_TRANSPORT_HELPER_DEBUG").is_some() {
-            "--stats"
-        } else {
-            "--quiet"
-        };
+        let stats = if h.debug { "--stats" } else { "--quiet" };
         h.helper
             .import(&list, &["--allow-unsafe-features".into(), stats.into()])
             .map_err(|e| Error::fatal(e.to_string()))?;
