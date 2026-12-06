@@ -49,20 +49,6 @@ fn die(e: core::Error) -> Die {
     }
 }
 
-/// The tree of the trivial in-index merge, `None` when a path needs a
-/// file-level merge; `changed` gets the paths whose index entry would
-/// change.
-pub(super) fn trivial(
-    repo: &Repo,
-    base: &ObjectId,
-    head: &ObjectId,
-    theirs: &ObjectId,
-    changed: &mut Vec<Vec<u8>>,
-) -> Result<Option<ObjectId>, Die> {
-    let paths = crate::index_config::path_options();
-    core::trivial(repo.odb(), paths, base, head, theirs, changed).map_err(die)
-}
-
 /// The `resolve` strategy: the result (with conflict stages and the
 /// work-tree versions of conflicted paths in its tree), its output and the
 /// paths whose index entries change.

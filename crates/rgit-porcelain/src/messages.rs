@@ -667,6 +667,116 @@ pub mod merge {
     /// After a branch named `<branch>~<n>` that is not its tip.
     pub const EARLY_PART: &str = "(early part)";
 
+    // The merge session (`merge::session`).
+
+    /// Nothing to merge.
+    pub const ALREADY_UP_TO_DATE: &str = "Already up to date.";
+    /// A fast-forward (also its reflog subject).
+    pub const FAST_FORWARD: &str = "Fast-forward";
+    /// `--squash` leaves `HEAD` where it is.
+    pub const SQUASH_NOT_UPDATING: &str = "Squash commit -- not updating HEAD";
+    /// The merge stopped on conflicts.
+    pub const AUTOMATIC_FAILED: &str =
+        "Automatic merge failed; fix conflicts and then commit the result.";
+    /// `--no-commit` or `--squash` after a clean merge.
+    pub const WENT_WELL: &str = "Automatic merge went well; stopped before committing as requested";
+    /// A hook, the editor or an empty message stopped the merge commit.
+    pub const NOT_COMMITTING: &str =
+        "Not committing merge; use 'git commit' to complete the merge.";
+    /// The edited message is empty.
+    pub const EMPTY_MESSAGE: &str = "Empty commit message.";
+    /// Before a fast-forward.
+    pub fn updating(from: &str, to: &str) -> String {
+        format!("Updating {from}..{to}")
+    }
+    /// Staged changes found before a merge (`error: `, paths follow
+    /// indented by two spaces).
+    pub const LOCAL_CHANGES: &str =
+        "Your local changes to the following files would be overwritten by merge:";
+    /// `--ff-only` without a fast-forward.
+    pub const NOT_POSSIBLE_FF: &str = "Not possible to fast-forward, aborting.";
+    /// Advice `diverging`.
+    pub const DIVERGING_HINT: &str = "\
+Diverging branches can't be fast-forwarded, you need to either:
+
+\tgit merge --no-ff
+
+or:
+
+\tgit rebase
+";
+    /// Trying several strategies: the next one.
+    pub fn trying_strategy(name: &str) -> String {
+        format!("Trying merge strategy {name}...")
+    }
+    /// Trying several strategies: back to `HEAD`.
+    pub const REWINDING: &str = "Rewinding the tree to pristine...";
+    /// Reflog message of putting saved local changes back.
+    pub const UPDATING_HEAD: &str = "updating HEAD";
+    /// Trying several strategies: the best one is used again.
+    pub fn using_strategy(name: &str) -> String {
+        format!("Using the {name} strategy to prepare resolving by hand.")
+    }
+    /// Trying several strategies: none worked.
+    pub const NO_STRATEGY_HANDLED: &str = "No merge strategy handled the merge.";
+    /// The trivial in-index merge starts.
+    pub const TRYING_TRIVIAL: &str = "Trying really trivial in-index merge...";
+    /// The trivial in-index merge worked.
+    pub const WONDERFUL: &str = "Wonderful.";
+    /// The trivial in-index merge did not work.
+    pub const NOPE: &str = "Nope.";
+    /// The trivial in-index merge needs a file merge.
+    pub const FILE_LEVEL_MERGING: &str = "Merge requires file-level merging";
+    /// The `resolve` strategy refuses local changes.
+    pub fn resolve_local_changes(paths: &[String]) -> String {
+        let mut s =
+            "Error: Your local changes to the following files would be overwritten by merge"
+                .to_owned();
+        for p in paths {
+            s.push_str("\n    ");
+            s.push_str(p);
+        }
+        s
+    }
+    /// Histories without a merge base.
+    pub const UNRELATED_HISTORIES: &str = "refusing to merge unrelated histories";
+    /// Several heads into an unborn branch.
+    pub const ONLY_ONE_INTO_EMPTY: &str = "Can merge only exactly one commit into empty head";
+    /// `--squash` into an unborn branch.
+    pub const SQUASH_INTO_EMPTY: &str = "Squash commit into empty head not supported yet";
+    /// Reflog message of a merge into an unborn branch.
+    pub const REFLOG_INITIAL: &str = "initial pull";
+    /// A reflog message `<action>: <what>`.
+    pub fn reflog(action: &str, what: &str) -> String {
+        format!("{action}: {what}")
+    }
+    /// Reflog message of `ORIG_HEAD`.
+    pub const UPDATING_ORIG_HEAD: &str = "updating ORIG_HEAD";
+    /// The template below the message when the merge commit is edited.
+    pub fn edit_template(c: &str) -> String {
+        format!(
+            "{c} Please enter a commit message to explain why this merge is necessary,\n\
+             {c} especially if it merges an updated upstream into a topic branch.\n\
+             {c}\n\
+             {c} Lines starting with '{c}' will be ignored, and an empty message aborts\n\
+             {c} the commit.\n"
+        )
+    }
+    /// The explanation below the scissors line.
+    pub const SCISSORS_HELP: &str =
+        "Do not modify or remove the line above.\nEverything below it will be ignored.\n";
+    /// `--autostash`: the merge stopped before its commit.
+    pub const APPLY_STASH_WHEN_FINISHED: &str =
+        "When finished, apply stashed changes with `git stash pop`";
+    /// An unknown `-X` option.
+    pub fn unknown_strategy_option(opt: &str) -> String {
+        format!("unknown strategy option: -X{opt}")
+    }
+    /// rgit's own message for an option it does not support yet.
+    pub fn option_not_supported(name: &str) -> String {
+        format!("rgit merge: {name} is not supported yet")
+    }
+
     /// The credit line of a shortlog with one other author.
     pub fn credit_by_one(name: &str) -> String {
         format!("By {name}")

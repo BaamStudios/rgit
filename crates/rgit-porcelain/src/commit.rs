@@ -259,11 +259,30 @@ pub fn record_head<E>(
     reflog: String,
     sign: Option<Sign<'_, E>>,
 ) -> std::result::Result<rgit_hash::ObjectId, RecordError<E>> {
-    use rgit_refs::{RefUpdate, Transaction};
     if let Some(sign) = sign {
         let signature = sign(&commit.serialize()).map_err(RecordError::Sign)?;
         add_signature(&mut commit, odb.hash_kind(), signature);
     }
+    write_and_move_head(odb, store, hooks, &commit, head, reflog)
+}
+
+/// The part of [`record`] after signing: writes `commit` and moves
+/// `HEAD` (or its branch) from `head` to it with the reflog message
+/// `reflog`, removing no state files. `git merge` uses it: its reflog
+/// entry names the strategy, not the subject, and it cleans up its own
+/// state.
+///
+/// # Errors
+/// [`RecordError::Write`] or [`RecordError::Ref`].
+pub fn write_and_move_head<E>(
+    odb: &rgit_odb::ObjectDatabase,
+    store: &dyn rgit_refs::RefStore,
+    hooks: &mut dyn rgit_refs::RefHooks,
+    commit: &Commit,
+    head: Option<rgit_hash::ObjectId>,
+    reflog: String,
+) -> std::result::Result<rgit_hash::ObjectId, RecordError<E>> {
+    use rgit_refs::{RefUpdate, Transaction};
     let id = odb
         .write(rgit_object::ObjectKind::Commit, &commit.serialize())
         .map_err(RecordError::Write)?;

@@ -7,6 +7,7 @@
 pub mod drivers;
 pub mod message;
 pub mod resolve;
+pub mod session;
 pub mod strategy;
 
 use rgit_config::ConfigSet;

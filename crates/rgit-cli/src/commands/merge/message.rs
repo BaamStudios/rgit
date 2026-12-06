@@ -23,7 +23,7 @@ pub(crate) use rgit_porcelain::merge::HeadKind as Kind;
 /// A commit to merge, with the name it was given.
 pub(crate) use rgit_porcelain::merge::message::Head;
 
-pub(crate) use rgit_porcelain::merge::message::{mergetags, name_head, signed_tag};
+pub(crate) use rgit_porcelain::merge::message::{name_head, signed_tag};
 
 /// The full ref name `name` stands for, if any.
 pub(super) fn dwim(repo: &Repo, name: &str) -> Option<String> {
@@ -36,7 +36,7 @@ pub(crate) fn new_commits(repo: &Repo, tip: &ObjectId, exclude: Option<&ObjectId
 }
 
 /// The name and address of the current author and committer.
-fn current_idents(repo: &Repo) -> [Option<core::Ident>; 2] {
+pub(super) fn current_idents(repo: &Repo) -> [Option<core::Ident>; 2] {
     use rgit_ident::ident::{IdentConfig, Resolver, Role, Strictness};
     let env = rgit_config::SystemEnv::default();
     let Ok(cfg) = IdentConfig::from_config(&repo.config) else {
@@ -146,10 +146,4 @@ pub(super) fn squash_message(repo: &Repo, theirs: &[ObjectId], ours: Option<&Obj
         first = false;
     }
     out
-}
-
-/// The comment block listing the conflicted paths (appended to
-/// `MERGE_MSG`).
-pub(super) fn conflicts_block(comment: &str, paths: &[Vec<u8>], quote: bool) -> Vec<u8> {
-    rgit_porcelain::merge::conflicts_block(comment, paths.iter().map(Vec::as_slice), quote)
 }
