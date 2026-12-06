@@ -138,6 +138,52 @@ println!("{}", diff.stats()?);
 `file_stats` gives what `--numstat` counts, `stats` the totals of
 `--shortstat` (its `Display` is git's line).
 
+## The other formats
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open(".")?;
+let a = repo.rev_parse("HEAD~1")?;
+let b = repo.rev_parse("HEAD")?;
+let diff = repo.diff(rgit::DiffOptions::tree_to_tree(Some(a), Some(b)))?;
+let mut out = std::io::stdout().lock();
+// git diff --stat=100
+diff.write_stat(&mut out, &rgit::StatOptions { width: 100, ..Default::default() })?;
+diff.write_summary(&mut out)?; // --summary
+diff.write_numstat(&mut out)?; // --numstat
+diff.write_name_only(&mut out)?; // --name-only
+diff.write_name_status(&mut out)?; // --name-status
+diff.write_raw(&mut out)?; // --raw
+# Ok(())
+# }
+```
+
+Each writer prints what `git diff` prints with that option, byte for
+byte (the command line uses the same code in `rgit_porcelain::diff`).
+`StatOptions` has git's `--stat` layout parameters; the width defaults to
+80 (git takes the terminal's), the name and graph widths to
+`diff.statNameWidth` / `diff.statGraphWidth`. `nul_terminated(true)` is
+`-z` for the path lists, `abbrev(n)` is `--abbrev=<n>`.
+
+## Diff drivers and word diff
+
+The `diff` attribute (gitattributes(5)) applies as in `git diff`: `-diff`
+and `diff.<driver>.binary` make a file binary, `diff.<driver>.textconv`
+filters both sides before the patch is written (`textconv(false)` is
+`--no-textconv`; statistics always count the stored contents),
+`diff.<driver>.xfuncname` / `funcname` and the built-in drivers choose the
+hunk headers, `diff.<driver>.algorithm` the line diff.
+`word_diff(WordDiff::Plain)` writes patches as `--word-diff=plain` does,
+with `diff.wordRegex`, the driver's `wordRegex` or `word_regex(...)`.
+
+## Conflicts
+
+In `index_to_work_tree` an unmerged path is an `Unmerged` entry followed
+by "ours" against the work tree. `write_patch` (and `patch` of the
+`Unmerged` entry) shows it as `git diff` does: the combined diff of stages
+2 and 3 with the work tree file (`diff --cc`), first, when the file
+differs from both.
+
 ## Options
 
 | Setter | `git diff` option | Default |
@@ -160,21 +206,23 @@ println!("{}", diff.stats()?);
 | `binary_patch(bool)` | `--binary` | off |
 | `full_index(bool)` | `--full-index` | `core.abbrev` |
 | `prefixes(old, new)` | `--src-prefix`, `--dst-prefix` | `a/`, `b/` (`diff.noprefix`, `diff.srcPrefix`, `diff.dstPrefix`, `diff.mnemonicPrefix`) |
+| `textconv(bool)` | `--[no-]textconv` | on |
+| `abbrev(n)` | `--abbrev=<n>` | `core.abbrev` |
+| `nul_terminated(bool)` | `-z` | off |
+| `word_diff(WordDiff::...)` | `--word-diff=<mode>` | off |
+| `word_regex(pattern)` | `--word-diff-regex` | `diff.wordRegex` |
 | `cancel(Cancel)` | | |
 
 ## Not yet
 
-- Unmerged paths are an `Unmerged` entry followed by "ours" against the
-  work tree, as `git diff-files -p` shows them; `git diff` shows a
-  combined diff instead.
-- gitattributes `diff` drivers (textconv, `binary`, `-diff`, hunk-header
-  patterns, `diff.<driver>.algorithm`) are not applied; binary files are
-  recognised by their contents.
+- The textconv cache (`diff.<driver>.cachetextconv`, notes under
+  `refs/notes/textconv/`) is neither read nor written; external diff
+  programs (`diff.external`, `diff.<driver>.command`) are not run.
 - `diff.ignoreSubmodules`/`submodule.<name>.ignore`, and modified or
   untracked content inside a submodule: a submodule counts as changed
   when another commit is checked out in it.
 - Files above `core.bigFileThreshold` are read like other files.
-- `--stat` graphs, `--dirstat`, `--summary`, word diff, colours, `-S`/`-G`,
+- `--dirstat`, `--compact-summary`, colours, `-S`/`-G`,
   `--diff-filter`, `-B`, `--relative`, `-R` and orderfiles are command
   line features that still live in `rgit-cli`.
 - The index is not refreshed (`git diff` writes refreshed stat data back).

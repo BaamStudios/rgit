@@ -10,7 +10,8 @@
 //! [`Diff::write_patch`] writes what `git diff` prints.
 //!
 //! The machinery is the command line's (`rgit_porcelain::diff`, over
-//! `rgit_diff`): the patch is byte for byte what `rgit diff` and `git
+//! `rgit_diff`): the patch and the other formats ([`Diff::write_stat`],
+//! [`Diff::write_raw`], ...) are byte for byte what `rgit diff` and `git
 //! diff` write for the same options, without colours.
 
 use std::borrow::Cow;
@@ -611,6 +612,14 @@ pub struct Diff<'r> {
     combined: Vec<combined::File>,
 }
 
+impl std::fmt::Debug for Diff<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Diff")
+            .field("entries", &self.entries)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The `diff` attribute of paths and the drivers it names.
 struct DiffAttrs<'r> {
     attrs: rgit_attr::Attributes<'r>,
@@ -759,7 +768,7 @@ impl<'r> Diff<'r> {
         let attr = a
             .drivers
             .resolve(&repo.config, &state)
-            .map_err(|e| Error::config(e))?;
+            .map_err(Error::config)?;
         a.last = Some((path.to_vec(), attr.clone()));
         Ok(attr)
     }
@@ -1612,12 +1621,15 @@ impl Repository {
     /// # }
     /// ```
     ///
-    /// Differences to `git diff`: unmerged paths are an
-    /// [`DiffStatus::Unmerged`] entry followed by "ours" against the work
-    /// tree (as `git diff-files -p` shows them), not a combined diff;
-    /// gitattributes `diff` drivers (textconv, `binary`, hunk-header
-    /// patterns), `diff.ignoreSubmodules` and modified content inside
-    /// submodules are not taken into account; the index is not refreshed.
+    /// Unmerged paths are an [`DiffStatus::Unmerged`] entry followed by
+    /// "ours" against the work tree; [`Diff::write_patch`] shows them as
+    /// git's combined diff. The `diff` attribute (binary, textconv,
+    /// hunk-header patterns) applies as in `git diff`.
+    ///
+    /// Differences to `git diff`: the textconv cache and external diff
+    /// programs are not used; `diff.ignoreSubmodules` and modified
+    /// content inside submodules are not taken into account; the index is
+    /// not refreshed.
     ///
     /// # Errors
     /// [`Error::BareRepository`] for a comparison with the work tree of a

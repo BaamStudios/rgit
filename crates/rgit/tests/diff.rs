@@ -518,3 +518,304 @@ fn bare_repositories_have_no_work_tree_diff() {
     let err = repo.diff(DiffOptions::index_to_work_tree()).unwrap_err();
     assert!(matches!(err, rgit::Error::BareRepository), "{err:?}");
 }
+
+/// `write` (one of the `Diff::write_*` writers) of `options` and `git
+/// <args>` are the same.
+fn same_with(
+    fx: &Fixture,
+    repo: &Repository,
+    options: DiffOptions,
+    args: &[&str],
+    write: impl Fn(&rgit::Diff<'_>, &mut Vec<u8>) -> rgit::Result<()>,
+) {
+    let diff = repo.diff(options).expect("diff");
+    let mut out = Vec::new();
+    write(&diff, &mut out).expect("write");
+    let git = text(fx.git_stdout(args));
+    rgit_difftest::assert_same_text(&args.join(" "), &git, &text(out));
+}
+
+#[test]
+fn stat_raw_and_name_formats_match_git() {
+    let fx = two_commits();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let (one, two) = (id(&repo, "HEAD~1"), id(&repo, "HEAD"));
+    let o = || DiffOptions::tree_to_tree(Some(one), Some(two));
+    let stat =
+        |s: rgit::StatOptions| move |d: &rgit::Diff<'_>, out: &mut Vec<u8>| d.write_stat(out, &s);
+    let def = rgit::StatOptions::default();
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--stat=80", "HEAD~1", "HEAD"],
+        stat(def),
+    );
+    let narrow = rgit::StatOptions {
+        width: 40,
+        name_width: Some(10),
+        ..def
+    };
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--stat=40,10", "HEAD~1", "HEAD"],
+        stat(narrow),
+    );
+    let graph = rgit::StatOptions {
+        graph_width: Some(5),
+        count: Some(3),
+        ..def
+    };
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &[
+            "diff",
+            "--stat=80",
+            "--stat-graph-width=5",
+            "--stat-count=3",
+            "HEAD~1",
+            "HEAD",
+        ],
+        stat(graph),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--numstat", "HEAD~1", "HEAD"],
+        |d, out| d.write_numstat(out),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--summary", "HEAD~1", "HEAD"],
+        |d, out| d.write_summary(out),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--name-only", "HEAD~1", "HEAD"],
+        |d, out| d.write_name_only(out),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--name-status", "HEAD~1", "HEAD"],
+        |d, out| d.write_name_status(out),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--raw", "HEAD~1", "HEAD"],
+        |d, out| d.write_raw(out),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o().abbrev(12),
+        &["diff", "--raw", "--abbrev=12", "HEAD~1", "HEAD"],
+        |d, out| d.write_raw(out),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o().nul_terminated(true),
+        &["diff", "-z", "--name-status", "HEAD~1", "HEAD"],
+        |d, out| d.write_name_status(out),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o().nul_terminated(true),
+        &["diff", "-z", "--numstat", "HEAD~1", "HEAD"],
+        |d, out| d.write_numstat(out),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o().copies(true),
+        &["diff", "-C", "--summary", "HEAD~1", "HEAD"],
+        |d, out| d.write_summary(out),
+    );
+}
+
+#[test]
+fn work_tree_formats_match_git() {
+    let fx = two_commits()
+        .write("a.txt", "changed in the work tree\n")
+        .write("dir/b.txt", "bee\nbuzz\nmore\n")
+        .remove("script.sh");
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let o = DiffOptions::index_to_work_tree;
+    same_with(&fx, &repo, o(), &["diff", "--raw"], |d, out| {
+        d.write_raw(out)
+    });
+    same_with(&fx, &repo, o(), &["diff", "--stat=80"], |d, out| {
+        d.write_stat(out, &rgit::StatOptions::default())
+    });
+    same_with(&fx, &repo, o(), &["diff", "--name-status"], |d, out| {
+        d.write_name_status(out)
+    });
+}
+
+/// `-diff`, `diff.<driver>.binary`, textconv and hunk-header patterns.
+#[test]
+fn diff_drivers_match_git() {
+    let fx = Fixture::new()
+        .git(["init", "-q"])
+        .write(
+            ".gitattributes",
+            "*.nodiff -diff\n*.up diff=upper\n*.fn diff=fn\n*.bin diff=bin\n",
+        )
+        .git(["config", "diff.upper.textconv", "tr a-z A-Z <"])
+        .git(["config", "diff.fn.xfuncname", "^FN (.*)$"])
+        .git(["config", "diff.bin.binary", "true"])
+        .write("x.nodiff", "one\ntwo\n")
+        .write("y.up", "hello\nworld\n")
+        .write("z.fn", format!("FN start\n{}", lines(10, "body")))
+        .write("w.bin", "text but binary\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "one"])
+        .tick()
+        .write("x.nodiff", "one\nthree\n")
+        .write("y.up", "hello\nthere\n")
+        .write(
+            "z.fn",
+            format!(
+                "FN start\n{}",
+                lines(10, "body").replace("body line 9", "nine")
+            ),
+        )
+        .write("w.bin", "text but binary, longer\n")
+        .git(["commit", "-q", "-a", "-m", "two"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let (one, two) = (id(&repo, "HEAD~1"), id(&repo, "HEAD"));
+    let o = || DiffOptions::tree_to_tree(Some(one), Some(two));
+    same(&fx, &repo, o(), &["diff", "HEAD~1", "HEAD"]);
+    same(
+        &fx,
+        &repo,
+        o().textconv(false),
+        &["diff", "--no-textconv", "HEAD~1", "HEAD"],
+    );
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--stat=80", "HEAD~1", "HEAD"],
+        |d, out| d.write_stat(out, &rgit::StatOptions::default()),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--numstat", "HEAD~1", "HEAD"],
+        |d, out| d.write_numstat(out),
+    );
+    let diff = repo.diff(o()).unwrap();
+    let z = diff.entries().find(|e| e.new_path() == "z.fn").unwrap();
+    let patch = diff.patch(z).unwrap();
+    assert_eq!(patch.hunks().next().unwrap().heading(), "start");
+    let x = diff.entries().find(|e| e.new_path() == "x.nodiff").unwrap();
+    assert!(diff.file_stats(x).unwrap().unwrap().binary);
+}
+
+#[test]
+fn word_diff_matches_git() {
+    let fx = two_commits();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let (one, two) = (id(&repo, "HEAD~1"), id(&repo, "HEAD"));
+    let o = || DiffOptions::tree_to_tree(Some(one), Some(two));
+    same(
+        &fx,
+        &repo,
+        o().word_diff(rgit::WordDiff::Plain),
+        &["diff", "--word-diff=plain", "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        o().word_diff(rgit::WordDiff::Porcelain),
+        &["diff", "--word-diff=porcelain", "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        o().word_diff(rgit::WordDiff::Plain)
+            .word_regex("[a-z]+|[0-9]+"),
+        &[
+            "diff",
+            "--word-diff=plain",
+            "--word-diff-regex=[a-z]+|[0-9]+",
+            "HEAD~1",
+            "HEAD",
+        ],
+    );
+}
+
+/// A conflict: `git diff` shows the combined diff of the unmerged path.
+#[test]
+fn unmerged_paths_are_combined_diffs() {
+    let fx = Fixture::new()
+        .git(["init", "-q", "-b", "main"])
+        .write("c.txt", lines(10, "base"))
+        .write("other.txt", "other\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "base"])
+        .git(["checkout", "-q", "-b", "side"])
+        .write(
+            "c.txt",
+            lines(10, "base").replace("base line 5", "side five"),
+        )
+        .git(["commit", "-q", "-a", "-m", "side"])
+        .git(["checkout", "-q", "main"])
+        .write(
+            "c.txt",
+            lines(10, "base").replace("base line 5", "main five"),
+        )
+        .write("other.txt", "other changed\n")
+        .git(["commit", "-q", "-a", "-m", "main"])
+        .tick();
+    if fx.is_skipped() {
+        return;
+    }
+    // The merge stops with a conflict.
+    let _ = fx.git_output(["merge", "-q", "side"]);
+    std::fs::write(fx.work_dir().join("other.txt"), "other changed again\n").unwrap();
+    let repo = open(&fx);
+    same(&fx, &repo, DiffOptions::index_to_work_tree(), &["diff"]);
+    same_with(
+        &fx,
+        &repo,
+        DiffOptions::index_to_work_tree(),
+        &["diff", "--name-status"],
+        |d, out| d.write_name_status(out),
+    );
+    same_with(
+        &fx,
+        &repo,
+        DiffOptions::index_to_work_tree(),
+        &["diff", "--stat=80"],
+        |d, out| d.write_stat(out, &rgit::StatOptions::default()),
+    );
+}
