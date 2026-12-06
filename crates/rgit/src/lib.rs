@@ -160,6 +160,7 @@ mod log;
 mod maintenance;
 mod merge;
 mod messages;
+mod name_rev;
 mod notes;
 mod object;
 mod pretty;
@@ -168,6 +169,7 @@ mod refs;
 mod remote;
 mod repository;
 mod revision;
+mod shortlog;
 mod signature;
 mod status;
 mod worktree_content;
@@ -211,6 +213,7 @@ pub use merge::{
     PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo, SequenceOutcome,
     TreeMerge,
 };
+pub use name_rev::NameRevOptions;
 pub use notes::{Note, NoteOptions};
 pub use object::{
     Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,
@@ -225,6 +228,7 @@ pub use remote::{
     SubmoduleUpdateOptions, TagFetch, shared_credentials,
 };
 pub use repository::{OpenOptions, Repository};
+pub use shortlog::{ShortlogEntry, ShortlogGroup, ShortlogOptions};
 pub use signature::{SignatureCheck, SignatureStatus, TrustLevel};
 pub use status::{
     AheadBehind, BranchStatus, Change, Conflict, IgnoreSubmodules, InProgress, RebaseInProgress,

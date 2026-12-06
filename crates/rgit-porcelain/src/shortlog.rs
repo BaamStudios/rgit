@@ -275,12 +275,35 @@ pub fn description(message: &[u8], formatted: Option<&[u8]>) -> Vec<u8> {
     }
 }
 
-/// The group names of one commit (raw object parsed as `commit`), each
-/// once, in the order of `groups`. `formatted` are the expansions of the
-/// [`Group::Format`] groups, in order.
+/// What of a commit [`keys`] looks at.
+#[derive(Debug, Clone, Copy)]
+pub struct CommitText<'a> {
+    /// Name and email of the author.
+    pub author: Option<(&'a [u8], &'a [u8])>,
+    /// Name and email of the committer.
+    pub committer: Option<(&'a [u8], &'a [u8])>,
+    /// The message (for trailers).
+    pub message: &'a [u8],
+}
+
+impl<'a> CommitText<'a> {
+    /// The parts of a parsed commit object.
+    #[must_use]
+    pub fn of(commit: &'a rgit_object::Commit) -> CommitText<'a> {
+        CommitText {
+            author: commit.author().map(|s| (s.name, s.email)),
+            committer: commit.committer().map(|s| (s.name, s.email)),
+            message: commit.message(),
+        }
+    }
+}
+
+/// The group names of one commit, each once, in the order of `groups`.
+/// `formatted` are the expansions of the [`Group::Format`] groups, in
+/// order.
 #[must_use]
 pub fn keys(
-    commit: &rgit_object::Commit,
+    commit: CommitText<'_>,
     groups: &[Group],
     formatted: &[Vec<u8>],
     mailmap: &Mailmap,
@@ -293,12 +316,12 @@ pub fn keys(
         match g {
             Group::Author | Group::Committer => {
                 let sig = if *g == Group::Author {
-                    commit.author()
+                    commit.author
                 } else {
-                    commit.committer()
+                    commit.committer
                 };
-                if let Some(sig) = sig {
-                    keys.push(ident_key(mailmap, sig.name, sig.email, email));
+                if let Some((name, mail)) = sig {
+                    keys.push(ident_key(mailmap, name, mail, email));
                 }
             }
             Group::Format(_) => {
@@ -308,7 +331,7 @@ pub fn keys(
             }
             Group::Trailer(key) => {
                 let info = rgit_trailer::parse(
-                    commit.message(),
+                    commit.message,
                     &trailer_conf,
                     &rgit_trailer::ParseOptions::default(),
                 );

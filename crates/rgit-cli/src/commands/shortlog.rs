@@ -17,6 +17,7 @@ use crate::messages::shortlog as msg;
 use crate::prelude::*;
 
 use rgit_porcelain::shortlog::{
+    CommitText,
     Group, Groups, Settings, Wrap, description, ident_key, keys, parse_group, parse_wrap, strip_patch,
 };
 
@@ -227,7 +228,7 @@ fn walk(
             format.map(|_| item.expanded[0].as_slice()),
         );
         let formatted = &item.expanded[group_texts_start..];
-        for k in keys(&item.commit, groups, formatted, &mailmap, s.email) {
+        for k in keys(CommitText::of(&item.commit), groups, formatted, &mailmap, s.email) {
             collected.add(k, desc.clone());
         }
     }
