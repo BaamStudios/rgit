@@ -726,3 +726,73 @@ pub mod object_name {
         format!("ignoring dangling symref {name}")
     }
 }
+
+/// Messages of `clone`.
+pub mod clone {
+    /// The server advertised a reference with an invalid name (`warning: `).
+    pub fn invalid_advertised_ref(name: &str) -> String {
+        format!("remote advertised invalid ref name '{name}', ignoring")
+    }
+
+    /// The server advertised an invalid symref target (`warning: `).
+    pub fn invalid_symref_target(target: &str) -> String {
+        format!("remote advertised invalid symref-target '{target}', ignoring")
+    }
+
+    /// `--branch` names nothing the remote has.
+    pub fn remote_branch_not_found(branch: &str, remote: &str) -> String {
+        format!("Remote branch {branch} not found in upstream {remote}")
+    }
+
+    /// `--revision` names nothing the remote has.
+    pub fn remote_revision_not_found(rev: &str, remote: &str) -> String {
+        format!("Remote revision {rev} not found in upstream {remote}")
+    }
+
+    /// A `--reference` that is not a local repository.
+    pub fn reference_not_local(path: &str) -> String {
+        format!("reference repository '{path}' is not a local repository.")
+    }
+
+    /// A shallow `--reference` repository.
+    pub fn reference_shallow(path: &str) -> String {
+        format!("reference repository '{path}' is shallow")
+    }
+
+    /// A `--reference` repository with grafts.
+    pub fn reference_grafted(path: &str) -> String {
+        format!("reference repository '{path}' is grafted")
+    }
+
+    /// A `--reference` that is a linked work tree.
+    pub fn reference_linked_checkout(path: &str) -> String {
+        format!("reference repository '{path}' as a linked checkout is not supported yet.")
+    }
+
+    /// `--reference-if-able` that cannot be used (printed after `info: `).
+    pub fn could_not_add_alternate(path: &str, reason: &str) -> String {
+        format!("Could not add alternate for '{path}': {reason}")
+    }
+
+    /// Writing a file (`objects/info/alternates`) failed.
+    pub fn unable_to_write(path: &str, reason: &str) -> String {
+        format!("unable to write {path}: {reason}")
+    }
+
+    /// A `--revision` that does not parse as a refspec.
+    pub fn invalid_refspec(spec: &str) -> String {
+        format!("invalid refspec '{spec}'")
+    }
+
+    /// The initial checkout wrote several paths to the same file (`warning: `),
+    /// followed by the paths as `  '<path>'`.
+    pub const PATHS_COLLIDED: &str = "the following paths have collided (e.g. case-sensitive paths\n\
+    on a case-insensitive filesystem) and only one from the same\n\
+    colliding group is in the working tree:\n";
+
+    /// The fetched objects are not connected.
+    pub const REMOTE_DID_NOT_SEND_ALL: &str = "remote did not send all necessary objects";
+
+    /// `--reject-shallow` and the source is shallow.
+    pub const SOURCE_SHALLOW: &str = "source repository is shallow, reject to clone.";
+}
