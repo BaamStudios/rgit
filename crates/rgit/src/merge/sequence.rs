@@ -541,7 +541,7 @@ pub struct RebaseOptions {
     upstream: Option<BString>,
     onto: Option<BString>,
     strategy_options: Vec<String>,
-    reapply_cherry_picks: bool,
+    reapply_cherry_picks: Option<bool>,
     todo: Option<RebaseTodo>,
     rebase_merges: Option<bool>,
     autosquash: bool,
@@ -551,6 +551,41 @@ pub struct RebaseOptions {
     fork_point: Option<bool>,
     update_refs: Option<bool>,
     apply_backend: bool,
+    signoff: bool,
+    committer_date_is_author_date: bool,
+    ignore_date: bool,
+    empty: Option<RebaseEmpty>,
+    drop_empty: bool,
+    no_verify: bool,
+    sign_key: Option<Option<String>>,
+    config_signing: bool,
+    force: bool,
+    trailers: Vec<String>,
+    rerere_autoupdate: Option<bool>,
+    reschedule_failed_exec: Option<bool>,
+    keep_base: bool,
+    autostash: Option<bool>,
+    /// The `apply` options of the `apply` back end.
+    am: super::AmOptions,
+    ignore_whitespace: bool,
+}
+
+/// What a rebase does with a commit that becomes empty because its
+/// change is in the new base already (`git rebase --empty`,
+/// [`RebaseOptions::empty`]). As with git, the default is
+/// [`RebaseEmpty::Drop`], and [`RebaseEmpty::Stop`] for a rebase with a
+/// [`RebaseOptions::todo`] (git's interactive rebase).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum RebaseEmpty {
+    /// Leave it out (`--empty=drop`).
+    #[default]
+    Drop,
+    /// Commit it empty (`--empty=keep`).
+    Keep,
+    /// Stop with [`RebaseOutcome::Stopped`] so that it can be committed
+    /// or skipped (`--empty=stop`).
+    Stop,
 }
 
 impl RebaseOptions {
@@ -614,7 +649,7 @@ impl RebaseOptions {
     /// [`RebaseTodo::skipped`]), as git does.
     #[must_use]
     pub fn reapply_cherry_picks(mut self, reapply: bool) -> RebaseOptions {
-        self.reapply_cherry_picks = reapply;
+        self.reapply_cherry_picks = Some(reapply);
         self
     }
 
@@ -750,6 +785,311 @@ impl RebaseOptions {
     pub fn apply_backend(mut self, apply: bool) -> RebaseOptions {
         self.apply_backend = apply;
         self
+    }
+
+    /// `--signoff`: add the committer's `Signed-off-by` trailer to each
+    /// replayed commit. Like the date options it replays commits that
+    /// would fit as they are (no fast-forward, no
+    /// [`RebaseOutcome::UpToDate`]), as git's "rebase forced".
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").signoff(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn signoff(mut self, yes: bool) -> RebaseOptions {
+        self.signoff = yes;
+        self
+    }
+
+    /// `--committer-date-is-author-date`: each new commit gets its
+    /// author date as committer date.
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").committer_date_is_author_date(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn committer_date_is_author_date(mut self, yes: bool) -> RebaseOptions {
+        self.committer_date_is_author_date = yes;
+        self
+    }
+
+    /// `--reset-author-date` (`--ignore-date`): each new commit gets the
+    /// current time as author date (that of `GIT_COMMITTER_DATE` when
+    /// set), not the original one.
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").ignore_date(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn ignore_date(mut self, yes: bool) -> RebaseOptions {
+        self.ignore_date = yes;
+        self
+    }
+
+    /// `--empty=<mode>`: what happens to a commit that becomes empty
+    /// (its change is upstream already). Not with the `apply` back end
+    /// ([`Error::InvalidArgument`](crate::Error::InvalidArgument), as
+    /// git's "--empty requires the merge backend").
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").empty(rgit::RebaseEmpty::Keep);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn empty(mut self, empty: RebaseEmpty) -> RebaseOptions {
+        self.empty = Some(empty);
+        self
+    }
+
+    /// `--[no-]keep-empty`: commits that are empty to begin with (made
+    /// with `git commit --allow-empty`) are replayed, as git does by
+    /// default; `false` leaves them out. `false` is not for the `apply`
+    /// back end ([`Error::InvalidArgument`](crate::Error::InvalidArgument)).
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").keep_empty(false);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn keep_empty(mut self, keep: bool) -> RebaseOptions {
+        self.drop_empty = !keep;
+        self
+    }
+
+    /// `--no-verify`: with [`RebaseCallbacks::run_hooks`] the `pre-rebase`
+    /// hook runs before anything changes (with the upstream as given, or
+    /// `--root`, and refuses the rebase with
+    /// [`Error::HookFailed`](crate::Error::HookFailed) when it fails);
+    /// `no_verify` skips it. The other hooks are not affected, as with
+    /// git.
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main")
+    ///     .callbacks(rgit::RebaseCallbacks::new().run_hooks(true))
+    ///     .no_verify(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn no_verify(mut self, yes: bool) -> RebaseOptions {
+        self.no_verify = yes;
+        self
+    }
+
+    /// `-S[<key>]`: sign each new commit with the configured program
+    /// (`gpg.format`, `gpg.program`; `key` the key, `None`:
+    /// `user.signingKey`, else the committer identity), as
+    /// [`CommitOptions::sign_with_key`](crate::CommitOptions::sign_with_key).
+    /// The choice is recorded in the rebase state (`gpg_sign_opt`), so
+    /// [`Repository::continue_operation`] signs as well, and so does `git
+    /// rebase --continue`. A [`RebaseCallbacks::sign`] callback takes
+    /// precedence.
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").sign_with_key(Some("ABCD1234"));
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn sign_with_key(mut self, key: Option<&str>) -> RebaseOptions {
+        self.sign_key = Some(key.map(str::to_owned));
+        self
+    }
+
+    /// Read `commit.gpgSign` (opt-in): when it is true and
+    /// [`RebaseOptions::sign_with_key`] is not given, the new commits are
+    /// signed with the configured program and key, as `git rebase` does.
+    /// Off by default: a library call runs no programs unless asked to.
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").config_signing(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn config_signing(mut self, yes: bool) -> RebaseOptions {
+        self.config_signing = yes;
+        self
+    }
+
+    /// `--force-rebase` (`--no-ff`): replay every commit, even one that
+    /// would fit as it is, and do not stop at
+    /// [`RebaseOutcome::UpToDate`].
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").force_rebase(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn force_rebase(mut self, yes: bool) -> RebaseOptions {
+        self.force = yes;
+        self
+    }
+
+    /// `--trailer <trailer>`: add `trailer` (`Key: value`, or a key or
+    /// alias of `trailer.<key>.*`) to each replayed commit as `git
+    /// interpret-trailers --trailer` does, following `trailer.*`. May be
+    /// given more than once; it replays commits that would fit as they
+    /// are, as [`RebaseOptions::signoff`] does. Not with the `apply` back
+    /// end ([`Error::InvalidArgument`](crate::Error::InvalidArgument), as
+    /// git's "--trailer requires the merge backend").
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").trailer("Reviewed-by: Me <me@example.com>");
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn trailer(mut self, trailer: impl Into<String>) -> RebaseOptions {
+        self.trailers.push(trailer.into());
+        self
+    }
+
+    /// `--[no-]rerere-autoupdate`: whether a resolution rerere replays is
+    /// staged (by default `rerere.autoUpdate` decides).
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").rerere_autoupdate(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn rerere_autoupdate(mut self, yes: bool) -> RebaseOptions {
+        self.rerere_autoupdate = Some(yes);
+        self
+    }
+
+    /// `--[no-]reschedule-failed-exec`: an `exec` command that fails goes
+    /// back on the todo list, to run again after
+    /// [`Repository::continue_operation`] (by default
+    /// `rebase.rescheduleFailedExec` decides). `true` is not for the
+    /// `apply` back end, which has no `exec`
+    /// ([`Error::InvalidArgument`](crate::Error::InvalidArgument)).
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").reschedule_failed_exec(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn reschedule_failed_exec(mut self, yes: bool) -> RebaseOptions {
+        self.reschedule_failed_exec = Some(yes);
+        self
+    }
+
+    /// `--keep-base`: rebase onto the merge base of the upstream and the
+    /// branch, so that the branch keeps its base (to reorder or reword
+    /// with [`RebaseOptions::todo`], or to drop what went upstream). The
+    /// commits whose change is upstream are kept unless
+    /// [`RebaseOptions::reapply_cherry_picks`] says otherwise. Not with
+    /// [`RebaseOptions::onto`] or [`RebaseOptions::root`]
+    /// ([`Error::InvalidArgument`](crate::Error::InvalidArgument)).
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").keep_base(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn keep_base(mut self, yes: bool) -> RebaseOptions {
+        self.keep_base = yes;
+        self
+    }
+
+    /// `--[no-]autostash`: local changes are stashed (a stash commit
+    /// "autostash") before the rebase and applied again when it finishes
+    /// or is aborted; by default `rebase.autoStash` decides. Without it,
+    /// local changes refuse the rebase. If applying the stash conflicts,
+    /// it is kept in the stash list and a warning is left in
+    /// [`Repository::take_diagnostics`].
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").autostash(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn autostash(mut self, yes: bool) -> RebaseOptions {
+        self.autostash = Some(yes);
+        self
+    }
+
+    /// `--whitespace=<action>` of the `apply` back end (it implies
+    /// [`RebaseOptions::apply_backend`], as with git): what applying the
+    /// patches does about whitespace errors
+    /// ([`AmOptions::whitespace`](crate::AmOptions::whitespace)).
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").whitespace(rgit::WhitespaceAction::Fix);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn whitespace(mut self, action: crate::WhitespaceAction) -> RebaseOptions {
+        self.am = std::mem::take(&mut self.am).whitespace(action);
+        self.apply_backend = true;
+        self
+    }
+
+    /// `-C<n>` of the `apply` back end (it implies
+    /// [`RebaseOptions::apply_backend`], as with git): the lines of
+    /// context that must match
+    /// ([`AmOptions::context`](crate::AmOptions::context)).
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").context(1);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn context(mut self, lines: usize) -> RebaseOptions {
+        self.am = std::mem::take(&mut self.am).context(lines);
+        self.apply_backend = true;
+        self
+    }
+
+    /// `--ignore-whitespace`: changes in whitespace do not count when the
+    /// commits are replayed (the strategy option `ignore-space-change`
+    /// of the merge back end, `--ignore-whitespace` of `am` for the
+    /// `apply` back end).
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("main").ignore_whitespace(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn ignore_whitespace(mut self, yes: bool) -> RebaseOptions {
+        self.ignore_whitespace = yes;
+        self
+    }
+
+    /// The options that change the commits, as the rebase state records
+    /// them.
+    fn commit_options(&self, repo: &Repository) -> steps::Settings {
+        let gpg_sign = match &self.sign_key {
+            Some(key) => Some(format!("-S{}", key.as_deref().unwrap_or(""))),
+            None => (self.config_signing
+                && repo.config.bool("commit.gpgsign").ok().flatten() == Some(true))
+            .then(|| "-S".to_owned()),
+        };
+        steps::Settings {
+            signoff: self.signoff,
+            cdate_is_adate: self.committer_date_is_author_date,
+            ignore_date: self.ignore_date,
+            // git's default: `drop`, `stop` for an interactive rebase.
+            empty: match self.empty.unwrap_or(if self.todo.is_some() {
+                RebaseEmpty::Stop
+            } else {
+                RebaseEmpty::Drop
+            }) {
+                RebaseEmpty::Drop => steps::Empty::Drop,
+                RebaseEmpty::Keep => steps::Empty::Keep,
+                RebaseEmpty::Stop => steps::Empty::Stop,
+            },
+            gpg_sign,
+            trailers: self.trailers.clone(),
+            rerere: self.rerere_autoupdate,
+            reschedule_failed_exec: self.reschedule_failed_exec.unwrap_or_else(|| {
+                repo.config
+                    .bool("rebase.reschedulefailedexec")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false)
+            }),
+        }
     }
 }
 
@@ -1155,14 +1495,22 @@ impl Repository {
     /// merge back end, or the `apply` back end of
     /// [`RebaseOptions::apply_backend`]; without an editor, and without
     /// hooks unless [`RebaseCallbacks::run_hooks`]) does: the commits of
-    /// the branch that are not in the upstream (merges, commits that are
-    /// empty and commits whose change is upstream already left out) are
+    /// the branch that are not in the upstream (merges and commits whose
+    /// change is upstream already left out; commits that are empty to
+    /// begin with kept unless [`RebaseOptions::keep_empty`] says no) are
     /// replayed onto the upstream or [`RebaseOptions::onto`] in
     /// `.git/rebase-merge`, then the branch is moved to the result and
     /// the notes of the rewritten commits are copied as
     /// `notes.rewrite.rebase` says. With rerere on (`rerere.enabled`)
     /// conflicts are recorded and earlier resolutions replayed.
-    /// Commits that become empty are dropped. With [`RebaseOptions::todo`]
+    /// Commits that become empty are dropped unless [`RebaseOptions::empty`]
+    /// says otherwise. [`RebaseOptions::signoff`], the date options,
+    /// [`RebaseOptions::trailer`] and signing ([`RebaseOptions::sign_with_key`],
+    /// `commit.gpgSign`) change the replayed commits; the hooks of git
+    /// (`pre-rebase`, `post-checkout`, the commit hooks, `post-rewrite`)
+    /// run with [`RebaseCallbacks::run_hooks`] unless
+    /// [`RebaseOptions::no_verify`]; [`RebaseOptions::autostash`] stashes
+    /// local changes for the time of the rebase. With [`RebaseOptions::todo`]
     /// the given todo list is worked through instead, as `git rebase -i`
     /// does after the list was edited; [`RebaseOptions::rebase_merges`]
     /// and [`RebaseOptions::autosquash`] change the generated list;
@@ -1191,7 +1539,9 @@ impl Repository {
     /// [`Error::RevisionNotFound`] / [`Error::Revision`] for an upstream
     /// that names no commit, [`Error::Conflict`] when the rebase cannot
     /// start (another operation in progress, an unborn branch, uncommitted
-    /// changes), [`Error::Unsupported`] for an unknown strategy option or
+    /// changes), [`Error::HookFailed`] when the `pre-rebase` hook refuses,
+    /// [`Error::InvalidArgument`] for options that do not go together,
+    /// [`Error::Unsupported`] for an unknown strategy option or
     /// a todo list with commands the library does not run (`exec` without
     /// [`RebaseCallbacks::exec`]),
     /// [`Error::Conversion`] when a `required` filter
@@ -1212,6 +1562,14 @@ impl Repository {
                 Some("strategy_option")
             } else if options.root && options.onto.is_none() {
                 Some("root")
+            } else if options.empty.is_some() {
+                Some("empty")
+            } else if options.drop_empty {
+                Some("keep_empty")
+            } else if !options.trailers.is_empty() {
+                Some("trailer")
+            } else if options.reschedule_failed_exec == Some(true) {
+                Some("reschedule_failed_exec")
             } else {
                 None
             };
@@ -1222,40 +1580,107 @@ impl Repository {
                 });
             }
         }
+        if options.keep_base && (options.onto.is_some() || options.root) {
+            let other = if options.root { "root" } else { "onto" };
+            return Err(Error::InvalidArgument {
+                argument: "keep_base".into(),
+                message: format!("keep_base cannot be used with {other}"),
+            });
+        }
         self.refuse_in_progress()?;
         let plan = self.plan_rebase(options)?;
-        let orig_head = plan.orig_head;
-        let onto = plan.onto;
         let index = self.require_merged_index("cannot rebase: You have unmerged paths.")?;
-        let head_tree = self.merge_commit_tree(&orig_head)?;
-        self.require_index_at(
+        let head_tree = self.merge_commit_tree(&plan.orig_head)?;
+        let autostash = options.autostash.unwrap_or_else(|| {
+            self.config
+                .bool("rebase.autostash")
+                .ok()
+                .flatten()
+                .unwrap_or(false)
+        });
+        let staged = self.require_index_at(
             &index,
             &head_tree,
             "cannot rebase: Your index contains uncommitted changes.",
-        )?;
+        );
         drop(index);
         let status =
             self.status(crate::StatusOptions::new().untracked_files(crate::UntrackedFiles::No))?;
-        if !status.entries.is_empty() {
-            return Err(Error::Conflict {
-                message: crate::messages::REBASE_UNSTAGED.into(),
-                paths: status.entries.into_iter().map(|e| e.path).collect(),
-                diagnostics: Vec::new(),
-            });
+        let stash = if autostash && (staged.is_err() || !status.entries.is_empty()) {
+            self.create_autostash()?
+        } else {
+            staged?;
+            if !status.entries.is_empty() {
+                return Err(Error::Conflict {
+                    message: crate::messages::REBASE_UNSTAGED.into(),
+                    paths: status.entries.into_iter().map(|e| e.path).collect(),
+                    diagnostics: Vec::new(),
+                });
+            }
+            None
+        };
+        let result = self.rebase_from(options, plan, head_tree, stash.as_deref());
+        // Failed before the rebase recorded its state: the stash comes
+        // back.
+        if let (Err(_), Some(hex)) = (&result, &stash)
+            && self.operation() != Some(Operation::Rebase)
+        {
+            self.apply_autostash(hex)?;
         }
+        result
+    }
 
+    /// [`Repository::rebase`] after the checks: `stash` is the autostash.
+    fn rebase_from(
+        &self,
+        options: &RebaseOptions,
+        plan: RebasePlan,
+        head_tree: ObjectId,
+        stash: Option<&str>,
+    ) -> Result<RebaseOutcome> {
+        let orig_head = plan.orig_head;
+        let onto = plan.onto;
+
+        let commit_options = options.commit_options(self);
         // Up to date: the branch forks from the new base, without merges.
         if options.todo.is_none()
+            && !commit_options.forces()
+            && !options.force
             && !options.autosquash
             && !plan.merges
             && !options.root
             && let Some(restrict) = plan.restrict
             && self.merge_bases(&restrict, std::slice::from_ref(&orig_head))? == [onto]
         {
+            if let Some(hex) = stash {
+                self.apply_autostash(hex)?;
+            }
             return Ok(RebaseOutcome::UpToDate);
         }
         let fast_forward =
             self.merge_bases(&orig_head, std::slice::from_ref(&onto))? == [orig_head];
+        if !options.no_verify
+            && let Some(mut hooks) = self.merge_hooks(options.callbacks.runs_hooks())?
+        {
+            let upstream = options
+                .upstream
+                .as_ref()
+                .map(|u| String::from_utf8_lossy(u).into_owned());
+            let args = steps::pre_rebase_args(
+                upstream.as_deref(),
+                options.root,
+                (!options.root && upstream.is_none()).then_some("@{upstream}"),
+                None,
+            );
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            if !hooks.run(self, "pre-rebase", &args, None, false, "rebase")? {
+                return Err(hooks.failed.take().unwrap_or_else(|| Error::HookFailed {
+                    hook: "pre-rebase".to_owned(),
+                    code: 1,
+                    output: Default::default(),
+                }));
+            }
+        }
         if options.apply_backend {
             let commits: Vec<ObjectId> = plan
                 .todo
@@ -1279,7 +1704,11 @@ impl Repository {
                     head_tree,
                     head_name: &head_name,
                     fast_forward,
-                    run_hooks: options.callbacks.runs_hooks(),
+                    callbacks: &options.callbacks,
+                    commit_options,
+                    autostash: stash,
+                    am: &options.am,
+                    ignore_whitespace: options.ignore_whitespace,
                 },
             );
         }
@@ -1305,16 +1734,20 @@ impl Repository {
             format!("{}\n", orig_head.to_hex()).as_bytes(),
         )?;
         write_file(f("interactive"), b"")?;
-        if !options.strategy_options.is_empty() {
-            write_file(
-                f("strategy_opts"),
-                state::quoted_list(&options.strategy_options).as_bytes(),
-            )?;
+        let mut xopts = options.strategy_options.clone();
+        if options.ignore_whitespace {
+            xopts.push("ignore-space-change".to_owned());
+        }
+        if !xopts.is_empty() {
+            write_file(f("strategy_opts"), state::quoted_list(&xopts).as_bytes())?;
         }
         if let Some(sq) = plan.squash_onto {
             write_file(f("squash-onto"), format!("{}\n", sq.to_hex()).as_bytes())?;
         }
-        write_file(f("no-reschedule-failed-exec"), b"")?;
+        commit_options.write(&dir).map_err(|e| Error::io(&dir, e))?;
+        if let Some(hex) = stash {
+            write_file(f("autostash"), format!("{hex}\n").as_bytes())?;
+        }
         let text = todo.text();
         for name in ["git-rebase-todo.backup", "git-rebase-todo"] {
             engine::write_state_text(&f(name), &text).map_err(|e| Error::io(f(name), e))?;
@@ -1335,8 +1768,14 @@ impl Repository {
         self.write_orig_head(orig_head)?;
         let onto_name = crate::refs::backend_name(&plan.onto_arg);
         self.detach_head(onto, &format!("rebase (start): checkout {onto_name}"))?;
+        self.rebase_post_checkout(options.callbacks.runs_hooks(), orig_head, onto)?;
         Ok(
-            match self.run_rebase(todo, &options.callbacks, options.cancel.as_ref())? {
+            match self.run_rebase_forced(
+                todo,
+                &options.callbacks,
+                options.cancel.as_ref(),
+                options.force,
+            )? {
                 SequenceOutcome::Completed { head } => {
                     let head = head.unwrap_or(onto);
                     if fast_forward {
@@ -1366,8 +1805,8 @@ impl Repository {
 
     /// The todo list [`Repository::rebase`] would work through for
     /// `options`: a [`RebaseCommand::Pick`] for each commit of the branch
-    /// that is not upstream (oldest first; merges and empty commits left
-    /// out), and in [`RebaseTodo::skipped`] the commits left out because
+    /// that is not upstream (oldest first; merges left out, and empty
+    /// commits too with [`RebaseOptions::keep_empty`] `false`), and in [`RebaseTodo::skipped`] the commits left out because
     /// their change is upstream already. Change it and pass it back with
     /// [`RebaseOptions::todo`].
     ///
@@ -1408,11 +1847,27 @@ impl Repository {
                 .as_ref()
                 .map_or_else(|| b"@{upstream}".to_vec(), |u| u.to_vec());
             let upstream = commit_of(&upstream_arg)?;
-            let onto_arg = options
-                .onto
-                .as_ref()
-                .map_or_else(|| upstream_arg.clone(), |o| o.to_vec());
-            let onto = commit_of(&onto_arg)?;
+            let (onto, onto_arg) = if options.keep_base {
+                // The merge base of the upstream and the branch.
+                let branch_name = branch
+                    .as_deref()
+                    .and_then(|b| b.strip_prefix("refs/heads/"))
+                    .unwrap_or("HEAD");
+                let name = format!("{}...{branch_name}", String::from_utf8_lossy(&upstream_arg));
+                let bases = self.merge_bases(&upstream, std::slice::from_ref(&orig_head))?;
+                let [base] = bases[..] else {
+                    return Err(conflict(format!(
+                        "'{name}': need exactly one merge base with branch"
+                    )));
+                };
+                (base, name.into_bytes())
+            } else {
+                let onto_arg = options
+                    .onto
+                    .as_ref()
+                    .map_or_else(|| upstream_arg.clone(), |o| o.to_vec());
+                (commit_of(&onto_arg)?, onto_arg)
+            };
             (Some(upstream), upstream_arg, onto, onto_arg, None)
         };
         // With --root and --onto, the commits already in the new base are
@@ -1424,6 +1879,7 @@ impl Repository {
             None => {
                 options.upstream.is_none()
                     && !options.root
+                    && !options.keep_base
                     && self.config.bool("rebase.forkpoint").ok().flatten() != Some(false)
             }
         };
@@ -1453,13 +1909,23 @@ impl Repository {
                 Some(p) => self.merge_commit_tree(p)?,
                 None => ObjectId::empty_tree(self.object_format()),
             };
-            if c.tree != parent_tree {
+            // Commits that are empty to begin with stay, but for
+            // `--no-keep-empty`.
+            if c.tree != parent_tree || !options.drop_empty {
                 commits.push((c.id, c.parents.first().copied(), c.tree));
             }
         }
         let skipped = match upstream.or(root_onto) {
-            Some(up) if !options.reapply_cherry_picks => {
-                self.upstream_equivalents(&commits, up, orig_head)?
+            Some(up) if !options.reapply_cherry_picks.unwrap_or(options.keep_base) => {
+                let changing: Vec<_> = commits
+                    .iter()
+                    .filter(|(_, p, t)| match p {
+                        Some(p) => self.merge_commit_tree(p).is_ok_and(|pt| pt != *t),
+                        None => *t != ObjectId::empty_tree(self.object_format()),
+                    })
+                    .copied()
+                    .collect();
+                self.upstream_equivalents(&changing, up, orig_head)?
             }
             _ => HashSet::new(),
         };
@@ -1736,8 +2202,20 @@ impl Repository {
         callbacks: &RebaseCallbacks,
         cancel: Option<&crate::Cancel>,
     ) -> Result<SequenceOutcome> {
+        self.run_rebase_forced(todo, callbacks, cancel, false)
+    }
+
+    /// [`Repository::run_rebase`]; `force`: `--force-rebase`.
+    fn run_rebase_forced(
+        &self,
+        todo: Todo,
+        callbacks: &RebaseCallbacks,
+        cancel: Option<&crate::Cancel>,
+        force: bool,
+    ) -> Result<SequenceOutcome> {
         let mut run = RebaseRun::new(self, callbacks);
         run.cancel = cancel.cloned();
+        run.force = force;
         engine::run_todo(&mut run, todo)
     }
 
@@ -1841,7 +2319,11 @@ impl Repository {
             // A ref that cannot be updated keeps the state (as with git).
             self.merge_update_ref(update, "rewritten during rebase")?;
         }
+        let stash = rebase_autostash(&dir);
         let _ = std::fs::remove_dir_all(&dir);
+        if let Some(hex) = stash {
+            self.apply_autostash(&hex)?;
+        }
         Ok(SequenceOutcome::Completed { head: Some(head) })
     }
 
@@ -2127,7 +2609,7 @@ impl Repository {
             return self.continue_rebase_apply(callbacks);
         }
         let tree = self.resolved_tree()?;
-        self.rerere_auto()?;
+        self.rerere_auto_with(steps::Settings::read(&dir).rerere)?;
         let head = self.rebase_head()?;
         let staged = tree != self.merge_commit_tree(&head)?;
         let stopped = self.state_id("rebase-merge/stopped-sha");
@@ -2173,10 +2655,44 @@ impl Repository {
                     .author()
                     .and_then(|a| a.to_owned())
                     .ok_or_else(|| Error::corrupt_message("could not read 'HEAD'"))?;
-                let committer = self.identity(Role::Committer)?;
-                let message = old.message().to_vec();
-                let new = self.write_commit(tree, &parents, &author, &committer, &message)?;
-                self.move_head(new, Some(head), &continue_reflog(&message))?;
+                // `commit --amend -n -e -F message` (the message of the stop).
+                let message = std::fs::read(dir.join("message")).ok();
+                let source: &[&str] = if message.is_some() {
+                    &["message"]
+                } else {
+                    &["commit", "HEAD"]
+                };
+                let message = message.unwrap_or_else(|| old.message().to_vec());
+                let comment = self.comment_string();
+                let encoding = rgit_porcelain::commit::commit_encoding(&self.config);
+                let made = run.commit_as_git(
+                    super::rebase_steps::GitCommit {
+                        tree,
+                        parents: &parents,
+                        author,
+                        encoding: encoding.as_deref(),
+                        message,
+                        head: Some(head),
+                        verify: false,
+                        source,
+                        amends: Some(head),
+                    },
+                    |m| {
+                        let m = rgit_commit::message::cleanup(
+                            &m,
+                            rgit_commit::message::Cleanup::Strip,
+                            &comment,
+                        );
+                        (!m.is_empty()).then_some(m)
+                    },
+                    continue_reflog,
+                )?;
+                if made.is_none() {
+                    return Ok(SequenceOutcome::Stopped {
+                        commit: stopped,
+                        head,
+                    });
+                }
             } else {
                 // A conflicted pick or merge: committed with the author and
                 // message recorded at the stop.
@@ -2184,7 +2700,7 @@ impl Repository {
                     Some(s) => Some(self.commit_object(&s)?),
                     None => None,
                 };
-                let author = match self.script_author(&dir.join("author-script")) {
+                let mut author = match self.script_author(&dir.join("author-script")) {
                     Some(a) => a,
                     None => picked
                         .as_ref()
@@ -2192,16 +2708,14 @@ impl Repository {
                         .and_then(|a| a.to_owned())
                         .ok_or_else(|| Error::corrupt_message("cannot read author-script"))?,
                 };
-                let committer = self.identity(Role::Committer)?;
+                if run.options.ignore_date {
+                    author.time = steps::now();
+                }
                 let raw = std::fs::read(dir.join("message"))
                     .ok()
                     .or_else(|| picked.as_ref().map(|p| p.message().to_vec()))
                     .unwrap_or_default();
-                let message = rgit_commit::message::cleanup(
-                    &raw,
-                    rgit_commit::message::Cleanup::Strip,
-                    &self.comment_string(),
-                );
+                let comment = self.comment_string();
                 let mut parents = vec![head];
                 if let Ok(text) = rgit_refs::read_root_ref_text(self.git_dir(), "MERGE_HEAD") {
                     for line in text.lines() {
@@ -2210,8 +2724,36 @@ impl Repository {
                         parents.push(id);
                     }
                 }
-                let new = self.write_commit(tree, &parents, &author, &committer, &message)?;
-                self.move_head(new, Some(head), &continue_reflog(&message))?;
+                // `commit -n -e -F message` with the author of the stop.
+                let encoding = rgit_porcelain::commit::commit_encoding(&self.config);
+                let made = run.commit_as_git(
+                    super::rebase_steps::GitCommit {
+                        tree,
+                        parents: &parents,
+                        author,
+                        encoding: encoding.as_deref(),
+                        message: raw,
+                        head: Some(head),
+                        verify: false,
+                        source: &["message"],
+                        amends: None,
+                    },
+                    |m| {
+                        let m = rgit_commit::message::cleanup(
+                            &m,
+                            rgit_commit::message::Cleanup::Strip,
+                            &comment,
+                        );
+                        (!m.is_empty()).then_some(m)
+                    },
+                    continue_reflog,
+                )?;
+                if made.is_none() {
+                    return Ok(SequenceOutcome::Stopped {
+                        commit: stopped,
+                        head,
+                    });
+                }
             }
             let new = self.rebase_head()?;
             if let Some(old) = stopped {
@@ -2432,7 +2974,11 @@ impl Repository {
                 self.delete_labels()?;
                 self.remove_state("REBASE_HEAD");
                 self.remove_state("AUTO_MERGE");
+                let stash = rebase_autostash(&dir);
                 let _ = std::fs::remove_dir_all(&dir);
+                if let Some(hex) = stash {
+                    self.apply_autostash(&hex)?;
+                }
                 Ok(())
             }
             Some(_) => {
@@ -2607,6 +3153,12 @@ impl rgit_porcelain::sequencer::merges::Names for MergeNames<'_> {
 }
 
 /// The reflog message of a commit made by `--continue`.
+/// The autostash a rebase recorded in its state directory `dir`.
+pub(super) fn rebase_autostash(dir: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("autostash")).ok()?;
+    Some(text.trim().to_owned()).filter(|h| !h.is_empty())
+}
+
 fn continue_reflog(message: &[u8]) -> String {
     format!(
         "rebase (continue): {}",

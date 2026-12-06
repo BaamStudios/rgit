@@ -87,6 +87,7 @@ pub struct RebaseCallbacks {
     message: Option<Arc<MessageFn>>,
     exec: Option<Arc<ExecFn>>,
     run_hooks: bool,
+    signer: Option<super::pick_commit::Signer>,
 }
 
 impl std::fmt::Debug for RebaseCallbacks {
@@ -95,6 +96,7 @@ impl std::fmt::Debug for RebaseCallbacks {
             .field("message", &self.message.is_some())
             .field("exec", &self.exec.is_some())
             .field("run_hooks", &self.run_hooks)
+            .field("sign", &self.signer.is_some())
             .finish()
     }
 }
@@ -155,6 +157,37 @@ impl RebaseCallbacks {
         self
     }
 
+    /// Sign each new commit with `signer` (`git rebase -S` with a
+    /// signing program of your own): it gets the commit without its
+    /// signature and returns the signature (an ASCII-armoured block), or
+    /// an error text, which stops the rebase as a failed signature does
+    /// in git (the text comes back in
+    /// [`Repository::take_diagnostics`](crate::Repository::take_diagnostics)).
+    /// It takes precedence over
+    /// [`RebaseOptions::sign_with_key`](crate::RebaseOptions::sign_with_key).
+    /// Pass the same callbacks to
+    /// [`Repository::continue_operation_with`](crate::Repository::continue_operation_with)
+    /// after a stop.
+    ///
+    /// ```
+    /// let callbacks = rgit::RebaseCallbacks::new()
+    ///     .sign(|payload: &[u8]| Ok(format!("{} bytes", payload.len()).into_bytes()));
+    /// # let _ = callbacks;
+    /// ```
+    #[must_use]
+    pub fn sign(
+        mut self,
+        signer: impl Fn(&[u8]) -> std::result::Result<Vec<u8>, String> + Send + Sync + 'static,
+    ) -> RebaseCallbacks {
+        self.signer = Some(super::pick_commit::Signer(Arc::new(signer)));
+        self
+    }
+
+    /// The signing callback.
+    pub(super) fn signer(&self) -> Option<&super::pick_commit::Signer> {
+        self.signer.as_ref()
+    }
+
     /// Whether the hooks run.
     pub(super) fn runs_hooks(&self) -> bool {
         self.run_hooks
@@ -193,6 +226,27 @@ pub(super) struct RebaseRun<'r> {
     pub(super) refused: Option<Error>,
     /// [`crate::RebaseOptions::cancel`]: checked before each command.
     pub(super) cancel: Option<crate::Cancel>,
+    /// The options that change the commits (state files).
+    pub(super) options: steps::Settings,
+    /// `--force-rebase` (only for the start, as with git).
+    pub(super) force: bool,
+}
+
+/// A commit a rebase makes the way the `git commit` git runs for it does
+/// ([`RebaseRun::commit_as_git`]).
+pub(super) struct GitCommit<'a> {
+    pub(super) tree: ObjectId,
+    pub(super) parents: &'a [ObjectId],
+    pub(super) author: Signature,
+    pub(super) encoding: Option<&'a [u8]>,
+    pub(super) message: Vec<u8>,
+    pub(super) head: Option<ObjectId>,
+    /// `pre-commit` and `commit-msg` run (no `-n`).
+    pub(super) verify: bool,
+    /// The arguments of `prepare-commit-msg` after the file.
+    pub(super) source: &'a [&'a str],
+    /// `--amend` of this commit: `post-rewrite amend` follows.
+    pub(super) amends: Option<ObjectId>,
 }
 
 impl<'r> RebaseRun<'r> {
@@ -212,7 +266,115 @@ impl<'r> RebaseRun<'r> {
             squash_onto,
             refused: None,
             cancel: None,
+            options: steps::Settings::read(&dir_of(repo)),
+            force: false,
         }
+    }
+
+    /// The hooks, when they run.
+    fn hooks(&self) -> Result<Option<super::custom::MergeHooks>> {
+        self.repo.merge_hooks(self.callbacks.runs_hooks())
+    }
+
+    /// Runs hook `name` on the message `message` in `COMMIT_EDITMSG`
+    /// (`prepare-commit-msg`, `commit-msg`): the message as the hook
+    /// left it, `Err` with [`Error::HookFailed`] when the hook failed.
+    fn message_hook(
+        &self,
+        hooks: &mut super::custom::MergeHooks,
+        name: &str,
+        args: &[&str],
+        message: Vec<u8>,
+    ) -> Result<std::result::Result<Vec<u8>, Error>> {
+        let path = self.repo.git_dir().join("COMMIT_EDITMSG");
+        std::fs::write(&path, &message).map_err(|e| Error::io(&path, e))?;
+        let shown = path.to_string_lossy().into_owned();
+        let mut all = vec![shown.as_str()];
+        all.extend_from_slice(args);
+        if !hooks.run(self.repo, name, &all, Some(false), false, "rebase")? {
+            return Ok(Err(hooks.failed.take().unwrap_or_else(|| {
+                Error::HookFailed {
+                    hook: name.to_owned(),
+                    code: 1,
+                    output: Default::default(),
+                }
+            })));
+        }
+        std::fs::read(&path)
+            .map(Ok)
+            .map_err(|e| Error::io(&path, e))
+    }
+
+    /// Makes `c` as the `git commit` git runs for it: with the hooks
+    /// `pre-commit`, `prepare-commit-msg`, `commit-msg` (with `verify`),
+    /// `post-commit` and `post-rewrite amend`, the committer date of
+    /// `--committer-date-is-author-date` and the signature. `edit` turns
+    /// the message after `prepare-commit-msg` into the one to commit
+    /// (`None`: an empty message, nothing is committed), `reflog` gives
+    /// the reflog message for it. `None` when a hook or the signature
+    /// failed (the reason is in the diagnostics).
+    pub(super) fn commit_as_git(
+        &mut self,
+        c: GitCommit<'_>,
+        edit: impl FnOnce(Vec<u8>) -> Option<Vec<u8>>,
+        reflog: impl FnOnce(&[u8]) -> String,
+    ) -> Result<Option<ObjectId>> {
+        let mut hooks = self.hooks()?;
+        let mut message = c.message;
+        if let Some(h) = hooks.as_mut() {
+            if c.verify && !h.run(self.repo, "pre-commit", &[], Some(false), false, "rebase")? {
+                if let Some(e) = h.failed.take() {
+                    self.repo.push_diagnostics(error_diagnostics(e));
+                }
+                return Ok(None);
+            }
+            match self.message_hook(h, "prepare-commit-msg", c.source, message)? {
+                Ok(m) => message = m,
+                Err(e) => {
+                    self.repo.push_diagnostics(error_diagnostics(e));
+                    return Ok(None);
+                }
+            }
+        }
+        let Some(mut message) = edit(message) else {
+            return Ok(None);
+        };
+        if c.verify
+            && let Some(h) = hooks.as_mut()
+        {
+            match self.message_hook(h, "commit-msg", &[], message)? {
+                Ok(m) => message = m,
+                Err(e) => {
+                    self.repo.push_diagnostics(error_diagnostics(e));
+                    return Ok(None);
+                }
+            }
+        }
+        let mut committer = self.repo.identity(Role::Committer)?;
+        if self.options.cdate_is_adate {
+            committer.time = c.author.time;
+        }
+        let mut commit = rgit_commit::NewCommit {
+            tree: c.tree,
+            parents: c.parents,
+            author: &c.author,
+            committer: &committer,
+            encoding: c.encoding,
+            message: &message,
+        }
+        .to_commit();
+        if !self.sign(&mut commit, &committer)? {
+            return Ok(None);
+        }
+        let new = self.repo.record_commit(commit, c.head, reflog(&message))?;
+        if let Some(h) = hooks.as_mut() {
+            h.run(self.repo, "post-commit", &[], None, false, "rebase")?;
+            if let Some(old) = c.amends {
+                let list = format!("{} {}\n", old.to_hex(), new.to_hex());
+                h.run_after(self.repo, "post-rewrite", &["amend"], list.as_bytes())?;
+            }
+        }
+        Ok(Some(new))
     }
 
     /// The outcome of a stop.
@@ -301,8 +463,60 @@ impl engine::TodoSteps for RebaseRun<'_> {
 impl StepHost for RebaseRun<'_> {
     type Error = Error;
 
+    fn prepare_message(&mut self, message: Vec<u8>, comment: &str) -> Result<Vec<u8>> {
+        let Some(mut hooks) = self.hooks()? else {
+            return Ok(message);
+        };
+        let edited =
+            self.message_hook(&mut hooks, "prepare-commit-msg", &["message"], message)??;
+        Ok(rgit_commit::message::cleanup(
+            &edited,
+            rgit_commit::message::Cleanup::Verbatim.resolve(false),
+            comment,
+        ))
+    }
+
+    fn post_commit(&mut self) -> Result<()> {
+        if let Some(mut hooks) = self.hooks()? {
+            hooks.run(self.repo, "post-commit", &[], None, false, "rebase")?;
+        }
+        Ok(())
+    }
+
+    fn sign(&mut self, commit: &mut Commit, committer: &Signature) -> Result<bool> {
+        self.repo.sign_rebase_commit(
+            self.callbacks.signer.as_ref(),
+            self.options.gpg_sign.as_deref(),
+            commit,
+            committer,
+        )
+    }
+
     fn rerere(&mut self) -> Result<()> {
-        self.repo.rerere_auto()
+        self.repo.rerere_auto_with(self.options.rerere)
+    }
+
+    fn add_trailers(&mut self, message: Vec<u8>, comment: &str) -> Result<Vec<u8>> {
+        if self.options.trailers.is_empty() {
+            return Ok(message);
+        }
+        let conf = rgit_trailer::Config::from_config(&self.repo.config)
+            .map(|(c, _)| c)
+            .map_err(|e| Error::config(String::from_utf8_lossy(&e.name)))?;
+        let mut said = Vec::new();
+        let out = steps::add_trailers(
+            &message,
+            &self.options.trailers,
+            &conf,
+            comment,
+            &mut |m: &str| said.push(m.to_owned()),
+        );
+        self.repo
+            .push_diagnostics(said.into_iter().map(|text| crate::Diagnostic {
+                level: crate::Level::Error,
+                text,
+            }));
+        Ok(out)
     }
 
     fn post_rewrite_amend(&mut self, old: &ObjectId, new: &ObjectId) -> Result<()> {
@@ -329,7 +543,12 @@ impl StepHost for RebaseRun<'_> {
         Flags {
             quiet: true,
             squash_onto: self.squash_onto,
-            ..Flags::default()
+            force: self.force || self.options.forces(),
+            reschedule_failed_exec: self.options.reschedule_failed_exec,
+            signoff: self.options.signoff,
+            ignore_date: self.options.ignore_date,
+            cdate_is_adate: self.options.cdate_is_adate,
+            empty: self.options.empty,
         }
     }
 
@@ -386,10 +605,7 @@ impl StepHost for RebaseRun<'_> {
     }
 
     fn now(&mut self) -> rgit_object::Time {
-        self.repo
-            .identity(Role::Committer)
-            .map(|s| s.time)
-            .unwrap_or_else(|_| rgit_object::Time::new(0, 0))
+        steps::now()
     }
 
     fn resolve(&mut self, name: &str) -> Result<Option<ObjectId>> {
@@ -571,24 +787,6 @@ impl StepHost for RebaseRun<'_> {
         } else {
             old.message().to_vec()
         };
-        let text = match (&self.callbacks.message, edited) {
-            (Some(edit), true) => edit(&MessageRequest {
-                kind,
-                commit: head,
-                message: &shown,
-            })
-            .unwrap_or(shown),
-            _ => shown,
-        };
-        let message = rgit_commit::message::cleanup(
-            &text,
-            rgit_commit::message::Cleanup::Strip,
-            &self.repo.comment_string(),
-        );
-        if message.is_empty() {
-            // git: "Aborting commit due to empty commit message."
-            return Ok(1);
-        }
         // `commit --amend` records the index.
         let tree = if from_file {
             self.repo.resolved_tree()?
@@ -600,21 +798,51 @@ impl StepHost for RebaseRun<'_> {
             .author()
             .and_then(|a| a.to_owned())
             .ok_or_else(|| Error::corrupt_message("could not read 'HEAD'"))?;
-        let committer = self.repo.identity(Role::Committer)?;
         let encoding = rgit_porcelain::commit::commit_encoding(&self.repo.config);
-        let commit = rgit_commit::NewCommit {
-            tree,
-            parents: &parents,
-            author: &author,
-            committer: &committer,
-            encoding: encoding.as_deref(),
-            message: &message,
-        }
-        .to_commit();
-        let subject = String::from_utf8_lossy(rgit_commit::message::first_line(&message));
-        let reflog = rgit_porcelain::messages::sequencer::step_reflog("rebase", what, &subject);
-        self.repo.record_commit(commit, Some(head), reflog)?;
-        Ok(0)
+        let callback = self.callbacks.message.clone();
+        let comment = self.repo.comment_string();
+        // The `git commit --amend` git runs: `-F message-squash` for a
+        // chain, else the message of `HEAD`; `-n` but for `reword`.
+        let made = self.commit_as_git(
+            GitCommit {
+                tree,
+                parents: &parents,
+                author,
+                encoding: encoding.as_deref(),
+                message: shown,
+                head: Some(head),
+                verify: matches!(edit, EditCommit::Reword),
+                source: if from_file {
+                    &["message"]
+                } else {
+                    &["commit", "HEAD"]
+                },
+                amends: Some(head),
+            },
+            |shown| {
+                let text = match (&callback, edited) {
+                    (Some(edit), true) => edit(&MessageRequest {
+                        kind,
+                        commit: head,
+                        message: &shown,
+                    })
+                    .unwrap_or(shown),
+                    _ => shown,
+                };
+                let message = rgit_commit::message::cleanup(
+                    &text,
+                    rgit_commit::message::Cleanup::Strip,
+                    &comment,
+                );
+                // git: "Aborting commit due to empty commit message."
+                (!message.is_empty()).then_some(message)
+            },
+            |message| {
+                let subject = String::from_utf8_lossy(rgit_commit::message::first_line(message));
+                rgit_porcelain::messages::sequencer::step_reflog("rebase", what, &subject)
+            },
+        )?;
+        Ok(if made.is_some() { 0 } else { 1 })
     }
 
     /// `rebase-merge/patch`: `git diff <parent> <id>` of the stop.
@@ -634,8 +862,8 @@ impl StepHost for RebaseRun<'_> {
         std::fs::write(&path, text).map_err(|e| Error::io(&path, e))
     }
 
-    fn signoff(&mut self, message: &[u8], _comment: &str) -> Result<Vec<u8>> {
-        Ok(message.to_vec())
+    fn signoff(&mut self, message: &[u8], comment: &str) -> Result<Vec<u8>> {
+        self.repo.append_signoff(message, comment)
     }
 
     fn exec(&mut self, command: &str) -> Result<bool> {
@@ -677,5 +905,119 @@ impl StepHost for RebaseRun<'_> {
         };
         self.refused = Some(conflict(message));
         Ok(())
+    }
+}
+
+/// The state directory of a rebase (`.git/rebase-merge`).
+fn dir_of(repo: &Repository) -> PathBuf {
+    repo.state_path(super::sequence::REBASE_DIR)
+}
+
+/// The diagnostics of a failed hook: what it wrote, then the error.
+fn error_diagnostics(e: Error) -> Vec<crate::Diagnostic> {
+    let mut out = Vec::new();
+    if let Error::HookFailed { output, .. } = &e {
+        use bstr::ByteSlice as _;
+        out.extend(output.lines().map(|line| crate::Diagnostic {
+            level: crate::Level::HookOutput,
+            text: String::from_utf8_lossy(line).into_owned(),
+        }));
+    }
+    out.push(crate::Diagnostic {
+        level: crate::Level::Error,
+        text: e.to_string(),
+    });
+    out
+}
+
+impl Repository {
+    /// `message` with the committer's `Signed-off-by` trailer
+    /// (`--signoff`), as `trailer.*` places it.
+    pub(super) fn append_signoff(&self, message: &[u8], comment: &str) -> Result<Vec<u8>> {
+        let committer = self.identity(Role::Committer)?;
+        let line = rgit_porcelain::commit::signoff_line(&committer);
+        let conf = rgit_trailer::Config::from_config(&self.config)
+            .map(|(c, _)| c)
+            .map_err(|e| Error::config(String::from_utf8_lossy(&e.name)))?;
+        Ok(rgit_trailer::append_signoff(
+            message,
+            &line,
+            &conf,
+            comment.as_bytes(),
+        ))
+    }
+
+    /// `post-checkout` after a rebase checked out the new base `new`
+    /// (from `old`), with the hooks.
+    pub(super) fn rebase_post_checkout(
+        &self,
+        run_hooks: bool,
+        old: ObjectId,
+        new: ObjectId,
+    ) -> Result<()> {
+        if let Some(mut hooks) = self.merge_hooks(run_hooks)? {
+            hooks.run_after(
+                self,
+                "post-checkout",
+                &[&old.to_hex(), &new.to_hex(), "1"],
+                b"",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Signs `commit` (made by `committer`) for a rebase: with `signer`
+    /// ([`RebaseCallbacks::sign`]), else with the program of `-S[<key>]`
+    /// (`gpg_sign`, as in `gpg_sign_opt`); unsigned without either.
+    /// `false` when signing failed, with the reason in the diagnostics.
+    pub(super) fn sign_rebase_commit(
+        &self,
+        signer: Option<&super::pick_commit::Signer>,
+        gpg_sign: Option<&str>,
+        commit: &mut Commit,
+        committer: &Signature,
+    ) -> Result<bool> {
+        let payload = commit.serialize();
+        let signature = match (signer, gpg_sign) {
+            (Some(s), _) => (s.0)(&payload).map_err(|text| {
+                vec![crate::Diagnostic {
+                    level: crate::Level::Error,
+                    text,
+                }]
+            }),
+            (None, Some(opt)) => {
+                let ident = format!(
+                    "{} <{}>",
+                    String::from_utf8_lossy(&committer.name),
+                    String::from_utf8_lossy(&committer.email)
+                );
+                let program =
+                    self.program_signer(steps::sign_key(opt).map(str::to_owned), ident)?;
+                match program.sign(&payload) {
+                    Ok(value) => Ok(value),
+                    Err(_) => match program.error(rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT)
+                    {
+                        Some(Error::Refused { diagnostics, .. }) => Err(diagnostics),
+                        Some(other) => return Err(other),
+                        None => Err(Vec::new()),
+                    },
+                }
+            }
+            (None, None) => return Ok(true),
+        };
+        match signature {
+            Ok(value) => {
+                rgit_porcelain::signing::add_commit_signature(commit, self.object_format(), value);
+                Ok(true)
+            }
+            Err(mut diagnostics) => {
+                diagnostics.push(crate::Diagnostic {
+                    level: crate::Level::Error,
+                    text: rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT.to_owned(),
+                });
+                self.push_diagnostics(diagnostics);
+                Ok(false)
+            }
+        }
     }
 }

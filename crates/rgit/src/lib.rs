@@ -270,7 +270,9 @@ pub use maintenance::{
     MultiPackIndexOptions, ObjectCounts, PackRefsOptions, PruneOptions, PruneReport, Pruned,
     RepackOptions, RepackReport,
 };
-pub use merge::{AmEmpty, AmFormat, AmOptions, AmOutcome, OperationCallbacks, PickCallbacks};
+pub use merge::{
+    AmEmpty, AmFormat, AmOptions, AmOutcome, OperationCallbacks, PickCallbacks, RebaseEmpty,
+};
 pub use merge::{
     ConflictSide, FastForward, MergeConflict, MergeOptions, MergeOutcome, MergeStrategy, Operation,
     PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo, SequenceOutcome,

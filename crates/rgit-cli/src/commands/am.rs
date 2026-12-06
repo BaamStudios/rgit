@@ -573,11 +573,7 @@ impl Host for Cli<'_> {
     fn signoff(&mut self, message: &[u8]) -> Result<Vec<u8>, Die> {
         let repo = self.repo()?;
         let committer = seq::ident(&repo, Role::Committer)?;
-        let mut line = b"Signed-off-by: ".to_vec();
-        line.extend_from_slice(&committer.name);
-        line.extend_from_slice(b" <");
-        line.extend_from_slice(&committer.email);
-        line.push(b'>');
+        let line = rgit_porcelain::commit::signoff_line(&committer);
         let conf = seq::trailer_config(&repo)?;
         Ok(rgit_trailer::append_signoff(message, &line, &conf, b"#"))
     }

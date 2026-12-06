@@ -1189,11 +1189,7 @@ pub(crate) fn merge_with(
 /// `message` with the committer's `Signed-off-by` trailer (`--signoff`).
 pub(crate) fn signoff_message(repo: &Repo, message: &[u8], comment: &str) -> Result<Vec<u8>, Fail> {
     let committer = ident(repo, Role::Committer)?;
-    let mut line = b"Signed-off-by: ".to_vec();
-    line.extend_from_slice(&committer.name);
-    line.extend_from_slice(b" <");
-    line.extend_from_slice(&committer.email);
-    line.push(b'>');
+    let line = rgit_porcelain::commit::signoff_line(&committer);
     let conf = trailer_config(repo)?;
     Ok(rgit_trailer::append_signoff(
         message,

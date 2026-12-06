@@ -69,6 +69,181 @@ pub struct Flags {
     pub squash_onto: Option<ObjectId>,
 }
 
+/// The options of a rebase that its commands follow, as the state files
+/// of `.git/rebase-merge` record them for `--continue`: `signoff`,
+/// `cdate_is_adate`, `ignore_date`, `drop_redundant_commits` or
+/// `keep_redundant_commits` (neither: `--empty=stop`), `gpg_sign_opt`,
+/// `trailer`, `allow_rerere_autoupdate` and
+/// `[no-]reschedule-failed-exec`. The command line and the library write
+/// and read them the same way, so either can go on with a rebase the
+/// other started.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// `--signoff`.
+    pub signoff: bool,
+    /// `--committer-date-is-author-date`.
+    pub cdate_is_adate: bool,
+    /// `--reset-author-date` (`--ignore-date`).
+    pub ignore_date: bool,
+    /// `--empty`.
+    pub empty: Empty,
+    /// `-S[<keyid>]` as given (`gpg_sign_opt`): sign the new commits.
+    pub gpg_sign: Option<String>,
+    /// `--trailer <trailer>`s, in order.
+    pub trailers: Vec<String>,
+    /// `--[no-]rerere-autoupdate` (`None`: `rerere.autoUpdate`).
+    pub rerere: Option<bool>,
+    /// `--reschedule-failed-exec`.
+    pub reschedule_failed_exec: bool,
+}
+
+impl Settings {
+    /// Whether the options make the rebase replay commits that would fit
+    /// as they are (no fast-forward, no "up to date"): `--signoff`,
+    /// `--trailer` and the date options, as git's `--force-rebase`.
+    pub fn forces(&self) -> bool {
+        self.signoff || self.cdate_is_adate || self.ignore_date || !self.trailers.is_empty()
+    }
+
+    /// Writes the state files of the options into `dir`.
+    ///
+    /// # Errors
+    /// A file cannot be written.
+    pub fn write(&self, dir: &Path) -> std::io::Result<()> {
+        let f = |name: &str| dir.join(name);
+        if self.signoff {
+            std::fs::write(f("signoff"), "--signoff\n")?;
+        }
+        if self.cdate_is_adate {
+            std::fs::write(f("cdate_is_adate"), "")?;
+        }
+        if self.ignore_date {
+            std::fs::write(f("ignore_date"), "")?;
+        }
+        match self.empty {
+            Empty::Drop => std::fs::write(f("drop_redundant_commits"), "")?,
+            Empty::Keep => std::fs::write(f("keep_redundant_commits"), "")?,
+            Empty::Stop => {}
+        }
+        if let Some(sign) = &self.gpg_sign {
+            std::fs::write(f("gpg_sign_opt"), format!("{sign}\n"))?;
+        }
+        if !self.trailers.is_empty() {
+            let lines: String = self.trailers.iter().map(|t| format!("{t}\n")).collect();
+            std::fs::write(f("trailer"), lines)?;
+        }
+        if let Some(r) = self.rerere {
+            let opt = if r {
+                "--rerere-autoupdate"
+            } else {
+                "--no-rerere-autoupdate"
+            };
+            std::fs::write(f("allow_rerere_autoupdate"), format!("{opt}\n"))?;
+        }
+        if self.reschedule_failed_exec {
+            std::fs::write(f("reschedule-failed-exec"), "")?;
+        } else {
+            std::fs::write(f("no-reschedule-failed-exec"), "")?;
+        }
+        Ok(())
+    }
+
+    /// Reads the options from the state files in `dir`.
+    pub fn read(dir: &Path) -> Settings {
+        let exists = |name: &str| dir.join(name).exists();
+        let read = |name: &str| {
+            std::fs::read(dir.join(name))
+                .ok()
+                .map(|d| String::from_utf8_lossy(&d).into_owned())
+        };
+        Settings {
+            signoff: exists("signoff"),
+            cdate_is_adate: exists("cdate_is_adate"),
+            ignore_date: exists("ignore_date"),
+            empty: if exists("keep_redundant_commits") {
+                Empty::Keep
+            } else if exists("drop_redundant_commits") {
+                Empty::Drop
+            } else {
+                Empty::Stop
+            },
+            gpg_sign: read("gpg_sign_opt").map(|s| s.trim_end_matches('\n').to_owned()),
+            trailers: read("trailer")
+                .map(|s| s.lines().map(str::to_owned).collect())
+                .unwrap_or_default(),
+            rerere: match read("allow_rerere_autoupdate").as_deref().map(str::trim) {
+                Some("--rerere-autoupdate") => Some(true),
+                Some("--no-rerere-autoupdate") => Some(false),
+                _ => None,
+            },
+            reschedule_failed_exec: exists("reschedule-failed-exec"),
+        }
+    }
+}
+
+/// `--trailer`: `message` with `trailers` added as `interpret-trailers
+/// --trailer` adds them, following `trailer.*` (`conf`); what goes wrong
+/// on the way is reported to `on_error`.
+pub fn add_trailers(
+    message: &[u8],
+    trailers: &[String],
+    conf: &rgit_trailer::Config,
+    comment: &str,
+    on_error: &mut dyn FnMut(&str),
+) -> Vec<u8> {
+    if trailers.is_empty() {
+        return message.to_vec();
+    }
+    let opts = rgit_trailer::Options {
+        comment: comment.as_bytes().into(),
+        ..rgit_trailer::Options::default()
+    };
+    let args: Vec<rgit_trailer::NewTrailer> = trailers
+        .iter()
+        .map(|t| rgit_trailer::NewTrailer::new(t.as_bytes()))
+        .collect();
+    rgit_trailer::process(message, conf, &opts, &args, on_error).to_vec()
+}
+
+/// The current time with the local offset, as `--reset-author-date`
+/// takes it: the clock, not `GIT_AUTHOR_DATE` or `GIT_COMMITTER_DATE`,
+/// as with git.
+pub fn now() -> rgit_object::Time {
+    let (secs, tz) = rgit_ident::ident::now();
+    let minutes = tz / 100 * 60 + tz % 100;
+    rgit_object::Time::new(secs as i64, minutes)
+}
+
+/// The key of a `-S[<keyid>]` option (`gpg_sign_opt`): `None` for the
+/// default key (`-S`), `Some(key)` for `-S<keyid>`; `None` as well for
+/// anything else.
+pub fn sign_key(opt: &str) -> Option<&str> {
+    opt.strip_prefix("-S").filter(|k| !k.is_empty())
+}
+
+/// The arguments of the `pre-rebase` hook: the upstream as given (else
+/// `--root` for a rebase of the root, else the configured upstream
+/// `upstream_name`), then the branch to rebase when one was given.
+pub fn pre_rebase_args(
+    upstream: Option<&str>,
+    root: bool,
+    upstream_name: Option<&str>,
+    branch: Option<&str>,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(u) = upstream {
+        args.push(u.to_owned());
+    } else if root {
+        args.push("--root".to_owned());
+    } else if let Some(u) = upstream_name {
+        args.push(u.to_owned());
+    }
+    if let Some(b) = branch {
+        args.push(b.to_owned());
+    }
+    args
+}
+
 /// How a command ended.
 #[derive(Debug)]
 pub enum Step {

@@ -321,10 +321,13 @@ println!("{outcome:?}");
 ```
 
 A rebase with the merge back end: the commits of the branch that are not in
-the upstream (merge commits, empty commits and commits whose patch id shows
-their change is upstream already left out) are replayed in
-`.git/rebase-merge` onto the upstream or `RebaseOptions::onto`; commits
-that become empty are dropped. Reflog entries are git's (`rebase (start)`,
+the upstream (merge commits and commits whose patch id shows their change
+is upstream already left out) are replayed in `.git/rebase-merge` onto the
+upstream or `RebaseOptions::onto`. As with git, commits that are empty to
+begin with are kept (`keep_empty(false)` is `--no-keep-empty`) and commits
+that become empty are dropped (`RebaseOptions::empty` with `RebaseEmpty`
+is `--empty=`; a rebase with a `todo` list stops at them, as `git rebase
+-i` does). Reflog entries are git's (`rebase (start)`,
 `rebase (pick)`, `rebase (finish)`). `RebaseOptions::reapply_cherry_picks`
 keeps the commits that are upstream already. When a pick stops (conflicts,
 `edit`), `.git/rebase-merge/patch` holds its diff, as git writes it.
@@ -502,6 +505,61 @@ back end has no todo list, so it does not go with `todo`,
 `rebase_merges`, `autosquash`, `update_refs`, `strategy_option` or `root`
 without `onto` (`Error::InvalidArgument`).
 
+### Options that change the commits
+
+The options of `git rebase` that change the replayed commits are options of
+`RebaseOptions`, for both back ends unless noted, and they are written to
+the state directory as git writes them, so that `continue_operation` and
+`git rebase --continue` go on with them:
+
+| Option | git |
+|---|---|
+| `signoff(true)` | `--signoff` |
+| `committer_date_is_author_date(true)` | `--committer-date-is-author-date` |
+| `ignore_date(true)` | `--reset-author-date` / `--ignore-date` (the author date is the time of the rebase) |
+| `trailer("Key: value")` | `--trailer` (merge back end, `trailer.*` applies) |
+| `sign_with_key(None)`, `sign_with_key(Some(key))`, `config_signing(false)` | `-S`, `-S<key>`, `--no-gpg-sign` (by default `commit.gpgSign`) |
+| `empty(RebaseEmpty::Keep)`, `keep_empty(false)` | `--empty=`, `--no-keep-empty` (merge back end) |
+| `force_rebase(true)` | `--force-rebase` / `--no-ff` |
+| `keep_base(true)` | `--keep-base` |
+| `autostash(true)` | `--autostash` (by default `rebase.autoStash`) |
+| `rerere_autoupdate(true)` | `--rerere-autoupdate` |
+| `reschedule_failed_exec(true)` | `--reschedule-failed-exec` (by default `rebase.rescheduleFailedExec`) |
+| `ignore_whitespace(true)`, `whitespace(..)`, `context(n)` | `--ignore-whitespace`, `--whitespace=`, `-C<n>` (the last two imply the apply back end) |
+| `no_verify(true)` | `--no-verify` (no `pre-rebase` hook) |
+
+`signoff`, `trailer` and the date options replay commits that would fit
+as they are, as with git. Signing runs `gpg.program` (or `gpg.format`'s
+program) as `git commit -S` does, or the callback of
+`RebaseCallbacks::sign`; a signature that cannot be made stops the step
+with the message of git. With `RebaseCallbacks::run_hooks(true)` the hooks
+of git run: `pre-rebase` with the upstream (and the branch) before
+anything changes, refusing with `Error::HookFailed`; `post-checkout` when
+the rebase detaches `HEAD`; for each commit `prepare-commit-msg` and
+`post-commit`, and for a `reword` or an edited `squash` also `pre-commit`
+and `commit-msg`, as `git commit` runs them.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{RebaseCallbacks, RebaseOptions};
+
+let repo = rgit::Repository::open(".")?;
+let callbacks = RebaseCallbacks::new()
+    .run_hooks(true)
+    .sign(|payload: &[u8]| Ok(sign_somehow(payload)));
+let options = RebaseOptions::new("main")
+    .signoff(true)
+    .committer_date_is_author_date(true)
+    .trailer("Reviewed-by: Ada <ada@example.com>")
+    .sign_with_key(None)
+    .autostash(true)
+    .callbacks(callbacks);
+println!("{:?}", repo.rebase(&options)?);
+# Ok(())
+# }
+# fn sign_somehow(_: &[u8]) -> Vec<u8> { Vec::new() }
+```
+
 ### Notes, `post-rewrite` and rerere
 
 When a rebase of either back end finishes, the notes of the rewritten
@@ -595,5 +653,8 @@ match repo.continue_operation_with(&AmOptions::new().three_way(true))? {
 
 ## Not yet
 
-- Rebase: the `pre-rebase` hook, signing and `--committer-date-is-author-date` and the
-  other options of the command line that change the commits.
+Nothing for the facade; what stays with the command line:
+
+- Rebase: `--edit-todo` and `-i` without a list open an editor (the
+  library takes the list as `RebaseOptions::todo` and the editor as
+  callbacks); `--show-current-patch`, `--stat`, `-v` and `-q` are output.

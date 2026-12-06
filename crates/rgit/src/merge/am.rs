@@ -4,6 +4,7 @@
 //! with a host that applies the patches ([`Repository::apply`]), merges
 //! and commits in-process.
 
+use rgit_porcelain::sequencer::steps;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -100,9 +101,42 @@ pub struct AmOptions {
     keep_cr: Option<bool>,
     run_hooks: bool,
     cancel: Option<crate::Cancel>,
+    /// The signature of a rebase with the apply back end: its callback,
+    /// else its `-S[<key>]`.
+    signer: Option<super::pick_commit::Signer>,
+    gpg_sign: Option<String>,
+    /// `--[no-]rerere-autoupdate` of a rebase.
+    rerere: Option<bool>,
 }
 
 impl AmOptions {
+    /// The options of the `am` session of a rebase with the apply back
+    /// end, as git passes them on (`--signoff`, the date options, `-S`).
+    fn for_rebase(
+        options: &steps::Settings,
+        callbacks: &super::RebaseCallbacks,
+        apply: Option<(&AmOptions, bool)>,
+    ) -> AmOptions {
+        let mut am = AmOptions::new()
+            .run_hooks(callbacks.runs_hooks())
+            .ignore_date(options.ignore_date)
+            .committer_date_is_author_date(options.cdate_is_adate);
+        if options.signoff {
+            am = am.signoff(true);
+        }
+        // The `apply` options at the start; the session keeps them.
+        if let Some((given, ignore_whitespace)) = apply {
+            am.apply_opts.clone_from(&given.apply_opts);
+            if ignore_whitespace {
+                am = am.ignore_space_change(true);
+            }
+        }
+        am.signer = callbacks.signer().cloned();
+        am.gpg_sign.clone_from(&options.gpg_sign);
+        am.rerere = options.rerere;
+        am
+    }
+
     /// The defaults: no three-way merge (unless `am.threeWay`), no
     /// sign-off, the mail's subject cleaned, the format detected, no
     /// hooks.
@@ -280,6 +314,7 @@ impl AmOptions {
             scissors: self.scissors,
             utf8: self.utf8,
             apply_opts: self.apply_opts.clone(),
+            rerere: self.rerere,
             ..Given::default()
         }
     }
@@ -362,6 +397,9 @@ struct Lib<'r> {
     ignore_date: bool,
     cdate_is_adate: bool,
     hooks: Option<MergeHooks>,
+    /// The signature of a rebase: its callback, else its `-S` option.
+    signer: Option<super::pick_commit::Signer>,
+    gpg_sign: Option<String>,
     /// The first word of the reflog messages (`am`, `rebase (pick)`).
     action: String,
     /// The three-way merge left conflicts.
@@ -538,22 +576,8 @@ impl session::Host for Lib<'_> {
     }
 
     fn signoff(&mut self, message: &[u8]) -> Result<Vec<u8>> {
-        let committer = self.repo.identity(rgit_ident::ident::Role::Committer)?;
-        let mut line = b"Signed-off-by: ".to_vec();
-        line.extend_from_slice(&committer.name);
-        line.extend_from_slice(b" <");
-        line.extend_from_slice(&committer.email);
-        line.push(b'>');
-        let conf = rgit_trailer::Config::from_config(&self.repo.config)
-            .map(|(c, _)| c)
-            .map_err(|e| Error::config(String::from_utf8_lossy(&e.name)))?;
         let comment = self.repo.comment_string();
-        Ok(rgit_trailer::append_signoff(
-            message,
-            &line,
-            &conf,
-            comment.as_bytes(),
-        ))
+        self.repo.append_signoff(message, &comment)
     }
 
     fn apply_index(&mut self, patch: &Path, opts: &[String], quiet: bool) -> Result<bool> {
@@ -666,7 +690,11 @@ impl session::Host for Lib<'_> {
                     os(&a.date)
                 },
             );
-        let author = self.signature(&author_env, Role::Author)?;
+        let mut author = self.signature(&author_env, Role::Author)?;
+        if self.ignore_date {
+            // `--ignore-date` takes the clock, as git does.
+            author.time = steps::now();
+        }
         let mut committer_env = rgit_config::OverlayEnv::new(Arc::clone(&repo.env));
         if self.cdate_is_adate {
             committer_env.set("GIT_COMMITTER_DATE", format!("@{}", author.time));
@@ -693,7 +721,19 @@ impl session::Host for Lib<'_> {
             message,
         };
         let subject = String::from_utf8_lossy(state::first_line(message)).into_owned();
-        repo.record_commit(new.to_commit(), head, format!("{}: {subject}", self.action))
+        let mut commit = new.to_commit();
+        if !repo.sign_rebase_commit(
+            self.signer.as_ref(),
+            self.gpg_sign.as_deref(),
+            &mut commit,
+            &committer,
+        )? {
+            return Err(Error::Refused {
+                message: rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT.to_owned(),
+                diagnostics: Vec::new(),
+            });
+        }
+        repo.record_commit(commit, head, format!("{}: {subject}", self.action))
     }
 
     fn hook(&mut self, name: &str, args: &[String]) -> Result<bool> {
@@ -972,6 +1012,8 @@ impl Repository {
             ignore_date: options.ignore_date,
             cdate_is_adate: options.committer_date_is_author_date,
             hooks: self.merge_hooks(options.run_hooks)?,
+            signer: options.signer.clone(),
+            gpg_sign: options.gpg_sign.clone(),
             action: action.to_owned(),
             conflicts: None,
             empty: false,
@@ -1098,6 +1140,7 @@ impl Repository {
         self.write_orig_head(plan.orig_head)?;
         let onto_name = crate::refs::backend_name(plan.onto_arg);
         self.detach_head(plan.onto, &format!("rebase (start): checkout {onto_name}"))?;
+        self.rebase_post_checkout(plan.callbacks.runs_hooks(), plan.orig_head, plan.onto)?;
         let dir = self.state_path(DIR);
         std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
         let f = |name: &str, data: String| {
@@ -1107,11 +1150,26 @@ impl Repository {
         f("head-name", format!("{}\n", plan.head_name))?;
         f("onto", format!("{}\n", plan.onto.to_hex()))?;
         f("orig-head", format!("{}\n", plan.orig_head.to_hex()))?;
+        // The options for `--continue` (the apply back end has no
+        // `--empty`).
+        let commit_options = steps::Settings {
+            empty: steps::Empty::Stop,
+            ..plan.commit_options.clone()
+        };
+        commit_options.write(&dir).map_err(|e| Error::io(&dir, e))?;
         let names = RebaseNames {
             head_name: plan.head_name.to_owned(),
             onto: plan.onto,
+            autostash: plan.autostash.map(str::to_owned),
         };
-        let options = AmOptions::new().run_hooks(plan.run_hooks);
+        if let Some(hex) = plan.autostash {
+            f("autostash", format!("{hex}\n"))?;
+        }
+        let options = AmOptions::for_rebase(
+            &commit_options,
+            plan.callbacks,
+            Some((plan.am, plan.ignore_whitespace)),
+        );
         let ended = self.run_am(Run::Start(mails), &options, true, "rebase (pick)")?;
         Ok(match self.rebase_apply_outcome(ended, &names)? {
             SequenceOutcome::Completed { head } => {
@@ -1182,7 +1240,11 @@ impl Repository {
         let onto = self
             .state_id("rebase-apply/onto")
             .ok_or_else(|| Error::corrupt_message("could not read 'rebase-apply/onto'"))?;
-        Ok(RebaseNames { head_name, onto })
+        Ok(RebaseNames {
+            head_name,
+            onto,
+            autostash: super::sequence::rebase_autostash(&dir),
+        })
     }
 
     /// `git rebase --continue` of the apply back end.
@@ -1192,7 +1254,11 @@ impl Repository {
     ) -> Result<SequenceOutcome> {
         self.require_merged_index(msg::UNMERGED)?;
         let names = self.rebase_apply_names()?;
-        let options = AmOptions::new().run_hooks(callbacks.runs_hooks());
+        let options = AmOptions::for_rebase(
+            &steps::Settings::read(&self.state_path(DIR)),
+            callbacks,
+            None,
+        );
         let ended = self.run_am(Run::Continue, &options, true, "rebase (pick)")?;
         self.rebase_apply_outcome(ended, &names)
     }
@@ -1203,7 +1269,11 @@ impl Repository {
         callbacks: &super::RebaseCallbacks,
     ) -> Result<SequenceOutcome> {
         let names = self.rebase_apply_names()?;
-        let options = AmOptions::new().run_hooks(callbacks.runs_hooks());
+        let options = AmOptions::for_rebase(
+            &steps::Settings::read(&self.state_path(DIR)),
+            callbacks,
+            None,
+        );
         let ended = self.run_am(Run::Skip, &options, true, "rebase (pick)")?;
         self.rebase_apply_outcome(ended, &names)
     }
@@ -1222,7 +1292,11 @@ impl Repository {
         } else {
             self.detach_head(orig, "rebase (abort): returning to detached HEAD")?;
         }
+        let stash = super::sequence::rebase_autostash(&dir);
         let _ = std::fs::remove_dir_all(&dir);
+        if let Some(hex) = stash {
+            self.apply_autostash(&hex)?;
+        }
         Ok(())
     }
 
@@ -1274,6 +1348,9 @@ impl Repository {
             self.detach_head(head, &what)?;
         }
         let _ = std::fs::remove_dir_all(self.state_path(DIR));
+        if let Some(hex) = &names.autostash {
+            self.apply_autostash(hex)?;
+        }
         Ok(SequenceOutcome::Completed { head: Some(head) })
     }
 }
@@ -1286,12 +1363,22 @@ pub(super) struct ApplyPlan<'a> {
     pub(super) head_tree: ObjectId,
     pub(super) head_name: &'a str,
     pub(super) fast_forward: bool,
-    /// [`RebaseCallbacks::run_hooks`](super::RebaseCallbacks::run_hooks).
-    pub(super) run_hooks: bool,
+    /// The callbacks (hooks, signing).
+    pub(super) callbacks: &'a super::RebaseCallbacks,
+    /// The options that change the commits.
+    pub(super) commit_options: steps::Settings,
+    /// The autostash.
+    pub(super) autostash: Option<&'a str>,
+    /// The `apply` options.
+    pub(super) am: &'a AmOptions,
+    pub(super) ignore_whitespace: bool,
 }
 
 /// `head-name` and `onto` of a rebase.
 struct RebaseNames {
     head_name: String,
     onto: ObjectId,
+    /// The autostash (the session removes the state directory at its
+    /// end, so it is read before).
+    autostash: Option<String>,
 }

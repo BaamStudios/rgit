@@ -51,7 +51,7 @@ line and the facade call the same `rgit-porcelain` code for it.
 | Branches and tags | `branches`, `create_branch`, `create_branch_with`, `delete_branch(_with)`, `rename_branch(_with)`, `set_upstream`, `tags`, `create_tag` (signed too), `delete_tag(_with)` | done | #730 | [branches](branches.md) |
 | Switch, worktrees, transactions | `switch(SwitchOptions)`, `worktrees`, `add_worktree`, `remove_worktree`, `transaction() -> ReferenceTransaction` | done | #730 | [branches](branches.md) |
 | Merge | `merge(rev, MergeOptions) -> MergeOutcome`, `merge_heads` (several heads, strategies `ort`, `recursive`, `resolve`, `octopus`, `ours`, `subtree`), `merge_trees` (in memory) | done | #731 | [merge](merge.md) |
-| Cherry-pick, revert, rebase | `cherry_pick`, `revert` (`PickOptions`), `rebase(RebaseOptions)` with every todo command, `RebaseCallbacks`, rebase-merges, autosquash; `rebase_todo`, `operation`, `continue_operation(_with)`, `skip_operation(_with)`, `abort_operation` | done | #731 | [merge](merge.md) |
+| Cherry-pick, revert, rebase | `cherry_pick`, `revert` (`PickOptions`), `rebase(RebaseOptions)` with every todo command, `RebaseCallbacks`, rebase-merges, autosquash, the options that change the commits (signoff, dates, trailers, signing, `--empty`), hooks, autostash; `rebase_todo`, `operation`, `continue_operation(_with)`, `skip_operation(_with)`, `abort_operation` | done | #731 | [merge](merge.md) |
 | Apply | `apply(patch, ApplyOptions) -> ApplyOutcome` (work tree, index or both; three-way, reject) | done | #731 | [apply](apply.md) |
 | Bisect | `bisect_start`, `bisect_mark`, `bisect_next`, `bisect_reset`, `bisect_terms`, `bisect_visualize` | done | #731 | [bisect](bisect.md) |
 | Transfer | `remotes`, `remote`, `add_remote`, `remove_remote`, `rename_remote`, `fetch(FetchOptions)`, `push(PushOptions)`, `pull(PullOptions)`, `ls_remote(LsRemoteOptions)`, `submodules`, `submodule_init`, `submodule_update` | done | #732 | [transfer](transfer.md) |
@@ -85,7 +85,10 @@ facilities of the process (see
 for the facade.
 
 **Merge, sequencer, apply, bisect** ([merge](merge.md), [apply](apply.md),
-[bisect](bisect.md)): nothing left for the facade.
+[bisect](bisect.md)): nothing left for the facade. Only what needs a
+terminal stays with the command line: `rebase --edit-todo` and `-i`
+without a list (an editor), and the output options (`--show-current-patch`,
+`--stat`, `-v`).
 
 **Performance** ([performance](performance.md))
 

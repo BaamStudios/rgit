@@ -51,8 +51,8 @@ pub use self::custom::{StrategyRequest, StrategyResult};
 pub use self::rebase_steps::{MessageKind, MessageRequest, RebaseCallbacks};
 pub use self::sequence::FixupMessage;
 pub use self::sequence::{
-    Operation, PickEmpty, PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo,
-    SequenceOutcome,
+    Operation, PickEmpty, PickOptions, RebaseCommand, RebaseEmpty, RebaseOptions, RebaseOutcome,
+    RebaseTodo, SequenceOutcome,
 };
 pub use self::sequence::{OperationCallbacks, PickCallbacks};
 

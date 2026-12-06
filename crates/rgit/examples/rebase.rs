@@ -4,7 +4,7 @@
 //! progress, like `git <operation> --continue`.
 //!
 //! ```text
-//! cargo run -p rgit --example rebase -- <upstream> [<dir>]
+//! cargo run -p rgit --example rebase -- [--signoff] [--autostash] <upstream> [<dir>]
 //! cargo run -p rgit --example rebase -- --continue [<dir>]
 //! ```
 //!
@@ -13,6 +13,9 @@
 //! recorded and earlier resolutions replayed. On a stop, resolve and add
 //! the files, then run it again with `--continue`; that also goes on
 //! with a cherry-pick, a revert, a merge or an `am` session.
+//! `--signoff` adds a `Signed-off-by` trailer to each replayed commit,
+//! `--autostash` stashes local changes for the time of the rebase; with
+//! `commit.gpgSign` the commits are signed, as with git.
 
 use std::process::ExitCode;
 
@@ -22,9 +25,17 @@ use rgit::{
 };
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    let (mut signoff, mut autostash) = (false, false);
+    while let Some(flag) = args.next_if(|a| a == "--signoff" || a == "--autostash") {
+        if flag == "--signoff" {
+            signoff = true;
+        } else {
+            autostash = true;
+        }
+    }
     let Some(what) = args.next() else {
-        eprintln!("usage: rebase (<upstream> | --continue) [<dir>]");
+        eprintln!("usage: rebase ([--signoff] [--autostash] <upstream> | --continue) [<dir>]");
         return ExitCode::from(129);
     };
     let dir = args.next().unwrap_or_else(|| ".".into());
@@ -32,7 +43,11 @@ fn main() -> ExitCode {
         let done = if what == "--continue" {
             go_on(&repo)
         } else {
-            rebase(&repo, &what.to_string_lossy())
+            let options = RebaseOptions::new(what.to_string_lossy().into_owned())
+                .signoff(signoff)
+                .autostash(autostash)
+                .callbacks(callbacks());
+            rebase(&repo, &options)
         };
         for diagnostic in repo.take_diagnostics() {
             eprintln!("{}", diagnostic.text);
@@ -53,8 +68,8 @@ fn callbacks() -> RebaseCallbacks {
     RebaseCallbacks::new().run_hooks(true)
 }
 
-fn rebase(repo: &Repository, upstream: &str) -> rgit::Result<bool> {
-    let outcome = repo.rebase(&RebaseOptions::new(upstream).callbacks(callbacks()))?;
+fn rebase(repo: &Repository, options: &RebaseOptions) -> rgit::Result<bool> {
+    let outcome = repo.rebase(options)?;
     println!("{outcome:?}");
     Ok(matches!(
         outcome,

@@ -254,9 +254,7 @@ fn read_author_script(path: &Path) -> Vec<(String, String)> {
 
 /// The current time in the local time zone (`--reset-author-date`).
 fn now() -> rgit_object::Time {
-    let (secs, tz) = rgit_ident::ident::now();
-    let minutes = tz / 100 * 60 + tz % 100;
-    rgit_object::Time::new(secs as i64, minutes)
+    steps::now()
 }
 
 /// The commit `name` names, if any.
@@ -809,17 +807,12 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
     if !o.no_verify {
         let hooks = crate::hooks::for_repo(ctx, &repo.setup, &repo.config)?;
         if hooks.exists("pre-rebase") {
-            let mut args: Vec<String> = Vec::new();
-            if let Some(u) = &o.upstream {
-                args.push(u.clone());
-            } else if o.root {
-                args.push("--root".to_owned());
-            } else if let Some(u) = &upstream_name {
-                args.push(u.clone());
-            }
-            if let Some(b) = &o.branch {
-                args.push(b.clone());
-            }
+            let args = steps::pre_rebase_args(
+                o.upstream.as_deref(),
+                o.root,
+                upstream_name.as_deref(),
+                o.branch.as_deref(),
+            );
             let outcome = crate::hooks::run(&hooks, "pre-rebase", &RunOptions::with_args(args))?;
             if !outcome.ok() {
                 if let Some(s) = stash {
@@ -1654,20 +1647,18 @@ fn write_state(
     if s.verbose {
         write(&f("verbose"), "")?;
     }
-    if s.signoff {
-        write(&f("signoff"), "--signoff\n")?;
+    steps::Settings {
+        signoff: s.signoff,
+        cdate_is_adate: s.cdate_is_adate,
+        ignore_date: s.ignore_date,
+        empty: s.empty,
+        gpg_sign: s.gpg_sign.as_ref().map(Sign::to_opt),
+        trailers: s.trailers.clone(),
+        rerere: s.rerere,
+        reschedule_failed_exec: s.reschedule_failed_exec,
     }
-    if s.cdate_is_adate {
-        write(&f("cdate_is_adate"), "")?;
-    }
-    if s.ignore_date {
-        write(&f("ignore_date"), "")?;
-    }
-    match s.empty {
-        Empty::Drop => write(&f("drop_redundant_commits"), "")?,
-        Empty::Keep => write(&f("keep_redundant_commits"), "")?,
-        Empty::Stop => {}
-    }
+    .write(&dir)
+    .map_err(io_die)?;
     if let Some(st) = &s.strategy {
         write(&f("strategy"), format!("{st}\n"))?;
     }
@@ -1677,28 +1668,8 @@ fn write_state(
     if let Some(a) = &s.autostash {
         write(&f("autostash"), format!("{a}\n"))?;
     }
-    if let Some(sign) = &s.gpg_sign {
-        write(&f("gpg_sign_opt"), format!("{}\n", sign.to_opt()))?;
-    }
     if let Some(sq) = &s.squash_onto {
         write(&f("squash-onto"), format!("{}\n", sq.to_hex()))?;
-    }
-    if !s.trailers.is_empty() {
-        let lines: String = s.trailers.iter().map(|t| format!("{t}\n")).collect();
-        write(&f("trailer"), lines)?;
-    }
-    if let Some(r) = s.rerere {
-        let opt = if r {
-            "--rerere-autoupdate"
-        } else {
-            "--no-rerere-autoupdate"
-        };
-        write(&f("allow_rerere_autoupdate"), format!("{opt}\n"))?;
-    }
-    if s.reschedule_failed_exec {
-        write(&f("reschedule-failed-exec"), "")?;
-    } else {
-        write(&f("no-reschedule-failed-exec"), "")?;
     }
     let text = todo.text();
     write(&f("git-rebase-todo.backup"), text.clone() + help)?;
@@ -1730,22 +1701,21 @@ fn read_state(repo: &Repo, dir: &Path) -> Result<State, Die> {
                 .to_string_lossy(),
         )));
     };
-    let empty = if exists("keep_redundant_commits") {
-        Empty::Keep
-    } else if exists("drop_redundant_commits") {
-        Empty::Drop
-    } else {
-        Empty::Stop
-    };
+    let settings = steps::Settings::read(dir);
     let xopts = read("strategy_opts")
         .map(|s| parse_quoted_list(&s))
         .unwrap_or_default();
-    let signoff = exists("signoff");
-    let cdate_is_adate = exists("cdate_is_adate");
-    let ignore_date = exists("ignore_date");
-    let trailers: Vec<String> = read("trailer")
-        .map(|s| s.lines().map(str::to_owned).collect())
-        .unwrap_or_default();
+    let forces = settings.forces();
+    let steps::Settings {
+        signoff,
+        cdate_is_adate,
+        ignore_date,
+        empty,
+        gpg_sign,
+        trailers,
+        rerere,
+        reschedule_failed_exec,
+    } = settings;
     Ok(State {
         head_name,
         onto,
@@ -1760,15 +1730,11 @@ fn read_state(repo: &Repo, dir: &Path) -> Result<State, Die> {
         xopts,
         autostash: read("autostash").map(|s| s.trim().to_owned()),
         squash_onto: oid("squash-onto"),
-        force: signoff || cdate_is_adate || ignore_date || !trailers.is_empty(),
-        reschedule_failed_exec: exists("reschedule-failed-exec"),
-        gpg_sign: read("gpg_sign_opt").and_then(|s| Sign::from_opt(s.trim_end_matches('\n'))),
+        force: forces,
+        reschedule_failed_exec,
+        gpg_sign: gpg_sign.as_deref().and_then(Sign::from_opt),
         trailers,
-        rerere: match read("allow_rerere_autoupdate").as_deref().map(str::trim) {
-            Some("--rerere-autoupdate") => Some(true),
-            Some("--no-rerere-autoupdate") => Some(false),
-            _ => None,
-        },
+        rerere,
     })
 }
 
@@ -2135,16 +2101,14 @@ fn add_trailers(
         return Ok(message);
     }
     let conf = sequencer::trailer_config(repo)?;
-    let opts = rgit_trailer::Options {
-        comment: comment.as_bytes().into(),
-        ..rgit_trailer::Options::default()
-    };
-    let args: Vec<rgit_trailer::NewTrailer> = trailers
-        .iter()
-        .map(|t| rgit_trailer::NewTrailer::new(t.as_bytes()))
-        .collect();
     let mut on_error = |m: &str| eprintln!("error: {m}");
-    Ok(rgit_trailer::process(&message, &conf, &opts, &args, &mut on_error).to_vec())
+    Ok(steps::add_trailers(
+        &message,
+        trailers,
+        &conf,
+        comment,
+        &mut on_error,
+    ))
 }
 
 /// The command line's side of the shared step bodies: its merge
