@@ -484,3 +484,163 @@ fn nested_git_dirs(dir: &Path, out: &mut Vec<PathBuf>) {
         }
     }
 }
+
+/// Why the superproject's `.gitmodules` cannot be used: git's fatal
+/// message and the diagnostics before it.
+#[derive(Debug, Clone)]
+pub struct GitmodulesError {
+    /// git's message (`fatal: <message>`).
+    pub message: String,
+    /// What git prints before it.
+    pub diagnostics: Vec<rgit_submodule::Diagnostic>,
+}
+
+/// Read the superproject's `.gitmodules`: from the work tree, else from
+/// `index`, else from `HEAD`. While `.gitmodules` has a merge conflict it
+/// is not read at all. The diagnostics of the parse come back with it.
+///
+/// # Errors
+/// A file that does not parse.
+pub fn read_gitmodules(
+    repo: &crate::Repo,
+    index: Option<&rgit_index::Index>,
+) -> std::result::Result<
+    (rgit_submodule::Gitmodules, Vec<rgit_submodule::Diagnostic>),
+    GitmodulesError,
+> {
+    use rgit_object::Object;
+    use rgit_submodule::{Gitmodules as Parsed, Mode, Origin as From};
+    if index.is_some_and(|i| {
+        i.entries_for_path(b".gitmodules")
+            .iter()
+            .any(|e| e.stage().is_conflict())
+    }) {
+        return Ok(Default::default());
+    }
+    let file = repo
+        .setup
+        .work_tree
+        .as_ref()
+        .map(|w| w.join_git(rgit_submodule::GITMODULES));
+    let (data, origin) = if let Some(data) = file
+        .as_ref()
+        .filter(|f| f.symlink_metadata().is_ok_and(|m| m.is_file()))
+        .and_then(|f| std::fs::read(f).ok())
+    {
+        let f = file.expect("file");
+        (data, From::File(f.to_string_lossy().into_owned()))
+    } else if let Some(e) = index.and_then(|i| i.get(b".gitmodules", rgit_index::Stage::MERGED)) {
+        match repo.read_object(&e.id) {
+            Some(Object::Blob(b)) => (
+                b.data,
+                From::Blob(format!(":{}", rgit_submodule::GITMODULES)),
+            ),
+            _ => return Ok(Default::default()),
+        }
+    } else {
+        match head_gitmodules(repo) {
+            Some((data, id)) => (data, From::Blob(format!("{}:.gitmodules", id.to_hex()))),
+            None => return Ok(Default::default()),
+        }
+    };
+    Parsed::parse(&data, &origin, Mode::Current).map_err(|e| GitmodulesError {
+        message: e.fatal,
+        diagnostics: e.diagnostics,
+    })
+}
+
+fn head_gitmodules(repo: &crate::Repo) -> Option<(Vec<u8>, ObjectId)> {
+    use rgit_object::Object;
+    let head = rgit_refs::files::FilesStore::new(repo.setup.git_dir.clone(), repo.hash)
+        .resolve_oid("HEAD")
+        .ok()
+        .flatten()?;
+    let commit = match repo.read_object(&head)? {
+        Object::Commit(c) => c,
+        _ => return None,
+    };
+    let tree = match repo.read_object(&commit.tree().ok()?)? {
+        Object::Tree(t) => t,
+        _ => return None,
+    };
+    let e = tree.entries.iter().find(|e| e.name == b".gitmodules")?;
+    match repo.read_object(&e.oid)? {
+        Object::Blob(b) => Some((b.data, e.oid)),
+        _ => None,
+    }
+}
+
+/// Which `ignore` setting applies to each submodule
+/// (`--ignore-submodules`, `submodule.<name>.ignore`,
+/// `diff.ignoreSubmodules`).
+#[derive(Debug, Clone)]
+pub struct IgnoreRules {
+    /// Path -> `submodule.<name>.ignore` from the configuration, else from
+    /// `.gitmodules`.
+    by_path: Vec<(Vec<u8>, rgit_submodule::Ignore)>,
+    /// `--ignore-submodules` on the command line: overrides everything.
+    command_line: Option<rgit_submodule::Ignore>,
+    /// `diff.ignoreSubmodules` (when used), else the command's default.
+    default: rgit_submodule::Ignore,
+}
+
+impl IgnoreRules {
+    /// The rules: `command_line` wins, then `submodule.<name>.ignore` from
+    /// `config` and from `gitmodules`, then `diff.ignoreSubmodules` when
+    /// `use_diff_config` (status and the diff porcelain), then `fallback`.
+    ///
+    /// # Errors
+    /// git's message for a setting that is not `none`, `untracked`,
+    /// `dirty` or `all`.
+    pub fn new(
+        config: &ConfigSet,
+        gitmodules: &rgit_submodule::Gitmodules,
+        command_line: Option<rgit_submodule::Ignore>,
+        use_diff_config: bool,
+        fallback: rgit_submodule::Ignore,
+    ) -> std::result::Result<IgnoreRules, String> {
+        let config_value = |key: &[u8]| match config.get(key) {
+            Some(e) => {
+                let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
+                rgit_submodule::parse_ignore(v.as_bytes())
+                    .map(Some)
+                    .ok_or_else(|| msg::bad_ignore_argument(&v))
+            }
+            None => Ok(None),
+        };
+        let default = if use_diff_config {
+            config_value(b"diff.ignoresubmodules")?.unwrap_or(fallback)
+        } else {
+            fallback
+        };
+        let mut by_path = Vec::new();
+        for sub in gitmodules.iter() {
+            let Some(path) = &sub.path else { continue };
+            let mut key = b"submodule.".to_vec();
+            key.extend_from_slice(&sub.name);
+            key.extend_from_slice(b".ignore");
+            if let Some(i) = config_value(&key)?.or(sub.ignore) {
+                if gitmodules.by_path(path).is_some_and(|s| s.name == sub.name) {
+                    by_path.push((path.to_vec(), i));
+                }
+            }
+        }
+        Ok(IgnoreRules {
+            by_path,
+            command_line,
+            default,
+        })
+    }
+
+    /// The setting for the gitlink at `path`.
+    #[must_use]
+    pub fn for_path(&self, path: &[u8]) -> rgit_submodule::Ignore {
+        if let Some(i) = self.command_line {
+            return i;
+        }
+        self.by_path
+            .iter()
+            .find(|(p, _)| p == path)
+            .map_or(self.default, |(_, i)| *i)
+    }
+}

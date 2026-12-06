@@ -34,7 +34,7 @@ use rgit_porcelain::diff::patch::{self, BlobSource, Contents, PairOptions};
 use rgit_porcelain::diff::settings::Settings;
 use rgit_porcelain::diff::stat::{self, FileStat, StatKind, StatLayout};
 use rgit_porcelain::diff::words::{self, Words};
-use rgit_porcelain::diff::{DiffError, HeadOnly, TreeSource};
+use rgit_porcelain::diff::{DiffError, TreeSource};
 use rgit_worktree::stat::{Checker, ContentFilter, index_mtime};
 
 use crate::convert::Filter;
@@ -105,6 +105,7 @@ pub struct DiffOptions {
     nul: bool,
     word_diff: Option<WordDiff>,
     word_regex: Option<BString>,
+    submodules: crate::IgnoreSubmodules,
     refresh: bool,
     cancel: Option<Cancel>,
 }
@@ -133,6 +134,7 @@ impl DiffOptions {
             nul: false,
             word_diff: None,
             word_regex: None,
+            submodules: crate::IgnoreSubmodules::FromConfig,
             refresh: false,
             cancel: None,
         }
@@ -356,6 +358,33 @@ impl DiffOptions {
     #[must_use]
     pub fn word_regex(mut self, pattern: impl AsRef<[u8]>) -> DiffOptions {
         self.word_regex = Some(pattern.as_ref().into());
+        self
+    }
+
+    /// `--ignore-submodules=<when>`: how much of the submodules' work
+    /// trees counts (a submodule with new commits, modified or untracked
+    /// content shows as `Subproject commit <id>-dirty`). The default,
+    /// [`IgnoreSubmodules::FromConfig`](crate::IgnoreSubmodules::FromConfig),
+    /// reads `submodule.<name>.ignore` (configuration, then
+    /// `.gitmodules`), then `diff.ignoreSubmodules`, else ignores only
+    /// untracked files, as `git diff` does.
+    /// [`IgnoreSubmodules::All`](crate::IgnoreSubmodules::All) also
+    /// leaves out changes between recorded commits.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// use rgit::{DiffOptions, IgnoreSubmodules};
+    /// let repo = rgit::Repository::open(".")?;
+    /// let options = DiffOptions::index_to_work_tree().ignore_submodules(IgnoreSubmodules::Dirty);
+    /// for entry in repo.diff(options)?.entries() {
+    ///     println!("{}", entry.new_path());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn ignore_submodules(mut self, when: crate::IgnoreSubmodules) -> DiffOptions {
+        self.submodules = when;
         self
     }
 
@@ -1597,7 +1626,64 @@ fn settings(
     Ok((pair_options, core, stat_widths))
 }
 
+/// How the library's diff checks a populated submodule: by a status of
+/// the submodule (opened with the same environment), as far as the
+/// submodule's `ignore` setting lets it count.
+struct Submodules<'r> {
+    repo: &'r Repository,
+    rules: crate::status::SubmoduleRules,
+}
+
+impl rgit_porcelain::diff::SubmoduleCheck for Submodules<'_> {
+    fn state(
+        &self,
+        path: &[u8],
+        dir: &std::path::Path,
+        recorded: &ObjectId,
+    ) -> std::result::Result<rgit_porcelain::diff::SubmoduleState, DiffError> {
+        Ok(self
+            .repo
+            .submodule_state(dir, recorded, self.rules.for_path(path)))
+    }
+}
+
 impl Repository {
+    /// Leave out the pairs of submodules whose setting is `all` (also
+    /// changes between recorded commits).
+    fn drop_ignored_submodules(
+        &self,
+        pairs: &mut Vec<Pair>,
+        rules: &crate::status::SubmoduleRules,
+        options: &DiffOptions,
+        index: Option<&Index>,
+    ) -> Result<()> {
+        use rgit_porcelain::diff::collect::{GITLINK_MODE, type_bits};
+        let link = |p: &Pair| {
+            p.old
+                .iter()
+                .chain(p.new.iter())
+                .any(|s| type_bits(s.mode) == GITLINK_MODE)
+        };
+        if !pairs.iter().any(link) {
+            return Ok(());
+        }
+        let loaded;
+        let rules =
+            if rules.is_loaded() || options.submodules != crate::IgnoreSubmodules::FromConfig {
+                rules
+            } else {
+                loaded = self.submodule_rules(
+                    options.submodules,
+                    index,
+                    true,
+                    crate::IgnoreSubmodules::Untracked,
+                )?;
+                &loaded
+            };
+        pairs.retain(|p| !(link(p) && rules.for_path(&p.path) == crate::IgnoreSubmodules::All));
+        Ok(())
+    }
+
     /// Where textconv filters and external diff programs get their
     /// temporary files: `$TMPDIR` (`TEMP`, `TMP`) of the handle's
     /// environment, else the system's temporary directory.
@@ -1729,7 +1815,16 @@ impl Repository {
             }
             _ => None,
         };
-        let submodules = HeadOnly(hash);
+        let gitlinks = index
+            .as_deref()
+            .is_some_and(|i| i.entries().iter().any(|e| e.mode.is_gitlink()));
+        let rules = self.submodule_rules(
+            options.submodules,
+            index.as_deref(),
+            gitlinks,
+            crate::IgnoreSubmodules::Untracked,
+        )?;
+        let submodules = Submodules { repo: self, rules };
         let wt = match (&top, &checker) {
             (Some(root), Some(checker)) => Some(WorkTree {
                 root,
@@ -1785,6 +1880,8 @@ impl Repository {
             _ => Vec::new(),
         };
         drop(wt);
+        let mut pairs = pairs;
+        self.drop_ignored_submodules(&mut pairs, &submodules.rules, &options, index.as_deref())?;
         options.check_cancel()?;
 
         // Rename and copy detection.

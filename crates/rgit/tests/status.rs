@@ -348,3 +348,61 @@ fn refresh_index_records_touched_files_like_git() {
     let out = fx.git_output(["fsck", "--no-progress"]);
     assert!(out.status.success());
 }
+
+#[test]
+fn submodule_ignore_settings_like_git() {
+    let fx = base()
+        .git(["init", "-q", "sub"])
+        .write("sub/file", "x\n")
+        .git(["-C", "sub", "add", "file"])
+        .git(["-C", "sub", "commit", "-q", "-m", "in the submodule"])
+        .write(
+            ".gitmodules",
+            "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n",
+        )
+        .git(["add", "sub", ".gitmodules"])
+        .git(["commit", "-q", "-m", "add a gitlink"])
+        .write("sub/file", "changed\n")
+        .write("sub/new", "n\n");
+    if fx.is_skipped() {
+        return;
+    }
+    let git_patch = |fx: &Fixture| text(fx.git_stdout(["diff"]));
+    let rgit_patch = |repo: &Repository| {
+        let mut out = Vec::new();
+        repo.diff(rgit::DiffOptions::index_to_work_tree())
+            .unwrap()
+            .write_patch(&mut out)
+            .unwrap();
+        text(out)
+    };
+    let check = |fx: &Fixture, what: &str| {
+        let repo = open(fx);
+        assert_eq!(
+            porcelain_tokens(&repo, StatusOptions::new()),
+            git_tokens(fx, &[]),
+            "status {what}"
+        );
+        assert_eq!(rgit_patch(&repo), git_patch(fx), "diff {what}");
+    };
+    check(&fx, "defaults");
+    let fx = fx.git(["config", "submodule.sub.ignore", "dirty"]);
+    check(&fx, "submodule.sub.ignore=dirty");
+    let fx = fx.git(["config", "--unset", "submodule.sub.ignore"]).write(
+        ".gitmodules",
+        "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n",
+    );
+    check(&fx, ".gitmodules ignore=all");
+    let fx = fx
+        .write(
+            ".gitmodules",
+            "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n",
+        )
+        .git(["config", "diff.ignoreSubmodules", "untracked"])
+        .remove("sub/new");
+    check(&fx, "diff.ignoreSubmodules=untracked");
+    let fx = fx.git(["config", "diff.ignoreSubmodules", "bogus"]);
+    let err = open(&fx).status(StatusOptions::new()).unwrap_err();
+    let out = fx.git_output(["status", "--porcelain"]);
+    assert_eq!(text(out.stderr), format!("fatal: {err}\n"));
+}

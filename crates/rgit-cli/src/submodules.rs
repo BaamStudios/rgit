@@ -15,7 +15,6 @@ use std::process::{Command, Stdio};
 
 use rgit_hash::ObjectId;
 use rgit_index::{Index, Stage};
-use rgit_object::Object;
 use rgit_submodule::{Diagnostic, Gitmodules, Ignore, Mode, Origin, parse_ignore};
 
 use crate::Die;
@@ -39,69 +38,15 @@ pub fn load_gitmodules(repo: &Repo, index: Option<&Index>) -> Result<Gitmodules,
             read.as_ref()
         }
     };
-    if index.is_some_and(|i| {
-        i.entries_for_path(b".gitmodules")
-            .iter()
-            .any(|e| e.stage().is_conflict())
-    }) {
-        return Ok(Gitmodules::default());
-    }
-    let file = repo
-        .setup
-        .work_tree
-        .as_ref()
-        .map(|w| w.join_git(rgit_submodule::GITMODULES));
-    let (data, origin) = if let Some(data) = file
-        .as_ref()
-        .filter(|f| f.symlink_metadata().is_ok_and(|m| m.is_file()))
-        .and_then(|f| std::fs::read(f).ok())
-    {
-        let f = file.expect("file");
-        (data, Origin::File(f.to_string_lossy().into_owned()))
-    } else if let Some(e) = index.and_then(|i| i.get(b".gitmodules", Stage::MERGED)) {
-        match repo.read_object(&e.id) {
-            Some(Object::Blob(b)) => (
-                b.data,
-                Origin::Blob(format!(":{}", rgit_submodule::GITMODULES)),
-            ),
-            _ => return Ok(Gitmodules::default()),
-        }
-    } else {
-        match head_gitmodules(repo) {
-            Some((data, id)) => (data, Origin::Blob(format!("{}:.gitmodules", id.to_hex()))),
-            None => return Ok(Gitmodules::default()),
-        }
-    };
-    match Gitmodules::parse(&data, &origin, Mode::Current) {
+    match rgit_porcelain::submodule::read_gitmodules(repo, index) {
         Ok((gm, diags)) => {
             print_diagnostics(&diags);
             Ok(gm)
         }
         Err(e) => {
             print_diagnostics(&e.diagnostics);
-            Err(Die::Fatal(e.fatal))
+            Err(Die::Fatal(e.message))
         }
-    }
-}
-
-fn head_gitmodules(repo: &Repo) -> Option<(Vec<u8>, ObjectId)> {
-    use rgit_refs::RefStore;
-    let head = rgit_refs::files::FilesStore::new(repo.setup.git_dir.clone(), repo.hash)
-        .resolve_oid("HEAD")
-        .ok()
-        .flatten()?;
-    let commit = match repo.read_object(&head)? {
-        Object::Commit(c) => c,
-        _ => return None,
-    };
-    let tree = match repo.read_object(&commit.tree().ok()?)? {
-        Object::Tree(t) => t,
-        _ => return None,
-    };
-    let e = tree.entries.iter().find(|e| e.name == b".gitmodules")?;
-    match repo.read_object(&e.oid)? {
-        Object::Blob(b) => Some((b.data, e.oid)),
-        _ => None,
     }
 }
 
@@ -114,16 +59,9 @@ fn print_diagnostics(diags: &[Diagnostic]) {
     }
 }
 
-/// Which `ignore` setting applies to each submodule.
-pub struct IgnoreRules {
-    /// Path -> `submodule.<name>.ignore` from the configuration, else from
-    /// `.gitmodules`.
-    by_path: Vec<(Vec<u8>, Ignore)>,
-    /// `--ignore-submodules` on the command line: overrides everything.
-    command_line: Option<Ignore>,
-    /// `diff.ignoreSubmodules` (when used), else the command's default.
-    default: Ignore,
-}
+/// Which `ignore` setting applies to each submodule
+/// ([`rgit_porcelain::submodule::IgnoreRules`]).
+pub struct IgnoreRules(rgit_porcelain::submodule::IgnoreRules);
 
 impl IgnoreRules {
     /// The command line wins, then `submodule.<name>.ignore` from the
@@ -137,38 +75,24 @@ impl IgnoreRules {
         use_diff_config: bool,
         fallback: Ignore,
     ) -> Result<IgnoreRules, Die> {
-        let config_value = |key: &[u8]| -> Result<Option<Ignore>, Die> {
-            match repo.config.get(key) {
-                Some(e) => {
-                    let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
-                    parse_ignore_arg(&v).map(Some)
-                }
-                None => Ok(None),
-            }
-        };
-        let default = if use_diff_config {
-            config_value(b"diff.ignoresubmodules")?.unwrap_or(fallback)
-        } else {
-            fallback
-        };
-        let gitmodules = load_gitmodules(repo, index)?;
-        let mut by_path = Vec::new();
-        for sub in gitmodules.iter() {
-            let Some(path) = &sub.path else { continue };
-            let mut key = b"submodule.".to_vec();
-            key.extend_from_slice(&sub.name);
-            key.extend_from_slice(b".ignore");
-            if let Some(i) = config_value(&key)?.or(sub.ignore) {
-                if gitmodules.by_path(path).is_some_and(|s| s.name == sub.name) {
-                    by_path.push((path.to_vec(), i));
-                }
+        // A bad `diff.ignoreSubmodules` is reported before `.gitmodules`
+        // is read.
+        if use_diff_config {
+            if let Some(e) = repo.config.get(b"diff.ignoresubmodules") {
+                let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
+                parse_ignore_arg(&v)?;
             }
         }
-        Ok(IgnoreRules {
-            by_path,
+        let gitmodules = load_gitmodules(repo, index)?;
+        rgit_porcelain::submodule::IgnoreRules::new(
+            &repo.config,
+            &gitmodules,
             command_line,
-            default,
-        })
+            use_diff_config,
+            fallback,
+        )
+        .map(IgnoreRules)
+        .map_err(Die::Fatal)
     }
 
     /// The rules for the diff commands when the index has gitlinks: the
@@ -219,13 +143,7 @@ impl IgnoreRules {
 
     /// The setting for the gitlink at `path`.
     pub fn for_path(&self, path: &[u8]) -> Ignore {
-        if let Some(i) = self.command_line {
-            return i;
-        }
-        self.by_path
-            .iter()
-            .find(|(p, _)| p == path)
-            .map_or(self.default, |(_, i)| *i)
+        self.0.for_path(path)
     }
 }
 

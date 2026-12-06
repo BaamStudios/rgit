@@ -18,7 +18,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use bstr::{BString, ByteSlice};
+use bstr::BString;
 use rgit_config::Environment;
 use rgit_hash::ObjectId;
 use rgit_index::{Entry, Index};
@@ -257,6 +257,48 @@ pub enum IgnoreSubmodules {
     Dirty,
     /// Nothing: submodules never show up, not even staged changes.
     All,
+}
+
+/// Which [`IgnoreSubmodules`] setting applies to each submodule
+/// ([`Repository::submodule_rules`]).
+pub(crate) struct SubmoduleRules {
+    fixed: IgnoreSubmodules,
+    fallback: IgnoreSubmodules,
+    rules: Option<rgit_porcelain::submodule::IgnoreRules>,
+}
+
+impl SubmoduleRules {
+    /// Whether the per-submodule settings were read.
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.rules.is_some()
+    }
+
+    /// The setting for the submodule at `path`.
+    pub(crate) fn for_path(&self, path: &[u8]) -> IgnoreSubmodules {
+        let Some(rules) = &self.rules else {
+            return match self.fixed {
+                IgnoreSubmodules::FromConfig => self.fallback,
+                w => w,
+            };
+        };
+        match rules.for_path(path) {
+            rgit_submodule::Ignore::None => IgnoreSubmodules::None,
+            rgit_submodule::Ignore::Untracked => IgnoreSubmodules::Untracked,
+            rgit_submodule::Ignore::Dirty => IgnoreSubmodules::Dirty,
+            rgit_submodule::Ignore::All => IgnoreSubmodules::All,
+        }
+    }
+}
+
+/// A diagnostic of the `.gitmodules` parser.
+fn submodule_diagnostic(d: rgit_submodule::Diagnostic) -> Diagnostic {
+    match d {
+        rgit_submodule::Diagnostic::Warning(m) => Diagnostic::warning(m),
+        rgit_submodule::Diagnostic::Error(m) => Diagnostic {
+            level: crate::error::Level::Error,
+            text: m,
+        },
+    }
 }
 
 /// What [`Repository::status`] computes.
@@ -783,7 +825,14 @@ impl Repository {
             index_mtime(&index_file).map_err(|e| Error::io(&index_file, e))?,
         )
         .with_filter(Rc::clone(&filter) as Rc<dyn rgit_worktree::stat::ContentFilter>);
-        let submodules = self.submodule_rule(&options);
+        let fallback = if options.untracked == UntrackedFiles::No {
+            IgnoreSubmodules::Untracked
+        } else {
+            IgnoreSubmodules::None
+        };
+        let has_gitlink = index.entries().iter().any(|e| e.mode.is_gitlink());
+        let submodules =
+            self.submodule_rules(options.submodules, Some(&index), has_gitlink, fallback)?;
         let mut changes = core::assemble(
             &index,
             &heads,
@@ -793,12 +842,12 @@ impl Repository {
                 if let Some(cancel) = cancel {
                     cancel.check()?;
                 }
-                self.worktree_change(&top, &checker, entry, change, submodules)
+                self.worktree_change(&top, &checker, entry, change, &submodules)
             },
         )?;
 
         // Staged submodule changes are hidden too with `all`.
-        if submodules == IgnoreSubmodules::All {
+        if options.submodules == IgnoreSubmodules::All {
             for c in changes.values_mut() {
                 if let (Some((0o160_000, _)), Some((0o160_000, id, _))) = (c.head, c.index) {
                     c.head = Some((0o160_000, id));
@@ -881,7 +930,7 @@ impl Repository {
         checker: &Checker,
         entry: &Entry,
         change: &mut core::Change,
-        submodules: IgnoreSubmodules,
+        submodules: &SubmoduleRules,
     ) -> Result<()> {
         use rgit_worktree::stat::Status as Checked;
         // Outside a sparse checkout the file is missing on purpose.
@@ -902,7 +951,8 @@ impl Repository {
             if entry.flags.intent_to_add {
                 change.wt = b'A';
             } else {
-                let state = self.submodule_state(&path, &entry.id, submodules);
+                let rule = submodules.for_path(entry.path());
+                let state = self.submodule_state(&path, &entry.id, rule);
                 if state.changed() {
                     change.wt = b'M';
                 }
@@ -923,29 +973,49 @@ impl Repository {
         Ok(())
     }
 
-    /// The setting for submodules: the option, else
-    /// `diff.ignoreSubmodules`, else `none` (`untracked` without untracked
-    /// files).
-    fn submodule_rule(&self, options: &StatusOptions) -> IgnoreSubmodules {
-        if options.submodules != IgnoreSubmodules::FromConfig {
-            return options.submodules;
-        }
-        let configured = self
-            .config
-            .string("diff.ignoresubmodules")
-            .ok()
-            .flatten()
-            .and_then(|v| match v.as_bytes() {
-                b"none" => Some(IgnoreSubmodules::None),
-                b"untracked" => Some(IgnoreSubmodules::Untracked),
-                b"dirty" => Some(IgnoreSubmodules::Dirty),
-                b"all" => Some(IgnoreSubmodules::All),
-                _ => None,
+    /// The settings for the submodules of `index`: `when` (the option)
+    /// wins, then `submodule.<name>.ignore` from the configuration and
+    /// `.gitmodules`, then `diff.ignoreSubmodules`, then `fallback`.
+    /// Read only when the index has a submodule.
+    ///
+    /// # Errors
+    /// [`Error::Config`] for an `ignore` value git does not know or a
+    /// `.gitmodules` that does not parse.
+    pub(crate) fn submodule_rules(
+        &self,
+        when: IgnoreSubmodules,
+        index: Option<&Index>,
+        has_gitlink: bool,
+        fallback: IgnoreSubmodules,
+    ) -> Result<SubmoduleRules> {
+        if when != IgnoreSubmodules::FromConfig || !has_gitlink {
+            return Ok(SubmoduleRules {
+                fixed: when,
+                fallback,
+                rules: None,
             });
-        configured.unwrap_or(if options.untracked == UntrackedFiles::No {
-            IgnoreSubmodules::Untracked
-        } else {
-            IgnoreSubmodules::None
+        }
+        let to_ignore = |w: IgnoreSubmodules| match w {
+            IgnoreSubmodules::Untracked => rgit_submodule::Ignore::Untracked,
+            IgnoreSubmodules::Dirty => rgit_submodule::Ignore::Dirty,
+            IgnoreSubmodules::All => rgit_submodule::Ignore::All,
+            _ => rgit_submodule::Ignore::None,
+        };
+        let (gitmodules, notes) = rgit_porcelain::submodule::read_gitmodules(&self.repo, index)
+            .map_err(|e| Error::Config { message: e.message })?;
+        self.push_diagnostics(notes.into_iter().map(submodule_diagnostic));
+        let rules = rgit_porcelain::submodule::IgnoreRules::new(
+            &self.config,
+            &gitmodules,
+            None,
+            true,
+            to_ignore(fallback),
+        )
+        .map_err(|message| Error::Config { message })?;
+        Ok(SubmoduleRules {
+            fixed: when,
+            fallback,
+            rules: Some(rules),
         })
     }
 
@@ -953,7 +1023,7 @@ impl Repository {
     /// commit is `recorded`. Its files are compared by a status of the
     /// submodule, opened with the environment of this handle; a submodule
     /// that cannot be opened counts as clean.
-    fn submodule_state(
+    pub(crate) fn submodule_state(
         &self,
         dir: &Path,
         recorded: &ObjectId,

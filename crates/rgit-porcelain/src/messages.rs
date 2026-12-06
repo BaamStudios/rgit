@@ -1561,6 +1561,11 @@ pub mod submodule {
     pub fn no_current_revision(remote: &str, path: &str) -> String {
         format!("Unable to find current {remote} revision in submodule path '{path}'")
     }
+    /// An `ignore` setting or `--ignore-submodules` value git does not
+    /// know.
+    pub fn bad_ignore_argument(value: &str) -> String {
+        format!("bad --ignore-submodules argument: {value}")
+    }
 
     /// No `.gitmodules` entry has the path.
     pub fn no_mapping(path: &str) -> String {
