@@ -105,6 +105,7 @@ pub struct DiffOptions {
     nul: bool,
     word_diff: Option<WordDiff>,
     word_regex: Option<BString>,
+    refresh: bool,
     cancel: Option<Cancel>,
 }
 
@@ -132,6 +133,7 @@ impl DiffOptions {
             nul: false,
             word_diff: None,
             word_regex: None,
+            refresh: false,
             cancel: None,
         }
     }
@@ -354,6 +356,26 @@ impl DiffOptions {
     #[must_use]
     pub fn word_regex(mut self, pattern: impl AsRef<[u8]>) -> DiffOptions {
         self.word_regex = Some(pattern.as_ref().into());
+        self
+    }
+
+    /// Refresh the index file before a diff against the work tree, as
+    /// `git diff` does: files that were only touched get their new times
+    /// recorded (see [`Repository::refresh_index`]). Off by default (the
+    /// diff then only reads); skipped when `index.lock` is held. No
+    /// effect on diffs without the work tree.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let diff = repo.diff(rgit::DiffOptions::index_to_work_tree().refresh_index(true))?;
+    /// # let _ = diff;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn refresh_index(mut self, refresh: bool) -> DiffOptions {
+        self.refresh = refresh;
         self
     }
 
@@ -1660,6 +1682,9 @@ impl Repository {
         } else {
             None
         };
+        if work_tree && options.refresh {
+            self.refresh_index_gently()?;
+        }
         let parse = ParseOptions {
             root: self
                 .work_dir()

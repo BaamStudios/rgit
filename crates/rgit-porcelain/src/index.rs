@@ -408,3 +408,65 @@ pub fn remove_branch_state(
     }
     cancelled
 }
+
+/// What a refresh of the index found ([`refresh`]): the entries whose file
+/// was only touched, with their new `lstat` data, and whether an entry is
+/// racily clean.
+#[derive(Debug, Default)]
+pub struct Refresh {
+    /// Positions of entries whose stat data is out of date, with the data.
+    pub stat_only: Vec<(usize, std::fs::Metadata)>,
+    /// An entry is racily clean: writing the index settles it.
+    pub racy: bool,
+}
+
+impl Refresh {
+    /// Whether the index should be written.
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        self.racy || !self.stat_only.is_empty()
+    }
+
+    /// Record the new stat data in `index` (the index [`refresh`] looked
+    /// at); `checker` gives the stat settings.
+    pub fn apply(self, index: &mut Index, checker: &rgit_worktree::stat::Checker) {
+        for (pos, meta) in self.stat_only {
+            if let Some(entry) = index.entry_mut(pos) {
+                checker.refresh(entry, &meta);
+            }
+        }
+    }
+}
+
+/// Look for out-of-date cached file data in `index`, as the quiet refresh
+/// of `git status`, `git diff` and `git describe --dirty` does: entries
+/// whose file was only touched (same content) and racily clean entries.
+/// Conflicts, skip-worktree, assume-unchanged, intent-to-add entries and
+/// submodules are left alone; files that changed or vanished are not
+/// reported. [`Refresh::apply`] records the result; the caller writes the
+/// index under `index.lock` when [`Refresh::changed`].
+#[must_use]
+pub fn refresh(index: &Index, checker: &rgit_worktree::stat::Checker) -> Refresh {
+    use rgit_worktree::stat::Status;
+    let mut out = Refresh::default();
+    for (pos, e) in index.entries().iter().enumerate() {
+        if e.stage() != Stage::MERGED
+            || e.flags.skip_worktree
+            || e.flags.assume_valid
+            || e.flags.intent_to_add
+            || e.mode.is_gitlink()
+            || checker.fsmonitor_valid(e)
+        {
+            continue;
+        }
+        let Ok(Some(meta)) = checker.lstat(e.path()) else {
+            continue;
+        };
+        match checker.check_with(e, &meta) {
+            Ok(Status::Unchanged) => out.racy |= checker.is_racy(e),
+            Ok(Status::StatOnly) => out.stat_only.push((pos, meta)),
+            _ => {}
+        }
+    }
+    out
+}

@@ -266,6 +266,7 @@ pub struct StatusOptions {
     renames: Renames,
     ahead_behind: bool,
     submodules: IgnoreSubmodules,
+    refresh: bool,
     cancel: Option<Cancel>,
 }
 
@@ -276,6 +277,7 @@ impl Default for StatusOptions {
             renames: Renames::default(),
             ahead_behind: true,
             submodules: IgnoreSubmodules::default(),
+            refresh: false,
             cancel: None,
         }
     }
@@ -334,6 +336,26 @@ impl StatusOptions {
     #[must_use]
     pub fn ignore_submodules(mut self, when: IgnoreSubmodules) -> StatusOptions {
         self.submodules = when;
+        self
+    }
+
+    /// Refresh the index file first, as `git status` does: record new
+    /// file times for files that were only touched, so that the next
+    /// status need not read them again. Off by default (the status then
+    /// only reads). The refresh is skipped when another process holds
+    /// `index.lock`; see [`Repository::refresh_index`].
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let status = repo.status(rgit::StatusOptions::new().refresh_index(true))?;
+    /// # let _ = status;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn refresh_index(mut self, refresh: bool) -> StatusOptions {
+        self.refresh = refresh;
         self
     }
 
@@ -631,6 +653,69 @@ impl UntrackedWalk<'_> {
 }
 
 impl Repository {
+    /// Refresh the cached file data of the index (`git update-index -q
+    /// --refresh` without its reports): files that were only touched get
+    /// their new times and sizes recorded, racily clean entries are
+    /// settled, so later comparisons need not read those files. Returns
+    /// whether the index file was written (only when something changed).
+    ///
+    /// Files that changed are left for [`Repository::status`] and
+    /// [`Repository::diff`] to report; conflicts, skip-worktree,
+    /// assume-unchanged and intent-to-add entries and submodules are left
+    /// alone.
+    ///
+    /// ```
+    /// # let dir = tempfile::tempdir().unwrap();
+    /// # let run = |args: &[&str]| assert!(std::process::Command::new("git")
+    /// #     .args(args).current_dir(dir.path()).env("GIT_CONFIG_NOSYSTEM", "1")
+    /// #     .env("HOME", dir.path()).status().unwrap().success());
+    /// # run(&["init", "-q"]);
+    /// std::fs::write(dir.path().join("a.txt"), "one\n")?;
+    /// # run(&["add", "a.txt"]);
+    /// let repo = rgit::OpenOptions::isolated().open(dir.path())?;
+    /// // Touch the file: same content, another time.
+    /// let file = std::fs::File::options().write(true).open(dir.path().join("a.txt"))?;
+    /// file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))?;
+    /// assert!(repo.refresh_index()?);
+    /// assert!(!repo.refresh_index()?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`Error::BareRepository`] without a work tree; [`Error::Locked`]
+    /// when another process holds `index.lock`; [`Error::Corrupt`] for a
+    /// damaged index; [`Error::Conversion`] when a `required` filter
+    /// driver fails; [`Error::Io`] when the index cannot be written.
+    pub fn refresh_index(&self) -> Result<bool> {
+        self.require_work_dir()?;
+        let (index, lock, mtime) = self.read_index_locked()?;
+        let index = Rc::new(index);
+        let found = {
+            let work = self.work(Rc::clone(&index), mtime)?;
+            let found = rgit_porcelain::index::refresh(&index, &work.checker);
+            work.filter.finish(self)?;
+            found
+        };
+        if !found.changed() {
+            return Ok(false);
+        }
+        let mut index = Rc::try_unwrap(index).unwrap_or_else(|rc| (*rc).clone());
+        let top = self.require_work_dir()?;
+        let checker = Checker::new(top, self.object_format(), stat_options(self), mtime);
+        found.apply(&mut index, &checker);
+        self.write_locked_index(&mut index, mtime, lock)?;
+        Ok(true)
+    }
+
+    /// [`Repository::refresh_index`] as the commands do it on the side:
+    /// nothing happens when the index is locked or the repository is bare.
+    pub(crate) fn refresh_index_gently(&self) -> Result<bool> {
+        match self.refresh_index() {
+            Err(Error::Locked { .. } | Error::BareRepository) => Ok(false),
+            r => r,
+        }
+    }
+
     /// The status of the work tree: staged changes, unstaged changes,
     /// untracked files, the upstream of the branch and the operation in
     /// progress.
@@ -650,8 +735,9 @@ impl Repository {
     /// # }
     /// ```
     ///
-    /// The index file is not rewritten (the `git` command refreshes the
-    /// cached file times as a side effect; the library reads only).
+    /// The index file is not rewritten unless asked for with
+    /// [`StatusOptions::refresh_index`] (the `git` command refreshes the
+    /// cached file times as a side effect).
     ///
     /// The work is that of `git status`: a directory whose tree the cache
     /// tree of the index records as `HEAD` has it is not read, and only
@@ -671,6 +757,9 @@ impl Repository {
     pub fn status(&self, options: StatusOptions) -> Result<Status> {
         let top = self.require_work_dir()?.to_path_buf();
         let cancel = options.cancel.as_ref();
+        if options.refresh {
+            self.refresh_index_gently()?;
+        }
         let hash = self.object_format();
         let head = self.head()?;
         let index = Rc::new(self.read_index()?);

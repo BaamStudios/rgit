@@ -319,3 +319,32 @@ fn what_changed_inside_a_submodule_like_git() {
         None
     );
 }
+
+#[test]
+fn refresh_index_records_touched_files_like_git() {
+    let fx = base();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    // Touch every tracked file: same content, another time.
+    let later = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let files = text(fx.git_stdout(["ls-files"]));
+    for name in files.lines() {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(fx.work_dir().join(name))
+            .unwrap();
+        f.set_modified(later).unwrap();
+    }
+    // `diff-files` does not refresh: it lists the touched files.
+    assert!(!fx.git_stdout(["diff-files", "--name-only"]).is_empty());
+    let status = repo
+        .status(StatusOptions::new().refresh_index(true))
+        .expect("status");
+    let _ = status;
+    assert!(fx.git_stdout(["diff-files", "--name-only"]).is_empty());
+    assert!(!repo.refresh_index().unwrap());
+    let out = fx.git_output(["fsck", "--no-progress"]);
+    assert!(out.status.success());
+}

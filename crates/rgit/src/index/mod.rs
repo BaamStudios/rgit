@@ -335,9 +335,9 @@ fn add_entry(index: &mut rgit_index::Index, entry: Entry) -> Result<()> {
 /// What a call needs to compare and read the work tree: made once per
 /// operation.
 pub(crate) struct Work {
-    top: PathBuf,
-    filter: Rc<Filter>,
-    checker: Checker,
+    pub(crate) top: PathBuf,
+    pub(crate) filter: Rc<Filter>,
+    pub(crate) checker: Checker,
 }
 
 /// The options of [`Repository::add`].
