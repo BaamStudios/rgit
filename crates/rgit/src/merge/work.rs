@@ -264,7 +264,7 @@ impl Repository {
     pub(super) fn first_changed(&self, paths: Option<&[Vec<u8>]>) -> Result<Option<Vec<u8>>> {
         use rgit_worktree::stat::Status;
         let top = self.require_work_dir()?.to_path_buf();
-        let index_path = self.git_dir().join("index");
+        let index_path = self.repo.index_path();
         let mtime = index_mtime(&index_path).map_err(|e| Error::io(&index_path, e))?;
         let index = self.index_now()?;
         let content = Rc::new(Filter::new(self, Rc::new(index.clone()))?);
@@ -407,7 +407,7 @@ impl Repository {
         how: Move,
     ) -> Result<()> {
         let top = self.require_work_dir()?.to_path_buf();
-        let index_path = self.git_dir().join("index");
+        let index_path = self.repo.index_path();
         let mut lock = LockFile::acquire(&index_path, &LockOptions::default())
             .map_err(|e| Error::io(&index_path, std::io::Error::other(e.to_string())))?;
         let mtime = index_mtime(&index_path).map_err(|e| Error::io(&index_path, e))?;

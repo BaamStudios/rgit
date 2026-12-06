@@ -189,3 +189,193 @@ fn local_dates_take_tz_from_the_handle() {
         );
     }
 }
+
+/// git run in `fx` with the extra variables `vars`: its standard output.
+fn git_with(fx: &Fixture, dir: &std::path::Path, vars: &[(&str, &str)], args: &[&str]) -> String {
+    let mut cmd = std::process::Command::new(fx.reference_git());
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", fx.home_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .envs(vars.iter().copied())
+        .args(args)
+        .current_dir(dir);
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn committed() -> Fixture {
+    Fixture::new()
+        .git(["init", "-q"])
+        .write("a.txt", "a\n")
+        .git(["add", "a.txt"])
+        .git(["commit", "-q", "-m", "one"])
+        .write("b.txt", "b\n")
+}
+
+#[test]
+fn index_file_is_used_like_git_index_file() {
+    let (git, lib) = (committed(), committed());
+    if git.is_skipped() {
+        return;
+    }
+    let other = [("GIT_INDEX_FILE", ".git/other-index")];
+    let git = git
+        .env("GIT_INDEX_FILE", ".git/other-index")
+        .git(["add", "b.txt"]);
+    let repo = OpenOptions::new()
+        .environment(vars(&lib, &[]))
+        .index_file(".git/other-index")
+        .open(lib.work_dir())
+        .unwrap();
+    repo.add(["b.txt"], AddOptions::new()).unwrap();
+    assert_eq!(repo.index_path(), lib.work_dir().join(".git/other-index"));
+    let staged = |fx: &Fixture, vars: &[(&str, &str)]| {
+        git_with(fx, &fx.work_dir(), vars, &["ls-files", "--stage"])
+    };
+    assert_eq!(staged(&lib, &other), staged(&git, &other));
+    assert!(staged(&lib, &other).contains("b.txt"));
+    // The repository's own index is untouched.
+    assert_eq!(staged(&lib, &[]), staged(&git, &[]));
+    assert!(!staged(&lib, &[]).contains("b.txt"));
+}
+
+#[test]
+fn object_dir_and_alternates_are_used_like_git() {
+    let fx = committed();
+    if fx.is_skipped() {
+        return;
+    }
+    // A second object directory that holds one blob only.
+    let side = fx.work_dir().join("side-objects");
+    std::fs::create_dir_all(&side).unwrap();
+    let side_str = side.to_str().unwrap();
+    let blob = git_with(
+        &fx,
+        &fx.work_dir(),
+        &[("GIT_OBJECT_DIRECTORY", side_str)],
+        &["hash-object", "-w", "b.txt"],
+    );
+    let blob = rgit::ObjectId::from_hex(rgit::HashKind::Sha1, blob.trim().as_bytes()).unwrap();
+
+    // Not in the repository, found through the alternate as git finds it.
+    let plain = open(&fx, &[]);
+    assert!(!plain.exists(&blob));
+    let repo = OpenOptions::new()
+        .environment(vars(&fx, &[]))
+        .alternate(&side)
+        .open(fx.work_dir())
+        .unwrap();
+    let want = git_with(
+        &fx,
+        &fx.work_dir(),
+        &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", side_str)],
+        &["cat-file", "-p", &blob.to_string()],
+    );
+    assert_eq!(repo.find_blob(&blob).unwrap().data(), want.as_bytes());
+
+    // With the object directory itself: new objects go there.
+    let repo = OpenOptions::new()
+        .environment(vars(&fx, &[]))
+        .object_dir("side-objects")
+        .open(fx.work_dir())
+        .unwrap();
+    assert!(repo.exists(&blob));
+    let id = repo.write_blob(b"new\n").unwrap();
+    let hex = id.to_string();
+    assert!(side.join(&hex[..2]).join(&hex[2..]).is_file());
+    let in_side = git_with(
+        &fx,
+        &fx.work_dir(),
+        &[("GIT_OBJECT_DIRECTORY", side_str)],
+        &["cat-file", "-t", &hex],
+    );
+    assert_eq!(in_side, "blob\n");
+    assert!(!plain.exists(&id));
+}
+
+#[test]
+fn work_tree_is_used_like_git_work_tree() {
+    let (git, lib) = (Fixture::new(), Fixture::new());
+    if git.is_skipped() {
+        return;
+    }
+    let setup = |fx: &Fixture| {
+        let top = fx.work_dir();
+        git_with(fx, &top, &[], &["init", "-q", "--bare", "repo.git"]);
+        std::fs::create_dir_all(top.join("files/dir")).unwrap();
+        std::fs::write(top.join("files/dir/f.txt"), "f\n").unwrap();
+        top
+    };
+    let (gtop, ltop) = (setup(&git), setup(&lib));
+    let gdir = gtop.join("repo.git");
+    git_with(
+        &git,
+        &gtop,
+        &[
+            ("GIT_DIR", gdir.to_str().unwrap()),
+            ("GIT_WORK_TREE", gtop.join("files").to_str().unwrap()),
+        ],
+        &["add", "dir"],
+    );
+    let repo = OpenOptions::new()
+        .environment(vars(&lib, &[]))
+        .work_tree("../files")
+        .open(ltop.join("repo.git"))
+        .unwrap();
+    assert_eq!(
+        repo.work_dir().unwrap().canonicalize().unwrap(),
+        ltop.join("files").canonicalize().unwrap()
+    );
+    repo.add(["dir"], AddOptions::new()).unwrap();
+    let staged = |top: &std::path::Path, fx: &Fixture| {
+        git_with(fx, &top.join("repo.git"), &[], &["ls-files", "--stage"])
+    };
+    assert_eq!(staged(&ltop, &lib), staged(&gtop, &git));
+    assert!(staged(&ltop, &lib).contains("dir/f.txt"));
+}
+
+#[test]
+fn namespace_reaches_hooks_like_git_namespace() {
+    if cfg!(windows) {
+        return;
+    }
+    let hook = "#!/bin/sh\nprintf '%s\\n' \"${GIT_NAMESPACE-none}\" >ns.out\n";
+    let make = || {
+        committed()
+            .git(["add", "b.txt"])
+            .write_executable(".git/hooks/post-commit", hook)
+    };
+    let (git, lib) = (make(), make());
+    if git.is_skipped() {
+        return;
+    }
+    let git = git
+        .env("GIT_NAMESPACE", "a/b")
+        .git(["commit", "-q", "-m", "two"]);
+    let repo = OpenOptions::new()
+        .environment(vars(&lib, &[]))
+        .namespace("a/b")
+        .open(lib.work_dir())
+        .unwrap();
+    repo.commit(CommitOptions::new().message("two\n").run_hooks(true))
+        .unwrap();
+    let read = |fx: &Fixture| std::fs::read_to_string(fx.work_dir().join("ns.out")).unwrap();
+    assert_eq!(read(&lib), read(&git));
+    assert_eq!(read(&lib), "a/b\n");
+    // References are not namespaced for the handle itself, as for git.
+    let refs = |fx: &Fixture, vars: &[(&str, &str)]| {
+        git_with(
+            fx,
+            &fx.work_dir(),
+            vars,
+            &["for-each-ref", "--format=%(refname)"],
+        )
+    };
+    assert_eq!(refs(&lib, &[]), refs(&git, &[("GIT_NAMESPACE", "a/b")]));
+}

@@ -203,7 +203,9 @@ impl Repo {
         );
         // `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`
         // of the environment the repository is opened with.
-        let object_dirs = if options.repository_variables {
+        let object_dirs = if let Some(dirs) = &options.object_dirs {
+            dirs.clone()
+        } else if options.repository_variables {
             ObjectDirs::from_env(env)
         } else {
             ObjectDirs::default()
@@ -269,9 +271,11 @@ impl Repo {
         }
         let refs = Refs::new(&setup);
         Ok(Repo {
-            index_file: non_empty(env, "GIT_INDEX_FILE")
-                .filter(|_| options.repository_variables)
-                .map(PathBuf::from),
+            index_file: options.index_file.clone().or_else(|| {
+                non_empty(env, "GIT_INDEX_FILE")
+                    .filter(|_| options.repository_variables)
+                    .map(PathBuf::from)
+            }),
             graft_file: if options.repository_variables {
                 crate::grafts::file(&setup.common_dir, env)
             } else {

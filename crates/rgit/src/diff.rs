@@ -1684,7 +1684,7 @@ impl Repository {
         let hash = self.object_format();
         let checker = match (&top, &index, &source.filter) {
             (Some(top), Some(_), Some(filter)) => {
-                let index_file = self.git_dir().join("index");
+                let index_file = self.repo.index_path();
                 Some(
                     Checker::new(
                         top,

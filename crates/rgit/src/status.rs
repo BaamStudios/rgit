@@ -686,7 +686,7 @@ impl Repository {
 
         // The index against the work tree.
         let filter = Rc::new(Filter::new(self, Rc::clone(&index))?);
-        let index_file = self.git_dir().join("index");
+        let index_file = self.repo.index_path();
         let checker = Checker::new(
             &top,
             hash,

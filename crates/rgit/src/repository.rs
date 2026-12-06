@@ -51,6 +51,7 @@ pub struct OpenOptions {
     pub(crate) env: Arc<Env>,
     overrides: Vec<(BString, Option<BString>)>,
     ceiling_dirs: Vec<PathBuf>,
+    pub(crate) layout: crate::layout::Layout,
 }
 
 impl std::fmt::Debug for OpenOptions {
@@ -58,6 +59,7 @@ impl std::fmt::Debug for OpenOptions {
         f.debug_struct("OpenOptions")
             .field("overrides", &self.overrides)
             .field("ceiling_dirs", &self.ceiling_dirs)
+            .field("layout", &self.layout)
             .finish_non_exhaustive()
     }
 }
@@ -82,6 +84,7 @@ impl OpenOptions {
             env: Arc::new(rgit_config::SystemEnv::default()),
             overrides: Vec::new(),
             ceiling_dirs: Vec::new(),
+            layout: crate::layout::Layout::default(),
         }
     }
 
@@ -244,11 +247,11 @@ impl OpenOptions {
         };
         let env: &dyn Environment = &*self.env;
         let options = SetupOptions {
-            cwd: start,
+            cwd: start.clone(),
             git_dir: None,
-            work_tree: None,
+            work_tree: self.layout.work_tree(&start),
             common_dir: None,
-            object_dir: None,
+            object_dir: self.layout.object_dir(&start),
             ceiling_dirs,
             across_filesystem: false,
             implicit_work_tree: true,
@@ -269,7 +272,12 @@ impl OpenOptions {
             }
             Err(e) => return Err(open_error(path, &e)),
         };
-        Repository::from_setup(setup, Arc::clone(&self.env), &self.command_line())
+        Repository::from_setup(
+            setup,
+            Arc::clone(&self.env),
+            &self.command_line(),
+            &self.layout,
+        )
     }
 }
 
@@ -397,6 +405,8 @@ pub struct Repository {
     /// The configuration overrides it was opened with (read again by the
     /// operations that must see configuration written since).
     pub(crate) command_line: CommandLine,
+    /// [`OpenOptions::namespace`].
+    pub(crate) namespace: Option<String>,
 }
 
 impl std::fmt::Debug for Repository {
@@ -433,7 +443,12 @@ impl Repository {
         OpenOptions::new().discover(path)
     }
 
-    fn from_setup(mut setup: Setup, env: Arc<Env>, command_line: &CommandLine) -> Result<Self> {
+    fn from_setup(
+        mut setup: Setup,
+        env: Arc<Env>,
+        command_line: &CommandLine,
+        layout: &crate::layout::Layout,
+    ) -> Result<Self> {
         // The library never changes the current directory, so every path
         // it keeps is absolute.
         setup.git_dir = setup.absolute_git_dir();
@@ -458,11 +473,21 @@ impl Repository {
         // library does not take `GIT_OBJECT_DIRECTORY`,
         // `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_INDEX_FILE` or
         // `GIT_GRAFT_FILE` from the environment.
-        let options = rgit_porcelain::OpenOptions::new(&*env)
+        // Unless the caller chose others (`OpenOptions::index_file`, ...).
+        let base = setup.cwd.clone();
+        let mut options = rgit_porcelain::OpenOptions::new(&*env)
             .config_overrides(command_line.clone())
             .repository_variables(false);
+        if let Some(f) = layout.index_file(&base) {
+            options = options.index_file(f);
+        }
+        if let Some(dirs) = layout.object_dirs(&base)? {
+            options = options.object_dirs(dirs);
+        }
         let mut repo = rgit_porcelain::Repo::open_with_config(setup, config, &options)
             .map_err(porcelain_error)?;
+        let work_tree = repo.setup.work_tree.clone();
+        layout.export(&base, work_tree.as_deref(), &mut repo.child_env);
         diagnostics.extend(repo.take_diagnostics().into_iter().map(diagnostic));
         let diagnostics = Arc::new(Mutex::new(diagnostics));
         let sink = Arc::clone(&diagnostics);
@@ -487,6 +512,7 @@ impl Repository {
             env,
             diagnostics,
             command_line: command_line.clone(),
+            namespace: layout.namespace().map(str::to_owned),
         })
     }
 
@@ -594,7 +620,7 @@ impl Repository {
         &self,
         sparse: &mut rgit_porcelain::sparse::SparseIndex,
     ) -> Result<Index> {
-        let path = self.setup.git_dir.join("index");
+        let path = self.repo.index_path();
         let reader = rgit_porcelain::sparse::tree_reader(&self.odb);
         let mut index = rgit_porcelain::sparse::IndexIo::new()
             .tree_reader(&reader)

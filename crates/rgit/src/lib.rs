@@ -209,6 +209,7 @@ mod grep;
 mod history;
 mod index;
 mod init;
+mod layout;
 mod log;
 mod maintenance;
 mod merge;

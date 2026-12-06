@@ -549,7 +549,7 @@ impl Repository {
         let top = self.require_work_dir()?.to_path_buf();
         let tree = self.parse_commit(&commit)?.tree;
         let attrs = self.attribute_options();
-        let index_path: PathBuf = self.git_dir().join("index");
+        let index_path: PathBuf = self.repo.index_path();
         let target = steps::Checkout {
             config: &self.config,
             attr_options: &attrs,

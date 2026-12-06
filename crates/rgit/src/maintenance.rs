@@ -1011,7 +1011,7 @@ impl Repository {
         let odb = rgit_odb::ObjectDatabase::open_for_repo(
             &self.setup,
             &self.config,
-            &rgit_odb::ObjectDirs::default(),
+            self.repo.object_dirs_env(),
             &mut warnings,
             &mut errors,
         );

@@ -180,7 +180,7 @@ impl Repository {
         (new, commit, refname): (ObjectId, ObjectId, Option<String>),
         force: bool,
     ) -> Result<()> {
-        let index_path = self.git_dir().join("index");
+        let index_path = self.repo.index_path();
         let mut lock =
             LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_error)?;
         let mut sparse = self.sparse_index();

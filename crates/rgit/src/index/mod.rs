@@ -488,7 +488,7 @@ pub(crate) struct IndexLock {
 impl Repository {
     /// The index file of the repository.
     pub(crate) fn index_file(&self) -> PathBuf {
-        self.git_dir().join("index")
+        self.repo.index_path()
     }
 
     /// Take `index.lock`.

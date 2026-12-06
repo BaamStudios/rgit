@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 use bstr::{BString, ByteSlice};
 use rgit_config::ConfigSet;
 use rgit_hash::ObjectId;
-use rgit_odb::ObjectDirs;
 use rgit_porcelain::push::{self as core, Status as CoreStatus};
 use rgit_progress::callback::{Level as SinkLevel, Sink};
 use rgit_refs::{IterItem, IterOptions, RefStore, RefUpdate as Update, Target as RefTarget};
@@ -1005,7 +1004,7 @@ impl Repository {
     /// configuration `config` and messages to `sink`.
     fn local_repo(&self, config: ConfigSet, sink: Sink) -> Result<rgit_fetch::LocalRepo> {
         let mut repo =
-            rgit_fetch::LocalRepo::open(&self.setup, config, &ObjectDirs::default(), sink)
+            rgit_fetch::LocalRepo::open(&self.setup, config, self.repo.object_dirs_env(), sink)
                 .map_err(fetch_error)?;
         repo.set_shallow_file(rgit_fetch::shallow::file_for(
             &self.setup.common_dir,

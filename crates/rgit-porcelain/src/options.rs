@@ -62,6 +62,8 @@ pub struct OpenOptions<'a> {
     pub(crate) replace_refs: bool,
     pub(crate) repository_variables: bool,
     pub(crate) hook_context: HookContext,
+    pub(crate) index_file: Option<std::path::PathBuf>,
+    pub(crate) object_dirs: Option<rgit_odb::ObjectDirs>,
 }
 
 impl std::fmt::Debug for OpenOptions<'_> {
@@ -88,6 +90,8 @@ impl<'a> OpenOptions<'a> {
             replace_refs: true,
             repository_variables: true,
             hook_context: HookContext::default(),
+            index_file: None,
+            object_dirs: None,
         }
     }
 
@@ -117,6 +121,45 @@ impl<'a> OpenOptions<'a> {
     #[must_use]
     pub fn repository_variables(mut self, on: bool) -> Self {
         self.repository_variables = on;
+        self
+    }
+
+    /// Use `path` as the index file, as `GIT_INDEX_FILE` does; wins over
+    /// the environment.
+    ///
+    /// ```
+    /// use rgit_config::MapEnv;
+    /// use rgit_porcelain::OpenOptions;
+    ///
+    /// let env = MapEnv::default();
+    /// let opts = OpenOptions::new(&env).index_file("/tmp/other-index".into());
+    /// # let _ = opts;
+    /// ```
+    #[must_use]
+    pub fn index_file(mut self, path: std::path::PathBuf) -> Self {
+        self.index_file = Some(path);
+        self
+    }
+
+    /// Use these object directories (`GIT_OBJECT_DIRECTORY` and
+    /// `GIT_ALTERNATE_OBJECT_DIRECTORIES`); wins over the environment.
+    ///
+    /// ```
+    /// use rgit_config::MapEnv;
+    /// use rgit_odb::ObjectDirs;
+    /// use rgit_porcelain::OpenOptions;
+    ///
+    /// let env = MapEnv::default();
+    /// let dirs = ObjectDirs {
+    ///     object_directory: Some("/srv/objects".into()),
+    ///     alternates: None,
+    /// };
+    /// let opts = OpenOptions::new(&env).object_dirs(dirs);
+    /// # let _ = opts;
+    /// ```
+    #[must_use]
+    pub fn object_dirs(mut self, dirs: rgit_odb::ObjectDirs) -> Self {
+        self.object_dirs = Some(dirs);
         self
     }
 
