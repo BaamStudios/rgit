@@ -154,15 +154,6 @@ impl Repository {
         }
     }
 
-    /// `core.quotePath`.
-    pub(super) fn quote_path(&self) -> bool {
-        self.config
-            .bool("core.quotepath")
-            .ok()
-            .flatten()
-            .unwrap_or(true)
-    }
-
     /// Writes a commit.
     pub(super) fn write_commit(
         &self,

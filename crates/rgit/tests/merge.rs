@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use rgit::{
     Error, FastForward, FixupMessage, MapEnv, MergeOptions, MergeOutcome, OpenOptions, Operation,
-    PickOptions, RebaseCallbacks, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo,
-    Repository, SequenceOutcome,
+    PickEmpty, PickOptions, RebaseCallbacks, RebaseCommand, RebaseOptions, RebaseOutcome,
+    RebaseTodo, Repository, SequenceOutcome,
 };
 use rgit_difftest::Fixture;
 use rgit_difftest::env::{AUTHOR_EMAIL, AUTHOR_NAME, COMMITTER_EMAIL, COMMITTER_NAME};
@@ -414,6 +414,157 @@ fn cherry_pick_and_revert_like_git() {
         in_lib(&fx, &["reflog", "-1", "--format=%gs"]),
         in_git(&fx, &["reflog", "-1", "--format=%gs"])
     );
+}
+
+/// The last commit message on both sides.
+fn same_message(fx: &Fixture) {
+    assert_eq!(
+        in_lib(fx, &["log", "-1", "--format=%B"]),
+        in_git(fx, &["log", "-1", "--format=%B"])
+    );
+}
+
+#[test]
+fn revert_mainline_and_reference_like_git() {
+    let fx = branches();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .git(["merge", "-q", "--no-ff", "-m", "merge topic", "topic"])
+        .tick();
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let id = |r: &str| repo.rev_parse(r).unwrap();
+
+    // A merge needs -m.
+    git_fails(&fx, &["revert", "--no-edit", "HEAD"]);
+    let err = repo.revert(&[id("HEAD")], &PickOptions::new()).unwrap_err();
+    assert!(matches!(err, Error::Conflict { .. }), "{err:?}");
+    assert!(err.to_string().contains("no -m option"), "{err}");
+    let err = repo
+        .revert(&[id("HEAD")], &PickOptions::new().mainline(3))
+        .unwrap_err();
+    assert!(err.to_string().contains("does not have parent 3"), "{err}");
+
+    // -m 1.
+    let fx = fx.git(["revert", "--no-edit", "-m", "1", "HEAD"]);
+    let outcome = repo
+        .revert(&[id("HEAD")], &PickOptions::new().mainline(1))
+        .unwrap();
+    assert!(
+        matches!(outcome, SequenceOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    assert_same(&fx, &lib, &["a.txt", "t.txt"]);
+    same_message(&fx);
+
+    // --reference and -s.
+    let fx = fx.git(["revert", "--no-edit", "--reference", "-s", "HEAD~2"]);
+    repo.revert(
+        &[id("HEAD~2")],
+        &PickOptions::new().reference(true).signoff(true),
+    )
+    .unwrap();
+    assert_same(&fx, &lib, &["a.txt"]);
+    same_message(&fx);
+}
+
+#[test]
+fn cherry_pick_options_like_git() {
+    let fx = branches();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .git(["switch", "-q", "-c", "ahead"])
+        .write("b.txt", "b\n")
+        .git(["add", "b.txt"])
+        .git(["commit", "-q", "-m", "ahead"])
+        .tick()
+        .git(["switch", "-q", "topic"])
+        .write("u.txt", "u\n")
+        .git(["add", "u.txt"])
+        .git([
+            "commit",
+            "-q",
+            "-m",
+            "with trailer\n\nReviewed-by: R <r@example.com>",
+        ])
+        .tick()
+        .git(["switch", "-q", "main"]);
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let id = |r: &str| repo.rev_parse(r).unwrap();
+
+    // --ff moves HEAD to the commit.
+    let fx = fx.git(["cherry-pick", "--ff", "ahead"]);
+    repo.cherry_pick(&[id("ahead")], &PickOptions::new().fast_forward(true))
+        .unwrap();
+    assert_same(&fx, &lib, &["b.txt"]);
+    assert_eq!(id("HEAD"), id("ahead"));
+    assert_eq!(
+        in_lib(&fx, &["reflog", "-1", "--format=%gs"]),
+        in_git(&fx, &["reflog", "-1", "--format=%gs"])
+    );
+
+    // -x after a trailer block, with -s.
+    let fx = fx.git(["cherry-pick", "-x", "-s", "topic"]);
+    repo.cherry_pick(
+        &[id("topic")],
+        &PickOptions::new().record_origin(true).signoff(true),
+    )
+    .unwrap();
+    assert_same(&fx, &lib, &["u.txt"]);
+    same_message(&fx);
+
+    // --no-commit: index and work tree only, MERGE_MSG for the commit.
+    let fx = fx.git(["cherry-pick", "-n", "topic~2"]);
+    let outcome = repo
+        .cherry_pick(&[id("topic~2")], &PickOptions::new().commit(false))
+        .unwrap();
+    assert!(
+        matches!(outcome, SequenceOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    assert_same(
+        &fx,
+        &lib,
+        &["a.txt", ".git/MERGE_MSG", ".git/CHERRY_PICK_HEAD"],
+    );
+    let fx = fx.git(["commit", "-q", "--no-edit"]);
+    in_lib(&fx, &["commit", "-q", "--no-edit"]);
+    assert_same(&fx, &lib, &[]);
+
+    // The same change again: it is empty. git stops by default ...
+    let state = [".git/CHERRY_PICK_HEAD", ".git/MERGE_MSG"];
+    git_fails(&fx, &["cherry-pick", "topic~2"]);
+    let outcome = repo
+        .cherry_pick(&[id("topic~2")], &PickOptions::new())
+        .unwrap();
+    assert_eq!(
+        outcome,
+        SequenceOutcome::Empty {
+            commit: id("topic~2")
+        }
+    );
+    assert_same(&fx, &lib, &state);
+    let fx = fx.git(["cherry-pick", "--skip"]);
+    repo.skip_operation().unwrap();
+    assert_same(&fx, &lib, &state);
+
+    // ... drops it with --empty=drop ...
+    let fx = fx.git(["cherry-pick", "--empty=drop", "topic~2"]);
+    repo.cherry_pick(&[id("topic~2")], &PickOptions::new().empty(PickEmpty::Drop))
+        .unwrap();
+    assert_same(&fx, &lib, &state);
+
+    // ... and commits it with --empty=keep.
+    let fx = fx.git(["cherry-pick", "--empty=keep", "topic~2"]);
+    repo.cherry_pick(&[id("topic~2")], &PickOptions::new().empty(PickEmpty::Keep))
+        .unwrap();
+    assert_same(&fx, &lib, &state);
+    same_message(&fx);
 }
 
 #[test]

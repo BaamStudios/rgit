@@ -267,7 +267,7 @@ pub use merge::{
     PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo, SequenceOutcome,
     TreeMerge,
 };
-pub use merge::{FixupMessage, MessageKind, MessageRequest, RebaseCallbacks};
+pub use merge::{FixupMessage, MessageKind, MessageRequest, PickEmpty, RebaseCallbacks};
 pub use name_rev::NameRevOptions;
 pub use notes::{Note, NoteOptions};
 pub use object::{

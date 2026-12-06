@@ -39,7 +39,7 @@ use crate::{Error, Repository, Result};
 pub use self::rebase_steps::{MessageKind, MessageRequest, RebaseCallbacks};
 pub use self::sequence::FixupMessage;
 pub use self::sequence::{
-    Operation, PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo,
+    Operation, PickEmpty, PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo,
     SequenceOutcome,
 };
 
@@ -470,27 +470,6 @@ impl Repository {
     /// [`Error::Conversion`] when a `required` filter driver fails.
     pub fn merge(&self, rev: impl AsRef<[u8]>, options: &MergeOptions) -> Result<MergeOutcome> {
         self.merge_heads(&[rev], options)
-    }
-}
-
-/// The cleanup of a commit message made without an editor:
-/// `commit.cleanup`, else `whitespace` (`default` without an editor).
-pub(crate) fn commit_cleanup(
-    repo: &Repository,
-    record_origin: bool,
-) -> Result<rgit_commit::message::Cleanup> {
-    use rgit_commit::message::Cleanup;
-    let configured = repo
-        .config
-        .get("commit.cleanup")
-        .and_then(|e| e.value.as_ref())
-        .map(|v| String::from_utf8_lossy(v).into_owned());
-    match configured.as_deref() {
-        Some(m) => Cleanup::parse(m)
-            .map(|c| c.resolve(false))
-            .ok_or_else(|| Error::config(format!("Invalid cleanup mode {m}"))),
-        None if record_origin => Ok(Cleanup::Whitespace),
-        None => Ok(Cleanup::Default.resolve(false)),
     }
 }
 

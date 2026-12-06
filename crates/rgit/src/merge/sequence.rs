@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use bstr::BString;
 use rgit_hash::ObjectId;
 use rgit_ident::ident::Role;
-use rgit_porcelain::messages::sequencer as msg;
 use rgit_porcelain::sequencer::engine::{self, Action, Pick};
+use rgit_porcelain::sequencer::pick;
 use rgit_porcelain::sequencer::steps::{self, EditCommit, StepHost as _};
 use rgit_porcelain::sequencer::todo::{Cmd, Item, Todo};
 use rgit_porcelain::sequencer::update_refs;
@@ -22,7 +22,7 @@ use rgit_refs::RefStore;
 
 use super::rebase_steps::{RebaseCallbacks, RebaseRun};
 use super::work::{Move, conflict};
-use super::{MergeConflict, commit_cleanup, conflicts_of, merge_error};
+use super::{MergeConflict, conflicts_of, merge_error};
 use crate::{Error, LogOptions, Order, Repository, Result};
 
 /// An operation in progress ([`Repository::operation`]).
@@ -52,7 +52,28 @@ pub struct PickOptions {
     no_commit: bool,
     record_origin: bool,
     allow_empty: bool,
+    empty: PickEmpty,
+    fast_forward: bool,
+    signoff: bool,
+    reference: Option<bool>,
     strategy_options: Vec<String>,
+}
+
+/// What a cherry-pick or revert does with a commit whose change is
+/// already there, so that applying it changes nothing (`--empty`,
+/// [`PickOptions::empty`]). A commit that was empty to begin with is
+/// [`PickOptions::allow_empty`]'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum PickEmpty {
+    /// Stop with [`SequenceOutcome::Empty`] (`--empty=stop`, git's
+    /// default).
+    #[default]
+    Stop,
+    /// Leave the commit out (`--empty=drop`).
+    Drop,
+    /// Commit it anyway (`--empty=keep`, `--keep-redundant-commits`).
+    Keep,
 }
 
 impl PickOptions {
@@ -85,11 +106,52 @@ impl PickOptions {
         self
     }
 
-    /// `--allow-empty`: commit a change that is empty (or became empty).
-    /// Without it such a pick stops with [`SequenceOutcome::Empty`].
+    /// `--allow-empty`: commit a commit that is empty itself (its tree is
+    /// its parent's). Without it such a pick stops with
+    /// [`SequenceOutcome::Empty`]. A commit whose change is already there
+    /// is [`PickOptions::empty`]'s.
     #[must_use]
     pub fn allow_empty(mut self, allow: bool) -> PickOptions {
         self.allow_empty = allow;
+        self
+    }
+
+    /// `--empty=<mode>`: what to do with a commit whose change is already
+    /// there. Default [`PickEmpty::Stop`].
+    ///
+    /// ```
+    /// let options = rgit::PickOptions::new().empty(rgit::PickEmpty::Drop);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn empty(mut self, empty: PickEmpty) -> PickOptions {
+        self.empty = empty;
+        self
+    }
+
+    /// `--ff`: when `HEAD` is the parent of the commit to cherry-pick,
+    /// move `HEAD` to the commit instead of creating a new one (not for
+    /// [`Repository::revert`] or with [`PickOptions::commit`]`(false)`).
+    #[must_use]
+    pub fn fast_forward(mut self, ff: bool) -> PickOptions {
+        self.fast_forward = ff;
+        self
+    }
+
+    /// `-s`: append the committer's `Signed-off-by` trailer to the
+    /// message.
+    #[must_use]
+    pub fn signoff(mut self, signoff: bool) -> PickOptions {
+        self.signoff = signoff;
+        self
+    }
+
+    /// `revert --reference`: name the reverted commit as `<abbrev>
+    /// (<subject>, <date>)` and leave a title line to fill in. By default
+    /// `revert.reference` decides.
+    #[must_use]
+    pub fn reference(mut self, reference: bool) -> PickOptions {
+        self.reference = Some(reference);
         self
     }
 
@@ -593,171 +655,43 @@ impl Repository {
         engine::run_picks(&mut steps, picks)
     }
 
-    /// Picks or reverts `id` onto `HEAD`.
+    /// Picks or reverts `id` onto `HEAD`: the step the command line runs
+    /// ([`pick::pick`]), with the library's host.
     fn pick(&self, action: Action, id: &ObjectId, options: &PickOptions) -> Result<Step> {
-        let unmerged = match action {
-            Action::Pick => "your index file is unmerged.",
-            Action::Revert => "your index file is unmerged.",
+        let reference = options.reference.unwrap_or_else(|| {
+            self.config
+                .bool("revert.reference")
+                .ok()
+                .flatten()
+                .unwrap_or(false)
+        });
+        let flags = pick::PickFlags {
+            no_commit: options.no_commit,
+            allow_empty: options.allow_empty,
+            keep_redundant: options.empty == PickEmpty::Keep,
+            drop_redundant: options.empty == PickEmpty::Drop,
+            signoff: options.signoff,
+            record_origin: options.record_origin,
+            allow_ff: options.fast_forward,
+            mainline: options.mainline,
+            reference,
+            ..pick::PickFlags::default()
         };
-        let index = self.require_merged_index(unmerged)?;
-        let head = self.head_state()?.0;
-        let empty_tree = ObjectId::empty_tree(self.object_format());
-        let head_tree = match head {
-            Some(h) => self.merge_commit_tree(&h)?,
-            None => empty_tree,
+        let mut host = PickHost {
+            repo: self,
+            action,
+            strategy_options: &options.strategy_options,
         };
-        let ours = if options.no_commit {
-            if index.entries().is_empty() {
-                empty_tree
-            } else {
-                rgit_commit::write_tree(
-                    &self.odb,
-                    &index,
-                    &rgit_commit::WriteTreeOptions::default(),
-                )
-                .map_err(Error::corrupt)?
+        Ok(match pick::pick(&mut host, &flags, action, id)? {
+            pick::Picked::Done => Step::Done,
+            pick::Picked::Stopped(pick::PickStop::Conflicts(result)) => {
+                Step::Stopped(SequenceOutcome::Conflicts {
+                    commit: *id,
+                    conflicts: conflicts_of(&result),
+                })
             }
-        } else {
-            self.require_index_at(
-                &index,
-                &head_tree,
-                &format!(
-                    "your local changes would be overwritten by {}.",
-                    action.name()
-                ),
-            )?;
-            head_tree
-        };
-        drop(index);
-
-        let commit = self.commit_object(id)?;
-        let parents = commit.parents().map_err(Error::corrupt)?;
-        let parent = if parents.len() > 1 {
-            if options.mainline == 0 {
-                return Err(conflict(format!(
-                    "commit {} is a merge but no -m option was given.",
-                    id.to_hex()
-                )));
-            }
-            match parents.get(options.mainline - 1) {
-                Some(p) => Some(*p),
-                None => {
-                    return Err(conflict(format!(
-                        "commit {} does not have parent {}",
-                        id.to_hex(),
-                        options.mainline
-                    )));
-                }
-            }
-        } else {
-            parents.first().copied()
-        };
-        let subject = subject_line(commit.message()).to_vec();
-        let label = format!(
-            "{} ({})",
-            self.abbrev(id),
-            String::from_utf8_lossy(&subject)
-        );
-        let commit_tree = commit.tree().map_err(Error::corrupt)?;
-        let parent_tree = match parent {
-            Some(p) => self.merge_commit_tree(&p)?,
-            None => empty_tree,
-        };
-        let parent_label = match parent {
-            Some(_) => msg::parent_of(&label),
-            None => msg::EMPTY_TREE_LABEL.to_owned(),
-        };
-        let comment = self.comment_string();
-        let (base, theirs, base_label, their_label, mut message) = match action {
-            Action::Pick => {
-                let mut m = commit.message().to_vec();
-                if options.record_origin {
-                    if !m.is_empty() && !m.ends_with(b"\n") {
-                        m.push(b'\n');
-                    }
-                    m.push(b'\n');
-                    m.extend_from_slice(msg::cherry_picked_from(&id.to_hex()).as_bytes());
-                    m.push(b'\n');
-                }
-                (parent_tree, commit_tree, parent_label, label, m)
-            }
-            Action::Revert => {
-                let mut m = state::revert_title(commit.message());
-                m.extend_from_slice(b"\n\n");
-                let mainline = parent.filter(|_| parents.len() > 1).map(|p| p.to_hex());
-                m.extend_from_slice(&state::revert_body(&id.to_hex(), mainline.as_deref()));
-                (commit_tree, parent_tree, label, parent_label, m)
-            }
-        };
-        let opts = self.engine_options(
-            &options.strategy_options,
-            [base_label.as_bytes(), b"HEAD", their_label.as_bytes()],
-            false,
-        )?;
-        let result = rgit_merge::merge_trees(&*self.odb, &base, &ours, &theirs, &opts)
-            .map_err(merge_error)?;
-        if result.tree == empty_tree {
-            self.odb
-                .write(rgit_object::ObjectKind::Tree, b"")
-                .map_err(super::work::odb_error)?;
-        }
-        self.move_to(ours, result.tree, Some(&result), Move::Keep)?;
-        self.write_state(
-            "AUTO_MERGE",
-            format!("{}\n", result.tree.to_hex()).as_bytes(),
-        )?;
-        let pseudo_head = format!("{}\n", id.to_hex());
-
-        if !result.clean {
-            let mut m = message.clone();
-            m.extend_from_slice(&rgit_porcelain::merge::conflicts_block(
-                &comment,
-                result.conflicts.iter().map(|c| c.path.as_slice()),
-                self.quote_path(),
-            ));
-            self.write_state("MERGE_MSG", &m)?;
-            if !options.no_commit || action == Action::Revert {
-                self.write_state(action.head_file(), pseudo_head.as_bytes())?;
-            }
-            return Ok(Step::Stopped(SequenceOutcome::Conflicts {
-                commit: *id,
-                conflicts: conflicts_of(&result),
-            }));
-        }
-        if options.no_commit {
-            self.write_state("MERGE_MSG", &message)?;
-            if action == Action::Revert {
-                self.write_state(action.head_file(), pseudo_head.as_bytes())?;
-            }
-            return Ok(Step::Done);
-        }
-        if result.tree == head_tree && !options.allow_empty {
-            self.write_state("MERGE_MSG", &message)?;
-            if action == Action::Pick {
-                self.write_state(action.head_file(), pseudo_head.as_bytes())?;
-            }
-            return Ok(Step::Stopped(SequenceOutcome::Empty { commit: *id }));
-        }
-        let author = match action {
-            Action::Pick => commit.author().and_then(|a| a.to_owned()).ok_or_else(|| {
-                Error::corrupt_message(format!("cannot get commit message for {id}"))
-            })?,
-            Action::Revert => self.identity(Role::Author)?,
-        };
-        let committer = self.identity(Role::Committer)?;
-        let cleanup = commit_cleanup(self, options.record_origin)?;
-        message = rgit_commit::message::cleanup(&message, cleanup, &comment);
-        let parents: Vec<ObjectId> = head.into_iter().collect();
-        let new = self.write_commit(result.tree, &parents, &author, &committer, &message)?;
-        let reflog = msg::reflog(
-            action.name(),
-            &String::from_utf8_lossy(rgit_commit::message::first_line(&message)),
-        );
-        self.move_head(new, head, &reflog)?;
-        for f in ["MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
-            self.remove_state(f);
-        }
-        Ok(Step::Done)
+            pick::Picked::Stopped(_) => Step::Stopped(SequenceOutcome::Empty { commit: *id }),
+        })
     }
 
     /// Rebases the current branch, as `git rebase <upstream>` (with the
@@ -1431,7 +1365,11 @@ impl Repository {
             match key.as_str() {
                 "no-commit" => options.no_commit = truth(),
                 "allow-empty" => options.allow_empty = truth(),
+                "keep-redundant-commits" if truth() => options.empty = PickEmpty::Keep,
+                "drop-redundant-commits" if truth() => options.empty = PickEmpty::Drop,
+                "signoff" => options.signoff = truth(),
                 "record-origin" => options.record_origin = truth(),
+                "allow-ff" => options.fast_forward = truth(),
                 "mainline" => options.mainline = value.parse().unwrap_or(0),
                 "strategy-option" => options.strategy_options.push(value),
                 _ => {}
@@ -1898,8 +1836,19 @@ fn options_file(options: &PickOptions) -> String {
     if options.allow_empty {
         kv("allow-empty", "true");
     }
+    match options.empty {
+        PickEmpty::Keep => kv("keep-redundant-commits", "true"),
+        PickEmpty::Drop => kv("drop-redundant-commits", "true"),
+        PickEmpty::Stop => {}
+    }
+    if options.signoff {
+        kv("signoff", "true");
+    }
     if options.record_origin {
         kv("record-origin", "true");
+    }
+    if options.fast_forward {
+        kv("allow-ff", "true");
     }
     if options.mainline > 0 {
         kv("mainline", &options.mainline.to_string());
@@ -2050,5 +1999,182 @@ impl engine::PickSteps for PickRun<'_> {
         Ok(SequenceOutcome::Completed {
             head: self.repo.head_state()?.0,
         })
+    }
+}
+
+/// The library's side of a pick ([`pick::PickHost`]): no hooks, editor,
+/// signing or messages; refusals become errors.
+struct PickHost<'r> {
+    repo: &'r Repository,
+    action: Action,
+    strategy_options: &'r [String],
+}
+
+impl pick::PickHost for PickHost<'_> {
+    type Error = Error;
+
+    fn git_dir(&self) -> &Path {
+        self.repo.git_dir()
+    }
+
+    fn hash(&self) -> rgit_hash::HashKind {
+        self.repo.object_format()
+    }
+
+    fn reflog_action(&self) -> &str {
+        self.action.name()
+    }
+
+    fn io_error(&self, path: &Path, error: std::io::Error) -> Error {
+        Error::io(path, error)
+    }
+
+    fn error(&self, message: String) -> Error {
+        conflict(message)
+    }
+
+    fn fatal(&self, message: String) -> Error {
+        Error::corrupt_message(message)
+    }
+
+    fn refuse(&mut self, refusal: pick::Refusal<'_>) -> Error {
+        let repo = self.repo;
+        match refusal {
+            pick::Refusal::Unmerged { .. } => {
+                let message = "your index file is unmerged.";
+                match repo.require_merged_index(message) {
+                    Err(e) => e,
+                    Ok(_) => conflict(message),
+                }
+            }
+            pick::Refusal::LocalChanges { action, head_tree } => {
+                let message = format!(
+                    "your local changes would be overwritten by {}.",
+                    action.name()
+                );
+                match repo
+                    .index_now()
+                    .and_then(|index| repo.require_index_at(&index, &head_tree, &message))
+                {
+                    Err(e) => e,
+                    Ok(()) => conflict(message),
+                }
+            }
+            pick::Refusal::InvalidCleanup { mode } => {
+                Error::config(format!("Invalid cleanup mode {mode}"))
+            }
+            _ => conflict("Aborting commit due to empty commit message."),
+        }
+    }
+
+    fn repo(&mut self) -> Result<&rgit_porcelain::Repo> {
+        Ok(&self.repo.repo)
+    }
+
+    fn head(&mut self) -> Result<Option<ObjectId>> {
+        Ok(self.repo.head_state()?.0)
+    }
+
+    fn read_commit(&mut self, id: &ObjectId) -> Result<rgit_object::Commit> {
+        self.repo.commit_object(id)
+    }
+
+    fn tree_of(&mut self, id: &ObjectId) -> Result<ObjectId> {
+        self.repo.merge_commit_tree(id)
+    }
+
+    fn abbrev(&mut self, id: &ObjectId) -> Result<String> {
+        Ok(self.repo.abbrev(id))
+    }
+
+    fn comment(&mut self) -> Result<String> {
+        Ok(self.repo.comment_string())
+    }
+
+    fn ident(&mut self, role: Role) -> Result<rgit_object::Signature> {
+        self.repo.identity(role)
+    }
+
+    fn trailer_config(&mut self) -> Result<rgit_trailer::Config> {
+        rgit_trailer::Config::from_config(&self.repo.config)
+            .map(|(config, _warnings)| config)
+            .map_err(|entry| {
+                Error::config(format!(
+                    "missing value for '{}'",
+                    String::from_utf8_lossy(&entry.name)
+                ))
+            })
+    }
+
+    fn date_context(&self) -> rgit_date::DateContext {
+        rgit_date::DateContext::from_vars(|name| self.repo.env.var(name))
+    }
+
+    fn index(&mut self) -> Result<rgit_index::Index> {
+        self.repo.index_now()
+    }
+
+    fn write_tree(&mut self, index: &rgit_index::Index) -> Result<ObjectId> {
+        rgit_commit::write_tree(
+            &self.repo.odb,
+            index,
+            &rgit_commit::WriteTreeOptions::default(),
+        )
+        .map_err(Error::corrupt)
+    }
+
+    fn index_matches(&mut self, index: &rgit_index::Index, tree: &ObjectId) -> Result<bool> {
+        rgit_porcelain::merge::index_matches_tree(&*self.repo.odb, index, tree)
+            .map_err(Error::corrupt)
+    }
+
+    fn merge_trees(
+        &mut self,
+        _action: Action,
+        base: &ObjectId,
+        ours: &ObjectId,
+        theirs: &ObjectId,
+        labels: [&str; 3],
+    ) -> Result<Option<rgit_merge::MergeResult>> {
+        let opts = self.repo.engine_options(
+            self.strategy_options,
+            [
+                labels[0].as_bytes(),
+                labels[1].as_bytes(),
+                labels[2].as_bytes(),
+            ],
+            false,
+        )?;
+        rgit_merge::merge_trees(&*self.repo.odb, base, ours, theirs, &opts)
+            .map(Some)
+            .map_err(merge_error)
+    }
+
+    fn checkout(
+        &mut self,
+        old: ObjectId,
+        new: ObjectId,
+        result: Option<&rgit_merge::MergeResult>,
+    ) -> Result<()> {
+        self.repo.move_to(old, new, result, Move::Keep)
+    }
+
+    fn finish_commit(&mut self, _edit: bool, _allow_empty: bool) -> Result<bool> {
+        // `git commit` refuses the empty result: the pick stops.
+        Ok(false)
+    }
+
+    fn record(
+        &mut self,
+        new: &rgit_commit::NewCommit<'_>,
+        head: Option<ObjectId>,
+        reflog: &str,
+    ) -> Result<ObjectId> {
+        self.repo
+            .record_commit(new.to_commit(), head, reflog.to_owned())
+    }
+
+    fn move_head(&mut self, new: ObjectId, old: Option<ObjectId>, reflog: &str) -> Result<()> {
+        self.repo.move_head(new, old, reflog)
     }
 }

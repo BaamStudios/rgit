@@ -126,10 +126,41 @@ if let rgit::SequenceOutcome::Conflicts { commit, conflicts } = outcome {
 
 One commit writes `CHERRY_PICK_HEAD` / `REVERT_HEAD` and `MERGE_MSG` when it
 stops; several commits are a sequence in `.git/sequencer` (`todo`, `head`,
-`opts`, `abort-safety`), as with git. `PickOptions` has `mainline` (`-m`),
-`commit(false)` (`--no-commit`), `record_origin` (`-x`), `allow_empty` and
-`strategy_option`. A change that turns out empty stops with
-`SequenceOutcome::Empty` unless `allow_empty` is set.
+`opts`, `abort-safety`), as with git, so `git cherry-pick --continue` can
+take over a sequence the library started and the other way round.
+
+| `PickOptions` | git |
+|---|---|
+| `mainline(n)` | `-m <n>`: a merge commit against its parent `n` (a revert says `reversing changes made to <parent>`) |
+| `commit(false)` | `-n`/`--no-commit`: index and work tree only, `MERGE_MSG` for the commit (and `REVERT_HEAD` for a revert) |
+| `fast_forward(true)` | `--ff`: move `HEAD` to the commit when `HEAD` is its parent |
+| `record_origin(true)` | `-x`: `(cherry picked from commit <id>)`, without an empty line after a trailer block |
+| `signoff(true)` | `-s`: the committer's `Signed-off-by` trailer |
+| `reference(true)` | `revert --reference`; by default `revert.reference` decides |
+| `allow_empty(true)` | `--allow-empty`: keep a commit that is empty itself |
+| `empty(PickEmpty::Drop / Keep / Stop)` | `--empty=drop/keep/stop` for a commit whose change is already there |
+| `strategy_option(x)` | `-X<x>` of the `ort` strategy |
+
+A pick that turns out empty stops with `SequenceOutcome::Empty` (and
+`CHERRY_PICK_HEAD`, as git leaves it) unless one of the empty options lets
+it through; `skip_operation` drops it.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open(".")?;
+let merge = repo.rev_parse("HEAD")?;
+// git revert -m 1 HEAD
+repo.revert(&[merge], &rgit::PickOptions::new().mainline(1))?;
+// git cherry-pick -x -s --empty=drop topic
+let topic = repo.rev_parse("topic")?;
+let options = rgit::PickOptions::new()
+    .record_origin(true)
+    .signoff(true)
+    .empty(rgit::PickEmpty::Drop);
+repo.cherry_pick(&[topic], &options)?;
+# Ok(())
+# }
+```
 
 ## `rebase`
 
@@ -243,7 +274,13 @@ without them.
 `rgit_porcelain::sequencer::engine` whether the `rgit` command or the
 library starts them: it writes the todo list, `done`, `msgnum`, `end` and
 `abort-safety` and decides when a run stops. The steps are the caller's
-(`PickSteps`, `TodoSteps`). The steps of a rebase are shared too
+(`PickSteps`, `TodoSteps`). One cherry-pick or revert step is shared as
+well (`rgit_porcelain::sequencer::pick`): the checks, `--ff`, the merge
+with git's labels, the messages (`-x`, `-s`, `Revert "..."`,
+`--reference`), the state a conflict or `--no-commit` leaves, the empty
+cases and the commit, with a `PickHost` for the index and work tree,
+the strategy, hooks, signing, `git commit` for an edited or empty result
+and the messages. The steps of a rebase are shared too
 (`rgit_porcelain::sequencer::steps`): picking, melding `squash`/`fixup`
 chains and their messages, `merge`, `reset`, `label`, `update-ref` and
 `exec` run the same code, with a `StepHost` for what differs: the command
@@ -269,8 +306,5 @@ messages, the library its callbacks and nothing else. The todo list parser
 - Rebase: octopus `merge` commands in a todo list, the `apply` back end,
   `--fork-point`, `--root`, `--update-refs` for the branches in the range
   (`update-ref` commands work), the `patch` file of a stopped pick.
-
-The steps of cherry-pick and revert are still written twice, once with the
-command line's hooks and messages and once for the library; their loop,
-state files, strategy options, conflict index and messages are shared in
-`rgit-porcelain`.
+- Cherry-pick and revert: `-e` (no editor callback yet), `--cleanup`,
+  `--allow-empty-message`, `-S`, strategies other than `ort`.
