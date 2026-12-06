@@ -318,6 +318,13 @@ impl LooseStore {
     /// Update the modification time of `oid`'s file, if it exists.
     pub fn freshen(&self, oid: &ObjectId) -> bool {
         let path = self.path_of(oid);
+        // One call by path, like git; it fails with `NotFound` when the
+        // object is not there.
+        match rgit_fs::touch_now(&path) {
+            Ok(()) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => {}
+        }
         if !path.is_file() {
             return false;
         }

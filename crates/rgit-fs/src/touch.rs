@@ -15,6 +15,36 @@ use std::io;
 use std::path::Path;
 use std::time::SystemTime;
 
+/// Sets the access and modification times of `path` to now, in one call
+/// by path where the system has one (`utimensat` on Unix, which the owner
+/// may use on a read-only file), else as [`set_modified`] does.
+///
+/// # Errors
+/// The file does not exist (`NotFound`), or the time cannot be set.
+pub fn touch_now(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // SAFETY: `c` is a valid NUL-terminated path; null `times` means now.
+        let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), std::ptr::null(), 0) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if !path.is_file() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        set_modified(path, SystemTime::now())
+    }
+}
+
 /// Sets the modification time of `path` to `time`, also when the file is
 /// read-only.
 ///

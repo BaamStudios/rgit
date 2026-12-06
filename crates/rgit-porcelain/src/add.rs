@@ -391,5 +391,8 @@ where
     };
     let mut entry = rgit_index::Entry::new(path.to_vec(), rgit_index::Stage::MERGED, mode, id);
     entry.stat = rgit_worktree::stat::stat_at(root, path, &meta);
+    // The file was just read for this blob: a racy check of the entry
+    // before the index is written need not read it again.
+    checker.note_clean(&entry);
     Ok(Some(entry))
 }
