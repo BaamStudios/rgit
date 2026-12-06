@@ -6,7 +6,7 @@
 use rgit_config::{ConfigSet, SystemEnv};
 use rgit_hash::ObjectId;
 use rgit_ident::ident::Role;
-use rgit_notes::{Combine, Notes, refname};
+use rgit_notes::Notes;
 use rgit_object::{ObjectKind, Signature};
 use rgit_odb::ObjectDatabase;
 use rgit_refs::files::FilesStore;
@@ -24,7 +24,7 @@ pub fn default_ref(config: &ConfigSet) -> String {
     rgit_porcelain::notes::default_ref(config, env.as_deref())
 }
 
-pub use rgit_porcelain::notes::{DisplayOptions, blob, glob_refs, has_glob, notes_tree};
+pub use rgit_porcelain::notes::{DisplayOptions, blob, notes_tree};
 
 /// A notes ref loaded for changing it.
 pub struct Loaded {
@@ -173,125 +173,72 @@ impl Loaded {
     }
 }
 
-/// Copying notes from rewritten commits to their rewrites
-/// (`notes.rewrite.<command>`, `notes.rewriteRef`, `notes.rewriteMode`,
-/// `GIT_NOTES_REWRITE_REF`, `GIT_NOTES_REWRITE_MODE`).
-pub struct Rewrite {
-    refs: Vec<Loaded>,
-    /// `None` after an invalid mode: nothing is copied, but the refs
-    /// still get a commit (observed).
-    combine: Option<Combine>,
+/// The command line's side of [`rgit_porcelain::notes::rewrite`]: refs
+/// are loaded with [`load`], commits written with the configured
+/// identity (or `author`) and the process environment.
+struct RewriteSteps<'a> {
+    repo: &'a mut Repo,
+    author: Option<&'a Signature>,
 }
 
-impl Rewrite {
-    /// The rewriting set up for `command` (`amend`, `rebase`, or what
-    /// `notes copy --for-rewrite` names); `None` when nothing is to be
-    /// copied.
-    pub fn init(repo: &mut Repo, command: &str) -> Result<Option<Rewrite>, Die> {
-        let config = repo.config.clone();
-        let env_refs = std::env::var("GIT_NOTES_REWRITE_REF").ok();
-        if env_refs.is_none() {
-            let key = format!("notes.rewrite.{command}");
-            if let Ok(Some(false)) = config.bool(key.as_str()) {
-                return Ok(None);
-            }
-        }
-        let combine = match std::env::var("GIT_NOTES_REWRITE_MODE") {
-            Ok(v) => {
-                let c = Combine::from_rewrite_mode(&v);
-                if c.is_none() {
-                    eprintln!("error: {}", msg::bad_value("GIT_NOTES_REWRITE_MODE", &v));
-                }
-                c
-            }
-            Err(_) => match config.string("notes.rewritemode").ok().flatten() {
-                Some(v) => {
-                    let v = v.to_string();
-                    let c = Combine::from_rewrite_mode(&v);
-                    if c.is_none() {
-                        eprintln!("error: {}", msg::bad_value("notes.rewriteMode", &v));
-                    }
-                    c
-                }
-                None => Some(Combine::Concatenate),
-            },
-        };
-        let patterns: Vec<String> = match &env_refs {
-            Some(v) => v
-                .split(':')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            None => config
-                .entries()
-                .iter()
-                .filter(|e| e.name == "notes.rewriteref")
-                .filter_map(|e| {
-                    e.value
-                        .as_ref()
-                        .map(|v| String::from_utf8_lossy(v).into_owned())
-                })
-                .collect(),
-        };
-        let store = refs_support::ref_store(&repo.setup, &repo.config);
-        let mut names: Vec<String> = Vec::new();
-        for p in patterns {
-            if !p.starts_with(refname::PREFIX) {
-                eprintln!("warning: {}", msg::refusing_rewrite(&p));
-                continue;
-            }
-            let found = if has_glob(&p) {
-                glob_refs(&store, &p)
-            } else {
-                vec![p]
-            };
-            for n in found {
-                if !names.contains(&n) {
-                    names.push(n);
-                }
-            }
-        }
-        if names.is_empty() {
-            return Ok(None);
-        }
-        let mut refs = Vec::new();
-        for n in names {
-            refs.push(load(repo, &n, true)?);
-        }
-        Ok(Some(Rewrite { refs, combine }))
+impl rgit_porcelain::notes::RewriteSteps for RewriteSteps<'_> {
+    type Error = Die;
+
+    fn load(&mut self, refname: &str) -> Result<(Option<ObjectId>, Notes), Die> {
+        let loaded = load(self.repo, refname, true)?;
+        Ok((loaded.commit, loaded.notes))
     }
 
-    /// Copies the notes of `from` onto `to` in every ref.
-    pub fn copy(
+    fn notes_error(&mut self, error: rgit_notes::Error) -> Die {
+        Die::Fatal(error.to_string())
+    }
+
+    fn commit(
         &mut self,
-        odb: &ObjectDatabase,
-        from: &ObjectId,
-        to: &ObjectId,
-    ) -> Result<(), Die> {
-        for r in &mut self.refs {
-            if let (Some(note), Some(combine)) = (r.notes.get(from), self.combine) {
-                r.notes
-                    .add(odb, *to, note, combine)
-                    .map_err(|e| Die::Fatal(e.to_string()))?;
-            }
-            r.dirty = true;
-        }
-        Ok(())
-    }
-
-    /// Commits every ref with message `message` (and the author
-    /// `author` instead of the configured one).
-    pub fn finish(
-        mut self,
-        repo: &Repo,
+        refname: &str,
+        notes: &Notes,
+        parent: Option<ObjectId>,
         message: &str,
-        author: Option<&Signature>,
     ) -> Result<(), Die> {
-        for r in &mut self.refs {
-            r.commit_by(repo, message, author)?;
-        }
-        Ok(())
+        let parents: Vec<ObjectId> = parent.into_iter().collect();
+        let mut text = message.as_bytes().to_vec();
+        text.push(b'\n');
+        let repo = &*self.repo;
+        let new = write_commit_by(
+            repo.odb(),
+            &repo.config,
+            notes,
+            &parents,
+            &text,
+            self.author,
+        )?;
+        update_ref(&repo.setup, &repo.config, refname, new, parent, message)
     }
+}
+
+/// Copies the notes of `pairs` of (rewritten, rewrite) after `command`
+/// (`amend`, `rebase`, `notes copy --for-rewrite=<command>`) with commit
+/// message `message` ([`rgit_porcelain::notes::rewrite`]).
+pub fn rewrite(
+    repo: &mut Repo,
+    command: &str,
+    pairs: &[(ObjectId, ObjectId)],
+    message: &str,
+    author: Option<&Signature>,
+) -> Result<(), Die> {
+    let store = refs_support::ref_store(&repo.setup, &repo.config);
+    let Some(settings) = rgit_porcelain::notes::rewrite_settings(
+        &repo.config,
+        &SystemEnv::default(),
+        &store,
+        command,
+        &crate::callbacks::stderr_sink(),
+    ) else {
+        return Ok(());
+    };
+    let odb = std::sync::Arc::clone(&repo.odb);
+    let mut steps = RewriteSteps { repo, author };
+    rgit_porcelain::notes::rewrite(&mut steps, &odb, &settings, pairs, message)
 }
 
 /// Copies notes for `pairs` of (rewritten, rewrite) after `command`
@@ -309,13 +256,7 @@ pub fn rewrite_after(
         return Ok(());
     }
     let mut repo = Repo::open(ctx, crate::repo::Mode::Required)?;
-    let Some(mut rw) = Rewrite::init(&mut repo, command)? else {
-        return Ok(());
-    };
-    for (from, to) in pairs {
-        rw.copy(repo.odb(), from, to)?;
-    }
-    rw.finish(&repo, message, author)
+    rewrite(&mut repo, command, pairs, message, author)
 }
 
 /// [`rewrite_after`] for a rewritten list as the `post-rewrite` hook gets
@@ -326,16 +267,7 @@ pub fn rewrite_list(
     list: &[u8],
     message: &str,
 ) -> Result<(), Die> {
-    let mut pairs = Vec::new();
-    for line in list.split(|&b| b == b'\n') {
-        let mut words = line.split(|&b| b == b' ');
-        let (Some(a), Some(b)) = (words.next(), words.next()) else {
-            continue;
-        };
-        if let (Ok(a), Ok(b)) = (ObjectId::from_hex_any(a), ObjectId::from_hex_any(b)) {
-            pairs.push((a, b));
-        }
-    }
+    let pairs = rgit_porcelain::notes::rewritten_pairs(list);
     rewrite_after(ctx, command, &pairs, message, None)
 }
 

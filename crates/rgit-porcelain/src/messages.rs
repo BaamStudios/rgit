@@ -916,6 +916,18 @@ pub mod notes {
         format!("Notes added by 'git {cmd}'")
     }
 
+    /// An invalid `notes.rewriteMode` or `GIT_NOTES_REWRITE_MODE`.
+    #[must_use]
+    pub fn bad_value(what: &str, value: &str) -> String {
+        format!("Bad {what} value: '{value}'")
+    }
+
+    /// A `notes.rewriteRef` outside of `refs/notes/`.
+    #[must_use]
+    pub fn refusing_rewrite(refname: &str) -> String {
+        format!("Refusing to rewrite notes in {refname} (outside of refs/notes/)")
+    }
+
     #[must_use]
     pub fn removed_by(cmd: &str) -> String {
         format!("Notes removed by 'git {cmd}'")

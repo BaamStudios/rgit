@@ -725,12 +725,66 @@ impl Signature {
     }
 }
 
+/// The library's side of [`rgit_porcelain::notes::rewrite`].
+struct NotesRewrite<'a> {
+    repo: &'a Repository,
+    author: &'a rgit_object::Signature,
+    committer: &'a rgit_object::Signature,
+}
+
+impl rgit_porcelain::notes::RewriteSteps for NotesRewrite<'_> {
+    type Error = Error;
+
+    fn load(&mut self, refname: &str) -> Result<(Option<ObjectId>, rgit_notes::Notes)> {
+        let odb = &self.repo.odb;
+        let head = rgit_refs::RefStore::resolve_oid(&self.repo.refs, refname)
+            .ok()
+            .flatten();
+        let tree = head.and_then(|id| rgit_porcelain::notes::notes_tree(odb, &id));
+        let head = head.filter(|id| {
+            self.repo
+                .read_kind(id, rgit_object::ObjectKind::Commit)
+                .is_ok()
+        });
+        let notes = rgit_notes::Notes::load(odb, tree.as_ref()).map_err(Error::corrupt)?;
+        Ok((head, notes))
+    }
+
+    fn notes_error(&mut self, error: rgit_notes::Error) -> Error {
+        Error::corrupt(error)
+    }
+
+    fn commit(
+        &mut self,
+        refname: &str,
+        notes: &rgit_notes::Notes,
+        parent: Option<ObjectId>,
+        message: &str,
+    ) -> Result<()> {
+        let repo = self.repo;
+        let parents: Vec<ObjectId> = parent.into_iter().collect();
+        let text = format!("{message}\n");
+        let id = rgit_porcelain::notes::write_commit(
+            &repo.odb,
+            notes,
+            &parents,
+            text.as_bytes(),
+            self.author,
+            self.committer,
+        )
+        .map_err(Error::corrupt_message)?;
+        let update =
+            rgit_refs::RefUpdate::update(refname, id, parent).message(format!("notes: {message}"));
+        repo.run_updates(&repo.ref_store()?, vec![update], &[])
+    }
+}
+
 impl Repository {
     /// Copies the notes of the amended commit `old` to `new` as `git
-    /// commit --amend` does: into every ref `notes.rewriteRef` (or
-    /// `GIT_NOTES_REWRITE_REF`) names, unless `notes.rewrite.amend` is
-    /// false, combined as `notes.rewriteMode` (or `GIT_NOTES_REWRITE_MODE`)
-    /// says. Each ref gets a notes commit by `author`.
+    /// commit --amend` does ([`rgit_porcelain::notes::rewrite`] with
+    /// `notes.rewrite.amend`, `notes.rewriteRef`, `notes.rewriteMode` and
+    /// `GIT_NOTES_REWRITE_*` of the handle's environment). Each ref gets a
+    /// notes commit by `author`.
     fn copy_notes_after_amend(
         &self,
         old: &ObjectId,
@@ -738,105 +792,24 @@ impl Repository {
         author: &rgit_object::Signature,
         committer: &rgit_object::Signature,
     ) -> Result<()> {
-        use rgit_notes::{Combine, Notes};
-        let env: &dyn Environment = &*self.env;
-        let env_refs = env.var("GIT_NOTES_REWRITE_REF");
-        if env_refs.is_none()
-            && self.config.bool("notes.rewrite.amend").ok().flatten() == Some(false)
-        {
+        let said = crate::maintenance::CollectSink::default();
+        let settings = rgit_porcelain::notes::rewrite_settings(
+            &self.config,
+            &*self.env,
+            &self.ref_store()?,
+            "amend",
+            &said.sink(),
+        );
+        self.push_diagnostics(said.take());
+        let Some(settings) = settings else {
             return Ok(());
-        }
-        let mode = match env.var("GIT_NOTES_REWRITE_MODE") {
-            Some(v) => Some(v.to_string_lossy().into_owned()),
-            None => self
-                .config
-                .string("notes.rewritemode")
-                .ok()
-                .flatten()
-                .map(|v| v.to_string()),
         };
-        let combine = match mode {
-            Some(m) => match Combine::from_rewrite_mode(&m) {
-                Some(c) => Some(c),
-                None => {
-                    self.push_diagnostics([Diagnostic {
-                        level: crate::Level::Error,
-                        text: format!("Bad notes.rewriteMode value: '{m}'"),
-                    }]);
-                    None
-                }
-            },
-            None => Some(Combine::Concatenate),
+        let mut steps = NotesRewrite {
+            repo: self,
+            author,
+            committer,
         };
-        let patterns: Vec<String> = match env_refs {
-            Some(v) => v
-                .to_string_lossy()
-                .split(':')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            None => self
-                .config
-                .entries()
-                .iter()
-                .filter(|e| e.name == "notes.rewriteref")
-                .filter_map(|e| e.value.as_ref())
-                .map(|v| String::from_utf8_lossy(v).into_owned())
-                .collect(),
-        };
-        let mut names: Vec<String> = Vec::new();
-        for p in patterns {
-            if !p.starts_with("refs/notes/") {
-                self.push_diagnostics([Diagnostic::warning(format!(
-                    "Refusing to rewrite notes in {p} (outside of refs/notes/)"
-                ))]);
-                continue;
-            }
-            if p.contains(['*', '?', '[']) {
-                let flags = rgit_pathspec::wildmatch::WildmatchFlags::PATHNAME;
-                for r in self.references("refs/notes/")? {
-                    if rgit_pathspec::wildmatch::wildmatch(p.as_bytes(), &r.name, flags) {
-                        let n = r.name.to_string();
-                        if !names.contains(&n) {
-                            names.push(n);
-                        }
-                    }
-                }
-            } else if !names.contains(&p) {
-                names.push(p);
-            }
-        }
-        let message = "Notes added by 'git commit --amend'";
-        for name in names {
-            let head = rgit_refs::RefStore::resolve_oid(&self.refs, &name)
-                .ok()
-                .flatten();
-            let tree = match head {
-                Some(id) => Some(self.parse_commit(&id)?.tree),
-                None => None,
-            };
-            let mut notes = Notes::load(&self.odb, tree.as_ref()).map_err(Error::corrupt)?;
-            if let (Some(note), Some(combine)) = (notes.get(old), combine) {
-                notes
-                    .add(&self.odb, *new, note, combine)
-                    .map_err(Error::corrupt)?;
-            }
-            let tree = notes.write(&self.odb).map_err(Error::corrupt)?;
-            let parents: Vec<ObjectId> = head.into_iter().collect();
-            let text = format!("{message}\n");
-            let commit = NewCommit {
-                tree,
-                parents: &parents,
-                author,
-                committer,
-                encoding: None,
-                message: text.as_bytes(),
-            };
-            let id = rgit_commit::create_commit(&self.odb, &commit).map_err(Error::corrupt)?;
-            let update =
-                rgit_refs::RefUpdate::update(&name, id, head).message(format!("notes: {message}"));
-            self.run_updates(&self.ref_store()?, vec![update], &[])?;
-        }
-        Ok(())
+        let message = rgit_porcelain::messages::notes::added_by("commit --amend");
+        rgit_porcelain::notes::rewrite(&mut steps, &self.odb, &settings, &[(*old, *new)], &message)
     }
 }

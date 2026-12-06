@@ -596,13 +596,7 @@ impl Cmd<'_> {
             names.push((a.to_owned(), b.to_owned()));
         }
         if let Some(cmd) = rewrite {
-            let Some(mut rw) = support::Rewrite::init(self.repo, cmd)? else {
-                return Ok(0);
-            };
-            for (from, to) in &pairs {
-                rw.copy(self.repo.odb(), from, to)?;
-            }
-            rw.finish(self.repo, &msg::added_by("notes copy"), None)?;
+            support::rewrite(self.repo, cmd, &pairs, &msg::added_by("notes copy"), None)?;
             return Ok(0);
         }
         let mut loaded = self.load("copy", true)?;

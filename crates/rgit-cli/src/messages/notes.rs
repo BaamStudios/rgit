@@ -129,14 +129,6 @@ pub fn could_not_read(path: &str, err: &str) -> String {
     format!("could not open or read '{path}': {err}")
 }
 
-pub fn bad_value(what: &str, value: &str) -> String {
-    format!("Bad {what} value: '{value}'")
-}
-
-pub fn refusing_rewrite(refname: &str) -> String {
-    format!("Refusing to rewrite notes in {refname} (outside of refs/notes/)")
-}
-
 pub fn unknown_strategy_option(s: &str) -> String {
     format!("unknown -s/--strategy: {s}")
 }

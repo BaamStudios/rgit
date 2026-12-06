@@ -18,9 +18,14 @@ use rgit_difftest::env::{AUTHOR_EMAIL, AUTHOR_NAME, COMMITTER_EMAIL, COMMITTER_N
 /// The repository of `fx`, with the identity, clock and home of the
 /// fixture.
 fn open(fx: &Fixture) -> Repository {
+    open_with(fx, &[])
+}
+
+/// [`open`] with more environment variables.
+fn open_with(fx: &Fixture, extra: &[(&str, &str)]) -> Repository {
     let date = format!("{} +0000", fx.time());
     let home = fx.home_dir();
-    let env = MapEnv::new([
+    let mut vars = vec![
         ("HOME", home.to_str().unwrap()),
         ("GIT_CONFIG_NOSYSTEM", "1"),
         ("GIT_ATTR_NOSYSTEM", "1"),
@@ -31,9 +36,10 @@ fn open(fx: &Fixture) -> Repository {
         ("GIT_COMMITTER_EMAIL", COMMITTER_EMAIL),
         ("GIT_COMMITTER_DATE", &date),
         ("TZ", "UTC"),
-    ]);
+    ];
+    vars.extend_from_slice(extra);
     OpenOptions::new()
-        .environment(env)
+        .environment(MapEnv::new(vars))
         .open(fx.work_dir())
         .expect("open the fixture repository")
 }
@@ -656,4 +662,62 @@ fn amend_copies_notes_and_runs_post_rewrite_like_git() {
     let rewritten =
         |fx: &Fixture| std::fs::read_to_string(fx.work_dir().join(".git/rewritten")).unwrap();
     assert_eq!(rewritten(&lib), rewritten(&git));
+}
+
+#[test]
+fn amend_rewrites_notes_from_the_environment_like_git() {
+    let make = || {
+        changed()
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "third"])
+            .git(["notes", "add", "-m", "a note", "HEAD"])
+            .git(["notes", "--ref", "other", "add", "-m", "other note", "HEAD"])
+            .git(["config", "notes.rewriteRef", "refs/notes/commits"])
+            .tick()
+    };
+    let missing = "notes ref refs/notes/nothing is invalid";
+    for (mode, said) in [
+        ("overwrite", &[missing][..]),
+        (
+            "bogus",
+            &["Bad GIT_NOTES_REWRITE_MODE value: 'bogus'", missing],
+        ),
+    ] {
+        let (git, lib) = (make(), make());
+        if git.is_skipped() {
+            return;
+        }
+        let vars = [
+            (
+                "GIT_NOTES_REWRITE_REF",
+                "refs/notes/other:refs/notes/nothing",
+            ),
+            ("GIT_NOTES_REWRITE_MODE", mode),
+        ];
+        let git = vars
+            .iter()
+            .fold(git, |fx, (k, v)| fx.env(k, v))
+            .git(["commit", "-q", "--amend", "-m", "amended"]);
+        let repo = open_with(&lib, &vars);
+        repo.commit(CommitOptions::new().message("amended").amend(true))
+            .unwrap();
+        let texts: Vec<String> = repo
+            .take_diagnostics()
+            .into_iter()
+            .map(|d| d.text)
+            .collect();
+        assert_eq!(texts, said);
+        assert_eq!(state(&lib), state(&git));
+        for name in [
+            "refs/notes/commits",
+            "refs/notes/other",
+            "refs/notes/nothing",
+        ] {
+            assert_eq!(
+                git.git_output(["rev-parse", "--verify", "-q", name]).stdout,
+                lib.git_output(["rev-parse", "--verify", "-q", name]).stdout,
+                "{mode} {name}"
+            );
+        }
+    }
 }
