@@ -158,6 +158,7 @@ mod merge;
 mod messages;
 mod object;
 mod refs;
+mod remote;
 mod repository;
 mod revision;
 mod status;
@@ -192,6 +193,11 @@ pub use object::{
     Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,
 };
 pub use refs::{Head, Reference, References, Target};
+pub use remote::{
+    CloneOptions, FetchOptions, FetchOutcome, FetchStatus, FetchUpdate, MessageLevel, Messages,
+    Meters, Progress, PushOptions, PushOutcome, PushStatus, PushUpdate, Remote, SharedCredentials,
+    TagFetch, shared_credentials,
+};
 pub use repository::{OpenOptions, Repository};
 pub use status::{
     AheadBehind, BranchStatus, Change, Conflict, IgnoreSubmodules, InProgress, RebaseInProgress,

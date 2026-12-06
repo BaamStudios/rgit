@@ -219,6 +219,44 @@ impl OpenOptions {
     }
 }
 
+/// The configuration of the repository of `setup` (system, global, local,
+/// worktree, then `command_line`), read through `env`.
+pub(crate) fn load_config(
+    setup: &Setup,
+    env: &Env,
+    command_line: &CommandLine,
+) -> Result<ConfigSet> {
+    let branch = rgit_refs::read_head_file(&setup.git_dir)
+        .ok()
+        .and_then(|head| {
+            head.strip_prefix(b"ref: refs/heads/")
+                .map(|name| BString::from(name.trim_ascii_end()))
+        });
+    let facts = StaticRepoFacts {
+        git_dir: Some(setup.git_dir.clone()),
+        worktree: setup.work_tree.clone(),
+        branch,
+    };
+    let mut config = ConfigSet::new();
+    sources::load_standard(
+        LoadOptions {
+            env,
+            repo: Some(&facts),
+            includes: true,
+        },
+        Some(&RepoConfig {
+            common_dir: setup.common_dir.clone(),
+            git_dir: setup.git_dir.clone(),
+            worktree_config: None,
+        }),
+        command_line,
+        ScopeFilter::default(),
+        &mut config,
+    )
+    .map_err(Error::config)?;
+    Ok(config)
+}
+
 /// A diagnostic of the porcelain handle as one of the facade.
 fn diagnostic(d: rgit_porcelain::Diagnostic) -> Diagnostic {
     let level = match d.level {
@@ -302,6 +340,9 @@ pub struct Repository {
     pub(crate) refs: FilesStore,
     pub(crate) env: Arc<Env>,
     pub(crate) diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
+    /// The configuration overrides it was opened with (read again by the
+    /// operations that must see configuration written since).
+    pub(crate) command_line: CommandLine,
 }
 
 impl std::fmt::Debug for Repository {
@@ -356,34 +397,7 @@ impl Repository {
             .map(Diagnostic::warning)
             .collect();
 
-        let branch = rgit_refs::read_head_file(&setup.git_dir)
-            .ok()
-            .and_then(|head| {
-                head.strip_prefix(b"ref: refs/heads/")
-                    .map(|name| BString::from(name.trim_ascii_end()))
-            });
-        let facts = StaticRepoFacts {
-            git_dir: Some(setup.git_dir.clone()),
-            worktree: setup.work_tree.clone(),
-            branch,
-        };
-        let mut config = ConfigSet::new();
-        sources::load_standard(
-            LoadOptions {
-                env: &*env,
-                repo: Some(&facts),
-                includes: true,
-            },
-            Some(&RepoConfig {
-                common_dir: setup.common_dir.clone(),
-                git_dir: setup.git_dir.clone(),
-                worktree_config: None,
-            }),
-            command_line,
-            ScopeFilter::default(),
-            &mut config,
-        )
-        .map_err(Error::config)?;
+        let config = load_config(&setup, &*env, command_line)?;
 
         // The handle shared with the command line. The objects directory,
         // the index and the graft file are the repository's own: the
@@ -418,6 +432,7 @@ impl Repository {
             repo,
             env,
             diagnostics,
+            command_line: command_line.clone(),
         })
     }
 

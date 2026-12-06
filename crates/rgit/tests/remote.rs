@@ -1,0 +1,431 @@
+// SPDX-License-Identifier: MIT
+//! Remotes, fetch, push and clone (#732) against the reference `git`, with
+//! path remotes: the same operation done by git in a twin repository must
+//! leave the same refs, configuration and files.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use rgit::{
+    CloneOptions, Error, FetchOptions, FetchStatus, MessageLevel, Messages, OpenOptions,
+    PushOptions, PushStatus, Repository, TagFetch,
+};
+use rgit_difftest::Fixture;
+
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("git output is UTF-8 in these tests")
+}
+
+fn open(path: &Path) -> Repository {
+    OpenOptions::isolated().open(path).expect("open")
+}
+
+/// `upstream` (main with two commits, a tag, a side branch), and two
+/// empty repositories `ours` (for rgit) and `twin` (for git).
+fn setup() -> Fixture {
+    Fixture::new()
+        .git(["init", "-q", "-b", "main", "upstream"])
+        .write("upstream/a.txt", "one\n")
+        .git(["-C", "upstream", "add", "."])
+        .git(["-C", "upstream", "commit", "-q", "-m", "first"])
+        .tick()
+        .write("upstream/b.txt", "two\n")
+        .git(["-C", "upstream", "add", "."])
+        .git(["-C", "upstream", "commit", "-q", "-m", "second"])
+        .git(["-C", "upstream", "tag", "-a", "-m", "release", "v1"])
+        .git(["-C", "upstream", "branch", "side", "HEAD~1"])
+        .git(["init", "-q", "-b", "main", "ours"])
+        .git(["init", "-q", "-b", "main", "twin"])
+}
+
+fn refs(fx: &Fixture, dir: &str) -> String {
+    text(fx.git_stdout([
+        "-C",
+        dir,
+        "for-each-ref",
+        "--format=%(refname) %(objectname) %(symref)",
+    ]))
+}
+
+fn config(fx: &Fixture, dir: &str, pattern: &str) -> String {
+    text(
+        fx.git_output(["-C", dir, "config", "--local", "--get-regexp", pattern])
+            .stdout,
+    )
+}
+
+#[derive(Default)]
+struct Collect(Mutex<Vec<(MessageLevel, String)>>);
+
+impl Messages for Collect {
+    fn message(&self, level: MessageLevel, text: &str) {
+        self.0.lock().unwrap().push((level, text.to_owned()));
+    }
+}
+
+#[test]
+fn add_rename_remove_like_git() {
+    let fx = setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let up = root.join("upstream").display().to_string();
+    let fx = fx
+        .git(["-C", "twin", "remote", "add", "origin", &up])
+        .git(["-C", "twin", "config", "branch.main.remote", "origin"])
+        .git([
+            "-C",
+            "twin",
+            "config",
+            "branch.main.merge",
+            "refs/heads/main",
+        ]);
+    let repo = open(&root.join("ours"));
+    let added = repo.add_remote("origin", &up).unwrap();
+    let fx = fx
+        .git(["-C", "ours", "config", "branch.main.remote", "origin"])
+        .git([
+            "-C",
+            "ours",
+            "config",
+            "branch.main.merge",
+            "refs/heads/main",
+        ]);
+    assert_eq!(added.urls, std::slice::from_ref(&up));
+    assert_eq!(config(&fx, "ours", "."), config(&fx, "twin", "."));
+    assert_eq!(repo.remotes().unwrap(), std::slice::from_ref(&added));
+    assert_eq!(repo.remote("origin").unwrap(), added);
+
+    let dup = repo.add_remote("origin", &up).unwrap_err();
+    assert_eq!(dup.to_string(), "remote origin already exists.");
+    let nested = repo.add_remote("origin/x", &up).unwrap_err();
+    assert!(matches!(nested, Error::InvalidArgument { .. }));
+    assert_eq!(
+        nested.to_string(),
+        "remote name 'origin/x' is a subset of existing remote 'origin'"
+    );
+
+    // Rename with remote-tracking refs.
+    repo.fetch("origin", FetchOptions::new()).unwrap();
+    let fx = fx
+        .git(["-C", "twin", "fetch", "-q", "origin"])
+        .git(["-C", "twin", "remote", "rename", "origin", "upstream"]);
+    repo.rename_remote("origin", "upstream").unwrap();
+    assert_eq!(config(&fx, "ours", "."), config(&fx, "twin", "."));
+    assert_eq!(refs(&fx, "ours"), refs(&fx, "twin"));
+
+    let fx = fx.git(["-C", "twin", "remote", "remove", "upstream"]);
+    repo.remove_remote("upstream").unwrap();
+    assert_eq!(config(&fx, "ours", "."), config(&fx, "twin", "."));
+    assert_eq!(refs(&fx, "ours"), refs(&fx, "twin"));
+    assert!(repo.remotes().unwrap().is_empty());
+    assert!(matches!(
+        repo.remove_remote("upstream"),
+        Err(Error::InvalidArgument { .. })
+    ));
+}
+
+#[test]
+fn fetch_like_git() {
+    let fx = setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let up = root.join("upstream").display().to_string();
+    let fx = fx
+        .git(["-C", "twin", "remote", "add", "origin", &up])
+        .git(["-C", "twin", "fetch", "-q", "origin"]);
+    let repo = open(&root.join("ours"));
+    repo.add_remote("origin", &up).unwrap();
+    let outcome = repo.fetch("origin", FetchOptions::new()).unwrap();
+    assert_eq!(refs(&fx, "ours"), refs(&fx, "twin"));
+    assert!(!outcome.has_errors());
+    assert_eq!(outcome.url, up);
+    let main = outcome
+        .updates
+        .iter()
+        .find(|u| {
+            u.local
+                .as_ref()
+                .is_some_and(|l| l == "refs/remotes/origin/main")
+        })
+        .unwrap();
+    assert_eq!(main.status, FetchStatus::NewBranch);
+    assert!(
+        outcome
+            .updates
+            .iter()
+            .any(|u| u.status == FetchStatus::NewTag)
+    );
+    assert_eq!(
+        std::fs::read(root.join("ours/.git/FETCH_HEAD")).unwrap(),
+        std::fs::read(root.join("twin/.git/FETCH_HEAD"))
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<u8>>()
+    );
+
+    // A rewritten side branch: rejected without force, then pruned and
+    // forced.
+    let fx = fx
+        .git(["-C", "upstream", "branch", "-f", "side", "HEAD"])
+        .git([
+            "-C",
+            "upstream",
+            "commit",
+            "-q",
+            "--amend",
+            "-m",
+            "second again",
+        ])
+        .git(["-C", "upstream", "branch", "-D", "side"]);
+    let outcome = repo
+        .fetch(
+            "origin",
+            FetchOptions::new()
+                .refspec("refs/heads/main:refs/remotes/origin/main")
+                .tags(TagFetch::None),
+        )
+        .unwrap();
+    assert_eq!(
+        outcome.updates[0].status,
+        FetchStatus::RejectedNonFastForward
+    );
+    assert!(outcome.has_errors());
+    let fx = fx.git(["-C", "twin", "fetch", "-q", "--prune", "origin"]);
+    let outcome = repo
+        .fetch("origin", FetchOptions::new().prune(true))
+        .unwrap();
+    assert!(
+        outcome
+            .updates
+            .iter()
+            .any(|u| u.status == FetchStatus::Pruned)
+    );
+    assert!(
+        outcome
+            .updates
+            .iter()
+            .any(|u| u.status == FetchStatus::Forced)
+    );
+    assert_eq!(refs(&fx, "ours"), refs(&fx, "twin"));
+
+    // Errors.
+    assert!(matches!(
+        repo.fetch("/nonexistent/repository", FetchOptions::new()),
+        Err(Error::Network { .. } | Error::Transfer { .. })
+    ));
+}
+
+#[test]
+fn push_like_git() {
+    let fx = setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let fx = fx
+        .git(["clone", "-q", "--bare", "upstream", "server"])
+        .git(["clone", "-q", "--bare", "upstream", "twin-server"])
+        .git(["clone", "-q", "server", "ours2"])
+        .git(["clone", "-q", "twin-server", "twin2"])
+        .write("ours2/c.txt", "three\n")
+        .write("twin2/c.txt", "three\n")
+        .git(["-C", "ours2", "add", "."])
+        .git(["-C", "twin2", "add", "."])
+        .git(["-C", "ours2", "commit", "-q", "-m", "third"])
+        .git(["-C", "twin2", "commit", "-q", "-m", "third"])
+        .git(["-C", "twin2", "push", "-q", "origin", "main"]);
+    let repo = open(&root.join("ours2"));
+    let remote_messages = Arc::new(Collect::default());
+    let outcome = repo
+        .push(
+            "origin",
+            PushOptions::new()
+                .refspec("main")
+                .remote_messages(remote_messages.clone()),
+        )
+        .unwrap();
+    assert!(!outcome.has_rejections(), "{outcome:?}");
+    assert_eq!(outcome.updates.len(), 1);
+    assert_eq!(outcome.updates[0].remote, "refs/heads/main");
+    assert_eq!(outcome.updates[0].status, PushStatus::Ok);
+    assert_eq!(refs(&fx, "server"), refs(&fx, "twin-server"));
+    // The remote-tracking ref followed.
+    assert_eq!(
+        repo.rev_parse("refs/remotes/origin/main").unwrap(),
+        repo.rev_parse("main").unwrap()
+    );
+    // Up to date now.
+    let again = repo
+        .push("origin", PushOptions::new().refspec("main"))
+        .unwrap();
+    assert!(again.is_up_to_date());
+
+    // Somebody else pushes: our next push is rejected, not an error.
+    let fx = fx
+        .git(["clone", "-q", "server", "other"])
+        .write("other/d.txt", "four\n")
+        .git(["-C", "other", "add", "."])
+        .git(["-C", "other", "commit", "-q", "-m", "fourth"])
+        .git(["-C", "other", "push", "-q", "origin", "main"])
+        .write("ours2/e.txt", "five\n")
+        .git(["-C", "ours2", "add", "."])
+        .git(["-C", "ours2", "commit", "-q", "-m", "fifth"]);
+    let before = refs(&fx, "server");
+    let outcome = repo
+        .push("origin", PushOptions::new().refspec("main"))
+        .unwrap();
+    assert!(outcome.has_rejections());
+    assert_eq!(outcome.updates[0].status, PushStatus::RejectedFetchFirst);
+    // A lease on our (stale) remote-tracking value fails as well.
+    let outcome = repo
+        .push(
+            "origin",
+            PushOptions::new()
+                .refspec("main")
+                .force_with_lease("main", None),
+        )
+        .unwrap();
+    assert_eq!(outcome.updates[0].status, PushStatus::RejectedStale);
+    assert_eq!(refs(&fx, "server"), before);
+    // Forced, it goes through.
+    let outcome = repo
+        .push("origin", PushOptions::new().refspec("+main"))
+        .unwrap();
+    assert_eq!(outcome.updates[0].status, PushStatus::Ok);
+    assert!(outcome.updates[0].forced);
+    assert_eq!(
+        text(fx.git_stdout(["-C", "server", "rev-parse", "main"])),
+        text(fx.git_stdout(["-C", "ours2", "rev-parse", "main"]))
+    );
+
+    // A deletion and a refspec that names nothing.
+    let outcome = repo
+        .push("origin", PushOptions::new().refspec(":refs/heads/side"))
+        .unwrap();
+    assert_eq!(outcome.updates[0].new, None);
+    assert!(
+        fx.git_output(["-C", "server", "rev-parse", "--verify", "-q", "side"])
+            .stdout
+            .is_empty()
+    );
+    let err = repo
+        .push("origin", PushOptions::new().refspec("nope"))
+        .unwrap_err();
+    assert_eq!(err.to_string(), "src refspec nope does not match any");
+}
+
+#[test]
+fn clone_like_git() {
+    let fx = setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let up = root.join("upstream").display().to_string();
+    let fx = fx
+        .write("upstream/.gitattributes", "*.crlf text eol=crlf\n")
+        .write("upstream/x.crlf", "a\nb\n")
+        .git(["-C", "upstream", "add", "."])
+        .git(["-C", "upstream", "commit", "-q", "-m", "attributes"])
+        .git(["clone", "-q", &up, "twin-clone"]);
+    let repo = Repository::clone(
+        &up,
+        root.join("our-clone"),
+        CloneOptions::new().open_options(OpenOptions::isolated()),
+    )
+    .unwrap();
+    assert_eq!(refs(&fx, "our-clone"), refs(&fx, "twin-clone"));
+    assert_eq!(
+        config(&fx, "our-clone", "^(remote|branch)\\."),
+        config(&fx, "twin-clone", "^(remote|branch)\\.")
+    );
+    assert_eq!(
+        text(fx.git_stdout(["-C", "our-clone", "symbolic-ref", "HEAD"])),
+        "refs/heads/main\n"
+    );
+    assert!(
+        fx.git_stdout(["-C", "our-clone", "status", "--porcelain"])
+            .is_empty()
+    );
+    assert_eq!(
+        std::fs::read(root.join("our-clone/x.crlf")).unwrap(),
+        b"a\r\nb\r\n"
+    );
+    assert_eq!(
+        std::fs::read(root.join("our-clone/b.txt")).unwrap(),
+        std::fs::read(root.join("twin-clone/b.txt")).unwrap()
+    );
+    assert_eq!(
+        repo.head().unwrap().id(),
+        Some(repo.rev_parse("main").unwrap())
+    );
+
+    // Bare.
+    let fx = fx.git(["clone", "-q", "--bare", &up, "twin-bare.git"]);
+    Repository::clone(
+        &up,
+        root.join("our-bare.git"),
+        CloneOptions::new()
+            .bare(true)
+            .open_options(OpenOptions::isolated()),
+    )
+    .unwrap();
+    assert_eq!(refs(&fx, "our-bare.git"), refs(&fx, "twin-bare.git"));
+    assert_eq!(
+        text(fx.git_stdout(["-C", "our-bare.git", "symbolic-ref", "HEAD"])),
+        "refs/heads/main\n"
+    );
+
+    // A branch, shallow (through file:// so the depth is honoured), no
+    // checkout.
+    let url = format!("file://{up}");
+    let fx = fx.git([
+        "clone",
+        "-q",
+        "--depth",
+        "1",
+        "--branch",
+        "side",
+        "--no-checkout",
+        &url,
+        "twin-shallow",
+    ]);
+    Repository::clone(
+        &url,
+        root.join("our-shallow"),
+        CloneOptions::new()
+            .depth(1)
+            .branch("side")
+            .no_checkout(true)
+            .open_options(OpenOptions::isolated()),
+    )
+    .unwrap();
+    assert_eq!(refs(&fx, "our-shallow"), refs(&fx, "twin-shallow"));
+    assert_eq!(
+        std::fs::read(root.join("our-shallow/.git/shallow")).unwrap(),
+        std::fs::read(root.join("twin-shallow/.git/shallow")).unwrap()
+    );
+    assert!(!root.join("our-shallow/a.txt").exists());
+
+    // Errors.
+    let err = Repository::clone(
+        &up,
+        root.join("our-clone"),
+        CloneOptions::new().open_options(OpenOptions::isolated()),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::Create { .. }));
+    let err = Repository::clone(
+        &up,
+        root.join("no-branch"),
+        CloneOptions::new()
+            .branch("nope")
+            .open_options(OpenOptions::isolated()),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::ReferenceNotFound { .. }));
+}

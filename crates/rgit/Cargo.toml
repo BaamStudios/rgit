@@ -22,6 +22,8 @@ rgit-config = { path = "../rgit-config" }
 rgit-convert = { path = "../rgit-convert" }
 rgit-date = { path = "../rgit-date" }
 rgit-diff = { path = "../rgit-diff" }
+rgit-fetch = { path = "../rgit-fetch" }
+rgit-protocol = { path = "../rgit-protocol" }
 rgit-hash = { path = "../rgit-hash" }
 rgit-hook = { path = "../rgit-hook" }
 rgit-ident = { path = "../rgit-ident" }

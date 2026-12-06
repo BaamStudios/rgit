@@ -358,6 +358,30 @@ pub enum Error {
         /// What git prints before the message.
         diagnostics: Vec<Diagnostic>,
     },
+    /// The server refused the login (wrong or missing credentials; the
+    /// library asks only the credential helpers or the
+    /// [`credentials`](crate::FetchOptions::credentials) callback). Exit
+    /// code 128.
+    #[error("{message}")]
+    Authentication {
+        /// git's message, e.g. `Authentication failed for '<url>'`.
+        message: String,
+    },
+    /// The other side could not be reached, or the connection broke
+    /// (`the remote end hung up unexpectedly`). Exit code 128.
+    #[error("{message}")]
+    Network {
+        /// git's message.
+        message: String,
+    },
+    /// A fetch, push or clone failed for another reason: the protocol, the
+    /// pack, a ref the remote does not have, an error the server sent.
+    /// Exit code 128.
+    #[error("{message}")]
+    Transfer {
+        /// git's message.
+        message: String,
+    },
 }
 
 impl Error {
