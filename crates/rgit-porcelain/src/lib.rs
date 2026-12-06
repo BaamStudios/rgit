@@ -104,6 +104,7 @@ mod repo;
 pub mod revision;
 pub mod sequencer;
 pub mod setup;
+pub mod sparse;
 pub mod status;
 pub mod store;
 pub mod submodule;

@@ -506,7 +506,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     // Paths outside the sparse checkout are left alone without --sparse;
     // pathspecs that only match such paths are reported.
-    let outside = crate::sparse::Outside::new(&repo, sparse.get());
+    let outside = crate::sparse::outside(&repo, sparse.get());
     let mut sparse_seen = vec![false; seen.len()];
 
     // Which pathspecs match tracked paths; checked together with the

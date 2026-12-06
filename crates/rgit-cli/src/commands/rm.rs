@@ -153,7 +153,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let mut seen = vec![false; pathspec.items().len()];
     // Paths outside the sparse checkout stay without --sparse.
-    let outside = crate::sparse::Outside::new(&repo, sparse.get());
+    let outside = crate::sparse::outside(&repo, sparse.get());
     let mut sparse_seen = vec![false; seen.len()];
     let mut chosen: Vec<Vec<u8>> = Vec::new();
     for e in view.as_ref().unwrap_or(&index).entries() {
