@@ -16,7 +16,7 @@ type Key = (u64, u64);
 /// than the lookup itself here, and the keys come from the pack, not from
 /// an attacker who could choose collisions cheaply.
 #[derive(Default, Clone, Copy)]
-struct KeyHasher(u64);
+pub(crate) struct KeyHasher(u64);
 
 impl std::hash::Hasher for KeyHasher {
     fn finish(&self) -> u64 {
