@@ -49,6 +49,37 @@ pub struct Contents {
     /// The contents (for a symbolic link its target, for a submodule a
     /// `Subproject commit <id>` line).
     pub data: Vec<u8>,
+    /// The output of the path's textconv filter, when one ran: patches
+    /// show it instead of `data`.
+    pub conv: Option<Vec<u8>>,
+    /// What the path's `diff` attribute says: binary (`Some(true)`, `-diff`,
+    /// `diff.<driver>.binary`) or text (`Some(false)`); `None`: the
+    /// contents decide.
+    pub binary: Option<bool>,
+}
+
+impl Contents {
+    /// Contents without textconv output or `diff` attribute.
+    pub fn new(mode: u32, oid: ObjectId, data: Vec<u8>) -> Contents {
+        Contents {
+            mode,
+            oid,
+            data,
+            conv: None,
+            binary: None,
+        }
+    }
+
+    /// The contents patches show: the textconv output, else the data.
+    pub fn shown(&self) -> &[u8] {
+        self.conv.as_deref().unwrap_or(&self.data)
+    }
+
+    /// Whether the side is binary for the diffstat: by the `diff`
+    /// attribute, else by its data (textconv does not count).
+    pub fn is_binary(&self) -> bool {
+        self.binary.unwrap_or_else(|| is_binary(&self.data))
+    }
 }
 
 /// A mode that has contents of its own (not a tree, not a submodule).
@@ -87,11 +118,7 @@ pub fn load<S: BlobSource + ?Sized>(
     let subproject = |oid: &ObjectId| format!("Subproject commit {}\n", oid.to_hex()).into_bytes();
     if let (Some(dir), GITLINK_MODE) = (&side.file, type_bits(side.mode)) {
         let oid = src.submodule_head(dir).unwrap_or(side.oid);
-        return Ok(Contents {
-            mode: side.mode,
-            oid,
-            data: subproject(&oid),
-        });
+        return Ok(Contents::new(side.mode, oid, subproject(&oid)));
     }
     if side.file.is_some() {
         let mut data = read_work_file(side)?;
@@ -100,11 +127,7 @@ pub fn load<S: BlobSource + ?Sized>(
         }
         let oid = rgit_hash::hash_object(src.hash(), "blob", &data)
             .map_err(|e| DiffError::Fatal(e.to_string()))?;
-        return Ok(Contents {
-            mode: side.mode,
-            oid,
-            data,
-        });
+        return Ok(Contents::new(side.mode, oid, data));
     }
     let data = if is_file_mode(side.mode) {
         match src.blob(&side.oid)? {
@@ -120,11 +143,7 @@ pub fn load<S: BlobSource + ?Sized>(
     } else {
         Vec::new()
     };
-    Ok(Contents {
-        mode: side.mode,
-        oid: side.oid,
-        data,
-    })
+    Ok(Contents::new(side.mode, side.oid, data))
 }
 
 /// Whether two sides have the same contents (by id; sides without an id
@@ -211,9 +230,28 @@ pub struct PairStats {
     pub binary: bool,
 }
 
-/// Whether a pair is binary in a patch (`--text` makes nothing binary).
+/// Whether a pair is binary in a patch: `--text` makes nothing binary,
+/// nor is a side after textconv; else the `diff` attribute or the
+/// contents decide ([`Contents::is_binary`]).
 pub fn pair_binary(o: Option<&Contents>, n: Option<&Contents>, text: bool) -> bool {
-    !text && o.into_iter().chain(n).any(|c| is_binary(&c.data))
+    !text
+        && o.into_iter()
+            .chain(n)
+            .any(|c| c.conv.is_none() && c.is_binary())
+}
+
+/// Whether textconv output makes both sides the same: the pair shows no
+/// patch and counts as unchanged.
+pub fn textconv_equal(p: &Pair, o: Option<&Contents>, n: Option<&Contents>) -> bool {
+    match (o, n) {
+        (Some(o), Some(n)) => {
+            (o.conv.is_some() || n.conv.is_some())
+                && o.mode == n.mode
+                && !p.is_rename()
+                && o.shown() == n.shown()
+        }
+        _ => false,
+    }
 }
 
 /// The line counts of a pair as `--numstat` shows them.
@@ -225,7 +263,7 @@ pub fn pair_stats(
 ) -> PairStats {
     let od = o.map_or(&[][..], |c| &c.data[..]);
     let nd = n.map_or(&[][..], |c| &c.data[..]);
-    if pair_binary(o, n, false) {
+    if o.into_iter().chain(n).any(Contents::is_binary) {
         return PairStats {
             binary: true,
             ..PairStats::default()
@@ -283,26 +321,25 @@ pub fn write_pair(
                 d.pop();
             }
             d.extend_from_slice(b"-dirty\n");
-            dirty = Contents {
-                mode: c.mode,
-                oid: c.oid,
-                data: d,
-            };
+            dirty = Contents::new(c.mode, c.oid, d);
             Some(&dirty)
         }
         n => n,
     };
+    if textconv_equal(p, o, n) {
+        return;
+    }
     let of = o.map(|c| PatchFile {
         path: &p.old_path,
         mode: c.mode,
         oid: c.oid,
-        data: &c.data,
+        data: c.shown(),
     });
     let nf = n.map(|c| PatchFile {
         path: &p.path,
         mode: c.mode,
         oid: c.oid,
-        data: &c.data,
+        data: c.shown(),
     });
     let extra = PatchExtra {
         rename: p.renamed.map(|c| (c == b'C', p.percent())),
@@ -312,7 +349,14 @@ pub fn write_pair(
         binary: Some(pair_binary(o, n, opts.patch.text)),
     };
     let mut emit = |old: Option<&PatchFile<'_>>, new: Option<&PatchFile<'_>>| -> Stats {
-        rgit_diff::write_file_patch_extra(out, old, new, &opts.patch, abbrev, &extra)
+        if !opts.suppress_blank_empty {
+            return rgit_diff::write_file_patch_extra(out, old, new, &opts.patch, abbrev, &extra);
+        }
+        let mut plain = Vec::new();
+        let stats =
+            rgit_diff::write_file_patch_extra(&mut plain, old, new, &opts.patch, abbrev, &extra);
+        out.extend_from_slice(&suppress_blank_empty(&plain));
+        stats
     };
     if p.status() == b'T' {
         emit(of.as_ref(), None);

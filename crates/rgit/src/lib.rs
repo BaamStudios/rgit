@@ -175,7 +175,7 @@ pub use config::{Config, ConfigEditor, ConfigEntry, ConfigScope};
 pub use credentials::{Credential, CredentialError, Credentials, HelperCredentials};
 pub use diff::{
     Diff, DiffAlgorithm, DiffEntry, DiffLine, DiffOptions, DiffStats, DiffStatus, FileStats, Hunk,
-    HunkLines, Hunks, LineOrigin, Patch,
+    HunkLines, Hunks, LineOrigin, Patch, StatOptions, WordDiff,
 };
 pub use error::{Diagnostic, Error, Level, Result, Source};
 pub use grep::{GrepFile, GrepLine, GrepLines, GrepMatches, GrepOptions, GrepSource};

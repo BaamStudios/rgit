@@ -237,7 +237,7 @@ impl AttributeChecker<'_> {
 }
 
 /// A warning of the attribute code (whole lines, some with `warning: `).
-fn attr_warning(w: String) -> Diagnostic {
+pub(crate) fn attr_warning(w: String) -> Diagnostic {
     Diagnostic {
         level: Level::Warning,
         text: match w.strip_prefix("warning: ") {
@@ -465,7 +465,7 @@ impl Repository {
     /// The tree `attr.tree` names: `None` when it is unset or names
     /// nothing, `Some(None)` (the empty tree) when it names something
     /// that is not a tree-ish (as git does).
-    fn attr_tree(&self) -> Option<Option<rgit_hash::ObjectId>> {
+    pub(crate) fn attr_tree(&self) -> Option<Option<rgit_hash::ObjectId>> {
         let name = self.config.string("attr.tree").ok().flatten()?;
         let name = name.to_vec();
         self.rev_parse(&name).ok()?;

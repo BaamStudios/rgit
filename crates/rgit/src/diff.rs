@@ -13,7 +13,8 @@
 //! `rgit_diff`): the patch is byte for byte what `rgit diff` and `git
 //! diff` write for the same options, without colours.
 
-use std::cell::OnceCell;
+use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
 use std::io::Write;
 use std::rc::Rc;
 
@@ -24,9 +25,14 @@ use rgit_hash::ObjectId;
 use rgit_index::Index;
 use rgit_object::ObjectKind;
 use rgit_pathspec::{ImplicitBase, ParseOptions, Pathspec};
-use rgit_porcelain::diff::collect::{self, Pair, TreeDiff, WorkTree};
+use rgit_porcelain::diff::collect::{self, Pair, TREE_MODE, TreeDiff, WorkTree};
+use rgit_porcelain::diff::combined::{self, UnmergedAs};
+use rgit_porcelain::diff::driver::{self, DiffAttr, Drivers};
+use rgit_porcelain::diff::format::{self, PathStyle};
 use rgit_porcelain::diff::patch::{self, BlobSource, Contents, PairOptions};
 use rgit_porcelain::diff::settings::Settings;
+use rgit_porcelain::diff::stat::{self, FileStat, StatKind, StatLayout};
+use rgit_porcelain::diff::words::{self, Words};
 use rgit_porcelain::diff::{DiffError, HeadOnly, TreeSource};
 use rgit_worktree::stat::{Checker, ContentFilter, index_mtime};
 
@@ -93,6 +99,11 @@ pub struct DiffOptions {
     binary: bool,
     full_index: bool,
     prefixes: Option<(BString, BString)>,
+    textconv: bool,
+    abbrev: Option<usize>,
+    nul: bool,
+    word_diff: Option<WordDiff>,
+    word_regex: Option<BString>,
     cancel: Option<Cancel>,
 }
 
@@ -115,6 +126,11 @@ impl DiffOptions {
             binary: false,
             full_index: false,
             prefixes: None,
+            textconv: true,
+            abbrev: None,
+            nul: false,
+            word_diff: None,
+            word_regex: None,
             cancel: None,
         }
     }
@@ -293,6 +309,53 @@ impl DiffOptions {
         self
     }
 
+    /// Run the textconv filters of `diff=<driver>` attributes
+    /// (`diff.<driver>.textconv`) on both sides before writing a patch
+    /// (`--[no-]textconv`; on by default, as for `git diff`). The
+    /// statistics count the contents as stored.
+    #[must_use]
+    pub fn textconv(mut self, on: bool) -> DiffOptions {
+        self.textconv = on;
+        self
+    }
+
+    /// At least this many hex digits for object ids in
+    /// [`Diff::write_raw`] and on `index` lines (`--abbrev=<n>`; default
+    /// `core.abbrev`, else derived from the number of objects); 0 for
+    /// full ids in raw lines.
+    #[must_use]
+    pub fn abbrev(mut self, digits: usize) -> DiffOptions {
+        self.abbrev = Some(digits);
+        self
+    }
+
+    /// `-z`: [`Diff::write_raw`], [`Diff::write_name_only`],
+    /// [`Diff::write_name_status`] and [`Diff::write_numstat`] write paths
+    /// unquoted, each field ended by NUL.
+    #[must_use]
+    pub fn nul_terminated(mut self, on: bool) -> DiffOptions {
+        self.nul = on;
+        self
+    }
+
+    /// Write patches as a word diff (`--word-diff=<mode>`): runs of
+    /// changed lines diffed again word by word.
+    #[must_use]
+    pub fn word_diff(mut self, mode: WordDiff) -> DiffOptions {
+        self.word_diff = Some(mode);
+        self
+    }
+
+    /// What a word is for [`DiffOptions::word_diff`]
+    /// (`--word-diff-regex`, a POSIX extended regular expression); default
+    /// `diff.wordRegex`, the driver's `wordRegex`, else runs of
+    /// non-whitespace.
+    #[must_use]
+    pub fn word_regex(mut self, pattern: impl AsRef<[u8]>) -> DiffOptions {
+        self.word_regex = Some(pattern.as_ref().into());
+        self
+    }
+
     /// Stop with [`Error::Cancelled`] once `cancel` is cancelled (checked
     /// between files).
     #[must_use]
@@ -305,6 +368,45 @@ impl DiffOptions {
         match &self.cancel {
             Some(c) => Ok(c.check()?),
             None => Ok(()),
+        }
+    }
+}
+
+/// How [`DiffOptions::word_diff`] shows changed words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum WordDiff {
+    /// `plain`: `[-removed-]{+added+}` inside the line.
+    Plain,
+    /// `porcelain`: one piece per line with ` `, `-` or `+` in front,
+    /// the end of a line as a `~` line.
+    Porcelain,
+}
+
+/// The layout of [`Diff::write_stat`] (`--stat[=<width>[,<name-width>
+/// [,<count>]]]`, `--stat-graph-width`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatOptions {
+    /// The columns of a line (git: the terminal width, else 80; default
+    /// 80).
+    pub width: usize,
+    /// At most this many columns for the name; default
+    /// `diff.statNameWidth`, else as many as fit.
+    pub name_width: Option<usize>,
+    /// At most this many columns for the `+`/`-` graph; default
+    /// `diff.statGraphWidth`, else as many as fit.
+    pub graph_width: Option<usize>,
+    /// Only the first this many files, then a ` ...` line.
+    pub count: Option<usize>,
+}
+
+impl Default for StatOptions {
+    fn default() -> StatOptions {
+        StatOptions {
+            width: 80,
+            name_width: None,
+            graph_width: None,
+            count: None,
         }
     }
 }
@@ -484,18 +586,40 @@ pub struct Diff<'r> {
     source: Source<'r>,
     entries: Vec<DiffEntry>,
     pair_options: PairOptions,
+    /// Digits of the ids on `index` lines (0: full); `None`: the default.
     abbrev: Option<usize>,
+    /// Digits of the ids of raw lines (0: full); `None`: the default.
+    raw_abbrev: Option<usize>,
     abbrev_len: OnceCell<usize>,
     rename_limit_needed: Option<usize>,
     cancel: Option<Cancel>,
+    textconv: bool,
+    nul: bool,
+    /// `diff.statNameWidth` and `diff.statGraphWidth`.
+    stat_widths: (Option<usize>, Option<usize>),
+    /// Whitespace options that drop pairs: raw lines show the ids of the
+    /// work tree files read.
+    hashed: bool,
+    /// `--word-diff`, with the word regex given or configured.
+    word_diff: Option<(WordDiff, Option<driver::Regex>)>,
+    /// The index the diff was made with, for `.gitattributes` copies.
+    index: Option<Rc<Index>>,
+    /// The `diff` attribute of paths, read when first asked.
+    attrs: OnceCell<RefCell<DiffAttrs<'r>>>,
+    /// Unmerged paths shown as combined diffs (`diff --cc`) by
+    /// [`Diff::write_patch`].
+    combined: Vec<combined::File>,
 }
 
-impl std::fmt::Debug for Diff<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Diff")
-            .field("entries", &self.entries)
-            .finish_non_exhaustive()
-    }
+/// The `diff` attribute of paths and the drivers it names.
+struct DiffAttrs<'r> {
+    attrs: rgit_attr::Attributes<'r>,
+    id: rgit_attr::AttrId,
+    out: rgit_attr::Outcome,
+    drivers: Drivers,
+    /// The path asked for last and the answer (asked for both sides of a
+    /// pair and for the patch options).
+    last: Option<(Vec<u8>, DiffAttr)>,
 }
 
 /// The line counts of one entry ([`Diff::stats`]), as `git diff
@@ -562,20 +686,18 @@ impl<'r> Diff<'r> {
         self.rename_limit_needed
     }
 
-    fn abbrev(&self, id: &ObjectId) -> String {
-        let len = match self.abbrev {
-            Some(n) => n,
-            None => *self.abbrev_len.get_or_init(|| {
-                let repo = self.source.repo;
-                rgit_porcelain::default_abbrev(&repo.config, repo.object_format(), || {
-                    let mut n = 0usize;
-                    for store in repo.odb.stores() {
-                        let _ = store.for_each_object(&mut |_| n += 1);
-                    }
-                    n
-                })
-            }),
-        };
+    /// `core.abbrev`, else derived from the number of objects (counted in
+    /// the pack indexes, as git does).
+    fn default_abbrev(&self) -> usize {
+        *self.abbrev_len.get_or_init(|| {
+            let repo = self.source.repo;
+            rgit_porcelain::default_abbrev(&repo.config, repo.object_format(), || {
+                repo.repo.approximate_object_count()
+            })
+        })
+    }
+
+    fn abbrev_to(&self, id: &ObjectId, len: usize) -> String {
         if len == 0 {
             return id.to_hex();
         }
@@ -585,69 +707,290 @@ impl<'r> Diff<'r> {
         rgit_porcelain::unique_abbrev(&self.source.repo.odb, id, len)
     }
 
+    fn abbrev(&self, id: &ObjectId) -> String {
+        let len = self.abbrev.unwrap_or_else(|| self.default_abbrev());
+        self.abbrev_to(id, len)
+    }
+
+    /// What the `diff` attribute says about `path`.
+    fn diff_attr(&self, path: &[u8]) -> Result<DiffAttr> {
+        let repo = self.source.repo;
+        let cell = self.attrs.get_or_init(|| {
+            let odb: &'r rgit_odb::ObjectDatabase = &repo.odb;
+            let source = match repo.attr_tree() {
+                Some(tree) => rgit_attr::Source::Tree(tree, odb),
+                None => rgit_attr::Source::Snapshot {
+                    root: repo.work_dir().map(std::path::Path::to_path_buf),
+                    index: self
+                        .index
+                        .as_deref()
+                        .map(|i| rgit_attr::snapshot(i, odb))
+                        .unwrap_or_default(),
+                    order: rgit_attr::Order::WorkTreeFirst,
+                },
+            };
+            let mut attrs = rgit_attr::Attributes::new(&repo.attribute_options(), source);
+            let id = attrs.id(b"diff");
+            RefCell::new(DiffAttrs {
+                attrs,
+                id,
+                out: rgit_attr::Outcome::default(),
+                drivers: Drivers::default(),
+                last: None,
+            })
+        });
+        let mut a = cell.borrow_mut();
+        if let Some((p, attr)) = &a.last {
+            if p == path {
+                return Ok(attr.clone());
+            }
+        }
+        let DiffAttrs { attrs, id, out, .. } = &mut *a;
+        attrs.lookup_into(path, false, out);
+        let state = out.get(*id).clone();
+        let warnings = attrs.take_warnings();
+        if !warnings.is_empty() {
+            repo.push_diagnostics(
+                warnings
+                    .into_iter()
+                    .map(crate::worktree_content::attr_warning),
+            );
+        }
+        let attr = a
+            .drivers
+            .resolve(&repo.config, &state)
+            .map_err(|e| Error::config(e))?;
+        a.last = Some((path.to_vec(), attr.clone()));
+        Ok(attr)
+    }
+
+    /// `c` (the side at `path`) with what the `diff` attribute makes of
+    /// it: the attribute's binary decision, and with `textconv` the
+    /// output of the driver's textconv filter. Borrowed when the
+    /// attribute changes nothing.
+    fn with_attr<'c>(
+        &self,
+        c: Option<&'c Contents>,
+        path: &[u8],
+        textconv: bool,
+    ) -> Result<Option<Cow<'c, Contents>>> {
+        let Some(c) = c else {
+            return Ok(None);
+        };
+        // Trees, submodules and symbolic links ignore diff drivers.
+        if !patch::is_file_mode(c.mode) || c.mode & 0o170000 == 0o120000 {
+            return Ok(Some(Cow::Borrowed(c)));
+        }
+        let attr = self.diff_attr(path)?;
+        let conv = match attr.textconv().filter(|_| textconv) {
+            Some(cmd) => Some(driver::run_textconv(cmd, &c.data, &self.tmp_dir()).map_err(
+                |e| Error::Conversion {
+                    path: path.into(),
+                    message: e.to_string(),
+                    diagnostics: Vec::new(),
+                },
+            )?),
+            None => None,
+        };
+        let binary = attr.binary();
+        if conv.is_none() && binary.is_none() {
+            return Ok(Some(Cow::Borrowed(c)));
+        }
+        let mut owned = c.clone();
+        owned.conv = conv;
+        owned.binary = binary;
+        Ok(Some(Cow::Owned(owned)))
+    }
+
+    /// Where textconv filters get their temporary files: `$TMPDIR`, else
+    /// the system's temporary directory.
+    fn tmp_dir(&self) -> std::path::PathBuf {
+        let env = &self.source.repo.env;
+        let var = |name: &str| env.var(name).filter(|v| !v.is_empty());
+        match var("TMPDIR").or_else(|| var("TEMP")).or_else(|| var("TMP")) {
+            Some(v) => std::path::PathBuf::from(v),
+            None if cfg!(windows) => self.source.repo.git_dir().to_path_buf(),
+            None => std::path::PathBuf::from("/tmp"),
+        }
+    }
+
+    /// The contents of both sides of an entry: read while the diff was
+    /// built, else now.
+    fn contents<'e>(
+        &self,
+        entry: &'e DiffEntry,
+    ) -> Result<Cow<'e, (Option<Contents>, Option<Contents>)>> {
+        Ok(match &entry.loaded {
+            Some(loaded) => Cow::Borrowed(loaded),
+            None => Cow::Owned(load_pair(&self.source, &entry.pair)?),
+        })
+    }
+
+    /// The patch options of a pair whose driver sets hunk-header patterns
+    /// or an algorithm.
+    fn driver_options(&self, attr: &DiffAttr) -> Option<PairOptions> {
+        let d = attr.driver()?;
+        if d.funcname.is_none() && d.algorithm.is_none() {
+            return None;
+        }
+        let mut o = self.pair_options.clone();
+        o.patch.diff.funcname = d.funcname.clone();
+        if let Some((a, minimal)) = d.algorithm {
+            o.patch.diff.algorithm = a;
+            o.patch.diff.minimal = minimal;
+        }
+        Some(o)
+    }
+
     fn write_entry(&self, out: &mut Vec<u8>, entry: &DiffEntry) -> Result<()> {
         let abbrev = |id: &ObjectId| self.abbrev(id);
-        if entry.pair.unmerged {
-            patch::write_pair(out, &entry.pair, None, None, &self.pair_options, &abbrev);
+        let p = &entry.pair;
+        if p.unmerged {
+            if let Some(f) = self.combined.iter().find(|f| f.path == p.path) {
+                return self.write_combined(out, f);
+            }
+            patch::write_pair(out, p, None, None, &self.pair_options, &abbrev);
             return Ok(());
         }
-        let fresh;
-        let (o, n) = match &entry.loaded {
-            Some(loaded) => loaded,
-            None => {
-                fresh = load_pair(&self.source, &entry.pair)?;
-                &fresh
-            }
+        let both = self.contents(entry)?;
+        let o = self.with_attr(both.0.as_ref(), &p.old_path, self.textconv)?;
+        let n = self.with_attr(both.1.as_ref(), &p.path, self.textconv)?;
+        let attr = if o.is_some() || n.is_some() {
+            self.diff_attr(&p.old_path)?
+        } else {
+            DiffAttr::Unspecified
         };
-        patch::write_pair(
-            out,
-            &entry.pair,
-            o.as_ref(),
-            n.as_ref(),
-            &self.pair_options,
-            &abbrev,
-        );
+        let driver_options = self.driver_options(&attr);
+        let options = driver_options.as_ref().unwrap_or(&self.pair_options);
+        let Some((mode, regex)) = &self.word_diff else {
+            patch::write_pair(out, p, o.as_deref(), n.as_deref(), options, &abbrev);
+            return Ok(());
+        };
+        let mut plain = Vec::new();
+        patch::write_pair(&mut plain, p, o.as_deref(), n.as_deref(), options, &abbrev);
+        let regex = match (regex, attr.driver()) {
+            (Some(r), _) => Some(r),
+            (None, Some(d)) => d.word_regex.as_ref(),
+            (None, None) => None,
+        };
+        let words = Words {
+            mode: match mode {
+                WordDiff::Plain => words::Mode::Plain,
+                WordDiff::Porcelain => words::Mode::Porcelain,
+            },
+            regex,
+            colors: None,
+            diff: &options.patch.diff,
+        };
+        words.patch(out, &plain);
+        Ok(())
+    }
+
+    /// The combined patch of an unmerged path (stages 2 and 3 against
+    /// the work tree file), as `git diff` writes it.
+    fn write_combined(&self, out: &mut Vec<u8>, f: &combined::File) -> Result<()> {
+        let read = |s: Option<combined::Side>| -> Result<Vec<u8>> {
+            let Some(s) = s else {
+                return Ok(Vec::new());
+            };
+            if s.mode == collect::GITLINK_MODE {
+                return Ok(format!("Subproject commit {}\n", s.oid.to_hex()).into_bytes());
+            }
+            Ok(self
+                .source
+                .blob(&s.oid)
+                .map_err(diff_error)?
+                .unwrap_or_default())
+        };
+        let mut result = match &f.result_data {
+            Some(d) => d.clone(),
+            None => read(f.result)?,
+        };
+        let mut parents = f
+            .parents
+            .iter()
+            .map(|s| read(*s))
+            .collect::<Result<Vec<_>>>()?;
+        let mut binary =
+            rgit_diff::is_binary(&result) || parents.iter().any(|p| rgit_diff::is_binary(p));
+        // The path's diff attribute decides; textconv output is text.
+        let attr = self.diff_attr(&f.path)?;
+        let mut forced = attr.binary();
+        if let Some(cmd) = attr.textconv().filter(|_| self.textconv) {
+            for data in std::iter::once(&mut result).chain(parents.iter_mut()) {
+                if let Ok(conv) = driver::run_textconv(cmd, data, &self.tmp_dir()) {
+                    *data = conv;
+                    forced = Some(false);
+                }
+            }
+        }
+        if let Some(b) = forced {
+            binary = b;
+        }
+        let null = ObjectId::null(self.source.repo.object_format());
+        let len = match self.abbrev.unwrap_or_else(|| self.default_abbrev()) {
+            0 => null.to_hex().len(),
+            n => n,
+        };
+        let abbrev = |s: Option<combined::Side>| self.abbrev_to(&s.map_or(null, |s| s.oid), len);
+        let options = combined::CombinedOptions {
+            dense: true,
+            all_paths: false,
+            quote: self.pair_options.patch.quote_path,
+            diff: &self.pair_options.patch.diff,
+        };
+        combined::write_file(out, f, &result, &parents, binary, &options, &abbrev);
         Ok(())
     }
 
     /// The patch of one entry: its header lines and hunks as `git diff`
-    /// writes them. Reads the contents and runs the line diff now.
+    /// writes them (after textconv, with the hunk headers of the path's
+    /// diff driver). Reads the contents and runs the line diff now. For
+    /// an unmerged path whose work tree file differs from both sides, the
+    /// combined diff (`diff --cc`).
     ///
     /// # Errors
     /// An object that cannot be read, a work tree file that cannot be
-    /// read.
+    /// read; [`Error::Conversion`] when a textconv filter fails;
+    /// [`Error::Config`] for a diff driver whose settings are not valid.
     pub fn patch(&self, entry: &DiffEntry) -> Result<Patch> {
         let mut text = Vec::new();
         self.write_entry(&mut text, entry)?;
         Ok(Patch { text })
     }
 
-    /// The line counts of one entry; `None` for an unmerged path and for
-    /// an entry whose differences are all ignored (whitespace options).
-    ///
-    /// # Errors
-    /// As for [`Diff::patch`].
-    pub fn file_stats(&self, entry: &DiffEntry) -> Result<Option<FileStats>> {
+    /// The `--stat` count of one entry; `None` when it shows none.
+    fn stat_kind(&self, entry: &DiffEntry) -> Result<Option<StatKind>> {
         let p = &entry.pair;
         if p.unmerged {
-            return Ok(None);
+            return Ok(Some(StatKind::Unmerged));
         }
-        let fresh;
-        let (o, n) = match &entry.loaded {
-            Some(loaded) => loaded,
-            None => {
-                fresh = load_pair(&self.source, &entry.pair)?;
-                &fresh
-            }
-        };
-        let (o, n) = (o.as_ref(), n.as_ref());
+        let both = self.contents(entry)?;
+        let o = self.with_attr(both.0.as_ref(), &p.old_path, false)?;
+        let n = self.with_attr(both.1.as_ref(), &p.path, false)?;
+        let (o, n) = (o.as_deref(), n.as_deref());
         if !patch::differs(p, o, n) {
             return Ok(None);
         }
+        let is_file = |s: &Option<collect::Side>| s.as_ref().is_none_or(|s| s.mode != TREE_MODE);
+        if !is_file(&p.old) || !is_file(&p.new) {
+            return Ok(None);
+        }
         let s = patch::pair_stats(p, o, n, &self.pair_options.patch);
+        if s.binary {
+            let same = matches!((o, n), (Some(o), Some(n)) if patch::same_contents(o, n));
+            return Ok(Some(if same {
+                StatKind::BinarySame
+            } else {
+                StatKind::Binary {
+                    old_size: o.map_or(0, |c| c.data.len()),
+                    new_size: n.map_or(0, |c| c.data.len()),
+                }
+            }));
+        }
+        // Only ignored differences (`-w`, `--ignore-blank-lines`).
         let same_mode = matches!((&p.old, &p.new), (Some(a), Some(b)) if a.mode == b.mode);
-        if !s.binary
-            && s.insertions == 0
+        if s.insertions == 0
             && s.deletions == 0
             && same_mode
             && !p.is_rename()
@@ -655,11 +998,33 @@ impl<'r> Diff<'r> {
         {
             return Ok(None);
         }
-        Ok(Some(FileStats {
-            insertions: s.insertions,
-            deletions: s.deletions,
-            binary: s.binary,
+        Ok(Some(StatKind::Text {
+            added: s.insertions,
+            deleted: s.deletions,
         }))
+    }
+
+    /// The line counts of one entry; `None` for an unmerged path and for
+    /// an entry whose differences are all ignored (whitespace options).
+    /// A path the `diff` attribute makes binary (`-diff`, `binary`)
+    /// counts as binary.
+    ///
+    /// # Errors
+    /// As for [`Diff::patch`].
+    pub fn file_stats(&self, entry: &DiffEntry) -> Result<Option<FileStats>> {
+        Ok(match self.stat_kind(entry)? {
+            None | Some(StatKind::Unmerged) => None,
+            Some(StatKind::Text { added, deleted }) => Some(FileStats {
+                insertions: added,
+                deletions: deleted,
+                binary: false,
+            }),
+            Some(StatKind::Binary { .. } | StatKind::BinarySame) => Some(FileStats {
+                insertions: 0,
+                deletions: 0,
+                binary: true,
+            }),
+        })
     }
 
     /// The totals over all entries (`git diff --shortstat`).
@@ -669,9 +1034,7 @@ impl<'r> Diff<'r> {
     pub fn stats(&self) -> Result<DiffStats> {
         let mut total = DiffStats::default();
         for entry in &self.entries {
-            if let Some(c) = &self.cancel {
-                c.check()?;
-            }
+            self.check_cancel()?;
             if let Some(s) = self.file_stats(entry)? {
                 total.files_changed += 1;
                 total.insertions += s.insertions;
@@ -681,8 +1044,183 @@ impl<'r> Diff<'r> {
         Ok(total)
     }
 
+    fn check_cancel(&self) -> Result<()> {
+        match &self.cancel {
+            Some(c) => Ok(c.check()?),
+            None => Ok(()),
+        }
+    }
+
+    fn path_style(&self) -> PathStyle {
+        PathStyle {
+            nul: self.nul,
+            quote: self.pair_options.patch.quote_path,
+        }
+    }
+
+    /// The `--stat` lines of all entries with a count, and the names
+    /// `--numstat` shows for them.
+    fn stat_lines(&self) -> Result<(Vec<FileStat>, Vec<Vec<u8>>)> {
+        let quote = self.pair_options.patch.quote_path;
+        let mut files = Vec::new();
+        let mut names = Vec::new();
+        for entry in &self.entries {
+            self.check_cancel()?;
+            let Some(kind) = self.stat_kind(entry)? else {
+                continue;
+            };
+            let p = &entry.pair;
+            let name = format::display_name(p, quote);
+            names.push(if self.nul && p.is_rename() {
+                let mut n = vec![0];
+                n.extend_from_slice(&p.old_path);
+                n.push(0);
+                n.extend_from_slice(&p.path);
+                n
+            } else if self.nul {
+                p.path.clone()
+            } else {
+                name.clone()
+            });
+            files.push(FileStat { name, kind });
+        }
+        Ok((files, names))
+    }
+
+    /// Writes what `git diff --stat` prints: a line per changed file with
+    /// its count and `+`/`-` graph, then the summary line, laid out for
+    /// `options` (git takes the width of the terminal; the library 80
+    /// unless told).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let diff = repo.diff(rgit::DiffOptions::index_to_work_tree())?;
+    /// let options = rgit::StatOptions { width: 100, ..Default::default() };
+    /// diff.write_stat(&mut std::io::stdout().lock(), &options)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As for [`Diff::patch`]; an error of `out` as [`Error::Io`];
+    /// [`Error::Cancelled`].
+    pub fn write_stat(&self, out: &mut impl Write, options: &StatOptions) -> Result<()> {
+        let (files, _) = self.stat_lines()?;
+        let layout = StatLayout {
+            width: options.width,
+            name_width: options.name_width.or(self.stat_widths.0),
+            graph_width: options.graph_width.or(self.stat_widths.1),
+            count: options.count,
+        };
+        let mut buf = Vec::new();
+        stat::write_stat(&mut buf, &files, &layout, None);
+        write_out(out, &buf)
+    }
+
+    /// Writes what `git diff --numstat` prints: added and removed lines
+    /// (`-` for binary files) and the path, per changed file.
+    ///
+    /// # Errors
+    /// As for [`Diff::write_stat`].
+    pub fn write_numstat(&self, out: &mut impl Write) -> Result<()> {
+        let (files, names) = self.stat_lines()?;
+        let mut buf = Vec::new();
+        stat::write_numstat(&mut buf, &files, &names, self.nul);
+        write_out(out, &buf)
+    }
+
+    /// Writes what `git diff --summary` prints: renames, copies and
+    /// rewrites with their similarity, created and deleted files with
+    /// their mode, mode changes.
+    ///
+    /// # Errors
+    /// As for [`Diff::write_stat`].
+    pub fn write_summary(&self, out: &mut impl Write) -> Result<()> {
+        let quote = self.pair_options.patch.quote_path;
+        let mut buf = Vec::new();
+        for entry in &self.entries {
+            let p = &entry.pair;
+            if p.unmerged {
+                continue;
+            }
+            // Pairs read while the diff was built may turn out unchanged
+            // (a type change of a submodule ...); the others differ.
+            if let Some((o, n)) = &entry.loaded {
+                if !patch::differs(p, o.as_ref(), n.as_ref()) {
+                    continue;
+                }
+            }
+            format::write_summary(&mut buf, p, &format::display_name(p, quote));
+        }
+        write_out(out, &buf)
+    }
+
+    /// Writes what `git diff --name-only` prints: the (new) path of every
+    /// entry.
+    ///
+    /// # Errors
+    /// An error of `out` as [`Error::Io`].
+    pub fn write_name_only(&self, out: &mut impl Write) -> Result<()> {
+        let style = self.path_style();
+        let mut buf = Vec::new();
+        for entry in &self.entries {
+            style.write_path(&mut buf, &entry.pair.path);
+        }
+        write_out(out, &buf)
+    }
+
+    /// Writes what `git diff --name-status` prints: the status letter
+    /// (with the similarity of renames and copies) and the path(s) of
+    /// every entry.
+    ///
+    /// # Errors
+    /// An error of `out` as [`Error::Io`].
+    pub fn write_name_status(&self, out: &mut impl Write) -> Result<()> {
+        let style = self.path_style();
+        let mut buf = Vec::new();
+        for entry in &self.entries {
+            style.write_status(&mut buf, &entry.pair);
+        }
+        write_out(out, &buf)
+    }
+
+    /// Writes what `git diff --raw` prints: modes, abbreviated object ids
+    /// ([`DiffOptions::abbrev`]), status and path(s) of every entry. Work
+    /// tree files show zeros as their id (git does not hash them), unless
+    /// whitespace options made the diff read them.
+    ///
+    /// # Errors
+    /// An error of `out` as [`Error::Io`].
+    pub fn write_raw(&self, out: &mut impl Write) -> Result<()> {
+        let style = self.path_style();
+        let null = ObjectId::null(self.source.repo.object_format());
+        let len = self.raw_abbrev.unwrap_or_else(|| self.default_abbrev());
+        let mut buf = Vec::new();
+        for entry in &self.entries {
+            let p = &entry.pair;
+            let id = |s: &Option<collect::Side>, c: Option<&Option<Contents>>| match (s, c) {
+                (None, _) => null,
+                (Some(s), Some(Some(c))) if self.hashed && s.file.is_some() => c.oid,
+                (Some(s), _) => s.oid,
+            };
+            let loaded = entry.loaded.as_ref();
+            let old = id(&p.old, loaded.map(|l| &l.0));
+            let new = id(&p.new, loaded.map(|l| &l.1));
+            style.write_raw(
+                &mut buf,
+                p,
+                &self.abbrev_to(&old, len),
+                &self.abbrev_to(&new, len),
+            );
+        }
+        write_out(out, &buf)
+    }
+
     /// Writes the patch of every entry, as `git diff` (without colours)
-    /// prints it. One file at a time: the contents of one pair are in
+    /// prints it: unmerged paths whose work tree file differs from both
+    /// sides as combined diffs first (`diff --cc`), then the others in
+    /// path order. One file at a time: the contents of one pair are in
     /// memory at once.
     ///
     /// ```no_run
@@ -699,16 +1237,28 @@ impl<'r> Diff<'r> {
     /// [`Error::Cancelled`].
     pub fn write_patch(&self, out: &mut impl Write) -> Result<()> {
         let mut buf = Vec::new();
+        for f in &self.combined {
+            self.check_cancel()?;
+            buf.clear();
+            self.write_combined(&mut buf, f)?;
+            write_out(out, &buf)?;
+        }
         for entry in &self.entries {
-            if let Some(c) = &self.cancel {
-                c.check()?;
+            self.check_cancel()?;
+            if !self.combined.is_empty() && self.combined.iter().any(|f| f.path == entry.pair.path)
+            {
+                continue;
             }
             buf.clear();
             self.write_entry(&mut buf, entry)?;
-            out.write_all(&buf).map_err(|e| Error::io("<output>", e))?;
+            write_out(out, &buf)?;
         }
         Ok(())
     }
+}
+
+fn write_out(out: &mut impl Write, buf: &[u8]) -> Result<()> {
+    out.write_all(buf).map_err(|e| Error::io("<output>", e))
 }
 
 /// The contents of both sides of `pair`.
@@ -930,7 +1480,15 @@ fn settings_error(e: rgit_porcelain::Error) -> Error {
 /// The settings of the patch and of rename detection: the repository's
 /// configuration ([`Settings::read`], as the command line reads it), then
 /// `options`.
-fn settings(repo: &Repository, options: &DiffOptions) -> Result<(PairOptions, diffcore::Options)> {
+#[allow(clippy::type_complexity)]
+fn settings(
+    repo: &Repository,
+    options: &DiffOptions,
+) -> Result<(
+    PairOptions,
+    diffcore::Options,
+    (Option<usize>, Option<usize>),
+)> {
     let settings = Settings::read(Some(&repo.config), true).map_err(settings_error)?;
     let mut diff = settings.diff.clone();
     if let Some(c) = options.context {
@@ -999,7 +1557,8 @@ fn settings(repo: &Repository, options: &DiffOptions) -> Result<(PairOptions, di
     if let Some(l) = options.rename_limit {
         core.rename_limit = l;
     }
-    Ok((pair_options, core))
+    let stat_widths = (settings.stat_name_width, settings.stat_graph_width);
+    Ok((pair_options, core, stat_widths))
 }
 
 impl Repository {
@@ -1068,7 +1627,7 @@ impl Repository {
     /// that is not valid; [`Error::Conversion`] when a `required` filter
     /// driver fails on a work tree file; [`Error::Cancelled`].
     pub fn diff(&self, options: DiffOptions) -> Result<Diff<'_>> {
-        let (pair_options, core) = settings(self, &options)?;
+        let (pair_options, core, stat_widths) = settings(self, &options)?;
         let work_tree = matches!(
             options.sides,
             Sides::IndexToWorkTree | Sides::TreeToWorkTree(_)
@@ -1156,6 +1715,20 @@ impl Repository {
             }
         }
         .map_err(diff_error)?;
+        // Unmerged paths whose work tree file differs from both sides:
+        // the combined diffs of the patch.
+        let combined_files = match (&options.sides, &index, &wt) {
+            (Sides::IndexToWorkTree, Some(index), Some(wt)) => {
+                let unmerged = collect::unmerged(index, &pathspec, wt).map_err(diff_error)?;
+                let mut read = |side: &collect::Side, path: &[u8]| {
+                    patch::load(&source, side, path).map(|c| c.data)
+                };
+                combined::worktree(&unmerged, Vec::new(), UnmergedAs::Combined, hash, &mut read)
+                    .map_err(diff_error)?
+                    .0
+            }
+            _ => Vec::new(),
+        };
         drop(wt);
         options.check_cancel()?;
 
@@ -1203,15 +1776,54 @@ impl Repository {
         if let Some(filter) = source.filter.as_ref() {
             filter.finish(self)?;
         }
-        let abbrev = options.full_index.then_some(0);
+        let min = rgit_porcelain::MIN_ABBREV;
+        let abbrev = if options.full_index {
+            Some(0)
+        } else {
+            options.abbrev.filter(|&n| n > 0).map(|n| n.max(min))
+        };
+        let raw_abbrev = options.abbrev.map(|n| if n == 0 { 0 } else { n.max(min) });
+        let word_diff = match options.word_diff {
+            None => None,
+            Some(mode) => {
+                let pattern = match &options.word_regex {
+                    Some(p) => Some(p.to_string()),
+                    None => self
+                        .config
+                        .string("diff.wordregex")
+                        .ok()
+                        .flatten()
+                        .map(|v| v.to_string()),
+                };
+                let regex = match pattern {
+                    Some(p) => {
+                        Some(driver::word_regex(&p).map_err(|e| Error::InvalidArgument {
+                            argument: p.clone(),
+                            message: e.to_string(),
+                        })?)
+                    }
+                    None => None,
+                };
+                Some((mode, regex))
+            }
+        };
         Ok(Diff {
             source,
             entries,
             pair_options,
             abbrev,
+            raw_abbrev,
             abbrev_len: OnceCell::new(),
             rename_limit_needed,
             cancel: options.cancel,
+            textconv: options.textconv,
+            nul: options.nul,
+            stat_widths,
+            hashed: check,
+            word_diff,
+            index,
+            attrs: OnceCell::new(),
+            combined: combined_files,
         })
     }
 }

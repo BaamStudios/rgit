@@ -24,6 +24,9 @@ use rgit_diff::{Algorithm, FuncName, FuncPattern};
 use super::DiffError;
 use super::messages as msg;
 
+/// A compiled pattern (hunk headers, words).
+pub type Regex = regex::bytes::Regex;
+
 /// The settings of one driver (`diff.<name>.*`).
 #[derive(Debug, Default)]
 pub struct Driver {
