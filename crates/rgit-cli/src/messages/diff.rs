@@ -154,10 +154,6 @@ pub fn unable_to_resolve(name: &str) -> String {
     format!("error: unable to resolve '{name}'\n")
 }
 
-pub fn invalid_regex(_pattern: &str, reason: &str) -> String {
-    format!("invalid regex: {reason}")
-}
-
 pub fn pickaxe_needs_argument(option: &str) -> String {
     format!("error: {option} requires a non-empty argument\n")
 }

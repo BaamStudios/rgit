@@ -105,3 +105,8 @@ pub fn dirstat_unknown(param: &str) -> String {
 pub fn dirstat_bad_percentage(param: &str) -> String {
     format!("  Failed to parse dirstat cut-off percentage '{param}'\n")
 }
+
+/// A pickaxe pattern that does not compile.
+pub fn invalid_regex(reason: &str) -> String {
+    format!("invalid regex: {reason}")
+}

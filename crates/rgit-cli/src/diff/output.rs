@@ -6,7 +6,7 @@
 
 use std::io::Write;
 
-use rgit_diff::diffcore::{self, Detect, filter::DiffFilter, pickaxe::Criterion};
+use rgit_diff::diffcore::{self, Detect, filter::DiffFilter};
 use rgit_diff::{
     PatchExtra, PatchFile, PatchOptions, diff_text, is_binary, quote_path, write_file_patch_extra,
 };
@@ -165,27 +165,7 @@ fn submodule_format_config(repo: Option<&Repo>) -> SubmoduleFormat {
     })
 }
 
-/// A compiled pickaxe criterion.
-pub enum Pickaxe {
-    Literal(Vec<u8>),
-    Count(regex::bytes::Regex),
-    Grep(regex::bytes::Regex),
-    Objects(Vec<ObjectId>),
-}
-
-/// Compile a pickaxe pattern (an extended POSIX regular expression).
-fn pickaxe_regex(pattern: &str, icase: bool) -> Result<regex::bytes::Regex, Die> {
-    let translated = rgit_revwalk::walk::grep::translate(pattern, true)
-        .map_err(|reason| Die::Fatal(msg::invalid_regex(pattern, reason)))?;
-    regex::bytes::RegexBuilder::new(&translated)
-        .unicode(icase && crate::grep::pattern::utf8_locale())
-        .case_insensitive(icase)
-        .build()
-        .map_err(|e| {
-            let reason = rgit_revwalk::walk::grep::reason(&e.to_string());
-            Die::Fatal(msg::invalid_regex(pattern, reason))
-        })
-}
+pub use rgit_porcelain::diff::core::Pickaxe;
 
 /// The diffcore settings: those of the configuration
 /// ([`rgit_porcelain::diff::settings::Settings::core`]), then the command
@@ -558,19 +538,16 @@ impl<'a> Output<'a> {
                 Some((true, _)) if opts.pickaxe_regex => {
                     return Err(Die::Fatal(msg::G_WITH_PICKAXE_REGEX.to_string()));
                 }
-                Some((true, p)) => Some(Pickaxe::Grep(pickaxe_regex(p, icase)?)),
-                Some((false, p)) if opts.pickaxe_regex => {
-                    Some(Pickaxe::Count(pickaxe_regex(p, icase)?))
-                }
-                // A literal string ignoring case: the escaped pattern.
-                Some((false, p)) if icase => Some(Pickaxe::Count(
-                    regex::bytes::RegexBuilder::new(&regex::escape(p))
-                        .unicode(crate::grep::pattern::utf8_locale())
-                        .case_insensitive(true)
-                        .build()
-                        .map_err(|e| Die::Fatal(msg::invalid_regex(p, &e.to_string())))?,
-                )),
-                Some((false, p)) => Some(Pickaxe::Literal(p.as_bytes().to_vec())),
+                Some((grep, p)) => Some(
+                    Pickaxe::new(
+                        p,
+                        *grep,
+                        opts.pickaxe_regex,
+                        icase,
+                        crate::grep::pattern::utf8_locale(),
+                    )
+                    .map_err(Die::Fatal)?,
+                ),
             }
         };
         Ok(Output {
@@ -990,87 +967,60 @@ impl<'a> Output<'a> {
     pub fn diffcore_with(&self, pairs: Vec<Pair>, pickaxe: bool) -> Result<Vec<Pair>, Die> {
         self.prefetch(&pairs);
         let pick = self.pickaxe.as_ref().filter(|_| pickaxe);
-        if !self.core.active() && pick.is_none() && !self.filter.is_active() {
-            return Ok(pairs);
-        }
         type Extra = rgit_porcelain::diff::core::Extra;
-        let (input, restore) =
-            rgit_porcelain::diff::core::split(pairs, self.core.detect == Detect::Copies, self.hash);
         let contents = |s: &diffcore::Side<Extra>| self.core_contents(s);
-        let (mut result, report) = diffcore::run(input, &self.core, &contents);
+        // With textconv the pickaxe looks at the converted text (and a
+        // failing filter is fatal).
+        let conv_failed = std::cell::Cell::new(false);
+        let converted = |s: &diffcore::Side<Extra>| {
+            let data = self.core_contents(s);
+            if !self.textconv || !is_file_mode(s.mode) || type_bits(s.mode) == 0o120000 {
+                return data;
+            }
+            match self
+                .diff_attr(&s.path)
+                .ok()
+                .and_then(|a| a.textconv().map(str::to_owned))
+            {
+                Some(cmd) => super::driver::run_textconv(&cmd, &data).unwrap_or_else(|()| {
+                    conv_failed.set(true);
+                    Vec::new()
+                }),
+                None => data,
+            }
+        };
+        let run = pick.map(|how| rgit_porcelain::diff::core::PickaxeRun {
+            how,
+            all: self.pickaxe_all,
+            // `-a`, and textconv output, count as text.
+            text: matches!(how, Pickaxe::Grep(_))
+                && (self.text || (self.textconv && self.any_textconv())),
+        });
+        let (pairs, report) = rgit_porcelain::diff::core::transform(
+            pairs,
+            &self.core,
+            run,
+            &self.filter,
+            self.hash,
+            &contents,
+            &converted,
+        );
         if let Some(n) = report.rename_limit_needed {
             self.limit_needed
                 .set(Some((n, report.copies_from_modified_only)));
         }
-        let mut pickaxe_hit = true;
-        if let Some(how) = pick {
-            // With textconv the pickaxe looks at the converted text (and a
-            // failing filter is fatal).
-            let conv_failed = std::cell::Cell::new(false);
-            let converted = |s: &diffcore::Side<Extra>| {
-                let data = self.core_contents(s);
-                if !self.textconv || !is_file_mode(s.mode) || type_bits(s.mode) == 0o120000 {
-                    return data;
-                }
-                match self
-                    .diff_attr(&s.path)
-                    .ok()
-                    .and_then(|a| a.textconv().map(str::to_owned))
-                {
-                    Some(cmd) => super::driver::run_textconv(&cmd, &data).unwrap_or_else(|()| {
-                        conv_failed.set(true);
-                        Vec::new()
-                    }),
-                    None => data,
-                }
-            };
-            let literal;
-            let count_re;
-            let grep_re;
-            let criterion = match how {
-                Pickaxe::Literal(s) => {
-                    literal = move |d: &[u8]| diffcore::pickaxe::count_literal(d, s);
-                    Criterion::Count(&literal)
-                }
-                Pickaxe::Count(re) => {
-                    count_re = move |d: &[u8]| re.find_iter(d).count();
-                    Criterion::Count(&count_re)
-                }
-                Pickaxe::Grep(re) => {
-                    grep_re = move |l: &[u8]| re.is_match(l);
-                    Criterion::Grep {
-                        matches: &grep_re,
-                        // `-a`, and textconv output, count as text.
-                        text: self.text || (self.textconv && self.any_textconv()),
-                    }
-                }
-                Pickaxe::Objects(ids) => Criterion::Objects(ids),
-            };
-            result = diffcore::pickaxe::pickaxe(result, &criterion, self.pickaxe_all, &converted);
-            if conv_failed.get() {
-                return Err(Die::Fatal(
-                    crate::messages::userdiff::UNABLE_TO_READ_FILES.into(),
-                ));
-            }
-            pickaxe_hit = !result.is_empty();
+        if conv_failed.get() {
+            return Err(Die::Fatal(
+                crate::messages::userdiff::UNABLE_TO_READ_FILES.into(),
+            ));
         }
-        // Back to the command's pairs, in order (unmerged paths where they
-        // were; they never match a pickaxe).
-        let pairs = restore.restore(result, pick.is_none() || (self.pickaxe_all && pickaxe_hit));
-        Ok(self
-            .filter
-            .apply_by(pairs, |p: &Pair| (p.status(), p.is_rewrite())))
+        Ok(pairs)
     }
 
     /// Write everything; returns the output and whether there were changes.
     pub fn render(&self, mut pairs: Vec<Pair>) -> Result<(Vec<u8>, bool), Die> {
         if self.reverse {
-            for p in &mut pairs {
-                if !p.unmerged {
-                    std::mem::swap(&mut p.old, &mut p.new);
-                    std::mem::swap(&mut p.old_path, &mut p.path);
-                }
-            }
+            rgit_porcelain::diff::core::reverse(&mut pairs);
         }
         // --no-index: files that are only on one side get their ids
         // (hashed for rename detection) when both added and deleted files

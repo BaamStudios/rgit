@@ -150,3 +150,149 @@ impl Restore {
         out.into_iter().map(|(_, p)| p).collect()
     }
 }
+
+/// A compiled pickaxe criterion (`-S`, `-G`, `--find-object`).
+#[derive(Debug, Clone)]
+pub enum Pickaxe {
+    /// `-S<string>`: pairs where the number of occurrences changes.
+    Literal(Vec<u8>),
+    /// `-S<regex> --pickaxe-regex` (or `-S` ignoring case): the same,
+    /// counting matches.
+    Count(regex::bytes::Regex),
+    /// `-G<regex>`: pairs whose patch adds or removes a matching line.
+    Grep(regex::bytes::Regex),
+    /// `--find-object`: pairs where one side is one of the objects.
+    Objects(Vec<ObjectId>),
+}
+
+impl Pickaxe {
+    /// The criterion for `pattern`: `grep` for `-G`, else `-S`
+    /// (`regex` for `--pickaxe-regex`); `icase` for
+    /// `--pickaxe-ignore-case`; `utf8` when the locale is UTF-8 (case
+    /// folding beyond ASCII).
+    ///
+    /// # Errors
+    /// git's message for a pattern that does not compile.
+    pub fn new(
+        pattern: &str,
+        grep: bool,
+        regex: bool,
+        icase: bool,
+        utf8: bool,
+    ) -> Result<Pickaxe, String> {
+        Ok(if grep {
+            Pickaxe::Grep(pickaxe_regex(pattern, icase, utf8)?)
+        } else if regex {
+            Pickaxe::Count(pickaxe_regex(pattern, icase, utf8)?)
+        } else if icase {
+            // A literal string ignoring case: the escaped pattern.
+            Pickaxe::Count(
+                regex::bytes::RegexBuilder::new(&regex::escape(pattern))
+                    .unicode(utf8)
+                    .case_insensitive(true)
+                    .build()
+                    .map_err(|e| super::messages::invalid_regex(&e.to_string()))?,
+            )
+        } else {
+            Pickaxe::Literal(pattern.as_bytes().to_vec())
+        })
+    }
+}
+
+/// Compile a pickaxe pattern (an extended POSIX regular expression).
+///
+/// # Errors
+/// git's message for a pattern that does not compile.
+pub fn pickaxe_regex(
+    pattern: &str,
+    icase: bool,
+    utf8: bool,
+) -> Result<regex::bytes::Regex, String> {
+    let translated = rgit_revwalk::walk::grep::translate(pattern, true)
+        .map_err(super::messages::invalid_regex)?;
+    regex::bytes::RegexBuilder::new(&translated)
+        .unicode(icase && utf8)
+        .case_insensitive(icase)
+        .build()
+        .map_err(|e| {
+            let reason = rgit_revwalk::walk::grep::reason(&e.to_string());
+            super::messages::invalid_regex(reason)
+        })
+}
+
+/// How [`transform`] runs the pickaxe.
+pub struct PickaxeRun<'a> {
+    /// The criterion.
+    pub how: &'a Pickaxe,
+    /// `--pickaxe-all`: keep every pair when one matches.
+    pub all: bool,
+    /// `-G` treats binary contents as text (`-a`, textconv output).
+    pub text: bool,
+}
+
+/// Run the diffcore transformations on `pairs`: break, rename and copy
+/// detection (`core`), the pickaxe and `--diff-filter`, and put the
+/// result back in the pairs' order. `contents` gives a side's contents
+/// for diffcore, `converted` the contents the pickaxe looks at (after
+/// textconv). Returns the pairs and diffcore's report.
+pub fn transform(
+    pairs: Vec<Pair>,
+    core: &diffcore::Options,
+    pickaxe: Option<PickaxeRun<'_>>,
+    filter: &diffcore::filter::DiffFilter,
+    hash: HashKind,
+    contents: &dyn diffcore::Contents<Extra>,
+    converted: &dyn diffcore::Contents<Extra>,
+) -> (Vec<Pair>, diffcore::Report) {
+    use diffcore::pickaxe::Criterion;
+    if !core.active() && pickaxe.is_none() && !filter.is_active() {
+        return (pairs, diffcore::Report::default());
+    }
+    let (input, restore) = split(pairs, core.detect == diffcore::Detect::Copies, hash);
+    let (mut result, report) = diffcore::run(input, core, contents);
+    let mut pickaxe_hit = true;
+    let all = pickaxe.as_ref().is_some_and(|p| p.all);
+    let picked = pickaxe.is_some();
+    if let Some(run) = pickaxe {
+        let literal;
+        let count_re;
+        let grep_re;
+        let criterion = match run.how {
+            Pickaxe::Literal(s) => {
+                literal = move |d: &[u8]| diffcore::pickaxe::count_literal(d, s);
+                Criterion::Count(&literal)
+            }
+            Pickaxe::Count(re) => {
+                count_re = move |d: &[u8]| re.find_iter(d).count();
+                Criterion::Count(&count_re)
+            }
+            Pickaxe::Grep(re) => {
+                grep_re = move |l: &[u8]| re.is_match(l);
+                Criterion::Grep {
+                    matches: &grep_re,
+                    text: run.text,
+                }
+            }
+            Pickaxe::Objects(ids) => Criterion::Objects(ids),
+        };
+        result = diffcore::pickaxe::pickaxe(result, &criterion, run.all, converted);
+        pickaxe_hit = !result.is_empty();
+    }
+    // Back to the caller's pairs, in order (unmerged paths where they
+    // were; they never match a pickaxe).
+    let pairs = restore.restore(result, !picked || (all && pickaxe_hit));
+    (
+        filter.apply_by(pairs, |p: &Pair| (p.status(), p.is_rewrite())),
+        report,
+    )
+}
+
+/// `-R`: swap the sides of every pair (not of unmerged paths).
+pub fn reverse(pairs: &mut [Pair]) {
+    for p in pairs {
+        if !p.unmerged {
+            std::mem::swap(&mut p.old, &mut p.new);
+            std::mem::swap(&mut p.old_path, &mut p.path);
+        }
+    }
+}
