@@ -66,7 +66,7 @@ use crate::repository::Repo;
 use crate::sequencer::{self, Fail};
 use crate::signing::{self, Sign, SignError};
 use rgit_porcelain::sequencer::{
-    self as sequencer_state, author_script, parse_quoted_list, sq_quote,
+    self as sequencer_state, author_script, engine, parse_quoted_list, sq_quote,
 };
 
 /// What happens to commits that become empty (`--empty`).
@@ -285,7 +285,7 @@ fn print_bad(ctx: &Context, repo: &Repo, bad: &[todo::BadLine]) -> Result<(), Di
         let _ = advisor.advise(Advice::RebaseTodoError, h);
     };
     for b in bad {
-        b.print(&advise);
+        todo::print_bad_line(b, &advise);
     }
     Ok(())
 }
@@ -1930,93 +1930,39 @@ impl<'c> Rebase<'c> {
         })
     }
 
-    fn count_done(&self) -> Result<usize, Die> {
-        let text = read_text(self.dir()?.join("done")).unwrap_or_default();
-        Ok(text
-            .lines()
-            .filter(|l| {
-                let l = l.trim();
-                !l.is_empty() && !l.starts_with('#')
-            })
-            .count())
+    /// Runs the commands of `todo` through the shared loop
+    /// ([`engine::run_todo`]), then finishes the rebase.
+    fn run(&mut self, todo: todo::Todo) -> CmdResult {
+        let dir = self.dir()?;
+        engine::run_todo(&mut Steps { rb: self, dir }, todo)
     }
 
-    /// Runs the commands of `todo`, then finishes the rebase.
-    fn run(&mut self, mut todo: todo::Todo) -> CmdResult {
-        let dir = self.dir()?;
-        let mut done = self.count_done()?;
-        loop {
-            // Blank and comment lines go to `done` with the next command.
-            let mut skipped = Vec::new();
-            while let Some(todo::Line::Comment(c)) = todo.lines.first() {
-                skipped.push(c.clone());
-                todo.lines.remove(0);
-            }
-            let Some(item) = todo.pop() else {
-                break;
-            };
-            let mut done_file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("done"))
-                .map_err(io_die)?;
-            for c in skipped {
-                writeln!(done_file, "{c}").map_err(io_die)?;
-            }
-            writeln!(done_file, "{}", item.line()).map_err(io_die)?;
-            drop(done_file);
-            write(&dir.join("git-rebase-todo"), todo.text())?;
-            done += 1;
-            let total = done + todo.count();
-            write(&dir.join("msgnum"), format!("{done}\n"))?;
-            write(&dir.join("end"), format!("{total}\n"))?;
-            if !self.state.quiet {
-                let end = if self.state.verbose { "\n" } else { "\r" };
-                eprint!("{}{end}", msg::progress(done, total));
-            }
-            use todo::Cmd;
-            self.remove_git_file("AUTO_MERGE")?;
-            let step = match item.cmd {
-                Cmd::Pick | Cmd::Reword | Cmd::Edit => self.pick(&item, &todo).map_err(fail_die)?,
-                Cmd::Squash | Cmd::Fixup => self.meld(&item, &todo).map_err(fail_die)?,
-                Cmd::Exec => self.exec(&item, &mut todo)?,
-                Cmd::Break => {
-                    let mut repo = self.repo()?;
-                    if let Some(h) = sequencer::head_commit(&mut repo) {
-                        let subject = match repo.read_object(&h) {
-                            Some(Object::Commit(c)) => lossy(sequencer::subject_line(c.message())),
-                            _ => String::new(),
-                        };
-                        let abbrev = repo.abbrev(&h, repo.default_abbrev());
-                        eprintln!("{}", msg::stopped_at(&abbrev, &subject));
-                    }
-                    Step::Exit(0)
+    /// Runs one command of the todo list (`todo` holds the rest).
+    fn step(&mut self, item: &todo::Item, todo: &mut todo::Todo) -> Result<Step, Die> {
+        use todo::Cmd;
+        self.remove_git_file("AUTO_MERGE")?;
+        Ok(match item.cmd {
+            Cmd::Pick | Cmd::Reword | Cmd::Edit => self.pick(item, todo).map_err(fail_die)?,
+            Cmd::Squash | Cmd::Fixup => self.meld(item, todo).map_err(fail_die)?,
+            Cmd::Exec => self.exec(item, todo)?,
+            Cmd::Break => {
+                let mut repo = self.repo()?;
+                if let Some(h) = sequencer::head_commit(&mut repo) {
+                    let subject = match repo.read_object(&h) {
+                        Some(Object::Commit(c)) => lossy(sequencer::subject_line(c.message())),
+                        _ => String::new(),
+                    };
+                    let abbrev = repo.abbrev(&h, repo.default_abbrev());
+                    eprintln!("{}", msg::stopped_at(&abbrev, &subject));
                 }
-                Cmd::Drop | Cmd::Noop => Step::Done,
-                Cmd::Label => self.label(&item)?,
-                Cmd::Reset => self.reset(&item)?,
-                Cmd::Merge => self.merge(&item, &todo).map_err(fail_die)?,
-                Cmd::UpdateRef => self.update_ref(&item)?,
-            };
-            match step {
-                Step::Done => {
-                    // An editor or `exec` may have edited the list.
-                    let now = read_text(dir.join("git-rebase-todo")).unwrap_or_default();
-                    if now != todo.text() {
-                        todo = match self.read_todo()? {
-                            Ok(t) => t,
-                            Err(()) => return Ok(1),
-                        };
-                    }
-                }
-                Step::Exit(code) => return Ok(code),
-                Step::Rescheduled => {
-                    todo.push_front(item);
-                    return self.reschedule(&todo);
-                }
+                Step::Exit(0)
             }
-        }
-        self.finish()
+            Cmd::Drop | Cmd::Noop => Step::Done,
+            Cmd::Label => self.label(item)?,
+            Cmd::Reset => self.reset(item)?,
+            Cmd::Merge => self.merge(item, todo).map_err(fail_die)?,
+            Cmd::UpdateRef => self.update_ref(item)?,
+        })
     }
 
     /// Applies the change of `id` onto `head` (a cherry-pick without the
@@ -3489,6 +3435,53 @@ impl<'c> Rebase<'c> {
 }
 
 /// The abbreviated name of `id`.
+/// The commands of a rebase for the shared loop: the editor, hooks,
+/// `exec`, signing and the messages are the command line's.
+struct Steps<'r, 'c> {
+    rb: &'r mut Rebase<'c>,
+    dir: PathBuf,
+}
+
+impl engine::TodoSteps for Steps<'_, '_> {
+    type Stop = i32;
+    type Error = Die;
+
+    fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn io_error(&self, _path: &Path, error: std::io::Error) -> Die {
+        io_die(error)
+    }
+
+    fn progress(&mut self, done: usize, total: usize) {
+        if !self.rb.state.quiet {
+            let end = if self.rb.state.verbose { "\n" } else { "\r" };
+            eprint!("{}{end}", msg::progress(done, total));
+        }
+    }
+
+    fn step(&mut self, item: &todo::Item, todo: &mut todo::Todo) -> Result<engine::Flow<i32>, Die> {
+        Ok(match self.rb.step(item, todo)? {
+            Step::Done => engine::Flow::Next,
+            Step::Exit(code) => engine::Flow::Stop(code),
+            Step::Rescheduled => engine::Flow::Reschedule,
+        })
+    }
+
+    fn reread(&mut self) -> Result<Result<todo::Todo, i32>, Die> {
+        Ok(self.rb.read_todo()?.map_err(|()| 1))
+    }
+
+    fn reschedule(&mut self, todo: &todo::Todo) -> CmdResult {
+        self.rb.reschedule(todo)
+    }
+
+    fn finish(&mut self) -> CmdResult {
+        self.rb.finish()
+    }
+}
+
 fn repo_abbrev(rb: &Rebase<'_>, id: &ObjectId) -> Result<String, Die> {
     let repo = rb.repo()?;
     Ok(repo.abbrev(id, repo.default_abbrev()))

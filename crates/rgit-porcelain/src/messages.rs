@@ -574,6 +574,69 @@ pub mod sequencer {
     pub fn reversing_changes(parent: &str) -> String {
         format!(", reversing\nchanges made to {parent}")
     }
+
+    /// A todo line with an unknown command.
+    pub fn invalid_command(word: &str) -> String {
+        format!("invalid command '{word}'")
+    }
+
+    /// The line number and text of a todo line that could not be parsed.
+    pub fn invalid_line(n: usize, line: &str) -> String {
+        format!("invalid line {n}: {line}")
+    }
+
+    /// A todo line naming no commit.
+    pub fn could_not_parse(word: &str) -> String {
+        format!("could not parse '{word}'")
+    }
+
+    /// `break` or `noop` with an argument.
+    pub fn does_not_accept_arguments(cmd: &str, rest: &str) -> String {
+        format!("{cmd} does not accept arguments: '{rest}'")
+    }
+
+    /// A todo command without its argument.
+    pub fn missing_arguments(cmd: &str) -> String {
+        format!("missing arguments for {cmd}")
+    }
+
+    /// `label` with a name that is not a valid ref name.
+    pub fn invalid_label(label: &str) -> String {
+        format!("'{label}' is not a valid label")
+    }
+
+    /// `update-ref` with a name that is not a valid ref name.
+    pub fn invalid_refname(name: &str) -> String {
+        format!("'{name}' is not a valid refname")
+    }
+
+    /// `update-ref` with a short name.
+    pub fn update_ref_needs_full_name(name: &str) -> String {
+        format!("update-ref requires a fully qualified refname e.g. refs/heads/{name}")
+    }
+
+    /// A todo command that does not take a merge commit.
+    pub fn no_merge_commits(cmd: &str) -> String {
+        format!("'{cmd}' does not accept merge commits")
+    }
+
+    /// Advice after `pick` of a merge commit.
+    pub const PICK_MERGE_HINT: &str = "'pick' does not take a merge commit. If you wanted to
+replay the merge, use 'merge -C' on the commit.";
+
+    /// Advice after `reword` of a merge commit.
+    pub const REWORD_MERGE_HINT: &str = "'reword' does not take a merge commit. If you wanted to
+replay the merge and reword the commit message, use
+'merge -c' on the commit";
+
+    /// Advice after `edit` of a merge commit.
+    pub const EDIT_MERGE_HINT: &str = "'edit' does not take a merge commit. If you wanted to
+replay the merge, use 'merge -C' on the commit, and then
+'break' to give the control back to you so that you can
+do 'git commit --amend && git rebase --continue'.";
+
+    /// `squash`/`fixup` of a merge commit.
+    pub const CANNOT_SQUASH_MERGE: &str = "cannot squash merge commit into another commit";
 }
 
 /// Messages of `grep` ([`crate::grep`]).

@@ -9,6 +9,8 @@ pub const USAGE: &[&str] = &[
     "git rebase --continue | --abort | --skip | --edit-todo",
 ];
 
+pub use rgit_porcelain::messages::sequencer::invalid_label;
+
 pub const HELP_ONTO: &str = "rebase onto given branch instead of upstream";
 pub const HELP_KEEP_BASE: &str = "use the merge-base of upstream and branch as the current base";
 pub const HELP_NO_VERIFY: &str = "allow pre-rebase hook to run";
@@ -343,14 +345,6 @@ pub const EDIT_TODO_NOT_INTERACTIVE: &str =
 pub const EMPTY_EXEC: &str = "empty exec command";
 pub const EXEC_NEWLINE: &str = "exec commands cannot contain newlines";
 
-pub fn does_not_accept_arguments(cmd: &str, rest: &str) -> String {
-    format!("{cmd} does not accept arguments: '{rest}'")
-}
-
-pub fn missing_arguments(cmd: &str) -> String {
-    format!("missing arguments for {cmd}")
-}
-
 pub const NOTHING_TO_DO: &str = "nothing to do";
 
 pub const FIX_WITH_EDIT_TODO: &str = "You can fix this with 'git rebase --edit-todo' and then run 'git rebase --continue'.\n\
@@ -494,37 +488,6 @@ pub fn merge_branches(labels: &str) -> String {
 pub fn merge_branch(label: &str) -> String {
     format!("Merge branch '{label}'")
 }
-
-pub fn invalid_label(label: &str) -> String {
-    format!("'{label}' is not a valid label")
-}
-
-pub fn invalid_refname(name: &str) -> String {
-    format!("'{name}' is not a valid refname")
-}
-
-pub fn update_ref_needs_full_name(name: &str) -> String {
-    format!("update-ref requires a fully qualified refname e.g. refs/heads/{name}")
-}
-
-/// A todo command that does not take a merge commit.
-pub fn no_merge_commits(cmd: &str) -> String {
-    format!("'{cmd}' does not accept merge commits")
-}
-
-pub const PICK_MERGE_HINT: &str = "'pick' does not take a merge commit. If you wanted to
-replay the merge, use 'merge -C' on the commit.";
-
-pub const REWORD_MERGE_HINT: &str = "'reword' does not take a merge commit. If you wanted to
-replay the merge and reword the commit message, use
-'merge -c' on the commit";
-
-pub const EDIT_MERGE_HINT: &str = "'edit' does not take a merge commit. If you wanted to
-replay the merge, use 'merge -C' on the commit, and then
-'break' to give the control back to you so that you can
-do 'git commit --amend && git rebase --continue'.";
-
-pub const CANNOT_SQUASH_MERGE: &str = "cannot squash merge commit into another commit";
 
 /// `--update-refs`: a branch checked out in another worktree.
 pub fn ref_checked_out_at(name: &str, path: &str) -> String {

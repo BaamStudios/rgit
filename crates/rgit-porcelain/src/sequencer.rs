@@ -4,6 +4,9 @@
 //! `.git/rebase-merge` that the command line, the library and git read
 //! back, and the messages of picked and reverted commits.
 
+pub mod engine;
+pub mod todo;
+
 use std::path::Path;
 
 use crate::messages::sequencer as msg;

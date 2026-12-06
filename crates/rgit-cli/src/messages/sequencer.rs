@@ -133,18 +133,6 @@ pub fn cannot_get_message(abbrev: &str) -> String {
     format!("cannot get commit message for {abbrev}")
 }
 
-pub fn invalid_command(word: &str) -> String {
-    format!("invalid command '{word}'")
-}
-
-pub fn invalid_line(n: usize, line: &str) -> String {
-    format!("invalid line {n}: {line}")
-}
-
-pub fn could_not_parse(word: &str) -> String {
-    format!("could not parse '{word}'")
-}
-
 pub fn unusable_todo(path: &str) -> String {
     format!("unusable instruction sheet: '{path}'")
 }
@@ -157,7 +145,7 @@ pub fn could_not_read(path: &str) -> String {
 }
 
 pub use rgit_porcelain::messages::sequencer::{
-    EMPTY_TREE_LABEL, FAST_FORWARD, cherry_picked_from, parent_of, reflog,
+    EMPTY_TREE_LABEL, FAST_FORWARD, cherry_picked_from, could_not_parse, parent_of, reflog,
 };
 
 /// The first line of a `--reference` revert, after the comment string.

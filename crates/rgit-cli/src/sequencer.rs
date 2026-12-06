@@ -39,7 +39,7 @@ use rgit_hook::RunOptions;
 use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role, Strictness};
 use rgit_merge::MergeResult;
 use rgit_object::{Commit, Object, ObjectKind, Signature};
-use rgit_porcelain::sequencer::{config_quote, options_file_entries};
+use rgit_porcelain::sequencer::{config_quote, engine, options_file_entries};
 use rgit_refs::{RefUpdate, Transaction};
 use rgit_unpack::{Merge, Porcelain, Worktree};
 use rgit_worktree::stat::smudge_racy_entries;
@@ -51,38 +51,9 @@ use crate::refs_support::{self, Objects, UpdateHooks};
 use crate::repo::Mode;
 use crate::repository::Repo;
 
-/// What a command of the sequence does with its commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    Pick,
-    Revert,
-}
-
-impl Action {
-    /// The command name ("cherry-pick", "revert").
-    pub fn name(self) -> &'static str {
-        match self {
-            Action::Pick => "cherry-pick",
-            Action::Revert => "revert",
-        }
-    }
-
-    /// The word in the todo list.
-    fn word(self) -> &'static str {
-        match self {
-            Action::Pick => "pick",
-            Action::Revert => "revert",
-        }
-    }
-
-    /// The pseudo-ref recording the commit being applied.
-    pub fn head_file(self) -> &'static str {
-        match self {
-            Action::Pick => "CHERRY_PICK_HEAD",
-            Action::Revert => "REVERT_HEAD",
-        }
-    }
-}
+/// What a command of the sequence does with its commit, and one line of
+/// the todo list (shared with the library).
+pub use rgit_porcelain::sequencer::engine::{Action, Pick as Item};
 
 /// The options of a sequence (stored in `.git/sequencer/opts`).
 #[derive(Debug, Clone)]
@@ -223,15 +194,6 @@ impl Opts {
             }
         }
     }
-}
-
-/// One line of the todo list.
-#[derive(Debug, Clone)]
-pub struct Item {
-    pub action: Action,
-    pub commit: ObjectId,
-    /// The rest of the line as written (abbreviated id and subject).
-    pub line: String,
 }
 
 /// Why a step failed. The caller adds "fatal: <action> failed".
@@ -413,59 +375,23 @@ impl<'c> Sequencer<'c> {
     }
 
     fn write_todo(&self, items: &[Item]) -> Result<(), Die> {
-        let mut out = String::new();
-        for i in items {
-            out.push_str(i.action.word());
-            out.push(' ');
-            out.push_str(&i.line);
-            out.push('\n');
-        }
-        std::fs::write(self.dir().join("todo"), out).map_err(|e| Die::Fatal(e.to_string()))
+        engine::write_pick_todo(&self.dir(), items).map_err(|e| Die::Fatal(e.to_string()))
     }
 
     fn write_abort_safety(&self, head: Option<ObjectId>) -> Result<(), Die> {
-        // `git commit` (run for `--edit`) ends the sequence after its last
-        // pick and removes the state.
-        if !self.dir().is_dir() {
-            return Ok(());
-        }
-        let data = head
-            .map(|h| format!("{}\n", h.to_hex()))
-            .unwrap_or_default();
-        std::fs::write(self.dir().join("abort-safety"), data).map_err(|e| Die::Fatal(e.to_string()))
+        engine::write_abort_safety(&self.dir(), head).map_err(|e| Die::Fatal(e.to_string()))
     }
 
-    /// Applies the items one after the other, keeping the todo list (with
-    /// the current item first) up to date; removes the state at the end.
-    fn run_todo(&mut self, mut items: Vec<Item>) -> CmdResult {
-        while !items.is_empty() {
-            self.write_todo(&items)?;
-            let item = items[0].clone();
-            if item.action != self.opts.action {
-                // The todo list was edited: every item uses the action of
-                // its own line.
-                self.opts.action = item.action;
-            }
-            let r = self.do_pick(&item.commit);
-            let mut repo = self.repo()?;
-            let head = head_commit(&mut repo);
-            match r {
-                Ok(Step::Done) => {
-                    self.write_abort_safety(head)?;
-                    items.remove(0);
-                }
-                Ok(Step::Stopped) => {
-                    self.write_abort_safety(head)?;
-                    return Ok(1);
-                }
-                Err(f) => {
-                    self.write_abort_safety(head)?;
-                    return Err(self.fail(f));
-                }
-            }
-        }
-        let _ = std::fs::remove_dir_all(self.dir());
-        Ok(0)
+    /// Applies the items one after the other through the shared loop
+    /// ([`engine::run_picks`]): the todo list (with the current item
+    /// first) and `abort-safety` kept up to date, the state removed at the
+    /// end.
+    fn run_todo(&mut self, items: Vec<Item>) -> CmdResult {
+        let mut steps = Steps {
+            dir: self.dir(),
+            seq: self,
+        };
+        engine::run_picks(&mut steps, &items)
     }
 
     // ------------------------------------------------------------------
@@ -1194,13 +1120,7 @@ impl<'c> Sequencer<'c> {
     /// Whether `HEAD` moved since the sequencer last touched it.
     fn head_moved(&self) -> Result<bool, Die> {
         let mut repo = self.repo()?;
-        let head = head_commit(&mut repo);
-        let safety = std::fs::read_to_string(self.dir().join("abort-safety")).unwrap_or_default();
-        let safety = safety.trim();
-        Ok(match head {
-            Some(h) => h.to_hex() != safety,
-            None => !safety.is_empty(),
-        })
+        Ok(engine::head_moved(&self.dir(), head_commit(&mut repo)))
     }
 
     /// Throws away the stopped pick: `reset --merge HEAD`, without the
@@ -1274,6 +1194,47 @@ impl<'c> Sequencer<'c> {
         for a in [Action::Pick, Action::Revert] {
             self.remove(a.head_file());
         }
+        Ok(0)
+    }
+}
+
+/// The commands of a sequence for the shared loop.
+struct Steps<'s, 'c> {
+    seq: &'s mut Sequencer<'c>,
+    dir: PathBuf,
+}
+
+impl engine::PickSteps for Steps<'_, '_> {
+    type Stop = i32;
+    type Error = Die;
+
+    fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    fn io_error(&self, _path: &std::path::Path, error: std::io::Error) -> Die {
+        Die::Fatal(error.to_string())
+    }
+
+    fn pick(&mut self, item: &Item) -> Result<Option<i32>, Die> {
+        if item.action != self.seq.opts.action {
+            // The todo list was edited: every item uses the action of its
+            // own line.
+            self.seq.opts.action = item.action;
+        }
+        match self.seq.do_pick(&item.commit) {
+            Ok(Step::Done) => Ok(None),
+            Ok(Step::Stopped) => Ok(Some(1)),
+            Err(f) => Err(self.seq.fail(f)),
+        }
+    }
+
+    fn head(&mut self) -> Result<Option<ObjectId>, Die> {
+        let mut repo = self.seq.repo()?;
+        Ok(head_commit(&mut repo))
+    }
+
+    fn completed(&mut self) -> Result<i32, Die> {
         Ok(0)
     }
 }
@@ -1448,47 +1409,17 @@ fn todo_rest(repo: &Repo, id: &ObjectId) -> String {
 /// Comment and empty lines come back as `None` (they are not commands a
 /// cherry-pick or revert accepts).
 fn parse_todo(repo: &mut Repo, data: &[u8]) -> Result<Vec<Option<Item>>, ()> {
-    let text = String::from_utf8_lossy(data);
-    let mut items = Vec::new();
-    let mut bad = false;
-    for (n, raw) in text.lines().enumerate() {
-        let line = raw.trim_start_matches([' ', '\t']);
-        if line.is_empty() || line.starts_with('#') {
-            items.push(None);
-            continue;
-        }
-        let word_end = line.find([' ', '\t']).unwrap_or(line.len());
-        let word = &line[..word_end];
-        let action = match word {
-            "pick" | "p" => Action::Pick,
-            "revert" => Action::Revert,
-            _ => {
-                eprintln!("error: {}", msg::invalid_command(word));
-                eprintln!("error: {}", msg::invalid_line(n + 1, raw));
-                bad = true;
-                continue;
-            }
-        };
-        let rest = line[word_end..].trim_start_matches([' ', '\t']);
-        let id_end = rest.find([' ', '\t']).unwrap_or(rest.len());
-        let name = &rest[..id_end];
-        let found = repo
-            .resolve(name)
+    engine::parse_pick_todo(data, |name| {
+        repo.resolve(name)
             .and_then(|id| repo.peel_to(id, ObjectKind::Commit))
-            .filter(|_| !name.is_empty());
-        let Some(commit) = found else {
-            eprintln!("error: {}", msg::could_not_parse(name));
-            eprintln!("error: {}", msg::invalid_line(n + 1, raw));
-            bad = true;
-            continue;
-        };
-        items.push(Some(Item {
-            action,
-            commit,
-            line: rest.to_owned(),
-        }));
-    }
-    if bad { Err(()) } else { Ok(items) }
+    })
+    .map_err(|bad| {
+        for b in &bad {
+            for e in &b.errors {
+                eprintln!("error: {e}");
+            }
+        }
+    })
 }
 
 /// The `reference` pretty format of a commit: `<abbrev> (<subject>,
