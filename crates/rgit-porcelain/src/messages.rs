@@ -796,3 +796,18 @@ pub mod clone {
     /// `--reject-shallow` and the source is shallow.
     pub const SOURCE_SHALLOW: &str = "source repository is shallow, reject to clone.";
 }
+
+/// Messages of `ls-remote`.
+pub mod ls_remote {
+    /// The service ended without a word (no repository, a failing
+    /// upload-pack).
+    pub const READ_FAILED: &str = "Could not read from remote repository.
+
+Please make sure you have the correct access rights
+and the repository exists.";
+
+    /// No transport or remote helper for the URL's scheme.
+    pub fn no_remote_helper(scheme: &str) -> String {
+        format!("unable to find remote helper for '{scheme}'")
+    }
+}

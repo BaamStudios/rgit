@@ -1023,6 +1023,7 @@ dependencies = [
  "regex-automata",
  "rgit-attr",
  "rgit-bstr",
+ "rgit-bundle",
  "rgit-commit",
  "rgit-commitgraph",
  "rgit-config",

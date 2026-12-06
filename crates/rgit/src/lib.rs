@@ -203,9 +203,9 @@ pub use object::{
 };
 pub use refs::{Head, Reference, References, Target};
 pub use remote::{
-    CloneOptions, FetchOptions, FetchOutcome, FetchStatus, FetchUpdate, MessageLevel, Messages,
-    Meters, Progress, PushOptions, PushOutcome, PushStatus, PushUpdate, Remote, SharedCredentials,
-    TagFetch, shared_credentials,
+    CloneOptions, FetchOptions, FetchOutcome, FetchStatus, FetchUpdate, LsRemoteOptions,
+    MessageLevel, Messages, Meters, Progress, PushOptions, PushOutcome, PushStatus, PushUpdate,
+    Remote, RemoteReference, SharedCredentials, TagFetch, shared_credentials,
 };
 pub use repository::{OpenOptions, Repository};
 pub use status::{

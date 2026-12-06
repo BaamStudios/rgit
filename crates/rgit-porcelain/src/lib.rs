@@ -92,6 +92,7 @@ pub mod grep;
 pub mod history;
 pub mod index;
 pub mod large;
+pub mod ls_remote;
 pub mod maintenance;
 pub mod merge;
 pub mod messages;

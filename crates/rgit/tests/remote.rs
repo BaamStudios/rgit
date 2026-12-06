@@ -562,3 +562,54 @@ fn clone_options_like_git() {
     .unwrap_err();
     assert!(matches!(err, Error::InvalidArgument { .. }));
 }
+
+#[test]
+fn ls_remote_like_git() {
+    let fx = setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let up = root.join("upstream").display().to_string();
+    let ours = open(&root.join("ours"));
+    let show = |refs: Vec<rgit::RemoteReference>| {
+        let mut out = String::new();
+        for r in refs {
+            if let Some(t) = &r.symref_target {
+                out.push_str(&format!("ref: {t}\t{}\n", r.name));
+            }
+            out.push_str(&format!("{}\t{}\n", r.id, r.name));
+            if let Some(p) = r.peeled {
+                out.push_str(&format!("{p}\t{}^{{}}\n", r.name));
+            }
+        }
+        out
+    };
+    let all = ours.ls_remote(&up, rgit::LsRemoteOptions::new()).unwrap();
+    assert_eq!(
+        show(all),
+        text(fx.git_stdout(["-C", "ours", "ls-remote", "--symref", &up]))
+    );
+    let tags = ours
+        .ls_remote(&up, rgit::LsRemoteOptions::new().tags(true))
+        .unwrap();
+    assert_eq!(
+        show(tags),
+        text(fx.git_stdout(["-C", "ours", "ls-remote", "--tags", &up]))
+    );
+    let fx = fx.git(["-C", "ours", "remote", "add", "origin", &up]);
+    let main = ours
+        .ls_remote("origin", rgit::LsRemoteOptions::new().pattern("main"))
+        .unwrap();
+    assert_eq!(
+        show(main),
+        text(fx.git_stdout(["-C", "ours", "ls-remote", "origin", "main"]))
+    );
+    assert!(
+        ours.ls_remote(
+            &root.join("missing").display().to_string(),
+            rgit::LsRemoteOptions::new()
+        )
+        .is_err()
+    );
+}

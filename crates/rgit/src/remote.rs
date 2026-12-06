@@ -189,8 +189,10 @@ pub struct FetchOptions {
 transfer_setters!(FetchOptions);
 
 mod clone;
+mod ls_remote;
 
 pub use clone::CloneOptions;
+pub use ls_remote::{LsRemoteOptions, RemoteReference};
 
 impl FetchOptions {
     /// The defaults: the remote's configured refspecs, `FETCH_HEAD`
