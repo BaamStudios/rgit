@@ -107,6 +107,61 @@ pub fn tree_entries_skipping(
     Ok(out)
 }
 
+/// The directories (with trailing `/`) that trees `a` and `b` have as
+/// the same tree, outermost only, with that tree: the files below them
+/// are the same in both. A tree that cannot be read or names an entry
+/// twice is not looked into (none of its directories is listed).
+pub fn equal_subtrees(odb: &dyn Objects, a: &ObjectId, b: &ObjectId) -> Vec<(Vec<u8>, ObjectId)> {
+    let mut out = Vec::new();
+    if a != b {
+        equal_below(odb, a, b, &mut Vec::new(), &mut out);
+    }
+    out.sort();
+    out
+}
+
+fn equal_below(
+    odb: &dyn Objects,
+    a: &ObjectId,
+    b: &ObjectId,
+    base: &mut Vec<u8>,
+    out: &mut Vec<(Vec<u8>, ObjectId)>,
+) {
+    let subtrees = |id: &ObjectId| -> Option<std::collections::HashMap<Vec<u8>, ObjectId>> {
+        let raw = match odb.read_raw(id) {
+            Ok(Some(raw)) if raw.kind == ObjectKind::Tree => raw,
+            _ => return None,
+        };
+        let mut names = std::collections::HashSet::new();
+        let mut trees = std::collections::HashMap::new();
+        for item in TreeIter::new(odb.hash_kind(), &raw.data) {
+            let e = item.ok()?;
+            if !names.insert(e.name.to_vec()) {
+                return None;
+            }
+            if rgit_object::EntryMode::from_bits(e.mode_bits).is_tree() {
+                trees.insert(e.name.to_vec(), e.oid);
+            }
+        }
+        Some(trees)
+    };
+    let (Some(ta), Some(tb)) = (subtrees(a), subtrees(b)) else {
+        return;
+    };
+    for (name, ida) in &ta {
+        let Some(idb) = tb.get(name) else { continue };
+        let len = base.len();
+        base.extend_from_slice(name);
+        base.push(b'/');
+        if ida == idb {
+            out.push((base.clone(), *ida));
+        } else {
+            equal_below(odb, ida, idb, base, out);
+        }
+        base.truncate(len);
+    }
+}
+
 /// The object at `path` (no trailing slash) below tree `id`, if any.
 pub fn tree_lookup(odb: &dyn Objects, id: &ObjectId, path: &[u8]) -> Option<ObjectId> {
     let mut cur = *id;
