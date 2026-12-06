@@ -701,9 +701,11 @@ fn clone_mirror_revision_separate_git_dir_like_git() {
     )
     .unwrap();
     assert_eq!(repo.work_dir(), Some(root.join("sep-ours").as_path()));
+    // The `.git` file names the real path as git writes it (no `\\?\`
+    // prefix, slashes on Windows).
     let gitfile = std::fs::read_to_string(root.join("sep-ours/.git")).unwrap();
-    let real = std::fs::canonicalize(root.join("sep-ours.git")).unwrap();
-    assert_eq!(gitfile, format!("gitdir: {}\n", real.display()));
+    let twin = std::fs::read_to_string(root.join("sep-twin/.git")).unwrap();
+    assert_eq!(gitfile.replace("sep-ours", "sep-twin"), twin);
     assert_eq!(refs(&fx, "sep-ours"), refs(&fx, "sep-twin"));
     assert_eq!(
         text(fx.git_stdout(["-C", "sep-ours", "status", "--porcelain"])),
