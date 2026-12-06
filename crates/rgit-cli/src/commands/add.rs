@@ -129,8 +129,23 @@ pub(crate) fn entry_for(
     dry_run: bool,
     quiet: bool,
 ) -> Result<Option<Entry>, EntryError> {
+    entry_for_pre(repo, checker, root, path, old, dry_run, quiet, None)
+}
+
+/// [`entry_for`] with the blobs hashed ahead in `pre`.
+#[allow(clippy::too_many_arguments)]
+fn entry_for_pre(
+    repo: &Repo,
+    checker: &Checker,
+    root: &Path,
+    path: &[u8],
+    old: Option<&Entry>,
+    dry_run: bool,
+    quiet: bool,
+    pre: Option<&rgit_porcelain::add::Prehashed>,
+) -> Result<Option<Entry>, EntryError> {
     use rgit_porcelain::add::EntryError as E;
-    let entry = rgit_porcelain::add::worktree_entry(
+    let entry = rgit_porcelain::add::worktree_entry_pre(
         repo.odb(),
         checker,
         root,
@@ -139,6 +154,7 @@ pub(crate) fn entry_for(
         !dry_run,
         quiet,
         || repo.converter().map(crate::convert::Shared),
+        pre,
     )
     .map_err(|e| match e {
         E::Read(m, _) => EntryError::Read(m),
@@ -152,6 +168,17 @@ pub(crate) fn entry_for(
         }
         entry
     }))
+}
+
+/// Fewer candidate files than this are hashed one by one, as before.
+const PREHASH_MIN: usize = 64;
+
+/// Threads for hashing ahead: like `core.preloadIndex`.
+fn prehash_threads(repo: &Repo) -> usize {
+    if repo.config.bool("core.preloadindex").ok().flatten() == Some(false) {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
 }
 
 /// The empty intent-to-add entry for the new file `path` (`-N`).
@@ -479,11 +506,51 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
 
+    // The stat data of the tracked files, looked at on several threads
+    // (git's preload), and the files most likely added (tracked ones whose
+    // stat data changed, then the new ones) hashed ahead on several
+    // threads, the tracked ones while the work tree is walked.
+    let skip_tracked = pathspec.is_empty() && !prefix.is_empty() && !update && !all;
+    let threads = prehash_threads(&repo);
+    let preloaded = if skip_tracked {
+        Vec::new()
+    } else {
+        checker.preload(index.entries(), threads)
+    };
+    let prehash = !dry_run && !intent && !renormalize;
+    let mut tracked_jobs: Vec<&[u8]> = Vec::new();
+    if prehash {
+        for (e, fs) in index.entries().iter().zip(&preloaded) {
+            let Some(fs) = fs else { continue };
+            if e.stage() == Stage::MERGED
+                && e.mode.is_file()
+                && fs.kind == rgit_worktree::stat::FileKind::File
+                && !e.flags.skip_worktree
+                && !e.flags.assume_valid
+                && !e.flags.intent_to_add
+                && !outside.entry(e)
+                && !rgit_worktree::stat::compare_stat(e, fs, checker.options()).is_empty()
+                && (pathspec.is_empty() || spec_match(&pathspec, attrs, e.path(), None).is_some())
+            {
+                tracked_jobs.push(e.path());
+            }
+        }
+    }
     // Then untracked files in directory order.
     let mut found = Vec::new();
     let mut ignored = Vec::new();
     let mut excludes = build_excludes(&repo, &root);
     let mut names = repo.ignore_case().then(|| NameHash::new(&index));
+    // Hashing the tracked files runs while the work tree is walked.
+    let ahead = (tracked_jobs.len() >= PREHASH_MIN).then(|| {
+        let odb = std::sync::Arc::clone(&repo.odb);
+        let root = root.clone();
+        let jobs: Vec<Vec<u8>> = tracked_jobs.iter().map(|p| p.to_vec()).collect();
+        std::thread::spawn(move || {
+            let jobs: Vec<&[u8]> = jobs.iter().map(Vec::as_slice).collect();
+            rgit_porcelain::add::Prehashed::compute(&odb, &root, &jobs, threads)
+        })
+    });
     if !update {
         let mut walk = rgit_porcelain::add::Walk {
             root: root.clone(),
@@ -534,6 +601,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
         }
     }
+    let tracked_pre = ahead.and_then(|h| h.join().ok());
     // Only pathspecs that match nothing at all are an error.
     let any_seen: Vec<bool> = seen
         .iter()
@@ -581,6 +649,20 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if resolved {
         refuse_conflict_markers(&repo, &index, &root, &pathspec, attrs, &outside)?;
     }
+
+    let prehashed = prehash.then(|| {
+        let jobs: Vec<&[u8]> = found
+            .iter()
+            .filter(|(_, r)| !*r)
+            .map(|(p, _)| p.as_slice())
+            .collect();
+        let mut pre = tracked_pre.unwrap_or_default();
+        if jobs.len() >= PREHASH_MIN {
+            pre.extend(rgit_porcelain::add::Prehashed::compute(repo.odb(), &root, &jobs, threads));
+        }
+        pre
+    });
+    let pre = prehashed.as_ref();
 
     // Tracked files, in index order.
     let mut updates: Vec<Entry> = Vec::new();
@@ -772,7 +854,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             continue;
         }
         let status = checker
-            .check(e)
+            .check_preloaded(e, preloaded.get(pos).and_then(Option::as_ref))
             .map_err(|err| Die::Fatal(format!("{}: {err}", lossy(e.path()))))?;
         // --renormalize: every tracked file is cleaned afresh.
         let status = match status {
@@ -831,7 +913,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 }
             }
             Status::Modified | Status::TypeChanged => {
-                match entry_for(&repo, &checker, &root, e.path(), Some(e), dry_run, dry_run) {
+                match entry_for_pre(&repo, &checker, &root, e.path(), Some(e), dry_run, dry_run, pre) {
                     Err(EntryError::Fatal(d)) => return Err(d),
                     Ok(n) => {
                         if show {
@@ -914,7 +996,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             continue;
         }
-        match entry_for(&repo, &checker, &root, path, None, dry_run, dry_run) {
+        match entry_for_pre(&repo, &checker, &root, path, None, dry_run, dry_run, pre) {
             Err(EntryError::Fatal(d)) => return Err(d),
             Ok(n) => {
                 // A path the index refuses is reported when it is added.
@@ -966,23 +1048,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         for p in removals {
             index.remove_path(&p);
         }
-        for e in updates {
-            let path = e.path().to_vec();
-            match index.add(e, AddOptions {
-                paths: crate::index_config::path_options(),
-                ok_to_replace: true,
-                ..Default::default()
-            }) {
-                Ok(()) => {}
-                // A path the index refuses (e.g. longer than index.maxPathLen).
-                Err(rgit_index::AddError::InvalidPath(p)) => {
-                    eprintln!("error: {}", msg::invalid_path(&lossy(&p)));
-                    eprintln!("error: {}", msg::unable_to_add(&lossy(&p)));
-                    return Err(Die::Fatal(msg::ADDING_FAILED.to_string()));
-                }
-                Err(err) => return Err(Die::Fatal(err.to_string())),
+        match index.add_all(updates, AddOptions {
+            paths: crate::index_config::path_options(),
+            ok_to_replace: true,
+            ..Default::default()
+        }) {
+            Ok(()) => {}
+            // A path the index refuses (e.g. longer than index.maxPathLen).
+            Err(rgit_index::AddError::InvalidPath(p)) => {
+                eprintln!("error: {}", msg::invalid_path(&lossy(&p)));
+                eprintln!("error: {}", msg::unable_to_add(&lossy(&p)));
+                return Err(Die::Fatal(msg::ADDING_FAILED.to_string()));
             }
-            index.invalidate_path(&path);
+            Err(err) => return Err(Die::Fatal(err.to_string())),
         }
     }
 

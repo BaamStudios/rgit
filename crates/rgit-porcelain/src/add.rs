@@ -299,6 +299,121 @@ pub fn insert_failure(err: &rgit_odb::Error, path: &str) -> String {
     lines.join("\nerror: ")
 }
 
+/// Blobs of work tree files hashed ahead of [`worktree_entry`], on several
+/// threads: `add` hashes the files it will most likely add (new files,
+/// tracked files whose stat data changed) at once, and
+/// [`worktree_entry`] takes the result for a file that still has the same
+/// stat data and whose conversion leaves the content as it is.
+#[derive(Default)]
+pub struct Prehashed {
+    map: std::collections::HashMap<Vec<u8>, Prehash>,
+}
+
+struct Prehash {
+    stat: rgit_index::Stat,
+    id: rgit_hash::ObjectId,
+    /// The content, kept for an object no store had.
+    data: Option<Vec<u8>>,
+    stats: rgit_convert::Stats,
+}
+
+/// Content kept by [`Prehashed::compute`] for objects still to be
+/// written, at most.
+const PREHASH_KEEP: usize = 64 << 20;
+
+impl Prehashed {
+    /// Hashes the regular files at `jobs` (paths below `root`) on up to
+    /// `threads` threads. Files above `core.bigFileThreshold` and anything
+    /// that fails are left out.
+    #[must_use]
+    pub fn compute(
+        odb: &rgit_odb::ObjectDatabase,
+        root: &Path,
+        jobs: &[&[u8]],
+        threads: usize,
+    ) -> Prehashed {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let kept = AtomicUsize::new(0);
+        let one = |path: &[u8]| -> Option<Prehash> {
+            let full = os_path(root, path);
+            let meta = std::fs::symlink_metadata(&full).ok()?;
+            if !meta.file_type().is_file() || odb.is_big(meta.len()) {
+                return None;
+            }
+            let data = std::fs::read(&full).ok()?;
+            let id = rgit_hash::hash_object(odb.hash_kind(), "blob", &data).ok()?;
+            let stats = rgit_convert::Stats::new(&data);
+            let keep = !odb.contains(&id)
+                && kept.fetch_add(data.len(), Ordering::Relaxed) + data.len() <= PREHASH_KEEP;
+            Some(Prehash {
+                stat: rgit_worktree::stat::stat_at(root, path, &meta),
+                id,
+                data: keep.then_some(data),
+                stats,
+            })
+        };
+        let threads = threads.clamp(1, jobs.len().max(1));
+        let results: Vec<Option<Prehash>> = if threads <= 1 {
+            jobs.iter().map(|p| one(p)).collect()
+        } else {
+            // Small batches handed out in turn: the files worth hashing are
+            // not spread evenly (new files come last).
+            const BATCH: usize = 16;
+            let next = AtomicUsize::new(0);
+            let mut slots: Vec<Option<Prehash>> = Vec::new();
+            slots.resize_with(jobs.len(), || None);
+            let done: Vec<Vec<(usize, Prehash)>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..threads)
+                    .map(|_| {
+                        let (one, next) = (&one, &next);
+                        scope.spawn(move || {
+                            let mut out = Vec::new();
+                            loop {
+                                let start = next.fetch_add(BATCH, Ordering::Relaxed);
+                                if start >= jobs.len() {
+                                    break;
+                                }
+                                let end = (start + BATCH).min(jobs.len());
+                                for (i, p) in jobs[start..end].iter().enumerate() {
+                                    if let Some(h) = one(p) {
+                                        out.push((start + i, h));
+                                    }
+                                }
+                            }
+                            out
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_default())
+                    .collect()
+            });
+            for (i, h) in done.into_iter().flatten() {
+                slots[i] = Some(h);
+            }
+            slots
+        };
+        let map = jobs
+            .iter()
+            .zip(results)
+            .filter_map(|(p, r)| Some((p.to_vec(), r?)))
+            .collect();
+        Prehashed { map }
+    }
+
+    /// Takes the files hashed in `other` as well.
+    pub fn extend(&mut self, other: Prehashed) {
+        self.map.extend(other.map);
+    }
+
+    /// Whether nothing was hashed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
 /// The stage-0 entry for the work tree file `path` below `root` as `git
 /// add` makes it: the blob of its content (regular files go through the
 /// conversion of `converter`, with `core.safecrlf` unless `quiet`),
@@ -322,6 +437,32 @@ pub fn worktree_entry<O, I, C, E>(
     write: bool,
     quiet: bool,
     converter: impl Fn() -> std::result::Result<C, E>,
+) -> std::result::Result<Option<rgit_index::Entry>, EntryError<E>>
+where
+    C: std::ops::Deref<Target = crate::worktree_content::Converter<O, I>>,
+    O: std::ops::Deref<Target = rgit_odb::ObjectDatabase>,
+    I: std::ops::Deref<Target = Index>,
+{
+    worktree_entry_pre(
+        odb, checker, root, path, old_mode, write, quiet, converter, None,
+    )
+}
+
+/// [`worktree_entry`] that takes the blob from `pre` when the file was
+/// hashed there and still has the same stat data, and its conversion
+/// leaves the content unchanged without a word (no filter driver, no
+/// `ident`, no encoding, no line ending to change or warn about).
+#[allow(clippy::too_many_arguments)]
+pub fn worktree_entry_pre<O, I, C, E>(
+    odb: &rgit_odb::ObjectDatabase,
+    checker: &rgit_worktree::stat::Checker,
+    root: &Path,
+    path: &[u8],
+    old_mode: Option<rgit_index::Mode>,
+    write: bool,
+    quiet: bool,
+    converter: impl Fn() -> std::result::Result<C, E>,
+    pre: Option<&Prehashed>,
 ) -> std::result::Result<Option<rgit_index::Entry>, EntryError<E>>
 where
     C: std::ops::Deref<Target = crate::worktree_content::Converter<O, I>>,
@@ -358,7 +499,40 @@ where
     } else {
         None
     };
-    let id = if let Some(id) = big {
+    let hashed = match pre.and_then(|p| p.map.get(path)) {
+        Some(h) if big.is_none() && mode.is_file() && meta.file_type().is_file() => {
+            if h.stat != rgit_worktree::stat::stat_at(root, path, &meta) {
+                None
+            } else {
+                let conv = converter().map_err(EntryError::Converter)?;
+                let c = conv.conversion(path);
+                let plan = c.eol;
+                use rgit_convert::eol::Mode as EolMode;
+                let unchanged = conv.driver(&c).is_none()
+                    && !c.attrs.ident
+                    && c.attrs.encoding == rgit_convert::EncodingAttr::None
+                    && (plan.mode == EolMode::Off
+                        || (plan.mode == EolMode::Auto && h.stats.is_binary())
+                        || (h.stats.crlf == 0 && (!plan.crlf || h.stats.lone_lf == 0)));
+                if !unchanged {
+                    None
+                } else if !write {
+                    Some(h.id)
+                } else if let Some(data) = &h.data {
+                    Some(
+                        odb.write_hashed(h.id, ObjectKind::Blob, data)
+                            .map_err(|e| EntryError::Read(insert_failure(&e, &shown), None))?,
+                    )
+                } else if odb.freshen(&h.id) {
+                    Some(h.id)
+                } else {
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    let id = if let Some(id) = big.or(hashed) {
         id
     } else {
         let data = if meta.file_type().is_symlink() {
