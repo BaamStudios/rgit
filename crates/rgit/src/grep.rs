@@ -7,18 +7,26 @@
 //! the index and trees. This module only feeds it files and hands out
 //! the result one file at a time.
 
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use bstr::{BStr, BString, ByteSlice};
 use rgit_hash::ObjectId;
 use rgit_index::Index;
-use rgit_pathspec::{ParseOptions, Pathspec};
+use rgit_pathspec::{DirInterest, ParseOptions, Pathspec};
 use rgit_porcelain::grep::pattern::{Atom, Matcher, Syntax, Token};
-use rgit_porcelain::grep::source::{IndexItem, IndexWalk, TreeWalk, read_worktree_file};
+use rgit_porcelain::grep::source::{
+    self, IndexItem, IndexWalk, TreeWalk, read_worktree_file, walk_dir, within_depth,
+};
 use rgit_porcelain::grep::{self as core, Context, FuncName, LineKind};
 use rgit_porcelain::messages::grep as msg;
+use rgit_worktree::ignore::Excludes;
+use rgit_worktree::precompose::Precompose;
 
-use crate::{AttributeChecker, AttributeSource, Cancel, Error, PatternSyntax, Repository, Result};
+use crate::{
+    AttributeChecker, AttributeSource, Cancel, Error, OpenOptions, PatternSyntax, Repository,
+    Result,
+};
 
 /// What [`Repository::grep`] searches.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -35,6 +43,11 @@ pub enum GrepSource {
     /// commit, a tag or a tree. Paths are those in the tree, without the
     /// `<rev>:` prefix git prints.
     Tree(BString),
+    /// The regular files below a directory, tracked or not, without a
+    /// repository's index (`git grep --no-index`, run in that directory).
+    /// Paths are relative to it; attributes do not apply and `.gitignore`
+    /// files only with [`GrepOptions::exclude_standard`].
+    Directory(PathBuf),
 }
 
 /// What to search for and where, for [`Repository::grep`].
@@ -66,7 +79,7 @@ pub enum GrepSource {
 #[derive(Debug, Clone, Default)]
 pub struct GrepOptions {
     tokens: Vec<Token>,
-    syntax: PatternSyntax,
+    syntax: Option<PatternSyntax>,
     ignore_case: bool,
     word: bool,
     invert: bool,
@@ -79,6 +92,13 @@ pub struct GrepOptions {
     after: usize,
     text: bool,
     cancel: Option<Cancel>,
+    untracked: bool,
+    exclude_standard: Option<bool>,
+    recurse_submodules: Option<bool>,
+    textconv: bool,
+    show_function: bool,
+    function_context: bool,
+    max_depth: Option<usize>,
 }
 
 impl GrepOptions {
@@ -139,11 +159,12 @@ impl GrepOptions {
         self
     }
 
-    /// How the patterns are written (`-G`, the default; `-E`, `-F`,
-    /// `-P`). `grep.patternType` is not consulted.
+    /// How the patterns are written (`-G`, `-E`, `-F`, `-P`). Without
+    /// it `grep.patternType` decides (or `grep.extendedRegexp`), else
+    /// basic regular expressions.
     #[must_use]
     pub fn syntax(mut self, syntax: PatternSyntax) -> GrepOptions {
-        self.syntax = syntax;
+        self.syntax = Some(syntax);
         self
     }
 
@@ -233,6 +254,101 @@ impl GrepOptions {
         self.cancel = Some(cancel);
         self
     }
+
+    /// `--untracked`: with [`GrepSource::WorkTree`], search the untracked
+    /// files too (after the tracked ones). Ignored files are left out
+    /// unless [`exclude_standard`](GrepOptions::exclude_standard) is
+    /// `false`.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let opts = rgit::GrepOptions::new().pattern("TODO").untracked(true);
+    /// for file in repo.grep(opts)? {
+    ///     println!("{}", file?.path());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn untracked(mut self, yes: bool) -> GrepOptions {
+        self.untracked = yes;
+        self
+    }
+
+    /// `--[no-]exclude-standard`: whether the ignore rules (`.gitignore`,
+    /// `info/exclude`, `core.excludesFile`) hide files from
+    /// [`untracked`](GrepOptions::untracked) (default: yes) and
+    /// [`GrepSource::Directory`] searches (default: no).
+    #[must_use]
+    pub fn exclude_standard(mut self, yes: bool) -> GrepOptions {
+        self.exclude_standard = Some(yes);
+        self
+    }
+
+    /// `--[no-]recurse-submodules`: also search the checked-out
+    /// submodules (with [`GrepSource::Index`] their index, with
+    /// [`GrepSource::Tree`] the commits the tree records, read from the
+    /// submodule's repository). Their paths are below the submodule's;
+    /// pathspecs apply to the full paths. Default: `submodule.recurse`.
+    #[must_use]
+    pub fn recurse_submodules(mut self, yes: bool) -> GrepOptions {
+        self.recurse_submodules = Some(yes);
+        self
+    }
+
+    /// `--textconv`: search the output of the `textconv` command of a
+    /// file's diff driver (`diff=<driver>` attribute,
+    /// `diff.<driver>.textconv`) instead of its contents.
+    #[must_use]
+    pub fn textconv(mut self, yes: bool) -> GrepOptions {
+        self.textconv = yes;
+        self
+    }
+
+    /// `-p` (`--show-function`): before each group of lines, the function
+    /// header line above the first selected one
+    /// ([`GrepLine::is_function`]). Function headers are recognised by
+    /// the `funcname`/`xfuncname` of the file's diff driver, else by git's
+    /// default rule (a line starting with a letter, `_` or `$`).
+    #[must_use]
+    pub fn show_function(mut self, yes: bool) -> GrepOptions {
+        self.show_function = yes;
+        self
+    }
+
+    /// `-W` (`--function-context`): the whole function around each
+    /// selected line (from the comment lines before its header to the
+    /// next function).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let opts = rgit::GrepOptions::new().pattern("unwrap").function_context(true);
+    /// for file in repo.grep(opts)? {
+    ///     let file = file?;
+    ///     for line in file.lines() {
+    ///         let sep = if line.is_function() { '=' } else if line.is_context() { '-' } else { ':' };
+    ///         println!("{}{sep}{}{sep}{}", file.path(), line.number(), line.text());
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn function_context(mut self, yes: bool) -> GrepOptions {
+        self.function_context = yes;
+        self
+    }
+
+    /// `--max-depth <n>`: only files at most `n` directories below a
+    /// pathspec without wildcards (pathspecs with wildcards do not
+    /// limit). `0` searches the pathspec's own directory only.
+    #[must_use]
+    pub fn max_depth(mut self, depth: usize) -> GrepOptions {
+        self.max_depth = Some(depth);
+        self
+    }
 }
 
 /// A line of a [`GrepFile`]: selected or context.
@@ -240,6 +356,7 @@ impl GrepOptions {
 pub struct GrepLine<'a> {
     number: usize,
     column: Option<usize>,
+    function: bool,
     text: &'a BStr,
 }
 
@@ -259,10 +376,19 @@ impl<'a> GrepLine<'a> {
         self.column
     }
 
-    /// Whether the line is context around a selected line.
+    /// Whether the line is context around a selected line (function
+    /// header lines count as context).
     #[must_use]
     pub fn is_context(&self) -> bool {
         self.column.is_none()
+    }
+
+    /// Whether the line is a function header shown for
+    /// [`GrepOptions::show_function`] or [`GrepOptions::function_context`]
+    /// (git's separator `=`).
+    #[must_use]
+    pub fn is_function(&self) -> bool {
+        self.function
     }
 
     /// The text of the line, without its newline.
@@ -279,6 +405,7 @@ struct LineSpan {
     end: usize,
     number: usize,
     column: Option<usize>,
+    function: bool,
 }
 
 /// A file with selected lines, handed out by [`GrepMatches`].
@@ -340,6 +467,7 @@ impl<'a> Iterator for GrepLines<'a> {
         Some(GrepLine {
             number: s.number,
             column: s.column,
+            function: s.function,
             text: self.data[s.start..s.end].as_bstr(),
         })
     }
@@ -351,7 +479,7 @@ impl<'a> Iterator for GrepLines<'a> {
 
 impl ExactSizeIterator for GrepLines<'_> {}
 
-/// Where the files come from.
+/// Where the files of one repository come from.
 enum Walk {
     Index {
         index: Box<Index>,
@@ -359,7 +487,21 @@ enum Walk {
         root: Option<PathBuf>,
     },
     Tree(TreeWalk),
-    Done,
+    /// Files found in a directory (untracked files, `--no-index`).
+    Files {
+        root: PathBuf,
+        files: std::vec::IntoIter<Vec<u8>>,
+    },
+}
+
+/// The walk of the searched repository or of a submodule.
+struct Frame {
+    /// The submodule's repository (`None`: the searched one).
+    repo: Option<Box<Repository>>,
+    walk: Walk,
+    /// Where the frame's files are below the searched top (with a `/`;
+    /// empty for the top). Tree walks have it in their paths already.
+    base: Vec<u8>,
 }
 
 /// The files with matches of a [`Repository::grep`], one at a time, in
@@ -369,18 +511,39 @@ pub struct GrepMatches<'r> {
     repo: &'r Repository,
     matcher: Matcher,
     pathspec: Pathspec,
-    attrs: AttributeChecker<'r>,
-    walk: Walk,
+    /// The `diff` attribute (`None` for [`GrepSource::Directory`]).
+    attrs: Option<AttributeChecker<'r>>,
+    /// Walks still to finish, innermost last.
+    stack: Vec<Frame>,
     context: Context,
     max_count: Option<usize>,
     files_with_matches: bool,
     text: bool,
+    textconv: bool,
+    recurse_submodules: bool,
+    exclude_standard: bool,
+    max_depth: Option<usize>,
+    /// Function name rules of the drivers met so far.
+    funcnames: HashMap<Vec<u8>, FuncName>,
+    /// `--untracked`: the top of the work tree and the untracked files
+    /// still to search, in path order.
+    untracked: Option<(PathBuf, std::iter::Peekable<std::vec::IntoIter<Vec<u8>>>)>,
+    /// A tracked file read while untracked files sorting before it come
+    /// first.
+    held: Option<(Vec<u8>, Vec<u8>)>,
     cancel: Option<Cancel>,
 }
 
 impl std::fmt::Debug for GrepMatches<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GrepMatches").finish_non_exhaustive()
+    }
+}
+
+fn invalid(argument: impl Into<String>, message: impl Into<String>) -> Error {
+    Error::InvalidArgument {
+        argument: argument.into(),
+        message: message.into(),
     }
 }
 
@@ -391,9 +554,14 @@ impl Repository {
     /// ([`GrepFile`]), each with its lines; it reads one file at a time and
     /// keeps nothing of the files it has handed out.
     ///
-    /// Not covered (left to the command line): untracked files,
-    /// `--no-index`, submodules, `--textconv`, function context (`-p`,
-    /// `-W`), `--max-depth`, `grep.*` configuration.
+    /// Of the `grep.*` settings `grep.patternType` and
+    /// `grep.extendedRegexp` apply (when no [`GrepOptions::syntax`] is
+    /// given); `grep.lineNumber`, `grep.column` and `grep.fullName` are
+    /// about printing (the library always gives numbers, columns and full
+    /// paths), `grep.threads` about threads (the search runs on the
+    /// caller's thread), and `grep.fallbackToNoIndex` about running
+    /// outside a repository ([`GrepSource::Directory`] is the explicit
+    /// form). `-O` is [`Repository::grep_open_files`].
     ///
     /// ```
     /// # fn main() -> rgit::Result<()> {
@@ -416,25 +584,25 @@ impl Repository {
     /// [`Error::InvalidArgument`] when there is no pattern, the
     /// expression is incomplete (git's messages: `--and not followed by
     /// pattern expression` ...), a pattern does not compile (`command
-    /// line, '<pattern>': <reason>`) or a pathspec is not valid;
+    /// line, '<pattern>': <reason>`), a pathspec is not valid, or
+    /// [`GrepOptions::untracked`] comes with another source than the work
+    /// tree or with [`GrepOptions::recurse_submodules`];
     /// [`Error::BareRepository`] for [`GrepSource::WorkTree`] without a
     /// work tree; the errors of [`Repository::rev_parse`] for
     /// [`GrepSource::Tree`]; [`Error::Corrupt`] if the index cannot be
     /// read. While iterating: [`Error::Corrupt`] for a tree that cannot be
-    /// read, [`Error::Cancelled`].
+    /// read, [`Error::Conversion`] for a failing textconv command,
+    /// [`Error::Config`] for a driver pattern that does not compile,
+    /// [`Error::Cancelled`].
     pub fn grep(&self, options: GrepOptions) -> Result<GrepMatches<'_>> {
-        let (expr, patterns) =
-            rgit_porcelain::grep::pattern::parse(&options.tokens).map_err(|message| {
-                Error::InvalidArgument {
-                    argument: String::new(),
-                    message,
-                }
-            })?;
+        let (expr, patterns) = rgit_porcelain::grep::pattern::parse(&options.tokens)
+            .map_err(|message| invalid(String::new(), message))?;
         let syntax = match options.syntax {
-            PatternSyntax::Basic => Syntax::Basic,
-            PatternSyntax::Extended => Syntax::Extended,
-            PatternSyntax::Fixed => Syntax::Fixed,
-            PatternSyntax::Perl => Syntax::Perl,
+            Some(PatternSyntax::Basic) => Syntax::Basic,
+            Some(PatternSyntax::Extended) => Syntax::Extended,
+            Some(PatternSyntax::Fixed) => Syntax::Fixed,
+            Some(PatternSyntax::Perl) => Syntax::Perl,
+            None => Syntax::configured(&self.config),
         };
         let utf8 = rgit_porcelain::grep::pattern::utf8_locale(&*self.env);
         let mut atoms = Vec::with_capacity(patterns.len());
@@ -445,13 +613,43 @@ impl Repository {
                 Atom::new(&p, syntax, options.ignore_case, options.word, utf8)
                     .map_err(|reason| msg::bad_pattern(&p, &reason))
             };
-            atoms.push(compiled.map_err(|message| Error::InvalidArgument {
-                argument: p,
-                message,
-            })?);
+            atoms.push(compiled.map_err(|message| invalid(p, message))?);
         }
         let matcher = Matcher::new(expr, atoms, options.all_match, options.invert);
 
+        let recurse_submodules = options.recurse_submodules.unwrap_or_else(|| {
+            self.config
+                .bool("submodule.recurse")
+                .ok()
+                .flatten()
+                .unwrap_or(false)
+        });
+        if options.untracked {
+            let other = match &options.source {
+                GrepSource::WorkTree => None,
+                GrepSource::Index => Some("--cached"),
+                GrepSource::Directory(_) => Some("--no-index"),
+                GrepSource::Tree(_) => {
+                    return Err(invalid("--untracked", msg::NO_INDEX_WITH_REVS));
+                }
+            };
+            if let Some(other) = other {
+                let (a, b) = if other == "--cached" {
+                    ("--untracked", other)
+                } else {
+                    (other, "--untracked")
+                };
+                return Err(invalid("--untracked", msg::options_together(a, b)));
+            }
+            if recurse_submodules {
+                return Err(invalid("--untracked", msg::UNTRACKED_WITH_SUBMODULES));
+            }
+        }
+
+        let directory = match &options.source {
+            GrepSource::Directory(dir) => Some(dir.clone()),
+            _ => None,
+        };
         let walk = match &options.source {
             GrepSource::WorkTree => Walk::Index {
                 index: Box::new(self.read_index()?),
@@ -468,11 +666,20 @@ impl Repository {
                 spec.extend_from_slice(b"^{tree}");
                 Walk::Tree(TreeWalk::new(self.rev_parse(spec)?, b""))
             }
+            // The files are listed once the pathspec is known.
+            GrepSource::Directory(dir) => Walk::Files {
+                root: dir.clone(),
+                files: Vec::new().into_iter(),
+            },
         };
-        let popts = ParseOptions {
-            root: self
+        let root = match &directory {
+            Some(dir) => Some(dir.as_os_str().as_encoded_bytes().to_vec()),
+            None => self
                 .work_dir()
                 .map(|w| w.as_os_str().as_encoded_bytes().to_vec()),
+        };
+        let popts = ParseOptions {
+            root,
             ..ParseOptions::default()
         };
         let paths = if options.paths.is_empty() {
@@ -480,61 +687,306 @@ impl Repository {
         } else {
             options.paths
         };
-        let pathspec = Pathspec::parse(&paths, &popts).map_err(|e| Error::InvalidArgument {
-            argument: paths
-                .iter()
-                .map(|p| p.to_str_lossy())
-                .collect::<Vec<_>>()
-                .join(" "),
-            message: e.to_string(),
+        let pathspec = Pathspec::parse(&paths, &popts).map_err(|e| {
+            invalid(
+                paths
+                    .iter()
+                    .map(|p| p.to_str_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                e.to_string(),
+            )
         })?;
-        let attrs = self.attribute_checker(["diff"], AttributeSource::WorkTree)?;
+        let attrs = match directory {
+            Some(_) => None,
+            None => Some(self.attribute_checker(["diff"], AttributeSource::WorkTree)?),
+        };
         let max_count = if options.files_with_matches {
             Some(options.max_count.unwrap_or(1).min(1))
         } else {
             options.max_count
         };
-        Ok(GrepMatches {
+        let mut matches = GrepMatches {
             repo: self,
             matcher,
             pathspec,
             attrs,
-            walk,
+            stack: Vec::new(),
             context: Context {
                 before: options.before,
                 after: options.after,
-                ..Context::default()
+                show_function: options.show_function,
+                function_context: options.function_context,
             },
             max_count,
             files_with_matches: options.files_with_matches,
             text: options.text,
+            textconv: options.textconv,
+            recurse_submodules,
+            exclude_standard: options.exclude_standard.unwrap_or(false),
+            max_depth: options.max_depth,
+            funcnames: HashMap::new(),
+            untracked: None,
+            held: None,
             cancel: options.cancel,
-        })
+        };
+        let walk = match walk {
+            Walk::Files { root, .. } => {
+                let ex = options
+                    .exclude_standard
+                    .unwrap_or(false)
+                    .then(|| self.directory_excludes(&root));
+                let files = matches.untracked_files(&root, ex, |_| false);
+                Walk::Files {
+                    root,
+                    files: files.into_iter(),
+                }
+            }
+            walk => walk,
+        };
+        matches.exclude_standard = options.exclude_standard.unwrap_or(true);
+        matches.stack.push(Frame {
+            repo: None,
+            walk,
+            base: Vec::new(),
+        });
+        if options.untracked {
+            // Listed now, searched in path order among the tracked files.
+            if let Some(Frame {
+                walk:
+                    Walk::Index {
+                        index,
+                        root: Some(root),
+                        ..
+                    },
+                ..
+            }) = matches.stack.first()
+            {
+                let ex = matches.exclude_standard.then(|| self.excludes(root));
+                let tracked: HashSet<&[u8]> = index.entries().iter().map(|e| e.path()).collect();
+                let files = matches.untracked_files(root, ex, |p| tracked.contains(p));
+                matches.untracked = Some((root.clone(), files.into_iter().peekable()));
+            }
+        }
+        Ok(matches)
+    }
+
+    /// The ignore rules of `git grep --no-index --exclude-standard` in
+    /// `dir`: its `.gitignore` files and `core.excludesFile`.
+    fn directory_excludes(&self, dir: &Path) -> Excludes {
+        let mut ex = Excludes::new(dir.to_path_buf());
+        ex.set_per_directory(b".gitignore".to_vec());
+        let env = &*self.env;
+        let file = match self.config.path("core.excludesfile", env) {
+            Ok(Some(p)) => Some(p),
+            _ => rgit_worktree::ignore::default_excludes_file(|k| env.var(k)),
+        };
+        if let Some(f) = file {
+            let shown = f.as_os_str().as_encoded_bytes().to_vec();
+            let _ = ex.add_file(&f, shown);
+        }
+        ex
+    }
+
+    /// `git grep -O[<pager>]` (`--open-files-in-pager`): the command that
+    /// opens `files` (paths relative to the top of the work tree, such as
+    /// those of a [`Repository::grep`] with
+    /// [`GrepOptions::files_with_matches`]) in `pager`, or the configured
+    /// pager (`GIT_PAGER`, `core.pager`, `PAGER`) when `None`. For `less`
+    /// and `vi` the command jumps to `pattern` (give it when there is one
+    /// pattern). `None` when there is no pager or it is `cat`. The caller
+    /// runs the command (it starts in the top of the work tree).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let opts = rgit::GrepOptions::new().pattern("TODO").files_with_matches(true);
+    /// let files = repo
+    ///     .grep(opts)?
+    ///     .map(|f| f.map(|f| f.path().to_owned()))
+    ///     .collect::<rgit::Result<Vec<_>>>()?;
+    /// if let Some(mut command) = repo.grep_open_files(None, &files, Some("TODO")) {
+    ///     command.status().expect("the pager runs");
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn grep_open_files(
+        &self,
+        pager: Option<&str>,
+        files: &[BString],
+        pattern: Option<&str>,
+    ) -> Option<std::process::Command> {
+        let pager = match pager {
+            Some(p) => p.to_owned(),
+            None => match self.env.var("GIT_PAGER") {
+                Some(p) => p.to_string_lossy().into_owned(),
+                None => rgit_ident::editor::pager(&self.config, &*self.env).ok()?,
+            },
+        };
+        if pager.is_empty() || pager == "cat" || files.is_empty() {
+            return None;
+        }
+        let names: Vec<Vec<u8>> = files.iter().map(|f| f.to_vec()).collect();
+        let args = rgit_porcelain::grep::open_files_args(&pager, &names, pattern);
+        let refs: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsString::as_os_str).collect();
+        let mut cmd = rgit_ident::editor::shell_command(&pager, &refs);
+        if let Some(top) = self.work_dir() {
+            cmd.current_dir(top);
+        }
+        Some(cmd)
     }
 }
 
 impl GrepMatches<'_> {
-    /// The next file to search: its path and content.
+    /// Whether `path` (below the searched top) is to be searched.
+    fn wanted(&self, path: &[u8]) -> bool {
+        self.pathspec.match_path(path).is_some()
+            && self.max_depth.is_none_or(|d| {
+                within_depth(&self.pathspec, path, i32::try_from(d).unwrap_or(i32::MAX))
+            })
+    }
+
+    /// The files below `root` the walk finds (sorted, without `.git`),
+    /// wanted and not `skip`ped.
+    fn untracked_files(
+        &self,
+        root: &Path,
+        mut ex: Option<Excludes>,
+        skip: impl Fn(&[u8]) -> bool,
+    ) -> Vec<Vec<u8>> {
+        let start = self.pathspec.common_prefix().to_vec();
+        let start = match start.iter().rposition(|&b| b == b'/') {
+            Some(i) => start[..=i].to_vec(),
+            None => Vec::new(),
+        };
+        let precompose = Precompose::new(
+            rgit_worktree::precompose::supported()
+                && self
+                    .repo
+                    .config
+                    .bool("core.precomposeunicode")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
+        );
+        let mut files = Vec::new();
+        walk_dir(
+            root,
+            &start,
+            precompose,
+            &mut ex,
+            &self.pathspec,
+            &mut files,
+        );
+        files.retain(|p| !skip(p) && self.wanted(p));
+        // Byte order of the full paths, as the index (git sorts the files
+        // it finds so).
+        files.sort_unstable();
+        files
+    }
+
+    /// The next file to search: its path (below the searched top) and
+    /// content; untracked files in path order among the tracked ones.
     fn next_file(&mut self) -> Option<Result<(Vec<u8>, Vec<u8>)>> {
-        let odb = &self.repo.odb;
-        let pathspec = &self.pathspec;
+        if self.untracked.is_none() {
+            return self.next_walked();
+        }
+        let mut held = match self.held.take() {
+            Some(h) => Some(h),
+            None => match self.next_walked() {
+                Some(Ok(h)) => Some(h),
+                Some(Err(e)) => return Some(Err(e)),
+                None => None,
+            },
+        };
+        let (root, files) = self.untracked.as_mut().expect("untracked");
         loop {
-            match &mut self.walk {
+            let first = match (&held, files.peek()) {
+                (Some(h), Some(u)) => u < &h.0,
+                (Some(_), None) => false,
+                (None, Some(_)) => true,
+                (None, None) => return None,
+            };
+            if !first {
+                return held.take().map(Ok);
+            }
+            let path = files.next().expect("peeked");
+            if let Ok(data) = std::fs::read(source::os_path(root, &path)) {
+                self.held = held;
+                return Some(Ok((path, data)));
+            }
+        }
+    }
+
+    /// The next file of the walks (tracked files, trees, directories).
+    fn next_walked(&mut self) -> Option<Result<(Vec<u8>, Vec<u8>)>> {
+        loop {
+            let depth = self.stack.len();
+            let frame = self.stack.last_mut()?;
+            let repo: &Repository = frame.repo.as_deref().unwrap_or(self.repo);
+            let odb = &repo.odb;
+            let pathspec = &self.pathspec;
+            let max_depth = self.max_depth;
+            let wanted = |p: &[u8]| {
+                pathspec.match_path(p).is_some()
+                    && max_depth.is_none_or(|d| {
+                        within_depth(pathspec, p, i32::try_from(d).unwrap_or(i32::MAX))
+                    })
+            };
+            let base = frame.base.clone();
+            match &mut frame.walk {
                 Walk::Index { index, walk, root } => {
-                    let item = walk.next(index.entries(), |p| pathspec.match_path(p).is_some())?;
-                    let IndexItem::File {
-                        entry,
-                        from_worktree,
-                    } = item
-                    else {
+                    let Some(item) = walk.next(index.entries(), |p| wanted(&join(&base, p))) else {
+                        self.stack.pop();
                         continue;
                     };
-                    let data = match root {
-                        Some(r) if from_worktree => read_worktree_file(r, entry.path()),
-                        _ => odb.read(&entry.id).ok().flatten().map(|o| o.data),
-                    };
-                    if let Some(data) = data {
-                        return Some(Ok((entry.path().to_vec(), data)));
+                    match item {
+                        IndexItem::Submodule(e) => {
+                            if !self.recurse_submodules || depth > 64 {
+                                continue;
+                            }
+                            let mut path = join(&base, e.path()).into_owned();
+                            if pathspec.dir_interest(&path) == DirInterest::None {
+                                continue;
+                            }
+                            let rel = e.path().to_vec();
+                            let checked_out = root.is_some();
+                            let index_ref: &Index = index;
+                            let Some(sub) =
+                                open_submodule(repo, Some(index_ref), &rel, checked_out)
+                            else {
+                                continue;
+                            };
+                            let sub_index = match sub.read_index() {
+                                Ok(i) => i,
+                                Err(e) => return Some(Err(e)),
+                            };
+                            let sub_root = sub.work_dir().map(Path::to_path_buf);
+                            path.push(b'/');
+                            self.stack.push(Frame {
+                                walk: Walk::Index {
+                                    index: Box::new(sub_index),
+                                    walk: IndexWalk::new(checked_out),
+                                    root: if checked_out { sub_root } else { None },
+                                },
+                                repo: Some(sub),
+                                base: path,
+                            });
+                        }
+                        IndexItem::File {
+                            entry,
+                            from_worktree,
+                        } => {
+                            let data = match root {
+                                Some(r) if from_worktree => read_worktree_file(r, entry.path()),
+                                _ => odb.read(&entry.id).ok().flatten().map(|o| o.data),
+                            };
+                            if let Some(data) = data {
+                                return Some(Ok((join(&base, entry.path()).into_owned(), data)));
+                            }
+                        }
                     }
                 }
                 Walk::Tree(walk) => {
@@ -542,68 +994,203 @@ impl GrepMatches<'_> {
                         Ok(Some(rgit_object::Object::Tree(t))) => Some(t.entries),
                         _ => None,
                     };
-                    let dirs =
-                        |p: &[u8]| pathspec.dir_interest(p) != rgit_pathspec::DirInterest::None;
-                    match walk.next(read, dirs)? {
-                        Err(id) => {
+                    let dirs = |p: &[u8]| pathspec.dir_interest(p) != DirInterest::None;
+                    let item = match walk.next(read, dirs) {
+                        None => {
+                            self.stack.pop();
+                            continue;
+                        }
+                        Some(Err(id)) => {
                             return Some(Err(Error::corrupt_message(msg::unable_to_read(
                                 &id.to_hex(),
                             ))));
                         }
-                        Ok(item) if item.submodule || pathspec.match_path(item.path).is_none() => {}
-                        Ok(item) => {
-                            if let Some(o) = odb.read(&item.id).ok().flatten() {
-                                return Some(Ok((item.path.to_vec(), o.data)));
-                            }
+                        Some(Ok(item)) => item,
+                    };
+                    if item.submodule {
+                        if !self.recurse_submodules || depth > 64 {
+                            continue;
                         }
+                        if pathspec.dir_interest(item.path) == DirInterest::None {
+                            continue;
+                        }
+                        let mut path = item.path.to_vec();
+                        let commit = item.id;
+                        let rel = &path[base.len()..];
+                        let Some(sub) = open_submodule(repo, None, rel, false) else {
+                            continue;
+                        };
+                        let tree = match sub.odb.read_object(&commit) {
+                            Ok(Some(rgit_object::Object::Commit(c))) => c.tree().ok(),
+                            _ => None,
+                        };
+                        let Some(tree) = tree else {
+                            continue;
+                        };
+                        path.push(b'/');
+                        self.stack.push(Frame {
+                            walk: Walk::Tree(TreeWalk::new(tree, &path)),
+                            repo: Some(sub),
+                            base: path,
+                        });
+                        continue;
+                    }
+                    if !wanted(item.path) {
+                        continue;
+                    }
+                    if let Some(o) = odb.read(&item.id).ok().flatten() {
+                        return Some(Ok((item.path.to_vec(), o.data)));
                     }
                 }
-                Walk::Done => return None,
+                Walk::Files { root, files } => {
+                    let Some(path) = files.next() else {
+                        self.stack.pop();
+                        continue;
+                    };
+                    if let Ok(data) = std::fs::read(source::os_path(root, &path)) {
+                        return Some(Ok((path, data)));
+                    }
+                }
             }
         }
     }
 
+    /// Nothing more to hand out (after an error).
+    fn stop(&mut self) {
+        self.stack.clear();
+        self.held = None;
+        self.untracked = None;
+    }
+
+    /// Reads the function name rule of driver `drv` once.
+    fn load_funcname(&mut self, drv: &[u8]) -> Result<()> {
+        if !self.funcnames.contains_key(drv) {
+            let f =
+                rgit_porcelain::grep::funcname_of(&self.repo.config, drv).map_err(Error::config)?;
+            self.funcnames.insert(drv.to_vec(), f);
+        }
+        Ok(())
+    }
+
     /// Search one file; `None` when nothing is selected.
-    fn search(&mut self, path: Vec<u8>, data: Vec<u8>) -> Option<GrepFile> {
-        let (attr, _) = core::diff_attribute(self.attrs.first_state(&path), &self.repo.config);
-        let binary = !self.text && attr.unwrap_or_else(|| core::looks_binary(&data));
+    fn search(&mut self, path: Vec<u8>, data: Vec<u8>) -> Result<Option<GrepFile>> {
+        let (binary_attr, driver) = match &mut self.attrs {
+            Some(attrs) => {
+                let (b, d) = core::diff_attribute(attrs.first_state(&path), &self.repo.config);
+                (b, d.map(<[u8]>::to_vec))
+            }
+            None => (None, None),
+        };
+        // `--textconv`: the driver's output is searched, as text.
+        let textconv_cmd = driver.as_deref().filter(|_| self.textconv).and_then(|d| {
+            let key = format!("diff.{}.textconv", String::from_utf8_lossy(d));
+            self.repo
+                .config
+                .string(&key)
+                .ok()
+                .flatten()
+                .map(|v| v.to_string())
+        });
+        let (data, binary_attr) = match textconv_cmd {
+            Some(cmd) => {
+                let converted =
+                    rgit_porcelain::grep::run_textconv(&cmd, &data, &self.repo.temp_dir())
+                        .map_err(|message| Error::Conversion {
+                            path: path.clone().into(),
+                            message,
+                            diagnostics: Vec::new(),
+                        })?;
+                (converted, Some(false))
+            }
+            None => (data, binary_attr),
+        };
+        let binary = !self.text && binary_attr.unwrap_or_else(|| core::looks_binary(&data));
         let found = core::search(&self.matcher, &data, self.max_count, self.context.after);
         if found.count == 0 {
-            return None;
+            return Ok(None);
         }
         let mut lines = Vec::new();
         if !self.files_with_matches && !binary {
+            let wants_func = self.context.show_function || self.context.function_context;
+            let ctx = self.context;
+            let drv = driver.as_deref().filter(|_| wants_func);
+            if let Some(d) = drv {
+                self.load_funcname(d)?;
+            }
+            let funcname = match drv {
+                Some(d) => &self.funcnames[d],
+                None => &FuncName::Default,
+            };
             let base = data.as_ptr() as usize;
             let matcher = &self.matcher;
-            let ctx = &self.context;
-            core::shown_lines(
-                &found.lines,
-                &found.selected,
-                ctx,
-                &FuncName::Default,
-                |i, kind| {
-                    let text = found.lines[i];
-                    let start = text.as_ptr() as usize - base;
-                    lines.push(LineSpan {
-                        start,
-                        end: start + text.len(),
-                        number: i + 1,
-                        column: (kind == LineKind::Selected).then(|| matcher.column(text)),
-                    });
-                    true
-                },
-            );
+            core::shown_lines(&found.lines, &found.selected, &ctx, funcname, |i, kind| {
+                let text = found.lines[i];
+                let start = text.as_ptr() as usize - base;
+                lines.push(LineSpan {
+                    start,
+                    end: start + text.len(),
+                    number: i + 1,
+                    column: (kind == LineKind::Selected).then(|| matcher.column(text)),
+                    function: kind == LineKind::Function,
+                });
+                true
+            });
         }
         let count = found.count;
         let keep = !lines.is_empty();
-        Some(GrepFile {
+        Ok(Some(GrepFile {
             path: path.into(),
             data: if keep { data } else { Vec::new() },
             binary,
             count,
             lines,
-        })
+        }))
     }
+}
+
+/// `base` and `p` joined (`p` itself when `base` is empty).
+fn join<'a>(base: &[u8], p: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+    if base.is_empty() {
+        std::borrow::Cow::Borrowed(p)
+    } else {
+        std::borrow::Cow::Owned([base, p].concat())
+    }
+}
+
+/// The repository of the active submodule at `path` (relative to the top
+/// of `repo`) when it is checked out, else (without `checked_out`) its
+/// repository in `repo`'s `modules` directory. `None` for an inactive
+/// submodule (`submodule.<name>.active`, `submodule.active`,
+/// `submodule.<name>.url`) or one without a repository.
+fn open_submodule(
+    repo: &Repository,
+    index: Option<&Index>,
+    path: &[u8],
+    checked_out: bool,
+) -> Option<Box<Repository>> {
+    let name = rgit_porcelain::submodule::read_gitmodules(&repo.repo, index)
+        .ok()
+        .and_then(|(gm, _)| gm.by_path(path).map(|s| s.name.to_vec()))
+        .unwrap_or_else(|| path.to_vec());
+    if !rgit_submodule::is_active(&repo.config, &name, path) {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.env = std::sync::Arc::clone(&repo.env);
+    if let Some(top) = repo.work_dir() {
+        let dir = source::os_path(top, path);
+        if rgit_submodule::gitdir::git_dir_of(&dir).is_some() {
+            return options.open(&dir).ok().map(Box::new);
+        }
+    }
+    if checked_out {
+        return None;
+    }
+    let dir = source::os_path(&repo.common_dir().join("modules"), &name);
+    if !dir.join("HEAD").exists() {
+        return None;
+    }
+    options.open(&dir).ok().map(Box::new)
 }
 
 impl Iterator for GrepMatches<'_> {
@@ -611,24 +1198,29 @@ impl Iterator for GrepMatches<'_> {
 
     fn next(&mut self) -> Option<Result<GrepFile>> {
         loop {
-            if matches!(self.walk, Walk::Done) {
+            if self.stack.is_empty() && self.held.is_none() && self.untracked.is_none() {
                 return None;
             }
             if let Some(c) = &self.cancel {
                 if let Err(e) = c.check() {
-                    self.walk = Walk::Done;
+                    self.stop();
                     return Some(Err(e.into()));
                 }
             }
             let (path, data) = match self.next_file()? {
                 Ok(file) => file,
                 Err(e) => {
-                    self.walk = Walk::Done;
+                    self.stop();
                     return Some(Err(e));
                 }
             };
-            if let Some(file) = self.search(path, data) {
-                return Some(Ok(file));
+            match self.search(path, data) {
+                Ok(Some(file)) => return Some(Ok(file)),
+                Ok(None) => {}
+                Err(e) => {
+                    self.stop();
+                    return Some(Err(e));
+                }
             }
         }
     }

@@ -375,19 +375,7 @@ fn syntax(args: &Args, config: &ConfigSet) -> Syntax {
         TYPE_PERL => return Syntax::Perl,
         _ => {}
     }
-    let configured = config
-        .string("grep.patterntype")
-        .ok()
-        .flatten()
-        .and_then(|v| Syntax::from_config(&v.to_string()))
-        .flatten();
-    configured.unwrap_or_else(|| {
-        if config.bool("grep.extendedregexp").ok().flatten() == Some(true) {
-            Syntax::Extended
-        } else {
-            Syntax::Basic
-        }
-    })
+    Syntax::configured(config)
 }
 
 /// A setting from the command line (`-1`: not given) or the configuration.
@@ -484,11 +472,7 @@ impl Attrs<'_> {
             return Ok(&self.default_funcname);
         };
         if !self.funcnames.contains_key(drv) {
-            let name = String::from_utf8_lossy(drv);
-            let f = match crate::diff::driver::load(self.config, &name)?.funcname {
-                Some(f) => FuncName::Custom(f),
-                None => FuncName::Default,
-            };
+            let f = rgit_porcelain::grep::funcname_of(self.config, drv).map_err(Die::Fatal)?;
             self.funcnames.insert(drv.to_vec(), f);
         }
         Ok(&self.funcnames[drv])
@@ -509,19 +493,7 @@ impl Attrs<'_> {
 }
 
 fn run_textconv(cmd: &str, data: &[u8]) -> Result<Vec<u8>, Die> {
-    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let failed = || Die::Fatal(msg::textconv_failed(cmd));
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!("rgit-textconv-{}-{n}", std::process::id()));
-    std::fs::write(&tmp, data).map_err(|_| failed())?;
-    let out = rgit_ident::editor::shell_command(cmd, &[tmp.as_os_str()])
-        .stdin(std::process::Stdio::null())
-        .output();
-    let _ = std::fs::remove_file(&tmp);
-    match out {
-        Ok(o) if o.status.success() => Ok(o.stdout),
-        _ => Err(failed()),
-    }
+    rgit_porcelain::grep::run_textconv(cmd, data, &std::env::temp_dir()).map_err(Die::Fatal)
 }
 
 struct Grepper<'a> {
@@ -1137,6 +1109,15 @@ fn tree_blobs(
 /// tree) when its repository exists. `root`: the work tree of `repo` is
 /// searched, so the submodule must be checked out there.
 pub(crate) fn open_submodule(ctx: &Context, repo: &Repo, path: &[u8], root: Option<&Path>) -> Option<Repo> {
+    // Only active submodules (`submodule.<name>.active`, `submodule.active`,
+    // `submodule.<name>.url`).
+    let name = crate::submodules::load_gitmodules(repo, None)
+        .ok()
+        .and_then(|gm| gm.by_path(path).map(|s| s.name.to_vec()))
+        .unwrap_or_else(|| path.to_vec());
+    if !rgit_submodule::is_active(&repo.config, &name, path) {
+        return None;
+    }
     let git_dir = crate::submodules::sub_git_dir(repo, path)?;
     let work_tree = repo
         .setup
@@ -1304,17 +1285,7 @@ fn open_files(
     pattern: Option<&str>,
     cwd: Option<PathBuf>,
 ) -> Result<(), Die> {
-    let mut args: Vec<std::ffi::OsString> = Vec::new();
-    let base = pager.rsplit('/').next().unwrap_or(pager);
-    if let Some(p) = pattern {
-        if base == "less" || base == "vi" {
-            let star = if base == "less" { "*" } else { "" };
-            args.push(format!("+/{star}{p}").into());
-        }
-    }
-    for n in names {
-        args.push(crate::untracked::os_path(Path::new(""), n).into_os_string());
-    }
+    let args = rgit_porcelain::grep::open_files_args(pager, names, pattern);
     let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
     let mut cmd = rgit_ident::editor::shell_command(pager, &refs);
     if let Some(d) = cwd {

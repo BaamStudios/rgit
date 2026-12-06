@@ -55,10 +55,8 @@ pub const HELP_EXT_GREP: &str = "allow calling of grep(1) (ignored by this build
 pub const HELP_MAX_COUNT: &str = "maximum number of results per file";
 
 pub const CACHED_AND_TREES: &str = "both --cached and trees are given";
-pub const NO_INDEX_WITH_REVS: &str = "--no-index or --untracked cannot be used with revs";
 pub const ATTR_SOURCE_WITHOUT_REPO: &str =
     "cannot use --attr-source or GIT_ATTR_SOURCE without repo";
-pub const UNTRACKED_WITH_SUBMODULES: &str = "--untracked not supported with --recurse-submodules";
 pub const OPEN_ONLY_WORKTREE: &str = "--open-files-in-pager only works on the worktree";
 
 pub fn cannot_open(file: &str, reason: &str) -> String {
@@ -73,10 +71,6 @@ pub fn bad_config_threads(n: i64) -> String {
     format!("invalid number of threads specified ({n}) for grep.threads")
 }
 
-pub fn options_together(a: &str, b: &str) -> String {
-    format!("options '{a}' and '{b}' cannot be used together")
-}
-
 pub fn unresolved_revision(name: &str) -> String {
     format!("unable to resolve revision: {name}")
 }
@@ -89,10 +83,10 @@ pub fn outside_directory(path: &str) -> String {
 pub const BINARY_BEFORE: &str = "Binary file ";
 pub const BINARY_AFTER: &str = " matches\n";
 
-pub fn textconv_failed(cmd: &str) -> String {
-    format!("unable to read files to diff: textconv {cmd} failed")
-}
-
 pub fn expects_numerical(switch: char) -> String {
     format!("switch `{switch}' expects a numerical value")
 }
+
+pub use rgit_porcelain::messages::grep::{
+    NO_INDEX_WITH_REVS, UNTRACKED_WITH_SUBMODULES, options_together,
+};

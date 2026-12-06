@@ -1332,6 +1332,25 @@ pub mod grep {
         format!("command line, '{pattern}': {reason}")
     }
 
+    /// `--untracked` (or `--no-index`) with revisions.
+    pub const NO_INDEX_WITH_REVS: &str = "--no-index or --untracked cannot be used with revs";
+
+    /// `--untracked` with `--recurse-submodules`.
+    pub const UNTRACKED_WITH_SUBMODULES: &str =
+        "--untracked not supported with --recurse-submodules";
+
+    /// Two options that exclude each other.
+    #[must_use]
+    pub fn options_together(a: &str, b: &str) -> String {
+        format!("options '{a}' and '{b}' cannot be used together")
+    }
+
+    /// A textconv filter failed (`--textconv`).
+    #[must_use]
+    pub fn textconv_failed(cmd: &str) -> String {
+        format!("unable to read files to diff: textconv {cmd} failed")
+    }
+
     /// A tree that cannot be read.
     pub fn unable_to_read(path: &str) -> String {
         format!("unable to read {path}")

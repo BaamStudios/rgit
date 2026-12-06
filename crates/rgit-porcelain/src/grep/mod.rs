@@ -67,6 +67,66 @@ pub fn diff_attribute<'s>(
     }
 }
 
+/// Runs the textconv command `cmd` of a diff driver on `data` (handed
+/// over as a temporary file below `tmp_dir`) for `--textconv`.
+///
+/// # Errors
+/// git's message when the command cannot run or fails.
+pub fn run_textconv(cmd: &str, data: &[u8], tmp_dir: &std::path::Path) -> Result<Vec<u8>, String> {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let failed = || crate::messages::grep::textconv_failed(cmd);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = tmp_dir.join(format!("rgit-textconv-{}-{n}", std::process::id()));
+    std::fs::write(&tmp, data).map_err(|_| failed())?;
+    let out = rgit_ident::editor::shell_command(cmd, &[tmp.as_os_str()])
+        .stdin(std::process::Stdio::null())
+        .output();
+    let _ = std::fs::remove_file(&tmp);
+    match out {
+        Ok(o) if o.status.success() => Ok(o.stdout),
+        _ => Err(failed()),
+    }
+}
+
+/// The function name rule of the diff driver `driver` (its `funcname` /
+/// `xfuncname`), the built-in rule without one.
+///
+/// # Errors
+/// A pattern of the driver that does not compile (git's message).
+pub fn funcname_of(config: &ConfigSet, driver: &[u8]) -> Result<FuncName, String> {
+    let name = String::from_utf8_lossy(driver);
+    match crate::diff::driver::load(config, &name) {
+        Ok(d) => Ok(match d.funcname {
+            Some(f) => FuncName::Custom(f),
+            None => FuncName::Default,
+        }),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The arguments git's `-O<pager>` (`--open-files-in-pager`) gives the
+/// pager: for `less` and `vi` a jump to the only `pattern`, then the
+/// files.
+#[must_use]
+pub fn open_files_args(
+    pager: &str,
+    names: &[Vec<u8>],
+    pattern: Option<&str>,
+) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    let base = pager.rsplit('/').next().unwrap_or(pager);
+    if let Some(p) = pattern {
+        if base == "less" || base == "vi" {
+            let star = if base == "less" { "*" } else { "" };
+            args.push(format!("+/{star}{p}").into());
+        }
+    }
+    for n in names {
+        args.push(source::os_path(std::path::Path::new(""), n).into_os_string());
+    }
+    args
+}
+
 /// How function header lines are recognised (`-p`, `-W`).
 pub enum FuncName {
     /// The built-in rule: a line starting with a letter, `_` or `$`.

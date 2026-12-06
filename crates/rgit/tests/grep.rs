@@ -41,7 +41,13 @@ fn render(repo: &Repository, opts: GrepOptions, label: &str, mode: &str) -> Stri
             _ => {
                 let mut last = None;
                 for line in file.lines() {
-                    let sep = if line.is_context() { '-' } else { ':' };
+                    let sep = if line.is_function() {
+                        '='
+                    } else if line.is_context() {
+                        '-'
+                    } else {
+                        ':'
+                    };
                     let gap = match last {
                         None => printed_any,
                         Some(l) => line.number() > l + 1,
@@ -286,4 +292,188 @@ fn errors_and_cancel() {
         .unwrap();
     assert!(matches!(it.next(), Some(Err(Error::Cancelled))));
     assert!(it.next().is_none());
+}
+
+#[test]
+fn untracked_and_directory_searches() {
+    let fx = fixture()
+        .write(".gitignore", "ignored.txt\n")
+        .write("ignored.txt", "foo ignored\n")
+        .write("src/new.rs", "// foo new\n");
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let p = || GrepOptions::new().pattern("foo");
+    assert_eq!(
+        render(&repo, p().untracked(true), "", "-n"),
+        git(&fx, &["-n", "--untracked", "foo"])
+    );
+    assert_eq!(
+        render(&repo, p().untracked(true).exclude_standard(false), "", "-n"),
+        git(&fx, &["-n", "--untracked", "--no-exclude-standard", "foo"])
+    );
+    assert_eq!(
+        render(&repo, p().untracked(true).path("src"), "", "-n"),
+        git(&fx, &["-n", "--untracked", "foo", "--", "src"])
+    );
+    let dir = || p().source(GrepSource::Directory(fx.work_dir().join("src")));
+    let git_in_src = |args: &[&str]| {
+        let mut all = vec!["-C", "src", "grep"];
+        all.extend_from_slice(args);
+        String::from_utf8(fx.git_output(all).stdout).unwrap()
+    };
+    assert_eq!(
+        render(&repo, dir(), "", "-n"),
+        git_in_src(&["-n", "--no-index", "foo"])
+    );
+    assert_eq!(
+        render(&repo, dir().exclude_standard(true).path("deep"), "", "-n"),
+        git_in_src(&[
+            "-n",
+            "--no-index",
+            "--exclude-standard",
+            "foo",
+            "--",
+            "deep"
+        ])
+    );
+    let err = repo
+        .grep(p().untracked(true).source(GrepSource::Index))
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
+    assert!(err.to_string().contains("cannot be used together"), "{err}");
+}
+
+#[test]
+fn textconv_function_context_depth_and_settings() {
+    let fx = fixture()
+        .write(".gitattributes", "*.txt diff=up\n")
+        .git(["config", "diff.up.textconv", "tr a-z A-Z <"])
+        .write(
+            "src/funcs.c",
+            "int one(void)\n{\n\treturn 1;\n}\n\n/* about two */\nint two(void)\n{\n\tint foo = 2;\n\treturn foo;\n}\n",
+        );
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let p = || GrepOptions::new().pattern("foo");
+    assert_eq!(
+        render(
+            &repo,
+            GrepOptions::new().pattern("FOO").textconv(true),
+            "",
+            "-n"
+        ),
+        git(&fx, &["-n", "--textconv", "FOO"])
+    );
+    assert_eq!(
+        render(&repo, p().show_function(true).path("src"), "", "-n"),
+        git(&fx, &["-n", "-p", "foo", "--", "src"])
+    );
+    assert_eq!(
+        render(&repo, p().function_context(true).path("src"), "", "-C"),
+        git(&fx, &["-n", "-W", "foo", "--", "src"])
+    );
+    assert_eq!(
+        render(&repo, p().max_depth(0), "", "-n"),
+        git(&fx, &["-n", "--max-depth", "0", "foo"])
+    );
+    assert_eq!(
+        render(&repo, p().max_depth(1).path("src"), "", "-n"),
+        git(&fx, &["-n", "--max-depth", "1", "foo", "--", "src"])
+    );
+    // grep.patternType applies without an explicit syntax.
+    let fx = fx.git(["config", "grep.patternType", "extended"]);
+    let repo = open(&fx);
+    assert_eq!(
+        render(&repo, GrepOptions::new().pattern("fo+ (one|two)"), "", "-n"),
+        git(&fx, &["-n", "fo+ (one|two)"])
+    );
+    assert_eq!(
+        render(
+            &repo,
+            GrepOptions::new()
+                .pattern("fo+ (one|two)")
+                .syntax(PatternSyntax::Basic),
+            "",
+            "-n"
+        ),
+        git(&fx, &["-n", "-G", "fo+ (one|two)"])
+    );
+    // -O: the pager command.
+    let cmd = repo
+        .grep_open_files(
+            Some("less"),
+            &["a.txt".into(), "src/lib.rs".into()],
+            Some("foo"),
+        )
+        .expect("a command");
+    let args: Vec<_> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.iter().any(|a| a.contains("+/*foo")), "{args:?}");
+    assert!(args.iter().any(|a| a.contains("src/lib.rs")), "{args:?}");
+    assert!(
+        repo.grep_open_files(Some("cat"), &["a.txt".into()], None)
+            .is_none()
+    );
+}
+
+#[test]
+fn submodules_are_searched_on_request() {
+    let fx = fixture()
+        .git(["init", "-q", "sub"])
+        .write("sub/inner.txt", "foo in the submodule\nother\n")
+        .git(["-C", "sub", "add", "inner.txt"])
+        .git(["-C", "sub", "commit", "-q", "-m", "sub"])
+        .write(
+            ".gitmodules",
+            "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n",
+        )
+        .git(["add", "sub", ".gitmodules"])
+        .git(["commit", "-q", "-m", "with a submodule"])
+        .write("sub/inner.txt", "foo changed in the work tree\n");
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let p = || GrepOptions::new().pattern("foo").recurse_submodules(true);
+    // Not active yet: not searched.
+    assert_eq!(
+        render(&repo, p(), "", "-n"),
+        git(&fx, &["-n", "--recurse-submodules", "foo"])
+    );
+    let fx = fx.git(["config", "submodule.sub.url", "./sub"]);
+    let repo = open(&fx);
+    assert_eq!(
+        render(&repo, p(), "", "-n"),
+        git(&fx, &["-n", "--recurse-submodules", "foo"])
+    );
+    assert_eq!(
+        render(&repo, p().source(GrepSource::Index), "", "-n"),
+        git(&fx, &["-n", "--recurse-submodules", "--cached", "foo"])
+    );
+    assert_eq!(
+        render(
+            &repo,
+            p().source(GrepSource::Tree("HEAD".into())),
+            "HEAD:",
+            "-n"
+        ),
+        git(&fx, &["-n", "--recurse-submodules", "foo", "HEAD"])
+    );
+    assert_eq!(
+        render(&repo, p().path("sub"), "", "-n"),
+        git(&fx, &["-n", "--recurse-submodules", "foo", "--", "sub"])
+    );
+    // Off by default.
+    assert_eq!(
+        render(&repo, GrepOptions::new().pattern("foo"), "", "-n"),
+        git(&fx, &["-n", "foo"])
+    );
+    let err = repo.grep(p().untracked(true)).unwrap_err();
+    assert!(err.to_string().contains("--recurse-submodules"), "{err}");
 }

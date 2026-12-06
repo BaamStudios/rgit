@@ -64,6 +64,25 @@ impl Syntax {
             _ => return None,
         })
     }
+
+    /// The syntax `grep.patternType` (or, when it is unset, unknown or
+    /// `default`, `grep.extendedRegexp`) asks for; basic otherwise.
+    #[must_use]
+    pub fn configured(config: &rgit_config::ConfigSet) -> Syntax {
+        let configured = config
+            .string("grep.patterntype")
+            .ok()
+            .flatten()
+            .and_then(|v| Syntax::from_config(&v.to_string()))
+            .flatten();
+        configured.unwrap_or_else(|| {
+            if config.bool("grep.extendedregexp").ok().flatten() == Some(true) {
+                Syntax::Extended
+            } else {
+                Syntax::Basic
+            }
+        })
+    }
 }
 
 /// How a pattern is matched.
