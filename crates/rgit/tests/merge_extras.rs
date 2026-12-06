@@ -118,6 +118,7 @@ fn fixture() -> Fixture {
         .tick()
 }
 
+#[cfg(unix)]
 #[test]
 fn custom_strategy_like_git() {
     let fx = fixture();
@@ -129,13 +130,10 @@ fn custom_strategy_like_git() {
     std::fs::create_dir_all(&bin).unwrap();
     let program = bin.join("git-merge-keep");
     std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    #[cfg(not(unix))]
-    return;
     let path = format!(
         "{}:{}",
         bin.display(),

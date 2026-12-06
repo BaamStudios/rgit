@@ -107,18 +107,10 @@ facilities of the process (see
 **Merge, sequencer, apply, bisect** ([merge](merge.md), [apply](apply.md),
 [bisect](bisect.md))
 
-- Custom merge strategies (`git-merge-<name>`), `--autostash`, merge
-  hooks.
-- Rebase: octopus `merge` commands in a todo list, the `apply` back end,
-  `--fork-point`, `--root`, `--update-refs` for the branches in the range,
-  the `patch` file of a stopped pick.
-- Cherry-pick and revert: `-e` (no editor callback yet), `--cleanup`,
-  `--allow-empty-message`, `-S`, strategies other than `ort`.
-- `apply`: `--build-fake-ancestor`, `--inaccurate-eof`, `--allow-overlap`,
-  `--unsafe-paths`, `--no-add`, `-z`, `--verbose`, and `--ours`/
-  `--theirs`/`--union`. `git am` stays with the command line.
-- `bisect`: pathspecs; `run`, `replay`, `visualize` and
-  `--reset-when-found` stay with the command line.
+- Rebase: the `apply` back end (needs `git am` in `rgit_porcelain`; plan
+  in [merge](merge.md#not-yet)).
+- `bisect`: `visualize` stays with the command line. `git am` stays with
+  the command line.
 
 **Transfer** ([transfer](transfer.md))
 

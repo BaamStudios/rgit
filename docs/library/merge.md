@@ -12,9 +12,10 @@ conflicted paths; the caller resolves them, adds the results to the index
 and calls `continue_operation`, or calls `skip_operation` or
 `abort_operation`.
 
-The library never opens an editor and runs no hooks: the messages it
-commits are the ones git would put in the editor, with the comment lines
-stripped.
+The library never opens an editor: the messages it commits are the ones
+git would put in the editor, with the comment lines stripped, unless a
+message callback edits them. It runs hooks only when asked to
+(`MergeOptions::run_hooks`).
 
 ## In memory: `merge_trees`
 
@@ -70,6 +71,9 @@ match repo.merge("topic", &rgit::MergeOptions::new())? {
 | `allow_unrelated_histories(true)` | `--allow-unrelated-histories` |
 | `strategy(MergeStrategy::Resolve)` | `-s resolve` (also `Ort`, `Recursive`, `Subtree`, `Ours`, `Octopus`) |
 | `log(n)` | `--log=<n>` (default: `merge.log`) |
+| `custom_strategy(name, callback)` | `-s <name>` with a `git-merge-<name>` program |
+| `run_hooks(true)` | the hooks `git merge` runs (`--no-verify` is the default here) |
+| `autostash(true)` / `autostash(false)` | `--autostash` / `--no-autostash` (default: `merge.autoStash`) |
 
 The default message is git's ("Merge branch 'topic'", "Merge tag ..",
 "Merge commit ..", with "into <branch>" as git adds it), followed by the
@@ -83,12 +87,78 @@ in turn, as git does.
 The decisions (fast-forward, squash, the state files `MERGE_HEAD`,
 `MERGE_MSG`, `MERGE_MODE`, `AUTO_MERGE`, the message, the commit) are
 `rgit_porcelain::merge::session`, the same code the `rgit merge` command
-runs; the command adds hooks, the editor, `--autostash` and custom
-strategies through its `Host`.
+runs. Hooks, `--autostash` and custom strategies go through its `Host`
+too: the command runs programs and the editor, the library calls the
+caller's callbacks and git's hooks.
 
 The `merge` attribute of `.gitattributes` applies as with git: `binary`,
 `union`, `text`, a configured `merge.<driver>.driver` (run by the shell in
 the work tree) and `conflict-marker-size`.
+
+### Custom strategies
+
+git runs `git merge -s mine` with a program `git-merge-mine` from the
+`PATH`. The library runs no such program by itself; it calls the
+callback given to `MergeOptions::custom_strategy`. The callback gets a
+`StrategyRequest` with what git hands the program (the bases, the heads,
+the strategy options, the work tree) and merges into the index and the
+work tree; it does not commit. Its `StrategyResult` is the program's exit
+code: `Clean` (0) lets the library make the merge commit from the index,
+`Conflicts` (1) stops the merge as a conflicting built-in strategy does,
+`Failed` (2) means the strategy cannot handle these heads
+(`Error::Conflict` with git's "Merge with strategy mine failed.").
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{MergeOptions, StrategyResult};
+let repo = rgit::Repository::open(".")?;
+// Run a real git-merge-<name> program, as git would.
+let options = MergeOptions::new().custom_strategy("mine", |request| {
+    let status = std::process::Command::new(format!("git-merge-{}", request.name))
+        .args(request.program_args())
+        .current_dir(request.work_dir)
+        .env("GIT_DIR", request.git_dir)
+        .status();
+    StrategyResult::from_exit_code(status.ok().and_then(|s| s.code()))
+});
+println!("{:?}", repo.merge("topic", &options)?);
+# Ok(())
+# }
+```
+
+### Hooks and autostash
+
+With `run_hooks(true)` a merge runs the hooks `git merge` runs:
+`pre-merge-commit` before the merge commit, `prepare-commit-msg` and
+`commit-msg` on the message (in `.git/MERGE_MSG`; what they write there
+is committed) and `post-merge` afterwards (with `1` for a squash). A hook
+that fails stops the merge with `Error::HookFailed` (its output inside).
+What the hooks print is kept as `Level::HookOutput` lines in
+`take_diagnostics`.
+
+`autostash(true)` stashes local changes before the merge (a stash commit
+with the message `autostash`, as git's) and applies them again
+afterwards. When the merge stops with conflicts, the stash waits in
+`.git/MERGE_AUTOSTASH`; `continue_operation` and `abort_operation` apply
+it. When applying it conflicts, the changes stay in the stash list and a
+warning is in `take_diagnostics`, as git prints it.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open(".")?;
+let options = rgit::MergeOptions::new().run_hooks(true).autostash(true);
+match repo.merge("topic", &options) {
+    Err(rgit::Error::HookFailed { hook, output, .. }) => {
+        println!("{hook} refused the merge: {output}");
+    }
+    outcome => println!("{outcome:?}"),
+}
+for d in repo.take_diagnostics() {
+    println!("{}", d.text);
+}
+# Ok(())
+# }
+```
 
 ### Several heads
 
@@ -140,6 +210,11 @@ take over a sequence the library started and the other way round.
 | `allow_empty(true)` | `--allow-empty`: keep a commit that is empty itself |
 | `empty(PickEmpty::Drop / Keep / Stop)` | `--empty=drop/keep/stop` for a commit whose change is already there |
 | `strategy_option(x)` | `-X<x>` of the `ort` strategy |
+| `strategy(MergeStrategy::Resolve)` | `--strategy=resolve` (also `Recursive`, `Subtree`; a revert merges with `ort`, as git does) |
+| `edit(callback)` | `-e`/`--edit`: the callback edits the message |
+| `cleanup(MessageCleanup::Strip)` | `--cleanup=strip` (also `Whitespace`, `Verbatim`; default `commit.cleanup`) |
+| `allow_empty_message(true)` | `cherry-pick --allow-empty-message` |
+| `sign(callback)` | `-S`: the callback signs the commit |
 
 A pick that turns out empty stops with `SequenceOutcome::Empty` (and
 `CHERRY_PICK_HEAD`, as git leaves it) unless one of the empty options lets
@@ -162,6 +237,55 @@ repo.cherry_pick(&[topic], &options)?;
 # }
 ```
 
+### Editing, cleaning up and signing a pick
+
+git opens the editor for `cherry-pick -e`; the library calls the callback
+of `PickOptions::edit` with the message git would show (a
+`MessageRequest` of kind `MessageKind::Pick`, `commit` being the picked
+or reverted commit). The answer is cleaned up with `PickOptions::cleanup`
+(or `commit.cleanup`; an edited message is stripped by default, as git
+does) and committed with the picked commit's author. An answer that ends
+up empty is refused (`Error::Refused`), even with `allow_empty_message`,
+as git's commit refuses it; `None` keeps the message.
+
+`PickOptions::sign` signs each new commit: the callback gets the commit
+without its signature and returns the signature (an ASCII-armoured block,
+as `gpg --detach-sign --armor` writes it), or an error text that stops
+the pick (`Error::Refused`). A sequence remembers `edit`, `cleanup`,
+`allow_empty_message` and the strategy in `.git/sequencer/opts`, as git
+does; the callbacks themselves cannot be stored, so `continue_operation`
+goes on without editing or signing.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{MessageCleanup, MergeStrategy, PickOptions};
+let repo = rgit::Repository::open(".")?;
+let fix = repo.rev_parse("topic")?;
+let options = PickOptions::new()
+    .strategy(MergeStrategy::Resolve)
+    .cleanup(MessageCleanup::Strip)
+    .edit(|request| {
+        let mut text = request.message.to_vec();
+        text.extend_from_slice(b"\nBackported from topic.\n");
+        Some(text)
+    })
+    .sign(|payload| {
+        let mut gpg = std::process::Command::new("gpg")
+            .args(["--detach-sign", "--armor"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        use std::io::Write;
+        gpg.stdin.take().unwrap().write_all(payload).map_err(|e| e.to_string())?;
+        let out = gpg.wait_with_output().map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(out.stdout) } else { Err("gpg failed".into()) }
+    });
+repo.cherry_pick(&[fix], &options)?;
+# Ok(())
+# }
+```
+
 ## `rebase`
 
 ```rust,no_run
@@ -179,7 +303,58 @@ their change is upstream already left out) are replayed in
 `.git/rebase-merge` onto the upstream or `RebaseOptions::onto`; commits
 that become empty are dropped. Reflog entries are git's (`rebase (start)`,
 `rebase (pick)`, `rebase (finish)`). `RebaseOptions::reapply_cherry_picks`
-keeps the commits that are upstream already.
+keeps the commits that are upstream already. When a pick stops (conflicts,
+`edit`), `.git/rebase-merge/patch` holds its diff, as git writes it.
+
+### The range: `--root` and `--fork-point`
+
+| `RebaseOptions` | git |
+|---|---|
+| `upstream_branch()` | `git rebase` (the configured upstream, `@{upstream}`) |
+| `root(true)` | `--root`: every commit down to the root; with `onto(..)` those already in the new base are left out, without it they are replayed from a new root |
+| `fork_point(true)` / `fork_point(false)` | `--fork-point` / `--no-fork-point`; by default on for `upstream_branch()` unless `rebase.forkPoint` is false |
+| `update_refs(true)` / `update_refs(false)` | `--update-refs` / `--no-update-refs` (default: `rebase.updateRefs`) |
+
+With the fork point, the upstream's reflog decides where the branch forked
+(`git merge-base --fork-point`): commits the upstream has since dropped
+or rewritten are not replayed.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::RebaseOptions;
+let repo = rgit::Repository::open(".")?;
+// The upstream was force-pushed: replay only our own commits.
+repo.rebase(&RebaseOptions::new("origin/main").fork_point(true))?;
+// Rebuild the whole history onto another root.
+repo.rebase(&RebaseOptions::upstream_branch().root(true).onto("new-base"))?;
+# Ok(())
+# }
+```
+
+### Stacked branches: `--update-refs`
+
+`update_refs(true)` adds an `update-ref` command after each commit of the
+range another local branch points to; when the rebase finishes, those
+branches move to the rewritten commits (reflog entry `rewritten during
+rebase`, as git writes it). Branches checked out in another worktree are left alone.
+`rebase_todo` shows the commands, so they can be removed or added before
+the rebase:
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{RebaseCommand, RebaseOptions};
+let repo = rgit::Repository::open(".")?;
+let options = RebaseOptions::new("main").update_refs(true);
+let todo = repo.rebase_todo(&options)?;
+for command in todo.commands() {
+    if let RebaseCommand::UpdateRef(name) = command {
+        println!("will move {name}");
+    }
+}
+repo.rebase(&options.todo(todo))?;
+# Ok(())
+# }
+```
 
 ### Todo lists
 
@@ -236,8 +411,11 @@ text git would show (without its help lines); the answer is cleaned up as
 an edited message, and an empty answer stops the rebase as an empty message
 does in git. Without a message callback the text is taken as it is. `exec`
 runs only through the exec callback; a todo list with `exec` and no such
-callback is refused with `Error::Unsupported` before anything runs, as is a
-`merge` of several heads (an octopus).
+callback is refused with `Error::Unsupported` before anything runs. A
+`merge` of several heads (an octopus, as `rebase_merges` writes it for an
+octopus merge) is made by the library's own merge with the original
+author; a new octopus `merge` (or `merge -c`) asks the message callback
+before it merges.
 
 ```rust,no_run
 # fn main() -> rgit::Result<()> {
@@ -301,10 +479,15 @@ messages, the library its callbacks and nothing else. The todo list parser
 
 ## Not yet
 
-- Custom merge strategies (`git-merge-<name>` programs give
-  `Error::Unsupported`), `--autostash`, hooks.
-- Rebase: octopus `merge` commands in a todo list, the `apply` back end,
-  `--fork-point`, `--root`, `--update-refs` for the branches in the range
-  (`update-ref` commands work), the `patch` file of a stopped pick.
-- Cherry-pick and revert: `-e` (no editor callback yet), `--cleanup`,
-  `--allow-empty-message`, `-S`, strategies other than `ort`.
+- The `apply` back end of rebase (`--apply`, `-C`, `--whitespace`). It
+  needs `git am` in the library: the command line turns the commits into
+  patches with `format-patch` and replays them with `am --rebasing` in
+  `.git/rebase-apply`. The plan: move the `am` session (mailbox split,
+  `rebase-apply` state, `--3way` fallback) from the command line into
+  `rgit_porcelain`, as was done for `apply::session`; then the library
+  writes the patches with its diff, applies them with the shared session
+  and commits with the original authors.
+- `continue_operation` of a cherry-pick sequence does not edit or sign
+  the remaining commits (the callbacks are not stored).
+- Rebase: hooks, signing and `--committer-date-is-author-date` and the
+  other options of the command line that change the commits.

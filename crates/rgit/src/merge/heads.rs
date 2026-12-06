@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! `git merge` without an editor and hooks: one head or several, the
-//! strategies `ort`, `recursive`, `subtree`, `resolve`, `octopus` and
-//! `ours`, the default message with tag messages (signatures checked)
+//! `git merge` without an editor: one head or several, the strategies
+//! `ort`, `recursive`, `subtree`, `resolve`, `octopus` and `ours` (or a
+//! custom one through a callback), the hooks and `--autostash` when asked
+//! for, the default message with tag messages (signatures checked)
 //! and the `merge.log` shortlog (#731). The merge itself is the session
 //! of `rgit_porcelain::merge::session`, shared with the command line;
 //! this file is its quiet host.
@@ -24,7 +25,8 @@ use crate::{Error, Repository, Result};
 
 impl Repository {
     /// Merges the commits `revs` name into `HEAD`, as `git merge <rev>...`
-    /// does without an editor and hooks. Heads already contained in
+    /// does without an editor (hooks only with
+    /// [`MergeOptions::run_hooks`]). Heads already contained in
     /// `HEAD` or in another head are left out; one head left is merged as
     /// by [`Repository::merge`], several with the `octopus` strategy (or
     /// `ours`): they are merged one after the other, fast-forwarding while

@@ -56,6 +56,75 @@ into diagnostics.
 | `strip(n)` | `-p<n>` |
 | `directory(root)` | `--directory=<root>` |
 | `allow_empty(true)` | `--allow-empty` |
+| `favor(ApplyFavor::Ours / Theirs / Union)` | `--ours` / `--theirs` / `--union` (with `three_way`) |
+| `build_fake_ancestor(file)` | `--build-fake-ancestor=<file>`: writes the index of the preimages; nothing is applied |
+| `inaccurate_eof(true)` | `--inaccurate-eof` |
+| `allow_overlap(true)` | `--allow-overlap` |
+| `unsafe_paths(true)` | `--unsafe-paths` (only with `ApplyTarget::WorkTree`, as git) |
+| `no_add(true)` | `--no-add`: the added lines of the hunks are left out |
+| `nul_terminated(true)` | `-z` for `numstat` |
+| `verbose(true)` | `--verbose`: git's `Checking patch ...` lines go to `take_diagnostics` |
+
+### Three-way with a side preferred
+
+`--3way` leaves conflict markers where both sides changed the same lines.
+`favor` resolves them the way the `merge` attribute drivers do: our side,
+their side (the patch), or both one after the other.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{ApplyFavor, ApplyOptions};
+let repo = rgit::Repository::open(".")?;
+let patch = std::fs::read("fix.patch").unwrap();
+let options = ApplyOptions::new().three_way(true).favor(ApplyFavor::Theirs);
+let outcome = repo.apply(&patch, &options)?;
+println!("{} files", outcome.files.len());
+# Ok(())
+# }
+```
+
+### A fake ancestor for a three-way merge
+
+`git am -3` builds a temporary index from the blob ids of a patch's
+`index` lines before it merges. `build_fake_ancestor` writes that index
+(a relative path is taken from the top of the work tree); the patch is
+not applied, and every blob it names must be in the object database.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open(".")?;
+let patch = std::fs::read("fix.patch").unwrap();
+let tmp = std::env::temp_dir().join("fake-ancestor.index");
+repo.apply(&patch, &rgit::ApplyOptions::new().build_fake_ancestor(&tmp))?;
+# Ok(())
+# }
+```
+
+### Patches with odd endings and checks
+
+`inaccurate_eof(true)` takes a patch whose last hunk lost the final line
+feed of the file (`diff` output that was copied by hand) as git does;
+`allow_overlap(true)` lets hunks overlap; `no_add(true)` applies only the
+removed lines (`git apply --no-add`); `verbose(true)` reports each file
+in `take_diagnostics`; `numstat(true).nul_terminated(true)` gives the
+`-z` form of `--numstat` in `ApplyOutcome::report`.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::ApplyOptions;
+let repo = rgit::Repository::open(".")?;
+let patch = std::fs::read("fix.patch").unwrap();
+let numstat = repo.apply(&patch, &ApplyOptions::new().numstat(true).nul_terminated(true))?;
+for record in numstat.report.split(|&b| b == 0) {
+    println!("{}", String::from_utf8_lossy(record));
+}
+repo.apply(&patch, &ApplyOptions::new().verbose(true).allow_overlap(true))?;
+for d in repo.take_diagnostics() {
+    println!("{}", d.text);
+}
+# Ok(())
+# }
+```
 
 ## Outcome
 
@@ -70,9 +139,7 @@ into diagnostics.
 
 ## Not yet
 
-- `--build-fake-ancestor`, `--inaccurate-eof`, `--allow-overlap`,
-  `--unsafe-paths`, `--no-add`, `-z`, `--verbose` (the settings exist in
-  the session; the library has no options for them yet).
-- `--ours`/`--theirs`/`--union` for the three-way merge.
 - `git am` stays with the command line (mailbox splitting and parsing);
   it applies each message with the command's `apply`.
+- `inaccurate_eof` refuses a patch whose file still has its final line
+  feed, which git applies (the command line behaves the same).

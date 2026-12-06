@@ -16,10 +16,14 @@
 //! (`merge.renames`, `merge.conflictStyle`, ...) and the strategy options
 //! (`-X`) given. [`Repository::merge`] and [`Repository::merge_heads`]
 //! honour the `merge` attributes (`binary`, `union`, configured merge
-//! drivers); filter drivers run as in a checkout. The library never runs
-//! hooks or an editor: the message of a commit is the one given or git's
-//! default (with the messages of annotated tags and the `merge.log`
-//! shortlog).
+//! drivers); filter drivers run as in a checkout. The library never opens
+//! an editor: the message of a commit is the one given or git's default
+//! (with the messages of annotated tags and the `merge.log` shortlog),
+//! unless a message callback edits it ([`PickOptions::edit`],
+//! [`RebaseCallbacks`]). A merge runs git's hooks only with
+//! [`MergeOptions::run_hooks`]; custom strategies
+//! ([`MergeOptions::custom_strategy`]) and signing ([`PickOptions::sign`])
+//! are callbacks too.
 
 mod custom;
 mod heads;
