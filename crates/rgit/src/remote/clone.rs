@@ -59,9 +59,11 @@ impl CloneOptions {
     }
 
     /// Check out this branch instead of the remote's `HEAD` (`--branch`).
+    /// Any reference name works, also one that is not UTF-8 (`&str`,
+    /// `&[u8]`, `&BStr` and their owned forms).
     #[must_use]
-    pub fn branch(mut self, branch: impl Into<String>) -> CloneOptions {
-        self.branch = Some(branch.into());
+    pub fn branch(mut self, branch: impl AsRef<[u8]>) -> CloneOptions {
+        self.branch = Some(rgit_bstr::from_bytes(branch.as_ref()).into_owned());
         self
     }
 
@@ -304,7 +306,9 @@ impl Repository {
             default_branch,
         )
         .map_err(|e| Error::ReferenceNotFound {
-            name: options.branch.as_deref().unwrap_or_default().into(),
+            name: rgit_bstr::to_bytes(options.branch.as_deref().unwrap_or_default())
+                .into_owned()
+                .into(),
             message: e.to_string(),
         })?;
         let empty = refs.iter().all(|r| r.oid.is_none()) || (our.is_none() && single);
@@ -525,7 +529,7 @@ impl Repository {
         if let Some(full) = &branch {
             let editor = repo.config_mut(ConfigScope::Local)?;
             for (key, value) in steps::branch_config(&config, origin, full) {
-                editor.set(key, value)?;
+                editor.set(rgit_bstr::to_bytes(&key), rgit_bstr::to_bytes(&value))?;
             }
         }
         if let (Some(commit), false) = (checkout, options.no_checkout) {

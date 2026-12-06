@@ -20,7 +20,7 @@ use crate::{Error, Result};
 /// that tracks the same branch of remote `origin`: `branch.<name>.remote`,
 /// `branch.<name>.merge`, and `branch.<name>.rebase` when
 /// `branch.autoSetupRebase` is `always` or `remote`. Keys and values in
-/// the order git writes them.
+/// the order git writes them, as [`rgit_bstr`] strings like `full`.
 pub fn branch_config(config: &ConfigSet, origin: &str, full: &str) -> Vec<(String, String)> {
     let short = full.strip_prefix("refs/heads/").unwrap_or(full);
     let mut out = vec![
@@ -262,7 +262,10 @@ pub fn clean_advertised(refs: &mut Vec<RemoteRef>, prefixes: &[String], sink: &S
     }
     if !prefixes.is_empty() {
         refs.retain(|r| {
-            r.name == b"HEAD" || prefixes.iter().any(|p| r.name.starts_with(p.as_bytes()))
+            r.name == b"HEAD"
+                || prefixes
+                    .iter()
+                    .any(|p| r.name.starts_with(&rgit_bstr::to_bytes(p)))
         });
     }
 }
@@ -273,7 +276,7 @@ pub fn clean_advertised(refs: &mut Vec<RemoteRef>, prefixes: &[String], sink: &S
 pub fn head_target(refs: &[RemoteRef], default_branch: impl Fn() -> String) -> Option<String> {
     let head = refs.iter().find(|r| r.name == b"HEAD")?;
     if let Some(t) = &head.symref_target {
-        return Some(String::from_utf8_lossy(t).into_owned());
+        return Some(rgit_bstr::from_bytes(t).into_owned());
     }
     let oid = head.oid?;
     let preferred = format!("refs/heads/{}", default_branch());
@@ -282,9 +285,9 @@ pub fn head_target(refs: &[RemoteRef], default_branch: impl Fn() -> String) -> O
             .filter(|r| r.oid == Some(oid) && r.name.starts_with(b"refs/heads/"))
     };
     branches()
-        .find(|r| r.name == preferred.as_bytes())
+        .find(|r| r.name == *rgit_bstr::to_bytes(&preferred))
         .or_else(|| branches().next())
-        .map(|r| String::from_utf8_lossy(&r.name).into_owned())
+        .map(|r| rgit_bstr::from_bytes(&r.name).into_owned())
 }
 
 /// `--revision`: a full object name, or a ref the remote advertises
@@ -310,7 +313,7 @@ pub fn resolve_revision(
     ];
     candidates.iter().find_map(|name| {
         refs.iter()
-            .find(|r| r.name == name.as_bytes())
+            .find(|r| r.name == *rgit_bstr::to_bytes(name))
             .and_then(|r| r.oid)
             .map(|oid| (name.clone(), oid))
     })
@@ -321,6 +324,9 @@ pub fn resolve_revision(
 /// (`head_target` from [`head_target`]), else (no `HEAD` advertised) the
 /// remote branch named like the local default branch. `None`: nothing
 /// to check out (an empty remote or an unborn `HEAD`).
+///
+/// Names here and in [`NewHead`] are [`rgit_bstr`] strings: bytes that
+/// are not UTF-8 are escaped, so any reference name round-trips.
 ///
 /// # Errors
 ///
@@ -337,7 +343,7 @@ pub fn choose_head(
 ) -> Result<Option<NewHead>> {
     let found = |name: &str| {
         refs.iter()
-            .find(|r| r.name == name.as_bytes())
+            .find(|r| r.name == *rgit_bstr::to_bytes(name))
             .and_then(|r| r.oid)
     };
     if let Some(rev) = revision {

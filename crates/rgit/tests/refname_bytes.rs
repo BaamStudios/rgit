@@ -415,3 +415,58 @@ fn init_takes_a_raw_initial_branch() {
         }
     }
 }
+
+#[test]
+fn clone_checks_out_a_raw_branch_like_git() {
+    let Some(fx) = fixture("files", false) else {
+        return;
+    };
+    let src = fx.work_dir().display().to_string();
+    let root = tempfile::tempdir().unwrap();
+    let twin = root.path().join("twin");
+    let fx = fx.git([
+        os(b"clone"),
+        os(b"-q"),
+        os(b"-b"),
+        os(b"caf\xe9"),
+        os(src.as_bytes()),
+        twin.as_os_str(),
+    ]);
+    let ours = root.path().join("ours");
+    let repo = Repository::clone(
+        &src,
+        &ours,
+        rgit::CloneOptions::new()
+            .branch(b"caf\xe9")
+            .open_options(OpenOptions::isolated()),
+    )
+    .unwrap();
+    assert_eq!(
+        repo.head().unwrap().branch().unwrap(),
+        b"refs/heads/caf\xe9".as_slice()
+    );
+    let show = |dir: &std::path::Path, args: &[&[u8]]| {
+        let mut all: Vec<&[u8]> = vec![b"-C", dir.as_os_str().as_bytes()];
+        all.extend_from_slice(args);
+        git(&fx, &all)
+    };
+    for args in [
+        &[b"symbolic-ref".as_slice(), b"HEAD"][..],
+        &[b"config", b"--get-regexp", b"^branch\\."],
+        &[b"for-each-ref"],
+    ] {
+        assert_eq!(show(&ours, args), show(&twin, args), "{args:?}");
+    }
+    let err = Repository::clone(
+        &src,
+        root.path().join("missing"),
+        rgit::CloneOptions::new()
+            .branch(b"nope\xe9")
+            .open_options(OpenOptions::isolated()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, rgit::Error::ReferenceNotFound { name, .. } if name == b"nope\xe9".as_slice()),
+        "{err:?}"
+    );
+}
