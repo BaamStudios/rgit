@@ -75,14 +75,6 @@ pub fn updating(from: &str, to: &str) -> String {
     format!("Updating {from}..{to}")
 }
 
-pub fn made_by(strategy: &str) -> String {
-    format!("Merge made by the '{strategy}' strategy.")
-}
-
-pub fn strategy_failed(strategy: &str) -> String {
-    format!("Merge with strategy {strategy} failed.")
-}
-
 /// Staged changes found before a merge (`error: `, paths follow indented
 /// by two spaces).
 pub const LOCAL_CHANGES: &str =
@@ -152,7 +144,6 @@ pub const NO_STRATEGY_HANDLED: &str = "No merge strategy handled the merge.";
 pub const TRYING_TRIVIAL: &str = "Trying really trivial in-index merge...";
 pub const WONDERFUL: &str = "Wonderful.";
 pub const NOPE: &str = "Nope.";
-pub const IN_INDEX_MERGE: &str = "In-index merge";
 pub const FILE_LEVEL_MERGING: &str = "Merge requires file-level merging";
 
 // The resolve strategy.
@@ -191,10 +182,11 @@ pub fn edit_template(c: &str) -> String {
 
 pub const SQUASHED_HEADER: &str = "Squashed commit of the following:";
 pub use rgit_porcelain::messages::merge::{
-    CONFLICTS, MERGE_PROGRAM_FAILED, OCTOPUS_STOP, RESOLVE_COULD_NOT_STAT, SIMPLE_FAILED,
-    TRYING_SIMPLE, added_differently, octopus_fast_forward, octopus_trying, octopus_up_to_date,
-    resolve_auto_merging, resolve_content_and_permissions, resolve_content_conflict,
-    resolve_not_handling, resolve_permissions, resolve_symlink, resolve_unreadable_blob,
+    CONFLICTS, IN_INDEX_MERGE, MERGE_PROGRAM_FAILED, OCTOPUS_STOP, RESOLVE_COULD_NOT_STAT,
+    SIMPLE_FAILED, TRYING_SIMPLE, added_differently, made_by, octopus_fast_forward, octopus_trying,
+    octopus_up_to_date, resolve_auto_merging, resolve_content_and_permissions,
+    resolve_content_conflict, resolve_not_handling, resolve_permissions, resolve_symlink,
+    resolve_unreadable_blob, strategy_failed,
 };
 
 // Credit lines of the merge message log.

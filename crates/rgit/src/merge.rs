@@ -11,13 +11,17 @@
 //! [`Repository::continue_operation`], [`Repository::skip_operation`] or
 //! [`Repository::abort_operation`] (or `git merge --continue`, ...).
 //!
-//! The merges use the `ort` strategy of `rgit-merge` with the options of
-//! the configuration (`merge.renames`, `merge.conflictStyle`, ...) and the
-//! strategy options (`-X`) given. The library never runs hooks or an
-//! editor and does not run merge drivers (filter drivers run as in a
-//! checkout): the message of a
-//! commit is the one given or git's default.
+//! The merges use the `ort` strategy of `rgit-merge` (or the strategy
+//! chosen, [`MergeStrategy`]) with the options of the configuration
+//! (`merge.renames`, `merge.conflictStyle`, ...) and the strategy options
+//! (`-X`) given. [`Repository::merge`] and [`Repository::merge_heads`]
+//! honour the `merge` attributes (`binary`, `union`, configured merge
+//! drivers); filter drivers run as in a checkout. The library never runs
+//! hooks or an editor: the message of a commit is the one given or git's
+//! default (with the messages of annotated tags and the `merge.log`
+//! shortlog).
 
+mod heads;
 mod sequence;
 mod work;
 
@@ -25,10 +29,8 @@ use bstr::BString;
 use rgit_hash::ObjectId;
 use rgit_merge::MergeResult;
 use rgit_object::ObjectKind;
-use rgit_porcelain::merge::HeadKind;
-use rgit_refs::RefStore;
 
-use self::work::{Move, conflict};
+use self::work::conflict;
 use crate::object::EntryMode;
 use crate::{Error, Repository, Result};
 
@@ -71,6 +73,43 @@ pub struct MergeOptions {
     pub(crate) message: Option<BString>,
     pub(crate) allow_unrelated_histories: bool,
     pub(crate) labels: Option<[BString; 3]>,
+    pub(crate) strategy: Option<MergeStrategy>,
+    pub(crate) log: Option<usize>,
+}
+
+/// A merge strategy (git-merge(1), MERGE STRATEGIES) for
+/// [`Repository::merge`] and [`Repository::merge_heads`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MergeStrategy {
+    /// `ort`, the default for one head.
+    Ort,
+    /// `recursive`, the same as `ort` in today's git.
+    Recursive,
+    /// `resolve`: the trivial in-index merge, else file by file without
+    /// rename detection.
+    Resolve,
+    /// `octopus`, the default for several heads: merges them one after
+    /// the other; only the last one may leave conflicts.
+    Octopus,
+    /// `ours`: records a merge whose tree is that of `HEAD`.
+    Ours,
+    /// `subtree`: `ort` with one tree shifted to match the other.
+    Subtree,
+}
+
+impl MergeStrategy {
+    pub(crate) fn porcelain(self) -> rgit_porcelain::merge::strategy::Strategy {
+        use rgit_porcelain::merge::strategy::Strategy as S;
+        match self {
+            MergeStrategy::Ort => S::Ort,
+            MergeStrategy::Recursive => S::Recursive,
+            MergeStrategy::Resolve => S::Resolve,
+            MergeStrategy::Octopus => S::Octopus,
+            MergeStrategy::Ours => S::Ours,
+            MergeStrategy::Subtree => S::Subtree,
+        }
+    }
 }
 
 impl MergeOptions {
@@ -131,6 +170,24 @@ impl MergeOptions {
     #[must_use]
     pub fn allow_unrelated_histories(mut self, allow: bool) -> MergeOptions {
         self.allow_unrelated_histories = allow;
+        self
+    }
+
+    /// The strategy (`-s`); by default `pull.twohead` (one head) or
+    /// `pull.octopus` (several heads) when they name a built-in strategy,
+    /// else [`MergeStrategy::Ort`] or [`MergeStrategy::Octopus`].
+    #[must_use]
+    pub fn strategy(mut self, strategy: MergeStrategy) -> MergeOptions {
+        self.strategy = Some(strategy);
+        self
+    }
+
+    /// At most `n` subjects of the merged commits in the default message
+    /// (`--log=<n>`; 0 for none). By default `merge.log` decides (`true`
+    /// means 20).
+    #[must_use]
+    pub fn log(mut self, n: usize) -> MergeOptions {
+        self.log = Some(n);
         self
     }
 
@@ -373,9 +430,11 @@ impl Repository {
     /// Merges the commit `rev` names into `HEAD`, as `git merge <rev>`
     /// does without an editor and hooks: a fast-forward when possible
     /// (see [`MergeOptions::fast_forward`]), else a three-way merge with
-    /// the `ort` strategy that updates the index and the work tree and
-    /// commits the result with git's default message ("Merge branch
-    /// 'topic'") or the one given.
+    /// the `ort` strategy (or the one of [`MergeOptions::strategy`]) that
+    /// updates the index and the work tree and commits the result with
+    /// git's default message ("Merge branch 'topic'", the message of an
+    /// annotated tag, the `merge.log` shortlog) or the one given. Several
+    /// heads: [`Repository::merge_heads`].
     ///
     /// `ORIG_HEAD` records the commit `HEAD` was at; a merge that stops
     /// writes `MERGE_HEAD`, `MERGE_MSG`, `MERGE_MODE` and `AUTO_MERGE` like
@@ -406,238 +465,7 @@ impl Repository {
     /// for an unknown strategy option,
     /// [`Error::Conversion`] when a `required` filter driver fails.
     pub fn merge(&self, rev: impl AsRef<[u8]>, options: &MergeOptions) -> Result<MergeOutcome> {
-        self.require_work_dir()?;
-        self.refuse_in_progress()?;
-        let arg = rev.as_ref();
-        // Bytes that are not UTF-8 escaped, as the reflog and the message
-        // helpers take them.
-        let name = crate::refs::backend_name(arg).into_owned();
-        let object = self.rev_parse(arg)?;
-        let theirs = self.rev_parse([arg, b"^{commit}".as_slice()].concat())?;
-        let index = self.require_merged_index(MERGING_UNMERGED)?;
-        let (head, branch) = self.head_state()?;
-        let reflog_action = format!("merge {name}");
-
-        let Some(head) = head else {
-            // An unborn branch: the commit becomes its first.
-            if options.squash {
-                return Err(conflict("Squash commit into empty head not supported yet"));
-            }
-            if options.fast_forward == FastForward::Never {
-                return Err(conflict(
-                    "Non-fast-forward commit does not make sense into an empty head",
-                ));
-            }
-            let tree = self.merge_commit_tree(&theirs)?;
-            self.move_to(
-                ObjectId::empty_tree(self.object_format()),
-                tree,
-                None,
-                Move::Keep,
-            )?;
-            self.move_head(theirs, None, "initial pull")?;
-            return Ok(MergeOutcome::FastForward {
-                from: None,
-                to: theirs,
-            });
-        };
-        self.write_orig_head(head)?;
-        if head == theirs {
-            return Ok(MergeOutcome::UpToDate);
-        }
-        let bases = self.merge_bases(&head, std::slice::from_ref(&theirs))?;
-        if bases.contains(&theirs) {
-            return Ok(MergeOutcome::UpToDate);
-        }
-        let head_tree = self.merge_commit_tree(&head)?;
-        if bases == [head] && options.fast_forward != FastForward::Never {
-            let tree = self.merge_commit_tree(&theirs)?;
-            self.move_to(head_tree, tree, None, Move::Keep)?;
-            if options.squash {
-                self.write_state("SQUASH_MSG", &self.squash_message(head, theirs)?)?;
-                return Ok(MergeOutcome::Staged { tree });
-            }
-            self.move_head(
-                theirs,
-                Some(head),
-                &format!("{reflog_action}: Fast-forward"),
-            )?;
-            return Ok(MergeOutcome::FastForward {
-                from: Some(head),
-                to: theirs,
-            });
-        }
-        if options.fast_forward == FastForward::Only {
-            return Err(conflict("Not possible to fast-forward, aborting."));
-        }
-        self.require_index_at(&index, &head_tree, LOCAL_CHANGES)?;
-        drop(index);
-
-        let mut opts = self.engine_options(
-            &options.strategy_options,
-            [b"", b"HEAD", arg],
-            options.allow_unrelated_histories,
-        )?;
-        // The engine names the merge base(s) itself.
-        opts.ancestor = rgit_merge::Options::default().ancestor;
-        let result = rgit_merge::merge_commits_with_bases(
-            &*self.odb,
-            &self.engine_commits(),
-            &head,
-            &theirs,
-            &bases,
-            &opts,
-        )
-        .map_err(merge_error)?;
-        self.move_to(head_tree, result.tree, Some(&result), Move::Keep)?;
-        self.write_state(
-            "AUTO_MERGE",
-            format!("{}\n", result.tree.to_hex()).as_bytes(),
-        )?;
-
-        let comment = self.comment_string();
-        let message = match &options.message {
-            Some(m) => {
-                let mut m = m.to_vec();
-                if !m.ends_with(b"\n") {
-                    m.push(b'\n');
-                }
-                m
-            }
-            None => self.default_merge_message(&name, object, theirs, branch.as_deref())?,
-        };
-        let merge_state = |message: &[u8]| -> Result<()> {
-            self.write_state("MERGE_HEAD", format!("{}\n", theirs.to_hex()).as_bytes())?;
-            self.write_state("MERGE_MSG", message)?;
-            let mode: &[u8] = if options.fast_forward == FastForward::Never {
-                b"no-ff"
-            } else {
-                b""
-            };
-            self.write_state("MERGE_MODE", mode)
-        };
-        if !result.clean {
-            let block = rgit_porcelain::merge::conflicts_block(
-                &comment,
-                result.conflicts.iter().map(|c| c.path.as_slice()),
-                self.quote_path(),
-            );
-            if options.squash {
-                self.write_state("SQUASH_MSG", &self.squash_message(head, theirs)?)?;
-                self.write_state("MERGE_MSG", &block)?;
-            } else {
-                merge_state(&[message.as_slice(), &block].concat())?;
-            }
-            return Ok(MergeOutcome::Conflicts {
-                conflicts: conflicts_of(&result),
-            });
-        }
-        if options.squash {
-            self.write_state("SQUASH_MSG", &self.squash_message(head, theirs)?)?;
-            return Ok(MergeOutcome::Staged { tree: result.tree });
-        }
-        if options.no_commit {
-            merge_state(&message)?;
-            return Ok(MergeOutcome::Staged { tree: result.tree });
-        }
-        let commit =
-            self.commit_merge(head, &[head, theirs], result.tree, &message, &reflog_action)?;
-        Ok(MergeOutcome::Merged { commit })
-    }
-
-    /// Creates the merge commit of `tree` with `parents` and moves `HEAD`
-    /// from `head` to it; removes the merge state.
-    pub(crate) fn commit_merge(
-        &self,
-        head: ObjectId,
-        parents: &[ObjectId],
-        tree: ObjectId,
-        message: &[u8],
-        reflog_action: &str,
-    ) -> Result<ObjectId> {
-        use rgit_commit::message::cleanup;
-        use rgit_ident::ident::Role;
-        let comment = self.comment_string();
-        let cleaned = cleanup(message, commit_cleanup(self, false)?, &comment);
-        let author = self.identity(Role::Author)?;
-        let committer = self.identity(Role::Committer)?;
-        let commit = self.write_commit(tree, parents, &author, &committer, &cleaned)?;
-        self.move_head(
-            commit,
-            Some(head),
-            &format!("{reflog_action}: Merge made by the 'ort' strategy."),
-        )?;
-        for f in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
-            self.remove_state(f);
-        }
-        Ok(commit)
-    }
-
-    /// git's default message for merging `name` (resolved to `object`,
-    /// peeled to `commit`) into the branch `branch`.
-    fn default_merge_message(
-        &self,
-        name: &str,
-        object: ObjectId,
-        commit: ObjectId,
-        branch: Option<&str>,
-    ) -> Result<Vec<u8>> {
-        let annotated = object != commit
-            && matches!(self.odb.read(&object), Ok(Some(raw)) if raw.kind == ObjectKind::Tag);
-        let (kind, shown) = rgit_porcelain::merge::name_head(name, &commit, annotated, |r| {
-            self.refs.resolve_oid(r).ok().flatten()
-        });
-        let into = match branch {
-            Some(b) => b.strip_prefix("refs/heads/").unwrap_or(b),
-            None => "HEAD",
-        };
-        let kinds: [(&HeadKind, &str); 1] = [(&kind, shown.as_str())];
-        let title = rgit_porcelain::merge::title(&self.config, kinds, into);
-        let mut out = rgit_bstr::to_bytes(&title).into_owned();
-        out.push(b'\n');
-        Ok(out)
-    }
-
-    /// `SQUASH_MSG`: the commits of `theirs` not in `head`, in the format
-    /// of `git log --no-merges` (medium).
-    fn squash_message(&self, head: ObjectId, theirs: ObjectId) -> Result<Vec<u8>> {
-        let mut out = b"Squashed commit of the following:\n".to_vec();
-        let range = format!("{}..{}", head.to_hex(), theirs.to_hex());
-        let ctx = rgit_date::DateContext::from_vars(|name| self.env.var(name));
-        let mode = rgit_date::DateMode::default();
-        for commit in self.log(crate::LogOptions::new().rev(range))? {
-            let commit = commit?;
-            if commit.parents.len() > 1 {
-                continue;
-            }
-            out.extend_from_slice(format!("\ncommit {}\n", commit.id).as_bytes());
-            out.extend_from_slice(b"Author: ");
-            out.extend_from_slice(&commit.author.name);
-            out.extend_from_slice(b" <");
-            out.extend_from_slice(&commit.author.email);
-            out.extend_from_slice(b">\n");
-            if let Some(t) = commit.author.time {
-                let tz = rgit_date::secs_to_tz(i64::from(t.offset_minutes) * 60);
-                if let Ok(date) =
-                    rgit_date::show_date(u64::try_from(t.seconds).unwrap_or(0), tz, &mode, &ctx)
-                {
-                    out.extend_from_slice(format!("Date:   {date}\n").as_bytes());
-                }
-            }
-            out.push(b'\n');
-            let message = commit
-                .message
-                .strip_suffix(b"\n")
-                .unwrap_or(&commit.message);
-            for line in message.split(|&b| b == b'\n') {
-                if !line.is_empty() {
-                    out.extend_from_slice(b"    ");
-                    out.extend_from_slice(line);
-                }
-                out.push(b'\n');
-            }
-        }
-        Ok(out)
+        self.merge_heads(&[rev], options)
     }
 }
 
@@ -669,6 +497,7 @@ pub(crate) fn merge_error(e: rgit_merge::Error) -> Error {
     }
 }
 
-const MERGING_UNMERGED: &str = "Merging is not possible because you have unmerged files.";
-const LOCAL_CHANGES: &str =
+pub(crate) const MERGING_UNMERGED: &str =
+    "Merging is not possible because you have unmerged files.";
+pub(crate) const LOCAL_CHANGES: &str =
     "Your local changes to the following files would be overwritten by merge";

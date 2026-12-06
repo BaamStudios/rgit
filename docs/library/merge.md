@@ -68,9 +68,38 @@ match repo.merge("topic", &rgit::MergeOptions::new())? {
 | `squash(true)` | `--squash` (outcome `Staged`, `SQUASH_MSG`) |
 | `message(..)` | `-m` |
 | `allow_unrelated_histories(true)` | `--allow-unrelated-histories` |
+| `strategy(MergeStrategy::Resolve)` | `-s resolve` (also `Ort`, `Recursive`, `Subtree`, `Ours`, `Octopus`) |
+| `log(n)` | `--log=<n>` (default: `merge.log`) |
 
 The default message is git's ("Merge branch 'topic'", "Merge tag ..",
-"Merge commit ..", with "into <branch>" as git adds it). Local changes that
+"Merge commit ..", with "into <branch>" as git adds it), followed by the
+message of an annotated tag that was named and the shortlog of
+`merge.log`. The signature of a signed tag is shown as comments, but the
+library does not run gpg to check it; the merge commit gets git's
+`mergetag` header. Without a strategy, `pull.twohead` (one head) and
+`pull.octopus` (several heads) choose among the built-in strategies.
+
+The `merge` attribute of `.gitattributes` applies as with git: `binary`,
+`union`, `text`, a configured `merge.<driver>.driver` (run by the shell in
+the work tree) and `conflict-marker-size`.
+
+### Several heads
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open(".")?;
+let outcome = repo.merge_heads(&["topic-a", "topic-b", "topic-c"], &rgit::MergeOptions::new())?;
+println!("{outcome:?}");
+# Ok(())
+# }
+```
+
+`merge_heads` is `git merge a b c`: heads already contained in `HEAD` or
+in another head are dropped; what is left is merged with the `octopus`
+strategy (one head after the other, fast-forwarding while nothing was
+merged yet; only the last head may leave conflicts) or with `ours`. A
+conflict before the last head fails with `Error::Conflict` and leaves the
+index and the work tree untouched. Local changes that
 the merge would overwrite stop it before anything changes
 (`Error::Conflict` with the paths).
 
@@ -175,13 +204,11 @@ list parser (`rgit_porcelain::sequencer::todo`) and the patch-id parser
 
 ## Not yet
 
-- `merge` with several heads (octopus), and strategies other than `ort`.
-- Merge drivers from `.gitattributes`, `merge.log`, tag messages in the
-  default message.
+- Custom merge strategies (`git-merge-<name>` programs), trying several
+  strategies in turn, checking tag signatures, `--autostash`.
 - Rebase: the todo commands `reword`, `squash`, `fixup`, `exec`, `label`,
   `reset`, `merge` and `update-ref`, the `apply` back end, `--fork-point`,
   `--rebase-merges`, the `patch` file of a stopped pick.
-- Sparse checkouts (`Error::Unsupported`).
 
 The steps themselves (merging a commit, committing it) are still written
 twice, once with the command line's hooks and messages and once for the

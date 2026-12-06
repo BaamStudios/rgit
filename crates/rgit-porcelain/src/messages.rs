@@ -618,6 +618,17 @@ pub mod merge {
     pub fn invalid_marker_size(v: &str) -> String {
         format!("invalid marker-size '{v}', expecting an integer")
     }
+    /// The reflog subject of a merge commit.
+    pub fn made_by(strategy: &str) -> String {
+        format!("Merge made by the '{strategy}' strategy.")
+    }
+    /// [`made_by`] for the trivial in-index merge.
+    pub const IN_INDEX_MERGE: &str = "In-index merge";
+    /// A strategy could not merge.
+    pub fn strategy_failed(strategy: &str) -> String {
+        format!("Merge with strategy {strategy} failed.")
+    }
+
     /// A custom merge driver could not be run.
     pub const FAILED_INTERNAL_MERGE: &str = "failed to execute internal merge";
 }
