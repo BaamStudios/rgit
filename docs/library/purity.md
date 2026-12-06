@@ -73,7 +73,7 @@ listed in `ci/lib-purity-allow.txt`, one line per occurrence:
 
 ```
 crates/rgit-version/src/lib.rs:static AGENT  #724 GIT_USER_AGENT set once by the host (rgit_version::set_user_agent)
-crates/rgit/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)
+crates/rgit-lib/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)
 ```
 
 - `<path>` is relative to the repository root, `<pattern>` is the pattern

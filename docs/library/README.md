@@ -8,7 +8,7 @@ and change git repositories in its own process, without starting `git` or
 The decision and the plan are in
 [ADR 0005](../adr/0005-library-api.md) (epic #587, milestone M6). This
 directory documents the library for the people who use it and for the
-people who work on it.
+people who work on it. Project website: <https://rgit-scm.org>.
 
 Start here:
 
@@ -48,11 +48,11 @@ For the people who work on the library:
 | [Performance](performance.md) | The rules that keep the library layer as fast as the command line, and how they relate to M8 |
 | [Purity](purity.md) | What "no printing, no exit, no process state" means in code, and the check that enforces it (#734) |
 
-The code of every guide is compiled as a doc test of `crates/rgit`
-(`cargo test -p rgit --doc`).
+The code of every guide is compiled as a doc test of `crates/rgit-lib`
+(`cargo test -p rgit-lib --doc`).
 
-The API reference is the rustdoc of the facade crate: `cargo doc -p rgit
---open`. Runnable programs are in [`crates/rgit/examples`](../../crates/rgit/examples/).
+The API reference is the rustdoc of the facade crate: `cargo doc -p rgit-lib
+--open`. Runnable programs are in [`crates/rgit-lib/examples`](../../crates/rgit-lib/examples/).
 
 ## What it is for
 
@@ -101,7 +101,7 @@ rgit-repo, rgit-odb, rgit-refs, rgit-index, rgit-revwalk, rgit-diff, ...
   directory; messages go through `Diagnostic`s and the callbacks of
   `rgit_progress::callback`. The [module list](architecture.md#rgit-porcelain-modules)
   says which module does what.
-- **`rgit` (the facade)**: the crate other programs depend on. One handle,
+- **`rgit-lib` (the facade, imported as `rgit`)**: the crate other programs depend on. One handle,
   `rgit::Repository`, operations as methods, options as builders, results as
   plain data, one error enum. It holds API types, composition and
   documentation; the algorithms are in `rgit-porcelain` and below.
@@ -115,13 +115,14 @@ exit code.
 
 | Crate | Promise |
 |---|---|
-| `rgit` | The public API. Semantic versioning: `0.x` while ADR 0005 is carried out (a minor version may break the API), `1.0` once the areas of the [roadmap](api-roadmap.md) are covered and their commands run through the library. Enums and result structs that will grow are `#[non_exhaustive]`, options are builders without public fields, so growth is not a breaking change. |
-| Re-exports of `rgit` | `ObjectId`, `HashKind` (from `rgit-hash`), `Environment`, `MapEnv`, `SystemEnv` (from `rgit-config`), `BStr`, `BString` (from `bstr`). These are part of the API: a breaking change to one of them is a breaking change of `rgit`. |
+| `rgit-lib` | The public API. Semantic versioning: `0.x` while ADR 0005 is carried out (a minor version may break the API), `1.0` once the areas of the [roadmap](api-roadmap.md) are covered and their commands run through the library. Enums and result structs that will grow are `#[non_exhaustive]`, options are builders without public fields, so growth is not a breaking change. |
+| Re-exports of `rgit-lib` | `ObjectId`, `HashKind` (from `rgit-hash`), `Environment`, `MapEnv`, `SystemEnv` (from `rgit-config`), `BStr`, `BString` (from `bstr`). These are part of the API: a breaking change to one of them is a breaking change of `rgit-lib`. |
 | `rgit-porcelain`, all other `rgit-*` crates | Internal. No promise; any release may change any API. If they are published (the facade needs them on crates.io), each release is a new `0.x` and the facade pins exact versions. |
 
-Nothing is published to crates.io yet: `crates/rgit` has `publish = false`.
-The name `rgit` on crates.io belongs to another project; how the facade will
-be published is open (#735). Until then, depend on the repository (see
+Nothing is published to crates.io yet: `crates/rgit-lib` has `publish = false`.
+The facade package is named `rgit-lib` and imported as `rgit` (owner
+decision 06.12.2026, #735), because `rgit` on crates.io belongs to another
+project; how the lower crates are published is still open. Until then, depend on the repository (see
 [Getting started](getting-started.md#adding-the-dependency)).
 
 The minimum supported Rust version is the `rust-version` of the workspace
@@ -131,7 +132,7 @@ The minimum supported Rust version is the `rust-version` of the workspace
 
 ADR 0005 promises that a library call leaves the host process alone. The
 table says exactly what is true for the facade today and what is still
-missing. "The facade" means the code in `crates/rgit` *and* the plumbing it
+missing. "The facade" means the code in `crates/rgit-lib` *and* the plumbing it
 calls for the operations it offers.
 
 | Guarantee | Today (6 December 2026) | Left |
@@ -142,7 +143,7 @@ calls for the operations it offers.
 | **No implicit environment.** Variables are read through the `Environment` the repository was opened with; `OpenOptions::isolated()` reads nothing from the process. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE` and `GIT_CEILING_DIRECTORIES` are never read; they are options (`OpenOptions::work_tree`, `index_file`, `object_dir`, `alternate`, `namespace`, `ceiling_dir`) or not offered. Programs the library starts get the environment of the handle. | True for the facade's own code, configuration, attributes, ignore files, dates (`TZ` of the handle, else the system's zone), the transfer code (`GIT_SHALLOW_FILE`, `HOME` for `.netrc`, `GIT_EXEC_PATH`) and every program it starts (hooks, filter and merge drivers, textconv, signature programs, credential helpers, askpass programs of a host that asks for prompts, `core.alternateRefsCommand`, `ssh`, remote helpers): one spawn helper gives them the handle's environment. | |
 | **No process-wide state.** No statics with settings, no signal handlers, no exit hooks, no threads that outlive a call. | The facade installs nothing. The cleanup registry of lock files (`rgit-fs`, signal and exit handlers) is switched on only by the command line; lock and temporary files of the library are removed by `Drop`. The lazy fetch of a partial clone is a hook the command line hands to the object database; without it a missing object is `Error::ObjectNotFound`. | `transfer.advertiseSID` is a setting of each connection, remote message colours and control characters one of the command line's renderer, reftable compaction a handle option (`OpenOptions::reftable_auto_compaction`). Statics left in plumbing are switches the command line alone sets (fsync batch, `core.hideDotFiles`, `core.unsetEnvVars`, the reftable test switch, the quarantine switch) and facilities of the process (tracing, message catalogs); see [architecture](architecture.md#process-wide-state). |
 | **Cancellable.** Long operations take a `Cancel` token and return `Error::Cancelled` at the next check. | `status`, `log`, `diff`, `grep`, `blame`, `fetch`, `push`, `clone`, `ls_remote`, `pull`, `gc`, `repack`, `prune`, `commit_graph_write`, `multi_pack_index_write`, `maintenance_run_with`, `maintenance_run_auto` (before each task), `fsck`, `for_each_ref`, `submodule_update`, and the writing operations `add`, `remove`, `rename`, `restore`, `commit`, `create_branch_with`, `create_tag`, `switch`, `add_worktree`, `merge`, `cherry_pick`, `revert`, `rebase`, `apply`, `am`, the stash operations, and through `_with` forms `reset`, `delete_branch`, `rename_branch`, `delete_tag`, `stash_drop`, `stash_clear`, `stash_store`, `stash_branch`, `sparse_checkout_disable`, and `sparse_checkout_set`, `add`, `reapply` through `SparseCheckoutOptions::cancel` (checked before they start and before they write). `head`, `references`, `find_reference` and `rev_parse` are short and take no token; `bisect_run` and `submodule_foreach` stop when their callback says so; `sparse_checkout_list` only reads one file. | Nothing. |
-| **Thread-safe handles.** One `Repository` serves many threads; operations take `&self`. | True. `Repository`, `OpenOptions`, `Error` and `Cancel` are `Send + Sync`, checked at compile time in `crates/rgit/src/lib.rs`, and a test shares one handle between threads. Writers exclude each other through git's lock files; a lock held elsewhere is `Error::Locked`, not a wait. | |
+| **Thread-safe handles.** One `Repository` serves many threads; operations take `&self`. | True. `Repository`, `OpenOptions`, `Error` and `Cancel` are `Send + Sync`, checked at compile time in `crates/rgit-lib/src/lib.rs`, and a test shares one handle between threads. Writers exclude each other through git's lock files; a lock held elsewhere is `Error::Locked`, not a wait. | |
 | **Read only unless asked.** | Reading operations never write; `status` and `diff` refresh the index file only when asked to (`StatusOptions::refresh_index`, `DiffOptions::refresh_index`; the `git` command does it as a side effect), and `Repository::refresh_index` does it on its own. Writing is done by the writing operations only (index and commit, stash, branches, merge, transfer, maintenance, ...). Hooks run only when the options ask for them. | |
 | **No terminal, no prompts.** | Nothing in the facade asks the user. Transfer takes a `Credentials` callback; without one only the configured `credential.helper` is asked, never the terminal or an askpass program. Editors are callbacks too (`RebaseCallbacks`). | |
 | **Byte-string names.** Reference names and repository paths are `BString`; `&str` works as input. | True, also for reference names that are not UTF-8 (#214, #736): they are listed, found, resolved and written with their raw bytes. | |

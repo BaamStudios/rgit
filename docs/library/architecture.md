@@ -299,7 +299,7 @@ named (`v1.0` is the tag object, `v1.0^{commit}` the commit). `head`,
 `references` streams: the store reads loose references and `packed-refs`
 in name order as the iterator goes. The backend carries names that are not
 UTF-8 losslessly in a `str` with the other bytes escaped (`rgit-bstr`,
-#214); `crates/rgit/src/refs.rs` converts at the edge, without a copy for
+#214); `crates/rgit-lib/src/refs.rs` converts at the edge, without a copy for
 UTF-8 names.
 
 ## Process-wide state
@@ -346,7 +346,7 @@ gets the handle's environment through one spawn helper
 - Tracing stays a facility of the process: off unless the host turns it
   on, with a target set by the host.
 
-The purity check (#734, [purity](purity.md)) keeps `crates/rgit` and
+The purity check (#734, [purity](purity.md)) keeps `crates/rgit-lib` and
 `crates/rgit-porcelain` clean and takes in each plumbing crate once it is
 cleaned.
 

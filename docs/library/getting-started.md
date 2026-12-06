@@ -1,15 +1,15 @@
 # Getting started
 
-This page walks through the basics of the facade crate `rgit`
+This page walks through the basics of the facade crate `rgit-lib` (imported as `rgit`)
 ([ADR 0005](../adr/0005-library-api.md)): the dependency, opening a
 repository, environments, references, revisions, history, status,
 cancellation, threads and errors. Every other area (diff, commit, branches,
 merge, fetch and push, maintenance, ...) has a guide of its own; the table
 at the [end of this page](#further-areas) lists them. The code blocks of
-this page and of the guides are compiled as doc tests of `crates/rgit`.
+this page and of the guides are compiled as doc tests of `crates/rgit-lib`.
 
-The complete reference is the rustdoc (`cargo doc -p rgit --open`); small
-programs are in [`crates/rgit/examples`](../../crates/rgit/examples/):
+The complete reference is the rustdoc (`cargo doc -p rgit-lib --open`); small
+programs are in [`crates/rgit-lib/examples`](../../crates/rgit-lib/examples/):
 
 | Example | Shows |
 |---|---|
@@ -35,7 +35,7 @@ programs are in [`crates/rgit/examples`](../../crates/rgit/examples/):
 | `transfer` | clone, then fetch with the server's messages as `remote:` lines |
 | `maintenance` | `count-objects`, `fsck` and `gc --auto` |
 
-Run one with `cargo run -p rgit --example status -- /path/to/checkout`.
+Run one with `cargo run -p rgit-lib --example status -- /path/to/checkout`.
 
 ## How the crates fit together
 
@@ -59,26 +59,27 @@ porcelain modules.
 
 ## Adding the dependency
 
-The facade is not on crates.io yet (`publish = false`; the package name is
-open, #735). Depend on the repository instead, pinned to a commit because
+The package is named `rgit-lib` (owner decision 06.12.2026, #735); the
+crate is imported as `rgit` (`use rgit::Repository`). It is not on
+crates.io yet (`publish = false`). Depend on the repository instead, pinned to a commit because
 the API is `0.x` and changes:
 
 ```toml
 [dependencies]
-rgit = { git = "https://github.com/BaamStudios/rgit", rev = "<commit>" }
+rgit-lib = { git = "https://github.com/BaamStudios/rgit", rev = "<commit>" }
 ```
 
 or, with a local checkout next to your project:
 
 ```toml
 [dependencies]
-rgit = { path = "../rgit/crates/rgit" }
+rgit-lib = { path = "../rgit/crates/rgit-lib" }
 ```
 
-Inside the rgit workspace, crates use `rgit = { path = "../rgit" }`.
+Inside the rgit workspace, crates use `rgit-lib = { path = "../rgit-lib" }`.
 
-The library name is `rgit` in every case; only the package name on
-crates.io may change, so code written today keeps compiling (`use rgit::...`).
+The package name is `rgit-lib` in every case and the library name is
+`rgit`, so code says `use rgit::...`.
 The minimum Rust version is the workspace's `rust-version` (1.88).
 
 ## Opening a repository
@@ -284,7 +285,7 @@ not the references the handle itself reads and writes;
 `namespace_prefix()` gives the prefix for callers that serve references
 themselves.
 
-The example `staging_index` (`cargo run -p rgit --example staging_index
+The example `staging_index` (`cargo run -p rgit-lib --example staging_index
 -- <dir> <index-file> <path>...`) puts these together: a second index, an
 extra variable for the programs the handle starts, and a `Cancel` token.
 

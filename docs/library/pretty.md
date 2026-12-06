@@ -1,6 +1,6 @@
 # Commits as text, notes, reflogs, signatures, shortlog
 
-This page shows the parts of the `rgit` facade that turn history into
+This page shows the parts of the `rgit-lib` facade that turn history into
 text and the data that hangs off commits (ADR 0005, step 6, #728): pretty
 formats, notes, reflogs, signature verification, shortlog groups and
 name-rev names. The command line runs the same code (`rgit_porcelain::

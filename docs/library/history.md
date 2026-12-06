@@ -1,7 +1,7 @@
 # History: path limiting, filters, merge bases, describe, blame
 
 This page shows how to ask the history questions beyond a plain log with
-the `rgit` facade (ADR 0005, step 6, #728). The plain walk is in
+the `rgit-lib` facade (ADR 0005, step 6, #728). The plain walk is in
 [Getting started](getting-started.md). Every call takes `&self`, so one
 `Repository` can serve several threads.
 

@@ -209,4 +209,4 @@ options, messages printed the moment they happen with
 keeps one `Filters` for the whole command, which it ends when the
 command exits.
 
-Example program: `cargo run -p rgit --example worktree_content -- <dir> <path>...`.
+Example program: `cargo run -p rgit-lib --example worktree_content -- <dir> <path>...`.

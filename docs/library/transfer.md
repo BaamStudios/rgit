@@ -1,6 +1,6 @@
 # Remotes, fetch, push and clone
 
-The transfer API of the `rgit` facade (ADR 0005, step 10, #732). It runs
+The transfer API of the `rgit-lib` facade (ADR 0005, step 10, #732). It runs
 the same code as `rgit fetch`, `rgit push`, `rgit clone` and `rgit remote`
 (`rgit_fetch::fetch`, `rgit_porcelain::push`, `rgit_porcelain::remote`,
 `rgit_porcelain::clone`) and returns what the command line prints as data.

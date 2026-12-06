@@ -18,8 +18,8 @@ library: the API of step 7 of [ADR 0005](../adr/0005-library-api.md)
 | Restore files | `git restore` | `Repository::restore(RestoreOptions)` |
 | Set changes aside | `git stash` | `Repository::stash_push`, ... (see [Stash](stash.md)) |
 
-A complete program is in `crates/rgit/examples/commit.rs`
-(`cargo run -p rgit --example commit -- <dir> <message>`).
+A complete program is in `crates/rgit-lib/examples/commit.rs`
+(`cargo run -p rgit-lib --example commit -- <dir> <message>`).
 
 ## Reading the index
 

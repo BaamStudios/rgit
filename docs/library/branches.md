@@ -2,7 +2,7 @@
 
 How to work with branches, tags, `HEAD` and worktrees through the `rgit`
 library (ADR 0005, step 8, #730). Every snippet on this page is compiled
-with the doc tests of `crates/rgit`.
+with the doc tests of `crates/rgit-lib`.
 
 The operations write to the repository the way `git` does: through the
 same reference transactions (locks, then checks, then all values at

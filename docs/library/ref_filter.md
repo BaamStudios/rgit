@@ -1,7 +1,7 @@
 # References as text (`for-each-ref`)
 
 `git for-each-ref`, `git branch --format` and `git tag --format` share one
-format language (git-for-each-ref(1), "FIELD NAMES"). The `rgit` facade
+format language (git-for-each-ref(1), "FIELD NAMES"). The `rgit-lib` facade
 offers it as `Repository::for_each_ref` and `Repository::format_reference`
 (#728); the command line runs the same engine (`rgit_porcelain::ref_filter`)
 and prints the same bytes.

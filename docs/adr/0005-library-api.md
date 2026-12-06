@@ -196,7 +196,7 @@ git does not require reference names and file names to be UTF-8.
   `BString`; text the library itself produces (error messages) is `String`.
 
 Step 1 already has these types. `rgit-refs` still takes `str` (#214 changes
-that); until then the facade converts in one module (`crates/rgit/src/refs.rs`)
+that); until then the facade converts in one module (`crates/rgit-lib/src/refs.rs`)
 and returns `Error::InvalidRefName` for a name that is not UTF-8.
 
 ### 4. Errors
@@ -279,7 +279,7 @@ crate by crate, each time a group that needs the crate moves.
 ### 6. Threads
 
 - `Repository` is `Send + Sync` (checked at compile time in
-  `crates/rgit/src/lib.rs`). Operations take `&self`. One handle serves many
+  `crates/rgit-lib/src/lib.rs`). Operations take `&self`. One handle serves many
   threads; opening the same repository twice is also fine.
 - Per-operation state (the index, attribute and ignore stacks, caches of
   trees) lives in the operation, not in the handle, so there is no interior
@@ -391,7 +391,7 @@ pull request that touches the moved files.
   run the binary against git and do not care where the code lives. That is
   what makes a move safe.
 - **The conformance suite stays** the acceptance test of behaviour.
-- **The facade has its own differential tests** (`crates/rgit/tests/`):
+- **The facade has its own differential tests** (`crates/rgit-lib/tests/`):
   repositories are built with the reference git, and each answer of the API
   is compared with what git prints for the same question (`status
   --porcelain`, `rev-list`, `rev-parse`, `for-each-ref`, `log --format`).
@@ -405,7 +405,7 @@ pull request that touches the moved files.
 - **Rustdoc examples** on every operation of the facade. They compile in
   CI; examples that need a repository are `no_run` until the API can create
   one itself (`init`, `add`, `commit`), then they run.
-- **Purity check** (#734): a script in CI greps `crates/rgit` and
+- **Purity check** (#734): a script in CI greps `crates/rgit-lib` and
   `crates/rgit-porcelain` for `println!`, `eprintln!`, `process::exit`,
   `std::env::var`, `set_current_dir` and `static mut` outside tests and
   comments, with an allow-list for the reviewed exceptions. The plumbing crates are added as
@@ -415,7 +415,7 @@ pull request that touches the moved files.
 
 ## Step 1 (the pull request that adds this ADR)
 
-- `crates/rgit`: `Repository`, `OpenOptions`, `Head`, `Reference`,
+- `crates/rgit-lib`: `Repository`, `OpenOptions`, `Head`, `Reference`,
   `rev_parse`, `log`, `status`, `Cancel`, `Error`, `Diagnostic`; no
   dependency on `rgit-cli`, no printing, no environment access except
   through `Environment`; 19 differential tests against git and compiled
@@ -424,7 +424,8 @@ pull request that touches the moved files.
   the command line's error type, and `tests/library.rs` is the three-way
   test. No command is switched yet (see "The handle is first").
 - The bin target `rgit` of `rgit-cli` has `doc = false`: the library crate
-  has the same name and owns `target/doc/rgit`.
+  has the same name and owns `target/doc/rgit` (the package is `rgit-lib`
+  since #735, 06.12.2026, the library name stays `rgit`).
 
 Limits of step 1, each removed by the step named:
 
@@ -465,7 +466,7 @@ the decision above is unchanged.
 | 11, maintenance (#733) | done: gc, repack, prune, pack-refs, commit-graph, multi-pack index, maintenance run, fsck |
 | Process-wide state (#724) | in progress |
 | Purity check in CI (#734) | done |
-| Name and publication (#735) | open |
+| Name and publication (#735) | name decided (package `rgit-lib`, library `rgit`, 06.12.2026); publication open |
 
 Each area has a facade API and a guide in `docs/library`; the command line
 and the facade run the same `rgit-porcelain` code on the same handle
@@ -499,13 +500,15 @@ that keeps the facade at `0.x`.
 
 ## Open questions (owner)
 
-Tracked in #735.
+Tracked in #735. Question 1 is decided (06.12.2026).
 
 1. **Crate name.** `rgit` on crates.io belongs to another project (a git
    web interface, 0.11.0). Options: publish the facade under another package
    name and keep the library name (`[lib] name = "rgit"` in a package such as
    `rgit-lib`), choose a new name for package and library, or ask the owner
-   of the name. Until decided, `crates/rgit` has `publish = false`. The names
+   of the name. Decided by the owner on 06.12.2026: the package is
+   `rgit-lib` (`crates/rgit-lib`), the library name stays `rgit`
+   (`[lib] name = "rgit"`, imported as `use rgit::...`); it keeps `publish = false` until the publication question (2.) is settled. The names
    `rgit-hash`, `rgit-object`, `rgit-refs`, `rgit-repo`, `rgit-config`,
    `rgit-cli` were free on 2026-11-26.
 2. **Publishing the lower crates.** The facade cannot be published without

@@ -7,8 +7,8 @@ and wave 8, which closed the remaining-work list.
 
 Status:
 
-- **done**: in `crates/rgit`, documented (rustdoc and a guide in this
-  directory), covered by the tests of `crates/rgit/tests`, most of them
+- **done**: in `crates/rgit-lib`, documented (rustdoc and a guide in this
+  directory), covered by the tests of `crates/rgit-lib/tests`, most of them
   differential tests against `git`.
 - **in progress**: being worked on; not merged yet.
 - **left**: not in the facade yet. The [remaining work](#remaining-work)
@@ -109,14 +109,15 @@ the hunk callback of `StashOptions::patch`, `PullOptions::interactive`,
 | `rgit-porcelain` with the repository handle; the facade's `Repository` wraps it; the command line builds it from its global options | done | #723 |
 | Move the porcelain of each area out of `rgit-cli` (groups 2 to 10) | done; what still lives in `rgit-cli` is argument parsing, output and the terminal features of [remaining work](#remaining-work) | #725 to #733 |
 | Remove process-wide state from the plumbing (environment reads, statics, signal and exit hooks, prints) | done for everything the facade calls; the statics left are switches the command line alone sets and facilities of the process ([architecture](architecture.md#process-wide-state)) | #724 |
-| Purity check in CI for `crates/rgit` and `crates/rgit-porcelain` ([purity](purity.md)) | done; the allowlist names the remaining exceptions | #734 |
-| Crate name and publication on crates.io | open question (owner) | #735 |
-| Documentation of the library (this directory, crate rustdoc, examples); every guide's code is compiled as a doc test of `crates/rgit` | done | library wave |
+| Purity check in CI for `crates/rgit-lib` and `crates/rgit-porcelain` ([purity](purity.md)) | done; the allowlist names the remaining exceptions | #734 |
+| Crate name | done: package `rgit-lib` (owner decision 06.12.2026), imported as `rgit` | #735 |
+| Publication on crates.io | open question (owner) | #735 |
+| Documentation of the library (this directory, crate rustdoc, examples); every guide's code is compiled as a doc test of `crates/rgit-lib` | done | library wave |
 
 ## Towards 1.0
 
 ADR 0005 proposes `1.0` when the areas above are covered and the commands
-of those areas run through the library (#735 tracks the open questions).
+of those areas run through the library (#735 tracks the publication question).
 The areas are covered and their commands call the same `rgit-porcelain`
 code as the facade; the process state of #724 is gone from everything the
 facade calls. What keeps the facade at `0.x` is the publication question

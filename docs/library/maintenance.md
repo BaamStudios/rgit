@@ -1,6 +1,6 @@
 # Maintenance: counting, packing, pruning, gc and fsck
 
-This page shows how to keep a repository in shape with the `rgit` facade
+This page shows how to keep a repository in shape with the `rgit-lib` facade
 (ADR 0005, step 11, #733): count its objects, pack its references and
 objects, drop unreachable objects, write the commit-graph and the
 multi-pack index, run `gc` and the tasks of `git maintenance`, and check
