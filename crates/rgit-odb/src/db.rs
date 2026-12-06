@@ -362,6 +362,13 @@ impl ObjectDatabase {
     /// (a lookup of one of its objects, or dropping the database; git
     /// prints [`Error::git_lines`]). Without a sink they are dropped.
     ///
+    /// An error git dies on in the middle of a read
+    /// ([`Error::MultiPackIndex`], e.g. a large offset outside the table of
+    /// the multi-pack index) is passed to the sink right before the read
+    /// returns it, also when it ends the lookup of a delta base in another
+    /// store (which then fails quietly). A host that ends the process like
+    /// git does it there; the library only returns the error.
+    ///
     /// The sink is called rarely (only for damaged or unfinished data), so
     /// it costs nothing on intact objects.
     ///
@@ -475,7 +482,12 @@ impl ObjectDatabase {
                 }
                 Ok(None) => {}
                 Err(e) if e.is_corruption() => skipped.push(e),
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if matches!(e, Error::MultiPackIndex(_)) {
+                        self.report(&e);
+                    }
+                    return Err(e);
+                }
             }
         }
         match skipped.into_iter().next() {
@@ -596,7 +608,15 @@ impl ObjectDatabase {
         self.stores
             .iter()
             .filter(|s| !std::ptr::addr_eq(s.as_ref() as *const dyn ObjectStore, skip))
-            .find_map(|s| s.read(base).ok().flatten())
+            .find_map(|s| match s.read(base) {
+                Ok(found) => found,
+                Err(e) => {
+                    if matches!(e, Error::MultiPackIndex(_)) {
+                        self.report(&e);
+                    }
+                    None
+                }
+            })
     }
 
     /// An object, parsed.

@@ -54,7 +54,10 @@ fn kind_of(k: rgit_pack::ObjectKind) -> ObjectKind {
 }
 
 fn store_err(e: rgit_pack::Error) -> rgit_odb::Error {
-    rgit_odb::Error::Store(Box::new(e))
+    match e {
+        rgit_pack::Error::MultiPackIndex(text) => rgit_odb::Error::MultiPackIndex(text),
+        e => rgit_odb::Error::Store(Box::new(e)),
+    }
 }
 
 impl ObjectStore for PackStore {

@@ -40,8 +40,15 @@ pub fn resolve_alternates(objects_dir: &Path) -> Vec<PathBuf> {
 
 /// The error sink of the command line: every line of
 /// [`rgit_odb::Error::skipped_copy_lines`] as `error: <line>` on standard
-/// error, like git.
+/// error, like git. An error git dies on in the middle of a read
+/// ([`rgit_odb::Error::MultiPackIndex`]) ends the process there with
+/// `fatal: <text>` and 128.
 pub fn print_error(e: &rgit_odb::Error) {
+    if let rgit_odb::Error::MultiPackIndex(text) = e {
+        let _ = std::io::stdout().flush();
+        eprintln!("fatal: {text}");
+        std::process::exit(128);
+    }
     let mut err = std::io::stderr().lock();
     for line in e.skipped_copy_lines() {
         let _ = writeln!(err, "error: {line}");
@@ -115,7 +122,18 @@ pub fn local_repo(
     config: ConfigSet,
     sink: rgit_progress::callback::Sink,
 ) -> rgit_fetch::Result<rgit_fetch::LocalRepo> {
+    let skipped = sink.clone();
     let mut repo = rgit_fetch::LocalRepo::open(setup, config, &object_dirs(), sink)?;
+    // As the sink of `LocalRepo::open`, but an error git dies on ends the
+    // process like `print_error`.
+    repo.odb.set_error_sink(move |e| {
+        if matches!(e, rgit_odb::Error::MultiPackIndex(_)) {
+            print_error(e);
+        }
+        for line in e.skipped_copy_lines() {
+            skipped.error(&line);
+        }
+    });
     repo.odb
         .set_lazy_fetch(Some(crate::promisor::lazy().clone()));
     Ok(repo)
