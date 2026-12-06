@@ -39,7 +39,6 @@ rgit-odb = { path = "../rgit-odb" }
 rgit-pack = { path = "../rgit-pack" }
 rgit-porcelain = { path = "../rgit-porcelain" }
 rgit-progress = { path = "../rgit-progress" }
-rgit-notes = { path = "../rgit-notes" }
 rgit-pathspec = { path = "../rgit-pathspec" }
 rgit-refs = { path = "../rgit-refs" }
 rgit-remote = { path = "../rgit-remote" }
