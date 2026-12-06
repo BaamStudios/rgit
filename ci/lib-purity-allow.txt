@@ -80,8 +80,8 @@ crates/rgit-refs/src/location.rs:static DIRS  #724 registry of resolved ref dire
 crates/rgit-refs/src/reftable/backend.rs:thread_local! CAPTURE  #724 per-thread capture of reftable updates for the transaction hooks
 crates/rgit-refs/src/reftable/stack.rs:static INITIAL  #724 reftable defaults of the command line's test switch (set_initial_options); the facade opens its stores with per-store options (OpenOptions::reftable_auto_compaction), which override it
 crates/rgit-refs/src/reftable/stack.rs:static STACKS  #734 registry sharing one open stack per directory between stores (like the pack registry), dropped when unused
-crates/rgit-server/src/receive_pack/mod.rs:std::io::stderr  #724 receive-pack messages without sideband go to the process's stderr; needs a Sink
-crates/rgit-server/src/upload_pack/pack.rs:std::io::stderr  #724 upload-pack progress without sideband goes to the process's stderr; needs a Sink
+crates/rgit-server/src/receive_pack/mod.rs:std::io::stderr  #724 receive-pack messages without sideband go to the process's stderr; only rgit-cli depends on rgit-server, unreachable from the facade
+crates/rgit-server/src/upload_pack/pack.rs:std::io::stderr  #724 upload-pack progress without sideband goes to the process's stderr; only rgit-cli depends on rgit-server, unreachable from the facade
 crates/rgit-trace/src/key.rs:std::io::stderr  #734 GIT_TRACE* output: tracing writes to the destination the user chose for the process
 crates/rgit-trace/src/key.rs:std::io::stderr  #734 GIT_TRACE* output: tracing writes to the destination the user chose for the process
 crates/rgit-trace/src/settings.rs:static SETTINGS  #734 trace settings of the process (GIT_TRACE*), configured once by the host
