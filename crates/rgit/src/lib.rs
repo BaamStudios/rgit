@@ -232,7 +232,7 @@ mod status;
 mod worktree_content;
 
 pub use apply::{
-    AppliedFile, ApplyOptions, ApplyOutcome, ApplyTarget, FileResult, RejectedHunk,
+    AppliedFile, ApplyFavor, ApplyOptions, ApplyOutcome, ApplyTarget, FileResult, RejectedHunk,
     WhitespaceAction,
 };
 pub use bisect::{BisectMark, BisectOptions, BisectStep};

@@ -63,6 +63,22 @@ pub enum WhitespaceAction {
     Error,
 }
 
+/// Which side a three-way merge of [`ApplyOptions::three_way`] takes for
+/// the conflicting lines (`--ours`, `--theirs`, `--union`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ApplyFavor {
+    /// Leave the conflicts with markers (git's default).
+    #[default]
+    None,
+    /// Take the version of the index or the work tree (`--ours`).
+    Ours,
+    /// Take the version of the patch (`--theirs`).
+    Theirs,
+    /// Take both, ours first (`--union`).
+    Union,
+}
+
 /// How [`Repository::apply`] applies a patch.
 ///
 /// ```
@@ -94,6 +110,14 @@ pub struct ApplyOptions {
     intent_to_add: bool,
     reject_files: bool,
     cancel: Option<crate::Cancel>,
+    fake_ancestor: Option<std::path::PathBuf>,
+    inaccurate_eof: bool,
+    allow_overlap: bool,
+    unsafe_paths: bool,
+    no_add: bool,
+    nul: bool,
+    verbose: bool,
+    favor: ApplyFavor,
 }
 
 impl ApplyOptions {
@@ -258,6 +282,120 @@ impl ApplyOptions {
     /// -N`).
     pub fn intent_to_add(mut self, yes: bool) -> ApplyOptions {
         self.intent_to_add = yes;
+        self
+    }
+
+    /// `--build-fake-ancestor=<file>`: write an index file to `file` with
+    /// the preimages of the patch (the blobs its `index` lines name; a
+    /// pure mode change takes the current index entry), as `git am -3`
+    /// uses it; the patch is then not applied (unless with
+    /// [`ApplyOptions::check`], which still checks it). A relative path is
+    /// taken from the top of the work tree (the git directory of a bare
+    /// repository). Fails with [`Error::Refused`] when a blob is missing
+    /// (`sha1 information is lacking or useless`).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let patch = std::fs::read("fix.patch").unwrap();
+    /// let options = rgit::ApplyOptions::new().build_fake_ancestor("/tmp/fake-index");
+    /// repo.apply(&patch, &options)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn build_fake_ancestor(mut self, file: impl Into<std::path::PathBuf>) -> ApplyOptions {
+        self.fake_ancestor = Some(file.into());
+        self
+    }
+
+    /// `--inaccurate-eof`: the patch may lack the line feed at the end of
+    /// the last line of a file (patches made by some `diff` tools).
+    ///
+    /// ```
+    /// let options = rgit::ApplyOptions::new().inaccurate_eof(true);
+    /// # let _ = options;
+    /// ```
+    pub fn inaccurate_eof(mut self, yes: bool) -> ApplyOptions {
+        self.inaccurate_eof = yes;
+        self
+    }
+
+    /// `--allow-overlap`: hunks may overlap (a hunk may match lines an
+    /// earlier hunk of the same file produced).
+    ///
+    /// ```
+    /// let options = rgit::ApplyOptions::new().allow_overlap(true);
+    /// # let _ = options;
+    /// ```
+    pub fn allow_overlap(mut self, yes: bool) -> ApplyOptions {
+        self.allow_overlap = yes;
+        self
+    }
+
+    /// `--unsafe-paths`: with [`ApplyTarget::WorkTree`], paths outside
+    /// the work tree (`../x`, absolute paths after
+    /// [`ApplyOptions::directory`]) are allowed. Ignored for the index.
+    ///
+    /// ```
+    /// let options = rgit::ApplyOptions::new().unsafe_paths(true);
+    /// # let _ = options;
+    /// ```
+    pub fn unsafe_paths(mut self, yes: bool) -> ApplyOptions {
+        self.unsafe_paths = yes;
+        self
+    }
+
+    /// `--no-add`: apply only the removed lines of the patch, leave out
+    /// the added ones.
+    ///
+    /// ```
+    /// let options = rgit::ApplyOptions::new().no_add(true);
+    /// # let _ = options;
+    /// ```
+    pub fn no_add(mut self, yes: bool) -> ApplyOptions {
+        self.no_add = yes;
+        self
+    }
+
+    /// `-z`: with [`ApplyOptions::numstat`], paths in
+    /// [`ApplyOutcome::report`] are not quoted and end with NUL bytes.
+    ///
+    /// ```
+    /// let options = rgit::ApplyOptions::new().numstat(true).nul_terminated(true);
+    /// # let _ = options;
+    /// ```
+    pub fn nul_terminated(mut self, yes: bool) -> ApplyOptions {
+        self.nul = yes;
+        self
+    }
+
+    /// `--verbose`: report each file as it is checked and applied
+    /// (`Checking patch a.txt...`, `Applied patch a.txt cleanly.`, the
+    /// offsets hunks were found at) as [`Level::Warning`] lines of
+    /// [`Repository::take_diagnostics`]. (`git apply --reject` implies
+    /// it; [`ApplyOptions::reject`] does not.)
+    ///
+    /// ```
+    /// let options = rgit::ApplyOptions::new().verbose(true);
+    /// # let _ = options;
+    /// ```
+    pub fn verbose(mut self, yes: bool) -> ApplyOptions {
+        self.verbose = yes;
+        self
+    }
+
+    /// `--ours`, `--theirs`, `--union`: how
+    /// [`ApplyOptions::three_way`] settles conflicting lines (default
+    /// [`ApplyFavor::None`]: conflict markers).
+    ///
+    /// ```
+    /// let options = rgit::ApplyOptions::new()
+    ///     .three_way(true)
+    ///     .favor(rgit::ApplyFavor::Theirs);
+    /// # let _ = options;
+    /// ```
+    pub fn favor(mut self, favor: ApplyFavor) -> ApplyOptions {
+        self.favor = favor;
         self
     }
 }
@@ -491,7 +629,8 @@ impl Repository {
             self.work_dir()
                 .map_or_else(|| self.git_dir().to_path_buf(), Path::to_path_buf)
         };
-        let describe = options.stat || options.numstat || options.summary;
+        let describe =
+            options.stat || options.numstat || options.summary || options.fake_ancestor.is_some();
         let applies = !(describe || options.check);
         let ita = options.intent_to_add && target == ApplyTarget::WorkTree && worktree;
 
@@ -559,7 +698,7 @@ impl Repository {
             match_opts: rgit_apply::ApplyOptions {
                 min_context: options.context.unwrap_or(usize::MAX),
                 unidiff_zero: options.unidiff_zero,
-                allow_overlap: false,
+                allow_overlap: options.allow_overlap,
                 ignore_whitespace: options.ignore_space_change,
             },
             filters: options.filters.clone(),
@@ -581,6 +720,21 @@ impl Repository {
                 _ => WsRule::default(),
             },
             paths: rgit_index::PathOptions::DEFAULT,
+            fake_ancestor: options.fake_ancestor.as_ref().map(|f| {
+                let top = self.work_dir().unwrap_or_else(|| self.git_dir());
+                top.join(f).to_string_lossy().into_owned()
+            }),
+            inaccurate_eof: options.inaccurate_eof,
+            unsafe_paths: options.unsafe_paths,
+            no_add: options.no_add,
+            nul: options.nul,
+            verbose: options.verbose,
+            favor: match options.favor {
+                ApplyFavor::None => rgit_diff::merge::Favor::None,
+                ApplyFavor::Ours => rgit_diff::merge::Favor::Ours,
+                ApplyFavor::Theirs => rgit_diff::merge::Favor::Theirs,
+                ApplyFavor::Union => rgit_diff::merge::Favor::Union,
+            },
             ..Settings::default()
         };
         let host = Host {
