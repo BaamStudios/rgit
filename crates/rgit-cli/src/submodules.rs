@@ -14,8 +14,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use rgit_hash::ObjectId;
-use rgit_index::{Index, Stage};
-use rgit_submodule::{Diagnostic, Gitmodules, Ignore, Mode, Origin, parse_ignore};
+use rgit_index::Index;
+use rgit_submodule::{Diagnostic, Gitmodules, Ignore, parse_ignore};
 
 use crate::Die;
 use crate::messages::submodule as msg;

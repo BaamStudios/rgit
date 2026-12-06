@@ -362,70 +362,6 @@ pub fn patch(
         out.extend_from_slice(eol);
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn show(b: &[u8]) -> String {
-        String::from_utf8_lossy(b).replace('\x1b', "^[")
-    }
-
-    fn color_patch(plain: &str, new_data: &str) -> String {
-        let mut out = Vec::new();
-        let ws = WsContext {
-            rule: WsRule::default(),
-            highlight: HIGHLIGHT_NEW,
-            old_data: b"",
-            new_data: new_data.as_bytes(),
-            new_symlink: false,
-            old_symlink: false,
-            indicators: *b"+- ",
-        };
-        patch(
-            &mut out,
-            &DiffColors::defaults(),
-            plain.as_bytes(),
-            &ws,
-            &[],
-        );
-        show(&out)
-    }
-
-    #[test]
-    fn header_and_hunks() {
-        let plain = "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n\
-                     @@ -1,2 +1,2 @@ fn main\n a\n-b\n+c\n\\ No newline at end of file\n";
-        assert_eq!(
-            color_patch(plain, "a\nc"),
-            "^[[1mdiff --git a/f b/f^[[m\n^[[1mindex 1..2 100644^[[m\n\
-             ^[[1m--- a/f^[[m\n^[[1m+++ b/f^[[m\n\
-             ^[[36m@@ -1,2 +1,2 @@^[[m ^[[mfn main^[[m\n a^[[m\n^[[31m-b^[[m\n\
-             ^[[32m+^[[m^[[32mc^[[m\n\\ No newline at end of file^[[m\n"
-        );
-        let binary = "diff --git a/b b/b\nindex 1..2 100644\nBinary files a/b and b/b differ\n";
-        assert_eq!(
-            color_patch(binary, ""),
-            "^[[1mdiff --git a/b b/b^[[m\n^[[1mindex 1..2 100644^[[m\n\
-             Binary files a/b and b/b differ\n"
-        );
-    }
-
-    #[test]
-    fn whitespace_errors() {
-        let plain = "@@ -1 +1,6 @@\n a\n+\t \tx\n+  \t\tx \n+\n+  \n+mid\r\n+\n";
-        assert_eq!(
-            color_patch(plain, "a\n\t \tx\n  \t\tx \n\n  \nmid\r\n\n"),
-            "^[[36m@@ -1 +1,6 @@^[[m\n a^[[m\n\
-             ^[[32m+^[[m\t^[[41m ^[[m\t^[[32mx^[[m\n\
-             ^[[32m+^[[m^[[41m  ^[[m\t\t^[[32mx^[[m^[[41m ^[[m\n\
-             ^[[32m+^[[m\n\
-             ^[[32m+^[[m^[[41m  ^[[m\n\
-             ^[[32m+^[[m^[[32mmid^[[m^[[41m\r^[[m\n\
-             ^[[41m+^[[m\n"
-        );
-    }
-}
-
 /// Colour the combined patch of one file (`plain`, as written by
 /// [`crate::diff::combined::write_file`]) into `out`, as observed with
 /// the `git` binary: header lines in `meta` (the "Binary files" line
@@ -493,5 +429,69 @@ pub fn combined(out: &mut Vec<u8>, c: &DiffColors, plain: &[u8]) {
             paint(out, color, line);
         }
         out.extend_from_slice(eol);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn show(b: &[u8]) -> String {
+        String::from_utf8_lossy(b).replace('\x1b', "^[")
+    }
+
+    fn color_patch(plain: &str, new_data: &str) -> String {
+        let mut out = Vec::new();
+        let ws = WsContext {
+            rule: WsRule::default(),
+            highlight: HIGHLIGHT_NEW,
+            old_data: b"",
+            new_data: new_data.as_bytes(),
+            new_symlink: false,
+            old_symlink: false,
+            indicators: *b"+- ",
+        };
+        patch(
+            &mut out,
+            &DiffColors::defaults(),
+            plain.as_bytes(),
+            &ws,
+            &[],
+        );
+        show(&out)
+    }
+
+    #[test]
+    fn header_and_hunks() {
+        let plain = "diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n\
+                     @@ -1,2 +1,2 @@ fn main\n a\n-b\n+c\n\\ No newline at end of file\n";
+        assert_eq!(
+            color_patch(plain, "a\nc"),
+            "^[[1mdiff --git a/f b/f^[[m\n^[[1mindex 1..2 100644^[[m\n\
+             ^[[1m--- a/f^[[m\n^[[1m+++ b/f^[[m\n\
+             ^[[36m@@ -1,2 +1,2 @@^[[m ^[[mfn main^[[m\n a^[[m\n^[[31m-b^[[m\n\
+             ^[[32m+^[[m^[[32mc^[[m\n\\ No newline at end of file^[[m\n"
+        );
+        let binary = "diff --git a/b b/b\nindex 1..2 100644\nBinary files a/b and b/b differ\n";
+        assert_eq!(
+            color_patch(binary, ""),
+            "^[[1mdiff --git a/b b/b^[[m\n^[[1mindex 1..2 100644^[[m\n\
+             Binary files a/b and b/b differ\n"
+        );
+    }
+
+    #[test]
+    fn whitespace_errors() {
+        let plain = "@@ -1 +1,6 @@\n a\n+\t \tx\n+  \t\tx \n+\n+  \n+mid\r\n+\n";
+        assert_eq!(
+            color_patch(plain, "a\n\t \tx\n  \t\tx \n\n  \nmid\r\n\n"),
+            "^[[36m@@ -1 +1,6 @@^[[m\n a^[[m\n\
+             ^[[32m+^[[m\t^[[41m ^[[m\t^[[32mx^[[m\n\
+             ^[[32m+^[[m^[[41m  ^[[m\t\t^[[32mx^[[m^[[41m ^[[m\n\
+             ^[[32m+^[[m\n\
+             ^[[32m+^[[m^[[41m  ^[[m\n\
+             ^[[32m+^[[m^[[32mmid^[[m^[[41m\r^[[m\n\
+             ^[[41m+^[[m\n"
+        );
     }
 }
