@@ -209,6 +209,35 @@ fn hooks_like_git() {
     assert_same(&fx, &lib, &["post.out", "t.txt"]);
 }
 
+/// git hands the hooks a message without the final line feed of `-m`
+/// text or the default message; a hook that appends sees the same bytes.
+#[test]
+fn hooks_see_the_message_as_git_writes_it() {
+    let fx = fixture()
+        .write_executable(
+            ".git/hooks/prepare-commit-msg",
+            "#!/bin/sh\ncp \"$1\" seen.out\nprintf ' (appended)' >> \"$1\"\n",
+        )
+        .git(["config", "commit.cleanup", "verbatim"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let fx = fx.git(["merge", "-q", "-m", "hello", "topic"]);
+    let outcome = repo
+        .merge(
+            "topic",
+            &MergeOptions::new().run_hooks(true).message("hello"),
+        )
+        .unwrap();
+    assert!(
+        matches!(outcome, MergeOutcome::Merged { .. }),
+        "{outcome:?}"
+    );
+    assert_same(&fx, &lib, &["seen.out", "t.txt"]);
+}
+
 #[test]
 fn failing_pre_merge_commit_hook_like_git() {
     let fx = fixture().write_executable(

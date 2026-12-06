@@ -1227,6 +1227,10 @@ impl session::Host for Session<'_> {
     }
 
     /// `-m` (paragraphs) or `-F` (a file, `-` for standard input).
+    fn given_message_added_newline(&mut self) -> bool {
+        self.args.messages.last().is_some_and(|m| !m.ends_with('\n'))
+    }
+
     fn given_message(&mut self) -> Result<Option<Vec<u8>>, Die> {
         let mut m = Vec::new();
         if !self.args.messages.is_empty() {

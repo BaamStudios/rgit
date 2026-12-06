@@ -347,6 +347,13 @@ pub trait Host {
     /// # Errors
     /// When the message cannot be read.
     fn given_message(&mut self) -> Result<Option<Vec<u8>>, Self::Error>;
+    /// Whether [`Host::given_message`] added the final line feed (`-m`
+    /// text that did not end with one). git commits such a message
+    /// without it when no editor runs; a message from a file (`-F`) is
+    /// taken as it is.
+    fn given_message_added_newline(&mut self) -> bool {
+        false
+    }
     /// The current author and committer (the shortlog credits others).
     fn current_idents(&mut self) -> [Option<Ident>; 2];
     /// Checks the signature `signature` of the tag `payload`
@@ -544,6 +551,7 @@ pub fn run<H: Host>(host: &mut H, options: Options, heads: Vec<Head>) -> Result<
         strategies: Vec::new(),
         made_by: None,
         stash: None,
+        trim_final: false,
     };
     s.merge(heads)
 }
@@ -560,6 +568,10 @@ struct Session<'h, H: Host> {
     made_by: Option<String>,
     /// The stash made for `--autostash`.
     stash: Option<String>,
+    /// The message's final line feed was added (to `-m` text, the default
+    /// title or the shortlog): a commit without an editor drops it, as
+    /// git does.
+    trim_final: bool,
 }
 
 impl<H: Host> Session<'_, H> {
@@ -1351,6 +1363,7 @@ impl<H: Host> Session<'_, H> {
         let mut message = self.message(theirs, head)?;
         if self.opts.signoff {
             message = self.signoff(&message, &comment)?;
+            self.trim_final = false;
         }
         if !result.clean {
             if parents[0] != head {
@@ -1528,9 +1541,12 @@ impl<H: Host> Session<'_, H> {
     /// The message of the merge commit before editing.
     fn message(&mut self, theirs: &[Head], head: ObjectId) -> Result<Vec<u8>, H::Error> {
         if let Some(mut m) = self.host.given_message()? {
-            m.extend_from_slice(&self.log_part(theirs, head));
+            let log = self.log_part(theirs, head);
+            self.trim_final = self.host.given_message_added_newline() || !log.is_empty();
+            m.extend_from_slice(&log);
             return Ok(m);
         }
+        self.trim_final = true;
         let into = match &self.opts.into_name {
             Some(n) => n.clone(),
             None => match self.opts.branch.as_deref() {
@@ -1660,6 +1676,10 @@ impl<H: Host> Session<'_, H> {
             self.write_merge_state(&parents[1..], &message)?;
             self.host.err(msg::NOT_COMMITTING);
             return Ok(Outcome::NotCommitted);
+        }
+        let mut message = message;
+        if self.trim_final && !use_editor && message.ends_with(b"\n") {
+            message.pop();
         }
         let mut file = message.clone();
         if use_editor {

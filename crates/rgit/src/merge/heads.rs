@@ -431,6 +431,13 @@ impl session::Host for Host<'_> {
         self.repo.comment_string().into_bytes()
     }
 
+    fn given_message_added_newline(&mut self) -> bool {
+        self.options
+            .message
+            .as_ref()
+            .is_some_and(|m| !m.ends_with(b"\n"))
+    }
+
     fn given_message(&mut self) -> Result<Option<Vec<u8>>> {
         Ok(self.options.message.as_ref().map(|m| {
             let mut m = m.to_vec();
