@@ -221,12 +221,7 @@ pub fn write_die(e: WriteError) -> Die {
 /// Whether `name` can name a remote: its remote-tracking branches
 /// `refs/remotes/<name>/<branch>` must be valid reference names (observed:
 /// git rejects names with `..`, `:`, spaces, and the empty name).
-pub fn valid_name(name: &str) -> bool {
-    let mut probe = String::from("refs/remotes/");
-    probe.push_str(name);
-    probe.push_str("/x");
-    rgit_refs::name::is_valid_refname(probe.as_bytes(), rgit_refs::name::RefNameFlags::STRICT)
-}
+pub use rgit_porcelain::remote::valid_name;
 
 /// How `git pull` integrates a branch (`branch.<name>.rebase`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

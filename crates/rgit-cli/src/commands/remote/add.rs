@@ -3,7 +3,7 @@
 
 use rgit_refs::{RefUpdate, Transaction};
 
-use super::common::{self, Repo};
+use super::common::Repo;
 use super::update;
 use crate::messages::remote as msg;
 use crate::prelude::*;
@@ -81,33 +81,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         return Err(Die::Error(msg::already_exists(name), 3));
     }
-    if !common::valid_name(name) {
-        return Err(Die::Fatal(msg::invalid_name(name)));
-    }
-    for other in super::remote_names(&repo.config) {
-        let other = other.to_string();
-        if other == name {
-            continue;
-        }
-        if name.strip_prefix(other.as_str()).is_some_and(|r| r.starts_with('/')) {
-            return Err(Die::Fatal(msg::subset_of(name, &other)));
-        }
-        if other.strip_prefix(name).is_some_and(|r| r.starts_with('/')) {
-            return Err(Die::Fatal(msg::superset_of(name, &other)));
-        }
-    }
+    let others: Vec<String> = super::remote_names(&repo.config)
+        .into_iter()
+        .map(|o| o.to_string())
+        .collect();
+    rgit_porcelain::remote::check_new_name(name, others.iter().map(String::as_str))
+        .map_err(Die::Fatal)?;
 
     repo.set(&format!("remote.{name}.url"), url)?;
     if mirror != Mirror::Push {
         let key = format!("remote.{name}.fetch");
         let fetch_mirror = matches!(mirror, Mirror::Fetch | Mirror::Both);
         if track.is_empty() {
-            let spec = if fetch_mirror {
-                "+refs/*:refs/*".to_owned()
-            } else {
-                format!("+refs/heads/*:refs/remotes/{name}/*")
-            };
-            repo.add(&key, &spec)?;
+            repo.add(&key, &rgit_porcelain::remote::default_fetch_refspec(name, fetch_mirror))?;
         }
         for branch in &track {
             repo.add(&key, &tracking_refspec(name, branch, fetch_mirror))?;
@@ -154,11 +140,5 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     Ok(0)
 }
 
-/// The refspec `-t <branch>` and `set-branches` add.
-pub fn tracking_refspec(name: &str, branch: &str, mirror: bool) -> String {
-    if mirror {
-        format!("+refs/{branch}:refs/{branch}")
-    } else {
-        format!("+refs/heads/{branch}:refs/remotes/{name}/{branch}")
-    }
-}
+
+pub use rgit_porcelain::remote::tracking_refspec;

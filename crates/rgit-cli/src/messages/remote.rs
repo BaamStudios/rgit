@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Messages of `git remote`, as printed by the reference git.
 
+pub use rgit_porcelain::remote::messages::{
+    already_exists, invalid_name, no_such_remote_colon, not_updating_refspec,
+};
+
 pub const USAGE: &[&str] = &[
     "git remote [-v | --verbose]",
     "git remote add [-t <branch>] [-m <master>] [-f] [--tags | --no-tags] [--mirror=<fetch|push>] <name> <url>",
@@ -91,27 +95,6 @@ pub fn unknown_mirror(arg: &str) -> String {
     format!("unknown --mirror argument: {arg}")
 }
 
-pub fn already_exists(name: &str) -> String {
-    format!("remote {name} already exists.")
-}
-
-pub fn invalid_name(name: &str) -> String {
-    format!("'{name}' is not a valid remote name")
-}
-
-pub fn subset_of(name: &str, other: &str) -> String {
-    format!("remote name '{name}' is a subset of existing remote '{other}'")
-}
-
-pub fn superset_of(name: &str, other: &str) -> String {
-    format!("remote name '{name}' is a superset of existing remote '{other}'")
-}
-
-/// `rename` and `remove`.
-pub fn no_such_remote_colon(name: &str) -> String {
-    format!("No such remote: '{name}'")
-}
-
 /// `get-url`, `set-url`, `set-branches`.
 pub fn no_such_remote(name: &str) -> String {
     format!("No such remote '{name}'")
@@ -135,12 +118,6 @@ pub fn could_not_fetch(name: &str) -> String {
 
 pub fn no_such_group(name: &str) -> String {
     format!("no such remote or remote group: {name}")
-}
-
-pub fn not_updating_refspec(spec: &str) -> String {
-    format!(
-        "Not updating non-default fetch refspec\n\t{spec}\n\tPlease update the configuration manually if necessary."
-    )
 }
 
 pub fn more_than_one(key: &str) -> String {

@@ -69,7 +69,6 @@ pub fn rename(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // into `refs/remotes/<old>/`; such refspecs follow the new name.
     let specs = repo.repo_values(&format!("remote.{old}.fetch"));
     let from = format!(":refs/remotes/{old}/");
-    let to = format!(":refs/remotes/{new}/");
     if specs.iter().any(|s| s.contains(&from)) {
         let show = match progress.get() {
             -1 => crate::callbacks::stderr_is_terminal(),
@@ -81,11 +80,12 @@ pub fn rename(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let key = format!("remote.{new}.fetch");
         repo.unset_all(&key)?;
         for spec in specs {
-            let updated = if spec.contains(&from) {
-                spec.replacen(&from, &to, 1)
-            } else {
-                eprintln!("warning: {}", msg::not_updating_refspec(&spec));
-                spec
+            let updated = match rgit_porcelain::remote::renamed_refspec(&spec, old, new) {
+                Some(updated) => updated,
+                None => {
+                    eprintln!("warning: {}", msg::not_updating_refspec(&spec));
+                    spec
+                }
             };
             repo.add(&key, &updated)?;
         }
@@ -286,33 +286,7 @@ pub fn remove(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// fetches into them too. Local branches are kept; their short names are
 /// returned, sorted.
 fn delete_refs(repo: &Repo, remotes: &Remotes, remote: &Remote) -> Result<Vec<String>, Die> {
-    let mut others = Vec::new();
-    for other in remotes.names() {
-        if other == remote.name {
-            continue;
-        }
-        if let Ok(r) = remotes.get(other, None) {
-            others.push(r);
-        }
-    }
-    let maps = |r: &Remote, name: &str| {
-        r.fetch.positive().any(|s| {
-            s.map_dst(name.as_bytes())
-                .is_some_and(|src| !r.fetch.is_excluded(&src))
-        })
-    };
-    let mut kept = Vec::new();
-    let mut doomed = Vec::new();
-    for (name, target) in raw_refs(repo, "") {
-        if !maps(remote, &name) || others.iter().any(|o| maps(o, &name)) {
-            continue;
-        }
-        if name.starts_with("refs/remotes/") {
-            doomed.push((name, target));
-        } else if let Some(b) = name.strip_prefix("refs/heads/") {
-            kept.push(b.to_owned());
-        }
-    }
+    let (doomed, kept) = rgit_porcelain::remote::refs_to_remove(remotes, remote, raw_refs(repo, ""));
     if !doomed.is_empty() {
         let hash = repo.setup.format.object_format;
         let objects = Objects::open(&repo.setup);
@@ -330,6 +304,5 @@ fn delete_refs(repo: &Repo, remotes: &Remotes, remote: &Remote) -> Result<Vec<St
             .and_then(|()| tx.commit(&mut hooks))
             .map_err(|e| Die::Error(e.to_string(), 1))?;
     }
-    kept.sort();
     Ok(kept)
 }

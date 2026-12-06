@@ -95,6 +95,7 @@ pub mod options;
 pub mod ref_update;
 pub mod push;
 pub mod refs;
+pub mod remote;
 mod repo;
 pub mod revision;
 pub mod sequencer;
