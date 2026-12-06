@@ -631,50 +631,6 @@ fn default_refspec(
         .map_err(Die::Fatal)
 }
 
-/// `--follow-tags`: annotated tags missing on the remote whose commit is
-/// in the history being pushed go along.
-fn follow_tags(
-    list: &mut Vec<PushRef>,
-    local_refs: &[(String, ObjectId)],
-    remote: &[rgit_protocol::push::AdvertisedRef],
-    odb: &ObjectDatabase,
-    objects: &Objects<'_>,
-) {
-    let pushed: Vec<ObjectId> = list.iter().filter_map(|r| r.new).collect();
-    if pushed.is_empty() {
-        return;
-    }
-    for (name, oid) in local_refs {
-        if !name.starts_with("refs/tags/")
-            || objects.kind(oid) != Some(rgit_object::ObjectKind::Tag)
-            || remote.iter().any(|r| r.name == *name)
-            || list.iter().any(|r| r.dst == *name)
-        {
-            continue;
-        }
-        let Some(target) = rgit_fetch::graph::peel(odb, oid) else {
-            continue;
-        };
-        if !pushed
-            .iter()
-            .any(|tip| rgit_fetch::graph::is_ancestor(odb, &target, tip))
-        {
-            continue;
-        }
-        list.push(PushRef {
-            dst: name.clone(),
-            old: None,
-            new: Some(*oid),
-            src: Some(name.clone()),
-            force: false,
-            status: Status::None,
-            forced_update: false,
-            lease_forced: false,
-            remote_msg: None,
-        });
-    }
-}
-
 /// `push.pushOption` (config/push.adoc): the default push options, used
 /// when none are given on the command line; an empty value clears the
 /// list so far.
@@ -1207,7 +1163,7 @@ impl Push<'_> {
             errors.retain(|e| !list.iter().any(|r| e.error == msg::dst_multiple_src(&r.dst)));
         }
         if f.follow_tags {
-            follow_tags(&mut list, &local_refs, &session.adv.refs, self.odb, &objects);
+            rgit_porcelain::push::follow_tags(&mut list, &local_refs, &session.adv.refs, &objects);
         }
         if !errors.is_empty() {
             for e in &errors {
@@ -1489,20 +1445,7 @@ impl Push<'_> {
     /// be updated on its input. False when it refuses the push.
     fn pre_push(&self, url: &str, list: &[PushRef], null: ObjectId) -> Result<bool, Die> {
         let hooks = crate::hooks::for_repo(self.ctx, self.setup, self.config)?;
-        let mut input = String::new();
-        for r in list.iter().filter(|r| r.status == Status::None) {
-            let src = match (&r.new, &r.src) {
-                (None, _) => "(delete)",
-                (Some(_), Some(s)) => s.as_str(),
-                (Some(_), None) => r.dst.as_str(),
-            };
-            input.push_str(&format!(
-                "{src} {} {} {}\n",
-                r.new.unwrap_or(null).to_hex(),
-                r.dst,
-                r.old.unwrap_or(null).to_hex()
-            ));
-        }
+        let input = rgit_porcelain::push::pre_push_input(list, null);
         let name = if self.remote.is_configured() {
             self.remote.name.to_string()
         } else {

@@ -391,6 +391,8 @@ pub struct PushOptions {
     dry_run: bool,
     prune: bool,
     push_options: Vec<String>,
+    follow_tags: Option<bool>,
+    run_hooks: bool,
     transfer: Transfer,
 }
 
@@ -472,6 +474,26 @@ impl PushOptions {
     #[must_use]
     pub fn push_option(mut self, option: impl Into<String>) -> PushOptions {
         self.push_options.push(option.into());
+        self
+    }
+
+    /// Also push the annotated tags that point into the history being
+    /// pushed and that the remote does not have (`--follow-tags`);
+    /// default `push.followTags`.
+    #[must_use]
+    pub fn follow_tags(mut self, follow: bool) -> PushOptions {
+        self.follow_tags = Some(follow);
+        self
+    }
+
+    /// Run the `pre-push` hook before anything is sent (git runs it
+    /// unless `--no-verify`; the library only when asked). A refusal is
+    /// [`Error::HookFailed`]; what the hook writes goes to the
+    /// diagnostics ([`Repository::take_diagnostics`]) as
+    /// [`Level::HookOutput`](crate::Level::HookOutput) lines.
+    #[must_use]
+    pub fn run_hooks(mut self, run: bool) -> PushOptions {
+        self.run_hooks = run;
         self
     }
 }
@@ -1100,9 +1122,10 @@ impl Repository {
     ///
     /// Refs refused by the checks here (not a fast-forward, a stale
     /// lease) or by the server are part of the [`PushOutcome`]
-    /// ([`PushOutcome::has_rejections`]), not an error. Hooks
-    /// (`pre-push`), signed pushes, `--recurse-submodules` and remote
-    /// helpers without `connect` are not supported by the library.
+    /// ([`PushOutcome::has_rejections`]), not an error. The `pre-push`
+    /// hook runs with [`PushOptions::run_hooks`]; signed pushes,
+    /// `--recurse-submodules` and remote helpers without `connect` are
+    /// not supported by the library.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -1332,6 +1355,16 @@ impl Repository {
             core::send::finish_empty(session);
             return Err(refused(&errors));
         }
+        let follow_tags = options.follow_tags.unwrap_or_else(|| {
+            config
+                .bool("push.followtags")
+                .ok()
+                .flatten()
+                .unwrap_or(false)
+        });
+        if follow_tags {
+            core::follow_tags(&mut list, &local_refs, &session.adv.refs, &objects);
+        }
         let tracking = core_remote.is_configured().then_some(&core_remote);
         let leases = core::Leases {
             named: &options.leases,
@@ -1356,6 +1389,16 @@ impl Repository {
 
         // Send.
         let null = ObjectId::null(hash);
+        if options.run_hooks && !options.dry_run {
+            let name = match core_remote.is_configured() {
+                true => core_remote.name.to_str_lossy().into_owned(),
+                false => url.clone(),
+            };
+            if let Err(e) = self.pre_push(&name, &url, &core::pre_push_input(&list, null)) {
+                core::send::finish_empty(session);
+                return Err(e);
+            }
+        }
         let commands: Vec<rgit_protocol::push::Command> = list
             .iter()
             .filter(|r| r.status == CoreStatus::None)
@@ -1463,6 +1506,52 @@ impl Repository {
                 .collect(),
             unpack_error,
         })
+    }
+}
+
+/// Collects what a hook writes (an [`rgit_hook::Output`] writer).
+#[derive(Clone, Default)]
+struct HookText(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+impl std::io::Write for HookText {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(b);
+        Ok(b.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Repository {
+    /// The `pre-push` hook with the remote's `name` and `url` as
+    /// arguments and `input` on its standard input. Its output goes to the
+    /// diagnostics; a refusal is [`Error::HookFailed`].
+    fn pre_push(&self, name: &str, url: &str, input: &str) -> Result<()> {
+        let text = HookText::default();
+        let hooks = self
+            .hook_set()?
+            .with_output(rgit_hook::Output::writer(text.clone()));
+        let opts = rgit_hook::RunOptions::with_args([name, url])
+            .stdin(rgit_hook::Input::Data(input.as_bytes()));
+        let outcome = hooks
+            .run("pre-push", &opts)
+            .map_err(|message| Error::Config { message })?;
+        let output = std::mem::take(&mut *text.0.borrow_mut());
+        if !outcome.ok() {
+            return Err(Error::HookFailed {
+                hook: "pre-push".to_owned(),
+                code: outcome.code,
+                output: output.into(),
+            });
+        }
+        let lines = String::from_utf8_lossy(&output);
+        self.push_diagnostics(lines.lines().map(|line| crate::Diagnostic {
+            level: crate::Level::HookOutput,
+            text: line.to_owned(),
+        }));
+        Ok(())
     }
 }
 

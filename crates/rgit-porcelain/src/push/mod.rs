@@ -576,3 +576,72 @@ pub fn default_refspec(
     }
     Ok(format!("refs/heads/{name}:{merge}"))
 }
+
+/// `--follow-tags` (`push.followTags`): annotated tags of `local_refs`
+/// that the remote (`remote`, its advertisement) does not have and that
+/// point into the history being pushed (the new values of `list`) join
+/// `list`.
+pub fn follow_tags(
+    list: &mut Vec<PushRef>,
+    local_refs: &[(String, ObjectId)],
+    remote: &[rgit_protocol::push::AdvertisedRef],
+    objects: &Objects<'_>,
+) {
+    let odb = objects.odb;
+    let pushed: Vec<ObjectId> = list.iter().filter_map(|r| r.new).collect();
+    if pushed.is_empty() {
+        return;
+    }
+    for (name, oid) in local_refs {
+        if !name.starts_with("refs/tags/")
+            || objects.kind(oid) != Some(ObjectKind::Tag)
+            || remote.iter().any(|r| r.name == *name)
+            || list.iter().any(|r| r.dst == *name)
+        {
+            continue;
+        }
+        let Some(target) = rgit_fetch::graph::peel(odb, oid) else {
+            continue;
+        };
+        if !pushed
+            .iter()
+            .any(|tip| rgit_fetch::graph::is_ancestor(odb, &target, tip))
+        {
+            continue;
+        }
+        list.push(PushRef {
+            dst: name.clone(),
+            old: None,
+            new: Some(*oid),
+            src: Some(name.clone()),
+            force: false,
+            status: Status::None,
+            forced_update: false,
+            lease_forced: false,
+            remote_msg: None,
+        });
+    }
+}
+
+/// The standard input of the `pre-push` hook (githooks(5)): one line
+/// `<local ref> <local id> <remote ref> <remote id>` per ref of `list`
+/// still to be updated (`(delete)` and the null id `null` for a
+/// deletion). Its arguments are the remote's name (the URL for a remote
+/// given as a URL) and the URL.
+pub fn pre_push_input(list: &[PushRef], null: ObjectId) -> String {
+    let mut input = String::new();
+    for r in list.iter().filter(|r| r.status == Status::None) {
+        let src = match (&r.new, &r.src) {
+            (None, _) => "(delete)",
+            (Some(_), Some(s)) => s.as_str(),
+            (Some(_), None) => r.dst.as_str(),
+        };
+        input.push_str(&format!(
+            "{src} {} {} {}\n",
+            r.new.unwrap_or(null).to_hex(),
+            r.dst,
+            r.old.unwrap_or(null).to_hex()
+        ));
+    }
+    input
+}

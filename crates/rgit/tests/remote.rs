@@ -613,3 +613,89 @@ fn ls_remote_like_git() {
         .is_err()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn push_follow_tags_and_pre_push_like_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let fx = fx
+        .git(["clone", "-q", "--bare", "upstream", "server"])
+        .git(["clone", "-q", "--bare", "upstream", "twin-server"])
+        .git(["clone", "-q", "server", "ours2"])
+        .git(["clone", "-q", "twin-server", "twin2"]);
+    let fx = ["ours2", "twin2"].iter().fold(fx, |fx, d| {
+        fx.write(format!("{d}/c.txt"), "three\n")
+            .git(["-C", d, "add", "."])
+            .git(["-C", d, "commit", "-q", "-m", "third"])
+            .git(["-C", d, "tag", "-a", "-m", "two", "v2"])
+            .git(["-C", d, "tag", "light"])
+    });
+    let fx = fx.git([
+        "-C",
+        "twin2",
+        "push",
+        "-q",
+        "--follow-tags",
+        "origin",
+        "main",
+    ]);
+    let repo = open(&root.join("ours2"));
+
+    // A pre-push hook that refuses: nothing is sent.
+    let hook = root.join("ours2/.git/hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho \"args $1 $2\"\ncat\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = refs(&fx, "server");
+    let err = repo
+        .push(
+            "origin",
+            PushOptions::new()
+                .refspec("main")
+                .follow_tags(true)
+                .run_hooks(true),
+        )
+        .unwrap_err();
+    let Error::HookFailed {
+        hook: name, output, ..
+    } = err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(name, "pre-push");
+    let main = text(fx.git_stdout(["-C", "ours2", "rev-parse", "main"]));
+    let old = text(fx.git_stdout(["-C", "server", "rev-parse", "main"]));
+    let tag = text(fx.git_stdout(["-C", "ours2", "rev-parse", "v2"]));
+    let zero = "0".repeat(40);
+    let output = output.to_string();
+    assert!(output.starts_with("args origin "), "{output}");
+    assert!(output.contains(&format!(
+        "refs/heads/main {} refs/heads/main {}\n",
+        main.trim(),
+        old.trim()
+    )));
+    assert!(output.contains(&format!(
+        "refs/tags/v2 {} refs/tags/v2 {zero}\n",
+        tag.trim()
+    )));
+    assert_eq!(refs(&fx, "server"), before);
+
+    // Without the hook: main and the annotated tag go, like git's.
+    std::fs::remove_file(&hook).unwrap();
+    let outcome = repo
+        .push(
+            "origin",
+            PushOptions::new()
+                .refspec("main")
+                .follow_tags(true)
+                .run_hooks(true),
+        )
+        .unwrap();
+    assert_eq!(outcome.updates.len(), 2, "{outcome:?}");
+    assert_eq!(refs(&fx, "server"), refs(&fx, "twin-server"));
+}
