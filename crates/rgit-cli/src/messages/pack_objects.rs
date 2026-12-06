@@ -85,8 +85,6 @@ pub fn bad_revision(rev: &str) -> String {
     format!("bad revision '{rev}'")
 }
 
-/// git: bad `--compression` value.
-
 /// git: an unknown option line on standard input (`--revs`).
 pub fn not_a_rev(line: &str) -> String {
     format!("not a rev '{line}'")

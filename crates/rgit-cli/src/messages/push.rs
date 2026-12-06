@@ -57,8 +57,6 @@ pub fn helper_no_push_option(name: &str) -> String {
     format!("helper {name} does not support 'push-option'")
 }
 
-/// rgit: a transport that cannot push yet.
-
 pub const DELETE_WITHOUT_REFS: &str = "--delete doesn't make sense without any refs";
 pub const DELETE_EMPTY: &str = "--delete only accepts plain target ref names";
 pub const ALL_WITH_REFSPECS: &str = "--all can't be combined with refspecs";
