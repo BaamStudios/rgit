@@ -821,8 +821,8 @@ pub fn auto_condition(repo: &Repo, task: Task) -> Result<bool, Die> {
                 return Ok(false);
             }
             let limit = config_int(config, "gc.autopacklimit")?.unwrap_or(50);
-            (limit > 0 && crate::commands::gc::count_packs(&objects) > limit)
-                || crate::commands::gc::too_many_loose(&objects, gc_auto, repo.hash)
+            (limit > 0 && rgit_porcelain::maintenance::gc::count_packs(&objects) > limit)
+                || rgit_porcelain::maintenance::gc::too_many_loose(&objects, gc_auto, repo.hash)
         }
         Task::CommitGraph => {
             if config_bool(config, "core.commitgraph")? == Some(false) {

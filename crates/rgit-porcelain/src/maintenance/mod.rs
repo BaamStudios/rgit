@@ -3,8 +3,10 @@
 //! #733): counting objects ([`count`]), packing references
 //! ([`pack_refs`]), what is reachable ([`reach`]), the loose objects and
 //! packs of a repository and writing packs ([`store`]), the contents of a
-//! cruft pack ([`cruft`]), pruning unreachable objects ([`prune`]) and
-//! writing the commit-graph of the reachable commits ([`commit_graph`]).
+//! cruft pack ([`cruft`]), pruning unreachable objects ([`prune`]),
+//! writing the commit-graph of the reachable commits ([`commit_graph`]),
+//! the steps of a repack ([`repack`]), the decisions of `gc` ([`gc`]) and
+//! the catalog files of dumb transports ([`server_info`]).
 //!
 //! The functions take the parts of a repository they need (the objects
 //! directory, the configuration, the reference store) so that the command
@@ -15,10 +17,13 @@
 pub mod commit_graph;
 pub mod count;
 pub mod cruft;
+pub mod gc;
 pub mod messages;
 pub mod pack_refs;
 pub mod prune;
 pub mod reach;
+pub mod repack;
+pub mod server_info;
 pub mod store;
 
 pub use count::{ObjectCounts, count_objects};

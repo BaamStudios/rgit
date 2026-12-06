@@ -10,10 +10,6 @@ pub fn bad_object(name: &str) -> String {
     format!("bad object {name}")
 }
 
-pub fn reflog_references_pruned(name: &str) -> String {
-    format!("reflog of '{name}' references pruned commits")
-}
-
 pub fn malformed_expiration(v: &str) -> String {
     format!("malformed expiration date '{v}'")
 }
@@ -50,10 +46,6 @@ pub fn gc_last_run(log_path: &str, log: &str) -> String {
     )
 }
 
-pub fn invalid_config(key: &str, value: &str) -> String {
-    format!("Invalid {key}: '{value}'")
-}
-
 pub fn failed_to_run(cmd: &str) -> String {
     format!("failed to run {cmd}")
 }
@@ -86,10 +78,6 @@ pub fn unrecognized_argument(arg: &str) -> String {
 }
 
 /// An unknown line in `objects/info/packs` (`update-server-info`).
-pub fn info_packs_unrecognized(line: &str) -> String {
-    format!("unrecognized: {line}")
-}
-
 pub fn removing_stale(path: &str) -> String {
     format!("Removing stale temporary file {path}")
 }
@@ -188,14 +176,6 @@ pub fn promisor_pack_excluded(path: &str) -> String {
 }
 
 /// `repack -b` cannot write a bitmap: the pack lacks an object.
-pub fn bitmap_no_closure(id: &str) -> String {
-    format!(
-        "Failed to write bitmap index. Packfile doesn't have full closure (object {id} is missing)"
-    )
-}
-
-pub const FAILED_TO_WRITE_BITMAP: &str = "failed to write bitmap index";
-
 pub const REPACK_INCREMENTAL_BITMAP: &str =
     "Incremental repacks are incompatible with bitmap indexes.  Use
 --no-write-bitmap-index or disable the pack.writeBitmaps configuration.";

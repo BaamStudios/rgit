@@ -19,24 +19,32 @@ use std::path::{Path, PathBuf};
 
 use rgit_object::{ObjectKind, Tag};
 use rgit_odb::ObjectDatabase;
+use rgit_progress::callback::Sink;
 use rgit_refs::files::FilesStore;
 use rgit_refs::{IterItem, IterOptions, RefStore};
 use rgit_repo::Setup;
 
+use super::messages as msg;
 use super::store::LocalPack;
-use crate::messages::housekeeping as msg;
 
 /// Rewrite `info/refs` and `objects/info/packs`. Unless `force`, a file
 /// whose content would not change is left alone (its mtime stays, as
 /// t5200 checks); for `objects/info/packs` that means the same set of
 /// packs. A failure names the file (as `setup` spells the repository path)
-/// that could not be written.
+/// that could not be written. `objects` is the object directory; lines of
+/// the old `objects/info/packs` that are not understood are reported to
+/// `sink` as errors.
+///
+/// # Errors
+/// The file that could not be written, and why.
 pub fn update(
     setup: &Setup,
+    objects: &Path,
     odb: &ObjectDatabase,
     packs: &[LocalPack],
     shared: rgit_fs::SharedRepository,
     force: bool,
+    sink: &Sink,
 ) -> Result<(), (PathBuf, std::io::Error)> {
     let kind = setup.format.object_format;
     let common = setup.absolute_common_dir();
@@ -75,12 +83,11 @@ pub fn update(
         write_atomic(&refs_file, &refs, shared).map_err(|e| (refs_path, e))?;
     }
 
-    let objects = crate::odb_env::objects_dir(&setup.common_dir);
     let packs_path = objects.join("info").join("packs");
     let order = pack_order(odb, packs);
     let old = std::fs::read(&packs_path).ok();
     let names = match old.as_deref().filter(|_| !force) {
-        Some(old) => keep_listed_order(old, order),
+        Some(old) => keep_listed_order(old, order, sink),
         None => order,
     };
     let mut list = Vec::new();
@@ -145,7 +152,7 @@ fn pack_order(odb: &ObjectDatabase, packs: &[LocalPack]) -> Vec<String> {
 /// then the other packs of `order`. A listed pack that is
 /// gone, or a `D`/`T` line of the old formats, discards the old list;
 /// other lines are reported and skipped.
-fn keep_listed_order(old: &[u8], order: Vec<String>) -> Vec<String> {
+fn keep_listed_order(old: &[u8], order: Vec<String>, sink: &Sink) -> Vec<String> {
     // A pack listed twice takes the place of its last line.
     let mut kept: Vec<String> = Vec::new();
     for line in old.split(|&b| b == b'\n') {
@@ -161,11 +168,9 @@ fn keep_listed_order(old: &[u8], order: Vec<String>) -> Vec<String> {
             }
             [b'D' | b'T', ..] => return order,
             _ => {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "error: {}",
-                    msg::info_packs_unrecognized(&String::from_utf8_lossy(line))
-                );
+                sink.error(&msg::info_packs_unrecognized(&String::from_utf8_lossy(
+                    line,
+                )));
             }
         }
     }

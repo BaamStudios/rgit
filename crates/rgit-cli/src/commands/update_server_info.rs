@@ -25,7 +25,16 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let odb = repo::odb_with_config(&setup, &config)?;
     let packs = store::local_packs(&odb, &[]);
     let shared = crate::refs_support::shared_repository(&config);
-    match server_info::update(&setup, &odb, &packs, shared, force.get() != 0) {
+    let objects = crate::odb_env::objects_dir(&setup.common_dir);
+    match server_info::update(
+        &setup,
+        &objects,
+        &odb,
+        &packs,
+        shared,
+        force.get() != 0,
+        &crate::callbacks::stderr_sink(),
+    ) {
         Ok(()) => Ok(0),
         Err((path, e)) => {
             let path = path.to_string_lossy();

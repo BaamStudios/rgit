@@ -26,12 +26,11 @@ use crate::argv::CommandArgs as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
 
-use rgit_config::ConfigSet;
+use rgit_porcelain::maintenance::gc;
 use rgit_repo::Setup;
 
-use crate::housekeeping::{secs, store};
+use crate::housekeeping::secs;
 use crate::messages::housekeeping as msg;
 use crate::prelude::*;
 use crate::repo::{self, Mode};
@@ -128,19 +127,27 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let date_ctx = rgit_date::DateContext::from_env();
 
     // The grace period for unreachable objects.
+    let given = prune.take();
+    if let Some(p) = given.as_deref().filter(|_| !no_prune.get()) {
+        rgit_date::parse_expiry_date(p, &date_ctx)
+            .map_err(|_| Die::Fatal(msg::malformed_expiration(p)))?;
+    }
+    let settings = gc::Settings::read(
+        &config,
+        setup.is_bare(),
+        no_prune.get() || given.is_some(),
+        &date_ctx,
+    )
+    .map_err(|e| crate::comment::bad_entry(e.entry, &e.message))?;
     let prune_expire: Option<String> = if no_prune.get() {
         None
-    } else if let Some(p) = prune.take() {
-        rgit_date::parse_expiry_date(&p, &date_ctx)
-            .map_err(|_| Die::Fatal(msg::malformed_expiration(&p)))?;
-        Some(p)
     } else {
-        Some(config_expiry(&config, "gc.pruneexpire", "2.weeks.ago")?)
+        given.or_else(|| settings.prune_expire.clone())
     };
-    let worktree_expire = config_expiry(&config, "gc.worktreepruneexpire", "3.months.ago")?;
-    let log_expiry = config_expiry(&config, "gc.logexpiry", "1.day")?;
-    let gc_auto = config.int("gc.auto").ok().flatten().unwrap_or(6700);
-    let auto_pack_limit = config.int("gc.autopacklimit").ok().flatten().unwrap_or(50);
+    let worktree_expire = settings.worktree_prune_expire.clone();
+    let log_expiry = settings.log_expiry.clone();
+    let gc_auto = settings.auto;
+    let auto_pack_limit = settings.auto_pack_limit;
     let objects = crate::odb_env::objects_dir(&setup.common_dir);
     let common = setup.absolute_common_dir();
     let quiet = quiet.get();
@@ -150,8 +157,8 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if gc_auto <= 0 {
             return Ok(0);
         }
-        let packs_too_many = auto_pack_limit > 0 && count_packs(&objects) > auto_pack_limit;
-        if !packs_too_many && !too_many_loose(&objects, gc_auto, setup.format.object_format) {
+        let packs_too_many = auto_pack_limit > 0 && gc::count_packs(&objects) > auto_pack_limit;
+        if !packs_too_many && !gc::too_many_loose(&objects, gc_auto, setup.format.object_format) {
             return Ok(0);
         }
         full_repack = packs_too_many;
@@ -162,14 +169,7 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
 
-    let detach = auto.get()
-        && detach.get().unwrap_or_else(|| {
-            config
-                .bool("gc.autodetach")
-                .ok()
-                .flatten()
-                .unwrap_or(true)
-        });
+    let detach = auto.get() && detach.get().unwrap_or(settings.auto_detach);
     let in_background = std::env::var_os(LOG_LOCK_ENV).is_some();
     if auto.get() && !quiet && !in_background {
         let mut err = std::io::stderr().lock();
@@ -200,28 +200,20 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let children = Children::new(ctx, &setup)?;
-    let _pid_lock = match PidLock::take(&common, force.get())? {
-        Ok(lock) => lock,
-        Err(_) if auto.get() => return Ok(0),
-        Err((host, pid)) => return Err(Die::Fatal(msg::gc_running(&host, pid))),
+    let _pid_lock = match gc::PidLock::take(&common, force.get()) {
+        Ok(Ok(lock)) => lock,
+        Ok(Err(_)) if auto.get() => return Ok(0),
+        Ok(Err(running)) => {
+            return Err(Die::Fatal(msg::gc_running(&running.host, running.pid)));
+        }
+        Err(e) => return Err(Die::Fatal(e.to_string())),
     };
 
     if !skip_foreground.get() {
-        let pack_refs = match config.string("gc.packrefs").ok().flatten() {
-            Some(v) if v == "notbare" => !setup.is_bare(),
-            _ => config.bool("gc.packrefs").ok().flatten().unwrap_or(true),
-        };
-        if pack_refs {
+        if settings.pack_refs {
             children.run(&["pack-refs", "--all", "--prune"])?;
         }
-        let never = |key: &str| {
-            config
-                .string(key)
-                .ok()
-                .flatten()
-                .is_some_and(|v| v == "never")
-        };
-        if !(never("gc.reflogexpire") && never("gc.reflogexpireunreachable")) {
+        if settings.reflog_expire {
             children.run_optional(&["reflog", "expire", "--all"])?;
         }
     }
@@ -241,91 +233,39 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if setup.format.precious_objects {
         return Ok(0);
     }
-    let mut repack: Vec<String> = vec!["repack".into(), "-d".into(), "-l".into()];
-    if aggressive.get() {
-        let depth = config.int("gc.aggressivedepth").ok().flatten().unwrap_or(50);
-        let window = config.int("gc.aggressivewindow").ok().flatten().unwrap_or(250);
-        repack.push("-f".into());
-        repack.push(format!("--depth={depth}"));
-        repack.push(format!("--window={window}"));
-    }
-    if quiet {
-        repack.push("-q".into());
-    }
-    if full_repack {
-        let cruft = cruft.get().unwrap_or_else(|| {
-            config
-                .bool("gc.cruftpacks")
-                .ok()
-                .flatten()
-                .unwrap_or(true)
-        });
-        match prune_expire.as_deref() {
-            Some("now") if !cruft => repack.push("-a".into()),
-            e if cruft => {
-                repack.push("--cruft".into());
-                if let Some(e) = e {
-                    repack.push(format!("--cruft-expiration={e}"));
-                }
-                let max = match max_cruft_size.get() {
-                    u64::MAX => config
-                        .int64("gc.maxcruftsize")
-                        .ok()
-                        .flatten()
-                        .filter(|&v| v > 0)
-                        .map(|v| v as u64),
-                    v => Some(v),
-                };
-                if let Some(n) = max {
-                    repack.push(format!("--max-cruft-size={n}"));
-                }
-                if let Some(dir) = expire_to.borrow().as_deref() {
-                    repack.push(format!("--expire-to={dir}"));
-                }
-            }
-            Some(e) => {
-                repack.push("-A".into());
-                repack.push(format!("--unpack-unreachable={e}"));
-            }
-            None => repack.push("-A".into()),
-        }
-        let odb = repo::odb_with_config(&setup, &config)?;
-        let threshold = config
-            .int("gc.bigpackthreshold")
-            .ok()
-            .flatten()
-            .unwrap_or(0);
-        let packs = store::local_packs(&odb, &[]);
-        let size = |p: &store::LocalPack| {
-            std::fs::metadata(p.pack.path()).map_or(0, |m| m.len())
-        };
-        // Cruft packs are never "the largest pack" (git-gc(1)).
-        let candidate = |p: &&store::LocalPack| !p.keep && !p.pack.is_cruft();
-        if keep_largest.get() {
-            if let Some(p) = packs.iter().filter(candidate).max_by_key(|p| size(p)) {
-                repack.push(format!("--keep-pack={}", p.file_name));
-            }
-        } else if threshold > 0 {
-            for p in packs
-                .iter()
-                .filter(candidate)
-                .filter(|p| size(p) >= threshold as u64)
-            {
-                repack.push(format!("--keep-pack={}", p.file_name));
-            }
-        }
-        // gc.repackFilter, gc.repackFilterTo.
-        for (key, opt) in [
-            ("gc.repackfilter", "--filter"),
-            ("gc.repackfilterto", "--filter-to"),
-        ] {
-            if let Ok(Some(v)) = config.string(key) {
-                repack.push(format!("{opt}={v}"));
-            }
-        }
+    let odb = if full_repack {
+        Some(repo::odb_with_config(&setup, &config)?)
     } else {
-        repack.push("--no-write-bitmap-index".into());
-    }
+        None
+    };
+    let expire_to = expire_to.borrow().clone();
+    let plan = match &odb {
+        Some(odb) => gc::repack_plan(
+            &settings,
+            &gc::PlanOptions {
+                prune_expire: prune_expire.as_deref(),
+                aggressive: aggressive.get(),
+                quiet,
+                full: true,
+                cruft: cruft.get(),
+                max_cruft_size: (max_cruft_size.get() != u64::MAX).then_some(max_cruft_size.get()),
+                expire_to: expire_to.as_deref(),
+                keep_largest_pack: keep_largest.get(),
+            },
+            odb,
+        ),
+        None => gc::RepackPlan {
+            aggressive: aggressive
+                .get()
+                .then_some((settings.aggressive_depth, settings.aggressive_window)),
+            quiet,
+            full: None,
+            keep_packs: Vec::new(),
+            filter: None,
+            filter_to: None,
+        },
+    };
+    let repack = plan.args();
     let repack: Vec<&str> = repack.iter().map(String::as_str).collect();
     children.run(&repack)?;
 
@@ -335,34 +275,14 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
 
-    if config
-        .bool("gc.writecommitgraph")
-        .ok()
-        .flatten()
-        .unwrap_or(true)
-    {
+    if settings.write_commit_graph {
         crate::commit_graph::write_reachable(&setup, &config, None, !quiet && !in_background);
     }
 
-    if auto.get() && too_many_loose(&objects, gc_auto, setup.format.object_format) {
+    if auto.get() && gc::too_many_loose(&objects, gc_auto, setup.format.object_format) {
         eprintln!("warning: {}", msg::GC_TOO_MANY_LOOSE);
     }
     Ok(0)
-}
-
-/// An expiry setting, checked like git (`Invalid <key>`, then fatal).
-fn config_expiry(config: &ConfigSet, key: &str, default: &str) -> Result<String, Die> {
-    let Some(entry) = config.get(key) else {
-        return Ok(default.to_string());
-    };
-    let value = entry
-        .string()
-        .map(|s| s.to_string())
-        .unwrap_or_default();
-    if rgit_date::parse_expiry_date(&value, &rgit_date::DateContext::from_env()).is_err() {
-        return Err(crate::comment::bad_entry(entry, &msg::invalid_config(key, &value)));
-    }
-    Ok(value)
 }
 
 fn expiry_secs(v: &str, ctx: &rgit_date::DateContext) -> u64 {
@@ -373,32 +293,6 @@ fn expiry_secs(v: &str, ctx: &rgit_date::DateContext) -> u64 {
 fn shown_path(setup: &Setup, path: &Path) -> String {
     let shown = path.strip_prefix(&setup.cwd).unwrap_or(path);
     rgit_fs::path::to_slash(shown.to_path_buf()).display().to_string()
-}
-
-/// Local packs without a `.keep` file.
-pub(crate) fn count_packs(objects: &Path) -> i64 {
-    let Ok(rd) = std::fs::read_dir(objects.join("pack")) else {
-        return 0;
-    };
-    rd.flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter_map(|n| n.strip_suffix(".idx").map(str::to_string))
-        .filter(|base| {
-            let dir = objects.join("pack");
-            dir.join(format!("{base}.pack")).exists() && !dir.join(format!("{base}.keep")).exists()
-        })
-        .count() as i64
-}
-
-/// git's estimate: more than `(gc.auto + 255) / 256` loose objects in
-/// `objects/17`.
-pub(crate) fn too_many_loose(objects: &Path, gc_auto: i64, hash: rgit_hash::HashKind) -> bool {
-    let limit = (gc_auto + 255) / 256;
-    let n = store::fan_entries(objects, 0x17, hash)
-        .iter()
-        .filter(|e| e.id.is_some())
-        .count() as i64;
-    n > limit
 }
 
 /// The sub-commands gc runs, as the same binary.
@@ -514,88 +408,4 @@ fn finish_background_log() {
     } else if let Some(dir) = lock.parent() {
         let _ = std::fs::rename(&lock, dir.join("gc.log"));
     }
-}
-
-/// `gc.pid`: `<pid> <hostname>` of the running gc, removed when it ends.
-struct PidLock {
-    path: PathBuf,
-}
-
-impl PidLock {
-    /// Take the lock. `Ok(Err((host, pid)))`: another gc holds it.
-    fn take(common: &Path, force: bool) -> Result<Result<PidLock, (String, u32)>, Die> {
-        let path = common.join("gc.pid");
-        let host = hostname();
-        if !force {
-            if let Ok(meta) = std::fs::metadata(&path) {
-                let fresh = meta
-                    .modified()
-                    .ok()
-                    .and_then(|m| SystemTime::now().duration_since(m).ok())
-                    .is_some_and(|age| age < Duration::from_secs(12 * 3600));
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
-                let mut parts = text.split_whitespace();
-                let pid = parts.next().and_then(|p| p.parse::<u32>().ok());
-                let owner = parts.next().unwrap_or("");
-                if let Some(pid) = pid {
-                    // A gc on another host cannot be checked: assume it runs.
-                    let running = owner != host || (pid != std::process::id() && alive(pid));
-                    if fresh && running {
-                        return Ok(Err((owner.to_string(), pid)));
-                    }
-                }
-            }
-        }
-        let tmp = common.join("gc.pid.lock");
-        let written = std::fs::write(&tmp, format!("{} {host}", std::process::id()))
-            .and_then(|()| rgit_fs::rename(&tmp, &path));
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(Die::Fatal(e.to_string()));
-        }
-        Ok(Ok(PidLock { path }))
-    }
-}
-
-impl Drop for PidLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-#[cfg(unix)]
-fn hostname() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: the buffer is valid for its length; gethostname writes a
-    // NUL-terminated name into it (truncated if too long).
-    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-    if rc != 0 {
-        return "unknown".into();
-    }
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..end]).into_owned()
-}
-
-#[cfg(not(unix))]
-fn hostname() -> String {
-    #[cfg(windows)]
-    if let Some(name) = rgit_fs::path::computer_name() {
-        return name;
-    }
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "unknown".into())
-}
-
-#[cfg(unix)]
-fn alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: signal 0 only checks whether the process exists.
-    let rc = unsafe { libc::kill(pid, 0) };
-    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-#[cfg(not(unix))]
-fn alive(pid: u32) -> bool {
-    rgit_fs::process_alive(u64::from(pid))
 }

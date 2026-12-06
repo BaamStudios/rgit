@@ -6,10 +6,9 @@
 //! and the catalog files of `update-server-info` ([`server_info`]).
 
 use crate::argv::CommandArgs as _;
-pub mod server_info;
 pub mod stdin_packs;
 
-pub use rgit_porcelain::maintenance::{cruft, reach, secs, store};
+pub use rgit_porcelain::maintenance::{cruft, reach, secs, server_info, store};
 
 /// The starting points of the walks of `repack`, `prune` and
 /// `pack-objects` as the command line sees them: the work trees of

@@ -60,3 +60,29 @@ pub fn unable_to_parse(name: &str) -> String {
 
 /// The operation was cancelled through its token.
 pub const CANCELLED: &str = "operation cancelled";
+
+/// A line of `objects/info/packs` that is not understood.
+pub fn info_packs_unrecognized(line: &str) -> String {
+    format!("unrecognized: {line}")
+}
+
+/// A reflog names objects that are gone.
+pub fn reflog_references_pruned(name: &str) -> String {
+    format!("reflog of '{name}' references pruned commits")
+}
+
+/// A bitmap cannot be written: the pack does not have every object its
+/// objects refer to.
+pub fn bitmap_no_closure(id: &str) -> String {
+    format!(
+        "Failed to write bitmap index. Packfile doesn't have full closure (object {id} is missing)"
+    )
+}
+
+/// A bitmap could not be written.
+pub const FAILED_TO_WRITE_BITMAP: &str = "failed to write bitmap index";
+
+/// A `gc.*` expiry setting that does not parse.
+pub fn invalid_config(key: &str, value: &str) -> String {
+    format!("Invalid {key}: '{value}'")
+}

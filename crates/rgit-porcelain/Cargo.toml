@@ -23,8 +23,8 @@ rgit-date = { path = "../rgit-date" }
 rgit-diff = { path = "../rgit-diff" }
 rgit-commit = { path = "../rgit-commit" }
 rgit-fs = { path = "../rgit-fs" }
-rgit-hash = { path = "../rgit-hash" }
 rgit-ident = { path = "../rgit-ident" }
+rgit-hash = { path = "../rgit-hash" }
 rgit-index = { path = "../rgit-index" }
 rgit-merge = { path = "../rgit-merge" }
 rgit-messages = { path = "../rgit-messages" }
