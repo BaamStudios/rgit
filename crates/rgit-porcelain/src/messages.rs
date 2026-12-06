@@ -603,6 +603,33 @@ pub mod mv {
     }
 }
 
+/// The texts of `git stash`.
+pub mod stash {
+    pub const NO_BRANCH: &str = "(no branch)";
+    /// The identity of stash commits when none is configured.
+    pub const FALLBACK_NAME: &str = "git stash";
+    pub const FALLBACK_EMAIL: &str = "git@stash";
+    pub fn wip_on(base: &str) -> String {
+        format!("WIP on {base}")
+    }
+
+    pub fn on_branch(branch: &str, msg: &str) -> String {
+        format!("On {branch}: {msg}")
+    }
+
+    pub fn index_on(base: &str) -> String {
+        format!("index on {base}\n")
+    }
+
+    pub fn untracked_on(base: &str) -> String {
+        format!("untracked files on {base}\n")
+    }
+
+    pub fn not_stash_like(rev: &str) -> String {
+        format!("'{rev}' is not a stash-like commit")
+    }
+}
+
 /// The words of merge messages (`merge`, `fmt-merge-msg`, the conflict
 /// list of `MERGE_MSG`).
 pub mod merge {

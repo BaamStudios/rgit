@@ -41,8 +41,8 @@ mod export;
 use std::io::Write;
 
 use rgit_hash::ObjectId;
-use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role, Strictness};
-use rgit_object::{Object, Signature, SignatureRef};
+use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role};
+use rgit_object::{Object, Signature};
 use rgit_refs::reflog::{Entry as ReflogEntry, FilesReflog};
 use rgit_refs::{RefUpdate, Transaction};
 
@@ -53,7 +53,7 @@ use crate::repo::Mode;
 use crate::repository::Repo;
 
 /// The reference holding the newest entry.
-const STASH_REF: &str = "refs/stash";
+use rgit_porcelain::stash::STASH_REF;
 
 fn usage_lines() -> Vec<&'static str> {
     vec![
@@ -167,29 +167,16 @@ fn commit_parts(repo: &Repo, id: &ObjectId) -> Option<(ObjectId, Vec<ObjectId>)>
     }
 }
 
-/// The identity for `role`; without a configured one, a stash commit is
-/// recorded with a fixed fallback identity instead of failing.
+/// The identity for `role` ([`rgit_porcelain::stash::signature`]).
 fn signature(resolver: &IdentResolver<'_>, role: Role) -> Result<Signature, Die> {
-    let raw = match resolver.ident(role, Strictness::Strict) {
-        Ok(ident) => ident.to_bstring().to_vec(),
-        Err(_) => {
-            let (time, tz) = resolver.date(role).map_err(|e| {
-                eprint!("{}", e.stderr_text());
-                Die::Exit(rgit_options::EXIT_FATAL)
-            })?;
-            let sign = if tz < 0 { '-' } else { '+' };
-            format!(
-                "{} <{}> {time} {sign}{:04}",
-                msg::FALLBACK_NAME,
-                msg::FALLBACK_EMAIL,
-                tz.abs()
-            )
-            .into_bytes()
+    use rgit_porcelain::stash::SignatureError;
+    rgit_porcelain::stash::signature(resolver, role).map_err(|e| match e {
+        SignatureError::Date(text) => {
+            eprint!("{text}");
+            Die::Exit(rgit_options::EXIT_FATAL)
         }
-    };
-    SignatureRef::parse(&raw)
-        .and_then(|s| s.to_owned())
-        .ok_or_else(|| Die::Fatal(String::from_utf8_lossy(&raw).into_owned()))
+        SignatureError::Invalid(text) => Die::Fatal(text),
+    })
 }
 
 /// Writes a commit as `commit-tree` would.
@@ -288,13 +275,7 @@ fn reflogs(repo: &Repo) -> FilesReflog {
 
 /// The entries of the stash reflog, newest first.
 fn stash_entries(repo: &Repo) -> Vec<ReflogEntry> {
-    let mut v = reflogs(repo)
-        .read(STASH_REF)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    v.reverse();
-    v
+    rgit_porcelain::stash::entries(&reflogs(repo))
 }
 
 fn stash_exists(repo: &mut Repo) -> bool {
@@ -306,13 +287,7 @@ fn update_stash_ref(repo: &Repo, w: ObjectId, message: &str) -> Result<(), Strin
     let objects = Objects::open(&repo.setup);
     let store = refs_support::ref_store(&repo.setup, &repo.config);
     let mut hooks = UpdateHooks::new(&repo.setup, &repo.config, &objects);
-    let update = RefUpdate::update(STASH_REF, w, None)
-        .message(message)
-        .create_reflog(true);
-    let mut tx = Transaction::new(&store);
-    tx.push(update)
-        .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| e.to_string())
+    rgit_porcelain::stash::store(&store, &mut hooks, w, message)
 }
 
 /// Checks that `w` looks like a stash commit and stores it.
@@ -412,24 +387,19 @@ fn get_info(repo: &mut Repo, args: &[String]) -> Result<Info, Die> {
     let w = repo
         .peel_to(w, rgit_object::ObjectKind::Commit)
         .ok_or_else(not_like)?;
-    let (w_tree, parents) = commit_parts(repo, &w).ok_or_else(not_like)?;
-    if parents.len() < 2 {
-        return Err(not_like());
-    }
-    let (b_tree, _) = commit_parts(repo, &parents[0]).ok_or_else(not_like)?;
-    let (i_tree, _) = commit_parts(repo, &parents[1]).ok_or_else(not_like)?;
-    let u_tree = match parents.get(2) {
-        Some(u) => Some(commit_parts(repo, u).ok_or_else(not_like)?.0),
-        None => None,
+    let read_commit = |id: &ObjectId| match repo.read_object(id) {
+        Some(Object::Commit(c)) => Some(c),
+        _ => None,
     };
+    let p = rgit_porcelain::stash::parts(&read_commit, w).ok_or_else(not_like)?;
     let is_stash_ref = names_stash_ref(repo, &revision);
     Ok(Info {
         w,
-        w_tree,
-        b_commit: parents[0],
-        b_tree,
-        i_tree,
-        u_tree,
+        w_tree: p.w_tree,
+        b_commit: p.b_commit,
+        b_tree: p.b_tree,
+        i_tree: p.i_tree,
+        u_tree: p.u_tree,
         revision,
         is_stash_ref,
     })
@@ -449,23 +419,7 @@ fn names_stash_ref(repo: &Repo, rev: &str) -> bool {
 /// The position (newest first) of the entry `rev` names in the stash
 /// reflog.
 fn reflog_position(rev: &str, entries: &[ReflogEntry]) -> Option<usize> {
-    let start = rev.find("@{")?;
-    let spec = rev[start + 2..].strip_suffix('}')?;
-    let ctx = rgit_date::DateContext::from_env();
-    match rgit_refs::reflog::Selector::parse(spec, &ctx)? {
-        rgit_refs::reflog::Selector::Nth(n) => (n < entries.len()).then_some(n),
-        sel => {
-            let mut oldest_first: Vec<ReflogEntry> = entries.to_vec();
-            oldest_first.reverse();
-            let target = rgit_refs::reflog::lookup::Target {
-                refname: STASH_REF,
-                display: STASH_REF,
-                current: None,
-            };
-            let r = rgit_refs::reflog::resolve(&oldest_first, sel, target).ok()?;
-            r.index.map(|i| entries.len() - 1 - i)
-        }
-    }
+    rgit_porcelain::stash::reflog_position(rev, entries, &rgit_date::DateContext::from_env())
 }
 
 /// Removes the entry `info` names from the stash reflog (and the
@@ -477,40 +431,17 @@ fn drop_entry(repo: &Repo, info: &Info, quiet: bool) -> Result<(), Die> {
         eprintln!("error: {}", msg::could_not_drop(&info.revision));
         return Err(Die::Exit(128));
     };
-    let mut rest = entries;
-    rest.remove(pos);
-    // Rewrite the old values so the chain stays continuous.
-    rest.reverse();
-    let zero = repo.hash.null();
-    let mut prev = zero;
-    for e in rest.iter_mut() {
-        e.old = prev;
-        prev = e.new;
-    }
     let logs = reflogs(repo);
     let store = refs_support::ref_store(&repo.setup, &repo.config);
     let objects = Objects::open(&repo.setup);
     let mut hooks = UpdateHooks::new(&repo.setup, &repo.config, &objects).without_reflogs();
-    let fail = |e: String| {
-        eprintln!("error: {e}");
-        eprintln!("error: {}", msg::could_not_drop(&info.revision));
-        Die::Exit(128)
-    };
-    if rest.is_empty() {
-        let mut tx = Transaction::new(&store);
-        tx.push(RefUpdate::delete(STASH_REF, repo.hash, None))
-            .and_then(|()| tx.commit(&mut hooks))
-            .map_err(|e| fail(e.to_string()))?;
-        let _ = logs.delete(STASH_REF);
-    } else {
-        let newest = rest.last().expect("entries").new;
-        let mut tx = Transaction::new(&store);
-        tx.push(RefUpdate::update(STASH_REF, newest, None))
-            .and_then(|()| tx.commit(&mut hooks))
-            .map_err(|e| fail(e.to_string()))?;
-        logs.write_entries(STASH_REF, &rest)
-            .map_err(|e| fail(e.to_string()))?;
-    }
+    rgit_porcelain::stash::drop_entry(&store, &mut hooks, &logs, repo.hash, entries, pos).map_err(
+        |e| {
+            eprintln!("error: {e}");
+            eprintln!("error: {}", msg::could_not_drop(&info.revision));
+            Die::Exit(128)
+        },
+    )?;
     if !quiet {
         say(&msg::dropped(&info.revision, &info.w.to_hex()));
     }

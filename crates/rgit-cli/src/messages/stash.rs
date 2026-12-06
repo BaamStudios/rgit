@@ -72,29 +72,9 @@ pub const ENTRY_KEPT: &str = "The stash entry is kept in case you need it again.
 pub const LABEL_OURS: &str = "Updated upstream";
 pub const LABEL_THEIRS: &str = "Stashed changes";
 pub const LABEL_BASE: &str = "Stash base";
-pub const NO_BRANCH: &str = "(no branch)";
-/// The identity of stash commits when none is configured.
-pub const FALLBACK_NAME: &str = "git stash";
-pub const FALLBACK_EMAIL: &str = "git@stash";
 
 pub fn saved(msg: &str) -> String {
     format!("Saved working directory and index state {msg}")
-}
-
-pub fn wip_on(base: &str) -> String {
-    format!("WIP on {base}")
-}
-
-pub fn on_branch(branch: &str, msg: &str) -> String {
-    format!("On {branch}: {msg}")
-}
-
-pub fn index_on(base: &str) -> String {
-    format!("index on {base}\n")
-}
-
-pub fn untracked_on(base: &str) -> String {
-    format!("untracked files on {base}\n")
 }
 
 pub fn no_assumed_push(token: &str) -> String {
@@ -109,10 +89,6 @@ pub fn pathspec_no_match(spec: &str) -> String {
 
 pub fn not_valid_reference(rev: &str) -> String {
     format!("{rev} is not a valid reference")
-}
-
-pub fn not_stash_like(rev: &str) -> String {
-    format!("'{rev}' is not a stash-like commit")
 }
 
 pub fn not_stash_reference(rev: &str) -> String {
@@ -179,3 +155,8 @@ pub fn invalid_root(oid: &str) -> String {
 pub fn without_prefix(oid: &str) -> String {
     format!("found stash commit {oid} without expected prefix")
 }
+
+pub use rgit_porcelain::messages::stash::{
+    FALLBACK_EMAIL, FALLBACK_NAME, NO_BRANCH, index_on, not_stash_like, on_branch, untracked_on,
+    wip_on,
+};

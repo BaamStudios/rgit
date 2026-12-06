@@ -6,7 +6,7 @@
 //! `--index`, the stashed index.
 
 use rgit_hash::ObjectId;
-use rgit_index::{AddOptions, Index, Stage};
+use rgit_index::AddOptions;
 use rgit_merge::{MergeResult, Options as MergeOptions};
 use rgit_unpack::{Merge, Options as UnpackOptions, Porcelain, Worktree};
 use rgit_worktree::stat::smudge_racy_entries;
@@ -441,49 +441,9 @@ fn reset_index_keep_new(repo: &Repo, c_tree: ObjectId) -> Result<(), Die> {
     let (merged, mtime) = repo.read_index()?;
     let mut old = Vec::new();
     super::flatten(repo, &c_tree, b"", &mut old)?;
-    old.sort_by(|a, b| a.0.cmp(&b.0));
-    let in_old = |p: &[u8]| old.binary_search_by(|o| o.0.as_slice().cmp(p)).is_ok();
-    let added: Vec<_> = merged
-        .entries()
-        .iter()
-        .filter(|e| !in_old(e.path()))
-        .cloned()
-        .collect();
-    // Keep the version and extensions of the merged index.
-    let mut index: Index = merged.clone();
-    index.clear_entries();
-    for (path, mode, id) in old {
-        let keep = merged
-            .get(&path, Stage::MERGED)
-            .filter(|e| e.mode.0 == mode && e.id == id)
-            .cloned();
-        let entry = keep.unwrap_or_else(|| {
-            rgit_index::Entry::new(path, Stage::MERGED, rgit_index::Mode(mode), id)
-        });
-        index
-            .add(
-                entry,
-                AddOptions {
-                    paths: crate::index_config::path_options(),
-                    ok_to_replace: true,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-    }
-    for e in added {
-        index
-            .add(
-                e,
-                AddOptions {
-                    paths: crate::index_config::path_options(),
-                    ok_to_replace: true,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-    }
-    index.set_cache_tree(None);
+    let mut index =
+        rgit_porcelain::stash::keep_new(&merged, old, crate::index_config::path_options())
+            .map_err(crate::repo_objects::die)?;
     if let Some(reference) = mtime {
         let checker = repo.checker(mtime)?;
         let _ = smudge_racy_entries(&mut index, reference, &checker);
@@ -493,15 +453,7 @@ fn reset_index_keep_new(repo: &Repo, c_tree: ObjectId) -> Result<(), Die> {
 
 /// The paths whose entries differ between trees `a` and `b`, sorted.
 fn changed_paths(repo: &Repo, a: ObjectId, b: ObjectId) -> Result<Vec<Vec<u8>>, Die> {
-    let a = rgit_unpack::tree_entries(repo.odb(), &a).map_err(unpack_failed)?;
-    let b = rgit_unpack::tree_entries(repo.odb(), &b).map_err(unpack_failed)?;
-    let key = |e: &rgit_index::Entry| (e.path().to_vec(), e.mode, e.id);
-    let a: std::collections::HashSet<_> = a.iter().map(key).collect();
-    let b: std::collections::HashSet<_> = b.iter().map(key).collect();
-    let mut out: Vec<Vec<u8>> = a.symmetric_difference(&b).map(|k| k.0.clone()).collect();
-    out.sort();
-    out.dedup();
-    Ok(out)
+    rgit_porcelain::stash::changed_paths(repo.odb(), &a, &b).map_err(unpack_failed)
 }
 
 /// With `--index`: the index becomes `tree` (stat data kept where the

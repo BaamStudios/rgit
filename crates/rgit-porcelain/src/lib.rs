@@ -115,6 +115,7 @@ pub mod rm;
 pub mod sequencer;
 pub mod setup;
 pub mod sparse;
+pub mod stash;
 pub mod status;
 pub mod store;
 pub mod submodule;
