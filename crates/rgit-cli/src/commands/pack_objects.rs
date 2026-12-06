@@ -589,8 +589,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         let (list, edges) = read_object_list(&mut input, hash)?;
         let ids: Vec<ObjectId> = list.iter().map(|(id, _)| *id).collect();
+        let packs = repo
+            .source
+            .packs()
+            .map(|p| p.set().packs())
+            .unwrap_or_default();
+        let source = pw::PacksFirst {
+            packs: &packs,
+            inner: repo.source,
+        };
         let mut listed =
-            pw::describe(&repo.source, hash, &ids).map_err(|e| Die::Fatal(e.to_string()))?;
+            pw::describe(&source, hash, &ids).map_err(|e| Die::Fatal(e.to_string()))?;
         for (o, (_, name_hash)) in listed.iter_mut().zip(&list) {
             o.name_hash = *name_hash;
         }

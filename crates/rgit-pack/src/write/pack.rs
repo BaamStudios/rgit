@@ -364,8 +364,20 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                     .map_or(NO_PACK, |i| i as u32),
                 _ => NO_PACK,
             };
-            let Some(size) = object_size(source, &o.id, base_only)? else {
-                continue;
+            let packed = match reps.get(pos) {
+                Some(Rep::PackedWhole { pack, offset }) => pack
+                    .data()
+                    .and_then(|d| d.entry_header(*offset))
+                    .ok()
+                    .map(|h| h.size),
+                _ => super::source::packed_header(packs, &o.id).map(|(_, size)| size),
+            };
+            let size = match packed {
+                Some(size) => size,
+                None => match object_size(source, &o.id, base_only)? {
+                    Some(size) => size,
+                    None => continue,
+                },
             };
             cands.push(Candidate {
                 pos,

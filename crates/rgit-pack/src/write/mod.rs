@@ -53,7 +53,7 @@ pub use pack::{
     WriteOptions, WriteProgress, WrittenEntry, write_pack, write_pack_files, write_thin_pack,
 };
 pub use path_walk::{PathGroups, path_groups};
-pub use source::{ObjectSource, PackSetSource, ShallowSource, SourceStream};
+pub use source::{ObjectSource, PackSetSource, PacksFirst, ShallowSource, SourceStream};
 pub use walk::{
     EnumerateOptions, LeaveOut, ListedObject, Tip, describe, enumerate, enumerate_with,
     enumerate_with_edges, enumerate_with_edges_aggressive, name_hash, pack_order,

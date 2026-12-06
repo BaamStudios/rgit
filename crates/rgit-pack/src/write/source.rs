@@ -104,6 +104,55 @@ impl<S: ObjectSource + ?Sized> ObjectSource for ShallowSource<'_, S> {
     }
 }
 
+/// `inner`, with types and sizes taken from the entry headers in `packs`
+/// first. git looks in its packs before the loose objects; for a source
+/// that asks the loose store first (the object database), that costs a
+/// failed `open` per packed object when describing a long object list.
+pub struct PacksFirst<'a, S: ?Sized> {
+    /// Packs asked first for types and sizes.
+    pub packs: &'a [Arc<Pack>],
+    /// Everything else.
+    pub inner: &'a S,
+}
+
+impl<S: ObjectSource + ?Sized> ObjectSource for PacksFirst<'_, S> {
+    fn read(&self, id: &ObjectId) -> Result<Option<Object>, SourceError> {
+        self.inner.read(id)
+    }
+
+    fn stream(&self, id: &ObjectId) -> Result<Option<SourceStream<'_>>, SourceError> {
+        self.inner.stream(id)
+    }
+
+    fn kind(&self, id: &ObjectId) -> Result<Option<ObjectKind>, SourceError> {
+        match packed_header(self.packs, id) {
+            Some((kind, _)) => Ok(Some(kind)),
+            None => self.inner.kind(id),
+        }
+    }
+
+    fn header(&self, id: &ObjectId) -> Result<Option<(ObjectKind, u64)>, SourceError> {
+        match packed_header(self.packs, id) {
+            Some(h) => Ok(Some(h)),
+            None => self.inner.header(id),
+        }
+    }
+
+    fn is_shallow(&self, id: &ObjectId) -> bool {
+        self.inner.is_shallow(id)
+    }
+}
+
+/// Type and size of `id` from the first of `packs` that has a readable
+/// entry for it.
+pub(crate) fn packed_header(packs: &[Arc<Pack>], id: &ObjectId) -> Option<(ObjectKind, u64)> {
+    packs.iter().find_map(|pack| {
+        let pos = pack.index().lookup(id)?;
+        let offset = pack.index().offset_at(pos).ok()?;
+        pack.object_info(offset).ok()
+    })
+}
+
 /// An [`ObjectSource`] over a [`PackSet`], with its own delta base cache.
 pub struct PackSetSource<'a> {
     set: &'a PackSet,
