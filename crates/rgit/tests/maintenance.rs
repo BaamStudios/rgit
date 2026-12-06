@@ -384,10 +384,6 @@ fn maintenance_run_runs_the_tasks() {
         .unwrap();
     let verify = fx.git_output(["commit-graph", "verify"]);
     assert!(verify.status.success(), "{verify:?}");
-    let err = repo
-        .maintenance_run(&[MaintenanceTask::IncrementalRepack])
-        .unwrap_err();
-    assert!(matches!(err, rgit::Error::Unsupported { .. }), "{err:?}");
 }
 
 #[test]
@@ -714,4 +710,327 @@ fn maintenance_tasks_like_git() {
     assert_eq!(prefetched(&ours), prefetched(&twin));
     assert!(prefetched(&ours).contains("refs/prefetch/remotes/up/main"));
     assert_fsck(&fx);
+}
+
+/// A copy of the fixture's repository named `name` beside it.
+fn twin_named(fx: &Fixture, name: &str) -> std::path::PathBuf {
+    let to = fx.home_dir().join(name);
+    let status = std::process::Command::new("cp")
+        .arg("-a")
+        .arg(fx.work_dir())
+        .arg(&to)
+        .status()
+        .expect("cp");
+    assert!(status.success());
+    to
+}
+
+/// The object counts of the packs under `pack_dir` (sorted), cruft packs
+/// marked by `true`.
+fn pack_counts(pack_dir: &std::path::Path) -> Vec<(bool, usize)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(pack_dir).unwrap().flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "idx") {
+            let listed = std::process::Command::new("git")
+                .arg("show-index")
+                .stdin(std::fs::File::open(&p).unwrap())
+                .output()
+                .unwrap();
+            let n = text(listed.stdout).lines().count();
+            out.push((p.with_extension("mtimes").exists(), n));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Run `script` with `sh` in the fixture's work tree.
+fn sh(fx: &Fixture, script: &str) {
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .current_dir(fx.work_dir())
+        .output()
+        .expect("sh");
+    assert!(out.status.success(), "{script}: {out:?}");
+}
+
+/// Pack the objects `HEAD` adds to `HEAD~1` (all with `first`) into a
+/// pack of their own, as `git pack-objects` does, and drop the loose
+/// copies.
+fn pack_head(fx: &Fixture, first: bool) {
+    let range = if first { "HEAD" } else { "HEAD ^HEAD~1" };
+    sh(
+        fx,
+        &format!(
+            "git rev-list --objects {range} | git pack-objects -q .git/objects/pack/pack >/dev/null \
+             && git prune-packed"
+        ),
+    );
+}
+
+/// `small_history` in one pack, four more commits in a pack each, and
+/// one more commit loose.
+fn many_packs() -> Fixture {
+    // No automatic maintenance after the commits.
+    let fx = small_history()
+        .git(["config", "maintenance.auto", "false"])
+        .git(["config", "gc.auto", "0"]);
+    if fx.is_skipped() {
+        return fx;
+    }
+    pack_head(&fx, true);
+    let mut fx = fx;
+    for i in 0..4 {
+        fx = fx
+            .tick()
+            .write(format!("f{i}.txt"), format!("file {i}\n").repeat(i + 1))
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", &format!("commit {i}")]);
+        pack_head(&fx, false);
+    }
+    fx.tick()
+        .write("loose.txt", "loose\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "loose"])
+}
+
+#[test]
+fn geometric_repack_like_git() {
+    let fx = many_packs();
+    if fx.is_skipped() {
+        return;
+    }
+    let twin = twin_named(&fx, "geo");
+    git_in(
+        &fx,
+        &twin,
+        &["repack", "-q", "-d", "--geometric=2", "--write-midx"],
+    );
+    let repo = open(&fx);
+    let before = pack_counts(&fx.work_dir().join(".git/objects/pack"));
+    let report = repo
+        .repack(
+            &RepackOptions::new()
+                .geometric(2)
+                .delete(true)
+                .write_midx(true),
+        )
+        .unwrap();
+    let ours = fx.work_dir().join(".git/objects/pack");
+    assert_eq!(report.packs.len(), 1, "{before:?} {:?}", pack_counts(&ours));
+    assert_eq!(
+        pack_counts(&ours),
+        pack_counts(&twin.join(".git/objects/pack"))
+    );
+    assert!(ours.join("multi-pack-index").exists());
+    assert_fsck(&fx);
+    // `-a` and a geometric repack do not go together.
+    let err = repo
+        .repack(&RepackOptions::new().geometric(2).all(true))
+        .unwrap_err();
+    assert!(
+        matches!(err, rgit::Error::InvalidArgument { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn incremental_and_geometric_repack_tasks_like_git() {
+    let fx = many_packs();
+    if fx.is_skipped() {
+        return;
+    }
+    let pack_dir = |dir: &std::path::Path| dir.join(".git/objects/pack");
+    for (task, name) in [
+        (MaintenanceTask::IncrementalRepack, "incremental-repack"),
+        (MaintenanceTask::GeometricRepack, "geometric-repack"),
+    ] {
+        let twin = twin_named(&fx, &format!("{name}-git"));
+        let ours = twin_named(&fx, &format!("{name}-lib"));
+        git_in(
+            &fx,
+            &twin,
+            &["maintenance", "run", "--quiet", &format!("--task={name}")],
+        );
+        let repo = OpenOptions::isolated().open(&ours).unwrap();
+        repo.maintenance_run(&[task]).unwrap();
+        assert_eq!(
+            pack_counts(&pack_dir(&ours)),
+            pack_counts(&pack_dir(&twin)),
+            "{name}"
+        );
+        assert_eq!(
+            pack_dir(&ours).join("multi-pack-index").exists(),
+            pack_dir(&twin).join("multi-pack-index").exists(),
+            "{name}"
+        );
+        let fsck = std::process::Command::new("git")
+            .args(["-C", ours.to_str().unwrap(), "fsck", "--no-progress"])
+            .output()
+            .unwrap();
+        assert!(fsck.status.success(), "{name}: {fsck:?}");
+    }
+}
+
+/// Bytes that do not compress: `n` of them from a simple generator.
+fn noise(seed: u64, n: usize) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn cruft_packs_split_at_max_cruft_size_like_git() {
+    let mut fx = small_history().git(["repack", "-q", "-d"]);
+    if fx.is_skipped() {
+        return;
+    }
+    // Five unreachable blobs of 600 KiB that do not compress.
+    for i in 0..5 {
+        let name = format!("big{i}.bin");
+        fx = fx
+            .write(&name, noise(i + 1, 600 << 10))
+            .git(["hash-object", "-w", &name]);
+    }
+    let twin = twin_named(&fx, "split");
+    git_in(
+        &fx,
+        &twin,
+        &["repack", "-q", "-d", "--cruft", "--max-cruft-size=1m"],
+    );
+    let repo = open(&fx);
+    repo.repack(
+        &RepackOptions::new()
+            .cruft(true)
+            .delete(true)
+            .max_cruft_size(1 << 20),
+    )
+    .unwrap();
+    let ours = cruft_objects(&fx.work_dir());
+    let theirs = cruft_objects(&twin);
+    assert_eq!(ours.1.len(), 5);
+    assert_eq!(ours, theirs);
+    assert!(ours.0 >= 2, "{ours:?}");
+    assert_fsck(&fx);
+}
+
+#[test]
+fn recent_objects_hook_keeps_what_it_names() {
+    let fx = small_history().git(["repack", "-q", "-d"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .write("kept.txt", "the hook names me\n")
+        .write("lost.txt", "nobody names me\n")
+        .git(["hash-object", "-w", "kept.txt", "lost.txt"]);
+    let kept = text(fx.git_stdout(["hash-object", "kept.txt"]));
+    let kept = kept.trim().to_owned();
+    let lost = text(fx.git_stdout(["hash-object", "lost.txt"]));
+    // Both objects are old: only the hook keeps one.
+    for id in [kept.as_str(), lost.trim()] {
+        let path = fx
+            .work_dir()
+            .join(".git/objects")
+            .join(&id[..2])
+            .join(&id[2..]);
+        let status = std::process::Command::new("touch")
+            .args(["-d", "2000-01-01"])
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let fx = fx
+        .write_executable("hook.sh", format!("#!/bin/sh\necho {kept}\n"))
+        .git(["config", "gc.recentObjectsHook", "./hook.sh"]);
+    let twin = twin_named(&fx, "hooked");
+    git_in(&fx, &twin, &["gc", "-q", "--prune=1.week.ago"]);
+    let repo = open(&fx);
+    let now = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 86400);
+    // Without the opt-in the library runs no command and refuses.
+    let err = repo.gc(&GcOptions::new().prune_before(now)).unwrap_err();
+    assert!(matches!(err, rgit::Error::Unsupported { .. }), "{err:?}");
+    let err = repo.prune(&PruneOptions::new()).unwrap_err();
+    assert!(matches!(err, rgit::Error::Unsupported { .. }), "{err:?}");
+    repo.gc(&GcOptions::new().prune_before(now).run_hooks(true))
+        .unwrap();
+    let ours = cruft_objects(&fx.work_dir());
+    assert_eq!(ours.1, std::slice::from_ref(&kept));
+    assert_eq!(ours, cruft_objects(&twin));
+    // A plain prune with the hook keeps the object as well.
+    let report = repo.prune(&PruneOptions::new().run_hooks(true)).unwrap();
+    assert_eq!(report.objects, 0);
+    assert_fsck(&fx);
+}
+
+#[test]
+fn filtered_repack_like_git() {
+    let fx = many_packs();
+    if fx.is_skipped() {
+        return;
+    }
+    let twin = twin_named(&fx, "filtered");
+    let git_to = fx.home_dir().join("git-blobs");
+    let our_to = fx.home_dir().join("our-blobs");
+    std::fs::create_dir_all(&git_to).unwrap();
+    git_in(
+        &fx,
+        &twin,
+        &[
+            "repack",
+            "-q",
+            "-a",
+            "-d",
+            "--filter=blob:none",
+            &format!("--filter-to={}", git_to.join("pack").display()),
+        ],
+    );
+    let repo = open(&fx);
+    repo.repack(
+        &RepackOptions::new()
+            .all(true)
+            .delete(true)
+            .filter("blob:none")
+            .filter_to(our_to.join("pack")),
+    )
+    .unwrap();
+    let ours = fx.work_dir().join(".git/objects/pack");
+    assert_eq!(
+        pack_counts(&ours),
+        pack_counts(&twin.join(".git/objects/pack"))
+    );
+    assert_eq!(pack_counts(&our_to), pack_counts(&git_to));
+    // Without `--filter-to` the left-out objects stay in a pack of their
+    // own.
+    let fx2 = many_packs();
+    let twin2 = twin_named(&fx2, "filtered-here");
+    git_in(
+        &fx2,
+        &twin2,
+        &["repack", "-q", "-a", "-d", "--filter=object:type=commit"],
+    );
+    let repo2 = open(&fx2);
+    repo2
+        .repack(
+            &RepackOptions::new()
+                .all(true)
+                .delete(true)
+                .filter("object:type=commit"),
+        )
+        .unwrap();
+    let ours2 = fx2.work_dir().join(".git/objects/pack");
+    assert_eq!(
+        pack_counts(&ours2),
+        pack_counts(&twin2.join(".git/objects/pack"))
+    );
+    assert_fsck(&fx2);
 }

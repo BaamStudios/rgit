@@ -71,33 +71,15 @@ pub fn recent_objects_hook(
     config: &rgit_config::ConfigSet,
     odb: &rgit_odb::ObjectDatabase,
 ) -> Result<Vec<rgit_hash::ObjectId>, crate::Die> {
-    let mut out = Vec::new();
-    for entry in config.get_all("gc.recentobjectshook") {
-        let Ok(cmd) = entry.string() else { continue };
-        let cmd = cmd.to_string();
-        let result = std::process::Command::new(rgit_fs::spawn::shell_path())
+    rgit_porcelain::maintenance::cruft::recent_objects_hook(config, odb, &mut |cmd| {
+        std::process::Command::new(rgit_fs::spawn::shell_path())
             .raw_arg("-c")
-            .raw_arg(&cmd)
+            .raw_arg(cmd)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::inherit())
             .output()
-            .map_err(|e| crate::Die::Fatal(e.to_string()))?;
-        if !result.status.success() {
-            return Err(crate::Die::Fatal(
-                crate::messages::housekeeping::hook_failed(&cmd),
-            ));
-        }
-        for line in String::from_utf8_lossy(&result.stdout).lines() {
-            let id = rgit_hash::ObjectId::from_hex(odb.hash_kind(), line.trim().as_bytes())
-                .map_err(|_| {
-                    crate::Die::Fatal(crate::messages::housekeeping::hook_bad_line(line))
-                })?;
-            if odb.contains(&id) {
-                out.push(id);
-            }
-        }
-    }
-    Ok(out)
+    })
+    .map_err(crate::Die::Fatal)
 }
 
 /// Run `git pack-objects <args>` as a child process of the same binary

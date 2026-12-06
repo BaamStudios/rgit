@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rgit_hash::ObjectId;
 use rgit_porcelain::maintenance as pm;
 
+mod modes;
 mod steps;
 
 use crate::error::{Diagnostic, Level};
@@ -185,6 +186,7 @@ pub struct PruneOptions {
     expire: Option<SystemTime>,
     dry_run: bool,
     heads: Vec<ObjectId>,
+    run_hooks: bool,
     cancel: Option<Cancel>,
 }
 
@@ -207,6 +209,22 @@ impl PruneOptions {
     #[must_use]
     pub fn dry_run(mut self, yes: bool) -> PruneOptions {
         self.dry_run = yes;
+        self
+    }
+
+    /// Run the `gc.recentObjectsHook` commands (with the handle's child
+    /// environment): what they name, and what that reaches, is kept
+    /// whatever its age. Without it a configured hook makes the prune
+    /// fail with [`Error::Unsupported`]: the library runs no command
+    /// unasked, and pruning without the hook could drop what it keeps.
+    ///
+    /// ```
+    /// let options = rgit::PruneOptions::new().run_hooks(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn run_hooks(mut self, yes: bool) -> PruneOptions {
+        self.run_hooks = yes;
         self
     }
 
@@ -477,12 +495,24 @@ impl Repository {
                 diagnostics: Vec::new(),
             });
         }
+        if !options.run_hooks {
+            self.refuse_unasked_hook("prune")?;
+        }
+        let hook_error = std::cell::RefCell::new(None);
+        let recent = || {
+            self.recent_hook_objects(&self.odb).map_err(|e| {
+                let m = e.to_string();
+                *hook_error.borrow_mut() = Some(e);
+                rgit_porcelain::Error::fatal(m)
+            })
+        };
+        let hooked = options.run_hooks && self.config.get("gc.recentobjectshook").is_some();
         let opts = pm::prune::PruneOptions {
             expire: options.expire.map_or(u64::MAX, seconds),
             dry_run: options.dry_run,
             heads: &options.heads,
             promisor: pm::has_promisor_remote(&self.config),
-            recent: None,
+            recent: if hooked { Some(&recent) } else { None },
             cancel,
         };
         let mut report = |p: pm::prune::Pruned<'_>| {
@@ -499,7 +529,10 @@ impl Repository {
             &opts,
             &mut report,
         )
-        .map_err(|e| cancelled_or(cancel, porcelain_error(e)))
+        .map_err(|e| match hook_error.borrow_mut().take() {
+            Some(hook) => hook,
+            None => cancelled_or(cancel, porcelain_error(e)),
+        })
     }
 
     /// Write the commit-graph of every commit the references reach, as
@@ -689,9 +722,11 @@ impl CollectSink {
 
 /// How [`Repository::repack`] packs, as `git repack` takes it.
 ///
-/// The library writes ordinary packs and cruft packs
-/// ([`RepackOptions::cruft`]). Geometric repacks, `--filter` and
-/// reachability bitmaps are left to the command line for now.
+/// The library writes ordinary packs, cruft packs
+/// ([`RepackOptions::cruft`]), geometric repacks
+/// ([`RepackOptions::geometric`]) and filtered packs
+/// ([`RepackOptions::filter`]). Reachability bitmaps are written by
+/// the command line only.
 ///
 /// ```
 /// // Like `git repack -a -d -l`.
@@ -716,6 +751,12 @@ pub struct RepackOptions {
     update_server_info: Option<bool>,
     cruft: bool,
     cruft_expiration: Option<SystemTime>,
+    max_cruft_size: Option<u64>,
+    combine_cruft_below_size: Option<u64>,
+    geometric: Option<u64>,
+    filter: Vec<String>,
+    filter_to: Option<PathBuf>,
+    run_hooks: bool,
     meters: Meters,
     cancel: Option<Cancel>,
 }
@@ -781,6 +822,90 @@ impl RepackOptions {
     #[must_use]
     pub fn cruft_expiration(mut self, time: SystemTime) -> RepackOptions {
         self.cruft_expiration = Some(time);
+        self
+    }
+
+    /// With [`RepackOptions::cruft`]: split the cruft pack at this size
+    /// in bytes (`--max-cruft-size`, `gc.maxCruftSize`; at least 1 MiB;
+    /// default [`RepackOptions::max_pack_size`]).
+    ///
+    /// ```
+    /// let options = rgit::RepackOptions::new().cruft(true).delete(true).max_cruft_size(64 << 20);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn max_cruft_size(mut self, bytes: u64) -> RepackOptions {
+        self.max_cruft_size = Some(bytes);
+        self
+    }
+
+    /// With [`RepackOptions::cruft`]: existing cruft packs of at least
+    /// this size in bytes stay as they are instead of being combined
+    /// into the new one (`--combine-cruft-below-size`).
+    #[must_use]
+    pub fn combine_cruft_below_size(mut self, bytes: u64) -> RepackOptions {
+        self.combine_cruft_below_size = Some(bytes);
+        self
+    }
+
+    /// Keep the packs in a geometric progression of object counts
+    /// (`--geometric=<factor>`): the smallest packs that break it are
+    /// rolled up, with the loose objects, into one new pack. Cannot be
+    /// combined with [`RepackOptions::all`],
+    /// [`RepackOptions::loosen_unreachable`] or [`RepackOptions::cruft`].
+    ///
+    /// ```
+    /// // Like `git repack --geometric=2 -d --write-midx`.
+    /// let options = rgit::RepackOptions::new().geometric(2).delete(true).write_midx(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn geometric(mut self, factor: u64) -> RepackOptions {
+        self.geometric = Some(factor);
+        self
+    }
+
+    /// Leave the objects that `spec` filters out (`blob:none`,
+    /// `blob:limit=<n>`, `tree:<depth>`, `object:type=<type>`; several
+    /// combine) out of the new pack and put them into a pack of their
+    /// own (`--filter`, `gc.repackFilter`); the objects of the index are
+    /// always kept. When the filter leaves nothing out, no second pack is
+    /// written (git writes an empty one). The `sparse:oid=` filter is
+    /// refused.
+    ///
+    /// ```
+    /// // Like `git repack -a -d --filter=blob:limit=1m --filter-to=/srv/blobs/pack`.
+    /// let options = rgit::RepackOptions::new()
+    ///     .all(true)
+    ///     .delete(true)
+    ///     .filter("blob:limit=1m")
+    ///     .filter_to("/srv/blobs/pack");
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn filter(mut self, spec: impl Into<String>) -> RepackOptions {
+        self.filter.push(spec.into());
+        self
+    }
+
+    /// With [`RepackOptions::filter`]: write the pack of the filtered-out
+    /// objects with this path prefix (`<dir>/pack`) instead of into the
+    /// pack directory (`--filter-to`, `gc.repackFilterTo`). The objects
+    /// are then gone from the repository unless `<dir>` is made an
+    /// alternate.
+    #[must_use]
+    pub fn filter_to(mut self, prefix: impl Into<PathBuf>) -> RepackOptions {
+        self.filter_to = Some(prefix.into());
+        self
+    }
+
+    /// Run the `gc.recentObjectsHook` commands (with the handle's child
+    /// environment) to learn which unreachable objects count as recent.
+    /// Without it a configured hook makes an expiring cruft repack fail
+    /// with [`Error::Unsupported`]: the library runs no command unasked.
+    #[must_use]
+    pub fn run_hooks(mut self, yes: bool) -> RepackOptions {
+        self.run_hooks = yes;
         self
     }
 
@@ -959,8 +1084,10 @@ impl GcOptions {
     }
 
     /// Ask the `pre-auto-gc` hook before an automatic run
-    /// ([`GcOptions::auto`]); a hook that fails stops the run. Off by
-    /// default: a library call runs no programs unless asked to.
+    /// ([`GcOptions::auto`]; a hook that fails stops the run) and run the
+    /// `gc.recentObjectsHook` commands ([`RepackOptions::run_hooks`],
+    /// [`PruneOptions::run_hooks`]). Off by default: a library call runs
+    /// no programs unless asked to.
     ///
     /// ```
     /// let options = rgit::GcOptions::new().auto(true).run_hooks(true);
@@ -1026,9 +1153,11 @@ pub enum MaintenanceTask {
     CommitGraph,
     /// `pack-refs`: [`Repository::pack_refs`] with `--all --auto`.
     PackRefs,
-    /// `incremental-repack` is not run by the library yet (the
-    /// multi-pack-index `expire` and `repack` steps live in the command
-    /// line): [`Error::Unsupported`].
+    /// `incremental-repack`: write the multi-pack index, delete the packs
+    /// it takes no object from (`multi-pack-index expire`) and roll the
+    /// small packs into one (`multi-pack-index repack` with a batch size
+    /// one more than the second-largest pack). Skipped with
+    /// `core.multiPackIndex=false`.
     IncrementalRepack,
     /// `prefetch`: fetch every remote into `refs/prefetch/`
     /// ([`FetchOptions::prefetch`](crate::FetchOptions::prefetch)).
@@ -1044,8 +1173,10 @@ pub enum MaintenanceTask {
     WorktreePrune,
     /// `rerere-gc`: remove old `rerere` records.
     RerereGc,
-    /// `geometric-repack` is not run by the library yet (geometric
-    /// repacks live in the command line): [`Error::Unsupported`].
+    /// `geometric-repack`: [`RepackOptions::geometric`] with
+    /// `maintenance.geometric-repack.splitFactor` (default 2) and a
+    /// multi-pack index; when every pack would be rolled up, a cruft
+    /// repack expiring at `gc.pruneExpire` instead.
     GeometricRepack,
 }
 
@@ -1178,6 +1309,21 @@ impl Repository {
                 .map(|v| v as u64),
         }
         .map(|v| v.max(1 << 20));
+        if let Some(factor) = options.geometric {
+            if options.all || options.loosen || options.cruft {
+                return Err(Error::InvalidArgument {
+                    argument: "geometric".into(),
+                    message: pm::messages::REPACK_GEOMETRIC_AND_ALL.into(),
+                });
+            }
+            return self.repack_geometric(odb, options, factor, &opts, pack_kept, size_limit);
+        }
+        if options.filter_to.is_some() && options.filter.is_empty() {
+            return Err(Error::InvalidArgument {
+                argument: "filter_to".into(),
+                message: pm::messages::REPACK_FILTER_TO_NEEDS_FILTER.into(),
+            });
+        }
 
         let collected = CollectSink::default();
         let sink = collected.sink();
@@ -1203,7 +1349,11 @@ impl Repository {
         self.push_diagnostics(collected.take());
         let selection = selection.map_err(porcelain_error)?;
         check(cancel)?;
-        let ordered = rgit_pack::write::pack_order(&selection.chosen);
+        let mut ordered = rgit_pack::write::pack_order(&selection.chosen);
+        if !options.filter.is_empty() {
+            let keep = self.filter_keep(odb, &options.filter)?;
+            ordered.retain(|o| keep.contains(&o.id));
+        }
         let new_packs = pm::store::write_packs(odb, &pack_dir, &ordered, &opts, size_limit)
             .map_err(porcelain_error)?;
         pm::repack::drop_stale_companions(&pack_dir, &new_packs, false, opts.rev);
@@ -1213,6 +1363,30 @@ impl Repository {
             .collect();
         new_names.extend(selection.promisor_pack.clone());
         let new_ids: std::collections::HashSet<ObjectId> = ordered.iter().map(|o| o.id).collect();
+        let mut new_packs = new_packs;
+        if !options.filter.is_empty() && pack_everything {
+            // What the filter left out of the replaced packs goes into a
+            // pack of its own.
+            check(cancel)?;
+            let (replaced, staying): (Vec<&pm::store::LocalPack>, Vec<&pm::store::LocalPack>) =
+                selection
+                    .packs
+                    .iter()
+                    .filter(|p| !new_names.contains(&p.file_name))
+                    .partition(|p| !((p.keep && !pack_kept) || p.pack.is_promisor()));
+            let left = self.write_left_out(
+                odb,
+                (&replaced, &staying),
+                &new_ids,
+                options.filter_to.as_deref(),
+                &opts,
+                size_limit,
+            )?;
+            if options.filter_to.is_none() {
+                new_names.extend(left.iter().map(|c| format!("pack-{}.pack", c.to_hex())));
+            }
+            new_packs.extend(left);
+        }
         let mut replaced: Vec<&pm::store::LocalPack> = selection
             .packs
             .iter()
@@ -1225,7 +1399,14 @@ impl Repository {
         if options.delete {
             check(cancel)?;
             if options.cruft && !options.keep_unreachable {
-                if let Some(id) = self.write_cruft(odb, &pack_dir, &opts, options, &replaced)? {
+                if let Some(combine) = options.combine_cruft_below_size {
+                    let size = |p: &pm::store::LocalPack| {
+                        std::fs::metadata(p.pack.path()).map_or(0, |m| m.len())
+                    };
+                    replaced.retain(|p| !(p.pack.is_cruft() && size(p) >= combine));
+                }
+                let max_size = options.max_cruft_size.map(Some).unwrap_or(size_limit);
+                for id in self.write_cruft(odb, &pack_dir, &opts, options, &replaced, max_size)? {
                     let name = format!("pack-{}.pack", id.to_hex());
                     replaced.retain(|p| p.file_name != name);
                     report.packs.push(id);
@@ -1275,8 +1456,22 @@ impl Repository {
         if options.write_midx && !pm::store::local_packs(odb, &[]).is_empty() {
             self.multi_pack_index_write(&MultiPackIndexOptions::new())?;
         }
+        self.repack_server_info(odb, options, &opts);
+        // The handle sees the new packs and forgets the deleted ones.
+        self.repo.local_packs().rescan();
+        Ok(report)
+    }
+
+    /// Rewrite the catalog files of dumb transports after a repack
+    /// (`repack.updateServerInfo`, default yes).
+    pub(super) fn repack_server_info(
+        &self,
+        odb: &rgit_odb::ObjectDatabase,
+        options: &RepackOptions,
+        opts: &pm::store::PackOptions,
+    ) {
         let server_info = options.update_server_info.unwrap_or_else(|| {
-            config
+            self.config
                 .bool("repack.updateserverinfo")
                 .ok()
                 .flatten()
@@ -1287,7 +1482,7 @@ impl Repository {
             let collected = CollectSink::default();
             let _ = pm::server_info::update(
                 &self.setup,
-                &objects_dir,
+                &self.objects_dir(),
                 odb,
                 &packs_now,
                 opts.shared,
@@ -1296,9 +1491,6 @@ impl Repository {
             );
             self.push_diagnostics(collected.take());
         }
-        // The handle sees the new packs and forgets the deleted ones.
-        self.repo.local_packs().rescan();
-        Ok(report)
     }
 
     /// The cruft pack of a repack with [`RepackOptions::cruft`]: the
@@ -1311,7 +1503,8 @@ impl Repository {
         opts: &pm::store::PackOptions,
         options: &RepackOptions,
         replaced: &[&pm::store::LocalPack],
-    ) -> Result<Option<ObjectId>> {
+        max_size: Option<u64>,
+    ) -> Result<Vec<ObjectId>> {
         if let Some(packs) = odb.packs() {
             packs.set().rescan();
         }
@@ -1327,15 +1520,19 @@ impl Repository {
             .map(seconds)
             .filter(|&t| t != 0)
             .map(|t| t.min(now));
-        if expire.is_some() && self.config.get("gc.recentobjectshook").is_some() {
-            return Err(Error::Unsupported {
-                feature: "gc.recentObjectsHook",
-                detail: "repack --cruft".into(),
-            });
-        }
-        let selection = pm::cruft::select(odb, &packs_now, &discarded, expire, &[], options.local)
-            .map_err(porcelain_error)?;
-        pm::store::write_cruft_pack(odb, pack_dir, &selection, opts).map_err(porcelain_error)
+        let recent = match expire {
+            Some(_) if options.run_hooks => self.recent_hook_objects(odb)?,
+            Some(_) => {
+                self.refuse_unasked_hook("repack --cruft")?;
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        let selection =
+            pm::cruft::select(odb, &packs_now, &discarded, expire, &recent, options.local)
+                .map_err(porcelain_error)?;
+        pm::store::write_cruft_packs(odb, pack_dir, &selection, opts, max_size)
+            .map_err(porcelain_error)
     }
 
     /// Clean up the repository, like `git gc`: pack the references
@@ -1345,14 +1542,30 @@ impl Repository {
     /// (`gc.rerereResolved`, `gc.rerereUnresolved`), repack everything
     /// reachable into one pack, put the unreachable objects younger than
     /// the prune date into a cruft pack (`gc.cruftPacks`, default; with
-    /// `gc.cruftPacks=false` they stay loose) and drop the older ones, and
-    /// write the commit-graph (`gc.writeCommitGraph`). `gc.pid` keeps two
-    /// runs apart, also with the `git` command. An automatic run asks the
-    /// `pre-auto-gc` hook first when [`GcOptions::run_hooks`] is set.
+    /// `gc.cruftPacks=false` they stay loose; split at `gc.maxCruftSize`)
+    /// and drop the older ones, and write the commit-graph
+    /// (`gc.writeCommitGraph`). `gc.repackFilter` and `gc.repackFilterTo`
+    /// move filtered-out objects into a pack of their own. `gc.pid` keeps
+    /// two runs apart, also with the `git` command. With
+    /// [`GcOptions::run_hooks`] an automatic run asks the `pre-auto-gc`
+    /// hook first and the `gc.recentObjectsHook` commands name objects to
+    /// keep; both run with the handle's child environment.
     ///
-    /// Differences to `git gc`: there is no detached background run
-    /// (`gc.autoDetach`), `gc.maxCruftSize` does not split the cruft pack,
-    /// and `gc.repackFilter` and `gc.recentObjectsHook` are refused.
+    /// There is no detached background run (`gc.autoDetach`): a caller
+    /// that wants one runs `gc` on a thread of its own, with a handle
+    /// opened there, and can stop it through [`GcOptions::cancel`]:
+    ///
+    /// ```no_run
+    /// let path = std::path::PathBuf::from(".");
+    /// let worker = std::thread::spawn(move || -> rgit::Result<rgit::GcReport> {
+    ///     let repo = rgit::Repository::open(&path)?;
+    ///     repo.gc(&rgit::GcOptions::new().auto(true))
+    /// });
+    /// // ... carry on; collect the result when convenient.
+    /// let report = worker.join().expect("gc thread panicked")?;
+    /// # let _ = report;
+    /// # Ok::<(), rgit::Error>(())
+    /// ```
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -1369,8 +1582,8 @@ impl Repository {
     /// [`Error::Config`] for an expiry setting that does not parse,
     /// [`Error::Maintenance`] when another gc runs (and the run is not
     /// automatic or forced) or the `pre-auto-gc` hook cannot be run,
-    /// [`Error::Unsupported`] for `gc.repackFilter` and (with an
-    /// expiration) `gc.recentObjectsHook`, and the errors of
+    /// [`Error::Unsupported`] for a configured `gc.recentObjectsHook`
+    /// without [`GcOptions::run_hooks`], and the errors of
     /// [`Repository::expire_reflogs`], [`Repository::repack`] and
     /// [`Repository::prune`]; [`Error::Cancelled`].
     pub fn gc(&self, options: &GcOptions) -> Result<GcReport> {
@@ -1446,16 +1659,17 @@ impl Repository {
             },
             &self.maintenance_odb()?,
         );
-        if plan.filter.is_some() || plan.filter_to.is_some() {
-            return Err(Error::Unsupported {
-                feature: "gc.repackFilter",
-                detail: "gc".into(),
-            });
-        }
         let mut repack = RepackOptions::new()
             .delete(true)
             .local(true)
+            .run_hooks(options.run_hooks)
             .meters(options.meters.clone());
+        if let Some(f) = &plan.filter {
+            repack = repack.filter(f.clone());
+        }
+        if let Some(to) = &plan.filter_to {
+            repack = repack.filter_to(to.clone());
+        }
         if let Some((depth, window)) = plan.aggressive {
             repack = repack
                 .no_reuse_delta(true)
@@ -1467,8 +1681,11 @@ impl Repository {
         }
         match &plan.full {
             Some(pm::gc::Unreachable::Delete) => repack = repack.all(true),
-            Some(pm::gc::Unreachable::Cruft { .. }) => {
+            Some(pm::gc::Unreachable::Cruft { max_size, .. }) => {
                 repack = repack.cruft(true);
+                if let Some(n) = max_size {
+                    repack = repack.max_cruft_size(*n);
+                }
                 if let Some(t) = prune_expire {
                     repack = repack.cruft_expiration(steps::time_of(t));
                 }
@@ -1486,7 +1703,7 @@ impl Repository {
         }
         report.repack = self.repack(&repack)?;
         if let Some(t) = prune_expire {
-            let mut prune = PruneOptions::new();
+            let mut prune = PruneOptions::new().run_hooks(options.run_hooks);
             if t != u64::MAX {
                 prune = prune.expire(UNIX_EPOCH + Duration::from_secs(t));
             }
@@ -1524,9 +1741,7 @@ impl Repository {
     ///
     /// # Errors
     /// The errors of the tasks (the first one stops the run; `prefetch`
-    /// fetches the other remotes before reporting a failed one);
-    /// [`Error::Unsupported`] for [`MaintenanceTask::IncrementalRepack`]
-    /// and [`MaintenanceTask::GeometricRepack`].
+    /// fetches the other remotes before reporting a failed one).
     pub fn maintenance_run(&self, tasks: &[MaintenanceTask]) -> Result<()> {
         for task in tasks {
             match task {
@@ -1558,12 +1773,8 @@ impl Repository {
                     self.gc_prune_worktrees(&expire)?;
                 }
                 MaintenanceTask::RerereGc => self.gc_rerere()?,
-                MaintenanceTask::IncrementalRepack | MaintenanceTask::GeometricRepack => {
-                    return Err(Error::Unsupported {
-                        feature: "maintenance task",
-                        detail: task.name().into(),
-                    });
-                }
+                MaintenanceTask::IncrementalRepack => self.incremental_repack_task()?,
+                MaintenanceTask::GeometricRepack => self.geometric_repack_task()?,
             }
         }
         Ok(())

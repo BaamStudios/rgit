@@ -109,14 +109,6 @@ facilities of the process (see
 
 - `bisect`: `visualize` stays with the command line.
 
-**Maintenance** ([maintenance](maintenance.md))
-
-- `gc`: `gc.repackFilter`, `gc.recentObjectsHook` (with an expiration),
-  `gc.maxCruftSize`, the detached background run.
-- `maintenance_run`: `incremental-repack` and `geometric-repack` (the
-  multi-pack-index `expire`/`repack` steps and `--geometric` live in
-  `rgit-cli`).
-
 **Performance** ([performance](performance.md))
 
 - `log` hands out owned commits; objects are read into an owned buffer

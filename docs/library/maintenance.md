@@ -81,17 +81,45 @@ fn main() -> rgit::Result<()> {
 }
 ```
 
-The `pre-auto-gc` hook runs only with `run_hooks(true)` (a library call
-starts no programs unless asked to); when it fails, the automatic run
-does nothing (`ran` is false).
+Hooks run only with `run_hooks(true)` (a library call starts no
+programs unless asked to), with the handle's child environment:
 
-Where the library differs from `git gc`:
+- `pre-auto-gc`: when it fails, the automatic run does nothing (`ran` is
+  false).
+- `gc.recentObjectsHook`: the objects its commands print count as
+  recent, whatever their age, in the cruft pack and in `prune`. With the
+  hook configured but `run_hooks` off, `gc` (and `repack` with a cruft
+  expiration, and `prune`) fail with `Error::Unsupported` rather than
+  drop what the hook would keep. What a hook prints to standard error
+  becomes a warning in `take_diagnostics`.
 
-- There is no detached background run (`gc.autoDetach`, `gc.log`).
-- `gc.maxCruftSize` does not split the cruft pack.
-- `gc.repackFilter` is refused with `Error::Unsupported`, and so is
-  `gc.recentObjectsHook` when objects expire (the library would have to
-  run the hook command).
+`gc.maxCruftSize` splits the cruft pack, and `gc.repackFilter` with
+`gc.repackFilterTo` moves the filtered-out objects into a pack of their
+own (see `RepackOptions::filter` below).
+
+There is no detached background run (`gc.autoDetach`, `gc.log`): the
+library never forks. A caller that wants gc off its main path runs it
+on a thread of its own, with a handle opened there, and can stop it
+with `GcOptions::cancel`:
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let cancel = rgit::Cancel::new();
+    let stop = cancel.clone();
+    let worker = std::thread::spawn(move || -> rgit::Result<rgit::GcReport> {
+        let repo = rgit::Repository::open(".")?;
+        repo.gc(&rgit::GcOptions::new().auto(true).cancel(stop))
+    });
+    // ... the program carries on; on shutdown:
+    cancel.cancel();
+    match worker.join().expect("gc thread panicked") {
+        Ok(report) => println!("gc ran: {}", report.ran),
+        Err(rgit::Error::Cancelled) => println!("gc stopped"),
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+```
 
 ## Packing: repack
 
@@ -132,8 +160,44 @@ fn main() -> rgit::Result<()> {
 }
 ```
 
-Geometric repacks, `--filter` and reachability bitmaps are left to the
-`rgit` command.
+More of `git repack`:
+
+- `geometric(factor)` (`--geometric`): the packs that break a geometric
+  progression of object counts are rolled up, with the loose objects,
+  into one new pack; with `write_midx` a multi-pack index prefers the
+  largest pack. It cannot be combined with `all`, `loosen_unreachable`
+  or `cruft`.
+- `max_cruft_size` (`--max-cruft-size`, `gc.maxCruftSize`) splits the
+  cruft pack; `combine_cruft_below_size` leaves existing cruft packs of
+  at least that size alone.
+- `filter(spec)` (`--filter`; several combine) leaves the objects the
+  filter drops out of the new pack and writes them, with the rest of
+  the replaced packs, into a pack of their own; `filter_to(prefix)`
+  (`--filter-to`) puts that pack elsewhere (the objects are then gone
+  from the repository unless that directory is made an alternate). The
+  blobs of the index are always kept, as in git. When nothing is left
+  out no second pack is written (git writes an empty one); `sparse:oid=`
+  filters are refused.
+- `run_hooks` runs `gc.recentObjectsHook` for an expiring cruft repack.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    // `git repack --geometric=2 -d --write-midx`.
+    repo.repack(&rgit::RepackOptions::new().geometric(2).delete(true).write_midx(true))?;
+    // `git repack -a -d --filter=blob:limit=1m --filter-to=/srv/blobs/pack`.
+    repo.repack(
+        &rgit::RepackOptions::new()
+            .all(true)
+            .delete(true)
+            .filter("blob:limit=1m")
+            .filter_to("/srv/blobs/pack"),
+    )?;
+    Ok(())
+}
+```
+
+Reachability bitmaps are left to the `rgit` command.
 
 ## Dropping unreachable objects: prune
 
@@ -197,10 +261,18 @@ given, in this process:
 - `ReflogExpire`, `WorktreePrune`, `RerereGc`: the gc steps of the same
   names.
 
-`IncrementalRepack` and `GeometricRepack` return `Error::Unsupported`:
-the multi-pack-index `expire`/`repack` steps and geometric repacks still
-live in `rgit-cli`. Scheduling (`maintenance start`, `register`) is the
-command's business.
+- `IncrementalRepack`: write the multi-pack index, delete the packs it
+  takes no object from (`multi-pack-index expire`), and roll the small
+  packs into one (`multi-pack-index repack`, batch size one more than
+  the second-largest pack); skipped with `core.multiPackIndex=false`.
+- `GeometricRepack`: a geometric repack with
+  `maintenance.geometric-repack.splitFactor` (2) and a multi-pack index;
+  when every pack would be rolled up, a cruft repack expiring at
+  `gc.pruneExpire` (two weeks) instead.
+
+The command line and the library share these steps
+(`rgit_porcelain::maintenance::{midx, geometric}`). Scheduling
+(`maintenance start`, `register`) is the command's business.
 
 ```rust,no_run
 fn main() -> rgit::Result<()> {

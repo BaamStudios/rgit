@@ -220,3 +220,47 @@ pub fn references(odb: &ObjectDatabase, id: &ObjectId) -> Vec<ObjectId> {
         ObjectKind::Blob => Vec::new(),
     }
 }
+
+/// The objects named by the `gc.recentObjectsHook` commands
+/// (`config/gc.adoc`): `run` runs each command through the shell (the
+/// caller decides how, and with which environment) and returns its
+/// output; every line is an object id, and those that exist count as
+/// recent, whatever their age.
+///
+/// ```no_run
+/// # fn demo(config: &rgit_config::ConfigSet, odb: &rgit_odb::ObjectDatabase) -> Result<(), String> {
+/// let ids = rgit_porcelain::maintenance::cruft::recent_objects_hook(config, odb, &mut |cmd| {
+///     rgit_fs::spawn::shell_command(cmd, cmd).output()
+/// })?;
+/// println!("{} recent objects", ids.len());
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+/// A command that cannot be started (its I/O error), fails
+/// ([`msg::hook_failed`]) or prints a line that is not an object id
+/// ([`msg::hook_bad_line`]).
+pub fn recent_objects_hook(
+    config: &rgit_config::ConfigSet,
+    odb: &ObjectDatabase,
+    run: &mut dyn FnMut(&str) -> std::io::Result<std::process::Output>,
+) -> Result<Vec<ObjectId>, String> {
+    let mut out = Vec::new();
+    for entry in config.get_all("gc.recentobjectshook") {
+        let Ok(cmd) = entry.string() else { continue };
+        let cmd = cmd.to_string();
+        let result = run(&cmd).map_err(|e| e.to_string())?;
+        if !result.status.success() {
+            return Err(msg::hook_failed(&cmd));
+        }
+        for line in String::from_utf8_lossy(&result.stdout).lines() {
+            let id = ObjectId::from_hex(odb.hash_kind(), line.trim().as_bytes())
+                .map_err(|_| msg::hook_bad_line(line))?;
+            if odb.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    Ok(out)
+}

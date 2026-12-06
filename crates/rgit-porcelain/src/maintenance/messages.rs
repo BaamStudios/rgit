@@ -86,3 +86,29 @@ pub const FAILED_TO_WRITE_BITMAP: &str = "failed to write bitmap index";
 pub fn invalid_config(key: &str, value: &str) -> String {
     format!("Invalid {key}: '{value}'")
 }
+
+/// The progress meters of `multi-pack-index expire`.
+pub const PROGRESS_COUNTING_REFERENCED: &str = "Counting referenced objects";
+pub const PROGRESS_FINDING_UNREFERENCED: &str = "Finding and deleting unreferenced packfiles";
+
+/// `gc.recentObjectsHook` failed (the short form `pack-objects` and
+/// `prune` report).
+pub const HOOK_FAILED: &str = "unable to enumerate additional recent objects";
+
+/// `gc.recentObjectsHook` command `cmd` failed.
+pub fn hook_failed(cmd: &str) -> String {
+    format!("unable to enumerate additional recent objects: '{cmd}' failed")
+}
+
+/// A line of `gc.recentObjectsHook` that is no object id.
+pub fn hook_bad_line(line: &str) -> String {
+    format!("invalid extra cruft tip: '{line}'")
+}
+
+/// `--filter-to` without `--filter`.
+pub const REPACK_FILTER_TO_NEEDS_FILTER: &str =
+    "option '--filter-to' can only be used along with '--filter'";
+
+/// `--geometric` with `-a`, `-A` or `--cruft`.
+pub const REPACK_GEOMETRIC_AND_ALL: &str =
+    "options '--geometric' and '-A/-a' cannot be used together";

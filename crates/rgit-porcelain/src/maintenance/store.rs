@@ -312,9 +312,10 @@ pub fn write_pack(
         .next())
 }
 
-/// Write the cruft pack of `selection` ([`super::cruft::select`]): the
-/// pack with its `.idx` (and `.rev`) and the `.mtimes` file with the time
-/// of each object. Returns its name, or `None` without objects.
+/// Write the cruft packs of `selection` ([`super::cruft::select`]):
+/// packs with their `.idx` (and `.rev`) and the `.mtimes` file with the
+/// time of each object, several when `max_size` (`--max-cruft-size`,
+/// at least 1 MiB) splits them. Returns their names.
 ///
 /// ```no_run
 /// # fn demo(odb: &rgit_odb::ObjectDatabase, packs: &[rgit_porcelain::maintenance::store::LocalPack],
@@ -324,7 +325,7 @@ pub fn write_pack(
 /// let discarded = vec![false; packs.len()];
 /// let selection = cruft::select(odb, packs, &discarded, None, &[], true)?;
 /// let pack_dir = std::path::Path::new("/srv/repo/.git/objects/pack");
-/// if let Some(name) = store::write_cruft_pack(odb, pack_dir, &selection, opts)? {
+/// for name in store::write_cruft_packs(odb, pack_dir, &selection, opts, None)? {
 ///     println!("cruft pack pack-{name}");
 /// }
 /// # Ok(())
@@ -332,26 +333,40 @@ pub fn write_pack(
 /// ```
 ///
 /// # Errors
-/// The pack or one of its files cannot be written.
-pub fn write_cruft_pack(
+/// A pack or one of its files cannot be written.
+pub fn write_cruft_packs(
     odb: &ObjectDatabase,
     pack_dir: &Path,
     selection: &super::cruft::Selection,
     opts: &PackOptions,
-) -> Result<Option<ObjectId>, Error> {
-    let Some(checksum) = write_pack(odb, pack_dir, &selection.objects, opts)? else {
-        return Ok(None);
-    };
-    let mut ids: Vec<ObjectId> = selection.objects.iter().map(|o| o.id).collect();
-    ids.sort_unstable();
-    let times: Vec<u32> = ids
-        .iter()
-        .map(|id| selection.mtimes.get(id).copied().unwrap_or(0))
-        .collect();
-    let bytes = rgit_pack::mtimes::mtimes_bytes(odb.hash_kind(), &checksum, &times);
-    let dest = pack_dir.join(format!("pack-{}.mtimes", checksum.to_hex()));
-    write_file(&dest, "tmp_mtimes_", &bytes, opts.shared)?;
-    Ok(Some(checksum))
+    max_size: Option<u64>,
+) -> Result<Vec<ObjectId>, Error> {
+    let hash = odb.hash_kind();
+    let max_size = max_size.map(|v| v.max(1 << 20));
+    let names = write_packs(odb, pack_dir, &selection.objects, opts, max_size)?;
+    for checksum in &names {
+        let base = pack_dir.join(format!("pack-{}", checksum.to_hex()));
+        let index = rgit_pack::PackIndex::open(base.with_extension("idx"), hash)
+            .map_err(|e| Error::fatal(e.to_string()))?;
+        // The index lists the objects sorted, as `.mtimes` wants them.
+        let times: Vec<u32> = (0..index.len())
+            .map(|pos| {
+                selection
+                    .mtimes
+                    .get(&index.id_at(pos))
+                    .copied()
+                    .unwrap_or(0)
+            })
+            .collect();
+        let bytes = rgit_pack::mtimes::mtimes_bytes(hash, checksum, &times);
+        write_file(
+            &base.with_extension("mtimes"),
+            "tmp_mtimes_",
+            &bytes,
+            opts.shared,
+        )?;
+    }
+    Ok(names)
 }
 
 /// [`write_pack`] with a size limit (`--max-pack-size`,

@@ -4,6 +4,10 @@
 //! (CLEANROOM.md: user-visible strings are reproduced verbatim and
 //! collected here).
 
+pub use rgit_porcelain::maintenance::messages::{
+    HOOK_FAILED, REPACK_FILTER_TO_NEEDS_FILTER, REPACK_GEOMETRIC_AND_ALL,
+};
+
 // ------------------------------------------------------------ shared
 
 pub fn bad_object(name: &str) -> String {
@@ -48,17 +52,6 @@ pub fn gc_last_run(log_path: &str, log: &str) -> String {
 
 pub fn failed_to_run(cmd: &str) -> String {
     format!("failed to run {cmd}")
-}
-
-/// `pack-objects --cruft`: a `gc.recentObjectsHook` command failed.
-pub const HOOK_FAILED: &str = "unable to enumerate additional recent objects";
-
-pub fn hook_failed(cmd: &str) -> String {
-    format!("unable to enumerate additional recent objects: '{cmd}' failed")
-}
-
-pub fn hook_bad_line(line: &str) -> String {
-    format!("invalid extra cruft tip: '{line}'")
 }
 
 // ------------------------------------------------------------- prune
@@ -149,8 +142,6 @@ pub const REPACK_DROP_ONLY_BLOB_LIMIT: &str =
     "--drop-filtered only supports --filter=blob:limit=<n> for now";
 pub const REPACK_DROP_NEEDS_PROMISOR: &str = "--drop-filtered requires a promisor remote";
 pub const REPACK_DROP_IN_PROGRESS: &str = "--drop-filtered cannot be used while another operation (merge, rebase, am, cherry-pick, revert, or bisect) is in progress";
-pub const REPACK_FILTER_TO_NEEDS_FILTER: &str =
-    "option '--filter-to' can only be used along with '--filter'";
 pub fn repack_drop_in_index(path: &str, oid: &str) -> String {
     format!("cannot drop '{path}' ({oid}): it is referenced by the current index")
 }
@@ -163,8 +154,6 @@ pub fn midx_bad_layer_threshold(v: i64) -> String {
 pub const REPACK_PRECIOUS: &str = "cannot delete packs in a precious-objects repo";
 pub const REPACK_KEEP_AND_CRUFT: &str =
     "options '-k/--keep-unreachable' and '--cruft' cannot be used together";
-pub const REPACK_GEOMETRIC_AND_ALL: &str =
-    "options '--geometric' and '-A/-a' cannot be used together";
 
 /// `pack-objects --cruft`: a pack name in the input that does not exist.
 pub fn could_not_find_pack(name: &str) -> String {

@@ -680,24 +680,7 @@ fn repack_batch_size(repo: &Repo) -> u64 {
         .setup
         .cwd
         .join(crate::repo_objects::objects_dir(&repo.setup));
-    let mut sizes: Vec<u64> = std::fs::read_dir(objects.join("pack"))
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| e.file_name().to_string_lossy().ends_with(".pack"))
-                .filter_map(|e| e.metadata().ok().map(|m| m.len()))
-                .collect()
-        })
-        .unwrap_or_default();
-    sizes.sort_unstable_by(|a, b| b.cmp(a));
-    let second = sizes.get(1).copied().unwrap_or(0);
-    (second + 1).min((1u64 << 31) - 1)
-}
-
-/// What the `geometric-repack` task finds: whether packs need merging
-/// and whether everything would end up in one pack.
-struct Geometry {
-    needs_merge: bool,
-    all_into_one: bool,
+    rgit_porcelain::maintenance::midx::repack_batch_size(&objects.join("pack"))
 }
 
 fn split_factor(config: &ConfigSet) -> i64 {
@@ -708,50 +691,14 @@ fn split_factor(config: &ConfigSet) -> i64 {
         .unwrap_or(2)
 }
 
-/// Which packs a geometric repack with `factor` would roll up
-/// (git-repack(1), `--geometric`): packs without `.keep` and not cruft,
-/// by object count.
-fn geometry(repo: &Repo, factor: i64) -> Geometry {
+/// Which packs a geometric repack with `factor` would roll up.
+fn geometry(repo: &Repo, factor: i64) -> rgit_porcelain::maintenance::geometric::Geometry {
     // `Repo::odb` reads through its stores and has no list of the local
     // packs: open the object database the way `repack` does.
     let packs = crate::repo::odb_with_config(&repo.setup, &repo.config)
         .map(|odb| store::local_packs(&odb, &[]))
         .unwrap_or_default();
-    let mut counts: Vec<u64> = packs
-        .into_iter()
-        // Promisor packs are left out of the progression: a partial clone
-        // with a few small lazily fetched packs needs no merge.
-        .filter(|p| {
-            let base = p.base();
-            !p.keep
-                && !base.with_extension("mtimes").exists()
-                && !base.with_extension("promisor").exists()
-        })
-        .map(|p| u64::from(p.pack.index().len()))
-        .collect();
-    counts.sort_unstable();
-    let factor = factor as u64;
-    let mut split = 0;
-    for i in (1..counts.len()).rev() {
-        if counts[i - 1].saturating_mul(factor) > counts[i] {
-            split = i;
-            break;
-        }
-    }
-    let mut total: u64 = counts[..split].iter().sum();
-    let mut rolled = split;
-    for &c in &counts[split..] {
-        if c < total.saturating_mul(factor) {
-            total += c;
-            rolled += 1;
-        } else {
-            break;
-        }
-    }
-    Geometry {
-        needs_merge: rolled >= 2,
-        all_into_one: rolled == counts.len(),
-    }
+    rgit_porcelain::maintenance::geometric::geometry(&packs, factor as u64)
 }
 
 fn geometric_repack(repo: &Repo, children: &Children, opts: &RunOptions) -> bool {
