@@ -14,7 +14,7 @@ library: the API of step 7 of [ADR 0005](../adr/0005-library-api.md)
 | Remove files | `git rm` | `Repository::remove(pathspecs, RemoveOptions)` |
 | Move or rename | `git mv` | `Repository::rename(src, dst, MoveOptions)` |
 | Commit | `git commit -m` | `Repository::commit(CommitOptions)` → `ObjectId` |
-| Move `HEAD` back | `git reset` | `Repository::reset(target, ResetMode, pathspecs)` |
+| Move `HEAD` back | `git reset` | `Repository::reset(target, ResetMode, pathspecs)`, `reset_with(.., ResetOptions)` |
 | Restore files | `git restore` | `Repository::restore(RestoreOptions)` |
 | Set changes aside | `git stash` | `Repository::stash_push`, ... (see [Stash](stash.md)) |
 
@@ -439,6 +439,37 @@ Restoring a conflicted path from the index is `Error::Conflict`
 `checkout -- <paths>` use the same function,
 `rgit_porcelain::restore::checkout_paths`.
 
+### Submodules
+
+`reset_with(.., ResetOptions::new().recurse_submodules(true))` (hard
+resets) and `RestoreOptions::recurse_submodules(true)` check out the
+active submodules at the commits the superproject records, as `git
+reset --hard --recurse-submodules` and `git restore
+--recurse-submodules` do; unset, `submodule.recurse` decides (so plain
+`reset` follows it too). The library does this in-process: it opens each
+submodule, detaches its `HEAD` at the recorded commit and resets it hard,
+recursing further. A submodule that goes away has its git directory
+absorbed into `.git/modules/<name>` first; one that comes back is
+connected to it again. A submodule that cannot be updated makes the call
+fail with `Error::Refused` (git's `Submodule '<path>' cannot checkout
+new HEAD.`); the reason is in the diagnostics.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{ResetMode, ResetOptions, RestoreOptions};
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.reset_with(
+    "HEAD~1",
+    ResetMode::Hard,
+    [] as [&str; 0],
+    ResetOptions::new().recurse_submodules(true),
+)?;
+repo.restore(RestoreOptions::new(["vendor/lib"]).recurse_submodules(true))?;
+# Ok(())
+# }
+```
+
 ## Errors of this area
 
 | Error | When | `git` exit code |
@@ -480,7 +511,6 @@ repo.restore(RestoreOptions::new([":(exclude,attr:generated)src/"]))?;
 
 - Sparse checkouts and the sparse index are handled as described in
   [sparse](sparse.md).
-- `reset` and `restore` do not recurse into submodules.
 - Hooks run with the environment of the handle (see
   [getting started](getting-started.md#programs-the-library-starts))
   plus the identity of the commit.

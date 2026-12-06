@@ -9,6 +9,7 @@
 //! someone else is [`Error::Locked`], not a wait.
 
 mod commit;
+mod recurse;
 mod rename;
 mod rerere;
 mod reset;
@@ -32,7 +33,7 @@ use rgit_worktree::stat::{
 
 pub use commit::{CommitOptions, MessageCleanup};
 pub use rename::MoveOptions;
-pub use reset::{ResetMode, RestoreOptions};
+pub use reset::{ResetMode, ResetOptions, RestoreOptions};
 pub use stash::{Stash, StashApplyOptions, StashOptions, StashOutcome, StashShow};
 
 use crate::convert::Filter;

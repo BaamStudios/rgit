@@ -358,3 +358,66 @@ fn commit_records_the_resolution_with_rerere() {
         .collect();
     assert_eq!(said, ["Recorded resolution for 'f'."]);
 }
+
+/// [`with_submodule`] with a second commit that moves `lib` forward and
+/// changes `lib/u.txt` in the work tree of the submodule.
+fn submodule_moved() -> Fixture {
+    submodule_forward().write("lib/u.txt", "dirty\n")
+}
+
+/// [`with_submodule`] with a second commit that moves `lib` forward.
+fn submodule_forward() -> Fixture {
+    with_submodule()
+        .write("lib/u.txt", "u2\n")
+        .git(["-C", "lib", "commit", "-q", "-am", "u2"])
+        .git(["add", "lib"])
+        .git(["commit", "-q", "-m", "lib forward"])
+}
+
+fn submodule_state(fx: &Fixture) -> String {
+    let mut out = state(fx);
+    out.push_str(&String::from_utf8(fx.git_stdout(["-C", "lib", "rev-parse", "HEAD"])).unwrap());
+    out.push_str(&std::fs::read_to_string(fx.work_dir().join("lib/u.txt")).unwrap());
+    out.push_str(
+        &String::from_utf8(fx.git_stdout(["-C", "lib", "status", "--porcelain"])).unwrap(),
+    );
+    out
+}
+
+#[test]
+fn reset_hard_recurses_into_submodules() {
+    use rgit::ResetOptions;
+    let git = submodule_moved().git(["reset", "-q", "--hard", "--recurse-submodules", "HEAD~1"]);
+    let lib = submodule_moved();
+    open(&lib)
+        .reset_with(
+            "HEAD~1",
+            ResetMode::Hard,
+            [] as [&str; 0],
+            ResetOptions::new().recurse_submodules(true),
+        )
+        .unwrap();
+    assert_eq!(submodule_state(&lib), submodule_state(&git));
+
+    // `submodule.recurse` without the option.
+    let git = submodule_moved()
+        .git(["config", "submodule.recurse", "true"])
+        .git(["reset", "-q", "--hard", "HEAD~1"]);
+    let lib = submodule_moved().git(["config", "submodule.recurse", "true"]);
+    open(&lib)
+        .reset("HEAD~1", ResetMode::Hard, [] as [&str; 0])
+        .unwrap();
+    assert_eq!(submodule_state(&lib), submodule_state(&git));
+}
+
+#[test]
+fn restore_recurses_into_submodules() {
+    let git = submodule_forward()
+        .git(["-C", "lib", "checkout", "-q", "HEAD~1"])
+        .git(["restore", "--recurse-submodules", "lib"]);
+    let lib = submodule_forward().git(["-C", "lib", "checkout", "-q", "HEAD~1"]);
+    open(&lib)
+        .restore(RestoreOptions::new(["lib"]).recurse_submodules(true))
+        .unwrap();
+    assert_eq!(submodule_state(&lib), submodule_state(&git));
+}

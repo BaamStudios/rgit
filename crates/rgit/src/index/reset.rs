@@ -44,6 +44,55 @@ impl ResetMode {
     }
 }
 
+/// The options of [`Repository::reset_with`] beyond the target and the
+/// mode.
+///
+/// ```
+/// // `git reset --hard --recurse-submodules HEAD~1`
+/// let options = rgit::ResetOptions::new().recurse_submodules(true);
+/// # let _ = options;
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct ResetOptions {
+    recurse_submodules: Option<bool>,
+    cancel: Option<crate::Cancel>,
+}
+
+impl ResetOptions {
+    /// The defaults: `submodule.recurse` decides about submodules.
+    #[must_use]
+    pub fn new() -> ResetOptions {
+        ResetOptions::default()
+    }
+
+    /// With [`ResetMode::Hard`], check out the active submodules at the
+    /// commits the new tree records (`--[no-]recurse-submodules`; unset:
+    /// `submodule.recurse`). A submodule that goes away has its git
+    /// directory absorbed into `.git/modules/<name>` first.
+    #[must_use]
+    pub fn recurse_submodules(mut self, yes: bool) -> ResetOptions {
+        self.recurse_submodules = Some(yes);
+        self
+    }
+
+    /// Stop with [`Error::Cancelled`] once `cancel` is cancelled. The
+    /// token is checked before the reset starts and again before it
+    /// writes the index, the work tree and `HEAD`, so a cancelled reset
+    /// leaves the repository as it was.
+    ///
+    /// ```
+    /// let cancel = rgit::Cancel::new();
+    /// let options = rgit::ResetOptions::new().cancel(cancel.clone());
+    /// // Any thread can stop the reset with `cancel.cancel()`.
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn cancel(mut self, cancel: crate::Cancel) -> ResetOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+}
+
 /// The options of [`Repository::restore`]: which paths, from where, and
 /// what to restore (the work tree unless said otherwise).
 ///
@@ -60,6 +109,7 @@ pub struct RestoreOptions {
     staged: bool,
     worktree: bool,
     cancel: Option<crate::Cancel>,
+    recurse_submodules: Option<bool>,
 }
 
 impl RestoreOptions {
@@ -95,6 +145,7 @@ impl RestoreOptions {
             staged: false,
             worktree: true,
             cancel: None,
+            recurse_submodules: None,
         }
     }
 
@@ -117,6 +168,20 @@ impl RestoreOptions {
     #[must_use]
     pub fn worktree(mut self, yes: bool) -> RestoreOptions {
         self.worktree = yes;
+        self
+    }
+
+    /// When the work tree is restored, check out the active submodules
+    /// the paths name at the recorded commits (`--[no-]recurse-submodules`;
+    /// unset: `submodule.recurse`).
+    ///
+    /// ```
+    /// let options = rgit::RestoreOptions::new(["lib"]).recurse_submodules(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn recurse_submodules(mut self, yes: bool) -> RestoreOptions {
+        self.recurse_submodules = Some(yes);
         self
     }
 }
@@ -306,50 +371,40 @@ impl Repository {
         I: IntoIterator<Item = S>,
         S: AsRef<[u8]>,
     {
-        self.reset_cancellable(target.as_ref(), mode, pathspecs, None)
+        self.reset_with(target, mode, pathspecs, ResetOptions::new())
     }
 
-    /// [`Repository::reset`] with a [`Cancel`](crate::Cancel) token,
-    /// checked before the reset starts and again before it writes the
-    /// index, the work tree and `HEAD`: a cancelled reset leaves the
-    /// repository as it was.
+    /// [`Repository::reset`] with `options`: a hard reset can recurse
+    /// into submodules ([`ResetOptions::recurse_submodules`]); what failed
+    /// in a submodule is in the diagnostics.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
+    /// use rgit::{ResetMode, ResetOptions};
     /// let repo = rgit::Repository::open("/path/to/checkout")?;
-    /// let cancel = rgit::Cancel::new();
-    /// repo.reset_with("HEAD~1", rgit::ResetMode::Hard, [] as [&str; 0], &cancel)?;
+    /// let options = ResetOptions::new().recurse_submodules(true);
+    /// repo.reset_with("HEAD", ResetMode::Hard, [] as [&str; 0], options)?;
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
-    /// As [`Repository::reset`], and [`Error::Cancelled`].
+    /// Those of [`Repository::reset`]; [`Error::Refused`] when a
+    /// submodule could not be updated.
+    /// [`Error::Cancelled`] once [`ResetOptions::cancel`] is cancelled.
     pub fn reset_with<I, S>(
         &self,
         target: impl AsRef<[u8]>,
         mode: ResetMode,
         pathspecs: I,
-        cancel: &crate::Cancel,
+        options: ResetOptions,
     ) -> Result<()>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<[u8]>,
     {
-        self.reset_cancellable(target.as_ref(), mode, pathspecs, Some(cancel))
-    }
-
-    fn reset_cancellable<I, S>(
-        &self,
-        target: &[u8],
-        mode: ResetMode,
-        pathspecs: I,
-        cancel: Option<&crate::Cancel>,
-    ) -> Result<()>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<[u8]>,
-    {
+        let target = target.as_ref();
+        let cancel = options.cancel.as_ref();
         crate::cancel::check(cancel)?;
         let refused = |message: String| Error::Refused {
             message,
@@ -407,7 +462,9 @@ impl Repository {
                 self.reset_index_entries(&mut index, tree.as_ref(), &|_| true)?;
                 self.write_locked_index(&mut index, mtime, lock)?;
             }
-            ResetMode::Hard => self.reset_hard(tree)?,
+            ResetMode::Hard => {
+                self.reset_hard(tree, self.recurse_submodules(options.recurse_submodules))?;
+            }
         }
         if let Some(commit) = commit {
             let committer = self.reflog_committer();
@@ -422,8 +479,11 @@ impl Repository {
     }
 
     /// The index and work tree of `git reset --hard <tree>`.
-    fn reset_hard(&self, tree: Option<ObjectId>) -> Result<()> {
+    pub(crate) fn reset_hard(&self, tree: Option<ObjectId>, recurse: bool) -> Result<()> {
         let top = self.require_work_dir()?.to_path_buf();
+        let submodules = recurse
+            .then(|| super::recurse::Recurse::new(self))
+            .transpose()?;
         let tree = tree.unwrap_or_else(|| self.object_format().empty_tree());
         let (index, mut lock, mtime) = self.read_index_locked()?;
         let index = Rc::new(index);
@@ -435,6 +495,9 @@ impl Repository {
             reset: true,
             update: true,
             excludes: Some(&mut excludes),
+            submodules: submodules
+                .as_ref()
+                .map(|s| s as &dyn rgit_unpack::Submodules),
             ..Default::default()
         };
         let sink = self.credential_sink();
@@ -460,13 +523,26 @@ impl Repository {
             failed: RefCell::new(None),
         };
         lock.sparse.unpacked();
-        let applied = plan.apply(&*self.odb, &wt, &smudge);
+        let applied = match &submodules {
+            Some(s) => plan.apply_submodules(
+                &*self.odb,
+                &wt,
+                &smudge,
+                &rgit_progress::Meters::hidden(),
+                s,
+                true,
+            ),
+            None => plan.apply(&*self.odb, &wt, &smudge),
+        };
         self.push_sparse_warnings(&applied.sparse_warnings);
         self.push_diagnostics(smudge.notes.into_inner());
         if let Some(e) = smudge.failed.into_inner() {
             return Err(e);
         }
         work.filter.finish(self)?;
+        if let Some(s) = submodules {
+            self.finish_recurse(s);
+        }
         let mut new_index = applied.index;
         self.write_locked_index(&mut new_index, mtime, lock)?;
         if let Some((last, rest)) = applied.errors.split_last() {
@@ -541,13 +617,18 @@ impl Repository {
         let mut index = (*index).clone();
         let collected = Arc::new(Mutex::new(Vec::new()));
         let sink = Sink::new(Arc::new(Collect(Arc::clone(&collected))));
+        let submodules = (options.worktree && self.recurse_submodules(options.recurse_submodules))
+            .then(|| super::recurse::Recurse::new(self))
+            .transpose()?;
         let cx = pr::Context {
             root: &top,
             odb: &self.odb,
             checker: &work.checker,
             paths: rgit_index::PathOptions::default(),
             sink: &sink,
-            submodules: None,
+            submodules: submodules
+                .as_ref()
+                .map(|s| s as &dyn rgit_porcelain::restore::Submodules),
             remerge: &pr::text_remerge,
             meters: None,
             attr_check: Some(&attr_check),
@@ -571,6 +652,9 @@ impl Repository {
             diagnostics: Vec::new(),
         })?;
         self.push_diagnostics(smudge.notes.into_inner());
+        if let Some(s) = submodules {
+            self.finish_recurse(s);
+        }
         let mut said = std::mem::take(&mut *collected.lock().unwrap_or_else(|e| e.into_inner()));
         let out = match restored {
             Restored::Done(out) => out,
