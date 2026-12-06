@@ -768,7 +768,6 @@ pub mod merge {
     pub const FAILED_INTERNAL_MERGE: &str = "failed to execute internal merge";
 }
 
-/// The words of the sequencer (`cherry-pick`, `revert`, `rebase`).
 pub mod notes {
     //! Messages of notes.
 
@@ -920,6 +919,7 @@ pub mod signing {
     pub const SSH_GOOD_UNTRUSTED_PREFIX: &str = "Good \"git\" signature with ";
 }
 
+/// The words of the sequencer (`cherry-pick`, `revert`, `rebase`).
 pub mod sequencer {
     /// The reflog message of a commit made by the sequencer.
     pub fn reflog(action: &str, subject: &str) -> String {
