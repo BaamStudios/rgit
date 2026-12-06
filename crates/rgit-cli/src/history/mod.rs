@@ -73,8 +73,8 @@ pub struct Repo<'a> {
 
 impl Repo<'_> {
     /// Read and parse a commit.
-    pub fn read_commit(&self, id: &ObjectId) -> Option<(Commit, Vec<u8>)> {
-        let (kind, data) = self.objects.read(id).ok()??;
+    pub fn read_commit(&self, id: &ObjectId) -> Option<(Commit, std::rc::Rc<[u8]>)> {
+        let (kind, data) = self.objects.read_shared(id).ok()??;
         if kind != ObjectKind::Commit {
             return None;
         }
@@ -344,7 +344,13 @@ impl CommitSource for Commits<'_, '_> {
             });
         }
         // Only the parents and the committer time: scanned, not parsed.
-        let (kind, data) = self.repo.objects.read(id).ok().flatten().ok_or(*id)?;
+        let (kind, data) = self
+            .repo
+            .objects
+            .read_shared(id)
+            .ok()
+            .flatten()
+            .ok_or(*id)?;
         if kind != ObjectKind::Commit {
             return Err(*id);
         }
@@ -667,6 +673,7 @@ fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| setup.common_dir.join("shallow"));
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -851,6 +858,7 @@ pub fn walk_export(ctx: &Context, args: &[String]) -> Result<ExportWalk, Die> {
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     let cfg = Config(&config);
@@ -949,6 +957,7 @@ pub fn walk_backfill(ctx: &Context, args: &[String], edges: bool) -> Result<Back
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -1064,6 +1073,7 @@ fn walk_args(
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -1232,6 +1242,7 @@ pub fn walk_formatted(
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -2575,7 +2586,7 @@ impl Printer<'_, '_> {
     }
 
     /// Read commit `id` for showing, converted to the output encoding.
-    fn read_shown(&self, id: &ObjectId) -> Option<(Commit, Vec<u8>)> {
+    fn read_shown(&self, id: &ObjectId) -> Option<(Commit, std::rc::Rc<[u8]>)> {
         let (commit, raw) = self.repo.read_commit(id)?;
         let user_format = matches!(self.style.pretty, Pretty::User { .. });
         let converted = if user_format {

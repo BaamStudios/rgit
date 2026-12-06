@@ -316,6 +316,14 @@ impl ObjectDatabase {
         Ok(db)
     }
 
+    /// Use delta base caches of `limit` bytes (`core.deltaBaseCacheLimit`)
+    /// for the packs of the main `objects` directory.
+    pub fn set_delta_base_cache_limit(&self, limit: usize) {
+        if let Some(packs) = &self.packs {
+            packs.set_cache_limit(limit);
+        }
+    }
+
     /// The packs of the main `objects` directory, if the database was
     /// opened with them.
     pub fn packs(&self) -> Option<&Arc<PackStore>> {
@@ -771,6 +779,28 @@ impl ObjectDatabase {
             all.sort();
         }
         all.dedup();
+        Ok(all)
+    }
+
+    /// Every object id in all stores once, in the order that is cheapest
+    /// to read (`cat-file --batch-all-objects --unordered`, as observed
+    /// from git): loose objects by directory, then each pack in entry
+    /// order, newest pack first; ids found again are left out. With each
+    /// the header, if the store knew it without a lookup.
+    pub fn all_objects_unordered(&self) -> Result<Vec<(ObjectId, Option<ObjectHeader>)>, Error> {
+        self.settle_all();
+        let mut all = Vec::new();
+        let mut sources = 0;
+        for store in &self.stores {
+            let before = all.len();
+            store.for_each_object_unordered(&mut |oid, h| all.push((oid, h)))?;
+            sources += usize::from(all.len() > before);
+        }
+        if sources > 1 {
+            let mut seen =
+                rgit_hash::OidSet::with_capacity_and_hasher(all.len(), Default::default());
+            all.retain(|(oid, _)| seen.insert(*oid));
+        }
         Ok(all)
     }
 

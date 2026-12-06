@@ -58,10 +58,10 @@ impl PackStore {
 
     /// The pack holding `oid` and the offset of its entry.
     pub(crate) fn locate(&self, oid: &ObjectId) -> Option<(Arc<rgit_pack::Pack>, u64)> {
-        for pack in self.set.packs() {
+        for pack in self.set.packs_shared_list().iter() {
             if let Some(pos) = pack.index().lookup(oid) {
                 if let Ok(off) = pack.index().offset_at(pos) {
-                    return Some((pack, off));
+                    return Some((pack.clone(), off));
                 }
             }
         }
@@ -95,10 +95,13 @@ impl ObjectStore for PackStore {
     }
 
     fn header(&self, oid: &ObjectId) -> Result<Option<ObjectHeader>, rgit_odb::Error> {
-        if !self.contains(oid) {
+        // One index lookup when the object is there (`contains` would be
+        // a second one).
+        let found = self.locate(oid);
+        if found.is_none() && !self.contains(oid) {
             return Ok(None);
         }
-        if let Some((pack, off)) = self.locate(oid) {
+        if let Some((pack, off)) = found {
             if let Ok((kind, size)) = pack.object_info(off) {
                 return Ok(Some(ObjectHeader {
                     kind: kind_of(kind),
@@ -151,6 +154,35 @@ impl ObjectStore for PackStore {
     ) -> Result<(), rgit_odb::Error> {
         for id in self.set.lookup_prefix(prefix, usize::MAX) {
             f(id);
+        }
+        Ok(())
+    }
+
+    /// Without duplicates removed or sorting (abbreviating ids).
+    fn for_each_prefix_match_quick(
+        &self,
+        prefix: &Prefix,
+        f: &mut dyn FnMut(ObjectId),
+    ) -> Result<(), rgit_odb::Error> {
+        self.set.for_each_prefix_match(prefix, f);
+        Ok(())
+    }
+
+    /// Pack by pack ([`PackSet::packs_in_read_order`]), each in entry
+    /// order.
+    fn for_each_object_unordered(
+        &self,
+        f: &mut dyn FnMut(ObjectId, Option<ObjectHeader>),
+    ) -> Result<(), rgit_odb::Error> {
+        self.set.rescan_if_changed();
+        for pack in self.set.packs_in_read_order() {
+            for (oid, off) in pack.objects_in_pack_order() {
+                let header = pack.object_info(off).ok().map(|(kind, size)| ObjectHeader {
+                    kind: kind_of(kind),
+                    size,
+                });
+                f(oid, header);
+            }
         }
         Ok(())
     }

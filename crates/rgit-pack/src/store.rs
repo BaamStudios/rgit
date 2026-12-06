@@ -30,9 +30,16 @@ pub struct PackSet {
     midx: Option<MidxChain>,
 }
 
+/// [`State::midx_packs`].
+type MidxPacks = Arc<[Vec<Option<usize>>]>;
+
 #[derive(Default)]
 struct State {
-    packs: Vec<Arc<Pack>>,
+    /// Shared so that a read takes the list without copying it.
+    packs: Arc<[Arc<Pack>]>,
+    /// For each MIDX layer and pack id of that layer: the position of the
+    /// pack in `packs`, if it is loaded.
+    midx_packs: MidxPacks,
     errors: Vec<Error>,
     /// Modification time of the directory at the last scan.
     dir_mtime: Option<SystemTime>,
@@ -68,6 +75,10 @@ impl PackSet {
     ) -> Result<PackSet, OpenError> {
         let mut set = PackSet::open(dir, kind);
         set.midx = MidxChain::open(&set.dir, kind, errors)?;
+        {
+            let mut state = set.state.write().expect("lock");
+            state.midx_packs = set.midx_packs(&state.packs).into();
+        }
         if let Some(chain) = &set.midx {
             // git notices listed packs with a broken index when it looks up
             // an object through the MIDX; this reports them once.
@@ -106,7 +117,63 @@ impl PackSet {
 
     /// The packs, newest first.
     pub fn packs(&self) -> Vec<Arc<Pack>> {
+        self.state.read().expect("lock").packs.to_vec()
+    }
+
+    /// [`PackSet::packs`] without copying the list (for lookups of single
+    /// objects).
+    pub fn packs_shared_list(&self) -> Arc<[Arc<Pack>]> {
         self.state.read().expect("lock").packs.clone()
+    }
+
+    /// The packs in the order git reads all objects in (`cat-file
+    /// --batch-all-objects --unordered`, as observed): the packs of the
+    /// multi-pack index in its order, then the other packs newest first.
+    pub fn packs_in_read_order(&self) -> Vec<Arc<Pack>> {
+        let (packs, midx_packs) = self.packs_shared();
+        let mut taken = vec![false; packs.len()];
+        let mut out = Vec::with_capacity(packs.len());
+        for i in midx_packs.iter().flatten().flatten() {
+            if !std::mem::replace(&mut taken[*i], true) {
+                out.push(packs[*i].clone());
+            }
+        }
+        out.extend(
+            packs
+                .iter()
+                .zip(&taken)
+                .filter(|(_, t)| !**t)
+                .map(|(p, _)| p.clone()),
+        );
+        out
+    }
+
+    /// The packs, newest first, and [`State::midx_packs`] for them,
+    /// without copying either.
+    fn packs_shared(&self) -> (Arc<[Arc<Pack>]>, MidxPacks) {
+        let state = self.state.read().expect("lock");
+        (state.packs.clone(), state.midx_packs.clone())
+    }
+
+    /// [`State::midx_packs`] for `packs`.
+    fn midx_packs(&self, packs: &[Arc<Pack>]) -> Vec<Vec<Option<usize>>> {
+        let Some(chain) = &self.midx else {
+            return Vec::new();
+        };
+        chain
+            .layers()
+            .iter()
+            .map(|layer| {
+                layer
+                    .pack_names()
+                    .iter()
+                    .map(|name| {
+                        let idx = rgit_fs::path::join(&self.dir, name);
+                        packs.iter().position(|p| p.index().path() == idx)
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     /// Errors of `.idx` files that could not be opened in the last scan.
@@ -144,8 +211,8 @@ impl PackSet {
         let mut state = self.state.write().expect("lock");
         let mut old: HashMap<PathBuf, Arc<Pack>> = state
             .packs
-            .drain(..)
-            .map(|p| (p.index().path().to_path_buf(), p))
+            .iter()
+            .map(|p| (p.index().path().to_path_buf(), p.clone()))
             .collect();
         let before: BTreeSet<PathBuf> = old.keys().cloned().collect();
         let mut packs = Vec::with_capacity(found.len());
@@ -164,7 +231,8 @@ impl PackSet {
             .iter()
             .map(|p| p.index().path().to_path_buf())
             .collect();
-        state.packs = packs;
+        state.midx_packs = self.midx_packs(&packs).into();
+        state.packs = packs.into();
         state.errors = errors;
         state.dir_mtime = dir_mtime;
         before != after
@@ -254,12 +322,12 @@ impl PackSet {
         depth: usize,
         fallback: ExternalBase<'_>,
     ) -> Result<Option<Object>, Error> {
-        let packs = self.packs();
+        let (packs, midx_packs) = self.packs_shared();
         let mut first_failure: Option<PathBuf> = None;
         // An error git dies on while a delta base is read; it ends the
         // read instead of the base being looked for elsewhere.
         let mut fatal: Option<Error> = None;
-        if let Some((pack, offset)) = self.midx_location(id, &packs, report)? {
+        if let Some((pack, offset)) = self.midx_location(id, &packs, &midx_packs, report)? {
             let mut external = |base: &ObjectId| -> Option<Object> {
                 if depth >= 64 {
                     return None;
@@ -286,7 +354,7 @@ impl PackSet {
                 }
             }
         }
-        for pack in &packs {
+        for pack in packs.iter() {
             let Some(pos) = pack.index().lookup(id) else {
                 continue;
             };
@@ -340,6 +408,7 @@ impl PackSet {
         &self,
         id: &ObjectId,
         packs: &[Arc<Pack>],
+        midx_packs: &[Vec<Option<usize>>],
         report: Report<'_>,
     ) -> Result<Option<(Arc<Pack>, u64)>, Error> {
         let Some((layer, pos)) = self.midx.as_ref().and_then(|m| m.lookup(id)) else {
@@ -355,13 +424,19 @@ impl PackSet {
             }
             Err(_) => return Ok(None),
         };
+        let chain = self.midx.as_ref().expect("looked up in it");
+        let at = chain
+            .layers()
+            .iter()
+            .position(|l| std::ptr::eq(l, layer))
+            .and_then(|l| midx_packs.get(l)?.get(pack_id as usize).copied().flatten());
+        if let Some(p) = at.and_then(|i| packs.get(i)) {
+            return Ok(Some((p.clone(), offset)));
+        }
         let Some(name) = layer.pack_name(pack_id) else {
             return Ok(None);
         };
         let idx = rgit_fs::path::join(&self.dir, name);
-        if let Some(p) = packs.iter().find(|p| p.index().path() == idx) {
-            return Ok(Some((p.clone(), offset)));
-        }
         if idx.exists() {
             report(&Error::IndexUnavailable {
                 path: idx.with_extension("pack"),
@@ -388,7 +463,7 @@ impl PackSet {
     /// comes several times.
     pub fn for_each_prefix_match(&self, prefix: &Prefix, f: &mut dyn FnMut(ObjectId)) {
         let state = self.state.read().expect("lock");
-        for pack in &state.packs {
+        for pack in state.packs.iter() {
             let idx = pack.index();
             for pos in idx.lookup_prefix(prefix) {
                 f(idx.id_at(pos));
