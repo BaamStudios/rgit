@@ -429,6 +429,17 @@ impl std::fmt::Debug for Repository {
 }
 
 impl Repository {
+    /// Options that open another repository (a submodule) through this
+    /// handle's environment.
+    pub(crate) fn nested_open_options(&self) -> OpenOptions {
+        OpenOptions {
+            env: Arc::clone(&self.env),
+            overrides: Vec::new(),
+            ceiling_dirs: Vec::new(),
+            layout: Default::default(),
+        }
+    }
+
     /// [`OpenOptions::open`] with [`OpenOptions::new`].
     ///
     /// ```

@@ -2,7 +2,11 @@
 //! Messages of `git push`, as printed by the reference git 2.56.0.
 
 pub use rgit_porcelain::push::messages::{
-    REFLOG_MESSAGE, dst_multiple_src, transport_not_supported,
+    ABORTING, FAILED_SUBMODULES, FAILED_TO_SIGN_CERT, HEAD_MISMATCH, NEGOTIATION_FAILED, NO_SIGNED,
+    NO_SIGNED_IF_ASKED, ONLY_IS_ON_DEMAND, UNPUSHED_HEAD, UNPUSHED_TAIL,
+    bad_push_recurse_submodules, dst_multiple_src, failed_to_push, process_failed,
+    pushing_submodule, remote_not_configured, src_must_name_ref, submodule_entry_is_tag,
+    transport_not_supported, unable_to_push_submodule,
 };
 
 pub const USAGE: &[&str] = &["git push [<options>] [<repository> [<refspec>...]]"];
@@ -39,24 +43,6 @@ pub fn not_supported(opt: &str) -> String {
     format!("rgit push: {opt} is not supported yet")
 }
 
-/// `fatal:` for an exporting remote helper without `refspec` capability.
-pub const EXPORT_NEEDS_REFSPEC: &str = "remote-helper doesn't support push; refspec needed";
-
-/// `fatal:` for `--dry-run` through a helper without the option.
-pub fn helper_no_dry_run(name: &str) -> String {
-    format!("helper {name} does not support dry-run")
-}
-
-/// `fatal:` for `--atomic` through a helper without the option.
-pub fn helper_no_atomic(name: &str) -> String {
-    format!("helper {name} does not support --atomic")
-}
-
-/// `fatal:` for `--push-option` through a helper without the option.
-pub fn helper_no_push_option(name: &str) -> String {
-    format!("helper {name} does not support 'push-option'")
-}
-
 pub const DELETE_WITHOUT_REFS: &str = "--delete doesn't make sense without any refs";
 pub const DELETE_EMPTY: &str = "--delete only accepts plain target ref names";
 pub const ALL_WITH_REFSPECS: &str = "--all can't be combined with refspecs";
@@ -68,11 +54,6 @@ pub const TAGS_WITH_ALL: &str = "options '--tags' and '--all/--branches' cannot 
 pub const EVERYTHING_UP_TO_DATE: &str = "Everything up-to-date";
 pub const NO_PUSH_OPTIONS: &str = "the receiving end does not support push options";
 pub const NO_ATOMIC: &str = "the receiving end does not support --atomic push";
-pub const NO_SIGNED: &str = "the receiving end does not support --signed push";
-pub const NO_SIGNED_IF_ASKED: &str =
-    "not sending a push certificate since the receiving end does not support --signed push";
-pub const NEGOTIATION_FAILED: &str = "push negotiation failed; proceeding anyway with push";
-pub const FAILED_TO_SIGN_CERT: &str = "failed to sign the push certificate";
 pub const BAD_GPGSIGN: &str = "invalid value for 'push.gpgsign'";
 pub fn missing_value(key: &str) -> String {
     format!("missing value for '{key}'")
@@ -115,10 +96,6 @@ pub fn did_you_mean_push(remote: &str, rest: &str) -> String {
 
 pub fn invalid_refspec(spec: &str) -> String {
     format!("invalid refspec '{spec}'")
-}
-
-pub fn failed_to_push(url: &str) -> String {
-    format!("failed to push some refs to '{url}'")
 }
 
 pub fn atomic_failed(name: &str, status: u32) -> String {
@@ -204,33 +181,4 @@ pub fn cannot_parse_expected(expect: &str) -> String {
 // --recurse-submodules
 pub fn bad_recurse_submodules(value: &str) -> String {
     format!("bad recurse-submodules argument: {value}")
-}
-pub fn bad_push_recurse_submodules(value: &str) -> String {
-    format!("bad push.recursesubmodules argument: {value}")
-}
-pub const ONLY_IS_ON_DEMAND: &str =
-    "recursing into submodule with push.recurseSubmodules=only; using on-demand instead";
-pub const UNPUSHED_HEAD: &str =
-    "The following submodule paths contain changes that can\nnot be found on any remote:\n";
-pub const UNPUSHED_TAIL: &str = "\nPlease try\n\n\tgit push --recurse-submodules=on-demand\n\nor cd to the path and use\n\n\tgit push\n\nto push them to a remote.\n\n";
-pub const ABORTING: &str = "Aborting.";
-pub fn pushing_submodule(path: &str) -> String {
-    format!("Pushing submodule '{path}'")
-}
-pub fn unable_to_push_submodule(path: &str) -> String {
-    format!("Unable to push submodule '{path}'")
-}
-pub const FAILED_SUBMODULES: &str = "failed to push all needed submodules";
-pub fn submodule_entry_is_tag(path: &str, id: &str) -> String {
-    format!("submodule entry '{path}' ({id}) is a tag, not a commit")
-}
-pub fn process_failed(path: &str) -> String {
-    format!("process for submodule '{path}' failed")
-}
-pub fn remote_not_configured(remote: &str) -> String {
-    format!("remote '{remote}' not configured")
-}
-pub const HEAD_MISMATCH: &str = "HEAD does not match the named branch in the superproject";
-pub fn src_must_name_ref(src: &str) -> String {
-    format!("src refspec '{src}' must name a ref")
 }

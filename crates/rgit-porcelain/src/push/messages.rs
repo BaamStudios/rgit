@@ -147,3 +147,84 @@ pub fn upstream_mismatch(remote: &str, upstream_short: &str) -> String {
          in 'git help config'.\n"
     )
 }
+
+/// `fatal:` for an exporting remote helper without `refspec` capability.
+pub const EXPORT_NEEDS_REFSPEC: &str = "remote-helper doesn't support push; refspec needed";
+
+/// `fatal:` for `--dry-run` through a helper without the option.
+pub fn helper_no_dry_run(name: &str) -> String {
+    format!("helper {name} does not support dry-run")
+}
+
+/// `fatal:` for `--atomic` through a helper without the option.
+pub fn helper_no_atomic(name: &str) -> String {
+    format!("helper {name} does not support --atomic")
+}
+
+/// `fatal:` for `--push-option` through a helper without the option.
+pub fn helper_no_push_option(name: &str) -> String {
+    format!("helper {name} does not support 'push-option'")
+}
+
+/// `fatal:` for `--signed` to a server without `push-cert`.
+pub const NO_SIGNED: &str = "the receiving end does not support --signed push";
+/// `warning:` for `--signed=if-asked` to a server without `push-cert`.
+pub const NO_SIGNED_IF_ASKED: &str =
+    "not sending a push certificate since the receiving end does not support --signed push";
+/// `warning:` when `push.negotiate` failed.
+pub const NEGOTIATION_FAILED: &str = "push negotiation failed; proceeding anyway with push";
+/// `fatal:` when the push certificate could not be signed.
+pub const FAILED_TO_SIGN_CERT: &str = "failed to sign the push certificate";
+
+/// `check`: the head of the list of submodules with unpushed commits.
+pub const UNPUSHED_HEAD: &str =
+    "The following submodule paths contain changes that can\nnot be found on any remote:\n";
+/// `check`: the end of that list.
+pub const UNPUSHED_TAIL: &str = "\nPlease try\n\n\tgit push --recurse-submodules=on-demand\n\nor cd to the path and use\n\n\tgit push\n\nto push them to a remote.\n\n";
+/// `fatal:` after that list.
+pub const ABORTING: &str = "Aborting.";
+/// `on-demand`: before a submodule is pushed.
+pub fn pushing_submodule(path: &str) -> String {
+    format!("Pushing submodule '{path}'")
+}
+/// `on-demand`: a submodule push failed.
+pub fn unable_to_push_submodule(path: &str) -> String {
+    format!("Unable to push submodule '{path}'")
+}
+/// `fatal:` when submodules could not be pushed.
+pub const FAILED_SUBMODULES: &str = "failed to push all needed submodules";
+/// `fatal:` for a gitlink naming a tag.
+pub fn submodule_entry_is_tag(path: &str, id: &str) -> String {
+    format!("submodule entry '{path}' ({id}) is a tag, not a commit")
+}
+/// `fatal:` when the checks of a submodule failed.
+pub fn process_failed(path: &str) -> String {
+    format!("process for submodule '{path}' failed")
+}
+
+/// A bad `push.recurseSubmodules`.
+pub fn bad_push_recurse_submodules(value: &str) -> String {
+    format!("bad push.recursesubmodules argument: {value}")
+}
+
+/// `warning:` for `only` configured in a submodule pushed on demand.
+pub const ONLY_IS_ON_DEMAND: &str =
+    "recursing into submodule with push.recurseSubmodules=only; using on-demand instead";
+
+/// A submodule without the remote pushed to.
+pub fn remote_not_configured(remote: &str) -> String {
+    format!("remote '{remote}' not configured")
+}
+
+/// A submodule whose `HEAD` is not on the superproject's branch.
+pub const HEAD_MISMATCH: &str = "HEAD does not match the named branch in the superproject";
+
+/// A refspec source that names no ref of a submodule.
+pub fn src_must_name_ref(src: &str) -> String {
+    format!("src refspec '{src}' must name a ref")
+}
+
+/// `error:` when some refs could not be pushed.
+pub fn failed_to_push(url: &str) -> String {
+    format!("failed to push some refs to '{url}'")
+}

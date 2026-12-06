@@ -10,9 +10,11 @@
 //!
 //! Rendering the status table and the advice is the caller's.
 
+pub mod helper;
 pub mod matching;
 pub mod messages;
 pub mod send;
+pub mod submodules;
 
 use std::collections::HashSet;
 

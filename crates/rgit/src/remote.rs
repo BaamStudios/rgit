@@ -190,11 +190,13 @@ transfer_setters!(FetchOptions);
 mod clone;
 mod ls_remote;
 mod pull;
+mod push_extra;
 mod submodule;
 
 pub use clone::CloneOptions;
 pub use ls_remote::{LsRemoteOptions, RemoteReference};
 pub use pull::{PullOptions, PullOutcome};
+pub use push_extra::{PushSigner, SubmodulePush};
 pub use submodule::{Submodule, SubmoduleState, SubmoduleUpdateOptions};
 
 impl FetchOptions {
@@ -396,6 +398,10 @@ pub struct PushOptions {
     push_options: Vec<String>,
     follow_tags: Option<bool>,
     run_hooks: bool,
+    if_includes: bool,
+    signing: Option<push_extra::Signing>,
+    negotiate: Option<bool>,
+    recurse: Option<rgit_porcelain::push::submodules::Mode>,
     transfer: Transfer,
 }
 
@@ -497,6 +503,88 @@ impl PushOptions {
     #[must_use]
     pub fn run_hooks(mut self, run: bool) -> PushOptions {
         self.run_hooks = run;
+        self
+    }
+
+    /// With a lease ([`PushOptions::force_with_lease`],
+    /// [`PushOptions::force_with_lease_all`]): also require that the
+    /// remote-tracking value the lease expects is part of the pushed
+    /// history or of the reflog of the local ref
+    /// (`--force-if-includes`), so that remote work fetched but not
+    /// looked at is not overwritten. A ref failing the test is
+    /// [`PushStatus::RejectedRemoteUpdated`].
+    ///
+    /// ```
+    /// let options = rgit::PushOptions::new()
+    ///     .force_with_lease_all(true)
+    ///     .force_if_includes(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn force_if_includes(mut self, yes: bool) -> PushOptions {
+        self.if_includes = yes;
+        self
+    }
+
+    /// Send a signed push certificate (`--signed`): `signer` signs the
+    /// certificate (pusher = the committer, the remote's URL, the
+    /// server's nonce, the push options and the ref updates), the server
+    /// keeps it for its hooks. A server that does not ask for
+    /// certificates refuses the push ([`Error::Refused`]); a signer
+    /// failing is [`Error::Refused`] too.
+    ///
+    /// ```
+    /// let options = rgit::PushOptions::new().sign(std::sync::Arc::new(|cert: &[u8]| {
+    ///     let _ = cert;
+    ///     Ok(b"-----BEGIN PGP SIGNATURE-----\n...\n".to_vec())
+    /// }));
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn sign(mut self, signer: PushSigner) -> PushOptions {
+        self.signing = Some(push_extra::Signing {
+            if_asked: false,
+            signer,
+        });
+        self
+    }
+
+    /// [`PushOptions::sign`] only when the server asks for certificates
+    /// (`--signed=if-asked`); otherwise the push goes on unsigned with a
+    /// warning to the messages.
+    #[must_use]
+    pub fn sign_if_asked(mut self, signer: PushSigner) -> PushOptions {
+        self.signing = Some(push_extra::Signing {
+            if_asked: true,
+            signer,
+        });
+        self
+    }
+
+    /// Ask the server which commits it has before the pack is built, so
+    /// that less is sent (`push.negotiate`, the default). Needs a
+    /// protocol v2 server; when the negotiation fails the push goes on
+    /// with a warning.
+    #[must_use]
+    pub fn negotiate(mut self, yes: bool) -> PushOptions {
+        self.negotiate = Some(yes);
+        self
+    }
+
+    /// What to do about the submodule commits the pushed history records
+    /// (`--recurse-submodules`); default `push.recurseSubmodules`, else
+    /// `submodule.recurse` (`on-demand`), else nothing. With
+    /// [`SubmodulePush::OnDemand`] each submodule is pushed to the same
+    /// remote name and refspecs (or its own default remote when the
+    /// superproject's remote is a URL) through [`Repository::push`].
+    ///
+    /// ```
+    /// let options = rgit::PushOptions::new().recurse_submodules(rgit::SubmodulePush::Check);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn recurse_submodules(mut self, mode: SubmodulePush) -> PushOptions {
+        self.recurse = Some(mode.mode());
         self
     }
 }
@@ -1130,9 +1218,11 @@ impl Repository {
     /// Refs refused by the checks here (not a fast-forward, a stale
     /// lease) or by the server are part of the [`PushOutcome`]
     /// ([`PushOutcome::has_rejections`]), not an error. The `pre-push`
-    /// hook runs with [`PushOptions::run_hooks`]; signed pushes,
-    /// `--recurse-submodules` and remote helpers without `connect` are
-    /// not supported by the library.
+    /// hook runs with [`PushOptions::run_hooks`]. Signed pushes
+    /// ([`PushOptions::sign`]), `--force-if-includes`, `push.negotiate`
+    /// and `--recurse-submodules` ([`PushOptions::recurse_submodules`])
+    /// are options; a remote helper without `connect` gets the updates
+    /// through its `push` or `export` command.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -1151,9 +1241,10 @@ impl Repository {
     ///
     /// [`Error::InvalidArgument`] for an unknown remote or a refspec that
     /// is not valid; [`Error::Refused`] when the refspecs match nothing or
-    /// are ambiguous, or `push.default` gives nothing to push;
-    /// [`Error::Unsupported`] for a remote reached through a remote
-    /// helper; [`Error::Authentication`], [`Error::Network`],
+    /// are ambiguous, or `push.default` gives nothing to push, a signed
+    /// push the server does not accept, submodule commits on no remote
+    /// ([`SubmodulePush::Check`]); [`Error::Transfer`] when a remote
+    /// helper fails; [`Error::Authentication`], [`Error::Network`],
     /// [`Error::Transfer`] as for [`Repository::fetch`].
     pub fn push(&self, remote: &str, options: PushOptions) -> Result<PushOutcome> {
         let config = self.fresh_config()?;
@@ -1298,12 +1389,6 @@ impl Repository {
             ..Default::default()
         }
         .with_env(&*self.env);
-        if helper_ctx.vcs.is_some() {
-            return Err(Error::Unsupported {
-                feature: "push through a remote helper",
-                detail: url,
-            });
-        }
         let options_fn = || -> std::result::Result<rgit_transport::ConnectOptions, String> {
             let mut opts =
                 rgit_transport::ConnectOptions::new(rgit_transport::Service::ReceivePack);
@@ -1320,30 +1405,42 @@ impl Repository {
             };
             Ok(opts)
         };
-        let conn =
+        let show = transfer.progress.is_some() || transfer.remote_messages.is_some();
+        let (mut helper, mut session) =
             match core::connect(&url, &settings, &helper_ctx, options_fn).map_err(push_error)? {
-                core::Opened::Pack(c) => c,
-                core::Opened::Helper(h) => {
-                    let _ = h.disconnect();
-                    return Err(Error::Unsupported {
-                        feature: "push through a remote helper",
-                        detail: url,
-                    });
+                core::Opened::Pack(conn) => {
+                    if let Some(c) = &transfer.cancel {
+                        c.check()?;
+                    }
+                    let session = core::send::start(conn, hash)
+                        .map_err(|e| push_error(core::send::advertisement_error(&e)))?;
+                    (None, session)
+                }
+                // A remote helper without `connect`: `list for-push`, then
+                // `push` or `export`.
+                core::Opened::Helper(mut h) => {
+                    let adv =
+                        core::helper::advertisement(&mut h, show, i32::from(show), hash, &sink)
+                            .map_err(|message| Error::Transfer { message })?;
+                    let session = core::send::Session {
+                        conn: Box::new(core::helper::NoConnection),
+                        adv,
+                    };
+                    (Some(*h), session)
                 }
             };
-        if let Some(c) = &transfer.cancel {
-            c.check()?;
-        }
-        let mut session = core::send::start(conn, hash)
-            .map_err(|e| push_error(core::send::advertisement_error(&e)))?;
-        if options.atomic && !session.adv.caps.contains("atomic") {
+        // A helper is asked with `option atomic` / `option push-option`.
+        if options.atomic && helper.is_none() && !session.adv.caps.contains("atomic") {
             core::send::finish_empty(session);
             return Err(Error::Refused {
                 message: crate::messages::NO_ATOMIC_PUSH.to_owned(),
                 diagnostics: Vec::new(),
             });
         }
-        if !options.push_options.is_empty() && !session.adv.caps.contains("push-options") {
+        if !options.push_options.is_empty()
+            && helper.is_none()
+            && !session.adv.caps.contains("push-options")
+        {
             core::send::finish_empty(session);
             return Err(Error::Refused {
                 message: crate::messages::NO_PUSH_OPTIONS.to_owned(),
@@ -1364,6 +1461,14 @@ impl Repository {
             core::send::finish_empty(session);
             return Err(refused(&errors));
         }
+        // A helper's unknown values (`?`): the ref is taken as new, the
+        // helper decides.
+        if helper.is_some() {
+            let null = ObjectId::null(hash);
+            for r in list.iter_mut().filter(|r| r.old == Some(null)) {
+                r.old = None;
+            }
+        }
         let follow_tags = options.follow_tags.unwrap_or_else(|| {
             config
                 .bool("push.followtags")
@@ -1374,11 +1479,48 @@ impl Repository {
         if follow_tags {
             core::follow_tags(&mut list, &local_refs, &session.adv.refs, &objects);
         }
+        // The nonce the server asks to be signed (`push-cert=<nonce>`).
+        let nonce = match (&options.signing, session.adv.caps.value("push-cert")) {
+            (None, _) => None,
+            (Some(_), Some(n)) => Some(n.to_owned()),
+            (Some(s), None) if !s.if_asked => {
+                drop(session);
+                return Err(Error::Refused {
+                    message: core::messages::NO_SIGNED.to_owned(),
+                    diagnostics: Vec::new(),
+                });
+            }
+            (Some(_), None) => {
+                sink.warning(core::messages::NO_SIGNED_IF_ASKED);
+                None
+            }
+        };
+        let negotiate = match options.negotiate {
+            Some(n) => n,
+            None => config
+                .bool("push.negotiate")
+                .map_err(Error::config)?
+                .unwrap_or(false),
+        };
         let tracking = core_remote.is_configured().then_some(&core_remote);
         let leases = core::Leases {
             named: &options.leases,
             all: options.lease_all,
-            if_includes: false,
+            if_includes: options.if_includes,
+        };
+        // `--force-if-includes`: the expected tip is in the pushed
+        // history or in the reflog of the local ref.
+        let integrated = |src: Option<&str>, new: ObjectId, tip: &ObjectId| {
+            let local = match src {
+                Some("HEAD") => head_branch.as_deref(),
+                other => other,
+            };
+            let mut reflog: Vec<ObjectId> = local
+                .and_then(|l| self.reflog(l).ok())
+                .map(|r| r.map(|e| e.new).collect())
+                .unwrap_or_default();
+            reflog.reverse();
+            core::integrated(&self.odb, &reflog, new, tip)
         };
         core::apply_leases(
             &mut list,
@@ -1387,12 +1529,51 @@ impl Repository {
                 let t = tracking?.fetch.map_src(dst.as_bytes())?;
                 store.resolve_oid(&t.to_str_lossy()).ok().flatten()
             },
-            &|_, _, _| true,
+            &integrated,
         );
         core::check_refs(&mut list, &objects);
         if options.atomic && list.iter().any(|r| r.status.is_error()) {
             for r in list.iter_mut().filter(|r| r.status == CoreStatus::None) {
                 r.status = CoreStatus::AtomicFailed;
+            }
+        }
+
+        // Submodules first (`recurse_submodules`).
+        let mode = push_extra::effective_mode(options.recurse, &config, &sink)?;
+        if mode != rgit_porcelain::push::submodules::Mode::No {
+            // Like git: every pushed value (up to date or not) against the
+            // remote-tracking refs of a configured remote.
+            let new: Vec<ObjectId> = list.iter().filter_map(|r| r.new).collect();
+            let sub_remote = core_remote
+                .is_configured()
+                .then(|| core_remote.name.to_str_lossy().into_owned());
+            let remote_has = match &sub_remote {
+                Some(name) => self.ref_values(&format!("refs/remotes/{name}/"))?,
+                None => Vec::new(),
+            };
+            match self.push_submodules(
+                mode,
+                sub_remote.as_deref(),
+                head_branch.as_deref(),
+                &options,
+                &new,
+                &remote_has,
+                &sink,
+            ) {
+                Ok(true) => {}
+                // `only`: the superproject is left as it is.
+                Ok(false) => {
+                    core::send::finish_empty(session);
+                    return Ok(PushOutcome {
+                        url: shown,
+                        updates: Vec::new(),
+                        unpack_error: None,
+                    });
+                }
+                Err(e) => {
+                    drop(session);
+                    return Err(e);
+                }
             }
         }
 
@@ -1418,7 +1599,46 @@ impl Repository {
             })
             .collect();
         let mut unpack_error = None;
-        if options.dry_run || commands.is_empty() {
+        if let Some(mut h) = helper.take() {
+            let listed = session.adv.refs.clone();
+            core::send::finish_empty(session);
+            let failed = || Error::Transfer {
+                message: core::messages::failed_to_push(&shown),
+            };
+            // Neither `push` nor `export`: nothing can be sent.
+            if !core::helper::can_send(&h) {
+                let _ = h.disconnect();
+                return Err(failed());
+            }
+            let flags = core::helper::Flags {
+                dry_run: options.dry_run,
+                force: options.force,
+                atomic: options.atomic,
+                push_options: &options.push_options,
+            };
+            let resolve = |name: &str| store.resolve_oid(name).ok().flatten();
+            let sent = core::helper::send(
+                &mut h,
+                &mut list,
+                &listed,
+                &flags,
+                &resolve,
+                head_branch.as_deref(),
+                hash,
+            )
+            .map_err(|message| Error::Transfer { message })?;
+            match sent {
+                core::helper::Sent::Failed => return Err(failed()),
+                core::helper::Sent::Done(updates) => {
+                    for u in updates {
+                        if let Err(e) = self.run_updates(&store, vec![u], &[]) {
+                            sink.error(&e.to_string());
+                        }
+                    }
+                }
+            }
+            let _ = h.disconnect();
+        } else if options.dry_run || commands.is_empty() {
             for r in list.iter_mut().filter(|r| r.status == CoreStatus::None) {
                 r.status = CoreStatus::Ok;
             }
@@ -1428,7 +1648,6 @@ impl Repository {
                 });
             }
         } else {
-            let show = transfer.progress.is_some() || transfer.remote_messages.is_some();
             let mut out = core::send::Outgoing {
                 commands,
                 request: rgit_protocol::push::Request {
@@ -1458,6 +1677,30 @@ impl Repository {
                 use_bitmaps: !matches!(config.bool("push.usebitmaps"), Ok(Some(false))),
                 cert: None,
             };
+            if let (Some(nonce), Some(signing)) = (&nonce, &options.signing) {
+                let push_options: &[String] = if session.adv.caps.contains("push-options") {
+                    &out.request.push_options
+                } else {
+                    &[]
+                };
+                match self.push_cert(signing, push_options, &out.commands, nonce, &shown) {
+                    Ok(cert) => out.cert = Some(cert),
+                    Err(e) => {
+                        drop(session);
+                        return Err(e);
+                    }
+                }
+            }
+            if negotiate {
+                let tips: Vec<ObjectId> = out
+                    .commands
+                    .iter()
+                    .filter(|c| !c.new.is_null())
+                    .map(|c| c.new)
+                    .collect();
+                let common = self.negotiate_common(&core_remote, &url, &tips, &options, &sink);
+                session.adv.haves.extend(common);
+            }
             (out.objects, out.bases) = match core::send::pack_objects(&out, &session.adv) {
                 Ok(o) => o,
                 Err(message) => {
