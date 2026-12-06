@@ -33,6 +33,7 @@ use rgit_porcelain::diff::combined::{self, UnmergedAs};
 use rgit_porcelain::diff::driver::{self, DiffAttr, Drivers};
 use rgit_porcelain::diff::external;
 use rgit_porcelain::diff::format::{self, PathStyle};
+use rgit_porcelain::diff::moved;
 use rgit_porcelain::diff::patch::{self, BlobSource, Contents, PairOptions};
 use rgit_porcelain::diff::settings::Settings;
 use rgit_porcelain::diff::stat::{self, FileStat, StatKind, StatLayout};
@@ -111,6 +112,8 @@ pub struct DiffOptions {
     word_regex: Option<BString>,
     pub(crate) select: crate::diff_select::Selection,
     color: bool,
+    color_moved: Option<ColorMoved>,
+    color_moved_ws: Option<ColorMovedWs>,
     external: bool,
     submodules: crate::IgnoreSubmodules,
     refresh: bool,
@@ -143,6 +146,8 @@ impl DiffOptions {
             word_regex: None,
             select: crate::diff_select::Selection::default(),
             color: false,
+            color_moved: None,
+            color_moved_ws: None,
             external: false,
             submodules: crate::IgnoreSubmodules::FromConfig,
             refresh: false,
@@ -396,7 +401,10 @@ impl DiffOptions {
     /// (`core.whitespace`, the `whitespace` attribute) are highlighted on
     /// the lines `diff.wsErrorHighlight` names (added lines by default).
     /// Whether to colour at all (`color.diff`, `color.ui`, a terminal) is
-    /// the caller's decision. Combined diffs of unmerged paths stay plain.
+    /// the caller's decision. Moved lines are marked as
+    /// [`DiffOptions::color_moved`] says. The combined diffs of unmerged
+    /// paths are coloured as git colours them (whole lines, without
+    /// whitespace errors or moved lines).
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -412,6 +420,55 @@ impl DiffOptions {
     #[must_use]
     pub fn color(mut self, color: bool) -> DiffOptions {
         self.color = color;
+        self
+    }
+
+    /// `--color-moved[=<mode>]`: in a coloured patch
+    /// ([`DiffOptions::color`]), mark lines removed in one place and added
+    /// in another (across all files of [`Diff::write_patch`]) with the
+    /// `color.diff.oldMoved*`/`newMoved*` slots. Default `diff.colorMoved`
+    /// (`no` when unset); `--color-moved` without a mode is
+    /// [`ColorMoved::Zebra`].
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// use rgit::{ColorMoved, ColorMovedWs, DiffOptions};
+    ///
+    /// let repo = rgit::Repository::open(".")?;
+    /// let options = DiffOptions::tree_to_index(None)
+    ///     .color(true)
+    ///     .color_moved(ColorMoved::Zebra)
+    ///     .color_moved_ws(ColorMovedWs::new().allow_indentation_change(true));
+    /// repo.diff(options)?.write_patch(&mut std::io::stdout().lock())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// [`Repository::diff`] fails with [`Error::Config`] for a
+    /// `diff.colorMoved` or `diff.colorMovedWS` value git would reject.
+    #[must_use]
+    pub fn color_moved(mut self, mode: ColorMoved) -> DiffOptions {
+        self.color_moved = Some(mode);
+        self
+    }
+
+    /// `--color-moved-ws=<modes>`: the whitespace ignored when
+    /// [`DiffOptions::color_moved`] compares lines. Default
+    /// `diff.colorMovedWS` (none when unset).
+    ///
+    /// ```
+    /// use rgit::{ColorMovedWs, DiffOptions};
+    ///
+    /// let options = DiffOptions::index_to_work_tree()
+    ///     .color_moved_ws(ColorMovedWs::new().ignore_all_space(true));
+    /// # let _ = options;
+    /// ```
+    ///
+    /// [`Repository::diff`] fails with [`Error::InvalidArgument`] when
+    /// `allow_indentation_change` comes with another mode.
+    #[must_use]
+    pub fn color_moved_ws(mut self, ws: ColorMovedWs) -> DiffOptions {
+        self.color_moved_ws = Some(ws);
         self
     }
 
@@ -508,6 +565,104 @@ impl DiffOptions {
             Some(c) => Ok(c.check()?),
             None => Ok(()),
         }
+    }
+}
+
+/// How [`DiffOptions::color_moved`] marks moved lines
+/// (`--color-moved=<mode>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ColorMoved {
+    /// `no`: moved lines look like other removed and added lines.
+    No,
+    /// `plain`: every line that is removed in one place and added in
+    /// another, in `oldMoved`/`newMoved`.
+    Plain,
+    /// `blocks`: runs of moved lines with at least 20 alphanumeric
+    /// characters, in `oldMoved`/`newMoved`.
+    Blocks,
+    /// `zebra` (`default`): blocks, a block that directly follows another
+    /// in `oldMovedAlternative`/`newMovedAlternative`.
+    Zebra,
+    /// `dimmed-zebra`: zebra with the lines inside a block dimmed
+    /// (`...Dimmed` slots); only the lines where blocks meet stay bright.
+    DimmedZebra,
+}
+
+impl ColorMoved {
+    fn mode(self) -> rgit_porcelain::diff::moved::Mode {
+        use rgit_porcelain::diff::moved::Mode;
+        match self {
+            ColorMoved::No => Mode::No,
+            ColorMoved::Plain => Mode::Plain,
+            ColorMoved::Blocks => Mode::Blocks,
+            ColorMoved::Zebra => Mode::Zebra,
+            ColorMoved::DimmedZebra => Mode::DimmedZebra,
+        }
+    }
+}
+
+/// The whitespace [`DiffOptions::color_moved`] ignores when it compares
+/// lines (`--color-moved-ws=<modes>`); nothing by default.
+///
+/// ```
+/// use rgit::ColorMovedWs;
+///
+/// let ws = ColorMovedWs::new().ignore_space_change(true).ignore_space_at_eol(true);
+/// assert_ne!(ws, ColorMovedWs::default());
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct ColorMovedWs {
+    at_eol: bool,
+    change: bool,
+    all: bool,
+    indent: bool,
+}
+
+impl ColorMovedWs {
+    /// No whitespace ignored (`no`).
+    #[must_use]
+    pub fn new() -> ColorMovedWs {
+        ColorMovedWs::default()
+    }
+
+    /// `ignore-space-at-eol`: whitespace at the end of a line.
+    #[must_use]
+    pub fn ignore_space_at_eol(mut self, on: bool) -> ColorMovedWs {
+        self.at_eol = on;
+        self
+    }
+
+    /// `ignore-space-change`: changes in the amount of whitespace.
+    #[must_use]
+    pub fn ignore_space_change(mut self, on: bool) -> ColorMovedWs {
+        self.change = on;
+        self
+    }
+
+    /// `ignore-all-space`: all whitespace.
+    #[must_use]
+    pub fn ignore_all_space(mut self, on: bool) -> ColorMovedWs {
+        self.all = on;
+        self
+    }
+
+    /// `allow-indentation-change`: a block may be indented differently
+    /// where it was added, by the same amount for all its lines. Not
+    /// together with the other modes.
+    #[must_use]
+    pub fn allow_indentation_change(mut self, on: bool) -> ColorMovedWs {
+        self.indent = on;
+        self
+    }
+
+    fn moved_ws(self) -> rgit_porcelain::diff::moved::MovedWs {
+        let mut m = rgit_porcelain::diff::moved::MovedWs::default();
+        m.ws.at_eol = self.at_eol;
+        m.ws.change = self.change;
+        m.ws.all = self.all;
+        m.indent = self.indent;
+        m
     }
 }
 
@@ -872,11 +1027,31 @@ struct Paint {
     colors: color::DiffColors,
     base_rule: WsRule,
     highlight: u8,
+    /// `--color-moved` (not [`moved::Mode::No`]) and `--color-moved-ws`.
+    moved: Option<(moved::Mode, moved::MovedWs)>,
+}
+
+/// A coloured patch whose colouring waits until the moved lines of all
+/// patches are known.
+struct MovedPatch {
+    /// Where it goes in the output.
+    offset: usize,
+    plain: Vec<u8>,
+    rule: WsRule,
+    old: Vec<u8>,
+    new: Vec<u8>,
+    old_symlink: bool,
+    new_symlink: bool,
 }
 
 impl Paint {
-    /// The colours and whitespace settings of `repo`'s configuration.
-    fn read(repo: &Repository) -> Result<Paint> {
+    /// The colours and whitespace settings of `repo`'s configuration,
+    /// moved lines as `options` or the configuration say.
+    fn read(
+        repo: &Repository,
+        color_moved: Option<ColorMoved>,
+        color_moved_ws: Option<ColorMovedWs>,
+    ) -> Result<Paint> {
         let colors = color::DiffColors::from_config(&repo.config).map_err(|bad| Error::Config {
             message: rgit_porcelain::messages::pretty::invalid_color(&bad.value),
         })?;
@@ -900,10 +1075,39 @@ impl Paint {
             })?,
             None => color::HIGHLIGHT_NEW,
         };
+        let mode = match color_moved {
+            Some(m) => m.mode(),
+            None => match value("diff.colormoved") {
+                Some(v) => moved::Mode::parse(&v, true).ok_or_else(|| Error::Config {
+                    message: rgit_porcelain::diff::messages::COLOR_MOVED_MUST_BE.to_owned(),
+                })?,
+                None => moved::Mode::No,
+            },
+        };
+        let ws = match color_moved_ws {
+            Some(w) => {
+                let w = w.moved_ws();
+                if w.indent && w.ws.any() {
+                    return Err(Error::InvalidArgument {
+                        argument: "--color-moved-ws".to_owned(),
+                        message: rgit_porcelain::diff::messages::COLOR_MOVED_WS_INDENT_COMBINED
+                            .to_owned(),
+                    });
+                }
+                w
+            }
+            None => match value("diff.colormovedws") {
+                Some(v) => {
+                    moved::MovedWs::parse(&v).map_err(|message| Error::Config { message })?
+                }
+                None => moved::MovedWs::default(),
+            },
+        };
         Ok(Paint {
             colors,
             base_rule,
             highlight,
+            moved: (mode != moved::Mode::No).then_some((mode, ws)),
         })
     }
 }
@@ -1297,7 +1501,14 @@ impl<'r> Diff<'r> {
         Some(o)
     }
 
-    fn write_entry(&self, out: &mut Vec<u8>, entry: &DiffEntry) -> Result<()> {
+    /// Writes the patch of `entry`; a coloured patch with moved lines is
+    /// left to [`Diff::finish_moved`] through `moved`.
+    fn write_entry(
+        &self,
+        out: &mut Vec<u8>,
+        entry: &DiffEntry,
+        moved: &mut Vec<MovedPatch>,
+    ) -> Result<()> {
         let abbrev = |id: &ObjectId| self.abbrev(id);
         let p = &entry.pair;
         if p.unmerged {
@@ -1327,8 +1538,21 @@ impl<'r> Diff<'r> {
             let symlink = |c: &Option<Cow<'_, Contents>>| {
                 c.as_ref().is_some_and(|c| c.mode & 0o170000 == 0o120000)
             };
+            let rule = self.ws_rule(&p.path, paint.base_rule)?;
+            if paint.moved.is_some() {
+                moved.push(MovedPatch {
+                    offset: out.len(),
+                    plain,
+                    rule,
+                    old: o.as_ref().map(|c| c.data.to_vec()).unwrap_or_default(),
+                    new: n.as_ref().map(|c| c.data.to_vec()).unwrap_or_default(),
+                    old_symlink: symlink(&o),
+                    new_symlink: symlink(&n),
+                });
+                return Ok(());
+            }
             let ws = color::WsContext {
-                rule: self.ws_rule(&p.path, paint.base_rule)?,
+                rule,
                 highlight: paint.highlight,
                 old_data: o.as_ref().map_or(&[][..], |c| &c.data[..]),
                 new_data: n.as_ref().map_or(&[][..], |c| &c.data[..]),
@@ -1423,8 +1647,19 @@ impl<'r> Diff<'r> {
             all_paths: false,
             quote: self.pair_options.patch.quote_path,
             diff: &self.pair_options.patch.diff,
+            prefixes: (
+                &self.pair_options.patch.src_prefix,
+                &self.pair_options.patch.dst_prefix,
+            ),
         };
-        combined::write_file(out, f, &result, &parents, binary, &options, &abbrev);
+        match &self.colors {
+            Some(paint) => {
+                let mut plain = Vec::new();
+                combined::write_file(&mut plain, f, &result, &parents, binary, &options, &abbrev);
+                color::combined(out, &paint.colors, &plain);
+            }
+            None => combined::write_file(out, f, &result, &parents, binary, &options, &abbrev),
+        }
         Ok(())
     }
 
@@ -1440,8 +1675,11 @@ impl<'r> Diff<'r> {
     /// [`Error::Config`] for a diff driver whose settings are not valid.
     pub fn patch(&self, entry: &DiffEntry) -> Result<Patch> {
         let mut text = Vec::new();
-        self.write_entry(&mut text, entry)?;
-        Ok(Patch { text })
+        let mut moved = Vec::new();
+        self.write_entry(&mut text, entry, &mut moved)?;
+        Ok(Patch {
+            text: self.finish_moved(text, &moved),
+        })
     }
 
     /// The `--stat` count of one entry; `None` when it shows none.
@@ -1795,32 +2033,78 @@ impl<'r> Diff<'r> {
             None => Vec::new(),
         };
         let program = |k: usize| programs.get(k).and_then(Option::as_ref);
+        // Moved lines are found among all patches: the output waits.
+        let defer =
+            self.colors.as_ref().is_some_and(|p| p.moved.is_some()) && self.word_diff.is_none();
+        let mut moved = Vec::new();
         for f in &self.combined {
             self.check_cancel()?;
             let k = self.entries.iter().position(|e| e.pair.path == f.path);
             if k.is_some_and(|k| program(k).is_some()) {
                 continue;
             }
-            buf.clear();
+            if !defer {
+                buf.clear();
+            }
             self.write_combined(&mut buf, f)?;
-            write_out(out, &buf)?;
+            if !defer {
+                write_out(out, &buf)?;
+            }
         }
         for (k, entry) in self.entries.iter().enumerate() {
             self.check_cancel()?;
-            buf.clear();
+            if !defer {
+                buf.clear();
+            }
             if let Some(prog) = program(k) {
                 self.run_external(prog, entry, k, &mut buf)?;
-                write_out(out, &buf)?;
-                continue;
-            }
-            if !self.combined.is_empty() && self.combined.iter().any(|f| f.path == entry.pair.path)
+            } else if !self.combined.is_empty()
+                && self.combined.iter().any(|f| f.path == entry.pair.path)
             {
                 continue;
+            } else {
+                self.write_entry(&mut buf, entry, &mut moved)?;
             }
-            self.write_entry(&mut buf, entry)?;
-            write_out(out, &buf)?;
+            if !defer {
+                write_out(out, &buf)?;
+            }
+        }
+        if defer {
+            write_out(out, &self.finish_moved(buf, &moved))?;
         }
         Ok(())
+    }
+
+    /// Colours the patches `moved` left out of `out`, with the moved
+    /// lines among all of them marked.
+    fn finish_moved(&self, out: Vec<u8>, moved: &[MovedPatch]) -> Vec<u8> {
+        let (Some(paint), false) = (&self.colors, moved.is_empty()) else {
+            return out;
+        };
+        let Some((mode, ws)) = &paint.moved else {
+            return out;
+        };
+        let plains: Vec<&[u8]> = moved.iter().map(|m| &m.plain[..]).collect();
+        let slots = moved::mark(&plains, *mode, ws);
+        let mut done =
+            Vec::with_capacity(out.len() + moved.iter().map(|m| m.plain.len() * 2).sum::<usize>());
+        let mut at = 0;
+        for (m, slots) in moved.iter().zip(&slots) {
+            done.extend_from_slice(&out[at..m.offset]);
+            at = m.offset;
+            let ws = color::WsContext {
+                rule: m.rule,
+                highlight: paint.highlight,
+                old_data: &m.old,
+                new_data: &m.new,
+                new_symlink: m.new_symlink,
+                old_symlink: m.old_symlink,
+                indicators: *b"+- ",
+            };
+            color::patch(&mut done, &paint.colors, &m.plain, &ws, slots);
+        }
+        done.extend_from_slice(&out[at..]);
+        done
     }
 
     /// The external program for a path with `attr` (its driver's
@@ -2654,6 +2938,7 @@ impl Repository {
                 crate::diff_select::strip_relative(&mut e.pair, prefix);
             }
         }
+        let (color_moved, color_moved_ws) = (options.color_moved, options.color_moved_ws);
         Ok(Diff {
             source,
             entries,
@@ -2673,7 +2958,7 @@ impl Repository {
             combined: combined_files,
             relative,
             colors: if options.color {
-                Some(Box::new(Paint::read(self)?))
+                Some(Box::new(Paint::read(self, color_moved, color_moved_ws)?))
             } else {
                 None
             },

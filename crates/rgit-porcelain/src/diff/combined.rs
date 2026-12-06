@@ -180,6 +180,9 @@ pub struct CombinedOptions<'a> {
     pub quote: bool,
     /// The line diff with each parent.
     pub diff: &'a DiffOptions,
+    /// The prefixes of the `---` and `+++` names (`a/` and `b/`,
+    /// `diff.noprefix`, `diff.mnemonicPrefix`, `--src-prefix`).
+    pub prefixes: (&'a [u8], &'a [u8]),
 }
 
 /// A row of the combined patch.
@@ -390,7 +393,7 @@ pub fn write_file(
                 out.extend_from_slice(b"--- /dev/null\n");
             } else {
                 out.extend_from_slice(b"--- ");
-                let mut full = b"a/".to_vec();
+                let mut full = opts.prefixes.0.to_vec();
                 full.extend_from_slice(p);
                 rgit_diff::quote_path(out, &full, opts.quote);
                 out.push(b'\n');
@@ -400,14 +403,14 @@ pub fn write_file(
         out.extend_from_slice(b"--- /dev/null\n");
     } else {
         out.extend_from_slice(b"--- ");
-        shown_path(out, b"a/");
+        shown_path(out, opts.prefixes.0);
         out.push(b'\n');
     }
     if deleted {
         out.extend_from_slice(b"+++ /dev/null\n");
     } else {
         out.extend_from_slice(b"+++ ");
-        shown_path(out, b"b/");
+        shown_path(out, opts.prefixes.1);
         out.push(b'\n');
     }
 
@@ -530,9 +533,8 @@ fn hunk(
             });
         }
         out.extend_from_slice(r.line);
+        // A missing newline at the end gets no "\ No newline" line.
         if !r.line.ends_with(b"\n") {
-            out.push(b'\n');
-            out.extend_from_slice(rgit_diff::messages::NO_NEWLINE_AT_EOF.as_bytes());
             out.push(b'\n');
         }
     }

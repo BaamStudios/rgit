@@ -1184,3 +1184,169 @@ fn spawned_programs_get_the_handles_environment() {
         .collect();
     assert!(found.iter().any(|p| p == "a.txt"), "{found:?}");
 }
+
+/// Blocks of code moved between files and within one, some re-indented.
+fn moved_blocks() -> Fixture {
+    let block = |tag: &str, indent: &str| -> String {
+        (1..=6)
+            .map(|i| format!("{indent}let {tag}_value_{i} = compute_something({i});\n"))
+            .collect()
+    };
+    let one = format!(
+        "head\n{}middle\n{}tail\n",
+        block("alpha", ""),
+        block("beta", "")
+    );
+    let two = format!("start\n{}end\n", block("gamma", ""));
+    Fixture::new()
+        .git(["init", "-q"])
+        .write("one.rs", &one)
+        .write("two.rs", &two)
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "one"])
+        .tick()
+        .write(
+            "one.rs",
+            format!("head\nmiddle\n{}tail\n", block("gamma", "    ")),
+        )
+        .write(
+            "two.rs",
+            format!("start\n{}{}end\n", block("beta", ""), block("alpha", "  ")),
+        )
+        .git(["commit", "-q", "-a", "-m", "two"])
+}
+
+#[test]
+fn moved_lines_are_coloured_like_git() {
+    use rgit::{ColorMoved, ColorMovedWs};
+    let fx = moved_blocks();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let (one, two) = (id(&repo, "HEAD~1"), id(&repo, "HEAD"));
+    let o = || DiffOptions::tree_to_tree(Some(one), Some(two)).color(true);
+    for (mode, arg) in [
+        (ColorMoved::No, "--color-moved=no"),
+        (ColorMoved::Plain, "--color-moved=plain"),
+        (ColorMoved::Blocks, "--color-moved=blocks"),
+        (ColorMoved::Zebra, "--color-moved"),
+        (ColorMoved::DimmedZebra, "--color-moved=dimmed-zebra"),
+    ] {
+        same(
+            &fx,
+            &repo,
+            o().color_moved(mode),
+            &["diff", "--color=always", arg, "HEAD~1", "HEAD"],
+        );
+    }
+    for (ws, arg) in [
+        (
+            ColorMovedWs::new().allow_indentation_change(true),
+            "--color-moved-ws=allow-indentation-change",
+        ),
+        (
+            ColorMovedWs::new().ignore_all_space(true),
+            "--color-moved-ws=ignore-all-space",
+        ),
+        (
+            ColorMovedWs::new()
+                .ignore_space_change(true)
+                .ignore_space_at_eol(true),
+            "--color-moved-ws=ignore-space-change,ignore-space-at-eol",
+        ),
+    ] {
+        same(
+            &fx,
+            &repo,
+            o().color_moved(ColorMoved::Zebra).color_moved_ws(ws),
+            &[
+                "diff",
+                "--color=always",
+                "--color-moved",
+                arg,
+                "HEAD~1",
+                "HEAD",
+            ],
+        );
+    }
+    let plain = patch(&repo, o().color_moved(ColorMoved::Plain));
+    assert!(plain.contains("\x1b[1;35m") && plain.contains("\x1b[1;36m"), "{plain}");
+    // A conflicting option.
+    let both = ColorMovedWs::new()
+        .allow_indentation_change(true)
+        .ignore_all_space(true);
+    assert!(matches!(
+        repo.diff(o().color_moved_ws(both)),
+        Err(rgit::Error::InvalidArgument { .. })
+    ));
+    // The configuration is the default.
+    let fx = fx.git(["config", "diff.colorMoved", "zebra"]).git([
+        "config",
+        "diff.colorMovedWS",
+        "allow-indentation-change",
+    ]);
+    let repo = open(&fx);
+    same(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--color=always", "HEAD~1", "HEAD"],
+    );
+    let fx = fx.git(["config", "diff.colorMoved", "sideways"]);
+    let repo = open(&fx);
+    assert!(matches!(repo.diff(o()), Err(rgit::Error::Config { .. })));
+    assert!(repo.diff(o().color_moved(ColorMoved::Plain)).is_ok());
+}
+
+#[test]
+fn combined_diffs_of_conflicts_are_coloured_like_git() {
+    let fx = Fixture::new()
+        .git(["init", "-q", "-b", "main"])
+        .write("f", "a\nb\nc")
+        .write("g", "keep\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "base"])
+        .git(["checkout", "-q", "-b", "side"])
+        .write("f", "X\nb\nc")
+        .write("g", "keep\nside\n")
+        .git(["commit", "-q", "-a", "-m", "side"])
+        .git(["checkout", "-q", "main"])
+        .write("f", "Y\nb\nc\n")
+        .write("g", "keep\nmain\n")
+        .git(["commit", "-q", "-a", "-m", "main"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let _ = fx.git_output(["merge", "-q", "side"]);
+    std::fs::write(fx.work_dir().join("f"), "Z\nb\nc").unwrap();
+    std::fs::write(fx.work_dir().join("g"), "keep\n\tboth \n").unwrap();
+    let repo = open(&fx);
+    let coloured = patch(&repo, DiffOptions::index_to_work_tree().color(true));
+    assert!(coloured.contains("\x1b[1mdiff --cc f\x1b[m\n"), "{coloured}");
+    assert!(coloured.contains("\x1b[31m -X\x1b[m\n"), "{coloured}");
+    for (options, args) in [
+        (
+            DiffOptions::index_to_work_tree().color(true),
+            &["diff", "--color=always"][..],
+        ),
+        (DiffOptions::index_to_work_tree(), &["diff"]),
+        (
+            DiffOptions::index_to_work_tree().prefixes("old/", "new/"),
+            &["diff", "--src-prefix=old/", "--dst-prefix=new/"],
+        ),
+    ] {
+        same(&fx, &repo, options, args);
+    }
+    let fx = fx
+        .git(["config", "color.diff.meta", "blue"])
+        .git(["config", "color.diff.old", "magenta"])
+        .git(["config", "diff.mnemonicPrefix", "true"]);
+    let repo = open(&fx);
+    same(
+        &fx,
+        &repo,
+        DiffOptions::index_to_work_tree().color(true),
+        &["diff", "--color=always"],
+    );
+}

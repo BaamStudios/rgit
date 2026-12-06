@@ -26,6 +26,7 @@ pub mod driver;
 pub mod external;
 pub mod format;
 pub mod messages;
+pub mod moved;
 pub mod order;
 pub mod patch;
 pub mod settings;

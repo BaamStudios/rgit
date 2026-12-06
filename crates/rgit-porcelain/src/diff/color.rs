@@ -425,3 +425,73 @@ mod tests {
         );
     }
 }
+
+/// Colour the combined patch of one file (`plain`, as written by
+/// [`crate::diff::combined::write_file`]) into `out`, as observed with
+/// the `git` binary: header lines in `meta` (the "Binary files" line
+/// stays plain), the `@@@ ... @@@` part of a hunk header in `frag`, and
+/// every line of a hunk as a whole, signs included: in `old` when one of
+/// its signs is `-`, in `new` when one is `+`, otherwise in `context`.
+/// Whitespace errors and moved lines are not marked.
+///
+/// ```
+/// use rgit_porcelain::diff::color::{DiffColors, combined};
+///
+/// let plain = b"diff --cc f\n@@@ -1,1 -1,1 +1,1 @@@\n- a\n -b\n++c\n  d\n";
+/// let mut out = Vec::new();
+/// combined(&mut out, &DiffColors::defaults(), plain);
+/// assert_eq!(
+///     out,
+///     b"\x1b[1mdiff --cc f\x1b[m\n\x1b[36m@@@ -1,1 -1,1 +1,1 @@@\x1b[m\n\
+///       \x1b[31m- a\x1b[m\n\x1b[31m -b\x1b[m\n\x1b[32m++c\x1b[m\n  d\x1b[m\n"
+/// );
+/// ```
+pub fn combined(out: &mut Vec<u8>, c: &DiffColors, plain: &[u8]) {
+    let mut in_header = true;
+    // The width of the signs: one per parent.
+    let mut width = 0usize;
+    for raw in plain.split_inclusive(|&b| b == b'\n') {
+        let (line, eol) = match raw.strip_suffix(b"\n") {
+            Some(l) => (l, &b"\n"[..]),
+            None => (raw, &b""[..]),
+        };
+        if line.starts_with(b"diff ") {
+            in_header = true;
+        }
+        let ats = line.iter().take_while(|&&b| b == b'@').count();
+        if in_header && ats < 3 {
+            if line.starts_with(b"Binary files ") {
+                out.extend_from_slice(line);
+            } else if let Some(name) = line.strip_suffix(b"\t") {
+                paint(out, &c.meta, name);
+                out.push(b'\t');
+            } else {
+                paint(out, &c.meta, line);
+            }
+        } else if ats >= 3 && line.get(ats) == Some(&b' ') {
+            in_header = false;
+            width = ats - 1;
+            let marker = &line[..ats];
+            let end = line[ats..]
+                .windows(ats)
+                .position(|w| w == marker)
+                .map_or(line.len(), |p| ats + p + ats);
+            paint(out, &c.frag, &line[..end]);
+            if end < line.len() {
+                paint(out, &c.context, &line[end..end + 1]);
+                paint(out, &c.func, &line[end + 1..]);
+            }
+        } else {
+            let signs = &line[..width.min(line.len())];
+            let color = if signs.contains(&b'-') {
+                &c.old
+            } else if signs.contains(&b'+') {
+                &c.new
+            } else {
+                &c.context
+            };
+            paint(out, color, line);
+        }
+        out.extend_from_slice(eol);
+    }
+}

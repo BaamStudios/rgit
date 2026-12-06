@@ -27,21 +27,36 @@
 
 use std::collections::HashMap;
 
-use crate::messages::diff as msg;
+use super::messages as msg;
 
 /// How moved lines are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
+    /// Moved lines are not marked (`no`).
     No,
+    /// Every moved line in `oldMoved`/`newMoved` (`plain`).
     Plain,
+    /// Blocks of at least 20 alphanumeric characters (`blocks`).
     Blocks,
+    /// Blocks, adjacent ones alternating with the `...Alternative`
+    /// colours (`zebra`, `default`).
     Zebra,
+    /// `zebra` with the inner lines of blocks dimmed (`dimmed-zebra`).
     DimmedZebra,
 }
 
 impl Mode {
     /// A `--color-moved=` / `diff.colorMoved` value (the configuration
     /// also takes booleans).
+    ///
+    /// ```
+    /// use rgit_porcelain::diff::moved::Mode;
+    ///
+    /// assert_eq!(Mode::parse("default", false), Some(Mode::Zebra));
+    /// assert_eq!(Mode::parse("true", true), Some(Mode::Zebra));
+    /// assert_eq!(Mode::parse("true", false), None);
+    /// ```
+    #[must_use]
     pub fn parse(value: &str, config: bool) -> Option<Mode> {
         Some(match value {
             "no" => Mode::No,
@@ -62,12 +77,27 @@ impl Mode {
 /// `--color-moved-ws`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MovedWs {
+    /// The whitespace ignored when lines are compared
+    /// (`ignore-space-at-eol`, `ignore-space-change`, `ignore-all-space`).
     pub ws: rgit_diff::Whitespace,
+    /// `allow-indentation-change`.
     pub indent: bool,
 }
 
 impl MovedWs {
-    /// Parses a comma separated list; the error is the message.
+    /// Parses a comma separated list.
+    ///
+    /// ```
+    /// use rgit_porcelain::diff::moved::MovedWs;
+    ///
+    /// let ws = MovedWs::parse("ignore-all-space").unwrap();
+    /// assert!(ws.ws.all && !ws.indent);
+    /// assert!(MovedWs::parse("allow-indentation-change,ignore-all-space").is_err());
+    /// ```
+    ///
+    /// # Errors
+    /// The message for a word git does not know or for
+    /// `allow-indentation-change` with another mode.
     pub fn parse(value: &str) -> Result<MovedWs, String> {
         let mut m = MovedWs::default();
         for word in value.split(',') {
@@ -88,7 +118,7 @@ impl MovedWs {
     }
 }
 
-pub use rgit_porcelain::diff::color::Slot;
+pub use super::color::Slot;
 
 struct Entry<'a> {
     sign: u8,
@@ -119,14 +149,26 @@ fn indent(text: &[u8]) -> (i64, &[u8]) {
 }
 
 /// The colour slots of the `+`/`-` lines of each file's patch (`plains`,
-/// as written by `rgit_diff::write_file_patch_extra`).
-pub fn mark(plains: &[Vec<u8>], mode: Mode, ws: &MovedWs) -> Vec<Vec<Option<Slot>>> {
+/// as written by `rgit_diff::write_file_patch_extra`), for
+/// [`super::color::patch`].
+///
+/// ```
+/// use rgit_porcelain::diff::color::Slot;
+/// use rgit_porcelain::diff::moved::{Mode, MovedWs, mark};
+///
+/// let one = b"@@ -1 +0,0 @@\n-moved line\n".to_vec();
+/// let two = b"@@ -0,0 +1 @@\n+moved line\n".to_vec();
+/// let slots = mark(&[one, two], Mode::Plain, &MovedWs::default());
+/// assert_eq!(slots, [vec![Some(Slot::Moved)], vec![Some(Slot::Moved)]]);
+/// ```
+#[must_use]
+pub fn mark<P: AsRef<[u8]>>(plains: &[P], mode: Mode, ws: &MovedWs) -> Vec<Vec<Option<Slot>>> {
     let mut entries: Vec<Entry<'_>> = Vec::new();
     let mut result: Vec<Vec<Option<Slot>>> = Vec::with_capacity(plains.len());
     for (file, plain) in plains.iter().enumerate() {
         let mut in_header = true;
         let mut nth = 0;
-        for raw in plain.split_inclusive(|&b| b == b'\n') {
+        for raw in plain.as_ref().split_inclusive(|&b| b == b'\n') {
             let line = raw.strip_suffix(b"\n").unwrap_or(raw);
             if in_header && !line.starts_with(b"@@") {
                 continue;

@@ -246,6 +246,7 @@ pub use branch::{
 pub use cancel::Cancel;
 pub use config::{Config, ConfigEditor, ConfigEntry, ConfigScope};
 pub use credentials::{Credential, CredentialError, Credentials, HelperCredentials};
+pub use diff::{ColorMoved, ColorMovedWs};
 pub use diff::{
     Diff, DiffAlgorithm, DiffEntry, DiffLine, DiffOptions, DiffStats, DiffStatus, DirstatOptions,
     FileStats, Hunk, HunkLines, Hunks, LineOrigin, Patch, StatOptions, WordDiff,

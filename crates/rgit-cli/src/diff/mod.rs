@@ -11,7 +11,7 @@ pub mod color;
 pub mod combined;
 pub mod driver;
 pub mod external;
-pub mod moved;
+pub use rgit_porcelain::diff::moved;
 pub mod options;
 pub mod output;
 pub mod remerge;

@@ -467,7 +467,8 @@ impl Commits<'_> {
         dense: bool,
     ) -> Result<(Vec<u8>, bool), Die> {
         let repo = self.repo;
-        let out = Output::new(Some(repo), repo.hash, self.opts, self.formats, false)?;
+        let mut out = Output::new(Some(repo), repo.hash, self.opts, self.formats, false)?;
+        out.set_color(self.opts)?;
         let files = crate::diff::combined::collect(
             repo,
             &out,

@@ -326,6 +326,20 @@ fn file_patch(repo: &Repo, f: &File, opts: &PatchOptions<'_>, out: &mut Vec<u8>)
         all_paths: opts.all_paths,
         quote: opts.quote,
         diff: opts.diff,
+        prefixes: opts.output.map_or((&b"a/"[..], &b"b/"[..]), |o| {
+            (&o.patch.src_prefix[..], &o.patch.dst_prefix[..])
+        }),
     };
-    rgit_porcelain::diff::combined::write_file(out, f, &result, &parents, binary, &copts, &abbrev);
+    match opts.output.and_then(|o| o.colors.as_ref()) {
+        Some(c) => {
+            let mut plain = Vec::new();
+            rgit_porcelain::diff::combined::write_file(
+                &mut plain, f, &result, &parents, binary, &copts, &abbrev,
+            );
+            rgit_porcelain::diff::color::combined(out, c, &plain);
+        }
+        None => rgit_porcelain::diff::combined::write_file(
+            out, f, &result, &parents, binary, &copts, &abbrev,
+        ),
+    }
 }

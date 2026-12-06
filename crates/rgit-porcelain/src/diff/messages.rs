@@ -132,6 +132,21 @@ pub fn orderfile_failed(path: &str) -> String {
 /// each other.
 pub const WS_RULE_CONFLICT: &str = "cannot enforce both tab-in-indent and indent-with-non-tab";
 
+/// A `--color-moved` / `diff.colorMoved` value git does not know.
+pub const COLOR_MOVED_MUST_BE: &str = "color moved setting must be one of 'no', 'default', 'blocks', 'zebra', 'dimmed-zebra', 'plain'";
+
+/// A `--color-moved-ws` / `diff.colorMovedWS` word git does not know.
+#[must_use]
+pub fn unknown_color_moved_ws(mode: &str) -> String {
+    format!(
+        "unknown color-moved-ws mode '{mode}', possible values are 'ignore-space-change', 'ignore-space-at-eol', 'ignore-all-space', 'allow-indentation-change'"
+    )
+}
+
+/// `allow-indentation-change` with another `--color-moved-ws` mode.
+pub const COLOR_MOVED_WS_INDENT_COMBINED: &str =
+    "color-moved-ws: allow-indentation-change cannot be combined with other whitespace modes";
+
 /// An external diff program died or failed.
 #[must_use]
 pub fn external_diff_died(path: &str) -> String {

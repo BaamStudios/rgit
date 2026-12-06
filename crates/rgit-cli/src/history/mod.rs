@@ -2286,6 +2286,7 @@ impl Printer<'_, '_> {
         // diff options.
         let mut out =
             crate::diff::output::Output::new(Some(&d.repo), d.repo.hash, &d.opts, d.formats, true)?;
+        out.set_color(&d.opts)?;
         // The printer prefixes every line (`--line-prefix`).
         out.line_prefix = None;
         let files = crate::diff::combined::collect(
