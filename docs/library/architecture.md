@@ -9,18 +9,37 @@ dependencies point downwards, synchronous I/O with threads inside) and
 
 ## Tiers
 
+```text
+            rgit-cli (the rgit command)        rgit (the facade)
+                 |        \                      |
+                 |         `---- Error only ---->|
+                 v                               v
+            rgit-porcelain: the operations, shared by both
+                 |
+                 v
+            plumbing crates (rgit-odb, rgit-refs, rgit-index, rgit-diff, ...)
+                 |
+                 v
+            infrastructure (rgit-fs, rgit-date, rgit-messages, ...)
+```
+
 | Tier | Crates | Promise |
 |---|---|---|
 | Command line | `rgit-cli` | none (it is a program) |
 | Facade | `rgit` | the public API, semantic versioning |
-| Porcelain | `rgit-porcelain` (created by step 2, #723) | internal |
+| Porcelain | `rgit-porcelain` | internal |
 | Plumbing | the subsystem crates below | internal |
 | Infrastructure | small shared crates used by many tiers | internal |
 | Development | test and CI helpers, never published | none |
 
-A crate may depend only on crates of its own tier or below. The facade does
-not depend on `rgit-cli`; `rgit-cli` depends on the facade (for the error
-mapping and the three-way test, see below).
+A crate may depend only on crates of its own tier or below. The command
+line and the facade sit side by side on `rgit-porcelain`: a command parses
+its options, calls the porcelain and renders the result in git's format;
+a facade method converts its options, calls the same porcelain function
+and returns the result as API types. The facade does not depend on
+`rgit-cli`; `rgit-cli` depends on the facade only to turn an
+`rgit::Error` into its message and exit code (and for the three-way test,
+see below).
 
 ## Crate map
 
@@ -28,8 +47,9 @@ Every crate in `crates/`, with what it owns and its tier.
 
 | Crate | Tier | Owns |
 |---|---|---|
-| `rgit` | facade | `Repository`, `OpenOptions`, the value types of the API, `Error`, `Cancel`; composition and documentation, plus the step-1 glue for revisions, content conversion and status |
-| `rgit-cli` | command line | the `rgit` binary: argument parsing, the commands, rendering, pager, colour, exit codes; today also the porcelain logic that moves to `rgit-porcelain` |
+| `rgit` | facade | `Repository`, `OpenOptions`, the option and result types of the API, `Error`, `Cancel`; conversion between API types and the porcelain, documentation |
+| `rgit-cli` | command line | the `rgit` binary: argument parsing, the commands, rendering, pager, colour, exit codes; command line features that are not in the library yet (see the [remaining work](api-roadmap.md#remaining-work)) |
+| `rgit-porcelain` | porcelain | the operations shared by the command line and the facade, see [below](#rgit-porcelain-modules) |
 | `rgit-hash` | plumbing | object ids, collision-detecting SHA-1, SHA-256, hash kinds |
 | `rgit-object` | plumbing | parsing and writing blob, tree, commit and tag objects, losslessly |
 | `rgit-odb` | plumbing | the object database: loose objects, packs and alternates behind one lookup |
@@ -78,12 +98,37 @@ Every crate in `crates/`, with what it owns and its tier.
 | `rgit-test-tool` | development | MIT stand-ins for git's `test-tool` helpers, used by the conformance suite |
 | `rgit-simcheck` | development | license guard: flags code that is suspiciously similar to git's GPL sources |
 
-The facade depends on `rgit-porcelain`, `rgit-hash`, `rgit-object`,
-`rgit-odb`, `rgit-refs`, `rgit-config`, `rgit-repo`, `rgit-revwalk`,
-`rgit-index`, `rgit-worktree`, `rgit-attr`, `rgit-convert`, `rgit-date`
-and `rgit-fs` (plus `bstr` and
-`thiserror`). It does not pull in the transport, HTTP, server or mail
-crates.
+The facade depends on `rgit-porcelain` and on the plumbing crates whose
+types it converts: objects, packs, references, configuration, index,
+revision walk, work tree, attributes, conversion, diff, merge, apply,
+commit, notes, trailers, hooks, identity, submodules, unpack, remote,
+protocol, transport and fetch (plus `bstr` and `thiserror`). It does not
+pull in the HTTP client, the server or the mail crates directly; HTTP
+comes through the transport.
+
+## rgit-porcelain modules
+
+The operations, one module per area. Each is called by the command named
+and by the facade method in the last column.
+
+| Module | What it holds | Facade |
+|---|---|---|
+| `repo`, `setup`, `options`, `store`, `objects`, `object_name`, `refs`, `revision`, `grafts`, `commit_graph` | the repository handle `Repo` and how it is found and opened; the object and reference lookups behind the revision parser; grafts, shallow, commit-graph | `open`, `discover`, `rev_parse`, `log` |
+| `worktree_content`, `large` | attributes of paths, the content converter (filter drivers, line endings, `ident`, encodings); `core.bigFileThreshold` | `attributes`, `convert_to_git`, `convert_to_worktree` |
+| `status` | `HEAD` against the index, assembly per path, renames, upstream, operation in progress | `status` |
+| `diff` | the diff machinery: collection, patch, stat, raw, words, combined diff, diff drivers and textconv | `diff` |
+| `history`, `bloom`, `describe`, `blame`, `name_rev`, `shortlog` | path limiting and commit filters, changed-path Bloom filters, `describe`, `blame`, `name-rev`, `shortlog` | `log`, `describe`, `blame`, `name_rev`, `shortlog` |
+| `pretty`, `notes`, `reflog`, `signature`, `ref_filter` | pretty formats, mailmap, decorations, recoding; notes; reflog expiry; signature checks; the `--format` language of references | `commit_format`, `notes`, `expire_reflogs`, `verify_commit`, `for_each_ref` |
+| `grep` | the search of `git grep`: patterns and sources | `grep` |
+| `index`, `add`, `rm`, `mv`, `restore`, `commit`, `stash`, `sparse` | the index as commands edit it, `add`, `rm`, `mv`, path checkout, making a commit (signing, post-commit steps, notes rewrite), the stash, sparse checkout and sparse index | `add`, `remove`, `rename`, `restore`, `commit`, `stash_*` |
+| `branch`, `tag`, `switch`, `tracking`, `worktrees`, `ref_update`, `update_ref` | branches, tags, switching, upstream tracking, worktrees, reference writes with their hooks, `update-ref --stdin` | `create_branch`, `create_tag`, `switch`, `add_worktree`, `transaction` |
+| `merge`, `sequencer`, `patch_id`, `apply`, `bisect` | merge strategies, drivers, messages and the merge session; the sequencer loop of cherry-pick, revert and rebase with its todo list; patch ids; the apply session; the bisect state machine | `merge`, `merge_heads`, `cherry_pick`, `revert`, `rebase`, `apply`, `bisect_*` |
+| `remote`, `clone`, `ls_remote`, `pull`, `push`, `submodule` | remote management, the steps of clone after the fetch, ls-remote, pull integration, push matching and sending, submodules | `add_remote`, `clone`, `ls_remote`, `pull`, `push`, `submodule_update` |
+| `maintenance`, `fsck` | count-objects, gc, repack, prune, pack-refs, commit-graph, multi-pack index, server info; the fsck checker | `gc`, `repack`, `prune`, `fsck`, ... |
+| `error`, `messages` | `Error`, `Diagnostic`, and git's texts of the messages | (all) |
+
+Fetching itself is the plumbing crate `rgit-fetch`, which both call
+directly.
 
 ## Data flow
 
@@ -192,10 +237,10 @@ tree are not read at open time.
 `Cancel` is checked for every tree read, for every index entry of the
 work tree comparison and for every directory of the untracked walk.
 
-The status walk, the assembly, renames, the upstream and the operation
-banners are the code `rgit status` runs (step 4, #726); the untracked walk
-of the facade and its content conversion are still its own (the command
-line has the untracked cache and its own conversion).
+The status walk, the assembly, renames, the upstream, the operation
+banners and the content conversion are the code `rgit status` runs (#725,
+#726); the untracked walk of the facade is still its own (the command line
+also uses the untracked cache).
 
 ### Open, then log
 
@@ -223,6 +268,13 @@ line has the untracked cache and its own conversion).
    need to see more of the graph before the first commit comes out, as in
    git.
 
+With paths (`LogOptions::path`), each commit is compared with its parents
+in the directories the pathspec can match, after asking the changed-path
+Bloom filters of the commit-graph (`rgit_porcelain::bloom`) whether the
+path can have changed at all; the message and identity filters
+(`grep`, `author`, `committer`) run through the mailmap and the output
+encoding (`rgit_porcelain::history`).
+
 The revision parser reads objects through the lookups of
 `rgit_porcelain::revision` (`Objects`, `Refs`, `Config`, `WorkTree`), the
 same code `rgit rev-parse` and `rgit log` use; generation numbers of the
@@ -232,9 +284,12 @@ commit-graph reach it through `commit_summary` (merge bases).
 
 `rev_parse` uses the same resolver as `log` and returns the object id as
 named (`v1.0` is the tag object, `v1.0^{commit}` the commit). `head`,
-`find_reference` and `references` call the reference store directly; the
-only conversion is from the backend's `str` names to `BString`
-(`crates/rgit/src/refs.rs`, until #214).
+`find_reference` and `references` call the reference store directly.
+`references` streams: the store reads loose references and `packed-refs`
+in name order as the iterator goes. The backend carries names that are not
+UTF-8 losslessly in a `str` with the other bytes escaped (`rgit-bstr`,
+#214); `crates/rgit/src/refs.rs` converts at the edge, without a copy for
+UTF-8 names.
 
 ## Process-wide state
 
@@ -244,37 +299,37 @@ library user:
 
 | Where | State | Effect on the facade today |
 |---|---|---|
-| `rgit-odb` | `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` read from the process; the lazy-fetch hook for partial clones (`static FETCHER`) | The facade opens the objects directory explicitly: neither `GIT_OBJECT_DIRECTORY` nor `GIT_ALTERNATE_OBJECT_DIRECTORIES` applies. The fetch hook is not installed by the facade: a missing object of a partial clone is `Error::ObjectNotFound`. |
-| `rgit-object` | `GIT_ALLOC_LIMIT`, read once per process | applies to every object read |
-| `rgit-index` | `GIT_INDEX_FILE`; `MAX_PATH_LEN`, `PROTECT_NTFS`/`PROTECT_HFS` statics; thread-local sparse-index reader and write transform; a write observer | The facade reads the index by explicit path and does not set the statics or thread-locals (it expands sparse directories itself). |
-| `rgit-refs` | reftable options; the registry of open stacks (bounded: stacks in use plus the eight most recent); the reference directories of `extensions.refStorage` (`location`); the host's quarantine switch (`set_process_quarantine`, the command line sets it for `GIT_QUARANTINE_PATH`) | reading only (files and reftable format); the facade sets no reftable options and no switch |
-| `rgit-date` | `TZ`, `GIT_TEST_DATE_NOW` in `DateContext::from_env` | dates in revision expressions (`@{yesterday}`) |
-| `rgit-config` | `PWD` for `includeIf "gitdir:"` | not used by the facade: it passes the facts explicitly |
-| `rgit-pathspec` | `GIT_*_PATHSPECS` in `GlobalFlags::from_env` | not used by the facade yet |
-| `rgit-worktree` | the `core.precomposeUnicode` switch | not set by the facade |
-| `rgit-convert` | running filter processes and their base environment | per operation: each `ContentConverter` (and each status) owns its `FilterSession`; filters inherit the process environment plus `GIT_DIR`/`GIT_WORK_TREE` |
-| `rgit-protocol`, `rgit-http`, `rgit-trace` | `GIT_TRACE*`, `GIT_CURL_VERBOSE` | not used by the facade |
-| `rgit-fs` | the lock file registry with an exit hook and signal handlers; fsync counters | the facade writes nothing, so it registers nothing |
-| `rgit-messages` | `NO_ADVICE` | not used by the facade |
+| `rgit-odb` | the lazy-fetch hook of a partial clone, handed to the object database by its owner | The facade hands none: a missing object of a partial clone is `Error::ObjectNotFound`. The facade opens with `repository_variables(false)`: `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` are not read, also not from the handle's `Environment`; the command line passes them. |
+| `rgit-object` | `GIT_ALLOC_LIMIT`, set once by the host (`alloc::set_limit`) | The library never reads the variable; without the call there is no limit. Only the command line sets it. |
+| `rgit-refs` | reftable defaults (`set_initial_options`); the registry of open reftable stacks; the registry of resolved reference directories; the quarantine switch of the command line; a per-thread capture of reftable updates for hooks | the facade sets no defaults and no switch |
+| `rgit-date` | `TZ` and `GIT_TEST_DATE_NOW` in the command line helpers | The facade builds its `DateContext` from the handle's `Environment`; when that sets no `TZ`, the local zone of the process is used. |
+| `rgit-fetch`, `rgit-http`, `rgit-transport` | `GIT_SHALLOW_FILE`, `HOME` for `~/.netrc`, `GIT_EXEC_PATH` and `GIT_TRANSPORT_HELPER_DEBUG` of the process; promisor remotes accepted in this process; the SIGPIPE guard while writing to a child | read on the transfer paths of the facade too |
+| `rgit-hook` | SIGPIPE ignored while a hook's standard input is fed, restored on drop | when the options ask for hooks |
+| `rgit-protocol`, `rgit-version` | `transfer.advertiseSID`, `color.remote`, `sideband.allowControlCharacters`, `GIT_USER_AGENT`, set by the host | not set by the facade: defaults apply |
+| `rgit-messages` | the message catalogs and their charset from the process locale | translated messages follow the process locale |
+| `rgit-convert`, hooks, credential helpers, signing | programs started by the library | inherit the process environment (plus `GIT_DIR`/`GIT_WORK_TREE` where git sets them) |
+| `rgit-protocol`, `rgit-http`, `rgit-trace` | `GIT_TRACE*`, `GIT_CURL_VERBOSE`, `GIT_TRACE_REDACT` | tracing is a facility of the process: off unless the host turns it on |
+| `rgit-fs` | the cleanup registry of lock and temporary files with exit and signal handlers; the fsync batch directory and counters; `core.hideDotFiles` | The registry is switched on only by the command line; the library's lock and temporary files are removed by `Drop`. |
 
-How it is removed (#724): crate by crate, each time a group of modules that
-needs the crate moves into `rgit-porcelain`.
+The full list, one line per occurrence and with its issue, is the
+allowlist of the purity check (`ci/lib-purity-allow.txt`, see
+[purity](purity.md)).
 
-- A variable that selects something for the `git` command (`GIT_DIR`,
-  `GIT_INDEX_FILE`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, ...) becomes an
-  argument of the plumbing function and, when a caller needs it, a setter
-  on `OpenOptions`. The command line translates its environment and global
-  options into those arguments in one place.
-- A static with a setting (path protection, reftable options, the
-  precompose switch, the lazy-fetch hook) becomes a field of the handle or
-  an argument.
-- Clock and time zone are passed in (`DateContext`); the default reads the
-  clock and takes the zone from the injected `Environment`.
-- The `rgit-fs` cleanup registry becomes opt-in: lock and temporary files
-  are removed by `Drop`; the command line switches the registry on for
-  cleanup on `SIGINT` and at exit.
-- Tracing stays a facility of the process: off unless the host turns it on,
-  with a target set by the host.
+How it is removed (#724), crate by crate. Done already: the object
+directories and the lazy fetch hook are arguments of the object database,
+`GIT_ALLOC_LIMIT` is set by the host, dates take their clock and zone from
+a `DateContext`, and the `rgit-fs` cleanup registry is opt-in. Left:
+
+- Variables still read from the process on transfer paths
+  (`GIT_SHALLOW_FILE`, `HOME` for `.netrc`, `GIT_EXEC_PATH`) become
+  arguments taken from the `Environment` of the connection settings.
+- Statics with a setting (reftable defaults, `transfer.advertiseSID`,
+  `color.remote`, `sideband.allowControlCharacters`, `core.hideDotFiles`,
+  the fsync batch) become fields of the handle or options of the call.
+- Programs the library starts get the `Environment` of the handle instead
+  of the process environment.
+- Tracing stays a facility of the process: off unless the host turns it
+  on, with a target set by the host.
 
 The purity check (#734, [purity](purity.md)) keeps `crates/rgit` and
 `crates/rgit-porcelain` clean and takes in each plumbing crate once it is
@@ -285,40 +340,28 @@ cleaned.
 Goal: one implementation. A command is "parse arguments, call the library,
 render the result, choose the exit code".
 
-Today (step 1):
+Since the library waves of December 2026:
 
-- `rgit-cli` and the facade use the **same plumbing crates** (objects,
-  packs, references, configuration, index, revision parser, ignore rules,
-  conversion). Every bug fix and every performance improvement there reaches
-  both.
-- Both open the **same repository handle**, `rgit_porcelain::Repo`: the
-  facade's `Repository` wraps it, the command line's `repository::Repo`
-  wraps it too and adds what is still command line code (moving into the
-  directory of the command, printing, the process-wide hooks of the index
-  and the sparse index). The revision lookups, the graft file and reading
-  the commit-graph are porcelain code both call. The facade still has
-  glue of its own for conversion and status.
-- `rgit-cli` already depends on the facade: `src/library.rs` turns an
-  `rgit::Error` into the command line's error (`impl From<rgit::Error> for
-  Die`: print the diagnostics, then `fatal: <message>`, exit 128 or 130),
-  and `tests/library.rs` asks the same repositories through the binary, the
-  library and git (the three-way test). No command runs through the facade
-  yet: with two handles in one process a command would open the repository
-  twice and lose replace refs, grafts, the commit-graph and the sparse index
-  on the library side.
-
-From step 2 (#723) on:
-
-- `rgit-porcelain` holds the repository handle, built from `OpenOptions`
-  without process-wide effects. The facade's `Repository` becomes a thin
-  wrapper around it, and `rgit-cli` gets an adapter that builds the same
-  handle from its global options (`-C`, `--git-dir`, `--work-tree`, `-c`,
-  the environment).
-- Each later step (#725 to #733) moves a group of modules into
-  `rgit-porcelain` with typed errors instead of `Die`, return values or
-  `Diagnostic`s instead of printing, and arguments instead of environment
-  reads and statics. The command file in `rgit-cli` keeps the option table,
-  the usage text, the call and the rendering; the facade grows the methods
-  of the area and the facade's own glue for that area is deleted.
+- `rgit-cli` and the facade use the **same plumbing crates** and the
+  **same repository handle**, `rgit_porcelain::Repo`: the facade's
+  `Repository` wraps it, the command line's `repository::Repo` wraps it
+  too and adds what is command line only (the directory of `-C`, printing,
+  the process-wide switches above).
+- For every area of the [roadmap](api-roadmap.md) the logic is in
+  `rgit-porcelain` (#723, #725 to #733) with typed errors instead of
+  `Die`, `Diagnostic`s and callbacks instead of printing, and arguments
+  instead of environment reads and statics. The command file in
+  `rgit-cli` keeps the option table, the usage text, the call and the
+  rendering; the facade method keeps the API types.
+- `rgit-cli` depends on the facade for `src/library.rs`, which turns an
+  `rgit::Error` into the command line's error (`impl From<rgit::Error>
+  for Die`: print the diagnostics, then `fatal: <message>`, exit 128 or
+  130), and `tests/library.rs` asks the same repositories through the
+  binary, the library and git (the three-way test). Commands call the
+  porcelain, not the facade: the facade's types are made for programs,
+  not for git's output formats.
+- What is still command line code is listed as
+  [remaining work](api-roadmap.md#remaining-work); it moves the same way
+  when the library needs it.
 - Output stays byte-identical: the conformance suite and the differential
   tests of the commands must not move in either direction.

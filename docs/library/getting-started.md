@@ -1,22 +1,55 @@
 # Getting started
 
-This page walks through the API of the facade crate `rgit` as it is today
-(step 1 of [ADR 0005](../adr/0005-library-api.md)). Everything shown here
-compiles against the current code; the code blocks are compiled as doc tests
-of `crates/rgit`. API that does not exist yet is marked **planned** and
-shown only in prose.
+This page walks through the basics of the facade crate `rgit`
+([ADR 0005](../adr/0005-library-api.md)): the dependency, opening a
+repository, environments, references, revisions, history, status,
+cancellation, threads and errors. Every other area (diff, commit, branches,
+merge, fetch and push, maintenance, ...) has a guide of its own; the table
+at the [end of this page](#further-areas) lists them. The code blocks of
+this page and of the guides are compiled as doc tests of `crates/rgit`.
 
 The complete reference is the rustdoc (`cargo doc -p rgit --open`); small
 programs are in [`crates/rgit/examples`](../../crates/rgit/examples/):
 
 | Example | Shows |
 |---|---|
-| `status` | open a repository found from a directory, print the branch and `git status --short` |
+| `status` | open a repository found from a directory, print the branch and `git status --short --branch` |
 | `log_range` | the history of a range (`v1.0..main`), one line per commit |
 | `references` | `HEAD` and the references under a prefix |
+| `ref_filter` | `for-each-ref` with a format and patterns, tags sorted by version |
 | `cancel_log` | stop a long history walk from another thread |
+| `history` | the commits that touched a file, `describe` and `blame` |
+| `pretty` | `shortlog`, commits in a user format with notes, the reflog of `HEAD` |
+| `diff` | the patch of `git diff`, or a summary of the changes |
+| `grep` | search the tracked files, `path:line:text` |
+| `worktree_content` | attributes of paths and what the repository would store for them |
+| `commit` | `git add -A && git commit -m <message>` |
+| `branches` | `git branch -a -vv`, `git tag -l`, `git worktree list` |
+| `merge` | merge a branch into the current one and report the outcome |
+| `transfer` | clone, then fetch with the server's messages as `remote:` lines |
+| `maintenance` | `count-objects`, `fsck` and `gc --auto` |
 
 Run one with `cargo run -p rgit --example status -- /path/to/checkout`.
+
+## How the crates fit together
+
+```text
+rgit-cli (the rgit command)      rgit (this crate, the facade)
+            \                        /
+             v                      v
+     rgit-porcelain: the operations, shared by both
+                         |
+                         v
+     plumbing crates: rgit-odb, rgit-refs, rgit-index, rgit-diff, ...
+```
+
+The operations (status, diff, commit, merge, fetch, ...) live in
+`rgit-porcelain`, and the `rgit` command and this crate call the same
+functions: the command renders the result in git's format, the facade
+hands it to you as data. Only `rgit` is API; `rgit-porcelain` and the
+plumbing crates make no stability promise. The
+[architecture](architecture.md) page has the crate map and the list of
+porcelain modules.
 
 ## Adding the dependency
 
@@ -143,13 +176,13 @@ fn main() -> rgit::Result<()> {
 `OpenOptions` is `Clone + Send + Sync`: build it once and open many
 repositories with it.
 
-Known gaps (#724): a few plumbing crates still read variables of the process
-directly on these paths: `GIT_ALTERNATE_OBJECT_DIRECTORIES` when the object
-database opens, `GIT_ALLOC_LIMIT`, and `TZ` for dates in revision
-expressions such as `main@{yesterday}`. They are not set in a normal server
-process; see [the overview](README.md#guarantees).
+Known gaps (#724): programs the library starts (hooks, filter drivers,
+credential helpers, signing programs) inherit the environment of the
+process, the local time zone comes from the process when the environment
+sets no `TZ`, and a few variables of the transfer code are still read from
+the process; see [the overview](README.md#guarantees).
 
-**Planned** (ADR 0005, "No process-wide state"): further setters on
+**Left for later** (ADR 0005, "No process-wide state"): further setters on
 `OpenOptions` for what the `git` command takes from `GIT_INDEX_FILE`,
 `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`
 and an explicit work tree, added when the first caller needs them.
@@ -204,8 +237,9 @@ fn main() -> rgit::Result<()> {
   written with their raw bytes. See "Reference names are byte strings" in
   [branches.md](branches.md).
 
-**Planned** (step 8, #730): `branches()`, `tags()`, creating, deleting and
-renaming branches and tags, `switch`, and reference transactions.
+Branches, tags, `switch`, worktrees and reference transactions are in the
+[branches guide](branches.md); references as formatted text
+(`for_each_ref`) in the [ref_filter guide](ref_filter.md).
 
 ## Revisions
 
@@ -299,8 +333,10 @@ fn main() -> rgit::Result<()> {
   iterator returns it once and then ends.
 - Bad revision arguments fail at `log(...)`, before the first commit.
 
-**Planned** (step 6, #728): path limiting, `--grep`/`--author`, merge
-bases, `describe`, blame.
+Path limiting, `grep`/`author`/`committer` filters, the mailmap, merge
+bases, `describe` and blame are in the [history guide](history.md);
+commits as text (`--pretty`/`--format`), notes and reflogs in the
+[pretty guide](pretty.md).
 
 ## Status
 
@@ -366,7 +402,8 @@ endings, `ident` and `working-tree-encoding` (see the
 
 ## Cancelling from another thread
 
-`status` and `log` take a `Cancel` token. Clone it, give one copy to the
+`status`, `log` and the other long operations (`diff`, `grep`, `blame`,
+transfer, maintenance) take a `Cancel` token. Clone it, give one copy to the
 operation and keep the other; `cancel()` makes the operation return
 `Error::Cancelled` at its next check (between commits of a log, between
 entries and directories of a status). `Cancel` is a shared atomic flag:
@@ -413,16 +450,17 @@ fn main() -> rgit::Result<()> {
 ```
 
 A token stays cancelled; use a new one for the next operation. Nothing is
-left half done: the operations of this version only read, and the writing
-operations of later steps take their locks with guards that are released on
-the way out.
+left half done: reading operations have nothing to undo, and writing
+operations take their locks with guards that are released on the way
+out.
 
 `head`, `find_reference`, `references` and `rev_parse` take no token; they
 do a bounded amount of work.
 
-**Planned** (ADR 0005, "Callbacks"): a `Progress` callback on every long
-operation, called on the calling thread at coarse granularity, and a
-`Credentials` callback for fetch and push (#732).
+Transfer and maintenance also take `Progress` and `Messages` callbacks
+(called on the calling thread, at coarse granularity) and fetch and push
+a `Credentials` callback; see the [transfer](transfer.md),
+[credentials](credentials.md) and [maintenance](maintenance.md) guides.
 
 ## Sharing a handle between threads
 
@@ -468,11 +506,20 @@ needs a catch-all arm).
 | `Io { path, source }` | a file system operation failed |
 | `Unsupported { feature, detail }` | the repository needs something this version cannot do; returned instead of an answer that could be wrong |
 | `Cancelled` | the `Cancel` token was cancelled |
+| `Create { .. }` | `init` or `clone` cannot create the repository |
+| `Conversion { .. }`, `InvalidAttribute { .. }` | content conversion failed (a `required` filter driver); an attribute name that is not valid |
+| `InvalidArgument { .. }` | an argument of the call is not valid (a pathspec, a pattern, a format) |
+| `NoName { .. }`, `PathNotFound { .. }` | `describe` found no name; `blame` of a path that is not in the commit |
+| `Locked { .. }` | another writer holds a lock file (`index.lock`, a reference lock); nothing was changed |
+| `Conflict { .. }`, `ReferenceNotFound { .. }`, `Refused { .. }` | a writing operation refuses: local changes in the way, a branch that exists or does not, an operation in progress |
+| `HookFailed { .. }`, `NothingToCommit` | a hook refused (exit code 1); a commit would record no change (exit code 1) |
+| `Credential { .. }`, `Authentication { .. }`, `Network { .. }`, `Transfer { .. }` | fetch, push and clone: no credential, login refused, connection failed, other failures |
+| `Maintenance { .. }` | `gc`, `repack`, `prune`, ... stopped before they could lose data |
 
 - `Display` is git's message for the situation, the text git prints after
   `fatal: `. A command line client prints `error.diagnostics()`, then
-  `fatal: {error}`, and exits with `error.exit_code()` (128, or 130 for
-  `Cancelled`). That is exactly what `rgit-cli/src/library.rs` does.
+  `fatal: {error}`, and exits with `error.exit_code()` (128; 130 for
+  `Cancelled`; 1 for `HookFailed` and `NothingToCommit`). That is exactly what `rgit-cli/src/library.rs` does.
 - The error of the crate below, where there is one, is available through
   `std::error::Error::source()`. Its type is not part of the API.
 - Warnings that did not stop the operation (git's `warning:` and `error:`
@@ -507,11 +554,28 @@ fn main() {
 }
 ```
 
-## What comes next
+## Further areas
 
-The [API roadmap](api-roadmap.md) lists every area with its status. In
-short: configuration, objects and `init` are being added now; the
-repository handle moves into `rgit-porcelain` (#723), and with each group of
-modules that follows (#725 to #733) the facade grows the methods of that
-area: diff, the rest of history, add and commit, branches and switch,
-merge and rebase, fetch and push.
+| Area | Guide |
+|---|---|
+| Replace refs, grafts, shallow, commit-graph | [revisions](revisions.md) |
+| Paths and filters in `log`, merge bases, `describe`, blame | [history](history.md) |
+| Commits as text, notes, reflogs, signatures, shortlog, name-rev | [pretty](pretty.md) |
+| References as text (`for_each_ref`) | [ref_filter](ref_filter.md) |
+| Status in detail | [status](status.md) |
+| Attributes and content conversion | [worktree_content](worktree_content.md) |
+| Diff | [diff](diff.md) |
+| Search (`grep`) | [grep](grep.md) |
+| Add, remove, rename, commit, reset, restore | [index-and-commit](index-and-commit.md) |
+| Stash | [stash](stash.md) |
+| Sparse checkout | [sparse](sparse.md) |
+| Branches, tags, switch, worktrees, transactions | [branches](branches.md) |
+| Merge, cherry-pick, revert, rebase | [merge](merge.md) |
+| Applying patches | [apply](apply.md) |
+| Bisect | [bisect](bisect.md) |
+| Remotes, fetch, push, pull, clone, submodules | [transfer](transfer.md) |
+| Credentials | [credentials](credentials.md) |
+| gc, repack, prune, commit-graph, fsck | [maintenance](maintenance.md) |
+
+What is not in the library yet is listed in the
+[API roadmap](api-roadmap.md#remaining-work).
