@@ -47,6 +47,9 @@ pub struct Repo {
     /// that outlive a call).
     pub odb: Arc<ObjectDatabase>,
     dirs: Vec<ObjectDir>,
+    /// `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` of
+    /// the environment the repository was opened with.
+    object_dir_env: ObjectDirs,
     /// The references.
     pub refs: Refs,
     /// What hooks inherit from the caller (#76).
@@ -276,6 +279,7 @@ impl Repo {
             hash,
             odb: Arc::new(odb),
             dirs,
+            object_dir_env: object_dirs,
             refs,
             hook_context: options.hook_context.clone(),
             diagnostics,
@@ -332,6 +336,13 @@ impl Repo {
             .iter()
             .map(|d| d.loose.objects_dir().to_path_buf())
             .collect()
+    }
+
+    /// `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` of
+    /// the environment the repository was opened with (to resolve the
+    /// alternates of another object directory).
+    pub fn object_dirs_env(&self) -> &ObjectDirs {
+        &self.object_dir_env
     }
 
     /// [`Repo::history`] if it has been used.

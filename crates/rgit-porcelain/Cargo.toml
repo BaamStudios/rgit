@@ -39,6 +39,7 @@ rgit-repo = { path = "../rgit-repo" }
 rgit-worktree = { path = "../rgit-worktree" }
 rgit-revwalk = { path = "../rgit-revwalk" }
 rgit-unpack = { path = "../rgit-unpack" }
+rgit-submodule = { path = "../rgit-submodule" }
 rgit-fetch = { path = "../rgit-fetch" }
 rgit-http = { path = "../rgit-http" }
 rgit-protocol = { path = "../rgit-protocol" }

@@ -1047,6 +1047,7 @@ dependencies = [
  "rgit-remote",
  "rgit-repo",
  "rgit-revwalk",
+ "rgit-submodule",
  "rgit-trace",
  "rgit-transport",
  "rgit-unpack",

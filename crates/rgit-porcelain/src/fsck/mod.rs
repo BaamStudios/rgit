@@ -1,0 +1,1139 @@
+// SPDX-License-Identifier: MIT
+//! `git fsck` (Documentation/git-fsck.adoc, fsck-msgids, config/fsck):
+//! verify the objects of a repository and their connectivity (#733). The
+//! command line and the facade `rgit` run this same checker.
+//!
+//! The checker prints nothing: everything it finds is handed to a
+//! callback as an [`Event`], in the order git prints it, and the caller
+//! renders it (the command line as git's lines, the facade as typed
+//! findings). A run goes through these steps, each a method of
+//! [`Checker`] ([`run`] does them all for the default heads):
+//!
+//! 1. [`Checker::check_references`]: the reference database.
+//! 2. [`Checker::scan_objects`]: every object (loose objects, then packs;
+//!    alternates too with [`Options::full`]) is read once and its hash
+//!    verified, then checked with `rgit_object::fsck` at the severities of
+//!    `fsck.<msg-id>` (`strict` turns informational findings into errors).
+//!    Its links are recorded. With `connectivity_only` only links are read.
+//! 3. Heads: the objects named by the caller ([`Checker::head_argument`])
+//!    or all refs, `HEAD` of every worktree and the reflogs
+//!    ([`Checker::default_heads`]), and the indexes with their cache trees
+//!    ([`Checker::index_heads`]).
+//! 4. [`Checker::finish`]: everything reachable from the heads is marked;
+//!    the pack, reverse index, bitmap and multi-pack index files are
+//!    verified; all objects are reported in the order of git's object hash
+//!    table (missing ones, unreachable or dangling ones; `lost_found`
+//!    writes the dangling ones); the commit-graph is verified.
+//!
+//! The objects live in flat arrays indexed by an object number (the
+//! position in the sorted list of the objects found on disk; objects
+//! that are only referred to get numbers after them), so the checker
+//! allocates nothing per object besides its links.
+//!
+//! The exit code ([`Summary::exit_code`]) combines [`ERROR_OBJECT`],
+//! [`ERROR_REACHABLE`], [`ERROR_PACK`], [`ERROR_REFS`] and
+//! [`ERROR_COMMIT_GRAPH`] like git's.
+
+pub mod messages;
+mod objects;
+mod refs;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use rgit_hash::{HashKind, ObjectId};
+use rgit_object::ObjectKind;
+use rgit_object::fsck::{MsgId, Severity, SpecialFile};
+use rgit_progress::Meters;
+
+use crate::{Diagnostic, Error, Repo};
+
+pub use refs::ReadIndex;
+
+/// Bad objects.
+pub const ERROR_OBJECT: i32 = 1;
+/// Missing objects or unreachable pointers.
+pub const ERROR_REACHABLE: i32 = 2;
+/// Bad pack, reverse index, bitmap or multi-pack index files.
+pub const ERROR_PACK: i32 = 4;
+/// Bad references or indexes.
+pub const ERROR_REFS: i32 = 8;
+/// A bad commit-graph.
+pub const ERROR_COMMIT_GRAPH: i32 = 16;
+
+/// What to check and report, as `git fsck` takes it.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    /// `--verbose`: report every step ([`Event::Step`]).
+    pub verbose: bool,
+    /// `--unreachable`: report every unreachable object
+    /// ([`Event::Unreachable`]) instead of the dangling ones.
+    pub unreachable: bool,
+    /// `--dangling`: report dangling objects ([`Event::Dangling`]).
+    pub dangling: bool,
+    /// `--tags`: report tags ([`Event::Tagged`]).
+    pub tags: bool,
+    /// `--root`: report root commits ([`Event::Root`]).
+    pub root: bool,
+    /// `--cache`: the indexes are heads also when heads are named.
+    pub cache: bool,
+    /// `--reflogs`: reflog entries are heads.
+    pub reflogs: bool,
+    /// `--full`: check the objects of the alternates too.
+    pub full: bool,
+    /// `--connectivity-only`: read only what the links need.
+    pub connectivity_only: bool,
+    /// `--strict`: informational findings are errors.
+    pub strict: bool,
+    /// `--lost-found`: write the dangling objects to `lost-found`.
+    pub lost_found: bool,
+    /// `--name-objects`: name reachable objects in reports.
+    pub name_objects: bool,
+    /// `--references`: check the reference database.
+    pub references: bool,
+    /// Where progress meters are drawn (hidden: none).
+    pub meters: Meters,
+    /// Stop early when cancelled (checked between objects); the caller
+    /// sees [`Checker::cancelled`] and must not trust the events since.
+    pub cancel: Option<rgit_progress::callback::Cancel>,
+}
+
+impl Options {
+    /// git's defaults: dangling objects, reflogs, alternates and the
+    /// reference database on, meters hidden.
+    pub fn new() -> Options {
+        Options {
+            dangling: true,
+            reflogs: true,
+            full: true,
+            references: true,
+            ..Options::default()
+        }
+    }
+}
+
+/// A verbose step ([`Options::verbose`]).
+#[derive(Clone, Copy, Debug)]
+pub enum Step<'a> {
+    /// `Checking ref database`.
+    RefDatabase,
+    /// `Checking references consistency`.
+    RefsConsistency,
+    /// `Checking <name>` (a reference).
+    Ref(&'a str),
+    /// `Checking packed-refs file <path>`.
+    PackedRefs(&'a Path),
+    /// `Checking object directory` (or `directories`).
+    ObjectDirectories {
+        /// More than one directory.
+        several: bool,
+    },
+    /// `Checking <kind> <id>`.
+    Object {
+        /// The object.
+        id: &'a ObjectId,
+        /// Its type.
+        kind: ObjectKind,
+    },
+    /// `Checking reflog <old>-><new>`.
+    Reflog {
+        /// The old value.
+        old: &'a ObjectId,
+        /// The new value.
+        new: &'a ObjectId,
+    },
+    /// `Checking cache tree of <index>`.
+    CacheTree(&'a str),
+    /// `Checking connectivity (<n> objects)`.
+    Connectivity {
+        /// git's object table size.
+        objects: usize,
+    },
+}
+
+/// Something the checker found or does, in the order git reports it.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum Event<'a> {
+    /// A verbose step.
+    Step(Step<'a>),
+    /// A finding about a reference file (`<level>: <name>: <id>: <detail>`).
+    Reference {
+        /// The reference.
+        name: &'a str,
+        /// The message id.
+        id: MsgId,
+        /// [`Severity::Error`] or [`Severity::Warn`].
+        severity: Severity,
+        /// What is wrong.
+        detail: &'a str,
+    },
+    /// A loose object that cannot be read or does not hash to its name.
+    CorruptLoose {
+        /// The object.
+        id: &'a ObjectId,
+        /// Its file.
+        path: &'a Path,
+        /// Why.
+        error: &'a rgit_odb::Error,
+    },
+    /// A pack that cannot be read or whose checksums are wrong.
+    BadPack {
+        /// The pack.
+        pack: &'a Path,
+        /// Why.
+        error: &'a rgit_pack::Error,
+    },
+    /// A packed object whose content does not hash to its name.
+    PackedHashMismatch {
+        /// The object.
+        id: &'a ObjectId,
+        /// What it hashes to, when it could be read.
+        actual: Option<ObjectId>,
+        /// The pack.
+        pack: &'a Path,
+        /// The offset of the entry.
+        offset: u64,
+    },
+    /// A packed object that cannot be read.
+    PackedUnreadable {
+        /// The object.
+        id: &'a ObjectId,
+        /// Why.
+        error: &'a rgit_pack::Error,
+    },
+    /// A tree that cannot be parsed for its links (`error: <cause>`).
+    TreeError {
+        /// The tree.
+        id: &'a ObjectId,
+        /// Why.
+        cause: &'a str,
+    },
+    /// An object whose links are broken.
+    BrokenLinks {
+        /// The object.
+        id: &'a ObjectId,
+        /// Its type.
+        kind: ObjectKind,
+    },
+    /// An object is referred to as another type than it has (or was
+    /// referred to before).
+    TypeMismatch {
+        /// The object.
+        id: &'a ObjectId,
+        /// The type it has.
+        is: ObjectKind,
+        /// The type wanted.
+        expected: ObjectKind,
+    },
+    /// A root commit ([`Options::root`]).
+    Root {
+        /// The commit.
+        id: &'a ObjectId,
+    },
+    /// A tag ([`Options::tags`]).
+    Tagged {
+        /// The tag object.
+        tag: &'a ObjectId,
+        /// What it points to.
+        target: &'a ObjectId,
+        /// The type of the target.
+        kind: ObjectKind,
+        /// The tag name.
+        name: &'a [u8],
+    },
+    /// The content of an object fails a check of fsck-msgids.
+    Object {
+        /// The object.
+        id: &'a ObjectId,
+        /// Its type.
+        kind: ObjectKind,
+        /// The message id.
+        msg_id: MsgId,
+        /// [`Severity::Error`] or [`Severity::Warn`].
+        severity: Severity,
+        /// What is wrong.
+        detail: &'a str,
+        /// The cause, printed on its own line before an error.
+        cause: Option<&'a rgit_object::Error>,
+    },
+    /// A head named by the caller that is not an object name.
+    InvalidParameter {
+        /// The argument.
+        arg: &'a str,
+    },
+    /// A head (reference or argument) whose object does not exist.
+    InvalidPointer {
+        /// The head.
+        name: &'a str,
+        /// The object.
+        id: &'a ObjectId,
+    },
+    /// A branch that does not point to a commit.
+    NotACommit {
+        /// The branch.
+        name: &'a str,
+    },
+    /// A reflog entry whose object does not exist.
+    InvalidReflogEntry {
+        /// The reference of the reflog.
+        name: &'a str,
+        /// The object.
+        id: &'a ObjectId,
+    },
+    /// An index that cannot be read.
+    IndexUnreadable {
+        /// The index file.
+        path: &'a Path,
+        /// Why.
+        error: &'a rgit_index::Error,
+    },
+    /// A cache tree entry of an index whose tree does not exist.
+    InvalidCacheTree {
+        /// The tree.
+        id: &'a ObjectId,
+        /// The index, as git names it.
+        index: &'a str,
+    },
+    /// No heads were found.
+    NoDefaultReferences,
+    /// A reachable object refers to one that does not exist.
+    BrokenLink {
+        /// The referring object.
+        from: &'a ObjectId,
+        /// Its type.
+        from_kind: Option<ObjectKind>,
+        /// Its name ([`Options::name_objects`]).
+        from_name: Option<&'a str>,
+        /// The missing object.
+        to: &'a ObjectId,
+        /// Its type, as the link says.
+        to_kind: ObjectKind,
+        /// Its name ([`Options::name_objects`]).
+        to_name: Option<&'a str>,
+    },
+    /// A problem of a multi-pack index.
+    Midx(rgit_pack::Notice<'a>),
+    /// A multi-pack index that cannot be opened.
+    MidxUnreadable {
+        /// Why.
+        error: &'a rgit_pack::midx::OpenError,
+    },
+    /// A bad reverse index.
+    RevIndexInvalid {
+        /// The pack.
+        pack: &'a Path,
+        /// The problems found.
+        problems: &'a [String],
+    },
+    /// A reverse index that cannot be read.
+    RevIndexUnreadable {
+        /// The pack.
+        pack: &'a Path,
+        /// Why.
+        error: &'a str,
+    },
+    /// A bitmap with a bad checksum.
+    BitmapChecksum {
+        /// The bitmap file.
+        path: &'a Path,
+    },
+    /// A reachable object that does not exist.
+    Missing {
+        /// The object.
+        id: &'a ObjectId,
+        /// Its type, as the links say.
+        kind: Option<ObjectKind>,
+        /// Its name ([`Options::name_objects`]).
+        name: Option<&'a str>,
+    },
+    /// An unreachable object ([`Options::unreachable`]).
+    Unreachable {
+        /// The object.
+        id: &'a ObjectId,
+        /// Its type.
+        kind: ObjectKind,
+        /// No other object refers to it.
+        dangling: bool,
+    },
+    /// A dangling object ([`Options::dangling`]).
+    Dangling {
+        /// The object.
+        id: &'a ObjectId,
+        /// Its type.
+        kind: ObjectKind,
+    },
+    /// A line of the verification of the commit-graph.
+    CommitGraph {
+        /// The line.
+        line: &'a str,
+    },
+}
+
+/// The callback the events go to.
+pub type Emit<'e> = dyn FnMut(Event<'_>) + 'e;
+
+/// What a run found, in sum.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Summary {
+    /// git's exit code: the `ERROR_*` bits.
+    pub exit_code: i32,
+    /// Objects that exist and were read.
+    pub objects: u64,
+}
+
+// Flags per object.
+const HAS: u8 = 1;
+const USED: u8 = 2;
+const REACHABLE: u8 = 4;
+const SEEN: u8 = 8;
+const PROMISOR: u8 = 16;
+
+/// Link codes: the target's number with its type in the top two bits.
+const KIND_SHIFT: u32 = 30;
+const NUM_MASK: u32 = (1 << KIND_SHIFT) - 1;
+
+fn kind_code(kind: ObjectKind) -> u8 {
+    match kind {
+        ObjectKind::Commit => 0,
+        ObjectKind::Tree => 1,
+        ObjectKind::Blob => 2,
+        ObjectKind::Tag => 3,
+    }
+}
+
+fn code_kind(code: u8) -> ObjectKind {
+    match code & 3 {
+        0 => ObjectKind::Commit,
+        1 => ObjectKind::Tree,
+        2 => ObjectKind::Blob,
+        _ => ObjectKind::Tag,
+    }
+}
+
+/// One run of the checker.
+pub struct Checker {
+    opts: Options,
+    hash: HashKind,
+    errors: i32,
+    severities: HashMap<MsgId, Severity>,
+    skip: HashSet<ObjectId>,
+    /// `fsck.largePathname` limit.
+    max_pathname_len: usize,
+    /// `core.bigFileThreshold`: larger blobs are checked as streams.
+    big_file_threshold: u64,
+    /// `.gitattributes` / `.gitmodules` blobs named by trees.
+    special: Vec<(ObjectId, SpecialFile)>,
+    /// The objects found on disk, sorted: their numbers.
+    ids: Vec<ObjectId>,
+    /// `fan[p]`: the first number whose id starts with more than the
+    /// 16-bit prefix `p - 1`.
+    fan: Vec<u32>,
+    /// Objects only referred to, numbered after `ids`.
+    extra: HashMap<ObjectId, u32>,
+    extra_ids: Vec<ObjectId>,
+    /// Per number: 0 unknown, else the kind code + 1.
+    kind: Vec<u8>,
+    flags: Vec<u8>,
+    /// The numbers in the order the objects were first met.
+    order: Vec<u32>,
+    /// Per number: its links are `links[start..start + len]`.
+    link_start: Vec<u32>,
+    link_len: Vec<u32>,
+    links: Vec<u32>,
+    /// With `name_objects`: the end of each link's path in `path_bytes`.
+    link_path_end: Vec<u32>,
+    path_bytes: Vec<u8>,
+    /// With `name_objects`: how reachable objects are named.
+    names: Vec<Option<Box<str>>>,
+    heads: Vec<u32>,
+    default_refs: usize,
+    any_promisor: bool,
+    objects: u64,
+}
+
+impl Checker {
+    /// A checker for `repo`, with the `fsck.*` configuration read.
+    ///
+    /// # Errors
+    /// A bad `fsck.<msg-id>` setting or an unreadable `fsck.skipList`, as
+    /// git dies on them.
+    pub fn new(repo: &Repo, opts: Options) -> Result<Checker, Error> {
+        let cfg = read_config(repo)?;
+        Ok(Checker {
+            hash: repo.hash,
+            errors: 0,
+            severities: cfg.severities,
+            skip: cfg.skip,
+            max_pathname_len: cfg.max_pathname_len,
+            big_file_threshold: repo.odb.big_file_threshold(),
+            special: Vec::new(),
+            ids: Vec::new(),
+            fan: Vec::new(),
+            extra: HashMap::new(),
+            extra_ids: Vec::new(),
+            kind: Vec::new(),
+            flags: Vec::new(),
+            order: Vec::new(),
+            link_start: Vec::new(),
+            link_len: Vec::new(),
+            links: Vec::new(),
+            link_path_end: Vec::new(),
+            path_bytes: Vec::new(),
+            names: Vec::new(),
+            heads: Vec::new(),
+            default_refs: 0,
+            any_promisor: false,
+            objects: 0,
+            opts,
+        })
+    }
+
+    /// The options of the run.
+    pub fn options(&self) -> &Options {
+        &self.opts
+    }
+
+    /// Whether [`Options::cancel`] was cancelled.
+    pub fn cancelled(&self) -> bool {
+        self.opts
+            .cancel
+            .as_ref()
+            .is_some_and(rgit_progress::callback::Cancel::is_cancelled)
+    }
+
+    /// The `ERROR_*` bits so far.
+    pub fn exit_code(&self) -> i32 {
+        self.errors
+    }
+
+    /// The severity of a finding, after configuration and `strict`.
+    pub fn severity(&self, id: MsgId) -> Severity {
+        severity_of(&self.severities, self.opts.strict, id)
+    }
+
+    /// Number the objects found on disk (`ids` must be sorted and
+    /// without duplicates).
+    fn set_ids(&mut self, ids: Vec<ObjectId>) {
+        let n = ids.len();
+        assert!(n < NUM_MASK as usize, "too many objects");
+        let mut fan = vec![0u32; 65537];
+        for id in &ids {
+            let b = id.as_bytes();
+            fan[(usize::from(b[0]) << 8 | usize::from(b[1])) + 1] += 1;
+        }
+        for i in 1..fan.len() {
+            fan[i] += fan[i - 1];
+        }
+        self.fan = fan;
+        self.ids = ids;
+        self.kind = vec![0; n];
+        self.flags = vec![0; n];
+        self.link_start = vec![0; n];
+        self.link_len = vec![0; n];
+        if self.opts.name_objects {
+            self.names = vec![None; n];
+        }
+    }
+
+    /// The number of `id`, if it has one.
+    fn num(&self, id: &ObjectId) -> Option<u32> {
+        let b = id.as_bytes();
+        let p = usize::from(b[0]) << 8 | usize::from(b[1]);
+        let (lo, hi) = (self.fan[p] as usize, self.fan[p + 1] as usize);
+        match self.ids[lo..hi].binary_search(id) {
+            Ok(i) => Some((lo + i) as u32),
+            Err(_) => self.extra.get(id).copied(),
+        }
+    }
+
+    /// The number of `id`, given one if it has none.
+    fn number(&mut self, id: &ObjectId) -> u32 {
+        if let Some(n) = self.num(id) {
+            return n;
+        }
+        let n = (self.ids.len() + self.extra_ids.len()) as u32;
+        assert!(n < NUM_MASK, "too many objects");
+        self.extra.insert(*id, n);
+        self.extra_ids.push(*id);
+        self.kind.push(0);
+        self.flags.push(0);
+        self.link_start.push(0);
+        self.link_len.push(0);
+        if self.opts.name_objects {
+            self.names.push(None);
+        }
+        n
+    }
+
+    /// The number of `id`, entered into the object table on first use.
+    fn touch(&mut self, id: &ObjectId) -> u32 {
+        let n = self.number(id);
+        if self.flags[n as usize] & SEEN == 0 {
+            self.flags[n as usize] |= SEEN;
+            self.order.push(n);
+        }
+        n
+    }
+
+    fn id(&self, n: u32) -> &ObjectId {
+        let n = n as usize;
+        if n < self.ids.len() {
+            &self.ids[n]
+        } else {
+            &self.extra_ids[n - self.ids.len()]
+        }
+    }
+
+    fn has(&self, n: u32) -> bool {
+        self.flags[n as usize] & HAS != 0
+    }
+
+    fn kind_of(&self, n: u32) -> Option<ObjectKind> {
+        match self.kind[n as usize] {
+            0 => None,
+            k => Some(code_kind(k - 1)),
+        }
+    }
+
+    fn set_kind(&mut self, n: u32, kind: ObjectKind) {
+        self.kind[n as usize] = kind_code(kind) + 1;
+    }
+
+    /// Whether `id` exists.
+    fn exists(&self, id: &ObjectId) -> bool {
+        self.num(id).is_some_and(|n| self.has(n))
+    }
+
+    /// Whether `id` is missing but promised by a promisor remote.
+    fn promised(&self, id: &ObjectId) -> bool {
+        self.any_promisor
+            && self
+                .num(id)
+                .is_some_and(|n| self.flags[n as usize] & (HAS | PROMISOR) == PROMISOR)
+    }
+
+    fn name(&self, n: u32) -> Option<&str> {
+        if !self.opts.name_objects {
+            return None;
+        }
+        self.names[n as usize].as_deref()
+    }
+
+    /// A head of the reachability walk, named `name`.
+    fn push_head(&mut self, n: u32, name: impl FnOnce() -> String) {
+        if self.opts.name_objects && self.names[n as usize].is_none() {
+            self.names[n as usize] = Some(name().into_boxed_str());
+        }
+        self.heads.push(n);
+    }
+
+    /// A head named by the caller: `resolved` is its object, `None` when
+    /// `arg` is not an object name.
+    pub fn head_argument(&mut self, arg: &str, resolved: Option<ObjectId>, emit: &mut Emit<'_>) {
+        let Some(oid) = resolved else {
+            emit(Event::InvalidParameter { arg });
+            self.errors |= ERROR_OBJECT;
+            return;
+        };
+        let has = self.exists(&oid);
+        if !has && self.promised(&oid) {
+            self.default_refs += 1;
+            return;
+        }
+        if !has {
+            emit(Event::InvalidPointer {
+                name: arg,
+                id: &oid,
+            });
+            self.errors |= ERROR_REACHABLE;
+            return;
+        }
+        self.default_refs += 1;
+        let n = self.touch(&oid);
+        self.push_head(n, || arg.to_owned());
+    }
+
+    /// Mark what the heads reach, verify the pack files, report the
+    /// objects, write `lost-found` and verify the commit-graph.
+    ///
+    /// # Errors
+    /// A `lost-found` file that cannot be written.
+    pub fn finish(mut self, repo: &Repo, emit: &mut Emit<'_>) -> Result<Summary, Error> {
+        if self.cancelled() {
+            return Ok(Summary::default());
+        }
+        if self.default_refs == 0 {
+            emit(Event::NoDefaultReferences);
+        }
+        self.walk(repo, emit);
+        if self.cancelled() {
+            return Ok(Summary::default());
+        }
+        if !self.opts.connectivity_only {
+            self.errors |= verify_midx(repo, &self.opts.meters, emit);
+            self.errors |= verify_rev_and_bitmaps(repo, emit);
+        }
+        self.report(repo, emit)?;
+        if crate::commit_graph::enabled(&repo.config) {
+            let objects = crate::maintenance::commit_graph::DbObjects { odb: &repo.odb };
+            let load = crate::commit_graph::load_options(&repo.config, repo.hash);
+            for dir in repo.object_dirs() {
+                let mut dirs = vec![dir.clone()];
+                dirs.extend(repo.object_dirs_env().resolve_alternates(&dir));
+                let outcome = rgit_commitgraph::verify::verify(
+                    &objects,
+                    &dir,
+                    &dirs,
+                    load,
+                    false,
+                    &self.opts.meters,
+                    &mut |line| emit(Event::CommitGraph { line }),
+                );
+                if !matches!(outcome, rgit_commitgraph::verify::Outcome::Exit(0)) {
+                    self.errors |= ERROR_COMMIT_GRAPH;
+                }
+            }
+        }
+        Ok(Summary {
+            exit_code: self.errors,
+            objects: self.objects,
+        })
+    }
+
+    /// Reachability: depth first, the last head first. Objects are marked
+    /// (and named) when they are first met; a missing object is reported
+    /// as a broken link of the object that met it first.
+    fn walk(&mut self, repo: &Repo, emit: &mut Emit<'_>) {
+        let mut stack: Vec<u32> = Vec::new();
+        for i in 0..self.heads.len() {
+            let n = self.heads[i];
+            let f = &mut self.flags[n as usize];
+            if *f & REACHABLE == 0 {
+                *f |= REACHABLE;
+                stack.push(n);
+            }
+        }
+        self.heads = Vec::new();
+        // Parents of shallow commits are not there by design.
+        let shallow: HashSet<ObjectId> = std::fs::read(repo.setup.common_dir.join("shallow"))
+            .map(|d| {
+                d.split(|&b| b == b'\n')
+                    .filter_map(|l| ObjectId::from_hex(self.hash, l).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let names = self.opts.name_objects;
+        let mut steps = 0u32;
+        while let Some(n) = stack.pop() {
+            steps = steps.wrapping_add(1);
+            if steps % 4096 == 0 && self.cancelled() {
+                return;
+            }
+            if !self.has(n) {
+                continue;
+            }
+            let kind = self.kind_of(n);
+            let is_shallow = !shallow.is_empty() && shallow.contains(self.id(n));
+            let start = self.link_start[n as usize] as usize;
+            let end = start + self.link_len[n as usize] as usize;
+            let mut parent_no = 0;
+            for li in start..end {
+                let code = self.links[li];
+                let t = code & NUM_MASK;
+                let link_kind = code_kind((code >> KIND_SHIFT) as u8);
+                if is_shallow && kind == Some(ObjectKind::Commit) && link_kind == ObjectKind::Commit
+                {
+                    continue;
+                }
+                if names {
+                    let child = self.names[n as usize].as_deref().and_then(|name| {
+                        let from = if li == 0 {
+                            0
+                        } else {
+                            self.link_path_end[li - 1]
+                        };
+                        let bytes =
+                            &self.path_bytes[from as usize..self.link_path_end[li] as usize];
+                        let path = (!bytes.is_empty()).then(|| String::from_utf8_lossy(bytes));
+                        child_name(name, kind, link_kind, path.as_deref(), &mut parent_no)
+                    });
+                    if self.names[t as usize].is_none() {
+                        self.names[t as usize] = child.map(String::into_boxed_str);
+                    }
+                }
+                if self.kind[t as usize] == 0 {
+                    self.set_kind(t, link_kind);
+                }
+                let tf = self.flags[t as usize];
+                if tf & REACHABLE != 0 {
+                    continue;
+                }
+                if tf & HAS == 0 && tf & PROMISOR != 0 {
+                    continue;
+                }
+                self.flags[t as usize] |= REACHABLE;
+                if tf & HAS != 0 {
+                    stack.push(t);
+                } else {
+                    emit(Event::BrokenLink {
+                        from: self.id(n),
+                        from_kind: kind,
+                        from_name: self.name(n),
+                        to: self.id(t),
+                        to_kind: link_kind,
+                        to_name: self.name(t),
+                    });
+                    self.errors |= ERROR_REACHABLE;
+                }
+            }
+        }
+    }
+
+    /// Report missing objects and unreachable ones in hash table order.
+    fn report(&mut self, repo: &Repo, emit: &mut Emit<'_>) -> Result<(), Error> {
+        if self.opts.verbose {
+            emit(Event::Step(Step::Connectivity {
+                objects: table_size(self.order.len()),
+            }));
+        }
+        let order = table_order(&self.order, |n| self.id(n));
+        let mut lost: Vec<(u32, ObjectKind)> = Vec::new();
+        for n in order {
+            let f = self.flags[n as usize];
+            let id = self.id(n);
+            if f & REACHABLE != 0 {
+                if f & HAS == 0 && f & PROMISOR == 0 {
+                    emit(Event::Missing {
+                        id,
+                        kind: self.kind_of(n),
+                        name: self.name(n),
+                    });
+                    self.errors |= ERROR_REACHABLE;
+                }
+                continue;
+            }
+            if f & HAS == 0 {
+                continue;
+            }
+            let kind = self.kind_of(n).expect("existing objects have a type");
+            let dangling = f & USED == 0;
+            if self.opts.unreachable {
+                emit(Event::Unreachable { id, kind, dangling });
+            } else if dangling && self.opts.dangling {
+                emit(Event::Dangling { id, kind });
+            }
+            if dangling && self.opts.lost_found {
+                lost.push((n, kind));
+            }
+        }
+        if !lost.is_empty() {
+            self.write_lost_found(repo, &lost)?;
+        }
+        Ok(())
+    }
+
+    /// `lost_found`: dangling commits to `lost-found/commit/<id>`, other
+    /// objects to `lost-found/other/<id>` (blobs with their content,
+    /// others with their id).
+    fn write_lost_found(&self, repo: &Repo, lost: &[(u32, ObjectKind)]) -> Result<(), Error> {
+        let base: PathBuf = repo.setup.common_dir.join("lost-found");
+        for &(n, kind) in lost {
+            let oid = self.id(n);
+            let dir = base.join(if kind == ObjectKind::Commit {
+                "commit"
+            } else {
+                "other"
+            });
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join(oid.to_string());
+            let content = if kind == ObjectKind::Blob {
+                match repo.odb.read_unreplaced(oid) {
+                    Ok(Some(o)) => o.data,
+                    _ => continue,
+                }
+            } else {
+                format!("{oid}\n").into_bytes()
+            };
+            if std::fs::write(&path, content).is_err() {
+                return Err(Error::fatal(messages::could_not_create_lost_found(
+                    &path.display().to_string(),
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The severity of finding `id` after the configured `severities` and
+/// `strict` (fatal ones are errors, informational ones warnings).
+fn severity_of(severities: &HashMap<MsgId, Severity>, strict: bool, id: MsgId) -> Severity {
+    let sev = severities
+        .get(&id)
+        .copied()
+        .unwrap_or_else(|| id.default_severity());
+    match sev {
+        Severity::Fatal => Severity::Error,
+        Severity::Warn if strict => Severity::Error,
+        Severity::Info => Severity::Warn,
+        s => s,
+    }
+}
+
+/// Everything [`Checker`] does for the default heads (all refs, the
+/// reflogs, the indexes), with the reference database checked as git's
+/// files backend is (a reftable stack is not checked here).
+///
+/// # Errors
+/// As [`Checker::new`] and [`Checker::finish`].
+pub fn run(
+    repo: &Repo,
+    opts: Options,
+    read_index: &ReadIndex<'_>,
+    emit: &mut Emit<'_>,
+) -> Result<Summary, Error> {
+    let mut c = Checker::new(repo, opts)?;
+    c.check_references(repo, None, emit);
+    c.scan_objects(repo, emit);
+    c.default_heads(repo, emit);
+    c.index_heads(repo, read_index, emit);
+    c.finish(repo, emit)
+}
+
+/// The name of a link target of an object named `name`.
+fn child_name(
+    name: &str,
+    kind: Option<ObjectKind>,
+    link_kind: ObjectKind,
+    path: Option<&str>,
+    parent_no: &mut usize,
+) -> Option<String> {
+    match kind? {
+        ObjectKind::Commit => match link_kind {
+            ObjectKind::Tree => Some(format!("{name}:")),
+            _ => {
+                *parent_no += 1;
+                if *parent_no == 1 {
+                    Some(first_parent_name(name))
+                } else {
+                    Some(format!("{name}^{parent_no}"))
+                }
+            }
+        },
+        ObjectKind::Tag => Some(name.to_string()),
+        ObjectKind::Tree => path.map(|p| format!("{name}{p}")),
+        ObjectKind::Blob => None,
+    }
+}
+
+/// `X` -> `X^`, `X^` -> `X~2`, `X~n` -> `X~(n+1)`.
+fn first_parent_name(name: &str) -> String {
+    if let Some(i) = name.rfind('~') {
+        if let Ok(n) = name[i + 1..].parse::<u64>() {
+            return format!("{}~{}", &name[..i], n + 1);
+        }
+    }
+    if let Some(base) = name.strip_suffix('^') {
+        return format!("{base}~2");
+    }
+    format!("{name}^")
+}
+
+/// git's object table: twice as large as needed, at least 32 slots.
+fn table_size(n: usize) -> usize {
+    let mut size = 0usize;
+    for k in 0..n {
+        if size == 0 || size - 1 <= 2 * k {
+            size = if size < 32 { 32 } else { size * 2 };
+        }
+    }
+    size
+}
+
+/// git's object table order: slots by the first four bytes of the id
+/// (little-endian), linear probing; `order` holds the numbers in the
+/// order the objects were met.
+fn table_order<'a>(order: &[u32], id: impl Fn(u32) -> &'a ObjectId) -> Vec<u32> {
+    const EMPTY: u32 = u32::MAX;
+    let slot = |n: u32, mask: usize| {
+        let b = id(n).as_bytes();
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize & mask
+    };
+    let insert = |slots: &mut [u32], n: u32| {
+        let mask = slots.len() - 1;
+        let mut i = slot(n, mask);
+        while slots[i] != EMPTY {
+            i = (i + 1) & mask;
+        }
+        slots[i] = n;
+    };
+    // Growing the table re-inserts the entries in slot order, as git
+    // does.
+    let mut slots: Vec<u32> = Vec::new();
+    for (k, &n) in order.iter().enumerate() {
+        if slots.is_empty() || slots.len() - 1 <= 2 * k {
+            let size = if slots.len() < 32 {
+                32
+            } else {
+                slots.len() * 2
+            };
+            let old = std::mem::replace(&mut slots, vec![EMPTY; size]);
+            for e in old.into_iter().filter(|&e| e != EMPTY) {
+                insert(&mut slots, e);
+            }
+        }
+        insert(&mut slots, n);
+    }
+    slots.retain(|&e| e != EMPTY);
+    slots
+}
+
+/// The parsed `fsck.*` configuration.
+struct Config {
+    severities: HashMap<MsgId, Severity>,
+    skip: HashSet<ObjectId>,
+    max_pathname_len: usize,
+}
+
+/// `fsck.<msg-id>` severities (validated like git does), `fsck.skipList`
+/// and the limit of `fsck.largePathname=<severity>:<length>`.
+fn read_config(repo: &Repo) -> Result<Config, Error> {
+    let mut cfg = Config {
+        severities: HashMap::new(),
+        skip: HashSet::new(),
+        max_pathname_len: rgit_object::fsck::Options::default().max_pathname_len,
+    };
+    for entry in repo.config.entries() {
+        let name = String::from_utf8_lossy(&entry.name).into_owned();
+        let Some(key) = name.strip_prefix("fsck.") else {
+            continue;
+        };
+        if key.contains('.') {
+            continue;
+        }
+        let value = match &entry.value {
+            Some(v) => String::from_utf8_lossy(v).into_owned(),
+            None => {
+                return Err(Error::fatal(messages::unable_to_parse_config(&name))
+                    .with_diagnostics(vec![Diagnostic::error(messages::missing_config_value(
+                        &name,
+                    ))]));
+            }
+        };
+        if key == "skiplist" {
+            cfg.skip = read_skiplist(repo.hash, &value)?;
+            continue;
+        }
+        let large = MsgId::from_name(key) == Some(MsgId::LargePathname);
+        let (sev_name, limit) = match value.split_once(':') {
+            Some((s, n)) if large => (s, n.parse::<usize>().ok()),
+            _ => (value.as_str(), None),
+        };
+        let key = key.to_ascii_lowercase();
+        let Some((id, sev)) =
+            rgit_object::fsck::check_setting(&key, sev_name).map_err(Error::fatal)?
+        else {
+            continue;
+        };
+        if let Some(n) = limit {
+            cfg.max_pathname_len = n;
+        }
+        cfg.severities.insert(id, sev);
+    }
+    Ok(cfg)
+}
+
+/// The ids of the skip list file `path` (relative to the current
+/// directory, as git reads it), with git's messages for a missing file or
+/// a bad line.
+///
+/// # Errors
+/// The file cannot be read or has a bad line.
+pub fn read_skiplist(hash: HashKind, path: &str) -> Result<HashSet<ObjectId>, Error> {
+    let data =
+        std::fs::read(path).map_err(|_| Error::fatal(messages::could_not_open_skiplist(path)))?;
+    let ids = rgit_object::fsck::parse_skiplist(hash, &data).map_err(Error::fatal)?;
+    Ok(ids.into_iter().collect())
+}
+
+/// Check the `.rev` files and the trailing checksums of the `.bitmap`
+/// files of the repository's packs and multi-pack index.
+fn verify_rev_and_bitmaps(repo: &Repo, emit: &mut Emit<'_>) -> i32 {
+    let pack_dir = rgit_fs::path::join(&repo.object_dirs()[0], "pack");
+    let mut names: Vec<String> = std::fs::read_dir(&pack_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    let mut errors = 0;
+    for name in &names {
+        let path = rgit_fs::path::join(&pack_dir, name);
+        if let Some(stem) = name.strip_suffix(".rev")
+            && stem.starts_with("pack-")
+        {
+            let idx = rgit_fs::path::join(&pack_dir, format!("{stem}.idx"));
+            let Ok(index) = rgit_pack::PackIndex::open(&idx, repo.hash) else {
+                continue;
+            };
+            let pack = rgit_fs::path::join(&pack_dir, format!("{stem}.pack"));
+            match rgit_pack::revindex::verify(&path, &index) {
+                Ok(problems) if problems.is_empty() => {}
+                Ok(problems) => {
+                    emit(Event::RevIndexInvalid {
+                        pack: &pack,
+                        problems: &problems,
+                    });
+                    errors |= ERROR_PACK;
+                }
+                Err(e) => {
+                    emit(Event::RevIndexUnreadable {
+                        pack: &pack,
+                        error: &e,
+                    });
+                    errors |= ERROR_PACK;
+                }
+            }
+        } else if name.ends_with(".bitmap") {
+            let Ok(data) = std::fs::read(&path) else {
+                continue;
+            };
+            if !rgit_pack::revindex::trailer_ok(&data, repo.hash) {
+                emit(Event::BitmapChecksum { path: &path });
+                errors |= ERROR_PACK;
+            }
+        }
+    }
+    errors
+}
+
+/// Verify the multi-pack index of the object directory and of every
+/// alternate, as `git multi-pack-index verify` does (unless
+/// `core.multiPackIndex` is off).
+fn verify_midx(repo: &Repo, meters: &Meters, emit: &mut Emit<'_>) -> i32 {
+    let enabled = repo
+        .config
+        .bool("core.multiPackIndex")
+        .ok()
+        .flatten()
+        .unwrap_or(true);
+    if !enabled {
+        return 0;
+    }
+    let mut errors = 0;
+    for dir in repo.object_dirs() {
+        let mut notice = |n: rgit_pack::Notice<'_>| emit(Event::Midx(n));
+        let result =
+            rgit_pack::midx::verify::verify(&dir.join("pack"), repo.hash, meters, &mut notice);
+        match result {
+            Ok(r) if r.failed() => errors |= ERROR_PACK,
+            Ok(_) => {}
+            Err(e) => {
+                emit(Event::MidxUnreadable { error: &e });
+                errors |= ERROR_PACK;
+            }
+        }
+    }
+    errors
+}

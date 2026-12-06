@@ -86,6 +86,7 @@ pub mod commit_graph;
 pub mod describe;
 pub mod diff;
 pub mod error;
+pub mod fsck;
 pub mod grafts;
 pub mod grep;
 pub mod history;
