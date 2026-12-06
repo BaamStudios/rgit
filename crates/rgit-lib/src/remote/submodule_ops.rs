@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use bstr::BString;
+use rgit_fs::path::JoinGit as _;
 use rgit_hash::ObjectId;
 use rgit_porcelain::messages::submodule as msg;
 use rgit_porcelain::submodule as core;
@@ -264,7 +265,8 @@ impl Repository {
             ));
         }
         // The first candidate no other submodule uses.
-        let modules = self.common_dir().join("modules");
+        // Joined with `/`, as git records the value on Windows too.
+        let modules = self.common_dir().join_git("modules");
         let used: Vec<PathBuf> = config
             .entries()
             .iter()
@@ -275,16 +277,14 @@ impl Repository {
         let candidates = rgit_submodule::gitdir::candidates(name.as_bytes());
         let pick = candidates
             .iter()
-            .map(|c| modules.join(String::from_utf8_lossy(c).as_ref()))
+            .map(|c| modules.join_git(String::from_utf8_lossy(c).as_ref()))
             .find(|p| !(p.join("HEAD").is_file() && used.contains(p)))
             .unwrap_or_else(|| {
                 let id = rgit_hash::hash_object(self.object_format(), "blob", name.as_bytes())
                     .unwrap_or_else(|_| ObjectId::null(self.object_format()));
-                modules.join(id.to_hex())
+                modules.join_git(id.to_hex())
             });
-        let value = pick
-            .strip_prefix(top)
-            .unwrap_or(&pick)
+        let value = rgit_fs::path::to_slash(pick.strip_prefix(top).unwrap_or(&pick).to_path_buf())
             .to_string_lossy()
             .into_owned();
         self.config_mut(ConfigScope::Local)?
