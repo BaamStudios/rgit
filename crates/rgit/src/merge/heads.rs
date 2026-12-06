@@ -101,24 +101,41 @@ impl Repository {
             squash: options.squash,
             commit: !options.no_commit,
             allow_unrelated: options.allow_unrelated_histories,
-            strategies: options
-                .strategy
-                .map(|s| vec![s.porcelain().name().to_owned()])
-                .unwrap_or_default(),
+            strategies: match &options.custom {
+                Some(custom) => vec![custom.name.clone()],
+                None => options
+                    .strategy
+                    .map(|s| vec![s.porcelain().name().to_owned()])
+                    .unwrap_or_default(),
+            },
             strategy_options: options.strategy_options.clone(),
             quiet: true,
             cleanup,
             log: options
                 .log
                 .unwrap_or_else(|| pmsg::log_limit(&self.config, &["merge.log"])),
-            verify: false,
+            verify: options.run_hooks,
+            autostash: match options.autostash {
+                Some(a) => a,
+                None => self
+                    .config
+                    .bool("merge.autostash")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
+            },
             ..session::Options::default()
         };
         let mut host = Host {
             repo: self,
             options,
+            hooks: self.merge_hooks(options.run_hooks)?,
         };
-        match session::run(&mut host, opts, heads)? {
+        let outcome = session::run(&mut host, opts, heads)?;
+        if let Some(failed) = host.hooks.as_mut().and_then(|h| h.failed.take()) {
+            return Err(failed);
+        }
+        match outcome {
             session::Outcome::UpToDate => Ok(MergeOutcome::UpToDate),
             session::Outcome::FastForward { from, to } => {
                 Ok(MergeOutcome::FastForward { from, to })
@@ -244,11 +261,12 @@ impl Repository {
     }
 }
 
-/// The library's [`session::Host`]: no output, hooks, editor, signing or
-/// stash; custom strategies are not supported.
+/// The library's [`session::Host`]: no output, editor or signing; hooks,
+/// the autostash and a custom strategy when the options ask for them.
 struct Host<'r> {
     repo: &'r Repository,
     options: &'r MergeOptions,
+    hooks: Option<super::custom::MergeHooks>,
 }
 
 impl session::Host for Host<'_> {
@@ -359,15 +377,28 @@ impl session::Host for Host<'_> {
     fn run_strategy(
         &mut self,
         name: &str,
-        _options: &[String],
-        _bases: &[ObjectId],
-        _heads: &[Head],
-        _action: &str,
+        options: &[String],
+        bases: &[ObjectId],
+        heads: &[Head],
+        action: &str,
     ) -> Result<i32> {
-        Err(Error::Unsupported {
-            feature: "custom merge strategy",
-            detail: name.to_owned(),
-        })
+        let Some(custom) = self.options.custom.as_ref().filter(|c| c.name == name) else {
+            return Err(Error::Unsupported {
+                feature: "custom merge strategy",
+                detail: name.to_owned(),
+            });
+        };
+        let request = super::StrategyRequest {
+            name,
+            options,
+            bases,
+            heads: heads.iter().map(|h| h.commit).collect(),
+            head_names: heads.iter().map(|h| h.arg.as_str()).collect(),
+            reflog_action: action,
+            work_dir: self.repo.require_work_dir()?,
+            git_dir: self.repo.git_dir(),
+        };
+        Ok((custom.run)(&request).exit_code())
     }
 
     fn advise_result(&mut self, _result: &MergeResult) -> Result<()> {
@@ -444,13 +475,16 @@ impl session::Host for Host<'_> {
 
     fn hook(
         &mut self,
-        _name: &str,
-        _args: &[&str],
-        _editor: Option<bool>,
-        _index: bool,
-        _action: &str,
+        name: &str,
+        args: &[&str],
+        editor: Option<bool>,
+        index: bool,
+        action: &str,
     ) -> Result<bool> {
-        Ok(true)
+        match self.hooks.as_mut() {
+            Some(hooks) => hooks.run(self.repo, name, args, editor, index, action),
+            None => Ok(true),
+        }
     }
 
     fn edit(&mut self, _path: &Path) -> Result<bool> {
@@ -464,10 +498,10 @@ impl session::Host for Host<'_> {
     fn auto_maintenance(&mut self, _quiet: bool) {}
 
     fn stash(&mut self) -> Result<Option<String>> {
-        Ok(None)
+        self.repo.create_autostash()
     }
 
-    fn apply_stash(&mut self, _stash: &str) -> Result<()> {
-        Ok(())
+    fn apply_stash(&mut self, stash: &str) -> Result<()> {
+        self.repo.apply_autostash(stash)
     }
 }

@@ -21,6 +21,7 @@
 //! default (with the messages of annotated tags and the `merge.log`
 //! shortlog).
 
+mod custom;
 mod heads;
 mod rebase_steps;
 mod sequence;
@@ -36,6 +37,7 @@ use self::work::conflict;
 use crate::object::EntryMode;
 use crate::{Error, Repository, Result};
 
+pub use self::custom::{StrategyRequest, StrategyResult};
 pub use self::rebase_steps::{MessageKind, MessageRequest, RebaseCallbacks};
 pub use self::sequence::FixupMessage;
 pub use self::sequence::{
@@ -80,6 +82,9 @@ pub struct MergeOptions {
     pub(crate) strategy: Option<MergeStrategy>,
     pub(crate) log: Option<usize>,
     cancel: Option<crate::Cancel>,
+    pub(crate) custom: Option<custom::Custom>,
+    pub(crate) run_hooks: bool,
+    pub(crate) autostash: Option<bool>,
 }
 
 /// A merge strategy (git-merge(1), MERGE STRATEGIES) for
@@ -211,6 +216,82 @@ impl MergeOptions {
     #[must_use]
     pub fn log(mut self, n: usize) -> MergeOptions {
         self.log = Some(n);
+        self
+    }
+
+    /// Merge with the custom strategy `name` (`-s <name>` for a
+    /// `git-merge-<name>` program): `run` gets the bases and the heads
+    /// ([`StrategyRequest`]), leaves the merge in the index and the work
+    /// tree and says how it went ([`StrategyResult`]); the library then
+    /// commits the index (or stops at the conflicts) as git does after
+    /// such a program. Overrides [`MergeOptions::strategy`]. The library
+    /// runs no `git-merge-<name>` program itself; the callback may
+    /// ([`StrategyRequest::program_args`]).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// use rgit::{MergeOptions, StrategyResult};
+    /// let repo = rgit::Repository::open(".")?;
+    /// // A strategy that keeps the index as it is (like `-s ours`).
+    /// let options = MergeOptions::new().custom_strategy("keep", |_request| StrategyResult::Clean);
+    /// repo.merge("topic", &options)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn custom_strategy(
+        mut self,
+        name: impl Into<String>,
+        run: impl Fn(&StrategyRequest<'_>) -> StrategyResult + Send + Sync + 'static,
+    ) -> MergeOptions {
+        self.custom = Some(custom::Custom {
+            name: name.into(),
+            run: std::sync::Arc::new(run),
+        });
+        self
+    }
+
+    /// Run the hooks of `git merge`: `pre-merge-commit` and `commit-msg`
+    /// before the merge commit (a failing one stops the merge with
+    /// [`Error::HookFailed`], leaving `MERGE_HEAD` and `MERGE_MSG` as git
+    /// does), `prepare-commit-msg` on `MERGE_MSG`, and `post-merge` after
+    /// the merge (its failure is ignored). What the hooks write goes to
+    /// [`Repository::take_diagnostics`] as [`Level::HookOutput`](crate::Level::HookOutput)
+    /// lines. Off by default: a library call runs no programs unless asked
+    /// to.
+    ///
+    /// ```
+    /// let options = rgit::MergeOptions::new().run_hooks(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn run_hooks(mut self, run: bool) -> MergeOptions {
+        self.run_hooks = run;
+        self
+    }
+
+    /// `--autostash` (`true`) or `--no-autostash` (`false`); by default
+    /// `merge.autoStash` decides. Local changes are stashed (a stash
+    /// commit "autostash", recorded in `MERGE_AUTOSTASH`) before the merge
+    /// and applied again after it; when the merge stops, the stash waits
+    /// for [`Repository::continue_operation`] or
+    /// [`Repository::abort_operation`]. If applying it conflicts, it is
+    /// kept in the stash list and a warning is left in
+    /// [`Repository::take_diagnostics`].
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// repo.merge("topic", &rgit::MergeOptions::new().autostash(true))?;
+    /// for d in repo.take_diagnostics() {
+    ///     eprintln!("{}{}", d.level.prefix(), d.text);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn autostash(mut self, autostash: bool) -> MergeOptions {
+        self.autostash = Some(autostash);
         self
     }
 

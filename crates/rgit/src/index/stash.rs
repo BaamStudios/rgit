@@ -802,10 +802,27 @@ impl Repository {
     pub fn stash_apply(&self, n: usize, options: StashApplyOptions) -> Result<StashOutcome> {
         crate::cancel::check(options.cancel.as_ref())?;
         let p = self.stash_parts(n)?;
+        self.stash_apply_parts(&p, options)
+    }
+
+    /// Applies the stash commit `w` that is not in the stash list (the
+    /// autostash of a merge).
+    pub(crate) fn stash_apply_commit(&self, w: ObjectId) -> Result<StashOutcome> {
+        let hash = self.object_format();
+        let read_commit = |id: &ObjectId| {
+            let data = self.read_kind(id, ObjectKind::Commit).ok()?;
+            rgit_object::Commit::parse(hash, &data).ok()
+        };
+        let p = ps::parts(&read_commit, w)
+            .ok_or_else(|| Error::corrupt_message(msg::not_stash_like(&w.to_hex())))?;
+        self.stash_apply_parts(&p, StashApplyOptions::new())
+    }
+
+    fn stash_apply_parts(&self, p: &ps::Parts, options: StashApplyOptions) -> Result<StashOutcome> {
         let mut steps = steps::Apply::new(self)?;
         let applied = ps::apply(
             &mut steps,
-            &p,
+            p,
             ps::ApplyOptions {
                 index: options.index,
                 quiet: true,

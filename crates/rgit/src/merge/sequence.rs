@@ -1533,6 +1533,7 @@ impl Repository {
         for f in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
             self.remove_state(f);
         }
+        self.finish_merge_autostash()?;
         Ok(SequenceOutcome::Completed { head: Some(new) })
     }
 
@@ -1788,10 +1789,14 @@ impl Repository {
             )),
             Some(Operation::Merge) => {
                 self.rollback_to_head()?;
+                // `reset --merge HEAD` records itself in the reflog.
+                if let Some(h) = self.head_state()?.0 {
+                    self.move_head(h, Some(h), "reset: moving to HEAD")?;
+                }
                 for f in ["MERGE_HEAD", "MERGE_MODE"] {
                     self.remove_state(f);
                 }
-                Ok(())
+                self.finish_merge_autostash()
             }
             Some(Operation::Rebase) => {
                 let dir = self.state_path(REBASE_DIR);

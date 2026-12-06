@@ -273,6 +273,7 @@ pub use merge::{
     TreeMerge,
 };
 pub use merge::{FixupMessage, MessageKind, MessageRequest, PickEmpty, RebaseCallbacks};
+pub use merge::{StrategyRequest, StrategyResult};
 pub use name_rev::NameRevOptions;
 pub use notes::{Note, NoteOptions};
 pub use object::{
