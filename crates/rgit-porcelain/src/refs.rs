@@ -158,3 +158,40 @@ impl Refs {
         Some(out)
     }
 }
+
+/// The prefixes a short name is tried with (`refs/<name>`,
+/// `refs/tags/<name>`, ...), in git's order, without
+/// `refs/remotes/<name>/HEAD`.
+const SHORT_PREFIXES: [&str; 4] = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"];
+
+/// How many refs the short name `name` matches (`refs/<name>`,
+/// `refs/tags/<name>`, `refs/heads/<name>`, `refs/remotes/<name>`,
+/// `refs/remotes/<name>/HEAD`); a full name (`refs/...`) counts once.
+/// More than one makes the name ambiguous.
+#[must_use]
+pub fn ref_matches(refs: &Refs, name: &str) -> usize {
+    if name.starts_with("refs/") {
+        return 1;
+    }
+    SHORT_PREFIXES
+        .iter()
+        .map(|p| format!("{p}{name}"))
+        .chain(std::iter::once(format!("refs/remotes/{name}/HEAD")))
+        .filter(|f| refs.resolve(f).is_some())
+        .count()
+}
+
+/// The full name of the ref the short name `name` means (the first that
+/// exists in git's order), or `name` itself.
+#[must_use]
+pub fn full_ref_name(refs: &Refs, name: &str) -> String {
+    if name.starts_with("refs/") {
+        return name.to_owned();
+    }
+    SHORT_PREFIXES
+        .iter()
+        .map(|p| format!("{p}{name}"))
+        .chain(std::iter::once(format!("refs/remotes/{name}/HEAD")))
+        .find(|f| refs.resolve(f).is_some())
+        .unwrap_or_else(|| name.to_owned())
+}

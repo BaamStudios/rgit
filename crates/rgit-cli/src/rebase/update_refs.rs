@@ -11,12 +11,11 @@
 //! ones are added. The layout and the messages were taken from the
 //! behaviour of the `git` binary.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use rgit_hash::ObjectId;
 use rgit_refs::RefUpdate;
 
-use super::todo::{self, Cmd, Item, Line};
+use super::todo;
 use super::{Repo, msg, ref_tx, state_dir};
 use crate::prelude::*;
 
@@ -33,50 +32,15 @@ pub(crate) fn add_commands(repo: &Repo, todo: &mut todo::Todo, head_name: &str, 
         &repo.setup,
         crate::worktrees::main_is_bare(&repo.setup, &repo.config),
     );
-    let mut at: HashMap<ObjectId, Vec<String>> = HashMap::new();
-    for (name, id) in repo.refs.list("refs/heads/") {
-        at.entry(id).or_default().push(name);
-    }
-    let lines = std::mem::take(&mut todo.lines);
-    for line in lines {
-        let commit = line
-            .item()
-            .filter(|i| i.cmd.picks() || matches!(i.cmd, Cmd::Drop | Cmd::Merge))
-            .and_then(|i| i.commit);
-        todo.lines.push(line);
-        let Some(names) = commit.and_then(|c| at.get(&c)) else {
-            continue;
-        };
-        let mut names = names.clone();
-        names.sort();
-        let used: Vec<Option<String>> = names
-            .iter()
-            .map(|n| {
-                crate::worktrees::checked_out(&worktrees, n, true)
-                    .map(|w| w.path.display().to_string())
-            })
-            .collect();
-        let elsewhere = names
-            .iter()
-            .zip(&used)
-            .any(|(n, u)| n != head_name && u.is_some());
-        // git lists the branches of a commit in reverse order.
-        for (name, used) in names.iter().zip(&used).rev() {
-            if name == head_name && !elsewhere {
-                continue;
-            }
-            match used {
-                Some(path) => todo.lines.push(Line::Comment(format!(
-                    "{comment} {}",
-                    msg::ref_checked_out_at(name, path)
-                ))),
-                None => todo
-                    .lines
-                    .push(Line::Cmd(Item::new(Cmd::UpdateRef, name.clone()))),
-            }
-            todo.lines.push(Line::Comment(String::new()));
-        }
-    }
+    state::add_commands(
+        todo,
+        repo.refs.list("refs/heads/"),
+        head_name,
+        |n| {
+            crate::worktrees::checked_out(&worktrees, n, true).map(|w| w.path.display().to_string())
+        },
+        |name, path| format!("{comment} {}", msg::ref_checked_out_at(name, path)),
+    );
 }
 
 /// The records of the file.

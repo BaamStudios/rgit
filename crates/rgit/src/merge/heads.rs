@@ -54,6 +54,18 @@ impl Repository {
         crate::cancel::check(options.cancel.as_ref())?;
         self.require_work_dir()?;
         self.refuse_in_progress()?;
+        self.merge_heads_as(revs, options, None)
+    }
+
+    /// [`Repository::merge_heads`] without the check for an operation in
+    /// progress, with the merge commit's author `author` (`None`: the
+    /// user): the `merge` command of a rebase todo list.
+    pub(super) fn merge_heads_as<R: AsRef<[u8]>>(
+        &self,
+        revs: &[R],
+        options: &MergeOptions,
+        author: Option<rgit_object::Signature>,
+    ) -> Result<MergeOutcome> {
         if revs.is_empty() {
             return Err(Error::InvalidArgument {
                 argument: String::new(),
@@ -130,6 +142,7 @@ impl Repository {
             repo: self,
             options,
             hooks: self.merge_hooks(options.run_hooks)?,
+            author,
         };
         let outcome = session::run(&mut host, opts, heads)?;
         if let Some(failed) = host.hooks.as_mut().and_then(|h| h.failed.take()) {
@@ -267,6 +280,8 @@ struct Host<'r> {
     repo: &'r Repository,
     options: &'r MergeOptions,
     hooks: Option<super::custom::MergeHooks>,
+    /// The author of the merge commit instead of the user.
+    author: Option<rgit_object::Signature>,
 }
 
 impl session::Host for Host<'_> {
@@ -452,7 +467,10 @@ impl session::Host for Host<'_> {
     }
 
     fn ident(&mut self, role: rgit_ident::ident::Role) -> Result<rgit_object::Signature> {
-        self.repo.identity(role)
+        match (&self.author, role) {
+            (Some(a), rgit_ident::ident::Role::Author) => Ok(a.clone()),
+            _ => self.repo.identity(role),
+        }
     }
 
     fn trailer_config(&mut self) -> Result<rgit_trailer::Config> {

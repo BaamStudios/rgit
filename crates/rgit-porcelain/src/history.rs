@@ -215,3 +215,66 @@ pub fn peel(objects: &dyn ObjectLookup, id: &ObjectId) -> Option<ObjectId> {
     }
     None
 }
+
+/// `merge-base --fork-point <ref> <head>` (`git rebase --fork-point`):
+/// the newest entry of the ref's reflog (`reflog`, the raw file; or its
+/// value `current`) that is an ancestor of `head`. The old value of an
+/// entry counts too, so a ref whose reflog starts with an update (not its
+/// creation) still knows where it was before. `is_commit` says whether
+/// an id names a commit, `is_ancestor(a, b)` whether `a` is an ancestor
+/// of (or equal to) `b`.
+///
+/// ```
+/// use rgit_hash::{HashKind, ObjectId};
+/// let id = ObjectId::from_hex(HashKind::Sha1, b"1111111111111111111111111111111111111111").unwrap();
+/// let found = rgit_porcelain::history::fork_point::<()>(
+///     Some(id),
+///     b"",
+///     HashKind::Sha1,
+///     &id,
+///     |_| true,
+///     |a, b| Ok(a == b),
+/// );
+/// assert_eq!(found, Ok(Some(id)));
+/// ```
+///
+/// # Errors
+/// The errors of `is_ancestor`.
+pub fn fork_point<E>(
+    current: Option<ObjectId>,
+    reflog: &[u8],
+    hash: rgit_hash::HashKind,
+    head: &ObjectId,
+    mut is_commit: impl FnMut(&ObjectId) -> bool,
+    mut is_ancestor: impl FnMut(&ObjectId, &ObjectId) -> Result<bool, E>,
+) -> Result<Option<ObjectId>, E> {
+    let mut candidates: Vec<ObjectId> = current.into_iter().collect();
+    let mut entries: Vec<ObjectId> = Vec::new();
+    for line in reflog.split(|&b| b == b'\n') {
+        let mut fields = line.split(|&b| b == b' ');
+        for field in [fields.next(), fields.next()].into_iter().flatten() {
+            if let Ok(id) = ObjectId::from_hex(hash, field)
+                && !id.is_null()
+            {
+                entries.push(id);
+            }
+        }
+    }
+    candidates.extend(entries.into_iter().rev());
+    // The candidate closest to `head` among those it contains.
+    let mut seen = std::collections::HashSet::new();
+    let mut best: Option<ObjectId> = None;
+    for c in candidates {
+        if !seen.insert(c) {
+            continue;
+        }
+        if !is_commit(&c) || !is_ancestor(&c, head)? {
+            continue;
+        }
+        match best {
+            Some(b) if !is_ancestor(&b, &c)? => {}
+            _ => best = Some(c),
+        }
+    }
+    Ok(best)
+}

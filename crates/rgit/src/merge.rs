@@ -24,6 +24,7 @@
 mod custom;
 mod heads;
 mod pick_commit;
+mod rebase_plan;
 mod rebase_steps;
 mod sequence;
 mod work;

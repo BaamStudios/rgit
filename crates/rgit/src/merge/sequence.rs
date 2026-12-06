@@ -362,6 +362,9 @@ pub struct RebaseOptions {
     autosquash: bool,
     callbacks: RebaseCallbacks,
     cancel: Option<crate::Cancel>,
+    root: bool,
+    fork_point: Option<bool>,
+    update_refs: Option<bool>,
 }
 
 impl RebaseOptions {
@@ -464,6 +467,72 @@ impl RebaseOptions {
     #[must_use]
     pub fn callbacks(mut self, callbacks: RebaseCallbacks) -> RebaseOptions {
         self.callbacks = callbacks;
+        self
+    }
+
+    /// `--root`: rebase every commit of the branch, down to its root
+    /// commit. With [`RebaseOptions::onto`] the commits go onto that base
+    /// (those already in it are left out); without it they are replayed
+    /// from scratch, the first one becoming a new root commit (git's
+    /// `squash-onto` commit). The upstream given to
+    /// [`RebaseOptions::new`] is not used.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// // Reword every commit, the first one included.
+    /// let options = rgit::RebaseOptions::upstream_branch().root(true);
+    /// let mut todo = repo.rebase_todo(&options)?;
+    /// for command in todo.commands_mut() {
+    ///     if let rgit::RebaseCommand::Pick(id) = *command {
+    ///         *command = rgit::RebaseCommand::Reword(id);
+    ///     }
+    /// }
+    /// repo.rebase(&options.todo(todo))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn root(mut self, root: bool) -> RebaseOptions {
+        self.root = root;
+        self
+    }
+
+    /// `--fork-point` (`true`) or `--no-fork-point` (`false`): find where
+    /// the branch forked from the upstream with the upstream's reflog (as
+    /// `git merge-base --fork-point`), so that commits the upstream has
+    /// since dropped (rewritten upstream history) are not replayed. By
+    /// default on for [`RebaseOptions::upstream_branch`] (unless
+    /// `rebase.forkPoint` is false), off when an upstream is given.
+    ///
+    /// ```
+    /// let options = rgit::RebaseOptions::new("origin/main").fork_point(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn fork_point(mut self, fork_point: bool) -> RebaseOptions {
+        self.fork_point = Some(fork_point);
+        self
+    }
+
+    /// `--update-refs` (`true`) or `--no-update-refs` (`false`; default
+    /// `rebase.updateRefs`): other local branches that point at commits
+    /// of the rebased range get an [`RebaseCommand::UpdateRef`] after
+    /// their commit, so they are moved to the rewritten commits when the
+    /// rebase finishes. Branches checked out in another worktree are
+    /// left alone.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// // A stack of branches: part-1 and part-2 below the current one.
+    /// repo.rebase(&rgit::RebaseOptions::new("main").update_refs(true))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn update_refs(mut self, update_refs: bool) -> RebaseOptions {
+        self.update_refs = Some(update_refs);
         self
     }
 }
@@ -872,8 +941,13 @@ impl Repository {
     /// Commits that become empty are dropped. With [`RebaseOptions::todo`]
     /// the given todo list is worked through instead, as `git rebase -i`
     /// does after the list was edited; [`RebaseOptions::rebase_merges`]
-    /// and [`RebaseOptions::autosquash`] change the generated list. The
-    /// editor and `exec` are the callbacks of [`RebaseOptions::callbacks`].
+    /// and [`RebaseOptions::autosquash`] change the generated list;
+    /// [`RebaseOptions::root`], [`RebaseOptions::fork_point`] and
+    /// [`RebaseOptions::update_refs`] change the range and the refs moved
+    /// with it. A `merge` of several heads (octopus) is made by the
+    /// library's own merge. When a pick stops, `rebase-merge/patch` holds
+    /// its diff, as git writes it. The editor and `exec` are the
+    /// callbacks of [`RebaseOptions::callbacks`].
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -895,7 +969,7 @@ impl Repository {
     /// start (another operation in progress, an unborn branch, uncommitted
     /// changes), [`Error::Unsupported`] for an unknown strategy option or
     /// a todo list with commands the library does not run (`exec` without
-    /// [`RebaseCallbacks::exec`], a `merge` of several heads),
+    /// [`RebaseCallbacks::exec`]),
     /// [`Error::Conversion`] when a `required` filter
     /// driver fails.
     pub fn rebase(&self, options: &RebaseOptions) -> Result<RebaseOutcome> {
@@ -927,7 +1001,9 @@ impl Repository {
         if options.todo.is_none()
             && !options.autosquash
             && !plan.merges
-            && self.merge_bases(&plan.upstream, std::slice::from_ref(&orig_head))? == [onto]
+            && !options.root
+            && let Some(restrict) = plan.restrict
+            && self.merge_bases(&restrict, std::slice::from_ref(&orig_head))? == [onto]
         {
             return Ok(RebaseOutcome::UpToDate);
         }
@@ -960,6 +1036,9 @@ impl Repository {
                 f("strategy_opts"),
                 state::quoted_list(&options.strategy_options).as_bytes(),
             )?;
+        }
+        if let Some(sq) = plan.squash_onto {
+            write_file(f("squash-onto"), format!("{}\n", sq.to_hex()).as_bytes())?;
         }
         write_file(f("no-reschedule-failed-exec"), b"")?;
         let text = todo.text();
@@ -1034,18 +1113,53 @@ impl Repository {
 
     /// What a rebase with `options` starts from.
     fn plan_rebase(&self, options: &RebaseOptions) -> Result<RebasePlan> {
-        let upstream_arg: Vec<u8> = options
-            .upstream
-            .as_ref()
-            .map_or_else(|| b"@{upstream}".to_vec(), |u| u.to_vec());
-        let upstream = self.rev_parse([upstream_arg.as_slice(), b"^{commit}"].concat())?;
-        let onto_arg = options.onto.as_ref().map_or(upstream_arg, |o| o.to_vec());
-        let onto = self.rev_parse([onto_arg.as_slice(), b"^{commit}".as_slice()].concat())?;
         let (head, branch) = self.head_state()?;
         let Some(orig_head) = head else {
             return Err(conflict("cannot rebase an unborn branch"));
         };
-        let range = format!("{}..{}", upstream.to_hex(), orig_head.to_hex());
+        let commit_of = |arg: &[u8]| self.rev_parse([arg, b"^{commit}".as_slice()].concat());
+        let (upstream, upstream_arg, onto, onto_arg, squash_onto) = if options.root {
+            match &options.onto {
+                Some(o) => (None, Vec::new(), commit_of(o)?, o.to_vec(), None),
+                None => {
+                    let id = self.squash_onto_commit()?;
+                    (None, Vec::new(), id, id.to_hex().into_bytes(), Some(id))
+                }
+            }
+        } else {
+            let upstream_arg: Vec<u8> = options
+                .upstream
+                .as_ref()
+                .map_or_else(|| b"@{upstream}".to_vec(), |u| u.to_vec());
+            let upstream = commit_of(&upstream_arg)?;
+            let onto_arg = options
+                .onto
+                .as_ref()
+                .map_or_else(|| upstream_arg.clone(), |o| o.to_vec());
+            let onto = commit_of(&onto_arg)?;
+            (Some(upstream), upstream_arg, onto, onto_arg, None)
+        };
+        // With --root and --onto, the commits already in the new base are
+        // left out.
+        let root_onto = (options.root && options.onto.is_some()).then_some(onto);
+        let mut restrict = upstream.or(root_onto);
+        let fork = match options.fork_point {
+            Some(f) => f,
+            None => {
+                options.upstream.is_none()
+                    && !options.root
+                    && self.config.bool("rebase.forkpoint").ok().flatten() != Some(false)
+            }
+        };
+        if fork && upstream.is_some() {
+            if let Some(fp) = self.rebase_fork_point(&upstream_arg, orig_head)? {
+                restrict = Some(fp);
+            }
+        }
+        let range = match restrict {
+            Some(r) => format!("{}..{}", r.to_hex(), orig_head.to_hex()),
+            None => orig_head.to_hex(),
+        };
         let mut commits = Vec::new();
         let mut merges = false;
         for c in self.log(
@@ -1067,10 +1181,11 @@ impl Repository {
                 commits.push((c.id, c.parents.first().copied(), c.tree));
             }
         }
-        let skipped = if options.reapply_cherry_picks {
-            HashSet::new()
-        } else {
-            self.upstream_equivalents(&commits, upstream, orig_head)?
+        let skipped = match upstream.or(root_onto) {
+            Some(up) if !options.reapply_cherry_picks => {
+                self.upstream_equivalents(&commits, up, orig_head)?
+            }
+            _ => HashSet::new(),
         };
         let mut todo = RebaseTodo::new();
         for (id, _, _) in &commits {
@@ -1081,7 +1196,8 @@ impl Repository {
             }
         }
         if let Some(cousins) = options.rebase_merges {
-            todo.commands = self.merges_todo(upstream, orig_head, &skipped, cousins)?;
+            todo.commands =
+                self.merges_todo(restrict, root_onto.is_some(), orig_head, &skipped, cousins)?;
         }
         if options.autosquash {
             let mut list = self.todo_text(&todo)?;
@@ -1103,8 +1219,19 @@ impl Repository {
             );
             todo.commands = list.items().filter_map(command_of).collect();
         }
+        let update_refs = options.update_refs.unwrap_or_else(|| {
+            self.config
+                .bool("rebase.updaterefs")
+                .ok()
+                .flatten()
+                .unwrap_or(false)
+        });
+        if update_refs {
+            todo.commands = self.with_update_refs(&todo, branch.as_deref())?;
+        }
         Ok(RebasePlan {
-            upstream,
+            restrict,
+            squash_onto,
             onto,
             onto_arg,
             orig_head,
@@ -1198,13 +1325,17 @@ impl Repository {
     /// (`skipped`: the commits already upstream).
     fn merges_todo(
         &self,
-        upstream: ObjectId,
+        restrict: Option<ObjectId>,
+        root_onto: bool,
         head: ObjectId,
         skipped: &HashSet<ObjectId>,
         cousins: bool,
     ) -> Result<Vec<RebaseCommand>> {
         use rgit_porcelain::sequencer::merges::{self, Graph, MAX_LABEL_LENGTH, Node};
-        let range = format!("{}..{}", upstream.to_hex(), head.to_hex());
+        let range = match restrict {
+            Some(r) => format!("{}..{}", r.to_hex(), head.to_hex()),
+            None => head.to_hex(),
+        };
         let mut commits = Vec::new();
         let mut nodes = std::collections::HashMap::new();
         let mut dropped = HashSet::new();
@@ -1233,12 +1364,15 @@ impl Repository {
             commits,
             nodes,
             dropped,
-            bases: self.merge_bases(&upstream, &[head])?.into_iter().collect(),
+            bases: match restrict {
+                Some(r) => self.merge_bases(&r, &[head])?.into_iter().collect(),
+                None => HashSet::new(),
+            },
             branches: merges::branch_names(self.repo.refs.list("refs/heads/")),
             head,
-            restricted: true,
+            restricted: restrict.is_some(),
             cousins,
-            root_onto: false,
+            root_onto,
             max_label,
             hex_len: self.object_format().hex_len(),
         };
@@ -1265,7 +1399,7 @@ impl Repository {
     }
 
     /// The todo list of `todo` as the merge back end writes it.
-    fn todo_text(&self, todo: &RebaseTodo) -> Result<Todo> {
+    pub(super) fn todo_text(&self, todo: &RebaseTodo) -> Result<Todo> {
         let mut items = Vec::with_capacity(todo.commands.len());
         for command in &todo.commands {
             let picked = |cmd: Cmd, id: ObjectId, flag: Option<char>| -> Result<Item> {
@@ -1337,10 +1471,6 @@ impl Repository {
         for item in todo.items() {
             let refused = match item.cmd {
                 Cmd::Exec => !callbacks.runs_exec(),
-                Cmd::Merge => {
-                    let heads = item.arg.split('#').next().unwrap_or_default();
-                    heads.split_whitespace().count() != 1
-                }
                 _ => false,
             };
             if refused {
@@ -2060,7 +2190,7 @@ fn options_file(options: &PickOptions) -> String {
 }
 
 /// The command of a todo line (`None` for `noop`).
-fn command_of(item: &Item) -> Option<RebaseCommand> {
+pub(super) fn command_of(item: &Item) -> Option<RebaseCommand> {
     let commit = item.commit;
     Some(match item.cmd {
         Cmd::Pick => RebaseCommand::Pick(commit?),
@@ -2152,7 +2282,10 @@ fn patch_id_diff(old: Option<ObjectId>, new: ObjectId) -> crate::DiffOptions {
 
 /// Where a rebase starts ([`Repository::rebase`]).
 struct RebasePlan {
-    upstream: ObjectId,
+    /// The commits after it are rebased (`None`: all, `--root`).
+    restrict: Option<ObjectId>,
+    /// The empty root commit of `--root` without `--onto`.
+    squash_onto: Option<ObjectId>,
     onto: ObjectId,
     /// How the new base was named (for the reflog).
     onto_arg: Vec<u8>,

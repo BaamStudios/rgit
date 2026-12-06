@@ -36,6 +36,8 @@ pub enum MessageKind {
     /// The end of a chain with `fixup -c`: the combined message.
     Fixup,
     /// A new `merge` of the todo list, or `merge -c`: the merge message.
+    /// For a merge of several heads (octopus) the message is edited
+    /// before the merge, and `commit` is the first head.
     Merge,
     /// A cherry-pick or revert with [`PickOptions::edit`](crate::PickOptions::edit)
     /// (`-e`): the message of the new commit (`commit` is the picked or
@@ -438,17 +440,61 @@ impl StepHost for RebaseRun<'_> {
             .map_err(merge_error)
     }
 
+    /// An octopus `merge` (or one with another strategy): the library's
+    /// merge of `targets` without fast-forward, with the message of
+    /// `rebase-merge/message` (edited by the message callback when
+    /// `edit`) and the original author.
     fn merge_heads(
         &mut self,
         targets: &[ObjectId],
         strategy: &str,
-        _author: &Signature,
-        _edit: bool,
+        author: &Signature,
+        edit: bool,
     ) -> Result<bool> {
-        Err(Error::Unsupported {
-            feature: "rebase todo merge",
-            detail: format!("{} heads, strategy {strategy}", targets.len()),
-        })
+        let Some(strategy) = super::pick_commit::strategy_named(strategy) else {
+            self.refused = Some(Error::Unsupported {
+                feature: "merge strategy of a rebase todo merge",
+                detail: strategy.to_owned(),
+            });
+            return Ok(false);
+        };
+        let path = self.dir.join("message");
+        let mut message = std::fs::read(&path).map_err(|e| Error::io(&path, e))?;
+        if edit
+            && let Some(first) = targets.first()
+            && let Some(edited) = self
+                .callbacks
+                .edit_message(MessageKind::Merge, *first, &message)
+        {
+            message = edited;
+        }
+        let mut options = super::MergeOptions::new()
+            .fast_forward(super::FastForward::Never)
+            .allow_unrelated_histories(true)
+            .strategy(strategy)
+            .log(0)
+            .autostash(false)
+            .message(message);
+        for x in &self.xopts {
+            options = options.strategy_option(x.clone());
+        }
+        let revs: Vec<String> = targets.iter().map(ObjectId::to_hex).collect();
+        match self
+            .repo
+            .merge_heads_as(&revs, &options, Some(author.clone()))
+        {
+            Ok(super::MergeOutcome::Merged { .. }) => Ok(true),
+            Ok(super::MergeOutcome::Conflicts { .. }) => Ok(false),
+            Ok(other) => {
+                self.refused = Some(conflict(format!("merge did not commit: {other:?}")));
+                Ok(false)
+            }
+            Err(e @ (Error::Conflict { .. } | Error::Unsupported { .. })) => {
+                self.refused = Some(e);
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn record(
@@ -527,6 +573,23 @@ impl StepHost for RebaseRun<'_> {
         let reflog = rgit_porcelain::messages::sequencer::step_reflog("rebase", what, &subject);
         self.repo.record_commit(commit, Some(head), reflog)?;
         Ok(0)
+    }
+
+    /// `rebase-merge/patch`: `git diff <parent> <id>` of the stop.
+    fn write_patch(&mut self, parent: &ObjectId, id: &ObjectId) -> Result<()> {
+        let empty = ObjectId::empty_tree(self.repo.object_format());
+        let old = if *parent == empty {
+            None
+        } else {
+            Some(*parent)
+        };
+        let diff = self
+            .repo
+            .diff(crate::DiffOptions::tree_to_tree(old, Some(*id)))?;
+        let mut text = Vec::new();
+        diff.write_patch(&mut text)?;
+        let path = self.dir.join("patch");
+        std::fs::write(&path, text).map_err(|e| Error::io(&path, e))
     }
 
     fn signoff(&mut self, message: &[u8], _comment: &str) -> Result<Vec<u8>> {

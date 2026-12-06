@@ -8,12 +8,12 @@
 //! follows the edits of the todo list ([`sync`]): refs whose `update-ref`
 //! command was removed are dropped, new ones are added.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use rgit_hash::{HashKind, ObjectId};
 
-use super::todo::{Cmd, Todo};
+use super::todo::{Cmd, Item, Line, Todo};
 
 /// The name of the file below `.git/rebase-merge`.
 pub const FILE: &str = "update-refs";
@@ -148,4 +148,75 @@ pub fn record(
         })
         .after = Some(head);
     write(dir, hash, &records)
+}
+
+/// `--update-refs`: adds `update-ref` commands after each commit (or
+/// merge, or dropped commit) of `todo` that local branches point to
+/// (`branches`: the full names and their commits). A branch
+/// `checked_out` in a worktree (the path it is checked out at) gets the
+/// comment `comment` instead (made from the name and the path). The
+/// branch being rebased (`head_name`) is left out, unless its commit also
+/// has a branch checked out in another worktree; then it gets the
+/// comment too (observed with the git binary).
+///
+/// ```
+/// use rgit_hash::{HashKind, ObjectId};
+/// use rgit_porcelain::sequencer::todo::{Cmd, Item, Todo};
+/// use rgit_porcelain::sequencer::update_refs::add_commands;
+///
+/// let id = ObjectId::from_hex(HashKind::Sha1, b"1111111111111111111111111111111111111111").unwrap();
+/// let mut pick = Item::new(Cmd::Pick, "1111111 subject");
+/// pick.commit = Some(id);
+/// let mut todo = Todo::from_items(vec![pick]);
+/// add_commands(
+///     &mut todo,
+///     [("refs/heads/topic".to_owned(), id)],
+///     "refs/heads/main",
+///     |_| None,
+///     |name, path| format!("# Ref {name} checked out at '{path}'"),
+/// );
+/// assert!(todo.text().contains("update-ref refs/heads/topic"));
+/// ```
+pub fn add_commands(
+    todo: &mut Todo,
+    branches: impl IntoIterator<Item = (String, ObjectId)>,
+    head_name: &str,
+    checked_out: impl Fn(&str) -> Option<String>,
+    comment: impl Fn(&str, &str) -> String,
+) {
+    let mut at: HashMap<ObjectId, Vec<String>> = HashMap::new();
+    for (name, id) in branches {
+        at.entry(id).or_default().push(name);
+    }
+    let lines = std::mem::take(&mut todo.lines);
+    for line in lines {
+        let commit = line
+            .item()
+            .filter(|i| i.cmd.picks() || matches!(i.cmd, Cmd::Drop | Cmd::Merge))
+            .and_then(|i| i.commit);
+        todo.lines.push(line);
+        let Some(names) = commit.and_then(|c| at.get(&c)) else {
+            continue;
+        };
+        let mut names = names.clone();
+        names.sort();
+        let used: Vec<Option<String>> = names.iter().map(|n| checked_out(n)).collect();
+        let elsewhere = names
+            .iter()
+            .zip(&used)
+            .any(|(n, u)| n != head_name && u.is_some());
+        // git lists the branches of a commit in reverse order.
+        for (name, used) in names.iter().zip(&used).rev() {
+            if name == head_name && !elsewhere {
+                continue;
+            }
+            match used {
+                Some(path) => todo.lines.push(Line::Comment(comment(name, path))),
+                None => todo
+                    .lines
+                    .push(Line::Cmd(Item::new(Cmd::UpdateRef, name.clone()))),
+            }
+            todo.lines.push(Line::Comment(String::new()));
+        }
+    }
 }

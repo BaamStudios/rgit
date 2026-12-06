@@ -342,45 +342,20 @@ pub(crate) fn fork_point(
     refname: &str,
     head: &ObjectId,
 ) -> Result<Option<ObjectId>, Die> {
-    let mut candidates = Vec::new();
-    if let Some(cur) = repo.refs.resolve(refname) {
-        candidates.push(cur);
-    }
     let text =
         rgit_refs::reflog::FilesReflog::new(&repo.setup.git_dir, &repo.setup.common_dir, repo.hash)
             .read_raw(refname)
             .ok()
             .flatten()
             .unwrap_or_default();
-    let mut entries: Vec<ObjectId> = Vec::new();
-    for line in text.split(|&b| b == b'\n') {
-        let mut fields = line.split(|&b| b == b' ');
-        for field in [fields.next(), fields.next()].into_iter().flatten() {
-            if let Ok(id) = ObjectId::from_hex(repo.hash, field)
-                && !id.is_null()
-            {
-                entries.push(id);
-            }
-        }
-    }
-    candidates.extend(entries.into_iter().rev());
-    // The candidate closest to `head` among those it contains.
-    let mut seen = HashSet::new();
-    let mut best: Option<ObjectId> = None;
-    for c in candidates {
-        if !seen.insert(c) {
-            continue;
-        }
-        if !matches!(repo.read_object(&c), Some(Object::Commit(_))) || !is_ancestor(repo, &c, head)?
-        {
-            continue;
-        }
-        match best {
-            Some(b) if !is_ancestor(repo, &b, &c)? => {}
-            _ => best = Some(c),
-        }
-    }
-    Ok(best)
+    rgit_porcelain::history::fork_point(
+        repo.refs.resolve(refname),
+        &text,
+        repo.hash,
+        head,
+        |c| matches!(repo.read_object(c), Some(Object::Commit(_))),
+        |a, b| is_ancestor(repo, a, b),
+    )
 }
 
 /// Whether the index or the work tree differ from `HEAD`: (unstaged,
@@ -1479,34 +1454,11 @@ fn validate(
 /// How many refs the short name `name` could mean (`refs/<name>`,
 /// `refs/tags/<name>`, `refs/heads/<name>`, ...).
 fn ref_matches(repo: &Repo, name: &str) -> usize {
-    if name.starts_with("refs/") {
-        return 1;
-    }
-    let mut full: Vec<String> = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"]
-        .iter()
-        .map(|p| format!("{p}{name}"))
-        .collect();
-    full.push(format!("refs/remotes/{name}/HEAD"));
-    full.iter()
-        .filter(|f| repo.refs.resolve(f).is_some())
-        .count()
+    rgit_porcelain::refs::ref_matches(&repo.refs, name)
 }
 
 fn full_ref_name(repo: &Repo, name: &str) -> String {
-    if name.starts_with("refs/") {
-        return name.to_owned();
-    }
-    for prefix in ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"] {
-        let full = format!("{prefix}{name}");
-        if repo.refs.resolve(&full).is_some() {
-            return full;
-        }
-    }
-    let full = format!("refs/remotes/{name}/HEAD");
-    if repo.refs.resolve(&full).is_some() {
-        return full;
-    }
-    name.to_owned()
+    rgit_porcelain::refs::full_ref_name(&repo.refs, name)
 }
 
 /// `--root` without `--onto`: an empty root commit to replay onto.
