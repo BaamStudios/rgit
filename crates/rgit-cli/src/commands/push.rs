@@ -48,6 +48,7 @@ use crate::push::output::{self, Style, prettify};
 use crate::push::send::{self, Outgoing};
 use crate::push::submodules::Mode as SubMode;
 use crate::push::{Objects, PushRef, Status, check_refs};
+use rgit_porcelain::push::{Expect, Leases, apply_report};
 use crate::refs_support;
 use crate::repo::{self, Mode};
 
@@ -147,14 +148,6 @@ struct LeaseArgs {
     refs: Vec<(String, Option<String>)>,
 }
 
-/// What a lease expects of a remote ref.
-#[derive(Clone, Copy)]
-enum Expect {
-    /// The value of our remote-tracking ref for it (absent: none).
-    Tracking,
-    /// This value (`None`: the ref must not exist).
-    Value(Option<ObjectId>),
-}
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let verbose = Cell::new(0);
@@ -1462,6 +1455,8 @@ impl Push<'_> {
                 thin: f.thin,
                 pack: crate::commands::pack_objects::config_options(self.config)?,
                 progress: f.progress,
+                meters: crate::callbacks::meters(f.progress),
+                sink: crate::callbacks::stderr_sink(),
                 use_bitmaps: !matches!(self.config.bool("push.usebitmaps"), Ok(Some(false))),
                 cert: None,
             };
@@ -1495,7 +1490,7 @@ impl Push<'_> {
                     }
                 }
             }
-            let result = send::exchange(&mut session, &out);
+            let result = send::exchange(&mut session, &out, &mut crate::callbacks::remote_progress());
             // A server that exits with an error after its report fails
             // the push as a whole (the report still stands), like git.
             transport_failed = session.conn.close().is_err() && result.is_ok();
@@ -1599,49 +1594,17 @@ impl Push<'_> {
     /// that are up to date stay so.
     fn apply_leases(&self, list: &mut [PushRef]) {
         let f = self.flags;
-        if f.leases.is_empty() && !f.lease_all {
-            return;
-        }
-        for r in list.iter_mut() {
-            if r.status != Status::None || (r.old.is_some() && r.old == r.new) {
-                continue;
-            }
-            let named = f.leases.iter().find(|(name, _)| {
-                !name.is_empty()
-                    && rgit_remote::refspec::refname_match(name.as_bytes(), r.dst.as_bytes())
-            });
-            let expect = match named {
-                Some((_, e)) => *e,
-                None if f.lease_all => Expect::Tracking,
-                None => continue,
-            };
-            // Forcing a ref under a lease is reported as a forced update
-            // even when it fast-forwards.
-            if r.force {
-                r.forced_update = true;
-                continue;
-            }
-            let (expected, tracking) = match expect {
-                Expect::Value(v) => (v, false),
-                Expect::Tracking => (self.tracking_value(&r.dst), true),
-            };
-            if r.old != expected {
-                r.status = Status::RejectStale;
-                continue;
-            }
-            if tracking && f.if_includes {
-                if let (Some(tip), Some(new)) = (expected, r.new) {
-                    if !self.integrated(r.src.as_deref(), new, &tip) {
-                        r.status = Status::RejectRemoteUpdated;
-                        continue;
-                    }
-                }
-            }
-            // A remote helper does not see the lease (git sends it as
-            // `option cas`, which the HTTP helper does not take).
-            r.lease_forced = !r.force;
-            r.force = true;
-        }
+        let leases = Leases {
+            named: &f.leases,
+            all: f.lease_all,
+            if_includes: f.if_includes,
+        };
+        rgit_porcelain::push::apply_leases(
+            list,
+            &leases,
+            &|dst| self.tracking_value(dst),
+            &|src, new, tip| self.integrated(src, new, tip),
+        );
     }
 
     /// Our remote-tracking ref's value for the remote ref `dst`.
@@ -1653,20 +1616,12 @@ impl Push<'_> {
     /// Whether `tip` is reachable from `new` or from an entry of the
     /// reflog of the local ref `src` stands for.
     fn integrated(&self, src: Option<&str>, new: ObjectId, tip: &ObjectId) -> bool {
-        if rgit_fetch::graph::is_ancestor(self.odb, tip, &new) {
-            return true;
-        }
         let local = match src {
             Some("HEAD") => self.head,
             other => other,
         };
-        let Some(entries) = local.and_then(|l| self.refs.reflog(l)) else {
-            return false;
-        };
-        entries
-            .iter()
-            .rev()
-            .any(|e| rgit_fetch::graph::is_ancestor(self.odb, tip, e))
+        let reflog = local.and_then(|l| self.refs.reflog(l)).unwrap_or_default();
+        rgit_porcelain::push::integrated(self.odb, &reflog, new, tip)
     }
 
     fn rejection_hints(&self, list: &[PushRef]) -> Result<(), Die> {
@@ -1701,27 +1656,16 @@ impl Push<'_> {
         let objects = refs_support::Objects::open(self.setup);
         let mut hooks = refs_support::UpdateHooks::new(self.setup, self.config, &objects);
         let hash = self.setup.format.object_format;
-        for r in list
-            .iter()
-            .filter(|r| matches!(r.status, Status::Ok | Status::UpToDate))
-        {
-            let Some(tracking) = remote.fetch.map_src(r.dst.as_bytes()) else {
+        for r in list {
+            let exists = |name: &str| self.refs.resolve(name).is_some();
+            let Some((tracking, update)) =
+                rgit_porcelain::push::tracking_update(remote, r, hash, exists)
+            else {
                 continue;
             };
-            let tracking = tracking.to_string();
             if self.flags.verbose {
                 eprintln!("{}", msg::updating_tracking(&tracking));
             }
-            let update = match r.new {
-                Some(new) => rgit_refs::RefUpdate::update(&tracking, new, None),
-                None => {
-                    if self.refs.resolve(&tracking).is_none() {
-                        continue;
-                    }
-                    rgit_refs::RefUpdate::delete(&tracking, hash, None)
-                }
-            }
-            .message(msg::REFLOG_MESSAGE);
             let mut tx = rgit_refs::Transaction::new(&store);
             if let Err(e) = tx.push(update).and_then(|()| tx.commit(&mut hooks)) {
                 eprintln!("error: {e}");
@@ -1995,68 +1939,4 @@ pub fn run_send_pack(ctx: &mut Context, argv: &[String]) -> CmdResult {
         flags: &flags,
     };
     push.to_url(dest)
-}
-
-/// Take the server's report into the list. A report line answers the
-/// first command for its ref (several updates of one ref: the later ones
-/// get none). With `report-status-v2` one command can get several `ok`
-/// lines whose options name what was really updated (a `proc-receive`
-/// hook rewriting `refs/for/<branch>`): each becomes its own entry, in
-/// report order after the command, with the reported name and values.
-fn apply_report(list: &mut Vec<PushRef>, reports: &[rgit_protocol::push::RefReport]) {
-    let mut answered: Vec<String> = Vec::new();
-    let mut out = Vec::with_capacity(list.len());
-    for mut r in list.drain(..) {
-        if r.status != Status::None {
-            out.push(r);
-            continue;
-        }
-        let first = !answered.contains(&r.dst);
-        answered.push(r.dst.clone());
-        let lines: Vec<_> = if first {
-            reports.iter().filter(|x| x.name == r.dst).collect()
-        } else {
-            Vec::new()
-        };
-        let Some((head, rest)) = lines.split_first() else {
-            r.status = Status::RemoteFailure;
-            out.push(r);
-            continue;
-        };
-        let template = r.clone();
-        apply_report_line(&mut r, head);
-        out.push(r);
-        for x in rest {
-            let mut extra = template.clone();
-            apply_report_line(&mut extra, x);
-            out.push(extra);
-        }
-    }
-    *list = out;
-}
-
-/// One report line for `r`: its status and the `report-status-v2`
-/// options. With options the summary shows the reported values; the
-/// update counts as forced only when the server says so.
-fn apply_report_line(r: &mut PushRef, x: &rgit_protocol::push::RefReport) {
-    if let Some(e) = &x.error {
-        r.status = Status::RemoteReject;
-        r.remote_msg = Some(e.clone()).filter(|m| !m.is_empty());
-        return;
-    }
-    r.status = Status::Ok;
-    let o = &x.options;
-    if !o.any() {
-        return;
-    }
-    if let Some(name) = &o.refname {
-        r.dst = name.clone();
-    }
-    if let Some(old) = o.old_oid {
-        r.old = Some(old).filter(|id| !id.is_null());
-    }
-    if let Some(new) = o.new_oid {
-        r.new = Some(new).filter(|id| !id.is_null());
-    }
-    r.forced_update = o.forced_update;
 }

@@ -223,6 +223,34 @@ pub struct NoProgress;
 
 impl Progress for NoProgress {}
 
+/// A borrowed [`Progress`] is one too (to hand `&mut dyn Progress` to
+/// code that takes a `P: Progress`).
+impl<P: Progress + ?Sized> Progress for &mut P {
+    fn start(&mut self, task: &str, total: Option<u64>) {
+        (**self).start(task, total);
+    }
+
+    fn advance(&mut self, done: u64) {
+        (**self).advance(done);
+    }
+
+    fn finish(&mut self) {
+        (**self).finish();
+    }
+
+    fn remote_message(&mut self, text: &[u8]) {
+        (**self).remote_message(text);
+    }
+
+    fn remote_end(&mut self) {
+        (**self).remote_end();
+    }
+
+    fn remote_error(&mut self, text: &[u8]) {
+        (**self).remote_error(text);
+    }
+}
+
 /// Stops an operation from another thread.
 ///
 /// Clone it, hand one copy to the operation and keep the other;

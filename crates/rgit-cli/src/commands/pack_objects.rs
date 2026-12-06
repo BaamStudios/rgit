@@ -50,7 +50,6 @@ use rgit_refs::name::{RefNameFlags, is_valid_refname};
 use rgit_refs::{IterItem, IterOptions, MAX_SYMREF_DEPTH, RefStore, Target};
 
 use crate::messages::pack_objects as msg;
-use crate::messages::push as push_msg;
 use crate::prelude::*;
 use crate::repo::{self, Mode};
 
@@ -914,25 +913,7 @@ pub(crate) fn show_enumerated(listed: &[ListedObject], bases: &[ListedObject]) {
 /// [`show_enumerated`]; `reused` objects sent verbatim from a bitmapped
 /// pack are not counted.
 fn show_enumerated_reused(listed: &[ListedObject], bases: &[ListedObject], reused: usize) {
-    let paths: std::collections::HashSet<u32> = listed
-        .iter()
-        .filter(|o| matches!(o.kind, ObjectKind::Tree | ObjectKind::Blob))
-        .map(|o| o.name_hash)
-        .collect();
-    let n = (listed.len()
-        + bases
-            .iter()
-            .filter(|b| paths.contains(&b.name_hash))
-            .count()) as u64;
-    let mut meter = rgit_progress::Progress::start(push_msg::PROGRESS_ENUMERATING, 0, &crate::callbacks::meters(true));
-    meter.set(n);
-    meter.stop();
-    let counted = n.saturating_sub(reused as u64);
-    let mut meter = rgit_progress::Progress::start(push_msg::PROGRESS_COUNTING, counted, &crate::callbacks::meters(true));
-    for i in 1..=counted {
-        meter.set(i);
-    }
-    meter.stop();
+    rgit_porcelain::push::send::show_enumerated(listed, bases, reused, &crate::callbacks::meters(true));
 }
 
 /// `pack.usePathWalk`: group objects by path for the delta search (also
@@ -1133,37 +1114,7 @@ pub(crate) fn island_core_first(ordered: &mut [ListedObject], islands: Option<&p
 /// `pack.windowMemory`, `pack.threads`, `pack.compression` (else
 /// `core.compression`) and `core.bigFileThreshold`. Also used by `push`.
 pub(crate) fn config_options(config: &ConfigSet) -> Result<WriteOptions, Die> {
-    let mut opts = WriteOptions {
-        compression: config_compression(config)?,
-        ..WriteOptions::default()
-    };
-    let int = |key: &str, wide: bool| -> Result<Option<i64>, Die> {
-        let v = if wide {
-            config.int64(key)
-        } else {
-            config.int(key)
-        };
-        v.map_err(|e| Die::Fatal(e.to_string()))
-    };
-    if let Some(v) = int("pack.window", false)? {
-        opts.window = v.max(0) as usize;
-    }
-    if let Some(v) = int("pack.depth", false)? {
-        opts.max_depth = v.max(0) as u32;
-    }
-    if let Some(v) = int("pack.windowmemory", true)? {
-        opts.window_memory = v.max(0) as u64;
-    }
-    if let Some(v) = int("pack.threads", false)? {
-        opts.threads = v.max(0) as usize;
-    }
-    if let Some(v) = config
-        .ulong("core.bigfilethreshold")
-        .map_err(|e| Die::Fatal(e.to_string()))?
-    {
-        opts.big_file_threshold = v;
-    }
-    Ok(opts)
+    rgit_porcelain::push::pack_options(config).map_err(Die::Fatal)
 }
 
 /// `--index-version=<version>[,<offset>]`.
@@ -1359,21 +1310,8 @@ fn set_read_only(path: &Path) {
 }
 
 /// `pack.compression`, else `core.compression`; `-1` is zlib's default.
-fn config_compression(config: &ConfigSet) -> Result<Option<u32>, Die> {
-    for key in ["pack.compression", "core.compression"] {
-        if let Ok(Some(v)) = config.int(key) {
-            return check_level(v);
-        }
-    }
-    Ok(None)
-}
-
 fn check_level(level: i64) -> Result<Option<u32>, Die> {
-    match level {
-        -1 => Ok(None),
-        0..=9 => Ok(Some(level as u32)),
-        _ => Err(Die::Fatal(msg::bad_compression(level))),
-    }
+    rgit_porcelain::push::compression_level(level).map_err(Die::Fatal)
 }
 
 fn read_line(input: &mut dyn BufRead) -> Result<Option<String>, Die> {

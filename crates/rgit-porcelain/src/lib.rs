@@ -93,6 +93,7 @@ pub mod messages;
 pub mod objects;
 pub mod options;
 pub mod ref_update;
+pub mod push;
 pub mod refs;
 mod repo;
 pub mod revision;

@@ -14,17 +14,28 @@ use std::io::{BufWriter, Read, Write};
 use rgit_hash::HashKind;
 use rgit_odb::ObjectDatabase;
 use rgit_pack::write::{self as pw, ListedObject, Tip, WriteOptions, WriteProgress};
+use rgit_progress::Meters;
+use rgit_progress::callback::{Progress, Sink};
 use rgit_protocol::push::{self, Advertisement, Command, Report, Request};
-use rgit_protocol::{Error as PError, Progress as RemoteProgress, Reader, SidebandReader, Writer};
+use rgit_protocol::{Error as PError, Reader, SidebandReader, Writer};
 use rgit_transport::Connection;
+
+use super::messages;
 
 /// An open connection with its advertisement.
 pub struct Session {
+    /// The connection.
     pub conn: Box<dyn Connection>,
+    /// What the server advertised (refs, capabilities, `.have`s).
     pub adv: Advertisement,
 }
 
 /// Read the advertisement from a fresh connection.
+///
+/// # Errors
+///
+/// The server hung up or sent something that is not an advertisement
+/// ([`advertisement_error`] turns it into git's message).
 pub fn start(mut conn: Box<dyn Connection>, hash: HashKind) -> Result<Session, PError> {
     let adv = {
         let mut reader = Reader::new(&mut conn, "push");
@@ -36,9 +47,13 @@ pub fn start(mut conn: Box<dyn Connection>, hash: HashKind) -> Result<Session, P
 
 /// What to send.
 pub struct Outgoing<'a> {
+    /// The ref updates to send.
     pub commands: Vec<Command>,
+    /// Atomic, quiet, push options.
     pub request: Request,
+    /// Where the objects come from.
     pub odb: &'a ObjectDatabase,
+    /// Their hash algorithm.
     pub hash: HashKind,
     /// From [`pack_objects`].
     pub objects: Vec<ListedObject>,
@@ -56,6 +71,11 @@ pub struct Outgoing<'a> {
     /// Show the local progress meters (`--progress`, or stderr is a
     /// terminal) and the `Total` line.
     pub progress: bool,
+    /// Where the meters are drawn when [`progress`](Self::progress).
+    pub meters: Meters,
+    /// Where the `Total` line (info) and a failure to complete the pack
+    /// after the server's report (fatal) go.
+    pub sink: Sink,
     /// `push.useBitmaps` (default true); false is reported to trace2 as
     /// `--no-use-bitmap-index` of the pack-objects child.
     pub use_bitmaps: bool,
@@ -69,6 +89,10 @@ pub struct Outgoing<'a> {
 /// thin pack the trees and blobs at the edge of what the server has.
 /// Computed before anything is sent, so that a failure cannot leave the
 /// server waiting for a pack.
+///
+/// # Errors
+///
+/// An object cannot be read (git's message).
 pub fn pack_objects(
     out: &Outgoing<'_>,
     adv: &Advertisement,
@@ -118,7 +142,7 @@ pub fn pack_objects(
     let ids: Vec<_> = listed.iter().map(|o| o.id).collect();
     out.odb.prefetch(&ids);
     if out.progress && !listed.is_empty() {
-        crate::commands::pack_objects::show_enumerated(&listed, &bases);
+        show_enumerated(&listed, &bases, 0, &out.meters);
     }
     Ok((pw::pack_order(&listed), bases))
 }
@@ -134,7 +158,7 @@ fn write_pack(w: &mut dyn Write, out: &Outgoing<'_>, adv: &Advertisement) -> Res
     let opts = WriteOptions {
         ofs_delta: adv.caps.contains("ofs-delta"),
         progress: WriteProgress {
-            meters: crate::callbacks::meters(out.progress),
+            meters: out.meters.clone(),
             compress: out.progress,
             write: out.progress,
             throughput: out.progress,
@@ -180,15 +204,12 @@ fn write_pack(w: &mut dyn Write, out: &Outgoing<'_>, adv: &Advertisement) -> Res
     if !out.progress {
         return Ok(());
     }
-    eprintln!(
-        "{}",
-        crate::messages::pack_objects::total(
-            summary.entries.len(),
-            summary.deltas,
-            summary.reused,
-            summary.reused_deltas,
-        )
-    );
+    out.sink.info(&messages::total(
+        summary.entries.len(),
+        summary.deltas,
+        summary.reused,
+        summary.reused_deltas,
+    ));
     Ok(())
 }
 
@@ -219,7 +240,12 @@ fn write_request(w: &mut dyn Write, out: &Outgoing<'_>, adv: &Advertisement) -> 
 
 /// Read the report (if one was asked for) and the rest of the server's
 /// output.
-fn read_response(r: &mut dyn Read, sideband: bool, report: bool) -> Result<Option<Report>, PError> {
+fn read_response(
+    r: &mut dyn Read,
+    sideband: bool,
+    report: bool,
+    progress: &mut dyn Progress,
+) -> Result<Option<Report>, PError> {
     if !sideband {
         if !report {
             return Ok(None);
@@ -227,7 +253,7 @@ fn read_response(r: &mut dyn Read, sideband: bool, report: bool) -> Result<Optio
         let mut reader = Reader::new(r, "push");
         return push::read_report(&mut reader).map(Some);
     }
-    let mut sb = SidebandReader::new(Reader::new(r, "push"), RemoteProgress::stderr());
+    let mut sb = SidebandReader::new(Reader::new(r, "push"), progress);
     let result = if report {
         let mut inner = Reader::new(&mut sb, "push");
         let rep = push::read_report(&mut inner);
@@ -261,8 +287,17 @@ fn read_response(r: &mut dyn Read, sideband: bool, report: bool) -> Result<Optio
 }
 
 /// Send `out` and return the server's report (`None` without
-/// `report-status`). Errors are git's messages.
-pub fn exchange(session: &mut Session, out: &Outgoing<'_>) -> Result<Option<Report>, String> {
+/// `report-status`). The server's messages (sideband channel 2, shown as
+/// `remote: ...` by git) go to `progress`.
+///
+/// # Errors
+///
+/// The request, the pack or the report failed (git's message).
+pub fn exchange(
+    session: &mut Session,
+    out: &Outgoing<'_>,
+    progress: &mut dyn Progress,
+) -> Result<Option<Report>, String> {
     let adv = &session.adv;
     let sideband = adv.caps.contains("side-band-64k");
     let report = adv.caps.contains("report-status-v2") || adv.caps.contains("report-status");
@@ -270,11 +305,11 @@ pub fn exchange(session: &mut Session, out: &Outgoing<'_>) -> Result<Option<Repo
     if conn.is_stateless() {
         write_request(conn, out, adv)?;
         conn.end_request().map_err(|e| e.to_string())?;
-        return read_response(conn, sideband, report).map_err(|e| e.to_string());
+        return read_response(conn, sideband, report, progress).map_err(|e| e.to_string());
     }
     let (r, w) = conn.split();
     std::thread::scope(|s| {
-        let reader = s.spawn(move || read_response(r, sideband, report));
+        let reader = s.spawn(move || read_response(r, sideband, report, progress));
         let written = write_request(w, out, adv);
         if written.is_err() {
             // The pack could not be completed (an object that cannot be
@@ -290,7 +325,7 @@ pub fn exchange(session: &mut Session, out: &Outgoing<'_>) -> Result<Option<Repo
             // Like git: the failure of the local pack, then the server's
             // report (which rejects the refs).
             (Err(e), Ok(Some(report))) => {
-                eprintln!("fatal: {e}");
+                out.sink.fatal(&e);
                 Ok(Some(report))
             }
             (Err(e), _) => Err(e),
@@ -310,7 +345,39 @@ pub fn finish_empty(mut session: Session) -> bool {
 /// message.
 pub fn advertisement_error(e: &PError) -> String {
     match e {
-        PError::HungUp => crate::messages::push::COULD_NOT_READ.to_owned(),
+        PError::HungUp => messages::COULD_NOT_READ.to_owned(),
         other => other.to_string(),
     }
+}
+
+/// The meters `Enumerating objects` and `Counting objects` of git's
+/// `pack-objects` for the objects to send (`listed`, and the `bases` at
+/// the edge whose paths are among them); `reused` objects sent verbatim
+/// from a bitmapped pack are not counted.
+pub fn show_enumerated(
+    listed: &[ListedObject],
+    bases: &[ListedObject],
+    reused: usize,
+    meters: &Meters,
+) {
+    use rgit_object::ObjectKind;
+    let paths: std::collections::HashSet<u32> = listed
+        .iter()
+        .filter(|o| matches!(o.kind, ObjectKind::Tree | ObjectKind::Blob))
+        .map(|o| o.name_hash)
+        .collect();
+    let n = (listed.len()
+        + bases
+            .iter()
+            .filter(|b| paths.contains(&b.name_hash))
+            .count()) as u64;
+    let mut meter = rgit_progress::Progress::start(messages::PROGRESS_ENUMERATING, 0, meters);
+    meter.set(n);
+    meter.stop();
+    let counted = n.saturating_sub(reused as u64);
+    let mut meter = rgit_progress::Progress::start(messages::PROGRESS_COUNTING, counted, meters);
+    for i in 1..=counted {
+        meter.set(i);
+    }
+    meter.stop();
 }

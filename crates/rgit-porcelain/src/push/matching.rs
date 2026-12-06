@@ -22,8 +22,8 @@ use rgit_protocol::push::AdvertisedRef;
 use rgit_remote::refspec::refname_match;
 use rgit_remote::{Refspec, RefspecSet};
 
+use super::messages as msg;
 use super::{PushRef, Status};
-use crate::messages::push as msg;
 
 /// The upstream (`branch.<name>.merge`) of a local branch.
 pub type Upstream<'a> = dyn Fn(&str) -> Option<String> + 'a;
@@ -48,7 +48,9 @@ pub struct Local<'a> {
 /// `hint:` text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchError {
+    /// The `error:` text.
     pub error: String,
+    /// The `hint:` text (advice `pushUnqualifiedRefname`).
     pub hint: Option<String>,
 }
 

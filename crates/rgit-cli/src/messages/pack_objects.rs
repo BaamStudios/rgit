@@ -86,9 +86,6 @@ pub fn bad_revision(rev: &str) -> String {
 }
 
 /// git: bad `--compression` value.
-pub fn bad_compression(level: i64) -> String {
-    format!("bad pack compression level {level}")
-}
 
 /// git: an unknown option line on standard input (`--revs`).
 pub fn not_a_rev(line: &str) -> String {
@@ -160,12 +157,7 @@ pub fn unable_to_write(path: &str, err: &str) -> String {
 }
 
 /// git: the summary after writing a pack (with progress).
-pub fn total(objects: usize, deltas: u32, reused: u32, reused_deltas: u32) -> String {
-    format!(
-        "Total {objects} (delta {deltas}), reused {reused} (delta {reused_deltas}), \
-         pack-reused 0 (from 0)"
-    )
-}
+pub use rgit_porcelain::push::messages::total;
 
 pub const BITMAP_DISABLED_NOT_PACKED: &str =
     "disabling bitmap writing, as some objects are not being packed";

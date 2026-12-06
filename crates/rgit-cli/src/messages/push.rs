@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Messages of `git push`, as printed by the reference git 2.56.0.
 
+pub use rgit_porcelain::push::messages::{REFLOG_MESSAGE, dst_multiple_src};
+
 pub const USAGE: &[&str] = &["git push [<options>] [<repository> [<refspec>...]]"];
 
 pub const H_VERBOSE: &str = "be more verbose";
@@ -81,10 +83,6 @@ pub fn missing_value(key: &str) -> String {
 pub fn bad_signed(value: &str) -> String {
     format!("bad signed argument: {value}")
 }
-pub const COULD_NOT_READ: &str = "Could not read from remote repository.\n\n\
-Please make sure you have the correct access rights\n\
-and the repository exists.";
-pub const REFLOG_MESSAGE: &str = "update by push";
 
 pub const NO_DESTINATION: &str = "No configured push destination.\n\
 Either specify the URL from the command-line or configure a remote repository using\n\
@@ -171,56 +169,6 @@ pub fn invalid_refspec(spec: &str) -> String {
     format!("invalid refspec '{spec}'")
 }
 
-pub fn src_no_match(src: &str) -> String {
-    format!("src refspec {src} does not match any")
-}
-
-pub fn src_ambiguous(src: &str) -> String {
-    format!("src refspec {src} matches more than one")
-}
-
-pub fn dst_ambiguous(dst: &str) -> String {
-    format!("dst refspec {dst} matches more than one")
-}
-
-pub fn dst_multiple_src(dst: &str) -> String {
-    format!("dst ref {dst} receives from more than one src")
-}
-
-pub fn unable_to_delete(name: &str) -> String {
-    format!("unable to delete '{name}': remote ref does not exist")
-}
-
-pub fn unqualified_dst(dst: &str, src: &str) -> String {
-    format!(
-        "The destination you provided is not a full refname (i.e.,\n\
-         starting with \"refs/\"). We tried to guess what you meant by:\n\
-         \n\
-         - Looking for a ref that matches '{dst}' on the remote side.\n\
-         - Checking if the <src> being pushed ('{src}')\n  \
-         is a ref in \"refs/{{heads,tags}}/\". If so we add a corresponding\n  \
-         refs/{{heads,tags}}/ prefix on the remote side.\n\
-         \n\
-         Neither worked, so we gave up. You must fully qualify the ref."
-    )
-}
-
-/// Advice after [`unqualified_dst`], by the type of the source object.
-pub fn unqualified_dst_hint(kind: &str, src: &str, dst: &str) -> Option<String> {
-    let (what, prefix) = match kind {
-        "commit" => ("create a new branch", "refs/heads/"),
-        "tag" => ("create a new tag", "refs/tags/"),
-        "tree" => ("tag a new tree", "refs/tags/"),
-        "blob" => ("tag a new blob", "refs/tags/"),
-        _ => return None,
-    };
-    Some(format!(
-        "The <src> part of the refspec is a {kind} object.\n\
-         Did you mean to {what} by pushing to\n\
-         '{src}:{prefix}{dst}'?"
-    ))
-}
-
 pub fn failed_to_push(url: &str) -> String {
     format!("failed to push some refs to '{url}'")
 }
@@ -304,11 +252,6 @@ See the 'Note about fast-forwards' in 'git push --help' for details.";
 pub fn cannot_parse_expected(expect: &str) -> String {
     format!("cannot parse expected object name '{expect}'")
 }
-
-/// git: progress meter while listing the objects to send.
-pub const PROGRESS_ENUMERATING: &str = "Enumerating objects";
-/// git: progress meter while looking up the objects to send.
-pub const PROGRESS_COUNTING: &str = "Counting objects";
 
 // --recurse-submodules
 pub fn bad_recurse_submodules(value: &str) -> String {
