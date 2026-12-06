@@ -35,6 +35,7 @@ use rgit_porcelain::diff::format::{self, PathStyle};
 use rgit_porcelain::diff::patch::{self, BlobSource, Contents, PairOptions};
 use rgit_porcelain::diff::settings::Settings;
 use rgit_porcelain::diff::stat::{self, FileStat, StatKind, StatLayout};
+use rgit_porcelain::diff::textconv_cache;
 use rgit_porcelain::diff::words::{self, Words};
 use rgit_porcelain::diff::{DiffError, TreeSource};
 use rgit_worktree::stat::{Checker, ContentFilter, index_mtime};
@@ -324,6 +325,25 @@ impl DiffOptions {
     /// (`diff.<driver>.textconv`) on both sides before writing a patch
     /// (`--[no-]textconv`; on by default, as for `git diff`). The
     /// statistics count the contents as stored.
+    ///
+    /// With `diff.<driver>.cachetextconv` the output for blobs of the
+    /// object database is kept in `refs/notes/textconv/<driver>`, as git
+    /// keeps it: read from there when the cache was made by the same
+    /// command, and each new conversion is added (a new commit of the ref,
+    /// reflog `update notes cache`). Writing the cache never fails the
+    /// diff.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let head = repo.rev_parse("HEAD")?;
+    /// let parent = repo.rev_parse("HEAD~1")?;
+    /// // The stored bytes, without textconv filters.
+    /// let diff = repo.diff(rgit::DiffOptions::tree_to_tree(Some(parent), Some(head)).textconv(false))?;
+    /// diff.write_patch(&mut std::io::stdout().lock())?;
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use]
     pub fn textconv(mut self, on: bool) -> DiffOptions {
         self.textconv = on;
@@ -802,6 +822,9 @@ pub struct Diff<'r> {
     relative: Option<BString>,
     /// The colours of [`DiffOptions::color`].
     colors: Option<Box<Paint>>,
+    /// The textconv caches read (`diff.<driver>.cachetextconv`), by
+    /// driver name.
+    textconv_caches: RefCell<std::collections::HashMap<String, textconv_cache::Cache>>,
 }
 
 /// What a coloured patch needs: the colour slots, `core.whitespace` and
@@ -1057,6 +1080,7 @@ impl<'r> Diff<'r> {
     fn with_attr<'c>(
         &self,
         c: Option<&'c Contents>,
+        side: &Option<collect::Side>,
         path: &[u8],
         textconv: bool,
     ) -> Result<Option<Cow<'c, Contents>>> {
@@ -1070,19 +1094,35 @@ impl<'r> Diff<'r> {
         }
         let attr = self.diff_attr(path)?;
         let conv = match attr.textconv().filter(|_| textconv) {
-            Some(cmd) => Some(
-                driver::run_textconv_with(
-                    cmd,
-                    &c.data,
-                    &self.tmp_dir(),
-                    &self.source.repo.repo.child_env,
-                )
-                .map_err(|e| Error::Conversion {
-                    path: path.into(),
-                    message: e.to_string(),
-                    diagnostics: Vec::new(),
-                })?,
-            ),
+            Some(cmd) => {
+                // `diff.<driver>.cachetextconv`: blobs of the object
+                // database only.
+                let from_odb = side.as_ref().is_some_and(|s| s.file.is_none()) && !c.oid.is_null();
+                let cached = match attr.driver() {
+                    Some(d) if d.cache_textconv && from_odb => Some(d.name.as_str()),
+                    _ => None,
+                };
+                match cached.and_then(|name| self.cached_textconv(name, cmd, &c.oid)) {
+                    Some(conv) => Some(conv),
+                    None => {
+                        let conv = driver::run_textconv_with(
+                            cmd,
+                            &c.data,
+                            &self.tmp_dir(),
+                            &self.source.repo.repo.child_env,
+                        )
+                        .map_err(|e| Error::Conversion {
+                            path: path.into(),
+                            message: e.to_string(),
+                            diagnostics: Vec::new(),
+                        })?;
+                        if let Some(name) = cached {
+                            self.cache_textconv(name, &c.oid, &conv);
+                        }
+                        Some(conv)
+                    }
+                }
+            }
             None => None,
         };
         let binary = attr.binary();
@@ -1093,6 +1133,52 @@ impl<'r> Diff<'r> {
         owned.conv = conv;
         owned.binary = binary;
         Ok(Some(Cow::Owned(owned)))
+    }
+
+    /// The text of blob `oid` in the textconv cache of driver `name`
+    /// (read on first use, valid for `command`).
+    fn cached_textconv(&self, name: &str, command: &str, oid: &ObjectId) -> Option<Vec<u8>> {
+        let repo = self.source.repo;
+        let mut caches = self.textconv_caches.borrow_mut();
+        let cache = caches.entry(name.to_owned()).or_insert_with(|| {
+            let tip = repo.ref_store().ok().and_then(|store| {
+                rgit_refs::RefStore::resolve_oid(&store, &textconv_cache::ref_name(name))
+                    .ok()
+                    .flatten()
+            });
+            textconv_cache::Cache::open(&repo.odb, tip, command)
+        });
+        cache.get(&repo.odb, oid)
+    }
+
+    /// Adds the text of blob `oid` to the cache of driver `name` and moves
+    /// its ref, as git does for every new entry. Failures are ignored (the
+    /// cache only saves work).
+    fn cache_textconv(&self, name: &str, oid: &ObjectId, conv: &[u8]) {
+        let repo = self.source.repo;
+        let mut caches = self.textconv_caches.borrow_mut();
+        let Some(cache) = caches.get_mut(name) else {
+            return;
+        };
+        if !cache.insert(&repo.odb, oid, conv) {
+            return;
+        }
+        let ident = |role| textconv_cache::identity(&repo.config, &*repo.env, role);
+        let (Some(author), Some(committer)) = (
+            ident(rgit_ident::ident::Role::Author),
+            ident(rgit_ident::ident::Role::Committer),
+        ) else {
+            return;
+        };
+        let Some(commit) = cache.commit(&repo.odb, repo.object_format(), &author, &committer)
+        else {
+            return;
+        };
+        let update = rgit_refs::RefUpdate::update(textconv_cache::ref_name(name), commit, None)
+            .message(textconv_cache::REFLOG_MESSAGE);
+        if let Ok(store) = repo.ref_store() {
+            let _ = repo.run_updates(&store, vec![update], &[]);
+        }
     }
 
     /// Where textconv filters get their temporary files: `$TMPDIR`, else
@@ -1183,8 +1269,8 @@ impl<'r> Diff<'r> {
             return Ok(());
         }
         let both = self.contents(entry)?;
-        let o = self.with_attr(both.0.as_ref(), &p.old_path, self.textconv)?;
-        let n = self.with_attr(both.1.as_ref(), &p.path, self.textconv)?;
+        let o = self.with_attr(both.0.as_ref(), &p.old, &p.old_path, self.textconv)?;
+        let n = self.with_attr(both.1.as_ref(), &p.new, &p.path, self.textconv)?;
         let attr = if o.is_some() || n.is_some() {
             self.diff_attr(&p.old_path)?
         } else {
@@ -1326,8 +1412,8 @@ impl<'r> Diff<'r> {
             return Ok(Some(StatKind::Unmerged));
         }
         let both = self.contents(entry)?;
-        let o = self.with_attr(both.0.as_ref(), &p.old_path, false)?;
-        let n = self.with_attr(both.1.as_ref(), &p.path, false)?;
+        let o = self.with_attr(both.0.as_ref(), &p.old, &p.old_path, false)?;
+        let n = self.with_attr(both.1.as_ref(), &p.new, &p.path, false)?;
         let (o, n) = (o.as_deref(), n.as_deref());
         if !patch::differs(p, o, n) {
             return Ok(None);
@@ -2389,6 +2475,7 @@ impl Repository {
             } else {
                 None
             },
+            textconv_caches: RefCell::default(),
         })
     }
 }

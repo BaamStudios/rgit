@@ -29,6 +29,7 @@ pub mod order;
 pub mod patch;
 pub mod settings;
 pub mod stat;
+pub mod textconv_cache;
 pub mod words;
 
 use std::fmt;

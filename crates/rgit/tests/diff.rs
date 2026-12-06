@@ -1027,3 +1027,48 @@ fn big_file_threshold_makes_files_binary_like_git() {
         &["diff", "--cached", "-a"],
     );
 }
+
+#[test]
+fn textconv_cache_is_read_and_written_like_git() {
+    let fx = two_commits();
+    if fx.is_skipped() {
+        return;
+    }
+    // The filter appends the text of `mode` (outside the work tree).
+    let mode = fx.home_dir().join("mode");
+    let filter = fx.home_dir().join("upper.sh");
+    std::fs::write(
+        &filter,
+        format!("#!/bin/sh\ntr a-z A-Z <\"$1\"\ncat '{}'\n", mode.display()),
+    )
+    .unwrap();
+    std::fs::write(&mode, "upper\n").unwrap();
+    let command = format!("sh '{}'", filter.display());
+    let fx = fx
+        .write(".gitattributes", "*.txt diff=upper\n")
+        .git(["config", "diff.upper.textconv", command.as_str()])
+        .git(["config", "diff.upper.cachetextconv", "true"]);
+    let (one, two) = {
+        let repo = open(&fx);
+        (id(&repo, "HEAD~1"), id(&repo, "HEAD"))
+    };
+    let o = || DiffOptions::tree_to_tree(Some(one), Some(two));
+    // rgit fills the cache; git then reads it (its filter now answers
+    // differently).
+    let repo = open(&fx);
+    let ours = patch(&repo, o());
+    let notes = text(fx.git_stdout(["ls-tree", "-r", "--name-only", "refs/notes/textconv/upper"]));
+    assert!(!notes.is_empty(), "no cache written");
+    let message = text(fx.git_stdout(["log", "-1", "--format=%B", "refs/notes/textconv/upper"]));
+    assert_eq!(message.trim_end(), command);
+    std::fs::write(&mode, "changed\n").unwrap();
+    let git = text(fx.git_stdout(["diff", "HEAD~1", "HEAD"]));
+    rgit_difftest::assert_same_text("diff (rgit's cache)", &git, &ours);
+    // And the other way round: git's cache entries are read.
+    let fx = fx.git(["update-ref", "-d", "refs/notes/textconv/upper"]);
+    std::fs::write(&mode, "third\n").unwrap();
+    let git = text(fx.git_stdout(["diff", "HEAD~1", "HEAD"]));
+    std::fs::write(&mode, "fourth\n").unwrap();
+    let repo = open(&fx);
+    rgit_difftest::assert_same_text("diff (git's cache)", &git, &patch(&repo, o()));
+}
