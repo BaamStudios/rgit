@@ -303,7 +303,11 @@ impl ps::ApplySteps for Steps<'_> {
 
     fn status(&mut self) -> Result<(), Die> {
         let _ = std::io::Write::flush(&mut std::io::stdout());
-        crate::commands::status::run(self.ctx, &["status".to_owned()]).map(|_| ())
+        // Paths relative to the directory the command started in.
+        let _ = std::env::set_current_dir(&self.repo.setup.original_cwd);
+        let r = crate::commands::status::run(self.ctx, &["status".to_owned()]).map(|_| ());
+        let _ = std::env::set_current_dir(&self.repo.setup.cwd);
+        r
     }
 }
 
