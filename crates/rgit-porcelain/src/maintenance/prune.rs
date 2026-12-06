@@ -183,7 +183,7 @@ fn finish(
     sources: &Sources<'_>,
     dry_run: bool,
     expire: u64,
-    seen: Option<&std::collections::HashSet<ObjectId, rgit_hash::IdBuildHasher>>,
+    seen: Option<&rgit_hash::OidSet>,
     report: &mut dyn FnMut(Pruned<'_>),
     check: impl Fn() -> Result<(), Error>,
 ) -> Result<(), Error> {

@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rgit_hash::{HashKind, Hasher, IdBuildHasher, ObjectId};
+use rgit_hash::{HashKind, Hasher, ObjectId, OidMap, OidSet};
 use rgit_object::{Commit, Tag, TreeIter};
 
 use super::{
@@ -147,7 +147,7 @@ enum Node {
 pub struct Graph<'a, S: ObjectSource + ?Sized> {
     source: &'a S,
     hash: HashKind,
-    nodes: HashMap<ObjectId, std::sync::Arc<Node>, IdBuildHasher>,
+    nodes: OidMap<std::sync::Arc<Node>>,
 }
 
 impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
@@ -349,7 +349,7 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
         let mut out = vec![0u32; n];
         // Objects of the pack are marked by bit, others by id.
         let mut seen_bits = vec![false; n];
-        let mut seen_other: HashSet<ObjectId, IdBuildHasher> = HashSet::default();
+        let mut seen_other: OidSet = OidSet::default();
         let mut seen = |id: &ObjectId| -> (bool, Option<usize>) {
             match bit_of(id) {
                 Some(b) => (!std::mem::replace(&mut seen_bits[b], true), Some(b)),
@@ -802,7 +802,7 @@ pub fn write_bitmap<S: ObjectSource + Sync + ?Sized>(
     opts: Options,
 ) -> Result<Written, BuildError> {
     let n = objs.objects.len();
-    let bit_map: HashMap<ObjectId, usize, IdBuildHasher> = objs
+    let bit_map: OidMap<usize> = objs
         .objects
         .iter()
         .enumerate()

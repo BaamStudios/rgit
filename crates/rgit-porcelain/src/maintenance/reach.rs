@@ -361,7 +361,7 @@ pub struct Walk<'a> {
     hash: HashKind,
     shallow: HashSet<ObjectId>,
     /// Everything marked so far.
-    pub seen: HashSet<ObjectId, rgit_hash::IdBuildHasher>,
+    pub seen: rgit_hash::OidSet,
     /// The marked objects in walk order: per call the commits newest
     /// first and the tags, then trees and blobs.
     pub listed: Vec<ListedObject>,
