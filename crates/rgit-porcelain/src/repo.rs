@@ -61,6 +61,9 @@ pub struct Repo {
     /// Shallow commits, grafts and the commit-graph, on first use.
     history: OnceLock<History>,
     diagnostics: Vec<Diagnostic>,
+    /// What [`Repo::replacements`] lends when replacing is off (an empty
+    /// map does not allocate).
+    no_replacements: HashMap<ObjectId, ObjectId>,
 }
 
 // One handle may serve several threads (ADR 0005, "Threads").
@@ -267,6 +270,7 @@ impl Repo {
             },
             graph_paranoia: crate::commit_graph::paranoid(env),
             history: OnceLock::new(),
+            no_replacements: HashMap::new(),
             setup,
             config,
             hash,
@@ -300,10 +304,9 @@ impl Repo {
     /// Replace refs as `original -> replacement` (empty when replacing is
     /// disabled).
     pub fn replacements(&mut self) -> &HashMap<ObjectId, ObjectId> {
-        static EMPTY: std::sync::OnceLock<HashMap<ObjectId, ObjectId>> = std::sync::OnceLock::new();
         match self.odb.replacements() {
             Some(m) => m,
-            None => EMPTY.get_or_init(HashMap::new),
+            None => &self.no_replacements,
         }
     }
 
