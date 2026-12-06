@@ -36,7 +36,7 @@ use rgit_refs::files::FilesStore;
 use rgit_refs::{IterItem, RefStore, RefUpdate, Transaction, TransactionError};
 use rgit_remote::{BranchConfig, Remotes};
 
-use crate::refs::{api_name, api_name_owned, backend_name};
+use crate::refs::{RefItems, api_name, api_name_owned, backend_name};
 use crate::{Diagnostic, Error, Level, Repository, Result};
 
 /// Object lookups for the hooks of a reference transaction.
@@ -287,8 +287,8 @@ impl Branch {
 /// before remote-tracking): an iterator of [`Branch`].
 pub struct Branches<'r> {
     repo: &'r Repository,
-    local: std::vec::IntoIter<IterItem>,
-    remote: std::vec::IntoIter<IterItem>,
+    local: RefItems<'r>,
+    remote: RefItems<'r>,
     head: Option<String>,
     remotes: Option<Remotes>,
 }
@@ -369,7 +369,7 @@ impl Repository {
     /// # Errors
     /// [`Error::Corrupt`] if the references cannot be listed.
     pub fn branches(&self, filter: BranchFilter) -> Result<Branches<'_>> {
-        let empty = || Vec::new().into_iter();
+        let empty = || RefItems::empty(self);
         let local = match filter {
             BranchFilter::Local | BranchFilter::All => self.reference_items(b"refs/heads/")?,
             BranchFilter::Remote => empty(),

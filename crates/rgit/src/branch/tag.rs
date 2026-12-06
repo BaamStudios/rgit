@@ -10,7 +10,7 @@ use rgit_commit::message::Cleanup;
 
 use super::{Kinds, transaction_error};
 use crate::MessageCleanup;
-use crate::refs::{api_name_owned, backend_name};
+use crate::refs::{RefItems, api_name_owned, backend_name};
 use crate::{Error, Repository, Result};
 
 /// A tag, as [`Repository::tags`] lists it.
@@ -48,7 +48,7 @@ impl TagReference {
 /// [`TagReference`].
 pub struct Tags<'r> {
     kinds: Kinds<'r>,
-    items: std::vec::IntoIter<IterItem>,
+    items: RefItems<'r>,
 }
 
 impl std::fmt::Debug for Tags<'_> {

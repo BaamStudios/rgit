@@ -227,28 +227,70 @@ impl Repository {
     ///
     /// # Errors
     /// [`Error::Corrupt`] if the references cannot be listed.
-    pub fn references(&self, prefix: impl AsRef<[u8]>) -> Result<References> {
+    pub fn references(&self, prefix: impl AsRef<[u8]>) -> Result<References<'_>> {
         Ok(References {
             items: self.reference_items(prefix.as_ref())?,
         })
     }
 
-    /// The backend's items below `prefix`, sorted by name.
-    pub(crate) fn reference_items(&self, prefix: &[u8]) -> Result<std::vec::IntoIter<IterItem>> {
+    /// The backend's items below `prefix`, sorted by name, read as the
+    /// caller goes ([`rgit_refs::files::FilesStore::refs`]).
+    pub(crate) fn reference_items(&self, prefix: &[u8]) -> Result<RefItems<'_>> {
         let prefix = backend_name(prefix);
-        Ok(self
-            .refs
-            .iter(&IterOptions::prefix(prefix))
-            .map_err(refs_error)?
-            .into_iter())
+        Ok(RefItems {
+            repo: self,
+            inner: Some(
+                self.refs
+                    .refs(&IterOptions::prefix(prefix))
+                    .map_err(refs_error)?,
+            ),
+        })
     }
 }
 
-/// The references below a prefix, sorted by name: the iterator of
-/// [`Repository::references`].
-#[derive(Debug)]
-pub struct References {
-    items: std::vec::IntoIter<IterItem>,
+/// The items of the reference store below a prefix, streamed. An error
+/// of the store ends the iteration and goes to the diagnostics of the
+/// repository ([`Repository::take_diagnostics`]).
+pub(crate) struct RefItems<'r> {
+    repo: &'r Repository,
+    inner: Option<rgit_refs::files::RefIter<'r>>,
+}
+
+impl RefItems<'_> {
+    /// Nothing at all.
+    pub(crate) fn empty(repo: &Repository) -> RefItems<'_> {
+        RefItems { repo, inner: None }
+    }
+}
+
+impl Iterator for RefItems<'_> {
+    type Item = IterItem;
+
+    fn next(&mut self) -> Option<IterItem> {
+        match self.inner.as_mut()?.next()? {
+            Ok(item) => Some(item),
+            Err(e) => {
+                self.inner = None;
+                self.repo.push_diagnostics([crate::Diagnostic {
+                    level: crate::Level::Error,
+                    text: e.to_string(),
+                }]);
+                None
+            }
+        }
+    }
+}
+
+/// The references below a prefix, sorted by name and read as the
+/// iteration goes: the iterator of [`Repository::references`].
+pub struct References<'r> {
+    items: RefItems<'r>,
+}
+
+impl std::fmt::Debug for References<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("References").finish_non_exhaustive()
+    }
 }
 
 /// A reference of the backend as this API gives it out.
@@ -264,7 +306,7 @@ pub(crate) fn api_reference(r: rgit_refs::Reference) -> Reference {
     }
 }
 
-impl Iterator for References {
+impl Iterator for References<'_> {
     type Item = Reference;
 
     fn next(&mut self) -> Option<Reference> {
@@ -275,10 +317,6 @@ impl Iterator for References {
             _ => None,
         })
     }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (0, self.items.size_hint().1)
-    }
 }
 
-impl std::iter::FusedIterator for References {}
+impl std::iter::FusedIterator for References<'_> {}

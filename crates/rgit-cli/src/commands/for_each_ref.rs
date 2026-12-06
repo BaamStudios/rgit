@@ -14,7 +14,7 @@ use rgit_config::color::ColorBool;
 use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
 use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
-use rgit_refs::{IterItem, IterOptions, RefStore, Target};
+use rgit_refs::{IterItem, IterOptions, Target};
 
 use crate::messages::for_each_ref as msg;
 use crate::messages::ref_filter as rmsg;
@@ -227,14 +227,16 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
         prefix: String::new(),
         include_root_refs: root_refs.get(),
     };
+    // Read as it goes (loose references merged with packed-refs).
     let listed = store
-        .iter(&iter_opts)
+        .refs(&iter_opts)
         .map_err(|e| Die::Fatal(e.to_string()))?;
     let icase = ignore_case.get();
     let excludes = excludes.borrow();
     let mut reach = Reach::new(&objects, &filters);
     let mut items = Vec::new();
     for entry in listed {
+        let entry = entry.map_err(|e| Die::Fatal(e.to_string()))?;
         let r = match entry {
             IterItem::Ref(r) => r,
             IterItem::Broken(n) => {

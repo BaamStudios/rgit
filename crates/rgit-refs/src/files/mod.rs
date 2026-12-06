@@ -15,9 +15,11 @@
 //! [`FilesStore`] then forwards to [`crate::reftable::backend`], so that
 //! callers work with either format through the same type.
 
+mod iter;
 mod pack;
 mod transaction;
 
+pub use iter::RefIter;
 pub use pack::PackFilter;
 pub(crate) use transaction::check_old;
 
