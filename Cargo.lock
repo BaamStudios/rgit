@@ -1015,6 +1015,7 @@ dependencies = [
  "rgit-fetch",
  "rgit-fs",
  "rgit-hash",
+ "rgit-http",
  "rgit-index",
  "rgit-messages",
  "rgit-object",

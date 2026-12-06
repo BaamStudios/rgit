@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Messages of `git push`, as printed by the reference git 2.56.0.
 
-pub use rgit_porcelain::push::messages::{REFLOG_MESSAGE, dst_multiple_src};
+pub use rgit_porcelain::push::messages::{
+    REFLOG_MESSAGE, dst_multiple_src, transport_not_supported,
+};
 
 pub const USAGE: &[&str] = &["git push [<options>] [<repository> [<refspec>...]]"];
 
@@ -56,9 +58,6 @@ pub fn helper_no_push_option(name: &str) -> String {
 }
 
 /// rgit: a transport that cannot push yet.
-pub fn transport_not_supported(url: &str) -> String {
-    format!("rgit push: pushing to '{url}' is not supported yet")
-}
 
 pub const DELETE_WITHOUT_REFS: &str = "--delete doesn't make sense without any refs";
 pub const DELETE_EMPTY: &str = "--delete only accepts plain target ref names";

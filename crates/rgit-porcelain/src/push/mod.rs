@@ -267,6 +267,77 @@ pub fn apply_report_line(r: &mut PushRef, x: &rgit_protocol::push::RefReport) {
     r.forced_update = o.forced_update;
 }
 
+/// How a push reaches the server ([`connect`]).
+pub enum Opened {
+    /// A connection to `receive-pack` (start the exchange with
+    /// [`send::start`]).
+    Pack(Box<dyn rgit_transport::Connection>),
+    /// A remote helper without `connect` (`list for-push`, `push` /
+    /// `export`); also a dumb HTTP server, pushed to through
+    /// `remote-http` as git does.
+    Helper(Box<rgit_transport::helper::Helper>),
+}
+
+/// Open the way to `url` for a push: the transport or remote helper for
+/// it, the `protocol.allow` check, then the connection made with the
+/// options `options` returns (called after the check, so that its errors
+/// come in git's order).
+///
+/// # Errors
+///
+/// No transport for the URL, a protocol that is not allowed, a failed
+/// connection; git's message.
+pub fn connect(
+    url: &str,
+    settings: &rgit_transport::Settings<'_>,
+    ctx: &rgit_transport::helper::HelperContext,
+    options: impl FnOnce() -> Result<rgit_transport::ConnectOptions, String>,
+) -> Result<Opened, String> {
+    use rgit_transport::helper::{Helper, HelperSpec, Target};
+    let mut transport =
+        match rgit_http::target_for(url, settings, ctx).map_err(|e| e.to_string())? {
+            Some(Target::Transport(t)) => t,
+            Some(Target::Helper(h)) => {
+                rgit_remote::check_allowed(
+                    rgit_fetch::protocol_name(url).as_bytes(),
+                    settings.config,
+                    settings.env,
+                )
+                .map_err(|e| e.to_string())?;
+                options()?;
+                return Ok(Opened::Helper(h));
+            }
+            None => return Err(messages::transport_not_supported(url)),
+        };
+    rgit_remote::check_allowed(
+        rgit_fetch::protocol_name(url).as_bytes(),
+        settings.config,
+        settings.env,
+    )
+    .map_err(|e| e.to_string())?;
+    let opts = options()?;
+    match transport.connect(&opts) {
+        Ok(c) => Ok(Opened::Pack(c)),
+        Err(e) => {
+            if transport.take_dumb().is_none() {
+                return Err(e.to_string());
+            }
+            let spec = HelperSpec {
+                name: url
+                    .split("://")
+                    .next()
+                    .unwrap_or("http")
+                    .to_ascii_lowercase(),
+                remote: ctx.remote.clone().unwrap_or_else(|| url.to_string()),
+                url: url.to_string(),
+            };
+            Helper::start(spec, ctx, &settings.base_env)
+                .map(|h| Opened::Helper(Box::new(h)))
+                .map_err(|e| e.to_string())
+        }
+    }
+}
+
 /// What a lease (`--force-with-lease`) expects of a remote ref.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Expect {

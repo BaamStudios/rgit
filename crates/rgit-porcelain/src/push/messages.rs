@@ -27,6 +27,11 @@ pub fn total(objects: usize, deltas: u32, reused: u32, reused_deltas: u32) -> St
     )
 }
 
+/// No transport can push to `url`.
+pub fn transport_not_supported(url: &str) -> String {
+    format!("rgit push: pushing to '{url}' is not supported yet")
+}
+
 /// The remote could not unpack the pack (`unpack <error>` in its report).
 pub fn remote_unpack_failed(e: &str) -> String {
     format!("remote unpack failed: {e}")

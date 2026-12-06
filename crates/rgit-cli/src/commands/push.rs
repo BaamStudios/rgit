@@ -38,7 +38,7 @@ use rgit_odb::ObjectDatabase;
 use rgit_protocol::push::{Command, Request};
 use rgit_remote::{BranchConfig, Direction, PushDefault, Refspec, RefspecSet, Remote, Remotes};
 use rgit_protocol::push::{AdvertisedRef, Advertisement};
-use rgit_transport::helper::{Helper, HelperContext, HelperSpec, OptionReply, Target};
+use rgit_transport::helper::{Helper, HelperContext, OptionReply};
 use rgit_transport::{ConnectOptions, IpVersion, Service, Settings};
 
 use crate::messages::push as msg;
@@ -1172,67 +1172,34 @@ impl Push<'_> {
         }
         // A remote helper without `connect` is driven with `list for-push`
         // and `push`/`export` instead of the pack protocol.
-        let mut helper: Option<Helper> = None;
-        let mut transport = match rgit_http::target_for(url, &settings, &helper_ctx).map_err(fatal)? {
-            Some(Target::Transport(t)) => Some(t),
-            Some(Target::Helper(h)) => {
-                helper = Some(*h);
-                None
-            }
-            None => return Err(Die::Fatal(msg::transport_not_supported(url))),
+        let options = || -> Result<ConnectOptions, String> {
+            let mut opts = ConnectOptions::new(Service::ReceivePack);
+            opts.sink = crate::callbacks::stderr_sink();
+            opts.program = f.receive_pack.clone();
+            // There is no protocol v2 push: asking for 2 asks for nothing.
+            opts.protocol_version =
+                match rgit_fetch::protocol_version(self.config, &env).map_err(|e| e.to_string())? {
+                    rgit_protocol::ProtocolVersion::V1 => rgit_protocol::ProtocolVersion::V1,
+                    _ => rgit_protocol::ProtocolVersion::V0,
+                };
+            opts.trace_name = Some("push".into());
+            opts.verbosity = f.verbosity;
+            rgit_protocol::session_id::set_advertise(
+                self.config
+                    .bool("transfer.advertiseSID")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
+            );
+            Ok(opts)
         };
-        rgit_remote::check_allowed(
-            rgit_fetch::protocol_name(url).as_bytes(),
-            self.config,
-            &env,
-        )
-        .map_err(fatal)?;
-        let mut opts = ConnectOptions::new(Service::ReceivePack);
-        opts.sink = crate::callbacks::stderr_sink();
-        opts.program = f.receive_pack.clone();
-        // There is no protocol v2 push: asking for 2 asks for nothing.
-        opts.protocol_version = match rgit_fetch::protocol_version(self.config, &env)
-            .map_err(fatal)?
-        {
-            rgit_protocol::ProtocolVersion::V1 => rgit_protocol::ProtocolVersion::V1,
-            _ => rgit_protocol::ProtocolVersion::V0,
-        };
-        opts.trace_name = Some("push".into());
-        opts.verbosity = f.verbosity;
-        rgit_protocol::session_id::set_advertise(
-            self.config
-                .bool("transfer.advertiseSID")
-                .ok()
-                .flatten()
-                .unwrap_or(false),
-        );
-        let mut connected = None;
-        if helper.is_none() {
-            if let Some(t) = transport.as_mut() {
-                match t.connect(&opts) {
-                    Ok(c) => connected = Some(c),
-                    Err(e) => {
-                        if t.take_dumb().is_none() {
-                            return Err(fatal(e));
-                        }
-                        // A dumb server: the push goes through WebDAV, by
-                        // `remote-http` as with git.
-                        let spec = HelperSpec {
-                            name: url
-                                .split("://")
-                                .next()
-                                .unwrap_or("http")
-                                .to_ascii_lowercase(),
-                            remote: helper_ctx.remote.clone().unwrap_or_else(|| url.to_string()),
-                            url: url.to_string(),
-                        };
-                        helper = Some(
-                            Helper::start(spec, &helper_ctx, &settings.base_env).map_err(fatal)?,
-                        );
-                    }
-                }
-            }
-        }
+        let (mut helper, connected) =
+            match rgit_porcelain::push::connect(url, &settings, &helper_ctx, options)
+                .map_err(Die::Fatal)?
+            {
+                rgit_porcelain::push::Opened::Pack(c) => (None, Some(c)),
+                rgit_porcelain::push::Opened::Helper(h) => (Some(*h), None),
+            };
         let mut session = match (&mut helper, connected) {
             (Some(h), _) => send::Session {
                 conn: Box::new(NoConnection),
