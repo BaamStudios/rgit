@@ -1145,6 +1145,7 @@ dependencies = [
 name = "rgit-revwalk"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "regex",
  "rgit-bstr",
  "rgit-date",

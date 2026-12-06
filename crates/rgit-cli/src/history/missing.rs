@@ -213,6 +213,9 @@ impl Trees<'_, '_> {
     }
 
     fn parse_into(&self, id: &ObjectId, data: &[u8], out: &mut TreeEntries) -> Result<(), Die> {
+        if out.parse_canonical(self.repo.objects.hash_kind(), data) {
+            return Ok(());
+        }
         out.clear();
         for entry in TreeIter::new(self.repo.objects.hash_kind(), data) {
             let entry = entry.map_err(|_| Self::bad(id))?;

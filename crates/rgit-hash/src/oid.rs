@@ -64,7 +64,7 @@ fn decode_hex_into(hex: &[u8], out: &mut [u8]) -> Result<(), Error> {
 ///
 /// [`Display`](fmt::Display) prints lowercase hex; a precision abbreviates,
 /// so `format!("{id:.7}")` gives the first seven hex digits.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Eq, PartialOrd, Ord)]
 pub enum ObjectId {
     /// A SHA-1 id.
     Sha1([u8; 20]),
@@ -200,6 +200,30 @@ impl ObjectId {
 /// Hashes the first eight bytes of the id only: they are uniformly
 /// distributed already (see [`crate::OidHasher`]). Ids of different kinds
 /// may hash alike; they still compare unequal.
+/// Compared in machine words: the derived comparison of the byte arrays
+/// calls `bcmp`, which costs more than the comparison in hash lookups.
+impl PartialEq for ObjectId {
+    #[inline]
+    fn eq(&self, other: &ObjectId) -> bool {
+        #[inline]
+        fn word(b: &[u8], at: usize) -> u64 {
+            u64::from_ne_bytes(b[at..at + 8].try_into().expect("eight bytes"))
+        }
+        match (self, other) {
+            (ObjectId::Sha1(a), ObjectId::Sha1(b)) => {
+                word(a, 0) == word(b, 0) && word(a, 8) == word(b, 8) && word(a, 12) == word(b, 12)
+            }
+            (ObjectId::Sha256(a), ObjectId::Sha256(b)) => {
+                word(a, 0) == word(b, 0)
+                    && word(a, 8) == word(b, 8)
+                    && word(a, 16) == word(b, 16)
+                    && word(a, 24) == word(b, 24)
+            }
+            _ => false,
+        }
+    }
+}
+
 impl std::hash::Hash for ObjectId {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         let b = self.as_bytes();

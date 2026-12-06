@@ -68,6 +68,39 @@ impl TreeEntries {
         self.items.push((kind, start, self.names.len() as u32, id));
     }
 
+    /// Replace the entries with those of the tree `data` if it is written
+    /// the way git writes trees: every mode one of `100644`, `100755`,
+    /// `120000`, `40000` and `160000`, every name non-empty, every id
+    /// complete. `false` (entries undefined) for any other tree, which the
+    /// caller then parses in full to report what is wrong.
+    pub fn parse_canonical(&mut self, hash: rgit_hash::HashKind, data: &[u8]) -> bool {
+        self.clear();
+        let id_len = hash.byte_len();
+        let mut rest = data;
+        while !rest.is_empty() {
+            let (kind, skip) = match rest {
+                [b'1', b'0', b'0', b'6', b'4', b'4', b' ', ..]
+                | [b'1', b'0', b'0', b'7', b'5', b'5', b' ', ..]
+                | [b'1', b'2', b'0', b'0', b'0', b'0', b' ', ..] => (ItemKind::Blob, 7),
+                [b'4', b'0', b'0', b'0', b'0', b' ', ..] => (ItemKind::Tree, 6),
+                [b'1', b'6', b'0', b'0', b'0', b'0', b' ', ..] => (ItemKind::Gitlink, 7),
+                _ => return false,
+            };
+            let after = &rest[skip..];
+            let Some(nul) = memchr::memchr(0, after) else {
+                return false;
+            };
+            if nul == 0 || after.len() - nul - 1 < id_len {
+                return false;
+            }
+            let id = ObjectId::from_bytes(hash, &after[nul + 1..nul + 1 + id_len])
+                .expect("length checked");
+            self.push(kind, &after[..nul], id);
+            rest = &after[nul + 1 + id_len..];
+        }
+        true
+    }
+
     /// The number of entries.
     pub fn len(&self) -> usize {
         self.items.len()
@@ -553,6 +586,7 @@ impl<S: TreeSource> ObjectLister<S> {
         // needs nothing more, not even its path (unless it was named on
         // the command line: its kind is checked).
         let quick_skip = self.objects.is_none();
+        let mut path = Vec::new();
         for i in 0..items.len() {
             let (kind, item_name, item_id) = items.get(i);
             if quick_skip
@@ -562,7 +596,7 @@ impl<S: TreeSource> ObjectLister<S> {
             {
                 continue;
             }
-            let mut path = Vec::with_capacity(name.len() + 1 + item_name.len());
+            path.clear();
             if !name.is_empty() {
                 path.extend_from_slice(name);
                 path.push(b'/');
