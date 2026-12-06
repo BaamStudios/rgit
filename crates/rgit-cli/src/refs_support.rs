@@ -165,6 +165,28 @@ impl Objects {
 
     /// The type of an object.
     pub fn kind(&self, id: &ObjectId) -> Option<ObjectKind> {
+        if self.replace.is_empty() {
+            // From the pack entry headers, without inflating the object.
+            for l in &self.layers {
+                for pack in l.packs.packs() {
+                    let Some(pos) = pack.index().lookup(id) else {
+                        continue;
+                    };
+                    if let Ok((kind, _)) = pack
+                        .index()
+                        .offset_at(pos)
+                        .and_then(|o| pack.object_info(o))
+                    {
+                        return Some(match kind {
+                            rgit_pack::ObjectKind::Commit => ObjectKind::Commit,
+                            rgit_pack::ObjectKind::Tree => ObjectKind::Tree,
+                            rgit_pack::ObjectKind::Blob => ObjectKind::Blob,
+                            rgit_pack::ObjectKind::Tag => ObjectKind::Tag,
+                        });
+                    }
+                }
+            }
+        }
         for l in &self.layers {
             if let Ok(Some(h)) = l.loose.header(id) {
                 return Some(h.kind);
