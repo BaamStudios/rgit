@@ -231,22 +231,31 @@ impl PackData {
     /// Inflate at most `limit` bytes of the data of entry `h` (for reading
     /// the sizes at the start of a delta without inflating all of it).
     pub fn inflate_prefix(&self, h: &EntryHeader, limit: usize) -> Result<Vec<u8>, Error> {
-        let input = self.entry_bytes(h.data_offset)?;
-        let mut d = Decompress::new(true);
-        let mut out = Vec::with_capacity(limit);
-        loop {
-            let consumed = d.total_in() as usize;
-            let before = out.len();
-            let status = d
-                .decompress_vec(&input[consumed..], &mut out, FlushDecompress::None)
-                .map_err(zlib_error)?;
-            if status == Status::StreamEnd || out.len() == limit {
-                return Ok(out);
-            }
-            if out.len() == before && d.total_in() as usize == consumed {
-                return Err(Error::InflateTruncated);
-            }
+        thread_local! {
+            // Setting up a zlib stream costs more than inflating the few
+            // bytes wanted here: one per thread is reset and reused.
+            static PREFIX: std::cell::RefCell<Decompress> =
+                std::cell::RefCell::new(Decompress::new(true));
         }
+        let input = self.entry_bytes(h.data_offset)?;
+        PREFIX.with(|d| {
+            let mut d = d.borrow_mut();
+            d.reset(true);
+            let mut out = Vec::with_capacity(limit);
+            loop {
+                let consumed = d.total_in() as usize;
+                let before = out.len();
+                let status = d
+                    .decompress_vec(&input[consumed..], &mut out, FlushDecompress::None)
+                    .map_err(zlib_error)?;
+                if status == Status::StreamEnd || out.len() == limit {
+                    return Ok(out);
+                }
+                if out.len() == before && d.total_in() as usize == consumed {
+                    return Err(Error::InflateTruncated);
+                }
+            }
+        })
     }
 }
 

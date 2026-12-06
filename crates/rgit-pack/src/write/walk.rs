@@ -1092,7 +1092,34 @@ fn mark_excluded<S: ObjectSource + ?Sized>(
 
 /// Look up the type (and for tags the target) of each id, for packing a
 /// plain object list. Unknown ids are an error.
-pub fn describe<S: ObjectSource + ?Sized>(
+///
+/// Large lists are looked up by several threads: finding the type of a
+/// packed delta means following its chain of bases.
+pub fn describe<S: ObjectSource + Sync + ?Sized>(
+    source: &S,
+    hash: HashKind,
+    ids: &[ObjectId],
+) -> Result<Vec<ListedObject>, WriteError> {
+    const CHUNK: usize = 1 << 14;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if ids.len() <= CHUNK || threads <= 1 {
+        return describe_serial(source, hash, ids);
+    }
+    let chunk = ids.len().div_ceil(threads).max(CHUNK);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = ids
+            .chunks(chunk)
+            .map(|part| s.spawn(move || describe_serial(source, hash, part)))
+            .collect();
+        let mut out = Vec::with_capacity(ids.len());
+        for h in handles {
+            out.extend(h.join().expect("describe thread")?);
+        }
+        Ok(out)
+    })
+}
+
+fn describe_serial<S: ObjectSource + ?Sized>(
     source: &S,
     hash: HashKind,
     ids: &[ObjectId],
