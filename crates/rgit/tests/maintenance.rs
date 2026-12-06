@@ -963,8 +963,9 @@ fn recent_objects_hook_keeps_what_it_names() {
     assert!(matches!(err, rgit::Error::Unsupported { .. }), "{err:?}");
     repo.gc(&GcOptions::new().prune_before(now).run_hooks(true))
         .unwrap();
+    let diagnostics = repo.take_diagnostics();
     let ours = cruft_objects(&fx.work_dir());
-    assert_eq!(ours.1, std::slice::from_ref(&kept));
+    assert_eq!(ours.1, std::slice::from_ref(&kept), "{diagnostics:?}");
     assert_eq!(ours, cruft_objects(&twin));
     // A plain prune with the hook keeps the object as well.
     let report = repo.prune(&PruneOptions::new().run_hooks(true)).unwrap();
@@ -1054,4 +1055,92 @@ fn filtered_repack_like_git() {
     assert_eq!(ours3, pack_counts(&twin3.join(".git/objects/pack")));
     assert_eq!(ours3[0], (false, 0), "{ours3:?}");
     assert_fsck(&fx3);
+}
+
+#[test]
+fn commit_auto_gc_runs_the_recent_objects_hook_with_the_commit_hooks() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .git(["repack", "-q", "-d"])
+        .git(["config", "user.name", "A U Thor"])
+        .git(["config", "user.email", "author@example.com"])
+        .git(["config", "gc.autoPackLimit", "1"])
+        .git(["config", "gc.autoDetach", "false"])
+        .write("kept.txt", "the hook names me\n")
+        .write("lost.txt", "nobody names me\n")
+        .git(["hash-object", "-w", "kept.txt", "lost.txt"]);
+    let kept = text(fx.git_stdout(["hash-object", "kept.txt"]));
+    let kept = kept.trim().to_owned();
+    let lost = text(fx.git_stdout(["hash-object", "lost.txt"]));
+    for id in [kept.as_str(), lost.trim()] {
+        let path = fx
+            .work_dir()
+            .join(".git/objects")
+            .join(&id[..2])
+            .join(&id[2..]);
+        let status = std::process::Command::new("touch")
+            .args(["-d", "2000-01-01"])
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    // A second pack: two packs make the automatic gc run.
+    sh(
+        &fx,
+        "git rev-parse HEAD | git pack-objects -q .git/objects/pack/pack >/dev/null",
+    );
+    let fx = fx
+        .write_executable("hook.sh", format!("#!/bin/sh\necho {kept}\n"))
+        .git(["config", "gc.recentObjectsHook", "./hook.sh"])
+        .write("a.txt", "changed\n")
+        .git(["add", "a.txt"]);
+    let twin = twin_named(&fx, "commit-gc");
+    let plain = twin_named(&fx, "commit-no-hooks");
+    // `git commit` followed by `git gc --auto` (the step the library's
+    // commit runs; git 2.56 itself runs `maintenance run --auto`).
+    git_in(
+        &fx,
+        &twin,
+        &[
+            "-c",
+            "maintenance.auto=false",
+            "commit",
+            "-q",
+            "-m",
+            "change",
+        ],
+    );
+    git_in(&fx, &twin, &["gc", "--auto", "--quiet"]);
+    let repo = open(&fx);
+    repo.commit(
+        rgit::CommitOptions::new()
+            .message("change")
+            .auto_gc(true)
+            .run_hooks(true),
+    )
+    .unwrap();
+    let diagnostics = repo.take_diagnostics();
+    let ours = cruft_objects(&fx.work_dir());
+    assert_eq!(ours.1, std::slice::from_ref(&kept), "{diagnostics:?}");
+    assert_eq!(ours, cruft_objects(&twin));
+    let loose =
+        |dir: &std::path::Path| counted(&git_in(&fx, dir, &["count-objects", "-v"]), "count");
+    assert_eq!(loose(&fx.work_dir()), loose(&twin));
+    // Without hooks the gc is skipped with a warning, not failed quietly.
+    let repo = OpenOptions::isolated().open(&plain).unwrap();
+    repo.take_diagnostics();
+    repo.commit(rgit::CommitOptions::new().message("change").auto_gc(true))
+        .unwrap();
+    let warnings = repo.take_diagnostics();
+    assert!(
+        warnings
+            .iter()
+            .any(|d| d.to_string().contains("gc.recentObjectsHook")),
+        "{warnings:?}"
+    );
+    assert_eq!(cruft_objects(&plain).0, 0);
 }

@@ -248,7 +248,11 @@ impl CommitOptions {
     /// ([`Repository::gc`](crate::Repository::gc) with
     /// [`GcOptions::auto`](crate::GcOptions::auto), unless
     /// `maintenance.auto` or `gc.auto=0` switch it off); its failures are
-    /// not the commit's. Off by default.
+    /// not the commit's and come back as warnings
+    /// ([`Repository::take_diagnostics`](crate::Repository::take_diagnostics)).
+    /// With [`CommitOptions::run_hooks`] the gc runs its hooks too
+    /// (`pre-auto-gc`, `gc.recentObjectsHook`); without, a configured
+    /// `gc.recentObjectsHook` skips the gc with a warning. Off by default.
     ///
     /// ```
     /// let options = rgit::CommitOptions::new().message("Tidy").auto_gc(true);
@@ -757,6 +761,7 @@ impl Repository {
             author: &author,
             committer: &committer,
             auto_gc: false,
+            run_hooks: options.run_hooks,
         };
         let amended = head.filter(|_| options.amend);
         steps.auto_gc = options.auto_gc;
@@ -776,6 +781,9 @@ struct After<'a, 'h> {
     author: &'a rgit_object::Signature,
     committer: &'a rgit_object::Signature,
     auto_gc: bool,
+    /// The commit runs hooks: so does its `gc --auto` (`pre-auto-gc`,
+    /// `gc.recentObjectsHook`).
+    run_hooks: bool,
 }
 
 impl pc::AfterCommit for After<'_, '_> {
@@ -805,8 +813,21 @@ impl pc::AfterCommit for After<'_, '_> {
     }
 
     fn auto_gc(&mut self) {
-        if self.auto_gc && rgit_porcelain::maintenance::auto_enabled(&self.repo.config) {
-            let _ = self.repo.gc(&crate::GcOptions::new().auto(true));
+        let repo = self.repo;
+        if !self.auto_gc || !rgit_porcelain::maintenance::auto_enabled(&repo.config) {
+            return;
+        }
+        if !self.run_hooks && repo.config.get("gc.recentobjectshook").is_some() {
+            repo.push_diagnostics([crate::Diagnostic::warning(
+                crate::messages::AUTO_GC_SKIPPED_HOOK,
+            )]);
+            return;
+        }
+        // A failing gc does not undo the commit; it is reported, as git
+        // shows the errors of its `gc --auto`.
+        let options = crate::GcOptions::new().auto(true).run_hooks(self.run_hooks);
+        if let Err(e) = repo.gc(&options) {
+            repo.push_diagnostics([crate::Diagnostic::warning(e.to_string())]);
         }
     }
 }

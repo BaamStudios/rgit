@@ -368,8 +368,12 @@ match repo.commit(CommitOptions::new().message("Release").sign_with_key(Some("0x
 `rr-cache` directory), `commit` records the resolutions of the
 conflicts it concludes, as `git commit` does; git's lines (`Recorded
 resolution for 'f'.`) arrive as `Level::Info` diagnostics.
-`auto_gc(true)` runs `gc --auto` afterwards (off by default; its
-failures are not the commit's).
+`auto_gc(true)` runs `gc --auto` afterwards (off by default). Its
+failures are not the commit's: they come back as warnings. With
+`run_hooks(true)` the gc runs its hooks too (`pre-auto-gc`,
+`gc.recentObjectsHook`, with the handle's child environment); without,
+a configured `gc.recentObjectsHook` skips the gc with a warning rather
+than run a command unasked.
 
 ```rust,no_run
 # fn main() -> rgit::Result<()> {

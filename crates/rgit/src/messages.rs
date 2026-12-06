@@ -199,3 +199,8 @@ pub fn outside_sparse(paths: &[bstr::BString]) -> String {
     }
     text
 }
+
+/// `gc --auto` after a commit was skipped: the configured
+/// `gc.recentObjectsHook` would have to run, and hooks do not.
+pub const AUTO_GC_SKIPPED_HOOK: &str =
+    "skipping gc --auto: gc.recentObjectsHook is configured, but hooks do not run";
