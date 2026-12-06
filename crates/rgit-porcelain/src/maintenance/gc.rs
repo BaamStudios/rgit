@@ -410,8 +410,9 @@ impl Drop for PidLock {
 ///
 /// ```
 /// let config = rgit_config::ConfigSet::new();
-/// let date = rgit_date::DateContext::default();
-/// let (resolved, unresolved) = rgit_porcelain::maintenance::gc::rerere_cutoffs(&config, 100 * 86400, &date).unwrap();
+/// let date = rgit_date::DateContext::utc(100 * 86400);
+/// let (resolved, unresolved) =
+///     rgit_porcelain::maintenance::gc::rerere_cutoffs(&config, 100 * 86400, &date).unwrap();
 /// assert_eq!((resolved, unresolved), (40 * 86400, 85 * 86400));
 /// ```
 ///
@@ -448,6 +449,19 @@ pub fn rerere_cutoffs(
 
 /// `git rerere gc` on the `rr-cache` of the common directory `common`
 /// with the cut-offs of [`rerere_cutoffs`].
+///
+/// ```no_run
+/// let config = rgit_config::ConfigSet::new();
+/// let date = rgit_date::DateContext::utc(1_700_000_000);
+/// rgit_porcelain::maintenance::gc::rerere_gc(
+///     std::path::Path::new("/srv/repo/.git"),
+///     &config,
+///     rgit_hash::HashKind::Sha1,
+///     1_700_000_000,
+///     &date,
+/// )
+/// .unwrap();
+/// ```
 ///
 /// # Errors
 /// The error of [`rerere_cutoffs`].

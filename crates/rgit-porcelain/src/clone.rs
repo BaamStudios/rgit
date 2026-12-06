@@ -816,8 +816,7 @@ pub fn create_dir(dir: &Path, shown: &str) -> std::result::Result<(), String> {
 /// that succeeds sets `armed` to false.
 ///
 /// ```
-/// # let tmp = tempfile::tempdir().unwrap();
-/// let dir = tmp.path().join("new");
+/// let dir = std::env::temp_dir().join(format!("rgit-doc-cleanup-{}", std::process::id()));
 /// std::fs::create_dir(&dir).unwrap();
 /// {
 ///     let mut cleanup = rgit_porcelain::clone::Cleanup::default();
@@ -898,14 +897,15 @@ impl Drop for Cleanup {
 /// paths.
 ///
 /// ```
-/// # let tmp = tempfile::tempdir().unwrap();
-/// # let src = tmp.path().join("src");
+/// # let tmp = std::env::temp_dir().join(format!("rgit-doc-copy-{}", std::process::id()));
+/// # let src = tmp.join("src");
 /// # std::fs::create_dir_all(src.join("pack")).unwrap();
 /// # std::fs::write(src.join("pack/x.pack"), b"PACK").unwrap();
 /// let mut alternates = Vec::new();
 /// let mut copy = rgit_porcelain::clone::LocalCopy { hardlink: true, alternates: &mut alternates };
-/// copy.objects(&src, &tmp.path().join("dst")).unwrap();
-/// assert!(tmp.path().join("dst/pack/x.pack").exists());
+/// copy.objects(&src, &tmp.join("dst")).unwrap();
+/// assert!(tmp.join("dst/pack/x.pack").exists());
+/// # std::fs::remove_dir_all(&tmp).unwrap();
 /// ```
 #[derive(Debug)]
 pub struct LocalCopy<'a> {

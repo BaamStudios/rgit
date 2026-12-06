@@ -316,6 +316,21 @@ pub fn write_pack(
 /// pack with its `.idx` (and `.rev`) and the `.mtimes` file with the time
 /// of each object. Returns its name, or `None` without objects.
 ///
+/// ```no_run
+/// # fn demo(odb: &rgit_odb::ObjectDatabase, packs: &[rgit_porcelain::maintenance::store::LocalPack],
+/// #     opts: &rgit_porcelain::maintenance::store::PackOptions) -> Result<(), rgit_porcelain::Error> {
+/// use rgit_porcelain::maintenance::{cruft, store};
+/// // Every pack stays; the loose unreachable objects go into the cruft pack.
+/// let discarded = vec![false; packs.len()];
+/// let selection = cruft::select(odb, packs, &discarded, None, &[], true)?;
+/// let pack_dir = std::path::Path::new("/srv/repo/.git/objects/pack");
+/// if let Some(name) = store::write_cruft_pack(odb, pack_dir, &selection, opts)? {
+///     println!("cruft pack pack-{name}");
+/// }
+/// # Ok(())
+/// # }
+/// ```
+///
 /// # Errors
 /// The pack or one of its files cannot be written.
 pub fn write_cruft_pack(
@@ -356,6 +371,18 @@ pub fn write_packs(
 /// [`write_packs`] with the file names `<prefix>-<checksum>.pack` (the
 /// `loose-objects` maintenance task writes `loose-*.pack`, like `git
 /// pack-objects .git/objects/pack/loose`).
+///
+/// ```no_run
+/// # fn demo(odb: &rgit_odb::ObjectDatabase, objects: &[rgit_pack::write::ListedObject],
+/// #     opts: &rgit_porcelain::maintenance::store::PackOptions) -> Result<(), rgit_porcelain::Error> {
+/// let pack_dir = std::path::Path::new("/srv/repo/.git/objects/pack");
+/// let names = rgit_porcelain::maintenance::store::write_packs_named(
+///     odb, pack_dir, "loose", objects, opts, None,
+/// )?;
+/// println!("{} packs", names.len());
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// # Errors
 /// The pack or one of its files cannot be written.

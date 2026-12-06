@@ -1157,3 +1157,43 @@ fn legacy_remote_files_like_git() {
     }
     assert_eq!(repo.remote("br").unwrap().legacy_file, None);
 }
+
+#[test]
+fn submodule_path_config_like_git() {
+    let fx = nested_setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let top = root.join("top").display().to_string();
+    let mut fx = fx;
+    for d in ["ours", "twin"] {
+        fx = fx
+            .git(["clone", "-q", &top, d])
+            .git(["-C", d, "config", "core.repositoryformatversion", "1"])
+            .git(["-C", d, "config", "extensions.submodulePathConfig", "true"]);
+    }
+    let fx = fx.git([
+        "-C",
+        "twin",
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "--init",
+        "-q",
+    ]);
+    open(&root.join("ours"))
+        .submodule_update(
+            rgit::SubmoduleUpdateOptions::new()
+                .init(true)
+                .open_options(OpenOptions::isolated()),
+        )
+        .unwrap();
+    assert_eq!(
+        local_config(&fx, "ours", "^submodule\\."),
+        local_config(&fx, "twin", "^submodule\\.")
+    );
+    assert_eq!(sub_state(&fx, "ours"), sub_state(&fx, "twin"));
+    assert!(root.join("ours/.git/modules/mid/HEAD").is_file());
+}

@@ -464,6 +464,13 @@ pub fn prunable(common: &Path, expire: Option<SystemTime>) -> Vec<(String, &'sta
 
 /// Remove the worktrees [`prunable`] names (their administrative
 /// directories) and then an empty `worktrees` directory; returns them.
+///
+/// ```no_run
+/// let three_months = std::time::Duration::from_secs(90 * 86400);
+/// let expire = std::time::SystemTime::now() - three_months;
+/// let pruned = rgit_porcelain::worktrees::prune(std::path::Path::new("/srv/repo/.git"), Some(expire));
+/// println!("{} stale work trees pruned", pruned.len());
+/// ```
 pub fn prune(common: &Path, expire: Option<SystemTime>) -> Vec<(String, &'static str)> {
     let doomed = prunable(common, expire);
     for (id, _) in &doomed {

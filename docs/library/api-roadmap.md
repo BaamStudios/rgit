@@ -109,24 +109,13 @@ facilities of the process (see
 
 - `bisect`: `visualize` stays with the command line.
 
-**Transfer** ([transfer](transfer.md))
-
-- Push: signed pushes, `--recurse-submodules`, `--force-if-includes`,
-  `push.negotiate`, remote helpers without `connect`.
-- Pull: `pull.rebase=merges|interactive`, several heads to merge.
-- Clone: `--recurse-submodules`, `--mirror`, `--revision`,
-  `--separate-git-dir`, sparse checkouts, bundle URIs.
-- Submodules: `--recursive`, `--remote`, `foreach`, `sync`, `deinit`,
-  `extensions.submodulePathConfig`, update modes `merge`, `rebase` and
-  `!command`.
-- Legacy `remotes/` and `branches/` files.
-
 **Maintenance** ([maintenance](maintenance.md))
 
-- `gc`: cruft packs, reflog expiry, stale work trees, `rerere` records,
-  the `pre-auto-gc` hook, `gc.repackFilter`.
-- `maintenance_run`: the tasks other than `gc`, `commit-graph` and
-  `pack-refs` (`incremental-repack`, `loose-objects`, `prefetch`, ...).
+- `gc`: `gc.repackFilter`, `gc.recentObjectsHook` (with an expiration),
+  `gc.maxCruftSize`, the detached background run.
+- `maintenance_run`: `incremental-repack` and `geometric-repack` (the
+  multi-pack-index `expire`/`repack` steps and `--geometric` live in
+  `rgit-cli`).
 
 **Performance** ([performance](performance.md))
 

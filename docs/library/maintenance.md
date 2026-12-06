@@ -37,12 +37,19 @@ fn main() -> rgit::Result<()> {
 
 ## Clean up: gc
 
-`gc` does what `git gc` does with the settings of the repository: it
-packs the references (`gc.packRefs`), repacks everything reachable into
-one pack, keeps unreachable objects younger than the prune date
-(`gc.pruneExpire`, two weeks) as loose objects and deletes the older
-ones, and writes the commit-graph (`gc.writeCommitGraph`). A `gc.pid`
-file keeps two runs apart, also with a `git gc` of another process.
+`gc` does what `git gc` does with the settings of the repository, in
+git's order: it packs the references (`gc.packRefs`), expires the
+reflogs (`gc.reflogExpire`, `gc.reflogExpireUnreachable`), prunes stale
+work trees (`gc.worktreePruneExpire`, three months) and old `rerere`
+records (`gc.rerereResolved`, `gc.rerereUnresolved`), repacks everything
+reachable into one pack, puts the unreachable objects younger than the
+prune date (`gc.pruneExpire`, two weeks) into a cruft pack and drops the
+older ones, and writes the commit-graph (`gc.writeCommitGraph`). With
+`gc.cruftPacks=false` the unreachable objects stay loose instead. A
+`gc.pid` file keeps two runs apart, also with a `git gc` of another
+process. The steps run in this process; the selections are shared with
+`rgit gc` and its sub-commands (`rgit_porcelain::maintenance::gc`,
+`cruft`, `store::write_cruft_pack`, `rgit_porcelain::worktrees::prune`).
 
 ```rust,no_run
 fn main() -> rgit::Result<()> {
@@ -63,17 +70,28 @@ fn main() -> rgit::Result<()> {
         report.prune.objects,
         report.commit_graph.commits
     );
+    println!(
+        "{} reflog entries expired, stale work trees pruned: {:?}",
+        report.reflogs.pruned, report.worktrees
+    );
+
+    // An automatic run that asks the `pre-auto-gc` hook first.
+    repo.gc(&rgit::GcOptions::new().auto(true).run_hooks(true))?;
     Ok(())
 }
 ```
 
-Where the library differs from `git gc` for now:
+The `pre-auto-gc` hook runs only with `run_hooks(true)` (a library call
+starts no programs unless asked to); when it fails, the automatic run
+does nothing (`ran` is false).
 
-- Unreachable objects are kept as loose objects, as with
-  `gc.cruftPacks=false`; the library does not write cruft packs yet.
-- Reflogs are not expired, stale work trees and `rerere` records stay;
-  the `pre-auto-gc` hook does not run.
-- `gc.repackFilter` is refused with `Error::Unsupported`.
+Where the library differs from `git gc`:
+
+- There is no detached background run (`gc.autoDetach`, `gc.log`).
+- `gc.maxCruftSize` does not split the cruft pack.
+- `gc.repackFilter` is refused with `Error::Unsupported`, and so is
+  `gc.recentObjectsHook` when objects expire (the library would have to
+  run the hook command).
 
 ## Packing: repack
 
@@ -81,7 +99,9 @@ Where the library differs from `git gc` for now:
 reachable loose objects that no pack has go into a new pack; `all`
 packs everything reachable into one pack, and `delete` removes what the
 new pack makes redundant. `loosen_unreachable` keeps the unreachable
-objects of the replaced packs as loose objects (`-A`).
+objects of the replaced packs as loose objects (`-A`); `cruft` puts
+them and the unreachable loose objects into one cruft pack (`--cruft`,
+with a `.mtimes` file), dropping those older than `cruft_expiration`.
 
 ```rust,no_run
 fn main() -> rgit::Result<()> {
@@ -97,8 +117,23 @@ fn main() -> rgit::Result<()> {
 }
 ```
 
-Geometric repacks, `--filter`, cruft packs and reachability bitmaps are
-left to the `rgit` command.
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    // `git repack -d -l --cruft --cruft-expiration=2.weeks.ago`.
+    let two_weeks = std::time::Duration::from_secs(14 * 24 * 3600);
+    let options = rgit::RepackOptions::new()
+        .cruft(true)
+        .cruft_expiration(std::time::SystemTime::now() - two_weeks)
+        .delete(true)
+        .local(true);
+    repo.repack(&options)?;
+    Ok(())
+}
+```
+
+Geometric repacks, `--filter` and reachability bitmaps are left to the
+`rgit` command.
 
 ## Dropping unreachable objects: prune
 
@@ -147,15 +182,36 @@ fn main() -> rgit::Result<()> {
 ## Scheduled maintenance
 
 `maintenance_run` runs tasks of `git maintenance run` in the order
-given: `Gc`, `CommitGraph` and `PackRefs`. The other tasks of git
-(`incremental-repack`, `loose-objects`, `prefetch`, ...) return
-`Error::Unsupported` for now.
+given, in this process:
+
+- `Gc`: `gc` as above.
+- `CommitGraph`: a new split layer of the commit-graph (skipped with
+  `core.commitGraph=false`).
+- `PackRefs`: `pack_refs` with `--all --auto`.
+- `Prefetch`: fetch every remote (not `remote.<name>.skipFetchAll`) into
+  `refs/prefetch/`, pruning, without tags and `FETCH_HEAD`
+  (`FetchOptions::prefetch`); the remote-tracking branches stay.
+- `LooseObjects`: delete the loose objects a pack has, then pack up to
+  `maintenance.loose-objects.batchSize` (50000) loose objects into a
+  `loose-*.pack`.
+- `ReflogExpire`, `WorktreePrune`, `RerereGc`: the gc steps of the same
+  names.
+
+`IncrementalRepack` and `GeometricRepack` return `Error::Unsupported`:
+the multi-pack-index `expire`/`repack` steps and geometric repacks still
+live in `rgit-cli`. Scheduling (`maintenance start`, `register`) is the
+command's business.
 
 ```rust,no_run
 fn main() -> rgit::Result<()> {
     use rgit::MaintenanceTask;
     let repo = rgit::Repository::open(".")?;
-    repo.maintenance_run(&[MaintenanceTask::PackRefs, MaintenanceTask::CommitGraph])?;
+    repo.maintenance_run(&[
+        MaintenanceTask::Prefetch,
+        MaintenanceTask::LooseObjects,
+        MaintenanceTask::PackRefs,
+        MaintenanceTask::CommitGraph,
+    ])?;
     Ok(())
 }
 ```
