@@ -849,6 +849,19 @@ pub mod pretty {
     }
 }
 
+pub mod reflog {
+    //! Messages of reflog expiry.
+
+    pub const KEEP: &str = "keep";
+    pub const PRUNE: &str = "prune";
+    pub const WOULD_PRUNE: &str = "would prune";
+
+    #[must_use]
+    pub fn invalid_timestamp(value: &str, name: &str) -> String {
+        format!("'{value}' for '{name}' is not a valid timestamp")
+    }
+}
+
 pub mod signing {
     //! Messages of signature verification.
 

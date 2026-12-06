@@ -108,6 +108,7 @@ pub mod pretty;
 pub mod pull;
 pub mod push;
 pub mod ref_update;
+pub mod reflog;
 pub mod refs;
 pub mod remote;
 mod repo;
