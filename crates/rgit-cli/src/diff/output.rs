@@ -679,7 +679,7 @@ impl<'a> Output<'a> {
             }
         };
         self.colors = if on {
-            Some(DiffColors::from_config(config)?)
+            Some(super::color::from_config(config)?)
         } else {
             None
         };

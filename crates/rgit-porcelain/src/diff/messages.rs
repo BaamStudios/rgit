@@ -95,3 +95,13 @@ pub fn binary_stat(old: usize, new: usize) -> String {
 
 /// The `--stat` count of an unmerged path.
 pub const UNMERGED_STAT: &str = "Unmerged";
+
+/// A `--dirstat` parameter git does not know (the line of the error).
+pub fn dirstat_unknown(param: &str) -> String {
+    format!("  Unknown dirstat parameter '{param}'\n")
+}
+
+/// A `--dirstat` cut-off that is not a percentage.
+pub fn dirstat_bad_percentage(param: &str) -> String {
+    format!("  Failed to parse dirstat cut-off percentage '{param}'\n")
+}

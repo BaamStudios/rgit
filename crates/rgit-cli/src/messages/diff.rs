@@ -230,14 +230,6 @@ pub fn bad_color_moved_ws(reason: &str, value: &str) -> String {
     format!("error: {reason}\nerror: invalid mode '{value}' in --color-moved-ws\n")
 }
 
-pub fn dirstat_unknown(param: &str) -> String {
-    format!("  Unknown dirstat parameter '{param}'\n")
-}
-
-pub fn dirstat_bad_percentage(param: &str) -> String {
-    format!("  Failed to parse dirstat cut-off percentage '{param}'\n")
-}
-
 pub fn dirstat_option_errors(errors: &str) -> String {
     format!("Failed to parse --dirstat/-X option parameter:\n{errors}")
 }

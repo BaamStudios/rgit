@@ -17,21 +17,26 @@
 
 use std::io::Write;
 
-use crate::messages::diff as msg;
+use super::messages as msg;
 
 /// How the amounts are counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Measure {
+    /// The bytes removed and added (`changes`, the default).
     #[default]
     Changes,
+    /// The lines removed and added (`lines`).
     Lines,
+    /// One per changed file (`files`).
     Files,
 }
 
 /// The parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Params {
+    /// How the amounts are counted.
     pub measure: Measure,
+    /// Parents count their children's amounts too.
     pub cumulative: bool,
     /// Cut-off in per mille.
     pub permille: u64,
@@ -108,7 +113,8 @@ pub fn damage(measure: Measure, old: &[u8], new: &[u8], lines: Option<(usize, us
     }
 }
 
-/// Writes the directory list for `files` (path, damage), sorted here.
+/// Writes the directory list for `files` (path, damage; the list is
+/// sorted here), one `%4d.%d%% <dir>/` line per directory.
 pub fn write(out: &mut Vec<u8>, files: &mut Vec<(Vec<u8>, u64)>, params: &Params) {
     files.retain(|(_, d)| *d > 0);
     files.sort_by(|a, b| a.0.cmp(&b.0));

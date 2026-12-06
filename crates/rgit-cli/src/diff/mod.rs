@@ -9,12 +9,10 @@
 pub mod check;
 pub mod color;
 pub mod combined;
-mod dirstat;
 pub mod driver;
 pub mod external;
 pub mod moved;
 pub mod options;
-mod order;
 pub mod output;
 pub mod remerge;
 pub mod stat;
@@ -24,6 +22,7 @@ mod words;
 use rgit_pathspec::{ParseOptions, Pathspec};
 pub use rgit_porcelain::diff::collect;
 use rgit_porcelain::diff::{DiffError, SubmoduleCheck, SubmoduleState, TreeSource};
+use rgit_porcelain::diff::{dirstat, order};
 
 use crate::Die;
 use crate::context::Context;

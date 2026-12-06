@@ -18,11 +18,14 @@
 //! submodule, the library looks at the checked-out commit only.
 
 pub mod collect;
+pub mod color;
 pub mod combined;
 pub mod core;
+pub mod dirstat;
 pub mod driver;
 pub mod format;
 pub mod messages;
+pub mod order;
 pub mod patch;
 pub mod settings;
 pub mod stat;

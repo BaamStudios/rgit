@@ -88,14 +88,7 @@ impl MovedWs {
     }
 }
 
-/// The colour slot of a moved line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Slot {
-    Moved,
-    Alternative,
-    Dimmed,
-    AlternativeDimmed,
-}
+pub use rgit_porcelain::diff::color::Slot;
 
 struct Entry<'a> {
     sign: u8,

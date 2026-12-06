@@ -3503,7 +3503,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     };
     let signature_colors = match &commit_color {
         Some(_) if show_signature => {
-            let colors = crate::diff::color::DiffColors::from_config(repo.config)?;
+            let colors = crate::diff::color::from_config(repo.config)?;
             Some((colors.frag, colors.whitespace))
         }
         _ => None,
