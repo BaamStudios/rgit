@@ -450,23 +450,8 @@ impl ObjectDatabase {
         }
     }
 
-    /// The stores in lookup order for `oid`: the loose store of the
-    /// main `objects` directory moves last when its listing says the
-    /// object is not there ([`LooseStore::cached_absent`]); it is still
-    /// asked, for objects written by other processes since.
-    fn stores_for<'s>(&'s self, oid: &ObjectId) -> impl Iterator<Item = &'s Arc<dyn ObjectStore>> {
-        let main_loose =
-            |s: &Arc<dyn ObjectStore>| std::ptr::addr_eq(Arc::as_ptr(s), Arc::as_ptr(&self.loose));
-        let defer = self.loose.cached_absent(oid);
-        self.stores
-            .iter()
-            .filter(move |s| !(defer && main_loose(s)))
-            .chain(self.stores.iter().filter(move |s| defer && main_loose(s)))
-    }
-
     fn first_in_stores<T>(
         &self,
-        oid: &ObjectId,
         report_skipped: bool,
         mut f: impl FnMut(&dyn ObjectStore, &mut dyn FnMut(&Error)) -> Result<Option<T>, Error>,
     ) -> Result<Option<T>, Error> {
@@ -481,7 +466,7 @@ impl ObjectDatabase {
                 self.report(e)
             }
         };
-        for store in self.stores_for(oid) {
+        for store in &self.stores {
             match f(store.as_ref(), &mut report) {
                 Ok(Some(v)) => {
                     if report_skipped {
@@ -514,7 +499,7 @@ impl ObjectDatabase {
     /// Whether any store has the object.
     pub fn contains(&self, oid: &ObjectId) -> bool {
         self.settle(oid);
-        self.stores_for(oid).any(|s| s.contains(oid)) || is_empty_tree(oid)
+        self.stores.iter().any(|s| s.contains(oid)) || is_empty_tree(oid)
     }
 
     /// Type and size of an object. Unlike [`ObjectDatabase::read`], copies
@@ -539,7 +524,7 @@ impl ObjectDatabase {
     /// remote.
     pub fn header_here(&self, oid: &ObjectId) -> Result<Option<ObjectHeader>, Error> {
         self.settle(oid);
-        match self.first_in_stores(oid, false, |s, r| s.header_reporting(oid, r)) {
+        match self.first_in_stores(false, |s, r| s.header_reporting(oid, r)) {
             // A delta whose base is corrupt in its pack may still be
             // readable with a base from another store.
             Err(e) if e.is_corruption() => match self.read_here(oid) {
@@ -607,7 +592,7 @@ impl ObjectDatabase {
     /// remote.
     pub fn read_here(&self, oid: &ObjectId) -> Result<Option<RawObject>, Error> {
         self.settle(oid);
-        let found = self.first_in_stores(oid, true, |s, r| {
+        let found = self.first_in_stores(true, |s, r| {
             // A delta base that is corrupt in this store may have a good
             // copy in another one (git reads it from there).
             s.read_with_bases(oid, r, &mut |base| self.base_elsewhere(s, base))
@@ -725,7 +710,7 @@ impl ObjectDatabase {
     /// freshened). Returns its id.
     pub fn write(&self, kind: ObjectKind, data: &[u8]) -> Result<ObjectId, Error> {
         let oid = rgit_hash::hash_object(self.hash, kind.name(), data)?;
-        if self.stores_for(&oid).any(|s| s.freshen(&oid)) {
+        if self.stores.iter().any(|s| s.freshen(&oid)) {
             return Ok(oid);
         }
         self.loose.write(kind, data)
@@ -786,7 +771,7 @@ impl ObjectDatabase {
     /// refs.
     pub fn stream_unreplaced(&self, oid: &ObjectId) -> Result<Option<ObjectReader>, Error> {
         self.settle(oid);
-        match self.first_in_stores(oid, true, |s, _| s.stream(oid)) {
+        match self.first_in_stores(true, |s, _| s.stream(oid)) {
             Ok(None) if is_empty_tree(oid) => Ok(Some(ObjectReader::from_raw(empty_tree()))),
             other => other,
         }
@@ -814,7 +799,7 @@ impl ObjectDatabase {
                 },
             )
         });
-        let exists = |oid: &ObjectId| self.stores_for(oid).any(|s| s.freshen(oid));
+        let exists = |oid: &ObjectId| self.stores.iter().any(|s| s.freshen(oid));
         let oid = bulk.write(kind, size, reader, &exists)?;
         if bulk.pending(&oid) {
             self.bulk_pending.store(true, Ordering::Release);
