@@ -30,7 +30,7 @@ use rgit_fetch::{ConnectSettings, PackOptions, ReceivedPack, Session, graph};
 use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
 use rgit_protocol::v2::{LsRefsArgs, RemoteRef};
-use rgit_refs::packed::{PackedRef, PackedRefs};
+use rgit_refs::packed::PackedRef;
 use rgit_refs::{RefUpdate, Transaction};
 use rgit_remote::refspec::{CloneOptions, Direction, RefspecSet, clone_refspec};
 use rgit_repo::init::{self as repo_init, InitOptions, Notice};
@@ -1871,12 +1871,7 @@ fn write_packed_refs(setup: &Setup, config: &ConfigSet, refs: &[PackedRef]) -> R
             .commit(&mut hooks)
             .map_err(|e| Die::Fatal(e.to_string()));
     }
-    let packed = PackedRefs::from_refs(refs.to_vec());
-    let mut lock = rgit_fs::LockFile::acquire(store.packed_refs_path(), &rgit_fs::LockOptions::default())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
-    lock.write_all(&packed.serialize())
-        .and_then(|()| lock.commit())
-        .map_err(|e| Die::Fatal(e.to_string()))
+    Ok(steps::write_packed_refs(&store.packed_refs_path(), refs)?)
 }
 
 

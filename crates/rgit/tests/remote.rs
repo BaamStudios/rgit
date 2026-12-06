@@ -429,3 +429,136 @@ fn clone_like_git() {
     .unwrap_err();
     assert!(matches!(err, Error::ReferenceNotFound { .. }));
 }
+
+#[test]
+fn clone_options_like_git() {
+    let fx = setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let up = root.join("upstream").display().to_string();
+    let url = format!("file://{up}");
+    let fx = fx
+        .git(["-C", "upstream", "config", "uploadpack.allowfilter", "true"])
+        .git(["clone", "-q", "--depth", "1", &url, "twin-depth"])
+        .git(["clone", "-q", "--reference", &up, &url, "twin-ref"])
+        .git(["clone", "-q", "--shared", &up, "twin-shared"])
+        .git([
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--no-checkout",
+            &url,
+            "twin-filter",
+        ]);
+    let iso = OpenOptions::isolated;
+
+    // A shallow clone without a branch: only the remote HEAD's branch.
+    Repository::clone(
+        &url,
+        root.join("our-depth"),
+        CloneOptions::new().depth(1).open_options(iso()),
+    )
+    .unwrap();
+    assert_eq!(refs(&fx, "our-depth"), refs(&fx, "twin-depth"));
+    assert_eq!(
+        config(&fx, "our-depth", "^(remote|branch)\\."),
+        config(&fx, "twin-depth", "^(remote|branch)\\.")
+    );
+    assert_eq!(
+        std::fs::read(root.join("our-depth/.git/shallow")).unwrap(),
+        std::fs::read(root.join("twin-depth/.git/shallow")).unwrap()
+    );
+
+    // --reference: the objects stay in the reference repository.
+    let repo = Repository::clone(
+        &url,
+        root.join("our-ref"),
+        CloneOptions::new().reference(&up).open_options(iso()),
+    )
+    .unwrap();
+    assert_eq!(refs(&fx, "our-ref"), refs(&fx, "twin-ref"));
+    assert_eq!(
+        std::fs::read(root.join("our-ref/.git/objects/info/alternates")).unwrap(),
+        std::fs::read(root.join("twin-ref/.git/objects/info/alternates")).unwrap()
+    );
+    assert!(repo.head().unwrap().id().is_some());
+    assert!(
+        fx.git_stdout(["-C", "our-ref", "status", "--porcelain"])
+            .is_empty()
+    );
+
+    // --shared of a local path.
+    Repository::clone(
+        &up,
+        root.join("our-shared"),
+        CloneOptions::new().shared(true).open_options(iso()),
+    )
+    .unwrap();
+    assert_eq!(refs(&fx, "our-shared"), refs(&fx, "twin-shared"));
+    assert_eq!(
+        std::fs::read(root.join("our-shared/.git/objects/info/alternates")).unwrap(),
+        std::fs::read(root.join("twin-shared/.git/objects/info/alternates")).unwrap()
+    );
+
+    // --reference --dissociate: every object copied, no alternates left.
+    Repository::clone(
+        &url,
+        root.join("our-dissociate"),
+        CloneOptions::new()
+            .reference(&up)
+            .dissociate(true)
+            .open_options(iso()),
+    )
+    .unwrap();
+    assert!(
+        !root
+            .join("our-dissociate/.git/objects/info/alternates")
+            .exists()
+    );
+    fx.git_stdout(["-C", "our-dissociate", "fsck", "--connectivity-only"]);
+
+    // --filter: a promisor remote with the filter.
+    Repository::clone(
+        &url,
+        root.join("our-filter"),
+        CloneOptions::new()
+            .filter("blob:none")
+            .no_checkout(true)
+            .open_options(iso()),
+    )
+    .unwrap();
+    assert_eq!(refs(&fx, "our-filter"), refs(&fx, "twin-filter"));
+    assert_eq!(
+        config(
+            &fx,
+            "our-filter",
+            "^(remote|branch|core\\.repositoryformat)"
+        ),
+        config(
+            &fx,
+            "twin-filter",
+            "^(remote|branch|core\\.repositoryformat)"
+        )
+    );
+    let count = |dir: &str| {
+        text(fx.git_stdout([
+            "-C",
+            dir,
+            "rev-list",
+            "--objects",
+            "--all",
+            "--missing=print",
+        ]))
+    };
+    assert_eq!(count("our-filter"), count("twin-filter"));
+
+    let err = Repository::clone(
+        &url,
+        root.join("bad-filter"),
+        CloneOptions::new().filter("nonsense").open_options(iso()),
+    )
+    .unwrap_err();
+    assert!(matches!(err, Error::InvalidArgument { .. }));
+}

@@ -12,7 +12,6 @@
 //! Operations of this module read the configuration files again, so they
 //! see remotes added through this or another handle since it was opened.
 
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bstr::{BString, ByteSlice};
@@ -25,7 +24,7 @@ use rgit_refs::{IterItem, IterOptions, RefStore, RefUpdate as Update, Target as 
 use rgit_remote::{RefspecSet, Remotes, TagOpt};
 use rgit_transport::credential::CredentialSource;
 
-use crate::{ConfigScope, Error, OpenOptions, Repository, Result};
+use crate::{ConfigScope, Error, Repository, Result};
 
 pub use rgit_progress::Meters;
 pub use rgit_progress::callback::{Level as MessageLevel, Messages, Progress};
@@ -188,6 +187,10 @@ pub struct FetchOptions {
 }
 
 transfer_setters!(FetchOptions);
+
+mod clone;
+
+pub use clone::CloneOptions;
 
 impl FetchOptions {
     /// The defaults: the remote's configured refspecs, `FETCH_HEAD`
@@ -574,89 +577,6 @@ impl PushOutcome {
         self.updates
             .iter()
             .all(|u| u.status == PushStatus::UpToDate)
-    }
-}
-
-/// How [`Repository::clone`] creates the repository.
-///
-/// ```
-/// let options = rgit::CloneOptions::new().branch("main").depth(1);
-/// # let _ = options;
-/// ```
-#[derive(Debug, Clone, Default)]
-pub struct CloneOptions {
-    bare: bool,
-    branch: Option<String>,
-    depth: Option<u32>,
-    single_branch: Option<bool>,
-    no_checkout: bool,
-    remote_name: Option<String>,
-    open: Option<OpenOptions>,
-    transfer: Transfer,
-}
-
-transfer_setters!(CloneOptions);
-
-impl CloneOptions {
-    /// A clone with a work tree, the remote's default branch checked out.
-    #[must_use]
-    pub fn new() -> CloneOptions {
-        CloneOptions::default()
-    }
-
-    /// A bare repository (`--bare`): the remote's branches become local
-    /// branches, nothing is checked out.
-    #[must_use]
-    pub fn bare(mut self, bare: bool) -> CloneOptions {
-        self.bare = bare;
-        self
-    }
-
-    /// Check out this branch instead of the remote's `HEAD` (`--branch`).
-    #[must_use]
-    pub fn branch(mut self, branch: impl Into<String>) -> CloneOptions {
-        self.branch = Some(branch.into());
-        self
-    }
-
-    /// A shallow clone of the last `depth` commits (`--depth`).
-    #[must_use]
-    pub fn depth(mut self, depth: u32) -> CloneOptions {
-        self.depth = Some(depth.max(1));
-        self
-    }
-
-    /// Fetch only the branch of [`CloneOptions::branch`]
-    /// (`--single-branch`; the default with [`CloneOptions::depth`]),
-    /// also later: the remote's fetch refspec names only that branch.
-    /// Without a branch every branch is fetched.
-    #[must_use]
-    pub fn single_branch(mut self, single: bool) -> CloneOptions {
-        self.single_branch = Some(single);
-        self
-    }
-
-    /// Fetch and set up the branch, but write no work tree files and no
-    /// index (`--no-checkout`).
-    #[must_use]
-    pub fn no_checkout(mut self, no_checkout: bool) -> CloneOptions {
-        self.no_checkout = no_checkout;
-        self
-    }
-
-    /// The name of the remote (`--origin`, default `origin`).
-    #[must_use]
-    pub fn remote_name(mut self, name: impl Into<String>) -> CloneOptions {
-        self.remote_name = Some(name.into());
-        self
-    }
-
-    /// How the new repository is created and opened (environment,
-    /// configuration overrides); default [`OpenOptions::new`].
-    #[must_use]
-    pub fn open_options(mut self, options: OpenOptions) -> CloneOptions {
-        self.open = Some(options);
-        self
     }
 }
 
@@ -1541,202 +1461,6 @@ impl Repository {
                 .collect(),
             unpack_error,
         })
-    }
-
-    /// Clone the repository at `url` (a URL or a path) into `path`
-    /// (`git clone`): a new repository with the remote `origin`, every
-    /// branch fetched into `refs/remotes/origin/` (into `refs/heads/` for
-    /// a bare clone) with the tags, the remote's default branch (or
-    /// [`CloneOptions::branch`]) as the local branch, checked out.
-    ///
-    /// ```no_run
-    /// # fn main() -> rgit::Result<()> {
-    /// let repo = rgit::Repository::clone(
-    ///     "https://example.com/project.git",
-    ///     "/tmp/project",
-    ///     rgit::CloneOptions::new().depth(1),
-    /// )?;
-    /// println!("{:?}", repo.head()?.id());
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`Repository::init`] (for instance a `path` that
-    /// exists and is not empty) and of [`Repository::fetch`];
-    /// [`Error::ReferenceNotFound`] when the branch asked for does not
-    /// exist on the remote; [`Error::Conversion`] when a checkout filter
-    /// fails. A failed clone leaves the new directory as it is.
-    pub fn clone(url: &str, path: impl AsRef<Path>, options: CloneOptions) -> Result<Repository> {
-        let path = path.as_ref();
-        if path.exists()
-            && std::fs::read_dir(path)
-                .map(|mut d| d.next().is_some())
-                .unwrap_or(true)
-        {
-            return Err(Error::Create {
-                path: path.to_path_buf(),
-                message: format!(
-                    "destination path '{}' already exists and is not an empty directory.",
-                    path.display()
-                ),
-                diagnostics: Vec::new(),
-            });
-        }
-        // A local path is remembered absolute, as git does.
-        let url = match Path::new(url).exists() {
-            true => std::path::absolute(url)
-                .map_err(|e| Error::io(url, e))?
-                .to_string_lossy()
-                .into_owned(),
-            false => url.to_owned(),
-        };
-        let open = options.open.clone().unwrap_or_default();
-        let origin = options.remote_name.as_deref().unwrap_or("origin");
-        let init = crate::InitOptions::new()
-            .bare(options.bare)
-            .open_options(open.clone());
-        let repo = Repository::init(path, init)?;
-        let editor = repo.config_mut(ConfigScope::Local)?;
-        editor.set(format!("remote.{origin}.url"), &url)?;
-        let single = options
-            .branch
-            .as_deref()
-            .filter(|_| options.single_branch.unwrap_or(options.depth.is_some()));
-        if !options.bare {
-            let spec = match single {
-                Some(b) => rgit_porcelain::remote::tracking_refspec(origin, b, false),
-                None => rgit_porcelain::remote::default_fetch_refspec(origin, false),
-            };
-            editor.add(format!("remote.{origin}.fetch"), spec)?;
-        }
-        let config = repo.fresh_config()?;
-        let mut remote = repo.core_remote(&config, origin)?;
-        if options.bare {
-            // The remote's branches become ours (not written to the
-            // configuration, as git does).
-            remote.fetch = RefspecSet::default();
-            let spec = match single {
-                Some(b) => format!("+refs/heads/{b}:refs/heads/{b}"),
-                None => "+refs/heads/*:refs/heads/*".to_owned(),
-            };
-            remote.fetch.items.push(
-                rgit_remote::Refspec::parse_with_hash(
-                    spec.as_bytes(),
-                    rgit_remote::Direction::Fetch,
-                    repo.object_format(),
-                )
-                .map_err(Error::config)?,
-            );
-        }
-        let fetch = FetchOptions {
-            tags: if options.depth.is_some() {
-                TagFetch::Auto
-            } else {
-                TagFetch::All
-            },
-            depth: options.depth,
-            write_fetch_head: false,
-            transfer: options.transfer.clone(),
-            ..FetchOptions::default()
-        };
-        let outcome = repo.fetch_core(config.clone(), &remote, &fetch)?;
-        if let Some(e) = outcome.errors.first() {
-            return Err(Error::Transfer { message: e.clone() });
-        }
-
-        // Reopen: the objects just fetched are in a new pack.
-        let repo = open.open(repo.git_dir())?;
-        let store = repo.ref_store()?;
-        let tracking = |b: &str| {
-            if options.bare {
-                format!("refs/heads/{b}")
-            } else {
-                format!("refs/remotes/{origin}/{b}")
-            }
-        };
-        let branch = match &options.branch {
-            Some(b) => {
-                if store.resolve_oid(&tracking(b)).ok().flatten().is_none() {
-                    return Err(Error::ReferenceNotFound {
-                        name: b.as_str().into(),
-                        message: format!("Remote branch {b} not found in upstream {origin}"),
-                    });
-                }
-                Some(b.clone())
-            }
-            None if options.bare => None,
-            None => match store.read_raw(&format!("refs/remotes/{origin}/HEAD")) {
-                Ok(Some(RefTarget::Symbolic(t))) => t
-                    .strip_prefix(&format!("refs/remotes/{origin}/"))
-                    .map(str::to_owned),
-                _ => None,
-            },
-        };
-        let Some(branch) = branch else {
-            // An empty remote, or a bare clone that took the remote's HEAD.
-            return Ok(repo);
-        };
-        let full = format!("refs/heads/{branch}");
-        let message = format!("clone: from {}", anonymize(&url));
-        let tip = store
-            .resolve_oid(&tracking(&branch))
-            .map_err(Error::corrupt)?
-            .ok_or_else(|| Error::ReferenceNotFound {
-                name: branch.as_str().into(),
-                message: format!("Remote branch {branch} not found in upstream {origin}"),
-            })?;
-        let mut updates = Vec::new();
-        if !options.bare {
-            updates.push(Update::update(full.as_str(), tip, None).message(&message));
-        }
-        updates.push(
-            Update::symref_update("HEAD", full.as_str(), None)
-                .no_deref(true)
-                .message(&message),
-        );
-        repo.run_updates(&store, updates, &["HEAD"])?;
-        if options.bare {
-            return Ok(repo);
-        }
-        let editor = repo.config_mut(ConfigScope::Local)?;
-        for (key, value) in rgit_porcelain::clone::branch_config(&config, origin, &full) {
-            editor.set(key, value)?;
-        }
-        if !options.no_checkout {
-            repo.initial_checkout(tip, &options.transfer)?;
-        }
-        open.open(repo.git_dir())
-    }
-
-    /// The checkout of a fresh clone.
-    fn initial_checkout(&self, commit: ObjectId, transfer: &Transfer) -> Result<()> {
-        let top = self.require_work_dir()?.to_path_buf();
-        let tree = self.parse_commit(&commit)?.tree;
-        let attrs = self.attribute_options();
-        let index_path: PathBuf = self.git_dir().join("index");
-        let target = rgit_porcelain::clone::Checkout {
-            config: &self.config,
-            attr_options: &attrs,
-            odb: &self.odb,
-            work_tree: &top,
-            git_dir: self.git_dir(),
-            index_path: &index_path,
-            stat: crate::status::stat_options(self),
-        };
-        let sink = self.transfer_sink(transfer);
-        let errors =
-            rgit_porcelain::clone::initial_checkout(&target, tree, &transfer.meters, &sink)
-                .map_err(|e| Error::Conversion {
-                    path: BString::default(),
-                    message: e.to_string(),
-                    diagnostics: Vec::new(),
-                })?;
-        match errors.first() {
-            Some(e) => Err(Error::Transfer { message: e.clone() }),
-            None => Ok(()),
-        }
     }
 }
 

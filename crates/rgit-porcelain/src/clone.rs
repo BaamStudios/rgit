@@ -730,3 +730,22 @@ pub fn collided_paths<'i>(
     peers.sort_by_key(|p| p.to_ascii_lowercase());
     peers
 }
+
+/// Write the initial references `refs` as a new `packed-refs` file at
+/// `path` (no reflog entries, as git's clone writes them).
+///
+/// # Errors
+///
+/// The file cannot be locked or written.
+pub fn write_packed_refs(path: &Path, refs: &[PackedRef]) -> Result<()> {
+    use std::io::Write as _;
+    if refs.is_empty() {
+        return Ok(());
+    }
+    let packed = rgit_refs::packed::PackedRefs::from_refs(refs.to_vec());
+    let mut lock = rgit_fs::LockFile::acquire(path, &rgit_fs::LockOptions::default())
+        .map_err(|e| Error::fatal(e.to_string()))?;
+    lock.write_all(&packed.serialize())
+        .and_then(|()| lock.commit())
+        .map_err(|e| Error::fatal(e.to_string()))
+}
