@@ -198,7 +198,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let odb = repo::odb_with_config(&setup, &config)?;
     let refs = FilesStore::new(&setup.common_dir, hash).with_worktree(&setup.git_dir);
     let shallow = rgit_fetch::shallow::read(
-        &rgit_fetch::shallow::file_for(&setup.common_dir),
+        &rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default()),
         hash,
     );
     let repository = service::Repository {

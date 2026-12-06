@@ -153,7 +153,7 @@ fn info_value(setup: &Setup, key: &str) -> Option<Vec<u8>> {
     Some(match key {
         "layout.bare" => bool_text(setup.is_bare()),
         "layout.shallow" => {
-            let file = rgit_fetch::shallow::file_for(&setup.common_dir);
+            let file = rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default());
             bool_text(std::fs::metadata(file).is_ok_and(|m| m.len() > 0))
         }
         "object.format" => setup.format.object_format.name().as_bytes().to_vec(),

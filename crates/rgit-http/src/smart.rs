@@ -787,7 +787,9 @@ impl<'a> SmartHttp<'a> {
         if !self.netrc_tried && cred.password.is_none() {
             self.netrc_tried = true;
             if let Some((login, password)) =
-                crate::netrc::lookup(&url.host, cred.username.as_deref())
+                self.client.opts.netrc_file.as_deref().and_then(|file| {
+                    crate::netrc::lookup(file, &url.host, cred.username.as_deref())
+                })
             {
                 cred.username = Some(login);
                 cred.password = Some(password);

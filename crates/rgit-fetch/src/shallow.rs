@@ -12,9 +12,20 @@ use rgit_protocol::v2::ShallowInfo;
 use crate::Result;
 
 /// The `shallow` file of the repository with common directory
-/// `common_dir`: `$GIT_SHALLOW_FILE` if set, else `<common_dir>/shallow`.
-pub fn file_for(common_dir: &Path) -> std::path::PathBuf {
-    match std::env::var_os("GIT_SHALLOW_FILE").filter(|v| !v.is_empty()) {
+/// `common_dir`: `GIT_SHALLOW_FILE` of `env` if set, else
+/// `<common_dir>/shallow`.
+///
+/// ```
+/// use rgit_config::MapEnv;
+/// use std::path::Path;
+///
+/// let none = MapEnv::default();
+/// assert_eq!(rgit_fetch::shallow::file_for(Path::new("/r/.git"), &none), Path::new("/r/.git/shallow"));
+/// let set = MapEnv::new([("GIT_SHALLOW_FILE", "/tmp/s")]);
+/// assert_eq!(rgit_fetch::shallow::file_for(Path::new("/r/.git"), &set), Path::new("/tmp/s"));
+/// ```
+pub fn file_for(common_dir: &Path, env: &dyn rgit_config::Environment) -> std::path::PathBuf {
+    match env.var("GIT_SHALLOW_FILE").filter(|v| !v.is_empty()) {
         Some(f) => std::path::PathBuf::from(f),
         None => common_dir.join("shallow"),
     }

@@ -572,7 +572,7 @@ impl State<'_, '_> {
             "--is-inside-work-tree" => setup.is_inside_work_tree().to_string(),
             "--is-inside-git-dir" => setup.is_inside_git_dir().to_string(),
             "--is-shallow-repository" => {
-                let file = rgit_fetch::shallow::file_for(&setup.common_dir);
+                let file = rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default());
                 let shallow = std::fs::metadata(file).is_ok_and(|m| m.len() > 0);
                 shallow.to_string()
             }

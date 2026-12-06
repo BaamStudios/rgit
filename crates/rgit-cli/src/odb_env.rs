@@ -124,6 +124,9 @@ pub fn local_repo(
 ) -> rgit_fetch::Result<rgit_fetch::LocalRepo> {
     let skipped = sink.clone();
     let mut repo = rgit_fetch::LocalRepo::open(setup, config, &object_dirs(), sink)?;
+    let shallow =
+        rgit_fetch::shallow::file_for(&repo.common_dir, &rgit_config::SystemEnv::default());
+    repo.set_shallow_file(shallow);
     // As the sink of `LocalRepo::open`, but an error git dies on ends the
     // process like `print_error`.
     repo.odb.set_error_sink(move |e| {

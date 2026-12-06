@@ -1333,7 +1333,7 @@ impl Push<'_> {
                 hash,
                 objects: Vec::new(),
                 shallow: rgit_fetch::shallow::read(
-                    &rgit_fetch::shallow::file_for(&self.setup.common_dir),
+                    &rgit_fetch::shallow::file_for(&self.setup.common_dir, &rgit_config::SystemEnv::default()),
                     hash,
                 ),
                 bases: Vec::new(),

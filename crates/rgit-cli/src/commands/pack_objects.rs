@@ -1403,7 +1403,7 @@ fn shallow_file_commits(ctx: &Context, setup: &rgit_repo::Setup) -> Vec<ObjectId
     let file = match ctx.shallow_file.as_deref() {
         Some("") => return Vec::new(),
         Some(f) => PathBuf::from(f),
-        None => rgit_fetch::shallow::file_for(&setup.common_dir),
+        None => rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default()),
     };
     rgit_fetch::shallow::read(&file, setup.format.object_format)
 }

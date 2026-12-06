@@ -20,7 +20,6 @@ crates/rgit-diff/src/lines.rs:thread_local! SLOTS  #734 performance cache, no ob
 crates/rgit-fetch/src/promisor.rs:static ACCEPTED  #724 promisor remotes accepted during this process; needs a per-fetch result instead
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
-crates/rgit-fetch/src/shallow.rs:std::env::var_os  #724 GIT_SHALLOW_FILE of the process; file_for needs an Environment from LocalRepo, the facade and 7 command-line callers
 crates/rgit-fs/src/cwd.rs:static STARTUP  #724 start-up directory recorded once by the command line (rgit_fs::cwd::record)
 crates/rgit-fs/src/cwd.rs:std::env::var_os  #724 start-up directory handed down by a parent rgit process
 crates/rgit-fs/src/cwd.rs:std::env::current_dir  #724 records the start-up directory of the command line
@@ -57,7 +56,6 @@ crates/rgit-hook/src/lib.rs:libc::signal  #724 ignores SIGPIPE (process-wide) wh
 crates/rgit-hook/src/lib.rs:libc::signal  #724 ignores SIGPIPE (process-wide) while feeding a hook's stdin, restored on drop; a host-owned guard would replace it
 crates/rgit-http/src/gss.rs:static LIB  #734 lazily loaded GSS-API library handle, no settings
 crates/rgit-http/src/hpack.rs:static TREE  #734 immutable lazy Huffman tree, no settings
-crates/rgit-http/src/netrc.rs:std::env::var_os  #724 HOME of the process for ~/.netrc; needs the Environment of the remote's settings
 crates/rgit-http/src/trace.rs:static VERBOSE  #724 GIT_CURL_VERBOSE read once through rgit_trace::setting (trace settings are per process)
 crates/rgit-ident/src/editor.rs:std::path::absolute  #724 file handed to the editor made absolute against the current directory; needs a base directory argument
 crates/rgit-messages/src/advice.rs:std::io::stderr  #724 Advisor::advise writes hints to stderr and checks its terminal for color=auto (command line); libraries use Advisor::render

@@ -44,6 +44,8 @@ pub struct LocalRepo {
     /// bundle prerequisites. The command line prints them on standard
     /// error with their prefixes.
     pub sink: Sink,
+    /// The `shallow` file ([`LocalRepo::set_shallow_file`]).
+    shallow_file: PathBuf,
 }
 
 /// The `reference-transaction` hook: called with the state and the
@@ -104,6 +106,7 @@ impl LocalRepo {
             warnings,
             transaction_hook: None,
             sink,
+            shallow_file: abs(&setup.common_dir).join("shallow"),
         })
     }
 
@@ -160,9 +163,16 @@ impl LocalRepo {
         self.odb.contains(id)
     }
 
-    /// The `shallow` file (`$GIT_SHALLOW_FILE` or `<common dir>/shallow`).
+    /// The `shallow` file: `<common dir>/shallow` unless
+    /// [`LocalRepo::set_shallow_file`] named another.
     pub fn shallow_file(&self) -> PathBuf {
-        crate::shallow::file_for(&self.common_dir)
+        self.shallow_file.clone()
+    }
+
+    /// Use `path` as the `shallow` file (`GIT_SHALLOW_FILE`, see
+    /// [`crate::shallow::file_for`]).
+    pub fn set_shallow_file(&mut self, path: PathBuf) {
+        self.shallow_file = path;
     }
 
     /// The shallow commits (see `Documentation/technical/shallow.adoc`), in

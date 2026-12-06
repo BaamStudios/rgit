@@ -1004,8 +1004,14 @@ impl Repository {
     /// The repository as `rgit_fetch` reads and writes it, with
     /// configuration `config` and messages to `sink`.
     fn local_repo(&self, config: ConfigSet, sink: Sink) -> Result<rgit_fetch::LocalRepo> {
-        rgit_fetch::LocalRepo::open(&self.setup, config, &ObjectDirs::default(), sink)
-            .map_err(fetch_error)
+        let mut repo =
+            rgit_fetch::LocalRepo::open(&self.setup, config, &ObjectDirs::default(), sink)
+                .map_err(fetch_error)?;
+        repo.set_shallow_file(rgit_fetch::shallow::file_for(
+            &self.setup.common_dir,
+            &*self.env,
+        ));
+        Ok(repo)
     }
 
     /// Fetch from the remote `remote` (a configured name, or a URL or
@@ -1435,7 +1441,7 @@ impl Repository {
                 hash,
                 objects: Vec::new(),
                 shallow: rgit_fetch::shallow::read(
-                    &rgit_fetch::shallow::file_for(&self.setup.common_dir),
+                    &rgit_fetch::shallow::file_for(&self.setup.common_dir, &*self.env),
                     hash,
                 ),
                 bases: Vec::new(),

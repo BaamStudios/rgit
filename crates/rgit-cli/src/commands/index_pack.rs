@@ -642,7 +642,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         shallow: repo
             .as_ref()
             .map(|r| {
-                rgit_fetch::shallow::read(&rgit_fetch::shallow::file_for(&r.common_dir), hash)
+                rgit_fetch::shallow::read(&rgit_fetch::shallow::file_for(&r.common_dir, &rgit_config::SystemEnv::default()), hash)
                     .into_iter()
                     .collect()
             })
