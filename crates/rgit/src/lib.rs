@@ -53,38 +53,40 @@
 //!
 //! | Area | API |
 //! |---|---|
-//! | Open a repository | [`Repository::open`], [`Repository::discover`], [`OpenOptions`] ([`OpenOptions::isolated`], [`OpenOptions::environment`], [`OpenOptions::config_override`], [`OpenOptions::ceiling_dir`]) |
-//! | Facts | [`Repository::git_dir`], [`Repository::common_dir`], [`Repository::work_dir`], [`Repository::is_bare`], [`Repository::object_format`] |
+//! | Open a repository | [`Repository::open`], [`Repository::discover`], [`OpenOptions`] ([`OpenOptions::new`], [`OpenOptions::isolated`], [`OpenOptions::environment`], [`OpenOptions::env_var`], [`OpenOptions::env_remove`], [`OpenOptions::config_override`], [`OpenOptions::ceiling_dir`], [`OpenOptions::index_file`], [`OpenOptions::object_dir`], [`OpenOptions::alternate`], [`OpenOptions::namespace`], [`OpenOptions::work_tree`], [`OpenOptions::reftable_auto_compaction`], [`OpenOptions::open`], [`OpenOptions::discover`]); [`Environment`] ([`SystemEnv`], [`MapEnv`]) |
+//! | Facts | [`Repository::git_dir`], [`Repository::common_dir`], [`Repository::work_dir`], [`Repository::is_bare`], [`Repository::object_format`] ([`HashKind`]), [`Repository::namespace`], [`Repository::namespace_prefix`], [`Repository::index_path`] |
 //! | Create a repository | [`Repository::init`] with [`InitOptions`] ([`RefFormat`]); [`Repository::clone`] with [`CloneOptions`] |
 //! | Configuration | [`Repository::config`] ([`Config`], [`ConfigEntry`]), [`Repository::config_mut`] ([`ConfigEditor`], [`ConfigScope`]) |
-//! | Objects | [`Repository::find_object`], [`Repository::find_commit`], [`Repository::find_tree`], [`Repository::find_blob`], [`Repository::find_tag`], [`Repository::blob_reader`], [`Repository::exists`], [`Repository::write_blob`], [`Repository::write_blob_from`] ([`Object`], [`Tree`], [`Blob`], [`Tag`]) |
-//! | `HEAD` and references | [`Repository::head`] ([`Head`]), [`Repository::find_reference`], [`Repository::references`] ([`References`] of [`Reference`], [`Target`]); names are bytes |
-//! | References as text | [`Repository::for_each_ref`] with [`RefFilterOptions`] ([`FormattedRefs`], [`RefQuoting`]), [`Repository::format_reference`] |
+//! | Objects | [`Repository::find_object`], [`Repository::find_commit`], [`Repository::find_tree`], [`Repository::find_blob`], [`Repository::find_tag`], [`Repository::blob_reader`], [`Repository::exists`], [`Repository::write_blob`], [`Repository::write_blob_from`] ([`ObjectId`], [`Object`], [`ObjectKind`], [`Tree`], [`TreeEntries`], [`TreeEntry`], [`EntryMode`], [`Blob`], [`BlobReader`], [`Tag`]) |
+//! | `HEAD` and references | [`Repository::head`] ([`Head`]), [`Repository::find_reference`], [`Repository::references`] ([`References`] of [`Reference`], [`Target`]); names are bytes ([`BStr`], [`BString`]) |
+//! | References as text | [`Repository::for_each_ref`] with [`RefFilterOptions`] ([`RefQuoting`]) giving [`FormattedRefs`] of [`FormattedRef`], [`Repository::format_reference`] |
 //! | Revisions | [`Repository::rev_parse`] |
-//! | History | [`Repository::log`] with [`LogOptions`] ([`Order`], paths, `--grep`/`--author`, mailmap; changed-path Bloom filters); an iterator ([`Log`]) of [`Commit`] |
+//! | History | [`Repository::log`] with [`LogOptions`] ([`Order`], [`PatternSyntax`]; paths, `--grep`/`--author`, mailmap; changed-path Bloom filters); an iterator ([`Log`]) of [`Commit`] ([`Signature`], [`Time`]) |
 //! | Commits as text | [`Repository::commit_format`] ([`CommitFormat`]), [`Repository::format_commit`] |
-//! | Merge bases, describe, blame | [`Repository::merge_base`], [`Repository::merge_bases`], [`Repository::is_ancestor`], [`Repository::describe`] ([`DescribeOptions`], [`Description`]), [`Repository::blame`] ([`BlameOptions`], [`Blame`]) |
-//! | Naming and summarising history | [`Repository::name_rev`], [`Repository::name_revs`] ([`NameRevOptions`]), [`Repository::shortlog`] ([`ShortlogOptions`], [`ShortlogEntry`]) |
-//! | Notes | [`Repository::notes`], [`Repository::note`], [`Repository::note_in`], [`Repository::add_note`], [`Repository::copy_note`], [`Repository::remove_note`] ([`Note`], [`NoteOptions`]) |
-//! | Reflogs | [`Repository::reflog`] ([`Reflog`], [`ReflogEntry`]), [`Repository::expire_reflogs`] ([`ReflogExpireOptions`]), [`Repository::delete_reflog_entry`] |
-//! | Signatures | [`Repository::verify_commit`], [`Repository::verify_tag`] ([`SignatureCheck`], [`SignatureStatus`]) |
-//! | Status | [`Repository::status`] with [`StatusOptions`]; a [`Status`] of [`StatusEntry`] ([`State`], [`Change`], [`Conflict`]), renames, upstream ([`UpstreamStatus`]), operation in progress ([`InProgress`]), submodules |
-//! | Work tree content | [`Repository::attributes`], [`Repository::attribute_checker`] ([`AttributeChecker`]), [`Repository::convert_to_git`], [`Repository::convert_to_worktree`], [`Repository::content_converter`] ([`ContentConverter`]) |
-//! | Diff | [`Repository::diff`] with [`DiffOptions`]: a [`Diff`] of [`DiffEntry`]; patches ([`Patch`], [`Hunk`]), stat and numstat ([`DiffStats`], [`StatOptions`]), raw, name-status, words ([`WordDiff`]), combined diffs of conflicts, diff drivers and textconv |
-//! | Search | [`Repository::grep`] with [`GrepOptions`] ([`GrepSource`]); an iterator ([`GrepMatches`]) of [`GrepFile`] |
-//! | Index and commit | [`Repository::index`] ([`Index`]), [`Repository::index_editor`] ([`IndexEditor`]), [`Repository::add`], [`Repository::remove`], [`Repository::rename`], [`Repository::reset`] ([`ResetMode`]), [`Repository::restore`], [`Repository::commit`] with [`CommitOptions`] (amend, signing callback, hooks, notes rewrite) |
-//! | Stash | [`Repository::stash_push`] ([`StashOptions`]), [`Repository::stashes`] ([`Stash`]), [`Repository::stash_apply`], [`Repository::stash_pop`] ([`StashApplyOptions`]), [`Repository::stash_drop`], [`Repository::stash_show`], [`Repository::stash_branch`], [`Repository::stash_clear`], [`Repository::stash_create`], [`Repository::stash_store`] |
-//! | Branches and tags | [`Repository::branches`] ([`Branch`]), [`Repository::create_branch`] ([`BranchOptions`], [`Tracking`]), [`Repository::delete_branch`], [`Repository::rename_branch`], [`Repository::set_upstream`], [`Repository::tags`], [`Repository::create_tag`] ([`TagOptions`]), [`Repository::delete_tag`] |
-//! | Switch, worktrees, transactions | [`Repository::switch`] ([`SwitchOptions`]), [`Repository::worktrees`], [`Repository::add_worktree`] ([`WorktreeAddOptions`]), [`Repository::remove_worktree`], [`Repository::transaction`] ([`ReferenceTransaction`]) |
-//! | Merge | [`Repository::merge`] and [`Repository::merge_heads`] with [`MergeOptions`] ([`MergeStrategy`], [`FastForward`]) giving a [`MergeOutcome`]; [`Repository::merge_trees`] ([`TreeMerge`]) |
-//! | Cherry-pick, revert, rebase | [`Repository::cherry_pick`], [`Repository::revert`] ([`PickOptions`]), [`Repository::rebase`] ([`RebaseOptions`], [`RebaseTodo`], [`RebaseCommand`], [`RebaseCallbacks`]), [`Repository::continue_operation`], [`Repository::skip_operation`], [`Repository::abort_operation`] ([`SequenceOutcome`]) |
-//! | Patches | [`Repository::apply`] with [`ApplyOptions`] ([`ApplyTarget`]) giving an [`ApplyOutcome`] |
-//! | Bisect | [`Repository::bisect_start`] ([`BisectOptions`]), [`Repository::bisect_mark`] ([`BisectMark`]), [`Repository::bisect_next`] ([`BisectStep`]), [`Repository::bisect_reset`], [`Repository::bisect_terms`] |
-//! | Remotes and transfer | [`Repository::remotes`] ([`Remote`]), [`Repository::add_remote`], [`Repository::fetch`] ([`FetchOptions`], [`FetchOutcome`]), [`Repository::push`] ([`PushOptions`], [`PushOutcome`]), [`Repository::pull`] ([`PullOptions`]), [`Repository::ls_remote`] ([`LsRemoteOptions`]), [`Repository::submodules`], [`Repository::submodule_update`] |
-//! | Credentials | [`Credentials`] (callback), [`HelperCredentials`], [`Repository::fill_credential`], [`Repository::approve_credential`], [`Repository::reject_credential`] |
-//! | Maintenance | [`Repository::gc`] ([`GcOptions`]), [`Repository::repack`], [`Repository::prune`], [`Repository::pack_refs`], [`Repository::commit_graph_write`], [`Repository::multi_pack_index_write`], [`Repository::maintenance_run`] ([`MaintenanceTask`]), [`Repository::fsck`] ([`FsckOptions`], [`FsckReport`]), [`Repository::count_objects`] |
-//! | Progress and cancelling | [`Cancel`] in the options of long operations; [`Progress`], [`Messages`] and [`Meters`] for transfer and maintenance |
-//! | Errors and warnings | [`Error`], [`Result`], [`Diagnostic`] ([`Level`]), [`Repository::take_diagnostics`] |
+//! | Merge bases, describe, blame | [`Repository::merge_base`], [`Repository::merge_bases`], [`Repository::is_ancestor`], [`Repository::describe`] ([`DescribeOptions`], [`Description`]), [`Repository::blame`] ([`BlameOptions`], [`Blame`], [`BlameHunk`], [`BlameLine`]) |
+//! | Naming and summarising history | [`Repository::name_rev`], [`Repository::name_revs`] ([`NameRevOptions`]), [`Repository::shortlog`] ([`ShortlogOptions`], [`ShortlogGroup`], [`ShortlogEntry`]) |
+//! | Notes | [`Repository::notes_ref`], [`Repository::notes`], [`Repository::note`], [`Repository::note_in`], [`Repository::add_note`], [`Repository::copy_note`], [`Repository::remove_note`] ([`Note`], [`NoteOptions`]) |
+//! | Reflogs | [`Repository::reflog`] ([`Reflog`], [`ReflogEntry`]), [`Repository::expire_reflogs`] ([`ReflogExpireOptions`], [`ReflogExpireReport`]), [`Repository::delete_reflog_entry`] |
+//! | Signatures | [`Repository::verify_commit`], [`Repository::verify_tag`] ([`SignatureCheck`], [`SignatureStatus`], [`TrustLevel`]) |
+//! | Status | [`Repository::status`] with [`StatusOptions`] ([`UntrackedFiles`], [`IgnoreSubmodules`], [`Renames`]); a [`Status`] of [`StatusEntry`] ([`State`], [`Change`], [`Conflict`], [`RenameSource`]), branch and upstream ([`BranchStatus`], [`UpstreamStatus`], [`AheadBehind`]), operation in progress ([`InProgress`], [`RebaseInProgress`]), submodules ([`SubmoduleStatus`]); [`Repository::refresh_index`] |
+//! | Work tree content | [`Repository::attributes`], [`Repository::attribute_checker`] ([`AttributeChecker`], [`AttributeSource`], [`AttrState`], [`AttrValue`]), [`Repository::convert_to_git`], [`Repository::convert_to_worktree`], [`Repository::content_converter`] ([`ContentConverter`]) |
+//! | Diff | [`Repository::diff`] with [`DiffOptions`] ([`DiffAlgorithm`], [`WordDiff`], [`ColorMoved`], [`ColorMovedWs`], [`StatOptions`], [`DirstatOptions`]): a [`Diff`] of [`DiffEntry`] ([`DiffStatus`]); patches ([`Patch`], [`Hunks`], [`Hunk`], [`HunkLines`], [`DiffLine`], [`LineOrigin`]), stat and numstat ([`DiffStats`], [`FileStats`]), raw, name-status, dirstat, colours and moved lines, combined diffs of conflicts, diff drivers, textconv and external diff programs |
+//! | Search | [`Repository::grep`] with [`GrepOptions`] ([`GrepSource`], [`PatternSyntax`]), [`Repository::grep_open_files`]; an iterator ([`GrepMatches`]) of [`GrepFile`] ([`GrepLines`], [`GrepLine`]) |
+//! | Index and commit | [`Repository::index`] ([`Index`], [`IndexEntries`], [`IndexEntry`]), [`Repository::index_editor`] ([`IndexEditor`]), [`Repository::add`] ([`AddOptions`], [`AddOutcome`]), [`Repository::remove`] ([`RemoveOptions`]), [`Repository::rename`] ([`MoveOptions`]), [`Repository::reset`], [`Repository::reset_with`] ([`ResetMode`], [`ResetOptions`]), [`Repository::restore`] ([`RestoreOptions`]), [`Repository::commit`] with [`CommitOptions`] ([`MessageCleanup`], [`CommitSigner`]; amend, signing, hooks, rerere, automatic maintenance, notes rewrite) |
+//! | Sparse checkout | [`Repository::sparse_checkout_set`], [`Repository::sparse_checkout_add`], [`Repository::sparse_checkout_reapply`], [`Repository::sparse_checkout_disable`], [`Repository::sparse_checkout_list`] ([`SparseCheckoutOptions`], [`SparsePatterns`]) |
+//! | Stash | [`Repository::stash_push`] ([`StashOptions`], [`StashHunk`], [`StashOutcome`]), [`Repository::stash_create`], [`Repository::stash_store`], [`Repository::stash_store_with`], [`Repository::stashes`] ([`Stash`]), [`Repository::stash_apply`], [`Repository::stash_pop`] ([`StashApplyOptions`]), [`Repository::stash_drop`], [`Repository::stash_drop_with`], [`Repository::stash_show`] ([`StashShow`]), [`Repository::stash_show_settings`] ([`StashShowSettings`]), [`Repository::write_stash_show`], [`Repository::stash_branch`], [`Repository::stash_branch_with`], [`Repository::stash_clear`], [`Repository::stash_clear_with`] |
+//! | Branches and tags | [`Repository::branches`] ([`BranchFilter`], [`Branches`], [`Branch`], [`BranchKind`]), [`Repository::create_branch`], [`Repository::create_branch_with`] ([`BranchOptions`], [`Tracking`], [`BranchCreated`]), [`Repository::delete_branch`], [`Repository::delete_branch_with`] ([`DeleteBranchOptions`]), [`Repository::rename_branch`], [`Repository::rename_branch_with`] ([`RenameBranchOptions`]), [`Repository::set_upstream`], [`Repository::set_upstream_bytes`], [`Repository::tags`] ([`Tags`], [`TagReference`]), [`Repository::create_tag`] ([`TagOptions`], [`TagSigner`]), [`Repository::delete_tag`], [`Repository::delete_tag_with`] ([`DeleteTagOptions`]) |
+//! | Switch, worktrees, transactions | [`Repository::switch`] ([`SwitchOptions`], [`SwitchOutcome`]), [`Repository::worktrees`] ([`Worktree`]), [`Repository::add_worktree`] ([`WorktreeAddOptions`]), [`Repository::remove_worktree`], [`Repository::transaction`] ([`ReferenceTransaction`], [`Expected`]) |
+//! | Merge | [`Repository::merge`] and [`Repository::merge_heads`] with [`MergeOptions`] ([`MergeStrategy`], [`FastForward`]; custom strategies through [`StrategyRequest`] and [`StrategyResult`]) giving a [`MergeOutcome`] ([`MergeConflict`], [`ConflictSide`]); [`Repository::merge_trees`] ([`TreeMerge`]) |
+//! | Cherry-pick, revert, rebase | [`Repository::cherry_pick`], [`Repository::revert`] ([`PickOptions`], [`PickEmpty`], [`PickCallbacks`]), [`Repository::rebase`] ([`RebaseOptions`], [`RebaseEmpty`], [`RebaseTodo`], [`RebaseCommand`], [`RebaseCallbacks`], [`MessageRequest`], [`MessageKind`], [`FixupMessage`]; [`RebaseOutcome`]), [`Repository::rebase_todo`], [`Repository::operation`] ([`Operation`]), [`Repository::continue_operation`], [`Repository::continue_operation_with`] ([`OperationCallbacks`]), [`Repository::skip_operation`], [`Repository::skip_operation_with`], [`Repository::abort_operation`] ([`SequenceOutcome`]) |
+//! | Patches | [`Repository::apply`] with [`ApplyOptions`] ([`ApplyTarget`], [`ApplyFavor`], [`WhitespaceAction`]) giving an [`ApplyOutcome`] ([`AppliedFile`], [`FileResult`], [`RejectedHunk`]); [`Repository::am`] ([`AmOptions`], [`AmFormat`], [`AmEmpty`], [`AmOutcome`]), [`Repository::am_continue`], [`Repository::am_skip`], [`Repository::am_abort`] |
+//! | Bisect | [`Repository::bisect_start`] ([`BisectOptions`], [`ResetWhenFound`]), [`Repository::bisect_mark`] ([`BisectMark`]), [`Repository::bisect_next`] ([`BisectStep`]), [`Repository::bisect_run`] ([`BisectVerdict`]), [`Repository::bisect_replay`], [`Repository::bisect_visualize`], [`Repository::bisect_reset`], [`Repository::bisect_terms`] |
+//! | Remotes and transfer | [`Repository::remotes`], [`Repository::remote`] ([`Remote`]), [`Repository::add_remote`], [`Repository::remove_remote`], [`Repository::rename_remote`], [`Repository::fetch`] ([`FetchOptions`], [`TagFetch`], [`FetchOutcome`], [`FetchUpdate`], [`FetchStatus`]), [`Repository::push`] ([`PushOptions`], [`PushSigner`], [`SubmodulePush`], [`PushOutcome`], [`PushUpdate`], [`PushStatus`]), [`Repository::pull`] ([`PullOptions`], [`PullRebase`], [`TodoEditor`], [`PullOutcome`]), [`Repository::ls_remote`] ([`LsRemoteOptions`], [`RemoteReference`]) |
+//! | Submodules | [`Repository::submodules`] ([`Submodule`], [`SubmoduleState`]), [`Repository::submodule_init`], [`Repository::submodule_update`] ([`SubmoduleUpdateOptions`], [`SubmoduleUpdateMode`], [`UpdateCommand`]), [`Repository::submodule_foreach`] ([`SubmoduleVisit`]), [`Repository::submodule_sync`], [`Repository::submodule_deinit`] |
+//! | Credentials | [`Credentials`] (callback; [`Credential`], [`CredentialError`]), [`HelperCredentials`], [`SharedCredentials`] ([`shared_credentials`]), [`Repository::credential_helpers`], [`Repository::fill_credential`], [`Repository::approve_credential`], [`Repository::reject_credential`] |
+//! | Maintenance | [`Repository::gc`] ([`GcOptions`], [`GcReport`]), [`Repository::repack`] ([`RepackOptions`], [`RepackReport`]), [`Repository::prune`], [`Repository::prune_each`] ([`PruneOptions`], [`PruneReport`], [`Pruned`]), [`Repository::pack_refs`] ([`PackRefsOptions`]), [`Repository::commit_graph_write`] ([`CommitGraphOptions`], [`CommitGraphReport`]), [`Repository::multi_pack_index_write`] ([`MultiPackIndexOptions`]), [`Repository::maintenance_run`] ([`MaintenanceTask`]), [`Repository::maintenance_run_auto`] ([`MaintenanceAutoOptions`], [`MaintenanceAutoReport`]), [`Repository::fsck`], [`Repository::fsck_each`] ([`FsckOptions`], [`FsckReport`], [`FsckFinding`]), [`Repository::count_objects`] ([`ObjectCounts`]) |
+//! | Progress and cancelling | [`Cancel`] in the options of long and writing operations; [`Progress`], [`Messages`] ([`MessageLevel`]), [`Meters`] and [`Sink`] for transfer and maintenance |
+//! | Errors and warnings | [`Error`], [`Result`], [`Source`], [`Diagnostic`] ([`Level`]), [`Repository::take_diagnostics`] |
 //!
 //! Sparse checkouts and the sparse index are honoured by every operation
 //! that reads or writes the index. Each area has a guide in
@@ -102,19 +104,21 @@
 //!   read once to resolve a relative path and never changed, and
 //!   `GIT_DIR` and its relatives play no part. Environment variables are
 //!   read through the [`Environment`] of [`OpenOptions`], which
-//!   [`OpenOptions::isolated`] leaves empty. (Programs the library runs,
-//!   such as hooks, filter drivers and credential helpers, still inherit
-//!   the environment of the process, and the local time zone comes from
-//!   the process when the [`Environment`] sets no `TZ`; #724.)
+//!   [`OpenOptions::isolated`] leaves empty. Programs the library runs
+//!   (hooks, filter and merge drivers, textconv, signing programs,
+//!   credential helpers, transports) get the handle's environment too
+//!   ([`OpenOptions::env_var`], [`OpenOptions::env_remove`]), and without
+//!   a `TZ` in it the local time zone is the system's, not the process's.
 //! - **It does not write unless asked to.** Reading operations
 //!   ([`Repository::status`], [`Repository::diff`], [`Repository::log`],
-//!   ...) never write; [`Repository::status`] does not refresh the index
-//!   file. Writing is what the writing operations of the table above do,
+//!   ...) never write; [`Repository::status`] and [`Repository::diff`]
+//!   refresh the index file only when asked to
+//!   ([`StatusOptions::refresh_index`], [`DiffOptions::refresh_index`]).
+//!   Writing is what the writing operations of the table above do,
 //!   under git's lock files ([`Error::Locked`] when another writer holds
 //!   one). Hooks run only when the options ask for them (for example
 //!   [`CommitOptions::run_hooks`]).
 //!
-
 //! The exact state of each guarantee, and what is planned, is in the
 //! [library overview].
 //!
