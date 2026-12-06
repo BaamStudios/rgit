@@ -619,8 +619,6 @@ fn remote_group(config: &ConfigSet, name: &str) -> Option<Vec<String>> {
     found.then_some(out)
 }
 
-/// The refspec `push.default` stands for when nothing else says what to
-/// push.
 fn default_refspec(
     mode: PushDefault,
     remotes: &Remotes,
@@ -629,45 +627,8 @@ fn default_refspec(
     auto_setup: bool,
     set_upstream: &mut bool,
 ) -> Result<String, Die> {
-    if mode == PushDefault::Nothing {
-        return Err(Die::Fatal(msg::PUSH_DEFAULT_NOTHING.into()));
-    }
-    if mode == PushDefault::Matching {
-        return Ok(":".into());
-    }
-    let Some(b) = branch else {
-        return Err(Die::Fatal(msg::detached(remote)));
-    };
-    let name = b.name.to_string();
-    let current = format!("refs/heads/{name}:refs/heads/{name}");
-    if mode == PushDefault::Current {
-        return Ok(current);
-    }
-    let fetch_remote = remotes.default_remote_name(b.remote.as_ref().map(|r| r.as_ref()));
-    let triangular = fetch_remote != remote;
-    if triangular {
-        return if mode == PushDefault::Upstream {
-            Err(Die::Fatal(msg::not_upstream_remote(remote, &name)))
-        } else {
-            Ok(current)
-        };
-    }
-    if b.merge.is_empty() || b.remote.is_none() {
-        if auto_setup {
-            *set_upstream = true;
-            return Ok(current);
-        }
-        return Err(Die::Fatal(msg::no_upstream(&name, remote)));
-    }
-    if b.merge.len() > 1 {
-        return Err(Die::Fatal(msg::multiple_upstreams(&name)));
-    }
-    let merge = b.merge[0].to_string();
-    if mode == PushDefault::Simple && merge != format!("refs/heads/{name}") {
-        let short = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
-        return Err(Die::Fatal(msg::upstream_mismatch(remote, short)));
-    }
-    Ok(format!("refs/heads/{name}:{merge}"))
+    rgit_porcelain::push::default_refspec(mode, remotes, remote, branch, auto_setup, set_upstream)
+        .map_err(Die::Fatal)
 }
 
 /// `--follow-tags`: annotated tags missing on the remote whose commit is

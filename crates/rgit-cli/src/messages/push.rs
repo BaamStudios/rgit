@@ -100,55 +100,6 @@ and then push using the group name\n\
 \n\
     \x20   git push <groupname>\n";
 
-pub const PUSH_DEFAULT_NOTHING: &str =
-    "You didn't specify any refspecs to push, and push.default is \"nothing\".";
-
-pub fn detached(remote: &str) -> String {
-    format!(
-        "You are not currently on a branch.\n\
-         To push the history leading to the current (detached HEAD)\n\
-         state now, use\n\
-         \n    git push {remote} HEAD:<name-of-remote-branch>\n"
-    )
-}
-
-pub fn no_upstream(branch: &str, remote: &str) -> String {
-    format!(
-        "The current branch {branch} has no upstream branch.\n\
-         To push the current branch and set the remote as upstream, use\n\
-         \n    git push --set-upstream {remote} {branch}\n\n\
-         To have this happen automatically for branches without a tracking\n\
-         upstream, see 'push.autoSetupRemote' in 'git help config'.\n"
-    )
-}
-
-pub fn upstream_mismatch(remote: &str, upstream_short: &str) -> String {
-    format!(
-        "The upstream branch of your current branch does not match\n\
-         the name of your current branch.  To push to the upstream branch\n\
-         on the remote, use\n\
-         \n    git push {remote} HEAD:{upstream_short}\n\n\
-         To push to the branch of the same name on the remote, use\n\
-         \n    git push {remote} HEAD\n\n\
-         To choose either option permanently, see push.default in 'git help config'.\n\n\
-         To avoid automatically configuring an upstream branch when its name\n\
-         won't match the local branch, see option 'simple' of branch.autoSetupMerge\n\
-         in 'git help config'.\n"
-    )
-}
-
-pub fn not_upstream_remote(remote: &str, branch: &str) -> String {
-    format!(
-        "You are pushing to remote '{remote}', which is not the upstream of\n\
-         your current branch '{branch}', without telling me what to push\n\
-         to update which remote branch."
-    )
-}
-
-pub fn multiple_upstreams(branch: &str) -> String {
-    format!("The current branch {branch} has multiple upstream branches, refusing to push.")
-}
-
 pub const NO_REFS_IN_COMMON: &str =
     "No refs in common and none specified; doing nothing.\nPerhaps you should specify a branch.";
 

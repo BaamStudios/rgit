@@ -22,7 +22,7 @@ use rgit_object::{Commit, ObjectKind, Tag};
 use rgit_odb::ObjectDatabase;
 use rgit_pack::write::WriteOptions;
 use rgit_refs::RefUpdate;
-use rgit_remote::Remote;
+use rgit_remote::{BranchConfig, PushDefault, Remote, Remotes};
 
 /// What happened to one ref. The numbers git prints for the rejections
 /// (`atomic push failed for ref ... status: <n>`) are [`Status::code`].
@@ -520,4 +520,59 @@ pub fn pack_options(config: &ConfigSet) -> Result<WriteOptions, String> {
         opts.big_file_threshold = v;
     }
     Ok(opts)
+}
+
+/// The refspec `push.default` stands for when nothing else says what to
+/// push.
+///
+/// # Errors
+///
+/// git's message when `push.default` gives nothing to push.
+pub fn default_refspec(
+    mode: PushDefault,
+    remotes: &Remotes,
+    remote: &str,
+    branch: Option<&BranchConfig>,
+    auto_setup: bool,
+    set_upstream: &mut bool,
+) -> Result<String, String> {
+    if mode == PushDefault::Nothing {
+        return Err(messages::PUSH_DEFAULT_NOTHING.to_owned());
+    }
+    if mode == PushDefault::Matching {
+        return Ok(":".to_owned());
+    }
+    let Some(b) = branch else {
+        return Err(messages::detached(remote));
+    };
+    let name = b.name.to_string();
+    let current = format!("refs/heads/{name}:refs/heads/{name}");
+    if mode == PushDefault::Current {
+        return Ok(current);
+    }
+    let fetch_remote = remotes.default_remote_name(b.remote.as_ref().map(|r| r.as_ref()));
+    let triangular = fetch_remote != remote;
+    if triangular {
+        return if mode == PushDefault::Upstream {
+            Err(messages::not_upstream_remote(remote, &name))
+        } else {
+            Ok(current)
+        };
+    }
+    if b.merge.is_empty() || b.remote.is_none() {
+        if auto_setup {
+            *set_upstream = true;
+            return Ok(current);
+        }
+        return Err(messages::no_upstream(&name, remote));
+    }
+    if b.merge.len() > 1 {
+        return Err(messages::multiple_upstreams(&name));
+    }
+    let merge = b.merge[0].to_string();
+    if mode == PushDefault::Simple && merge != format!("refs/heads/{name}") {
+        let short = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
+        return Err(messages::upstream_mismatch(remote, short));
+    }
+    Ok(format!("refs/heads/{name}:{merge}"))
 }
