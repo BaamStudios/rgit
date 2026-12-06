@@ -1214,6 +1214,29 @@ do 'git commit --amend && git rebase --continue'.";
         format!("'{label}'")
     }
 
+    /// A cherry-pick that stopped (conflicts, a failed strategy).
+    pub fn could_not_apply(abbrev: &str, subject: &str) -> String {
+        format!("could not apply {abbrev}... {subject}")
+    }
+
+    /// A revert that stopped.
+    pub fn could_not_revert(abbrev: &str, subject: &str) -> String {
+        format!("could not revert {abbrev}... {subject}")
+    }
+
+    /// A pick of a merge commit without `-m`.
+    pub fn merge_without_mainline(id: &str) -> String {
+        format!("commit {id} is a merge but no -m option was given.")
+    }
+
+    /// `-m <n>` with a parent the commit does not have.
+    pub fn no_such_parent(id: &str, n: usize) -> String {
+        format!("commit {id} does not have parent {n}")
+    }
+
+    /// The first line of a `--reference` revert, after the comment string.
+    pub const SAY_WHY: &str = " *** SAY WHY WE ARE REVERTING ON THE TITLE LINE ***";
+
     /// The message of a new `merge` of several labels.
     pub fn merge_branches(labels: &str) -> String {
         format!("Merge branches '{labels}'")

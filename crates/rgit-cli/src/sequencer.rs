@@ -31,7 +31,7 @@ use crate::argv::CommandArgs as _;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use rgit_commit::message::{self as cmsg, Cleanup};
+use rgit_commit::message as cmsg;
 use rgit_config::SystemEnv;
 use rgit_fs::{LockFile, LockOptions};
 use rgit_hash::ObjectId;
@@ -39,7 +39,7 @@ use rgit_hook::RunOptions;
 use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role, Strictness};
 use rgit_merge::MergeResult;
 use rgit_object::{Commit, Object, ObjectKind, Signature};
-use rgit_porcelain::sequencer::{config_quote, engine, options_file_entries};
+use rgit_porcelain::sequencer::{config_quote, engine, options_file_entries, pick};
 use rgit_refs::{RefUpdate, Transaction};
 use rgit_unpack::{Merge, Porcelain, Worktree};
 use rgit_worktree::stat::smudge_racy_entries;
@@ -293,13 +293,6 @@ impl<'c> Sequencer<'c> {
         .ok()
     }
 
-    /// Writes the state file `name`; a root reference (`CHERRY_PICK_HEAD`,
-    /// `AUTO_MERGE`, ...) goes into the stack of a reftable repository.
-    fn write_file(&self, name: &str, data: &[u8]) -> Result<(), Die> {
-        rgit_refs::write_root_ref_file(&self.git_dir, name, data)
-            .map_err(|e| Die::Fatal(e.to_string()))
-    }
-
     fn remove(&self, name: &str) {
         let _ = rgit_refs::remove_root_ref_file(&self.git_dir, name);
     }
@@ -397,410 +390,38 @@ impl<'c> Sequencer<'c> {
     // ------------------------------------------------------------------
     // One step.
 
-    /// Picks or reverts `id` onto `HEAD`.
+    /// Picks or reverts `id` onto `HEAD` (the shared step,
+    /// [`pick::pick`], with the command line's host).
     fn do_pick(&mut self, id: &ObjectId) -> Result<Step, Fail> {
-        let mut repo = self.repo()?;
+        let repo = self.repo()?;
         let action = self.opts.action;
-        let (index, _) = repo.read_index()?;
-        if index.has_conflicts() {
-            eprintln!(
-                "error: {}",
-                match action {
-                    Action::Pick => msg::CHERRY_PICK_UNMERGED,
-                    Action::Revert => msg::REVERT_UNMERGED,
-                }
-            );
-            self.ctx
-                .advisor(&repo.config)?
-                .advise_without_footer(
-                    Advice::ResolveConflict,
-                    crate::messages::commit::UNMERGED_HINT,
-                )
-                .map_err(Die::Fatal)?;
-            return Err(Fail::Printed);
-        }
-        let head = head_commit(&mut repo);
-        let empty_tree = ObjectId::empty_tree(repo.hash);
-        let head_tree = match head {
-            Some(h) => tree_of(&repo, &h)?,
-            None => empty_tree,
-        };
-        // With --no-commit the index is "ours" (an empty index is the empty
-        // tree, which is not written); otherwise it must match HEAD.
-        let index_tree = if !self.opts.no_commit {
-            head_tree
-        } else if index.entries().is_empty() {
-            empty_tree
-        } else {
-            crate::commands::write_tree::write_tree(&repo, &index, true, None)?
-        };
-        let clean = self.opts.no_commit || index_matches_tree(&repo, &index, &head_tree)?;
-        drop(index);
-        if !clean {
-            eprintln!("error: {}", msg::local_changes(action.name()));
-            let advisor = self.ctx.advisor(&repo.config)?;
-            eprint!("{}", advisor.hint(msg::LOCAL_CHANGES_HINT));
-            return Err(Fail::Printed);
-        }
-
-        let commit = read_commit(&repo, id)?;
-        let parents = commit.parents().unwrap_or_default();
-        let abbrev = repo.abbrev(id, repo.default_abbrev());
-        let parent = if parents.len() > 1 {
-            if self.opts.mainline == 0 {
-                return Err(Fail::Error(msg::merge_without_mainline(&id.to_hex())));
-            }
-            match parents.get(self.opts.mainline - 1) {
-                Some(p) => Some(*p),
-                None => {
-                    return Err(Fail::Error(msg::no_such_parent(
-                        &id.to_hex(),
-                        self.opts.mainline,
-                    )));
-                }
-            }
-        } else if self.opts.mainline > 1 && self.opts.mainline > parents.len() {
-            return Err(Fail::Error(msg::no_such_parent(
-                &id.to_hex(),
-                self.opts.mainline,
-            )));
-        } else {
-            parents.first().copied()
-        };
-
-        // --ff: HEAD is the parent (or both are missing).
-        if self.opts.allow_ff && action == Action::Pick && !self.opts.no_commit && parent == head {
-            return self.fast_forward(&repo, head, head_tree, id);
-        }
-
-        let subject = subject_line(commit.message()).to_vec();
-        let label = format!("{abbrev} ({})", lossy(&subject));
-        let commit_tree = commit.tree().map_err(|e| Fail::Error(e.to_string()))?;
-        let parent_tree = match parent {
-            Some(p) => tree_of(&repo, &p)?,
-            None => empty_tree,
-        };
-        let comment = crate::commands::commit::comment_string(&repo, b"")?;
-        let parent_label = match parent {
-            Some(_) => msg::parent_of(&label),
-            None => msg::EMPTY_TREE_LABEL.to_owned(),
-        };
-        let (base, theirs, base_label, their_label, message) = match action {
-            Action::Pick => (
-                parent_tree,
-                commit_tree,
-                parent_label,
-                label.clone(),
-                self.pick_message(&repo, id, &commit, &comment)?,
-            ),
-            Action::Revert => (
-                commit_tree,
-                parent_tree,
-                label.clone(),
-                parent_label,
-                self.revert_message(
-                    &repo,
-                    id,
-                    &commit,
-                    parent.filter(|_| parents.len() > 1),
-                    &comment,
-                )?,
-            ),
-        };
-        let message = if self.opts.signoff {
-            self.signoff(&repo, &message, &comment)?
-        } else {
-            message
-        };
-
-        let ours = if self.opts.no_commit {
-            index_tree
-        } else {
-            head_tree
-        };
-        let result = match self.merge(&repo, &base, &ours, &theirs, &base_label, &their_label) {
-            // The merge strategy failed to run.
-            Err(Fail::Printed) => {
-                self.write_file("MERGE_MSG", &message)?;
-                return Err(Fail::Error(match action {
-                    Action::Pick => msg::could_not_apply(&abbrev, &lossy(&subject)),
-                    Action::Revert => msg::could_not_revert(&abbrev, &lossy(&subject)),
-                }));
-            }
-            r => r?,
-        };
-        if result.tree == empty_tree {
-            repo.odb()
-                .write(ObjectKind::Tree, b"")
-                .map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
-        }
-        // The index and work tree are updated before the messages appear.
-        self.checkout(&repo, ours, &result)?;
-        {
-            let mut out = Vec::new();
-            for m in &result.messages {
-                out.extend_from_slice(&m.text);
-                out.push(b'\n');
-            }
-            let mut o = std::io::stdout().lock();
-            let _ = o.write_all(&out);
-            let _ = o.flush();
-        }
-        crate::commands::merge_tree::advise_submodules(self.ctx, &repo, &result)?;
-        // Only the built-in merge writes AUTO_MERGE.
-        if action == Action::Revert || self.opts.strategy.as_deref() != Some("resolve") {
-            self.write_file(
-                "AUTO_MERGE",
-                format!("{}\n", result.tree.to_hex()).as_bytes(),
-            )?;
-        }
-
-        let help_env = match action {
+        let help = match action {
             Action::Pick => std::env::var("GIT_CHERRY_PICK_HELP").ok(),
             Action::Revert => None,
         };
-        let record_head = !self.opts.no_commit && help_env.is_none();
-        let cleanup = self.cleanup_mode(&repo)?;
-
-        if !result.clean {
-            let mut m = message.clone();
-            if cleanup == Cleanup::Scissors {
-                m.push(b'\n');
-                m.extend_from_slice(&crate::commands::merge::scissors_block(&comment));
-                m.extend_from_slice(comment.as_bytes());
-            }
-            m.extend_from_slice(&conflicts_block(
-                &comment,
-                &result
-                    .conflicts
-                    .iter()
-                    .map(|c| c.path.clone())
-                    .collect::<Vec<_>>(),
-                repo.quote_path(),
-            ));
-            self.write_file("MERGE_MSG", &m)?;
-            if record_head || (action == Action::Revert && self.opts.no_commit) {
-                self.write_file(action.head_file(), format!("{}\n", id.to_hex()).as_bytes())?;
-            }
-            let text = match action {
-                Action::Pick => msg::could_not_apply(&abbrev, &lossy(&subject)),
-                Action::Revert => msg::could_not_revert(&abbrev, &lossy(&subject)),
-            };
-            eprintln!("error: {text}");
-            let advice = match (&help_env, self.opts.no_commit) {
-                (Some(h), _) => h.clone(),
-                (None, true) => msg::CONFLICT_ADVICE_NO_COMMIT.to_owned(),
-                (None, false) => msg::conflict_advice(action.name()),
-            };
-            self.ctx
-                .advisor(&repo.config)?
-                .advise(Advice::MergeConflict, &advice)
-                .map_err(Die::Fatal)?;
-            crate::rerere::auto(self.ctx, self.opts.allow_rerere_auto)?;
-            return Ok(Step::Stopped);
-        }
-
-        if self.opts.no_commit {
-            self.write_file("MERGE_MSG", &message)?;
-            if action == Action::Revert {
-                self.write_file(action.head_file(), format!("{}\n", id.to_hex()).as_bytes())?;
-            }
-            return Ok(Step::Done);
-        }
-
-        // Empty results.
-        let mut allow_empty = self.opts.allow_empty;
-        if result.tree == head_tree {
-            let initially_empty = action == Action::Pick && commit_tree == parent_tree;
-            if initially_empty {
-                // Kept only with --allow-empty (or --empty=keep).
-            } else if self.opts.drop_redundant {
-                eprintln!("{}", msg::dropping(&id.to_hex(), &lossy(&subject)));
-                self.remove("AUTO_MERGE");
-                return Ok(Step::Done);
-            } else {
-                allow_empty = self.opts.keep_redundant;
-            }
-        }
-
-        let edit = self.opts.edit.unwrap_or(false);
-        if edit || (result.tree == head_tree && !allow_empty) {
-            // Let `git commit` do it: it edits the message or explains why
-            // there is nothing to commit.
-            self.write_file("MERGE_MSG", &message)?;
-            // An empty revert is left to `git commit` without REVERT_HEAD
-            // (observed with the git binary).
-            if action == Action::Pick || edit {
-                self.write_file(action.head_file(), format!("{}\n", id.to_hex()).as_bytes())?;
-            }
-            let mut args: Vec<String> = vec!["-n".into()];
-            args.push(if edit { "-e" } else { "--no-edit" }.into());
-            if let Some(c) = &self.opts.cleanup {
-                args.push(format!("--cleanup={c}"));
-            }
-            if allow_empty {
-                args.push("--allow-empty".into());
-            }
-            if self.opts.allow_empty_message {
-                args.push("--allow-empty-message".into());
-            }
-            args.push(self.sign_arg());
-            let env = vec![("GIT_REFLOG_ACTION".to_owned(), self.reflog_action.clone())];
-            let code = self.run_commit(&args, &env)?;
-            if code != 0 {
-                return Ok(Step::Stopped);
-            }
-            return Ok(Step::Done);
-        }
-
-        self.write_file("MERGE_MSG", &message)?;
-        let r = self.commit(
-            &mut repo,
-            head,
-            result.tree,
-            id,
-            &commit,
-            message,
-            &comment,
-            cleanup,
-        );
-        match r {
-            Ok(step) => {
-                if step == Step::Done {
-                    // A commit also ends a pick that stopped before.
-                    for f in ["MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
-                        self.remove(f);
-                    }
-                }
-                Ok(step)
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    /// The message of a cherry-picked commit, with `-x`.
-    fn pick_message(
-        &self,
-        repo: &Repo,
-        id: &ObjectId,
-        commit: &Commit,
-        comment: &str,
-    ) -> Result<Vec<u8>, Fail> {
-        let mut m = commit.message().to_vec();
-        if self.opts.record_origin {
-            if !m.is_empty() && !m.ends_with(b"\n") {
-                m.push(b'\n');
-            }
-            if !has_conforming_footer(repo, &m, comment)? {
-                m.push(b'\n');
-            }
-            m.extend_from_slice(msg::cherry_picked_from(&id.to_hex()).as_bytes());
-            m.push(b'\n');
-        }
-        Ok(m)
-    }
-
-    /// `Revert "<subject>"` (or `Reapply` for a revert of a revert) and
-    /// the reference to the reverted commit.
-    fn revert_message(
-        &self,
-        repo: &Repo,
-        id: &ObjectId,
-        commit: &Commit,
-        mainline_parent: Option<ObjectId>,
-        comment: &str,
-    ) -> Result<Vec<u8>, Fail> {
-        let mut m = Vec::new();
-        if self.opts.reference {
-            m.extend_from_slice(comment.as_bytes());
-            m.extend_from_slice(msg::SAY_WHY.as_bytes());
-        } else {
-            m = rgit_porcelain::sequencer::revert_title(commit.message());
-        }
-        m.extend_from_slice(b"\n\n");
-        let name = if self.opts.reference {
-            reference_name(repo, id, commit)
-        } else {
-            id.to_hex()
+        let cleanup = self.opts.cleanup.clone();
+        let o = &self.opts;
+        let flags = pick::PickFlags {
+            no_commit: o.no_commit,
+            edit: o.edit.unwrap_or(false),
+            allow_empty: o.allow_empty,
+            allow_empty_message: o.allow_empty_message,
+            keep_redundant: o.keep_redundant,
+            drop_redundant: o.drop_redundant,
+            signoff: o.signoff,
+            record_origin: o.record_origin,
+            allow_ff: o.allow_ff,
+            mainline: o.mainline,
+            reference: o.reference,
+            cleanup: cleanup.as_deref(),
+            resolve: o.strategy.as_deref() == Some("resolve"),
+            help: help.as_deref(),
         };
-        let pname = mainline_parent.map(|p| {
-            if self.opts.reference {
-                match repo.read_object(&p) {
-                    Some(Object::Commit(pc)) => reference_name(repo, &p, &pc),
-                    _ => p.to_hex(),
-                }
-            } else {
-                p.to_hex()
-            }
-        });
-        m.extend_from_slice(&rgit_porcelain::sequencer::revert_body(
-            &name,
-            pname.as_deref(),
-        ));
-        Ok(m)
-    }
-
-    /// `--cleanup`, else `commit.cleanup`, else verbatim (whitespace with
-    /// `-x`).
-    fn cleanup_mode(&self, repo: &Repo) -> Result<Cleanup, Die> {
-        let name = self.opts.cleanup.clone().or_else(|| {
-            repo.config
-                .get("commit.cleanup")
-                .and_then(|e| e.value.as_ref())
-                .map(|v| lossy(v))
-        });
-        match name.as_deref() {
-            Some(m) => Cleanup::parse(m)
-                .ok_or_else(|| Die::Fatal(crate::messages::commit::invalid_cleanup(m))),
-            None if self.opts.record_origin => Ok(Cleanup::Whitespace),
-            None => Ok(Cleanup::Verbatim),
-        }
-    }
-
-    fn signoff(&self, repo: &Repo, message: &[u8], comment: &str) -> Result<Vec<u8>, Fail> {
-        signoff_message(repo, message, comment)
-    }
-
-    fn merge(
-        &self,
-        repo: &Repo,
-        base: &ObjectId,
-        ours: &ObjectId,
-        theirs: &ObjectId,
-        base_label: &str,
-        their_label: &str,
-    ) -> Result<MergeResult, Fail> {
-        let labels = (base_label, "HEAD", their_label);
-        // revert merges with the built-in strategy even when told to use
-        // resolve (observed).
-        let strategy = self
-            .opts
-            .strategy
-            .as_deref()
-            .filter(|s| !(*s == "resolve" && self.opts.action == Action::Revert));
-        merge_with(repo, strategy, &self.opts.xopts, base, ours, theirs, labels)
-    }
-
-    /// Moves the index and work tree from the tree `old` to the merge
-    /// result and records the conflicted paths' stages.
-    fn checkout(&self, repo: &Repo, old: ObjectId, result: &MergeResult) -> Result<(), Fail> {
-        two_way(repo, old, result.tree, Some(result), true)
-    }
-
-    fn fast_forward(
-        &mut self,
-        repo: &Repo,
-        head: Option<ObjectId>,
-        head_tree: ObjectId,
-        id: &ObjectId,
-    ) -> Result<Step, Fail> {
-        let tree = tree_of(repo, id)?;
-        two_way(repo, head_tree, tree, None, true)?;
-        // The fast-forward is logged under the command's name even with
-        // GIT_REFLOG_ACTION set (observed).
-        let what = msg::reflog(self.opts.action.name(), msg::FAST_FORWARD);
-        update_head(self.ctx, repo, *id, head, &what)?;
-        Ok(Step::Done)
+        let mut host = PickCli { seq: self, repo };
+        Ok(match pick::pick(&mut host, &flags, action, id)? {
+            pick::Picked::Done => Step::Done,
+            pick::Picked::Stopped(_) => Step::Stopped,
+        })
     }
 
     /// Runs `git commit` with `args`.
@@ -815,138 +436,6 @@ impl<'c> Sequencer<'c> {
             .status()
             .map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
         Ok(status.code().unwrap_or(128))
-    }
-
-    /// The commit of a clean pick without editing: hooks
-    /// `prepare-commit-msg` and `post-commit`, the reflog entry and the
-    /// summary.
-    #[allow(clippy::too_many_arguments)]
-    fn commit(
-        &mut self,
-        repo: &mut Repo,
-        head: Option<ObjectId>,
-        tree: ObjectId,
-        id: &ObjectId,
-        picked: &Commit,
-        message: Vec<u8>,
-        comment: &str,
-        cleanup: Cleanup,
-    ) -> Result<Step, Fail> {
-        let author = match self.opts.action {
-            Action::Pick => picked
-                .author()
-                .and_then(|a| a.to_owned())
-                .ok_or_else(|| Fail::Error(msg::cannot_get_message(&id.to_hex())))?,
-            Action::Revert => ident(repo, Role::Author)?,
-        };
-        let committer = ident(repo, Role::Committer)?;
-        let hooks = crate::hooks::for_repo(self.ctx, &repo.setup, &repo.config)?;
-        // The message goes through COMMIT_EDITMSG only for the
-        // prepare-commit-msg hook (git leaves the file alone otherwise).
-        let edited = if hooks.exists("prepare-commit-msg") {
-            let editmsg = self.path("COMMIT_EDITMSG");
-            std::fs::write(&editmsg, &message).map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
-            let shown = rgit_fs::path::join(&repo.setup.git_dir, "COMMIT_EDITMSG");
-            let shown = shown.to_string_lossy().into_owned();
-            let mut o = RunOptions::with_args([shown.as_str(), "message"]);
-            o.env.push(("GIT_EDITOR".into(), ":".into()));
-            let _ = std::io::stdout().flush();
-            let outcome = crate::hooks::run(&hooks, "prepare-commit-msg", &o)?;
-            if !outcome.ok() {
-                // The pick stays in progress (MERGE_MSG is written), for
-                // `git commit` or `--skip`.
-                let head_file = self.opts.action.head_file();
-                self.write_file(head_file, format!("{}\n", id.to_hex()).as_bytes())?;
-                eprintln!("error: {}", msg::hook_failed("prepare-commit-msg"));
-                return Ok(Step::Stopped);
-            }
-            std::fs::read(&editmsg).map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?
-        } else {
-            message.clone()
-        };
-        let cleaned = cmsg::cleanup(&edited, cleanup.resolve(false), comment);
-        if cleaned.is_empty() && !message.is_empty() && !self.opts.allow_empty_message {
-            eprintln!("{}", msg::EMPTY_MESSAGE);
-            return Err(Fail::Printed);
-        }
-        let parents: Vec<ObjectId> = head.into_iter().collect();
-        // Messages are reused in the commit encoding (see `read_commit`).
-        let encoding = Some(crate::history::recode::commit_encoding(&repo.config))
-            .filter(|e| !rgit_convert::encoding::same_encoding(e, "UTF-8"))
-            .map(String::into_bytes);
-        let new = rgit_commit::NewCommit {
-            tree,
-            parents: &parents,
-            author: &author,
-            committer: &committer,
-            encoding: encoding.as_deref(),
-            message: &cleaned,
-        };
-        let oid = crate::signing::create_commit(repo, &new, self.opts.gpg_sign.as_ref())
-            .map_err(Fail::Die)?;
-        let what = msg::reflog(&self.reflog_action, &lossy(cmsg::first_line(&cleaned)));
-        update_head(self.ctx, repo, oid, head, &what)?;
-        let o = RunOptions::with_args(std::iter::empty::<&str>());
-        crate::hooks::run(&hooks, "post-commit", &o)?;
-        self.print_summary(repo, head, oid, tree, &author, &committer, &cleaned)?;
-        Ok(Step::Done)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn print_summary(
-        &self,
-        repo: &Repo,
-        head: Option<ObjectId>,
-        oid: ObjectId,
-        tree: ObjectId,
-        author: &Signature,
-        committer: &Signature,
-        message: &[u8],
-    ) -> Result<(), Die> {
-        use crate::messages::commit as cmsgs;
-        let mut out = Vec::new();
-        out.push(b'[');
-        match repo.refs.head_target() {
-            Some(b) => {
-                out.extend_from_slice(b.strip_prefix("refs/heads/").unwrap_or(&b).as_bytes())
-            }
-            None => out.extend_from_slice(cmsgs::DETACHED_HEAD.as_bytes()),
-        }
-        out.push(b' ');
-        out.extend_from_slice(repo.abbrev(&oid, repo.default_abbrev()).as_bytes());
-        out.extend_from_slice(b"] ");
-        out.extend_from_slice(&cmsg::subject(message));
-        out.push(b'\n');
-        if author.name != committer.name || author.email != committer.email {
-            out.extend_from_slice(
-                cmsgs::summary_author(&crate::commands::commit::name_email(author)).as_bytes(),
-            );
-            out.push(b'\n');
-        }
-        out.extend_from_slice(
-            cmsgs::summary_date(&crate::commands::commit::show_date(author)).as_bytes(),
-        );
-        out.push(b'\n');
-        let mut old = crate::tree_changes::Flat::new();
-        if let Some(h) = head {
-            let t = tree_of(repo, &h).map_err(|f| match f {
-                Fail::Die(d) => d,
-                _ => Die::Exit(128),
-            })?;
-            crate::tree_changes::flatten_tree(repo, &t, &mut old)?;
-        }
-        let mut new = crate::tree_changes::Flat::new();
-        crate::tree_changes::flatten_tree(repo, &tree, &mut new)?;
-        let pairs = crate::tree_changes::diff(repo, &old, &new, true);
-        out.extend_from_slice(&crate::commands::commit::diff_summary(
-            repo,
-            &pairs,
-            repo.quote_path(),
-        ));
-        let mut o = std::io::stdout().lock();
-        let _ = o.write_all(&out);
-        let _ = o.flush();
-        Ok(())
     }
 
     // ------------------------------------------------------------------
@@ -1239,6 +728,384 @@ impl engine::PickSteps for Steps<'_, '_> {
     }
 }
 
+/// The command line's side of a pick ([`pick::PickHost`]): its merge
+/// strategies, the index and work tree, hooks, signing, `git commit` for
+/// an edited or empty result, git's messages and the summary.
+struct PickCli<'s, 'c> {
+    seq: &'s mut Sequencer<'c>,
+    repo: Repo,
+}
+
+impl pick::PickHost for PickCli<'_, '_> {
+    type Error = Fail;
+
+    fn git_dir(&self) -> &std::path::Path {
+        &self.seq.git_dir
+    }
+
+    fn hash(&self) -> rgit_hash::HashKind {
+        self.repo.hash
+    }
+
+    fn reflog_action(&self) -> &str {
+        &self.seq.reflog_action
+    }
+
+    fn io_error(&self, _path: &std::path::Path, error: std::io::Error) -> Fail {
+        Fail::Die(Die::Fatal(error.to_string()))
+    }
+
+    fn error(&self, message: String) -> Fail {
+        Fail::Error(message)
+    }
+
+    fn fatal(&self, message: String) -> Fail {
+        Fail::Die(Die::Fatal(message))
+    }
+
+    fn refuse(&mut self, refusal: pick::Refusal<'_>) -> Fail {
+        let r = match refusal {
+            pick::Refusal::Unmerged { action } => {
+                eprintln!(
+                    "error: {}",
+                    match action {
+                        Action::Pick => msg::CHERRY_PICK_UNMERGED,
+                        Action::Revert => msg::REVERT_UNMERGED,
+                    }
+                );
+                self.seq.ctx.advisor(&self.repo.config).and_then(|a| {
+                    a.advise_without_footer(
+                        Advice::ResolveConflict,
+                        crate::messages::commit::UNMERGED_HINT,
+                    )
+                    .map_err(Die::Fatal)
+                })
+            }
+            pick::Refusal::LocalChanges { action, .. } => {
+                eprintln!("error: {}", msg::local_changes(action.name()));
+                self.seq
+                    .ctx
+                    .advisor(&self.repo.config)
+                    .map(|a| eprint!("{}", a.hint(msg::LOCAL_CHANGES_HINT)))
+            }
+            pick::Refusal::EmptyMessage => {
+                eprintln!("{}", msg::EMPTY_MESSAGE);
+                Ok(())
+            }
+            pick::Refusal::InvalidCleanup { mode } => {
+                Err(Die::Fatal(crate::messages::commit::invalid_cleanup(mode)))
+            }
+            _ => Ok(()),
+        };
+        match r {
+            Ok(()) => Fail::Printed,
+            Err(d) => Fail::Die(d),
+        }
+    }
+
+    fn repo(&mut self) -> Result<&rgit_porcelain::Repo, Fail> {
+        Ok(&self.repo)
+    }
+
+    fn head(&mut self) -> Result<Option<ObjectId>, Fail> {
+        Ok(head_commit(&mut self.repo))
+    }
+
+    fn read_commit(&mut self, id: &ObjectId) -> Result<Commit, Fail> {
+        read_commit(&self.repo, id)
+    }
+
+    fn tree_of(&mut self, id: &ObjectId) -> Result<ObjectId, Fail> {
+        tree_of(&self.repo, id)
+    }
+
+    fn abbrev(&mut self, id: &ObjectId) -> Result<String, Fail> {
+        Ok(self.repo.abbrev(id, self.repo.default_abbrev()))
+    }
+
+    fn comment(&mut self) -> Result<String, Fail> {
+        Ok(crate::commands::commit::comment_string(&self.repo, b"")?)
+    }
+
+    fn ident(&mut self, role: Role) -> Result<Signature, Fail> {
+        Ok(ident(&self.repo, role)?)
+    }
+
+    fn trailer_config(&mut self) -> Result<rgit_trailer::Config, Fail> {
+        Ok(trailer_config(&self.repo)?)
+    }
+
+    fn date_context(&self) -> rgit_date::DateContext {
+        rgit_date::DateContext::from_env()
+    }
+
+    fn index(&mut self) -> Result<rgit_index::Index, Fail> {
+        Ok(self.repo.read_index()?.0)
+    }
+
+    fn write_tree(&mut self, index: &rgit_index::Index) -> Result<ObjectId, Fail> {
+        Ok(crate::commands::write_tree::write_tree(
+            &self.repo, index, true, None,
+        )?)
+    }
+
+    fn index_matches(&mut self, index: &rgit_index::Index, tree: &ObjectId) -> Result<bool, Fail> {
+        Ok(index_matches_tree(&self.repo, index, tree)?)
+    }
+
+    fn merge_trees(
+        &mut self,
+        action: Action,
+        base: &ObjectId,
+        ours: &ObjectId,
+        theirs: &ObjectId,
+        labels: [&str; 3],
+    ) -> Result<Option<MergeResult>, Fail> {
+        // revert merges with the built-in strategy even when told to use
+        // resolve (observed).
+        let opts = &self.seq.opts;
+        let strategy = opts
+            .strategy
+            .as_deref()
+            .filter(|s| !(*s == "resolve" && action == Action::Revert));
+        let labels = (labels[0], labels[1], labels[2]);
+        match merge_with(
+            &self.repo,
+            strategy,
+            &opts.xopts,
+            base,
+            ours,
+            theirs,
+            labels,
+        ) {
+            // The merge strategy failed to run.
+            Err(Fail::Printed) => Ok(None),
+            r => r.map(Some),
+        }
+    }
+
+    fn checkout(
+        &mut self,
+        old: ObjectId,
+        new: ObjectId,
+        result: Option<&MergeResult>,
+    ) -> Result<(), Fail> {
+        two_way(&self.repo, old, new, result, true)
+    }
+
+    fn merge_messages(&mut self, result: &MergeResult) -> Result<(), Fail> {
+        let mut out = Vec::new();
+        for m in &result.messages {
+            out.extend_from_slice(&m.text);
+            out.push(b'\n');
+        }
+        {
+            let mut o = std::io::stdout().lock();
+            let _ = o.write_all(&out);
+            let _ = o.flush();
+        }
+        Ok(crate::commands::merge_tree::advise_submodules(
+            self.seq.ctx,
+            &self.repo,
+            result,
+        )?)
+    }
+
+    fn note(&mut self, note: pick::PickNote<'_>) -> Result<(), Fail> {
+        match note {
+            pick::PickNote::Conflict {
+                action,
+                abbrev,
+                subject,
+                no_commit,
+                help,
+            } => {
+                let text = match action {
+                    Action::Pick => msg::could_not_apply(abbrev, subject),
+                    Action::Revert => msg::could_not_revert(abbrev, subject),
+                };
+                eprintln!("error: {text}");
+                let advice = match (help, no_commit) {
+                    (Some(h), _) => h.to_owned(),
+                    (None, true) => msg::CONFLICT_ADVICE_NO_COMMIT.to_owned(),
+                    (None, false) => msg::conflict_advice(action.name()),
+                };
+                self.seq
+                    .ctx
+                    .advisor(&self.repo.config)?
+                    .advise(Advice::MergeConflict, &advice)
+                    .map_err(Die::Fatal)?;
+            }
+            pick::PickNote::Dropping { id, subject } => {
+                eprintln!("{}", msg::dropping(&id.to_hex(), subject));
+            }
+            pick::PickNote::HookFailed { hook } => {
+                eprintln!("error: {}", msg::hook_failed(hook));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn rerere(&mut self) -> Result<(), Fail> {
+        crate::rerere::auto(self.seq.ctx, self.seq.opts.allow_rerere_auto)?;
+        Ok(())
+    }
+
+    fn finish_commit(&mut self, edit: bool, allow_empty: bool) -> Result<bool, Fail> {
+        let opts = &self.seq.opts;
+        let mut args: Vec<String> = vec!["-n".into()];
+        args.push(if edit { "-e" } else { "--no-edit" }.into());
+        if let Some(c) = &opts.cleanup {
+            args.push(format!("--cleanup={c}"));
+        }
+        if allow_empty {
+            args.push("--allow-empty".into());
+        }
+        if opts.allow_empty_message {
+            args.push("--allow-empty-message".into());
+        }
+        args.push(self.seq.sign_arg());
+        let env = vec![(
+            "GIT_REFLOG_ACTION".to_owned(),
+            self.seq.reflog_action.clone(),
+        )];
+        Ok(self.seq.run_commit(&args, &env)? == 0)
+    }
+
+    fn prepare_message(&mut self, message: Vec<u8>) -> Result<Option<Vec<u8>>, Fail> {
+        let repo = &self.repo;
+        let hooks = crate::hooks::for_repo(self.seq.ctx, &repo.setup, &repo.config)?;
+        // The message goes through COMMIT_EDITMSG only for the
+        // prepare-commit-msg hook (git leaves the file alone otherwise).
+        if !hooks.exists("prepare-commit-msg") {
+            return Ok(Some(message));
+        }
+        let editmsg = self.seq.path("COMMIT_EDITMSG");
+        std::fs::write(&editmsg, &message).map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
+        let shown = rgit_fs::path::join(&repo.setup.git_dir, "COMMIT_EDITMSG");
+        let shown = shown.to_string_lossy().into_owned();
+        let mut o = RunOptions::with_args([shown.as_str(), "message"]);
+        o.env.push(("GIT_EDITOR".into(), ":".into()));
+        let _ = std::io::stdout().flush();
+        let outcome = crate::hooks::run(&hooks, "prepare-commit-msg", &o)?;
+        if !outcome.ok() {
+            return Ok(None);
+        }
+        Ok(Some(
+            std::fs::read(&editmsg).map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?,
+        ))
+    }
+
+    fn encoding(&mut self) -> Result<Option<Vec<u8>>, Fail> {
+        // Messages are reused in the commit encoding (see `read_commit`).
+        Ok(
+            Some(crate::history::recode::commit_encoding(&self.repo.config))
+                .filter(|e| !rgit_convert::encoding::same_encoding(e, "UTF-8"))
+                .map(String::into_bytes),
+        )
+    }
+
+    fn record(
+        &mut self,
+        new: &rgit_commit::NewCommit<'_>,
+        head: Option<ObjectId>,
+        reflog: &str,
+    ) -> Result<ObjectId, Fail> {
+        let oid = crate::signing::create_commit(&self.repo, new, self.seq.opts.gpg_sign.as_ref())
+            .map_err(Fail::Die)?;
+        update_head(self.seq.ctx, &self.repo, oid, head, reflog)?;
+        Ok(oid)
+    }
+
+    fn move_head(
+        &mut self,
+        new: ObjectId,
+        old: Option<ObjectId>,
+        reflog: &str,
+    ) -> Result<(), Fail> {
+        Ok(update_head(self.seq.ctx, &self.repo, new, old, reflog)?)
+    }
+
+    fn post_commit(&mut self) -> Result<(), Fail> {
+        let repo = &self.repo;
+        let hooks = crate::hooks::for_repo(self.seq.ctx, &repo.setup, &repo.config)?;
+        let o = RunOptions::with_args(std::iter::empty::<&str>());
+        crate::hooks::run(&hooks, "post-commit", &o)?;
+        Ok(())
+    }
+
+    fn summary(
+        &mut self,
+        head: Option<ObjectId>,
+        new: ObjectId,
+        tree: ObjectId,
+        author: &Signature,
+        committer: &Signature,
+        message: &[u8],
+    ) -> Result<(), Fail> {
+        Ok(print_summary(
+            &self.repo, head, new, tree, author, committer, message,
+        )?)
+    }
+}
+
+/// The summary of a new commit: `[<branch> <abbrev>] <subject>`, the
+/// author when it is not the committer, the date and the diffstat.
+#[allow(clippy::too_many_arguments)]
+fn print_summary(
+    repo: &Repo,
+    head: Option<ObjectId>,
+    oid: ObjectId,
+    tree: ObjectId,
+    author: &Signature,
+    committer: &Signature,
+    message: &[u8],
+) -> Result<(), Die> {
+    use crate::messages::commit as cmsgs;
+    let mut out = Vec::new();
+    out.push(b'[');
+    match repo.refs.head_target() {
+        Some(b) => out.extend_from_slice(b.strip_prefix("refs/heads/").unwrap_or(&b).as_bytes()),
+        None => out.extend_from_slice(cmsgs::DETACHED_HEAD.as_bytes()),
+    }
+    out.push(b' ');
+    out.extend_from_slice(repo.abbrev(&oid, repo.default_abbrev()).as_bytes());
+    out.extend_from_slice(b"] ");
+    out.extend_from_slice(&cmsg::subject(message));
+    out.push(b'\n');
+    if author.name != committer.name || author.email != committer.email {
+        out.extend_from_slice(
+            cmsgs::summary_author(&crate::commands::commit::name_email(author)).as_bytes(),
+        );
+        out.push(b'\n');
+    }
+    out.extend_from_slice(
+        cmsgs::summary_date(&crate::commands::commit::show_date(author)).as_bytes(),
+    );
+    out.push(b'\n');
+    let mut old = crate::tree_changes::Flat::new();
+    if let Some(h) = head {
+        let t = tree_of(repo, &h).map_err(|f| match f {
+            Fail::Die(d) => d,
+            _ => Die::Exit(128),
+        })?;
+        crate::tree_changes::flatten_tree(repo, &t, &mut old)?;
+    }
+    let mut new = crate::tree_changes::Flat::new();
+    crate::tree_changes::flatten_tree(repo, &tree, &mut new)?;
+    let pairs = crate::tree_changes::diff(repo, &old, &new, true);
+    out.extend_from_slice(&crate::commands::commit::diff_summary(
+        repo,
+        &pairs,
+        repo.quote_path(),
+    ));
+    let mut o = std::io::stdout().lock();
+    let _ = o.write_all(&out);
+    let _ = o.flush();
+    Ok(())
+}
+
 /// Merges `theirs` into `ours` with `base` as the merge base (strategy
 /// `ort`/`recursive` and the `-X` options); `labels` are the labels of
 /// the base, of `ours` and of `theirs` in conflict markers and messages.
@@ -1422,48 +1289,6 @@ fn parse_todo(repo: &mut Repo, data: &[u8]) -> Result<Vec<Option<Item>>, ()> {
     })
 }
 
-/// The `reference` pretty format of a commit: `<abbrev> (<subject>,
-/// <short date>)`.
-fn reference_name(repo: &Repo, id: &ObjectId, commit: &Commit) -> String {
-    let abbrev = repo.abbrev(id, repo.default_abbrev());
-    let subject = lossy(&cmsg::subject(commit.message()));
-    let date = commit
-        .author()
-        .and_then(|a| a.to_owned())
-        .map(|a| {
-            let mins = a.time.offset_minutes.abs();
-            let mut tz = mins / 60 * 100 + mins % 60;
-            if a.time.negative || a.time.offset_minutes < 0 {
-                tz = -tz;
-            }
-            rgit_date::show_date(
-                a.time.seconds.max(0) as u64,
-                tz,
-                &rgit_date::DateMode::new(rgit_date::DateStyle::Short),
-                &rgit_date::DateContext::from_env(),
-            )
-            .unwrap_or_default()
-        })
-        .unwrap_or_default();
-    format!("{abbrev} ({subject}, {date})")
-}
-
-/// Whether the message ends with a trailer block (`-x` then adds its line
-/// without an empty line before it).
-fn has_conforming_footer(repo: &Repo, message: &[u8], comment: &str) -> Result<bool, Fail> {
-    let conf = trailer_config(repo)?;
-    let end = rgit_trailer::message_end(message, comment.as_bytes());
-    let info = rgit_trailer::parse(
-        &message[..end],
-        &conf,
-        &rgit_trailer::ParseOptions {
-            comment: comment.as_bytes(),
-            divider: false,
-        },
-    );
-    Ok(info.found)
-}
-
 pub(crate) fn trailer_config(repo: &Repo) -> Result<rgit_trailer::Config, Die> {
     let (conf, warnings) = rgit_trailer::Config::from_config(&repo.config).map_err(|entry| {
         let name = String::from_utf8_lossy(&entry.name).into_owned();
@@ -1473,11 +1298,6 @@ pub(crate) fn trailer_config(repo: &Repo) -> Result<rgit_trailer::Config, Die> {
         eprintln!("warning: {w}");
     }
     Ok(conf)
-}
-
-/// The "Conflicts:" block of `MERGE_MSG`.
-pub(crate) fn conflicts_block(comment: &str, paths: &[Vec<u8>], quote: bool) -> Vec<u8> {
-    rgit_porcelain::merge::conflicts_block(comment, paths.iter().map(Vec::as_slice), quote)
 }
 
 /// The user's identity.

@@ -86,14 +86,6 @@ pub fn already_in_progress_hint(action: &str, skip: bool) -> String {
 pub const ABORT_UNBORN: &str = "cannot abort from a branch yet to be born";
 pub const MOVED_HEAD: &str = "You seem to have moved HEAD. Not rewinding, check your HEAD!";
 
-pub fn could_not_apply(abbrev: &str, subject: &str) -> String {
-    format!("could not apply {abbrev}... {subject}")
-}
-
-pub fn could_not_revert(abbrev: &str, subject: &str) -> String {
-    format!("could not revert {abbrev}... {subject}")
-}
-
 /// The advice after a conflict that stopped the sequence.
 pub fn conflict_advice(action: &str) -> String {
     format!(
@@ -121,14 +113,6 @@ pub const CHERRY_PICK_UNMERGED: &str =
     "Cherry-picking is not possible because you have unmerged files.";
 pub const REVERT_UNMERGED: &str = "Reverting is not possible because you have unmerged files.";
 
-pub fn merge_without_mainline(id: &str) -> String {
-    format!("commit {id} is a merge but no -m option was given.")
-}
-
-pub fn no_such_parent(id: &str, n: usize) -> String {
-    format!("commit {id} does not have parent {n}")
-}
-
 pub fn unusable_todo(path: &str) -> String {
     format!("unusable instruction sheet: '{path}'")
 }
@@ -137,12 +121,8 @@ pub const PICK_DURING_REVERT: &str = "cannot cherry-pick during a revert.";
 pub const REVERT_DURING_PICK: &str = "cannot revert during a cherry-pick.";
 
 pub use rgit_porcelain::messages::sequencer::{
-    EMPTY_TREE_LABEL, FAST_FORWARD, cannot_get_message, cherry_picked_from, could_not_parse,
-    could_not_read, parent_of, reflog,
+    could_not_apply, could_not_parse, could_not_read, could_not_revert,
 };
-
-/// The first line of a `--reference` revert, after the comment string.
-pub const SAY_WHY: &str = " *** SAY WHY WE ARE REVERTING ON THE TITLE LINE ***";
 
 pub fn dropping(abbrev: &str, subject: &str) -> String {
     format!("dropping {abbrev} {subject} -- patch contents already upstream")

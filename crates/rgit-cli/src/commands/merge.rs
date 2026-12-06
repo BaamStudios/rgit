@@ -1459,11 +1459,6 @@ fn check_strategies(ctx: &Context, names: &[String]) -> Result<(), Die> {
     Ok(())
 }
 
-/// The scissors line and its explanation, as comments.
-pub(crate) fn scissors_block(comment: &str) -> Vec<u8> {
-    session::scissors_block(comment)
-}
-
 /// Replaces the result's conflicted paths in `index` by their stages.
 pub(crate) fn add_conflicts(index: &mut Index, result: &MergeResult) -> Result<(), Die> {
     rgit_porcelain::merge::add_conflicts(index, result, crate::index_config::path_options())

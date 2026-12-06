@@ -6,6 +6,7 @@
 
 pub mod engine;
 pub mod merges;
+pub mod pick;
 pub mod steps;
 pub mod todo;
 pub mod update_refs;
