@@ -2,28 +2,54 @@
 
 rgit is a clean-room reimplementation of git in Rust. Besides the `rgit`
 command, it is a set of Rust crates that a program can link against to read
-and (later) change git repositories in its own process, without starting
-`git` or `rgit` and without parsing their output.
+and change git repositories in its own process, without starting `git` or
+`rgit` and without parsing their output.
 
 The decision and the plan are in
 [ADR 0005](../adr/0005-library-api.md) (epic #587, milestone M6). This
 directory documents the library for the people who use it and for the
 people who work on it.
 
+Start here:
+
 | Page | For |
 |---|---|
-| [Getting started](getting-started.md) | Adding the dependency, opening a repository, the operations of today, cancellation, errors |
-| [Work tree content](worktree_content.md) | Attributes of paths, converting content between work tree and repository, filter drivers |
+| [Getting started](getting-started.md) | Adding the dependency, opening a repository, environments, references, revisions, log, status, cancellation, threads, errors |
+| [API roadmap](api-roadmap.md) | Every area of the API with its status and issue, and the list of remaining work |
+| [Architecture](architecture.md) | The tiers and crates, the `rgit-porcelain` modules, the data flow of `open`, `status` and `log`, process-wide state, how the command line uses the same code |
+
+One guide per area:
+
+| Guide | API |
+|---|---|
 | [Revisions and history sources](revisions.md) | `rev_parse` and `log` with replace refs, grafts, shallow clones, the commit-graph and reftable; which variables are read |
-| [Index and commit](index-and-commit.md) | Staging, removing, committing (identity, amend, hooks), reset and restore; the index handle and its lock |
-| [Stash](stash.md) | `stash_push`, `stashes`, `stash_apply`, `stash_pop`, `stash_drop`: how entries are stored and applied |
-| [Architecture](architecture.md) | The crates, the data flow of `open`, `status` and `log`, process-wide state, how the command line uses the same code |
-| [Status](status.md) | `Repository::status`: entries, renames, upstream and ahead/behind, operations in progress, submodules, cost |
-| [Merge, cherry-pick, revert, rebase](merge.md) | `merge`, `merge_trees`, `cherry_pick`, `revert`, `rebase`, and going on with `continue_operation`, `skip_operation`, `abort_operation` (#731) |
-| [Commits as text](pretty.md) | `format_commit`, mailmap and encodings, notes, reflogs, signature verification, shortlog, name-rev (#728) |
+| [History](history.md) | `log` with paths, `grep`/`author`, mailmap; `merge_base`, `is_ancestor`, `describe`, `blame` |
+| [Commits as text](pretty.md) | `commit_format`, `format_commit`, notes, reflogs, `verify_commit`/`verify_tag`, `shortlog`, `name_rev` |
+| [References as text](ref_filter.md) | `for_each_ref`, `format_reference`: the `--format` language of `for-each-ref`, `branch` and `tag` |
+| [Status](status.md) | `status`: entries, renames, upstream and ahead/behind, operations in progress, submodules, cost |
+| [Work tree content](worktree_content.md) | Attributes of paths, converting content between work tree and repository, filter drivers |
+| [Diff](diff.md) | `diff`: entries, lazy hunks, patch, stat, raw, word diff, combined diff of conflicts, diff drivers |
+| [Search](grep.md) | `grep` in the work tree, the index or a tree |
+| [Index and commit](index-and-commit.md) | `add`, `remove`, `rename`, `commit` (identity, amend, signing, hooks), `reset`, `restore`; the index handle and its lock |
+| [Stash](stash.md) | `stash_push`, `stashes`, `stash_apply`, `stash_pop`, `stash_drop`, `stash_show`, `stash_branch`, ...: how entries are stored and applied |
+| [Sparse checkout](sparse.md) | What every operation does in a sparse checkout and with a sparse index |
+| [Branches, tags, switching, worktrees](branches.md) | `branches`, `create_branch`, `tags`, `create_tag`, `switch`, reference transactions, `add_worktree`; names as bytes |
+| [Merge, cherry-pick, revert, rebase](merge.md) | `merge`, `merge_heads`, `merge_trees`, `cherry_pick`, `revert`, `rebase` (todo lists, callbacks), `continue_operation`, `skip_operation`, `abort_operation` |
+| [Applying patches](apply.md) | `apply` to the work tree, the index or both |
+| [Bisecting](bisect.md) | `bisect_start`, `bisect_mark`, `bisect_next`, `bisect_reset` |
+| [Remotes, fetch, push, clone](transfer.md) | `remotes`, `fetch`, `push`, `pull`, `clone`, `ls_remote`, submodules; callbacks and cancelling |
+| [Credentials](credentials.md) | The `Credentials` callback and the configured helpers |
+| [Maintenance](maintenance.md) | `count_objects`, `gc`, `repack`, `prune`, `pack_refs`, `commit_graph_write`, `multi_pack_index_write`, `maintenance_run`, `fsck` |
+
+For the people who work on the library:
+
+| Page | For |
+|---|---|
 | [Performance](performance.md) | The rules that keep the library layer as fast as the command line, and how they relate to M8 |
-| [API roadmap](api-roadmap.md) | Every area of the API with its status (done, in progress, planned) and issue |
 | [Purity](purity.md) | What "no printing, no exit, no process state" means in code, and the check that enforces it (#734) |
+
+The code of every guide is compiled as a doc test of `crates/rgit`
+(`cargo test -p rgit --doc`).
 
 The API reference is the rustdoc of the facade crate: `cargo doc -p rgit
 --open`. Runnable programs are in [`crates/rgit/examples`](../../crates/rgit/examples/).
@@ -47,45 +73,43 @@ command line tool does to its process:
 
 ## Three tiers
 
-```
+```text
 rgit-cli          the rgit command: arguments, help, pager, colour,
    |              rendering of results, exit codes
-   v
-rgit              the facade: Repository and a few value types;
-   |              documented, semantic versioning, small
-   v
-rgit-porcelain    the operations (status, history, checkout, sequencer,
-   |              transfer ...) moved out of rgit-cli; typed errors,
-   |              no printing; no stability promise
+   |
+   |   rgit       the facade: Repository, options, results, one Error;
+   |    |         documented, semantic versioning
+   v    v
+rgit-porcelain    the operations (status, diff, log, commit, stash, switch,
+   |              merge, rebase, fetch, push, gc, ...), shared by the
+   |              command line and the facade; typed errors, no printing
    v
 rgit-repo, rgit-odb, rgit-refs, rgit-index, rgit-revwalk, rgit-diff, ...
-                  the plumbing: one crate per subsystem; no stability promise
+                  the plumbing: one crate per subsystem
 ```
 
 - **Plumbing crates** (`rgit-hash`, `rgit-object`, `rgit-odb`, `rgit-pack`,
   `rgit-refs`, `rgit-config`, `rgit-index`, `rgit-revwalk`, ...): file
   formats and algorithms, one crate per subsystem
-  ([ADR 0003](../adr/0003-architecture.md)). They are complete enough to run
-  every git command, but their APIs follow what the command line needs and
-  change whenever that is convenient. See the
+  ([ADR 0003](../adr/0003-architecture.md)). Their APIs follow what the
+  layers above need and change whenever that is convenient. See the
   [crate map](architecture.md#crate-map).
-- **`rgit-porcelain`**: the operations a git user thinks in (status, log,
-  commit, switch, merge, fetch, push). Today they live in `rgit-cli` and are
-  written for one process that runs one command: they print, exit, read the
-  environment and change the current directory. Step 2 of ADR 0005 creates
-  `rgit-porcelain` with the repository handle (#723, being done now); the
-  other groups of modules follow one at a time (#725 to #733).
+- **`rgit-porcelain`**: the operations a git user thinks in, moved out of
+  `rgit-cli` area by area (#723, #725 to #733). The `rgit` command and the
+  facade call the same functions, so a fix or a speed-up reaches both. It
+  does not print, exit, read the process environment or use the current
+  directory; messages go through `Diagnostic`s and the callbacks of
+  `rgit_progress::callback`. The [module list](architecture.md#rgit-porcelain-modules)
+  says which module does what.
 - **`rgit` (the facade)**: the crate other programs depend on. One handle,
   `rgit::Repository`, operations as methods, options as builders, results as
   plain data, one error enum. It holds API types, composition and
-  documentation, not algorithms. Until the porcelain has moved, the facade
-  has about 1,200 lines of its own glue for revisions, content conversion
-  and the status walk; the steps above replace that glue with calls into
-  `rgit-porcelain`.
+  documentation; the algorithms are in `rgit-porcelain` and below.
 
-Dependencies point downwards only. The command line may use all three lower
-tiers: the facade where its data is enough, `rgit-porcelain` for what only
-git's output formats need.
+Dependencies point downwards only. The command line uses `rgit-porcelain`
+directly (it needs git's output formats and its own option handling) and
+the facade for one thing: turning an `rgit::Error` into its message and
+exit code.
 
 ## What is stable
 
@@ -110,18 +134,18 @@ table says exactly what is true for the facade today and what is still
 missing. "The facade" means the code in `crates/rgit` *and* the plumbing it
 calls for the operations it offers.
 
-| Guarantee | Today | Planned |
+| Guarantee | Today (6 December 2026) | Left |
 |---|---|---|
-| **No printing.** Messages git would write to standard error come back as `Diagnostic`s (on the error, or from `Repository::take_diagnostics`). | True for the facade. `crates/rgit` has no `print!`/`eprint!`; the object database's report of damaged object copies is redirected into the handle's diagnostics. About 85 print sites remain in plumbing crates (`rgit-fetch`, `rgit-convert`, `rgit-transport`, `rgit-pack`, ...), on paths the facade does not use yet. | Removed crate by crate (#724); enforced in CI by the purity check (#734, [purity](purity.md)). |
-| **No exit, no panic on bad input.** Every failure is an `rgit::Error`; a damaged repository is ordinary input. | True for the facade: no `process::exit`, no `Die`. | `rgit-porcelain` follows the same rule from the first module that moves (#723). |
-| **No change of the current directory.** | True. `Repository::open` resolves a relative path once against the current directory; every path the handle keeps is absolute, and nothing reads the current directory afterwards. Paths in revisions (`HEAD:src/lib.rs`) count from the top of the work tree. | The command line's handle still changes directory during setup; it goes away with step 2 (#723). |
-| **No implicit environment.** Variables are read through the `Environment` the repository was opened with; `OpenOptions::isolated()` reads nothing from the process. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_CEILING_DIRECTORIES` are never read; they are options. | True for the facade's own code and for configuration, attributes and ignore files. Still read from the process by plumbing on the facade's paths: `GIT_ALTERNATE_OBJECT_DIRECTORIES` (`rgit-odb`, when the object database opens), `GIT_ALLOC_LIMIT` (`rgit-object`, once per process), `TZ` and `GIT_TEST_DATE_NOW` (`rgit-date`, for dates in revisions such as `@{yesterday}`). | Each becomes an argument or a field of the handle (#724). |
-| **No process-wide state.** No statics with settings, no signal handlers, no exit hooks, no threads that outlive a call. | The facade installs nothing. Process-wide statics still exist in plumbing crates (lazy-fetch hook in `rgit-odb`, path protection and sparse-index hooks in `rgit-index`, the lock file registry of `rgit-fs`, ...); the facade does not set them, but the command line does, so a program that links both sees them. | Fields of the handle or arguments; the `rgit-fs` cleanup registry becomes opt-in (#724). See [architecture](architecture.md#process-wide-state). |
-| **Cancellable.** Long operations take a `Cancel` token and return `Error::Cancelled` at the next check. | `status` (between tree entries, index entries and directories) and `log` (between commits). `head`, `references`, `find_reference` and `rev_parse` are short and take no token. | Every long operation of the later steps takes `cancel` and a `Progress` callback in its options (#723 onwards). |
-| **Thread-safe handles.** One `Repository` serves many threads; operations take `&self`. | True. `Repository`, `OpenOptions`, `Error` and `Cancel` are `Send + Sync`, checked at compile time in `crates/rgit/src/lib.rs`, and a test shares one handle between threads. The `Log` iterator borrows the handle and is used on one thread. | Writers (group 6 onwards, #729) exclude each other through git's on-disk locks; a lock held elsewhere becomes `Error::Locked`, not a wait. |
-| **Read only unless asked.** | True: every operation today only reads. `status` does not refresh the index file (the `git` command does, as a side effect). | Writing operations arrive with steps 7 to 10 (#729 to #732). |
-| **No terminal, no prompts.** | Nothing in the facade asks the user. | Transfer (#732) takes a `Credentials` callback; without one, only the configured `credential.helper` is asked, never the terminal or an askpass program. |
-| **Byte-string names.** Reference names and repository paths are `BString`; `&str` works as input. | True for the API. Reference names that are not UTF-8 are refused with `Error::InvalidRefName` because the reference backend still takes `str`. | #214 changes the backend, then #736 lifts the limit in the facade. |
+| **No printing.** Messages git would write to standard error come back as `Diagnostic`s (on the error, or from `Repository::take_diagnostics`); progress and remote messages go to callbacks. | True for the facade and `rgit-porcelain`; the purity check in CI (#734, [purity](purity.md)) fails on a new print. Print sites remain in plumbing that the command line alone uses (trace2 output, option help). | The allowlist of the check names each remaining site and its issue. |
+| **No exit, no panic on bad input.** Every failure is an `rgit::Error`; a damaged repository is ordinary input. | True for the facade and `rgit-porcelain`: no `process::exit`, no `Die`. | |
+| **No change of the current directory.** | True. `Repository::open`, `init` and `clone` resolve a relative path once against the current directory; every path the handle keeps is absolute. Paths in revisions (`HEAD:src/lib.rs`) count from the top of the work tree. | |
+| **No implicit environment.** Variables are read through the `Environment` the repository was opened with; `OpenOptions::isolated()` reads nothing from the process. `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CEILING_DIRECTORIES` are never read; they are options or not offered. | True for the facade's own code, configuration, attributes, ignore files and dates. `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` are not read either: the objects directory of the repository is used. | Programs the library runs (hooks, filter drivers, credential helpers, signing programs) inherit the process environment; the local time zone comes from the process when the `Environment` sets no `TZ` (#724). |
+| **No process-wide state.** No statics with settings, no signal handlers, no exit hooks, no threads that outlive a call. | The facade installs nothing. The cleanup registry of lock files (`rgit-fs`, signal and exit handlers) is switched on only by the command line; lock and temporary files of the library are removed by `Drop`. The lazy fetch of a partial clone is a hook the command line hands to the object database; without it a missing object is `Error::ObjectNotFound`. | Statics with settings left in plumbing (fsync batch, `core.hideDotFiles`, reftable options, path protection) become fields or arguments (#724). See [architecture](architecture.md#process-wide-state). |
+| **Cancellable.** Long operations take a `Cancel` token and return `Error::Cancelled` at the next check. | `status`, `log`, `diff`, `grep`, `blame`, `fetch`, `push`, `clone`, `ls_remote`, `pull`, `gc`, `repack`, `prune`, `commit_graph_write`, `multi_pack_index_write`, `fsck`. `head`, `references`, `find_reference` and `rev_parse` are short and take no token. | Writing operations of the index, branch and merge areas, `for_each_ref` and `apply` take no token yet. |
+| **Thread-safe handles.** One `Repository` serves many threads; operations take `&self`. | True. `Repository`, `OpenOptions`, `Error` and `Cancel` are `Send + Sync`, checked at compile time in `crates/rgit/src/lib.rs`, and a test shares one handle between threads. Writers exclude each other through git's lock files; a lock held elsewhere is `Error::Locked`, not a wait. | |
+| **Read only unless asked.** | Reading operations never write; `status` and `diff` do not refresh the index file (the `git` command does, as a side effect). Writing is done by the writing operations only (index and commit, stash, branches, merge, transfer, maintenance, ...). Hooks run only when the options ask for them. | |
+| **No terminal, no prompts.** | Nothing in the facade asks the user. Transfer takes a `Credentials` callback; without one only the configured `credential.helper` is asked, never the terminal or an askpass program. Editors are callbacks too (`RebaseCallbacks`). | |
+| **Byte-string names.** Reference names and repository paths are `BString`; `&str` works as input. | True, also for reference names that are not UTF-8 (#214, #736): they are listed, found, resolved and written with their raw bytes. | |
 
 ## Not goals
 
