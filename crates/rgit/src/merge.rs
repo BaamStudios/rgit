@@ -22,6 +22,7 @@
 //! shortlog).
 
 mod heads;
+mod rebase_steps;
 mod sequence;
 mod work;
 
@@ -35,6 +36,8 @@ use self::work::conflict;
 use crate::object::EntryMode;
 use crate::{Error, Repository, Result};
 
+pub use self::rebase_steps::{MessageKind, MessageRequest, RebaseCallbacks};
+pub use self::sequence::FixupMessage;
 pub use self::sequence::{
     Operation, PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo,
     SequenceOutcome,

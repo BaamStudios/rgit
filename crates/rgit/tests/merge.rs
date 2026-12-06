@@ -9,8 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use rgit::{
-    Error, FastForward, MapEnv, MergeOptions, MergeOutcome, OpenOptions, Operation, PickOptions,
-    RebaseCommand, RebaseOptions, RebaseOutcome, Repository, SequenceOutcome,
+    Error, FastForward, FixupMessage, MapEnv, MergeOptions, MergeOutcome, OpenOptions, Operation,
+    PickOptions, RebaseCallbacks, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo,
+    Repository, SequenceOutcome,
 };
 use rgit_difftest::Fixture;
 use rgit_difftest::env::{AUTHOR_EMAIL, AUTHOR_NAME, COMMITTER_EMAIL, COMMITTER_NAME};
@@ -743,4 +744,380 @@ fn bare_repositories_and_no_operation() {
         .merge("topic", &MergeOptions::new().strategy_option("bogus"))
         .unwrap_err();
     assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
+}
+
+/// An editor for git that does what [`upper_topic`] does for the library.
+fn editor(fx: &Fixture) -> String {
+    let path = fx.work_dir().parent().unwrap().join("editor.sh");
+    std::fs::write(&path, "#!/bin/sh\nsed -i 's/topic/TOPIC/g' \"$1\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path.display().to_string()
+}
+
+/// The message callback of the tests: `topic` becomes `TOPIC`.
+fn upper_topic() -> RebaseCallbacks {
+    RebaseCallbacks::new().message(|request| {
+        let text = String::from_utf8_lossy(request.message).replace("topic", "TOPIC");
+        Some(text.into_bytes())
+    })
+}
+
+/// `main` with one commit after the base, `topic` with `n` commits that
+/// each add a file (`messages` names them).
+fn chain(messages: &[&str]) -> Fixture {
+    let mut fx = Fixture::new()
+        .git(["init", "-q"])
+        .write("a.txt", "1\n2\n3\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "base"])
+        .tick()
+        .git(["branch", "topic"])
+        .write("a.txt", "1\n2\n3 main\n")
+        .git(["commit", "-q", "-am", "main change"])
+        .tick()
+        .git(["switch", "-q", "topic"]);
+    for (i, m) in messages.iter().enumerate() {
+        fx = fx
+            .write(format!("f{i}.txt"), format!("{m}\n"))
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", m])
+            .tick();
+    }
+    fx
+}
+
+#[test]
+fn rebase_squash_fixup_and_reword_like_git() {
+    let fx = chain(&[
+        "topic one",
+        "topic two\n\nbody two",
+        "topic three",
+        "topic four",
+        "topic five",
+        "topic six",
+        "topic seven",
+    ]);
+    if fx.is_skipped() {
+        return;
+    }
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let c: Vec<_> = (0..7)
+        .map(|i| repo.rev_parse(format!("topic~{}", 6 - i)).unwrap())
+        .collect();
+    let options = RebaseOptions::new("main").callbacks(upper_topic());
+    let todo = RebaseTodo::new()
+        .push(RebaseCommand::Pick(c[0]))
+        .push(RebaseCommand::Squash(c[1]))
+        .push(RebaseCommand::Fixup {
+            commit: c[2],
+            message: FixupMessage::Use,
+        })
+        .push(RebaseCommand::Pick(c[3]))
+        .push(RebaseCommand::Fixup {
+            commit: c[4],
+            message: FixupMessage::Edit,
+        })
+        .push(RebaseCommand::Reword(c[5]))
+        .push(RebaseCommand::Fixup {
+            commit: c[6],
+            message: FixupMessage::Discard,
+        });
+    let outcome = repo.rebase(&options.todo(todo)).unwrap();
+    assert!(
+        matches!(outcome, RebaseOutcome::Rebased { .. }),
+        "{outcome:?}"
+    );
+
+    // git with the same list and an editor doing what the callback does.
+    let hex: Vec<String> = c.iter().map(|id| id.to_hex()).collect();
+    let text = format!(
+        "pick {}\nsquash {}\nfixup -C {}\npick {}\nfixup -c {}\nreword {}\nfixup {}\n",
+        hex[0], hex[1], hex[2], hex[3], hex[4], hex[5], hex[6]
+    );
+    let fx = git_todo(fx, &text, &["rebase", "-q", "-i", "main"]);
+    assert_same(&fx, &lib, &["f0.txt", "f6.txt"]);
+    assert_eq!(
+        in_lib(&fx, &["reflog", "-12", "--format=%gs"]),
+        in_git(&fx, &["reflog", "-12", "--format=%gs"])
+    );
+}
+
+/// Runs git with `text` as the todo list and the editor of [`editor`].
+fn git_todo(fx: Fixture, text: &str, args: &[&str]) -> Fixture {
+    let list = fx.work_dir().parent().unwrap().join("todo");
+    std::fs::write(&list, text).unwrap();
+    let sequence = format!("sequence.editor=cp {}", list.display());
+    let edit = editor(&fx);
+    let mut all = vec!["-c", sequence.as_str()];
+    all.extend_from_slice(args);
+    fx.env("GIT_EDITOR", &edit)
+        .git(all)
+        .env("GIT_EDITOR", "true")
+}
+
+#[test]
+fn rebase_autosquash_like_git() {
+    let fx = chain(&[
+        "topic one",
+        "topic two",
+        "fixup! topic one",
+        "squash! topic two",
+        "amend! topic one\n\ntopic one amended",
+    ]);
+    if fx.is_skipped() {
+        return;
+    }
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let options = RebaseOptions::new("main")
+        .autosquash(true)
+        .callbacks(upper_topic());
+    let todo = repo.rebase_todo(&options).unwrap();
+    let c = |n: usize| repo.rev_parse(format!("topic~{}", 4 - n)).unwrap();
+    assert_eq!(
+        todo.commands(),
+        [
+            RebaseCommand::Pick(c(0)),
+            RebaseCommand::Fixup {
+                commit: c(2),
+                message: FixupMessage::Discard,
+            },
+            RebaseCommand::Fixup {
+                commit: c(4),
+                message: FixupMessage::Use,
+            },
+            RebaseCommand::Pick(c(1)),
+            RebaseCommand::Squash(c(3)),
+        ]
+    );
+    let outcome = repo.rebase(&options).unwrap();
+    assert!(
+        matches!(outcome, RebaseOutcome::Rebased { .. }),
+        "{outcome:?}"
+    );
+    let edit = editor(&fx);
+    let fx = fx
+        .env("GIT_EDITOR", &edit)
+        .git(["rebase", "-q", "--autosquash", "main"])
+        .env("GIT_EDITOR", "true");
+    assert_same(&fx, &lib, &["f0.txt", "f4.txt"]);
+}
+
+#[test]
+fn rebase_merges_like_git() {
+    let fx = chain(&["topic one"])
+        .git(["switch", "-q", "-c", "side"])
+        .write("s.txt", "side\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "side one"])
+        .tick()
+        .git(["switch", "-q", "topic"])
+        .write("u.txt", "topic\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "topic two"])
+        .tick()
+        .git(["merge", "-q", "--no-ff", "-m", "Merge side", "side"])
+        .tick()
+        .write("v.txt", "after\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "topic after merge"])
+        .tick();
+    if fx.is_skipped() {
+        return;
+    }
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let options = RebaseOptions::new("main").rebase_merges(false);
+    let todo = repo.rebase_todo(&options).unwrap();
+    assert!(
+        todo.commands().iter().any(|c| matches!(
+            c,
+            RebaseCommand::Merge {
+                commit: Some(_),
+                ..
+            }
+        )),
+        "{todo:?}"
+    );
+    assert!(
+        todo.commands()
+            .contains(&RebaseCommand::Label("onto".into()))
+    );
+    let outcome = repo.rebase(&options).unwrap();
+    assert!(
+        matches!(outcome, RebaseOutcome::Rebased { .. }),
+        "{outcome:?}"
+    );
+    let fx = fx.git(["rebase", "-q", "--rebase-merges", "main"]);
+    assert_same(&fx, &lib, &["s.txt", "v.txt"]);
+    assert_eq!(
+        in_lib(&fx, &["for-each-ref", "refs/rewritten/"]),
+        String::new()
+    );
+}
+
+#[test]
+fn rebase_exec_needs_a_callback_and_stops_like_git() {
+    let fx = chain(&["topic one", "topic two"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let first = repo.rev_parse("topic~1").unwrap();
+    let second = repo.rev_parse("topic").unwrap();
+    let todo = RebaseTodo::new()
+        .push(RebaseCommand::Pick(first))
+        .push(RebaseCommand::Exec("exit 1".into()))
+        .push(RebaseCommand::Pick(second));
+    let options = RebaseOptions::new("main").todo(todo);
+
+    // Without the exec callback nothing runs.
+    let err = repo.rebase(&options).unwrap_err();
+    assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
+    assert_eq!(repo.operation(), None);
+
+    let callbacks = RebaseCallbacks::new().exec(|command, dir| {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .current_dir(dir)
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+    let outcome = repo
+        .rebase(&options.clone().callbacks(callbacks.clone()))
+        .unwrap();
+    let RebaseOutcome::ExecFailed { command, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(command, "exit 1");
+    let text = format!(
+        "pick {} # topic one\nexec exit 1\npick {} # topic two\n",
+        first.to_hex(),
+        second.to_hex()
+    );
+    let list = fx.work_dir().parent().unwrap().join("todo");
+    std::fs::write(&list, text).unwrap();
+    let sequence = format!("sequence.editor=cp {}", list.display());
+    git_fails(
+        &fx,
+        &["-c", sequence.as_str(), "rebase", "-q", "-i", "main"],
+    );
+    assert_same(
+        &fx,
+        &lib,
+        &[
+            ".git/rebase-merge/git-rebase-todo",
+            ".git/rebase-merge/done",
+        ],
+    );
+
+    let fx = fx.git(["rebase", "--continue"]);
+    let outcome = repo.continue_operation_with(&callbacks).unwrap();
+    assert!(
+        matches!(outcome, SequenceOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    assert_same(&fx, &lib, &["f1.txt"]);
+}
+
+#[test]
+fn rebase_conflicted_squash_continues_like_git() {
+    // `topic two` changes the line `main` changes too: squashing it
+    // stops with a conflict.
+    let fx = chain(&["topic one"])
+        .write("a.txt", "1\n2\n3 topic\n")
+        .git(["commit", "-q", "-am", "topic two"])
+        .tick();
+    if fx.is_skipped() {
+        return;
+    }
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let first = repo.rev_parse("topic~1").unwrap();
+    let second = repo.rev_parse("topic").unwrap();
+    let todo = RebaseTodo::new()
+        .push(RebaseCommand::Pick(first))
+        .push(RebaseCommand::Squash(second));
+    let options = RebaseOptions::new("main")
+        .todo(todo)
+        .callbacks(upper_topic());
+    let outcome = repo.rebase(&options).unwrap();
+    assert!(
+        matches!(outcome, RebaseOutcome::Conflicts { .. }),
+        "{outcome:?}"
+    );
+    let text = format!(
+        "pick {} # topic one\nsquash {} # topic two\n",
+        first.to_hex(),
+        second.to_hex()
+    );
+    let list = fx.work_dir().parent().unwrap().join("todo");
+    std::fs::write(&list, text).unwrap();
+    let sequence = format!("sequence.editor=cp {}", list.display());
+    git_fails(
+        &fx,
+        &["-c", sequence.as_str(), "rebase", "-q", "-i", "main"],
+    );
+    let state = [
+        "a.txt",
+        ".git/rebase-merge/message",
+        ".git/rebase-merge/message-squash",
+        ".git/rebase-merge/done",
+    ];
+    assert_same(&fx, &lib, &state);
+
+    let edit = editor(&fx);
+    let fx = fx
+        .write("a.txt", "resolved\n")
+        .git(["add", "a.txt"])
+        .env("GIT_EDITOR", &edit)
+        .git(["rebase", "--continue"])
+        .env("GIT_EDITOR", "true");
+    std::fs::write(lib.join("a.txt"), "resolved\n").unwrap();
+    in_lib(&fx, &["add", "a.txt"]);
+    let outcome = repo.continue_operation_with(&upper_topic()).unwrap();
+    assert!(
+        matches!(outcome, SequenceOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    assert_same(&fx, &lib, &["a.txt"]);
+}
+
+#[test]
+fn rebase_update_ref_like_git() {
+    let fx = chain(&["topic one", "topic two"]).git(["branch", "mid", "topic~1"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let first = repo.rev_parse("topic~1").unwrap();
+    let second = repo.rev_parse("topic").unwrap();
+    let todo = RebaseTodo::new()
+        .push(RebaseCommand::Pick(first))
+        .push(RebaseCommand::UpdateRef("refs/heads/mid".into()))
+        .push(RebaseCommand::Pick(second));
+    let outcome = repo.rebase(&RebaseOptions::new("main").todo(todo)).unwrap();
+    assert!(
+        matches!(outcome, RebaseOutcome::Rebased { .. }),
+        "{outcome:?}"
+    );
+    let text = format!(
+        "pick {} # topic one\nupdate-ref refs/heads/mid\npick {} # topic two\n",
+        first.to_hex(),
+        second.to_hex()
+    );
+    let fx = git_todo(fx, &text, &["rebase", "-q", "-i", "main"]);
+    assert_same(&fx, &lib, &[]);
+    assert_eq!(
+        in_lib(&fx, &["reflog", "-1", "--format=%gs", "mid"]),
+        in_git(&fx, &["reflog", "-1", "--format=%gs", "mid"])
+    );
 }

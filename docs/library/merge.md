@@ -175,12 +175,60 @@ if let RebaseOutcome::Stopped { head, .. } = repo.rebase(&options.todo(todo))? {
 # }
 ```
 
-The commands are `Pick`, `Edit`, `Drop` and `Break`; an `edit` or `break`
-ends with `RebaseOutcome::Stopped` (`SequenceOutcome::Stopped` from
-`continue_operation`). The state is git's, so `git rebase --continue` can
-take over, and the library goes on with a list git wrote as long as it only
-holds these commands (others give `Error::Unsupported` before anything
-runs).
+The commands are git's: `Pick`, `Reword`, `Edit`, `Squash`, `Fixup` (with
+`FixupMessage::Use` for `fixup -C` and `FixupMessage::Edit` for `fixup -c`),
+`Drop`, `Exec`, `Break`, `Label`, `Reset`, `Merge` (with `-C`/`-c`) and
+`UpdateRef`. An `edit` or `break` ends with `RebaseOutcome::Stopped`
+(`SequenceOutcome::Stopped` from `continue_operation`), a failing `exec`
+with `RebaseOutcome::ExecFailed`. The state is git's, so `git rebase
+--continue` can take over, and the library goes on with a list git wrote.
+
+`RebaseOptions::rebase_merges` builds the list of `--rebase-merges`
+(`label`, `reset`, `merge -C`; `rebase_merges(true)` is
+`--rebase-merges=rebase-cousins`), `RebaseOptions::autosquash` moves
+`fixup!`, `amend!` and `squash!` commits behind their targets as
+`--autosquash` does.
+
+### Callbacks: the editor and `exec`
+
+The library starts no editor and no programs. Where git opens the editor
+(`reword`, the end of a `squash` or `fixup -c` chain, a new `merge` or
+`merge -c`) it asks the message callback of `RebaseCallbacks`, with the
+text git would show (without its help lines); the answer is cleaned up as
+an edited message, and an empty answer stops the rebase as an empty message
+does in git. Without a message callback the text is taken as it is. `exec`
+runs only through the exec callback; a todo list with `exec` and no such
+callback is refused with `Error::Unsupported` before anything runs, as is a
+`merge` of several heads (an octopus).
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{RebaseCallbacks, RebaseOptions, RebaseOutcome};
+let repo = rgit::Repository::open(".")?;
+let callbacks = RebaseCallbacks::new()
+    .message(|request| Some(request.message.to_ascii_uppercase()))
+    .exec(|command, work_dir| {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .current_dir(work_dir)
+            .status()
+            .is_ok_and(|s| s.success())
+    });
+let options = RebaseOptions::new("main")
+    .autosquash(true)
+    .callbacks(callbacks.clone());
+if let RebaseOutcome::ExecFailed { command, .. } = repo.rebase(&options)? {
+    println!("{command} failed");
+    repo.continue_operation_with(&callbacks)?;
+}
+# Ok(())
+# }
+```
+
+`continue_operation_with` and `skip_operation_with` take the callbacks for
+the rest of the list; `continue_operation` and `skip_operation` go on
+without them.
 
 ### One loop for the library and the command line
 
@@ -188,9 +236,14 @@ runs).
 `rgit_porcelain::sequencer::engine` whether the `rgit` command or the
 library starts them: it writes the todo list, `done`, `msgnum`, `end` and
 `abort-safety` and decides when a run stops. The steps are the caller's
-(`PickSteps`, `TodoSteps`): the command line brings the editor, hooks,
-`exec`, signing, rerere and its messages, the library brings none. The todo
-list parser (`rgit_porcelain::sequencer::todo`) and the patch-id parser
+(`PickSteps`, `TodoSteps`). The steps of a rebase are shared too
+(`rgit_porcelain::sequencer::steps`): picking, melding `squash`/`fixup`
+chains and their messages, `merge`, `reset`, `label`, `update-ref` and
+`exec` run the same code, with a `StepHost` for what differs: the command
+line brings the editor, hooks, child processes, signing, rerere and its
+messages, the library its callbacks and nothing else. The todo list parser
+(`rgit_porcelain::sequencer::todo`), the list of `--rebase-merges`
+(`rgit_porcelain::sequencer::merges`) and the patch-id parser
 (`rgit_porcelain::patch_id`) are shared the same way.
 
 ## Going on
@@ -206,11 +259,11 @@ list parser (`rgit_porcelain::sequencer::todo`) and the patch-id parser
 
 - Custom merge strategies (`git-merge-<name>` programs), trying several
   strategies in turn, checking tag signatures, `--autostash`.
-- Rebase: the todo commands `reword`, `squash`, `fixup`, `exec`, `label`,
-  `reset`, `merge` and `update-ref`, the `apply` back end, `--fork-point`,
-  `--rebase-merges`, the `patch` file of a stopped pick.
+- Rebase: octopus `merge` commands in a todo list, the `apply` back end,
+  `--fork-point`, `--root`, `--update-refs` for the branches in the range
+  (`update-ref` commands work), the `patch` file of a stopped pick.
 
-The steps themselves (merging a commit, committing it) are still written
-twice, once with the command line's hooks and messages and once for the
-library; the loop, the todo list, the state files, the strategy options,
-the conflict index and the messages are shared in `rgit-porcelain`.
+The steps of cherry-pick and revert are still written twice, once with the
+command line's hooks and messages and once for the library; their loop,
+state files, strategy options, conflict index and messages are shared in
+`rgit-porcelain`.

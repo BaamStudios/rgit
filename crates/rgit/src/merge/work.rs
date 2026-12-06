@@ -186,6 +186,18 @@ impl Repository {
     /// Runs one reference update with the reflog message `message`; the
     /// reflog entries name the committer.
     pub(super) fn merge_update_ref(&self, update: RefUpdate, message: &str) -> Result<()> {
+        let symbolic = matches!(update.new, Some(rgit_refs::NewValue::Symbolic(_)))
+            .then(|| update.name.clone());
+        let mut hooks = self.log_hooks(symbolic);
+        let mut tx = Transaction::new(&self.refs);
+        tx.push(update.message(message.to_owned()))
+            .and_then(|()| tx.commit(&mut hooks))
+            .map_err(refs_error)
+    }
+
+    /// The reflog writer of [`Repository::merge_update_ref`]; `symbolic`
+    /// names the reference the update makes symbolic.
+    fn log_hooks(&self, symbolic: Option<String>) -> LogHooks<'_> {
         use rgit_ident::ident::{IdentConfig, Resolver, Role, Strictness};
         let committer = IdentConfig::from_config(&self.config)
             .ok()
@@ -195,7 +207,7 @@ impl Repository {
                     .ok()
             })
             .map(|id| Committer::new(&id.name, &id.email, id.time, id.tz));
-        let mut hooks = LogHooks {
+        LogHooks {
             writer: committer.map(|c| {
                 ReflogWriter::new(
                     FilesReflog::new(self.git_dir(), self.common_dir(), self.object_format()),
@@ -203,13 +215,28 @@ impl Repository {
                 )
             }),
             store: &self.refs,
-            symbolic: matches!(update.new, Some(rgit_refs::NewValue::Symbolic(_)))
-                .then(|| update.name.clone()),
-        };
-        let mut tx = Transaction::new(&self.refs);
-        tx.push(update.message(message.to_owned()))
-            .and_then(|()| tx.commit(&mut hooks))
-            .map_err(refs_error)
+            symbolic,
+        }
+    }
+
+    /// Writes `commit` and moves `HEAD` from `head` to it with the reflog
+    /// message `reflog` ([`rgit_porcelain::commit::record_head`]).
+    pub(super) fn record_commit(
+        &self,
+        commit: rgit_object::Commit,
+        head: Option<ObjectId>,
+        reflog: String,
+    ) -> Result<ObjectId> {
+        use rgit_porcelain::commit::{RecordError, record_head};
+        let mut hooks = self.log_hooks(None);
+        record_head::<std::convert::Infallible>(
+            &self.odb, &self.refs, &mut hooks, commit, head, reflog, None,
+        )
+        .map_err(|e| match e {
+            RecordError::Write(e) => odb_error(e),
+            RecordError::Ref(e) => refs_error(e),
+            RecordError::Sign(never) => match never {},
+        })
     }
 
     /// Moves `HEAD` (its branch, if it is on one) from `old` to `new`.

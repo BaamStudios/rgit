@@ -7,19 +7,20 @@
 //! over.
 
 use std::collections::HashSet;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use bstr::BString;
 use rgit_hash::ObjectId;
 use rgit_ident::ident::Role;
-use rgit_merge::MergeResult;
 use rgit_porcelain::messages::sequencer as msg;
-use rgit_porcelain::sequencer::engine::{self, Action, Flow, Pick};
+use rgit_porcelain::sequencer::engine::{self, Action, Pick};
+use rgit_porcelain::sequencer::steps::{self, EditCommit, StepHost as _};
 use rgit_porcelain::sequencer::todo::{Cmd, Item, Todo};
+use rgit_porcelain::sequencer::update_refs;
 use rgit_porcelain::sequencer::{self as state, subject_line};
 use rgit_refs::RefStore;
 
+use super::rebase_steps::{RebaseCallbacks, RebaseRun};
 use super::work::{Move, conflict};
 use super::{MergeConflict, commit_cleanup, conflicts_of, merge_error};
 use crate::{Error, LogOptions, Order, Repository, Result};
@@ -139,6 +140,15 @@ pub enum SequenceOutcome {
         /// The commit `HEAD` points to.
         head: ObjectId,
     },
+    /// The command of an `exec` line failed or left changes in the index
+    /// or work tree (run through [`RebaseCallbacks::exec`]). Fix things,
+    /// then call [`Repository::continue_operation`].
+    ExecFailed {
+        /// The command.
+        command: String,
+        /// The commit `HEAD` points to.
+        head: ObjectId,
+    },
 }
 
 /// What to rebase onto what ([`Repository::rebase`]).
@@ -154,6 +164,9 @@ pub struct RebaseOptions {
     strategy_options: Vec<String>,
     reapply_cherry_picks: bool,
     todo: Option<RebaseTodo>,
+    rebase_merges: Option<bool>,
+    autosquash: bool,
+    callbacks: RebaseCallbacks,
 }
 
 impl RebaseOptions {
@@ -207,21 +220,103 @@ impl RebaseOptions {
         self.todo = Some(todo);
         self
     }
+
+    /// `--rebase-merges`: keep the shape of the branch, merges included.
+    /// The todo list ([`Repository::rebase_todo`]) then has `label`,
+    /// `reset` and `merge -C` commands; with `rebase_cousins` commits
+    /// whose base lies outside the rebased range are moved onto the new
+    /// base too (`--rebase-merges=rebase-cousins`).
+    #[must_use]
+    pub fn rebase_merges(mut self, rebase_cousins: bool) -> RebaseOptions {
+        self.rebase_merges = Some(rebase_cousins);
+        self
+    }
+
+    /// `--autosquash`: commits whose subject starts with `fixup! `,
+    /// `amend! ` or `squash! ` move behind the commit they name, as
+    /// `fixup`, `fixup -C` or `squash`. The rebase then runs even when the
+    /// branch is up to date.
+    #[must_use]
+    pub fn autosquash(mut self, autosquash: bool) -> RebaseOptions {
+        self.autosquash = autosquash;
+        self
+    }
+
+    /// The message editor and the runner of `exec` commands.
+    #[must_use]
+    pub fn callbacks(mut self, callbacks: RebaseCallbacks) -> RebaseOptions {
+        self.callbacks = callbacks;
+        self
+    }
 }
 
 /// A command of a [`RebaseTodo`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RebaseCommand {
     /// `pick`: replay the commit.
     Pick(ObjectId),
+    /// `reword`: replay the commit and edit its message
+    /// ([`RebaseCallbacks::message`]).
+    Reword(ObjectId),
     /// `edit`: replay the commit, then stop with
     /// [`RebaseOutcome::Stopped`] so that it can be amended.
     Edit(ObjectId),
+    /// `squash`: meld the commit into the one before; at the end of the
+    /// chain the messages are combined (and edited).
+    Squash(ObjectId),
+    /// `fixup [-C | -c]`: meld the commit into the one before.
+    Fixup {
+        /// The commit.
+        commit: ObjectId,
+        /// Which message the result keeps.
+        message: FixupMessage,
+    },
     /// `drop`: leave the commit out.
     Drop(ObjectId),
+    /// `exec <command>`: run a command ([`RebaseCallbacks::exec`]); the
+    /// rebase stops when it fails.
+    Exec(String),
     /// `break`: stop here with [`RebaseOutcome::Stopped`].
     Break,
+    /// `label <name>`: name `HEAD` (`refs/rewritten/<name>`) for a later
+    /// `reset` or `merge`.
+    Label(String),
+    /// `reset <label>`: go to a label (or a revision, or `[new root]`);
+    /// text after the name is a comment.
+    Reset(String),
+    /// `merge [-C <commit> | -c <commit>] <label>... [# <message>]`.
+    Merge {
+        /// `-C`/`-c`: the merge being replayed (reused as it is when its
+        /// parents fit, its message and author otherwise). `None` makes a
+        /// new merge.
+        commit: Option<ObjectId>,
+        /// `-c`: edit the message ([`RebaseCallbacks::message`]). A new
+        /// merge is always edited.
+        edit: bool,
+        /// The labels (or revisions) to merge; one, the library does not
+        /// make octopus merges in a todo list.
+        heads: Vec<String>,
+        /// The message of a new merge (the default is `Merge branch
+        /// '<label>'`), else a comment.
+        message: Option<String>,
+    },
+    /// `update-ref <ref>`: point the reference at `HEAD` when the rebase
+    /// ends.
+    UpdateRef(String),
+}
+
+/// Which message a [`RebaseCommand::Fixup`] keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum FixupMessage {
+    /// `fixup`: the message of the commit melded into.
+    #[default]
+    Discard,
+    /// `fixup -C`: this commit's message.
+    Use,
+    /// `fixup -c`: this commit's message, edited.
+    Edit,
 }
 
 /// The todo list of a rebase ([`Repository::rebase_todo`],
@@ -235,7 +330,7 @@ pub enum RebaseCommand {
 /// let options = RebaseOptions::new("main");
 /// let mut todo = repo.rebase_todo(&options)?;
 /// // Stop after the first commit to amend it.
-/// if let Some(RebaseCommand::Pick(first)) = todo.commands().first().copied() {
+/// if let Some(RebaseCommand::Pick(first)) = todo.commands().first().cloned() {
 ///     todo.commands_mut()[0] = RebaseCommand::Edit(first);
 /// }
 /// repo.rebase(&options.todo(todo))?;
@@ -314,6 +409,13 @@ pub enum RebaseOutcome {
         /// The commit `HEAD` points to.
         head: ObjectId,
     },
+    /// An `exec` command failed (see [`SequenceOutcome::ExecFailed`]).
+    ExecFailed {
+        /// The command.
+        command: String,
+        /// The commit `HEAD` points to.
+        head: ObjectId,
+    },
 }
 
 /// How one step ended.
@@ -322,7 +424,7 @@ enum Step {
     Stopped(SequenceOutcome),
 }
 
-const REBASE_DIR: &str = "rebase-merge";
+pub(super) const REBASE_DIR: &str = "rebase-merge";
 
 impl Repository {
     /// The operation in progress, if any: a merge, cherry-pick, revert or
@@ -666,7 +768,9 @@ impl Repository {
     /// `.git/rebase-merge`, then the branch is moved to the result.
     /// Commits that become empty are dropped. With [`RebaseOptions::todo`]
     /// the given todo list is worked through instead, as `git rebase -i`
-    /// does after the list was edited.
+    /// does after the list was edited; [`RebaseOptions::rebase_merges`]
+    /// and [`RebaseOptions::autosquash`] change the generated list. The
+    /// editor and `exec` are the callbacks of [`RebaseOptions::callbacks`].
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -686,7 +790,9 @@ impl Repository {
     /// [`Error::RevisionNotFound`] / [`Error::Revision`] for an upstream
     /// that names no commit, [`Error::Conflict`] when the rebase cannot
     /// start (another operation in progress, an unborn branch, uncommitted
-    /// changes), [`Error::Unsupported`] for an unknown strategy option,
+    /// changes), [`Error::Unsupported`] for an unknown strategy option or
+    /// a todo list with commands the library does not run (`exec` without
+    /// [`RebaseCallbacks::exec`], a `merge` of several heads),
     /// [`Error::Conversion`] when a `required` filter
     /// driver fails.
     pub fn rebase(&self, options: &RebaseOptions) -> Result<RebaseOutcome> {
@@ -715,6 +821,7 @@ impl Repository {
 
         // Up to date: the branch forks from the new base, without merges.
         if options.todo.is_none()
+            && !options.autosquash
             && !plan.merges
             && self.merge_bases(&plan.upstream, std::slice::from_ref(&orig_head))? == [onto]
         {
@@ -723,6 +830,7 @@ impl Repository {
         let fast_forward =
             self.merge_bases(&orig_head, std::slice::from_ref(&onto))? == [orig_head];
         let todo = self.todo_text(options.todo.as_ref().unwrap_or(&plan.todo))?;
+        self.check_todo(&todo, &options.callbacks)?;
 
         // The state, then the checkout of the new base.
         let dir = self.state_path(REBASE_DIR);
@@ -754,6 +862,10 @@ impl Repository {
         for name in ["git-rebase-todo.backup", "git-rebase-todo"] {
             engine::write_state_text(&f(name), &text).map_err(|e| Error::io(f(name), e))?;
         }
+        update_refs::sync(&dir, self.object_format(), &todo, |name| {
+            self.refs.resolve_oid(name).ok().flatten()
+        })
+        .map_err(|e| Error::io(f(update_refs::FILE), e))?;
         write_file(f("done"), b"")?;
         write_file(f("msgnum"), b"0\n")?;
         write_file(f("end"), format!("{}\n", todo.count()).as_bytes())?;
@@ -766,7 +878,7 @@ impl Repository {
         self.write_orig_head(orig_head)?;
         let onto_name = crate::refs::backend_name(&plan.onto_arg);
         self.detach_head(onto, &format!("rebase (start): checkout {onto_name}"))?;
-        Ok(match self.run_rebase(todo)? {
+        Ok(match self.run_rebase(todo, &options.callbacks)? {
             SequenceOutcome::Completed { head } => {
                 let head = head.unwrap_or(onto);
                 if fast_forward {
@@ -783,6 +895,9 @@ impl Repository {
                 conflicts: Vec::new(),
             },
             SequenceOutcome::Stopped { commit, head } => RebaseOutcome::Stopped { commit, head },
+            SequenceOutcome::ExecFailed { command, head } => {
+                RebaseOutcome::ExecFailed { command, head }
+            }
         })
     }
 
@@ -856,6 +971,29 @@ impl Repository {
             } else {
                 todo.commands.push(RebaseCommand::Pick(*id));
             }
+        }
+        if let Some(cousins) = options.rebase_merges {
+            todo.commands = self.merges_todo(upstream, orig_head, &skipped, cousins)?;
+        }
+        if options.autosquash {
+            let mut list = self.todo_text(&todo)?;
+            let hash = self.object_format();
+            rgit_porcelain::sequencer::todo::autosquash(
+                &mut list,
+                |id| {
+                    let c = self.commit_object(id).ok()?;
+                    Some(
+                        String::from_utf8_lossy(&rgit_commit::message::subject(c.message()))
+                            .into_owned(),
+                    )
+                },
+                |name| {
+                    self.rev_parse([name.as_bytes(), b"^{commit}"].concat())
+                        .ok()
+                        .filter(|id| id.kind() == hash)
+                },
+            );
+            todo.commands = list.items().filter_map(command_of).collect();
         }
         Ok(RebasePlan {
             upstream,
@@ -948,58 +1086,160 @@ impl Repository {
         Ok(skipped)
     }
 
+    /// The todo list of `--rebase-merges` for `^upstream head`
+    /// (`skipped`: the commits already upstream).
+    fn merges_todo(
+        &self,
+        upstream: ObjectId,
+        head: ObjectId,
+        skipped: &HashSet<ObjectId>,
+        cousins: bool,
+    ) -> Result<Vec<RebaseCommand>> {
+        use rgit_porcelain::sequencer::merges::{self, Graph, MAX_LABEL_LENGTH, Node};
+        let range = format!("{}..{}", upstream.to_hex(), head.to_hex());
+        let mut commits = Vec::new();
+        let mut nodes = std::collections::HashMap::new();
+        let mut dropped = HashSet::new();
+        for c in self.log(LogOptions::new().rev(range).order(Order::Topological))? {
+            let c = c?;
+            if skipped.contains(&c.id) {
+                dropped.insert(c.id);
+            }
+            let subject =
+                String::from_utf8_lossy(&rgit_commit::message::subject(&c.message)).into_owned();
+            commits.push(c.id);
+            nodes.insert(
+                c.id,
+                Node {
+                    parents: c.parents,
+                    subject,
+                },
+            );
+        }
+        let max_label = self
+            .config()
+            .int("rebase.maxLabelLength")?
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(MAX_LABEL_LENGTH);
+        let graph = Graph {
+            commits,
+            nodes,
+            dropped,
+            bases: self.merge_bases(&upstream, &[head])?.into_iter().collect(),
+            branches: merges::branch_names(self.repo.refs.list("refs/heads/")),
+            head,
+            restricted: true,
+            cousins,
+            root_onto: false,
+            max_label,
+            hex_len: self.object_format().hex_len(),
+        };
+        let list = merges::todo_list(&mut MergeNames { repo: self }, &graph)?;
+        Ok(list.items().filter_map(command_of).collect())
+    }
+
+    /// The rest of the `pick` line of `id`: `# <subject>`, and the mark
+    /// of an empty commit.
+    fn pick_description(&self, id: &ObjectId) -> Result<String> {
+        let commit = self.commit_object(id)?;
+        let mut arg = format!(
+            "# {}",
+            String::from_utf8_lossy(&rgit_commit::message::subject(commit.message()))
+        );
+        let parent_tree = match commit.parents().map_err(Error::corrupt)?.first() {
+            Some(p) => self.merge_commit_tree(p)?,
+            None => ObjectId::empty_tree(self.object_format()),
+        };
+        if commit.tree().map_err(Error::corrupt)? == parent_tree {
+            arg.push_str(&format!(" {} empty", self.comment_string()));
+        }
+        Ok(arg)
+    }
+
     /// The todo list of `todo` as the merge back end writes it.
     fn todo_text(&self, todo: &RebaseTodo) -> Result<Todo> {
-        let comment = self.comment_string();
         let mut items = Vec::with_capacity(todo.commands.len());
         for command in &todo.commands {
-            let (cmd, id) = match *command {
-                RebaseCommand::Pick(id) => (Cmd::Pick, Some(id)),
-                RebaseCommand::Edit(id) => (Cmd::Edit, Some(id)),
-                RebaseCommand::Drop(id) => (Cmd::Drop, Some(id)),
-                RebaseCommand::Break => (Cmd::Break, None),
+            let picked = |cmd: Cmd, id: ObjectId, flag: Option<char>| -> Result<Item> {
+                Ok(Item {
+                    cmd,
+                    flag,
+                    commit: Some(id),
+                    arg: self.pick_description(&id)?,
+                })
             };
-            let mut item = Item::new(cmd, "");
-            if let Some(id) = id {
-                let commit = self.commit_object(&id)?;
-                let mut arg = format!(
-                    "# {}",
-                    String::from_utf8_lossy(&rgit_commit::message::subject(commit.message()))
-                );
-                let parent_tree = match commit.parents().map_err(Error::corrupt)?.first() {
-                    Some(p) => self.merge_commit_tree(p)?,
-                    None => ObjectId::empty_tree(self.object_format()),
-                };
-                if commit.tree().map_err(Error::corrupt)? == parent_tree {
-                    arg.push_str(&format!(" {comment} empty"));
+            items.push(match command {
+                RebaseCommand::Pick(id) => picked(Cmd::Pick, *id, None)?,
+                RebaseCommand::Reword(id) => picked(Cmd::Reword, *id, None)?,
+                RebaseCommand::Edit(id) => picked(Cmd::Edit, *id, None)?,
+                RebaseCommand::Squash(id) => picked(Cmd::Squash, *id, None)?,
+                RebaseCommand::Fixup { commit, message } => {
+                    let flag = match message {
+                        FixupMessage::Discard => None,
+                        FixupMessage::Use => Some('C'),
+                        FixupMessage::Edit => Some('c'),
+                    };
+                    picked(Cmd::Fixup, *commit, flag)?
                 }
-                item.commit = Some(id);
-                item.arg = arg;
-            }
-            items.push(item);
+                RebaseCommand::Drop(id) => picked(Cmd::Drop, *id, None)?,
+                RebaseCommand::Exec(command) => Item::new(Cmd::Exec, command.as_str()),
+                RebaseCommand::Break => Item::new(Cmd::Break, ""),
+                RebaseCommand::Label(name) => Item::new(Cmd::Label, name.as_str()),
+                RebaseCommand::Reset(name) => Item::new(Cmd::Reset, name.as_str()),
+                RebaseCommand::UpdateRef(name) => Item::new(Cmd::UpdateRef, name.as_str()),
+                RebaseCommand::Merge {
+                    commit,
+                    edit,
+                    heads,
+                    message,
+                } => {
+                    let mut arg = heads.join(" ");
+                    if let Some(m) = message {
+                        arg.push_str(" # ");
+                        arg.push_str(m);
+                    }
+                    Item {
+                        cmd: Cmd::Merge,
+                        flag: commit.map(|_| if *edit { 'c' } else { 'C' }),
+                        commit: *commit,
+                        arg,
+                    }
+                }
+            });
         }
         Ok(Todo::from_items(items))
     }
 
     /// Works through `rebase-merge/git-rebase-todo` (`todo`) with the
-    /// shared loop.
-    fn run_rebase(&self, todo: Todo) -> Result<SequenceOutcome> {
-        let dir = self.state_path(REBASE_DIR);
-        let xopts = state::parse_quoted_list(&String::from_utf8_lossy(
-            &std::fs::read(dir.join("strategy_opts")).unwrap_or_default(),
-        ));
-        engine::run_todo(
-            &mut RebaseRun {
-                repo: self,
-                xopts,
-                dir,
-            },
-            todo,
-        )
+    /// shared loop and steps.
+    fn run_rebase(&self, todo: Todo, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
+        engine::run_todo(&mut RebaseRun::new(self, callbacks), todo)
+    }
+
+    /// Refuses a todo list with commands the library does not run:
+    /// `exec` without [`RebaseCallbacks::exec`], `merge` of several heads.
+    fn check_todo(&self, todo: &Todo, callbacks: &RebaseCallbacks) -> Result<()> {
+        for item in todo.items() {
+            let refused = match item.cmd {
+                Cmd::Exec => !callbacks.runs_exec(),
+                Cmd::Merge => {
+                    let heads = item.arg.split('#').next().unwrap_or_default();
+                    heads.split_whitespace().count() != 1
+                }
+                _ => false,
+            };
+            if refused {
+                return Err(Error::Unsupported {
+                    feature: "rebase todo command",
+                    detail: item.line(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The remaining todo list of the rebase in progress.
-    fn read_rebase_todo(&self) -> Result<Todo> {
+    pub(super) fn read_rebase_todo(&self, callbacks: &RebaseCallbacks) -> Result<Todo> {
         let path = self.state_path(REBASE_DIR).join("git-rebase-todo");
         let text = engine::read_state_text(&path).unwrap_or_default();
         let comment = self.comment_string();
@@ -1025,223 +1265,23 @@ impl Repository {
         todo.strip_comments(&comment);
         // Commands the library does not run are refused before any of
         // the list is worked through.
-        if let Some(item) = todo.items().find(|i| {
-            !matches!(
-                i.cmd,
-                Cmd::Pick | Cmd::Edit | Cmd::Drop | Cmd::Noop | Cmd::Break
-            )
-        }) {
-            return Err(Error::Unsupported {
-                feature: "rebase todo command",
-                detail: item.cmd.name().to_owned(),
-            });
-        }
+        self.check_todo(&todo, callbacks)?;
         Ok(todo)
     }
 
-    /// Runs one command of the todo list.
-    fn rebase_step(&self, item: &Item, xopts: &[String]) -> Result<Flow<SequenceOutcome>> {
-        // Every command starts without the stop of the one before.
-        for f in ["AUTO_MERGE", "REBASE_HEAD"] {
-            self.remove_state(f);
-        }
-        let stop = match (item.cmd, item.commit) {
-            (Cmd::Drop | Cmd::Noop, _) => None,
-            (Cmd::Pick, Some(id)) => self.rebase_pick(&id, xopts, true)?,
-            (Cmd::Edit, Some(id)) => match self.rebase_pick(&id, xopts, false)? {
-                Some(stop) => Some(stop),
-                None => Some(self.stop_for_edit(&id)?),
-            },
-            (Cmd::Break, _) => Some(SequenceOutcome::Stopped {
-                commit: None,
-                head: self.rebase_head()?,
-            }),
-            (cmd, _) => {
-                return Err(Error::Unsupported {
-                    feature: "rebase todo command",
-                    detail: cmd.name().to_owned(),
-                });
-            }
-        };
-        Ok(stop.map_or(Flow::Next, Flow::Stop))
-    }
-
     /// `HEAD` during a rebase.
-    fn rebase_head(&self) -> Result<ObjectId> {
+    pub(super) fn rebase_head(&self) -> Result<ObjectId> {
         self.head_state()?
             .0
             .ok_or_else(|| Error::corrupt_message("could not read 'HEAD'"))
     }
 
-    /// The files of an `edit` stop: `amend` names the commit to amend,
-    /// the message and author are kept for `--continue`.
-    fn stop_for_edit(&self, id: &ObjectId) -> Result<SequenceOutcome> {
+    /// Moves the branch to the result, removes the labels of
+    /// `--rebase-merges`, moves the refs of `update-ref` commands and
+    /// removes the state.
+    pub(super) fn finish_rebase(&self) -> Result<SequenceOutcome> {
         let dir = self.state_path(REBASE_DIR);
         let head = self.rebase_head()?;
-        let commit = self.commit_object(id)?;
-        let author = commit
-            .author()
-            .and_then(|a| a.to_owned())
-            .ok_or_else(|| Error::corrupt_message(format!("cannot get commit message for {id}")))?;
-        write_file(dir.join("amend"), format!("{}\n", head.to_hex()).as_bytes())?;
-        let mut message = commit.message().to_vec();
-        if head == *id {
-            // A commit that was not replayed (it fits as it is) keeps git's
-            // extra line feed.
-            message.push(b'\n');
-        }
-        write_file(dir.join("message"), &message)?;
-        write_file(
-            dir.join("author-script"),
-            state::author_script(&author).as_bytes(),
-        )?;
-        let hex = format!("{}\n", id.to_hex());
-        write_file(dir.join("stopped-sha"), hex.as_bytes())?;
-        self.write_state("REBASE_HEAD", hex.as_bytes())?;
-        self.remove_state("MERGE_MSG");
-        Ok(SequenceOutcome::Stopped {
-            commit: Some(*id),
-            head,
-        })
-    }
-
-    /// Replays `id` onto `HEAD`; `Some` when it stopped.
-    /// `record`: append the rewrite to `rewritten-list` (not for an
-    /// `edit`, which records it at `--continue`).
-    fn rebase_pick(
-        &self,
-        id: &ObjectId,
-        xopts: &[String],
-        record: bool,
-    ) -> Result<Option<SequenceOutcome>> {
-        self.remove_state("REBASE_HEAD");
-        let head = self
-            .head_state()?
-            .0
-            .ok_or_else(|| Error::corrupt_message("could not read 'HEAD'"))?;
-        let head_tree = self.merge_commit_tree(&head)?;
-        let commit = self.commit_object(id)?;
-        let parent = commit.parents().map_err(Error::corrupt)?.first().copied();
-        if parent == Some(head) {
-            // The commit fits as it is.
-            let tree = self.merge_commit_tree(id)?;
-            self.move_to(head_tree, tree, None, Move::Keep)?;
-            self.move_head(*id, Some(head), &msg::reflog("rebase", msg::FAST_FORWARD))?;
-            if record {
-                self.record_rewritten(id, id)?;
-            }
-            return Ok(None);
-        }
-        let empty_tree = ObjectId::empty_tree(self.object_format());
-        let subject = subject_line(commit.message()).to_vec();
-        let label = format!(
-            "{} ({})",
-            self.abbrev(id),
-            String::from_utf8_lossy(&subject)
-        );
-        let commit_tree = commit.tree().map_err(Error::corrupt)?;
-        let parent_tree = match parent {
-            Some(p) => self.merge_commit_tree(&p)?,
-            None => empty_tree,
-        };
-        let parent_label = match parent {
-            Some(_) => msg::parent_of(&label),
-            None => msg::EMPTY_TREE_LABEL.to_owned(),
-        };
-        let opts = self.engine_options(
-            xopts,
-            [parent_label.as_bytes(), b"HEAD", label.as_bytes()],
-            false,
-        )?;
-        let result =
-            rgit_merge::merge_trees(&*self.odb, &parent_tree, &head_tree, &commit_tree, &opts)
-                .map_err(merge_error)?;
-        if result.tree == empty_tree {
-            self.odb
-                .write(rgit_object::ObjectKind::Tree, b"")
-                .map_err(super::work::odb_error)?;
-        }
-        self.move_to(head_tree, result.tree, Some(&result), Move::Keep)?;
-        self.write_state(
-            "AUTO_MERGE",
-            format!("{}\n", result.tree.to_hex()).as_bytes(),
-        )?;
-        let message = commit.message().to_vec();
-        let author = commit
-            .author()
-            .and_then(|a| a.to_owned())
-            .ok_or_else(|| Error::corrupt_message(format!("cannot get commit message for {id}")))?;
-        if !result.clean {
-            self.stop_rebase(id, &message, &author, &result)?;
-            return Ok(Some(SequenceOutcome::Conflicts {
-                commit: *id,
-                conflicts: conflicts_of(&result),
-            }));
-        }
-        if result.tree == head_tree && commit_tree != parent_tree {
-            // Its change is upstream already: dropped.
-            return Ok(None);
-        }
-        let committer = self.identity(Role::Committer)?;
-        let new = self.write_commit(result.tree, &[head], &author, &committer, &message)?;
-        self.move_head(
-            new,
-            Some(head),
-            &format!(
-                "rebase (pick): {}",
-                String::from_utf8_lossy(rgit_commit::message::first_line(&message))
-            ),
-        )?;
-        if record {
-            self.record_rewritten(id, &new)?;
-        }
-        Ok(None)
-    }
-
-    /// The files of a pick that stopped on conflicts.
-    fn stop_rebase(
-        &self,
-        id: &ObjectId,
-        message: &[u8],
-        author: &rgit_object::Signature,
-        result: &MergeResult,
-    ) -> Result<()> {
-        let dir = self.state_path(REBASE_DIR);
-        let mut m = message.to_vec();
-        m.extend_from_slice(&rgit_porcelain::merge::conflicts_block(
-            &self.comment_string(),
-            result.conflicts.iter().map(|c| c.path.as_slice()),
-            self.quote_path(),
-        ));
-        write_file(dir.join("message"), &m)?;
-        self.write_state("MERGE_MSG", &m)?;
-        write_file(
-            dir.join("author-script"),
-            state::author_script(author).as_bytes(),
-        )?;
-        let hex = format!("{}\n", id.to_hex());
-        write_file(dir.join("stopped-sha"), hex.as_bytes())?;
-        self.write_state("REBASE_HEAD", hex.as_bytes())
-    }
-
-    /// Appends "<old> <new>" to `rebase-merge/rewritten-list`.
-    fn record_rewritten(&self, old: &ObjectId, new: &ObjectId) -> Result<()> {
-        let path = self.state_path(REBASE_DIR).join("rewritten-list");
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|e| Error::io(&path, e))?;
-        writeln!(file, "{} {}", old.to_hex(), new.to_hex()).map_err(|e| Error::io(&path, e))
-    }
-
-    /// Moves the branch to the result and removes the state.
-    fn finish_rebase(&self) -> Result<SequenceOutcome> {
-        let dir = self.state_path(REBASE_DIR);
-        let head = self
-            .head_state()?
-            .0
-            .ok_or_else(|| Error::corrupt_message("could not read 'HEAD'"))?;
         let head_name =
             rgit_bstr::from_vec(std::fs::read(dir.join("head-name")).unwrap_or_default())
                 .trim_end()
@@ -1249,6 +1289,7 @@ impl Repository {
         let onto = String::from_utf8_lossy(&std::fs::read(dir.join("onto")).unwrap_or_default())
             .trim()
             .to_owned();
+        let ref_updates = update_refs::read(&dir, self.object_format());
         if head_name.starts_with("refs/") {
             let old = self.refs.resolve_oid(&head_name).map_err(Error::corrupt)?;
             let update = match old {
@@ -1261,8 +1302,30 @@ impl Repository {
                 &format!("rebase (finish): returning to {head_name}"),
             )?;
         }
+        self.delete_labels()?;
+        for (name, r) in &ref_updates {
+            let Some(new) = r.after else {
+                continue;
+            };
+            let update = match r.before {
+                Some(old) => rgit_refs::RefUpdate::update(name.as_str(), new, Some(old)),
+                None => rgit_refs::RefUpdate::create(name.as_str(), new),
+            };
+            // A ref that cannot be updated keeps the state (as with git).
+            self.merge_update_ref(update, "rewritten during rebase")?;
+        }
         let _ = std::fs::remove_dir_all(&dir);
         Ok(SequenceOutcome::Completed { head: Some(head) })
+    }
+
+    /// Removes the labels (`refs/rewritten/*`) of `--rebase-merges`.
+    fn delete_labels(&self) -> Result<()> {
+        for (name, id) in self.repo.refs.list("refs/rewritten/") {
+            let update =
+                rgit_refs::RefUpdate::delete(name.as_str(), self.object_format(), Some(id));
+            self.merge_update_ref(update, "")?;
+        }
+        Ok(())
     }
 
     /// Goes on with the operation in progress after its conflicts were
@@ -1284,16 +1347,37 @@ impl Repository {
     /// # Errors
     /// [`Error::Conflict`] when no operation is in progress or the index
     /// still has unmerged paths, [`Error::Unsupported`] for a rebase of
-    /// the `apply` back end or with todo commands other than `pick`, and
-    /// the errors of the operation itself.
+    /// the `apply` back end or with todo commands the library does not
+    /// run (`exec` without [`RebaseCallbacks::exec`], a `merge` of several
+    /// heads), and the errors of the operation itself.
     pub fn continue_operation(&self) -> Result<SequenceOutcome> {
+        self.continue_operation_with(&RebaseCallbacks::default())
+    }
+
+    /// [`Repository::continue_operation`] with the callbacks a rebase
+    /// uses for the rest of its todo list: the message editor (`reword`,
+    /// `squash`, `fixup -c`, `merge`) and the runner of `exec` commands.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let callbacks = rgit::RebaseCallbacks::new()
+    ///     .message(|request| Some(b"New message\n".to_vec()));
+    /// repo.continue_operation_with(&callbacks)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::continue_operation`].
+    pub fn continue_operation_with(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
         self.require_work_dir()?;
         match self.operation() {
             None => Err(conflict(
                 "There is no merge, cherry-pick, revert or rebase in progress.",
             )),
             Some(Operation::Merge) => self.continue_merge(),
-            Some(Operation::Rebase) => self.continue_rebase(),
+            Some(Operation::Rebase) => self.continue_rebase(callbacks),
             Some(op @ (Operation::CherryPick | Operation::Revert)) => {
                 let action = if op == Operation::Revert {
                     Action::Revert
@@ -1357,7 +1441,7 @@ impl Repository {
     }
 
     /// The index as a tree, after checking that it has no unmerged paths.
-    fn resolved_tree(&self) -> Result<ObjectId> {
+    pub(super) fn resolved_tree(&self) -> Result<ObjectId> {
         let index = self
             .require_merged_index("Committing is not possible because you have unmerged files.")?;
         if index.entries().is_empty() {
@@ -1454,7 +1538,7 @@ impl Repository {
         Ok(SequenceOutcome::Completed { head: Some(new) })
     }
 
-    fn continue_rebase(&self) -> Result<SequenceOutcome> {
+    fn continue_rebase(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
         let dir = self.state_path(REBASE_DIR);
         if !dir.is_dir() {
             return Err(Error::Unsupported {
@@ -1462,13 +1546,46 @@ impl Repository {
                 detail: "rebase-apply".into(),
             });
         }
+        let tree = self.resolved_tree()?;
+        let head = self.rebase_head()?;
+        let staged = tree != self.merge_commit_tree(&head)?;
+        let stopped = self.state_id("rebase-merge/stopped-sha");
         let amend = self.state_id("rebase-merge/amend");
-        if let (Some(stopped), Some(amend)) = (self.state_id("rebase-merge/stopped-sha"), amend) {
-            // An `edit` stop: staged changes amend the commit (when `HEAD`
-            // is still there); a commit made meanwhile is taken as it is.
-            let head = self.rebase_head()?;
-            let tree = self.resolved_tree()?;
-            let new = if head == amend && tree != self.merge_commit_tree(&head)? {
+        let in_chain = dir.join(steps::CURRENT_FIXUPS).exists();
+        let next = self.read_rebase_todo(callbacks)?;
+        let next_item = next.peek().cloned();
+        let chain_ends = !next_item.as_ref().is_some_and(|i| i.cmd.melds());
+        let mut run = RebaseRun::new(self, callbacks);
+        if staged && !in_chain {
+            if amend.is_some_and(|a| a != head) {
+                return Err(conflict(
+                    "You have uncommitted changes in your working tree. Please, commit them \
+                     first and then continue the rebase again.",
+                ));
+            }
+            if amend.is_none() && stopped.is_none() {
+                return Err(conflict("you have staged changes in your working tree"));
+            }
+        }
+        if staged {
+            if in_chain {
+                // A conflicted `squash`/`fixup`: the message of the chain,
+                // edited.
+                let (template, _) = steps::squash_message(&mut run, &self.comment_string())?;
+                write_file(dir.join(steps::MESSAGE_SQUASH), &template)?;
+                let edit = EditCommit::Meld {
+                    what: "continue",
+                    edit: true,
+                    to_stderr: false,
+                };
+                if run.edit_commit(edit)? != 0 {
+                    return Ok(SequenceOutcome::Stopped {
+                        commit: stopped,
+                        head,
+                    });
+                }
+            } else if amend.is_some() {
+                // `edit`: the staged changes amend the stopped commit.
                 let old = self.commit_object(&head)?;
                 let parents = old.parents().map_err(Error::corrupt)?;
                 let author = old
@@ -1478,57 +1595,103 @@ impl Repository {
                 let committer = self.identity(Role::Committer)?;
                 let message = old.message().to_vec();
                 let new = self.write_commit(tree, &parents, &author, &committer, &message)?;
-                self.move_head(
-                    new,
-                    Some(head),
-                    &format!(
-                        "rebase (continue): {}",
-                        String::from_utf8_lossy(rgit_commit::message::first_line(&message))
-                    ),
-                )?;
-                new
+                self.move_head(new, Some(head), &continue_reflog(&message))?;
             } else {
-                head
-            };
-            self.record_rewritten(&stopped, &new)?;
-            self.clear_rebase_stop();
-        } else if let Some(stopped) = self.state_id("rebase-merge/stopped-sha") {
-            let tree = self.resolved_tree()?;
-            let head = self
-                .head_state()?
-                .0
-                .ok_or_else(|| Error::corrupt_message("could not read 'HEAD'"))?;
-            if tree != self.merge_commit_tree(&head)? {
-                let picked = self.commit_object(&stopped)?;
+                // A conflicted pick or merge: committed with the author and
+                // message recorded at the stop.
+                let picked = match stopped {
+                    Some(s) => Some(self.commit_object(&s)?),
+                    None => None,
+                };
                 let author = match self.script_author(&dir.join("author-script")) {
                     Some(a) => a,
                     None => picked
-                        .author()
+                        .as_ref()
+                        .and_then(|p| p.author())
                         .and_then(|a| a.to_owned())
                         .ok_or_else(|| Error::corrupt_message("cannot read author-script"))?,
                 };
                 let committer = self.identity(Role::Committer)?;
                 let raw = std::fs::read(dir.join("message"))
-                    .unwrap_or_else(|_| picked.message().to_vec());
+                    .ok()
+                    .or_else(|| picked.as_ref().map(|p| p.message().to_vec()))
+                    .unwrap_or_default();
                 let message = rgit_commit::message::cleanup(
                     &raw,
                     rgit_commit::message::Cleanup::Strip,
                     &self.comment_string(),
                 );
-                let new = self.write_commit(tree, &[head], &author, &committer, &message)?;
-                self.move_head(
-                    new,
-                    Some(head),
-                    &format!(
-                        "rebase (continue): {}",
-                        String::from_utf8_lossy(rgit_commit::message::first_line(&message))
-                    ),
-                )?;
-                self.record_rewritten(&stopped, &new)?;
+                let mut parents = vec![head];
+                if let Ok(text) = rgit_refs::read_root_ref_text(self.git_dir(), "MERGE_HEAD") {
+                    for line in text.lines() {
+                        let id = ObjectId::from_hex(self.object_format(), line.trim().as_bytes())
+                            .map_err(Error::corrupt)?;
+                        parents.push(id);
+                    }
+                }
+                let new = self.write_commit(tree, &parents, &author, &committer, &message)?;
+                self.move_head(new, Some(head), &continue_reflog(&message))?;
             }
-            self.clear_rebase_stop();
+            let new = self.rebase_head()?;
+            if let Some(old) = stopped {
+                steps::record_rewritten(&run, &old, &new, next_item.as_ref())?;
+            }
+            if in_chain && chain_ends {
+                steps::end_chain(&run);
+            } else if in_chain {
+                // The edited message starts the rest of the chain.
+                let commit = self.commit_object(&new)?;
+                write_file(dir.join(steps::SQUASH_FIRST), commit.message())?;
+                let _ = std::fs::remove_file(dir.join(steps::CURRENT_FIXUPS));
+            }
+        } else if in_chain {
+            steps::clear_stop(&run);
+            if steps::drop_from_chain(&mut run, &next, "continue")?.is_some() {
+                return Ok(SequenceOutcome::Stopped {
+                    commit: stopped,
+                    head,
+                });
+            }
+        } else if let (Some(_), Some(old)) = (amend, stopped) {
+            steps::record_rewritten(&run, &old, &head, next_item.as_ref())?;
         }
-        self.run_rebase(self.read_rebase_todo()?)
+        steps::clear_stop(&run);
+        self.run_rebase(next, callbacks)
+    }
+
+    /// `git rebase --skip`.
+    fn skip_rebase(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
+        let dir = self.state_path(REBASE_DIR);
+        if !dir.is_dir() {
+            return Err(Error::Unsupported {
+                feature: "rebase with the apply back end",
+                detail: "rebase-apply".into(),
+            });
+        }
+        // A pick skipped after it stopped on conflicts counts as rewritten
+        // to the commit it was dropped on; an `edit` stop was recorded
+        // already, and an empty pick is not recorded.
+        let skipped = self.state_id("rebase-merge/stopped-sha").filter(|_| {
+            !dir.join("amend").exists()
+                && !dir.join(steps::CURRENT_FIXUPS).exists()
+                && !rgit_refs::root_ref_exists(self.git_dir(), "CHERRY_PICK_HEAD")
+        });
+        self.rollback_to_head()?;
+        let head = self.head_state()?.0;
+        let todo = self.read_rebase_todo(callbacks)?;
+        let mut run = RebaseRun::new(self, callbacks);
+        if let (Some(old), Some(new)) = (skipped, head) {
+            steps::record_rewritten(&run, &old, &new, todo.peek())?;
+        }
+        steps::clear_stop(&run);
+        self.remove_state("AUTO_MERGE");
+        if steps::drop_from_chain(&mut run, &todo, "skip")?.is_some() {
+            return Ok(SequenceOutcome::Stopped {
+                commit: None,
+                head: self.rebase_head()?,
+            });
+        }
+        self.run_rebase(todo, callbacks)
     }
 
     /// The author an `author-script` names.
@@ -1564,22 +1727,21 @@ impl Repository {
     /// progress (a merge cannot be skipped), and the errors of the
     /// operation itself.
     pub fn skip_operation(&self) -> Result<SequenceOutcome> {
+        self.skip_operation_with(&RebaseCallbacks::default())
+    }
+
+    /// [`Repository::skip_operation`] with the callbacks a rebase uses
+    /// for the commands after the skipped one.
+    ///
+    /// # Errors
+    /// As [`Repository::skip_operation`].
+    pub fn skip_operation_with(&self, callbacks: &RebaseCallbacks) -> Result<SequenceOutcome> {
         self.require_work_dir()?;
         match self.operation() {
             None | Some(Operation::Merge) => Err(conflict(
                 "There is no cherry-pick, revert or rebase in progress.",
             )),
-            Some(Operation::Rebase) => {
-                if !self.state_path(REBASE_DIR).is_dir() {
-                    return Err(Error::Unsupported {
-                        feature: "rebase with the apply back end",
-                        detail: "rebase-apply".into(),
-                    });
-                }
-                self.rollback_to_head()?;
-                self.clear_rebase_stop();
-                self.run_rebase(self.read_rebase_todo()?)
-            }
+            Some(Operation::Rebase) => self.skip_rebase(callbacks),
             Some(_) => {
                 let options = self.read_sequencer_options();
                 self.rollback_to_head()?;
@@ -1656,6 +1818,7 @@ impl Repository {
                     self.detach_head(orig, "rebase (abort): returning to detached HEAD")?;
                 }
                 self.clear_rebase_stop();
+                self.delete_labels()?;
                 self.remove_state("REBASE_HEAD");
                 self.remove_state("AUTO_MERGE");
                 let _ = std::fs::remove_dir_all(&dir);
@@ -1747,6 +1910,78 @@ fn options_file(options: &PickOptions) -> String {
     out
 }
 
+/// The command of a todo line (`None` for `noop`).
+fn command_of(item: &Item) -> Option<RebaseCommand> {
+    let commit = item.commit;
+    Some(match item.cmd {
+        Cmd::Pick => RebaseCommand::Pick(commit?),
+        Cmd::Reword => RebaseCommand::Reword(commit?),
+        Cmd::Edit => RebaseCommand::Edit(commit?),
+        Cmd::Squash => RebaseCommand::Squash(commit?),
+        Cmd::Fixup => RebaseCommand::Fixup {
+            commit: commit?,
+            message: match item.flag {
+                Some('C') => FixupMessage::Use,
+                Some('c') => FixupMessage::Edit,
+                _ => FixupMessage::Discard,
+            },
+        },
+        Cmd::Drop => RebaseCommand::Drop(commit?),
+        Cmd::Exec => RebaseCommand::Exec(item.arg.clone()),
+        Cmd::Break => RebaseCommand::Break,
+        Cmd::Label => RebaseCommand::Label(item.arg.clone()),
+        Cmd::Reset => RebaseCommand::Reset(item.arg.clone()),
+        Cmd::UpdateRef => RebaseCommand::UpdateRef(item.arg.clone()),
+        Cmd::Merge => {
+            let (heads, message) = match item.arg.split_once('#') {
+                Some((h, m)) => (h, Some(m.trim().to_owned())),
+                None => (item.arg.as_str(), None),
+            };
+            RebaseCommand::Merge {
+                commit,
+                edit: item.flag == Some('c'),
+                heads: heads.split_whitespace().map(str::to_owned).collect(),
+                message,
+            }
+        }
+        Cmd::Noop => return None,
+    })
+}
+
+/// The names [`rgit_porcelain::sequencer::merges::todo_list`] needs.
+struct MergeNames<'r> {
+    repo: &'r Repository,
+}
+
+impl rgit_porcelain::sequencer::merges::Names for MergeNames<'_> {
+    type Error = Error;
+
+    fn abbrev(&mut self, id: &ObjectId) -> String {
+        self.repo.abbrev(id)
+    }
+
+    fn describe(&mut self, id: &ObjectId) -> String {
+        self.repo
+            .commit_object(id)
+            .map(|c| {
+                String::from_utf8_lossy(&rgit_commit::message::subject(c.message())).into_owned()
+            })
+            .unwrap_or_default()
+    }
+
+    fn pick_line(&mut self, id: &ObjectId) -> Result<Option<String>> {
+        self.repo.pick_description(id).map(Some)
+    }
+}
+
+/// The reflog message of a commit made by `--continue`.
+fn continue_reflog(message: &[u8]) -> String {
+    format!(
+        "rebase (continue): {}",
+        String::from_utf8_lossy(rgit_commit::message::first_line(message))
+    )
+}
+
 fn write_file(path: PathBuf, data: &[u8]) -> Result<()> {
     std::fs::write(&path, data).map_err(|e| Error::io(path, e))
 }
@@ -1815,44 +2050,5 @@ impl engine::PickSteps for PickRun<'_> {
         Ok(SequenceOutcome::Completed {
             head: self.repo.head_state()?.0,
         })
-    }
-}
-
-/// The library's steps of a rebase: no editor, hooks, `exec` or
-/// messages.
-struct RebaseRun<'r> {
-    repo: &'r Repository,
-    xopts: Vec<String>,
-    dir: PathBuf,
-}
-
-impl engine::TodoSteps for RebaseRun<'_> {
-    type Stop = SequenceOutcome;
-    type Error = Error;
-
-    fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    fn io_error(&self, path: &Path, error: std::io::Error) -> Error {
-        Error::io(path, error)
-    }
-
-    fn step(&mut self, item: &Item, _todo: &mut Todo) -> Result<Flow<SequenceOutcome>> {
-        self.repo.rebase_step(item, &self.xopts)
-    }
-
-    fn reread(&mut self) -> Result<std::result::Result<Todo, SequenceOutcome>> {
-        Ok(Ok(self.repo.read_rebase_todo()?))
-    }
-
-    fn reschedule(&mut self, _todo: &Todo) -> Result<SequenceOutcome> {
-        Ok(SequenceOutcome::Completed {
-            head: self.repo.head_state()?.0,
-        })
-    }
-
-    fn finish(&mut self) -> Result<SequenceOutcome> {
-        self.repo.finish_rebase()
     }
 }
