@@ -141,9 +141,25 @@ field of `git status --porcelain=v2`). The submodule is opened with the
 environment of the handle and its own status is taken.
 `StatusOptions::ignore_submodules` limits that work like
 `--ignore-submodules`: `Untracked`, `Dirty` (only the checked-out commit is
-compared, nothing is opened) or `All`; the default follows
-`diff.ignoreSubmodules`. `submodule.<name>.ignore` is not read yet (it
-comes with the submodule work of step 10).
+compared, nothing is opened) or `All`. Without it each submodule follows
+its own setting, as in `git status`: `submodule.<name>.ignore` from the
+configuration, else from `.gitmodules`, else `diff.ignoreSubmodules`.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{IgnoreSubmodules, StatusOptions};
+
+let repo = rgit::Repository::open(".")?;
+// git status --ignore-submodules=dirty
+let status = repo.status(StatusOptions::new().ignore_submodules(IgnoreSubmodules::Dirty))?;
+for entry in &status.entries {
+    if let Some(sub) = entry.submodule {
+        println!("{}: new commits {}", entry.path, sub.new_commits);
+    }
+}
+# Ok(())
+# }
+```
 
 ## Cost
 
@@ -159,8 +175,25 @@ comes with the submodule work of step 10).
 - Each submodule costs a status of its own unless `ignore_submodules` says
   otherwise.
 
-The index file is not written; `git status` refreshes it as a side effect,
-the library only reads.
+## Refreshing the index
+
+By default the index file is only read. `git status` refreshes it as a
+side effect: files whose stat data changed but whose contents did not get
+their new stat data recorded, so the next comparison need not read them.
+`StatusOptions::refresh_index(true)` does the same (under the index lock;
+a held lock or a bare repository only skips it), and
+`Repository::refresh_index` refreshes without a status:
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open(".")?;
+// `true` when the index file was written.
+let written = repo.refresh_index()?;
+let status = repo.status(rgit::StatusOptions::new().refresh_index(true))?;
+# let _ = (written, status);
+# Ok(())
+# }
+```
 
 ## Errors
 

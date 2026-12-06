@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Search the tracked files of a repository, like
-//! `git grep -n -E <pattern> [-- <path>...]`, printing `path:line:text`.
+//! Search the files of a repository, like
+//! `git grep -n -E [--untracked] [--recurse-submodules] [-W] <pattern>
+//! [-- <path>...]`, printing `path:line:text` (`path=line=text` for
+//! function headers, `path-line-text` for context).
 //!
 //! ```text
-//! cargo run -p rgit --example grep -- <repository> <pattern> [<path>...]
-//! cargo run -p rgit --example grep -- . 'fn (grep|search)' crates
+//! cargo run -p rgit --example grep -- [--untracked] [--recurse-submodules] [-W] <repository> <pattern> [<path>...]
+//! cargo run -p rgit --example grep -- -W . 'fn (grep|search)' crates
 //! ```
 
 use std::process::ExitCode;
@@ -12,14 +14,26 @@ use std::process::ExitCode;
 use rgit::{GrepOptions, PatternSyntax, Repository};
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let mut options = GrepOptions::new().syntax(PatternSyntax::Extended);
+    while let Some(flag) = args.next_if(|a| a.starts_with('-')) {
+        options = match flag.as_str() {
+            "--untracked" => options.untracked(true),
+            "--recurse-submodules" => options.recurse_submodules(true),
+            "-W" => options.function_context(true),
+            _ => {
+                eprintln!("unknown option {flag}");
+                return ExitCode::from(129);
+            }
+        };
+    }
     let (Some(repo), Some(pattern)) = (args.next(), args.next()) else {
-        eprintln!("usage: grep <repository> <pattern> [<path>...]");
+        eprintln!(
+            "usage: grep [--untracked] [--recurse-submodules] [-W] <repository> <pattern> [<path>...]"
+        );
         return ExitCode::from(129);
     };
-    let mut options = GrepOptions::new()
-        .pattern(pattern)
-        .syntax(PatternSyntax::Extended);
+    options = options.pattern(pattern);
     for path in args {
         options = options.path(path);
     }
@@ -35,7 +49,14 @@ fn main() -> ExitCode {
                 continue;
             }
             for line in file.lines() {
-                println!("{}:{}:{}", file.path(), line.number(), line.text());
+                let sep = if line.is_function() {
+                    '='
+                } else if line.is_context() {
+                    '-'
+                } else {
+                    ':'
+                };
+                println!("{}{sep}{}{sep}{}", file.path(), line.number(), line.text());
             }
         }
         Ok(found)

@@ -43,8 +43,8 @@ line and the facade call the same `rgit-porcelain` code for it.
 | Signatures | `verify_commit`, `verify_tag` -> `SignatureCheck` | done | #728 | [pretty](pretty.md) |
 | Status | `status(StatusOptions) -> Status`: staged, unstaged, conflicted, untracked; renames, upstream and ahead/behind, operation in progress, submodules; filter drivers | done | #725, #726 | [status](status.md) |
 | Work tree content | `attributes`, `attribute_checker`, `convert_to_git`, `convert_to_worktree`, `content_converter` | done | #725 | [worktree_content](worktree_content.md) |
-| Diff | `diff(DiffOptions) -> Diff` (tree/tree, tree/index, tree/work tree, index/work tree): entries, lazy hunks, patch, stat, numstat, raw, name-status, summary, word diff, combined diff of conflicts, diff drivers and textconv | done | #727 | [diff](diff.md) |
-| Search | `grep(GrepOptions) -> GrepMatches` (work tree, index, a tree; patterns, context, counts) | done | #728 | [grep](grep.md) |
+| Diff | `diff(DiffOptions) -> Diff` (tree/tree, tree/index, tree/work tree, index/work tree): entries, lazy hunks, patch, stat, numstat, raw, name-status, summary, word diff, combined diff of conflicts, diff drivers, textconv and its cache, colours, dirstat, pickaxe, `--diff-filter`, `-B`, `--relative`, `-R`, order files, external diff programs, submodule ignore rules | done | #727 | [diff](diff.md) |
+| Search | `grep(GrepOptions) -> GrepMatches` (work tree with untracked files, index, a tree, a plain directory; submodules; patterns, context, function context, counts, textconv) | done | #728 | [grep](grep.md) |
 | Index and commit | `index`, `index_editor`, `add`, `remove`, `rename`, `reset`, `restore`, `commit(CommitOptions)` (amend, signing by callback or the configured program, hooks, rerere, `gc --auto`, notes rewrite on amend) | done | #729 | [index-and-commit](index-and-commit.md) |
 | Stash | `stash_push`, `stashes`, `stash_apply`, `stash_pop`, `stash_drop`, `stash_show`, `stash_branch`, `stash_clear`, `stash_create`, `stash_store`; `--patch` through a hunk callback, `write_stash_show` | done | #729 | [stash](stash.md) |
 | Sparse checkout | honoured by status, diff, add, reset, restore, switch, merge and every index write; `sparse_checkout_set`, `add`, `reapply`, `disable`, `list` | done | #729 | [sparse](sparse.md) |
@@ -81,28 +81,9 @@ statics that remain in plumbing are switches of the command line and
 facilities of the process (see
 [architecture](architecture.md#process-wide-state)).
 
-**History and text** ([history](history.md), [pretty](pretty.md))
-
-- `describe`: `--contains`, `--dirty`, `--broken` and blobs.
-- `blame`: the work tree version, textconv, `--reverse`, `--since`,
-  `blame.ignoreRevsFile`.
-
 **Status and diff** ([status](status.md), [diff](diff.md))
 
-- `submodule.<name>.ignore` is not read; `diff.ignoreSubmodules` and
-  changes inside a submodule are not used by `diff`.
-- `diff`: the textconv cache, external diff programs (`diff.external`,
-  `diff.<driver>.command`), `core.bigFileThreshold`, and `--dirstat`,
-  `--compact-summary`, colours, `-S`/`-G`, `--diff-filter`, `-B`,
-  `--relative`, `-R`, orderfiles (these still live in `rgit-cli`).
-- Neither `status` nor `diff` refreshes the index file.
-- `worktree_content`: `builtin_objectmode` is not computed.
-
-**Search** ([grep](grep.md))
-
-- `--untracked`, `--no-index`, `--recurse-submodules`, `--textconv`,
-  function context (`-p`, `-W`), `--max-depth`, `-O` and the `grep.*`
-  settings (the search code is shared already).
+- `diff`: `--color-moved` and colours of combined diffs (`diff --cc`).
 
 **Merge, sequencer, apply, bisect** ([merge](merge.md), [apply](apply.md),
 [bisect](bisect.md))

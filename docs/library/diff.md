@@ -3,7 +3,7 @@
 `Repository::diff` compares two sides of a repository the way `git diff`
 does and returns the changed paths as data. The hunks of a path are
 computed when they are asked for, and `Diff::write_patch` writes exactly
-what `git diff` prints (without colours). ADR 0005, step 5 (#727).
+what `git diff` prints (coloured on request). ADR 0005, step 5 (#727).
 
 The machinery is the command line's: `rgit diff`, `diff-files`,
 `diff-index` and `diff-tree` collect the changed paths with
@@ -165,6 +165,86 @@ byte (the command line uses the same code in `rgit_porcelain::diff`).
 `diff.statNameWidth` / `diff.statGraphWidth`. `nul_terminated(true)` is
 `-z` for the path lists, `abbrev(n)` is `--abbrev=<n>`.
 
+## Dirstat and compact summary
+
+`write_dirstat` prints `git diff --dirstat`: the share of the changes per
+directory. `DirstatOptions` takes git's parameters, either from
+`diff.dirstat` or as the `--dirstat=<list>` text; `StatOptions` has
+`compact_summary` for `--stat --compact-summary`:
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open(".")?;
+let diff = repo.diff(rgit::DiffOptions::index_to_work_tree())?;
+let mut out = std::io::stdout().lock();
+// git diff --dirstat=lines,cumulative,10
+let dirstat = rgit::DirstatOptions::from_config(&repo)?.parse("lines,cumulative,10")?;
+diff.write_dirstat(&mut out, &dirstat)?;
+// git diff --stat --compact-summary
+let stat = rgit::StatOptions { compact_summary: true, ..Default::default() };
+diff.write_stat(&mut out, &stat)?;
+# Ok(())
+# }
+```
+
+## Colours
+
+`color(true)` makes `write_patch` (also word diffs) and the `write_stat`
+graph print what `git diff --color=always` prints: the slots of
+`color.diff.<slot>` (git's defaults otherwise) and whitespace errors
+(`core.whitespace`, the `whitespace` attribute) highlighted on the lines
+`diff.wsErrorHighlight` names. Whether to colour at all (`color.ui`, a
+terminal) is the caller's decision. `--color-moved` is not offered yet.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use std::io::IsTerminal;
+
+let repo = rgit::Repository::open(".")?;
+let tty = std::io::stdout().is_terminal();
+let diff = repo.diff(rgit::DiffOptions::index_to_work_tree().color(tty))?;
+diff.write_patch(&mut std::io::stdout().lock())?;
+# Ok(())
+# }
+```
+
+## Selecting and ordering pairs
+
+The pickaxe, `--diff-filter`, break detection, `--relative`, `-R` and the
+order file run as in `git diff` (the command line's
+`rgit_porcelain::diff::core::transform` and `diff::order`):
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::DiffOptions;
+
+let repo = rgit::Repository::open(".")?;
+let a = repo.rev_parse("HEAD~5")?;
+let b = repo.rev_parse("HEAD")?;
+let range = || DiffOptions::tree_to_tree(Some(a), Some(b));
+// git diff -S'fn parse' HEAD~5 HEAD: pairs where the count changed
+let found = repo.diff(range().pickaxe("fn parse"))?;
+// git diff -G'unsafe' --pickaxe-all: all pairs when one matches
+let all = repo.diff(range().pickaxe_grep("unsafe").pickaxe_all(true))?;
+// git diff --diff-filter=AD -B --relative=src -R -O order.txt
+let shaped = repo.diff(
+    range()
+        .diff_filter("AD")
+        .break_rewrites(50, 60)
+        .relative("src")
+        .reverse(true)
+        .order_file("order.txt"),
+)?;
+# let _ = (found, all, shaped);
+# Ok(())
+# }
+```
+
+`find_object(id)` is `--find-object`. Without `order_file`, `diff.orderFile`
+applies (`/dev/null` turns it off). A pickaxe that does not compile, an
+unknown filter letter, pickaxes that exclude each other and an order file
+that cannot be read are `Error::InvalidArgument` from `Repository::diff`.
+
 ## Diff drivers and word diff
 
 The `diff` attribute (gitattributes(5)) applies as in `git diff`: `-diff`
@@ -175,6 +255,51 @@ filters both sides before the patch is written (`textconv(false)` is
 hunk headers, `diff.<driver>.algorithm` the line diff.
 `word_diff(WordDiff::Plain)` writes patches as `--word-diff=plain` does,
 with `diff.wordRegex`, the driver's `wordRegex` or `word_regex(...)`.
+
+With `diff.<driver>.cachetextconv` the textconv output of blobs is kept in
+`refs/notes/textconv/<driver>` as git keeps it: read when the cache was
+made by the same command, and every new conversion added (a new commit of
+the ref, reflog `update notes cache`). Files above `core.bigFileThreshold`
+are binary and not read for patches, unless `text(true)` or
+`binary_patch(true)` asks for the contents.
+
+## External diff programs
+
+`external_diff(true)` (`--ext-diff`) lets `write_patch` run the programs
+git would run: the `command` of the path's diff driver, else
+`GIT_EXTERNAL_DIFF` of the handle's environment, else `diff.external`.
+The program gets git's seven arguments (plus the new name and the extended
+header of a rename), runs at the top of the work tree, and what it prints
+goes into the writer. It is off by default: the library starts no
+programs unless asked.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open(".")?;
+let options = rgit::DiffOptions::index_to_work_tree().external_diff(true);
+let mut out = Vec::new();
+repo.diff(options)?.write_patch(&mut out)?;
+# Ok(())
+# }
+```
+
+A program that cannot run or exits with a code other than 0 (1 is fine
+with `trustExitCode`) is `Error::Conversion` (`external diff died,
+stopping at <path>`).
+
+## Submodules and the index
+
+Submodules are compared as `git diff` compares them: a submodule counts as
+modified when another commit is checked out in it, or (unless ignored)
+when its work tree has changes or untracked files (`-dirty`).
+`ignore_submodules(IgnoreSubmodules::...)` is `--ignore-submodules`;
+without it `submodule.<name>.ignore` (configuration, then `.gitmodules`)
+and `diff.ignoreSubmodules` apply.
+
+`refresh_index(true)` updates the cached stat data of unchanged files in
+the index first, as `git diff` does, so later comparisons need not read
+them again; it takes the index lock, and a held lock or a bare repository
+only skips the refresh.
 
 ## Conflicts
 
@@ -211,18 +336,20 @@ differs from both.
 | `nul_terminated(bool)` | `-z` | off |
 | `word_diff(WordDiff::...)` | `--word-diff=<mode>` | off |
 | `word_regex(pattern)` | `--word-diff-regex` | `diff.wordRegex` |
+| `color(bool)` | `--color=always` | off |
+| `pickaxe(s)`, `pickaxe_regex(re)`, `pickaxe_grep(re)` | `-S`, `-S --pickaxe-regex`, `-G` | none |
+| `pickaxe_all(bool)`, `pickaxe_ignore_case(bool)` | `--pickaxe-all`, `-i` (log) | off |
+| `find_object(id)` | `--find-object` | none |
+| `diff_filter(letters)` | `--diff-filter` | all |
+| `break_rewrites(n, m)` | `-B<n>/<m>` | off |
+| `relative(dir)` | `--relative=<dir>` | off |
+| `reverse(bool)` | `-R` | off |
+| `order_file(path)` | `-O<orderfile>` | `diff.orderFile` |
+| `ignore_submodules(IgnoreSubmodules::...)` | `--ignore-submodules` | `submodule.<name>.ignore`, `diff.ignoreSubmodules` |
+| `external_diff(bool)` | `--ext-diff` | off (git: on) |
+| `refresh_index(bool)` | (git refreshes) | off |
 | `cancel(Cancel)` | | |
 
 ## Not yet
 
-- The textconv cache (`diff.<driver>.cachetextconv`, notes under
-  `refs/notes/textconv/`) is neither read nor written; external diff
-  programs (`diff.external`, `diff.<driver>.command`) are not run.
-- `diff.ignoreSubmodules`/`submodule.<name>.ignore`, and modified or
-  untracked content inside a submodule: a submodule counts as changed
-  when another commit is checked out in it.
-- Files above `core.bigFileThreshold` are read like other files.
-- `--dirstat`, `--compact-summary`, colours, `-S`/`-G`,
-  `--diff-filter`, `-B`, `--relative`, `-R` and orderfiles are command
-  line features that still live in `rgit-cli`.
-- The index is not refreshed (`git diff` writes refreshed stat data back).
+- `--color-moved` and colours of combined diffs (`diff --cc`).

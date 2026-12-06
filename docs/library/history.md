@@ -125,8 +125,40 @@ fn main() -> rgit::Result<()> {
 When no name fits, you get `Error::NoName` with git's message, for
 example `No tags can describe '<id>'.`. A tag whose own name differs from
 its reference adds git's warning to `Repository::take_diagnostics`.
-`--contains`, `--dirty`, `--broken` and blobs are not part of the
-library call yet.
+### Contained in, dirty work trees, blobs
+
+`contains(true)` names the commit after a tag that contains it, as
+`git describe --contains` does (`v1.3~2`); `tags`, `all`, `matching` and
+`exclude` select the names. `dirty(mark)` describes `HEAD` and appends the
+mark when the index or the work tree differs from it (the index is
+refreshed first, as git does); `broken(mark)` also turns a work tree that
+cannot be compared into a mark instead of an error. The mark is in
+`Description::mark`. A blob (`rev` naming a blob) is described by the
+newest commit whose tree has it, with its path in `Description::path`
+(`v1.2-3-gabc1234:src/lib.rs`):
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    use rgit::DescribeOptions;
+
+    // git describe --contains HEAD~3
+    let after = repo.describe(DescribeOptions::new().rev("HEAD~3").contains(true))?;
+    println!("first released in {after}");
+
+    // git describe --tags --dirty --broken
+    let build = repo.describe(DescribeOptions::new().tags(true).dirty("-dirty").broken("-broken"))?;
+    if build.mark.is_some() {
+        println!("{build}: local changes");
+    }
+
+    // git describe <blob>
+    let blob = repo.rev_parse("HEAD:README.md")?;
+    let found = repo.describe(DescribeOptions::new().rev(blob.to_hex()))?;
+    println!("{found} ({:?})", found.path);
+    Ok(())
+}
+```
 
 ## Blame
 
@@ -163,9 +195,47 @@ The computation is the same as for `rgit blame`: renames are followed,
 in git. `diff.algorithm` and `diff.indentHeuristic` are read from the
 configuration.
 
-The library blames a committed version (`rev`, default `HEAD`). It does
-not support the work tree version, textconv filters, `--reverse`,
-`--since` or `blame.ignoreRevsFile` yet.
+By default the committed version (`rev`, default `HEAD`) is blamed.
+
+### The work tree, other contents, reverse blame
+
+`work_tree(true)` blames the file as it is in the work tree (`git blame
+<file>`): lines not committed yet belong to the null object id
+(`BlameHunk::is_uncommitted`), and merges in progress count their other
+heads as parents. `contents(data)` blames given bytes the same way
+(`--contents`). `reverse(start)` walks forward from `start` to `rev`
+(`--reverse start..rev`) and gives each line the last commit in which it
+still existed. `since(seconds)` and `exclude(rev)` make older commits and
+the commits reachable from `rev` boundaries (`--since`, `^rev`).
+
+`ignore_revs_file(path)` reads commits to ignore (`--ignore-revs-file`)
+after the files of `blame.ignoreRevsFile`; an empty path forgets the files
+named before it. The textconv filter of the file's diff driver runs on
+each version unless `textconv(false)`.
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    use rgit::BlameOptions;
+
+    // git blame --ignore-revs-file .git-blame-ignore-revs src/lib.rs
+    let blame = repo.blame(
+        "src/lib.rs",
+        BlameOptions::new()
+            .work_tree(true)
+            .ignore_revs_file(".git-blame-ignore-revs"),
+    )?;
+    let mine = blame.hunks().iter().filter(|h| h.is_uncommitted()).count();
+    println!("{mine} hunks not committed yet");
+
+    // git blame --reverse v1.0..HEAD README.md
+    let gone = repo.blame("README.md", BlameOptions::new().reverse("v1.0"))?;
+    for hunk in gone.hunks() {
+        println!("lines from {} lived until {}", hunk.final_start, hunk.commit);
+    }
+    Ok(())
+}
+```
 
 ## Performance notes
 

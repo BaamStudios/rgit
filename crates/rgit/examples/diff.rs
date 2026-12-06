@@ -2,14 +2,19 @@
 //! Print what `git diff` prints, or a summary of the changes.
 //!
 //! ```text
-//! cargo run -p rgit --example diff -- [--cached | <rev> | <rev> <rev>] [--stat]
+//! cargo run -p rgit --example diff -- [--cached | <rev> | <rev> <rev>] [--stat | --dirstat]
+//!     [--color] [--ext-diff] [--reverse] [--pickaxe=<string>]
 //! ```
 //!
 //! Without a revision the index is compared with the work tree, with
 //! `--cached` `HEAD` with the index, with one revision that revision
 //! with the work tree, with two the two revisions. `--stat` prints one
 //! line per file with its line counts and the `--shortstat` line instead
-//! of the patch.
+//! of the patch, `--dirstat` git's directory shares. `--color` colours
+//! the patch as `git diff --color=always`, `--ext-diff` runs the
+//! configured external diff programs, `--reverse` swaps the sides and
+//! `--pickaxe=<string>` keeps the files where the count of `<string>`
+//! changed (`-S`).
 
 use std::process::ExitCode;
 
@@ -44,7 +49,19 @@ fn run(args: &[String]) -> rgit::Result<()> {
             }
         }
     };
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    let mut options = options
+        .color(has("--color"))
+        .external_diff(has("--ext-diff"))
+        .reverse(has("--reverse"));
+    if let Some(s) = args.iter().find_map(|a| a.strip_prefix("--pickaxe=")) {
+        options = options.pickaxe(s);
+    }
     let diff = repo.diff(options)?;
+    if has("--dirstat") {
+        let dirstat = rgit::DirstatOptions::from_config(&repo)?;
+        return diff.write_dirstat(&mut std::io::stdout().lock(), &dirstat);
+    }
     if !stat {
         return diff.write_patch(&mut std::io::stdout().lock());
     }

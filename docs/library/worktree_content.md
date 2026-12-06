@@ -85,11 +85,30 @@ environment of the handle), `core.attributesFile` (default
 `$GIT_DIR/info/attributes`. With `OpenOptions::isolated` the environment
 is empty, so only `core.attributesFile` names a global file.
 
+The computed attribute `builtin_objectmode` is the mode of the path, as
+`git check-attr builtin_objectmode` gives it: that of the file in the work
+tree (`100644`, `100755`, `120000`, `040000` for a directory, `160000` for
+a checked-out submodule), else that of its index entry; with
+`AttributeSource::Index` (and in a bare repository) the index entry only.
+A path that exists in neither is unspecified (git stops with `unable to
+stat`):
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    let mut checker =
+        repo.attribute_checker(["builtin_objectmode", "diff"], rgit::AttributeSource::WorkTree)?;
+    for (name, value) in checker.check("run.sh") {
+        println!("{name}: {}", rgit::BStr::new(value.as_bytes())); // builtin_objectmode: 100755
+    }
+    Ok(())
+}
+```
+
 Errors: `Error::InvalidAttribute` for a name that is not valid (letters,
-digits, `-`, `_`, `.`, not starting with `-`); `Error::Unsupported` for
-`builtin_objectmode`, which git computes from the file mode and the library
-does not compute yet. Warnings about the files (an overlong line, a
-negative pattern) go to `Repository::take_diagnostics`.
+digits, `-`, `_`, `.`, not starting with `-`). Warnings about the files
+(an overlong line, a negative pattern) go to
+`Repository::take_diagnostics`.
 
 ## Converting content
 

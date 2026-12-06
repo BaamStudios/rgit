@@ -2427,17 +2427,24 @@ impl Repository {
     /// git's combined diff. The `diff` attribute (binary, textconv,
     /// hunk-header patterns) applies as in `git diff`.
     ///
-    /// Differences to `git diff`: the textconv cache and external diff
-    /// programs are not used; `diff.ignoreSubmodules` and modified
-    /// content inside submodules are not taken into account; the index is
-    /// not refreshed.
+    /// The textconv cache (`diff.<driver>.cachetextconv`),
+    /// `diff.ignoreSubmodules` and `submodule.<name>.ignore`, changes
+    /// inside submodules and `core.bigFileThreshold` apply as in `git
+    /// diff`. Where git differs by default, the library asks: external
+    /// diff programs run only with [`DiffOptions::external_diff`], the
+    /// index is refreshed only with [`DiffOptions::refresh_index`], and
+    /// colours only with [`DiffOptions::color`].
     ///
     /// # Errors
     /// [`Error::BareRepository`] for a comparison with the work tree of a
     /// bare repository; [`Error::ObjectNotFound`] or [`Error::Corrupt`]
     /// for objects that are missing or damaged, an index that cannot be
     /// read, an invalid pathspec; [`Error::Config`] for a diff setting
-    /// that is not valid; [`Error::Conversion`] when a `required` filter
+    /// that is not valid (also a colour or whitespace setting with
+    /// [`DiffOptions::color`]); [`Error::InvalidArgument`] for a pickaxe
+    /// that does not compile, an unknown [`DiffOptions::diff_filter`]
+    /// letter, pickaxes that exclude each other or an order file that
+    /// cannot be read; [`Error::Conversion`] when a `required` filter
     /// driver fails on a work tree file; [`Error::Cancelled`].
     pub fn diff(&self, options: DiffOptions) -> Result<Diff<'_>> {
         let (pair_options, mut core, stat_widths) = settings(self, &options)?;

@@ -28,7 +28,8 @@ fn main() -> rgit::Result<()> {
 
 By default the tracked files of the work tree are searched as they are on
 disk; files marked assume-unchanged or skip-worktree are read from the
-index. Untracked files, symbolic links and submodules are not searched.
+index. Untracked files and submodules are searched on request (below);
+symbolic links are not searched.
 
 ## Other sources and paths
 
@@ -111,10 +112,111 @@ says) is handed out with `is_binary()` and no lines, where git prints
 `cancel` takes a `rgit::Cancel`; the iterator then returns
 `Error::Cancelled` before the next file and ends.
 
-## Not in the library yet
+## Untracked files and plain directories
 
-The command line also has `--untracked`, `--no-index`,
-`--recurse-submodules`, `--textconv`, function context (`-p`, `-W`),
-`--max-depth`, `-O` and the `grep.*` settings. The search code for them is
-shared already (`rgit_porcelain::grep`); the facade does not offer them
-yet.
+`untracked(true)` adds the untracked files of the work tree (`git grep
+--untracked`), in path order among the tracked ones; ignored files stay
+out unless `exclude_standard(false)` (`--no-exclude-standard`).
+`GrepSource::Directory(dir)` searches the files below a directory without
+an index, as `git grep --no-index` run there; attributes do not apply, and
+`.gitignore` files only with `exclude_standard(true)`:
+
+```rust,no_run
+use rgit::{GrepOptions, GrepSource};
+
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    for file in repo.grep(GrepOptions::new().pattern("TODO").untracked(true))? {
+        println!("{}", file?.path());
+    }
+    let notes = GrepSource::Directory("/tmp/notes".into());
+    for file in repo.grep(GrepOptions::new().pattern("TODO").source(notes))? {
+        println!("notes/{}", file?.path());
+    }
+    Ok(())
+}
+```
+
+## Submodules, depth, textconv
+
+`recurse_submodules(true)` (default `submodule.recurse`) also searches
+the active, checked-out submodules: their work tree, their index with
+`GrepSource::Index`, the commits a tree records with `GrepSource::Tree`.
+Their paths are below the submodule's path. `max_depth(n)` is
+`--max-depth`, and `textconv(true)` searches the output of the file's
+`diff.<driver>.textconv` (`--textconv`):
+
+```rust,no_run
+use rgit::GrepOptions;
+
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    // git grep --recurse-submodules --max-depth 1 --textconv -e version -- docs
+    let options = GrepOptions::new()
+        .pattern("version")
+        .recurse_submodules(true)
+        .max_depth(1)
+        .textconv(true)
+        .path("docs");
+    for file in repo.grep(options)? {
+        println!("{}", file?.path());
+    }
+    Ok(())
+}
+```
+
+## Function context
+
+`show_function(true)` (`-p`) adds the function header before each group of
+lines, `function_context(true)` (`-W`) the whole function.
+`GrepLine::is_function` marks header lines (git's `=` separator). Headers
+are recognised by the `funcname`/`xfuncname` of the file's diff driver,
+else by git's default rule:
+
+```rust,no_run
+use rgit::GrepOptions;
+
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    for file in repo.grep(GrepOptions::new().pattern("unwrap()").show_function(true))? {
+        let file = file?;
+        for line in file.lines() {
+            let sep = if line.is_function() { '=' } else if line.is_context() { '-' } else { ':' };
+            println!("{}{sep}{}{sep}{}", file.path(), line.number(), line.text());
+        }
+    }
+    Ok(())
+}
+```
+
+## Opening the files (`-O`)
+
+`Repository::grep_open_files` builds the command of `git grep -O[<pager>]`
+for the files found: the given pager or the configured one, with a jump to
+the pattern for `less` and `vi`. The caller runs it:
+
+```rust,no_run
+use rgit::GrepOptions;
+
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    let files = repo
+        .grep(GrepOptions::new().pattern("FIXME").files_with_matches(true))?
+        .map(|f| f.map(|f| f.path().to_owned()))
+        .collect::<rgit::Result<Vec<_>>>()?;
+    if let Some(mut pager) = repo.grep_open_files(Some("less"), &files, Some("FIXME")) {
+        pager.status().expect("less runs");
+    }
+    Ok(())
+}
+```
+
+## Settings
+
+Without `syntax`, `grep.patternType` (or `grep.extendedRegexp`) chooses
+the pattern syntax, as in git. `grep.lineNumber`, `grep.column` and
+`grep.fullName` are about printing: the library always gives line numbers,
+columns and paths from the top. `grep.threads` does not apply (the search
+runs on the caller's thread), nor does `grep.fallbackToNoIndex` (a
+`Repository` is always a repository; `GrepSource::Directory` is the
+explicit form).
