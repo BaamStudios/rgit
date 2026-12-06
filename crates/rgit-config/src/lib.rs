@@ -43,7 +43,7 @@ pub mod write;
 
 pub use cmdline::CommandLine;
 pub use edit::{EditError, SetRequest, ValuePattern};
-pub use env::{Environment, MapEnv, SystemEnv};
+pub use env::{ChildEnv, Environment, MapEnv, OverlayEnv, SystemEnv};
 pub use error::{Error, Level, ValueError, ValueErrorKind};
 pub use include::{RepoFacts, StaticRepoFacts};
 pub use key::{Key, KeyError};

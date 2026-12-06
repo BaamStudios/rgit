@@ -31,8 +31,13 @@ pub type Renormalize = Box<dyn Fn(&[u8], Vec<u8>) -> Vec<u8>>;
 
 /// What the drivers need from their caller.
 pub struct Host {
-    /// Variables the custom drivers run with (on top of the process's).
+    /// Variables the custom drivers run with (on top of
+    /// [`Host::child_env`]).
     pub env: Vec<(OsString, OsString)>,
+    /// The environment the custom drivers start from: the process
+    /// environment for the command line, [`crate::Repo::child_env`] for a
+    /// library.
+    pub child_env: rgit_config::ChildEnv,
     /// The renormalization of `merge.renormalize`, if wanted.
     pub renormalize: Option<Renormalize>,
     /// Opens the object database of a submodule (its `objects`
@@ -51,6 +56,7 @@ impl Host {
     pub fn quiet() -> Host {
         Host {
             env: Vec::new(),
+            child_env: rgit_config::ChildEnv::inherit(),
             renormalize: None,
             open_odb: Box::new(|dir, hash| {
                 ObjectDatabase::open(dir, hash, rgit_odb::LooseOptions::default())
@@ -351,7 +357,9 @@ impl PathMerge for RepoPathMerge {
             }
         }
         (self.host.before_run)();
-        let status = std::process::Command::new(rgit_fs::spawn::shell_path())
+        let mut command = std::process::Command::new(rgit_fs::spawn::shell_path());
+        self.host.child_env.apply(&mut command);
+        let status = command
             .arg("-c")
             .arg(&line)
             .current_dir(&self.root)

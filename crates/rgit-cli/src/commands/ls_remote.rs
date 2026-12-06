@@ -200,6 +200,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         vcs: remote.vcs.as_ref().map(|v| v.to_str_lossy().into_owned()),
         git_dir: setup.as_ref().map(|s| s.git_dir.clone()),
         sink: crate::callbacks::stderr_sink(),
+        ..Default::default()
     };
     let query = rgit_porcelain::ls_remote::Query {
         branches: branches.get(),

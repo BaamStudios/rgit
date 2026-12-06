@@ -792,13 +792,19 @@ impl<'r> Diff<'r> {
         }
         let attr = self.diff_attr(path)?;
         let conv = match attr.textconv().filter(|_| textconv) {
-            Some(cmd) => Some(driver::run_textconv(cmd, &c.data, &self.tmp_dir()).map_err(
-                |e| Error::Conversion {
+            Some(cmd) => Some(
+                driver::run_textconv_with(
+                    cmd,
+                    &c.data,
+                    &self.tmp_dir(),
+                    &self.source.repo.repo.child_env,
+                )
+                .map_err(|e| Error::Conversion {
                     path: path.into(),
                     message: e.to_string(),
                     diagnostics: Vec::new(),
-                },
-            )?),
+                })?,
+            ),
             None => None,
         };
         let binary = attr.binary();
@@ -927,7 +933,12 @@ impl<'r> Diff<'r> {
         let mut forced = attr.binary();
         if let Some(cmd) = attr.textconv().filter(|_| self.textconv) {
             for data in std::iter::once(&mut result).chain(parents.iter_mut()) {
-                if let Ok(conv) = driver::run_textconv(cmd, data, &self.tmp_dir()) {
+                if let Ok(conv) = driver::run_textconv_with(
+                    cmd,
+                    data,
+                    &self.tmp_dir(),
+                    &self.source.repo.repo.child_env,
+                ) {
                     *data = conv;
                     forced = Some(false);
                 }

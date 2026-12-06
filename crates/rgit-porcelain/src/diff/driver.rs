@@ -219,10 +219,38 @@ impl std::error::Error for TextconvFailed {}
 /// # Errors
 /// The file cannot be written, the program cannot be started or fails.
 pub fn run_textconv(cmd: &str, data: &[u8], tmp_dir: &Path) -> Result<Vec<u8>, TextconvFailed> {
+    run_textconv_with(cmd, data, tmp_dir, &rgit_config::ChildEnv::inherit())
+}
+
+/// [`run_textconv`] with the program started from the environment `env`
+/// (a library passes [`crate::Repo::child_env`]) instead of the one of
+/// the process.
+///
+/// ```
+/// # #[cfg(unix)] {
+/// use rgit_config::ChildEnv;
+/// use rgit_porcelain::diff::driver::run_textconv_with;
+///
+/// let mut env = ChildEnv::empty();
+/// env.set("PATH", "/usr/bin:/bin").set("SUFFIX", "!");
+/// let tmp = std::env::temp_dir();
+/// let text = run_textconv_with(r#"f() { cat "$1"; printf %s "$SUFFIX"; }; f"#, b"a", &tmp, &env);
+/// assert_eq!(text.unwrap(), b"a!");
+/// # }
+/// ```
+///
+/// # Errors
+/// As [`run_textconv`].
+pub fn run_textconv_with(
+    cmd: &str,
+    data: &[u8],
+    tmp_dir: &Path,
+    env: &rgit_config::ChildEnv,
+) -> Result<Vec<u8>, TextconvFailed> {
     let tmp = BlobFile::new(data, b"", tmp_dir).map_err(|_| TextconvFailed)?;
-    let out = rgit_ident::editor::shell_command(cmd, &[tmp.path.as_os_str()])
-        .stdin(std::process::Stdio::null())
-        .output();
+    let mut command = rgit_ident::editor::shell_command(cmd, &[tmp.path.as_os_str()]);
+    env.apply(&mut command);
+    let out = command.stdin(std::process::Stdio::null()).output();
     match out {
         Ok(o) if o.status.success() => Ok(o.stdout),
         _ => Err(TextconvFailed),

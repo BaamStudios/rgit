@@ -521,7 +521,8 @@ impl Repository {
             Some(index),
             Order::WorkTreeFirst,
         )
-        .map_err(Error::config)?;
+        .map_err(Error::config)?
+        .child_env(self.repo.child_env.clone());
         let converter = ContentConverter { repo: self, inner };
         converter.flush_diagnostics();
         Ok(converter)

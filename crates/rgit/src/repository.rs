@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use bstr::BString;
 use rgit_config::cmdline::Parameter;
 use rgit_config::sources::{self, RepoConfig, ScopeFilter};
-use rgit_config::{CommandLine, ConfigSet, Environment, LoadOptions, MapEnv, StaticRepoFacts};
+use rgit_config::{
+    CommandLine, ConfigSet, Environment, LoadOptions, MapEnv, OverlayEnv, StaticRepoFacts,
+};
 use rgit_hash::{HashKind, ObjectId};
 use rgit_index::{Index, ReadOptions};
 use rgit_object::ObjectKind;
@@ -104,6 +106,58 @@ impl OpenOptions {
     #[must_use]
     pub fn environment(mut self, env: impl Environment + Send + Sync + 'static) -> OpenOptions {
         self.env = Arc::new(env);
+        self
+    }
+
+    /// Set the variable `name` to `value` in the environment of the
+    /// handle: what the library reads (`HOME`, `GIT_CONFIG_*`, `TZ`, ...)
+    /// and what the programs it starts get (hooks, filter drivers,
+    /// credential helpers, signing programs, merge drivers, textconv,
+    /// transport helpers). The environment of the process is not changed.
+    ///
+    /// ```
+    /// # fn main() -> rgit::Result<()> {
+    /// let dir = tempfile::tempdir().unwrap();
+    /// let repo = rgit::Repository::init(
+    ///     dir.path(),
+    ///     rgit::InitOptions::new().open_options(rgit::OpenOptions::isolated()),
+    /// )?;
+    /// let repo = rgit::OpenOptions::isolated()
+    ///     .env_var("PATH", "/usr/bin:/bin")
+    ///     .env_var("TZ", "UTC")
+    ///     .open(repo.work_dir().unwrap())?;
+    /// # let _ = repo;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn env_var(self, name: impl Into<String>, value: impl Into<OsString>) -> OpenOptions {
+        let (name, value) = (name.into(), value.into());
+        self.overlay(|o| {
+            o.set(name, value);
+        })
+    }
+
+    /// Remove the variable `name` from the environment of the handle (see
+    /// [`OpenOptions::env_var`]): neither the library nor the programs it
+    /// starts see it.
+    ///
+    /// ```
+    /// let options = rgit::OpenOptions::new().env_remove("GIT_ASKPASS");
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn env_remove(self, name: impl Into<String>) -> OpenOptions {
+        let name = name.into();
+        self.overlay(|o| {
+            o.remove(name);
+        })
+    }
+
+    fn overlay(mut self, change: impl FnOnce(&mut OverlayEnv<Arc<Env>>)) -> OpenOptions {
+        let mut overlay = OverlayEnv::new(Arc::clone(&self.env));
+        change(&mut overlay);
+        self.env = Arc::new(overlay);
         self
     }
 

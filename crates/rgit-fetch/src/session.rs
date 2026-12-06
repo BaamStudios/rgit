@@ -327,7 +327,8 @@ impl Session {
         let ctx = &HelperContext {
             sink: settings.sink.clone(),
             ..ctx.clone()
-        };
+        }
+        .with_env(settings.env);
         let protocol = ctx.vcs.clone().unwrap_or_else(|| protocol_name(url));
         rgit_remote::check_allowed(protocol.as_bytes(), settings.config, settings.env)
             .map_err(|e| Error::fatal(e.to_string()))?;

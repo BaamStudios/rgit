@@ -331,9 +331,13 @@ pub fn connect(
                 remote: ctx.remote.clone().unwrap_or_else(|| url.to_string()),
                 url: url.to_string(),
             };
-            Helper::start(spec, ctx, &settings.base_env)
-                .map(|h| Opened::Helper(Box::new(h)))
-                .map_err(|e| e.to_string())
+            Helper::start(
+                spec,
+                &ctx.clone().with_env(settings.env),
+                &settings.base_env,
+            )
+            .map(|h| Opened::Helper(Box::new(h)))
+            .map_err(|e| e.to_string())
         }
     }
 }

@@ -140,7 +140,9 @@ impl Repository {
             vcs: core.vcs.as_ref().map(|v| v.to_str_lossy().into_owned()),
             git_dir: Some(self.git_dir().to_path_buf()),
             sink: sink.clone(),
-        };
+            ..Default::default()
+        }
+        .with_env(&*self.env);
         let query = rgit_porcelain::ls_remote::Query {
             branches: options.branches,
             tags: options.tags,

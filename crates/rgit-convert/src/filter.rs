@@ -128,6 +128,11 @@ pub struct Context {
     pub cwd: Option<PathBuf>,
     /// Environment variables to set for the filter.
     pub env: Vec<(OsString, OsString)>,
+    /// The environment the filter starts from (the process environment
+    /// unless a library hands the one of its repository handle); the
+    /// base environment of the session and [`Context::env`] are set on
+    /// top of it.
+    pub child_env: rgit_transport::command::ChildEnv,
 }
 
 /// The result of [`apply`].
@@ -371,6 +376,7 @@ impl Drop for FilterSession {
 
 fn command_for(cmd: &OsStr, base_env: Option<&EnvList>, ctx: &Context) -> std::process::Command {
     let mut c = Command::shell(cmd.to_owned());
+    c.child_env(&ctx.child_env);
     if let Some(env) = base_env {
         c.base_env(env);
     }

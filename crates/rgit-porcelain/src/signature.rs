@@ -160,6 +160,10 @@ pub struct Settings {
     pub program_dir: Option<PathBuf>,
     /// `$HOME`, for `~/` in program names.
     home: Option<String>,
+    /// The environment the programs start from
+    /// ([`Environment::child_env`] of the environment the settings were
+    /// read with).
+    pub child_env: rgit_config::ChildEnv,
 }
 
 /// A `gpg.*` setting whose value is not valid: git prints `error:
@@ -224,6 +228,7 @@ impl Settings {
             temp_dir: temp_dir(env),
             program_dir: None,
             home: env.var("HOME").map(|h| h.to_string_lossy().into_owned()),
+            child_env: env.child_env(),
         };
         for e in config.entries() {
             let name: &[u8] = e.name.as_ref();
@@ -517,12 +522,13 @@ pub fn check(settings: &Settings, dates: &DateContext, payload: &[u8], signature
     }
     args.extend(["--status-fd=1", "--verify", path.as_str(), "-"]);
     let mut diagnostics = Vec::new();
-    let (ok, status, output) = run(
+    let (ok, status, output) = run_with(
         settings.program_dir.as_deref(),
         &program,
         &args,
         Some(payload),
         &mut diagnostics,
+        &settings.child_env,
     );
     drop(sig_file);
     let mut c = parse_gpg_status(&status);
@@ -640,12 +646,13 @@ fn check_ssh(
     let time = payload_time(payload).map(|t| format!("-Overify-time={}", local_stamp(dates, t)));
     let mut args = vec!["-Y", "find-principals", "-f", &allowed, "-s", &sig_path];
     args.extend(time.as_deref());
-    let (found, principals, principals_err) = run(
+    let (found, principals, principals_err) = run_with(
         settings.program_dir.as_deref(),
         program,
         &args,
         None,
         &mut diagnostics,
+        &settings.child_env,
     );
     let principals = lossy(&principals);
     let mut out = Vec::new();
@@ -662,12 +669,13 @@ fn check_ssh(
             if let Some(r) = &revocation {
                 args.extend(["-r", r.as_str()]);
             }
-            let (ok, o, e) = run(
+            let (ok, o, e) = run_with(
                 settings.program_dir.as_deref(),
                 program,
                 &args,
                 Some(payload),
                 &mut diagnostics,
+                &settings.child_env,
             );
             out = o;
             err = e;
@@ -679,12 +687,13 @@ fn check_ssh(
     } else {
         let mut args = vec!["-Y", "check-novalidate", "-n", "git", "-s", &sig_path];
         args.extend(time.as_deref());
-        let (_, o, e) = run(
+        let (_, o, e) = run_with(
             settings.program_dir.as_deref(),
             program,
             &args,
             Some(payload),
             &mut diagnostics,
+            &settings.child_env,
         );
         out = o;
         err = e;
@@ -759,9 +768,44 @@ pub fn run(
     input: Option<&[u8]>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (bool, Vec<u8>, Vec<u8>) {
+    run_with(
+        dir,
+        program,
+        args,
+        input,
+        diagnostics,
+        &rgit_config::ChildEnv::inherit(),
+    )
+}
+
+/// [`run`] with the program started from the environment `env` (a
+/// library passes [`crate::Repo::child_env`], [`Settings::child_env`])
+/// instead of the one of the process.
+///
+/// ```
+/// # #[cfg(unix)] {
+/// use rgit_config::ChildEnv;
+/// use rgit_porcelain::signature::run_with;
+///
+/// let mut env = ChildEnv::empty();
+/// env.set("GREETING", "hello");
+/// let mut diagnostics = Vec::new();
+/// let (ok, out, _) = run_with(None, "/bin/sh", &["-c", "printf %s \"$GREETING\""], None, &mut diagnostics, &env);
+/// assert!(ok);
+/// assert_eq!(out, b"hello");
+/// # }
+/// ```
+pub fn run_with(
+    dir: Option<&Path>,
+    program: &str,
+    args: &[&str],
+    input: Option<&[u8]>,
+    diagnostics: &mut Vec<Diagnostic>,
+    env: &rgit_config::ChildEnv,
+) -> (bool, Vec<u8>, Vec<u8>) {
     // On Windows a relative program (`./gpg-stub`) is looked up in `dir`,
     // where it runs, not in the current directory of the process.
-    let mut command = rgit_fs::spawn::command_in(program, dir);
+    let mut command = rgit_fs::spawn::command_with(program, dir, env);
     if let Some(dir) = dir {
         command.current_dir(dir);
     }

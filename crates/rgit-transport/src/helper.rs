@@ -39,15 +39,16 @@
 //! so that nothing past the answer is consumed (after `import` the
 //! helper's output is handed to `git fast-import` as it is).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use bstr::ByteSlice;
 
 use crate::child::ChildConnection;
-use crate::command::Command;
+use crate::command::{ChildEnv, Command};
 use crate::{ConnectOptions, Connection, Error, Result, Transport, messages};
+use rgit_config::Environment;
 use rgit_progress::callback::Sink;
 
 /// What the caller knows about the remote besides its URL.
@@ -64,6 +65,39 @@ pub struct HelperContext {
     /// output, a program that cannot be started, a marks file that could
     /// not be renamed. Drops them by default.
     pub sink: Sink,
+    /// The environment the helper and its `git` children start from
+    /// ([`HelperContext::with_env`]); the process environment by default.
+    pub child_env: ChildEnv,
+    /// `GIT_EXEC_PATH` of the environment: where the `git` that runs the
+    /// helper is, when the base environment names none.
+    pub exec_path: Option<OsString>,
+    /// `GIT_TRANSPORT_HELPER_DEBUG` is set in the environment: the
+    /// conversation with the helper goes to the sink.
+    pub debug: bool,
+}
+
+impl HelperContext {
+    /// Take the environment of helpers from `env`: the variables they
+    /// start with ([`Environment::child_env`]), `GIT_EXEC_PATH` and
+    /// `GIT_TRANSPORT_HELPER_DEBUG`.
+    ///
+    /// ```
+    /// use rgit_config::MapEnv;
+    /// use rgit_transport::helper::HelperContext;
+    ///
+    /// let env = MapEnv::new([("GIT_EXEC_PATH", "/opt/git"), ("GIT_TRANSPORT_HELPER_DEBUG", "1")]);
+    /// let ctx = HelperContext::default().with_env(&env);
+    /// assert_eq!(ctx.exec_path.as_deref(), Some(std::ffi::OsStr::new("/opt/git")));
+    /// assert!(ctx.debug);
+    /// assert!(!ctx.child_env.inherits());
+    /// ```
+    #[must_use]
+    pub fn with_env(mut self, env: &dyn Environment) -> HelperContext {
+        self.child_env = env.child_env();
+        self.exec_path = env.var("GIT_EXEC_PATH");
+        self.debug = env.var("GIT_TRANSPORT_HELPER_DEBUG").is_some();
+        self
+    }
 }
 
 /// The helper program to run and its arguments.
@@ -291,12 +325,18 @@ pub struct FetchReply {
 /// the `git` of the exec path (`GIT_EXEC_PATH` among `base_env`), else
 /// this program.
 pub fn git_program(base_env: &[(OsString, OsString)]) -> OsString {
+    git_program_in(base_env, None)
+}
+
+/// [`git_program`] with `exec_path` (`GIT_EXEC_PATH` of the environment,
+/// [`HelperContext::exec_path`]) when `base_env` names none.
+pub fn git_program_in(base_env: &[(OsString, OsString)], exec_path: Option<&OsStr>) -> OsString {
     let exec_path = base_env
         .iter()
         .rev()
         .find(|(k, _)| k == "GIT_EXEC_PATH")
-        .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var_os("GIT_EXEC_PATH"));
+        .map(|(_, v)| v.as_os_str())
+        .or(exec_path);
     if let Some(dir) = exec_path {
         let git = Path::new(&dir).join("git");
         if git.is_file() {
@@ -325,6 +365,8 @@ pub struct Helper {
     conn: ChildConnection,
     caps: Capabilities,
     base_env: Vec<(OsString, OsString)>,
+    child_env: ChildEnv,
+    exec_path: Option<OsString>,
     git_dir: Option<PathBuf>,
     debug: bool,
     sink: Sink,
@@ -345,21 +387,23 @@ impl Helper {
         ctx: &HelperContext,
         base_env: &[(OsString, OsString)],
     ) -> Result<Helper> {
-        let mut cmd = Command::new(git_program(base_env));
+        let mut cmd = Command::new(git_program_in(base_env, ctx.exec_path.as_deref()));
         cmd.arg(format!("remote-{}", spec.name))
             .arg(rgit_bstr::to_os(&spec.remote))
             .arg(rgit_bstr::to_os(&spec.url));
-        cmd.base_env(base_env);
+        cmd.child_env(&ctx.child_env).base_env(base_env);
         if let Some(dir) = &ctx.git_dir {
             cmd.base_env(&[("GIT_DIR".into(), git_dir_value(dir))]);
         }
         let conn = ChildConnection::spawn(&cmd, &ctx.sink)?;
-        let debug = std::env::var_os("GIT_TRANSPORT_HELPER_DEBUG").is_some();
+        let debug = ctx.debug;
         let mut helper = Helper {
             spec,
             conn,
             caps: Capabilities::default(),
             base_env: base_env.to_vec(),
+            child_env: ctx.child_env.clone(),
+            exec_path: ctx.exec_path.clone(),
             git_dir: ctx.git_dir.clone(),
             debug,
             sink: ctx.sink.clone(),
@@ -567,11 +611,11 @@ impl Helper {
     /// A `git <args>` child for `fast-import` / `fast-export` in the
     /// helper's repository.
     fn git_command(&self, args: &[String]) -> Command {
-        let mut cmd = Command::new(git_program(&self.base_env));
+        let mut cmd = Command::new(git_program_in(&self.base_env, self.exec_path.as_deref()));
         for a in args {
             cmd.arg(rgit_bstr::to_os(a));
         }
-        cmd.base_env(&self.base_env);
+        cmd.child_env(&self.child_env).base_env(&self.base_env);
         if let Some(dir) = &self.git_dir {
             cmd.base_env(&[("GIT_DIR".into(), git_dir_value(dir))]);
         }
@@ -1122,6 +1166,7 @@ mod tests {
             vcs: vcs.map(Into::into),
             git_dir: None,
             sink: Sink::discard(),
+            ..Default::default()
         };
         spec_for(url, &ctx).map(|s| (s.name, s.remote, s.url))
     }

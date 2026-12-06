@@ -136,6 +136,10 @@ impl Environment for InitEnv<'_> {
         }
     }
 
+    fn child_env(&self) -> rgit_config::ChildEnv {
+        self.0.child_env()
+    }
+
     fn user_home(&self, user: &str) -> Option<PathBuf> {
         self.0.user_home(user)
     }

@@ -1078,6 +1078,7 @@ impl Push<'_> {
             vcs,
             git_dir: Some(self.setup.git_dir.clone()),
             sink: crate::callbacks::stderr_sink(),
+            ..Default::default()
         };
         if helper_ctx.vcs.is_some() || rgit_transport::helper::spec_for(url, &helper_ctx).is_some()
         {

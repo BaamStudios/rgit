@@ -725,7 +725,7 @@ impl Credential {
         let mut input = Vec::new();
         self.write_to(&mut input, Audience::Helper, protect_protocol)?;
         let mut cmd = Command::shell(os_string(&Self::helper_command(helper, op)));
-        cmd.base_env(ctx.base_env);
+        cmd.child_env(&ctx.env.child_env()).base_env(ctx.base_env);
         cmd.trace();
         let get = op == "get";
         let mut child = match cmd

@@ -58,6 +58,8 @@ pub struct Checkout<'a> {
     pub index_path: &'a Path,
     /// `core.symlinks` and the other stat settings.
     pub stat: StatOptions,
+    /// The environment filter drivers start from ([`crate::Repo::child_env`]).
+    pub child_env: &'a rgit_config::ChildEnv,
 }
 
 /// Smudges blobs with a [`Converter`]; the first failure is kept.
@@ -121,7 +123,8 @@ pub fn initial_checkout(
         // for its `text=auto` lookups, the plan is consumed below.
         Some(Box::new(plan.index().clone())),
         rgit_attr::Order::IndexFirst,
-    )?;
+    )?
+    .child_env(target.child_env.clone());
     let smudge = Smudge(&converter, std::cell::RefCell::new(None));
     let applied = plan
         .detect_collisions()

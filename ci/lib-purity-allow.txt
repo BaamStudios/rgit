@@ -105,10 +105,7 @@ crates/rgit-trace/src/trace2/mod.rs:std::env::set_var  #734 trace2 hands its ses
 crates/rgit-trace/src/trace2/stats.rs:thread_local! LOCAL  #734 per-thread trace2 counters and timers, merged at exit
 crates/rgit-transport/src/command.rs:std::env::var_os  #734 whether a variable reaches the child, which inherits the process environment
 crates/rgit-transport/src/command.rs:std::env::var_os  #734 whether a variable reaches the child, which inherits the process environment
-crates/rgit-transport/src/daemon.rs:std::env::var  #724 GIT_OVERRIDE_VIRTUAL_HOST knob of the test suite; needs the Environment of the connect settings
-crates/rgit-transport/src/helper.rs:std::env::var_os  #724 GIT_EXEC_PATH fallback and GIT_TRANSPORT_HELPER_DEBUG of the process; needs the Environment of the helper context
 crates/rgit-transport/src/helper.rs:std::env::current_dir  #734 GIT_DIR=.git for a helper started in the repository's top directory, which it inherits as its current directory
-crates/rgit-transport/src/helper.rs:std::env::var_os  #724 GIT_EXEC_PATH fallback and GIT_TRANSPORT_HELPER_DEBUG of the process; needs the Environment of the helper context
 crates/rgit-transport/src/sigpipe.rs:static STATE  #734 IgnoreSigpipe guard count: SIGPIPE disposition is process-wide, restored when the last guard drops
 crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #734 IgnoreSigpipe guard: ignores SIGPIPE while writing to a child, restores it on drop
 crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #734 IgnoreSigpipe guard: ignores SIGPIPE while writing to a child, restores it on drop

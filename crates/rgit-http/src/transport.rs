@@ -59,7 +59,8 @@ pub fn target_for(
 ) -> TResult<Option<rgit_transport::helper::Target>> {
     use rgit_transport::helper::{self, Target};
     if let Some(spec) = helper::spec_for(url, ctx) {
-        return helper::start_target(spec, ctx, &settings.base_env).map(Some);
+        let ctx = ctx.clone().with_env(settings.env);
+        return helper::start_target(spec, &ctx, &settings.base_env).map(Some);
     }
     Ok(transport_for(url, settings)?.map(Target::Transport))
 }

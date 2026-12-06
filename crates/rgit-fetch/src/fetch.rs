@@ -368,6 +368,7 @@ pub fn fetch(
         vcs,
         git_dir: Some(repo.git_dir.clone()),
         sink: connect.sink.clone(),
+        ..Default::default()
     };
     let mut session = Session::connect_with(&url, connect, "fetch", &helper_ctx)?;
     session.check_server_options(&opts.server_options)?;

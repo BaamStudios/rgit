@@ -170,7 +170,8 @@ impl Repository {
                 Some(Rc::new(index)),
                 rgit_attr::Order::IndexFirst,
             )
-            .map_err(Error::config)?;
+            .map_err(Error::config)?
+            .child_env(self.repo.child_env.clone());
             c.set_renormalize(true);
             let hash = self.object_format();
             Some(Box::new(move |path: &[u8], data: Vec<u8>| {
@@ -184,6 +185,7 @@ impl Repository {
         };
         let host = drivers::Host {
             renormalize,
+            child_env: self.repo.child_env.clone(),
             ..drivers::Host::quiet()
         };
         Ok(Rc::new(drivers::RepoPathMerge::new(

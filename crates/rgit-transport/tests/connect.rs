@@ -152,6 +152,7 @@ fn local_transport() {
             let mut t = LocalTransport {
                 path,
                 base_env: env.base_env.clone(),
+                child_env: Default::default(),
             };
             exercise(t.connect(&opts(version)).unwrap(), version);
         }
@@ -176,6 +177,7 @@ fn ssh_transport_through_fake_ssh() {
             },
             ip: IpVersion::Any,
             base_env: env.base_env.clone(),
+            child_env: Default::default(),
         };
         exercise(t.connect(&opts(version)).unwrap(), version);
     }
@@ -187,6 +189,7 @@ fn failing_service_is_reported() {
     let mut t = LocalTransport {
         path: env.root.join("missing").display().to_string().into(),
         base_env: env.base_env.clone(),
+        child_env: Default::default(),
     };
     let mut conn = t.connect(&opts(ProtocolVersion::V0)).unwrap();
     let mut buf = Vec::new();
@@ -220,6 +223,7 @@ fn v2_client_over_local_and_ssh() {
     let mut local = LocalTransport {
         path: repo_path(&env.root).into(),
         base_env: env.base_env.clone(),
+        child_env: Default::default(),
     };
     assert_eq!(
         ls_refs(local.connect(&opts(ProtocolVersion::V2)).unwrap()),
@@ -241,6 +245,7 @@ fn v2_client_over_local_and_ssh() {
         },
         ip: IpVersion::Any,
         base_env: env.base_env.clone(),
+        child_env: Default::default(),
     };
     assert_eq!(
         ls_refs(ssh.connect(&opts(ProtocolVersion::V2)).unwrap()),

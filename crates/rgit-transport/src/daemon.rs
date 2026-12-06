@@ -19,7 +19,7 @@ use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 
 use rgit_config::{ConfigSet, Environment};
 
-use crate::command::Command;
+use crate::command::{ChildEnv, Command};
 use crate::{ChildConnection, ConnectOptions, Connection, Error, Result, Transport, messages};
 use rgit_progress::callback::Sink;
 
@@ -77,12 +77,10 @@ impl DaemonTarget {
     }
 
     /// The `host=` parameter.
-    fn host_param(&self) -> String {
-        // The test suite's knob for the virtual host sent to the daemon.
-        let virtual_host = std::env::var("GIT_OVERRIDE_VIRTUAL_HOST")
-            .ok()
-            .filter(|h| !h.is_empty());
-        let host = virtual_host.unwrap_or_else(|| self.host.clone());
+    fn host_param(&self, virtual_host: Option<&str>) -> String {
+        let host = virtual_host
+            .filter(|h| !h.is_empty())
+            .map_or_else(|| self.host.clone(), str::to_owned);
         let host = if host.contains(':') {
             format!("[{host}]")
         } else {
@@ -96,13 +94,28 @@ impl DaemonTarget {
 
     /// The request packet (without the length header).
     pub fn request(&self, options: &ConnectOptions) -> Vec<u8> {
+        self.request_for(options, None)
+    }
+
+    /// [`DaemonTarget::request`] naming `virtual_host` instead of the
+    /// host (`GIT_OVERRIDE_VIRTUAL_HOST`, the test suite's knob).
+    ///
+    /// ```
+    /// use rgit_transport::daemon::DaemonTarget;
+    /// use rgit_transport::{ConnectOptions, Service};
+    ///
+    /// let target = DaemonTarget::parse("example.org/r.git").unwrap();
+    /// let req = target.request_for(&ConnectOptions::new(Service::UploadPack), Some("v"));
+    /// assert_eq!(req, b"git-upload-pack /r.git\0host=v\0");
+    /// ```
+    pub fn request_for(&self, options: &ConnectOptions, virtual_host: Option<&str>) -> Vec<u8> {
         let mut req = Vec::new();
         req.extend_from_slice(options.service.name().as_bytes());
         req.push(b' ');
         req.extend_from_slice(self.path.as_bytes());
         req.push(0);
         req.extend_from_slice(b"host=");
-        req.extend_from_slice(self.host_param().as_bytes());
+        req.extend_from_slice(self.host_param(virtual_host).as_bytes());
         req.push(0);
         if let Some(gp) = options.git_protocol() {
             req.push(0);
@@ -124,6 +137,11 @@ pub struct DaemonTransport {
     /// as `<command> <host> <port>` and carries the connection on its
     /// standard input and output.
     pub proxy: Option<String>,
+    /// `GIT_OVERRIDE_VIRTUAL_HOST` of the environment: the `host=` sent
+    /// instead of the target's (a knob of the test suite).
+    pub virtual_host: Option<String>,
+    /// The environment the proxy command starts from.
+    pub child_env: ChildEnv,
 }
 
 /// The proxy command for `host`: `GIT_PROXY_COMMAND` if set, else the
@@ -168,7 +186,7 @@ impl DaemonTransport {
         }
         let port = self.target.port.unwrap_or(DEFAULT_PORT).to_string();
         let mut cmd = Command::new(proxy);
-        cmd.arg(host).arg(port);
+        cmd.child_env(&self.child_env).arg(host).arg(port);
         match ChildConnection::spawn(&cmd, sink) {
             Ok(c) => Ok(Box::new(c)),
             Err(_) => Err(Error::Other(messages::cannot_start_proxy(proxy))),
@@ -228,7 +246,9 @@ impl Transport for DaemonTransport {
                 })
             }
         };
-        let req = self.target.request(options);
+        let req = self
+            .target
+            .request_for(options, self.virtual_host.as_deref());
         if let Some(name) = &options.trace_name {
             rgit_protocol::trace::Tracer::new(name.clone()).packet(
                 rgit_protocol::trace::Direction::Write,
@@ -309,7 +329,7 @@ mod tests {
         assert_eq!(t.path, "~u/x");
         let t = DaemonTarget::parse("[::1]:99/x").unwrap();
         assert_eq!(t.host, "::1");
-        assert_eq!(t.host_param(), "[::1]:99");
+        assert_eq!(t.host_param(None), "[::1]:99");
         assert!(DaemonTarget::parse("h").is_err());
         assert_eq!(DaemonTarget::parse("h:x/r").unwrap().host, "h:x");
     }

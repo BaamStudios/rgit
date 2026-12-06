@@ -933,6 +933,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             .map(|v| v.to_str_lossy().into_owned()),
         git_dir: Some(repo.git_dir.clone()),
         sink: crate::callbacks::stderr_sink(),
+        ..Default::default()
     };
     let mut session = Session::connect_with(&source.connect_url, &connect, "clone", &helper_ctx)
         .map_err(|e| fatal(&e))?;

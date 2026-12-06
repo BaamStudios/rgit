@@ -46,6 +46,7 @@ impl Filter {
             Some(index),
             order,
         )
+        .map(|c| c.child_env(repo.repo.child_env.clone()))
         .map(|c| Filter(c, RefCell::new(None)))
         .map_err(Error::config)
     }
@@ -69,7 +70,8 @@ impl Filter {
             Some(Rc::new(index.clone())),
             Order::IndexFirst,
         )
-        .map_err(Error::config)?;
+        .map_err(Error::config)?
+        .child_env(repo.repo.child_env.clone());
         converter.set_checkout_meta(refname, treeish);
         Ok(Filter(converter, RefCell::new(None)))
     }

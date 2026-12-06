@@ -419,6 +419,7 @@ where
             ctx: filter::Context {
                 cwd: work_tree,
                 env,
+                child_env: rgit_config::ChildEnv::inherit(),
             },
             delayed: RefCell::new(Vec::new()),
             renormalize: Cell::new(false),
@@ -427,6 +428,14 @@ where
             diagnostics: RefCell::new(Vec::new()),
             failed: RefCell::new(None),
         })
+    }
+
+    /// Start filter drivers from the environment `env` (a library passes
+    /// [`crate::Repo::child_env`]) instead of the process environment.
+    #[must_use]
+    pub fn child_env(mut self, env: rgit_config::ChildEnv) -> Self {
+        self.ctx.child_env = env;
+        self
     }
 
     /// Runs the `process` filters in `filters`, shared with other

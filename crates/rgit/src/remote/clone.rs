@@ -273,7 +273,9 @@ impl Repository {
             vcs: None,
             git_dir: Some(repo.git_dir().to_path_buf()),
             sink: sink.clone(),
-        };
+            ..Default::default()
+        }
+        .with_env(&*repo.env);
         let mut session = rgit_fetch::Session::connect_with(&url, &connect, "clone", &helper)
             .map_err(fetch_error)?;
         let single = options.single_branch.unwrap_or(options.depth.is_some());
@@ -556,6 +558,7 @@ impl Repository {
             git_dir: self.git_dir(),
             index_path: &index_path,
             stat: crate::status::stat_options(self),
+            child_env: &self.repo.child_env,
         };
         let sink = self.transfer_sink(transfer);
         let errors =

@@ -372,7 +372,8 @@ impl Repository {
             Vec::new(),
             rgit_messages::Advisor::default(),
             None,
-        ))
+        )
+        .with_child_env(self.repo.child_env.clone()))
     }
 
     /// Record the index as a new commit on the current branch (or the

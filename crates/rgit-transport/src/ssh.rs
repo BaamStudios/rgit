@@ -313,6 +313,9 @@ pub struct SshTransport {
     pub ip: IpVersion,
     /// Extra environment for children (see [`Command::base_env`]).
     pub base_env: Vec<(OsString, OsString)>,
+    /// The environment the ssh program starts from (see
+    /// [`Command::child_env`]).
+    pub child_env: crate::command::ChildEnv,
 }
 
 impl SshTransport {
@@ -337,7 +340,7 @@ impl SshTransport {
         for a in args {
             cmd.arg(a);
         }
-        cmd.base_env(&self.base_env);
+        cmd.child_env(&self.child_env).base_env(&self.base_env);
         if let Some(gp) = git_protocol {
             cmd.env("GIT_PROTOCOL", gp);
         }
@@ -385,7 +388,7 @@ impl SshTransport {
         for a in args {
             cmd.arg(a);
         }
-        cmd.base_env(&self.base_env);
+        cmd.child_env(&self.child_env).base_env(&self.base_env);
         cmd.unset_local_env();
         if let Some(gp) = send_protocol {
             cmd.env("GIT_PROTOCOL", gp);

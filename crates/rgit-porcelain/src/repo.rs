@@ -54,6 +54,12 @@ pub struct Repo {
     pub refs: Refs,
     /// What hooks inherit from the caller (#76).
     pub hook_context: HookContext,
+    /// The environment of the programs started for this repository
+    /// (hooks, filters, merge drivers, textconv, signing and transport
+    /// programs): [`Environment::child_env`] of the environment it was
+    /// opened with. The process environment, unchanged, for the command
+    /// line.
+    pub child_env: rgit_config::ChildEnv,
     /// `GIT_INDEX_FILE` of the environment the repository was opened with.
     index_file: Option<PathBuf>,
     /// The graft file (`GIT_GRAFT_FILE` of the environment or
@@ -282,6 +288,7 @@ impl Repo {
             object_dir_env: object_dirs,
             refs,
             hook_context: options.hook_context.clone(),
+            child_env: env.child_env(),
             diagnostics,
         })
     }

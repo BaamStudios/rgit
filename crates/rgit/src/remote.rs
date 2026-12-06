@@ -1289,7 +1289,9 @@ impl Repository {
                 .map(|v| v.to_str_lossy().into_owned()),
             git_dir: Some(self.setup.git_dir.clone()),
             sink: sink.clone(),
-        };
+            ..Default::default()
+        }
+        .with_env(&*self.env);
         if helper_ctx.vcs.is_some() {
             return Err(Error::Unsupported {
                 feature: "push through a remote helper",

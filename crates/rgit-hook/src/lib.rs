@@ -341,6 +341,7 @@ pub struct Hooks {
     dir: Option<HookDir>,
     run_dir: PathBuf,
     env: Vec<(OsString, OsString)>,
+    child_env: rgit_fs::spawn::ChildEnv,
     advisor: Advisor,
     warned: std::cell::Cell<bool>,
     notices: Option<Notices>,
@@ -368,6 +369,7 @@ impl Hooks {
             dir,
             run_dir,
             env,
+            child_env: rgit_fs::spawn::ChildEnv::inherit(),
             advisor,
             warned: std::cell::Cell::new(false),
             notices,
@@ -381,6 +383,33 @@ impl Hooks {
     #[must_use]
     pub fn with_output(mut self, output: Output) -> Hooks {
         self.output = Some(output);
+        self
+    }
+
+    /// Start the hooks from the environment `env` instead of the one of
+    /// the process (a library passes the environment of its repository
+    /// handle); the variables given to [`Hooks::new`] and
+    /// [`RunOptions::env`] are set on top of it.
+    ///
+    /// ```
+    /// use rgit_fs::spawn::ChildEnv;
+    /// # let config = rgit_config::ConfigSet::new();
+    /// let mut env = ChildEnv::empty();
+    /// env.set("PATH", "/usr/bin:/bin");
+    /// let hooks = rgit_hook::Hooks::new(
+    ///     &config,
+    ///     None,
+    ///     std::env::temp_dir(),
+    ///     Vec::new(),
+    ///     rgit_messages::Advisor::default(),
+    ///     None,
+    /// )
+    /// .with_child_env(env);
+    /// assert!(!hooks.exists("pre-commit"));
+    /// ```
+    #[must_use]
+    pub fn with_child_env(mut self, env: rgit_fs::spawn::ChildEnv) -> Hooks {
+        self.child_env = env;
         self
     }
 
@@ -633,6 +662,7 @@ impl Hooks {
             }
         };
         cmd.current_dir(&self.run_dir);
+        self.child_env.apply(&mut cmd);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
         let data = match opts.stdin {

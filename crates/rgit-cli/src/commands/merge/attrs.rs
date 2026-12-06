@@ -71,6 +71,7 @@ impl RepoPathMerge {
         };
         let host = Host {
             env: ctx.child_env(),
+            child_env: rgit_config::ChildEnv::inherit(),
             renormalize,
             open_odb: Box::new(|objects, hash| {
                 crate::odb_env::open_with_packs(objects, hash, rgit_odb::LooseOptions::default())
