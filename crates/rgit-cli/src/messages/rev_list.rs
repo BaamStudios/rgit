@@ -192,10 +192,6 @@ pub fn walk_setup_failed() -> &'static str {
     "revision walk setup failed"
 }
 
-pub fn invalid_pretty(name: &str) -> String {
-    format!("invalid --pretty format: {name}")
-}
-
 pub fn not_supported(what: &str) -> String {
     format!("rgit: {what} is not supported yet")
 }
@@ -224,19 +220,13 @@ pub const MARKED_COUNT_OBJECTS: &str = "marked counting and '--objects' cannot b
 
 pub const NO_BOTTOM_COMMITS: &str = "--ancestry-path given but there are no bottom commits";
 
-pub fn pretty_alias_loop(name: &str) -> String {
-    format!("invalid --pretty format: '{name}' references an alias which points to itself")
-}
-
 pub fn invalid_decorate(value: &str) -> String {
     format!("invalid --decorate option: {value}")
 }
 
-pub fn number_too_large(n: usize) -> String {
-    format!("number too large to represent as int on this platform: {n}")
-}
-
-pub const UNABLE_TO_PARSE_PRETTY: &str = "unable to parse --pretty format";
+pub use rgit_porcelain::messages::pretty::{
+    UNABLE_TO_PARSE_PRETTY, invalid_pretty, number_too_large, pretty_alias_loop,
+};
 
 pub fn invalid_graph_color(color: &str) -> String {
     format!("ignoring invalid color '{color}' in log.graphColors")

@@ -101,22 +101,6 @@ pub fn refusing(verb: &str, refname: &str) -> String {
     format!("refusing to {verb} notes in {refname} (outside of refs/notes/)")
 }
 
-pub fn cannot_use_ref(refname: &str) -> String {
-    format!("Cannot use notes ref {refname}")
-}
-
-pub fn cannot_add(hex: &str) -> String {
-    format!(
-        "Cannot add notes. Found existing notes for object {hex}. Use '-f' to overwrite existing notes"
-    )
-}
-
-pub fn cannot_copy(hex: &str) -> String {
-    format!(
-        "Cannot copy notes. Found existing notes for object {hex}. Use '-f' to overwrite existing notes"
-    )
-}
-
 pub fn overwriting(hex: &str) -> String {
     format!("Overwriting existing notes for object {hex}")
 }
@@ -127,10 +111,6 @@ pub fn removing(name: &str) -> String {
 
 pub fn has_no_note(name: &str) -> String {
     format!("Object {name} has no note")
-}
-
-pub fn missing_source(hex: &str) -> String {
-    format!("missing notes on source object {hex}. Cannot copy.")
 }
 
 pub fn failed_to_copy(from: &str, to: &str) -> String {
@@ -155,15 +135,6 @@ pub fn bad_value(what: &str, value: &str) -> String {
 
 pub fn refusing_rewrite(refname: &str) -> String {
     format!("Refusing to rewrite notes in {refname} (outside of refs/notes/)")
-}
-
-/// The commit message (and reflog message) of a notes change.
-pub fn added_by(cmd: &str) -> String {
-    format!("Notes added by 'git {cmd}'")
-}
-
-pub fn removed_by(cmd: &str) -> String {
-    format!("Notes removed by 'git {cmd}'")
 }
 
 pub fn unknown_strategy_option(s: &str) -> String {
@@ -262,3 +233,7 @@ pub fn committing_worktree(path: &str) -> String {
 pub fn removing_worktree(path: &str) -> String {
     format!("Removing notes merge worktree at {path}/*")
 }
+
+pub use rgit_porcelain::messages::notes::{
+    added_by, cannot_add, cannot_copy, cannot_use_ref, missing_source, removed_by,
+};

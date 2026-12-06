@@ -776,6 +776,41 @@ pub mod notes {
     pub fn invalid_display_ref(refname: &str) -> String {
         format!("notes ref {refname} is invalid")
     }
+
+    #[must_use]
+    pub fn cannot_add(hex: &str) -> String {
+        format!(
+            "Cannot add notes. Found existing notes for object {hex}. Use '-f' to overwrite existing notes"
+        )
+    }
+
+    #[must_use]
+    pub fn cannot_copy(hex: &str) -> String {
+        format!(
+            "Cannot copy notes. Found existing notes for object {hex}. Use '-f' to overwrite existing notes"
+        )
+    }
+
+    #[must_use]
+    pub fn missing_source(hex: &str) -> String {
+        format!("missing notes on source object {hex}. Cannot copy.")
+    }
+
+    #[must_use]
+    pub fn cannot_use_ref(refname: &str) -> String {
+        format!("Cannot use notes ref {refname}")
+    }
+
+    /// The commit message (and reflog message) of a notes change.
+    #[must_use]
+    pub fn added_by(cmd: &str) -> String {
+        format!("Notes added by 'git {cmd}'")
+    }
+
+    #[must_use]
+    pub fn removed_by(cmd: &str) -> String {
+        format!("Notes removed by 'git {cmd}'")
+    }
 }
 
 pub mod pretty {
@@ -789,6 +824,28 @@ pub mod pretty {
     #[must_use]
     pub fn missing_value(name: &str) -> String {
         format!("missing value for '{name}'")
+    }
+
+    #[must_use]
+    pub fn invalid_pretty(name: &str) -> String {
+        format!("invalid --pretty format: {name}")
+    }
+
+    #[must_use]
+    pub fn pretty_alias_loop(name: &str) -> String {
+        format!("invalid --pretty format: '{name}' references an alias which points to itself")
+    }
+
+    #[must_use]
+    pub fn number_too_large(n: usize) -> String {
+        format!("number too large to represent as int on this platform: {n}")
+    }
+
+    pub const UNABLE_TO_PARSE_PRETTY: &str = "unable to parse --pretty format";
+
+    #[must_use]
+    pub fn invalid_color(value: &str) -> String {
+        format!("invalid color value: {value}")
     }
 }
 

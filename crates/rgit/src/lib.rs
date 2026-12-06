@@ -160,7 +160,9 @@ mod log;
 mod maintenance;
 mod merge;
 mod messages;
+mod notes;
 mod object;
+mod pretty;
 mod refs;
 mod remote;
 mod repository;
@@ -208,9 +210,11 @@ pub use merge::{
     PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo, SequenceOutcome,
     TreeMerge,
 };
+pub use notes::{Note, NoteOptions};
 pub use object::{
     Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,
 };
+pub use pretty::CommitFormat;
 pub use refs::{Head, Reference, References, Target};
 pub use remote::{
     CloneOptions, FetchOptions, FetchOutcome, FetchStatus, FetchUpdate, LsRemoteOptions,

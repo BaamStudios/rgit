@@ -48,6 +48,7 @@ pub(crate) struct LogFilters {
     paths: Vec<BString>,
     full_history: bool,
     grep: GrepOptions,
+    mailmap: Option<bool>,
 }
 
 /// Path limiting and commit filters (`git log -- <path>`, `--grep`,
@@ -136,6 +137,18 @@ impl LogOptions {
     }
 
     /// The syntax of the patterns (`-E`, `-F`, `-P`).
+    /// Match [`LogOptions::author`] and [`LogOptions::committer`] against
+    /// the identities as the mailmap maps them (`--[no-]use-mailmap`).
+    /// Default: `log.mailmap` (on unless configured off), as `git log`.
+    ///
+    /// The text filters always see a commit converted to the output
+    /// encoding (`i18n.logOutputEncoding`), as git matches it.
+    #[must_use]
+    pub fn use_mailmap(mut self, on: bool) -> LogOptions {
+        self.history.mailmap = Some(on);
+        self
+    }
+
     #[must_use]
     pub fn pattern_syntax(mut self, syntax: PatternSyntax) -> LogOptions {
         self.history.grep.syntax = match syntax {
@@ -156,6 +169,10 @@ pub(crate) struct Filter {
     /// Scratch path of the tree comparison.
     base: Vec<u8>,
     grep: Option<CommitGrep>,
+    /// The output encoding the text filters match in.
+    encoding: Vec<u8>,
+    /// Identities are matched through the mailmap.
+    mailmap: Option<rgit_porcelain::pretty::Mailmap>,
 }
 
 impl Filter {
@@ -211,11 +228,29 @@ impl Filter {
         if pathspec.is_none() && grep.is_none() {
             return Ok(None);
         }
+        let ident_grep = !filters.grep.author.is_empty() || !filters.grep.committer.is_empty();
+        let use_mailmap = filters.mailmap.unwrap_or_else(|| {
+            repo.config
+                .bool("log.mailmap")
+                .ok()
+                .flatten()
+                .unwrap_or(true)
+        });
+        let (encoding, mailmap) = if grep.is_some() {
+            (
+                rgit_porcelain::pretty::recode::output_encoding(&repo.config),
+                (use_mailmap && ident_grep).then(|| repo.mailmap()),
+            )
+        } else {
+            (Vec::new(), None)
+        };
         Ok(Some(Filter {
             pathspec,
             trees: HashMap::new(),
             base: Vec::new(),
             grep,
+            encoding,
+            mailmap,
         }))
     }
 
@@ -251,11 +286,21 @@ impl Filter {
         let Some(grep) = &self.grep else {
             return Ok(true);
         };
-        if let Some(raw) = raw {
-            return Ok(grep.matches(raw));
-        }
-        let raw = repo.read_kind(id, rgit_object::ObjectKind::Commit)?;
-        Ok(grep.matches(&raw))
+        let read;
+        let raw = match raw {
+            Some(raw) => raw,
+            None => {
+                read = repo.read_kind(id, rgit_object::ObjectKind::Commit)?;
+                &read
+            }
+        };
+        // git matches the commit as it would show it: in the output
+        // encoding, with the identities through the mailmap.
+        let raw = rgit_porcelain::pretty::recode::for_grep(raw, &self.encoding);
+        Ok(match &self.mailmap {
+            Some(mm) => grep.matches(&mm.rewrite_object(rgit_object::ObjectKind::Commit, &raw)),
+            None => grep.matches(&raw),
+        })
     }
 
     /// `id` changes none of the paths compared with `parent` (the empty

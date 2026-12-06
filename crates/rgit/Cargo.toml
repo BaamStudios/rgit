@@ -30,6 +30,7 @@ rgit-protocol = { path = "../rgit-protocol" }
 rgit-hash = { path = "../rgit-hash" }
 rgit-hook = { path = "../rgit-hook" }
 rgit-ident = { path = "../rgit-ident" }
+rgit-notes = { path = "../rgit-notes" }
 rgit-index = { path = "../rgit-index" }
 rgit-messages = { path = "../rgit-messages" }
 rgit-merge = { path = "../rgit-merge" }
