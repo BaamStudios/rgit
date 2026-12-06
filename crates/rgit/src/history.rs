@@ -14,6 +14,7 @@ use bstr::{BStr, BString, ByteSlice};
 use rgit_hash::ObjectId;
 use rgit_pathspec::{ParseOptions, Pathspec};
 use rgit_porcelain::blame::{Scoreboard, Settings};
+use rgit_porcelain::bloom::{BloomAnswer, BloomFilter};
 use rgit_porcelain::describe::{self as porcelain_describe, Name, Names, Search};
 use rgit_porcelain::messages::{blame as blame_msg, describe as describe_msg};
 use rgit_revwalk::revision::{self, ObjectLookup, Resolver};
@@ -173,6 +174,9 @@ pub(crate) struct Filter {
     encoding: Vec<u8>,
     /// Identities are matched through the mailmap.
     mailmap: Option<rgit_porcelain::pretty::Mailmap>,
+    /// Changed-path Bloom filters of the commit-graph; set up on first
+    /// use (`None` inside: none usable).
+    bloom: Option<Option<BloomFilter>>,
 }
 
 impl Filter {
@@ -251,6 +255,7 @@ impl Filter {
             grep,
             encoding,
             mailmap,
+            bloom: None,
         }))
     }
 
@@ -311,9 +316,42 @@ impl Filter {
         id: &ObjectId,
         parent: Option<&ObjectId>,
     ) -> Result<bool> {
-        if self.pathspec.is_none() {
+        let Some(pathspec) = &self.pathspec else {
             return Ok(false);
+        };
+        // The commit-graph's filters answer "not changed" without reading
+        // trees, for the first parent.
+        let objects = repo.objects();
+        let graph = objects.commit_graph();
+        let bloom = self
+            .bloom
+            .get_or_insert_with(|| graph.and_then(|g| BloomFilter::new(g, pathspec)));
+        let mut maybe = false;
+        if let Some(b) = bloom {
+            let mut diags = Vec::new();
+            let answer = b.check(graph, id, parent, &mut diags);
+            repo.push_diagnostics(diags.into_iter().map(bloom_diagnostic));
+            match answer {
+                BloomAnswer::DefinitelyNot => return Ok(true),
+                BloomAnswer::Maybe => maybe = true,
+                BloomAnswer::Unknown => {}
+            }
         }
+        let same = self.trees_same(repo, id, parent)?;
+        if same && maybe {
+            if let Some(Some(b)) = &mut self.bloom {
+                b.false_positive(id);
+            }
+        }
+        Ok(same)
+    }
+
+    fn trees_same(
+        &mut self,
+        repo: &Repository,
+        id: &ObjectId,
+        parent: Option<&ObjectId>,
+    ) -> Result<bool> {
         let a = self.tree(repo, id)?;
         let b = match parent {
             Some(p) => Some(self.tree(repo, p)?),
@@ -335,6 +373,14 @@ impl Filter {
         .map_err(|tree| Error::corrupt_message(messages::bad_tree(&tree)))?;
         Ok(!differ)
     }
+}
+
+/// A problem of the commit-graph's filter data as a diagnostic.
+fn bloom_diagnostic(d: rgit_commitgraph::Diag) -> crate::Diagnostic {
+    crate::branch::diagnostic(match d {
+        rgit_commitgraph::Diag::Error(m) => rgit_porcelain::Diagnostic::error(m),
+        rgit_commitgraph::Diag::Warning(m) => rgit_porcelain::Diagnostic::warning(m),
+    })
 }
 
 /// The error of a failed reachability question about `id`.

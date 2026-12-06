@@ -75,7 +75,21 @@ fn log_path_limiting_matches_git() {
     if fx.is_skipped() {
         return;
     }
-    let repo = open(&fx);
+    path_limiting_matches_git(&fx);
+}
+
+/// With the changed-path Bloom filters of a commit-graph (#728).
+#[test]
+fn log_path_limiting_with_bloom_filters_matches_git() {
+    let fx = history().git(["commit-graph", "write", "--reachable", "--changed-paths"]);
+    if fx.is_skipped() {
+        return;
+    }
+    path_limiting_matches_git(&fx);
+}
+
+fn path_limiting_matches_git(fx: &Fixture) {
+    let repo = open(fx);
     for (paths, full) in [
         (&["a.txt"][..], false),
         (&["dir"][..], false),

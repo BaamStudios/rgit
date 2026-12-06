@@ -81,6 +81,7 @@ pub mod add;
 pub mod apply;
 pub mod bisect;
 pub mod blame;
+pub mod bloom;
 pub mod branch;
 pub mod clone;
 pub mod commit;

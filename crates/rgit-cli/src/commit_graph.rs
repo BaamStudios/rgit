@@ -145,169 +145,51 @@ pub fn write_reachable(
     }
 }
 
-/// What a changed-path filter says about a commit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BloomAnswer {
-    /// No path of interest changed: the commit is TREESAME.
-    DefinitelyNot,
-    /// Some path of interest may have changed: diff the trees.
-    Maybe,
-    /// No usable filter: diff the trees.
-    Unknown,
-}
+/// The changed-path filters of the commit-graph for a pathspec, as
+/// [`rgit_porcelain::bloom::BloomFilter`], with problems of the filter data
+/// printed and the usage statistics sent to trace2 (`bloom/statistics`)
+/// when it is dropped.
+pub struct BloomFilter(rgit_porcelain::bloom::BloomFilter);
 
-/// The changed-path filters of the commit-graph for a pathspec (path
-/// limited `log`/`rev-list`). A commit's filter covers the diff against
-/// its first parent (a root commit: against the empty tree). Usage
-/// statistics go to trace2 (`bloom/statistics`) when it is dropped.
-pub struct BloomFilter {
-    settings: rgit_commitgraph::bloom::Settings,
-    /// Per pathspec item: the keys of the path and its leading
-    /// directories; an item may match when all its keys are in a filter.
-    keys: Vec<Vec<rgit_commitgraph::bloom::Key>>,
-    /// The single path the keys are for (`--follow`).
-    path: Option<Vec<u8>>,
-    verdicts: std::collections::HashMap<ObjectId, BloomAnswer>,
-    false_positives: std::collections::HashSet<ObjectId>,
-    not_present: u64,
-    maybe: u64,
-    definitely_not: u64,
-}
+pub use rgit_porcelain::bloom::BloomAnswer;
 
 impl BloomFilter {
-    /// `None` when the graph has no usable filters or the pathspec cannot
-    /// use them (no path, `icase`/`exclude` magic, a pathspec that starts
-    /// with a wildcard).
+    /// See [`rgit_porcelain::bloom::BloomFilter::new`].
     pub fn new(graph: &Graph, pathspec: &rgit_pathspec::Pathspec) -> Option<BloomFilter> {
-        let settings = graph.bloom_settings()?;
-        if pathspec.is_empty() {
-            return None;
-        }
-        let mut keys = Vec::new();
-        for item in pathspec.items() {
-            let magic = item.magic();
-            if magic.intersects(rgit_pathspec::Magic::ICASE)
-                || magic.intersects(rgit_pathspec::Magic::EXCLUDE)
-            {
-                return None;
-            }
-            let pat = item.pattern();
-            let mut len = item.nowildcard_len().min(pat.len());
-            if len < pat.len() {
-                len = pat[..len].iter().rposition(|&b| b == b'/').unwrap_or(0);
-            }
-            let mut p = &pat[..len];
-            while let Some(rest) = p.strip_suffix(b"/") {
-                p = rest;
-            }
-            if p.is_empty() {
-                return None;
-            }
-            keys.push(rgit_commitgraph::bloom::keys_for_path(p, &settings));
-        }
-        Some(BloomFilter {
-            settings,
-            keys,
-            path: None,
-            verdicts: std::collections::HashMap::new(),
-            false_positives: std::collections::HashSet::new(),
-            not_present: 0,
-            maybe: 0,
-            definitely_not: 0,
-        })
+        rgit_porcelain::bloom::BloomFilter::new(graph, pathspec).map(BloomFilter)
     }
 
-    /// Filters for the single path `path` (`log --follow`).
+    /// See [`rgit_porcelain::bloom::BloomFilter::for_path`].
     pub fn for_path(graph: &Graph, path: &[u8]) -> Option<BloomFilter> {
-        let settings = graph.bloom_settings()?;
-        if path.is_empty() {
-            return None;
-        }
-        Some(BloomFilter {
-            settings,
-            keys: vec![rgit_commitgraph::bloom::keys_for_path(path, &settings)],
-            path: Some(path.to_vec()),
-            verdicts: std::collections::HashMap::new(),
-            false_positives: std::collections::HashSet::new(),
-            not_present: 0,
-            maybe: 0,
-            definitely_not: 0,
-        })
+        rgit_porcelain::bloom::BloomFilter::for_path(graph, path).map(BloomFilter)
     }
 
     /// Look for `path` from now on (`--follow` after a rename).
     pub fn set_path(&mut self, path: &[u8]) {
-        if self.path.as_deref() != Some(path) && !path.is_empty() {
-            self.keys = vec![rgit_commitgraph::bloom::keys_for_path(path, &self.settings)];
-            self.path = Some(path.to_vec());
-        }
+        self.0.set_path(path);
     }
 
-    /// Whether `id` may differ from `parent` (`None`: it is a root commit)
-    /// in the paths of interest.
+    /// Whether `id` may differ from `parent` in the paths of interest.
     pub fn check(
         &mut self,
         graph: Option<&Graph>,
         id: &ObjectId,
         parent: Option<&ObjectId>,
     ) -> BloomAnswer {
-        let Some(g) = graph else {
-            return BloomAnswer::Unknown;
-        };
-        let Some(pos) = g.lookup(id) else {
-            return BloomAnswer::Unknown;
-        };
-        let Ok(data) = g.commit_at(pos) else {
-            return BloomAnswer::Unknown;
-        };
-        let first = data.parents.first().and_then(|&p| g.id_at(p));
-        if first.as_ref() != parent {
-            return BloomAnswer::Unknown;
-        }
-        if let Some(v) = self.verdicts.get(id) {
-            return *v;
-        }
         let mut diags = Vec::new();
-        let filter = g.bloom_filter(pos, &mut diags);
+        let answer = self.0.check(graph, id, parent, &mut diags);
         print_diags(diags);
-        let v = match filter {
-            None => {
-                self.not_present += 1;
-                BloomAnswer::Unknown
-            }
-            Some(f) => {
-                let hit = self
-                    .keys
-                    .iter()
-                    .any(|ks| ks.iter().all(|k| rgit_commitgraph::bloom::contains(f, k)));
-                if hit {
-                    self.maybe += 1;
-                    BloomAnswer::Maybe
-                } else {
-                    self.definitely_not += 1;
-                    BloomAnswer::DefinitelyNot
-                }
-            }
-        };
-        self.verdicts.insert(*id, v);
-        v
+        answer
     }
 
     /// The filter said "maybe" but `id` is TREESAME.
     pub fn false_positive(&mut self, id: &ObjectId) {
-        self.false_positives.insert(*id);
+        self.0.false_positive(id);
     }
 }
 
 impl Drop for BloomFilter {
     fn drop(&mut self) {
-        let json = format!(
-            "{{\"filter_not_present\":{},\"maybe\":{},\"definitely_not\":{},\"false_positive\":{}}}",
-            self.not_present,
-            self.maybe,
-            self.definitely_not,
-            self.false_positives.len()
-        );
-        rgit_trace::trace2::data_json("bloom", "statistics", &json, Some(1));
+        rgit_trace::trace2::data_json("bloom", "statistics", &self.0.statistics(), Some(1));
     }
 }
