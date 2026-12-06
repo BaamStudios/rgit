@@ -84,6 +84,12 @@ checking files out (`reset --hard`, `restore`) runs the `smudge` side.
 A conversion git refuses (a `required` filter driver that fails,
 `core.safecrlf=true`) is `Error::Conversion`.
 
+Files above `core.bigFileThreshold` that need no conversion are hashed
+and stored as a stream (into a pack of their own), as `git add` does;
+the file is never read into memory whole. The command line and the
+library make the entry with the same function,
+`rgit_porcelain::add::worktree_entry`.
+
 A pathspec that is not valid or matches nothing is
 `Error::InvalidArgument` with git's message (`pathspec 'x' did not match
 any files`).
@@ -282,8 +288,6 @@ Restoring a conflicted path from the index is `Error::Conflict`
   write a sparse index
   (`index.sparse`) and does not follow the sparse-checkout patterns when
   it adds new entries.
-- `add` reads every file whole; large files are not streamed into the
-  object database as the command line does (`core.bigFileThreshold`).
 - `commit` does not sign (`commit.gpgSign` is not applied), does not
   run `post-rewrite` and does not copy notes on `amend`; the `rerere`
   and `gc --auto` steps of the command are left out.

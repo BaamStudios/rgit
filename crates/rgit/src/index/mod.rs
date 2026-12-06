@@ -601,31 +601,15 @@ impl Repository {
                 ),
             );
         }
-        let Some(mode) = mode_from_metadata(&meta, work.checker.options(), old_mode) else {
-            return Ok(None);
-        };
-        let data = if meta.file_type().is_symlink() {
-            std::fs::read_link(&full)
-                .map(|t| t.as_os_str().as_encoded_bytes().to_vec())
-                .map_err(|e| Error::io(&full, e))?
-        } else {
-            let raw = std::fs::read(&full).map_err(|e| Error::io(&full, e))?;
-            if mode.is_file() {
-                work.filter.to_git_checked(path, raw, notes)?
-            } else {
-                raw
-            }
-        };
-        let id = if write {
-            self.odb
-                .write(ObjectKind::Blob, &data)
-                .map_err(Error::corrupt)?
-        } else {
-            rgit_hash::hash_object(self.object_format(), "blob", &data).map_err(Error::corrupt)?
-        };
-        let mut entry = Entry::new(path.to_vec(), Stage::MERGED, mode, id);
-        entry.stat = stat_at(&work.top, path, &meta);
-        Ok(Some(entry))
+        work.filter.worktree_entry(
+            &self.odb,
+            &work.checker,
+            &work.top,
+            path,
+            old_mode,
+            write,
+            notes,
+        )
     }
 
     /// `pathspecs` parsed against the top of the work tree `top` (no

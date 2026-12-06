@@ -110,6 +110,37 @@ fn add_stages_like_git() {
     assert_eq!(state(&lib), state(&git));
 }
 
+/// Files above `core.bigFileThreshold` are streamed into a pack of their
+/// own, as `git add` does; the index is the same.
+#[test]
+fn add_streams_large_files() {
+    let big = "x".repeat(4096);
+    let fixture = || {
+        Fixture::new()
+            .git(["init", "-q"])
+            .git(["config", "core.bigFileThreshold", "1k"])
+            .write("big.bin", &big)
+            .write("small.txt", "small\n")
+    };
+    let (git, lib) = (fixture(), fixture());
+    if git.is_skipped() {
+        return;
+    }
+    let git = git.git(["add", "."]);
+    open(&lib).add(["."], AddOptions::new()).unwrap();
+    assert_eq!(state(&lib), state(&git));
+    // The large blob is not a loose object.
+    let id = text(lib.git_output(["rev-parse", ":big.bin"]).stdout);
+    let id = id.trim();
+    let loose = lib
+        .work_dir()
+        .join(".git/objects")
+        .join(&id[..2])
+        .join(&id[2..]);
+    assert!(!loose.exists());
+    assert_eq!(text(lib.git_output(["cat-file", "-p", id]).stdout), big);
+}
+
 #[test]
 fn add_reports_ignored_and_unmatched_paths() {
     let fx = changed();

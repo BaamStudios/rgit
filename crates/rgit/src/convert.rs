@@ -60,7 +60,7 @@ impl Filter {
         refname: Option<String>,
         treeish: Option<&ObjectId>,
     ) -> Result<Filter> {
-        let mut converter = Converter::new(
+        let converter = Converter::new(
             &repo.config,
             &repo.attribute_options(),
             repo.work_dir().map(std::path::Path::to_path_buf),
@@ -93,24 +93,6 @@ impl Filter {
         Ok(())
     }
 
-    /// The blob form of the work tree content `data` of `path` for
-    /// storing it (`git add`): the `clean` or `process` filter driver, and
-    /// `core.safecrlf` as configured. Messages go to `notes`.
-    ///
-    /// # Errors
-    /// [`Error::Conversion`] for a conversion git refuses (a `required`
-    /// filter driver failed, `core.safecrlf`, an encoding that does not
-    /// fit).
-    pub(crate) fn to_git_checked(
-        &self,
-        path: &[u8],
-        data: Vec<u8>,
-        notes: &mut Vec<crate::Diagnostic>,
-    ) -> Result<Vec<u8>> {
-        let r = self.0.to_git(path, data, self.0.store_options());
-        self.result(path, r, notes)
-    }
-
     /// The work tree form of blob `id` with content `data` at `path`
     /// (line endings, `ident`, `working-tree-encoding`, the `smudge` or
     /// `process` filter driver). Messages go to `notes`.
@@ -126,6 +108,44 @@ impl Filter {
     ) -> Result<Vec<u8>> {
         let r = self.0.to_worktree(path, data, Some(id));
         self.result(path, r, notes)
+    }
+
+    /// The stage-0 entry for the work tree file `path`
+    /// ([`rgit_porcelain::add::worktree_entry`]): its content converted
+    /// for storing and (with `write`) stored. Messages go to `notes`.
+    ///
+    /// # Errors
+    /// [`Error::Io`] for a file that cannot be read,
+    /// [`Error::Conversion`] for a conversion git refuses.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn worktree_entry(
+        &self,
+        odb: &ObjectDatabase,
+        checker: &rgit_worktree::stat::Checker,
+        top: &std::path::Path,
+        path: &[u8],
+        old_mode: Option<rgit_index::Mode>,
+        write: bool,
+        notes: &mut Vec<crate::Diagnostic>,
+    ) -> Result<Option<rgit_index::Entry>> {
+        use rgit_porcelain::add::{EntryError, worktree_entry};
+        let r = worktree_entry(odb, checker, top, path, old_mode, write, false, || {
+            Ok::<_, std::convert::Infallible>(&self.0)
+        });
+        let messages = self.0.take_diagnostics();
+        match r {
+            Ok(entry) => {
+                notes.extend(messages.into_iter().map(diagnostic));
+                Ok(entry)
+            }
+            Err(EntryError::Convert(e)) => Err(conversion_error(path, e, messages)),
+            Err(EntryError::Read(_, Some(e))) => Err(Error::io(
+                top.join(String::from_utf8_lossy(path).as_ref()),
+                e,
+            )),
+            Err(EntryError::Read(m, None)) => Err(Error::corrupt_message(m)),
+            Err(EntryError::Converter(never)) => match never {},
+        }
     }
 
     fn result(

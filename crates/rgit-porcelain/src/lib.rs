@@ -90,6 +90,7 @@ pub mod grafts;
 pub mod grep;
 pub mod history;
 pub mod index;
+pub mod large;
 pub mod maintenance;
 pub mod merge;
 pub mod messages;

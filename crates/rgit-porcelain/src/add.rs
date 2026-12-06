@@ -275,3 +275,121 @@ impl<M: Matcher> Walk<'_, M> {
         }
     }
 }
+
+/// Why [`worktree_entry`] failed.
+#[derive(Debug)]
+pub enum EntryError<E> {
+    /// The file could not be read or its blob not stored: git's `error:`
+    /// text, and the I/O error behind it if there is one.
+    Read(String, Option<std::io::Error>),
+    /// The converter could not be made (the caller's error).
+    Converter(E),
+    /// A conversion git refuses (`core.safecrlf=true`, an encoding that
+    /// does not fit, a `required` filter driver that failed).
+    Convert(crate::Error),
+}
+
+/// git's error text for a blob of the work tree file `path` that the
+/// object database refused: its own lines, then `<path>: failed to
+/// insert into database`, joined with `\nerror: `.
+#[must_use]
+pub fn insert_failure(err: &rgit_odb::Error, path: &str) -> String {
+    let mut lines = err.git_lines();
+    lines.push(format!("{path}: failed to insert into database"));
+    lines.join("\nerror: ")
+}
+
+/// The stage-0 entry for the work tree file `path` below `root` as `git
+/// add` makes it: the blob of its content (regular files go through the
+/// conversion of `converter`, with `core.safecrlf` unless `quiet`),
+/// stored in `odb` when `write`, and its file data. `old_mode` is the
+/// mode of the entry it replaces (for `core.fileMode=false` and
+/// `core.symlinks=false`). Files above `core.bigFileThreshold` that need
+/// no conversion are hashed and stored as a stream.
+///
+/// `converter` is called only when a regular file is read.
+/// `Ok(None)`: no file there (or nothing git can track).
+///
+/// # Errors
+/// [`EntryError`]; the texts are git's (`open("<path>"): <reason>`, ...).
+#[allow(clippy::too_many_arguments)]
+pub fn worktree_entry<O, I, C, E>(
+    odb: &rgit_odb::ObjectDatabase,
+    checker: &rgit_worktree::stat::Checker,
+    root: &Path,
+    path: &[u8],
+    old_mode: Option<rgit_index::Mode>,
+    write: bool,
+    quiet: bool,
+    converter: impl Fn() -> std::result::Result<C, E>,
+) -> std::result::Result<Option<rgit_index::Entry>, EntryError<E>>
+where
+    C: std::ops::Deref<Target = crate::worktree_content::Converter<O, I>>,
+    O: std::ops::Deref<Target = rgit_odb::ObjectDatabase>,
+    I: std::ops::Deref<Target = Index>,
+{
+    use crate::large;
+    use rgit_messages::strerror;
+    use rgit_object::ObjectKind;
+    let shown = String::from_utf8_lossy(path);
+    let read_err = |what: &str, e: std::io::Error| {
+        EntryError::Read(format!("{what}(\"{shown}\"): {}", strerror(&e)), Some(e))
+    };
+    let Some(meta) = checker.lstat(path).map_err(|e| read_err("lstat", e))? else {
+        return Ok(None);
+    };
+    let Some(mode) = rgit_worktree::stat::mode_from_metadata(&meta, checker.options(), old_mode)
+    else {
+        return Ok(None);
+    };
+    let full = os_path(root, path);
+    let big = if mode.is_file() && large::streams_file(odb, &meta) {
+        let conv = converter().map_err(EntryError::Converter)?;
+        if conv.converts(path) {
+            None
+        } else {
+            let id = large::blob_from_file(odb, odb.hash_kind(), &full, meta.len(), write)
+                .map_err(|e| match e {
+                    large::FileError::Read(e) => read_err("open", e),
+                    large::FileError::Odb(e) => EntryError::Read(insert_failure(&e, &shown), None),
+                })?;
+            Some(id)
+        }
+    } else {
+        None
+    };
+    let id = if let Some(id) = big {
+        id
+    } else {
+        let data = if meta.file_type().is_symlink() {
+            std::fs::read_link(&full)
+                .map(|t| t.as_os_str().as_encoded_bytes().to_vec())
+                .map_err(|e| read_err("readlink", e))?
+        } else {
+            let raw = std::fs::read(&full).map_err(|e| read_err("open", e))?;
+            if mode.is_file() {
+                let conv = converter().map_err(EntryError::Converter)?;
+                let c = conv.conversion(path);
+                let opts = if quiet {
+                    rgit_convert::Options::QUIET
+                } else {
+                    conv.store_options()
+                };
+                conv.to_git_with(&c, path, raw, opts)
+                    .map_err(EntryError::Convert)?
+            } else {
+                raw
+            }
+        };
+        if write {
+            odb.write(ObjectKind::Blob, &data)
+                .map_err(|e| EntryError::Read(insert_failure(&e, &shown), None))?
+        } else {
+            rgit_hash::hash_object(odb.hash_kind(), "blob", &data)
+                .map_err(|e| EntryError::Read(e.to_string(), None))?
+        }
+    };
+    let mut entry = rgit_index::Entry::new(path.to_vec(), rgit_index::Stage::MERGED, mode, id);
+    entry.stat = rgit_worktree::stat::stat_at(root, path, &meta);
+    Ok(Some(entry))
+}

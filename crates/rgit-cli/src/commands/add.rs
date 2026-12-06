@@ -129,77 +129,29 @@ pub(crate) fn entry_for(
     dry_run: bool,
     quiet: bool,
 ) -> Result<Option<Entry>, EntryError> {
-    let shown = lossy(path);
-    let strerror = |e: &std::io::Error| crate::global::strerror(e);
-    let read_err = EntryError::Read;
-    let Some(meta) = checker
-        .lstat(path)
-        .map_err(|e| read_err(format!("lstat(\"{shown}\"): {}", strerror(&e))))?
-    else {
-        return Ok(None);
-    };
-    let Some(mode) = mode_from_metadata(&meta, checker.options(), old.map(|e| e.mode)) else {
-        return Ok(None);
-    };
-    let full = os_path(root, path);
-    let big = if mode.is_file() && crate::large::streams_file(repo.odb(), &meta) {
-        let conv = repo.converter().map_err(EntryError::Fatal)?;
-        if conv.converts(path) {
-            None
-        } else {
-            let id = crate::large::blob_from_file(repo.odb(), repo.hash, &full, meta.len(), !dry_run)
-                .map_err(|e| match e {
-                    crate::large::FileError::Read(e) => {
-                        read_err(format!("open(\"{shown}\"): {}", strerror(&e)))
-                    }
-                    crate::large::FileError::Odb(e) => {
-                        read_err(crate::messages::objects::insert_failure(&e, &shown))
-                    }
-                })?;
-            Some(id)
+    use rgit_porcelain::add::EntryError as E;
+    let entry = rgit_porcelain::add::worktree_entry(
+        repo.odb(),
+        checker,
+        root,
+        path,
+        old.map(|e| e.mode),
+        !dry_run,
+        quiet,
+        || repo.converter().map(crate::convert::Shared),
+    )
+    .map_err(|e| match e {
+        E::Read(m, _) => EntryError::Read(m),
+        E::Converter(d) => EntryError::Fatal(d),
+        E::Convert(e) => EntryError::Fatal(crate::convert::conversion_die(e)),
+    })?;
+    Ok(entry.map(|mut entry| {
+        if let Some(o) = old {
+            entry.flags = o.flags;
+            entry.flags.intent_to_add = false;
         }
-    } else {
-        None
-    };
-    let id = if let Some(id) = big {
-        id
-    } else {
-    let data = if meta.file_type().is_symlink() {
-        std::fs::read_link(&full)
-            .map(|t| t.as_os_str().as_encoded_bytes().to_vec())
-            .map_err(|e| read_err(format!("readlink(\"{shown}\"): {}", strerror(&e))))?
-    } else {
-        let raw = std::fs::read(&full)
-            .map_err(|e| read_err(format!("open(\"{shown}\"): {}", strerror(&e))))?;
-        if mode.is_file() {
-            let conv = repo.converter().map_err(EntryError::Fatal)?;
-            let c = conv.conversion(path);
-            let opts = if quiet {
-                rgit_convert::Options::QUIET
-            } else {
-                rgit_convert::Options::store(conv.config())
-            };
-            conv.to_git_with(&c, path, raw, opts)
-                .map_err(EntryError::Fatal)?
-        } else {
-            raw
-        }
-    };
-    if dry_run {
-        rgit_hash::hash_object(repo.hash, "blob", &data).map_err(|e| read_err(e.to_string()))?
-    } else {
-        repo.odb()
-            .write(ObjectKind::Blob, &data)
-            .map_err(|e| read_err(crate::messages::objects::insert_failure(&e, &shown)))?
-    }
-    };
-    let mut entry = Entry::new(path.to_vec(), Stage::MERGED, mode, id);
-    entry.stat = rgit_worktree::stat::stat_at(root, path, &meta);
-    if let Some(o) = old {
-        entry.flags = o.flags;
-        entry.flags.intent_to_add = false;
-    }
-    Ok(Some(entry))
+        entry
+    }))
 }
 
 /// The empty intent-to-add entry for the new file `path` (`-N`).
