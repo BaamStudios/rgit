@@ -277,7 +277,7 @@ fn fix_header(
     file.seek(SeekFrom::Start(8))?;
     file.write_all(&count.to_be_bytes())?;
     file.seek(SeekFrom::Start(0))?;
-    let mut hasher = rgit_hash::Hasher::new(hash);
+    let mut hasher = rgit_hash::Hasher::new_checksum(hash);
     let mut left = body;
     let mut chunk = vec![0u8; 1 << 16];
     while left > 0 {

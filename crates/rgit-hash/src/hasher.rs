@@ -25,6 +25,8 @@ pub struct Hasher(Inner);
 #[derive(Clone)]
 enum Inner {
     Sha1(Box<sha1_checked::Sha1>),
+    /// Without collision detection ([`Hasher::new_checksum`]).
+    Sha1Plain(sha1::Sha1),
     Sha256(sha2::Sha256),
 }
 
@@ -41,10 +43,22 @@ impl Hasher {
         })
     }
 
+    /// A hasher for the trailing checksum of a file this process writes
+    /// (a pack, an index): SHA-1 runs without collision detection, which
+    /// protects object ids, not checksums of our own output, and costs
+    /// several times the plain hash. git does the same since 2.47. Never
+    /// use it for object ids or for checking data read from elsewhere.
+    pub fn new_checksum(kind: HashKind) -> Hasher {
+        match kind {
+            HashKind::Sha1 => Hasher(Inner::Sha1Plain(sha1::Sha1::new())),
+            HashKind::Sha256 => Hasher::new(kind),
+        }
+    }
+
     /// The kind this hasher produces.
     pub fn kind(&self) -> HashKind {
         match self.0 {
-            Inner::Sha1(_) => HashKind::Sha1,
+            Inner::Sha1(_) | Inner::Sha1Plain(_) => HashKind::Sha1,
             Inner::Sha256(_) => HashKind::Sha256,
         }
     }
@@ -53,6 +67,7 @@ impl Hasher {
     pub fn update(&mut self, data: &[u8]) {
         match &mut self.0 {
             Inner::Sha1(h) => sha1_checked::Digest::update(h.as_mut(), data),
+            Inner::Sha1Plain(h) => h.update(data),
             Inner::Sha256(h) => h.update(data),
         }
     }
@@ -68,6 +83,7 @@ impl Hasher {
                     })
                 }
             },
+            Inner::Sha1Plain(h) => Ok(ObjectId::Sha1(h.finalize().into())),
             Inner::Sha256(h) => Ok(ObjectId::Sha256(h.finalize().into())),
         }
     }
