@@ -10,9 +10,7 @@ use rgit_commit::message::{self as cmsg, Cleanup};
 use rgit_config::Environment;
 use rgit_hash::ObjectId;
 use rgit_ident::{IdentConfig, Resolver, Role, Strictness};
-use rgit_object::ObjectKind;
 use rgit_porcelain::commit as pc;
-use rgit_refs::reflog::Committer;
 
 use crate::error::Diagnostic;
 use crate::{Error, Repository, Result, Signature, Time, messages};
@@ -37,6 +35,12 @@ pub enum MessageCleanup {
 /// A callback that gets the output of each hook that ran.
 type HookOutput = Box<dyn FnMut(&str, &BStr) + Send>;
 
+/// Signs a commit for [`CommitOptions::sign`]: gets the bytes of the
+/// commit object and returns the signature (an ASCII-armored OpenPGP,
+/// SSH or X.509 signature, what `gpg -bsa` or `ssh-keygen -Y sign`
+/// print), or an error text.
+pub type CommitSigner = Box<dyn FnMut(&[u8]) -> std::result::Result<Vec<u8>, String> + Send>;
+
 /// The options of [`Repository::commit`]. There is no editor in the
 /// library: the message is given ([`CommitOptions::message`]) or, for
 /// an amend, taken over from the amended commit.
@@ -59,6 +63,7 @@ pub struct CommitOptions {
     run_hooks: bool,
     cleanup: MessageCleanup,
     hook_output: Option<HookOutput>,
+    signer: Option<CommitSigner>,
 }
 
 impl std::fmt::Debug for CommitOptions {
@@ -74,6 +79,7 @@ impl std::fmt::Debug for CommitOptions {
             .field("signoff", &self.signoff)
             .field("run_hooks", &self.run_hooks)
             .field("cleanup", &self.cleanup)
+            .field("signed", &self.signer.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -148,13 +154,34 @@ impl CommitOptions {
         self
     }
 
-    /// Run the `pre-commit`, `prepare-commit-msg`, `commit-msg` and
-    /// `post-commit` hooks of the repository, as `git commit` does
+    /// Run the `pre-commit`, `prepare-commit-msg`, `commit-msg`,
+    /// `reference-transaction`, `post-commit` and (after an amend)
+    /// `post-rewrite` hooks of the repository, as `git commit` does
     /// (without `--no-verify`). Off by default: a library call runs no
     /// programs unless asked to.
     #[must_use]
     pub fn run_hooks(mut self, yes: bool) -> CommitOptions {
         self.run_hooks = yes;
+        self
+    }
+
+    /// Sign the commit with `signer` (`git commit -S`): it gets the
+    /// commit object and returns the signature, which goes into the
+    /// object's `gpgsig` header. The library does not run `gpg` itself
+    /// (`commit.gpgSign` is not read); the signer may.
+    ///
+    /// ```
+    /// let options = rgit::CommitOptions::new()
+    ///     .message("Signed")
+    ///     .sign(Box::new(|payload: &[u8]| {
+    ///         // Hand `payload` to the signing program of your choice.
+    ///         let _ = payload;
+    ///         Ok(b"-----BEGIN PGP SIGNATURE-----\n...\n-----END PGP SIGNATURE-----\n".to_vec())
+    ///     }));
+    /// ```
+    #[must_use]
+    pub fn sign(mut self, signer: CommitSigner) -> CommitOptions {
+        self.signer = Some(signer);
         self
     }
 
@@ -213,7 +240,21 @@ impl Hooks<'_> {
         args: &[&std::ffi::OsStr],
         env: &[(OsString, OsString)],
     ) -> Result<()> {
+        self.run_with_input(event, args, env, b"")
+    }
+
+    /// [`Hooks::run`] with `input` on the hook's standard input.
+    fn run_with_input(
+        &mut self,
+        event: &str,
+        args: &[&std::ffi::OsStr],
+        env: &[(OsString, OsString)],
+        input: &[u8],
+    ) -> Result<()> {
         let mut opts = rgit_hook::RunOptions::with_args(args.iter().copied());
+        if !input.is_empty() {
+            opts = opts.stdin(rgit_hook::Input::Data(input));
+        }
         opts.env = env.to_vec();
         let outcome = self
             .hooks
@@ -380,10 +421,22 @@ impl Repository {
             }
             (false, _) => None,
         };
-        let author = match (options.author.take(), &old) {
+        // Concluding a cherry-pick keeps the author of the picked commit.
+        let git_dir = self.git_dir();
+        let picked = match (options.amend, &options.parents) {
+            (false, None) => rgit_refs::read_root_ref_text(git_dir, "CHERRY_PICK_HEAD")
+                .ok()
+                .and_then(|s| {
+                    ObjectId::from_hex(self.object_format(), s.trim_end().as_bytes()).ok()
+                })
+                .map(|id| self.parse_commit(&id))
+                .transpose()?,
+            _ => None,
+        };
+        let author = match (options.author.take(), old.as_ref().or(picked.as_ref())) {
             (Some(a), _) => self.signature(Role::Author, Some(a), &resolver)?,
-            (None, Some(old)) if old.author.time.is_some() => {
-                self.signature(Role::Author, Some(old.author.clone()), &resolver)?
+            (None, Some(from)) if from.author.time.is_some() => {
+                self.signature(Role::Author, Some(from.author.clone()), &resolver)?
             }
             (None, _) => self.signature(Role::Author, None, &resolver)?,
         };
@@ -432,7 +485,6 @@ impl Repository {
             index.set_cache_tree(cache_tree);
         }
 
-        let git_dir = self.git_dir();
         // The state of a merge or pick in progress counts unless the
         // parents are given.
         let picking = !options.amend && options.parents.is_none();
@@ -550,10 +602,6 @@ impl Repository {
                     .to_string(),
             )]);
         }
-        let id = self
-            .odb
-            .write(ObjectKind::Commit, &prepared.commit.serialize())
-            .map_err(Error::corrupt)?;
         let concludes = pc::Concludes {
             amend: options.amend,
             merge: parents.len() > 1 && !merge_heads.is_empty(),
@@ -562,27 +610,94 @@ impl Repository {
             rebase: git_dir.join("rebase-merge").is_dir(),
             initial: head.is_none(),
         };
-        let kind = concludes.reflog_kind();
-        let reflog = pc::reflog_message(kind, &String::from_utf8_lossy(cmsg::first_line(&message)));
-        let reflog_committer = Committer::new(
-            &committer.name,
-            &committer.email,
-            committer.time.seconds.max(0) as u64,
-            {
-                let m = committer.time.offset_minutes;
-                let sign = if m < 0 { -1 } else { 1 };
-                sign * (m.abs() / 60 * 100 + m.abs() % 60)
+        let ref_hooks = self.ref_hooks(options.run_hooks)?;
+        let kinds = crate::branch::Kinds(&self.odb);
+        let mut update_hooks = self.update_hooks(&kinds, ref_hooks.as_ref())?;
+        let store = self.ref_store()?;
+        let mut sign = options
+            .signer
+            .take()
+            .map(|mut f| move |payload: &[u8]| f(payload));
+        let id = pc::record(
+            &self.odb,
+            &store,
+            &mut update_hooks,
+            prepared.commit,
+            pc::Record {
+                git_dir,
+                head,
+                concludes,
+                reflog_kind: None,
+                sign: sign
+                    .as_mut()
+                    .map(|f| f as &mut dyn FnMut(&[u8]) -> std::result::Result<Vec<u8>, String>),
             },
-        );
-        self.update_ref("HEAD", id, head, &reflog, Some(reflog_committer), false)?;
-        concludes.clean_up(git_dir);
+        )
+        .map_err(|e| match e {
+            pc::RecordError::Sign(text) => Error::Refused {
+                message: rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT.to_string(),
+                diagnostics: vec![Diagnostic {
+                    level: crate::Level::Error,
+                    text,
+                }],
+            },
+            pc::RecordError::Write(e) => Error::corrupt(e),
+            pc::RecordError::Ref(e) => crate::branch::transaction_error(e),
+        })?;
+        drop(update_hooks);
         self.write_locked_index(&mut index, mtime, lock)?;
-        if let Some(hooks) = hooks.as_mut() {
-            // Its failure does not undo the commit (githooks(5)).
-            let _ = hooks.run("post-commit", &[], &hook_env);
-        }
+        let mut steps = After {
+            repo: self,
+            hooks: hooks.as_mut(),
+            env: &hook_env,
+            author: &author,
+            committer: &committer,
+        };
+        let amended = head.filter(|_| options.amend);
+        pc::after_commit(&mut steps, amended, id, false)?;
         Ok(id)
     }
+}
+
+/// What follows a commit of the library: the `post-commit` and
+/// `post-rewrite` hooks (when they run; their failure does not undo the
+/// commit, githooks(5)) and the notes of an amended commit. `rerere` and
+/// `gc --auto` are left to the caller.
+struct After<'a, 'h> {
+    repo: &'a Repository,
+    hooks: Option<&'a mut Hooks<'h>>,
+    env: &'a [(OsString, OsString)],
+    author: &'a rgit_object::Signature,
+    committer: &'a rgit_object::Signature,
+}
+
+impl pc::AfterCommit for After<'_, '_> {
+    type Error = Error;
+
+    fn rerere(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn post_commit(&mut self) -> Result<()> {
+        if let Some(hooks) = self.hooks.as_mut() {
+            let _ = hooks.run("post-commit", &[], self.env);
+        }
+        Ok(())
+    }
+
+    fn copy_notes(&mut self, old: &ObjectId, new: &ObjectId) -> Result<()> {
+        self.repo
+            .copy_notes_after_amend(old, new, self.author, self.committer)
+    }
+
+    fn post_rewrite(&mut self, input: &[u8]) -> Result<()> {
+        if let Some(hooks) = self.hooks.as_mut() {
+            let _ = hooks.run_with_input("post-rewrite", &["amend".as_ref()], self.env, input);
+        }
+        Ok(())
+    }
+
+    fn auto_gc(&mut self) {}
 }
 
 impl Signature {
@@ -607,5 +722,121 @@ impl Signature {
     pub fn with_time(mut self, time: Time) -> Signature {
         self.time = Some(time);
         self
+    }
+}
+
+impl Repository {
+    /// Copies the notes of the amended commit `old` to `new` as `git
+    /// commit --amend` does: into every ref `notes.rewriteRef` (or
+    /// `GIT_NOTES_REWRITE_REF`) names, unless `notes.rewrite.amend` is
+    /// false, combined as `notes.rewriteMode` (or `GIT_NOTES_REWRITE_MODE`)
+    /// says. Each ref gets a notes commit by `author`.
+    fn copy_notes_after_amend(
+        &self,
+        old: &ObjectId,
+        new: &ObjectId,
+        author: &rgit_object::Signature,
+        committer: &rgit_object::Signature,
+    ) -> Result<()> {
+        use rgit_notes::{Combine, Notes};
+        let env: &dyn Environment = &*self.env;
+        let env_refs = env.var("GIT_NOTES_REWRITE_REF");
+        if env_refs.is_none()
+            && self.config.bool("notes.rewrite.amend").ok().flatten() == Some(false)
+        {
+            return Ok(());
+        }
+        let mode = match env.var("GIT_NOTES_REWRITE_MODE") {
+            Some(v) => Some(v.to_string_lossy().into_owned()),
+            None => self
+                .config
+                .string("notes.rewritemode")
+                .ok()
+                .flatten()
+                .map(|v| v.to_string()),
+        };
+        let combine = match mode {
+            Some(m) => match Combine::from_rewrite_mode(&m) {
+                Some(c) => Some(c),
+                None => {
+                    self.push_diagnostics([Diagnostic {
+                        level: crate::Level::Error,
+                        text: format!("Bad notes.rewriteMode value: '{m}'"),
+                    }]);
+                    None
+                }
+            },
+            None => Some(Combine::Concatenate),
+        };
+        let patterns: Vec<String> = match env_refs {
+            Some(v) => v
+                .to_string_lossy()
+                .split(':')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            None => self
+                .config
+                .entries()
+                .iter()
+                .filter(|e| e.name == "notes.rewriteref")
+                .filter_map(|e| e.value.as_ref())
+                .map(|v| String::from_utf8_lossy(v).into_owned())
+                .collect(),
+        };
+        let mut names: Vec<String> = Vec::new();
+        for p in patterns {
+            if !p.starts_with("refs/notes/") {
+                self.push_diagnostics([Diagnostic::warning(format!(
+                    "Refusing to rewrite notes in {p} (outside of refs/notes/)"
+                ))]);
+                continue;
+            }
+            if p.contains(['*', '?', '[']) {
+                let flags = rgit_pathspec::wildmatch::WildmatchFlags::PATHNAME;
+                for r in self.references("refs/notes/")? {
+                    if rgit_pathspec::wildmatch::wildmatch(p.as_bytes(), &r.name, flags) {
+                        let n = r.name.to_string();
+                        if !names.contains(&n) {
+                            names.push(n);
+                        }
+                    }
+                }
+            } else if !names.contains(&p) {
+                names.push(p);
+            }
+        }
+        let message = "Notes added by 'git commit --amend'";
+        for name in names {
+            let head = rgit_refs::RefStore::resolve_oid(&self.refs, &name)
+                .ok()
+                .flatten();
+            let tree = match head {
+                Some(id) => Some(self.parse_commit(&id)?.tree),
+                None => None,
+            };
+            let mut notes = Notes::load(&self.odb, tree.as_ref()).map_err(Error::corrupt)?;
+            if let (Some(note), Some(combine)) = (notes.get(old), combine) {
+                notes
+                    .add(&self.odb, *new, note, combine)
+                    .map_err(Error::corrupt)?;
+            }
+            let tree = notes.write(&self.odb).map_err(Error::corrupt)?;
+            let parents: Vec<ObjectId> = head.into_iter().collect();
+            let text = format!("{message}\n");
+            let commit = NewCommit {
+                tree,
+                parents: &parents,
+                author,
+                committer,
+                encoding: None,
+                message: text.as_bytes(),
+            };
+            let id = rgit_commit::create_commit(&self.odb, &commit).map_err(Error::corrupt)?;
+            let update =
+                rgit_refs::RefUpdate::update(&name, id, head).message(format!("notes: {message}"));
+            self.run_updates(&self.ref_store()?, vec![update], &[])?;
+        }
+        Ok(())
     }
 }

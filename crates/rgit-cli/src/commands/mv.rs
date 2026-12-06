@@ -158,7 +158,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         &mut report,
     )
     .map_err(|e| Die::Fatal(e.message()))?;
-    drop(report);
     drop(out);
     if options.dry_run {
         lock.rollback();

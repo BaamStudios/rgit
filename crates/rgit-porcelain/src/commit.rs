@@ -165,3 +165,156 @@ impl Concludes {
         }
     }
 }
+
+/// Signs the bytes of a commit object: returns the signature for its
+/// `gpgsig` header (`gpgsig-sha256` in a SHA-256 repository).
+pub type Sign<'a, E> = &'a mut dyn FnMut(&[u8]) -> std::result::Result<Vec<u8>, E>;
+
+/// Adds `signature` (trailing line feeds dropped) to `commit` as its
+/// `gpgsig` header (`gpgsig-sha256` for SHA-256).
+pub fn add_signature(commit: &mut Commit, hash: rgit_hash::HashKind, mut signature: Vec<u8>) {
+    while signature.last() == Some(&b'\n') {
+        signature.pop();
+    }
+    let name: &[u8] = match hash {
+        rgit_hash::HashKind::Sha256 => b"gpgsig-sha256",
+        _ => b"gpgsig",
+    };
+    commit
+        .block_mut()
+        .headers
+        .push(rgit_object::Header::new(name, signature));
+}
+
+/// Why [`record`] failed.
+#[derive(Debug)]
+pub enum RecordError<E> {
+    /// The signing callback failed (git: `failed to write commit
+    /// object`).
+    Sign(E),
+    /// The object could not be written.
+    Write(rgit_odb::Error),
+    /// The `HEAD` update failed (a lock, a changed `HEAD`, the
+    /// `reference-transaction` hook refused).
+    Ref(rgit_refs::TransactionError),
+}
+
+/// What [`record`] records.
+pub struct Record<'a, E> {
+    /// The git directory (the state files the commit concludes are
+    /// removed there).
+    pub git_dir: &'a std::path::Path,
+    /// `HEAD` before the commit (`None` on an unborn branch): the update
+    /// fails if it moved since.
+    pub head: Option<rgit_hash::ObjectId>,
+    /// What the commit concludes.
+    pub concludes: Concludes,
+    /// Replaces [`Concludes::reflog_kind`] in the reflog message (the
+    /// command line passes `GIT_REFLOG_ACTION`).
+    pub reflog_kind: Option<&'a str>,
+    /// Signs the commit.
+    pub sign: Option<Sign<'a, E>>,
+}
+
+/// Writes `commit` (signed by [`Record::sign`]), moves `HEAD` (or its
+/// branch) to it in one transaction of `store` run with `hooks` (reflog
+/// entry `<kind>: <subject>`, object checks, the `reference-transaction`
+/// hook if the caller's hooks run it) and removes the state files the
+/// commit concludes. Returns the new commit's id.
+///
+/// What follows a commit (`rerere`, the `post-commit` hook, notes and
+/// `post-rewrite` after an amend, `gc --auto`) is [`after_commit`].
+///
+/// # Errors
+/// [`RecordError`]; the object is written before the reference fails.
+pub fn record<E>(
+    odb: &rgit_odb::ObjectDatabase,
+    store: &dyn rgit_refs::RefStore,
+    hooks: &mut dyn rgit_refs::RefHooks,
+    mut commit: Commit,
+    rec: Record<'_, E>,
+) -> std::result::Result<rgit_hash::ObjectId, RecordError<E>> {
+    use rgit_refs::{RefUpdate, Transaction};
+    if let Some(sign) = rec.sign {
+        let signature = sign(&commit.serialize()).map_err(RecordError::Sign)?;
+        add_signature(&mut commit, odb.hash_kind(), signature);
+    }
+    let id = odb
+        .write(rgit_object::ObjectKind::Commit, &commit.serialize())
+        .map_err(RecordError::Write)?;
+    let kind = rec.reflog_kind.unwrap_or(rec.concludes.reflog_kind());
+    let subject = rgit_commit::message::first_line(commit.message());
+    let reflog = reflog_message(kind, &String::from_utf8_lossy(subject));
+    let update = match rec.head {
+        Some(h) => RefUpdate::update("HEAD", id, Some(h)),
+        None => RefUpdate::create("HEAD", id),
+    }
+    .message(reflog);
+    let mut tx = Transaction::new(store);
+    tx.push(update)
+        .and_then(|()| tx.commit(hooks))
+        .map_err(RecordError::Ref)?;
+    rec.concludes.clean_up(rec.git_dir);
+    Ok(id)
+}
+
+/// The steps after a commit, in the order `git commit` takes them
+/// ([`after_commit`]).
+pub trait AfterCommit {
+    /// What a step can fail with.
+    type Error;
+    /// Records the resolutions of the conflicts the commit concludes
+    /// (`rerere`).
+    ///
+    /// # Errors
+    /// The caller's.
+    fn rerere(&mut self) -> std::result::Result<(), Self::Error>;
+    /// Runs the `post-commit` hook.
+    ///
+    /// # Errors
+    /// The caller's.
+    fn post_commit(&mut self) -> std::result::Result<(), Self::Error>;
+    /// After `--amend`: copies the notes of `old` to `new`
+    /// (`notes.rewrite.amend`, `notes.rewriteRef`).
+    ///
+    /// # Errors
+    /// The caller's.
+    fn copy_notes(
+        &mut self,
+        old: &rgit_hash::ObjectId,
+        new: &rgit_hash::ObjectId,
+    ) -> std::result::Result<(), Self::Error>;
+    /// After `--amend`: runs the `post-rewrite` hook with argument
+    /// `amend` and `input` (`<old> <new>\n`) on its standard input.
+    ///
+    /// # Errors
+    /// The caller's.
+    fn post_rewrite(&mut self, input: &[u8]) -> std::result::Result<(), Self::Error>;
+    /// Hands over to `gc --auto` (failures are not the commit's).
+    fn auto_gc(&mut self);
+}
+
+/// Runs the steps that follow the commit `new`: `rerere`, the
+/// `post-commit` hook, after an amend of `amended` (unless
+/// `no_post_rewrite`) the notes copy and the `post-rewrite` hook, then
+/// `gc --auto`.
+///
+/// # Errors
+/// The first step that fails; the steps after it do not run.
+pub fn after_commit<E>(
+    steps: &mut dyn AfterCommit<Error = E>,
+    amended: Option<rgit_hash::ObjectId>,
+    new: rgit_hash::ObjectId,
+    no_post_rewrite: bool,
+) -> std::result::Result<(), E> {
+    steps.rerere()?;
+    steps.post_commit()?;
+    if let (Some(old), false) = (amended, no_post_rewrite) {
+        steps.copy_notes(&old, &new)?;
+        // githooks(5): `<old> <new>` lines on standard input.
+        let input = format!("{} {}\n", old.to_hex(), new.to_hex());
+        steps.post_rewrite(input.as_bytes())?;
+    }
+    steps.auto_gc();
+    Ok(())
+}

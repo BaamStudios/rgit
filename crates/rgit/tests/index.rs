@@ -288,10 +288,8 @@ fn commit_concludes_a_cherry_pick() {
     open(&lib)
         .commit(CommitOptions::new().message("picked"))
         .unwrap();
-    // The ids differ: git keeps the author of the picked commit, the
-    // library does not (yet).
-    let without_head = |s: String| s.lines().skip(2).collect::<Vec<_>>().join("\n");
-    assert_eq!(without_head(state(&lib)), without_head(state(&git)));
+    // The commit keeps the author of the picked commit, as git's does.
+    assert_eq!(state(&lib), state(&git));
     assert!(!lib.work_dir().join(".git/CHERRY_PICK_HEAD").exists());
 }
 
@@ -577,4 +575,85 @@ fn rename_like_git() {
     )
     .unwrap();
     assert_eq!(state(&lib), state(&git));
+}
+
+#[test]
+fn commit_signs_through_the_callback() {
+    let fx = changed().git(["add", "-A"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = std::sync::Arc::clone(&seen);
+    let id =
+        repo.commit(CommitOptions::new().message("signed").sign(Box::new(
+            move |payload: &[u8]| {
+                keep.lock().unwrap().extend_from_slice(payload);
+                Ok(b"-----BEGIN SIG-----\nabc\n-----END SIG-----\n".to_vec())
+            },
+        )))
+        .unwrap();
+    // The signed payload is the commit without the signature header.
+    let raw = text(fx.git_stdout(["cat-file", "commit", &id.to_string()]));
+    assert!(raw.contains("gpgsig -----BEGIN SIG-----\n abc\n -----END SIG-----\n"));
+    let payload = String::from_utf8(seen.lock().unwrap().clone()).unwrap();
+    let without: String = raw
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with("gpgsig ") && !l.starts_with(' '))
+        .collect();
+    assert_eq!(payload, without);
+
+    // A failing signer makes no commit.
+    let before = fx.git_stdout(["rev-parse", "HEAD"]);
+    let err = repo
+        .commit(
+            CommitOptions::new()
+                .message("unsigned")
+                .allow_empty(true)
+                .sign(Box::new(|_: &[u8]| Err("no key".to_string()))),
+        )
+        .unwrap_err();
+    assert_eq!(err.to_string(), "failed to write commit object");
+    assert_eq!(fx.git_stdout(["rev-parse", "HEAD"]), before);
+}
+
+#[test]
+fn amend_copies_notes_and_runs_post_rewrite_like_git() {
+    let make = || {
+        changed()
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "third"])
+            .git(["notes", "add", "-m", "a note", "HEAD"])
+            .git(["config", "notes.rewriteRef", "refs/notes/commits"])
+            .write_executable(
+                ".git/hooks/post-rewrite",
+                "#!/bin/sh\n{ echo \"$1\"; cat; } >.git/rewritten\n",
+            )
+            .tick()
+    };
+    let (git, lib) = (make(), make());
+    if git.is_skipped() {
+        return;
+    }
+    let git = git.git(["commit", "-q", "--amend", "-m", "amended"]);
+    open(&lib)
+        .commit(
+            CommitOptions::new()
+                .message("amended")
+                .amend(true)
+                .run_hooks(true),
+        )
+        .unwrap();
+    assert_eq!(state(&lib), state(&git));
+    for fx in [&git, &lib] {
+        assert_eq!(text(fx.git_stdout(["notes", "show", "HEAD"])), "a note\n");
+    }
+    assert_eq!(
+        git.git_stdout(["rev-parse", "refs/notes/commits"]),
+        lib.git_stdout(["rev-parse", "refs/notes/commits"])
+    );
+    let rewritten =
+        |fx: &Fixture| std::fs::read_to_string(fx.work_dir().join(".git/rewritten")).unwrap();
+    assert_eq!(rewritten(&lib), rewritten(&git));
 }

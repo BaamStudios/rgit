@@ -589,6 +589,7 @@ dependencies = [
  "rgit-index",
  "rgit-merge",
  "rgit-messages",
+ "rgit-notes",
  "rgit-object",
  "rgit-odb",
  "rgit-pack",
