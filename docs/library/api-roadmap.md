@@ -146,8 +146,8 @@ says otherwise.
 - Rebase: octopus `merge` commands in a todo list, the `apply` back end,
   `--fork-point`, `--root`, `--update-refs` for the branches in the range,
   the `patch` file of a stopped pick.
-- The steps of cherry-pick and revert are still written twice (command
-  line and library) around the shared loop; being unified (in progress).
+- Cherry-pick and revert: `-e` (no editor callback yet), `--cleanup`,
+  `--allow-empty-message`, `-S`, strategies other than `ort`.
 - `apply`: `--build-fake-ancestor`, `--inaccurate-eof`, `--allow-overlap`,
   `--unsafe-paths`, `--no-add`, `-z`, `--verbose`, and `--ours`/
   `--theirs`/`--union`. `git am` stays with the command line.
