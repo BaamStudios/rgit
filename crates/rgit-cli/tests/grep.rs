@@ -577,3 +577,21 @@ fn attr_source_without_repository() {
         .output_only()
         .run();
 }
+
+/// Untracked files are searched among the tracked ones, in the order of
+/// their paths.
+#[test]
+fn untracked_files_in_path_order() {
+    each(
+        "",
+        &[],
+        &[
+            &["--untracked", "-l", "e"],
+            &["--untracked", "-c", "r"],
+            &["--untracked", "--no-exclude-standard", "-l", "e"],
+            &["--untracked", "-n", "untr\\|vvv"],
+            &["--untracked", "-l", "e", "--", "t", "untracked.txt", "z"],
+        ],
+    );
+    each("t", &[], &[&["--untracked", "-l", "e"]]);
+}

@@ -882,8 +882,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     match target {
         Target::WorkTree { untracked } => {
             let root = work_tree.clone().expect("work tree");
-            grep_index(&mut g, &repo, &replace, &index, Some(&root), b"")?;
-            if untracked && !g.done() {
+            // Untracked files are searched among the tracked ones, in the
+            // order of their paths.
+            let mut queue = std::collections::VecDeque::new();
+            if untracked {
                 let mut ex = if args.exclude_standard != 0 {
                     Some(super::ls_files::build_excludes(
                         &repo,
@@ -901,23 +903,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     None => Vec::new(),
                 };
                 walk_dir(&root, &start, &mut ex, &pathspec, &mut files);
-                for path in files {
-                    if g.done() {
-                        break;
-                    }
-                    if tracked.contains(path.as_slice()) || !g.wanted(&path)
-                    {
-                        continue;
-                    }
-                    let Ok(data) = std::fs::read(os_path(&root, &path)) else {
-                        continue;
-                    };
-                    let name = g.shown(b"", &path);
-                    g.search(&name, Some(&path), &data)?;
-                }
+                files.retain(|p| !tracked.contains(p.as_slice()) && g.wanted(p));
+                files.sort_unstable();
+                queue.extend(files);
+            }
+            let mut queue = untracked.then_some(&mut queue);
+            grep_index(&mut g, &repo, &replace, &index, Some(&root), b"", &mut queue)?;
+            if let Some(q) = queue {
+                grep_untracked(&mut g, &root, q, None)?;
             }
         }
-        Target::Cached => grep_index(&mut g, &repo, &replace, &index, None, b"")?,
+        Target::Cached => grep_index(&mut g, &repo, &replace, &index, None, b"", &mut None)?,
         Target::Revs(revs) => {
             for (name, id, blob) in revs {
                 if g.done() {
@@ -956,9 +952,31 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     Ok(if g.printer.hit { 0 } else { 1 })
 }
 
+/// Search the untracked files of `queue` (sorted, below `root`) that
+/// come before `upto` (all without it).
+fn grep_untracked(
+    g: &mut Grepper<'_>,
+    root: &Path,
+    queue: &mut std::collections::VecDeque<Vec<u8>>,
+    upto: Option<&[u8]>,
+) -> Result<(), Die> {
+    while let Some(path) = queue.front() {
+        if g.done() || upto.is_some_and(|u| path.as_slice() >= u) {
+            break;
+        }
+        let path = queue.pop_front().expect("front");
+        let Ok(data) = std::fs::read(os_path(root, &path)) else {
+            continue;
+        };
+        let name = g.shown(b"", &path);
+        g.search(&name, Some(&path), &data)?;
+    }
+    Ok(())
+}
+
 /// Search the index entries: the work tree files when `root` is given
 /// (assume-unchanged and skip-worktree entries from the index), else the
-/// blobs.
+/// blobs; the untracked files of `untracked` (`--untracked`) in between.
 fn grep_index(
     g: &mut Grepper<'_>,
     repo: &Repo,
@@ -966,6 +984,7 @@ fn grep_index(
     index: &Index,
     root: Option<&Path>,
     base: &[u8],
+    untracked: &mut Option<&mut std::collections::VecDeque<Vec<u8>>>,
 ) -> Result<(), Die> {
     let mut walk = IndexWalk::new(root.is_some());
     while !g.done() {
@@ -999,6 +1018,7 @@ fn grep_index(
                         &sub_index,
                         root.and(sub_root.as_deref()),
                         &sub_base,
+                        &mut None,
                     )?;
                 }
                 continue;
@@ -1008,6 +1028,12 @@ fn grep_index(
                 from_worktree,
             } => (entry, from_worktree),
         };
+        if let (Some(q), Some(r)) = (untracked.as_deref_mut(), root) {
+            grep_untracked(g, r, q, Some(e.path()))?;
+            if g.done() {
+                break;
+            }
+        }
         let data = match root {
             Some(r) if from_worktree => match read_worktree_file(r, e.path()) {
                 Some(d) => d,

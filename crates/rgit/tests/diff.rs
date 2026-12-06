@@ -1271,7 +1271,10 @@ fn moved_lines_are_coloured_like_git() {
         );
     }
     let plain = patch(&repo, o().color_moved(ColorMoved::Plain));
-    assert!(plain.contains("\x1b[1;35m") && plain.contains("\x1b[1;36m"), "{plain}");
+    assert!(
+        plain.contains("\x1b[1;35m") && plain.contains("\x1b[1;36m"),
+        "{plain}"
+    );
     // A conflicting option.
     let both = ColorMovedWs::new()
         .allow_indentation_change(true)
@@ -1323,7 +1326,10 @@ fn combined_diffs_of_conflicts_are_coloured_like_git() {
     std::fs::write(fx.work_dir().join("g"), "keep\n\tboth \n").unwrap();
     let repo = open(&fx);
     let coloured = patch(&repo, DiffOptions::index_to_work_tree().color(true));
-    assert!(coloured.contains("\x1b[1mdiff --cc f\x1b[m\n"), "{coloured}");
+    assert!(
+        coloured.contains("\x1b[1mdiff --cc f\x1b[m\n"),
+        "{coloured}"
+    );
     assert!(coloured.contains("\x1b[31m -X\x1b[m\n"), "{coloured}");
     for (options, args) in [
         (
