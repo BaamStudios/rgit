@@ -4,17 +4,16 @@
 //! `--broken`, and blobs as `<commit-ish>:<path>`.
 
 use crate::argv::CommandArgs as _;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Write;
 
 use rgit_hash::ObjectId;
-use rgit_object::{Commit, ObjectKind, TreeIter};
+use rgit_object::ObjectKind;
 use rgit_porcelain::describe::{self, Name};
 use rgit_revwalk::describe::MAX_CANDIDATES;
 use rgit_revwalk::revision::{Flags, ObjectLookup, Resolver};
-use rgit_revwalk::walk::{Walk, WalkOptions};
 
-use super::name_rev::{self, Source, bad_object, peel};
+use super::name_rev::{self, bad_object, peel};
 use crate::messages::describe as msg;
 use crate::prelude::*;
 use crate::refs_support::{self, Revs};
@@ -376,59 +375,11 @@ impl Describer<'_, '_> {
         let head = peel(self.objects, &head)
             .filter(|c| self.objects.kind(c).ok().flatten() == Some(ObjectKind::Commit))
             .ok_or_else(unreachable)?;
-        let mut walk = Walk::new(
-            Source {
-                objects: self.objects,
-            },
-            WalkOptions {
-                reverse: true,
-                ..WalkOptions::default()
-            },
-        );
-        walk.push(&head, false).map_err(bad_object)?;
-        let mut seen_trees = HashSet::new();
-        while let Some(c) = walk.next_commit().map_err(bad_object)? {
-            let Some((_, data)) = self.objects.read(&c).ok().flatten() else {
-                continue;
-            };
-            let Ok(tree) = Commit::parse(self.objects.hash_kind(), &data).and_then(|c| c.tree())
-            else {
-                continue;
-            };
-            if let Some(path) = self.find_blob(&tree, blob, "", &mut seen_trees) {
-                let name = self.describe_commit(&c, &c.to_hex())?;
-                return Ok(format!("{name}:{path}"));
-            }
-        }
-        Err(unreachable())
-    }
-
-    fn find_blob(
-        &self,
-        tree: &ObjectId,
-        blob: &ObjectId,
-        prefix: &str,
-        seen: &mut HashSet<ObjectId>,
-    ) -> Option<String> {
-        if !seen.insert(*tree) {
-            return None;
-        }
-        let (kind, data) = self.objects.read(tree).ok().flatten()?;
-        if kind != ObjectKind::Tree {
-            return None;
-        }
-        for e in TreeIter::new(self.objects.hash_kind(), &data) {
-            let Ok(e) = e else { break };
-            let name = format!("{prefix}{}", String::from_utf8_lossy(e.name));
-            if e.is_tree() {
-                if let Some(p) = self.find_blob(&e.oid, blob, &format!("{name}/"), seen) {
-                    return Some(p);
-                }
-            } else if e.oid == *blob {
-                return Some(name);
-            }
-        }
-        None
+        let (c, path) = describe::find_blob(self.objects, &head, blob)
+            .map_err(bad_object)?
+            .ok_or_else(unreachable)?;
+        let name = self.describe_commit(&c, &c.to_hex())?;
+        Ok(format!("{name}:{}", String::from_utf8_lossy(&path)))
     }
 }
 

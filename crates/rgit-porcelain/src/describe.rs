@@ -4,14 +4,15 @@
 //! named ancestor. The walk itself is [`rgit_revwalk::describe`]; the
 //! command line formats the result and prints `--debug` output.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rgit_hash::ObjectId;
-use rgit_object::{ObjectKind, Tag};
+use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
 use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
 use rgit_refs::{IterItem, IterOptions, RefStore};
 use rgit_revwalk::describe::{self, NameUse, Outcome};
 use rgit_revwalk::revision::ObjectLookup;
+use rgit_revwalk::walk::{Walk, WalkOptions};
 
 use crate::history::{Commits, peel};
 
@@ -221,4 +222,71 @@ pub fn search(
             total_names: names.len(),
         },
     )
+}
+
+/// Where `git describe <blob>` finds a blob: the oldest commit reachable
+/// from `head` (a commit) whose tree holds `blob`, and the path there
+/// (`None` when no commit does). Trees are searched depth first in their
+/// own order, each tree once.
+///
+/// # Errors
+/// The id of a commit that cannot be read.
+pub fn find_blob(
+    objects: &dyn ObjectLookup,
+    head: &ObjectId,
+    blob: &ObjectId,
+) -> Result<Option<(ObjectId, Vec<u8>)>, ObjectId> {
+    let mut walk = Walk::new(
+        Commits { objects },
+        WalkOptions {
+            reverse: true,
+            ..WalkOptions::default()
+        },
+    );
+    walk.push(head, false)?;
+    let mut seen = HashSet::new();
+    let mut path = Vec::new();
+    while let Some(c) = walk.next_commit()? {
+        let Some((_, data)) = objects.read(&c).ok().flatten() else {
+            continue;
+        };
+        let Ok(tree) = Commit::parse(objects.hash_kind(), &data).and_then(|c| c.tree()) else {
+            continue;
+        };
+        if blob_in_tree(objects, &tree, blob, &mut path, &mut seen) {
+            return Ok(Some((c, path)));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `tree` holds `blob`; `path` ends as its path when it does.
+fn blob_in_tree(
+    objects: &dyn ObjectLookup,
+    tree: &ObjectId,
+    blob: &ObjectId,
+    path: &mut Vec<u8>,
+    seen: &mut HashSet<ObjectId>,
+) -> bool {
+    if !seen.insert(*tree) {
+        return false;
+    }
+    let Some((ObjectKind::Tree, data)) = objects.read(tree).ok().flatten() else {
+        return false;
+    };
+    let len = path.len();
+    for e in TreeIter::new(objects.hash_kind(), &data) {
+        let Ok(e) = e else { break };
+        path.extend_from_slice(e.name);
+        if e.is_tree() {
+            path.push(b'/');
+            if blob_in_tree(objects, &e.oid, blob, path, seen) {
+                return true;
+            }
+        } else if e.oid == *blob {
+            return true;
+        }
+        path.truncate(len);
+    }
+    false
 }

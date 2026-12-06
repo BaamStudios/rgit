@@ -483,6 +483,9 @@ pub struct DescribeOptions {
     patterns: Vec<String>,
     excludes: Vec<String>,
     always: bool,
+    contains: bool,
+    dirty: Option<BString>,
+    broken: Option<BString>,
 }
 
 impl Default for DescribeOptions {
@@ -506,10 +509,15 @@ impl DescribeOptions {
             patterns: Vec::new(),
             excludes: Vec::new(),
             always: false,
+            contains: false,
+            dirty: None,
+            broken: None,
         }
     }
 
     /// The commit to describe (a revision expression; default `HEAD`).
+    /// A blob is described as `<commit>:<path>`, the oldest commit
+    /// reachable from `HEAD` whose tree holds it (`git describe <blob>`).
     #[must_use]
     pub fn rev(mut self, rev: impl AsRef<[u8]>) -> DescribeOptions {
         self.rev = Some(rev.as_ref().into());
@@ -584,6 +592,61 @@ impl DescribeOptions {
         self.always = always;
         self
     }
+
+    /// `--contains`: the first tag that comes after the commit instead of
+    /// the last one before it, named like `git name-rev --tags
+    /// --name-only` does (`v1.2~3`); with [`DescribeOptions::all`] any
+    /// reference. [`DescribeOptions::matching`] and
+    /// [`DescribeOptions::exclude`] select the tags,
+    /// [`DescribeOptions::always`] falls back to the object name;
+    /// the other settings do not apply.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let d = repo.describe(rgit::DescribeOptions::new().rev("HEAD~3").contains(true))?;
+    /// println!("{d}"); // v1.3~1
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn contains(mut self, contains: bool) -> DescribeOptions {
+        self.contains = contains;
+        self
+    }
+
+    /// `--dirty[=<mark>]`: describe `HEAD` and append `mark` (git's default
+    /// is `-dirty`) when the index or the work tree differs from it. The
+    /// index file is refreshed first, as git does (see
+    /// [`Repository::refresh_index`]). Cannot be combined with
+    /// [`DescribeOptions::rev`].
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let d = repo.describe(rgit::DescribeOptions::new().tags(true).dirty("-dirty"))?;
+    /// if d.mark.is_some() {
+    ///     println!("{d} has local changes");
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn dirty(mut self, mark: impl AsRef<[u8]>) -> DescribeOptions {
+        self.dirty = Some(mark.as_ref().into());
+        self
+    }
+
+    /// `--broken[=<mark>]`: like [`DescribeOptions::dirty`] (whose mark,
+    /// default `-dirty`, still marks local changes), but a work tree that
+    /// cannot be compared (an unreadable file, a damaged index, a failing
+    /// filter) gets `mark` (git's default is `-broken`) instead of an
+    /// error.
+    #[must_use]
+    pub fn broken(mut self, mark: impl AsRef<[u8]>) -> DescribeOptions {
+        self.broken = Some(mark.as_ref().into());
+        self
+    }
 }
 
 /// The result of [`Repository::describe`]. Its `Display` is what
@@ -601,6 +664,13 @@ pub struct Description {
     pub name: Option<BString>,
     /// Commits between the name and the commit (0: the commit is named).
     pub depth: usize,
+    /// For a blob: its path in [`Description::commit`] (the text then
+    /// ends with `:<path>`).
+    pub path: Option<BString>,
+    /// The mark of [`DescribeOptions::dirty`] or
+    /// [`DescribeOptions::broken`] when the work tree is dirty or broken
+    /// (the text ends with it).
+    pub mark: Option<BString>,
     text: BString,
 }
 
@@ -642,69 +712,225 @@ impl Repository {
     /// [`Error::RevisionNotFound`] or [`Error::Revision`] for the
     /// revision; [`Error::Corrupt`] for unreadable objects.
     pub fn describe(&self, options: DescribeOptions) -> Result<Description> {
+        let marks = options.dirty.is_some() || options.broken.is_some();
+        if marks && !options.contains && options.rev.is_some() {
+            let option = if options.dirty.is_some() {
+                "--dirty"
+            } else {
+                "--broken"
+            };
+            return Err(Error::InvalidArgument {
+                argument: option.to_owned(),
+                message: describe_msg::option_and_commitishes(option),
+            });
+        }
         let rev = options.rev.clone().unwrap_or_else(|| BString::from("HEAD"));
-        self.with_resolver(|resolver| {
+        let mut d = self.with_resolver(|resolver| {
             let text = &*crate::refs::backend_name(&rev);
             let id = resolver
                 .resolve(text)
                 .map_err(|e| Repository::revision_error(resolver, text, e))?;
-            let commit = commit_of(resolver, &id)?;
+            if options.contains {
+                return self.describe_contains(resolver, &id, &options);
+            }
             let objects = resolver.repo().objects;
-            let names = porcelain_describe::collect_names(
-                objects,
-                &self.refs,
-                &Names {
-                    all: options.all,
-                    patterns: &options.patterns,
-                    excludes: &options.excludes,
-                },
-            )
-            .map_err(Error::corrupt_message)?;
-            let no_name = |message: String| Error::NoName {
-                id: commit,
-                message,
+            let commit = match resolver.peel_to_commit(&id) {
+                Ok(c) => c,
+                Err(_)
+                    if objects.kind(&id).ok().flatten() == Some(rgit_object::ObjectKind::Blob) =>
+                {
+                    return self.describe_blob(resolver, &id, &options);
+                }
+                Err(_) if objects.kind(&id).ok().flatten().is_some() => {
+                    return Err(Error::corrupt_message(
+                        describe_msg::neither_commit_nor_blob(&rev.to_str_lossy()),
+                    ));
+                }
+                Err(e) => return Err(reach_error(e, &id)),
             };
-            if names.is_empty() && !options.always {
-                return Err(no_name(describe_msg::NO_NAMES.to_owned()));
+            self.describe_commit(resolver, commit, &options)
+        })?;
+        if marks && !options.contains {
+            let mark = self.work_tree_mark(&options)?;
+            if let Some(mark) = mark {
+                d.text.extend_from_slice(&mark);
+                d.mark = Some(mark);
             }
-            let d = Describer {
-                resolver,
-                objects,
-                options: &options,
+        }
+        Ok(d)
+    }
+
+    /// `describe --dirty`/`--broken`: the mark to append, if any.
+    fn work_tree_mark(&self, options: &DescribeOptions) -> Result<Option<BString>> {
+        let dirty_mark = || {
+            options
+                .dirty
+                .clone()
+                .unwrap_or_else(|| BString::from("-dirty"))
+        };
+        // `git diff-index --quiet HEAD`: the work tree against `HEAD`.
+        let check = || -> Result<bool> {
+            self.refresh_index_gently()?;
+            let tree = match self.head()?.id() {
+                Some(id) => self.parse_commit(&id)?.tree,
+                None => {
+                    return Err(Error::RevisionNotFound {
+                        spec: "HEAD".into(),
+                    });
+                }
+            };
+            Ok(!self
+                .diff(crate::DiffOptions::tree_to_work_tree(tree))?
+                .is_empty())
+        };
+        match (check(), &options.broken) {
+            (Ok(false), _) => Ok(None),
+            (Ok(true), _) => Ok(Some(dirty_mark())),
+            (Err(_), Some(mark)) => Ok(Some(mark.clone())),
+            (Err(e), None) => Err(e),
+        }
+    }
+
+    /// `describe --contains`: the name `name-rev` gives the commit.
+    fn describe_contains(
+        &self,
+        resolver: &Resolver<'_>,
+        id: &ObjectId,
+        options: &DescribeOptions,
+    ) -> Result<Description> {
+        let commit = commit_of(resolver, id)?;
+        let kinds: &[&str] = if options.all {
+            &["refs/heads/", "refs/remotes/", "refs/tags/"]
+        } else {
+            &["refs/tags/"]
+        };
+        let mut names = crate::NameRevOptions::new()
+            .tags(!options.all)
+            .name_only(true);
+        for p in &options.patterns {
+            for k in kinds {
+                names = names.refs(format!("{k}{p}"));
+            }
+        }
+        for p in &options.excludes {
+            for k in kinds {
+                names = names.exclude(format!("{k}{p}"));
+            }
+        }
+        let name = self.name_revs(&[commit], &names)?.pop().flatten();
+        let d = Describer {
+            resolver,
+            objects: resolver.repo().objects,
+            options,
+            commit,
+        };
+        match name {
+            Some(name) => Ok(Description {
                 commit,
-            };
-            let search = Search {
-                tags: options.tags,
+                name: Some(name.clone()),
+                depth: 0,
+                path: None,
+                mark: None,
+                text: name,
+            }),
+            None if options.always => Ok(d.unnamed()),
+            None => Err(Error::NoName {
+                id: commit,
+                message: describe_msg::cannot_describe(&commit.to_hex()),
+            }),
+        }
+    }
+
+    /// `describe <blob>`: the oldest commit reachable from `HEAD` holding
+    /// the blob, described, with the blob's path.
+    fn describe_blob(
+        &self,
+        resolver: &Resolver<'_>,
+        blob: &ObjectId,
+        options: &DescribeOptions,
+    ) -> Result<Description> {
+        let hex = blob.to_hex();
+        let objects = resolver.repo().objects;
+        let not_found = |message: String| Error::NoName { id: *blob, message };
+        let head = self.head()?;
+        let Some(head) = head.id() else {
+            return Err(not_found(describe_msg::blob_unborn(&hex)));
+        };
+        let head = resolver
+            .peel_to_commit(&head)
+            .map_err(|_| not_found(describe_msg::blob_unreachable(&hex)))?;
+        let (commit, path) = porcelain_describe::find_blob(objects, &head, blob)
+            .map_err(|id| Error::corrupt_message(messages::bad_commit(&id)))?
+            .ok_or_else(|| not_found(describe_msg::blob_unreachable(&hex)))?;
+        let mut d = self.describe_commit(resolver, commit, options)?;
+        d.text.push(b':');
+        d.text.extend_from_slice(&path);
+        d.path = Some(path.into());
+        Ok(d)
+    }
+
+    /// The description of `commit` by the nearest name.
+    fn describe_commit(
+        &self,
+        resolver: &Resolver<'_>,
+        commit: ObjectId,
+        options: &DescribeOptions,
+    ) -> Result<Description> {
+        let objects = resolver.repo().objects;
+        let names = porcelain_describe::collect_names(
+            objects,
+            &self.refs,
+            &Names {
                 all: options.all,
-                first_parent: options.first_parent,
-                candidates: options.candidates,
-            };
-            if let Some(n) = names.get(&commit)
-                && search.usable(n)
-            {
-                return Ok(d.named(self, n, 0));
-            }
-            if options.candidates == 0 {
-                return Err(no_name(describe_msg::no_exact_match(&commit.to_hex())));
-            }
-            if names.is_empty() {
+                patterns: &options.patterns,
+                excludes: &options.excludes,
+            },
+        )
+        .map_err(Error::corrupt_message)?;
+        let no_name = |message: String| Error::NoName {
+            id: commit,
+            message,
+        };
+        if names.is_empty() && !options.always {
+            return Err(no_name(describe_msg::NO_NAMES.to_owned()));
+        }
+        let d = Describer {
+            resolver,
+            objects,
+            options,
+            commit,
+        };
+        let search = Search {
+            tags: options.tags,
+            all: options.all,
+            first_parent: options.first_parent,
+            candidates: options.candidates,
+        };
+        if let Some(n) = names.get(&commit)
+            && search.usable(n)
+        {
+            return Ok(d.named(self, n, 0));
+        }
+        if options.candidates == 0 {
+            return Err(no_name(describe_msg::no_exact_match(&commit.to_hex())));
+        }
+        if names.is_empty() {
+            return Ok(d.unnamed());
+        }
+        let out = porcelain_describe::search(objects, &names, &commit, &search)
+            .map_err(|id| Error::corrupt_message(messages::bad_commit(&id)))?;
+        let Some(best) = out.candidates.first() else {
+            if options.always {
                 return Ok(d.unnamed());
             }
-            let out = porcelain_describe::search(objects, &names, &commit, &search)
-                .map_err(|id| Error::corrupt_message(messages::bad_commit(&id)))?;
-            let Some(best) = out.candidates.first() else {
-                if options.always {
-                    return Ok(d.unnamed());
-                }
-                let hex = commit.to_hex();
-                return Err(no_name(if out.unusable_seen > 0 {
-                    describe_msg::no_annotated_tags(&hex)
-                } else {
-                    describe_msg::no_tags(&hex)
-                }));
-            };
-            Ok(d.named(self, &names[&best.commit], best.depth))
-        })
+            let hex = commit.to_hex();
+            return Err(no_name(if out.unusable_seen > 0 {
+                describe_msg::no_annotated_tags(&hex)
+            } else {
+                describe_msg::no_tags(&hex)
+            }));
+        };
+        Ok(d.named(self, &names[&best.commit], best.depth))
     }
 }
 
@@ -737,6 +963,8 @@ impl Describer<'_, '_> {
             commit: self.commit,
             name: None,
             depth: 0,
+            path: None,
+            mark: None,
             text: self.hex().into(),
         }
     }
@@ -760,6 +988,8 @@ impl Describer<'_, '_> {
             name: Some(api_name_owned(name)),
             text: api_name_owned(text),
             depth,
+            path: None,
+            mark: None,
         }
     }
 }

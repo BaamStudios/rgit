@@ -305,6 +305,77 @@ fn describe_fails_like_git() {
     assert_eq!(found.name, None);
 }
 
+#[test]
+fn describe_contains_blobs_and_marks_match_git() {
+    let fx = history();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let blob = text(fx.git_stdout(["rev-parse", "v1:a.txt"]));
+    let blob = blob.trim_end();
+    let cases: Vec<(Vec<&str>, DescribeOptions)> = vec![
+        (
+            vec!["--contains", "HEAD~3"],
+            DescribeOptions::new().contains(true).rev("HEAD~3"),
+        ),
+        (
+            vec!["--contains", "--all", "side~1"],
+            DescribeOptions::new()
+                .contains(true)
+                .all(true)
+                .rev("side~1"),
+        ),
+        (
+            vec!["--contains", "--match=l*", "HEAD~3"],
+            DescribeOptions::new()
+                .contains(true)
+                .matching("l*")
+                .rev("HEAD~3"),
+        ),
+        (vec![blob], DescribeOptions::new().rev(blob)),
+        (vec!["--dirty"], DescribeOptions::new().dirty("-dirty")),
+        (vec!["--broken"], DescribeOptions::new().broken("-broken")),
+    ];
+    let check = |cases: &[(Vec<&str>, DescribeOptions)], what: &str| {
+        for (args, options) in cases {
+            let mut all = vec!["describe"];
+            all.extend(args);
+            let expected = text(fx.git_stdout(&all));
+            let found = repo.describe(options.clone()).expect("describe");
+            assert_eq!(found.to_string(), expected.trim_end(), "{what} {args:?}");
+        }
+    };
+    check(&cases, "clean");
+    let found = repo.describe(DescribeOptions::new().rev(blob)).unwrap();
+    assert_eq!(found.path.as_ref().unwrap(), "a.txt");
+
+    // A touched file is not a change; a changed one is.
+    let file = fx.work_dir().join("c.txt");
+    let data = std::fs::read(&file).unwrap();
+    std::fs::write(&file, &data).unwrap();
+    let marks = vec![
+        (vec!["--dirty"], DescribeOptions::new().dirty("-dirty")),
+        (
+            vec!["--dirty=.mod", "--tags"],
+            DescribeOptions::new().dirty(".mod").tags(true),
+        ),
+    ];
+    check(&marks, "touched");
+    std::fs::write(&file, b"changed\n").unwrap();
+    check(&marks, "changed");
+    let found = repo
+        .describe(DescribeOptions::new().dirty("-dirty"))
+        .unwrap();
+    assert_eq!(found.mark.as_ref().unwrap(), "-dirty");
+
+    let err = repo
+        .describe(DescribeOptions::new().dirty("-d").rev("HEAD"))
+        .unwrap_err();
+    let out = fx.git_output(["describe", "--dirty", "HEAD"]);
+    assert_eq!(text(out.stderr), format!("fatal: {err}\n"));
+}
+
 /// Per line of the blamed file: commit, original line, original path, and
 /// whether it is a boundary commit, from `git blame --line-porcelain`.
 fn git_blame(fx: &Fixture, args: &[&str]) -> Vec<(String, usize, String, bool)> {

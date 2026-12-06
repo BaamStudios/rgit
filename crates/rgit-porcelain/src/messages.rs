@@ -31,6 +31,31 @@ pub mod describe {
         format!("No tags can describe '{hex}'.\nTry --always, or create some tags.")
     }
 
+    /// `--dirty` or `--broken` given with commits to describe.
+    pub fn option_and_commitishes(opt: &str) -> String {
+        format!("option '{opt}' and commit-ishes cannot be used together")
+    }
+
+    /// `describe <blob>`: no commit reachable from `HEAD` holds the blob.
+    pub fn blob_unreachable(hex: &str) -> String {
+        format!("blob '{hex}' not reachable from HEAD")
+    }
+
+    /// `describe <blob>` without a commit on `HEAD`.
+    pub fn blob_unborn(hex: &str) -> String {
+        format!("cannot search for blob '{hex}' on an unborn branch")
+    }
+
+    /// `describe --contains`: no reference leads to the commit.
+    pub fn cannot_describe(hex: &str) -> String {
+        format!("cannot describe '{hex}'")
+    }
+
+    /// `describe <name>`: `name` is neither a commit nor a blob.
+    pub fn neither_commit_nor_blob(name: &str) -> String {
+        format!("{name} is neither a commit nor blob")
+    }
+
     /// An annotated tag whose own name differs from its reference.
     pub fn externally_known(path: &str, tag: &str) -> String {
         format!("tag '{path}' is externally known as '{tag}'")

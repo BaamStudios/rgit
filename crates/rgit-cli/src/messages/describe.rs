@@ -29,24 +29,8 @@ pub fn incompatible(a: &str, b: &str) -> String {
     format!("options '{a}' and '{b}' cannot be used together")
 }
 
-pub fn option_and_commitishes(opt: &str) -> String {
-    format!("option '{opt}' and commit-ishes cannot be used together")
-}
-
 pub fn not_a_valid_object(name: &str) -> String {
     format!("Not a valid object name {name}")
-}
-
-pub fn neither_commit_nor_blob(name: &str) -> String {
-    format!("{name} is neither a commit nor blob")
-}
-
-pub fn blob_unreachable(hex: &str) -> String {
-    format!("blob '{hex}' not reachable from HEAD")
-}
-
-pub fn blob_unborn(hex: &str) -> String {
-    format!("cannot search for blob '{hex}' on an unborn branch")
 }
 
 pub fn debug_describe(arg: &str) -> String {
@@ -76,5 +60,6 @@ pub const KIND_LIGHTWEIGHT: &str = "lightweight";
 pub const KIND_ANNOTATED: &str = "annotated";
 
 pub use rgit_porcelain::messages::describe::{
-    NO_NAMES, externally_known, no_annotated_tags, no_exact_match, no_tags,
+    NO_NAMES, blob_unborn, blob_unreachable, externally_known, neither_commit_nor_blob,
+    no_annotated_tags, no_exact_match, no_tags, option_and_commitishes,
 };
