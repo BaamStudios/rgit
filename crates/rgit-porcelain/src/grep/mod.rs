@@ -73,11 +73,29 @@ pub fn diff_attribute<'s>(
 /// # Errors
 /// git's message when the command cannot run or fails.
 pub fn run_textconv(cmd: &str, data: &[u8], tmp_dir: &std::path::Path) -> Result<Vec<u8>, String> {
-    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    use std::io::Write;
     let failed = || crate::messages::grep::textconv_failed(cmd);
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = tmp_dir.join(format!("rgit-textconv-{}-{n}", std::process::id()));
-    std::fs::write(&tmp, data).map_err(|_| failed())?;
+    // A file of our own: the first free number.
+    let pid = std::process::id();
+    let mut n = 0usize;
+    let (tmp, mut file) = loop {
+        let tmp = tmp_dir.join(format!("rgit-textconv-{pid}-{n}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
+            Err(_) => return Err(failed()),
+        }
+    };
+    let written = file.write_all(data);
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(failed());
+    }
     let out = rgit_ident::editor::shell_command(cmd, &[tmp.as_os_str()])
         .stdin(std::process::Stdio::null())
         .output();
