@@ -229,7 +229,9 @@ impl Repository {
         // A local path is remembered absolute, as git does.
         let local = Path::new(url).exists();
         let url = match local {
-            true => std::path::absolute(url)
+            // As given (separators and `.` kept), like git.
+            true => std::env::current_dir()
+                .map(|cwd| rgit_fs::path::join(cwd, url))
                 .map_err(|e| Error::io(url, e))?
                 .to_string_lossy()
                 .into_owned(),

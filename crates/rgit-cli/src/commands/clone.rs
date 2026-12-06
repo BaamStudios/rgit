@@ -1953,7 +1953,8 @@ impl LocalCopy<'_> {
                 continue;
             }
             let path = objects.join(line);
-            let path = rgit_fs::path::canonicalize(&path).unwrap_or(path);
+            let path = rgit_fs::path::canonicalize(&path)
+                .unwrap_or_else(|_| steps::alternate_form(path));
             if !self.alternates.contains(&path) {
                 self.alternates.push(path);
             }

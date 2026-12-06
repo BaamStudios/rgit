@@ -582,17 +582,38 @@ pub fn reference_objects(reference: &str, cwd: &Path) -> std::result::Result<Pat
         return Err(msg::reference_grafted(reference));
     }
     let objects = git_dir.join("objects");
-    Ok(rgit_fs::path::canonicalize(&objects).unwrap_or(objects))
+    Ok(rgit_fs::path::canonicalize(&objects).unwrap_or_else(|_| alternate_form(objects)))
 }
 
-/// The objects of a local `--shared` source at `source` (absolute).
+/// The objects of a local `--shared` source at `source` (absolute), as
+/// git records them: the path as given (not resolved, separators kept)
+/// with `/.git` and `/objects` appended with `/`.
 pub fn shared_objects(source: &Path) -> PathBuf {
-    let dir = common_dir_of(&repository_git_dir(source)).join("objects");
-    rgit_fs::path::canonicalize(&dir).unwrap_or(dir)
+    let append = |dir: &Path, name: &str| {
+        let mut out = dir.as_os_str().to_os_string();
+        out.push(name);
+        PathBuf::from(out)
+    };
+    let dot = append(source, "/.git");
+    let git_dir = if dot.is_dir() {
+        dot
+    } else {
+        repository_git_dir(source)
+    };
+    append(&common_dir_of(&git_dir), "/objects")
+}
+
+/// A resolved path in the form of `objects/info/alternates`: `/`
+/// between the components, no `\\?\` (Windows).
+#[must_use]
+pub fn alternate_form(path: PathBuf) -> PathBuf {
+    rgit_fs::path::to_slash(rgit_fs::path::simplified(path))
 }
 
 /// Write `objects/info/alternates` of the new repository at `git_dir`
-/// with `dirs` (nothing when empty). Returns the file's path.
+/// with `dirs` (nothing when empty), each line as given (resolved paths
+/// in [`alternate_form`], a `--shared` source as the user named it).
+/// Returns the file's path.
 ///
 /// # Errors
 ///
@@ -605,7 +626,6 @@ pub fn write_alternates(git_dir: &Path, dirs: &[PathBuf]) -> Result<PathBuf> {
     }
     let mut text = String::new();
     for a in dirs {
-        let a = rgit_fs::path::to_slash(rgit_fs::path::simplified(a.clone()));
         text.push_str(&a.to_string_lossy());
         text.push('\n');
     }
