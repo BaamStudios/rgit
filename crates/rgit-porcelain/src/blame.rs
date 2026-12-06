@@ -251,7 +251,17 @@ pub struct Scoreboard<'r> {
     /// The final version of the file (`-M`/`-C` look for its lines).
     pub final_blob: Option<Rc<Blob>>,
     dense: RefCell<(u32, Vec<(u32, u32)>)>,
+    /// [`Scoreboard::lookup`] results by remaining path and tree: the
+    /// subtrees of a nested path are mostly the same from commit to
+    /// commit, so only the trees that changed are read.
+    lookups: RefCell<HashMap<Vec<u8>, HashMap<ObjectId, Found>>>,
 }
+
+/// A [`Scoreboard::lookup`] result: mode and blob id of the file, if any.
+type Found = Option<(u32, ObjectId)>;
+
+/// Cached [`Scoreboard::lookup`] results kept at most.
+const MAX_LOOKUPS: usize = 1 << 16;
 
 /// Converts the contents of a path (see [`Scoreboard::textconv`]).
 pub type TextConv<'r> = Box<dyn Fn(&[u8], Vec<u8>) -> Vec<u8> + 'r>;
@@ -300,6 +310,7 @@ impl<'r> Scoreboard<'r> {
             children: None,
             reverse_start: None,
             dense: RefCell::new((0, Vec::new())),
+            lookups: RefCell::new(HashMap::new()),
         }
     }
 
@@ -669,30 +680,58 @@ impl<'r> Scoreboard<'r> {
     }
 
     /// The tree entry at `path` below `tree`.
-    fn lookup(&self, tree: ObjectId, path: &[u8]) -> Res<Option<(u32, ObjectId)>> {
+    fn lookup(&self, tree: ObjectId, path: &[u8]) -> Res<Found> {
+        // The (tree, remaining path) pairs walked through; all get the
+        // result.
+        let mut walked: Vec<(ObjectId, usize)> = Vec::new();
         let mut cur = tree;
-        let comps: Vec<&[u8]> = path.split(|&b| b == b'/').collect();
-        for (i, comp) in comps.iter().enumerate() {
+        let mut start = 0;
+        let found = loop {
+            let rest = &path[start..];
+            if let Some(&hit) = self.lookups.borrow().get(rest).and_then(|m| m.get(&cur)) {
+                break hit;
+            }
+            walked.push((cur, start));
+            let (comp, last) = match memchr::memchr(b'/', rest) {
+                Some(i) => (&rest[..i], false),
+                None => (rest, true),
+            };
             let (kind, data) = self.read(&cur)?;
             if kind != ObjectKind::Tree {
-                return Ok(None);
+                break None;
             }
             let Some(e) = TreeIter::new(self.hash, &data)
                 .filter_map(Result::ok)
-                .find(|e| e.name == *comp)
+                .find(|e| e.name == comp)
             else {
-                return Ok(None);
+                break None;
             };
-            if i + 1 == comps.len() {
-                return Ok((!e.is_tree() && e.mode_bits & 0o170000 != 0o160000)
-                    .then_some((e.mode_bits, e.oid)));
+            if last {
+                break (!e.is_tree() && e.mode_bits & 0o170000 != 0o160000)
+                    .then_some((e.mode_bits, e.oid));
             }
             if !e.is_tree() {
-                return Ok(None);
+                break None;
             }
             cur = e.oid;
+            start += comp.len() + 1;
+        };
+        let mut lookups = self.lookups.borrow_mut();
+        if lookups.values().map(HashMap::len).sum::<usize>() > MAX_LOOKUPS {
+            lookups.clear();
         }
-        Ok(None)
+        for (t, at) in walked {
+            let rest = &path[at..];
+            match lookups.get_mut(rest) {
+                Some(m) => {
+                    m.insert(t, found);
+                }
+                None => {
+                    lookups.insert(rest.to_vec(), HashMap::from([(t, found)]));
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// The files of a commit.

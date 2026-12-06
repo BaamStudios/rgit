@@ -102,7 +102,30 @@ enum Engine {
     Backtrack(fancy_regex::Regex),
 }
 
+impl Clone for Engine {
+    /// Shares the compiled automata; the copy gets its own scratch
+    /// space, so copies can search on other threads.
+    fn clone(&self) -> Engine {
+        match self {
+            Engine::Automaton {
+                first,
+                whole,
+                longest,
+            } => Engine::Automaton {
+                first: first.clone(),
+                whole: whole.clone(),
+                longest: longest.as_ref().map(|l| {
+                    let cache = l.0.create_cache();
+                    Box::new((l.0.clone(), RefCell::new(cache)))
+                }),
+            },
+            Engine::Backtrack(r) => Engine::Backtrack(r.clone()),
+        }
+    }
+}
+
 /// One compiled pattern.
+#[derive(Clone)]
 pub struct Atom {
     engine: Engine,
     word: bool,
@@ -649,7 +672,9 @@ pub fn parse(tokens: &[Token]) -> Result<(Expr, Vec<String>), String> {
     Ok((e, p.atoms))
 }
 
-/// Compiled patterns and their expression.
+/// Compiled patterns and their expression. A clone shares the compiled
+/// patterns and can search on another thread.
+#[derive(Clone)]
 pub struct Matcher {
     /// The compiled patterns.
     pub atoms: Vec<Atom>,
