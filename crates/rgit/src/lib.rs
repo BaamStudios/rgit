@@ -204,6 +204,7 @@ mod config;
 mod convert;
 mod credentials;
 mod diff;
+mod diff_select;
 mod error;
 mod grep;
 mod history;

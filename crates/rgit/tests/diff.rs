@@ -819,3 +819,95 @@ fn unmerged_paths_are_combined_diffs() {
         |d, out| d.write_stat(out, &rgit::StatOptions::default()),
     );
 }
+
+#[test]
+fn selection_and_order_match_git() {
+    let fx = two_commits();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let (one, two) = (id(&repo, "HEAD~1"), id(&repo, "HEAD"));
+    let o = || DiffOptions::tree_to_tree(Some(one), Some(two));
+    same(
+        &fx,
+        &repo,
+        o().pickaxe("buzz"),
+        &["diff", "-Sbuzz", "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        o().pickaxe_regex("a line [0-9]+$"),
+        &[
+            "diff",
+            "-Sa line [0-9]+$",
+            "--pickaxe-regex",
+            "HEAD~1",
+            "HEAD",
+        ],
+    );
+    same(
+        &fx,
+        &repo,
+        o().pickaxe_grep("fi(ve|rst)"),
+        &["diff", "-Gfi(ve|rst)", "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        o().pickaxe("BUZZ")
+            .pickaxe_ignore_case(true)
+            .pickaxe_all(true),
+        // `git log -i` ignores case; `git diff` has no option for it.
+        &["diff", "-Sbuzz", "--pickaxe-all", "HEAD~1", "HEAD"],
+    );
+    let bee = id(&repo, "HEAD:dir/b.txt");
+    same(
+        &fx,
+        &repo,
+        o().find_object(bee),
+        &["diff", &format!("--find-object={bee}"), "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        o().diff_filter("M"),
+        &["diff", "--diff-filter=M", "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        o().renames(true).diff_filter("ad"),
+        &["diff", "-M", "--diff-filter=ad", "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        o().reverse(true),
+        &["diff", "-R", "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        o().relative("dir"),
+        &["diff", "--relative=dir", "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        o().break_rewrites(50, 60),
+        &["diff", "-B", "HEAD~1", "HEAD"],
+    );
+    std::fs::write(fx.work_dir().join("../order"), "*.sh\nno-eol*\n").unwrap();
+    let order = fx.work_dir().join("../order");
+    same(
+        &fx,
+        &repo,
+        o().order_file(&order),
+        &["diff", &format!("-O{}", order.display()), "HEAD~1", "HEAD"],
+    );
+    let err = repo.diff(o().diff_filter("Q")).unwrap_err();
+    let out = fx.git_output(["diff", "--diff-filter=Q", "HEAD~1", "HEAD"]);
+    assert_eq!(text(out.stderr), format!("error: {err}\n"));
+}

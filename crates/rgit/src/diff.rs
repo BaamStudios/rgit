@@ -105,6 +105,7 @@ pub struct DiffOptions {
     nul: bool,
     word_diff: Option<WordDiff>,
     word_regex: Option<BString>,
+    pub(crate) select: crate::diff_select::Selection,
     submodules: crate::IgnoreSubmodules,
     refresh: bool,
     cancel: Option<Cancel>,
@@ -134,6 +135,7 @@ impl DiffOptions {
             nul: false,
             word_diff: None,
             word_regex: None,
+            select: crate::diff_select::Selection::default(),
             submodules: crate::IgnoreSubmodules::FromConfig,
             refresh: false,
             cancel: None,
@@ -661,6 +663,9 @@ pub struct Diff<'r> {
     /// Unmerged paths shown as combined diffs (`diff --cc`) by
     /// [`Diff::write_patch`].
     combined: Vec<combined::File>,
+    /// The `--relative` directory cut off the paths (attributes are
+    /// looked up with it).
+    relative: Option<BString>,
 }
 
 impl std::fmt::Debug for Diff<'_> {
@@ -774,6 +779,14 @@ impl<'r> Diff<'r> {
 
     /// What the `diff` attribute says about `path`.
     fn diff_attr(&self, path: &[u8]) -> Result<DiffAttr> {
+        let full;
+        let path = match &self.relative {
+            Some(prefix) => {
+                full = [prefix.as_slice(), path].concat();
+                full.as_slice()
+            }
+            None => path,
+        };
         let repo = self.source.repo;
         let cell = self.attrs.get_or_init(|| {
             let odb: &'r rgit_odb::ObjectDatabase = &repo.odb;
@@ -1592,6 +1605,10 @@ fn settings(
         src = s.to_vec();
         dst = d.to_vec();
     }
+    // `-R` shows the new side as the source.
+    if options.select.is_reverse() {
+        std::mem::swap(&mut src, &mut dst);
+    }
     let quote_path = settings.quote_path;
     let pair_options = PairOptions {
         patch: PatchOptions {
@@ -1697,6 +1714,38 @@ impl Repository {
         }
     }
 
+    /// `data` of `path` through the textconv filter of its `diff`
+    /// attribute, for the pickaxe (unchanged without a filter or when it
+    /// fails).
+    fn textconv_for<'a>(
+        &'a self,
+        checker: &RefCell<Option<crate::worktree_content::AttributeChecker<'a>>>,
+        path: &[u8],
+        data: Vec<u8>,
+    ) -> Vec<u8> {
+        let mut slot = checker.borrow_mut();
+        if slot.is_none() {
+            match self.attribute_checker(["diff"], crate::AttributeSource::WorkTree) {
+                Ok(c) => *slot = Some(c),
+                Err(_) => return data,
+            }
+        }
+        let Some(checker) = slot.as_mut() else {
+            return data;
+        };
+        let rgit_attr::State::Value(v) = checker.first_state(path) else {
+            return data;
+        };
+        let name = String::from_utf8_lossy(v).into_owned();
+        let Some(cmd) = driver::load(&self.config, &name)
+            .ok()
+            .and_then(|d| d.textconv)
+        else {
+            return data;
+        };
+        driver::run_textconv(&cmd, &data, &self.temp_dir()).unwrap_or(data)
+    }
+
     /// The tree, commit or tag `id` peeled to its tree.
     fn tree_of(&self, id: &ObjectId) -> Result<ObjectId> {
         let mut id = *id;
@@ -1765,7 +1814,8 @@ impl Repository {
     /// that is not valid; [`Error::Conversion`] when a `required` filter
     /// driver fails on a work tree file; [`Error::Cancelled`].
     pub fn diff(&self, options: DiffOptions) -> Result<Diff<'_>> {
-        let (pair_options, core, stat_widths) = settings(self, &options)?;
+        let (pair_options, mut core, stat_widths) = settings(self, &options)?;
+        let select = crate::diff_select::Prepared::new(self, &options, &mut core)?;
         let work_tree = matches!(
             options.sides,
             Sides::IndexToWorkTree | Sides::TreeToWorkTree(_)
@@ -1882,22 +1932,27 @@ impl Repository {
         drop(wt);
         let mut pairs = pairs;
         self.drop_ignored_submodules(&mut pairs, &submodules.rules, &options, index.as_deref())?;
+        select.before(&mut pairs);
         options.check_cancel()?;
 
-        // Rename and copy detection.
-        let (pairs, rename_limit_needed) = if core.active() {
-            let (input, restore) =
-                rgit_porcelain::diff::core::split(pairs, core.detect == Detect::Copies, hash);
-            let contents = |s: &rgit_porcelain::diff::core::CoreSide| {
-                patch::load(&source, &rgit_porcelain::diff::core::side_of(s), &s.path)
-                    .map(|c| c.data)
-                    .unwrap_or_default()
-            };
-            let (result, report) = diffcore::run(input, &core, &contents);
-            (restore.restore(result, true), report.rename_limit_needed)
-        } else {
-            (pairs, None)
+        // Break, rename and copy detection, the pickaxe, the filter, the
+        // order.
+        let contents = |s: &rgit_porcelain::diff::core::CoreSide| {
+            patch::load(&source, &rgit_porcelain::diff::core::side_of(s), &s.path)
+                .map(|c| c.data)
+                .unwrap_or_default()
         };
+        let textconv_checker = RefCell::new(None);
+        let converted = |s: &rgit_porcelain::diff::core::CoreSide| {
+            let data = contents(s);
+            if !options.textconv || !patch::is_file_mode(s.mode) || s.mode & 0o170000 == 0o120000 {
+                return data;
+            }
+            self.textconv_for(&textconv_checker, &s.path, data)
+        };
+        let (pairs, report) =
+            select.transform(pairs, &core, hash, &contents, &converted, options.text);
+        let rename_limit_needed = report.rename_limit_needed;
 
         // Work tree files are read now: a file whose stat data changed
         // but whose contents did not is left out, as are pairs whose
@@ -1959,6 +2014,12 @@ impl Repository {
                 Some((mode, regex))
             }
         };
+        let relative = select.relative().cloned();
+        if let Some(prefix) = &relative {
+            for e in &mut entries {
+                crate::diff_select::strip_relative(&mut e.pair, prefix);
+            }
+        }
         Ok(Diff {
             source,
             entries,
@@ -1976,6 +2037,7 @@ impl Repository {
             index,
             attrs: OnceCell::new(),
             combined: combined_files,
+            relative,
         })
     }
 }

@@ -143,7 +143,10 @@ pub fn invalid_score(option: &str) -> String {
 pub const BREAK_FORM: &str = "error: break-rewrites expects <n>/<m> form\n";
 
 pub fn unknown_change_class(c: char, value: &str) -> String {
-    format!("error: unknown change class '{c}' in --diff-filter={value}\n")
+    format!(
+        "error: {}\n",
+        rgit_porcelain::diff::messages::unknown_change_class(c, value)
+    )
 }
 
 pub fn switch_expects_integer(switch: char) -> String {
@@ -157,11 +160,6 @@ pub fn unable_to_resolve(name: &str) -> String {
 pub fn pickaxe_needs_argument(option: &str) -> String {
     format!("error: {option} requires a non-empty argument\n")
 }
-
-pub const PICKAXE_EXCLUSIVE: &str =
-    "options '-G', '-S', and '--find-object' cannot be used together";
-
-pub const PICKAXE_ALL_WITH_FIND_OBJECT: &str = "options '--pickaxe-all' and '--find-object' cannot be used together, use '--pickaxe-all' with '-G' and '-S'";
 
 pub const G_WITH_PICKAXE_REGEX: &str =
     "options '-G' and '--pickaxe-regex' cannot be used together, use '--pickaxe-regex' with '-S'";
@@ -249,10 +247,6 @@ pub const FIND_OBJECT_NEEDS_REPO: &str = "error: --find-object requires a git re
 pub const NO_INDEX_STDIN_DIR: &str = "cannot compare stdin to a directory";
 
 pub const NO_INDEX_PIPE_DIR: &str = "cannot compare a named pipe to a directory";
-
-pub fn orderfile_failed(path: &str) -> String {
-    format!("failed to read orderfile '{path}'")
-}
 
 pub fn no_such_path_in_diff(path: &str) -> String {
     format!("No such path '{path}' in the diff")
@@ -399,3 +393,7 @@ Other diff options
     --output <file>       output to a specific file
 
 ";
+
+pub use rgit_porcelain::diff::messages::{
+    PICKAXE_ALL_WITH_FIND_OBJECT, PICKAXE_EXCLUSIVE, orderfile_failed,
+};

@@ -110,3 +110,20 @@ pub fn dirstat_bad_percentage(param: &str) -> String {
 pub fn invalid_regex(reason: &str) -> String {
     format!("invalid regex: {reason}")
 }
+
+/// `-G`, `-S` and `--find-object` together.
+pub const PICKAXE_EXCLUSIVE: &str =
+    "options '-G', '-S', and '--find-object' cannot be used together";
+
+/// `--pickaxe-all` with `--find-object`.
+pub const PICKAXE_ALL_WITH_FIND_OBJECT: &str = "options '--pickaxe-all' and '--find-object' cannot be used together, use '--pickaxe-all' with '-G' and '-S'";
+
+/// A letter of `--diff-filter` git does not know.
+pub fn unknown_change_class(c: char, value: &str) -> String {
+    format!("unknown change class '{c}' in --diff-filter={value}")
+}
+
+/// The order file cannot be read.
+pub fn orderfile_failed(path: &str) -> String {
+    format!("failed to read orderfile '{path}'")
+}
