@@ -12,11 +12,20 @@
 //! lines of the first paragraph with single spaces, and `raw` shows the
 //! stored header lines without `encoding`.
 
+pub mod decorate;
+pub mod layout;
+pub mod mailmap;
+pub mod recode;
+pub mod userformat;
+
 use rgit_date::{DateContext, DateMode};
 use rgit_object::{Commit, SignatureRef};
 use rgit_revwalk::walk::grep::Field;
 
-use super::mailmap::Mailmap;
+pub use mailmap::Mailmap;
+
+/// The escape sequence that ends a colour.
+pub const RESET: &str = "\x1b[m";
 
 /// A format.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,7 +257,7 @@ pub struct Entry<'a> {
     /// `--show-signature`: lines shown after the name (may be empty).
     pub signature: &'a [u8],
     /// `log -g`: the reflog entry the commit is shown for.
-    pub reflog: Option<&'a super::userformat::ReflogInfo>,
+    pub reflog: Option<&'a userformat::ReflogInfo>,
     /// `email`/`mboxrd` as `log` writes them (a mail: `From <id>` line,
     /// encoded headers, `[PATCH]`), not as `rev-list` does.
     pub as_mail: bool,
@@ -284,7 +293,7 @@ impl Highlight {
             } else {
                 out.extend_from_slice(color.as_bytes());
                 out.extend_from_slice(part);
-                out.extend_from_slice(crate::color::RESET.as_bytes());
+                out.extend_from_slice(RESET.as_bytes());
             }
         };
         let mut at = 0;
@@ -343,7 +352,7 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
             out.extend_from_slice(p.as_bytes());
         }
         if color.is_some() {
-            out.extend_from_slice(crate::color::RESET.as_bytes());
+            out.extend_from_slice(RESET.as_bytes());
         }
         out.extend_from_slice(e.decoration);
         out.push(b' ');
@@ -372,7 +381,7 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
         out.extend_from_slice(p.as_bytes());
     }
     if color.is_some() {
-        out.extend_from_slice(crate::color::RESET.as_bytes());
+        out.extend_from_slice(RESET.as_bytes());
     }
     out.extend_from_slice(e.decoration);
     out.push(b'\n');
@@ -497,7 +506,7 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
 /// line and the body.
 fn write_email(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>) {
     let author = e.commit.author();
-    let (subject, body) = crate::commands::format_patch::mail::split_message(e.commit.message());
+    let (subject, body) = split_message(e.commit.message());
     if e.as_mail {
         out.extend_from_slice(b"From ");
         out.extend_from_slice(e.full_id.as_bytes());
@@ -544,7 +553,7 @@ fn write_email(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>) {
     }
     out.push(b'\n');
     if style.pretty == Pretty::Mboxrd {
-        out.extend_from_slice(&crate::commands::format_patch::mail::mboxrd_escape(&body));
+        out.extend_from_slice(&mboxrd_escape(&body));
     } else if style.highlight.is_some() {
         for line in body.split_inclusive(|&b| b == b'\n') {
             let (text, nl) = match line.strip_suffix(b"\n") {
@@ -566,6 +575,62 @@ fn write_email(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>) {
     }
     // The notes come with their separator (see `Printer::commit`).
     out.extend_from_slice(e.notes);
+}
+
+/// The subject paragraph of `message` joined with spaces, and the rest
+/// (without the blank lines after the subject and at the end), ending
+/// with a newline unless empty.
+#[must_use]
+pub fn split_message(message: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    split_message_with(message, b' ')
+}
+
+/// [`split_message`] with the subject lines joined by `sep` (`-k` keeps
+/// them apart with a newline, which then gets encoded).
+#[must_use]
+pub fn split_message_with(message: &[u8], sep: u8) -> (Vec<u8>, Vec<u8>) {
+    let lines: Vec<&[u8]> = message.split(|&b| b == b'\n').collect();
+    let blank = |l: &[u8]| l.iter().all(u8::is_ascii_whitespace);
+    let mut i = 0;
+    while i < lines.len() && blank(lines[i]) {
+        i += 1;
+    }
+    let mut subject = Vec::new();
+    while i < lines.len() && !blank(lines[i]) {
+        if !subject.is_empty() {
+            subject.push(sep);
+        }
+        subject.extend_from_slice(lines[i].trim_ascii_end());
+        i += 1;
+    }
+    while i < lines.len() && blank(lines[i]) {
+        i += 1;
+    }
+    let mut end = lines.len();
+    while end > i && blank(lines[end - 1]) {
+        end -= 1;
+    }
+    let mut body = Vec::new();
+    for line in &lines[i..end] {
+        body.extend_from_slice(line.trim_ascii_end());
+        body.push(b'\n');
+    }
+    (subject, body)
+}
+
+/// mboxrd quoting: one more `>` before every line that is `From ` after
+/// any number of `>`.
+#[must_use]
+pub fn mboxrd_escape(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for line in text.split_inclusive(|&b| b == b'\n') {
+        let quotes = line.iter().take_while(|&&b| b == b'>').count();
+        if line[quotes..].starts_with(b"From ") {
+            out.push(b'>');
+        }
+        out.extend_from_slice(line);
+    }
+    out
 }
 
 #[cfg(test)]

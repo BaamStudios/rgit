@@ -350,15 +350,7 @@ pub fn options(ctx: &Context, config: &ConfigSet, kind: HashKind) -> Result<Opti
 }
 
 /// What `config --blob=<name>` finds.
-#[derive(Debug, Clone)]
-pub enum BlobLookup {
-    /// No repository, or `name` does not name an object.
-    Unresolved,
-    /// `name` names an object that is not a blob.
-    NotBlob,
-    /// The blob's content.
-    Blob(Vec<u8>),
-}
+pub use rgit_porcelain::pretty::mailmap::BlobLookup;
 
 /// Resolve `name` in the repository of the current directory and read it
 /// as a blob. `prefix` is the original directory relative to the top of

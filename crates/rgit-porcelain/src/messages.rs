@@ -769,6 +769,20 @@ pub mod merge {
 }
 
 /// The words of the sequencer (`cherry-pick`, `revert`, `rebase`).
+pub mod pretty {
+    //! Messages of the pretty formats, the mailmap and the decorations.
+
+    #[must_use]
+    pub fn mailmap_not_a_blob(spec: &str) -> String {
+        format!("mailmap is not a blob: {spec}")
+    }
+
+    #[must_use]
+    pub fn missing_value(name: &str) -> String {
+        format!("missing value for '{name}'")
+    }
+}
+
 pub mod signing {
     //! Messages of signature verification.
 

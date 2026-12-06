@@ -21,7 +21,6 @@
 //!   placeholder.
 //! - `%w(...)` wraps everything from it to the next `%w` or the end.
 
-use crate::argv::CommandArgs as _;
 use rgit_config::value::parse_bool_text;
 use rgit_date::{DateContext, DateMode, DateStyle};
 use rgit_hash::ObjectId;
@@ -30,7 +29,8 @@ use rgit_object::{Commit, SignatureRef};
 use super::decorate::{Colors, Parts};
 use super::layout;
 use super::mailmap::Mailmap;
-use super::pretty::{message_lines, subject};
+use super::{RESET, message_lines, subject};
+use crate::signature::Check;
 
 /// Repository lookups the placeholders need.
 pub trait Lookup {
@@ -42,14 +42,32 @@ pub trait Lookup {
     fn notes(&self, id: &ObjectId) -> Option<Vec<u8>>;
     /// The signature check of commit `id` (`%G?` and the other `%G`
     /// placeholders).
-    fn signature(
-        &self,
-        id: &ObjectId,
-        commit: &Commit,
-    ) -> std::rc::Rc<crate::signing::verify::Check> {
+    fn signature(&self, id: &ObjectId, commit: &Commit) -> std::rc::Rc<Check> {
         let _ = (id, commit);
         std::rc::Rc::default()
     }
+    /// `%(describe[:<options>])`: the name `git describe` gives `id` with
+    /// `request`, appended to `out`; nothing when it has none.
+    fn describe(&self, id: &ObjectId, request: &DescribeRequest, out: &mut Vec<u8>) {
+        let _ = (id, request, out);
+    }
+}
+
+/// The options of `%(describe:...)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DescribeRequest {
+    /// `tags[=<bool>]`: `Some(true)` for `--tags`, `Some(false)` for
+    /// `--no-tags`.
+    pub tags: Option<bool>,
+    /// `abbrev=<n>`.
+    pub abbrev: Option<usize>,
+    /// `match=<glob>`, in order.
+    pub matching: Vec<String>,
+    /// `exclude=<glob>`, in order.
+    pub exclude: Vec<String>,
+    /// Every option as `git describe` takes it (`--tags`,
+    /// `--abbrev=<n>`, `--match=<glob>` ...), in the given order.
+    pub args: Vec<String>,
 }
 
 /// Settings shared by every commit.
@@ -436,7 +454,7 @@ impl<L: Lookup> Expander<'_, L> {
             (&b"red"[..], "\x1b[31m"),
             (b"green", "\x1b[32m"),
             (b"blue", "\x1b[34m"),
-            (b"reset", crate::color::RESET),
+            (b"reset", RESET),
         ] {
             if rest.starts_with(name) {
                 if self.s.color {
@@ -454,7 +472,7 @@ impl<L: Lookup> Expander<'_, L> {
         if spec == "auto" {
             self.auto_color = true;
             if self.s.color && !out.is_empty() && self.pending.is_none() {
-                out.extend_from_slice(crate::color::RESET.as_bytes());
+                out.extend_from_slice(RESET.as_bytes());
             }
             return used;
         }
@@ -480,7 +498,7 @@ impl<L: Lookup> Expander<'_, L> {
         if let Some(colors) = self.s.colors.as_ref().filter(|_| self.color_on()) {
             out.extend_from_slice(colors.commit.as_bytes());
             out.extend_from_slice(text);
-            out.extend_from_slice(crate::color::RESET.as_bytes());
+            out.extend_from_slice(RESET.as_bytes());
         } else {
             out.extend_from_slice(text);
         }
@@ -783,7 +801,13 @@ impl<L: Lookup> Expander<'_, L> {
         let ok = match name {
             b"trailers" => self.trailers(opts.unwrap_or(b""), out),
             b"decorate" => self.decorate(opts.unwrap_or(b""), out),
-            b"describe" => describe(self.item.id, opts.unwrap_or(b""), out),
+            b"describe" => match describe_request(opts.unwrap_or(b"")) {
+                Some(request) => {
+                    self.lookup.describe(self.item.id, &request, out);
+                    true
+                }
+                None => false,
+            },
             _ => false,
         };
         if ok { used } else { 0 }
@@ -925,11 +949,10 @@ impl<L: Lookup> Expander<'_, L> {
     }
 }
 
-/// `%(describe[:<options>])`: the output of `git describe` for `id`, as
-/// git runs it (a child process; empty when it fails, its errors are not
-/// shown).
-fn describe(id: &ObjectId, opts: &[u8], out: &mut Vec<u8>) -> bool {
-    let mut args: Vec<String> = vec!["describe".into()];
+/// The options of `%(describe[:<options>])`; `None` when one is not
+/// valid (the placeholder is then kept as text).
+fn describe_request(opts: &[u8]) -> Option<DescribeRequest> {
+    let mut r = DescribeRequest::default();
     for opt in opts.split(|&b| b == b',').filter(|o| !o.is_empty()) {
         let opt = String::from_utf8_lossy(opt);
         let (key, value) = match opt.split_once('=') {
@@ -937,35 +960,37 @@ fn describe(id: &ObjectId, opts: &[u8], out: &mut Vec<u8>) -> bool {
             None => (opt.as_ref(), None),
         };
         match (key, value) {
-            ("tags", None) => args.push("--tags".into()),
+            ("tags", None) => {
+                r.tags = Some(true);
+                r.args.push("--tags".into());
+            }
             ("tags", Some(v)) => match rgit_config::value::parse_bool(Some(v.as_bytes())) {
-                Some(true) => args.push("--tags".into()),
-                Some(false) => args.push("--no-tags".into()),
-                None => return false,
+                Some(true) => {
+                    r.tags = Some(true);
+                    r.args.push("--tags".into());
+                }
+                Some(false) => {
+                    r.tags = Some(false);
+                    r.args.push("--no-tags".into());
+                }
+                None => return None,
             },
             ("abbrev", Some(v)) if v.bytes().all(|b| b.is_ascii_digit()) && !v.is_empty() => {
-                args.push(format!("--abbrev={v}"));
+                r.abbrev = v.parse().ok();
+                r.args.push(format!("--abbrev={v}"));
             }
-            ("match", Some(v)) => args.push(format!("--match={v}")),
-            ("exclude", Some(v)) => args.push(format!("--exclude={v}")),
-            _ => return false,
+            ("match", Some(v)) => {
+                r.matching.push(v.to_owned());
+                r.args.push(format!("--match={v}"));
+            }
+            ("exclude", Some(v)) => {
+                r.exclude.push(v.to_owned());
+                r.args.push(format!("--exclude={v}"));
+            }
+            _ => return None,
         }
     }
-    args.push(id.to_hex());
-    let Ok(exe) = rgit_fs::spawn::self_exe() else {
-        return true;
-    };
-    let output = std::process::Command::new(exe)
-        .raw_args(&args)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
-    if let Ok(o) = output {
-        if o.status.success() {
-            out.extend_from_slice(o.stdout.trim_ascii_end());
-        }
-    }
-    true
+    Some(r)
 }
 
 #[cfg(test)]

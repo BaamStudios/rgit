@@ -11,18 +11,18 @@ mod bundle_walk;
 mod decorate;
 mod follow;
 pub mod graph;
-pub mod layout;
+pub use rgit_porcelain::pretty::layout;
 mod line_log;
 pub mod mailmap;
 mod missing;
 pub use missing::Patterns as SparseBlob;
 mod options;
 mod paths;
-pub mod pretty;
-pub(crate) mod recode;
+pub use rgit_porcelain::pretty;
+pub(crate) use rgit_porcelain::pretty::recode;
 mod reflog_walk;
 pub(crate) mod tips;
-mod userformat;
+use rgit_porcelain::pretty::userformat;
 
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read, Write};
@@ -559,7 +559,7 @@ fn path_filter(
     let decorations = opts.simplify_by_decoration.then(|| {
         // The same decorations `log` shows (`--decorate-refs*`,
         // `--clear-decorations`, `log.excludeDecoration`).
-        Decorations::load(repo, &opts.decorate_filter)
+        decorate::load(repo, &opts.decorate_filter)
     });
     walk.prune = true;
     walk.rewrite_parents |= opts.parents || opts.children || opts.graph;
@@ -1266,7 +1266,7 @@ pub fn walk_formatted(
         },
         decorations: user
             .as_ref()
-            .map(|_| Decorations::load(&repo, &opts.decorate_filter)),
+            .map(|_| decorate::load(&repo, &opts.decorate_filter)),
         user,
         decorate: false,
         deco_colors: None,
@@ -1438,6 +1438,32 @@ impl Lookup for FormatLookup<'_, '_, '_> {
 
     fn signature(&self, id: &ObjectId, commit: &rgit_object::Commit) -> std::rc::Rc<Check> {
         self.p.signature_check(id, &commit.serialize())
+    }
+
+    fn describe(&self, id: &ObjectId, request: &userformat::DescribeRequest, out: &mut Vec<u8>) {
+        describe_child(id, &request.args, out);
+    }
+}
+
+/// `%(describe[:<options>])`: the output of `git describe` for `id`, as
+/// git runs it (a child process; empty when it fails, its errors are not
+/// shown).
+fn describe_child(id: &ObjectId, args: &[String], out: &mut Vec<u8>) {
+    use crate::argv::CommandArgs as _;
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
+        return;
+    };
+    let output = std::process::Command::new(exe)
+        .raw_arg("describe")
+        .raw_args(args)
+        .raw_arg(id.to_hex())
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    if let Ok(o) = output {
+        if o.status.success() {
+            out.extend_from_slice(o.stdout.trim_ascii_end());
+        }
     }
 }
 
@@ -3191,7 +3217,7 @@ fn user_settings(
     let color = crate::color::want(repo.config, Some("color.diff"), opts.color)?;
     let colors = if color {
         let commit = crate::color::slot(repo.config, "color.diff.commit", YELLOW)?;
-        Some(Colors::load(repo.config, commit)?)
+        Some(decorate::colors(repo.config, commit)?)
     } else {
         None
     };
@@ -3209,7 +3235,7 @@ fn user_settings(
         .filter(|&c| c > 0)
         .unwrap_or(80);
     Ok(Settings {
-        mailmap: mailmap::Mailmap::load(repo),
+        mailmap: mailmap::Mailmap::load(repo).0,
         date_mode,
         date_ctx: DateContext::from_env(),
         color,
@@ -3435,9 +3461,9 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         Some(Decorate::Short) => Some(false),
         _ => None,
     };
-    let decorations = (decorate || is_user).then(|| Decorations::load(repo, &filter));
+    let decorations = (decorate || is_user).then(|| decorate::load(repo, &filter));
     let deco_colors = match &commit_color {
-        Some(c) if decorate => Some(Colors::load(repo.config, c.clone())?),
+        Some(c) if decorate => Some(decorate::colors(repo.config, c.clone())?),
         _ => None,
     };
     let user = if is_user {
@@ -3507,7 +3533,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         _ => None,
     };
     let style = Style {
-        mailmap: use_mailmap.then(|| mailmap::Mailmap::load(repo)),
+        mailmap: use_mailmap.then(|| mailmap::Mailmap::load(repo).0),
         pretty,
         date_mode: opts.date_mode.clone(),
         date_ctx: DateContext::from_env(),
@@ -3955,7 +3981,7 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
             clear: true,
             ..Default::default()
         };
-        p.decorations = Some(Decorations::load(p.repo, &filter));
+        p.decorations = Some(decorate::load(p.repo, &filter));
         p.decorate = true;
         for i in order {
             p.dist = Some(bisect::distance(found.weights[i], all));
