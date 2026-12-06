@@ -847,7 +847,8 @@ pub fn remove_untracked(root: &std::path::Path, files: &[Vec<u8>]) {
 
 /// Removes the empty directories below `root` that hold no tracked
 /// path of `index` (what `clean -d` leaves after the untracked files
-/// are gone): bottom-up, never `.git` or an embedded repository.
+/// are gone): bottom-up, never `.git`, an embedded repository or the
+/// directory the process started in.
 pub fn remove_empty_dirs(root: &std::path::Path, index: &Index) {
     fn walk(root: &std::path::Path, rel: &mut Vec<u8>, index: &Index) -> bool {
         let dir = crate::diff::collect::os_path(root, rel);
@@ -878,8 +879,9 @@ pub fn remove_empty_dirs(root: &std::path::Path, index: &Index) {
                 walk(root, rel, index)
             };
             let tracked = !index.dir_range(rel).is_empty();
-            if sub_empty && !tracked {
-                let _ = std::fs::remove_dir(crate::diff::collect::os_path(root, rel));
+            let path = crate::diff::collect::os_path(root, rel);
+            if sub_empty && !tracked && !rgit_fs::cwd::is_startup_dir(&path) {
+                let _ = std::fs::remove_dir(path);
             } else {
                 empty = false;
             }
@@ -977,8 +979,8 @@ pub struct UnapplyError {
 /// ```
 ///
 /// # Errors
-/// The change does not apply in reverse (or is binary, or creates or
-/// deletes the file): git's messages.
+/// The change does not apply in reverse (or is binary and the file is
+/// no longer as staged, or creates or deletes the file): git's messages.
 pub fn unapply(
     path: &[u8],
     head: (u32, &[u8]),
@@ -997,6 +999,11 @@ pub fn unapply(
     };
     if head.1 == index.1 {
         return Ok((current.to_vec(), head.0));
+    }
+    // A file still as staged goes back whole; a binary change applies
+    // in reverse only then (by its full object names).
+    if current == index.1 {
+        return Ok((head.1.to_vec(), head.0));
     }
     if rgit_diff::is_binary(head.1) || rgit_diff::is_binary(index.1) {
         return Err(fail(None));
