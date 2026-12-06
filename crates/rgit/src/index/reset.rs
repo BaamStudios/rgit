@@ -366,7 +366,7 @@ impl Repository {
         let (index, lock, mtime) = self.read_index_locked()?;
         let index = Rc::new(index);
         let work = self.work(Rc::clone(&index), mtime)?;
-        let mut excludes = self.excludes(&top);
+        let mut excludes = self.index_excludes(&top);
         let mut opts = rgit_unpack::Options {
             reset: true,
             update: true,

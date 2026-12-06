@@ -630,7 +630,7 @@ impl Repository {
 
     /// The ignore rules of the work tree `top` (`.gitignore`,
     /// `.git/info/exclude`, `core.excludesFile`).
-    pub(crate) fn excludes(&self, top: &Path) -> Excludes {
+    pub(crate) fn index_excludes(&self, top: &Path) -> Excludes {
         let env: &dyn Environment = &*self.env;
         let mut excludes = Excludes::new(top);
         excludes.set_ignore_case(self.ignore_case());
@@ -825,7 +825,7 @@ impl Repository {
                     Some(seen) => pathspec.match_path_seen(p, seen),
                     None => pathspec.match_path(p),
                 },
-                excludes: self.excludes(&top),
+                excludes: self.index_excludes(&top),
                 force: options.force,
                 seen,
                 found: Vec::new(),

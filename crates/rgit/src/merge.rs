@@ -298,7 +298,7 @@ impl Repository {
             };
             match raw.kind {
                 ObjectKind::Tree => return Ok(id),
-                ObjectKind::Commit => return self.commit_tree(&id),
+                ObjectKind::Commit => return self.merge_commit_tree(&id),
                 ObjectKind::Tag => {
                     let tag = rgit_object::Tag::parse(self.object_format(), &raw.data)
                         .map_err(Error::corrupt)?;
@@ -423,7 +423,7 @@ impl Repository {
                     "Non-fast-forward commit does not make sense into an empty head",
                 ));
             }
-            let tree = self.commit_tree(&theirs)?;
+            let tree = self.merge_commit_tree(&theirs)?;
             self.move_to(
                 ObjectId::empty_tree(self.object_format()),
                 tree,
@@ -444,9 +444,9 @@ impl Repository {
         if bases.contains(&theirs) {
             return Ok(MergeOutcome::UpToDate);
         }
-        let head_tree = self.commit_tree(&head)?;
+        let head_tree = self.merge_commit_tree(&head)?;
         if bases == [head] && options.fast_forward != FastForward::Never {
-            let tree = self.commit_tree(&theirs)?;
+            let tree = self.merge_commit_tree(&theirs)?;
             self.move_to(head_tree, tree, None, Move::Keep)?;
             if options.squash {
                 self.write_state("SQUASH_MSG", &self.squash_message(head, theirs)?)?;

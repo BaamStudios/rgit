@@ -93,7 +93,7 @@ impl Repository {
     }
 
     /// The tree of commit `id`.
-    pub(super) fn commit_tree(&self, id: &ObjectId) -> Result<ObjectId> {
+    pub(super) fn merge_commit_tree(&self, id: &ObjectId) -> Result<ObjectId> {
         self.commit_object(id)?.tree().map_err(Error::corrupt)
     }
 
@@ -185,7 +185,7 @@ impl Repository {
 
     /// Runs one reference update with the reflog message `message`; the
     /// reflog entries name the committer.
-    pub(super) fn update_ref(&self, update: RefUpdate, message: &str) -> Result<()> {
+    pub(super) fn merge_update_ref(&self, update: RefUpdate, message: &str) -> Result<()> {
         use rgit_ident::ident::{IdentConfig, Resolver, Role, Strictness};
         let committer = IdentConfig::from_config(&self.config)
             .ok()
@@ -223,22 +223,22 @@ impl Repository {
             Some(o) => RefUpdate::update("HEAD", new, Some(o)),
             None => RefUpdate::create("HEAD", new),
         };
-        self.update_ref(update, message)
+        self.merge_update_ref(update, message)
     }
 
     /// Detaches `HEAD` at `new`.
     pub(super) fn detach_head(&self, new: ObjectId, message: &str) -> Result<()> {
-        self.update_ref(RefUpdate::update("HEAD", new, None).no_deref(true), message)
+        self.merge_update_ref(RefUpdate::update("HEAD", new, None).no_deref(true), message)
     }
 
     /// Points `HEAD` at the branch `full`.
     pub(super) fn attach_head(&self, full: &str, message: &str) -> Result<()> {
-        self.update_ref(RefUpdate::symref_update("HEAD", full, None), message)
+        self.merge_update_ref(RefUpdate::symref_update("HEAD", full, None), message)
     }
 
     /// Records `ORIG_HEAD`.
     pub(super) fn write_orig_head(&self, id: ObjectId) -> Result<()> {
-        self.update_ref(
+        self.merge_update_ref(
             RefUpdate::update("ORIG_HEAD", id, None).no_deref(true),
             "updating ORIG_HEAD",
         )

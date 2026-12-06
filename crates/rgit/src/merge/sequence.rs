@@ -439,7 +439,7 @@ impl Repository {
         let head = self.head_state()?.0;
         let empty_tree = ObjectId::empty_tree(self.object_format());
         let head_tree = match head {
-            Some(h) => self.commit_tree(&h)?,
+            Some(h) => self.merge_commit_tree(&h)?,
             None => empty_tree,
         };
         let ours = if options.no_commit {
@@ -496,7 +496,7 @@ impl Repository {
         );
         let commit_tree = commit.tree().map_err(Error::corrupt)?;
         let parent_tree = match parent {
-            Some(p) => self.commit_tree(&p)?,
+            Some(p) => self.merge_commit_tree(&p)?,
             None => empty_tree,
         };
         let parent_label = match parent {
@@ -642,7 +642,7 @@ impl Repository {
             return Err(conflict("cannot rebase an unborn branch"));
         };
         let index = self.require_merged_index("cannot rebase: You have unmerged paths.")?;
-        let head_tree = self.commit_tree(&orig_head)?;
+        let head_tree = self.merge_commit_tree(&orig_head)?;
         self.require_index_at(
             &index,
             &head_tree,
@@ -675,7 +675,7 @@ impl Repository {
                 continue;
             }
             let parent_tree = match c.parents.first() {
-                Some(p) => self.commit_tree(p)?,
+                Some(p) => self.merge_commit_tree(p)?,
                 None => ObjectId::empty_tree(self.object_format()),
             };
             if c.tree != parent_tree {
@@ -719,7 +719,7 @@ impl Repository {
         write_file(f("msgnum"), b"0\n")?;
         write_file(f("end"), format!("{}\n", commits.len()).as_bytes())?;
 
-        let onto_tree = self.commit_tree(&onto)?;
+        let onto_tree = self.merge_commit_tree(&onto)?;
         if let Err(e) = self.move_to(head_tree, onto_tree, None, Move::Keep) {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(e);
@@ -820,12 +820,12 @@ impl Repository {
             .head_state()?
             .0
             .ok_or_else(|| Error::corrupt_message("could not read 'HEAD'"))?;
-        let head_tree = self.commit_tree(&head)?;
+        let head_tree = self.merge_commit_tree(&head)?;
         let commit = self.commit_object(id)?;
         let parent = commit.parents().map_err(Error::corrupt)?.first().copied();
         if parent == Some(head) {
             // The commit fits as it is.
-            let tree = self.commit_tree(id)?;
+            let tree = self.merge_commit_tree(id)?;
             self.move_to(head_tree, tree, None, Move::Keep)?;
             self.move_head(*id, Some(head), &msg::reflog("rebase", msg::FAST_FORWARD))?;
             self.record_rewritten(id, id)?;
@@ -840,7 +840,7 @@ impl Repository {
         );
         let commit_tree = commit.tree().map_err(Error::corrupt)?;
         let parent_tree = match parent {
-            Some(p) => self.commit_tree(&p)?,
+            Some(p) => self.merge_commit_tree(&p)?,
             None => empty_tree,
         };
         let parent_label = match parent {
@@ -952,7 +952,7 @@ impl Repository {
                 Some(o) => rgit_refs::RefUpdate::update(head_name.as_str(), head, Some(o)),
                 None => rgit_refs::RefUpdate::create(head_name.as_str(), head),
             };
-            self.update_ref(update, &format!("rebase (finish): {head_name} onto {onto}"))?;
+            self.merge_update_ref(update, &format!("rebase (finish): {head_name} onto {onto}"))?;
             self.attach_head(
                 &head_name,
                 &format!("rebase (finish): returning to {head_name}"),
@@ -1098,7 +1098,7 @@ impl Repository {
         let tree = self.resolved_tree()?;
         let (head, _) = self.head_state()?;
         let head_tree = match head {
-            Some(h) => self.commit_tree(&h)?,
+            Some(h) => self.merge_commit_tree(&h)?,
             None => ObjectId::empty_tree(self.object_format()),
         };
         if tree == head_tree && !options.allow_empty {
@@ -1178,7 +1178,7 @@ impl Repository {
                 .head_state()?
                 .0
                 .ok_or_else(|| Error::corrupt_message("could not read 'HEAD'"))?;
-            if tree != self.commit_tree(&head)? {
+            if tree != self.merge_commit_tree(&head)? {
                 let picked = self.commit_object(&stopped)?;
                 let author = match self.script_author(&dir.join("author-script")) {
                     Some(a) => a,
@@ -1275,7 +1275,7 @@ impl Repository {
             self.remove_state(f);
         }
         if let Some(h) = self.head_state()?.0 {
-            let tree = self.commit_tree(&h)?;
+            let tree = self.merge_commit_tree(&h)?;
             self.move_to(tree, tree, None, Move::DiscardUnmerged)?;
         }
         Ok(())
@@ -1371,9 +1371,9 @@ impl Repository {
     /// `commit` (keeping unrelated local changes) and `HEAD` follows.
     fn reset_to(&self, commit: ObjectId) -> Result<()> {
         let head = self.head_state()?.0;
-        let tree = self.commit_tree(&commit)?;
+        let tree = self.merge_commit_tree(&commit)?;
         let old = match head {
-            Some(h) => self.commit_tree(&h)?,
+            Some(h) => self.merge_commit_tree(&h)?,
             None => ObjectId::empty_tree(self.object_format()),
         };
         self.move_to(old, tree, None, Move::DiscardUnmerged)?;
@@ -1390,10 +1390,10 @@ impl Repository {
     /// The index and the work tree of `commit`, discarding the stop's
     /// conflicts (for `rebase --abort`; `HEAD` is set by the caller).
     fn reset_hard_to(&self, commit: ObjectId) -> Result<()> {
-        let tree = self.commit_tree(&commit)?;
+        let tree = self.merge_commit_tree(&commit)?;
         let head = self.head_state()?.0;
         let old = match head {
-            Some(h) => self.commit_tree(&h)?,
+            Some(h) => self.merge_commit_tree(&h)?,
             None => ObjectId::empty_tree(self.object_format()),
         };
         self.move_to(old, tree, None, Move::DiscardUnmerged)
