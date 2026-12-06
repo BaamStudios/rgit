@@ -105,26 +105,15 @@ pub struct StrategyRequest<'a> {
     pub work_dir: &'a Path,
     /// The git directory.
     pub git_dir: &'a Path,
+    /// The environment of the library handle for programs it starts.
+    pub(crate) child_env: &'a rgit_config::ChildEnv,
 }
 
 impl StrategyRequest<'_> {
     /// The command line git uses for the program `git-merge-<name>`:
     /// `--<option>`s, the bases, `--`, `HEAD` and the heads (hex ids).
     ///
-    /// ```no_run
-    /// # fn main() -> rgit::Result<()> {
-    /// let repo = rgit::Repository::open(".")?;
-    /// let options = rgit::MergeOptions::new().custom_strategy("mine", |request| {
-    ///     let status = std::process::Command::new(format!("git-merge-{}", request.name))
-    ///         .args(request.program_args())
-    ///         .current_dir(request.work_dir)
-    ///         .status();
-    ///     rgit::StrategyResult::from_exit_code(status.ok().and_then(|s| s.code()))
-    /// });
-    /// repo.merge("topic", &options)?;
-    /// # Ok(())
-    /// # }
-    /// ```
+    /// [`StrategyRequest::command`] builds the whole command.
     #[must_use]
     pub fn program_args(&self) -> Vec<String> {
         let mut args: Vec<String> = self.options.iter().map(|o| format!("--{o}")).collect();
@@ -133,6 +122,39 @@ impl StrategyRequest<'_> {
         args.push("HEAD".into());
         args.extend(self.heads.iter().map(ObjectId::to_hex));
         args
+    }
+
+    /// The program `git-merge-<name>` as git starts it: with
+    /// [`StrategyRequest::program_args`], in the work tree, with the
+    /// environment of the library handle (its variables, `GIT_DIR`,
+    /// `GIT_REFLOG_ACTION` and a `GITHEAD_<id>` variable naming each
+    /// head). The program is looked up in the `PATH`.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let options = rgit::MergeOptions::new().custom_strategy("mine", |request| {
+    ///     let status = request.command().status();
+    ///     rgit::StrategyResult::from_exit_code(status.ok().and_then(|s| s.code()))
+    /// });
+    /// repo.merge("topic", &options)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn command(&self) -> std::process::Command {
+        let mut c = rgit_fs::spawn::command_with(
+            format!("git-merge-{}", self.name),
+            Some(self.work_dir),
+            self.child_env,
+        );
+        c.args(self.program_args())
+            .env("GIT_DIR", self.git_dir)
+            .env("GIT_REFLOG_ACTION", self.reflog_action);
+        for (id, name) in self.heads.iter().zip(&self.head_names) {
+            c.env(format!("GITHEAD_{}", id.to_hex()), name);
+        }
+        c
     }
 }
 

@@ -114,11 +114,9 @@ use rgit::{MergeOptions, StrategyResult};
 let repo = rgit::Repository::open(".")?;
 // Run a real git-merge-<name> program, as git would.
 let options = MergeOptions::new().custom_strategy("mine", |request| {
-    let status = std::process::Command::new(format!("git-merge-{}", request.name))
-        .args(request.program_args())
-        .current_dir(request.work_dir)
-        .env("GIT_DIR", request.git_dir)
-        .status();
+    // `command()`: the program with git's arguments, in the work tree,
+    // with the handle's environment (variables, GIT_DIR, GITHEAD_<id>).
+    let status = request.command().status();
     StrategyResult::from_exit_code(status.ok().and_then(|s| s.code()))
 });
 println!("{:?}", repo.merge("topic", &options)?);

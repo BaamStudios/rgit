@@ -146,9 +146,11 @@ fn custom_strategy_like_git() {
         .git(["merge", "-q", "--no-edit", "-s", "keep", "topic"]);
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let record = std::sync::Arc::clone(&seen);
+    let program_path = path.clone();
     let options = MergeOptions::new().custom_strategy("keep", move |request| {
         record.lock().unwrap().push(request.program_args());
-        StrategyResult::Clean
+        let status = request.command().env("PATH", &program_path).status();
+        StrategyResult::from_exit_code(status.ok().and_then(|s| s.code()))
     });
     let outcome = repo.merge("topic", &options).unwrap();
     assert!(

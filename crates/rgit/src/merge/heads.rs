@@ -414,6 +414,7 @@ impl session::Host for Host<'_> {
             reflog_action: action,
             work_dir: self.repo.require_work_dir()?,
             git_dir: self.repo.git_dir(),
+            child_env: &self.repo.repo.child_env,
         };
         Ok((custom.run)(&request).exit_code())
     }
