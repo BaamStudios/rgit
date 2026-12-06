@@ -572,6 +572,7 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "rgit-attr",
+ "rgit-bstr",
  "rgit-commit",
  "rgit-config",
  "rgit-convert",
@@ -1099,6 +1100,7 @@ name = "rgit-repo"
 version = "0.1.0"
 dependencies = [
  "bstr",
+ "rgit-bstr",
  "rgit-config",
  "rgit-difftest",
  "rgit-fs",

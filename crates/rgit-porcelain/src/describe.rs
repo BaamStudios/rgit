@@ -147,7 +147,7 @@ pub fn display(objects: &dyn ObjectLookup, n: &Name, all: bool) -> (String, Opti
     let own = read_tag(objects, n.tag.as_ref()).and_then(|d| {
         Tag::parse(objects.hash_kind(), &d)
             .ok()
-            .and_then(|t| t.name().map(|b| String::from_utf8_lossy(b).into_owned()))
+            .and_then(|t| t.name().map(|b| rgit_bstr::from_bytes(b).into_owned()))
     });
     let Some(own) = own else {
         return (n.path.clone(), None);

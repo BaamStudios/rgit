@@ -468,3 +468,24 @@ fn dangling_symref() {
         ],
     );
 }
+
+/// An annotated tag, an initial branch and a bisection start whose names
+/// are not UTF-8 (#736: the shared code the library uses as well).
+#[test]
+fn describe_init_and_bisect_start() {
+    let Some(mut fx) = fixture(false) else { return };
+    let fx = &mut fx;
+    run_cases(
+        fx,
+        &[
+            &[b"tag", b"-a", b"-m", b"release", b"ann\xe9"],
+            &[b"describe"],
+            &[b"describe", b"--tags"],
+            &[b"init", b"-q", b"-b", b"m\xe9", b"sub"],
+            &[b"-C", b"sub", b"symbolic-ref", b"HEAD"],
+            &[b"checkout", b"-q", b"caf\xe9"],
+            &[b"bisect", b"start"],
+            &[b"status"],
+        ],
+    );
+}

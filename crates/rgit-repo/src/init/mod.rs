@@ -502,7 +502,7 @@ pub fn init(
             let head = format!("ref: refs/heads/{branch}\n");
             template::write_new(
                 &rgit_fs::path::join(dir, "HEAD"),
-                head.as_bytes(),
+                &rgit_bstr::to_bytes(&head),
                 false,
                 shared,
             )?;
@@ -528,10 +528,11 @@ pub fn init(
         reftable_head(&git_dir, hash, shared, &branch)?;
     } else {
         let branch = initial_branch(opts, env, &config, notify)?;
+        // A name that is not UTF-8 comes escaped (`rgit_bstr`).
         let head = format!("ref: refs/heads/{branch}\n");
         template::write_new(
             &rgit_fs::path::join(&git_dir, "HEAD"),
-            head.as_bytes(),
+            &rgit_bstr::to_bytes(&head),
             false,
             shared,
         )?;
@@ -660,7 +661,7 @@ fn initial_branch(
         Some(v) => Some(v),
         None => config
             .string("init.defaultbranch")?
-            .map(|v| v.to_str_lossy().into_owned()),
+            .map(|v| rgit_bstr::from_bytes(v).into_owned()),
     };
     match name {
         Some(n) => {

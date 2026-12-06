@@ -100,7 +100,9 @@ pub fn bisecting(
     if !git_dir.join("BISECT_LOG").exists() {
         return None;
     }
-    let start = std::fs::read_to_string(git_dir.join("BISECT_START")).ok();
+    let start = std::fs::read(git_dir.join("BISECT_START"))
+        .ok()
+        .map(rgit_bstr::from_vec);
     let start = start
         .map(|s| s.trim_end_matches('\n').to_string())
         .filter(|s| !s.is_empty());

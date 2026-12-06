@@ -959,7 +959,7 @@ impl Create<'_> {
         let tagger = SignatureRef::parse(&raw)
             .and_then(|s| s.to_owned())
             .ok_or_else(|| fatal(lossy(&raw)))?;
-        let mut data = Tag::new(target, kind, self.name, Some(&tagger), cleaned).serialize();
+        let mut data = Tag::new(target, kind, rgit_bstr::to_bytes(self.name), Some(&tagger), cleaned).serialize();
         if self.sign {
             let settings = crate::signing::Settings::from_config(config)?;
             let sign = match &self.local_user {
