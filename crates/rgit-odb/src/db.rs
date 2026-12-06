@@ -710,10 +710,27 @@ impl ObjectDatabase {
     /// freshened). Returns its id.
     pub fn write(&self, kind: ObjectKind, data: &[u8]) -> Result<ObjectId, Error> {
         let oid = rgit_hash::hash_object(self.hash, kind.name(), data)?;
-        if self.stores.iter().any(|s| s.freshen(&oid)) {
+        self.write_hashed(oid, kind, data)
+    }
+
+    /// [`ObjectDatabase::write`] of content whose id `oid` the caller has
+    /// computed already (it is not hashed again).
+    pub fn write_hashed(
+        &self,
+        oid: ObjectId,
+        kind: ObjectKind,
+        data: &[u8],
+    ) -> Result<ObjectId, Error> {
+        if self.freshen(&oid) {
             return Ok(oid);
         }
-        self.loose.write(kind, data)
+        self.loose.write_hashed(oid, kind, data)
+    }
+
+    /// Refreshes the modification time of the copy of `oid` some store
+    /// has; false when none has it.
+    pub fn freshen(&self, oid: &ObjectId) -> bool {
+        self.stores.iter().any(|s| s.freshen(oid))
     }
 
     /// Serialise and store an object.
