@@ -21,96 +21,39 @@
 
 pub(crate) mod verify;
 
-use std::io::Write as _;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use rgit_config::{ConfigSet, SystemEnv};
 use rgit_hash::HashKind;
 use rgit_object::{Commit, Header, Signature};
+use rgit_porcelain::signature::{strip_cr, temp_arg, temp_file};
 
 use crate::Die;
 use crate::messages::signing as msg;
 
-/// The signature formats (`gpg.format`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Format {
-    OpenPgp,
-    X509,
-    Ssh,
-}
+pub(crate) use rgit_porcelain::signature::{Format, Trust};
 
-impl Format {
-    fn default_program(self) -> &'static str {
-        match self {
-            Format::OpenPgp => "gpg",
-            Format::X509 => "gpgsm",
-            Format::Ssh => "ssh-keygen",
-        }
-    }
-
-    /// The format of an armoured signature, from its first line.
-    pub(crate) fn of_signature(sig: &[u8]) -> Option<Format> {
-        const MARKERS: &[(&[u8], Format)] = &[
-            (b"-----BEGIN PGP SIGNATURE-----", Format::OpenPgp),
-            (b"-----BEGIN PGP MESSAGE-----", Format::OpenPgp),
-            (b"-----BEGIN SIGNED MESSAGE-----", Format::X509),
-            (b"-----BEGIN SSH SIGNATURE-----", Format::Ssh),
-        ];
-        MARKERS
-            .iter()
-            .find(|(m, _)| sig.starts_with(m))
-            .map(|&(_, f)| f)
-    }
-}
-
-/// Trust levels, in increasing order (`gpg.minTrustLevel`, `%GT`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub(crate) enum Trust {
-    #[default]
-    Undefined,
-    Never,
-    Marginal,
-    Fully,
-    Ultimate,
-}
-
-impl Trust {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Trust::Undefined => "undefined",
-            Trust::Never => "never",
-            Trust::Marginal => "marginal",
-            Trust::Fully => "fully",
-            Trust::Ultimate => "ultimate",
-        }
-    }
-
-    fn parse(s: &str) -> Option<Trust> {
-        [
-            Trust::Undefined,
-            Trust::Never,
-            Trust::Marginal,
-            Trust::Fully,
-            Trust::Ultimate,
-        ]
-        .into_iter()
-        .find(|t| t.name().eq_ignore_ascii_case(s))
-    }
-}
-
-/// The `gpg.*` settings.
+/// The `gpg.*` settings ([`rgit_porcelain::signature::Settings`]) read
+/// with the process environment.
 #[derive(Debug, Clone)]
-pub(crate) struct Settings {
-    pub(crate) format: Format,
-    /// `gpg.<format>.program` (and `gpg.program` for OpenPGP), by format.
-    programs: [Option<String>; 3],
-    signing_key: Option<String>,
-    /// `gpg.minTrustLevel`, when set.
-    pub(crate) min_trust: Option<Trust>,
-    default_key_command: Option<String>,
-    pub(crate) allowed_signers: Option<PathBuf>,
-    pub(crate) revocation_file: Option<PathBuf>,
+pub(crate) struct Settings(rgit_porcelain::signature::Settings);
+
+impl std::ops::Deref for Settings {
+    type Target = rgit_porcelain::signature::Settings;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Settings {
+    /// Reads the settings; an invalid `gpg.format` or `gpg.minTrustLevel`
+    /// is fatal, like in git.
+    pub(crate) fn from_config(config: &ConfigSet) -> Result<Settings, Die> {
+        rgit_porcelain::signature::Settings::from_config(config, &SystemEnv::default())
+            .map(Settings)
+            .map_err(|b| crate::comment::bad_entry(b.entry, &b.message))
+    }
 }
 
 fn lossy(b: &[u8]) -> String {
@@ -129,93 +72,6 @@ fn reported(s: &str) -> String {
             }
         })
         .collect()
-}
-
-/// Drops carriage returns before newlines.
-pub(crate) fn strip_cr(data: &[u8]) -> Vec<u8> {
-    normalize_newlines(data.to_vec())
-}
-
-/// `~` and `~/...` relative to `$HOME`.
-fn expand_home(s: &str) -> String {
-    if s == "~" || s.starts_with("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return format!("{}{}", home.to_string_lossy(), &s[1..]);
-        }
-    }
-    s.to_owned()
-}
-
-impl Settings {
-    /// Reads the settings; an invalid `gpg.format` or `gpg.minTrustLevel`
-    /// is fatal, like in git.
-    pub(crate) fn from_config(config: &ConfigSet) -> Result<Settings, Die> {
-        let mut s = Settings {
-            format: Format::OpenPgp,
-            programs: [None, None, None],
-            signing_key: None,
-            min_trust: None,
-            default_key_command: None,
-            allowed_signers: None,
-            revocation_file: None,
-        };
-        let env = SystemEnv::default();
-        for e in config.entries() {
-            let name: &[u8] = e.name.as_ref();
-            let value = e.value.as_ref().map(|v| lossy(v.as_ref()));
-            match name {
-                b"gpg.format" => {
-                    let v = value.unwrap_or_default();
-                    s.format = match v.as_str() {
-                        "openpgp" => Format::OpenPgp,
-                        "x509" => Format::X509,
-                        "ssh" => Format::Ssh,
-                        _ => return Err(crate::comment::bad_entry(e, &msg::bad_format(&v))),
-                    };
-                }
-                b"gpg.mintrustlevel" => {
-                    let v = value.unwrap_or_default();
-                    match Trust::parse(&v) {
-                        Some(t) => s.min_trust = Some(t),
-                        None => {
-                            return Err(crate::comment::bad_entry(e, &msg::bad_min_trust(&v)));
-                        }
-                    }
-                }
-                b"gpg.program" | b"gpg.openpgp.program" => {
-                    s.programs[0] = value.map(|v| expand_home(&v));
-                }
-                b"gpg.x509.program" => s.programs[1] = value.map(|v| expand_home(&v)),
-                b"gpg.ssh.program" => s.programs[2] = value.map(|v| expand_home(&v)),
-                b"user.signingkey" => s.signing_key = value,
-                b"gpg.ssh.defaultkeycommand" => s.default_key_command = value,
-                b"gpg.ssh.allowedsignersfile" => {
-                    s.allowed_signers = e.path(&env).ok().flatten();
-                }
-                b"gpg.ssh.revocationfile" => s.revocation_file = e.path(&env).ok().flatten(),
-                _ => {}
-            }
-        }
-        Ok(s)
-    }
-
-    /// The program of `format`.
-    pub(crate) fn program(&self, format: Format) -> String {
-        let i = match format {
-            Format::OpenPgp => 0,
-            Format::X509 => 1,
-            Format::Ssh => 2,
-        };
-        self.programs[i]
-            .clone()
-            .unwrap_or_else(|| format.default_program().to_owned())
-    }
-
-    /// The minimum trust level, `default` when `gpg.minTrustLevel` is
-    /// unset (`undefined` for most commands, `marginal` for merges).
-    pub(crate) fn min_trust_or(&self, default: Trust) -> Trust {
-        self.min_trust.unwrap_or(default)
-    }
 }
 
 /// Which key signs: `-S` (the default key) or `-S<keyid>`.
@@ -386,7 +242,7 @@ pub(crate) fn sign_buffer(
 ) -> Result<Vec<u8>, SignError> {
     let program = settings.program(settings.format);
     if settings.format == Format::Ssh {
-        return sign_ssh(&program, payload, key);
+        return sign_ssh(settings, &program, payload, key);
     }
     let (ok, signature, status) = run(&program, &["--status-fd=2", "-bsau", key], Some(payload));
     let status = if status.is_empty() {
@@ -400,50 +256,20 @@ pub(crate) fn sign_buffer(
         eprintln!("error: {}", reported(&msg::sign_failed(&lossy(&status))));
         return Err(SignError::Failed);
     }
-    Ok(normalize_newlines(signature))
+    Ok(strip_cr(&signature))
 }
 
-/// Strips carriage returns before newlines (programs on some systems
-/// write CRLF).
-fn normalize_newlines(sig: Vec<u8>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(sig.len());
-    for (i, &b) in sig.iter().enumerate() {
-        if b == b'\r' && sig.get(i + 1) == Some(&b'\n') {
-            continue;
-        }
-        out.push(b);
-    }
-    out
-}
-
-/// A temporary file in the system's temporary directory.
-pub(crate) fn temp_file(prefix: &str, data: &[u8]) -> Result<rgit_fs::TempFile, String> {
-    let dir = std::env::var_os("TMPDIR")
-        .filter(|d| cfg!(windows) && !d.is_empty())
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
-    let mut f = rgit_fs::TempFile::new_in(dir, prefix).map_err(|e| rgit_messages::strerror(&e))?;
-    f.write_all(data).map_err(|e| rgit_messages::strerror(&e))?;
-    f.flush().map_err(|e| rgit_messages::strerror(&e))?;
-    Ok(f)
-}
-
-/// A temporary file's path as handed to a program: git joins the directory
-/// and the name with `/`, also on Windows.
-pub(crate) fn temp_arg(path: &std::path::Path) -> String {
-    match (path.parent(), path.file_name()) {
-        (Some(dir), Some(name)) if cfg!(windows) => {
-            format!("{}/{}", dir.display(), name.to_string_lossy())
-        }
-        _ => path.display().to_string(),
-    }
-}
-
-fn sign_ssh(program: &str, payload: &[u8], key: &str) -> Result<Vec<u8>, SignError> {
+fn sign_ssh(
+    settings: &Settings,
+    program: &str,
+    payload: &[u8],
+    key: &str,
+) -> Result<Vec<u8>, SignError> {
     let literal = key
         .strip_prefix("key::")
         .or_else(|| key.starts_with("ssh-").then_some(key));
     let key_file = match literal {
-        Some(k) => match temp_file(".git_signing_key_tmp", k.as_bytes()) {
+        Some(k) => match temp_file(&settings.temp_dir, ".git_signing_key_tmp", k.as_bytes()) {
             Ok(f) => Some(f),
             Err(e) => {
                 eprintln!("error: {}", msg::cannot_create_temp(&e));
@@ -452,7 +278,7 @@ fn sign_ssh(program: &str, payload: &[u8], key: &str) -> Result<Vec<u8>, SignErr
         },
         None => None,
     };
-    let buffer = match temp_file(".git_signing_buffer_tmp", payload) {
+    let buffer = match temp_file(&settings.temp_dir, ".git_signing_buffer_tmp", payload) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("error: {}", msg::cannot_create_temp(&e));
@@ -461,7 +287,7 @@ fn sign_ssh(program: &str, payload: &[u8], key: &str) -> Result<Vec<u8>, SignErr
     };
     let key_path = key_file
         .as_ref()
-        .map_or_else(|| expand_home(key), |f| temp_arg(f.path()));
+        .map_or_else(|| settings.expand_home(key), |f| temp_arg(f.path()));
     let buffer_path = temp_arg(buffer.path());
     let mut args = vec!["-Y", "sign", "-n", "git", "-f", key_path.as_str()];
     if key_file.is_some() {
@@ -483,7 +309,7 @@ fn sign_ssh(program: &str, payload: &[u8], key: &str) -> Result<Vec<u8>, SignErr
     match std::fs::read(&sig_path) {
         Ok(sig) => {
             let _ = std::fs::remove_file(&sig_path);
-            Ok(normalize_newlines(sig))
+            Ok(strip_cr(&sig))
         }
         Err(e) => {
             eprintln!(
@@ -502,54 +328,27 @@ pub(crate) fn run(program: &str, args: &[&str], input: Option<&[u8]>) -> (bool, 
     // A program that exits without reading its input must not kill us
     // with SIGPIPE (git ignores it while feeding the program too).
     let _sigpipe = IgnoreSigpipe::new();
-    let child = rgit_fs::spawn::command(program)
-        .args(args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!(
-                "{}",
-                msg::cannot_exec(program, &rgit_messages::strerror(&e))
-            );
-            return (false, Vec::new(), Vec::new());
-        }
-    };
-    // A program that does not read its input is judged by its exit.
-    let writer = match (child.stdin.take(), input) {
-        (Some(mut stdin), Some(data)) => {
-            let data = data.to_vec();
-            Some(std::thread::spawn(move || {
-                let _ = stdin.write_all(&data);
-            }))
-        }
-        _ => None,
-    };
-    let out = child.wait_with_output();
-    if let Some(w) = writer {
-        let _ = w.join();
-    }
-    match out {
-        Ok(o) => (o.status.success(), o.stdout, o.stderr),
-        Err(_) => (false, Vec::new(), Vec::new()),
+    let mut diagnostics = Vec::new();
+    let out = rgit_porcelain::signature::run(None, program, args, input, &mut diagnostics);
+    print_diagnostics(&diagnostics);
+    out
+}
+
+/// Prints what the porcelain reports while checking or signing.
+pub(crate) fn print_diagnostics(diagnostics: &[rgit_porcelain::Diagnostic]) {
+    for d in diagnostics {
+        eprintln!("{d}");
     }
 }
 
 /// Ignores SIGPIPE while it lives, then restores the previous action.
-struct IgnoreSigpipe {
+pub(crate) struct IgnoreSigpipe {
     #[cfg(unix)]
     previous: libc::sighandler_t,
 }
 
 impl IgnoreSigpipe {
-    fn new() -> IgnoreSigpipe {
+    pub(crate) fn new() -> IgnoreSigpipe {
         IgnoreSigpipe {
             // SAFETY: setting a signal disposition to SIG_IGN has no
             // memory-safety impact; the previous one is restored on drop.

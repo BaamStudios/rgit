@@ -769,6 +769,52 @@ pub mod merge {
 }
 
 /// The words of the sequencer (`cherry-pick`, `revert`, `rebase`).
+pub mod signing {
+    //! Messages of signature verification.
+
+    use crate::{Diagnostic, Level};
+
+    /// A program that cannot be started: `fatal: cannot exec` (Git for
+    /// Windows starts programs without fork: `error: cannot spawn`).
+    #[must_use]
+    pub fn cannot_exec(program: &str, reason: &str) -> Diagnostic {
+        if cfg!(windows) {
+            return Diagnostic::error(format!("cannot spawn {program}: {reason}"));
+        }
+        Diagnostic {
+            level: Level::Fatal,
+            text: format!("cannot exec '{program}': {reason}"),
+        }
+    }
+
+    #[must_use]
+    pub fn bad_format(value: &str) -> String {
+        format!("invalid value for 'gpg.format': '{value}'")
+    }
+
+    #[must_use]
+    pub fn bad_min_trust(value: &str) -> String {
+        format!("invalid value for 'gpg.mintrustlevel': '{value}'")
+    }
+
+    #[must_use]
+    pub fn cannot_create_temp(reason: &str) -> String {
+        format!("could not create temporary file: {reason}")
+    }
+
+    pub const ALLOWED_SIGNERS_NEEDED: &str = "gpg.ssh.allowedSignersFile needs to be configured and exist for ssh signature verification";
+
+    #[must_use]
+    pub fn revocation_file_missing(path: &str) -> String {
+        format!("ssh signing revocation file configured but not found: {path}")
+    }
+
+    /// The first words of `ssh-keygen -Y verify` for a trusted signature.
+    pub const SSH_GOOD_PREFIX: &str = "Good \"git\" signature for ";
+    /// The first words of `ssh-keygen -Y check-novalidate`.
+    pub const SSH_GOOD_UNTRUSTED_PREFIX: &str = "Good \"git\" signature with ";
+}
+
 pub mod sequencer {
     /// The reflog message of a commit made by the sequencer.
     pub fn reflog(action: &str, subject: &str) -> String {

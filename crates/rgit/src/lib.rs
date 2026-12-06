@@ -165,6 +165,7 @@ mod refs;
 mod remote;
 mod repository;
 mod revision;
+mod signature;
 mod status;
 mod worktree_content;
 
@@ -218,6 +219,7 @@ pub use remote::{
     SubmoduleUpdateOptions, TagFetch, shared_credentials,
 };
 pub use repository::{OpenOptions, Repository};
+pub use signature::{SignatureCheck, SignatureStatus, TrustLevel};
 pub use status::{
     AheadBehind, BranchStatus, Change, Conflict, IgnoreSubmodules, InProgress, RebaseInProgress,
     RenameSource, Renames, State, Status, StatusEntry, StatusOptions, SubmoduleStatus,

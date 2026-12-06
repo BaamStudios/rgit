@@ -114,6 +114,7 @@ pub mod revision;
 pub mod rm;
 pub mod sequencer;
 pub mod setup;
+pub mod signature;
 pub mod sparse;
 pub mod stash;
 pub mod status;
