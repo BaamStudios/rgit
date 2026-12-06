@@ -411,6 +411,45 @@ impl<S: ObjectSource + ?Sized> Graph<'_, S> {
     }
 }
 
+/// Reads the objects of the pack a bitmap is written for from that pack
+/// directly (every object the walks reach is in it), else from `source`.
+/// The two walks of [`write_bitmap`] run at the same time: each gets a
+/// delta base cache of its own.
+struct PackFirst<'a, S: ?Sized> {
+    pack: &'a crate::Pack,
+    source: &'a S,
+    caches: [std::sync::Mutex<crate::DeltaBaseCache>; 2],
+}
+
+impl<S: ObjectSource + ?Sized> ObjectSource for PackFirst<'_, S> {
+    fn read(&self, id: &ObjectId) -> Result<Option<crate::Object>, crate::write::SourceError> {
+        let mut cache = match self.caches[0].try_lock() {
+            Ok(c) => c,
+            Err(_) => self.caches[1].lock().unwrap_or_else(|e| e.into_inner()),
+        };
+        if let Ok(Some(o)) = self.pack.read(id, &mut cache) {
+            return Ok(Some(o));
+        }
+        drop(cache);
+        self.source.read(id)
+    }
+
+    fn kind(&self, id: &ObjectId) -> Result<Option<ObjectKind>, crate::write::SourceError> {
+        self.source.kind(id)
+    }
+
+    fn header(
+        &self,
+        id: &ObjectId,
+    ) -> Result<Option<(ObjectKind, u64)>, crate::write::SourceError> {
+        self.source.header(id)
+    }
+
+    fn is_shallow(&self, id: &ObjectId) -> bool {
+        self.source.is_shallow(id)
+    }
+}
+
 /// A tree entry: id, whether it is a tree, name hash of its path.
 type NamedEntry = (ObjectId, bool, u32);
 
@@ -926,8 +965,13 @@ pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
         checksum: idx.pack_checksum(),
         base: 0,
     };
-    write_bitmap(
+    let source = PackFirst {
+        pack,
         source,
+        caches: [(); 2].map(|_| std::sync::Mutex::new(crate::DeltaBaseCache::new(32 << 20))),
+    };
+    write_bitmap(
+        &source,
         hash,
         &objs,
         &commits,
