@@ -38,6 +38,13 @@ pub struct CloneOptions {
     shared: bool,
     dissociate: bool,
     filter: Option<String>,
+    separate_git_dir: Option<PathBuf>,
+    mirror: bool,
+    revision: Option<String>,
+    sparse: bool,
+    bundle_uri: Option<String>,
+    no_hardlinks: bool,
+    recurse_submodules: bool,
     pub(super) transfer: Transfer,
 }
 
@@ -142,6 +149,84 @@ impl CloneOptions {
         self.filter = Some(spec.into());
         self
     }
+
+    /// Put the repository at `git_dir` instead of `<path>/.git`
+    /// (`--separate-git-dir`); the work tree gets a `.git` file naming
+    /// it. `git_dir` must not exist or be an empty directory.
+    ///
+    /// ```
+    /// let options = rgit::CloneOptions::new().separate_git_dir("/srv/git/project.git");
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn separate_git_dir(mut self, git_dir: impl Into<PathBuf>) -> CloneOptions {
+        self.separate_git_dir = Some(git_dir.into());
+        self
+    }
+
+    /// A mirror (`--mirror`): a bare repository with every reference of
+    /// the remote under the same name (`+refs/*:refs/*`,
+    /// `remote.<name>.mirror`), so that a later fetch overwrites them.
+    #[must_use]
+    pub fn mirror(mut self, mirror: bool) -> CloneOptions {
+        self.mirror = mirror;
+        self
+    }
+
+    /// Fetch only the history of `revision` (`--revision`: a reference
+    /// name or a commit id the server allows to fetch) and detach `HEAD`
+    /// at it; no fetch refspec is configured. Not with
+    /// [`CloneOptions::branch`] or [`CloneOptions::mirror`].
+    ///
+    /// ```
+    /// let options = rgit::CloneOptions::new().revision("refs/tags/v1.0");
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn revision(mut self, revision: impl Into<String>) -> CloneOptions {
+        self.revision = Some(revision.into());
+        self
+    }
+
+    /// Start with a sparse checkout of the files at the top level only
+    /// (`--sparse`: cone mode, `core.sparseCheckout`); widen it later
+    /// with the sparse checkout patterns.
+    #[must_use]
+    pub fn sparse(mut self, sparse: bool) -> CloneOptions {
+        self.sparse = sparse;
+        self
+    }
+
+    /// Unbundle the bundles at `uri` first (`--bundle-uri`: a bundle
+    /// file or URL, or a bundle list); the server then sends only what
+    /// they lack. A bundle that cannot be used is skipped.
+    #[must_use]
+    pub fn bundle_uri(mut self, uri: impl Into<String>) -> CloneOptions {
+        self.bundle_uri = Some(uri.into());
+        self
+    }
+
+    /// For a local source: copy its object files instead of
+    /// hard-linking them (`--no-hardlinks`). A local source is otherwise
+    /// cloned by hard-linking its object store, like git (not with
+    /// [`CloneOptions::shared`], [`CloneOptions::depth`] or
+    /// [`CloneOptions::filter`], and not from a shallow repository).
+    #[must_use]
+    pub fn no_hardlinks(mut self, no_hardlinks: bool) -> CloneOptions {
+        self.no_hardlinks = no_hardlinks;
+        self
+    }
+
+    /// Initialise and clone the submodules after the checkout
+    /// (`--recurse-submodules`): `submodule.active` becomes `.`, then
+    /// [`Repository::submodule_update`] runs with
+    /// [`SubmoduleUpdateOptions::init`](crate::SubmoduleUpdateOptions::init)
+    /// and [`recursive`](crate::SubmoduleUpdateOptions::recursive).
+    #[must_use]
+    pub fn recurse_submodules(mut self, recurse: bool) -> CloneOptions {
+        self.recurse_submodules = recurse;
+        self
+    }
 }
 
 /// A porcelain error of the clone steps.
@@ -186,20 +271,57 @@ impl Repository {
     /// exist on the remote; [`Error::InvalidArgument`] for a filter that
     /// does not parse or a reference repository that cannot be used;
     /// [`Error::Transfer`] when the objects are incomplete;
-    /// [`Error::Conversion`] when a checkout filter fails. A failed clone
-    /// leaves the new directory as it is.
+    /// [`Error::Conversion`] when a checkout filter fails;
+    /// [`Error::InvalidArgument`] for [`CloneOptions::revision`] with
+    /// [`CloneOptions::branch`] or [`CloneOptions::mirror`], or a
+    /// revision that is not a commit. A clone that fails before the
+    /// checkout removes what it created (only the contents of a directory
+    /// that existed empty); a failed checkout leaves the repository.
     pub fn clone(url: &str, path: impl AsRef<Path>, options: CloneOptions) -> Result<Repository> {
-        let path = path.as_ref();
-        if path.exists()
-            && std::fs::read_dir(path)
-                .map(|mut d| d.next().is_some())
-                .unwrap_or(true)
-        {
+        let path = std::path::absolute(path.as_ref()).map_err(|e| Error::io(path.as_ref(), e))?;
+        let path = path.as_path();
+        let invalid = |argument: &str, message: String| Error::InvalidArgument {
+            argument: argument.to_owned(),
+            message,
+        };
+        let cmsg = |a: &str, b: &str| rgit_porcelain::messages::clone::incompatible(a, b);
+        if options.revision.is_some() && options.branch.is_some() {
+            return Err(invalid("--revision", cmsg("--revision", "--branch")));
+        }
+        if options.revision.is_some() && options.mirror {
+            return Err(invalid("--revision", cmsg("--revision", "--mirror")));
+        }
+        let existed = path.exists();
+        if existed && !(path.is_dir() && steps::is_empty_dir(path)) {
             return Err(Error::Create {
                 path: path.to_path_buf(),
                 message: crate::messages::clone_destination_exists(path),
                 diagnostics: Vec::new(),
             });
+        }
+        let separate = match &options.separate_git_dir {
+            Some(g) => {
+                let g = std::path::absolute(g).map_err(|e| Error::io(g, e))?;
+                if g.exists() && !(g.is_dir() && steps::is_empty_dir(&g)) {
+                    return Err(Error::Create {
+                        message: rgit_porcelain::messages::clone::repository_path_exists(
+                            &g.to_string_lossy(),
+                        ),
+                        path: g,
+                        diagnostics: Vec::new(),
+                    });
+                }
+                Some(g)
+            }
+            None => None,
+        };
+        let bare = options.bare || options.mirror;
+        // What a failure removes again.
+        let mut cleanup = steps::Cleanup::new(existed);
+        cleanup.work_tree = Some(path.to_path_buf());
+        if let Some(g) = &separate {
+            cleanup.git_dir_existed = g.exists();
+            cleanup.git_dir = Some(g.clone());
         }
         let filter = match &options.filter {
             Some(spec) => Some(
@@ -228,6 +350,8 @@ impl Repository {
         }
         // A local path is remembered absolute, as git does.
         let local = Path::new(url).exists();
+        let local_dir =
+            local && steps::is_git_directory(&steps::repository_git_dir(Path::new(url)));
         let url = match local {
             // As given (separators and `.` kept), like git.
             true => std::env::current_dir()
@@ -246,12 +370,44 @@ impl Repository {
         let open = options.open.clone().unwrap_or_default();
         let origin = options.remote_name.as_deref().unwrap_or("origin");
         let init = crate::InitOptions::new()
-            .bare(options.bare)
+            .bare(bare)
             .open_options(open.clone());
         let repo = Repository::init(path, init)?;
+        // `--separate-git-dir`: the repository moves there, the work tree
+        // gets a `.git` file naming it.
+        let repo = match &separate {
+            Some(g) => {
+                let from = repo.git_dir().to_path_buf();
+                drop(repo);
+                rgit_porcelain::submodule::move_git_dir(&from, g).map_err(step_error)?;
+                let real = rgit_fs::path::canonicalize(g).unwrap_or_else(|_| g.clone());
+                let file = path.join(".git");
+                std::fs::write(&file, format!("gitdir: {}\n", real.display()))
+                    .map_err(|e| Error::io(&file, e))?;
+                open.open(path)?
+            }
+            None => repo,
+        };
+        // A local repository (not shallow) is copied: its object files
+        // hard-linked, what it borrows borrowed.
+        let src_git_dir = steps::repository_git_dir(Path::new(&url));
+        let local_mode = local_dir
+            && !options.shared
+            && options.depth.is_none()
+            && options.filter.is_none()
+            && !src_git_dir.join("shallow").is_file();
+        if local_mode {
+            let src = steps::common_dir_of(&src_git_dir).join("objects");
+            let mut copy = steps::LocalCopy {
+                hardlink: !options.no_hardlinks,
+                alternates: &mut alternates,
+            };
+            copy.objects(&src, &repo.common_dir().join("objects"))
+                .map_err(|message| Error::Transfer { message })?;
+        }
         let alternates_file =
             steps::write_alternates(repo.git_dir(), &alternates).map_err(step_error)?;
-        let repo = open.open(repo.git_dir())?;
+        let repo = open.open(path)?;
         let transfer = &options.transfer;
         let sink = repo.transfer_sink(transfer);
         let config = repo.fresh_config()?;
@@ -276,11 +432,37 @@ impl Repository {
             ..Default::default()
         }
         .with_env(&*repo.env);
+        // `--bundle-uri`: the bundles come first; their refs
+        // (`refs/bundles/*`) make the server send less.
+        let mut bundles_used = false;
+        if let Some(uri) = &options.bundle_uri {
+            let local_repo = repo.local_repo(config.clone(), sink.clone())?;
+            let hash = repo.object_format();
+            let adopt = |h: rgit_hash::HashKind| {
+                (h == hash)
+                    .then(|| repo.local_repo(config.clone(), sink.clone()).ok())
+                    .flatten()
+            };
+            let o = rgit_fetch::bundle_uri::fetch_bundle_uri_adopting(
+                &local_repo,
+                &connect,
+                uri,
+                &adopt,
+            );
+            bundles_used = o.unbundled;
+            if let (true, Some(token)) = (o.heuristic, o.token) {
+                let editor = repo.config_mut(ConfigScope::Local)?;
+                editor.set("fetch.bundleURI", uri)?;
+                editor.set("fetch.bundleCreationToken", token.to_string())?;
+            }
+        }
         let mut session = rgit_fetch::Session::connect_with(&url, &connect, "clone", &helper)
             .map_err(fetch_error)?;
         let single = options.single_branch.unwrap_or(options.depth.is_some());
         let mut ls = LsRefsArgs::standard();
         ls.ref_prefixes = steps::ref_prefixes(&steps::Listing {
+            mirror: options.mirror,
+            revision: options.revision.is_some(),
             tags: true,
             branch: options.branch.as_deref(),
             single_branch: single,
@@ -299,7 +481,7 @@ impl Repository {
         let hash = session.object_format();
         let our = steps::choose_head(
             &refs,
-            None,
+            options.revision.as_deref(),
             options.branch.as_deref(),
             head_target.as_deref(),
             origin,
@@ -307,23 +489,32 @@ impl Repository {
             default_branch,
         )
         .map_err(|e| Error::ReferenceNotFound {
-            name: rgit_bstr::to_bytes(options.branch.as_deref().unwrap_or_default())
-                .into_owned()
-                .into(),
+            name: rgit_bstr::to_bytes(
+                options
+                    .revision
+                    .as_deref()
+                    .or(options.branch.as_deref())
+                    .unwrap_or_default(),
+            )
+            .into_owned()
+            .into(),
             message: e.to_string(),
         })?;
-        let empty = refs.iter().all(|r| r.oid.is_none()) || (our.is_none() && single);
+        let empty = refs.iter().all(|r| r.oid.is_none())
+            || (our.is_none() && options.revision.is_none() && !options.mirror && single);
         let single_ref = match (&our, single) {
             (Some(NewHead::Branch(r, _) | NewHead::Tag(r, _)), true) => Some(r.clone()),
             _ => None,
         };
-        let detached_single =
-            options.single_branch == Some(true) && matches!(our, Some(NewHead::Detached(_)));
+        let detached_single = options.revision.is_some()
+            || (options.single_branch == Some(true)
+                && !options.mirror
+                && matches!(our, Some(NewHead::Detached(_))));
         let spec = clone_refspec(
             origin,
             &SpecOptions {
-                bare: options.bare,
-                mirror: false,
+                bare,
+                mirror: options.mirror,
                 single: single_ref.as_deref(),
             },
         );
@@ -331,9 +522,15 @@ impl Repository {
         // The remote's configuration; the remote's object format.
         let editor = repo.config_mut(ConfigScope::Local)?;
         editor.set(format!("remote.{origin}.url"), &url)?;
-        let unborn_single = our.is_none() && options.branch.is_none() && single;
+        if options.mirror {
+            editor.set(format!("remote.{origin}.tagOpt"), "--no-tags")?;
+        }
+        let unborn_single = our.is_none() && options.branch.is_none() && !options.mirror && single;
         if let (Some(f), false) = (&spec.configured, detached_single || unborn_single) {
             editor.add(format!("remote.{origin}.fetch"), f)?;
+        }
+        if options.mirror {
+            editor.set(format!("remote.{origin}.mirror"), "true")?;
         }
         if let Some(text) = &filter {
             editor.set("core.repositoryformatversion", "1")?;
@@ -344,7 +541,7 @@ impl Repository {
             editor.set("core.repositoryformatversion", "1")?;
             editor.set("extensions.objectformat", hash.name())?;
         }
-        let repo = open.open(repo.git_dir())?;
+        let repo = open.open(path)?;
         let config = repo.fresh_config()?;
         let local_repo = repo.local_repo(config.clone(), sink.clone())?;
         let message = format!("clone: from {}", anonymize(&url));
@@ -358,18 +555,19 @@ impl Repository {
             let default_spec = (!detached_single).then_some(spec.fetch.as_str());
             let specs = RefspecSet::parse_with_hash(default_spec, Direction::Fetch, hash)
                 .map_err(Error::config)?;
-            let all_tags = single_ref.is_none() && !detached_single;
+            let follow_tags = !options.mirror && options.revision.is_none();
+            let all_tags = follow_tags && single_ref.is_none() && !detached_single;
             let mut initial = steps::map_initial_refs(&specs, &refs, hash, all_tags, &sink)
                 .map_err(step_error)?;
-            let wants = steps::wants(&local_repo, &initial, our.as_ref(), false);
+            let wants = steps::wants(&local_repo, &initial, our.as_ref(), local_mode);
             let advertised: Vec<ObjectId> = refs.iter().filter_map(|r| r.oid).collect();
-            let haves = (!alternates.is_empty()).then_some(advertised.as_slice());
+            let haves = (!alternates.is_empty() || bundles_used).then_some(advertised.as_slice());
             let partial = filter.is_some();
             let quiet = transfer.progress.is_none() && transfer.remote_messages.is_none();
             let pack_opts = rgit_fetch::PackOptions {
                 no_progress: quiet,
                 meters: transfer.meters.clone(),
-                include_tag: single_ref.is_some(),
+                include_tag: single_ref.is_some() && !options.mirror,
                 unpack_limit: None,
                 fsck: rgit_fetch::FsckCheck::from_config(
                     &config,
@@ -390,7 +588,7 @@ impl Repository {
                     .fetch_pack(&local_repo, &wants, haves, &pack_opts, &mut out)
                     .map_err(fetch_error)?,
             );
-            if !all_tags {
+            if follow_tags && !all_tags {
                 let more = steps::follow_tags(&local_repo, &refs, &mut initial);
                 let tag_opts = rgit_fetch::PackOptions {
                     deepen: None,
@@ -448,7 +646,7 @@ impl Repository {
             } else {
                 steps::write_packed_refs(&store.packed_refs_path(), &packed).map_err(step_error)?;
             }
-            if let (Some(t), false) = (&head_target, options.bare)
+            if let (Some(t), false) = (&head_target, bare)
                 && let Some(dst) = specs.map_src(t.as_bytes())
             {
                 let dst = rgit_bstr::from_bytes(&dst).into_owned();
@@ -459,14 +657,14 @@ impl Repository {
         }
         drop(local_repo);
         if options.dissociate && !alternates.is_empty() {
-            let repo = open.open(repo.git_dir())?;
+            let repo = open.open(path)?;
             let local_repo = repo.local_repo(config.clone(), sink.clone())?;
             steps::dissociate(&local_repo, &all_tips, &alternates, &alternates_file)
                 .map_err(step_error)?;
         }
 
         // HEAD, the local branch and its upstream.
-        let repo = open.open(repo.git_dir())?;
+        let repo = open.open(path)?;
         let store = repo.ref_store()?;
         let mut updates = Vec::new();
         if let Some(r) = &remote_head {
@@ -492,7 +690,7 @@ impl Repository {
                         .no_deref(true)
                         .message(&message),
                 );
-                if !options.bare {
+                if !bare {
                     updates.push(Update::update(name.as_str(), *oid, None).message(&message));
                 }
                 branch = Some(name.clone());
@@ -500,6 +698,19 @@ impl Repository {
             }
             Some(NewHead::Tag(_, oid) | NewHead::Detached(oid)) => {
                 let commit = repo.peel_to_commit_id(oid);
+                if options.revision.is_some() {
+                    let kind = repo.odb.read(&commit).ok().flatten().map(|o| o.kind);
+                    if kind != Some(rgit_object::ObjectKind::Commit) {
+                        let kind = kind.map_or("object", rgit_object::ObjectKind::name);
+                        return Err(invalid(
+                            options.revision.as_deref().unwrap_or_default(),
+                            rgit_porcelain::messages::clone::object_not_a_commit(
+                                &commit.to_hex(),
+                                kind,
+                            ),
+                        ));
+                    }
+                }
                 updates.push(
                     Update::update("HEAD", commit, None)
                         .no_deref(true)
@@ -524,7 +735,9 @@ impl Repository {
         for p in &packs {
             p.release();
         }
-        if options.bare {
+        // From here on the repository stays, even when the checkout fails.
+        cleanup.armed = false;
+        if bare {
             return Ok(repo);
         }
         if let Some(full) = &branch {
@@ -533,10 +746,41 @@ impl Repository {
                 editor.set(rgit_bstr::to_bytes(&key), rgit_bstr::to_bytes(&value))?;
             }
         }
+        if options.sparse {
+            // A cone-mode sparse checkout of the top level files.
+            // In the work tree's own configuration, like git.
+            let set = |file: &str, key: &str| {
+                rgit_porcelain::submodule::set_in_file(
+                    &repo.git_dir().join(file),
+                    key,
+                    Some("true"),
+                )
+                .map_err(step_error)
+            };
+            set("config", "extensions.worktreeConfig")?;
+            set("config.worktree", "core.sparseCheckout")?;
+            set("config.worktree", "core.sparseCheckoutCone")?;
+            let file = rgit_porcelain::sparse::file_path(repo.git_dir());
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+            }
+            std::fs::write(&file, b"/*\n!/*/\n").map_err(|e| Error::io(&file, e))?;
+        }
+        let repo = open.open(path)?;
         if let (Some(commit), false) = (checkout, options.no_checkout) {
             repo.initial_checkout(commit, transfer)?;
+            if options.recurse_submodules {
+                let editor = repo.config_mut(ConfigScope::Local)?;
+                editor.add("submodule.active", ".")?;
+                let mut update = crate::SubmoduleUpdateOptions::new()
+                    .init(true)
+                    .recursive(true)
+                    .open_options(open.clone());
+                update.transfer = transfer.clone();
+                open.open(path)?.submodule_update(update)?;
+            }
         }
-        open.open(repo.git_dir())
+        open.open(path)
     }
 
     /// The commit `id` peels to (itself when it is none or not a tag).
@@ -550,7 +794,9 @@ impl Repository {
         let tree = self.parse_commit(&commit)?.tree;
         let attrs = self.attribute_options();
         let index_path: PathBuf = self.repo.index_path();
+        let sparse = rgit_porcelain::sparse::load(&self.config, self.git_dir(), true, &mut |_| {});
         let target = steps::Checkout {
+            sparse: sparse.as_ref(),
             config: &self.config,
             attr_options: &attrs,
             odb: &self.odb,

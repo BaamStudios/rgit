@@ -450,67 +450,21 @@ fn resolve_source(repo: &str, cwd: &Path, local: Option<bool>) -> Result<Source,
     Err(Die::Fatal(msg::repository_does_not_exist(repo)))
 }
 
-/// What is removed when the clone fails.
+/// What is removed when the clone fails (`rgit_porcelain::clone::Cleanup`),
+/// also when a signal kills it.
 struct Junk {
-    work_tree: Option<PathBuf>,
-    /// The work tree existed before (empty): remove its contents only.
-    work_tree_existed: bool,
-    git_dir: Option<PathBuf>,
-    git_dir_existed: bool,
-    armed: bool,
+    dirs: steps::Cleanup,
     /// The same directories, removed when a signal kills the clone.
     on_signal: Vec<rgit_fs::DirGuard>,
 }
 
-impl Junk {
-    fn remove(path: &Path, existed: bool) {
-        if existed {
-            if let Ok(rd) = std::fs::read_dir(path) {
-                for e in rd.flatten() {
-                    let p = e.path();
-                    if e.file_type().is_ok_and(|t| t.is_dir()) {
-                        let _ = std::fs::remove_dir_all(&p);
-                    } else {
-                        let _ = std::fs::remove_file(&p);
-                    }
-                }
-            }
-        } else {
-            let _ = std::fs::remove_dir_all(path);
-        }
-    }
-}
-
-impl Drop for Junk {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if let Some(g) = &self.git_dir {
-            Junk::remove(g, self.git_dir_existed);
-        }
-        if let Some(w) = &self.work_tree {
-            Junk::remove(w, self.work_tree_existed);
-        }
-    }
-}
-
 fn is_empty_dir(path: &Path) -> bool {
-    std::fs::read_dir(path).is_ok_and(|mut rd| rd.next().is_none())
+    steps::is_empty_dir(path)
 }
 
 /// `mkdir -p` for the target directory; git's messages on failure.
 fn create_dir(dir: &Path, shown: &str) -> Result<(), Die> {
-    if let Some(parent) = dir.parent() {
-        if !parent.as_os_str().is_empty() && std::fs::create_dir_all(parent).is_err() {
-            return Err(Die::Fatal(msg::cannot_create_leading(shown)));
-        }
-    }
-    match std::fs::create_dir(dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
-        Err(_) => Err(Die::Fatal(msg::cannot_create_work_tree(shown))),
-    }
+    steps::create_dir(dir, shown).map_err(Die::Fatal)
 }
 
 fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -> CmdResult {
@@ -610,47 +564,43 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         .map(|w| cwd.join(w));
 
     let mut junk = Junk {
-        work_tree: None,
-        work_tree_existed: existed,
-        git_dir: None,
-        git_dir_existed: existed,
-        armed: true,
+        dirs: steps::Cleanup::new(existed),
         on_signal: Vec::new(),
     };
     let mut init_git_dir = None;
     let mut init_work_tree = None;
     let (git_dir, work_tree) = if opts.bare {
-        junk.git_dir = Some(target.clone());
+        junk.dirs.git_dir = Some(target.clone());
         if !existed {
             create_dir(&target, &dir)?;
         }
         (target.clone(), None)
     } else if let Some(wt) = &env_work_tree {
-        junk.git_dir = Some(target.clone());
+        junk.dirs.git_dir = Some(target.clone());
         if !existed {
             create_dir(&target, &dir)?;
         }
         let wt_shown = wt.to_string_lossy().into_owned();
-        junk.work_tree_existed = wt.exists();
-        junk.work_tree = Some(wt.clone());
+        junk.dirs.work_tree_existed = wt.exists();
+        junk.dirs.work_tree = Some(wt.clone());
         create_dir(wt, &wt_shown)?;
         let wt = rgit_fs::path::canonicalize(wt).unwrap_or_else(|_| wt.clone());
         init_work_tree = Some(wt.clone());
         (target.clone(), Some(wt))
     } else {
-        junk.work_tree = Some(target.clone());
+        junk.dirs.work_tree = Some(target.clone());
         if !existed {
             create_dir(&target, &dir)?;
         }
         match &separate {
             Some((_, path)) => {
-                junk.git_dir_existed = path.exists();
-                junk.git_dir = Some(path.clone());
+                junk.dirs.git_dir_existed = path.exists();
+                junk.dirs.git_dir = Some(path.clone());
                 init_git_dir = Some(target.join(".git"));
                 (path.clone(), Some(target.clone()))
             }
             None => {
-                junk.git_dir_existed = false;
+                junk.dirs.git_dir_existed = false;
                 (target.join(".git"), Some(target.clone()))
             }
         }
@@ -658,8 +608,8 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
 
     // A clone interrupted by a signal leaves nothing behind either.
     for (dir, existed) in [
-        (junk.work_tree.clone(), junk.work_tree_existed),
-        (junk.git_dir.clone(), junk.git_dir_existed),
+        (junk.dirs.work_tree.clone(), junk.dirs.work_tree_existed),
+        (junk.dirs.git_dir.clone(), junk.dirs.git_dir_existed),
     ] {
         if let Some(dir) = dir {
             let abs = std::path::absolute(&dir).unwrap_or(dir);
@@ -854,11 +804,12 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         let src_git_dir = repository_git_dir(Path::new(&source.url));
         check_source_ownership(ctx, &src_git_dir, &cwd)?;
         let src = common_dir_of(&src_git_dir).join("objects");
-        let mut copy = LocalCopy {
+        let mut copy = steps::LocalCopy {
             hardlink: !opts.no_hardlinks,
             alternates: &mut alternates,
         };
-        copy.objects(&src, &git_dir.join("objects"))?;
+        copy.objects(&src, &git_dir.join("objects"))
+            .map_err(Die::Fatal)?;
     }
     let alternates_file = steps::write_alternates(&git_dir, &alternates)?;
 
@@ -1445,7 +1396,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     }
 
     // From here on the repository stays, even when the checkout fails.
-    junk.armed = false;
+    junk.dirs.armed = false;
     crate::promisor::lazy().set_enabled(lazy_before);
     // `--recurse-submodules`: the submodules to initialise are the active
     // ones.
@@ -1896,94 +1847,3 @@ fn check_source_ownership(ctx: &Context, git_dir: &Path, cwd: &Path) -> Result<(
         warnings,
     }))
 }
-
-/// The object store copy of a local clone (git-clone.adoc, `--local`):
-/// every file under `objects/` is hard-linked (or copied), symbolic links
-/// are refused, and `info/alternates` is not copied but its entries are
-/// borrowed with absolute paths.
-struct LocalCopy<'a> {
-    hardlink: bool,
-    alternates: &'a mut Vec<PathBuf>,
-}
-
-impl LocalCopy<'_> {
-    fn objects(&mut self, src: &Path, dst: &Path) -> Result<(), Die> {
-        if std::fs::symlink_metadata(src).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(Die::Fatal(msg::objects_is_symlink(&src.to_string_lossy())));
-        }
-        self.dir(src, dst, Path::new(""))
-    }
-
-    fn dir(&mut self, src_root: &Path, dst_root: &Path, rel: &Path) -> Result<(), Die> {
-        let src = src_root.join(rel);
-        let dst = dst_root.join(rel);
-        if !dst.is_dir() && std::fs::create_dir_all(&dst).is_err() {
-            return Err(Die::Fatal(msg::failed_to_create_directory(
-                &dst.to_string_lossy(),
-            )));
-        }
-        let mut entries: Vec<_> = std::fs::read_dir(&src)
-            .map_err(|e| Die::Fatal(e.to_string()))?
-            .flatten()
-            .collect();
-        entries.sort_by_key(std::fs::DirEntry::file_name);
-        for e in entries {
-            let rel = rgit_fs::path::join(rel, e.file_name());
-            let ty = e.file_type().map_err(|e| Die::Fatal(e.to_string()))?;
-            if ty.is_symlink() {
-                return Err(Die::Fatal(msg::symlink_in_objects(&rel.to_string_lossy())));
-            }
-            if ty.is_dir() {
-                self.dir(src_root, dst_root, &rel)?;
-            } else if rel == Path::new("info/alternates") {
-                self.borrow_alternates(src_root, &e.path());
-            } else {
-                self.file(&e.path(), &dst_root.join(&rel))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn borrow_alternates(&mut self, objects: &Path, file: &Path) {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            return;
-        };
-        for line in text.lines() {
-            let line = line.trim_end();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let path = objects.join(line);
-            let path = rgit_fs::path::canonicalize(&path)
-                .unwrap_or_else(|_| steps::alternate_form(path));
-            if !self.alternates.contains(&path) {
-                self.alternates.push(path);
-            }
-        }
-    }
-
-    fn file(&self, src: &Path, dst: &Path) -> Result<(), Die> {
-        let _ = std::fs::remove_file(dst);
-        if self.hardlink && std::fs::hard_link(src, dst).is_ok() {
-            return Ok(());
-        }
-        // A copy gets the default permissions, like a new file, but keeps
-        // the modification time, so that the age of loose objects (prune
-        // expiry, `gc --prune`) carries over.
-        let copied = std::fs::File::open(src).and_then(|mut from| {
-            let mut to = std::fs::File::create(dst)?;
-            std::io::copy(&mut from, &mut to)?;
-            if let Ok(time) = from.metadata().and_then(|m| m.modified()) {
-                let _ = to.set_modified(time);
-            }
-            Ok(())
-        });
-        copied.map_err(|e| {
-            Die::Fatal(msg::failed_to_copy(
-                &dst.to_string_lossy(),
-                &crate::global::strerror(&e),
-            ))
-        })
-    }
-}
-

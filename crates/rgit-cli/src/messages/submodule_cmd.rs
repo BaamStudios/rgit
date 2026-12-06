@@ -108,35 +108,17 @@ pub const MAYBE_INIT: &str = "Maybe you want to use 'update --init'?";
 pub fn registered(name: &str, url: &str, path: &str) -> String {
     format!("Submodule '{name}' ({url}) registered for path '{path}'")
 }
-pub fn unregistered(name: &str, url: &str, path: &str) -> String {
-    format!("Submodule '{name}' ({url}) unregistered for path '{path}'")
-}
-pub fn cleared_directory(path: &str) -> String {
-    format!("Cleared directory '{path}'")
-}
-pub fn could_not_remove_work_tree(path: &str) -> String {
-    format!("could not remove submodule work tree '{path}'")
-}
 pub fn could_not_create_empty_dir(path: &str) -> String {
     format!("could not create empty submodule directory {path}")
 }
 pub const USE_ALL: &str = "Use '--all' if you really want to deinitialize all submodules";
 pub const ALL_WITH_PATHSPEC: &str = "pathspec and --all are incompatible";
-pub fn local_modifications(path: &str) -> String {
-    format!("Submodule work tree '{path}' contains local modifications; use '-f' to discard them")
-}
 pub const RM_LOCAL_MODIFICATIONS: &str = "the following file has local modifications:";
 pub const RM_HINT: &str = "(use --cached to keep the file, or -f to force removal)";
 pub fn contains_git_dir(path: &str) -> String {
     format!(
         "Submodule work tree '{path}' contains a .git directory. This will be replaced with a .git file by using absorbgitdirs."
     )
-}
-pub fn synchronizing(path: &str) -> String {
-    format!("Synchronizing submodule url for '{path}'")
-}
-pub fn entering(path: &str) -> String {
-    format!("Entering '{path}'")
 }
 pub fn foreach_failed(path: &str) -> String {
     format!("run_command returned non-zero status for {path}\n.")
@@ -170,20 +152,8 @@ pub fn custom_done(path: &str, cmd: &str, oid: &str) -> String {
 pub fn unable_to_checkout(oid: &str, path: &str) -> String {
     format!("Unable to checkout '{oid}' in submodule path '{path}'")
 }
-pub fn unable_to_rebase(oid: &str, path: &str) -> String {
-    format!("Unable to rebase '{oid}' in submodule path '{path}'")
-}
-pub fn unable_to_merge(oid: &str, path: &str) -> String {
-    format!("Unable to merge '{oid}' in submodule path '{path}'")
-}
-pub fn custom_failed(cmd: &str, oid: &str, path: &str) -> String {
-    format!("Execution of '{cmd} {oid}' failed in submodule path '{path}'")
-}
 pub fn unable_to_fetch(path: &str) -> String {
     format!("Unable to fetch in submodule path '{path}'")
-}
-pub fn no_current_revision(remote: &str, path: &str) -> String {
-    format!("Unable to find current {remote} revision in submodule path '{path}'")
 }
 pub fn failed_recurse(path: &str) -> String {
     format!("Failed to recurse into submodule path '{path}'")

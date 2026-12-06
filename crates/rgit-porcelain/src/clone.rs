@@ -60,6 +60,9 @@ pub struct Checkout<'a> {
     pub stat: StatOptions,
     /// The environment filter drivers start from ([`crate::Repo::child_env`]).
     pub child_env: &'a rgit_config::ChildEnv,
+    /// The sparse checkout patterns (`--sparse`): entries outside them
+    /// get the skip-worktree bit and are not written.
+    pub sparse: Option<&'a rgit_worktree::sparse::Sparse>,
 }
 
 /// Smudges blobs with a [`Converter`]; the first failure is kept.
@@ -106,6 +109,7 @@ pub fn initial_checkout(
         sink,
     };
     let mut opts = Options {
+        sparse: target.sparse,
         reset: true,
         update: true,
         initial_checkout: true,
@@ -777,4 +781,228 @@ pub fn write_packed_refs(path: &Path, refs: &[PackedRef]) -> Result<()> {
     lock.write_all(&packed.serialize())
         .and_then(|()| lock.commit())
         .map_err(|e| Error::fatal(e.to_string()))
+}
+
+/// Whether `path` is a directory without entries.
+#[must_use]
+pub fn is_empty_dir(path: &Path) -> bool {
+    std::fs::read_dir(path).is_ok_and(|mut rd| rd.next().is_none())
+}
+
+/// `mkdir -p` for the target directory `dir` of a clone (`shown` as the
+/// user named it); an existing directory is fine.
+///
+/// # Errors
+///
+/// git's message when the directory or its parents cannot be created.
+pub fn create_dir(dir: &Path, shown: &str) -> std::result::Result<(), String> {
+    use crate::messages::clone as msg;
+    if let Some(parent) = dir.parent()
+        && !parent.as_os_str().is_empty()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return Err(msg::cannot_create_leading(shown));
+    }
+    match std::fs::create_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+        Err(_) => Err(msg::cannot_create_work_tree(shown)),
+    }
+}
+
+/// What a failed clone removes again: the work tree and the git
+/// directory it created, or only their contents when they existed (empty)
+/// before. Dropped while [`Cleanup::armed`], it removes them; a clone
+/// that succeeds sets `armed` to false.
+///
+/// ```
+/// # let tmp = tempfile::tempdir().unwrap();
+/// let dir = tmp.path().join("new");
+/// std::fs::create_dir(&dir).unwrap();
+/// {
+///     let mut cleanup = rgit_porcelain::clone::Cleanup::default();
+///     cleanup.work_tree = Some(dir.clone());
+///     // ... the clone fails here ...
+/// }
+/// assert!(!dir.exists());
+/// ```
+#[derive(Debug)]
+pub struct Cleanup {
+    /// The work tree (or the directory of a bare clone).
+    pub work_tree: Option<std::path::PathBuf>,
+    /// The work tree existed before (empty): remove its contents only.
+    pub work_tree_existed: bool,
+    /// A git directory outside the work tree.
+    pub git_dir: Option<std::path::PathBuf>,
+    /// The git directory existed before (empty).
+    pub git_dir_existed: bool,
+    /// Whether dropping removes anything.
+    pub armed: bool,
+}
+
+impl Default for Cleanup {
+    fn default() -> Self {
+        Cleanup::new(false)
+    }
+}
+
+impl Cleanup {
+    /// Armed, nothing named yet; `existed` for both directories.
+    #[must_use]
+    pub fn new(existed: bool) -> Cleanup {
+        Cleanup {
+            work_tree: None,
+            work_tree_existed: existed,
+            git_dir: None,
+            git_dir_existed: existed,
+            armed: true,
+        }
+    }
+
+    fn remove(path: &Path, existed: bool) {
+        if !existed {
+            let _ = std::fs::remove_dir_all(path);
+            return;
+        }
+        if let Ok(rd) = std::fs::read_dir(path) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    let _ = std::fs::remove_dir_all(&p);
+                } else {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(g) = &self.git_dir {
+            Cleanup::remove(g, self.git_dir_existed);
+        }
+        if let Some(w) = &self.work_tree {
+            Cleanup::remove(w, self.work_tree_existed);
+        }
+    }
+}
+
+/// The object store copy of a local clone (git-clone.adoc, `--local`):
+/// every file under `objects/` is hard-linked (or copied, keeping its
+/// modification time), symbolic links are refused, and `info/alternates`
+/// is not copied but its entries are added to `alternates` with absolute
+/// paths.
+///
+/// ```
+/// # let tmp = tempfile::tempdir().unwrap();
+/// # let src = tmp.path().join("src");
+/// # std::fs::create_dir_all(src.join("pack")).unwrap();
+/// # std::fs::write(src.join("pack/x.pack"), b"PACK").unwrap();
+/// let mut alternates = Vec::new();
+/// let mut copy = rgit_porcelain::clone::LocalCopy { hardlink: true, alternates: &mut alternates };
+/// copy.objects(&src, &tmp.path().join("dst")).unwrap();
+/// assert!(tmp.path().join("dst/pack/x.pack").exists());
+/// ```
+#[derive(Debug)]
+pub struct LocalCopy<'a> {
+    /// Hard-link the files where possible (not `--no-hardlinks`).
+    pub hardlink: bool,
+    /// The borrowed object directories, added to.
+    pub alternates: &'a mut Vec<std::path::PathBuf>,
+}
+
+impl LocalCopy<'_> {
+    /// Copy the object directory `src` to `dst`.
+    ///
+    /// # Errors
+    ///
+    /// git's message for a symbolic link, a directory that cannot be
+    /// created, a file that cannot be copied.
+    pub fn objects(&mut self, src: &Path, dst: &Path) -> std::result::Result<(), String> {
+        if std::fs::symlink_metadata(src).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(crate::messages::clone::objects_is_symlink(
+                &src.to_string_lossy(),
+            ));
+        }
+        self.dir(src, dst, Path::new(""))
+    }
+
+    fn dir(
+        &mut self,
+        src_root: &Path,
+        dst_root: &Path,
+        rel: &Path,
+    ) -> std::result::Result<(), String> {
+        use crate::messages::clone as msg;
+        let src = src_root.join(rel);
+        let dst = dst_root.join(rel);
+        if !dst.is_dir() && std::fs::create_dir_all(&dst).is_err() {
+            return Err(msg::failed_to_create_directory(&dst.to_string_lossy()));
+        }
+        let mut entries: Vec<_> = std::fs::read_dir(&src)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for e in entries {
+            let rel = rgit_fs::path::join(rel, e.file_name());
+            let ty = e.file_type().map_err(|e| e.to_string())?;
+            if ty.is_symlink() {
+                return Err(msg::symlink_in_objects(&rel.to_string_lossy()));
+            }
+            if ty.is_dir() {
+                self.dir(src_root, dst_root, &rel)?;
+            } else if rel == Path::new("info/alternates") {
+                self.borrow_alternates(src_root, &e.path());
+            } else {
+                self.file(&e.path(), &dst_root.join(&rel))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn borrow_alternates(&mut self, objects: &Path, file: &Path) {
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return;
+        };
+        for line in text.lines() {
+            let line = line.trim_end();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let path = objects.join(line);
+            let path = rgit_fs::path::canonicalize(&path).unwrap_or_else(|_| alternate_form(path));
+            if !self.alternates.contains(&path) {
+                self.alternates.push(path);
+            }
+        }
+    }
+
+    fn file(&self, src: &Path, dst: &Path) -> std::result::Result<(), String> {
+        let _ = std::fs::remove_file(dst);
+        if self.hardlink && std::fs::hard_link(src, dst).is_ok() {
+            return Ok(());
+        }
+        // A copy gets the default permissions, like a new file, but keeps
+        // the modification time, so that the age of loose objects (prune
+        // expiry, `gc --prune`) carries over.
+        let copied = std::fs::File::open(src).and_then(|mut from| {
+            let mut to = std::fs::File::create(dst)?;
+            std::io::copy(&mut from, &mut to)?;
+            if let Ok(time) = from.metadata().and_then(|m| m.modified()) {
+                let _ = to.set_modified(time);
+            }
+            Ok(())
+        });
+        copied.map_err(|e| {
+            crate::messages::clone::failed_to_copy(
+                &dst.to_string_lossy(),
+                &rgit_messages::strerror(&e),
+            )
+        })
+    }
 }

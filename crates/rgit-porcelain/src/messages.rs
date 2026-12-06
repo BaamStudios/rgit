@@ -1338,6 +1338,47 @@ pub mod object_name {
 
 /// Messages of `clone`.
 pub mod clone {
+    /// `--revision` resolves to an object that is not a commit.
+    pub fn object_not_a_commit(oid: &str, kind: &str) -> String {
+        format!("object {oid} is a {kind}, not a commit")
+    }
+    /// Two options that exclude each other.
+    pub fn incompatible(a: &str, b: &str) -> String {
+        format!("options '{a}' and '{b}' cannot be used together")
+    }
+    /// The clone's destination exists and is not an empty directory.
+    pub fn destination_exists(dir: &str) -> String {
+        format!("destination path '{dir}' already exists and is not an empty directory.")
+    }
+    /// The parents of the destination cannot be created.
+    pub fn cannot_create_leading(dir: &str) -> String {
+        format!("could not create leading directories of '{dir}'")
+    }
+    /// The destination cannot be created.
+    pub fn cannot_create_work_tree(dir: &str) -> String {
+        format!("could not create work tree dir '{dir}'")
+    }
+    /// The separate git directory exists and is not an empty directory.
+    pub fn repository_path_exists(path: &str) -> String {
+        format!("repository path '{path}' already exists and is not an empty directory.")
+    }
+    /// A local clone found a symbolic link inside the source's object store.
+    pub fn symlink_in_objects(rel: &str) -> String {
+        format!("symlink '{rel}' exists, refusing to clone with --local")
+    }
+    /// A local clone's source object directory is a symbolic link.
+    pub fn objects_is_symlink(path: &str) -> String {
+        format!("'{path}' is a symlink, refusing to clone with --local")
+    }
+    /// A file of a local clone could not be copied.
+    pub fn failed_to_copy(path: &str, reason: &str) -> String {
+        format!("failed to copy file to '{path}': {reason}")
+    }
+    /// A directory of a local clone could not be created.
+    pub fn failed_to_create_directory(path: &str) -> String {
+        format!("failed to create directory '{path}'")
+    }
+
     /// The server advertised a reference with an invalid name (`warning: `).
     pub fn invalid_advertised_ref(name: &str) -> String {
         format!("remote advertised invalid ref name '{name}', ignoring")
@@ -1423,6 +1464,49 @@ and the repository exists.";
 
 /// Messages of `submodule`.
 pub mod submodule {
+    /// A submodule was deinitialised.
+    pub fn unregistered(name: &str, url: &str, path: &str) -> String {
+        format!("Submodule '{name}' ({url}) unregistered for path '{path}'")
+    }
+    /// The work tree of a deinitialised submodule was emptied.
+    pub fn cleared_directory(path: &str) -> String {
+        format!("Cleared directory '{path}'")
+    }
+    /// The work tree of a submodule could not be removed.
+    pub fn could_not_remove_work_tree(path: &str) -> String {
+        format!("could not remove submodule work tree '{path}'")
+    }
+    /// `deinit` without force on a modified submodule.
+    pub fn local_modifications(path: &str) -> String {
+        format!(
+            "Submodule work tree '{path}' contains local modifications; use '-f' to discard them"
+        )
+    }
+    /// `sync` updates the URL of a submodule.
+    pub fn synchronizing(path: &str) -> String {
+        format!("Synchronizing submodule url for '{path}'")
+    }
+    /// `foreach` enters a submodule.
+    pub fn entering(path: &str) -> String {
+        format!("Entering '{path}'")
+    }
+    /// A submodule could not be rebased.
+    pub fn unable_to_rebase(oid: &str, path: &str) -> String {
+        format!("Unable to rebase '{oid}' in submodule path '{path}'")
+    }
+    /// A submodule could not be merged.
+    pub fn unable_to_merge(oid: &str, path: &str) -> String {
+        format!("Unable to merge '{oid}' in submodule path '{path}'")
+    }
+    /// The update command of a submodule failed.
+    pub fn custom_failed(cmd: &str, oid: &str, path: &str) -> String {
+        format!("Execution of '{cmd} {oid}' failed in submodule path '{path}'")
+    }
+    /// `update --remote` found no remote-tracking branch.
+    pub fn no_current_revision(remote: &str, path: &str) -> String {
+        format!("Unable to find current {remote} revision in submodule path '{path}'")
+    }
+
     /// No `.gitmodules` entry has the path.
     pub fn no_mapping(path: &str) -> String {
         format!("no submodule mapping found in .gitmodules for path '{path}'")

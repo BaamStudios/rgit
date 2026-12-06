@@ -192,12 +192,16 @@ mod ls_remote;
 mod pull;
 mod push_extra;
 mod submodule;
+mod submodule_ops;
 
 pub use clone::CloneOptions;
 pub use ls_remote::{LsRemoteOptions, RemoteReference};
 pub use pull::{PullOptions, PullOutcome, PullRebase, TodoEditor};
 pub use push_extra::{PushSigner, SubmodulePush};
-pub use submodule::{Submodule, SubmoduleState, SubmoduleUpdateOptions};
+pub use submodule::{
+    Submodule, SubmoduleState, SubmoduleUpdateMode, SubmoduleUpdateOptions, UpdateCommand,
+};
+pub use submodule_ops::SubmoduleVisit;
 
 impl FetchOptions {
     /// The defaults: the remote's configured refspecs, `FETCH_HEAD`

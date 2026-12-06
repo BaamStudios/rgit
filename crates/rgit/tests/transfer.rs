@@ -600,3 +600,516 @@ fn pull_into_unborn_branch_like_git() {
     };
     assert_eq!(state("empty-ours"), state("empty-twin"));
 }
+
+fn refs(fx: &Fixture, dir: &str) -> String {
+    text(fx.git_stdout([
+        "-C",
+        dir,
+        "for-each-ref",
+        "--format=%(refname) %(objectname) %(symref)",
+    ]))
+}
+
+fn local_config(fx: &Fixture, dir: &str, pattern: &str) -> String {
+    text(
+        fx.git_output(["-C", dir, "config", "--local", "--get-regexp", pattern])
+            .stdout,
+    )
+}
+
+#[test]
+fn clone_mirror_revision_separate_git_dir_like_git() {
+    let fx = setup()
+        .git([
+            "-C", "upstream", "tag", "-a", "-m", "release", "v1", "HEAD~1",
+        ])
+        .git(["-C", "upstream", "branch", "side", "HEAD~1"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let up = root.join("upstream").display().to_string();
+    let open_options =
+        || OpenOptions::isolated().config_override("protocol.file.allow", Some("always"));
+    let clone_options = || rgit::CloneOptions::new().open_options(open_options());
+
+    // --mirror
+    let fx = fx.git(["clone", "-q", "--mirror", &up, "mirror-twin"]);
+    Repository::clone(&up, root.join("mirror-ours"), clone_options().mirror(true)).unwrap();
+    assert_eq!(refs(&fx, "mirror-ours"), refs(&fx, "mirror-twin"));
+    assert_eq!(
+        local_config(&fx, "mirror-ours", "^remote\\."),
+        local_config(&fx, "mirror-twin", "^remote\\.")
+    );
+    assert_eq!(
+        local_config(&fx, "mirror-ours", "^core\\.bare"),
+        local_config(&fx, "mirror-twin", "^core\\.bare")
+    );
+
+    // --revision
+    let fx = fx.git(["clone", "-q", "--revision", "refs/tags/v1", &up, "rev-twin"]);
+    Repository::clone(
+        &up,
+        root.join("rev-ours"),
+        clone_options().revision("refs/tags/v1"),
+    )
+    .unwrap();
+    assert_eq!(refs(&fx, "rev-ours"), refs(&fx, "rev-twin"));
+    assert_eq!(rev(&fx, "rev-ours", "HEAD"), rev(&fx, "rev-twin", "HEAD"));
+    assert_eq!(
+        local_config(&fx, "rev-ours", "^remote\\."),
+        local_config(&fx, "rev-twin", "^remote\\.")
+    );
+    let err = Repository::clone(
+        &up,
+        root.join("rev-bad"),
+        clone_options().revision("main").branch("main"),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "options '--revision' and '--branch' cannot be used together"
+    );
+
+    // --separate-git-dir
+    let fx = fx.git([
+        "clone",
+        "-q",
+        "--separate-git-dir",
+        "sep-twin.git",
+        &up,
+        "sep-twin",
+    ]);
+    let repo = Repository::clone(
+        &up,
+        root.join("sep-ours"),
+        clone_options().separate_git_dir(root.join("sep-ours.git")),
+    )
+    .unwrap();
+    assert_eq!(repo.work_dir(), Some(root.join("sep-ours").as_path()));
+    let gitfile = std::fs::read_to_string(root.join("sep-ours/.git")).unwrap();
+    let real = std::fs::canonicalize(root.join("sep-ours.git")).unwrap();
+    assert_eq!(gitfile, format!("gitdir: {}\n", real.display()));
+    assert_eq!(refs(&fx, "sep-ours"), refs(&fx, "sep-twin"));
+    assert_eq!(
+        text(fx.git_stdout(["-C", "sep-ours", "status", "--porcelain"])),
+        text(fx.git_stdout(["-C", "sep-twin", "status", "--porcelain"]))
+    );
+    assert!(
+        !root
+            .join("sep-ours.git/config")
+            .read_to_string_ok()
+            .contains("worktree")
+    );
+}
+
+trait ReadOk {
+    fn read_to_string_ok(&self) -> String;
+}
+
+impl ReadOk for std::path::PathBuf {
+    fn read_to_string_ok(&self) -> String {
+        std::fs::read_to_string(self).unwrap_or_default()
+    }
+}
+
+#[test]
+fn clone_cleanup_local_copy_and_sparse_like_git() {
+    let fx = setup()
+        .write("upstream/dir/inner.txt", "inner\n")
+        .git(["-C", "upstream", "add", "."])
+        .git(["-C", "upstream", "commit", "-q", "-m", "dir"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let up = root.join("upstream").display().to_string();
+    let clone_options = || rgit::CloneOptions::new().open_options(OpenOptions::isolated());
+
+    // A failure removes the new directory again.
+    let err = Repository::clone(
+        &root.join("nothing-here").display().to_string(),
+        root.join("failed"),
+        clone_options(),
+    );
+    assert!(err.is_err());
+    assert!(!root.join("failed").exists());
+    // An empty directory that existed stays (empty).
+    std::fs::create_dir(root.join("kept")).unwrap();
+    let err = Repository::clone(
+        &root.join("nothing-here").display().to_string(),
+        root.join("kept"),
+        clone_options(),
+    );
+    assert!(err.is_err());
+    assert!(root.join("kept").is_dir());
+    assert_eq!(std::fs::read_dir(root.join("kept")).unwrap().count(), 0);
+
+    // A local clone hard-links the object files.
+    let fx = fx.git(["-C", "upstream", "gc", "-q"]);
+    let repo = Repository::clone(&up, root.join("local-ours"), clone_options()).unwrap();
+    let pack_dir = repo.git_dir().join("objects/pack");
+    let _pack = std::fs::read_dir(&pack_dir)
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().extension().is_some_and(|x| x == "pack"))
+        .expect("a pack")
+        .path();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        assert!(std::fs::metadata(&_pack).unwrap().nlink() > 1);
+    }
+    let fx = fx.git(["clone", "-q", &up, "local-twin"]);
+    assert_eq!(refs(&fx, "local-ours"), refs(&fx, "local-twin"));
+
+    // --sparse: the top level files only.
+    let fx = fx.git(["clone", "-q", "--sparse", &up, "sparse-twin"]);
+    Repository::clone(&up, root.join("sparse-ours"), clone_options().sparse(true)).unwrap();
+    for f in ["a.txt", "b.txt", "dir/inner.txt"] {
+        assert_eq!(
+            root.join("sparse-ours").join(f).exists(),
+            root.join("sparse-twin").join(f).exists(),
+            "{f}"
+        );
+    }
+    assert_eq!(
+        text(fx.git_stdout(["-C", "sparse-ours", "ls-files", "-t"])),
+        text(fx.git_stdout(["-C", "sparse-twin", "ls-files", "-t"]))
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("sparse-ours/.git/config.worktree")).unwrap(),
+        std::fs::read_to_string(root.join("sparse-twin/.git/config.worktree")).unwrap()
+    );
+    assert_eq!(
+        local_config(&fx, "sparse-ours", "^extensions\\."),
+        local_config(&fx, "sparse-twin", "^extensions\\.")
+    );
+    assert_eq!(
+        std::fs::read(root.join("sparse-ours/.git/info/sparse-checkout")).unwrap(),
+        std::fs::read(root.join("sparse-twin/.git/info/sparse-checkout")).unwrap()
+    );
+}
+
+#[test]
+fn clone_bundle_uri_like_git() {
+    let fx = setup().git([
+        "-C",
+        "upstream",
+        "bundle",
+        "create",
+        "../all.bundle",
+        "--all",
+    ]);
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let up = format!("file://{}", root.join("upstream").display());
+    let bundle = root.join("all.bundle").display().to_string();
+    let fx = fx.git([
+        "-c",
+        "protocol.file.allow=always",
+        "clone",
+        "-q",
+        "--bundle-uri",
+        &bundle,
+        &up,
+        "bundle-twin",
+    ]);
+    Repository::clone(
+        &up,
+        root.join("bundle-ours"),
+        rgit::CloneOptions::new()
+            .open_options(
+                OpenOptions::isolated().config_override("protocol.file.allow", Some("always")),
+            )
+            .bundle_uri(&bundle),
+    )
+    .unwrap();
+    assert_eq!(refs(&fx, "bundle-ours"), refs(&fx, "bundle-twin"));
+}
+
+/// `leaf` inside `mid` inside `top` (each with one commit more).
+fn nested_setup() -> Fixture {
+    let fx = Fixture::new()
+        .git(["init", "-q", "-b", "main", "leaf"])
+        .write("leaf/l.txt", "leaf\n")
+        .git(["-C", "leaf", "add", "."])
+        .git(["-C", "leaf", "commit", "-q", "-m", "leaf"])
+        .git(["init", "-q", "-b", "main", "mid"])
+        .write("mid/m.txt", "mid\n")
+        .git(["-C", "mid", "add", "."])
+        .git(["-C", "mid", "commit", "-q", "-m", "mid"])
+        .git(["init", "-q", "-b", "main", "top"])
+        .write("top/t.txt", "top\n")
+        .git(["-C", "top", "add", "."])
+        .git(["-C", "top", "commit", "-q", "-m", "top"]);
+    let root = fx.work_dir();
+    let leaf = root.join("leaf").display().to_string();
+    let mid = root.join("mid").display().to_string();
+    fx.git([
+        "-C",
+        "mid",
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &leaf,
+        "leaf",
+    ])
+    .git(["-C", "mid", "commit", "-q", "-m", "add leaf"])
+    .git([
+        "-C",
+        "top",
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &mid,
+        "mid",
+    ])
+    .git(["-C", "top", "commit", "-q", "-m", "add mid"])
+}
+
+fn sub_state(fx: &Fixture, dir: &str) -> String {
+    text(fx.git_stdout(["-C", dir, "submodule", "status", "--recursive"]))
+}
+
+#[test]
+fn clone_recurse_submodules_and_foreach_like_git() {
+    let fx = nested_setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let top = root.join("top").display().to_string();
+    let fx = fx.git([
+        "-c",
+        "protocol.file.allow=always",
+        "clone",
+        "-q",
+        "--recurse-submodules",
+        &top,
+        "rec-twin",
+    ]);
+    let repo = Repository::clone(
+        &top,
+        root.join("rec-ours"),
+        rgit::CloneOptions::new()
+            .open_options(OpenOptions::isolated())
+            .recurse_submodules(true),
+    )
+    .unwrap();
+    assert_eq!(sub_state(&fx, "rec-ours"), sub_state(&fx, "rec-twin"));
+    assert_eq!(
+        local_config(&fx, "rec-ours", "^submodule\\."),
+        local_config(&fx, "rec-twin", "^submodule\\.")
+    );
+    assert!(root.join("rec-ours/mid/leaf/l.txt").is_file());
+
+    // foreach, recursive: git's order and variables.
+    let git = text(fx.git_stdout([
+        "-C",
+        "rec-twin",
+        "submodule",
+        "foreach",
+        "--quiet",
+        "--recursive",
+        "echo $name $sm_path $displaypath $sha1",
+    ]));
+    let mut ours = String::new();
+    repo.submodule_foreach(true, &mut |v, _sub| {
+        ours.push_str(&format!(
+            "{} {} {} {}\n",
+            v.name, v.sm_path, v.display_path, v.recorded
+        ));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(ours, git);
+}
+
+#[test]
+fn submodule_update_modes_like_git() {
+    let fx = nested_setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let top = root.join("top").display().to_string();
+    let mut fx = fx;
+    for d in ["ours", "twin"] {
+        fx = fx.git([
+            "-c",
+            "protocol.file.allow=always",
+            "clone",
+            "-q",
+            "--recurse-submodules",
+            &top,
+            d,
+        ]);
+        // A local commit on a branch in `mid`.
+        fx = fx.git(["-C", &format!("{d}/mid"), "checkout", "-q", "-b", "work"]);
+        fx = commit(fx, &format!("{d}/mid"), "w.txt", "work");
+    }
+    // Upstream `mid` moves on; `top` records it.
+    let fx = commit(fx, "mid", "n.txt", "mid next")
+        .git(["-C", "top/mid", "pull", "-q", "origin", "main"])
+        .git(["-C", "top", "commit", "-q", "-am", "move mid"]);
+    let fx = fx
+        .git([
+            "-C",
+            "ours",
+            "pull",
+            "-q",
+            "--no-recurse-submodules",
+            "origin",
+            "main",
+        ])
+        .git([
+            "-C",
+            "twin",
+            "pull",
+            "-q",
+            "--no-recurse-submodules",
+            "origin",
+            "main",
+        ])
+        .git([
+            "-C",
+            "twin",
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--rebase",
+        ]);
+    let repo = open(&root.join("ours"));
+    let ident = OpenOptions::isolated()
+        .config_override("user.name", Some("A U Thor"))
+        .config_override("user.email", Some("author@example.com"));
+    repo.submodule_update(
+        rgit::SubmoduleUpdateOptions::new()
+            .mode(rgit::SubmoduleUpdateMode::Rebase)
+            .open_options(ident),
+    )
+    .unwrap();
+    let log = |d: &str| text(fx.git_stdout(["-C", d, "log", "--format=%s %T", "work"]));
+    assert_eq!(log("ours/mid"), log("twin/mid"));
+
+    // `!command` only through the callback.
+    let fx = fx
+        .git(["-C", "ours", "config", "submodule.mid.update", "!true"])
+        .git(["-C", "ours/mid", "checkout", "-q", "--detach", "HEAD~2"]);
+    let err = repo
+        .submodule_update(rgit::SubmoduleUpdateOptions::new().open_options(OpenOptions::isolated()))
+        .unwrap_err();
+    assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = Arc::clone(&seen);
+    repo.submodule_update(
+        rgit::SubmoduleUpdateOptions::new()
+            .open_options(OpenOptions::isolated())
+            .command(Arc::new(move |dir, command, commit| {
+                seen2
+                    .lock()
+                    .unwrap()
+                    .push((dir.to_path_buf(), command.to_owned(), commit));
+                Ok(())
+            })),
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].1, "true");
+    assert_eq!(seen[0].2.to_hex(), rev(&fx, "ours", "HEAD:mid"));
+}
+
+#[test]
+fn submodule_remote_sync_deinit_like_git() {
+    let fx = nested_setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let top = root.join("top").display().to_string();
+    let mut fx = fx;
+    for d in ["ours", "twin"] {
+        fx = fx.git([
+            "-c",
+            "protocol.file.allow=always",
+            "clone",
+            "-q",
+            "--recurse-submodules",
+            &top,
+            d,
+        ]);
+    }
+    // --remote: `mid` moved on upstream, `top` does not record it.
+    let fx = commit(fx, "mid", "r.txt", "mid remote").git([
+        "-C",
+        "twin",
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "-q",
+        "--remote",
+        "mid",
+    ]);
+    let repo = open(&root.join("ours"));
+    repo.submodule_update(
+        rgit::SubmoduleUpdateOptions::new()
+            .remote(true)
+            .path("mid")
+            .open_options(OpenOptions::isolated()),
+    )
+    .unwrap();
+    assert_eq!(rev(&fx, "ours/mid", "HEAD"), rev(&fx, "mid", "main"));
+    assert_eq!(rev(&fx, "twin/mid", "HEAD"), rev(&fx, "mid", "main"));
+
+    // sync: .gitmodules names a new URL.
+    let moved = root.join("mid-moved").display().to_string();
+    let mut fx = fx;
+    for d in ["ours", "twin"] {
+        fx = fx.git([
+            "-C",
+            d,
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.mid.url",
+            &moved,
+        ]);
+    }
+    let fx = fx.git(["-C", "twin", "submodule", "sync", "-q", "--recursive"]);
+    let synced = repo.submodule_sync(&[], true).unwrap();
+    assert_eq!(synced, ["mid", "mid/leaf"]);
+    assert_eq!(
+        local_config(&fx, "ours", "^submodule\\."),
+        local_config(&fx, "twin", "^submodule\\.")
+    );
+    assert_eq!(
+        local_config(&fx, "ours/mid", "^remote\\."),
+        local_config(&fx, "twin/mid", "^remote\\.")
+    );
+
+    // deinit: refused with local changes, then forced.
+    let fx = fx
+        .write("ours/mid/m.txt", "changed\n")
+        .write("twin/mid/m.txt", "changed\n");
+    let err = repo.submodule_deinit(&["mid"], false).unwrap_err();
+    assert!(matches!(err, Error::Refused { .. }), "{err:?}");
+    let fx = fx.git(["-C", "twin", "submodule", "deinit", "-q", "-f", "mid"]);
+    repo.submodule_deinit(&["mid"], true).unwrap();
+    assert_eq!(
+        local_config(&fx, "ours", "^submodule\\."),
+        local_config(&fx, "twin", "^submodule\\.")
+    );
+    assert_eq!(sub_state(&fx, "ours"), sub_state(&fx, "twin"));
+    assert_eq!(std::fs::read_dir(root.join("ours/mid")).unwrap().count(), 0);
+}

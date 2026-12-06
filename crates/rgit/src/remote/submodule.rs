@@ -61,10 +61,47 @@ pub struct SubmoduleUpdateOptions {
     paths: Vec<String>,
     depth: Option<u32>,
     open: Option<OpenOptions>,
-    transfer: Transfer,
+    recursive: bool,
+    remote: bool,
+    mode: Option<SubmoduleUpdateMode>,
+    command: Option<Runner>,
+    pub(super) transfer: Transfer,
 }
 
+/// How [`Repository::submodule_update`] brings a submodule to its
+/// commit (`submodule.<name>.update`, `--checkout`, `--merge`,
+/// `--rebase`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SubmoduleUpdateMode {
+    /// Detach `HEAD` at the commit (the default).
+    Checkout,
+    /// Merge the commit into the submodule's current branch.
+    Merge,
+    /// Rebase the submodule's current branch onto the commit.
+    Rebase,
+    /// Leave the submodule alone.
+    None,
+}
+
+/// Runs the update command of a submodule configured as
+/// `submodule.<name>.update=!<command>` ([`SubmoduleUpdateOptions::command`]):
+/// it gets the submodule's work tree, the command (without the `!`) and
+/// the commit to update to. An error stops the update.
+pub type UpdateCommand =
+    Arc<dyn Fn(&Path, &str, ObjectId) -> std::result::Result<(), String> + Send + Sync>;
+
 transfer_setters!(SubmoduleUpdateOptions);
+
+/// An [`UpdateCommand`] in the options.
+#[derive(Clone)]
+struct Runner(UpdateCommand);
+
+impl std::fmt::Debug for Runner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UpdateCommand")
+    }
+}
 
 impl SubmoduleUpdateOptions {
     /// Update every initialised submodule.
@@ -102,6 +139,62 @@ impl SubmoduleUpdateOptions {
         self.open = Some(options);
         self
     }
+
+    /// Update the submodules of the submodules too (`--recursive`), with
+    /// the same options (initialising them when [`init`](Self::init)).
+    #[must_use]
+    pub fn recursive(mut self, recursive: bool) -> SubmoduleUpdateOptions {
+        self.recursive = recursive;
+        self
+    }
+
+    /// Update to the submodule's remote-tracking branch instead of the
+    /// recorded commit (`--remote`): fetch its default remote, then take
+    /// `refs/remotes/<remote>/<branch>` (`submodule.<name>.branch`, `.`
+    /// for the superproject's current branch; else the remote's `HEAD`).
+    ///
+    /// ```
+    /// let options = rgit::SubmoduleUpdateOptions::new().remote(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn remote(mut self, remote: bool) -> SubmoduleUpdateOptions {
+        self.remote = remote;
+        self
+    }
+
+    /// Update this way instead of `submodule.<name>.update` (`--checkout`,
+    /// `--merge`, `--rebase`). A submodule cloned by the update is always
+    /// checked out.
+    ///
+    /// ```
+    /// let options = rgit::SubmoduleUpdateOptions::new().mode(rgit::SubmoduleUpdateMode::Rebase);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn mode(mut self, mode: SubmoduleUpdateMode) -> SubmoduleUpdateOptions {
+        self.mode = Some(mode);
+        self
+    }
+
+    /// The runner of `submodule.<name>.update=!<command>`: without it a
+    /// submodule configured so is [`Error::Unsupported`]; the library
+    /// starts no shell of its own.
+    ///
+    /// ```
+    /// let options = rgit::SubmoduleUpdateOptions::new().command(std::sync::Arc::new(
+    ///     |dir: &std::path::Path, command: &str, commit: rgit::ObjectId| {
+    ///         println!("{command} {commit} in {}", dir.display());
+    ///         Ok(())
+    ///     },
+    /// ));
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn command(mut self, command: UpdateCommand) -> SubmoduleUpdateOptions {
+        self.command = Some(Runner(command));
+        self
+    }
 }
 
 fn state_of(s: State) -> SubmoduleState {
@@ -132,7 +225,7 @@ impl Repository {
 
     /// The gitlinks of the index (only those below `paths` when given),
     /// `.gitmodules` and the configuration as the files have it now.
-    fn modules(&self, paths: &[String]) -> Result<(PathBuf, Vec<Module>, Gitmodules)> {
+    pub(super) fn modules(&self, paths: &[String]) -> Result<(PathBuf, Vec<Module>, Gitmodules)> {
         let top = self.require_work_dir()?.to_path_buf();
         let index = self.read_index()?;
         let wanted = |p: &[u8]| {
@@ -330,11 +423,17 @@ impl Repository {
             else {
                 continue;
             };
-            let mode = core::get_string(&config, &format!("submodule.{name}.update"));
-            match mode.as_deref() {
-                None | Some("checkout") => {}
-                Some("none") => continue,
-                Some(other) => {
+            let configured = core::get_string(&config, &format!("submodule.{name}.update"));
+            let mode = match (options.mode, configured.as_deref()) {
+                (Some(m), _) => Mode::Builtin(m),
+                (None, None | Some("checkout")) => Mode::Builtin(SubmoduleUpdateMode::Checkout),
+                (None, Some("none")) => Mode::Builtin(SubmoduleUpdateMode::None),
+                (None, Some("merge")) => Mode::Builtin(SubmoduleUpdateMode::Merge),
+                (None, Some("rebase")) => Mode::Builtin(SubmoduleUpdateMode::Rebase),
+                (None, Some(c)) if c.starts_with('!') && options.command.is_some() => {
+                    Mode::Command(c[1..].to_owned())
+                }
+                (None, Some(other)) => {
                     return Err(Error::Unsupported {
                         feature: "submodule update mode",
                         detail: rgit_porcelain::messages::submodule::invalid_update_mode(
@@ -342,6 +441,9 @@ impl Repository {
                         ),
                     });
                 }
+            };
+            if mode == Mode::Builtin(SubmoduleUpdateMode::None) {
+                continue;
             }
             let dir = top.join(&m.path);
             let mut just_cloned = false;
@@ -358,11 +460,18 @@ impl Repository {
                 just_cloned = true;
             }
             let sub = open.open(&dir)?;
+            let mut target = m.oid;
+            if options.remote {
+                target = self.remote_target(&sub, &config, &gm, &name, &m.path, &options)?;
+            }
             let head = sub.head()?.id();
-            if head == Some(m.oid) && !just_cloned {
+            if head == Some(target) && !just_cloned {
+                if options.recursive {
+                    sub.submodule_update(options.nested())?;
+                }
                 continue;
             }
-            if !sub.odb.contains(&m.oid) {
+            if !sub.odb.contains(&target) {
                 sub.fetch(
                     "origin",
                     super::FetchOptions {
@@ -370,34 +479,133 @@ impl Repository {
                         ..super::FetchOptions::default()
                     },
                 )?;
-                if !sub.fresh_odb_contains(&open, &dir, &m.oid)? {
+                if !sub.fresh_odb_contains(&open, &dir, &target)? {
                     return Err(Error::Transfer {
                         message: rgit_porcelain::messages::submodule::fetched_but_missing(
                             &m.path,
-                            &m.oid.to_hex(),
+                            &target.to_hex(),
                         ),
                     });
                 }
             }
             let sub = open.open(&dir)?;
+            let hex = target.to_hex();
+            let failed = |message: String| Error::Refused {
+                message,
+                diagnostics: Vec::new(),
+            };
             if just_cloned {
-                sub.initial_checkout(m.oid, &options.transfer)?;
+                sub.initial_checkout(target, &options.transfer)?;
                 let store = sub.ref_store()?;
-                let message = format!("checkout: moving to {}", m.oid);
+                let message = format!("checkout: moving to {target}");
                 sub.run_updates(
                     &store,
                     vec![
-                        Update::update("HEAD", m.oid, None)
+                        Update::update("HEAD", target, None)
                             .no_deref(true)
                             .message(&message),
                     ],
                     &["HEAD"],
                 )?;
             } else {
-                sub.switch(SwitchOptions::detach(m.oid.to_hex()))?;
+                match &mode {
+                    Mode::Builtin(SubmoduleUpdateMode::Merge) => {
+                        let outcome = sub.merge(hex.as_bytes(), &crate::MergeOptions::new())?;
+                        if matches!(outcome, crate::MergeOutcome::Conflicts { .. }) {
+                            return Err(failed(
+                                rgit_porcelain::messages::submodule::unable_to_merge(&hex, &m.path),
+                            ));
+                        }
+                    }
+                    Mode::Builtin(SubmoduleUpdateMode::Rebase) => {
+                        let outcome = sub.rebase(&crate::RebaseOptions::new(hex.as_str()))?;
+                        if matches!(
+                            outcome,
+                            crate::RebaseOutcome::Conflicts { .. }
+                                | crate::RebaseOutcome::Stopped { .. }
+                        ) {
+                            return Err(failed(
+                                rgit_porcelain::messages::submodule::unable_to_rebase(
+                                    &hex, &m.path,
+                                ),
+                            ));
+                        }
+                    }
+                    Mode::Command(c) => {
+                        let run = options.command.as_ref().ok_or_else(|| {
+                            failed(rgit_porcelain::messages::submodule::custom_failed(
+                                c, &hex, &m.path,
+                            ))
+                        })?;
+                        (run.0)(&dir, c, target).map_err(|e| Error::Refused {
+                            message: rgit_porcelain::messages::submodule::custom_failed(
+                                c, &hex, &m.path,
+                            ),
+                            diagnostics: vec![Diagnostic {
+                                level: crate::Level::Error,
+                                text: e,
+                            }],
+                        })?;
+                    }
+                    _ => {
+                        sub.switch(SwitchOptions::detach(hex.clone()))?;
+                    }
+                }
+            }
+            if options.recursive {
+                open.open(&dir)?.submodule_update(options.nested())?;
             }
         }
         self.submodules()
+    }
+
+    /// `--remote`: fetch the submodule's default remote and take its
+    /// remote-tracking branch.
+    fn remote_target(
+        &self,
+        sub: &Repository,
+        config: &rgit_config::ConfigSet,
+        gm: &Gitmodules,
+        name: &str,
+        path: &str,
+        options: &SubmoduleUpdateOptions,
+    ) -> Result<ObjectId> {
+        let sub_config = sub.fresh_config()?;
+        let head = match rgit_refs::RefStore::read_raw(&sub.refs, "HEAD") {
+            Ok(Some(rgit_refs::Target::Symbolic(t))) => Some(t),
+            _ => None,
+        };
+        let remote = core::default_remote(&sub_config, head.as_deref());
+        if !sub_config
+            .subsections("remote")
+            .iter()
+            .any(|r| *r == remote.as_bytes())
+        {
+            return sub
+                .rev_parse("HEAD")
+                .or_else(|_| Ok(ObjectId::null(self.object_format())));
+        }
+        sub.fetch(
+            &remote,
+            super::FetchOptions {
+                transfer: options.transfer.clone(),
+                ..super::FetchOptions::default()
+            },
+        )?;
+        let branch = core::get_string(config, &format!("submodule.{name}.branch"))
+            .or_else(|| gm.get(name, "branch"));
+        let branch = match branch.as_deref() {
+            Some(".") => self.current_branch(&self.refs),
+            other => other.map(str::to_owned),
+        };
+        let rev = match branch {
+            Some(b) => format!("refs/remotes/{remote}/{b}^{{commit}}"),
+            None => format!("refs/remotes/{remote}/HEAD^{{commit}}"),
+        };
+        sub.rev_parse(&rev).map_err(|_| Error::ReferenceNotFound {
+            name: rev.clone().into(),
+            message: rgit_porcelain::messages::submodule::no_current_revision(&remote, path),
+        })
     }
 
     /// Whether `id` is in the objects of the repository at `dir`, opened
@@ -417,7 +625,8 @@ impl Repository {
         open: &OpenOptions,
         options: &SubmoduleUpdateOptions,
     ) -> Result<()> {
-        let git_dir = rgit_submodule::gitdir::modules_dir(self.common_dir(), name.as_bytes());
+        let top = self.require_work_dir()?.to_path_buf();
+        let git_dir = self.module_git_dir(name, &top)?;
         let fatal = |e: rgit_porcelain::Error| Error::Transfer {
             message: e.to_string(),
         };
@@ -434,6 +643,23 @@ impl Repository {
         }
         Repository::clone(url, dir, clone)?;
         core::relocate_git_dir(dir, &git_dir).map_err(fatal)
+    }
+}
+
+/// The update mode of one submodule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mode {
+    Builtin(SubmoduleUpdateMode),
+    Command(String),
+}
+
+impl SubmoduleUpdateOptions {
+    /// The options for the submodules of a submodule.
+    fn nested(&self) -> SubmoduleUpdateOptions {
+        SubmoduleUpdateOptions {
+            paths: Vec::new(),
+            ..self.clone()
+        }
     }
 }
 
