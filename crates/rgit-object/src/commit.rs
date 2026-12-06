@@ -196,6 +196,90 @@ impl Commit {
 }
 
 /// Parse a full hex id of `hash` that makes up a whole header value.
+/// What a history walk needs from a commit, found without copying its
+/// headers: see [`CommitScan::scan`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitScan<'a> {
+    /// [`Commit::parents`].
+    pub parents: Result<Vec<ObjectId>, Error>,
+    /// [`Commit::committer_raw`] (continuation lines joined like
+    /// [`HeaderBlock::parse`] does).
+    pub committer: Option<std::borrow::Cow<'a, [u8]>>,
+}
+
+impl<'a> CommitScan<'a> {
+    /// The parents and the committer of the commit content `data`, exactly
+    /// as [`Commit::parse`] followed by [`Commit::parents`] and
+    /// [`Commit::committer_raw`] give them (including the error of a
+    /// header line without its newline), without allocating per header.
+    /// The message is not looked at.
+    pub fn scan(hash: HashKind, data: &'a [u8]) -> Result<CommitScan<'a>, Error> {
+        use std::borrow::Cow;
+        // Values of the `parent` headers right after the first header.
+        let mut parent_values: Vec<Cow<'a, [u8]>> = Vec::new();
+        let mut in_parents = false;
+        let mut committer: Option<Cow<'a, [u8]>> = None;
+        // Which value continuation lines extend.
+        #[derive(PartialEq)]
+        enum Open {
+            None,
+            Parent,
+            Committer,
+        }
+        let mut open = Open::None;
+        let mut headers = 0usize;
+        let mut pos = 0;
+        while pos < data.len() && data[pos] != b'\n' {
+            let nl = memchr::memchr(b'\n', &data[pos..]).ok_or(Error::UnterminatedHeader)?;
+            let line = &data[pos..pos + nl];
+            pos += nl + 1;
+            if headers > 0 && line[0] == b' ' {
+                let more = &line[1..];
+                let extend = |v: &mut Cow<'a, [u8]>| {
+                    let v = v.to_mut();
+                    v.push(b'\n');
+                    v.extend_from_slice(more);
+                };
+                match open {
+                    Open::Parent => extend(parent_values.last_mut().expect("open parent")),
+                    Open::Committer => extend(committer.as_mut().expect("open committer")),
+                    Open::None => {}
+                }
+                continue;
+            }
+            let (name, value): (&[u8], &'a [u8]) = match memchr::memchr(b' ', line) {
+                Some(sp) => (&line[..sp], &line[sp + 1..]),
+                None => (line, &[]),
+            };
+            headers += 1;
+            open = Open::None;
+            if headers == 1 {
+                in_parents = true;
+            } else if in_parents && name == b"parent" {
+                parent_values.push(Cow::Borrowed(value));
+                open = Open::Parent;
+            } else {
+                in_parents = false;
+            }
+            if name == b"committer" && committer.is_none() {
+                committer = Some(Cow::Borrowed(value));
+                open = Open::Committer;
+            }
+        }
+        let parents = parent_values
+            .iter()
+            .map(|v| parse_id(hash, v, "parent"))
+            .collect();
+        Ok(CommitScan { parents, committer })
+    }
+
+    /// The committer time in seconds ([`SignatureRef::time`]).
+    pub fn committer_time(&self) -> Option<i64> {
+        let raw = self.committer.as_deref()?;
+        Some(SignatureRef::parse(raw)?.time()?.seconds)
+    }
+}
+
 pub(crate) fn parse_id(
     hash: HashKind,
     value: &[u8],
@@ -207,6 +291,42 @@ pub(crate) fn parse_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_agrees_with_parse() {
+        let p1 = "1".repeat(40);
+        let p2 = "2".repeat(40);
+        let t = "3".repeat(40);
+        let who = "A U Thor <a@example.com> 1700000000 +0100";
+        let cases: Vec<Vec<u8>> = vec![
+            format!("tree {t}\nparent {p1}\nparent {p2}\nauthor {who}\ncommitter {who}\n\nmsg\n")
+                .into(),
+            format!("tree {t}\nauthor {who}\ncommitter {who}\ngpgsig a\n b\n c\n\nmsg").into(),
+            format!("tree {t}\nparent {p1}\n x\ncommitter {who}\n more\n\n").into(),
+            format!("tree {t}\nparent zz\ncommitter {who}\n").into(),
+            format!("tree {t}\nauthor {who}\nparent {p1}\ncommitter x\ncommitter {who}\n").into(),
+            format!("committer {who}\nparent {p1}\n").into(),
+            format!(" tree {t}\nparent {p1}\nparent\n").into(),
+            format!("tree {t}\nparent {p1}").into(),
+            b"".to_vec(),
+            b"\n".to_vec(),
+        ];
+        for data in cases {
+            let scan = CommitScan::scan(HashKind::Sha1, &data);
+            match Commit::parse(HashKind::Sha1, &data) {
+                Ok(c) => {
+                    let scan = scan.unwrap();
+                    assert_eq!(scan.parents, c.parents());
+                    assert_eq!(scan.committer.as_deref(), c.committer_raw());
+                    assert_eq!(
+                        scan.committer_time(),
+                        c.committer().and_then(|s| s.time()).map(|t| t.seconds)
+                    );
+                }
+                Err(e) => assert_eq!(scan.unwrap_err(), e),
+            }
+        }
+    }
     use crate::ident::Time;
 
     #[test]

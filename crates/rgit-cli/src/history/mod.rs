@@ -84,13 +84,18 @@ impl Repo<'_> {
 
     /// The parents the walk uses (none at a shallow boundary).
     pub fn parents(&self, id: &ObjectId, commit: &Commit) -> Vec<ObjectId> {
+        self.walk_parents(id, || commit.parents().unwrap_or_default())
+    }
+
+    /// [`Repo::parents`] with the stored parents from `stored`.
+    fn walk_parents(&self, id: &ObjectId, stored: impl FnOnce() -> Vec<ObjectId>) -> Vec<ObjectId> {
         if self.objects.is_shallow(id) {
             return Vec::new();
         }
         if let Some(grafted) = self.objects.grafted_parents(id) {
             return grafted;
         }
-        commit.parents().unwrap_or_default()
+        stored()
     }
 
     /// `id` abbreviated to at least `len` digits, unique in the repository.
@@ -321,15 +326,18 @@ impl CommitSource for Commits<'_, '_> {
                 return Err(*id);
             }
         }
-        let (commit, _) = self.repo.read_commit(id).ok_or(*id)?;
-        let time = commit
-            .committer()
-            .and_then(|c| c.time())
-            .map_or(0, |t| t.seconds);
-        Ok(CommitInfo {
-            parents: self.repo.parents(id, &commit),
-            time,
-        })
+        // Only the parents and the committer time: scanned, not parsed.
+        let (kind, data) = self.repo.objects.read(id).ok().flatten().ok_or(*id)?;
+        if kind != ObjectKind::Commit {
+            return Err(*id);
+        }
+        let scan =
+            rgit_object::CommitScan::scan(self.repo.objects.hash_kind(), &data).map_err(|_| *id)?;
+        let time = scan.committer_time().unwrap_or(0);
+        let parents = self
+            .repo
+            .walk_parents(id, move || scan.parents.unwrap_or_default());
+        Ok(CommitInfo { parents, time })
     }
 
     fn author_time(&mut self, id: &ObjectId) -> Result<Option<i64>, ObjectId> {
