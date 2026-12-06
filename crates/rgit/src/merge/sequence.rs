@@ -1856,9 +1856,7 @@ impl Repository {
                 let name = format!("{}...{branch_name}", String::from_utf8_lossy(&upstream_arg));
                 let bases = self.merge_bases(&upstream, std::slice::from_ref(&orig_head))?;
                 let [base] = bases[..] else {
-                    return Err(conflict(format!(
-                        "'{name}': need exactly one merge base with branch"
-                    )));
+                    return Err(conflict(crate::messages::need_one_merge_base(&name)));
                 };
                 (base, name.into_bytes())
             } else {

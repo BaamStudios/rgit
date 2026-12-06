@@ -1132,7 +1132,7 @@ impl Repository {
                     && gm.name_for_path(&String::from_utf8_lossy(p)).is_none()
                 {
                     return Err(Error::Refused {
-                        message: format!("could not lookup name for submodule '{}'", BStr::new(p)),
+                        message: crate::messages::no_submodule_name(p),
                         diagnostics: Vec::new(),
                     });
                 }
@@ -1255,7 +1255,7 @@ impl Repository {
             Ok(Checked::Modified | Checked::TypeChanged)
         ) {
             return Err(Error::Refused {
-                message: "please stage your changes to .gitmodules or stash them to proceed".into(),
+                message: crate::messages::GITMODULES_MODIFIED.into(),
                 diagnostics: Vec::new(),
             });
         }

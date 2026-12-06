@@ -83,11 +83,11 @@ impl<'a> Recurse<'a> {
             {
                 let shown = String::from_utf8_lossy(path);
                 return Some(if i == parts.len() {
-                    format!("expected submodule path '{shown}' not to be a symbolic link")
+                    crate::messages::submodule_path_is_symlink(&shown)
                 } else {
-                    format!(
-                        "expected '{}' in submodule path '{shown}' not to be a symbolic link",
-                        String::from_utf8_lossy(&leading)
+                    crate::messages::submodule_dir_is_symlink(
+                        &String::from_utf8_lossy(&leading),
+                        &shown,
                     )
                 });
             }

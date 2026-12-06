@@ -213,3 +213,37 @@ pub fn auto_task_skipped_hook(task: &str) -> String {
 pub fn auto_task_failed(task: &str) -> String {
     format!("task '{task}' failed")
 }
+
+/// `git rm` of a submodule that has no name in `.gitmodules`.
+pub fn no_submodule_name(path: &[u8]) -> String {
+    format!("could not lookup name for submodule '{}'", BStr::new(path))
+}
+
+/// `git rm` of a submodule while `.gitmodules` has unstaged changes.
+pub const GITMODULES_MODIFIED: &str =
+    "please stage your changes to .gitmodules or stash them to proceed";
+
+/// A submodule path that is a symbolic link.
+pub fn submodule_path_is_symlink(path: &str) -> String {
+    format!("expected submodule path '{path}' not to be a symbolic link")
+}
+
+/// A leading directory `dir` of the submodule path `path` that is a
+/// symbolic link.
+pub fn submodule_dir_is_symlink(dir: &str, path: &str) -> String {
+    format!("expected '{dir}' in submodule path '{path}' not to be a symbolic link")
+}
+
+/// `git am` with an index that differs from `HEAD`.
+pub const AM_DIRTY_INDEX: &str = "Dirty index: cannot apply patches";
+
+/// The first line of a mail made from the commit `id` (mbox format).
+pub fn mbox_from_line(id: &ObjectId) -> String {
+    format!("From {} Mon Sep 17 00:00:00 2001\n", id.to_hex())
+}
+
+/// A rebase onto `<upstream>...<branch>` when the two sides do not have
+/// exactly one merge base.
+pub fn need_one_merge_base(name: &str) -> String {
+    format!("'{name}': need exactly one merge base with branch")
+}

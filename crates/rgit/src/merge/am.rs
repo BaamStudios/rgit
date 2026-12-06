@@ -917,7 +917,7 @@ impl Repository {
             None => ObjectId::empty_tree(self.object_format()),
         };
         let index = self.require_merged_index(msg::UNMERGED)?;
-        self.require_index_at(&index, &tree, "Dirty index: cannot apply patches")?;
+        self.require_index_at(&index, &tree, crate::messages::AM_DIRTY_INDEX)?;
         drop(index);
         let ended = self.run_am(Run::Start(mails), options, false, "am")?;
         self.am_outcome(ended)
@@ -1215,7 +1215,7 @@ impl Repository {
         )?;
         let mut patch = Vec::new();
         diff.write_patch(&mut patch)?;
-        let mut mail = format!("From {} Mon Sep 17 00:00:00 2001\n", id.to_hex()).into_bytes();
+        let mut mail = crate::messages::mbox_from_line(id).into_bytes();
         if let Some(a) = commit.author() {
             mail.extend_from_slice(b"From: ");
             mail.extend_from_slice(a.name);
