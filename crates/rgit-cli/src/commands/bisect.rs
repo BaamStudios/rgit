@@ -9,7 +9,10 @@
 //! (`--no-checkout`), `BISECT_RUN`, `BISECT_RESET_WHEN_FOUND`, and the refs
 //! `refs/bisect/<new>`, `refs/bisect/<old>-<id>` and `refs/bisect/skip-<id>`.
 //!
-//! The commit to test next is chosen by [`rgit_revwalk::bisect`]; the
+//! The state machine (state files, marks, the choice of the next commit)
+//! is [`rgit_porcelain::bisect`], shared with the library; this is the
+//! command line around it. The commit to test next is chosen by
+//! [`rgit_revwalk::bisect`]; the
 //! candidates come from the same walk as `rev-list <new> --not <old>...`.
 //! Checking out, the log of the first bad commit and `visualize` run
 //! rgit's own `checkout`, `log` and `diff-tree` as child processes.
@@ -30,8 +33,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use rgit_hash::ObjectId;
+use rgit_porcelain::bisect::{self as core, State};
+use rgit_porcelain::refs::Refs;
 use rgit_refs::files::FilesStore;
-use rgit_refs::{NoHooks, RefUpdate, Transaction};
 use rgit_repo::Setup;
 
 use crate::context::sq_quote;
@@ -39,21 +43,6 @@ use crate::messages::bisect as msg;
 use crate::prelude::*;
 use crate::refs_support::{self, Objects, Revs};
 use crate::repo::{self, Mode};
-
-/// Subcommands that cannot be used as terms.
-const BUILTINS: &[&str] = &[
-    "help",
-    "start",
-    "skip",
-    "next",
-    "reset",
-    "visualize",
-    "view",
-    "replay",
-    "log",
-    "run",
-    "terms",
-];
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let args = &argv[1..];
@@ -105,34 +94,20 @@ fn usage_error(m: &str) -> CmdResult {
 }
 
 /// The two terms: `new` (default `bad`) and `old` (default `good`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Terms {
-    pub new: String,
-    pub old: String,
+pub(crate) use rgit_porcelain::bisect::Terms;
+
+/// The terms of the bisection in the (per-worktree) git directory of
+/// `setup` (`BISECT_TERMS`); `bad`/`good` without one. `rev-list
+/// --bisect` and `rev-parse --bisect` use them.
+pub(crate) fn terms_of(setup: &Setup) -> Terms {
+    Terms::of(&setup.cwd.join(&setup.git_dir))
 }
 
-impl Default for Terms {
-    fn default() -> Self {
-        Terms {
-            new: "bad".into(),
-            old: "good".into(),
-        }
-    }
-}
-
-impl Terms {
-    /// The terms of the bisection in the (per-worktree) git directory of
-    /// `setup` (`BISECT_TERMS`); `bad`/`good` without one. `rev-list
-    /// --bisect` and `rev-parse --bisect` use them.
-    pub fn of(setup: &Setup) -> Terms {
-        let text = std::fs::read_to_string(setup.cwd.join(&setup.git_dir).join("BISECT_TERMS"));
-        let mut lines = text.as_deref().unwrap_or("").lines();
-        match (lines.next(), lines.next()) {
-            (Some(new), Some(old)) => Terms {
-                new: new.to_string(),
-                old: old.to_string(),
-            },
-            _ => Terms::default(),
+impl From<core::Error> for Die {
+    fn from(e: core::Error) -> Die {
+        match e {
+            core::Error::Term(m) => Die::Error(m, 1),
+            core::Error::Write(m) | core::Error::Refs(m) => Die::Fatal(m),
         }
     }
 }
@@ -159,6 +134,8 @@ pub(crate) struct Bisect<'c> {
     pub revs: Revs,
     pub objects: Objects,
     pub store: FilesStore,
+    /// The references (read).
+    pub refs: Refs,
     /// Standard output of the current step (printed, and kept for
     /// `BISECT_RUN`).
     pub out: String,
@@ -171,6 +148,7 @@ impl<'c> Bisect<'c> {
         let revs = Revs::new(ctx, &setup)?;
         let objects = Objects::open(&setup);
         let store = refs_support::ref_store(&setup, &config);
+        let refs = Refs::new(&setup);
         let git_dir = std::path::absolute(setup.cwd.join(&setup.git_dir))
             .unwrap_or_else(|_| setup.cwd.join(&setup.git_dir));
         Ok(Bisect {
@@ -180,6 +158,7 @@ impl<'c> Bisect<'c> {
             revs,
             objects,
             store,
+            refs,
             out: String::new(),
         })
     }
@@ -188,32 +167,21 @@ impl<'c> Bisect<'c> {
         self.git_dir.join(name)
     }
 
-    // `BISECT_HEAD` and `BISECT_EXPECTED_REV` are references, which a
-    // reftable repository keeps in its stack; the other names are files.
-    fn read(&self, name: &str) -> Option<String> {
-        rgit_refs::read_root_ref_file(&self.git_dir, name)
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
+    /// The shared state machine on this repository.
+    pub fn state(&self) -> State<'_> {
+        State::new(self.git_dir.clone(), &self.refs, &self.store)
     }
 
-    fn exists(&self, name: &str) -> bool {
-        if rgit_refs::is_stack_root_ref(name) {
-            return rgit_refs::root_ref_exists(&self.git_dir, name);
-        }
-        self.path(name).exists()
+    fn read(&self, name: &str) -> Option<String> {
+        self.state().read(name)
     }
 
     fn write(&self, name: &str, text: &str) -> Result<(), Die> {
-        rgit_refs::write_root_ref_file(&self.git_dir, name, text.as_bytes())
-            .map_err(|e| Die::Fatal(msg::could_not_write(&self.path(name).display().to_string(), &e.to_string())))
-    }
-
-    fn remove(&self, name: &str) {
-        let _ = rgit_refs::remove_root_ref_file(&self.git_dir, name);
+        Ok(self.state().write(name, text)?)
     }
 
     pub fn is_bisecting(&self) -> bool {
-        self.read("BISECT_START").is_some_and(|s| !s.is_empty())
+        self.state().is_bisecting()
     }
 
     /// `You need to start by "git bisect start"`, exit 1.
@@ -248,25 +216,11 @@ impl<'c> Bisect<'c> {
 
     /// The terms of this bisection (`BISECT_TERMS`), if written.
     pub fn read_terms(&self) -> Option<Terms> {
-        let text = self.read("BISECT_TERMS")?;
-        let mut lines = text.lines();
-        let new = lines.next()?.to_string();
-        let old = lines.next()?.to_string();
-        Some(Terms { new, old })
+        self.state().read_terms()
     }
 
     pub fn terms(&self) -> Terms {
-        self.read_terms().unwrap_or_default()
-    }
-
-    fn append_log(&self, text: &str) -> Result<(), Die> {
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.path("BISECT_LOG"))
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-        f.write_all(text.as_bytes())
-            .map_err(|e| Die::Fatal(e.to_string()))
+        self.state().terms()
     }
 
     /// Print a line to standard output (buffered for `BISECT_RUN`).
@@ -294,76 +248,28 @@ impl<'c> Bisect<'c> {
         crate::switch_branch::subject(&self.objects, id)
     }
 
-    fn update_ref(&self, name: &str, id: &ObjectId) -> Result<(), Die> {
-        let mut tx = Transaction::new(&self.store);
-        tx.push(RefUpdate::update(name, *id, None).no_deref(true))
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-        tx.commit(&mut NoHooks)
-            .map_err(|e| Die::Fatal(e.to_string()))
-    }
-
-    fn delete_ref(&self, name: &str) {
-        let mut tx = Transaction::new(&self.store);
-        if tx
-            .push(RefUpdate::delete(name, self.setup.format.object_format, None).no_deref(true))
-            .is_ok()
-        {
-            let _ = tx.commit(&mut NoHooks);
-        }
-    }
-
     /// The refs below `refs/bisect/`.
     pub fn bisect_refs(&self) -> Vec<(String, ObjectId)> {
-        crate::refs::Refs::new(&self.setup).list("refs/bisect/")
+        self.state().bisect_refs()
     }
 
     /// `refs/bisect/<new>`, the `<old>` commits and the skipped ones.
     pub fn marks(&self, terms: &Terms) -> (Option<ObjectId>, Vec<ObjectId>, Vec<ObjectId>) {
-        let mut bad = None;
-        let mut good = Vec::new();
-        let mut skip = Vec::new();
-        let new_ref = format!("refs/bisect/{}", terms.new);
-        let old_prefix = format!("refs/bisect/{}-", terms.old);
-        for (name, id) in self.bisect_refs() {
-            if name == new_ref {
-                bad = Some(id);
-            } else if name.starts_with(&old_prefix) {
-                good.push(id);
-            } else if name.starts_with("refs/bisect/skip-") {
-                skip.push(id);
-            }
-        }
-        (bad, good, skip)
+        self.state().marks(terms)
     }
 
     /// Write `BISECT_EXPECTED_REV` (and `BISECT_HEAD` without checkout).
     pub fn write_pseudo_ref(&self, name: &str, id: &ObjectId) -> Result<(), Die> {
-        self.write(name, &format!("{}\n", id.to_hex()))
+        Ok(self.state().write_pseudo_ref(name, id)?)
     }
 
     pub fn no_checkout(&self) -> bool {
-        self.exists("BISECT_HEAD")
+        self.state().no_checkout()
     }
 
     /// Remove the bisection state.
     pub fn clean_state(&self) {
-        for (name, _) in self.bisect_refs() {
-            self.delete_ref(&name);
-        }
-        for f in [
-            "BISECT_EXPECTED_REV",
-            "BISECT_ANCESTORS_OK",
-            "BISECT_LOG",
-            "BISECT_TERMS",
-            "BISECT_NAMES",
-            "BISECT_RUN",
-            "BISECT_FIRST_PARENT",
-            "BISECT_HEAD",
-            "BISECT_RESET_WHEN_FOUND",
-            "BISECT_START",
-        ] {
-            self.remove(f);
-        }
+        self.state().clean_state(self.setup.format.object_format);
     }
 
     /// Run rgit as a child (`args`), standard output as given.
@@ -503,8 +409,7 @@ impl<'c> Bisect<'c> {
 
     /// The pathspec of `BISECT_NAMES`.
     pub fn names(&self) -> Vec<String> {
-        let text = self.read("BISECT_NAMES").unwrap_or_default();
-        split_words(text.trim_end_matches('\n'))
+        self.state().names()
     }
 
     /// A term given to `start` cannot be empty.
@@ -513,26 +418,6 @@ impl<'c> Bisect<'c> {
             return Err(Die::Error(msg::not_a_valid_term(term), 1));
         }
         Ok(term.to_string())
-    }
-
-    /// Check a term given to `start`: `orig` is `bad` for the new term,
-    /// `good` for the old one.
-    fn check_term(term: &str, orig: &str) -> Result<(), Die> {
-        let full = format!("refs/bisect/{term}");
-        if rgit_refs::name::check_refname_format(full.as_bytes(), Default::default()).is_err() {
-            return Err(Die::Error(msg::not_a_valid_term(term), 1));
-        }
-        if BUILTINS.contains(&term) {
-            return Err(Die::Error(msg::builtin_as_term(term), 1));
-        }
-        let changes = match orig {
-            "bad" => term == "good" || term == "old",
-            _ => term == "bad" || term == "new",
-        };
-        if changes {
-            return Err(Die::Error(msg::change_meaning(term), 1));
-        }
-        Ok(())
     }
 
     /// `git bisect start`.
@@ -628,55 +513,28 @@ impl<'c> Bisect<'c> {
             }
             self.clean_state();
         }
-        let refs = crate::refs::Refs::new(&self.setup);
-        let head_id = refs.resolve("HEAD");
-        let start_head = match refs.head_target() {
+        let head_id = self.refs.resolve("HEAD");
+        let start_head = match self.refs.head_target() {
             Some(t) => t.strip_prefix("refs/heads/").unwrap_or(&t).to_string(),
             None => match head_id {
                 Some(id) => id.to_hex(),
                 None => return Err(Die::Fatal(msg::BAD_HEAD.into())),
             },
         };
-        self.write("BISECT_START", &format!("{start_head}\n"))?;
-        if no_checkout {
-            if let Some(id) = head_id {
-                self.write_pseudo_ref("BISECT_HEAD", &id)?;
-            }
+        let start = core::Start {
+            terms: terms.clone(),
+            terms_given,
+            no_checkout,
+            first_parent,
+            reset_when_found: reset_when_found.as_deref(),
+            names,
+        };
+        let quoted: String = args.iter().map(|a| format!(" {}", sq_quote(a))).collect();
+        {
+            let state = self.state();
+            let mut subject = |id: &ObjectId| self.subject(id);
+            state.begin(&start, &start_head, head_id, &revs, &quoted, &mut subject)?;
         }
-        let quoted: Vec<String> = names.iter().map(|n| format!(" {}", sq_quote(n))).collect();
-        self.write("BISECT_NAMES", &format!("{}\n", quoted.concat()))?;
-        if first_parent {
-            self.write("BISECT_FIRST_PARENT", "\n")?;
-        }
-        Self::check_term(&terms.new, "bad")?;
-        Self::check_term(&terms.old, "good")?;
-        if terms.new == terms.old {
-            return Err(Die::Error(msg::TWO_TERMS.into(), 1));
-        }
-        if terms_given || !revs.is_empty() {
-            self.write("BISECT_TERMS", &format!("{}\n{}\n", terms.new, terms.old))?;
-        }
-        if let Some(w) = &reset_when_found {
-            self.write("BISECT_RESET_WHEN_FOUND", &format!("{w}\n"))?;
-        }
-        let mut log = String::new();
-        for (n, id) in revs.iter().enumerate() {
-            let word = if n == 0 { &terms.new } else { &terms.old };
-            let name = if n == 0 {
-                format!("refs/bisect/{word}")
-            } else {
-                format!("refs/bisect/{word}-{}", id.to_hex())
-            };
-            self.update_ref(&name, id)?;
-            log.push_str(&format!("# {word}: [{}] {}\n", id.to_hex(), self.subject(id)));
-        }
-        log.push_str("git bisect start");
-        for a in args {
-            log.push(' ');
-            log.push_str(&sq_quote(a));
-        }
-        log.push('\n');
-        self.append_log(&log)?;
         self.auto_next(&terms)
     }
 
@@ -701,26 +559,14 @@ impl<'c> Bisect<'c> {
         finish(o)
     }
 
-    /// The status line while marks are missing.
-    fn status_line(&self, terms: &Terms, bad: bool, goods: usize) -> String {
-        match (bad, goods) {
-            (false, 0) => msg::waiting_both(&terms.old, &terms.new),
-            (true, _) => msg::waiting_old(&terms.old, &terms.new),
-            (false, n) => msg::waiting_new(&terms.new, n, &terms.old),
-        }
-    }
-
     /// After a mark: the next step when both kinds of marks exist, else
     /// the status (also logged).
     fn auto_next(&mut self, terms: &Terms) -> Result<Outcome, Die> {
-        let (bad, goods, _) = self.marks(terms);
-        if bad.is_none() || goods.is_empty() {
-            let st = self.status_line(terms, bad.is_some(), goods.len());
-            self.say(&st);
-            self.append_log(&format!("# {st}\n"))?;
-            return Ok(Outcome::Continue);
-        }
-        self.next_step(terms)
+        let next = {
+            let state = self.state();
+            state.auto_next(terms, &mut next::Hist(self))?
+        };
+        self.render(terms, next)
     }
 
     /// `git bisect (bad|good|<term>|skip) [<rev>...]`.
@@ -731,10 +577,7 @@ impl<'c> Bisect<'c> {
                 // The first mark decides between bad/good and new/old.
                 let t = match word {
                     "bad" | "good" => Terms::default(),
-                    "new" | "old" => Terms {
-                        new: "new".into(),
-                        old: "old".into(),
-                    },
+                    "new" | "old" => Terms::new_old(),
                     "skip" => Terms::default(),
                     _ => return usage_error(&msg::unknown_command(word)),
                 };
@@ -794,27 +637,10 @@ impl<'c> Bisect<'c> {
                 None => return Err(Die::Error(msg::bad_rev_input(a), 1)),
             }
         }
-        let mut log = String::new();
-        for id in &ids {
-            let hex = id.to_hex();
-            let name = if word == terms.new {
-                format!("refs/bisect/{word}")
-            } else {
-                format!("refs/bisect/{word}-{hex}")
-            };
-            self.update_ref(&name, id)?;
-            log.push_str(&format!("# {word}: [{hex}] {}\n", self.subject(id)));
-            log.push_str(&format!("git bisect {word} {hex}\n"));
-            if word == terms.old {
-                let (bad, _, _) = self.marks(terms);
-                if let Some(bad) = bad
-                    && !self.revs.is_ancestor(id, &bad)
-                {
-                    self.remove("BISECT_ANCESTORS_OK");
-                }
-            }
+        {
+            let state = self.state();
+            state.mark(terms, word, &ids, None, &mut next::Hist(self))?;
         }
-        self.append_log(&log)?;
         self.auto_next(terms)
     }
 
@@ -851,10 +677,7 @@ impl<'c> Bisect<'c> {
             }
             if matches!(cmd, "new" | "old") && self.read_terms().is_none() {
                 // As in a live session, the first mark decides the terms.
-                terms = Terms {
-                    new: "new".into(),
-                    old: "old".into(),
-                };
+                terms = Terms::new_old();
             }
             if cmd == terms.new || cmd == terms.old || cmd == "skip" {
                 self.replay_mark(&terms, cmd, &split_words(wargs))?;
@@ -889,11 +712,11 @@ impl<'c> Bisect<'c> {
             } else {
                 format!("refs/bisect/{word}-{a}")
             };
-            self.update_ref(&name, &id)?;
+            self.state().update_ref(&name, &id)?;
             log.push_str(&format!("# {word}: [{}] {}\n", id.to_hex(), self.subject(&id)));
             log.push_str(&format!("git bisect {word} {a}\n"));
         }
-        self.append_log(&log)
+        Ok(self.state().append_log(&log)?)
     }
 }
 
@@ -913,107 +736,4 @@ fn finish(o: Outcome) -> CmdResult {
     }
 }
 
-/// The words of `s` if it consists of single-quoted words only (git's
-/// `sq_dequote_to_argv`).
-fn sq_dequote(s: &str) -> Option<Vec<String>> {
-    let mut out = Vec::new();
-    let mut chars = s.chars().peekable();
-    loop {
-        while chars.peek().is_some_and(|c| c.is_whitespace()) {
-            chars.next();
-        }
-        let Some(c) = chars.next() else {
-            return Some(out);
-        };
-        if c != '\'' {
-            return None;
-        }
-        let mut word = String::new();
-        loop {
-            match chars.next() {
-                None => return None,
-                Some('\'') => match chars.peek() {
-                    Some('\\') => {
-                        chars.next();
-                        let e = chars.next()?;
-                        if e != '\'' && e != '!' {
-                            return None;
-                        }
-                        word.push(e);
-                        if chars.next() != Some('\'') {
-                            return None;
-                        }
-                    }
-                    Some(c) if !c.is_whitespace() => return None,
-                    _ => break,
-                },
-                Some(c) => word.push(c),
-            }
-        }
-        out.push(word);
-    }
-}
-
-/// Split shell words as `sq_quote` writes them (`'a b' 'c'\''d'`, plain
-/// words, backslash escapes).
-pub(crate) fn split_words(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_word = false;
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => {
-                in_word = true;
-                for q in chars.by_ref() {
-                    if q == '\'' {
-                        break;
-                    }
-                    cur.push(q);
-                }
-            }
-            '\\' => {
-                in_word = true;
-                if let Some(n) = chars.next() {
-                    cur.push(n);
-                }
-            }
-            c if c.is_whitespace() => {
-                if in_word {
-                    out.push(std::mem::take(&mut cur));
-                    in_word = false;
-                }
-            }
-            c => {
-                in_word = true;
-                cur.push(c);
-            }
-        }
-    }
-    if in_word {
-        out.push(cur);
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::split_words;
-
-    #[test]
-    fn words() {
-        assert_eq!(split_words(" '--' 'f'"), ["--", "f"]);
-        assert_eq!(split_words("'a b' c 'd'\\''e'"), ["a b", "c", "d'e"]);
-        assert_eq!(split_words("'x '\\!'= y'"), ["x != y"]);
-        assert!(split_words("").is_empty());
-    }
-
-    #[test]
-    fn dequote() {
-        use super::sq_dequote;
-        assert_eq!(sq_dequote("'a' 'b c'"), Some(vec!["a".into(), "b c".into()]));
-        assert_eq!(sq_dequote("'d'\\''e'"), Some(vec!["d'e".into()]));
-        assert_eq!(sq_dequote("t7 t1"), None);
-        assert_eq!(sq_dequote(""), Some(vec![]));
-    }
-}
+pub(crate) use rgit_porcelain::bisect::{split_words, sq_dequote};

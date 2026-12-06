@@ -78,6 +78,7 @@
 //! [`Setup::cwd`]: rgit_repo::Setup::cwd
 
 pub mod add;
+pub mod bisect;
 pub mod blame;
 pub mod branch;
 pub mod clone;

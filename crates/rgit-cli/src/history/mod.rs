@@ -677,7 +677,7 @@ fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die
         opts.read_stdin(&input)?;
     }
     if opts.bisect {
-        let terms = crate::commands::bisect::Terms::of(&setup);
+        let terms = crate::commands::bisect::terms_of(&setup);
         let (new, old) = (
             format!("refs/bisect/{}", terms.new),
             format!("refs/bisect/{}", terms.old),

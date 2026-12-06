@@ -959,4 +959,157 @@ pub mod pull {
     pub fn invalid_option_value(option: &str, value: &str) -> String {
         format!("invalid value for '{option}': '{value}'")
     }
+
+/// Messages of `bisect` ([`crate::bisect`]).
+pub mod bisect {
+    /// `bisect`: need both.
+    pub fn need_both(new: &str, old: &str) -> String {
+        format!(
+            "You need to give me at least one {new} and {old} revision.\nYou can use \"git bisect {new}\" and \"git bisect {old}\" for that."
+        )
+    }
+
+    /// `bisect`: not a valid term.
+    pub fn not_a_valid_term(term: &str) -> String {
+        format!("'{term}' is not a valid term")
+    }
+
+    /// `bisect`: builtin as term.
+    pub fn builtin_as_term(term: &str) -> String {
+        format!("can't use the builtin command '{term}' as a term")
+    }
+
+    /// `bisect`: change meaning.
+    pub fn change_meaning(term: &str) -> String {
+        format!("can't change the meaning of the term '{term}'")
+    }
+
+    /// `bisect`: waiting both.
+    pub fn waiting_both(old: &str, new: &str) -> String {
+        format!("status: waiting for both '{old}' and '{new}' commits")
+    }
+
+    /// `bisect`: waiting old.
+    pub fn waiting_old(old: &str, new: &str) -> String {
+        format!("status: waiting for '{old}' commit(s), '{new}' commit known")
+    }
+
+    /// `bisect`: waiting new.
+    pub fn waiting_new(new: &str, count: usize, old: &str) -> String {
+        let commits = if count == 1 { "commit" } else { "commits" };
+        format!("status: waiting for '{new}' commit, {count} '{old}' {commits} known")
+    }
+
+    /// `bisect`: bisecting.
+    pub fn bisecting(nr: i64, steps: usize) -> String {
+        let revs = if nr == 1 { "revision" } else { "revisions" };
+        let step = if steps == 1 { "step" } else { "steps" };
+        format!("Bisecting: {nr} {revs} left to test after this (roughly {steps} {step})")
+    }
+
+    /// `bisect`: first bad.
+    pub fn first_bad(hex: &str, term: &str) -> String {
+        format!("{hex} is the first '{term}' commit")
+    }
+
+    /// `bisect`: first bad log.
+    pub fn first_bad_log(term: &str, hex: &str, subject: &str) -> String {
+        format!("# first '{term}' commit: [{hex}] {subject}")
+    }
+
+    /// `bisect`: possible first bad log.
+    pub fn possible_first_bad_log(term: &str, hex: &str, subject: &str) -> String {
+        format!("# possible first '{term}' commit: [{hex}] {subject}")
+    }
+
+    /// `bisect`: only skipped.
+    pub fn only_skipped(term: &str) -> String {
+        format!(
+            "There are only 'skip'ped commits left to test.\nThe first '{term}' commit could be any of:"
+        )
+    }
+
+    /// `bisect`: both good and bad.
+    pub fn both_good_and_bad(hex: &str, old: &str, new: &str) -> String {
+        format!("{hex} was both '{old}' and '{new}'")
+    }
+
+    /// `bisect`: not ancestors.
+    pub fn not_ancestors(old: &str, new: &str) -> String {
+        format!(
+            "Some '{old}' revs are not ancestors of the '{new}' rev.\ngit bisect cannot work properly in this case.\nMaybe you mistook '{old}' and '{new}' revs?"
+        )
+    }
+
+    /// The merge base `mb` was found bad (or new): the change happened on the
+    /// other side.
+    pub fn merge_base_is_bad(mb: &str, new: &str, old: &str, goods: &str) -> String {
+        if new == "bad" {
+            format!(
+                "The merge base {mb} is bad.\nThis means the bug has been fixed between {mb} and [{goods}]."
+            )
+        } else if new == "new" {
+            format!(
+                "The merge base {mb} is new.\nThe property has changed between {mb} and [{goods}]."
+            )
+        } else {
+            format!(
+                "The merge base {mb} is '{new}'.\nThis means the first '{old}' commit is between {mb} and [{goods}]."
+            )
+        }
+    }
+
+    /// `bisect`: skipped merge base.
+    pub fn skipped_merge_base(bad: &str, goods: &str, new: &str, mb: &str) -> String {
+        format!(
+            "the merge base between {bad} and [{goods}] must be skipped.\nSo we cannot be sure the first '{new}' commit is between {mb} and {bad}.\nWe continue anyway."
+        )
+    }
+
+    /// `bisect`: could not write.
+    pub fn could_not_write(path: &str, err: &str) -> String {
+        format!("could not write '{path}': {err}")
+    }
+
+    /// `bisect`: invalid reset when found.
+    pub fn invalid_reset_when_found(value: &str) -> String {
+        format!("invalid value for '--reset-when-found': '{value}'")
+    }
+
+    /// `bisect`: current terms.
+    pub fn current_terms(old: &str, new: &str) -> String {
+        format!("Your current terms are '{old}' for the old state\nand '{new}' for the new state.")
+    }
+
+    /// `bisect`: two terms.
+    pub const TWO_TERMS: &str = "please use two different terms";
+
+    /// `bisect`: merge base must be tested.
+    pub const MERGE_BASE_MUST_BE_TESTED: &str = "Bisecting: a merge base must be tested";
+
+    /// `bisect`: no testable.
+    pub const NO_TESTABLE: &str =
+        "No testable commit found.\nMaybe you started with bad path arguments?";
+
+    /// `bisect`: only skipped log.
+    pub const ONLY_SKIPPED_LOG: &str = "# only skipped commits left to test";
+
+    /// `bisect`: cannot bisect more.
+    pub const CANNOT_BISECT_MORE: &str = "We cannot bisect more!";
+
+    /// `bisect`: reset when found no checkout.
+    pub const RESET_WHEN_FOUND_NO_CHECKOUT: &str =
+        "options '--reset-when-found' and '--no-checkout' cannot be used together";
+
+    /// `bisect`: bad head.
+    pub const BAD_HEAD: &str = "bad HEAD - I need a HEAD";
+
+    /// `bisect`: only bad.
+    pub const ONLY_BAD: &str = "bisecting only with a bad commit";
+
+    /// `bisect`: not bisecting.
+    pub const NOT_BISECTING: &str = "We are not bisecting.";
+
+    /// `bisect`: no terms.
+    pub const NO_TERMS: &str = "no terms defined";
 }

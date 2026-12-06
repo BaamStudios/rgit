@@ -436,7 +436,7 @@ impl State<'_, '_> {
     /// `--bisect`: the refs `refs/bisect/<new>*`, then `^refs/bisect/<old>*`
     /// (prefix matches with the current terms, as the reference git).
     fn show_bisect_refs(&mut self) -> Step {
-        let terms = crate::commands::bisect::Terms::of(self.setup);
+        let terms = crate::commands::bisect::terms_of(self.setup);
         let new = format!("refs/bisect/{}", terms.new);
         let old = format!("refs/bisect/{}", terms.old);
         let mut found: Vec<(bool, String, ObjectId)> = Vec::new();
