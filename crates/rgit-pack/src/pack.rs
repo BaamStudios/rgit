@@ -272,6 +272,13 @@ impl Pack {
             match h.kind {
                 EntryKind::Base(k) => {
                     let (bytes, _) = data.inflate(&h).ok()?;
+                    if chain.is_empty() {
+                        // Not a delta: hand the buffer over as it is.
+                        return Some(Object {
+                            kind: k,
+                            data: bytes,
+                        });
+                    }
                     break (k, bytes.into(), false);
                 }
                 EntryKind::OfsDelta { base_offset } => {
