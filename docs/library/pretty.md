@@ -49,7 +49,8 @@ comparison for commits the filter rules out.
 
 `notes(None)` lists the notes of the default notes ref
 (`GIT_NOTES_REF` of the open environment, `core.notesRef`, else
-`refs/notes/commits`); `note(id)` and `note_in(ref, id)` read one.
+`refs/notes/commits`, which `notes_ref()` returns); `note(id)` and
+`note_in(ref, id)` read one.
 `add_note`, `copy_note` and `remove_note` write a commit on the notes ref
 with git's messages and reflog entries; `NoteOptions` chooses the ref and
 whether an existing note may be replaced.

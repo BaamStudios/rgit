@@ -8,7 +8,9 @@ it with `fsck`. Everything runs in the calling process; nothing is
 printed and no background process is started.
 
 Every long operation takes progress meters and a [`Cancel`] token in its
-options. The defaults are hidden meters and no token.
+options (`multi_pack_index_write`, `maintenance_run` and
+`maintenance_run_auto` take no token yet). The defaults are hidden meters
+and no token.
 
 ## How big is the repository?
 

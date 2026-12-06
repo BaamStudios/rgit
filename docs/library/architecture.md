@@ -113,18 +113,29 @@ and by the facade method in the last column.
 
 | Module | What it holds | Facade |
 |---|---|---|
-| `repo`, `setup`, `options`, `store`, `objects`, `object_name`, `refs`, `revision`, `grafts`, `commit_graph` | the repository handle `Repo` and how it is found and opened; the object and reference lookups behind the revision parser; grafts, shallow, commit-graph | `open`, `discover`, `rev_parse`, `log` |
-| `worktree_content`, `large` | attributes of paths, the content converter (filter drivers, line endings, `ident`, encodings); `core.bigFileThreshold` | `attributes`, `convert_to_git`, `convert_to_worktree` |
-| `status` | `HEAD` against the index, assembly per path, renames, upstream, operation in progress | `status` |
-| `diff` | the diff machinery: collection, patch, stat, raw, words, combined diff, diff drivers and textconv | `diff` |
-| `history`, `bloom`, `describe`, `blame`, `name_rev`, `shortlog` | path limiting and commit filters, changed-path Bloom filters, `describe`, `blame`, `name-rev`, `shortlog` | `log`, `describe`, `blame`, `name_rev`, `shortlog` |
-| `pretty`, `notes`, `reflog`, `signature`, `ref_filter` | pretty formats, mailmap, decorations, recoding; notes; reflog expiry; signature checks; the `--format` language of references | `commit_format`, `notes`, `expire_reflogs`, `verify_commit`, `for_each_ref` |
-| `grep` | the search of `git grep`: patterns and sources | `grep` |
-| `index`, `add`, `rm`, `mv`, `restore`, `commit`, `stash`, `sparse` | the index as commands edit it, `add`, `rm`, `mv`, path checkout, making a commit (signing, post-commit steps, notes rewrite), the stash, sparse checkout and sparse index | `add`, `remove`, `rename`, `restore`, `commit`, `stash_*` |
+| `repo`, `setup`, `options`, `store`, `objects`, `object_name`, `refs`, `revision`, `grafts`, `commit_graph` | the repository handle `Repo` and how it is found and opened (index file, object directories, namespace, the environment of child programs); the object and reference lookups behind the revision parser; grafts, shallow, commit-graph | `open`, `discover`, `rev_parse`, `log` |
+| `worktree_content`, `large` | attributes of paths, the content converter (filter drivers, line endings, `ident`, encodings); `core.bigFileThreshold` | `attributes`, `attribute_checker`, `convert_to_git`, `convert_to_worktree` |
+| `status` (`head`, `operation`, `renames`, `upstream`) | `HEAD` against the index, assembly per path, renames, upstream, operation in progress | `status`, `refresh_index` |
+| `diff` (`collect`, `core`, `patch`, `stat`, `words`, `combined`, `driver`, `format`, `settings`) | the diff machinery: collection, patch, stat, raw, words, combined diff, diff drivers and textconv | `diff` |
+| `diff::moved`, `diff::color`, `diff::dirstat`, `diff::order`, `diff::external`, `diff::textconv_cache` | `--color-moved` and `--color-moved-ws`; coloured patches and stats; `--dirstat`; order files, `--rotate-to`, `--skip-to`; external diff programs (`diff.external`, `diff.<driver>.command`); the textconv cache in `refs/notes/textconv/*` | `diff` (`DiffOptions::color_moved`, `color`, `order_file`, `external_diff`; `Diff::write_dirstat`) |
+| `history`, `bloom`, `describe`, `blame`, `name_rev`, `shortlog` | path limiting and commit filters, changed-path Bloom filters, `describe` (`--contains`, `--dirty`, `--broken`), `blame` (work tree, `--reverse`, textconv, ignored revisions), `name-rev`, `shortlog` | `log`, `describe`, `blame`, `name_rev`, `shortlog` |
+| `pretty`, `notes`, `reflog`, `signature`, `ref_filter` | pretty formats, mailmap, decorations, recoding; notes (reading, writing, copying on rewrite); reflog expiry; signature checks; the `--format` language of references | `commit_format`, `notes`, `add_note`, `expire_reflogs`, `verify_commit`, `for_each_ref` |
+| `signing` | making signatures with `gpg`, `gpgsm` and `ssh-keygen` (`gpg.format`, `gpg.program`, `user.signingKey`) for commits, tags and pushes | `commit`, `create_tag`, `rebase`, `cherry_pick`, `push` |
+| `grep` | the search of `git grep`: patterns and sources (work tree with untracked files, index, trees, plain directories, submodules) | `grep`, `grep_open_files` |
+| `index`, `add`, `rm`, `mv`, `restore`, `commit`, `stash`, `sparse` | the index as commands edit it, `add`, `rm`, `mv`, path checkout, making a commit (signing, post-commit steps, notes rewrite), the stash (also `--patch`), sparse checkout and sparse index | `add`, `remove`, `rename`, `restore`, `commit`, `stash_*` |
+| `pathspec_attrs` | the `attr:` magic of pathspecs: attributes read lazily per path | `add`, `remove`, `restore`, `reset`, `grep`, `diff`, ... |
+| `sparse_checkout` | changing a sparse checkout: `set`, `add`, `reapply`, `disable`, `list` | `sparse_checkout_*` |
+| `submodule_dirs` | where submodules keep their git directories; absorbing them for `rm` and moving them for `mv` | `remove`, `rename`, `submodule_update` |
+| `rerere` | whether rerere is on, `MERGE_RR`, the repository side of `rgit_rerere::Host` | `merge`, `rebase`, `cherry_pick`, `am`, `commit`, `stash_apply` |
 | `branch`, `tag`, `switch`, `tracking`, `worktrees`, `ref_update`, `update_ref` | branches, tags, switching, upstream tracking, worktrees, reference writes with their hooks, `update-ref --stdin` | `create_branch`, `create_tag`, `switch`, `add_worktree`, `transaction` |
-| `merge`, `sequencer`, `patch_id`, `apply`, `bisect` | merge strategies, drivers, messages and the merge session; the sequencer loop of cherry-pick, revert and rebase with its todo list; patch ids; the apply session; the bisect state machine | `merge`, `merge_heads`, `cherry_pick`, `revert`, `rebase`, `apply`, `bisect_*` |
-| `remote`, `clone`, `ls_remote`, `pull`, `push`, `submodule` | remote management, the steps of clone after the fetch, ls-remote, pull integration, push matching and sending, submodules | `add_remote`, `clone`, `ls_remote`, `pull`, `push`, `submodule_update` |
-| `maintenance`, `fsck` | count-objects, gc, repack, prune, pack-refs, commit-graph, multi-pack index, server info; the fsck checker | `gc`, `repack`, `prune`, `fsck`, ... |
+| `merge` (`strategy`, `drivers`, `message`, `resolve`, `session`) | merge strategies (also custom `git-merge-<name>`), drivers, messages and the merge session with hooks and autostash | `merge`, `merge_heads`, `merge_trees` |
+| `sequencer` (`engine`, `todo`, `steps`, `pick`, `merges`, `update_refs`) | the sequencer loop of cherry-pick, revert and rebase; the todo list; the todo commands (`pick`, `reword`, `edit`, `squash`, `fixup`, `exec`, `label`, `reset`, `merge`, `update-ref`); one cherry-pick or revert step; the `--rebase-merges` list; `--update-refs` | `cherry_pick`, `revert`, `rebase`, `continue_operation`, ... |
+| `am` (`mailbox`, `session`, `state`) | `git am`: mailboxes split into mails, the session loop with its three-way fallback, the state files in `rebase-apply`; also the `apply` back end of rebase | `am`, `am_continue`, `am_skip`, `am_abort`, `rebase` |
+| `patch_id`, `apply`, `bisect` | patch ids; the apply session; the bisect state machine (also `run`, `replay`, `visualize`) | `apply`, `bisect_*` |
+| `remote`, `clone`, `ls_remote`, `pull`, `push`, `submodule` | remote management (legacy `remotes/` and `branches/` files too), the steps of clone after the fetch, ls-remote, pull integration, push matching and sending (`push::helper` for remote helpers without `connect`, `push::submodules` for `--recurse-submodules`), submodules | `add_remote`, `clone`, `ls_remote`, `pull`, `push`, `submodule_*` |
+| `maintenance` (`gc`, `repack`, `prune`, `pack_refs`, `commit_graph`, `count`, `server_info`, `reach`, `store`) | count-objects, gc, repack, prune, pack-refs, commit-graph, server info, reachability | `gc`, `repack`, `prune`, `pack_refs`, `commit_graph_write`, `count_objects` |
+| `maintenance::cruft`, `maintenance::geometric`, `maintenance::midx`, `maintenance::auto` | cruft packs; `repack --geometric`; the multi-pack index and its `expire`/`repack` steps (`incremental-repack`); which `git maintenance` tasks run and which are due with `--auto` | `gc`, `repack`, `multi_pack_index_write`, `maintenance_run`, `maintenance_run_auto` |
+| `fsck` | the fsck checker | `fsck`, `fsck_each` |
 | `error`, `messages` | `Error`, `Diagnostic`, and git's texts of the messages | (all) |
 
 Fetching itself is the plumbing crate `rgit-fetch`, which both call
@@ -309,7 +320,10 @@ library user:
 | `rgit-messages` | the message catalogs and their charset from the process locale | translated messages follow the process locale |
 | `rgit-fs` (`spawn::ChildEnv`) | programs started by the library: hooks, filter and merge drivers, textconv, signature programs, credential helpers, `ssh`, remote helpers, local service programs | They start from the handle's environment (`Environment::child_env`, kept as `rgit_porcelain::Repo::child_env`): the process environment for `SystemEnv`, exactly the variables of a `MapEnv`, changes of an `OverlayEnv` (`OpenOptions::env_var`/`env_remove`), plus `GIT_DIR`/`GIT_WORK_TREE` where git sets them. `core.alternateRefsCommand` (`LocalRepo::set_child_env`, its standard error to the sink) and askpass programs (`SystemPrompter::with_child_env`, `HelperCredentials::with_child_env`) too. |
 | `rgit-protocol`, `rgit-http`, `rgit-trace` | `GIT_TRACE*`, `GIT_CURL_VERBOSE`, `GIT_TRACE_REDACT` | tracing is a facility of the process: off unless the host turns it on |
-| `rgit-fs` | the cleanup registry of lock and temporary files with exit and signal handlers; the fsync batch directory and counters; `core.hideDotFiles` | The registry is switched on only by the command line; the library's lock and temporary files are removed by `Drop`. |
+| `rgit-fs` | the cleanup registry of lock and temporary files with exit and signal handlers; the fsync batch directory and counters (`GIT_TEST_FSYNC`); `core.hideDotFiles` and `core.unsetEnvVars` (Windows); the start-up directory of the command line (`cwd::record`); the `rgit` binary and the shell found on `PATH` for child programs | The registry is switched on only by the command line; the library's lock and temporary files are removed by `Drop`. The switches and the start-up directory are set only by the command line; the facade sets none of them. |
+| `rgit-server` | messages of `receive-pack` and progress of `upload-pack` go to the process's standard error when the client asked for no sideband | only for a client that asks for no sideband; listed in the allowlist (#724) until the server code takes a `Sink` |
+| `rgit-options`, `rgit-ident` (editor), `rgit-pathspec` (`GlobalFlags::from_env`), `rgit-date` (`DateContext::from_env`) | helpers of the command line: usage and help output, `GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS`, the file handed to an editor, the global pathspec flags and the date context from the process | none: the facade parses no options, opens no editor and builds its pathspec flags and dates from the handle's `Environment` |
+| `rgit-pack`, `rgit-diff`, `rgit-convert`, `rgit-refs` (`STACKS`), `rgit-odb` | caches without settings: per-thread inflaters and line buffers, immutable lookup tables, pack ids, one open reftable stack per directory, the recursion guard of the lazy fetcher | none observable; they make repeated calls cheaper |
 
 The full list, one line per occurrence and with its issue, is the
 allowlist of the purity check (`ci/lib-purity-allow.txt`, see
@@ -361,8 +375,9 @@ Since the library waves of December 2026:
   binary, the library and git (the three-way test). Commands call the
   porcelain, not the facade: the facade's types are made for programs,
   not for git's output formats.
-- What is still command line code is listed as
-  [remaining work](api-roadmap.md#remaining-work); it moves the same way
-  when the library needs it.
+- What is still command line code besides options and rendering is the
+  terminal features listed as
+  [remaining work](api-roadmap.md#remaining-work) (editors, hunk
+  selection, `gitk`); the library answers those through callbacks.
 - Output stays byte-identical: the conformance suite and the differential
   tests of the commands must not move in either direction.

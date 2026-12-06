@@ -33,7 +33,7 @@ does not collect into a `Vec` what the code below already streams. Where a
 result is a list by nature (the entries of a status), it is built once, in
 its final order, without intermediate copies.
 
-**3. Callbacks at coarse granularity.** `Progress` (planned) is called when
+**3. Callbacks at coarse granularity.** `Progress` is called when
 the displayed value changes or at a time interval, not per object; the check
 that decides is a counter comparison. `Cancel` is one relaxed atomic load;
 operations check it between units of work that are large compared with
@@ -101,7 +101,7 @@ eat the gain.
 | #952 | process start 1 to 2 ms and 10 MB over git: the allocator reads the whole environment, `packed-refs` is parsed completely, the path is resolved six times | rule 6: a library handle is opened once; opening must still not parse all of `packed-refs` or resolve the same path repeatedly, since servers open many repositories |
 | #953 | `log -- <path>` 8.2 times slower | the facade's path-limited `log` asks the changed-path Bloom filters of the commit-graph (#728) |
 | #954 | `rev-list --objects` 3.9 times, `fsck --connectivity-only` 5.9 times slower and 7 GB | rules 1 and 4: no per-object allocation in walks; per-object state in compact, reused structures |
-| #955 | `describe` 11.7 times, `for-each-ref` 4.4 times slower, `blame` 4 times the memory | `references()` and the planned `describe` and blame must not add to this; `for-each-ref`-like listings should stream |
+| #955 | `describe` 11.7 times, `for-each-ref` 4.4 times slower, `blame` 4 times the memory | `references()`, `describe` and `blame` of the facade must not add to this; `for-each-ref`-like listings should stream |
 | #956 | inflating small objects 1.6 times slower than zlib-ng | plumbing only; reaches the library unchanged |
 
 ## Known gaps in the facade today

@@ -66,12 +66,13 @@ cmd.env("GIT_DIR", ".");
 
 ## The allowlist
 
-The library crates still contain such code while the global-state work
-(#724) and the porcelain steps (#723 ff.) are under way. Known findings are
+The plumbing crates still contain such code where it is a switch only the
+command line sets, a facility of the process or a cache without settings
+(see [architecture](architecture.md#process-wide-state)). Known findings are
 listed in `ci/lib-purity-allow.txt`, one line per occurrence:
 
 ```
-crates/rgit-odb/src/lazy.rs:static FETCHER  #724 mutable process-wide state
+crates/rgit-version/src/lib.rs:static AGENT  #724 GIT_USER_AGENT set once by the host (rgit_version::set_user_agent)
 crates/rgit/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)
 ```
 

@@ -18,14 +18,20 @@ programs are in [`crates/rgit/examples`](../../crates/rgit/examples/):
 | `references` | `HEAD` and the references under a prefix |
 | `ref_filter` | `for-each-ref` with a format and patterns, tags sorted by version |
 | `cancel_log` | stop a long history walk from another thread |
+| `staging_index` | stage into a second index file (`GIT_INDEX_FILE`) with an extra variable for the programs the handle starts and a `Cancel` token |
 | `history` | the commits that touched a file, `describe` and `blame` |
 | `pretty` | `shortlog`, commits in a user format with notes, the reflog of `HEAD` |
-| `diff` | the patch of `git diff`, or a summary of the changes |
-| `grep` | search the tracked files, `path:line:text` |
+| `diff` | the patch of `git diff` (colours, moved lines, external diff programs, `-R`, pickaxe), or `--stat`/`--dirstat` |
+| `grep` | search the tracked (and untracked) files and submodules, with function context, `path:line:text` |
 | `worktree_content` | attributes of paths and what the repository would store for them |
 | `commit` | `git add -A && git commit -m <message>` |
+| `stash_patch` | `git stash -p` with the hunk question asked by the caller |
+| `sparse_checkout` | `git sparse-checkout set <dirs>` and `list` |
 | `branches` | `git branch -a -vv`, `git tag -l`, `git worktree list` |
 | `merge` | merge a branch into the current one and report the outcome |
+| `rebase` | `git rebase <upstream>` with hooks, `--signoff`, `--autostash`, notes and rerere, or `--continue` |
+| `am` | `git am -3` of a mailbox, and `--continue`, `--skip`, `--abort` |
+| `bisect_run` | `git bisect start <bad> <good> && git bisect run <cmd>` |
 | `transfer` | clone, then fetch with the server's messages as `remote:` lines |
 | `maintenance` | `count-objects`, `fsck` and `gc --auto` |
 
@@ -519,7 +525,9 @@ endings, `ident` and `working-tree-encoding` (see the
 ## Cancelling from another thread
 
 `status`, `log` and the other long operations (`diff`, `grep`, `blame`,
-transfer, maintenance) take a `Cancel` token. Clone it, give one copy to the
+transfer, `gc`, `repack`, `prune`, `commit_graph_write`, `fsck`) take a
+`Cancel` token (`multi_pack_index_write` and the `maintenance_run`
+methods do not yet). Clone it, give one copy to the
 operation and keep the other; `cancel()` makes the operation return
 `Error::Cancelled` at its next check (between commits of a log, between
 entries and directories of a status). `Cancel` is a shared atomic flag:
@@ -572,8 +580,8 @@ out.
 
 The writing operations take a token too: `add`, `remove`, `rename`,
 `restore`, `commit`, `create_branch_with`, `create_tag`, `switch`,
-`add_worktree`, `merge`, `cherry_pick`, `revert`, `rebase` and `apply`,
-and the listing of `for_each_ref`, and the stash operations through
+`add_worktree`, `merge`, `cherry_pick`, `revert`, `rebase`, `apply` and
+`am`, and the listing of `for_each_ref`, and the stash operations through
 `StashOptions::cancel` and `StashApplyOptions::cancel`. `reset_with`,
 `delete_branch_with`, `rename_branch_with` and `delete_tag_with` take it
 in their options (`ResetOptions::cancel`, `DeleteBranchOptions::cancel`,
@@ -702,11 +710,12 @@ needs a catch-all arm).
 | `HookFailed { .. }`, `NothingToCommit` | a hook refused (exit code 1); a commit would record no change (exit code 1) |
 | `Credential { .. }`, `Authentication { .. }`, `Network { .. }`, `Transfer { .. }` | fetch, push and clone: no credential, login refused, connection failed, other failures |
 | `Maintenance { .. }` | `gc`, `repack`, `prune`, ... stopped before they could lose data |
+| `OutsideSparse { .. }` | `remove` left paths alone that lie outside the sparse checkout; the others were removed (exit code 1) |
 
 - `Display` is git's message for the situation, the text git prints after
   `fatal: `. A command line client prints `error.diagnostics()`, then
   `fatal: {error}`, and exits with `error.exit_code()` (128; 130 for
-  `Cancelled`; 1 for `HookFailed` and `NothingToCommit`). That is exactly what `rgit-cli/src/library.rs` does.
+  `Cancelled`; 1 for `HookFailed`, `NothingToCommit` and `OutsideSparse`). That is exactly what `rgit-cli/src/library.rs` does.
 - The error of the crate below, where there is one, is available through
   `std::error::Error::source()`. Its type is not part of the API.
 - Warnings that did not stop the operation (git's `warning:` and `error:`
@@ -749,20 +758,21 @@ fn main() {
 | Paths and filters in `log`, merge bases, `describe`, blame | [history](history.md) |
 | Commits as text, notes, reflogs, signatures, shortlog, name-rev | [pretty](pretty.md) |
 | References as text (`for_each_ref`) | [ref_filter](ref_filter.md) |
-| Status in detail | [status](status.md) |
+| Status in detail, refreshing the index | [status](status.md) |
 | Attributes and content conversion | [worktree_content](worktree_content.md) |
 | Diff | [diff](diff.md) |
-| Search (`grep`) | [grep](grep.md) |
-| Add, remove, rename, commit, reset, restore | [index-and-commit](index-and-commit.md) |
-| Stash | [stash](stash.md) |
-| Sparse checkout | [sparse](sparse.md) |
+| Search (`grep`), also untracked files, plain directories and submodules | [grep](grep.md) |
+| Add, remove, rename, commit (signing, hooks, rerere, automatic maintenance), reset, restore, `attr:` pathspecs | [index-and-commit](index-and-commit.md) |
+| Stash, also `--patch` | [stash](stash.md) |
+| Sparse checkout: what each operation does, changing the patterns | [sparse](sparse.md) |
 | Branches, tags, switch, worktrees, transactions | [branches](branches.md) |
-| Merge, cherry-pick, revert, rebase | [merge](merge.md) |
-| Applying patches | [apply](apply.md) |
-| Bisect | [bisect](bisect.md) |
-| Remotes, fetch, push, pull, clone, submodules | [transfer](transfer.md) |
+| Merge (custom strategies, hooks, autostash), cherry-pick, revert, rebase (both back ends, every option), notes, `post-rewrite`, rerere | [merge](merge.md) |
+| Applying patches, `am` | [apply](apply.md) |
+| Bisect, also `run`, `replay` and `visualize` | [bisect](bisect.md) |
+| Remotes (legacy files too), fetch, push, pull, clone, submodules (`update`, `foreach`, `sync`, `deinit`) | [transfer](transfer.md) |
 | Credentials | [credentials](credentials.md) |
-| gc, repack, prune, commit-graph, fsck | [maintenance](maintenance.md) |
+| gc, repack, prune, commit-graph, multi-pack index, the tasks of `git maintenance`, automatic maintenance, fsck | [maintenance](maintenance.md) |
 
-What is not in the library yet is listed in the
+What stays with the command line (features that need a terminal) and
+the open performance work are listed in the
 [API roadmap](api-roadmap.md#remaining-work).

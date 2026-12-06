@@ -430,7 +430,10 @@ with `RebaseOutcome::ExecFailed`. The state is git's, so `git rebase
 
 ### Callbacks: the editor and `exec`
 
-The library starts no editor and no programs. Where git opens the editor
+The library starts no editor, and runs no `exec` line on its own (the
+programs it does start, hooks and signing programs, are described under
+[options that change the commits](#options-that-change-the-commits)).
+Where git opens the editor
 (`reword`, the end of a `squash` or `fixup -c` chain, a new `merge` or
 `merge -c`) it asks the message callback of `RebaseCallbacks`, with the
 text git would show (without its help lines); the answer is cleaned up as
