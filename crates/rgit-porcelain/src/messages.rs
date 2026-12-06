@@ -862,6 +862,18 @@ pub mod reflog {
     }
 }
 
+pub mod shortlog {
+    //! Messages of shortlog.
+
+    /// The description of a commit without one.
+    pub const NONE: &str = "<none>";
+
+    #[must_use]
+    pub fn unknown_group(kind: &str) -> String {
+        format!("unknown group type: {kind}")
+    }
+}
+
 pub mod signing {
     //! Messages of signature verification.
 

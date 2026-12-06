@@ -18,12 +18,6 @@ pub const TOO_MANY_ARGUMENTS: &str = "too many arguments given outside repositor
 pub const STDIN_MULTIPLE: &str = "using multiple --group options with stdin is not supported";
 pub const STDIN_TRAILER: &str = "using --group=trailer with stdin is not supported";
 pub const STDIN_FORMAT: &str = "using --group=format with stdin is not supported";
-/// The description of a commit without a subject.
-pub const NONE: &str = "<none>";
-
-pub fn unknown_group(kind: &str) -> String {
-    format!("unknown group type: {kind}")
-}
 
 /// How git names an option it does not know.
 pub fn unknown_option(arg: &str) -> String {
