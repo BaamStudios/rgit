@@ -476,7 +476,7 @@ fn external_diff_files_and_order_per_command() {
             .git(["init", "-q"])
             .write_executable(
                 "kind",
-                "#!/bin/sh\nk() { case $1 in /dev/null) echo null;; /*) echo tmp;; *) echo \"$1\";; esac; }\necho \"$1 $(k \"$2\") $(k \"$5\")\"\n",
+                "#!/bin/sh\nk() { case $1 in /dev/null) echo null;; /* | [A-Za-z]:*) echo tmp;; *) echo \"$1\";; esac; }\necho \"$1 $(k \"$2\") $(k \"$5\")\"\n",
             )
             .write("a", "one\n")
             .git(["add", "a"])
@@ -525,7 +525,7 @@ fn external_diff_in_format_patch_and_graphs() {
             .git(["init", "-q", "-b", "main"])
             .write_executable(
                 "kind",
-                "#!/bin/sh\nk() { case $1 in /dev/null) echo null;; /*) echo tmp;; *) echo \"$1\";; esac; }\necho \"$1 $(k \"$2\") $(k \"$5\")\"\nprintf 'no newline'\n",
+                "#!/bin/sh\nk() { case $1 in /dev/null) echo null;; /* | [A-Za-z]:*) echo tmp;; *) echo \"$1\";; esac; }\necho \"$1 $(k \"$2\") $(k \"$5\")\"\nprintf 'no newline'\n",
             )
             .write("a", "one\n")
             .git(["add", "a"])

@@ -1084,7 +1084,7 @@ fn external_diff_programs_run_like_git() {
     std::fs::write(
         &script,
         "#!/bin/sh\n\
-         show() { case $1 in /dev/null) echo null;; /*) echo tmp; cat \"$1\";; *) echo \"work tree $1\"; cat \"$1\";; esac; }\n\
+         show() { case $1 in /dev/null) echo null;; /* | [A-Za-z]:*) echo tmp; cat \"$1\";; *) echo \"work tree $1\"; cat \"$1\";; esac; }\n\
          echo \"path $1 ($GIT_DIFF_PATH_COUNTER/$GIT_DIFF_PATH_TOTAL) ${OWN:-global}\"\n\
          show \"$2\"; echo \"$3 $4\"; show \"$5\"; echo \"$6 $7\"\n\
          [ $# -gt 7 ] && printf '%s\\n%s' \"$8\" \"$9\"\n\
