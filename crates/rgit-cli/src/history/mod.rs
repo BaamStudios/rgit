@@ -73,8 +73,8 @@ pub struct Repo<'a> {
 
 impl Repo<'_> {
     /// Read and parse a commit.
-    pub fn read_commit(&self, id: &ObjectId) -> Option<(Commit, Vec<u8>)> {
-        let (kind, data) = self.objects.read(id).ok()??;
+    pub fn read_commit(&self, id: &ObjectId) -> Option<(Commit, std::rc::Rc<[u8]>)> {
+        let (kind, data) = self.objects.read_shared(id).ok()??;
         if kind != ObjectKind::Commit {
             return None;
         }
@@ -327,7 +327,13 @@ impl CommitSource for Commits<'_, '_> {
             }
         }
         // Only the parents and the committer time: scanned, not parsed.
-        let (kind, data) = self.repo.objects.read(id).ok().flatten().ok_or(*id)?;
+        let (kind, data) = self
+            .repo
+            .objects
+            .read_shared(id)
+            .ok()
+            .flatten()
+            .ok_or(*id)?;
         if kind != ObjectKind::Commit {
             return Err(*id);
         }
@@ -2558,7 +2564,7 @@ impl Printer<'_, '_> {
     }
 
     /// Read commit `id` for showing, converted to the output encoding.
-    fn read_shown(&self, id: &ObjectId) -> Option<(Commit, Vec<u8>)> {
+    fn read_shown(&self, id: &ObjectId) -> Option<(Commit, std::rc::Rc<[u8]>)> {
         let (commit, raw) = self.repo.read_commit(id)?;
         let user_format = matches!(self.style.pretty, Pretty::User { .. });
         let converted = if user_format {

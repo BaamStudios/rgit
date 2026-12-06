@@ -41,7 +41,7 @@ use rgit_revwalk::revision::{
 use crate::commit_graph::{self, GraphCommit, GraphError};
 use crate::error::Diagnostic;
 use crate::grafts;
-use crate::objects::Recent;
+use crate::objects::{Kept, Recent};
 
 /// What ends the operation, for [`Hooks::fatal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,6 +457,29 @@ impl<H: Borrow<History>> Objects<ObjectDatabase, H> {
     /// The object database, to change it.
     pub fn odb_mut(&mut self) -> &mut ObjectDatabase {
         &mut self.odb
+    }
+}
+
+impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> Objects<D, H> {
+    /// [`ObjectLookup::read`] as a shared buffer: commits are kept in the
+    /// cache of recent objects, and a commit read again (a walk reads it
+    /// to find its parents, the output to show it) is not copied.
+    pub fn read_shared(&self, oid: &ObjectId) -> Result<Option<Kept>, LookupError> {
+        let oid = self.replaced(oid).map_err(LookupError::fatal)?;
+        if let Some(kept) = self.recent.borrow_mut().get(oid) {
+            return Ok(Some(kept));
+        }
+        match self.odb().read(oid) {
+            Ok(Some(r)) => {
+                let data: std::rc::Rc<[u8]> = r.data.into();
+                if r.kind == ObjectKind::Commit {
+                    self.recent.borrow_mut().insert(*oid, r.kind, data.clone());
+                }
+                Ok(Some((r.kind, data)))
+            }
+            Ok(None) => Ok(None),
+            Err(e) => Err(odb_error(e)),
+        }
     }
 }
 
