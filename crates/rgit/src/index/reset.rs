@@ -103,10 +103,20 @@ impl RestoreOptions {
 
 /// Converts blobs to their work tree form for `rgit-unpack`, keeping the
 /// first problem.
-struct Smudge<'a> {
+pub(super) struct Smudge<'a> {
     filter: &'a Filter,
-    notes: RefCell<Vec<Diagnostic>>,
-    failed: RefCell<Option<Error>>,
+    pub(super) notes: RefCell<Vec<Diagnostic>>,
+    pub(super) failed: RefCell<Option<Error>>,
+}
+
+impl<'a> Smudge<'a> {
+    pub(super) fn new(filter: &'a Filter) -> Smudge<'a> {
+        Smudge {
+            filter,
+            notes: RefCell::new(Vec::new()),
+            failed: RefCell::new(None),
+        }
+    }
 }
 
 impl rgit_unpack::Filter for Smudge<'_> {
@@ -535,7 +545,7 @@ impl Repository {
 }
 
 /// Collects the messages of a path checkout as diagnostics.
-struct Collect(Arc<Mutex<Vec<Diagnostic>>>);
+pub(super) struct Collect(pub(super) Arc<Mutex<Vec<Diagnostic>>>);
 
 impl rgit_progress::callback::Messages for Collect {
     fn message(&self, level: rgit_progress::callback::Level, text: &str) {

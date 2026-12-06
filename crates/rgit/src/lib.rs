@@ -192,7 +192,7 @@ pub use history::{
 };
 pub use index::{
     AddOptions, AddOutcome, CommitOptions, Index, IndexEditor, IndexEntries, IndexEntry,
-    MessageCleanup, RemoveOptions, ResetMode, RestoreOptions,
+    MessageCleanup, MoveOptions, RemoveOptions, ResetMode, RestoreOptions,
 };
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};

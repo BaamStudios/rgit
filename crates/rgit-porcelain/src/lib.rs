@@ -98,6 +98,7 @@ pub mod ls_remote;
 pub mod maintenance;
 pub mod merge;
 pub mod messages;
+pub mod mv;
 pub mod object_name;
 pub mod objects;
 pub mod options;

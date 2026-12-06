@@ -9,8 +9,8 @@
 //! fixture through a `MapEnv`, so its commits get the same ids as git's.
 
 use rgit::{
-    AddOptions, CommitOptions, EntryMode, Error, MapEnv, OpenOptions, RemoveOptions, Repository,
-    ResetMode, RestoreOptions,
+    AddOptions, CommitOptions, EntryMode, Error, MapEnv, MoveOptions, OpenOptions, RemoveOptions,
+    Repository, ResetMode, RestoreOptions,
 };
 use rgit_difftest::Fixture;
 use rgit_difftest::env::{AUTHOR_EMAIL, AUTHOR_NAME, COMMITTER_EMAIL, COMMITTER_NAME};
@@ -510,4 +510,71 @@ fn index_snapshot_and_editor() {
     editor.remove("a.txt");
     drop(editor);
     assert_eq!(state(&fx), before);
+}
+
+#[test]
+fn rename_like_git() {
+    let make = || {
+        changed()
+            .git(["add", "-A"])
+            .write("dest/keep.txt", "keep\n")
+            .git(["add", "dest/keep.txt"])
+    };
+    let (git, lib) = (make(), make());
+    if git.is_skipped() {
+        return;
+    }
+    let repo = open(&lib);
+
+    // A file to a new name, a file into a directory, a whole directory.
+    let git = git
+        .git(["mv", "a.txt", "renamed.txt"])
+        .git(["mv", "top.txt", "dest"])
+        .git(["mv", "dir", "moved"]);
+    let moved = repo
+        .rename("a.txt", "renamed.txt", MoveOptions::new())
+        .unwrap();
+    assert_eq!(moved, vec![("a.txt".into(), "renamed.txt".into())]);
+    repo.rename("top.txt", "dest", MoveOptions::new()).unwrap();
+    let moved = repo.rename("dir/", "moved", MoveOptions::new()).unwrap();
+    assert_eq!(moved[0], ("dir".into(), "moved".into()));
+    assert!(moved.contains(&("dir/b.txt".into(), "moved/b.txt".into())));
+    assert_eq!(state(&lib), state(&git));
+    assert!(lib.work_dir().join("moved/b.txt").exists());
+
+    // The checks git makes, with its texts.
+    for (src, dst, args) in [
+        ("nothing", "x", ["mv", "nothing", "x"]),
+        (
+            "renamed.txt",
+            "dest/keep.txt",
+            ["mv", "renamed.txt", "dest/keep.txt"],
+        ),
+        ("debug.log", "y", ["mv", "debug.log", "y"]),
+    ] {
+        let err = repo.rename(src, dst, MoveOptions::new()).unwrap_err();
+        assert!(matches!(err, Error::Refused { .. }), "{err:?}");
+        let out = git.git_output(args);
+        assert_eq!(
+            format!("fatal: {err}\n"),
+            text(out.stderr),
+            "mv {src} {dst}"
+        );
+    }
+
+    // -f overwrites, -n changes nothing.
+    let git = git.git(["mv", "-f", "renamed.txt", "dest/keep.txt"]);
+    repo.rename(
+        "dest/top.txt",
+        "elsewhere.txt",
+        MoveOptions::new().dry_run(true),
+    )
+    .unwrap();
+    repo.rename(
+        "renamed.txt",
+        "dest/keep.txt",
+        MoveOptions::new().force(true),
+    )
+    .unwrap();
+    assert_eq!(state(&lib), state(&git));
 }

@@ -9,6 +9,7 @@
 //! someone else is [`Error::Locked`], not a wait.
 
 mod commit;
+mod rename;
 mod reset;
 
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use rgit_worktree::stat::{
 };
 
 pub use commit::{CommitOptions, MessageCleanup};
+pub use rename::MoveOptions;
 pub use reset::{ResetMode, RestoreOptions};
 
 use crate::convert::Filter;
