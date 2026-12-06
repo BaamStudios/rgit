@@ -53,7 +53,7 @@ line and the facade call the same `rgit-porcelain` code for it.
 | Merge | `merge(rev, MergeOptions) -> MergeOutcome`, `merge_heads` (several heads, strategies `ort`, `recursive`, `resolve`, `octopus`, `ours`, `subtree`), `merge_trees` (in memory) | done | #731 | [merge](merge.md) |
 | Cherry-pick, revert, rebase | `cherry_pick`, `revert` (`PickOptions`), `rebase(RebaseOptions)` with every todo command, `RebaseCallbacks`, rebase-merges, autosquash; `rebase_todo`, `operation`, `continue_operation(_with)`, `skip_operation(_with)`, `abort_operation` | done | #731 | [merge](merge.md) |
 | Apply | `apply(patch, ApplyOptions) -> ApplyOutcome` (work tree, index or both; three-way, reject) | done | #731 | [apply](apply.md) |
-| Bisect | `bisect_start`, `bisect_mark`, `bisect_next`, `bisect_reset`, `bisect_terms` | done | #731 | [bisect](bisect.md) |
+| Bisect | `bisect_start`, `bisect_mark`, `bisect_next`, `bisect_reset`, `bisect_terms`, `bisect_visualize` | done | #731 | [bisect](bisect.md) |
 | Transfer | `remotes`, `remote`, `add_remote`, `remove_remote`, `rename_remote`, `fetch(FetchOptions)`, `push(PushOptions)`, `pull(PullOptions)`, `ls_remote(LsRemoteOptions)`, `submodules`, `submodule_init`, `submodule_update` | done | #732 | [transfer](transfer.md) |
 | Credentials | `Credentials` callback, `HelperCredentials`; `credential_helpers`, `fill_credential`, `approve_credential`, `reject_credential` | done | #732 | [credentials](credentials.md) |
 | Maintenance | `gc`, `repack`, `prune`, `prune_each`, `pack_refs`, `commit_graph_write`, `multi_pack_index_write`, `maintenance_run`, `maintenance_run_auto`, `count_objects`, `fsck`, `fsck_each` | done | #733 | [maintenance](maintenance.md) |
@@ -85,9 +85,7 @@ facilities of the process (see
 for the facade.
 
 **Merge, sequencer, apply, bisect** ([merge](merge.md), [apply](apply.md),
-[bisect](bisect.md))
-
-- `bisect`: `visualize` stays with the command line.
+[bisect](bisect.md)): nothing left for the facade.
 
 **Performance** ([performance](performance.md))
 

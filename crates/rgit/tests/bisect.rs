@@ -250,3 +250,67 @@ fn bisect_errors() {
         .unwrap_err();
     assert!(matches!(err, Error::InvalidArgument { .. }), "{err:?}");
 }
+
+/// `git bisect visualize --format=%H` lists what `bisect_visualize`
+/// yields, at every stage of a bisection limited to paths and not.
+#[test]
+fn visualize_lists_the_commits_still_in_question() {
+    let fx = history();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx, &fx.work_dir());
+    let ours = |options: &rgit::LogOptions| -> String {
+        repo.bisect_visualize(options)
+            .unwrap()
+            .map(|c| format!("{}\n", c.unwrap().id))
+            .collect()
+    };
+    let git = |args: &[&str]| -> String {
+        let mut a = vec!["bisect", "visualize", "--format=%H"];
+        a.extend_from_slice(args);
+        String::from_utf8(fx.git_stdout(a)).unwrap()
+    };
+    assert!(matches!(
+        repo.bisect_visualize(&rgit::LogOptions::new()),
+        Err(Error::Refused { .. })
+    ));
+    let check = |label: &str| {
+        assert_eq!(ours(&rgit::LogOptions::new()), git(&[]), "{label}");
+        assert_eq!(
+            ours(&rgit::LogOptions::new().max_count(3)),
+            git(&["-n", "3"]),
+            "{label} -n 3"
+        );
+    };
+    // git shows nothing and exits with 1 until both kinds are marked.
+    let waiting = |label: &str| {
+        let git = fx.git_output(["bisect", "visualize", "--format=%H"]);
+        assert_eq!(git.status.code(), Some(1), "{label}");
+        assert!(git.stdout.is_empty(), "{label}");
+        assert!(
+            matches!(
+                repo.bisect_visualize(&rgit::LogOptions::new()),
+                Err(Error::Refused { .. })
+            ),
+            "{label}"
+        );
+    };
+    let _ = fx.git_output(["bisect", "start"]);
+    waiting("started");
+    let _ = fx.git_output(["bisect", "bad", "main"]);
+    waiting("bad");
+    let _ = fx.git_output(["bisect", "good", "main~9"]);
+    check("bad and good");
+    let _ = fx.git_output(["bisect", "good"]);
+    check("two good");
+    let _ = fx.git_output(["bisect", "reset"]);
+    let _ = fx.git_output(["bisect", "start", "main", "main~9", "--", "n8", "s"]);
+    check("paths");
+    // (`git bisect visualize -- s` would take `--bisect` as a path.)
+    assert_eq!(
+        ours(&rgit::LogOptions::new().path("s")),
+        String::from_utf8(fx.git_stdout(["log", "--format=%H", "--bisect", "--", "s"])).unwrap(),
+        "extra path"
+    );
+}

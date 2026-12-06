@@ -151,8 +151,26 @@ println!("{step:?}");
 # }
 ```
 
-## Not yet
+## The commits still in question
 
-- `visualize` stays with the command line (it starts `gitk` or `git
-  log`); the refs below `refs/bisect/` hold what it shows, for
-  `Repository::log`.
+`bisect_visualize` is `git bisect visualize` (`view`) without a graphical
+viewer: a `Log` of the new commit's history without the old commits and
+their ancestors (`git log --bisect`). The `LogOptions` give the order,
+`max_count`, path and text filters; their revisions are replaced by the
+bisection's. As in git, the paths the bisection was started with do not
+limit it. Before both a new and an old commit are marked there is nothing
+to show (git exits with 1): `Error::Refused` with git's status line.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open(".")?;
+let left = repo.bisect_visualize(&rgit::LogOptions::new().max_count(20))?;
+for commit in left {
+    let commit = commit?;
+    println!("{:.7} {}", commit.id, commit.summary());
+}
+# Ok(())
+# }
+```
+
+Starting `gitk` stays with the command line.

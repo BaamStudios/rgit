@@ -248,11 +248,6 @@ impl<'c> Bisect<'c> {
         crate::switch_branch::subject(&self.objects, id)
     }
 
-    /// The refs below `refs/bisect/`.
-    pub fn bisect_refs(&self) -> Vec<(String, ObjectId)> {
-        self.state().bisect_refs()
-    }
-
     /// `refs/bisect/<new>`, the `<old>` commits and the skipped ones.
     pub fn marks(&self, terms: &Terms) -> (Option<ObjectId>, Vec<ObjectId>, Vec<ObjectId>) {
         self.state().marks(terms)
@@ -367,37 +362,22 @@ impl<'c> Bisect<'c> {
         Ok(0)
     }
 
-    /// `git bisect visualize [<log options>]`: `log` of the remaining
-    /// suspects.
+    /// `git bisect visualize [<log options>]`: `log --bisect` of the
+    /// remaining suspects.
     fn visualize(&mut self, args: &[String]) -> CmdResult {
         if !self.is_bisecting() {
             return Err(Die::Exit(1));
         }
-        let terms = self.terms();
+        // Like git: nothing until both kinds of commits are marked; then
+        // `log` with the arguments as given and `--bisect --` after them
+        // (after a `--` of the arguments those are paths too).
+        if self.state().visualize_range(&self.terms()).is_none() {
+            return Err(Die::Exit(1));
+        }
         let mut a: Vec<String> = vec!["log".into()];
-        a.extend(args.iter().take_while(|x| *x != "--").cloned());
-        let (bad, goods, _) = self.marks(&terms);
-        if bad.is_some() {
-            a.push(format!("refs/bisect/{}", terms.new));
-        }
-        if !goods.is_empty() {
-            a.push("--not".into());
-            for (name, _) in self.bisect_refs() {
-                if name.starts_with(&format!("refs/bisect/{}-", terms.old)) {
-                    a.push(name);
-                }
-            }
-        }
-        let names = self.names();
-        let paths: Vec<String> = args
-            .iter()
-            .skip_while(|x| *x != "--")
-            .cloned()
-            .chain(names)
-            .filter(|x| x != "--")
-            .collect();
+        a.extend(args.iter().cloned());
+        a.push("--bisect".into());
         a.push("--".into());
-        a.extend(paths);
         let refs: Vec<&str> = a.iter().map(String::as_str).collect();
         let _ = std::io::stdout().flush();
         let status = self
@@ -405,11 +385,6 @@ impl<'c> Bisect<'c> {
             .status()
             .map_err(|e| Die::Fatal(e.to_string()))?;
         Ok(status.code().unwrap_or(128))
-    }
-
-    /// The pathspec of `BISECT_NAMES`.
-    pub fn names(&self) -> Vec<String> {
-        self.state().names()
     }
 
     /// `git bisect start`.

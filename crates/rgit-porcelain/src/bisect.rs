@@ -229,6 +229,16 @@ pub fn skip_index(m: usize) -> usize {
     i.min(m - 1)
 }
 
+/// The revisions of `git bisect visualize`
+/// ([`State::visualize_range`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisualizeRange {
+    /// `refs/bisect/<new>`, where the walk starts.
+    pub tip: String,
+    /// The `refs/bisect/<old>-<id>` refs whose history is left out.
+    pub exclude: Vec<String>,
+}
+
 /// The state of a bisection in a repository.
 pub struct State<'a> {
     /// The per-worktree git directory (absolute).
@@ -375,6 +385,30 @@ impl<'a> State<'a> {
             }
         }
         (bad, good, skip)
+    }
+
+    /// What `git bisect visualize` shows: the history of
+    /// `refs/bisect/<new>` without the `<old>` commits and their
+    /// ancestors (like git, not limited to the paths of `BISECT_NAMES`;
+    /// `log --bisect`). `None` until
+    /// both a new and an old commit are marked (git then shows nothing
+    /// and exits with 1).
+    pub fn visualize_range(&self, terms: &Terms) -> Option<VisualizeRange> {
+        let new_ref = format!("refs/bisect/{}", terms.new);
+        let old_prefix = format!("refs/bisect/{}-", terms.old);
+        let mut tip = None;
+        let mut exclude = Vec::new();
+        for (name, _) in self.bisect_refs() {
+            if name == new_ref {
+                tip = Some(name);
+            } else if name.starts_with(&old_prefix) {
+                exclude.push(name);
+            }
+        }
+        if exclude.is_empty() {
+            return None;
+        }
+        Some(VisualizeRange { tip: tip?, exclude })
     }
 
     /// Writes the pseudo-reference `name` (`BISECT_EXPECTED_REV`,

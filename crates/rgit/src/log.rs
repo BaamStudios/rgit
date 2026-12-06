@@ -45,7 +45,7 @@ pub enum Order {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct LogOptions {
-    revs: Vec<BString>,
+    pub(crate) revs: Vec<BString>,
     order: Order,
     reverse: bool,
     first_parent: bool,

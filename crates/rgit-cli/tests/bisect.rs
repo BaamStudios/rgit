@@ -693,3 +693,37 @@ fn linked_worktree() {
     fx.compare(["-C", "../wt", "bisect", "log"]).run();
     fx.compare(["-C", "../wt", "bisect", "reset"]).run();
 }
+
+/// `visualize` and `view`: nothing (exit 1) until both kinds of commits
+/// are marked, then `log --bisect` with the arguments as given; the
+/// paths of `start` do not limit it, and paths after `--` take
+/// `--bisect` with them.
+#[test]
+fn visualize_states_and_arguments() {
+    let mut fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    steps(
+        &mut fx,
+        &[
+            &["bisect", "visualize", "--oneline"],
+            &["bisect", "start"],
+            &["bisect", "visualize", "--oneline"],
+            &["bisect", "bad", "t12"],
+            &["bisect", "view", "--oneline"],
+            &["bisect", "skip", "t10"],
+            &["bisect", "visualize", "--oneline"],
+            &["bisect", "good", "t2"],
+            &["bisect", "visualize", "--oneline"],
+            &["bisect", "view", "--format=%s", "--stat"],
+            &["bisect", "visualize", "--oneline", "-n", "2"],
+            &["bisect", "visualize", "--oneline", "--", "s"],
+            &["bisect", "visualize", "--oneline", "s"],
+            &["bisect", "reset"],
+            &["bisect", "start", "t12", "t2", "--", "n"],
+            &["bisect", "visualize", "--oneline"],
+            &["bisect", "reset"],
+        ],
+    );
+}

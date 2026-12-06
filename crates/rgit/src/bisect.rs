@@ -537,6 +537,51 @@ impl Repository {
         Some((t.new, t.old))
     }
 
+    /// The commits still in question (`git bisect visualize`, `git
+    /// bisect view` without a graphical viewer): the history of the new
+    /// commit without the old commits and their ancestors. Like git,
+    /// the paths the bisection was started with do not limit it.
+    /// `options` gives the order, limits, path and text filters; its
+    /// revisions are replaced by the bisection's.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// for commit in repo.bisect_visualize(&rgit::LogOptions::new())? {
+    ///     let commit = commit?;
+    ///     println!("{:.7} {}", commit.id, commit.summary());
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// [`Error::Refused`] without a bisection in progress or before both
+    /// a new and an old commit are marked (git shows nothing then);
+    /// otherwise as [`Repository::log`].
+    pub fn bisect_visualize(&self, options: &LogOptions) -> Result<crate::Log<'_>> {
+        let state = self.bisect_state();
+        if !state.is_bisecting() {
+            return Err(refused(msg_need_start()));
+        }
+        let terms = state.terms();
+        let Some(range) = state.visualize_range(&terms) else {
+            let (bad, goods, _) = state.marks(&terms);
+            return Err(refused(State::status_line(
+                &terms,
+                bad.is_some(),
+                goods.len(),
+            )));
+        };
+        let mut options = options.clone();
+        options.revs.clear();
+        options = options.rev(&range.tip);
+        for name in &range.exclude {
+            options = options.rev(format!("^{name}"));
+        }
+        self.log(options)
+    }
+
     /// Tests commits with `test` until the first new commit is found, as
     /// `git bisect run` does with a command: `test` gets the commit under
     /// test (`BISECT_HEAD`, or the checked-out `HEAD` with
