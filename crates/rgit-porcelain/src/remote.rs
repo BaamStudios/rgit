@@ -9,6 +9,28 @@ use rgit_remote::{Remote, Remotes};
 /// The texts of the messages of this module, as git words them.
 pub use crate::messages::remote as messages;
 
+/// The legacy file defining remote `name`: `remotes/<name>` or
+/// `branches/<name>` below the common directory, if one exists.
+///
+/// ```
+/// let dir = std::env::temp_dir().join("rgit-porcelain-doc-legacy");
+/// std::fs::create_dir_all(dir.join("branches")).unwrap();
+/// std::fs::write(dir.join("branches/old"), "https://example.com/r.git#main\n").unwrap();
+/// assert_eq!(rgit_porcelain::remote::legacy_file(&dir, "old"), Some(dir.join("branches/old")));
+/// assert_eq!(rgit_porcelain::remote::legacy_file(&dir, "../old"), None);
+/// # std::fs::remove_dir_all(&dir).unwrap();
+/// ```
+#[must_use]
+pub fn legacy_file(common_dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        return None;
+    }
+    ["remotes", "branches"]
+        .iter()
+        .map(|d| common_dir.join(d).join(name))
+        .find(|p| p.is_file())
+}
+
 /// Whether `name` can be a remote's name: `refs/remotes/<name>/x` must be
 /// a valid ref name.
 pub fn valid_name(name: &str) -> bool {

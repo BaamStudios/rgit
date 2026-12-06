@@ -1972,6 +1972,10 @@ pub mod remote {
     }
 
     /// `rename` and `remove` of a remote that does not exist.
+    /// `rename` of a legacy remote to another name (git refuses it).
+    pub fn could_not_rename_section(old: &str, new: &str) -> String {
+        format!("Could not rename config section 'remote.{old}' to 'remote.{new}'")
+    }
     pub fn no_such_remote_colon(name: &str) -> String {
         format!("No such remote: '{name}'")
     }

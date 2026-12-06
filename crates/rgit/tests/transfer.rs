@@ -1113,3 +1113,47 @@ fn submodule_remote_sync_deinit_like_git() {
     assert_eq!(sub_state(&fx, "ours"), sub_state(&fx, "twin"));
     assert_eq!(std::fs::read_dir(root.join("ours/mid")).unwrap().count(), 0);
 }
+
+#[test]
+fn legacy_remote_files_like_git() {
+    let fx = Fixture::new()
+        .git(["init", "-q", "ours"])
+        .git(["init", "-q", "twin"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let mut fx = fx;
+    for d in ["ours", "twin"] {
+        fx = fx
+            .write(
+                &format!("{d}/.git/remotes/old"),
+                "URL: ../up\nPull: refs/heads/main:refs/heads/origin\nPush: refs/heads/main:refs/heads/main\n",
+            )
+            .write(&format!("{d}/.git/branches/br"), "../up#main\n");
+    }
+    let fx = fx
+        .git(["-C", "twin", "remote", "rename", "old", "old"])
+        .git(["-C", "twin", "remote", "rename", "br", "br"]);
+    let repo = open(&root.join("ours"));
+    assert!(repo.remotes().unwrap().is_empty());
+    let old = repo.remote("old").unwrap();
+    assert_eq!(old.legacy_file, Some(repo.git_dir().join("remotes/old")));
+    assert_eq!(old.urls, ["../up"]);
+    assert!(repo.remove_remote("br").is_err());
+    repo.rename_remote("old", "old").unwrap();
+    assert!(matches!(
+        repo.rename_remote("br", "br2"),
+        Err(Error::Refused { .. })
+    ));
+    repo.rename_remote("br", "br").unwrap();
+    assert_eq!(
+        local_config(&fx, "ours", "^remote\\."),
+        local_config(&fx, "twin", "^remote\\.")
+    );
+    for f in ["remotes/old", "branches/br"] {
+        assert!(!root.join("ours/.git").join(f).exists(), "{f}");
+        assert!(!root.join("twin/.git").join(f).exists(), "{f}");
+    }
+    assert_eq!(repo.remote("br").unwrap().legacy_file, None);
+}

@@ -44,6 +44,11 @@ pub struct Remote {
     pub fetch_refspecs: Vec<String>,
     /// `remote.<name>.push`.
     pub push_refspecs: Vec<String>,
+    /// The legacy `remotes/<name>` or `branches/<name>` file the remote
+    /// comes from instead of the configuration;
+    /// [`Repository::rename_remote`] with the same name twice moves it
+    /// into the configuration.
+    pub legacy_file: Option<std::path::PathBuf>,
 }
 
 impl Remote {
@@ -65,6 +70,7 @@ impl Remote {
             },
             fetch_refspecs: specs(&r.fetch),
             push_refspecs: specs(&r.push),
+            legacy_file: None,
         }
     }
 }
@@ -188,6 +194,7 @@ pub struct FetchOptions {
 transfer_setters!(FetchOptions);
 
 mod clone;
+mod legacy;
 mod ls_remote;
 mod pull;
 mod push_extra;
@@ -887,7 +894,11 @@ impl Repository {
         if !r.is_configured() {
             return Err(no_such_remote(name));
         }
-        Ok(Remote::from_core(&r))
+        let mut remote = Remote::from_core(&r);
+        if r.source != rgit_remote::RemoteSource::Config {
+            remote.legacy_file = rgit_porcelain::remote::legacy_file(self.common_dir(), name);
+        }
+        Ok(remote)
     }
 
     fn core_remote(&self, config: &ConfigSet, name: &str) -> Result<rgit_remote::Remote> {
@@ -939,8 +950,9 @@ impl Repository {
     /// the upstream settings of branches that track it, and the
     /// remote-tracking refs only it fetches into. Local branches stay.
     ///
-    /// Remotes defined in the legacy `remotes/` and `branches/` files are
-    /// not handled.
+    /// A remote of a legacy `remotes/` or `branches/` file is refused like
+    /// git does; move it into the configuration first
+    /// ([`Repository::rename_remote`] to its own name).
     ///
     /// # Errors
     ///
@@ -998,16 +1010,36 @@ impl Repository {
     ///
     /// The reflogs of the renamed remote-tracking refs start anew.
     ///
+    /// A remote of a legacy `remotes/<old>` or `branches/<old>` file is
+    /// moved into the configuration (the file is removed) when `new` is
+    /// `old` (git's way to migrate); another name is refused, like git.
+    ///
+    /// ```
+    /// # fn main() -> rgit::Result<()> {
+    /// # let dir = tempfile::tempdir().unwrap();
+    /// let repo = rgit::Repository::init(dir.path(), rgit::InitOptions::new())?;
+    /// std::fs::create_dir(repo.git_dir().join("branches")).unwrap();
+    /// std::fs::write(repo.git_dir().join("branches/old"), "https://example.com/r.git#main\n").unwrap();
+    /// assert!(repo.remote("old")?.legacy_file.is_some());
+    /// repo.rename_remote("old", "old")?;
+    /// let remote = repo.remote("old")?;
+    /// assert_eq!(remote.legacy_file, None);
+    /// assert_eq!(remote.fetch_refspecs, ["refs/heads/main:refs/heads/old"]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`Error::InvalidArgument`] when `old` does not exist, `new` does or
-    /// is not a valid name; the errors of writing configuration and refs.
+    /// is not a valid name; [`Error::Refused`] for a legacy remote and
+    /// another name; the errors of writing configuration and refs.
     pub fn rename_remote(&self, old: &str, new: &str) -> Result<()> {
         use rgit_porcelain::remote::{messages, renamed_refspec, valid_name};
         let config = self.fresh_config()?;
         let names = config.subsections("remote");
         if !names.iter().any(|n| n == old.as_bytes()) {
-            return Err(no_such_remote(old));
+            return self.migrate_legacy_remote(&config, old, new);
         }
         let invalid = |message: String| Error::InvalidArgument {
             argument: new.to_owned(),

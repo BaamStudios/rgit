@@ -71,13 +71,7 @@ impl Repo {
     /// `$GIT_DIR/remotes/<name>` or `$GIT_DIR/branches/<name>`, if one
     /// exists.
     pub fn legacy_file(&self, name: &str) -> Option<PathBuf> {
-        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
-            return None;
-        }
-        ["remotes", "branches"]
-            .iter()
-            .map(|d| self.setup.common_dir.join(d).join(name))
-            .find(|p| p.is_file())
+        rgit_porcelain::remote::legacy_file(&self.setup.common_dir, name)
     }
 
     /// Whether `name` is a remote of this repository, as `add`, `rename`,
