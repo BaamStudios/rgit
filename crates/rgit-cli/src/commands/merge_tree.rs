@@ -23,7 +23,7 @@ use crate::messages::merge_tree as msg;
 use crate::prelude::*;
 use crate::repo::Mode;
 use crate::repository::Repo;
-use crate::revision::Resolver;
+
 
 const MODE_WRITE_TREE: i32 = 1;
 const MODE_TRIVIAL: i32 = 2;
@@ -338,7 +338,7 @@ fn strategy_option(opts: &mut Options, x: &str) -> Result<(), Die> {
 
 /// Resolves a branch argument to a commit; git's wording on failure.
 fn commit_arg(repo: &mut Repo, name: &str) -> Result<ObjectId, Die> {
-    let mut r = Resolver::new(repo);
+    let mut r = crate::revision::resolver(repo);
     let found = r
         .resolve(name)
         .ok()
@@ -351,7 +351,7 @@ fn commit_arg(repo: &mut Repo, name: &str) -> Result<ObjectId, Die> {
 
 /// Resolves a tree-ish argument (`--merge-base` mode).
 fn tree_arg(repo: &mut Repo, name: &str) -> Result<ObjectId, Die> {
-    let mut r = Resolver::new(repo);
+    let mut r = crate::revision::resolver(repo);
     let oid = r
         .resolve(name)
         .ok()

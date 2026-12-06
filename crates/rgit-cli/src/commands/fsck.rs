@@ -299,7 +299,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut default_refs = 0usize;
     if !args.is_empty() {
         for arg in &args {
-            let resolved = crate::revision::Resolver::new(&mut repo).resolve(arg);
+            let resolved = crate::revision::resolver(&mut repo).resolve(arg);
             match resolved {
                 Ok(r) => {
                     let has = f.objs.get(&r.oid).is_some_and(|o| o.has);

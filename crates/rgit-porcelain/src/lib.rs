@@ -93,6 +93,7 @@ pub mod index;
 pub mod maintenance;
 pub mod merge;
 pub mod messages;
+pub mod object_name;
 pub mod objects;
 pub mod options;
 pub mod push;

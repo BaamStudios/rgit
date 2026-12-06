@@ -82,7 +82,7 @@ use crate::prelude::*;
 use crate::refs_support::{self, Objects, UpdateHooks};
 use crate::repo::Mode;
 use crate::repository::Repo;
-use crate::revision::Resolver;
+
 
 const FF_NO: i32 = 0;
 const FF_ALLOW: i32 = 1;
@@ -581,7 +581,7 @@ impl Session<'_> {
             let given = name;
             let name = self.expand_upstream(&given)?;
             let name = expand_previous(&self.repo, &name);
-            let mut r = Resolver::new(&mut self.repo);
+            let mut r = crate::revision::resolver(&mut self.repo);
             let found = r.resolve(&name).ok().and_then(|res| {
                 r.peel_to(res.oid, ObjectKind::Commit, Some(&name))
                     .map(|c| (res.oid, c))

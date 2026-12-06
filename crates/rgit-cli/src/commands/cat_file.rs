@@ -32,7 +32,7 @@ use crate::messages::cat_file as msg;
 use crate::repo_objects::Repo;
 use crate::prelude::*;
 use crate::repo::{self, Mode};
-use crate::revision::{Failure, Resolved, Resolver, SymlinkEnd};
+use crate::revision::{Failure, Resolved, SymlinkEnd};
 
 const DEFAULT_FORMAT: &str = "%(objectname) %(objecttype) %(objectsize)";
 
@@ -375,7 +375,7 @@ fn is_invalid_type(e: &rgit_odb::Error) -> bool {
 
 /// Resolve a name given on the command line; dies like git.
 fn resolve_arg(repo: &mut Repo, name: &str) -> Result<Resolved, Die> {
-    match Resolver::new(repo).resolve(name) {
+    match crate::revision::resolver(repo).resolve(name) {
         Ok(r) => Ok(r),
         Err(Failure::Missing {
             diagnosis: Some(d),
@@ -1001,7 +1001,7 @@ fn remote_object_info(
 fn one(repo: &mut Repo, opts: &BatchOptions, req: &Request<'_>, out: &mut Out) -> Result<(), Die> {
     let name = String::from_utf8_lossy(req.name).into_owned();
     let resolved = {
-        let mut r = Resolver::new(repo);
+        let mut r = crate::revision::resolver(repo);
         if opts.follow {
             r.resolve_follow(&name)
         } else {

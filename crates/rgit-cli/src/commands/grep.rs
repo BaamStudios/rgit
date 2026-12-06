@@ -55,7 +55,7 @@ use crate::quote::{relative_to, write_quoted};
 use crate::repo::Mode;
 use crate::repo_objects::Replacements;
 use crate::repository::{self, Repo};
-use crate::revision::{Failure, Resolver};
+use crate::revision::Failure;
 
 const TYPE_UNSET: i32 = 0;
 const TYPE_BASIC: i32 = 1;
@@ -789,7 +789,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             continue;
         }
         if paths.is_empty() {
-            match Resolver::new(&mut repo).resolve(arg) {
+            match crate::revision::resolver(&mut repo).resolve(arg) {
                 Ok(r) => {
                     let kind = repo.odb().header(&r.oid).ok().flatten().map(|h| h.kind);
                     match kind {

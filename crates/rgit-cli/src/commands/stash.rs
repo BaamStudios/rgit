@@ -399,7 +399,7 @@ fn get_info(repo: &mut Repo, args: &[String]) -> Result<Info, Die> {
         Some(a) => a.clone(),
     };
     let w = {
-        let mut resolver = crate::revision::Resolver::new(&mut *repo);
+        let mut resolver = crate::revision::resolver(&mut *repo);
         match resolver.resolve(&revision) {
             Ok(r) => r.oid,
             Err(crate::revision::Failure::Fatal(m)) => return Err(Die::Fatal(m)),

@@ -25,7 +25,7 @@ use rgit_worktree::stat::{CheckStat, Checker, StatOptions, index_mtime};
 use crate::convert::Converter;
 use crate::repo::{self, Mode};
 use crate::repo_objects;
-use crate::revision::Resolver;
+
 use crate::{Context, Die};
 
 pub use rgit_porcelain::MIN_ABBREV;
@@ -190,7 +190,7 @@ impl Repo {
     /// name an object. Errors git reports on the way (`expected tree type,
     /// ...`) are printed.
     pub fn resolve(&mut self, name: &str) -> Option<ObjectId> {
-        Resolver::new(&mut self.inner)
+        crate::revision::resolver(&mut self.inner)
             .resolve(name)
             .ok()
             .map(|r| r.oid)
@@ -199,7 +199,7 @@ impl Repo {
     /// Resolve an object name with the tree entry mode and the path a
     /// `<tree-ish>:<path>` or `:<path>` name gives.
     pub fn resolve_entry(&mut self, name: &str) -> Option<(ObjectId, Option<u32>, Option<String>)> {
-        let mut r = Resolver::new(&mut self.inner);
+        let mut r = crate::revision::resolver(&mut self.inner);
         let resolved = r.resolve(name).ok()?;
         let path = r.object_path(name);
         Some((resolved.oid, resolved.mode, path))
@@ -208,7 +208,7 @@ impl Repo {
     /// Why `name` does not resolve, when git says more than "ambiguous
     /// argument" (`path 'x' does not exist in 'HEAD'`).
     pub fn resolve_diagnosis(&mut self, name: &str) -> Option<String> {
-        match Resolver::new(&mut self.inner).resolve(name) {
+        match crate::revision::resolver(&mut self.inner).resolve(name) {
             Err(crate::revision::Failure::Missing { diagnosis }) => diagnosis,
             Err(crate::revision::Failure::Fatal(m)) => Some(m),
             _ => None,
@@ -218,7 +218,7 @@ impl Repo {
     /// Resolve `name` to an object of type `kind`; an ambiguous short id
     /// is narrowed to the candidates that peel to `kind`.
     pub fn resolve_as(&mut self, name: &str, kind: ObjectKind) -> Option<ObjectId> {
-        let mut r = Resolver::new(&mut self.inner);
+        let mut r = crate::revision::resolver(&mut self.inner);
         r.want = Some(kind);
         let id = r.resolve(name).ok()?.oid;
         r.peel_to(id, kind, None)
@@ -226,7 +226,7 @@ impl Repo {
 
     /// Peel tags and commits down to an object of type `kind`.
     pub fn peel_to(&mut self, id: ObjectId, kind: ObjectKind) -> Option<ObjectId> {
-        Resolver::new(&mut self.inner).peel_to(id, kind, None)
+        crate::revision::resolver(&mut self.inner).peel_to(id, kind, None)
     }
 
     fn config_bool(&self, key: &str, default: bool) -> bool {

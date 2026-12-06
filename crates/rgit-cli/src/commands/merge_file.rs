@@ -14,7 +14,7 @@ use crate::messages::merge_file as msg;
 use crate::prelude::*;
 use crate::repo::{self, Mode};
 use crate::repo_objects::Repo;
-use crate::revision::Resolver;
+
 
 const FAVOR_OURS: i32 = 1;
 const FAVOR_THEIRS: i32 = 2;
@@ -202,7 +202,7 @@ fn read_file(path: &str) -> Result<Vec<u8>, Die> {
 }
 
 fn read_object(repo: &mut Repo, name: &str) -> Result<Vec<u8>, Die> {
-    let oid = Resolver::new(repo)
+    let oid = crate::revision::resolver(repo)
         .resolve(name)
         .map_err(|_| Die::Error(msg::object_does_not_exist(name), EXIT_ERROR))?
         .oid;
