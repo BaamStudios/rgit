@@ -606,7 +606,8 @@ fn indexed_objects(repo: &Repo<'_>) -> Vec<(Vec<u8>, ObjectId)> {
     let path = std::env::var_os("GIT_INDEX_FILE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repo.setup.git_dir.join("index"));
-    let Ok(index) = rgit_index::Index::read_file(&path, kind, &rgit_index::ReadOptions::default())
+    let Ok(index) =
+        crate::sparse_index::read_file(&path, kind, &rgit_index::ReadOptions::default())
     else {
         return Vec::new();
     };
@@ -628,7 +629,12 @@ fn indexed_objects(repo: &Repo<'_>) -> Vec<(Vec<u8>, ObjectId)> {
 /// directories are alternates of ours.
 fn alternate_refs(repo: &Repo<'_>) -> Vec<ObjectId> {
     let objects = crate::revisions::objects_dir(repo.setup);
-    rgit_fetch::alternate_tips(repo.config, repo.objects.hash_kind(), &objects)
+    rgit_fetch::alternate_tips(
+        repo.config,
+        repo.objects.hash_kind(),
+        &objects,
+        &crate::odb_env::object_dirs(),
+    )
 }
 
 /// Resolve the starting points in command-line order. Without `--`, an
@@ -778,7 +784,8 @@ pub fn merge_paths(repo: &Repo<'_>, paths: &rgit_pathspec::Pathspec) -> Vec<Stri
     let path = std::env::var_os("GIT_INDEX_FILE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| repo.setup.git_dir.join("index"));
-    let Ok(index) = rgit_index::Index::read_file(&path, kind, &rgit_index::ReadOptions::default())
+    let Ok(index) =
+        crate::sparse_index::read_file(&path, kind, &rgit_index::ReadOptions::default())
     else {
         return Vec::new();
     };

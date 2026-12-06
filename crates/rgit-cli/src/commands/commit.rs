@@ -45,7 +45,6 @@ use rgit_ident::ident::{IdentConfig, Resolver, Role, Strictness};
 use rgit_index::{AddOptions, Entry, Index, Mode as IndexMode, Stage};
 use rgit_object::{Object, ObjectKind, Signature, SignatureRef};
 use rgit_pathspec::{ParseOptions, Pathspec};
-use rgit_refs::{RefUpdate, Transaction};
 use rgit_worktree::stat::smudge_racy_entries;
 
 use super::add::entry_for;
@@ -58,6 +57,7 @@ use rgit_hook::RunOptions;
 use crate::repo::Mode;
 use crate::repository::{self, Repo};
 use crate::signing::{self, Sign, SignError};
+use rgit_porcelain::commit::RecordError;
 use crate::tree_changes::{self, Flat, Pair};
 use crate::wt_status::{self, Render};
 
@@ -173,7 +173,7 @@ fn patch_index(
     if !tmp.exists() {
         return Ok(Index::new(repo.hash));
     }
-    Index::read_file(&tmp, repo.hash, &rgit_index::ReadOptions::default())
+    crate::sparse_index::read_file(&tmp, repo.hash, &rgit_index::ReadOptions::default())
         .map_err(|e| fatal(e.to_string()))
 }
 
@@ -678,7 +678,7 @@ fn index_from_flat(hash: rgit_hash::HashKind, flat: &Flat) -> Result<Index, Die>
         index
             .add(
                 Entry::new(path.clone(), Stage::MERGED, IndexMode(side.mode), side.oid),
-                AddOptions::default(),
+                crate::index_config::add_options(),
             )
             .map_err(|e| fatal(e.to_string()))?;
     }
@@ -693,8 +693,7 @@ fn write_index(repo: &Repo, index: &mut Index, mtime: Option<rgit_index::Time>) 
     }
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, index)?;
-    index
-        .write_file(&path, &repo.index_lock_options(), &opts)
+    crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
         .map_err(|e| fatal(e.to_string()))
 }
 
@@ -723,6 +722,7 @@ fn update_path(
                         .add(
                             n,
                             AddOptions {
+                                paths: crate::index_config::path_options(),
                                 ok_to_replace: true,
                                 ..Default::default()
                             },
@@ -748,6 +748,7 @@ fn update_path(
                     .add(
                         n,
                         AddOptions {
+                            paths: crate::index_config::path_options(),
                             ok_to_replace: true,
                             ..Default::default()
                         },
@@ -781,6 +782,7 @@ fn update_path(
                 .add(
                     e,
                     AddOptions {
+                        paths: crate::index_config::path_options(),
                         ok_to_replace: true,
                         ..Default::default()
                     },
@@ -851,6 +853,7 @@ fn update_all(
             .add(
                 n,
                 AddOptions {
+                    paths: crate::index_config::path_options(),
                     ok_to_replace: true,
                     ..Default::default()
                 },
@@ -1048,13 +1051,7 @@ fn without_first_line(text: &[u8]) -> &[u8] {
 
 /// The `Signed-off-by` line of the committer.
 fn signoff_line(committer: &Signature) -> Vec<u8> {
-    // Bytes as they are (the name may be in the commit encoding).
-    let mut v = b"Signed-off-by: ".to_vec();
-    v.extend_from_slice(&committer.name);
-    v.extend_from_slice(b" <");
-    v.extend_from_slice(&committer.email);
-    v.push(b'>');
-    v
+    rgit_porcelain::commit::signoff_line(committer)
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -1308,7 +1305,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // -C/-c, unless --reset-author.
     let env = SystemEnv::default();
     let icfg = IdentConfig::from_config(&repo.config).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let resolver = Resolver::new(&icfg, &env);
@@ -1480,7 +1477,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             for p in &matched {
                 temp.remove_path(p);
                 for e in index.entries_for_path(p) {
-                    temp.add(e.clone(), AddOptions::default())
+                    temp.add(e.clone(), crate::index_config::add_options())
                         .map_err(|err| fatal(err.to_string()))?;
                 }
             }
@@ -1643,7 +1640,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             // Take over what the hook changed.
             let reread = |p: &Path| {
-                Index::read_file(p, repo.hash, &Default::default())
+                crate::sparse_index::read_file(p, repo.hash, &Default::default())
                     .map_err(|e| fatal(e.to_string()))
             };
             if let Some(temp) = &hook_index.temp {
@@ -2019,7 +2016,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     if use_editor {
         let editor = rgit_ident::editor::editor(&repo.config, &env).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let opts = rgit_ident::editor::LaunchOptions {
@@ -2029,8 +2026,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             env: ctx.child_env(),
             cwd: None,
         };
-        if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &editmsg, &opts) {
-            e.print();
+        if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), &editmsg, &opts) {
+            eprint!("{}", e.stderr_text());
             eprintln!("{}", msg::SUPPLY_MESSAGE);
             return Ok(1);
         }
@@ -2085,13 +2082,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     // The objects and the ref update.
-    let encoding = repo
-        .config
-        .get("i18n.commitencoding")
-        .and_then(|e| e.value.as_ref())
-        .map(|v| v.as_slice())
-        .filter(|e| !e.eq_ignore_ascii_case(b"utf-8") && !e.eq_ignore_ascii_case(b"utf8"))
-        .map(|e| e.to_vec());
+    let encoding = rgit_porcelain::commit::commit_encoding(&repo.config);
     let new = rgit_commit::NewCommit {
         tree,
         parents: &parents,
@@ -2100,103 +2091,80 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         encoding: encoding.as_deref(),
         message: &cleaned,
     };
-    if new.message.contains(&0) {
-        eprintln!("error: {}", rgit_commit::messages::NUL_IN_MESSAGE);
-        return Err(fatal(crate::messages::signing::FAILED_TO_WRITE_COMMIT));
-    }
-    if !new.conforms() {
+    let prepared = rgit_porcelain::commit::prepare(&new).map_err(crate::repo_objects::die)?;
+    if prepared.not_utf8 {
         eprintln!("{}", rgit_commit::messages::NOT_UTF8_WARNING);
     }
-    let mut object = new.to_commit();
-    if let Some(sign) = &sign {
-        match signing::sign_commit(&repo.config, repo.hash, &mut object, sign, &committer) {
-            Ok(()) => {}
-            Err(SignError::Failed) => {
-                return Err(fatal(crate::messages::signing::FAILED_TO_WRITE_COMMIT));
-            }
-            Err(SignError::Die(d)) => return Err(d),
-        }
-    }
-    let oid = repo
-        .odb()
-        .write(ObjectKind::Commit, &object.serialize())
-        .map_err(|e| fatal(e.to_string()))?;
-
-    let kind = if args.amend {
-        msg::REFLOG_AMEND
-    } else if merging {
-        msg::REFLOG_MERGE
-    } else if cherry_pick_head.is_some() && crate::rebase::in_progress(&git_dir) {
-        crate::messages::rebase::REFLOG_COMMIT_REBASE
-    } else if cherry_pick_head.is_some() {
-        msg::REFLOG_CHERRY_PICK
-    } else if parents.is_empty() {
-        msg::REFLOG_INITIAL
-    } else {
-        msg::REFLOG_COMMIT
+    let concludes = rgit_porcelain::commit::Concludes {
+        amend: args.amend,
+        merge: merging,
+        cherry_pick: cherry_pick_head.is_some(),
+        revert: reverting,
+        rebase: cherry_pick_head.is_some() && crate::rebase::in_progress(&git_dir),
+        initial: parents.is_empty(),
     };
     // GIT_REFLOG_ACTION replaces the "commit (...)" prefix (the sequencer
     // sets it when it lets `git commit` edit a picked commit).
     let action_env = std::env::var("GIT_REFLOG_ACTION")
         .ok()
         .filter(|a| !a.is_empty());
-    let kind = action_env.as_deref().unwrap_or(kind);
-    let reflog = msg::reflog_message(kind, &lossy(cmsg::first_line(&cleaned)));
+    let mut sign_payload = |payload: &[u8]| -> Result<Vec<u8>, SignError> {
+        let sign = sign.as_ref().expect("signing asked for");
+        let settings = signing::Settings::from_config(&repo.config).map_err(SignError::Die)?;
+        let ident = format!(
+            "{} <{}>",
+            String::from_utf8_lossy(&committer.name),
+            String::from_utf8_lossy(&committer.email)
+        );
+        let key = signing::signing_key(&settings, sign, &ident)?;
+        signing::sign_buffer(&settings, payload, &key)
+    };
     let setup = &repo.setup;
     let config = refs_support::load_config(ctx, setup)?;
     let store = refs_support::ref_store(setup, &config);
     let objects = Objects::open(setup);
     let mut hooks = UpdateHooks::new(setup, &config, &objects);
-    let update = match head {
-        Some(h) => RefUpdate::update("HEAD", oid, Some(h)),
-        None => RefUpdate::create("HEAD", oid),
-    }
-    .message(reflog.clone());
-    let mut tx = Transaction::new(&store);
-    tx.push(update)
-        .and_then(|()| tx.commit(&mut hooks))
-        .map_err(|e| fatal(e.to_string()))?;
-
-    if merging {
-        for f in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
-            let _ = rgit_refs::remove_root_ref_file(&git_dir, f);
+    let recorded = rgit_porcelain::commit::record(
+        repo.odb(),
+        &store,
+        &mut hooks,
+        prepared.commit,
+        rgit_porcelain::commit::Record {
+            git_dir: &git_dir,
+            head,
+            concludes,
+            reflog_kind: action_env.as_deref(),
+            sign: if sign.is_some() {
+                Some(&mut sign_payload)
+            } else {
+                None
+            },
+        },
+    );
+    let oid = match recorded {
+        Ok(oid) => oid,
+        Err(RecordError::Sign(SignError::Failed)) => {
+            return Err(fatal(crate::messages::signing::FAILED_TO_WRITE_COMMIT));
         }
-    }
-    if cherry_pick_head.is_some() || reverting || git_dir.join("MERGE_MSG").exists() {
-        for f in ["MERGE_MSG", "AUTO_MERGE"] {
-            let _ = rgit_refs::remove_root_ref_file(&git_dir, f);
-        }
-        crate::sequencer::post_commit_cleanup(&git_dir);
-    }
-    if git_dir.join("SQUASH_MSG").exists() {
-        for f in ["SQUASH_MSG", "MERGE_MSG", "AUTO_MERGE"] {
-            let _ = rgit_refs::remove_root_ref_file(&git_dir, f);
-        }
-    }
+        Err(RecordError::Sign(SignError::Die(d))) => return Err(d),
+        Err(RecordError::Write(e)) => return Err(fatal(e.to_string())),
+        Err(RecordError::Ref(e)) => return Err(fatal(e.to_string())),
+    };
     if deferred {
         write_index(&repo, &mut index.clone(), index_mtime)?;
     }
-    // Records the resolutions of the conflicts this commit concludes.
-    crate::rerere::auto(ctx, None)?;
-    crate::hooks::run(&git_hooks, "post-commit", &hook_opts(&repo.index_path(), &[]))?;
-    if let (Some(old), false) = (head.filter(|_| args.amend), args.no_post_rewrite) {
-        crate::notes::rewrite_after(
+    rgit_porcelain::commit::after_commit(
+        &mut AfterSteps {
             ctx,
-            "amend",
-            &[(old, oid)],
-            &crate::messages::notes::added_by("commit --amend"),
-            Some(&author),
-        )?;
-        // githooks(5): `<old> <new>` lines on standard input, argument
-        // `amend`.
-        let input = format!("{} {}\n", old.to_hex(), oid.to_hex());
-        crate::hooks::run(
-            &git_hooks,
-            "post-rewrite",
-            &RunOptions::with_args(["amend"]).stdin(rgit_hook::Input::Data(input.as_bytes())),
-        )?;
-    }
-    crate::maintenance::run_auto_quiet(ctx, args.quiet);
+            hooks: &git_hooks,
+            hook_opts: &hook_opts(&repo.index_path(), &[]),
+            author: &author,
+            quiet: args.quiet,
+        },
+        head.filter(|_| args.amend),
+        oid,
+        args.no_post_rewrite,
+    )?;
     if args.quiet {
         super::merge::apply_merge_autostash(ctx, &git_dir)?;
         return Ok(0);
@@ -2244,4 +2212,49 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // The commit concludes a merge made with --autostash.
     super::merge::apply_merge_autostash(ctx, &git_dir)?;
     Ok(0)
+}
+
+/// What `git commit` does after the commit
+/// ([`rgit_porcelain::commit::after_commit`]).
+struct AfterSteps<'a> {
+    ctx: &'a Context,
+    hooks: &'a rgit_hook::Hooks,
+    hook_opts: &'a RunOptions<'a>,
+    author: &'a Signature,
+    quiet: bool,
+}
+
+impl rgit_porcelain::commit::AfterCommit for AfterSteps<'_> {
+    type Error = Die;
+
+    fn rerere(&mut self) -> Result<(), Die> {
+        crate::rerere::auto(self.ctx, None)
+    }
+
+    fn post_commit(&mut self) -> Result<(), Die> {
+        crate::hooks::run(self.hooks, "post-commit", self.hook_opts).map(|_| ())
+    }
+
+    fn copy_notes(&mut self, old: &ObjectId, new: &ObjectId) -> Result<(), Die> {
+        crate::notes::rewrite_after(
+            self.ctx,
+            "amend",
+            &[(*old, *new)],
+            &crate::messages::notes::added_by("commit --amend"),
+            Some(self.author),
+        )
+    }
+
+    fn post_rewrite(&mut self, input: &[u8]) -> Result<(), Die> {
+        crate::hooks::run(
+            self.hooks,
+            "post-rewrite",
+            &RunOptions::with_args(["amend"]).stdin(rgit_hook::Input::Data(input)),
+        )
+        .map(|_| ())
+    }
+
+    fn auto_gc(&mut self) {
+        crate::maintenance::run_auto_quiet(self.ctx, self.quiet);
+    }
 }

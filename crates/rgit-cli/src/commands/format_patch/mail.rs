@@ -3,58 +3,7 @@
 //! split into subject and body, file names, threading headers and the
 //! signature.
 
-/// The subject paragraph of `message` joined with spaces, and the rest
-/// (without the blank lines after the subject and at the end), ending
-/// with a newline unless empty.
-pub fn split_message(message: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    split_message_with(message, b' ')
-}
-
-/// [`split_message`] with the subject lines joined by `sep` (`-k` keeps
-/// them apart with a newline, which then gets encoded).
-pub fn split_message_with(message: &[u8], sep: u8) -> (Vec<u8>, Vec<u8>) {
-    let lines: Vec<&[u8]> = message.split(|&b| b == b'\n').collect();
-    let blank = |l: &[u8]| l.iter().all(u8::is_ascii_whitespace);
-    let mut i = 0;
-    while i < lines.len() && blank(lines[i]) {
-        i += 1;
-    }
-    let mut subject = Vec::new();
-    while i < lines.len() && !blank(lines[i]) {
-        if !subject.is_empty() {
-            subject.push(sep);
-        }
-        subject.extend_from_slice(lines[i].trim_ascii_end());
-        i += 1;
-    }
-    while i < lines.len() && blank(lines[i]) {
-        i += 1;
-    }
-    let mut end = lines.len();
-    while end > i && blank(lines[end - 1]) {
-        end -= 1;
-    }
-    let mut body = Vec::new();
-    for line in &lines[i..end] {
-        body.extend_from_slice(line.trim_ascii_end());
-        body.push(b'\n');
-    }
-    (subject, body)
-}
-
-/// mboxrd quoting: one more `>` before every line that is `From ` after
-/// any number of `>`.
-pub fn mboxrd_escape(text: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    for line in text.split_inclusive(|&b| b == b'\n') {
-        let quotes = line.iter().take_while(|&&b| b == b'>').count();
-        if line[quotes..].starts_with(b"From ") {
-            out.push(b'>');
-        }
-        out.extend_from_slice(line);
-    }
-    out
-}
+pub use rgit_porcelain::pretty::{mboxrd_escape, split_message, split_message_with};
 
 /// The subject prefix before numbers: `[--rfc] <prefix> [v<n>]`.
 pub fn subject_prefix(base: &str, rfc: Option<&str>, reroll: Option<&str>) -> String {

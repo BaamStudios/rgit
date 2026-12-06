@@ -98,6 +98,7 @@ cargo fmt --all
 cargo clippy --all-targets -- -D warnings
 cargo test --all
 scripts/check-spdx.sh
+scripts/check-lib-purity.py    # library crates: docs/library/purity.md
 ```
 
 - **Unit tests** live in each crate and run with `cargo test --all`. Test data

@@ -75,6 +75,15 @@ jobs:
       - name: No gitoxide / libgit2 in Cargo.lock
         run: scripts/check-banned-deps.sh
 
+  # Library purity (#734, ADR 0005): no printing, exit, environment, current
+  # directory or process-wide state in the library crates beyond
+  # ci/lib-purity-allow.txt (docs/library/purity.md).
+  lib-purity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check-lib-purity.py
+
   # cargo-deny (#83): license allowlist, bans and sources must pass.
   # Advisories may appear at any time for unchanged code, so they are reported
   # but do not block a pull request.

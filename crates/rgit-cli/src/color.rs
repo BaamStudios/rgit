@@ -123,6 +123,34 @@ pub fn slot_or(config: &ConfigSet, key: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
+/// The remote message settings of this command (`color.remote`,
+/// `sideband.allowControlCharacters`), set once the configuration is read
+/// and used by [`crate::callbacks::remote_progress`].
+static REMOTE_COLORS: std::sync::Mutex<Option<rgit_protocol::sideband::RemoteColors>> =
+    std::sync::Mutex::new(None);
+static ALLOWED_CONTROLS: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(rgit_protocol::sideband::ALLOW_COLOR);
+
+/// Colour remote messages from now on (`None`: no colours).
+pub fn set_remote_colors(colors: Option<rgit_protocol::sideband::RemoteColors>) {
+    *REMOTE_COLORS.lock().unwrap_or_else(|e| e.into_inner()) = colors;
+}
+
+fn set_allowed_controls(allowed: u8) {
+    ALLOWED_CONTROLS.store(allowed, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The remote message settings set so far.
+pub fn remote_message_settings() -> (Option<rgit_protocol::sideband::RemoteColors>, u8) {
+    (
+        REMOTE_COLORS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+        ALLOWED_CONTROLS.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 /// The colours of remote messages (`color.remote`, else `color.ui`;
 /// `auto` when stderr is a terminal), `None` without colour. Invalid
 /// `color.remote.<slot>` values keep the default.
@@ -151,12 +179,12 @@ pub fn set_sideband_controls(config: &ConfigSet, url: Option<&str>) {
                 .map(|e| e.value.clone())
         });
     let Some(value) = value else {
-        sb::set_allowed_controls(sb::ALLOW_COLOR);
+        set_allowed_controls(sb::ALLOW_COLOR);
         return;
     };
     let Some(v) = value else {
         // A bare key is `true`.
-        sb::set_allowed_controls(sb::ALLOW_ALL);
+        set_allowed_controls(sb::ALLOW_ALL);
         return;
     };
     let v = v.to_string().to_ascii_lowercase();
@@ -171,7 +199,7 @@ pub fn set_sideband_controls(config: &ConfigSet, url: Option<&str>) {
             _ => sb::ALLOW_COLOR,
         };
     }
-    sb::set_allowed_controls(allowed);
+    set_allowed_controls(allowed);
 }
 
 pub fn remote_colors(config: &ConfigSet) -> Option<rgit_protocol::sideband::RemoteColors> {

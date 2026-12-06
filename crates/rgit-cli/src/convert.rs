@@ -1,120 +1,90 @@
 // SPDX-License-Identifier: MIT
-//! Content conversion in commands (rgit-convert): the attributes and
-//! configuration of a repository, applied to work tree files on their way
-//! into the repository and to blobs on their way out.
+//! Content conversion in commands: the command line's side of
+//! [`rgit_porcelain::worktree_content::Converter`] (rgit-convert): the
+//! converter made the command line's way, its messages printed at once,
+//! a failing `required` filter fatal on the spot, and the
+//! [`Filters`] of the command.
 //!
 //! Attributes come from the work tree with the index as fall-back when
 //! comparing or adding files ([`Converter::worktree`]) or checking out
 //! single paths ([`Converter::paths`]), and from the index first when a
 //! checkout switches trees ([`Converter::checkout`]), as gitattributes(5)
-//! describes. `text=auto`'s rule for files that already
-//! have CR LF in the index looks at the stage-0 entry of the index file.
+//! describes.
 //!
-//! Filter drivers (`filter=`, rgit_convert::filter) run before the other
-//! conversions on the way in and after them on the way out, as
-//! gitattributes(5) "Interaction between checkin/checkout attributes"
-//! describes. A failing `required` filter is fatal.
+//! All converters of one command share its [`Filters`] (one `process`
+//! filter per command, as in git): [`filters`]. They are kept by the
+//! thread that runs the command, handed to the main thread when it ends
+//! ([`hand_over`]) and finished there ([`finish_filters`]), or by
+//! [`die_now`].
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::ops::Deref;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use rgit_attr::{AttrId, Attributes, Order, Source};
+use rgit_attr::Order;
 use rgit_config::ConfigSet;
-use rgit_convert::filter::{self, Direction, Driver, Meta, Outcome};
-use rgit_convert::{AutoCrlf, Config, Conversion, Eol, Notice, Options, SafeCrlf, Stats};
+use rgit_convert::{Conversion, Notice, Options};
 use rgit_hash::ObjectId;
-use rgit_index::{Index, ReadOptions, Stage};
-use rgit_object::ObjectKind;
+use rgit_index::{Index, ReadOptions};
 use rgit_odb::ObjectDatabase;
-use rgit_repo::Setup;
+use rgit_porcelain::worktree_content::{self as wc, Filters};
 
 use crate::Die;
 use crate::repo_objects::Repo;
 
-/// Reads `core.autocrlf`, `core.eol`, `core.safecrlf` and
-/// `core.checkRoundtripEncoding`.
-///
-/// # Errors
-/// Values git rejects (`core.autocrlf` and `core.safecrlf` must be
-/// booleans or `input` / `warn`).
-pub fn config(cfg: &ConfigSet) -> Result<Config, Die> {
-    let mut out = Config::default();
-    let bad = |e: rgit_config::ValueError| Die::Fatal(e.to_string());
-    if let Some(e) = cfg.get("core.autocrlf") {
-        out.autocrlf = if e.value.as_deref().map(|v| v.as_slice()) == Some(b"input".as_slice()) {
-            AutoCrlf::Input
-        } else if e.bool().map_err(bad)? {
-            AutoCrlf::True
-        } else {
-            AutoCrlf::False
-        };
-    }
-    if let Ok(Some(v)) = cfg.string("core.eol") {
-        // Unlike the `eol` attribute, `core.eol` ignores case.
-        match v.to_ascii_lowercase().as_slice() {
-            b"native" => out.eol = Eol::native(),
-            v => {
-                if let Some(e) = Eol::parse(v) {
-                    out.eol = e;
-                }
-            }
-        }
-    }
-    if let Some(e) = cfg.get("core.safecrlf") {
-        out.safecrlf = if e.value.as_deref().map(|v| v.as_slice()) == Some(b"warn".as_slice()) {
-            SafeCrlf::Warn
-        } else if e.bool().map_err(bad)? {
-            SafeCrlf::Fail
-        } else {
-            SafeCrlf::False
-        };
-    }
-    if let Ok(Some(v)) = cfg.string("core.checkroundtripencoding") {
-        out.roundtrip = String::from_utf8_lossy(v.as_ref())
-            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-    }
-    Ok(out)
+thread_local! {
+    /// The filters of the command running on this thread.
+    static FILTERS: RefCell<Option<Rc<Filters>>> = const { RefCell::new(None) };
 }
 
-/// What `process` filters are told about the commit being checked out.
-static CHECKOUT_META: std::sync::Mutex<Meta> = std::sync::Mutex::new(Meta {
-    refname: None,
-    treeish: None,
-    blob: None,
-});
+/// The filters of a command whose thread has ended, for
+/// [`finish_filters`] on the main thread.
+static HANDED_OVER: std::sync::Mutex<Option<Filters>> = std::sync::Mutex::new(None);
+
+/// The filters of this command.
+pub fn filters() -> Rc<Filters> {
+    FILTERS.with(|f| {
+        f.borrow_mut()
+            .get_or_insert_with(|| Rc::new(Filters::new()))
+            .clone()
+    })
+}
 
 /// Tells `process` filters which ref (`ref=`) and commit or tree
 /// (`treeish=`) the following checkout writes.
 pub fn set_checkout_meta(refname: Option<String>, treeish: Option<&ObjectId>) {
-    let mut m = CHECKOUT_META.lock().unwrap_or_else(|e| e.into_inner());
-    m.refname = refname;
-    m.treeish = treeish.map(ObjectId::to_hex);
+    filters().set_checkout_meta(refname, treeish);
 }
 
-/// Files converted with a filter driver in this process: path, digest of
-/// the work tree content, blob.
-type Converted = HashMap<Vec<u8>, (u64, ObjectId)>;
-
-static WRITTEN: std::sync::LazyLock<std::sync::Mutex<Converted>> =
-    std::sync::LazyLock::new(Default::default);
-
-fn content_digest(data: &[u8]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    data.hash(&mut h);
-    h.finish()
+/// Prints a message of the library's conversion code.
+fn print_diagnostic(d: rgit_porcelain::Diagnostic) {
+    eprintln!("{d}");
 }
 
-fn remember(path: &[u8], digest: u64, id: ObjectId) {
-    WRITTEN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(path.to_vec(), (digest, id));
+/// At the end of the thread that ran the command: hands its filters to
+/// [`finish_filters`] (or ends them here if a converter still holds
+/// them).
+pub fn hand_over() {
+    let Some(f) = FILTERS.with(|f| f.borrow_mut().take()) else {
+        return;
+    };
+    match Rc::try_unwrap(f) {
+        Ok(f) => *HANDED_OVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(f),
+        Err(f) => f.finish(&mut print_diagnostic),
+    }
+}
+
+/// Ends the `process` filters of this command, printing what git prints.
+pub fn finish_filters() {
+    if let Some(f) = FILTERS.with(|f| f.borrow().clone()) {
+        f.finish(&mut print_diagnostic);
+    }
+    let handed = HANDED_OVER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(f) = handed {
+        f.finish(&mut print_diagnostic);
+    }
 }
 
 /// Printed after the `fatal:` line of [`die_now`] (clone's "checkout
@@ -139,7 +109,7 @@ pub fn die_now(message: &str) -> ! {
         eprint!("{text}");
     }
     rgit_fs::remove_registered_files();
-    filter::finish_all();
+    finish_filters();
     std::process::exit(rgit_messages::EXIT_FATAL);
 }
 
@@ -148,7 +118,7 @@ pub fn die_now(message: &str) -> ! {
 pub fn exit_after_error(message: &str) -> ! {
     eprintln!("error: {message}");
     rgit_fs::remove_registered_files();
-    filter::finish_all();
+    finish_filters();
     std::process::exit(rgit_messages::EXIT_FATAL);
 }
 
@@ -158,94 +128,90 @@ pub fn print_notice(n: Notice) {
         Notice::Warning(m) => eprintln!("warning: {m}"),
         Notice::Hint(m) => eprintln!("hint: {m}"),
         Notice::Error(m) => eprintln!("error: {m}"),
+        Notice::Fatal(m) => eprintln!("fatal: {m}"),
     }
 }
 
-/// The sparse directory entries of `index`: path (with trailing `/`) and
-/// tree.
-fn sparse_dirs(index: &Index) -> Vec<(Vec<u8>, ObjectId)> {
-    index
-        .entries()
-        .iter()
-        .filter(|e| e.mode.is_dir())
-        .map(|e| (e.path().to_vec(), e.id))
-        .collect()
+/// The message of a conversion error, its diagnostics (a `hint:`)
+/// printed first.
+fn error_text(e: rgit_porcelain::Error) -> String {
+    let (kind, diagnostics) = e.into_parts();
+    for d in diagnostics {
+        print_diagnostic(d);
+    }
+    match kind {
+        rgit_porcelain::ErrorKind::Fatal(m) => m,
+        other => rgit_porcelain::Error::new(other).to_string(),
+    }
 }
 
-/// Where the index (for `.gitattributes` fall-backs and the CR LF check)
-/// comes from.
-enum IndexSource {
-    /// Read from this file on first use.
-    File(PathBuf),
-    /// Given.
-    Given,
+/// The command line's error for a conversion error: its diagnostics (a
+/// `hint:`) printed, then `fatal: <message>`.
+pub fn conversion_die(e: rgit_porcelain::Error) -> Die {
+    Die::Fatal(error_text(e))
 }
 
-/// The attributes, created on first use.
-struct Lookup {
-    attrs: Attributes<'static>,
-    ids: [AttrId; 6],
+/// The library's converter as the command line uses it.
+pub type Inner = wc::Converter<Arc<ObjectDatabase>, Rc<Index>>;
+
+/// A shared [`Converter`] that derefs to the library's converter (for
+/// library functions that take one).
+pub struct Shared(pub Rc<Converter>);
+
+impl Deref for Shared {
+    type Target = Inner;
+
+    fn deref(&self) -> &Inner {
+        &self.0.0
+    }
 }
 
-/// A blob a `process` filter delayed.
-struct Delayed {
-    path: Vec<u8>,
-    driver: Driver,
-    meta: Meta,
-    id: Option<ObjectId>,
-}
+/// Applies the conversions of a repository: the library's converter
+/// (reached through `Deref`) with the command's filters, its messages
+/// printed and its failures fatal.
+pub struct Converter(Inner, rgit_unpack::ParallelConfig);
 
-/// Applies the conversions of a repository.
-pub struct Converter {
-    cfg: Config,
-    root: Option<PathBuf>,
-    attr_opts: rgit_attr::Options,
-    order: Order,
-    setup: Setup,
-    git_config: ConfigSet,
-    hash: rgit_hash::HashKind,
-    index_source: IndexSource,
-    /// The index, once loaded (`None` inside: there is none).
-    index: RefCell<Option<Option<Rc<Index>>>>,
-    snapshot: RefCell<Option<HashMap<Vec<u8>, Vec<u8>>>>,
-    /// The sparse directory entries of the index (path with trailing
-    /// `/`, tree): their `.gitattributes` files join the snapshot when a
-    /// path below them is looked up.
-    sparse_dirs: RefCell<Vec<(Vec<u8>, ObjectId)>>,
-    /// The directories below sparse directory entries whose
-    /// `.gitattributes` has been read into the snapshot.
-    sparse_read: RefCell<std::collections::HashSet<Vec<u8>>>,
-    odb: OnceCell<Option<ObjectDatabase>>,
-    lookup: RefCell<Option<Lookup>>,
-    drivers: RefCell<HashMap<Vec<u8>, Option<Driver>>>,
-    delayed: RefCell<Vec<Delayed>>,
-    renormalize: Cell<bool>,
-    /// Paths a warning was printed for (git warns once per path).
-    warned: RefCell<std::collections::HashSet<Vec<u8>>>,
+impl Deref for Converter {
+    type Target = Inner;
+
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
 }
 
 impl Converter {
-    fn base(repo: &Repo, order: Order, index_source: IndexSource) -> Result<Converter, Die> {
-        Ok(Converter {
-            cfg: config(&repo.config)?,
-            root: repo.setup.work_tree.clone(),
-            attr_opts: crate::attributes::options(repo),
+    fn base(repo: &Repo, order: Order, work_tree: bool) -> Result<Converter, Die> {
+        let root = if work_tree {
+            repo.setup.work_tree.clone()
+        } else {
+            None
+        };
+        // Filters run with `GIT_PREFIX` and, when they were given,
+        // absolute `GIT_DIR` / `GIT_WORK_TREE`.
+        let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![(
+            "GIT_PREFIX".into(),
+            repo.setup.prefix.clone().unwrap_or_default(),
+        )];
+        if repo.setup.explicit {
+            env.push(("GIT_DIR".into(), repo.setup.absolute_git_dir().into()));
+            if let Some(r) = &root {
+                env.push(("GIT_WORK_TREE".into(), r.clone().into()));
+            }
+        }
+        let mut inner = Inner::new(
+            &repo.config,
+            &crate::attributes::options(repo),
+            root,
+            &repo.setup.git_dir,
+            Arc::clone(&repo.odb),
+            None,
             order,
-            setup: repo.setup.clone(),
-            git_config: repo.config.clone(),
-            hash: repo.hash,
-            index_source,
-            index: RefCell::new(None),
-            snapshot: RefCell::new(None),
-            sparse_dirs: RefCell::new(Vec::new()),
-            sparse_read: RefCell::new(std::collections::HashSet::new()),
-            odb: OnceCell::new(),
-            lookup: RefCell::new(None),
-            drivers: RefCell::new(HashMap::new()),
-            delayed: RefCell::new(Vec::new()),
-            renormalize: Cell::new(false),
-            warned: RefCell::new(std::collections::HashSet::new()),
-        })
+        )
+        .map_err(|e| Die::Fatal(error_text(e)))?
+        .share_filters(filters())
+        .report_to(Box::new(|line| eprintln!("{line}")));
+        inner.set_filter_env(env);
+        Ok(Converter(inner, parallel_config(&repo.config)))
     }
 
     /// For files in the work tree (adding, comparing): `.gitattributes`
@@ -254,15 +220,28 @@ impl Converter {
     /// # Errors
     /// Invalid configuration.
     pub fn worktree(repo: &Repo) -> Result<Converter, Die> {
-        Converter::base(
-            repo,
-            Order::WorkTreeFirst,
-            IndexSource::File(
-                repo.setup
-                    .cwd
-                    .join(rgit_index::index_path(&repo.setup.git_dir)),
-            ),
-        )
+        let path = repo
+            .setup
+            .cwd
+            .join(crate::index_config::index_path(&repo.setup.git_dir));
+        let hash = repo.hash;
+        let c = Converter::base(repo, Order::WorkTreeFirst, true)?;
+        // Sparse directory entries stay (their `.gitattributes` are read
+        // when a path below them is looked up).
+        Ok(Converter(
+            c.0.load_index_with(move || {
+                crate::sparse_index::read_file(
+                    path,
+                    hash,
+                    &ReadOptions {
+                        keep_sparse: true,
+                        ..ReadOptions::default()
+                    },
+                )
+                .ok()
+            }),
+            c.1,
+        ))
     }
 
     /// For checking out the entries of `index` while switching trees
@@ -272,7 +251,8 @@ impl Converter {
     /// # Errors
     /// Invalid configuration.
     pub fn checkout(repo: &Repo, index: &Index) -> Result<Converter, Die> {
-        Converter::with_index(repo, index, Order::IndexFirst)
+        let c = Converter::base(repo, Order::IndexFirst, true)?;
+        Ok(Converter(c.0.attributes_from_index(index), c.1))
     }
 
     /// For checking out single paths (`checkout-index`, `checkout --`,
@@ -282,7 +262,8 @@ impl Converter {
     /// # Errors
     /// Invalid configuration.
     pub fn paths(repo: &Repo, index: &Index) -> Result<Converter, Die> {
-        Converter::with_index(repo, index, Order::WorkTreeFirst)
+        let c = Converter::base(repo, Order::WorkTreeFirst, true)?;
+        Ok(Converter(c.0.attributes_from_index(index), c.1))
     }
 
     /// For commands that never read the index (`log`, `show`, `diff
@@ -291,10 +272,8 @@ impl Converter {
     /// # Errors
     /// Invalid configuration.
     pub fn without_index(repo: &Repo) -> Result<Converter, Die> {
-        let c = Converter::base(repo, Order::WorkTreeFirst, IndexSource::Given)?;
-        *c.snapshot.borrow_mut() = Some(HashMap::new());
-        *c.index.borrow_mut() = Some(None);
-        Ok(c)
+        let c = Converter::base(repo, Order::WorkTreeFirst, true)?;
+        Ok(Converter(c.0.attribute_files(HashMap::new()), c.1))
     }
 
     /// For `archive`: `.gitattributes` from `files` (the contents of the
@@ -306,412 +285,19 @@ impl Converter {
         repo: &Repo,
         files: HashMap<Vec<u8>, Vec<u8>>,
     ) -> Result<Converter, Die> {
-        let mut c = Converter::base(repo, Order::IndexFirst, IndexSource::Given)?;
-        c.root = None;
-        *c.snapshot.borrow_mut() = Some(files);
-        *c.index.borrow_mut() = Some(None);
-        Ok(c)
-    }
-
-    fn with_index(repo: &Repo, index: &Index, order: Order) -> Result<Converter, Die> {
-        let c = Converter::base(repo, order, IndexSource::Given)?;
-        *c.snapshot.borrow_mut() = Some(rgit_attr::snapshot(index, &repo.odb));
-        *c.sparse_dirs.borrow_mut() = sparse_dirs(index);
-        *c.index.borrow_mut() = Some(None);
-        Ok(c)
-    }
-
-    /// Takes `index` as the index from now on (after a command changed
-    /// the index and the work tree): `.gitattributes` and the
-    /// CR LF check are read afresh.
-    pub fn use_index(&self, index: &Index) {
-        *self.index.borrow_mut() = Some(Some(Rc::new(index.clone())));
-        *self.snapshot.borrow_mut() = None;
-        self.sparse_read.borrow_mut().clear();
-        *self.lookup.borrow_mut() = None;
-    }
-
-    /// The configuration in use.
-    pub fn config(&self) -> &Config {
-        &self.cfg
-    }
-
-    fn odb(&self) -> Option<&ObjectDatabase> {
-        self.odb
-            .get_or_init(|| {
-                let mut warnings = Vec::new();
-                ObjectDatabase::open_for_repo(&self.setup, &self.git_config, &mut warnings).ok()
-            })
-            .as_ref()
-    }
-
-    fn index(&self) -> Option<Rc<Index>> {
-        if let Some(i) = self.index.borrow().as_ref() {
-            return i.clone();
-        }
-        let loaded = match &self.index_source {
-            // Sparse directory entries stay (see `sparse_dirs`).
-            IndexSource::File(p) => Index::read_file(
-                p,
-                self.hash,
-                &ReadOptions {
-                    keep_sparse: true,
-                    ..ReadOptions::default()
-                },
-            )
-            .ok()
-            .map(Rc::new),
-            IndexSource::Given => None,
-        };
-        *self.index.borrow_mut() = Some(loaded.clone());
-        loaded
-    }
-
-    fn snapshot(&self) -> HashMap<Vec<u8>, Vec<u8>> {
-        if let Some(s) = self.snapshot.borrow().as_ref() {
-            return s.clone();
-        }
-        let s = match (self.index(), self.odb()) {
-            (Some(i), Some(o)) => {
-                *self.sparse_dirs.borrow_mut() = sparse_dirs(&i);
-                rgit_attr::snapshot(&i, o)
-            }
-            _ => HashMap::new(),
-        };
-        *self.snapshot.borrow_mut() = Some(s.clone());
-        s
-    }
-
-    /// The conversion attributes of `path`.
-    pub fn attrs(&self, path: &[u8]) -> rgit_convert::Attrs {
-        if self.read_sparse_attributes(path) {
-            *self.lookup.borrow_mut() = None;
-        }
-        if self.lookup.borrow().is_none() {
-            let snapshot = self.snapshot();
-            let source = Source::Snapshot {
-                root: self.root.clone(),
-                index: snapshot,
-                order: self.order,
-            };
-            let mut attrs = Attributes::new(&self.attr_opts, source);
-            let ids = rgit_convert::ATTRIBUTES.map(|n| attrs.id(n));
-            *self.lookup.borrow_mut() = Some(Lookup { attrs, ids });
-        }
-        let mut slot = self.lookup.borrow_mut();
-        let l = slot.as_mut().expect("created above");
-        let out = l.attrs.lookup(path, false);
-        for w in l.attrs.take_warnings() {
-            eprintln!("{w}");
-        }
-        rgit_convert::Attrs::from_states(l.ids.map(|id| out.get(id)))
-    }
-
-    /// Adds the `.gitattributes` files of the directories above `path`
-    /// inside a sparse directory entry to the snapshot, as an expanded
-    /// index would have them. True if the snapshot changed.
-    fn read_sparse_attributes(&self, path: &[u8]) -> bool {
-        use rgit_attr::ObjectReader;
-        if self.snapshot.borrow().is_none() {
-            self.snapshot();
-        }
-        let found = self
-            .sparse_dirs
-            .borrow()
-            .iter()
-            .find(|(d, _)| path.len() > d.len() && path.starts_with(d))
-            .cloned();
-        let Some((mut dir, mut tree)) = found else {
-            return false;
-        };
-        let Some(odb) = self.odb() else {
-            return false;
-        };
-        let mut changed = false;
-        loop {
-            let entries = odb.tree(&tree).unwrap_or_default();
-            if self.sparse_read.borrow_mut().insert(dir.clone()) {
-                let file = entries.iter().find(|e| {
-                    e.name == b".gitattributes" && e.mode.canonical().bits() & 0o170000 == 0o100000
-                });
-                if let Some(data) = file.and_then(|e| odb.blob(&e.oid)) {
-                    let mut key = dir.clone();
-                    key.extend_from_slice(b".gitattributes");
-                    if let Some(s) = self.snapshot.borrow_mut().as_mut() {
-                        s.insert(key, data);
-                        changed = true;
-                    }
-                }
-            }
-            let rest = &path[dir.len()..];
-            let Some(slash) = rest.iter().position(|&b| b == b'/') else {
-                return changed;
-            };
-            let name = &rest[..slash];
-            let Some(sub) = entries.iter().find(|e| e.name == name && e.mode.is_tree()) else {
-                return changed;
-            };
-            tree = sub.oid;
-            dir.extend_from_slice(name);
-            dir.push(b'/');
-        }
-    }
-
-    /// The state of attribute `name` for `path`, from the same files as
-    /// the conversion attributes (e.g. `diff`).
-    pub fn attr(&self, path: &[u8], name: &[u8]) -> rgit_attr::State {
-        self.attrs(path);
-        let mut slot = self.lookup.borrow_mut();
-        let l = slot.as_mut().expect("created by attrs");
-        let id = l.attrs.id(name);
-        l.attrs.lookup(path, false).get(id).clone()
-    }
-
-    /// The conversion of `path`.
-    pub fn conversion(&self, path: &[u8]) -> Conversion {
-        Conversion::new(self.attrs(path), &self.cfg)
-    }
-
-    /// Whether `path` is converted at all.
-    pub fn converts(&self, path: &[u8]) -> bool {
-        let conv = self.conversion(path);
-        !conv.is_identity() || self.driver(&conv).is_some()
-    }
-
-    /// The filter driver `conv` names, if it is configured.
-    pub fn driver(&self, conv: &Conversion) -> Option<Driver> {
-        let name = conv.attrs.filter.as_ref()?;
-        if let Some(d) = self.drivers.borrow().get(name) {
-            return d.clone();
-        }
-        let shown = String::from_utf8_lossy(name).into_owned();
-        let cfg = &self.git_config;
-        let d = filter::driver(
-            &shown,
-            |key| {
-                cfg.get(format!("filter.{shown}.{key}"))
-                    .map(|e| e.value.as_ref().map(|v| v.to_vec()))
-            },
-            cfg.bool(format!("filter.{shown}.required")).ok().flatten(),
-        );
-        self.drivers.borrow_mut().insert(name.clone(), d.clone());
-        d
-    }
-
-    /// Where filters run: the top of the work tree, with `GIT_PREFIX` and
-    /// absolute `GIT_DIR` / `GIT_WORK_TREE` when they were given.
-    fn filter_context(&self) -> filter::Context {
-        let mut env: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![(
-            "GIT_PREFIX".into(),
-            self.setup.prefix.clone().unwrap_or_default(),
-        )];
-        if self.setup.explicit {
-            env.push(("GIT_DIR".into(), self.setup.absolute_git_dir().into()));
-            if let Some(r) = &self.root {
-                env.push(("GIT_WORK_TREE".into(), r.clone().into()));
-            }
-        }
-        filter::Context {
-            cwd: self.root.clone(),
-            env,
-        }
-    }
-
-    /// Runs the filter driver of `conv` over `data`. `Err` is the fatal
-    /// message of a `required` driver that did not filter.
-    fn run_filter(
-        &self,
-        conv: &Conversion,
-        dir: Direction,
-        path: &[u8],
-        data: Vec<u8>,
-        blob: Option<&ObjectId>,
-    ) -> Result<Vec<u8>, String> {
-        self.run_filter_delayable(conv, dir, path, data, blob, false)
-            .map(|d| d.unwrap_or_default())
-    }
-
-    /// [`Converter::run_filter`]; with `can_delay` a `process` filter may
-    /// delay the blob (`Ok(None)`, kept for [`Converter::finish_delayed`]).
-    fn run_filter_delayable(
-        &self,
-        conv: &Conversion,
-        dir: Direction,
-        path: &[u8],
-        data: Vec<u8>,
-        blob: Option<&ObjectId>,
-        can_delay: bool,
-    ) -> Result<Option<Vec<u8>>, String> {
-        let Some(driver) = self.driver(conv) else {
-            return Ok(Some(data));
-        };
-        let mut meta = CHECKOUT_META
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        meta.blob = blob.map(ObjectId::to_hex);
-        let ctx = self.filter_context();
-        match filter::apply(&driver, dir, path, &data, &meta, &ctx, can_delay) {
-            Outcome::Filtered(d) => Ok(Some(d)),
-            Outcome::Delayed => {
-                self.delayed.borrow_mut().push(Delayed {
-                    path: path.to_vec(),
-                    driver,
-                    meta,
-                    id: blob.copied(),
-                });
-                Ok(None)
-            }
-            Outcome::NotRun | Outcome::Failed if driver.required => {
-                let shown = String::from_utf8_lossy(path);
-                Err(match dir {
-                    Direction::Clean => {
-                        rgit_convert::messages::clean_filter_failed(&shown, &driver.name)
-                    }
-                    Direction::Smudge => {
-                        rgit_convert::messages::smudge_filter_failed(&shown, &driver.name)
-                    }
-                })
-            }
-            Outcome::NotRun | Outcome::Failed => Ok(Some(data)),
-        }
-    }
-
-    /// Fetches the blobs `process` filters delayed and hands each to
-    /// `ready`; returns error messages for those that never came.
-    pub fn finish_delayed(&self, ready: &mut dyn FnMut(&[u8], Vec<u8>)) -> Vec<String> {
-        let mut pending = std::mem::take(&mut *self.delayed.borrow_mut());
-        let mut errors = Vec::new();
-        let ctx = self.filter_context();
-        // Each filter is asked until it answers with an empty list.
-        let mut active: Vec<String> = Vec::new();
-        for d in &pending {
-            let cmd = d.driver.process.clone().unwrap_or_default();
-            if !active.contains(&cmd) {
-                active.push(cmd);
-            }
-        }
-        while !active.is_empty() {
-            let mut still = Vec::new();
-            for cmd in active {
-                let of_cmd = |d: &Delayed| d.driver.process.as_deref() == Some(cmd.as_str());
-                let list = match filter::list_available(&cmd) {
-                    Ok(l) if !l.is_empty() => l,
-                    _ => continue,
-                };
-                let mut fetched = false;
-                let mut bad = false;
-                for p in list {
-                    let Some(i) = pending.iter().position(|d| of_cmd(d) && d.path == p) else {
-                        errors.push(rgit_convert::messages::not_delayed_earlier(
-                            &cmd,
-                            &String::from_utf8_lossy(&p),
-                        ));
-                        bad = true;
-                        continue;
-                    };
-                    fetched = true;
-                    let d = pending.remove(i);
-                    let out = filter::apply(
-                        &d.driver,
-                        Direction::Smudge,
-                        &d.path,
-                        &[],
-                        &d.meta,
-                        &ctx,
-                        false,
-                    );
-                    match out {
-                        Outcome::Filtered(c) => {
-                            if let Some(id) = d.id {
-                                remember(&d.path, content_digest(&c), id);
-                            }
-                            ready(&d.path, c);
-                        }
-                        _ => errors.push(rgit_convert::messages::not_filtered_properly(
-                            &String::from_utf8_lossy(&d.path),
-                        )),
-                    }
-                }
-                // A filter that names a blob it did not delay is not asked
-                // again.
-                if !bad && (fetched || pending.iter().any(of_cmd)) {
-                    still.push(cmd);
-                }
-            }
-            active = still;
-        }
-        for d in pending {
-            errors.push(rgit_convert::messages::not_filtered_properly(
-                &String::from_utf8_lossy(&d.path),
-            ));
-        }
-        errors
+        let c = Converter::base(repo, Order::IndexFirst, false)?;
+        Ok(Converter(c.0.attribute_files(files), c.1))
     }
 
     /// Normalizes line endings even of files whose index blob has CR LF,
     /// without `core.safecrlf` checks (`add --renormalize`).
     pub fn set_renormalize(&self) {
-        self.renormalize.set(true);
+        self.0.set_renormalize(true);
     }
 
     /// Turns [`Converter::set_renormalize`] on or off.
     pub fn set_renormalize_to(&self, on: bool) {
-        self.renormalize.set(on);
-    }
-
-    /// Prints `n`, a message about `path`, unless a warning about `path`
-    /// was printed already.
-    fn notice(&self, path: &[u8], n: Notice) {
-        if matches!(n, Notice::Warning(_)) && !self.warned.borrow_mut().insert(path.to_vec()) {
-            return;
-        }
-        print_notice(n);
-    }
-
-    /// The regular file `path` inside a sparse directory entry of `index`
-    /// (the entry an expanded index would have).
-    fn sparse_file(&self, index: &Index, path: &[u8]) -> Option<ObjectId> {
-        use rgit_attr::ObjectReader;
-        let pos = index.entries().partition_point(|e| e.path() <= path);
-        let dir = index.entries()[..pos].last()?;
-        if !dir.mode.is_dir() || !path.starts_with(dir.path()) {
-            return None;
-        }
-        let odb = self.odb()?;
-        let mut tree = dir.id;
-        let mut comps = path[dir.path().len()..].split(|&b| b == b'/').peekable();
-        while let Some(name) = comps.next() {
-            let e = odb.tree(&tree)?.into_iter().find(|e| e.name == name)?;
-            if comps.peek().is_none() {
-                let file = e.mode.canonical().bits() & 0o170000 == 0o100000;
-                return file.then_some(e.oid);
-            }
-            tree = e.oid;
-        }
-        None
-    }
-
-    /// Whether the stage-0 index entry of `path` is text with CR LF.
-    fn index_has_crlf(&self, path: &[u8]) -> bool {
-        if self.renormalize.get() {
-            return false;
-        }
-        let Some(index) = self.index() else {
-            return false;
-        };
-        let id = match index.get(path, Stage::MERGED) {
-            Some(e) if e.mode.is_file() => e.id,
-            Some(_) => return false,
-            None => match self.sparse_file(&index, path) {
-                Some(id) => id,
-                None => return false,
-            },
-        };
-        match self.odb().and_then(|o| o.read(&id).ok().flatten()) {
-            Some(raw) if raw.kind == ObjectKind::Blob => Stats::new(&raw.data).is_text_with_crlf(),
-            _ => false,
-        }
+        self.0.set_renormalize(on);
     }
 
     /// The blob form of the work tree content `data` of `path`.
@@ -719,7 +305,7 @@ impl Converter {
     /// # Errors
     /// A fatal conversion problem (its hint is printed first).
     pub fn to_git(&self, path: &[u8], data: Vec<u8>, opts: Options) -> Result<Vec<u8>, Die> {
-        let conv = self.conversion(path);
+        let conv = self.0.conversion(path);
         self.to_git_with(&conv, path, data, opts)
     }
 
@@ -734,51 +320,9 @@ impl Converter {
         data: Vec<u8>,
         opts: Options,
     ) -> Result<Vec<u8>, Die> {
-        if self.driver(conv).is_none() {
-            return self.convert_to_git(conv, path, data, opts);
-        }
-        let digest = content_digest(&data);
-        let data = self
-            .run_filter(conv, Direction::Clean, path, data, None)
-            .map_err(Die::Fatal)?;
-        let out = self.convert_to_git(conv, path, data, opts)?;
-        if let Ok(id) = rgit_hash::hash_object(self.hash, "blob", &out) {
-            remember(path, digest, id);
-        }
-        Ok(out)
-    }
-
-    /// [`Converter::to_git_with`] after the filter driver.
-    fn convert_to_git(
-        &self,
-        conv: &Conversion,
-        path: &[u8],
-        data: Vec<u8>,
-        opts: Options,
-    ) -> Result<Vec<u8>, Die> {
-        if conv.is_identity() {
-            return Ok(data);
-        }
-        let mut opts = opts;
-        if self.renormalize.get() {
-            opts.safecrlf = SafeCrlf::False;
-        }
-        let shown = String::from_utf8_lossy(path);
-        rgit_convert::to_git(
-            &shown,
-            data,
-            conv,
-            &self.cfg,
-            opts,
-            || self.index_has_crlf(path),
-            &mut |n| self.notice(path, n),
-        )
-        .map_err(|f| {
-            if let Some(h) = f.hint {
-                eprintln!("hint: {h}");
-            }
-            Die::Fatal(f.message)
-        })
+        self.0
+            .to_git_with(conv, path, data, opts)
+            .map_err(|e| Die::Fatal(error_text(e)))
     }
 
     /// The work tree form of the blob `id` (content `data`) of `path`.
@@ -788,7 +332,7 @@ impl Converter {
     }
 
     /// [`Converter::to_worktree`]; with `can_delay` `None` when a
-    /// `process` filter delayed the blob ([`Converter::finish_delayed`]).
+    /// `process` filter delayed the blob (`finish_delayed`).
     pub fn to_worktree_delayable(
         &self,
         path: &[u8],
@@ -796,67 +340,35 @@ impl Converter {
         data: Vec<u8>,
         can_delay: bool,
     ) -> Option<Vec<u8>> {
-        let conv = self.conversion(path);
-        let data = if conv.is_identity() {
-            data
-        } else {
-            let shown = String::from_utf8_lossy(path);
-            rgit_convert::to_worktree(&shown, data, &conv, &id.to_hex(), &mut print_notice)
-        };
-        if self.driver(&conv).is_none() {
-            return Some(data);
+        match self
+            .0
+            .to_worktree_delayable(path, data, Some(id), can_delay)
+        {
+            Ok(d) => d,
+            Err(e) => die_now(&error_text(e)),
         }
-        match self.run_filter_delayable(&conv, Direction::Smudge, path, data, Some(id), can_delay) {
-            Ok(Some(d)) => {
-                remember(path, content_digest(&d), *id);
-                Some(d)
-            }
-            Ok(None) => None,
-            Err(m) => die_now(&m),
-        }
-    }
-
-    /// The blob just checked out to or added from `path` if `data` is
-    /// exactly what was converted (git does not clean such files again).
-    fn just_written(&self, path: &[u8], data: &[u8]) -> Option<Vec<u8>> {
-        let id = {
-            let w = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-            let (digest, id) = w.get(path)?;
-            if *digest != content_digest(data) {
-                return None;
-            }
-            *id
-        };
-        let raw = self.odb()?.read(&id).ok().flatten()?;
-        Some(raw.data)
     }
 }
 
 impl rgit_worktree::stat::ContentFilter for Converter {
     fn to_git(&self, path: &[u8], data: Vec<u8>) -> Vec<u8> {
-        let conv = self.conversion(path);
-        if self.driver(&conv).is_some() {
-            if let Some(blob) = self.just_written(path, &data) {
-                return blob;
-            }
-        }
         // Quietly: problems are reported instead of failing; only a
         // required filter driver is fatal.
-        match self.to_git_with(&conv, path, data, Options::QUIET) {
-            Ok(d) => d,
-            Err(Die::Fatal(m)) => die_now(&m),
-            Err(_) => Vec::new(),
+        let out = rgit_worktree::stat::ContentFilter::to_git(&self.0, path, data);
+        if let Some((_, e)) = self.0.take_failure() {
+            die_now(&error_text(e));
         }
+        out
     }
 
     fn converts(&self, path: &[u8]) -> bool {
-        Converter::converts(self, path)
+        self.0.converts(path)
     }
 }
 
 impl rgit_unpack::Filter for Converter {
     fn passes_unchanged(&self, path: &[u8]) -> bool {
-        !Converter::converts(self, path)
+        !self.0.converts(path)
     }
 
     fn to_worktree(&self, path: &[u8], id: &ObjectId, data: Vec<u8>) -> Vec<u8> {
@@ -868,12 +380,12 @@ impl rgit_unpack::Filter for Converter {
     }
 
     fn finish_delayed(&self, ready: &mut dyn FnMut(&[u8], Vec<u8>)) -> Vec<String> {
-        Converter::finish_delayed(self, ready)
+        self.0.finish_delayed(ready)
     }
 
     fn parallel_conversion(&self, path: &[u8], id: &ObjectId) -> Option<rgit_unpack::Conversion> {
-        let conv = self.conversion(path);
-        if self.driver(&conv).is_some() {
+        let conv = self.0.conversion(path);
+        if self.0.driver(&conv).is_some() {
             return None;
         }
         if conv.is_identity() {
@@ -887,7 +399,7 @@ impl rgit_unpack::Filter for Converter {
     }
 
     fn parallel_config(&self) -> rgit_unpack::ParallelConfig {
-        parallel_config(&self.git_config)
+        self.1
     }
 }
 

@@ -8,11 +8,11 @@
 use rgit_fs::path::JoinGit as _;
 use crate::argv::CommandArgs as _;
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use bstr::ByteSlice;
-use rgit_config::{ConfigSet, Origin, Scope, SetRequest, ValuePattern};
+use rgit_config::ConfigSet;
 use rgit_hash::{HashKind, ObjectId};
 use rgit_object::Object;
 use rgit_pathspec::{ParseOptions, Pathspec};
@@ -57,86 +57,57 @@ pub struct Super {
     pub super_prefix: String,
 }
 
-/// One submodule of the index.
-#[derive(Debug, Clone)]
-pub struct Module {
-    /// Path relative to the top of the work tree.
-    pub path: String,
-    /// The recorded commit (all zeroes when unmerged).
-    pub oid: ObjectId,
-    pub unmerged: bool,
+pub use rgit_porcelain::submodule::{Gitmodules, Module, default_remote, get_string, sub_config};
+
+/// Make `p` absolute and drop `.` and `..` components lexically.
+pub fn absolute(p: &Path) -> PathBuf {
+    let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    rgit_porcelain::submodule::normalize(&p)
 }
 
-/// The `submodule.<name>.*` entries of `.gitmodules`.
-pub struct Gitmodules {
-    pub config: ConfigSet,
+/// The real path of `p` when it exists, else `p` made absolute.
+pub fn real(p: &Path) -> PathBuf {
+    rgit_fs::path::canonicalize(p).unwrap_or_else(|_| absolute(p))
 }
 
-impl Gitmodules {
-    /// The value of `submodule.<name>.<key>`; a `path` or `url` that
-    /// would be taken for an option is ignored.
-    pub fn get(&self, name: &str, key: &str) -> Option<String> {
-        get_string(&self.config, &format!("submodule.{name}.{key}"))
-            .filter(|v| !(matches!(key, "path" | "url") && rgit_submodule::looks_like_option(v.as_bytes())))
-    }
+/// Write `key` into the configuration file `path`
+/// ([`rgit_porcelain::submodule::set_in_file`]).
+pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<(), Die> {
+    Ok(rgit_porcelain::submodule::set_in_file(path, key, value)?)
+}
 
-    /// Warn (once per process) about `path` and `url` values that would
-    /// be taken for options.
-    fn warn_option_like(&self) {
-        static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        for name in self.config.subsections("submodule") {
-            let name = name.to_str_lossy().into_owned();
-            for key in ["path", "url"] {
-                let Some(v) = get_string(&self.config, &format!("submodule.{name}.{key}")) else {
-                    continue;
-                };
-                if !rgit_submodule::looks_like_option(v.as_bytes()) {
-                    continue;
-                }
-                let text = rgit_submodule::messages::looks_like_option(
-                    name.as_bytes().as_bstr(),
-                    key,
-                    v.as_bytes().as_bstr(),
-                );
-                let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
-                if !warned.contains(&text) {
-                    eprintln!("warning: {text}");
-                    warned.push(text);
-                }
-            }
+/// Connect a work tree and a git directory
+/// ([`rgit_porcelain::submodule::connect`]).
+pub fn connect(work_tree: &Path, git_dir: &Path) -> Result<(), Die> {
+    Ok(rgit_porcelain::submodule::connect(work_tree, git_dir)?)
+}
+
+/// Move the `.git` directory of `dir` to `target` and connect them.
+pub fn relocate_git_dir(dir: &Path, target: &Path) -> Result<(), Die> {
+    Ok(rgit_porcelain::submodule::relocate_git_dir(dir, target)?)
+}
+
+/// Move the git directory `from` to `target`, nested ones along.
+pub fn move_git_dir(from: &Path, target: &Path) -> Result<(), Die> {
+    Ok(rgit_porcelain::submodule::move_git_dir(from, target)?)
+}
+
+/// Warn (once per process) about `path` and `url` values that would be
+/// taken for options.
+fn warn_option_like(gm: &Gitmodules) {
+    static WARNED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    for text in gm.option_like_warnings() {
+        let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+        if !warned.contains(&text) {
+            eprintln!("warning: {text}");
+            warned.push(text);
         }
-    }
-
-    /// The name of the submodule at `path` (the last entry wins).
-    pub fn name_for_path(&self, path: &str) -> Option<String> {
-        let mut found = None;
-        for name in self.config.subsections("submodule") {
-            let name = name.to_str_lossy().into_owned();
-            if self.get(&name, "path").as_deref() == Some(path) && check_name(&name) {
-                found = Some(name);
-            }
-        }
-        found
-    }
-
-    /// The path recorded for `name`.
-    pub fn path_for_name(&self, name: &str) -> Option<String> {
-        self.get(name, "path")
     }
 }
 
 /// git's check of submodule names (no `..` component, not empty).
 pub fn check_name(name: &str) -> bool {
     rgit_submodule::check_name(name.as_bytes())
-}
-
-/// A string value; the last one wins.
-pub fn get_string(config: &ConfigSet, key: &str) -> Option<String> {
-    config
-        .get_all(key.as_bytes())
-        .last()
-        .and_then(|e| e.value.as_ref())
-        .map(|v| v.to_str_lossy().into_owned())
 }
 
 /// A boolean value; `None` when unset or not a boolean.
@@ -184,11 +155,8 @@ impl Super {
                 .blob(":.gitmodules")
                 .or_else(|| self.blob("HEAD:.gitmodules")),
         };
-        let config = data
-            .and_then(|d| rgit_config::parse_bytes(&d, Origin::File(file), Scope::Submodule).ok())
-            .unwrap_or_default();
-        let gm = Gitmodules { config };
-        gm.warn_option_like();
+        let gm = Gitmodules::parse(data.as_deref(), file);
+        warn_option_like(&gm);
         gm
     }
 
@@ -253,37 +221,17 @@ impl Super {
         let pathspec = self.pathspec(args)?;
         let (index, _) = self.repo.read_index()?;
         let mut seen = vec![false; pathspec.items().len()];
-        let mut out: Vec<Module> = Vec::new();
-        for e in index.entries() {
+        let matching = index.entries().iter().filter(|e| {
             let mut one = vec![false; seen.len()];
             if !pathspec.is_empty() && pathspec.match_path_seen(e.path(), &mut one).is_none() {
-                continue;
+                return false;
             }
             for (s, o) in seen.iter_mut().zip(one) {
                 *s |= o;
             }
-            if !e.mode.is_gitlink() {
-                continue;
-            }
-            let path = e.path().to_str_lossy().into_owned();
-            let unmerged = e.stage() != rgit_index::Stage::MERGED;
-            if let Some(last) = out.last_mut() {
-                if last.path == path {
-                    last.unmerged = true;
-                    last.oid = ObjectId::null(self.hash());
-                    continue;
-                }
-            }
-            out.push(Module {
-                path,
-                oid: if unmerged {
-                    ObjectId::null(self.hash())
-                } else {
-                    e.id
-                },
-                unmerged,
-            });
-        }
+            true
+        });
+        let out = rgit_porcelain::submodule::gitlinks(matching, self.hash());
         if let Some(item) = pathspec.unmatched(&seen).next() {
             return Err(Die::Error(
                 rgit_pathspec::messages::did_not_match_known_to_git(item.original()),
@@ -353,14 +301,18 @@ impl Super {
         if !is_relative_url(url) {
             return Ok(url.to_owned());
         }
-        let (remote, remote_url) = self.default_remote_url();
-        let base = match remote_url {
-            Some(u) => u,
-            None => {
+        let head = self.repo.refs.head_target();
+        let base = match rgit_porcelain::submodule::url_base(
+            &self.repo.config,
+            head.as_deref(),
+            &self.work_tree,
+        ) {
+            Ok(u) => u,
+            Err((base, remote)) => {
                 if warn {
                     eprintln!("warning: {}", msg::no_remote_url(&remote));
                 }
-                self.work_tree_url()
+                base
             }
         };
         resolve_relative_url(url, &base, None)
@@ -542,29 +494,6 @@ pub fn prefixed_path(sup: &Super, arg: &str) -> Result<String, Die> {
     Ok(s.trim_end_matches('/').to_owned())
 }
 
-/// Write `key` into the configuration file `path`.
-pub fn set_in_file(path: &Path, key: &str, value: Option<&str>) -> Result<(), Die> {
-    // Names that are not UTF-8 go into the file as their raw bytes.
-    let key = rgit_bstr::to_bytes(key);
-    let raw = value.map(rgit_bstr::to_bytes);
-    let req = SetRequest {
-        key: &key,
-        value: raw.as_deref(),
-        pattern: &ValuePattern::Any,
-        all: value.is_none(),
-        comment: None,
-    };
-    match rgit_config::write::set_in_file(path, &Default::default(), &req) {
-        Ok(()) => Ok(()),
-        Err(e) if value.is_none() => {
-            // Nothing to unset is fine.
-            let _ = e;
-            Ok(())
-        }
-        Err(e) => Err(Die::Fatal(e.to_string())),
-    }
-}
-
 pub fn is_active(config: &ConfigSet, name: &str, path: &str) -> bool {
     rgit_submodule::is_active(config, name.as_bytes(), path.as_bytes())
 }
@@ -578,25 +507,6 @@ pub fn matches_active(specs: &[String], path: &str) -> bool {
     }
 }
 
-/// The remote of the current branch, else the only remote, else `origin`.
-pub fn default_remote(config: &ConfigSet, head_target: Option<&str>) -> String {
-    if let Some(branch) = head_target.and_then(|t| t.strip_prefix("refs/heads/")) {
-        if let Some(r) = config
-            .string(crate::tracking::branch_key(branch, "remote"))
-            .ok()
-            .flatten()
-            .map(|v| rgit_bstr::from_bytes(v).into_owned())
-        {
-            return r;
-        }
-    }
-    let remotes = config.subsections("remote");
-    if remotes.len() == 1 {
-        return remotes[0].to_str_lossy().into_owned();
-    }
-    "origin".to_owned()
-}
-
 /// Whether `url` is relative to the superproject's remote.
 pub fn is_relative_url(url: &str) -> bool {
     rgit_submodule::is_relative_url(url.as_bytes())
@@ -605,35 +515,12 @@ pub fn is_relative_url(url: &str) -> bool {
 /// Resolve the relative URL `rel` against `base`; a relative local `base`
 /// keeps the result relative, with `up_path` in front.
 pub fn resolve_relative_url(rel: &str, base: &str, up_path: Option<&str>) -> Result<String, Die> {
-    rgit_submodule::resolve_relative_url(up_path.map(str::as_bytes), base.as_bytes(), rel.as_bytes())
-        .map(|u| u.to_str_lossy().into_owned())
-        .map_err(|e| Die::Fatal(e.to_string()))
-}
-
-/// Make `p` absolute and drop `.` and `..` components lexically.
-pub fn absolute(p: &Path) -> PathBuf {
-    let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            c => out.push(c),
-        }
-    }
-    rgit_fs::path::to_slash(out)
+    Ok(rgit_porcelain::submodule::resolve_relative_url(rel, base, up_path)?)
 }
 
 /// `target` relative to the directory `base` (both absolute).
 pub fn relative_path(target: &Path, base: &Path) -> PathBuf {
     rgit_fs::path::relative(target, base)
-}
-
-/// The real path of `p` when it exists, else `p` made absolute.
-pub fn real(p: &Path) -> PathBuf {
-    rgit_fs::path::canonicalize(p).unwrap_or_else(|_| absolute(p))
 }
 
 /// The git directory of the submodule work tree `dir`: its `.git`
@@ -650,80 +537,6 @@ pub fn is_populated(dir: &Path) -> bool {
 /// The commit checked out in the submodule at `dir`.
 pub fn sub_head(dir: &Path, hash: HashKind) -> Option<ObjectId> {
     repository::submodule_head(dir, hash)
-}
-
-/// Connect a work tree and a git directory: a `.git` file in the work tree
-/// pointing at the git directory and `core.worktree` pointing back, both
-/// relative.
-pub fn connect(work_tree: &Path, git_dir: &Path) -> Result<(), Die> {
-    let wt = real(work_tree);
-    let gd = real(git_dir);
-    let to_git = relative_path(&gd, &wt);
-    let to_wt = relative_path(&wt, &gd);
-    std::fs::write(
-        work_tree.join_git(".git"),
-        format!("gitdir: {}\n", to_git.to_string_lossy()),
-    )
-    .map_err(|e| Die::Fatal(e.to_string()))?;
-    set_in_file(
-        &git_dir.join_git("config"),
-        "core.worktree",
-        Some(&to_wt.to_string_lossy()),
-    )
-}
-
-/// Move the `.git` directory of the work tree `dir` to `target` and
-/// connect them.
-pub fn relocate_git_dir(dir: &Path, target: &Path) -> Result<(), Die> {
-    move_git_dir(&dir.join_git(".git"), target)?;
-    connect(dir, target)
-}
-
-/// Move the git directory `from` to `target`. The git directories of
-/// nested submodules below its `modules/` move along; their work trees are
-/// connected again.
-pub fn move_git_dir(from: &Path, target: &Path) -> Result<(), Die> {
-    let mut nested = Vec::new();
-    nested_git_dirs(&from.join_git("modules"), &mut nested);
-    let nested: Vec<(PathBuf, PathBuf)> = nested
-        .into_iter()
-        .filter_map(|g| {
-            let wt = get_string(&sub_config(&g), "core.worktree")?;
-            let wt = absolute(&g.join_git(wt));
-            let rel = g.strip_prefix(from).ok()?.to_path_buf();
-            Some((rel, wt))
-        })
-        .collect();
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Die::Fatal(e.to_string()))?;
-    }
-    std::fs::rename(from, target).map_err(|e| Die::Fatal(e.to_string()))?;
-    for (rel, wt) in nested {
-        if wt.join_git(".git").is_file() {
-            connect(&wt, &target.join_git(rel))?;
-        }
-    }
-    Ok(())
-}
-
-/// Every git directory below `dir` (submodules of submodules included).
-fn nested_git_dirs(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        if !p.is_dir() {
-            continue;
-        }
-        if p.join_git("HEAD").is_file() && p.join_git("config").is_file() {
-            out.push(p.clone());
-            nested_git_dirs(&p.join_git("modules"), out);
-        } else {
-            // Names with slashes are nested directories.
-            nested_git_dirs(&p, out);
-        }
-    }
 }
 
 /// Run a child, its output going to ours; the exit code.
@@ -753,17 +566,6 @@ pub fn capture(cmd: &mut Command) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// The configuration of the submodule repository with git directory
-/// `git_dir`.
-pub fn sub_config(git_dir: &Path) -> ConfigSet {
-    std::fs::read(git_dir.join_git("config"))
-        .ok()
-        .and_then(|d| {
-            rgit_config::parse_bytes(&d, Origin::File(git_dir.join_git("config")), Scope::Local).ok()
-        })
-        .unwrap_or_default()
 }
 
 /// The remote a submodule fetches from: the remote of its current branch,

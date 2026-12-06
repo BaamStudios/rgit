@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 
 use rgit_index::{AddOptions, Entry, Index, Mode, NameHash, Stage};
 use rgit_object::ObjectKind;
-use rgit_pathspec::{DirInterest, MatchKind, ParseOptions, Pathspec};
+use rgit_pathspec::{MatchKind, ParseOptions, Pathspec};
 use rgit_worktree::ignore::{Excludes, default_excludes_file};
 use rgit_worktree::stat::{
     Checker, Status, mode_from_metadata, smudge_racy_entries, stat_from_metadata,
@@ -98,182 +98,6 @@ fn spec_match(
     }
 }
 
-struct Walk<'a, 'b> {
-    root: PathBuf,
-    index: &'a Index,
-    pathspec: &'a Pathspec,
-    attrs: Option<&'a RefCell<PathspecAttrs<'b>>>,
-    excludes: Excludes,
-    force: bool,
-    seen: Vec<bool>,
-    found: Vec<(Vec<u8>, bool)>,
-    ignored: Vec<Vec<u8>>,
-    /// `core.ignoreCase`: the index paths by folded name.
-    names: Option<&'a NameHash>,
-}
-
-impl Walk<'_, '_> {
-    /// Whether a pathspec names the directory `dir` or a path below it.
-    fn names_inside(&self, dir: &[u8]) -> bool {
-        self.pathspec.items().iter().any(|it| {
-            if it.is_exclude() {
-                return false;
-            }
-            let p = it.pattern();
-            let p = p.strip_suffix(b"/").unwrap_or(p);
-            p == dir || (p.len() > dir.len() && p.starts_with(dir) && p[dir.len()] == b'/')
-        })
-    }
-
-    /// Whether the index has the file `path` (with `core.ignoreCase`: in
-    /// any case).
-    fn tracked(&self, path: &[u8]) -> bool {
-        !self.index.path_range(path).is_empty() || self.names.is_some_and(|n| n.has_file(path))
-    }
-
-    /// Whether the index has entries below directory `path`.
-    fn tracked_below(&self, path: &[u8]) -> bool {
-        !self.index.dir_range(path).is_empty() || self.names.is_some_and(|n| n.dir(path).is_some())
-    }
-
-    /// With `core.ignoreCase`, git reads the leading directory of a
-    /// pathspec as it was typed, not as the file system spells it:
-    /// `dir/SUB/file` finds `file` in `dir/sub` under the typed name (the
-    /// index then keeps the spelling it already has for the directory).
-    /// Walks those directories whose spelling the regular walk cannot reach.
-    fn walk_typed_directories(&mut self) {
-        let mut dirs: Vec<Vec<u8>> = Vec::new();
-        for it in self.pathspec.items() {
-            if it.is_exclude() {
-                continue;
-            }
-            let literal = &it.pattern()[..it.nowildcard_len().min(it.pattern().len())];
-            let Some(slash) = literal.iter().rposition(|&b| b == b'/') else {
-                continue;
-            };
-            let dir = &literal[..=slash];
-            if !dirs.iter().any(|d| d == dir) && !self.spelled_as_on_disk(dir) {
-                dirs.push(dir.to_vec());
-            }
-        }
-        for dir in dirs {
-            self.walk(&dir, false);
-        }
-    }
-
-    /// Whether every component of `dir` (ending in `/`) is a name its
-    /// parent directory lists, so that the regular walk gets there.
-    fn spelled_as_on_disk(&self, dir: &[u8]) -> bool {
-        let mut at = 0;
-        while let Some(len) = dir[at..].iter().position(|&b| b == b'/') {
-            let name = &dir[at..at + len];
-            let Ok(mut rd) = std::fs::read_dir(os_path(&self.root, &dir[..at])) else {
-                return true;
-            };
-            if !rd.any(|e| {
-                e.is_ok_and(|e| rgit_worktree::precompose::file_name(&e.file_name()) == name)
-            }) {
-                return false;
-            }
-            at += len + 1;
-        }
-        true
-    }
-
-    fn walk(&mut self, dir: &[u8], parent_excluded: bool) {
-        let Ok(rd) = std::fs::read_dir(os_path(&self.root, dir)) else {
-            return;
-        };
-        let mut entries: Vec<(Vec<u8>, std::fs::FileType)> = rd
-            .flatten()
-            .filter_map(|e| {
-                let name = rgit_worktree::precompose::file_name(&e.file_name());
-                Some((name, e.file_type().ok()?))
-            })
-            .collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, ft) in entries {
-            if name == b".git" {
-                continue;
-            }
-            let mut path = dir.to_vec();
-            path.extend_from_slice(&name);
-            if ft.is_dir() {
-                // A submodule is handled with the tracked files; a tracked
-                // file that turned into a directory is walked (adding a
-                // file below it replaces the entry).
-                if self.index.entries_for_path(&path).iter().any(|e| e.mode.is_gitlink()) {
-                    continue;
-                }
-                if !self.pathspec.is_empty()
-                    && self.pathspec.dir_interest(&path) == DirInterest::None
-                {
-                    continue;
-                }
-                let excluded = parent_excluded || self.excludes.is_excluded(&path, true);
-                let dot_git = os_path(&self.root, &path).join(".git");
-                if !self.tracked_below(&path)
-                    && std::fs::symlink_metadata(&dot_git).is_ok()
-                    && !crate::repo::is_main_git_dir(&dot_git)
-                {
-                    // An embedded repository: added as a gitlink when a
-                    // pathspec names it (not a path inside it).
-                    if excluded && !self.force {
-                        if self.names_inside(&path) {
-                            self.ignored.push(path);
-                        }
-                        continue;
-                    }
-                    let mut slashed = path.clone();
-                    slashed.push(b'/');
-                    if !self.pathspec.is_empty() {
-                        let hit = spec_match(self.pathspec, self.attrs, &path, Some(&mut self.seen))
-                            .is_some()
-                            | spec_match(self.pathspec, self.attrs, &slashed, Some(&mut self.seen))
-                                .is_some();
-                        if !hit {
-                            continue;
-                        }
-                    }
-                    self.found.push((path, true));
-                    continue;
-                }
-                if excluded && !self.force {
-                    // Nothing below is added; the directory itself is
-                    // reported when a pathspec reaches into it.
-                    if self.names_inside(&path) {
-                        self.ignored.push(path);
-                    }
-                    continue;
-                }
-                path.push(b'/');
-                self.walk(&path, excluded);
-            } else {
-                if self.tracked(&path) {
-                    continue;
-                }
-                let kind = if self.pathspec.is_empty() {
-                    Some(MatchKind::Recursive)
-                } else {
-                    spec_match(self.pathspec, self.attrs, &path, None)
-                };
-                let Some(kind) = kind else { continue };
-                let excluded = parent_excluded || self.excludes.is_excluded(&path, false);
-                if excluded && !self.force {
-                    if kind == MatchKind::Exact {
-                        self.ignored.push(path);
-                    }
-                    continue;
-                }
-                if !self.pathspec.is_empty() {
-                    let _ = spec_match(self.pathspec, self.attrs, &path, Some(&mut self.seen));
-                }
-                self.found.push((path, false));
-            }
-        }
-    }
-}
-
 pub(crate) fn build_excludes(repo: &Repo, root: &Path) -> Excludes {
     let mut ex = Excludes::new(root.to_path_buf());
     ex.set_ignore_case(repo.config.bool("core.ignorecase").ok().flatten().unwrap_or(false));
@@ -305,77 +129,29 @@ pub(crate) fn entry_for(
     dry_run: bool,
     quiet: bool,
 ) -> Result<Option<Entry>, EntryError> {
-    let shown = lossy(path);
-    let strerror = |e: &std::io::Error| crate::global::strerror(e);
-    let read_err = EntryError::Read;
-    let Some(meta) = checker
-        .lstat(path)
-        .map_err(|e| read_err(format!("lstat(\"{shown}\"): {}", strerror(&e))))?
-    else {
-        return Ok(None);
-    };
-    let Some(mode) = mode_from_metadata(&meta, checker.options(), old.map(|e| e.mode)) else {
-        return Ok(None);
-    };
-    let full = os_path(root, path);
-    let big = if mode.is_file() && crate::large::streams_file(repo.odb(), &meta) {
-        let conv = repo.converter().map_err(EntryError::Fatal)?;
-        if conv.converts(path) {
-            None
-        } else {
-            let id = crate::large::blob_from_file(repo.odb(), repo.hash, &full, meta.len(), !dry_run)
-                .map_err(|e| match e {
-                    crate::large::FileError::Read(e) => {
-                        read_err(format!("open(\"{shown}\"): {}", strerror(&e)))
-                    }
-                    crate::large::FileError::Odb(e) => {
-                        read_err(crate::messages::objects::insert_failure(&e, &shown))
-                    }
-                })?;
-            Some(id)
+    use rgit_porcelain::add::EntryError as E;
+    let entry = rgit_porcelain::add::worktree_entry(
+        repo.odb(),
+        checker,
+        root,
+        path,
+        old.map(|e| e.mode),
+        !dry_run,
+        quiet,
+        || repo.converter().map(crate::convert::Shared),
+    )
+    .map_err(|e| match e {
+        E::Read(m, _) => EntryError::Read(m),
+        E::Converter(d) => EntryError::Fatal(d),
+        E::Convert(e) => EntryError::Fatal(crate::convert::conversion_die(e)),
+    })?;
+    Ok(entry.map(|mut entry| {
+        if let Some(o) = old {
+            entry.flags = o.flags;
+            entry.flags.intent_to_add = false;
         }
-    } else {
-        None
-    };
-    let id = if let Some(id) = big {
-        id
-    } else {
-    let data = if meta.file_type().is_symlink() {
-        std::fs::read_link(&full)
-            .map(|t| t.as_os_str().as_encoded_bytes().to_vec())
-            .map_err(|e| read_err(format!("readlink(\"{shown}\"): {}", strerror(&e))))?
-    } else {
-        let raw = std::fs::read(&full)
-            .map_err(|e| read_err(format!("open(\"{shown}\"): {}", strerror(&e))))?;
-        if mode.is_file() {
-            let conv = repo.converter().map_err(EntryError::Fatal)?;
-            let c = conv.conversion(path);
-            let opts = if quiet {
-                rgit_convert::Options::QUIET
-            } else {
-                rgit_convert::Options::store(conv.config())
-            };
-            conv.to_git_with(&c, path, raw, opts)
-                .map_err(EntryError::Fatal)?
-        } else {
-            raw
-        }
-    };
-    if dry_run {
-        rgit_hash::hash_object(repo.hash, "blob", &data).map_err(|e| read_err(e.to_string()))?
-    } else {
-        repo.odb()
-            .write(ObjectKind::Blob, &data)
-            .map_err(|e| read_err(crate::messages::objects::insert_failure(&e, &shown)))?
-    }
-    };
-    let mut entry = Entry::new(path.to_vec(), Stage::MERGED, mode, id);
-    entry.stat = rgit_worktree::stat::stat_at(root, path, &meta);
-    if let Some(o) = old {
-        entry.flags = o.flags;
-        entry.flags.intent_to_add = false;
-    }
-    Ok(Some(entry))
+        entry
+    }))
 }
 
 /// The empty intent-to-add entry for the new file `path` (`-N`).
@@ -682,7 +458,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     // Paths outside the sparse checkout are left alone without --sparse;
     // pathspecs that only match such paths are reported.
-    let outside = crate::sparse::Outside::new(&repo, sparse.get());
+    let outside = crate::sparse::outside(&repo, sparse.get());
     let mut sparse_seen = vec![false; seen.len()];
 
     // Which pathspecs match tracked paths; checked together with the
@@ -709,17 +485,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut excludes = build_excludes(&repo, &root);
     let mut names = repo.ignore_case().then(|| NameHash::new(&index));
     if !update {
-        let mut walk = Walk {
+        let mut walk = rgit_porcelain::add::Walk {
             root: root.clone(),
             index: &index,
             pathspec: &pathspec,
-            attrs,
+            matcher: |p: &[u8], seen: Option<&mut [bool]>| spec_match(&pathspec, attrs, p, seen),
             excludes,
             force,
             seen,
             found: Vec::new(),
             ignored: Vec::new(),
             names: names.as_ref(),
+            precompose: crate::index_config::precompose(),
+            is_main_git_dir: &crate::repo::is_main_git_dir,
         };
         if walk.names.is_some() {
             walk.walk_typed_directories();
@@ -1142,7 +920,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 // A path the index refuses is reported when it is added.
                 let valid = n
                     .as_ref()
-                    .is_none_or(|n| rgit_index::verify_path_mode(n.path(), n.mode));
+                    .is_none_or(|n| rgit_index::verify_path_mode(n.path(), n.mode, &crate::index_config::path_options()));
                 if show && valid {
                     println!("{}", msg::add(&lossy(path)));
                 }
@@ -1190,7 +968,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         for e in updates {
             let path = e.path().to_vec();
-            match index.add(e, AddOptions { ok_to_replace: true, ..Default::default() }) {
+            match index.add(e, AddOptions {
+                paths: crate::index_config::path_options(),
+                ok_to_replace: true,
+                ..Default::default()
+            }) {
                 Ok(()) => {}
                 // A path the index refuses (e.g. longer than index.maxPathLen).
                 Err(rgit_index::AddError::InvalidPath(p)) => {
@@ -1262,8 +1044,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, &index)?;
-        index
-            .write_file(&path, &repo.index_lock_options(), &opts)
+        crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
             .map_err(|e| Die::Fatal(e.to_string()))?;
     }
     Ok(code)
@@ -1336,8 +1117,7 @@ fn refresh(
         }
         let path = repo.setup.cwd.join(repo.index_path());
         let opts = crate::index_config::write_options(&repo.config, index)?;
-        index
-            .write_file(&path, &repo.index_lock_options(), &opts)
+        crate::sparse_index::write_file(index, &path, &repo.index_lock_options(), &opts)
             .map_err(|e| Die::Fatal(e.to_string()))?;
     }
     Ok(0)

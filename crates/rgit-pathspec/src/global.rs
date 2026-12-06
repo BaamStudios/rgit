@@ -17,8 +17,11 @@ pub const ENV_ICASE: &str = "GIT_ICASE_PATHSPECS";
 /// The four global pathspec switches.
 ///
 /// The CLI sets the environment variables for the command line options (so
-/// that subprocesses inherit them) and the library reads them with
-/// [`GlobalFlags::from_env`].
+/// that subprocesses inherit them) and reads them with
+/// [`GlobalFlags::from_env`]. Nothing in this crate reads the process
+/// environment on its own: a library caller sets the fields, or reads an
+/// environment it was handed with [`GlobalFlags::from_vars`] or
+/// [`GlobalFlags::from_lookup`]. The default is all off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GlobalFlags {
     /// No globbing and no magic at all.
@@ -32,15 +35,38 @@ pub struct GlobalFlags {
 }
 
 impl GlobalFlags {
-    /// Reads the four environment variables of the current process.
+    /// Reads the four environment variables of the current process (for
+    /// the command line; library code uses [`GlobalFlags::from_vars`]).
     ///
     /// # Errors
     /// [`PathspecError::BadBoolEnv`] for a value that is not a boolean.
     pub fn from_env() -> Result<Self, PathspecError> {
-        Self::from_lookup(|name| std::env::var_os(name).map(|v| v.into_encoded_bytes()))
+        Self::from_vars(|name| std::env::var_os(name))
     }
 
-    /// Like [`GlobalFlags::from_env`] with a custom variable lookup.
+    /// Reads the four variables from the environment `var` hands over (a
+    /// lookup by name, like `rgit_config::Environment::var`).
+    ///
+    /// # Errors
+    /// [`PathspecError::BadBoolEnv`] for a value that is not a boolean.
+    ///
+    /// ```
+    /// use rgit_pathspec::GlobalFlags;
+    ///
+    /// let flags = GlobalFlags::from_vars(|name| {
+    ///     (name == "GIT_LITERAL_PATHSPECS").then(|| "1".into())
+    /// })
+    /// .unwrap();
+    /// assert!(flags.literal && !flags.icase);
+    /// ```
+    pub fn from_vars(
+        var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, PathspecError> {
+        Self::from_lookup(|name| var(name).map(|v| v.into_encoded_bytes()))
+    }
+
+    /// Like [`GlobalFlags::from_vars`] with a lookup that returns the raw
+    /// bytes of a value.
     ///
     /// # Errors
     /// [`PathspecError::BadBoolEnv`] for a value that is not a boolean.

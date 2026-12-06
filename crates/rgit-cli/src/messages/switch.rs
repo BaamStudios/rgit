@@ -2,6 +2,9 @@
 //! Messages of `git switch` and `git checkout` (Documentation/git-switch.adoc,
 //! git-checkout.adoc), reproduced verbatim as the `git` binary prints them.
 
+pub use rgit_porcelain::messages::branch::{created_from, reset_to};
+pub use rgit_porcelain::messages::switch::reflog_moving;
+
 pub const USAGE: &[&str] = &["git switch [<options>] [<branch>]"];
 pub const CHECKOUT_USAGE: &[&str] = &[
     "git checkout [<options>] <branch>",
@@ -61,15 +64,6 @@ pub fn invalid_ref(name: &str) -> String {
 pub fn not_valid_branch_name(name: &str) -> String {
     format!("'{name}' is not a valid branch name")
 }
-pub fn reflog_moving(from: &str, to: &str) -> String {
-    format!("checkout: moving from {from} to {to}")
-}
-pub fn created_from(start: &str) -> String {
-    format!("branch: Created from {start}")
-}
-pub fn reset_to(start: &str) -> String {
-    format!("branch: Reset to {start}")
-}
 pub fn not_a_commit_for_branch(start: &str, branch: &str) -> String {
     format!("'{start}' is not a commit and a branch '{branch}' cannot be created from it")
 }
@@ -81,9 +75,6 @@ pub fn detach_takes_no_path(arg: &str) -> String {
 }
 pub fn pathspec_no_match(spec: &str) -> String {
     format!("pathspec '{spec}' did not match any file(s) known to git")
-}
-pub fn path_unmerged(path: &str) -> String {
-    format!("path '{path}' is unmerged")
 }
 pub fn updated_paths_from_index(n: usize) -> String {
     if n == 1 {
@@ -129,20 +120,11 @@ pub const CREATE_OPTIONS_CHECKOUT: &str =
     "options '-b', '-B', and '--orphan' cannot be used together";
 pub const CREATE_OPTIONS_SWITCH: &str =
     "options '-c', '-C', and '--orphan' cannot be used together";
-/// `switch` while an operation is in progress: `what` is "while merging"
-/// and the like, `command` the command whose `--quit` ends it.
-pub fn cannot_switch_in_progress(what: &str, command: &str) -> String {
-    format!(
-        "cannot switch branch {what}\n\
-         Consider \"git {command} --quit\" or \"git worktree add\"."
-    )
-}
 /// After leaving a cherry-pick or revert in progress (`what`: "cherry
 /// picking" or "revert").
 pub fn cancelling(what: &str) -> String {
     format!("cancelling a {what} in progress")
 }
-pub const SWITCHING_WHILE_BISECTING: &str = "you are switching branch while bisecting";
 pub const MISSING_BRANCH_OR_COMMIT: &str = "missing branch or commit argument";
 pub const ONE_REFERENCE_EXPECTED: &str = "only one reference expected";
 pub const DETACH_WITH_CREATE: &str = "'--detach' cannot be used with '-b/-B/--orphan'";

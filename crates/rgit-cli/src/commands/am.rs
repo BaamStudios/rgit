@@ -2,10 +2,11 @@
 //! `git am` (Documentation/git-am.adoc, config/am.adoc): apply a series
 //! of patches from mailboxes, one commit per mail.
 //!
-//! The mails are split with [`rgit_mailinfo::split`], taken apart with
-//! [`rgit_mailinfo::info()`] and applied with `rgit apply --index`; `-3`
+//! The session is [`rgit_porcelain::am`], shared with the library; this
+//! is its host: the mails are applied with `rgit apply --index`, `-3`
 //! falls back to a three-way merge ([`rgit_merge`]) of a base tree
-//! rebuilt from the blob ids in the patch (`apply --build-fake-ancestor`).
+//! rebuilt from the blob ids in the patch (`apply --build-fake-ancestor`),
+//! and the hooks, the editor and signing are the command line's.
 //!
 //! The session lives in `.git/rebase-apply` in git's layout (determined
 //! by running `git am`): the mails `0001`..., `next` and `last`, the
@@ -37,7 +38,10 @@ use rgit_hash::ObjectId;
 use rgit_hook::RunOptions;
 use rgit_ident::ident::{IdentConfig, Resolver as IdentResolver, Role, Strictness};
 use rgit_mailinfo::QuotedCr;
+use rgit_merge::MergeResult;
 use rgit_object::{ObjectKind, Signature};
+use rgit_porcelain::am::mailbox::{self, Format};
+use rgit_porcelain::am::{Answer, Author, Empty, Given, Host, Keep, Session, Settings, state};
 
 use crate::messages::am as msg;
 use crate::prelude::*;
@@ -53,156 +57,16 @@ const SHOW: i32 = 5;
 const RETRY: i32 = 6;
 const ALLOW_EMPTY: i32 = 7;
 
-/// `keep` of the state directory.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Keep {
-    No,
-    Yes,
-    NonPatch,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Empty {
-    Stop,
-    Drop,
-    Keep,
-}
-
-/// The options saved in the state directory.
-#[derive(Clone)]
-struct Settings {
-    threeway: bool,
-    quiet: bool,
-    sign: bool,
-    utf8: bool,
-    keep: Keep,
-    message_id: bool,
-    scissors: Option<bool>,
-    quoted_cr: Option<QuotedCr>,
-    apply_opts: Vec<String>,
-    /// `--[no-]rerere-autoupdate` (`rerere-autoupdate`: `t`, `f`).
-    rerere: Option<bool>,
-}
-
-/// Options given on the command line (`None`: not given).
-#[derive(Default)]
-struct Given {
-    threeway: Option<bool>,
-    quiet: Option<bool>,
-    sign: Option<bool>,
-    utf8: Option<bool>,
-    keep: Option<Keep>,
-    message_id: Option<bool>,
-    scissors: Option<bool>,
-    quoted_cr: Option<QuotedCr>,
-    apply_opts: Option<Vec<String>>,
-    rerere: Option<bool>,
-}
-
-impl Settings {
-    fn apply(&mut self, g: &Given) {
-        if let Some(v) = g.threeway {
-            self.threeway = v;
-        }
-        if let Some(v) = g.quiet {
-            self.quiet = v;
-        }
-        if let Some(v) = g.sign {
-            self.sign = v;
-        }
-        if let Some(v) = g.utf8 {
-            self.utf8 = v;
-        }
-        if let Some(v) = g.keep {
-            self.keep = v;
-        }
-        if let Some(v) = g.message_id {
-            self.message_id = v;
-        }
-        if let Some(v) = g.scissors {
-            self.scissors = Some(v);
-        }
-        if let Some(v) = g.quoted_cr {
-            self.quoted_cr = Some(v);
-        }
-        if let Some(v) = &g.apply_opts {
-            self.apply_opts.clone_from(v);
-        }
-        if let Some(v) = g.rerere {
-            self.rerere = Some(v);
-        }
-    }
-}
-
-fn tf(b: bool) -> &'static str {
-    if b { "t" } else { "f" }
-}
-
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
 fn first_line(m: &[u8]) -> &[u8] {
-    let end = m.iter().position(|&b| b == b'\n').unwrap_or(m.len());
-    &m[..end]
+    state::first_line(m)
 }
 
 fn io_die(e: std::io::Error) -> Die {
     Die::Fatal(crate::global::strerror(&e))
-}
-
-/// Quotes `s` for the shell like git's `sq_quote`.
-fn sq(s: &str) -> String {
-    crate::context::sq_quote(s)
-}
-
-/// Splits `'a' 'b\''c'` into its words.
-fn sq_dequote_words(s: &str) -> Vec<String> {
-    sq_dequote_bytes(s.as_bytes())
-        .into_iter()
-        .map(|w| lossy(&w))
-        .collect()
-}
-
-/// [`sq_dequote_words`] on bytes (author names keep their encoding).
-fn sq_dequote_bytes(s: &[u8]) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut cur = Vec::new();
-    let mut in_word = false;
-    let mut chars = s.iter().copied();
-    while let Some(c) = chars.next() {
-        match c {
-            b'\'' => {
-                in_word = true;
-                for d in chars.by_ref() {
-                    if d == b'\'' {
-                        break;
-                    }
-                    cur.push(d);
-                }
-            }
-            b'\\' => {
-                if let Some(d) = chars.next() {
-                    cur.push(d);
-                }
-                in_word = true;
-            }
-            b' ' | b'\t' | b'\n' => {
-                if in_word {
-                    out.push(std::mem::take(&mut cur));
-                    in_word = false;
-                }
-            }
-            _ => {
-                cur.push(c);
-                in_word = true;
-            }
-        }
-    }
-    if in_word {
-        out.push(cur);
-    }
-    out
 }
 
 /// The process environment with some variables replaced.
@@ -224,90 +88,6 @@ impl Environment for Overlay {
     }
 }
 
-/// What the info file of a mail says.
-#[derive(Default)]
-struct MailInfo {
-    author: Vec<u8>,
-    email: Vec<u8>,
-    date: Vec<u8>,
-    subject: Vec<u8>,
-}
-
-fn parse_info(data: &[u8]) -> MailInfo {
-    let mut out = MailInfo::default();
-    let mut subjects: Vec<&[u8]> = Vec::new();
-    for line in data.split(|&b| b == b'\n') {
-        if let Some(v) = line.strip_prefix(b"Author: ") {
-            out.author = v.to_vec();
-        } else if let Some(v) = line.strip_prefix(b"Email: ") {
-            out.email = v.to_vec();
-        } else if let Some(v) = line.strip_prefix(b"Date: ") {
-            out.date = v.to_vec();
-        } else if let Some(v) = line.strip_prefix(b"Subject: ") {
-            subjects.push(v);
-        }
-    }
-    out.subject = subjects.join(&b'\n');
-    out
-}
-
-/// The author of the current mail, from `author-script`. The values are
-/// bytes: a name in the commit encoding need not be UTF-8.
-#[derive(Default, Clone)]
-struct Author {
-    name: Vec<u8>,
-    email: Vec<u8>,
-    date: Vec<u8>,
-}
-
-/// `'<value>'` with `'` and `!` escaped like git's shell quoting.
-fn sq_bytes(v: &[u8]) -> Vec<u8> {
-    let mut out = vec![b'\''];
-    for &b in v {
-        if b == b'\'' || b == b'!' {
-            out.extend_from_slice(b"'\\");
-            out.push(b);
-            out.push(b'\'');
-        } else {
-            out.push(b);
-        }
-    }
-    out.push(b'\'');
-    out
-}
-
-fn author_script(a: &Author) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (k, v) in [
-        ("GIT_AUTHOR_NAME", &a.name),
-        ("GIT_AUTHOR_EMAIL", &a.email),
-        ("GIT_AUTHOR_DATE", &a.date),
-    ] {
-        out.extend_from_slice(k.as_bytes());
-        out.push(b'=');
-        out.extend_from_slice(&sq_bytes(v));
-        out.push(b'\n');
-    }
-    out
-}
-
-fn read_author_script(data: &[u8]) -> Author {
-    let mut a = Author::default();
-    for line in data.split(|&b| b == b'\n') {
-        let Some(eq) = line.iter().position(|&b| b == b'=') else {
-            continue;
-        };
-        let v = sq_dequote_bytes(&line[eq + 1..]).join(&b' ');
-        match &line[..eq] {
-            b"GIT_AUTHOR_NAME" => a.name = v,
-            b"GIT_AUTHOR_EMAIL" => a.email = v,
-            b"GIT_AUTHOR_DATE" => a.date = v,
-            _ => {}
-        }
-    }
-    a
-}
-
 /// Bytes as an environment value.
 fn os_bytes(v: &[u8]) -> OsString {
     #[cfg(unix)]
@@ -321,70 +101,18 @@ fn os_bytes(v: &[u8]) -> OsString {
     }
 }
 
-struct Am<'c> {
+/// The command line's side of an `am` session.
+struct Cli<'c> {
     ctx: &'c mut Context,
     /// The state directory.
     dir: PathBuf,
-    /// The state directory as messages name it.
-    shown_dir: String,
     git_dir: PathBuf,
     work_tree: PathBuf,
     config: ConfigSet,
-    saved: Settings,
-    cur: Settings,
-    resolvemsg: Option<String>,
     committer_date_is_author_date: bool,
     ignore_date: bool,
-    no_verify: bool,
-    empty: Empty,
     /// `-S[<key>]` / `--no-gpg-sign`, else `commit.gpgSign`.
     sign: Option<crate::signing::Sign>,
-    /// `--rebasing`, or a session it started.
-    rebasing: bool,
-    /// `-i`: ask before each patch (until "accept all").
-    interactive: bool,
-}
-
-/// An answer to the `--interactive` question.
-enum Answer {
-    Yes,
-    No,
-}
-
-/// What applying a patch did.
-enum Applied {
-    Yes,
-    /// Failed; the messages are printed.
-    No,
-    /// The three-way merge left `HEAD`'s tree as it was.
-    Already,
-}
-
-/// How a patch ended when it did not end in a commit.
-enum Stop {
-    /// Failed; the message and hints are printed, exit 128.
-    Failed,
-    /// Pass this on.
-    Die(Die),
-}
-
-impl From<Die> for Stop {
-    fn from(d: Die) -> Stop {
-        Stop::Die(d)
-    }
-}
-
-impl From<Fail> for Stop {
-    fn from(f: Fail) -> Stop {
-        match f {
-            Fail::Error(m) => {
-                eprintln!("error: {m}");
-                Stop::Failed
-            }
-            Fail::Printed => Stop::Failed,
-            Fail::Die(d) => Stop::Die(d),
-        }
-    }
 }
 
 fn out(line: &str) {
@@ -393,7 +121,19 @@ fn out(line: &str) {
     let _ = o.flush();
 }
 
-impl<'c> Am<'c> {
+/// A failure of a step: printed, `None`; or passed on.
+fn failed<T>(f: Fail) -> Result<Option<T>, Die> {
+    match f {
+        Fail::Error(m) => {
+            eprintln!("error: {m}");
+            Ok(None)
+        }
+        Fail::Printed => Ok(None),
+        Fail::Die(d) => Err(d),
+    }
+}
+
+impl Cli<'_> {
     fn repo(&self) -> Result<Repo, Die> {
         Repo::open(self.ctx, Mode::Required)
     }
@@ -406,123 +146,16 @@ impl<'c> Am<'c> {
         std::fs::read_to_string(self.path(name)).ok()
     }
 
-    fn write(&self, name: &str, data: impl AsRef<[u8]>) -> Result<(), Die> {
-        std::fs::write(self.path(name), data).map_err(io_die)
+    fn head_commit(&self) -> Result<Option<ObjectId>, Die> {
+        let mut repo = self.repo()?;
+        Ok(seq::head_commit(&mut repo))
     }
 
-    fn number(&self, name: &str) -> usize {
-        self.read(name)
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
-    }
-
-    fn msgnum(&self, n: usize) -> String {
-        let prec = self.number("prec").clamp(4, 9);
-        format!("{n:0prec$}")
-    }
-
-    fn in_progress(dir: &Path) -> bool {
-        dir.join("last").is_file() && dir.join("next").is_file()
-    }
-
-    fn save_settings(&self) -> Result<(), Die> {
-        let s = &self.saved;
-        self.write("threeway", tf(s.threeway))?;
-        self.write("quiet", tf(s.quiet))?;
-        self.write("sign", tf(s.sign))?;
-        self.write("utf8", tf(s.utf8))?;
-        self.write(
-            "keep",
-            match s.keep {
-                Keep::No => "f",
-                Keep::Yes => "t",
-                Keep::NonPatch => "b",
-            },
-        )?;
-        self.write("messageid", tf(s.message_id))?;
-        self.write(
-            "scissors",
-            match s.scissors {
-                None => "",
-                Some(b) => tf(b),
-            },
-        )?;
-        self.write("quoted-cr", s.quoted_cr.map_or("", QuotedCr::name))?;
-        let mut opts = String::new();
-        for o in &s.apply_opts {
-            opts.push(' ');
-            opts.push_str(&sq(o));
+    fn head_tree(&self, repo: &Repo, head: Option<ObjectId>) -> Result<ObjectId, Die> {
+        match head {
+            Some(h) => seq::tree_of(repo, &h).map_err(|_| Die::Fatal(h.to_hex())),
+            None => Ok(ObjectId::empty_tree(repo.hash)),
         }
-        self.write("apply-opt", opts)?;
-        if let Some(r) = s.rerere {
-            self.write("rerere-autoupdate", format!("{}\n", tf(r)))?;
-        }
-        Ok(())
-    }
-
-    fn load_settings(&mut self) {
-        let flag = |name: &str| self.read(name).map(|s| s.trim() == "t").unwrap_or(false);
-        let s = Settings {
-            threeway: flag("threeway"),
-            quiet: flag("quiet"),
-            sign: flag("sign"),
-            utf8: self.read("utf8").map(|s| s.trim() != "f").unwrap_or(true),
-            keep: match self.read("keep").as_deref().map(str::trim) {
-                Some("t") => Keep::Yes,
-                Some("b") => Keep::NonPatch,
-                _ => Keep::No,
-            },
-            message_id: flag("messageid"),
-            scissors: match self.read("scissors").as_deref().map(str::trim) {
-                Some("t") => Some(true),
-                Some("f") => Some(false),
-                _ => None,
-            },
-            quoted_cr: self
-                .read("quoted-cr")
-                .and_then(|s| QuotedCr::parse(s.trim())),
-            apply_opts: sq_dequote_words(&self.read("apply-opt").unwrap_or_default()),
-            rerere: match self.read("rerere-autoupdate").as_deref().map(str::trim) {
-                Some("t") => Some(true),
-                Some("f") => Some(false),
-                _ => None,
-            },
-        };
-        self.saved = s.clone();
-        self.cur = s;
-    }
-
-    /// The hints after a failure.
-    fn advise_failure(&self, show_patch: bool, empty: bool) -> Result<(), Die> {
-        let mut text = String::new();
-        if show_patch {
-            text.push_str(msg::HINT_SHOW_PATCH);
-            text.push('\n');
-        }
-        match &self.resolvemsg {
-            Some(r) => {
-                text.push_str(r);
-                text.push('\n');
-            }
-            None => {
-                let cmd = if self.interactive { "git am -i" } else { "git am" };
-                text.push_str(&msg::hint_continue(cmd));
-                text.push('\n');
-                text.push_str(&msg::hint_skip(cmd));
-                text.push('\n');
-                if empty {
-                    text.push_str(&msg::hint_allow_empty(cmd));
-                    text.push('\n');
-                }
-                text.push_str(&msg::hint_abort(cmd));
-                text.push('\n');
-            }
-        }
-        let repo = self.repo()?;
-        self.ctx
-            .advisor(&repo.config)?
-            .advise(Advice::MergeConflict, text.trim_end_matches('\n'))
-            .map_err(Die::Fatal)
     }
 
     /// Runs `rgit <args>` in the work tree.
@@ -554,22 +187,10 @@ impl<'c> Am<'c> {
         Ok((output.status.code().unwrap_or(128), output.stdout))
     }
 
-    fn head(&self) -> Result<Option<ObjectId>, Die> {
-        let mut repo = self.repo()?;
-        Ok(seq::head_commit(&mut repo))
-    }
-
-    fn head_tree(&self, repo: &Repo, head: Option<ObjectId>) -> Result<ObjectId, Die> {
-        match head {
-            Some(h) => seq::tree_of(repo, &h).map_err(|_| Die::Fatal(h.to_hex())),
-            None => Ok(ObjectId::empty_tree(repo.hash)),
-        }
-    }
-
     /// Paths where the index differs from `HEAD`.
-    fn dirty_paths(&self) -> Result<Vec<String>, Die> {
+    fn dirty(&self) -> Result<Vec<String>, Die> {
         let repo = self.repo()?;
-        let head = self.head()?;
+        let head = self.head_commit()?;
         let (index, _) = repo.read_index()?;
         let mut tree = crate::tree_changes::Flat::new();
         if let Some(h) = head {
@@ -597,146 +218,9 @@ impl<'c> Am<'c> {
         Ok(dirty)
     }
 
-    // ------------------------------------------------------------------
-    // Parsing a mail.
-
-    fn mailinfo_options(&self) -> rgit_mailinfo::Options {
-        let mut o = rgit_mailinfo::Options::default();
-        let _ = crate::commands::mailinfo::config_defaults(&self.config, &mut o);
-        o.keep_subject = self.cur.keep == Keep::Yes;
-        o.keep_non_patch = self.cur.keep == Keep::NonPatch;
-        o.add_message_id = self.cur.message_id;
-        if let Some(s) = self.cur.scissors {
-            o.use_scissors = s;
-        }
-        if let Some(q) = self.cur.quoted_cr {
-            o.quoted_cr = q;
-        }
-        o.metainfo_charset = self
-            .cur
-            .utf8
-            .then(|| crate::commands::mailinfo::commit_encoding(&self.config));
-        o
-    }
-
-    /// Takes mail `n` apart; `Ok(false)` when it has no patch and is to be
-    /// dropped.
-    fn parse_mail(&self, n: usize) -> Result<bool, Stop> {
-        let mail_path = self.path(&self.msgnum(n));
-        let data = std::fs::read(&mail_path).map_err(io_die)?;
-        let info = rgit_mailinfo::info(&data, &self.mailinfo_options());
-        rgit_mailinfo_report(&info);
-        if info.failed {
-            return Err(Stop::Die(Die::Fatal(msg::could_not_parse(
-                &mail_path.to_string_lossy(),
-            ))));
-        }
-        self.write("info", &info.info)?;
-        self.write("msg", &info.msg)?;
-        self.write("patch", &info.patch)?;
-        if info.format_flowed {
-            eprintln!("warning: {}", msg::FORMAT_FLOWED);
-        }
-        let mi = parse_info(&info.info);
-        // The identity is re-coded to the commit encoding even with
-        // `--no-utf8`, which keeps only the message as it is.
-        let ident = if self.cur.utf8 {
-            None
-        } else {
-            let mut o = self.mailinfo_options();
-            o.metainfo_charset = Some(crate::commands::mailinfo::commit_encoding(&self.config));
-            Some(parse_info(&rgit_mailinfo::info(&data, &o).info))
-        };
-        let ident = ident.as_ref().unwrap_or(&mi);
-        if mi.subject == msg::PINE_INTERNAL_DATA.as_bytes() {
-            // The first message of a Pine mailbox holds the folder's data.
-            return Ok(false);
-        }
-        let mut message = mi.subject.clone();
-        message.extend_from_slice(b"\n\n");
-        message.extend_from_slice(&info.msg);
-        let mut message = rgit_commit::message::stripspace(&message, None);
-        if self.cur.sign {
-            message = self.signoff(&message)?;
-        }
-        let mut author = Author {
-            name: ident.author.clone(),
-            email: ident.email.clone(),
-            date: mi.date.clone(),
-        };
-        // `rebase --apply`: the original commit's message and author.
-        if self.rebasing
-            && let Some(orig) = self.original_commit(&data)
-        {
-            let repo = self.repo()?;
-            if let Some(rgit_object::Object::Commit(c)) = repo.read_object(&orig)
-                && let Some(a) = c.author().and_then(|a| a.to_owned())
-            {
-                message = c.message().to_vec();
-                if self.cur.sign {
-                    message = self.signoff(&message)?;
-                }
-                author = Author {
-                    name: a.name.to_vec(),
-                    email: a.email.to_vec(),
-                    date: format!("@{}", a.time).into_bytes(),
-                };
-            }
-            self.write("original-commit", format!("{}\n", orig.to_hex()))?;
-        }
-        self.write("author-script", author_script(&author))?;
-        self.write("final-commit", &message)?;
-        if info.patch.is_empty() {
-            let subject = lossy(first_line(&message));
-            match self.empty {
-                Empty::Drop => {
-                    out(&msg::skipping(&subject));
-                    return Ok(false);
-                }
-                Empty::Keep => {
-                    out(&msg::creating_empty(&subject));
-                }
-                Empty::Stop => {
-                    out(msg::PATCH_IS_EMPTY);
-                    self.advise_failure(false, true)?;
-                    return Err(Stop::Die(Die::Exit(128)));
-                }
-            }
-        }
-        Ok(true)
-    }
-
-    /// The commit named by the `From <commit> <date>` line a mail of
-    /// `format-patch` starts with.
-    fn original_commit(&self, mail: &[u8]) -> Option<ObjectId> {
-        let line = mail.split(|&b| b == b'\n').next()?;
-        let rest = line.strip_prefix(b"From ")?;
-        let hex = rest.split(|&b| b == b' ').next()?;
-        let repo = self.repo().ok()?;
-        ObjectId::from_hex(repo.hash, hex).ok()
-    }
-
-    fn signoff(&self, message: &[u8]) -> Result<Vec<u8>, Die> {
-        let repo = self.repo()?;
-        let committer = seq::ident(&repo, Role::Committer)?;
-        let mut line = b"Signed-off-by: ".to_vec();
-        line.extend_from_slice(&committer.name);
-        line.extend_from_slice(b" <");
-        line.extend_from_slice(&committer.email);
-        line.push(b'>');
-        let conf = seq::trailer_config(&repo)?;
-        Ok(rgit_trailer::append_signoff(message, &line, &conf, b"#"))
-    }
-
-    // ------------------------------------------------------------------
-    // `--interactive`.
-
-    /// Shows the message of the current patch and asks whether to apply
-    /// it: `e` edits the message, `v` shows the patch (after a conflict:
-    /// the resolution), `a` applies this and all further patches.
-    fn ask(&mut self, resolved: bool) -> Result<Answer, Die> {
+    fn ask_user(&mut self, dir: &Path, resolved: bool) -> Result<Answer, Die> {
         loop {
-            let mut message = std::fs::read(self.path("final-commit")).unwrap_or_default();
+            let mut message = std::fs::read(dir.join("final-commit")).unwrap_or_default();
             if !message.is_empty() && !message.ends_with(b"\n") {
                 message.push(b'\n');
             }
@@ -756,16 +240,13 @@ impl<'c> Am<'c> {
             match line.trim_start().chars().next().map(|c| c.to_ascii_lowercase()) {
                 Some('y') => return Ok(Answer::Yes),
                 Some('n') => return Ok(Answer::No),
-                Some('a') => {
-                    self.interactive = false;
-                    return Ok(Answer::Yes);
-                }
-                Some('e') => self.edit_message()?,
+                Some('a') => return Ok(Answer::All),
+                Some('e') => self.edit_message(&dir.join("final-commit"))?,
                 Some('v') if resolved => {
                     self.run_self(&["diff".into(), "--cached".into()], &[], false, false)?;
                 }
                 Some('v') => {
-                    let patch = std::fs::read(self.path("patch")).unwrap_or_default();
+                    let patch = std::fs::read(dir.join("patch")).unwrap_or_default();
                     let mut o = std::io::stdout().lock();
                     let _ = o.write_all(&patch);
                     let _ = o.flush();
@@ -776,10 +257,10 @@ impl<'c> Am<'c> {
     }
 
     /// `e`: the message of the current patch in the editor.
-    fn edit_message(&self) -> Result<(), Die> {
+    fn edit_message(&self, path: &Path) -> Result<(), Die> {
         let env = SystemEnv::default();
         let editor = rgit_ident::editor::editor(&self.config, &env).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let opts = rgit_ident::editor::LaunchOptions {
@@ -787,187 +268,39 @@ impl<'c> Am<'c> {
             env: self.ctx.child_env(),
             cwd: None,
         };
-        if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &self.path("final-commit"), &opts) {
-            e.print();
+        if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), path, &opts) {
+            eprint!("{}", e.stderr_text());
             return Err(Die::Exit(rgit_options::EXIT_FATAL));
         }
         Ok(())
     }
 
-    // ------------------------------------------------------------------
-    // Applying.
-
-    fn apply_args(&self, extra: &[&str]) -> Vec<String> {
-        let mut args: Vec<String> = vec!["apply".into()];
-        args.extend(extra.iter().map(|s| (*s).to_owned()));
-        args.extend(self.cur.apply_opts.iter().cloned());
-        args.push(self.patch_arg());
-        args
-    }
-
     /// The patch file as `apply` (run in the work tree) is given it: relative
     /// to the work tree when the state directory is inside it.
-    fn patch_arg(&self) -> String {
-        let p = self.path("patch");
+    fn patch_arg(&self, p: &Path) -> String {
         p.strip_prefix(&self.work_tree)
-            .unwrap_or(&p)
+            .unwrap_or(p)
             .to_string_lossy()
             .into_owned()
     }
 
-    /// Applies the patch to index and work tree; with `-3` falls back to
-    /// a three-way merge. `Applied::No`: failed (messages printed).
-    fn apply_patch(&self, subject: &str) -> Result<Applied, Stop> {
-        let yes_no = |ok: bool| if ok { Applied::Yes } else { Applied::No };
-        if !self.cur.threeway {
-            let (code, _) = self.run_self(&self.apply_args(&["--index"]), &[], false, false)?;
-            return Ok(yes_no(code == 0));
-        }
-        let (code, _) = self.run_self(&self.apply_args(&["--index"]), &[], true, false)?;
-        if code == 0 {
-            return Ok(Applied::Yes);
-        }
-        self.three_way(subject)
+    /// `apply <opts> <patch>` with `args` before the options.
+    fn apply_args(&self, extra: &[String], opts: &[String], patch: &Path) -> Vec<String> {
+        let mut args: Vec<String> = vec!["apply".into()];
+        args.extend(extra.iter().cloned());
+        args.extend(opts.iter().cloned());
+        args.push(self.patch_arg(patch));
+        args
     }
 
-    fn three_way(&self, subject: &str) -> Result<Applied, Stop> {
-        let tmp = self.path("patch-merge-index");
-        let _ = std::fs::remove_file(&tmp);
-        let fake = format!("--build-fake-ancestor={}", tmp.to_string_lossy());
-        let (code, _) = self.run_self(
-            &{
-                let mut a = vec!["apply".to_owned(), fake];
-                a.extend(self.cur.apply_opts.iter().cloned());
-                a.push(self.patch_arg());
-                a
-            },
-            &[],
-            false,
-            false,
-        )?;
-        if code != 0 {
-            eprintln!("error: {}", msg::NO_FAKE_ANCESTOR);
-            return Ok(Applied::No);
-        }
-        let env = [("GIT_INDEX_FILE", tmp.clone().into_os_string())];
-        let tree_of_tmp = |am: &Am| -> Result<Option<ObjectId>, Die> {
-            let (code, stdout) = am.run_self(&["write-tree".into()], &env, false, true)?;
-            if code != 0 {
-                return Ok(None);
-            }
-            let repo = am.repo()?;
-            let hex = lossy(&stdout);
-            Ok(ObjectId::from_hex(repo.hash, hex.trim().as_bytes()).ok())
-        };
-        let Some(base) = tree_of_tmp(self)? else {
-            return Ok(Applied::No);
-        };
-        let repo = self.repo()?;
-        let head = self.head()?;
-        let head_tree = self.head_tree(&repo, head)?;
-        if !self.cur.quiet {
-            out(msg::USING_INDEX_INFO);
-            let mut base_flat = crate::tree_changes::Flat::new();
-            crate::tree_changes::flatten_tree(&repo, &base, &mut base_flat)?;
-            let mut head_flat = crate::tree_changes::Flat::new();
-            crate::tree_changes::flatten_tree(&repo, &head_tree, &mut head_flat)?;
-            let mut text = String::new();
-            for (p, side) in &base_flat {
-                let status = match head_flat.get(p) {
-                    None => "D",
-                    Some(h) if h == side => continue,
-                    Some(_) => "M",
-                };
-                text.push_str(status);
-                text.push('\t');
-                let mut q = Vec::new();
-                crate::quote::write_quoted(&mut q, p, repo.quote_path());
-                text.push_str(&lossy(&q));
-                text.push('\n');
-            }
-            let mut o = std::io::stdout().lock();
-            let _ = o.write_all(text.as_bytes());
-            let _ = o.flush();
-        }
-        let mut args = vec!["apply".to_owned(), "--cached".to_owned()];
-        args.extend(self.cur.apply_opts.iter().cloned());
-        args.push(self.patch_arg());
-        let (code, _) = self.run_self(&args, &env, false, false)?;
-        if code != 0 {
-            return Ok(Applied::No);
-        }
-        let Some(theirs) = tree_of_tmp(self)? else {
-            return Ok(Applied::No);
-        };
-        let _ = std::fs::remove_file(&tmp);
-        if !self.cur.quiet {
-            out(msg::FALLING_BACK);
-        }
-        let mut opts = rgit_merge::Options {
-            branch1: b"HEAD".to_vec(),
-            branch2: subject.as_bytes().to_vec(),
-            ancestor: msg::FAKE_ANCESTOR_LABEL.as_bytes().to_vec(),
-            style: crate::commands::merge_file::config_style(&repo.config)?,
-            ..rgit_merge::Options::default()
-        };
-        crate::commands::merge_tree::apply_rename_config(&repo.config, &mut opts);
-        // The constructed base holds only the patched files, so git's
-        // am does not look for directory renames.
-        opts.directory_renames = rgit_merge::DirectoryRenames::False;
-        // The `merge` and `conflict-marker-size` attributes of the paths.
-        opts.path_merge = Some(crate::commands::merge::attrs::RepoPathMerge::open(
-            self.ctx,
-            &repo,
-            opts.renormalize,
-            Some(&theirs),
-            None,
-        )?);
-        let result = rgit_merge::merge_trees(repo.odb(), &base, &head_tree, &theirs, &opts)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-        if result.tree == ObjectId::empty_tree(repo.hash) {
-            repo.odb()
-                .write(ObjectKind::Tree, b"")
-                .map_err(|e| Die::Fatal(e.to_string()))?;
-        }
-        seq::two_way(&repo, head_tree, result.tree, Some(&result), true)?;
-        if !self.cur.quiet {
-            let mut text = Vec::new();
-            for m in &result.messages {
-                text.extend_from_slice(&m.text);
-                text.push(b'\n');
-            }
-            let mut o = std::io::stdout().lock();
-            let _ = o.write_all(&text);
-            let _ = o.flush();
-        }
-        if !result.clean {
-            crate::rerere::auto(self.ctx, self.cur.rerere)?;
-            eprintln!("error: {}", msg::FAILED_TO_MERGE);
-            return Ok(Applied::No);
-        }
-        if result.tree == head_tree {
-            out(msg::ALREADY_APPLIED);
-            return Ok(Applied::Already);
-        }
-        Ok(Applied::Yes)
-    }
-
-    // ------------------------------------------------------------------
-    // Committing.
-
-    fn commit(&self, message: &[u8]) -> Result<(), Die> {
-        if message.contains(&0) {
-            return Err(Die::Error(msg::NUL_IN_MESSAGE.to_owned(), 128));
-        }
+    fn commit_mail(&self, message: &[u8], a: &Author) -> Result<ObjectId, Die> {
         let mut repo = self.repo()?;
         let (index, _) = repo.read_index()?;
         let tree = crate::commands::write_tree::write_tree(&repo, &index, false, None)?;
         drop(index);
         let head = seq::head_commit(&mut repo);
-        let author_data = std::fs::read(self.path("author-script")).unwrap_or_default();
-        let a = read_author_script(&author_data);
         let icfg = IdentConfig::from_config(&repo.config).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let author_env = Overlay {
@@ -1039,18 +372,7 @@ impl<'c> Am<'c> {
             .unwrap_or_else(|| "am".to_owned());
         let what = format!("{action}: {}", lossy(first_line(message)));
         seq::update_head(self.ctx, &repo, oid, head, &what)?;
-        self.write("abort-safety", format!("{}\n", oid.to_hex()))?;
-        if self.rebasing
-            && let Some(orig) = self.read("original-commit")
-        {
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.path("rewritten"))
-                .map_err(io_die)?;
-            writeln!(f, "{} {}", orig.trim(), oid.to_hex()).map_err(io_die)?;
-        }
-        Ok(())
+        Ok(oid)
     }
 
     fn run_hook(&self, name: &str, args: &[String]) -> Result<bool, Die> {
@@ -1064,172 +386,11 @@ impl<'c> Am<'c> {
         Ok(crate::hooks::run(&hooks, name, &o)?.ok())
     }
 
-    // ------------------------------------------------------------------
-    // The loop.
-
-    fn next_patch(&mut self) -> Result<(), Die> {
-        let n = self.number("next") + 1;
-        self.write("next", format!("{n}\n"))?;
-        for f in ["author-script", "final-commit", "original-commit"] {
-            let _ = std::fs::remove_file(self.path(f));
-        }
-        // The command line options were for the patch just finished.
-        self.cur = self.saved.clone();
-        Ok(())
-    }
-
-    /// Fails the current patch: "Patch failed at", hints, exit 128.
-    fn fail_patch(&self, n: usize, subject: &str) -> Result<i32, Die> {
-        out(&msg::patch_failed(&self.msgnum(n), subject));
-        self.advise_failure(true, false)?;
-        Ok(128)
-    }
-
-    /// Applies the patches from `next` on. With `retry` the current one is
-    /// not parsed again.
-    fn run(&mut self, mut retry: bool) -> CmdResult {
-        self.refresh_index()?;
-        loop {
-            let n = self.number("next");
-            let last = self.number("last");
-            if n > last || n == 0 {
-                break;
-            }
-            if !self.path(&self.msgnum(n)).is_file() {
-                self.next_patch()?;
-                retry = false;
-                continue;
-            }
-            if !retry {
-                match self.parse_mail(n) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        self.next_patch()?;
-                        continue;
-                    }
-                    Err(Stop::Failed) => return Ok(128),
-                    Err(Stop::Die(d)) => return Err(d),
-                }
-                if !self.no_verify {
-                    let shown = self.path("final-commit").to_string_lossy().into_owned();
-                    if !self.run_hook("applypatch-msg", &[shown])? {
-                        return Ok(1);
-                    }
-                }
-            }
-            retry = false;
-            if self.interactive {
-                if let Answer::No = self.ask(false)? {
-                    self.next_patch()?;
-                    continue;
-                }
-            }
-            let message = std::fs::read(self.path("final-commit")).unwrap_or_default();
-            let subject = lossy(first_line(&message));
-            let patch_empty = std::fs::metadata(self.path("patch"))
-                .map(|m| m.len() == 0)
-                .unwrap_or(true);
-            if !self.cur.quiet && !(patch_empty && self.empty == Empty::Keep) {
-                out(&msg::applying(&subject));
-            }
-            if !patch_empty {
-                match self.apply_patch(&subject) {
-                    Ok(Applied::Yes) => {}
-                    // The merge changed nothing: no commit.
-                    Ok(Applied::Already) => {
-                        self.next_patch()?;
-                        continue;
-                    }
-                    Ok(Applied::No) | Err(Stop::Failed) => return self.fail_patch(n, &subject),
-                    Err(Stop::Die(d)) => return Err(d),
-                }
-            }
-            if !self.no_verify && !self.run_hook("pre-applypatch", &[])? {
-                return Ok(1);
-            }
-            self.commit(&message)?;
-            let _ = self.run_hook("post-applypatch", &[])?;
-            self.next_patch()?;
-        }
-        if self.rebasing
-            && let Ok(list) = std::fs::read(self.path("rewritten"))
-        {
-            if !list.is_empty() {
-                crate::notes::rewrite_list(
-                    self.ctx,
-                    "rebase",
-                    &list,
-                    &crate::messages::notes::added_by("rebase"),
-                )?;
-            }
-            let repo = self.repo()?;
-            let hooks = crate::hooks::for_repo(self.ctx, &repo.setup, &repo.config)?;
-            if !list.is_empty() && hooks.exists("post-rewrite") {
-                let mut o = RunOptions::with_args(["rebase"]);
-                o.stdin = rgit_hook::Input::Data(&list);
-                crate::hooks::run(&hooks, "post-rewrite", &o)?;
-            }
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
-        if !self.rebasing {
-            crate::maintenance::run_auto(self.ctx);
-        }
-        Ok(0)
-    }
-
-    // ------------------------------------------------------------------
-    // Resuming.
-
-    /// `--continue` (and `--allow-empty`).
-    fn resolved(&mut self, allow_empty: bool) -> CmdResult {
-        let message = std::fs::read(self.path("final-commit")).unwrap_or_default();
-        let subject = lossy(first_line(&message));
-        out(&msg::applying(&subject));
-        if self.interactive {
-            if let Answer::No = self.ask(true)? {
-                self.next_patch()?;
-                return self.run(false);
-            }
-        }
-        // The message may have been edited.
-        let mut message = std::fs::read(self.path("final-commit")).unwrap_or_default();
-        let repo = self.repo()?;
-        let (index, _) = repo.read_index()?;
-        if index.has_conflicts() {
-            out(msg::UNMERGED);
-            self.advise_failure(false, false)?;
-            return Ok(128);
-        }
-        let head = self.head()?;
-        let head_tree = self.head_tree(&repo, head)?;
-        if seq::index_matches_tree(&repo, &index, &head_tree)? {
-            let patch_empty = std::fs::metadata(self.path("patch"))
-                .map(|m| m.len() == 0)
-                .unwrap_or(false);
-            if !(allow_empty && patch_empty) {
-                out(msg::NO_CHANGES);
-                self.advise_failure(false, false)?;
-                return Ok(128);
-            }
-            out(msg::RECORDED_EMPTY);
-        }
-        drop(index);
-        drop(repo);
-        crate::rerere::auto(self.ctx, None)?;
-        if self.cur.sign {
-            message = self.signoff(&message)?;
-        }
-        self.commit(&message)?;
-        let _ = self.run_hook("post-applypatch", &[])?;
-        self.next_patch()?;
-        self.run(false)
-    }
-
     /// Resets index and work tree to `HEAD` (to the empty tree on an
     /// unborn branch).
     /// Refuses to reset when a path of the index is now a directory with
     /// files in it (they would be lost). Prints the error; false then.
-    fn safe_to_reset(&self) -> Result<bool, Die> {
+    fn safe(&self) -> Result<bool, Die> {
         let repo = self.repo()?;
         let (index, _) = repo.read_index()?;
         let mut ok = true;
@@ -1252,11 +413,11 @@ impl<'c> Am<'c> {
         Ok(ok)
     }
 
-    fn reset_to_head(&mut self) -> Result<i32, Die> {
-        if !self.safe_to_reset()? {
+    fn reset_head(&mut self) -> Result<i32, Die> {
+        if !self.safe()? {
             return Ok(128);
         }
-        match self.head()? {
+        match self.head_commit()? {
             Some(h) => {
                 // `reset` records ORIG_HEAD, which `--abort` still needs.
                 let orig = rgit_refs::read_root_ref_file(&self.git_dir, "ORIG_HEAD").ok();
@@ -1280,7 +441,7 @@ impl<'c> Am<'c> {
 
     /// Refreshes the stat data of the index entries, so that `apply`
     /// does not take unchanged files for modified ones.
-    fn refresh_index(&self) -> Result<(), Die> {
+    fn refresh_stat(&self) -> Result<(), Die> {
         let repo = self.repo()?;
         let path = repo.setup.cwd.join(repo.index_path());
         let Ok(lock) = rgit_fs::LockFile::acquire(&path, &repo.index_lock_options()) else {
@@ -1319,88 +480,10 @@ impl<'c> Am<'c> {
         Ok(())
     }
 
-    fn skip(&mut self) -> CmdResult {
-        crate::rerere::clear(self.ctx)?;
-        let code = self.reset_to_head()?;
-        if code != 0 {
-            return Ok(code);
-        }
-        // For `rebase --skip` the skipped commit counts as rewritten to the
-        // commit it was dropped on (the `post-rewrite` input; t5407).
-        if self.rebasing
-            && let Some(orig) = self.read("original-commit")
-            && let Some(head) = self.head()?
-        {
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.path("rewritten"))
-                .map_err(io_die)?;
-            writeln!(f, "{} {}", orig.trim(), head.to_hex()).map_err(io_die)?;
-        }
-        self.next_patch()?;
-        self.run(false)
-    }
-
-    fn abort(&mut self) -> CmdResult {
-        if !Am::in_progress(&self.dir) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-            return Ok(0);
-        }
-        if self.path("dirtyindex").exists() {
-            let _ = std::fs::remove_dir_all(&self.dir);
-            return Ok(0);
-        }
-        let head = self.head()?;
-        let safety = self.read("abort-safety").map(|s| s.trim().to_owned());
-        let head_hex = head.map(|h| h.to_hex()).unwrap_or_default();
-        if safety.as_deref().unwrap_or("") != head_hex {
-            eprintln!("warning: {}", msg::MOVED_HEAD);
-            let _ = std::fs::remove_dir_all(&self.dir);
-            return Ok(0);
-        }
-        let orig = rgit_refs::read_root_ref_file(&self.git_dir, "ORIG_HEAD")
-            .ok()
-            .and_then(|d| String::from_utf8(d).ok())
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
-        crate::rerere::clear(self.ctx)?;
-        if !self.safe_to_reset()? {
-            return Ok(128);
-        }
-        match orig {
-            Some(o) => {
-                let code = seq::reset_merge(self.ctx, &o)?;
-                if code != 0 {
-                    return Ok(code);
-                }
-            }
-            None => {
-                // The session started on an unborn branch.
-                self.clear_index()?;
-                let repo = self.repo()?;
-                if let Some(target) = repo.refs.head_target() {
-                    let setup = &repo.setup;
-                    let config = crate::refs_support::load_config(self.ctx, setup)?;
-                    let store = crate::refs_support::ref_store(setup, &config);
-                    let objects = crate::refs_support::Objects::open(setup);
-                    let mut hooks =
-                        crate::refs_support::UpdateHooks::new(setup, &config, &objects);
-                    let mut tx = rgit_refs::Transaction::new(&store);
-                    let _ = tx
-                        .push(rgit_refs::RefUpdate::delete(target.clone(), repo.hash, None))
-                        .and_then(|()| tx.commit(&mut hooks));
-                }
-            }
-        }
-        let _ = std::fs::remove_dir_all(&self.dir);
-        Ok(0)
-    }
-
     fn show_current_patch(&self, diff: bool) -> CmdResult {
         // `rebase --apply`: the original commit.
         if !diff
-            && self.rebasing
+            && self.dir.join("rebasing").exists()
             && let Some(orig) = self.read("original-commit")
         {
             let argv = ["show".to_owned(), orig.trim().to_owned(), "--".to_owned()];
@@ -1409,7 +492,7 @@ impl<'c> Am<'c> {
         let name = if diff {
             "patch".to_owned()
         } else {
-            self.msgnum(self.number("next"))
+            state::msgnum(&self.dir, state::number(&self.dir, "next"))
         };
         let data = std::fs::read(self.path(&name)).map_err(|e| {
             Die::Error(
@@ -1428,156 +511,278 @@ impl<'c> Am<'c> {
     }
 }
 
-fn rgit_mailinfo_report(info: &rgit_mailinfo::Info) {
-    crate::commands::mailinfo::report(info);
+impl Host for Cli<'_> {
+    type Error = Die;
+
+    fn fatal(&mut self, message: String) -> Die {
+        Die::Fatal(message)
+    }
+
+    fn exit(&mut self, code: i32) -> Die {
+        Die::Exit(code)
+    }
+
+    fn error(&mut self, message: String, code: i32) -> Die {
+        Die::Error(message, code)
+    }
+
+    fn io_error(&mut self, error: std::io::Error) -> Die {
+        io_die(error)
+    }
+
+    fn out(&mut self, line: &str) {
+        out(line);
+    }
+
+    fn out_raw(&mut self, text: &[u8]) {
+        let mut o = std::io::stdout().lock();
+        let _ = o.write_all(text);
+        let _ = o.flush();
+    }
+
+    fn err(&mut self, line: &str) {
+        eprintln!("{line}");
+    }
+
+    fn advise(&mut self, text: &str) -> Result<(), Die> {
+        let repo = self.repo()?;
+        self.ctx
+            .advisor(&repo.config)?
+            .advise(Advice::MergeConflict, text)
+            .map_err(Die::Fatal)
+    }
+
+    fn head(&mut self) -> Result<Option<ObjectId>, Die> {
+        self.head_commit()
+    }
+
+    fn tree_of(&mut self, commit: &ObjectId) -> Result<ObjectId, Die> {
+        let repo = self.repo()?;
+        self.head_tree(&repo, Some(*commit))
+    }
+
+    fn original(&mut self, commit: &ObjectId) -> Option<(Vec<u8>, Signature)> {
+        let repo = self.repo().ok()?;
+        let Some(rgit_object::Object::Commit(c)) = repo.read_object(commit) else {
+            return None;
+        };
+        let a = c.author().and_then(|a| a.to_owned())?;
+        Some((c.message().to_vec(), a))
+    }
+
+    fn signoff(&mut self, message: &[u8]) -> Result<Vec<u8>, Die> {
+        let repo = self.repo()?;
+        let committer = seq::ident(&repo, Role::Committer)?;
+        let line = rgit_porcelain::commit::signoff_line(&committer);
+        let conf = seq::trailer_config(&repo)?;
+        Ok(rgit_trailer::append_signoff(message, &line, &conf, b"#"))
+    }
+
+    fn ask(&mut self, dir: &Path, resolved: bool) -> Result<Answer, Die> {
+        self.ask_user(dir, resolved)
+    }
+
+    fn apply_index(&mut self, patch: &Path, opts: &[String], quiet: bool) -> Result<bool, Die> {
+        let args = self.apply_args(&["--index".to_owned()], opts, patch);
+        let (code, _) = self.run_self(&args, &[], quiet, false)?;
+        Ok(code == 0)
+    }
+
+    fn build_fake_ancestor(
+        &mut self,
+        patch: &Path,
+        opts: &[String],
+        index: &Path,
+    ) -> Result<bool, Die> {
+        let fake = format!("--build-fake-ancestor={}", index.to_string_lossy());
+        let args = self.apply_args(&[fake], opts, patch);
+        let (code, _) = self.run_self(&args, &[], false, false)?;
+        Ok(code == 0)
+    }
+
+    fn apply_cached(&mut self, patch: &Path, opts: &[String], index: &Path) -> Result<bool, Die> {
+        let args = self.apply_args(&["--cached".to_owned()], opts, patch);
+        let env = [("GIT_INDEX_FILE", index.as_os_str().to_owned())];
+        let (code, _) = self.run_self(&args, &env, false, false)?;
+        Ok(code == 0)
+    }
+
+    fn write_tree(&mut self, index: &Path) -> Result<Option<ObjectId>, Die> {
+        let env = [("GIT_INDEX_FILE", index.as_os_str().to_owned())];
+        let (code, stdout) = self.run_self(&["write-tree".into()], &env, false, true)?;
+        if code != 0 {
+            return Ok(None);
+        }
+        let repo = self.repo()?;
+        let hex = lossy(&stdout);
+        Ok(ObjectId::from_hex(repo.hash, hex.trim().as_bytes()).ok())
+    }
+
+    fn index_info(&mut self, base: &ObjectId, head_tree: &ObjectId) -> Result<String, Die> {
+        let repo = self.repo()?;
+        let mut base_flat = crate::tree_changes::Flat::new();
+        crate::tree_changes::flatten_tree(&repo, base, &mut base_flat)?;
+        let mut head_flat = crate::tree_changes::Flat::new();
+        crate::tree_changes::flatten_tree(&repo, head_tree, &mut head_flat)?;
+        let mut text = String::new();
+        for (p, side) in &base_flat {
+            let status = match head_flat.get(p) {
+                None => "D",
+                Some(h) if h == side => continue,
+                Some(_) => "M",
+            };
+            text.push_str(status);
+            text.push('\t');
+            let mut q = Vec::new();
+            crate::quote::write_quoted(&mut q, p, repo.quote_path());
+            text.push_str(&lossy(&q));
+            text.push('\n');
+        }
+        Ok(text)
+    }
+
+    fn three_way_merge(
+        &mut self,
+        base: &ObjectId,
+        head_tree: &ObjectId,
+        theirs: &ObjectId,
+        subject: &str,
+    ) -> Result<Option<MergeResult>, Die> {
+        let repo = self.repo()?;
+        let mut opts = rgit_merge::Options {
+            branch1: b"HEAD".to_vec(),
+            branch2: subject.as_bytes().to_vec(),
+            ancestor: msg::FAKE_ANCESTOR_LABEL.as_bytes().to_vec(),
+            style: crate::commands::merge_file::config_style(&repo.config)?,
+            ..rgit_merge::Options::default()
+        };
+        crate::commands::merge_tree::apply_rename_config(&repo.config, &mut opts);
+        // The constructed base holds only the patched files, so git's
+        // am does not look for directory renames.
+        opts.directory_renames = rgit_merge::DirectoryRenames::False;
+        // The `merge` and `conflict-marker-size` attributes of the paths.
+        opts.path_merge = Some(crate::commands::merge::attrs::RepoPathMerge::open(
+            self.ctx,
+            &repo,
+            opts.renormalize,
+            Some(theirs),
+            None,
+        )?);
+        let result = rgit_merge::merge_trees(repo.odb(), base, head_tree, theirs, &opts)
+            .map_err(|e| Die::Fatal(e.to_string()))?;
+        if result.tree == ObjectId::empty_tree(repo.hash) {
+            repo.odb()
+                .write(ObjectKind::Tree, b"")
+                .map_err(|e| Die::Fatal(e.to_string()))?;
+        }
+        if let Err(f) = seq::two_way(&repo, *head_tree, result.tree, Some(&result), true) {
+            return failed(f);
+        }
+        Ok(Some(result))
+    }
+
+    fn rerere(&mut self, autoupdate: Option<bool>) -> Result<(), Die> {
+        crate::rerere::auto(self.ctx, autoupdate)
+    }
+
+    fn rerere_clear(&mut self) -> Result<(), Die> {
+        crate::rerere::clear(self.ctx)
+    }
+
+    fn commit(&mut self, message: &[u8], author: &Author) -> Result<ObjectId, Die> {
+        self.commit_mail(message, author)
+    }
+
+    fn hook(&mut self, name: &str, args: &[String]) -> Result<bool, Die> {
+        self.run_hook(name, args)
+    }
+
+    fn rewritten(&mut self, list: &[u8]) -> Result<(), Die> {
+        crate::notes::rewrite_list(
+            self.ctx,
+            "rebase",
+            list,
+            &crate::messages::notes::added_by("rebase"),
+        )?;
+        let repo = self.repo()?;
+        let hooks = crate::hooks::for_repo(self.ctx, &repo.setup, &repo.config)?;
+        if hooks.exists("post-rewrite") {
+            let mut o = RunOptions::with_args(["rebase"]);
+            o.stdin = rgit_hook::Input::Data(list);
+            crate::hooks::run(&hooks, "post-rewrite", &o)?;
+        }
+        Ok(())
+    }
+
+    fn auto_maintenance(&mut self) {
+        crate::maintenance::run_auto(self.ctx);
+    }
+
+    fn refresh_index(&mut self) -> Result<(), Die> {
+        self.refresh_stat()
+    }
+
+    fn dirty_paths(&mut self) -> Result<Vec<String>, Die> {
+        self.dirty()
+    }
+
+    fn index_state(&mut self, head_tree: &ObjectId) -> Result<(bool, bool), Die> {
+        let repo = self.repo()?;
+        let (index, _) = repo.read_index()?;
+        if index.has_conflicts() {
+            return Ok((true, false));
+        }
+        Ok((false, seq::index_matches_tree(&repo, &index, head_tree)?))
+    }
+
+    fn reset_to_head(&mut self) -> Result<i32, Die> {
+        self.reset_head()
+    }
+
+    fn safe_to_reset(&mut self) -> Result<bool, Die> {
+        self.safe()
+    }
+
+    fn reset_to_orig(&mut self, orig: Option<&str>) -> Result<i32, Die> {
+        match orig {
+            Some(o) => {
+                let argv: Vec<String> = ["reset", "--merge", "-q", o]
+                    .map(str::to_owned)
+                    .to_vec();
+                crate::commands::reset::run_as(self.ctx, &argv, Some("am --abort"))
+            }
+            None => {
+                // The session started on an unborn branch.
+                self.clear_index()?;
+                let repo = self.repo()?;
+                if let Some(target) = repo.refs.head_target() {
+                    let setup = &repo.setup;
+                    let config = crate::refs_support::load_config(self.ctx, setup)?;
+                    let store = crate::refs_support::ref_store(setup, &config);
+                    let objects = crate::refs_support::Objects::open(setup);
+                    let mut hooks =
+                        crate::refs_support::UpdateHooks::new(setup, &config, &objects);
+                    let mut tx = rgit_refs::Transaction::new(&store);
+                    let _ = tx
+                        .push(rgit_refs::RefUpdate::delete(target.clone(), repo.hash, None))
+                        .and_then(|()| tx.commit(&mut hooks));
+                }
+                Ok(0)
+            }
+        }
+    }
 }
 
 // ----------------------------------------------------------------------
 // Reading the mailboxes.
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Format {
-    Mbox,
-    Mboxrd,
-    Stgit,
-    StgitSeries,
-    Hg,
-}
-
-fn is_header_line(line: &[u8]) -> bool {
-    let Some(colon) = line.iter().position(|&b| b == b':') else {
-        return false;
-    };
-    colon > 0 && line[..colon].iter().all(|&b| b > b' ' && b < 0x7f)
-}
-
-/// Guesses the format of `data` (the first input).
-fn detect_format(data: &[u8]) -> Option<Format> {
-    let mut lines = data
-        .split(|&b| b == b'\n')
-        .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
-        .skip_while(|l| l.iter().all(u8::is_ascii_whitespace));
-    let l1 = lines.next()?;
-    if l1.is_empty() {
-        return None;
-    }
-    if rgit_mailinfo::split::is_from_line(l1) || l1.starts_with(b"From ") {
-        return Some(Format::Mbox);
-    }
-    if l1.starts_with(msg::STGIT_SERIES_MARK.as_bytes()) {
-        return Some(Format::StgitSeries);
-    }
-    if l1 == msg::HG_MARK.as_bytes() {
-        return Some(Format::Hg);
-    }
-    let l2 = lines.next();
-    let l3 = lines.next();
-    if l2 == Some(b"".as_slice())
-        && l3.is_some_and(|l| {
-            l.starts_with(b"From:") || l.starts_with(b"Author:") || l.starts_with(b"Date:")
-        })
-    {
-        return Some(Format::Stgit);
-    }
-    is_header_line(l1).then_some(Format::Mbox)
-}
-
-/// An stgit patch as a mail: `<subject>\n\n<headers>\n\n<body>`.
-fn stgit_to_mail(data: &[u8]) -> Vec<u8> {
-    let lines: Vec<&[u8]> = data.split_inclusive(|&b| b == b'\n').collect();
-    let mut i = 0;
-    let mut subject = Vec::new();
-    while i < lines.len() && lines[i] != b"\n" {
-        subject.extend_from_slice(lines[i].strip_suffix(b"\n").unwrap_or(lines[i]));
-        i += 1;
-    }
-    while i < lines.len() && lines[i] == b"\n" {
-        i += 1;
-    }
-    let mut out = Vec::new();
-    while i < lines.len() && lines[i] != b"\n" {
-        let l = lines[i];
-        if let Some(v) = l.strip_prefix(b"Author:") {
-            out.extend_from_slice(b"From:");
-            out.extend_from_slice(v);
-        } else if l.starts_with(b"From:") || l.starts_with(b"Date:") {
-            out.extend_from_slice(l);
-        } else {
-            break;
-        }
-        i += 1;
-    }
-    out.extend_from_slice(b"Subject: ");
-    out.extend_from_slice(&subject);
-    out.extend_from_slice(b"\n\n");
-    while i < lines.len() && lines[i] == b"\n" {
-        i += 1;
-    }
-    for l in &lines[i..] {
-        out.extend_from_slice(l);
-    }
-    out
-}
-
-/// An hg export as a mail.
-fn hg_to_mail(data: &[u8]) -> Vec<u8> {
-    let lines: Vec<&[u8]> = data.split_inclusive(|&b| b == b'\n').collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() && lines[i].starts_with(b"# ") {
-        let l = lines[i].strip_suffix(b"\n").unwrap_or(lines[i]);
-        if let Some(user) = l.strip_prefix(b"# User ") {
-            out.extend_from_slice(b"From: ");
-            out.extend_from_slice(user);
-            out.push(b'\n');
-        } else if let Some(date) = l.strip_prefix(b"# Date ") {
-            let text = lossy(date);
-            let mut parts = text.split_whitespace();
-            let secs: Option<i64> = parts.next().and_then(|s| s.parse().ok());
-            let west: Option<i64> = parts.next().and_then(|s| s.parse().ok());
-            if let (Some(secs), Some(west)) = (secs, west) {
-                let mins = -west / 60;
-                let tz = (mins / 60 * 100 + mins % 60) as i32;
-                let formatted = rgit_date::show_date(
-                    secs.max(0) as u64,
-                    tz,
-                    &rgit_date::DateMode::new(rgit_date::DateStyle::Rfc2822),
-                    &rgit_date::DateContext::from_env(),
-                )
-                .unwrap_or_default();
-                out.extend_from_slice(b"Date: ");
-                out.extend_from_slice(formatted.as_bytes());
-                out.push(b'\n');
-            }
-        }
-        i += 1;
-    }
-    let mut subject = Vec::new();
-    while i < lines.len() && lines[i] != b"\n" {
-        if !subject.is_empty() {
-            subject.push(b' ');
-        }
-        subject.extend_from_slice(lines[i].strip_suffix(b"\n").unwrap_or(lines[i]));
-        i += 1;
-    }
-    out.extend_from_slice(b"Subject: ");
-    out.extend_from_slice(&subject);
-    out.extend_from_slice(b"\n\n");
-    while i < lines.len() && lines[i] == b"\n" {
-        i += 1;
-    }
-    for l in &lines[i..] {
-        out.extend_from_slice(l);
-    }
-    out
-}
-
-/// The mails of all inputs (`None`: standard input).
+/// The mails of all inputs (`None`: standard input); `None` when the
+/// format cannot be told.
 fn read_mails(
     inputs: &[PathBuf],
     format: Option<Format>,
     keep_cr: bool,
-) -> Result<Result<Vec<Vec<u8>>, ()>, Die> {
+) -> Result<Option<Vec<Vec<u8>>>, Die> {
     let mut datas: Vec<(Option<PathBuf>, Vec<u8>)> = Vec::new();
     if inputs.is_empty() {
         let mut data = Vec::new();
@@ -1604,47 +809,14 @@ fn read_mails(
             datas.push((Some(p.clone()), d));
         }
     }
-    let format = match format {
-        Some(f) => f,
-        None => match datas.first().and_then(|(_, d)| detect_format(d)) {
-            Some(f) => f,
-            None => return Ok(Err(())),
-        },
-    };
-    let mut mails = Vec::new();
-    for (path, data) in datas {
-        match format {
-            Format::Mbox | Format::Mboxrd => {
-                let opts = rgit_mailinfo::split::Options {
-                    keep_cr,
-                    mboxrd: format == Format::Mboxrd,
-                    allow_bare: true,
-                };
-                match rgit_mailinfo::split::split(&data, &opts) {
-                    Ok(m) => mails.extend(m),
-                    Err(_) => return Ok(Err(())),
-                }
-            }
-            Format::Stgit => mails.push(stgit_to_mail(&data)),
-            Format::Hg => mails.push(hg_to_mail(&data)),
-            Format::StgitSeries => {
-                let base = path
-                    .as_deref()
-                    .and_then(Path::parent)
-                    .map(Path::to_path_buf)
-                    .unwrap_or_default();
-                for line in String::from_utf8_lossy(&data).lines() {
-                    let line = line.trim();
-                    if line.is_empty() || line.starts_with('#') {
-                        continue;
-                    }
-                    let d = std::fs::read(base.join(line)).map_err(io_die)?;
-                    mails.push(stgit_to_mail(&d));
-                }
-            }
-        }
-    }
-    Ok(Ok(mails))
+    mailbox::split(
+        datas,
+        format,
+        keep_cr,
+        &rgit_date::DateContext::from_env(),
+        |p| std::fs::read(p),
+    )
+    .map_err(io_die)
 }
 
 // ----------------------------------------------------------------------
@@ -1826,12 +998,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let format = match patch_format.borrow().as_deref() {
         None => None,
-        Some("mbox") => Some(Format::Mbox),
-        Some("mboxrd") => Some(Format::Mboxrd),
-        Some("stgit") => Some(Format::Stgit),
-        Some("stgit-series") => Some(Format::StgitSeries),
-        Some("hg") => Some(Format::Hg),
-        Some(other) => return Err(Die::Fatal(msg::invalid_patch_format(other))),
+        Some(name) => match Format::parse(name) {
+            Some(f) => Some(f),
+            None => return Err(Die::Fatal(msg::invalid_patch_format(name))),
+        },
     };
 
     // Mailbox names are relative to where the command started (setting up
@@ -1885,34 +1055,34 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         apply_opts: Vec::new(),
         rerere: None,
     };
-    let mut am = Am {
+    let hash = Repo::open(ctx, Mode::Required)?.hash;
+    let sign = crate::signing::resolve(&config, gpg_sign.into_inner());
+    let rebasing = rebasing.get() == 1 || dir.join("rebasing").exists();
+    let mut host = Cli {
         ctx,
         dir: dir.clone(),
-        shown_dir,
         git_dir: git_dir.clone(),
         work_tree,
-        config,
-        saved: defaults.clone(),
-        cur: defaults,
-        resolvemsg: resolvemsg.borrow().clone(),
+        config: config.clone(),
         committer_date_is_author_date: committer_date.get() == 1,
         ignore_date: ignore_date.get() == 1,
-        no_verify: no_verify.get() == 1,
-        sign: None,
-        empty: empty.get(),
-        rebasing: rebasing.get() == 1 || dir.join("rebasing").exists(),
-        interactive: interactive.get() == 1,
+        sign,
     };
-    am.sign = crate::signing::resolve(&am.config, gpg_sign.into_inner());
+    let mut am = Session::new(&mut host, dir.clone(), git_dir, config, hash, defaults);
+    am.resolvemsg = resolvemsg.borrow().clone();
+    am.no_verify = no_verify.get() == 1;
+    am.empty = empty.get();
+    am.rebasing = rebasing;
+    am.interactive = interactive.get() == 1;
 
-    let in_progress = Am::in_progress(&dir);
+    let in_progress = state::in_progress(&dir);
     let mut mode = cmd.get();
     if in_progress {
         am.load_settings();
         am.cur.apply(&given);
         if mode == 0 {
             if !args.is_empty() || !std::io::stdin().is_terminal() {
-                return Err(Die::Fatal(msg::previous_dir_exists(&am.shown_dir)));
+                return Err(Die::Fatal(msg::previous_dir_exists(&shown_dir)));
             }
             mode = RETRY;
         }
@@ -1932,7 +1102,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let _ = std::fs::remove_dir_all(&dir);
             return Ok(0);
         }
-        SHOW => return am.show_current_patch(show.borrow().as_deref() == Some("diff")),
+        SHOW => {
+            return am
+                .host()
+                .show_current_patch(show.borrow().as_deref() == Some("diff"));
+        }
         RETRY => return am.run(true),
         _ => {}
     }
@@ -1949,73 +1123,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let inputs: Vec<PathBuf> = args.iter().map(|a| start.join(a)).collect();
     let mails = match read_mails(&inputs, format, keep_cr)? {
-        Ok(m) => m,
-        Err(()) => {
+        Some(m) => m,
+        None => {
             eprintln!("{}", msg::FORMAT_DETECTION_FAILED);
             return Ok(128);
         }
     };
-    std::fs::create_dir_all(&dir).map_err(io_die)?;
-    for (i, m) in mails.iter().enumerate() {
-        am.write(&am.msgnum(i + 1), m)?;
-    }
-    am.write("last", format!("{}\n", mails.len()))?;
-    am.write("next", "1\n")?;
-    am.save_settings()?;
-    if am.rebasing {
-        am.write("rebasing", "")?;
-    } else {
-        am.write("applying", "")?;
-    }
-    let head = am.head()?;
-    match head {
-        Some(h) if am.rebasing => {
-            am.write("abort-safety", format!("{}\n", h.to_hex()))?;
-        }
-        Some(h) => {
-            rgit_refs::write_root_ref_file(&git_dir, "ORIG_HEAD", format!("{}\n", h.to_hex()).as_bytes())
-                .map_err(io_die)?;
-            am.write("abort-safety", format!("{}\n", h.to_hex()))?;
-        }
-        None => {
-            let _ = rgit_refs::remove_root_ref_file(&git_dir, "ORIG_HEAD");
-            am.write("abort-safety", "")?;
-        }
-    }
-    let dirty = am.dirty_paths()?;
-    if !dirty.is_empty() {
-        am.write("dirtyindex", "t")?;
-        return Err(Die::Fatal(msg::dirty_index(&dirty.join(" "))));
-    }
-    am.run(false)
+    am.start(&mails)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dequote() {
-        assert_eq!(
-            sq_dequote_words(" '-p1' '--include=*' 'a'\\''b'"),
-            vec!["-p1", "--include=*", "a'b"]
-        );
-        let a = Author {
-            name: b"O'Neil \xc1!".to_vec(),
-            email: b"o@x".to_vec(),
-            date: b"Thu, 7 Apr 2005 15:13:13 -0700".to_vec(),
-        };
-        let back = read_author_script(&author_script(&a));
-        assert_eq!(back.name, a.name);
-        assert_eq!(back.date, a.date);
-    }
-
-    #[test]
-    fn formats() {
-        assert!(detect_format(b"From x Mon Sep 17 00:00:00 2001\n") == Some(Format::Mbox));
-        assert!(detect_format(b"\n   \nX-Fake: y\nFrom: a\n\nbody\n") == Some(Format::Mbox));
-        assert!(detect_format(b"# HG changeset patch\n") == Some(Format::Hg));
-        assert!(detect_format(b"subject\n\nFrom: a <a@b>\n\nbody\n") == Some(Format::Stgit));
-        assert!(detect_format(b"") .is_none());
-    }
-}

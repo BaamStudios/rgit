@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 
 [lints]
@@ -13,6 +14,7 @@ workspace = true
 [dependencies]
 rgit-bstr = { path = "../rgit-bstr" }
 rgit-hash = { path = "../rgit-hash" }
+rgit-progress = { path = "../rgit-progress" }
 rgit-trace = { path = "../rgit-trace" }
 rgit-version = { path = "../rgit-version" }
 thiserror = "2"

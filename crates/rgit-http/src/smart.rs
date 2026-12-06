@@ -178,10 +178,6 @@ pub struct SmartHttp<'a> {
     cred_from_netrc: bool,
 }
 
-fn print_diagnostic(line: &str) {
-    eprintln!("{line}");
-}
-
 impl<'a> SmartHttp<'a> {
     /// A session for the repository at `url` with the given settings.
     pub fn new(url: &str, opts: HttpOptions) -> Result<SmartHttp<'a>> {
@@ -194,7 +190,7 @@ impl<'a> SmartHttp<'a> {
             cred_from_provider: false,
             approved: false,
             git_protocol: None,
-            diagnostics: Box::new(print_diagnostic),
+            diagnostics: Box::new(|_| {}),
             prepared: false,
             proactive_done: false,
             proxy_cred: None,
@@ -246,7 +242,12 @@ impl<'a> SmartHttp<'a> {
     }
 
     /// Where warnings (`warning: redirecting to ...`) and verbose lines
-    /// (`POST git-upload-pack (123 bytes)`) go; stderr by default.
+    /// (`POST git-upload-pack (123 bytes)`) go, one complete line (with
+    /// its prefix, without a line end) per call; dropped by default. The
+    /// transports of this crate pass them to their
+    /// [`Sink`](rgit_transport::Sink) as [`Level::Info`] lines.
+    ///
+    /// [`Level::Info`]: rgit_progress::callback::Level::Info
     pub fn set_diagnostics(&mut self, f: impl FnMut(&str) + Send + 'a) {
         self.diagnostics = Box::new(f);
     }
@@ -786,7 +787,9 @@ impl<'a> SmartHttp<'a> {
         if !self.netrc_tried && cred.password.is_none() {
             self.netrc_tried = true;
             if let Some((login, password)) =
-                crate::netrc::lookup(&url.host, cred.username.as_deref())
+                self.client.opts.netrc_file.as_deref().and_then(|file| {
+                    crate::netrc::lookup(file, &url.host, cred.username.as_deref())
+                })
             {
                 cred.username = Some(login);
                 cred.password = Some(password);

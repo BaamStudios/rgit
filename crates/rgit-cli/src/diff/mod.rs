@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! Shared machinery of `diff`, `diff-files`, `diff-index` and
 //! `diff-tree`: option parsing ([`options`]), finding changed paths
-//! ([`collect`]) and output ([`output`], with [`stat`]).
+//! ([`collect`], from `rgit_porcelain::diff`) and output ([`output`],
+//! with [`stat`]).
 //! Break, rename and copy detection, pickaxe and `--diff-filter` run in
 //! [`output::Output::diffcore`] (`rgit_diff::diffcore`). No combined diffs.
 
 pub mod check;
-pub mod collect;
 pub mod color;
 pub mod combined;
-mod dirstat;
 pub mod driver;
 pub mod external;
-pub mod moved;
+pub use rgit_porcelain::diff::moved;
 pub mod options;
-mod order;
 pub mod output;
 pub mod remerge;
 pub mod stat;
@@ -22,10 +20,74 @@ mod textconv_cache;
 mod words;
 
 use rgit_pathspec::{ParseOptions, Pathspec};
+pub use rgit_porcelain::diff::collect;
+use rgit_porcelain::diff::{DiffError, SubmoduleCheck, SubmoduleState, TreeSource};
+use rgit_porcelain::diff::{dirstat, order};
 
 use crate::Die;
 use crate::context::Context;
 use crate::repository::{self, Repo};
+
+impl From<DiffError> for Die {
+    fn from(e: DiffError) -> Die {
+        match e {
+            DiffError::Fatal(m) => Die::Fatal(m),
+            DiffError::Error(m, code) => Die::Error(m, code),
+        }
+    }
+}
+
+/// The trees of the command line's diffs: read through the repository's
+/// cache of recent trees.
+impl TreeSource for Repo {
+    fn tree_data(&self, id: &rgit_hash::ObjectId) -> Option<std::rc::Rc<[u8]>> {
+        self.read_tree_data(id)
+    }
+
+    fn tree_entries(&self, id: &rgit_hash::ObjectId) -> Option<Vec<rgit_object::TreeEntry>> {
+        match self.read_object(id) {
+            Some(rgit_object::Object::Tree(t)) => Some(t.entries),
+            _ => None,
+        }
+    }
+
+    fn max_tree_depth(&self) -> Result<i64, DiffError> {
+        rgit_porcelain::diff::max_tree_depth(&self.config)
+    }
+}
+
+/// Submodule work trees as the command line checks them: a `status` in
+/// the submodule, as far as the `ignore` settings let it count (none:
+/// everything but untracked content).
+pub struct Submodules<'a> {
+    rules: Option<&'a crate::submodules::IgnoreRules>,
+    hash: rgit_hash::HashKind,
+}
+
+impl<'a> Submodules<'a> {
+    pub fn new(
+        rules: Option<&'a crate::submodules::IgnoreRules>,
+        hash: rgit_hash::HashKind,
+    ) -> Self {
+        Submodules { rules, hash }
+    }
+}
+
+impl SubmoduleCheck for Submodules<'_> {
+    fn state(
+        &self,
+        path: &[u8],
+        dir: &std::path::Path,
+        recorded: &rgit_hash::ObjectId,
+    ) -> Result<SubmoduleState, DiffError> {
+        let ignore = self
+            .rules
+            .map_or(rgit_submodule::Ignore::Untracked, |r| r.for_path(path));
+        Ok(crate::submodules::worktree_state(
+            dir, recorded, self.hash, ignore, true,
+        ))
+    }
+}
 
 /// Parse pathspecs relative to the current directory of the repository.
 pub fn pathspec(ctx: &Context, repo: &Repo, args: &[String]) -> Result<Pathspec, Die> {

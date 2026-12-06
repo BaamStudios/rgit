@@ -2,15 +2,9 @@
 //! Messages, usage and option help of `git clone` (CLEANROOM.md:
 //! user-visible strings are reproduced verbatim and collected here).
 
+pub use rgit_porcelain::messages::clone::*;
+
 pub const USAGE: &[&str] = &["git clone [<options>] [--] <repo> [<dir>]"];
-
-pub fn invalid_advertised_ref(name: &str) -> String {
-    format!("remote advertised invalid ref name '{name}', ignoring")
-}
-
-pub fn invalid_symref_target(target: &str) -> String {
-    format!("remote advertised invalid symref-target '{target}', ignoring")
-}
 
 pub const HELP_VERBOSE: &str = "be more verbose";
 pub const HELP_QUIET: &str = "be more quiet";
@@ -69,23 +63,11 @@ pub const EMPTY_REPOSITORY: &str = "You appear to have cloned an empty repositor
 pub fn repository_does_not_exist(repo: &str) -> String {
     format!("repository '{repo}' does not exist")
 }
-pub fn destination_exists(dir: &str) -> String {
-    format!("destination path '{dir}' already exists and is not an empty directory.")
-}
-pub fn cannot_create_leading(dir: &str) -> String {
-    format!("could not create leading directories of '{dir}'")
-}
-pub fn cannot_create_work_tree(dir: &str) -> String {
-    format!("could not create work tree dir '{dir}'")
-}
 pub fn invalid_remote_name(name: &str) -> String {
     format!("'{name}' is not a valid remote name")
 }
 pub fn depth_not_positive(depth: &str) -> String {
     format!("depth {depth} is not a positive number")
-}
-pub fn remote_branch_not_found(branch: &str, remote: &str) -> String {
-    format!("Remote branch {branch} not found in upstream {remote}")
 }
 pub const REMOTE_HEAD_NONEXISTENT: &str =
     "remote HEAD refers to nonexistent ref, unable to checkout";
@@ -118,35 +100,14 @@ pub fn detached_head_advice(name: &str) -> String {
     )
 }
 
-pub const REMOTE_DID_NOT_SEND_ALL: &str = "remote did not send all necessary objects";
 pub const UNABLE_TO_CHECKOUT: &str = "unable to checkout working tree";
 /// After `warning: `; ends with an empty line.
 pub const CHECKOUT_FAILED: &str = "Clone succeeded, but checkout failed.\n\
 You can inspect what was checked out with 'git status'\n\
 and retry with 'git restore --source=HEAD :/'\n\n";
-pub fn reference_not_local(path: &str) -> String {
-    format!("reference repository '{path}' is not a local repository.")
-}
-pub fn reference_shallow(path: &str) -> String {
-    format!("reference repository '{path}' is shallow")
-}
-pub fn reference_grafted(path: &str) -> String {
-    format!("reference repository '{path}' is grafted")
-}
-pub fn reference_linked_checkout(path: &str) -> String {
-    format!("reference repository '{path}' as a linked checkout is not supported yet.")
-}
-/// `--reference-if-able` that cannot be used (printed after `info: `).
-pub fn could_not_add_alternate(path: &str, reason: &str) -> String {
-    format!("Could not add alternate for '{path}': {reason}")
-}
-pub fn unable_to_write(path: &str, reason: &str) -> String {
-    format!("unable to write {path}: {reason}")
-}
 pub fn unable_to_read_tree(oid: &str) -> String {
     format!("unable to read tree ({oid})")
 }
-pub const SOURCE_SHALLOW: &str = "source repository is shallow, reject to clone.";
 /// `-l` with a shallow source.
 pub const SHALLOW_IGNORING_LOCAL: &str = "source repository is shallow, ignoring --local";
 /// `-l` with a source that is not a local path.
@@ -155,42 +116,9 @@ pub const LOCAL_IGNORED: &str = "--local is ignored";
 pub fn ignored_in_local_clones(option: &str) -> String {
     format!("{option} is ignored in local clones; use file:// instead.")
 }
-pub fn invalid_refspec(spec: &str) -> String {
-    format!("invalid refspec '{spec}'")
-}
-/// `--revision` names nothing the remote has.
-pub fn remote_revision_not_found(rev: &str, remote: &str) -> String {
-    format!("Remote revision {rev} not found in upstream {remote}")
-}
-/// `--revision` resolves to an object that is not a commit.
-pub fn object_not_a_commit(oid: &str, kind: &str) -> String {
-    format!("object {oid} is a {kind}, not a commit")
-}
 pub fn could_not_parse(oid: &str) -> String {
     format!("could not parse {oid}")
 }
-pub fn incompatible(a: &str, b: &str) -> String {
-    format!("options '{a}' and '{b}' cannot be used together")
-}
-/// `--separate-git-dir` names a directory that is in use.
-pub fn repository_path_exists(path: &str) -> String {
-    format!("repository path '{path}' already exists and is not an empty directory.")
-}
-/// A local clone found a symbolic link inside the source's object store.
-pub fn symlink_in_objects(rel: &str) -> String {
-    format!("symlink '{rel}' exists, refusing to clone with --local")
-}
-/// A local clone's source object directory is a symbolic link.
-pub fn objects_is_symlink(path: &str) -> String {
-    format!("'{path}' is a symlink, refusing to clone with --local")
-}
-pub fn failed_to_copy(path: &str, reason: &str) -> String {
-    format!("failed to copy file to '{path}': {reason}")
-}
-pub fn failed_to_create_directory(path: &str) -> String {
-    format!("failed to create directory '{path}'")
-}
-
 /// An option that needs another one.
 pub fn option_requires(option: &str, needed: &str) -> String {
     format!("the option '{option}' requires '{needed}'")
@@ -198,9 +126,3 @@ pub fn option_requires(option: &str, needed: &str) -> String {
 
 /// `fatal:` for a clone from a bundle with an object filter.
 pub const CLONE_FILTERED_BUNDLE: &str = "cannot clone from filtered bundle";
-
-/// The initial checkout wrote several paths to the same file (`warning: `),
-/// followed by the paths as `  '<path>'`.
-pub const PATHS_COLLIDED: &str = "the following paths have collided (e.g. case-sensitive paths\n\
-on a case-insensitive filesystem) and only one from the same\n\
-colliding group is in the working tree:\n";

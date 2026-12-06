@@ -25,13 +25,16 @@ pub struct LocalTransport {
     pub path: BString,
     /// Extra environment for children (see [`Command::base_env`]).
     pub base_env: Vec<(OsString, OsString)>,
+    /// The environment the service program starts from (see
+    /// [`Command::child_env`]).
+    pub child_env: crate::command::ChildEnv,
 }
 
 impl LocalTransport {
     /// The command [`Transport::connect`] runs.
     pub fn command_for(&self, options: &ConnectOptions) -> Command {
         let mut cmd = Command::shell(os_string(&remote_command(options.program(), &self.path)));
-        cmd.base_env(&self.base_env);
+        cmd.child_env(&self.child_env).base_env(&self.base_env);
         cmd.unset_local_env();
         if let Some(gp) = options.git_protocol() {
             cmd.env("GIT_PROTOCOL", gp);
@@ -49,6 +52,6 @@ impl Transport for LocalTransport {
             )));
         }
         let cmd = self.command_for(options);
-        Ok(Box::new(ChildConnection::spawn(&cmd)?))
+        Ok(Box::new(ChildConnection::spawn(&cmd, &options.sink)?))
     }
 }

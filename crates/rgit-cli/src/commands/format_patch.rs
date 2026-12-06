@@ -180,7 +180,7 @@ fn bool_or_word<'w>(
 fn committer(repo: &Repo) -> Result<(Person, u64, i32), Die> {
     let env = SystemEnv::default();
     let icfg = IdentConfig::from_config(&repo.config).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let ident = IdentResolver::new(&icfg, &env)
@@ -836,7 +836,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     pairs = crate::diff::collect::with_unmodified(pairs, files);
                 }
             }
-            let out = Output::new(Some(&repo), repo.hash, &o.diff, formats, false)?;
+            let mut out = Output::new(Some(&repo), repo.hash, &o.diff, formats, false)?;
+            // External programs (`--ext-diff`) write into the patch and
+            // get temporary files, as in git.
+            out.capture_external = true;
+            out.worktree_files = false;
             Ok(out.render(pairs)?.0)
         };
 
@@ -1302,7 +1306,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut progress = rgit_progress::Progress::start_delayed(
         msg::GENERATING_PATCHES,
         u64::try_from(count).unwrap_or(u64::MAX),
-        o.progress,
+        &crate::callbacks::meters(o.progress),
     );
     for (i, p) in patches.iter().enumerate() {
         let n = s.start + i;

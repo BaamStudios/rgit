@@ -45,57 +45,11 @@ pub const HELP_LABEL_OURS: &str = "label for the upstream side in conflict marke
 pub const HELP_LABEL_THEIRS: &str = "label for the stashed side in conflict markers";
 pub const HELP_LABEL_BASE: &str = "label for the base in diff3 conflict markers";
 
-pub const NO_INITIAL_COMMIT: &str = "You do not have the initial commit yet";
-pub const NO_LOCAL_CHANGES: &str = "No local changes to save";
-pub const NO_STAGED_CHANGES: &str = "No staged changes";
-pub const NO_ENTRIES: &str = "No stash entries found.";
 pub const NO_BRANCH_NAME: &str = "No branch name specified";
-pub const STAGED_WITH_UNTRACKED: &str =
-    "Can't use --staged and --include-untracked or --all at the same time";
-pub const COULD_NOT_WRITE_INDEX: &str = "could not write index";
-pub const CANNOT_SAVE_INDEX: &str = "Cannot save the current index state";
-pub const CANNOT_SAVE_UNTRACKED: &str = "Cannot save the untracked files";
-pub const CANNOT_SAVE_WORKTREE: &str = "Cannot save the current worktree state";
-pub const CANNOT_RECORD_WORKTREE: &str = "Cannot record working tree state";
-pub const CANNOT_SAVE_STATUS: &str = "Cannot save the current status";
-pub const CANNOT_REMOVE_WORKTREE: &str = "Cannot remove worktree changes";
-pub const NO_CHANGES_SELECTED: &str = "No changes selected";
 pub const STORE_NEEDS_ONE: &str = "\"git stash store\" requires one <commit> argument";
-pub const STORE_DEFAULT_MSG: &str = "Created via \"git stash store\".";
 pub const CLEAR_WITH_ARGS: &str = "git stash clear with arguments is unimplemented";
 pub const FORGET_ADD: &str = "Did you forget to 'git add'?";
-pub const IN_MIDDLE_OF_MERGE: &str = "Cannot apply a stash in the middle of a merge";
-pub const CONFLICTS_IN_INDEX: &str = "Conflicts in index. Try without --index.";
-pub const COULD_NOT_RESTORE_UNTRACKED: &str = "could not restore untracked files from stash";
-pub const ALREADY_UP_TO_DATE: &str = "Already up to date.";
 pub const ENTRY_KEPT: &str = "The stash entry is kept in case you need it again.";
-pub const LABEL_OURS: &str = "Updated upstream";
-pub const LABEL_THEIRS: &str = "Stashed changes";
-pub const LABEL_BASE: &str = "Stash base";
-pub const NO_BRANCH: &str = "(no branch)";
-/// The identity of stash commits when none is configured.
-pub const FALLBACK_NAME: &str = "git stash";
-pub const FALLBACK_EMAIL: &str = "git@stash";
-
-pub fn saved(msg: &str) -> String {
-    format!("Saved working directory and index state {msg}")
-}
-
-pub fn wip_on(base: &str) -> String {
-    format!("WIP on {base}")
-}
-
-pub fn on_branch(branch: &str, msg: &str) -> String {
-    format!("On {branch}: {msg}")
-}
-
-pub fn index_on(base: &str) -> String {
-    format!("index on {base}\n")
-}
-
-pub fn untracked_on(base: &str) -> String {
-    format!("untracked files on {base}\n")
-}
 
 pub fn no_assumed_push(token: &str) -> String {
     format!(
@@ -109,10 +63,6 @@ pub fn pathspec_no_match(spec: &str) -> String {
 
 pub fn not_valid_reference(rev: &str) -> String {
     format!("{rev} is not a valid reference")
-}
-
-pub fn not_stash_like(rev: &str) -> String {
-    format!("'{rev}' is not a stash-like commit")
 }
 
 pub fn not_stash_reference(rev: &str) -> String {
@@ -147,10 +97,6 @@ pub fn duplicate_untracked(path: &str) -> String {
     format!("worktree and untracked commit have duplicate entries: {path}")
 }
 
-pub fn entry_not_uptodate(path: &str) -> String {
-    format!("Entry '{path}' not uptodate. Cannot merge.")
-}
-
 pub const HELP_EXPORT_PRINT: &str = "print the object ID instead of writing it to a ref";
 pub const HELP_EXPORT_TO_REF: &str = "save the data to the given ref";
 pub const EXPORT_PRINT_OR_REF: &str = "exactly one of --print and --to-ref is required";
@@ -179,3 +125,10 @@ pub fn invalid_root(oid: &str) -> String {
 pub fn without_prefix(oid: &str) -> String {
     format!("found stash commit {oid} without expected prefix")
 }
+
+pub use rgit_porcelain::messages::stash::{
+    CANNOT_RECORD_WORKTREE, CANNOT_REMOVE_WORKTREE, CANNOT_SAVE_WORKTREE, COULD_NOT_WRITE_INDEX,
+    FALLBACK_EMAIL, FALLBACK_NAME, LABEL_BASE, LABEL_OURS, LABEL_THEIRS, NO_BRANCH,
+    NO_CHANGES_SELECTED, NO_ENTRIES, NO_INITIAL_COMMIT, STAGED_WITH_UNTRACKED, STORE_DEFAULT_MSG,
+    entry_not_uptodate, not_stash_like,
+};

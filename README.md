@@ -16,7 +16,7 @@ differences) is handled in a defined way and documented below. The
 
 Status: Linux is fully verified. Windows and macOS are targeted and being
 verified ([platforms](docs/platforms.md)). The library API
-([`crates/rgit`](crates/rgit/)) is in an early stage, and performance against
+([`crates/rgit-lib`](crates/rgit-lib/)) is in an early stage, and performance against
 git is being measured ([`bench/`](bench/)) but is not claimed. The roadmap lives in the
 [epics](https://github.com/BaamStudios/rgit/issues?q=label%3Aepic) and
 [milestones](https://github.com/BaamStudios/rgit/milestones).
@@ -38,11 +38,12 @@ written from git's public documentation and from the observable behaviour of the
 | Path | Contents |
 |---|---|
 | `crates/rgit-cli/` | The `rgit` binary (command-line front end); one file per command in `src/commands/` |
-| `crates/rgit/` | rgit as a library: the documented API for Rust programs ([ADR 0005](docs/adr/0005-library-api.md)) |
+| `crates/rgit-lib/` | rgit as a library: the documented API for Rust programs ([ADR 0005](docs/adr/0005-library-api.md)) |
 | `crates/rgit-options/` | Option parser with git's parse-options semantics |
 | `crates/` | Library crates, one per subsystem (objects, packs, refs, index, protocol, ...) |
 | `conformance.lock` | Pinned commit of the conformance suite ([rgit-conformance](https://github.com/BaamStudios/rgit-conformance), GPL-2.0, separate repository) |
 | `docs/` | Design notes and architecture decision records |
+| `docs/library/` | Using rgit as a Rust library: [overview](docs/library/README.md), getting started, architecture, roadmap |
 | `scripts/fetch-upstream.sh` | Fetches the reference git version into `upstream/git` (not committed) |
 | `bench/` | Benchmark suite rgit vs. git (hyperfine) and results per version |
 | `scripts/check-*.sh` | License guards run in CI: SPDX headers, banned dependencies, DCO sign-off |

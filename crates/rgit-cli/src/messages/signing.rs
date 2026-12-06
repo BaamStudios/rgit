@@ -2,72 +2,11 @@
 //! Messages of signing and verification (CLEANROOM.md: user-visible
 //! strings are reproduced verbatim and collected here).
 
-/// Shown instead of the signing program's standard error when it printed
-/// nothing.
-pub const NO_GPG_OUTPUT: &str = "(no gpg output)";
-
-/// The signing program failed; `stderr` is its standard error.
-pub fn sign_failed(stderr: &str) -> String {
-    format!("gpg failed to sign the data:\n{stderr}")
-}
-
-pub fn cannot_exec(program: &str, reason: &str) -> String {
-    // Git for Windows starts programs without fork: "cannot spawn".
-    if cfg!(windows) {
-        return format!("error: cannot spawn {program}: {reason}");
-    }
-    format!("fatal: cannot exec '{program}': {reason}")
-}
-
-pub fn bad_format(value: &str) -> String {
-    format!("invalid value for 'gpg.format': '{value}'")
-}
-
-pub fn bad_min_trust(value: &str) -> String {
-    format!("invalid value for 'gpg.mintrustlevel': '{value}'")
-}
-
 /// The commit object could not be written (signing failed).
-pub const FAILED_TO_WRITE_COMMIT: &str = "failed to write commit object";
-
-pub const SSH_KEY_NEEDED: &str =
-    "either user.signingkey or gpg.ssh.defaultKeyCommand needs to be configured";
-
-pub const SSH_SIGNING_KEY_UNSET: &str = "user.signingKey needs to be set for ssh signing";
-
-pub fn default_key_command_failed(stderr: &str, stdout: &str) -> String {
-    format!("gpg.ssh.defaultKeyCommand failed: {stderr} {stdout}")
-}
-
-pub fn default_key_command_no_keys(stderr: &str, stdout: &str) -> String {
-    format!("gpg.ssh.defaultKeyCommand succeeded but returned no keys: {stderr} {stdout}")
-}
-
-pub const SSH_SIGN_NEEDED: &str =
-    "ssh-keygen -Y sign is needed for ssh signing (available in openssh version 8.2p1+)";
-
-pub fn cannot_create_temp(reason: &str) -> String {
-    format!("could not create temporary file: {reason}")
-}
-
-pub fn failed_reading_ssh_signature(path: &str, reason: &str) -> String {
-    format!("failed reading ssh signing data buffer from '{path}': {reason}")
-}
+pub use rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT;
 
 /// A tag merged into a commit whose signature could not be checked.
 pub const NO_SIGNATURE_SHOWN: &str = "No signature";
-
-pub const ALLOWED_SIGNERS_NEEDED: &str =
-    "gpg.ssh.allowedSignersFile needs to be configured and exist for ssh signature verification";
-
-pub fn revocation_file_missing(path: &str) -> String {
-    format!("ssh signing revocation file configured but not found: {path}")
-}
-
-/// The first words of `ssh-keygen -Y verify` for a trusted signature.
-pub const SSH_GOOD_PREFIX: &str = "Good \"git\" signature for ";
-/// The first words of `ssh-keygen -Y check-novalidate`.
-pub const SSH_GOOD_UNTRUSTED_PREFIX: &str = "Good \"git\" signature with ";
 
 // verify-commit / verify-tag
 
@@ -100,7 +39,7 @@ pub const NO_SIGNATURE: &str = "no signature found";
 
 // tag
 
-pub const UNABLE_TO_SIGN_TAG: &str = "unable to sign the tag";
+pub use rgit_porcelain::signing::UNABLE_TO_SIGN_TAG;
 
 // --show-signature on merges
 

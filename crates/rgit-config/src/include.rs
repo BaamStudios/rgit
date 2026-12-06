@@ -147,7 +147,7 @@ pub(crate) fn prepare_path_pattern(
         } else {
             dir
         };
-        let abs = absolute(dir);
+        let abs = absolute(dir, env);
         variants.push(join_bytes(&abs, &[b"/", rest].concat()));
         if let Some(real) = realpath(&abs) {
             variants.push(join_bytes(&real, &[b"/", rest].concat()));
@@ -177,14 +177,28 @@ pub(crate) fn prepare_path_pattern(
 
 /// Make `p` absolute against the current directory without resolving links.
 ///
-/// The current directory is taken from `$PWD` when that names the same
-/// directory, so a path reached through a symbolic link keeps the spelling
-/// the user typed (`includeIf "gitdir:<link>/"` matches).
-pub fn absolute(p: &Path) -> PathBuf {
+/// The current directory is taken from `PWD` in `env` when that names the
+/// same directory, so a path reached through a symbolic link keeps the
+/// spelling the user typed (`includeIf "gitdir:<link>/"` matches). Only
+/// `env` is consulted, never the process environment; with a [`MapEnv`]
+/// without `PWD` the result is the current directory as the operating
+/// system reports it. An absolute `p` is returned as it is.
+///
+/// ```
+/// use std::path::Path;
+/// use rgit_config::{MapEnv, include::absolute};
+///
+/// let env = MapEnv::default();
+/// assert_eq!(absolute(Path::new("/srv/repo.git"), &env), Path::new("/srv/repo.git"));
+/// assert!(absolute(Path::new("repo.git"), &env).is_absolute());
+/// ```
+///
+/// [`MapEnv`]: crate::MapEnv
+pub fn absolute(p: &Path, env: &dyn Environment) -> PathBuf {
     if rgit_fs::path::is_absolute(p) {
         return p.to_path_buf();
     }
-    match logical_cwd() {
+    match logical_cwd(env) {
         Some(cwd) => {
             let mut out = cwd;
             for c in p.components() {
@@ -199,10 +213,11 @@ pub fn absolute(p: &Path) -> PathBuf {
     }
 }
 
-/// The current directory, spelled as `$PWD` if that is the same directory.
-fn logical_cwd() -> Option<PathBuf> {
+/// The current directory, spelled as `PWD` of `env` if that is the same
+/// directory.
+fn logical_cwd(env: &dyn Environment) -> Option<PathBuf> {
     let cwd = rgit_fs::path::current_dir().ok()?;
-    if let Some(pwd) = std::env::var_os("PWD").map(PathBuf::from) {
+    if let Some(pwd) = env.var("PWD").map(PathBuf::from) {
         if rgit_fs::path::is_absolute(&pwd) && pwd != cwd && same_dir(&pwd, &cwd) {
             return Some(pwd);
         }
@@ -225,9 +240,15 @@ fn same_dir(_: &Path, _: &Path) -> bool {
 }
 
 /// Does `path` (as given and with links resolved) match one of the patterns?
-pub(crate) fn path_matches(patterns: &[BString], path: &Path, icase: bool) -> bool {
+/// A relative `path` is made absolute with [`absolute`] and `env`.
+pub(crate) fn path_matches(
+    patterns: &[BString],
+    path: &Path,
+    icase: bool,
+    env: &dyn Environment,
+) -> bool {
     // Patterns are written with `/`; so is the text they are matched with.
-    let abs = rgit_fs::path::to_slash(absolute(path));
+    let abs = rgit_fs::path::to_slash(absolute(path, env));
     let mut texts = vec![path_bytes(&abs)];
     if let Some(real) = realpath(&abs) {
         texts.push(path_bytes(&real));

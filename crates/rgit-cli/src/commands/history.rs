@@ -548,6 +548,7 @@ fn would_move(repo: &Repo, old: ObjectId, new: ObjectId) -> Result<bool, Die> {
     let wt = rgit_unpack::Worktree {
         root: &work_tree,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let mut opts = rgit_unpack::Options {
         update: true,
@@ -610,7 +611,7 @@ fn edit_message(
     std::fs::write(&editmsg, &file).map_err(|e| Die::Fatal(e.to_string()))?;
     let env = rgit_config::SystemEnv::default();
     let editor = rgit_ident::editor::editor(&repo.config, &env).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let launch = rgit_ident::editor::LaunchOptions {
@@ -618,8 +619,8 @@ fn edit_message(
         env: ctx.child_env(),
         cwd: None,
     };
-    if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &editmsg, &launch) {
-        e.print();
+    if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), &editmsg, &launch) {
+        eprint!("{}", e.stderr_text());
         eprintln!("{}", msg::EDITOR_FAILED);
         return Err(error(failed));
     }

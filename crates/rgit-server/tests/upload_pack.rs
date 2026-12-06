@@ -94,6 +94,7 @@ fn serve(dir: &Path, config: &str, stateless: bool, input: &[u8]) -> Served {
         git_dir.join("objects"),
         HashKind::Sha1,
         LooseOptions::default(),
+        &rgit_odb::ObjectDirs::default(),
     );
     let refs = FilesStore::new(&git_dir, HashKind::Sha1);
     let config: ConfigSet = parse_bytes(config.as_bytes(), Origin::CommandLine, Scope::Command)

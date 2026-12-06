@@ -18,7 +18,7 @@
 //! directly. `:` does not run anything.
 
 use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -167,12 +167,10 @@ impl EditorError {
         &self.lines
     }
 
-    /// Print [`EditorError::report`] to stderr.
-    pub fn print(&self) {
-        let mut err = std::io::stderr().lock();
-        for (level, line) in &self.lines {
-            let _ = writeln!(err, "{} {line}", level.prefix());
-        }
+    /// [`EditorError::report`] as git prints it to stderr: one line per
+    /// message with its level prefix, each ending in a newline.
+    pub fn stderr_text(&self) -> String {
+        crate::config::stderr_text(&self.lines)
     }
 }
 
@@ -209,17 +207,19 @@ pub fn waiting_hint_enabled(set: &ConfigSet, env: &dyn Environment) -> bool {
 }
 
 /// Run `editor` (a command string as returned by [`editor`]; `None` is
-/// the dumb-terminal error) on `path` and wait for it.
-pub fn launch(editor: Option<&str>, path: &Path, opts: &LaunchOptions) -> Result<(), EditorError> {
-    launch_with_term(editor, path, opts, &rgit_config::SystemEnv::default())
-}
-
-/// [`launch`] with the environment that decides about a dumb terminal.
+/// the dumb-terminal error) on `path` and wait for it. `env` decides
+/// whether the terminal is dumb.
+///
+/// With [`LaunchOptions::hint`] and a `hint` writer (the command line
+/// passes standard error when it is a terminal), "hint: Waiting for your
+/// editor to close the file..." is written there while the editor runs,
+/// and erased afterwards unless the terminal is dumb.
 pub fn launch_with_term(
     editor: Option<&str>,
     path: &Path,
     opts: &LaunchOptions,
     env: &dyn Environment,
+    hint: Option<&mut dyn Write>,
 ) -> Result<(), EditorError> {
     let Some(editor) = editor else {
         return Err(EditorError::error(msg::TERMINAL_IS_DUMB.to_owned()));
@@ -246,11 +246,9 @@ pub fn launch_with_term(
         cmd.current_dir(d);
     }
 
-    let stderr = std::io::stderr();
-    let hint = opts.hint && stderr.is_terminal();
-    let erase = hint && !terminal_is_dumb(env);
-    if hint {
-        let mut e = stderr.lock();
+    let mut hint = hint.filter(|_| opts.hint);
+    let erase = hint.is_some() && !terminal_is_dumb(env);
+    if let Some(e) = hint.as_mut() {
         if erase {
             let _ = write!(e, "hint: {} ", msg::WAITING_FOR_EDITOR);
         } else {
@@ -258,9 +256,8 @@ pub fn launch_with_term(
         }
         let _ = e.flush();
     }
-    let clear_hint = || {
-        if erase {
-            let mut e = std::io::stderr().lock();
+    let mut clear_hint = || {
+        if let (true, Some(e)) = (erase, hint.as_mut()) {
             let _ = write!(e, "\r\x1b[K");
             let _ = e.flush();
         }

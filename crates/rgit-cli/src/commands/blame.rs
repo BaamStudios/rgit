@@ -8,18 +8,13 @@
 //! blamed: lines that differ from `HEAD` belong to a pseudo commit "Not
 //! Committed Yet" with the null object name.
 
-#[path = "blame/fuzzy.rs"]
-mod fuzzy;
 #[path = "blame/output.rs"]
 mod output;
 #[path = "blame/range.rs"]
 pub(crate) mod range;
-#[path = "blame/score.rs"]
-mod score;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io::Write;
-use std::rc::Rc;
 
 use rgit_date::{DateContext, DateMode, DateStyle};
 use rgit_diff::{Algorithm, DiffOptions};
@@ -33,7 +28,7 @@ use crate::repo::Mode;
 use crate::repository::Repo;
 use output::{Coloring, Format, Info, Printer};
 use range::RangeError;
-use score::{Blob, Entry, Scoreboard, Settings};
+use rgit_porcelain::blame::{self as score, Entry, Scoreboard, Settings};
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     main(ctx, argv, false)
@@ -342,7 +337,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
     for r in &revs {
         if let Some(base) = r.strip_suffix("^!") {
             let id = resolve_commit(&mut repo, base, r)?;
-            for p in commit_parents(&repo, &id) {
+            for p in score::commit_parents(&repo, &id) {
                 negative.push((format!("{base}^"), p));
             }
             positive.push((base.to_owned(), id));
@@ -390,7 +385,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
         None
     };
 
-    let mut sb = Scoreboard::new(&repo, settings);
+    let mut sb = Scoreboard::new(repo.odb(), repo.hash, &repo.setup.common_dir, settings);
     if let Some(file) = cli.revs_file.borrow().as_deref() {
         let data = std::fs::read(file).map_err(|e| {
             Die::Fatal(msg::cannot_read_graft_file(file, &rgit_messages::strerror(&e)))
@@ -402,24 +397,17 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
     // it is).
     if cli.textconv.get() != 0 {
         let repo_ref = &repo;
-        let commands: RefCell<HashMap<Vec<u8>, Option<String>>> = RefCell::new(HashMap::new());
-        sb.textconv = Some(Box::new(move |p: &[u8], data: Vec<u8>| {
-            let cmd = commands
-                .borrow_mut()
-                .entry(p.to_vec())
-                .or_insert_with(|| textconv_command(repo_ref, p))
-                .clone();
-            match cmd {
-                Some(cmd) => crate::diff::driver::run_textconv(&cmd, &data).unwrap_or(data),
-                None => data,
-            }
-        }));
+        sb.textconv = Some(score::textconv_filter(
+            move |p: &[u8]| textconv_command(repo_ref, p),
+            std::env::temp_dir(),
+            rgit_config::ChildEnv::inherit(),
+        ));
     }
     let mut fake: Option<(usize, Info)> = None;
     let contents = cli.contents.borrow().clone();
     let use_work_tree = positive.is_empty() && repo.setup.work_tree.is_some();
     let final_origin = if let Some(((name, start), end)) = reverse {
-        let children = children_towards(&repo, &start, &end, rev.first_parent);
+        let children = score::children_towards(&repo, &start, &end, rev.first_parent);
         sb.reverse(children);
         let n = sb.commit(&start).map_err(score_error)?;
         sb.reverse_start = Some(n);
@@ -427,34 +415,32 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
             .map_err(score_error)?
             .ok_or_else(|| Die::Fatal(msg::no_such_path_in(&path_str, &name)))?
     } else if contents.is_some() || use_work_tree {
-        let mut parents: Vec<ObjectId> = match positive.first() {
+        let parents: Vec<ObjectId> = match positive.first() {
             Some((_, id)) => vec![*id],
             None => head.into_iter().collect(),
         };
-        if contents.is_none() {
-            parents.extend(merge_heads(&repo));
-        }
-        let (tracked, in_index) = index_paths(&repo, &path);
-        if contents.is_none() && !in_index {
-            let mut found = false;
-            for p in &parents {
-                let n = sb.commit(p).map_err(score_error)?;
-                found |= sb.has_path(n, &path).map_err(score_error)?;
-            }
-            if !found {
-                return Err(Die::Fatal(msg::no_such_path_in_head(&path_str)));
-            }
-        }
-        let (data, source) = match &contents {
-            Some(file) => (read_contents(ctx, file)?, file.clone()),
-            None => (read_work_tree(&repo, &path, &path_str)?, path_str.clone()),
+        let index = repo.read_index().ok().map(|(index, _)| index);
+        let data = match &contents {
+            Some(file) => Some(read_contents(ctx, file)?),
+            None => None,
         };
-        let blob = rgit_hash::hash_object(repo.hash, "blob", &data)
-            .unwrap_or_else(|_| ObjectId::null(repo.hash));
-        let mut flat = tracked;
-        flat.insert(path.clone(), (0o100644, blob));
+        let source = contents.clone().unwrap_or_else(|| path_str.clone());
         let now = date_ctx.now;
-        let n = sb.fake_commit(parents, now, flat);
+        let (n, origin) = score::work_tree_origin(
+            &mut sb,
+            &repo,
+            index.as_ref(),
+            &path,
+            parents,
+            data,
+            || read_work_tree(&repo, &path, &path_str),
+            now,
+        )
+        .map_err(|e| match e {
+            score::WorkTreeError::NoSuchPath => Die::Fatal(msg::no_such_path_in_head(&path_str)),
+            score::WorkTreeError::Missing(id) => score_error(score::Error::Missing(id)),
+            score::WorkTreeError::Read(e) => e,
+        })?;
         let (name, mail) = if contents.is_some() {
             (msg::EXTERNAL_FILE, msg::EXTERNAL_FILE_MAIL)
         } else {
@@ -465,11 +451,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
             n,
             Info::fake(name, mail, now, &tz, msg::summary(&path_str, &source)),
         ));
-        let data = match &sb.textconv {
-            Some(conv) => conv(&path, data),
-            None => data,
-        };
-        sb.origin_with(n, &path, blob, Rc::new(Blob::new(data)))
+        origin
     } else {
         let (name, id) = match positive.first() {
             Some(p) => p.clone(),
@@ -520,22 +502,8 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
     if ranges.is_empty() {
         ranges.push((0, lines.len()));
     }
-    let entries: Vec<Entry> = range::normalize(ranges)
-        .into_iter()
-        .filter(|(a, b)| b > a)
-        .map(|(a, b)| Entry {
-            lno: a,
-            num: b - a,
-            suspect: final_origin,
-            s_lno: a,
-            ignored: false,
-            unblamable: false,
-        })
-        .collect();
     drop(lines);
-    let total: usize = entries.iter().map(|e| e.num).sum();
-    sb.final_blob = Some(final_blob.clone());
-    sb.add(final_origin, entries);
+    let total = sb.start(final_origin, final_blob.clone(), &range::normalize(ranges));
     sb.run().map_err(score_error)?;
     // Progress appears after GIT_PROGRESS_DELAY seconds (default 2); only
     // the final state is shown, and only when asked for explicitly.
@@ -701,45 +669,12 @@ fn ignored_revs(
     cli: &Cli,
 ) -> Result<std::collections::HashSet<ObjectId>, Die> {
     let mut out = std::collections::HashSet::new();
-    let top = repo.setup.work_tree.clone();
-    let mut files: Vec<std::path::PathBuf> = Vec::new();
-    let add = |files: &mut Vec<std::path::PathBuf>, name: &str, base: Option<&std::path::Path>| {
-        if name.is_empty() {
-            files.clear();
-        } else {
-            let path = std::path::Path::new(name);
-            files.push(match base {
-                Some(b) if path.is_relative() => b.join(path),
-                _ => path.to_path_buf(),
-            });
-        }
-    };
-    for e in config.get_all("blame.ignorerevsfile") {
-        let name = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
-        add(&mut files, &name, top.as_deref());
-    }
-    for name in cli.ignore_revs_file.borrow().iter() {
-        add(&mut files, name, None);
-    }
-    for f in files {
-        let data = std::fs::read(&f).map_err(|_| {
-            Die::Fatal(msg::cannot_open_revs_file(&f.to_string_lossy()))
-        })?;
-        for line in data.split(|&b| b == b'\n') {
-            let line = match line.iter().position(|&b| b == b'#') {
-                Some(i) => &line[..i],
-                None => line,
-            };
-            let line = line.trim_ascii();
-            if line.is_empty() {
-                continue;
-            }
-            let id = ObjectId::from_hex(repo.hash, line).map_err(|_| {
-                Die::Fatal(msg::invalid_object_name(&String::from_utf8_lossy(line)))
-            })?;
-            out.insert(id);
-        }
-    }
+    let files = score::ignore_revs_files(
+        config,
+        repo.setup.work_tree.as_deref(),
+        &cli.ignore_revs_file.borrow(),
+    );
+    score::read_ignore_revs(&files, repo.hash, &mut out).map_err(|e| Die::Fatal(e.to_string()))?;
     for rev in cli.ignore_rev.borrow().iter() {
         let id = repo
             .resolve(rev)
@@ -799,84 +734,6 @@ fn resolve_commit(repo: &mut Repo, name: &str, arg: &str) -> Result<ObjectId, Di
     repo.resolve(name)
         .and_then(|id| peel_commit(repo, id))
         .ok_or_else(|| Die::Fatal(msg::bad_revision(arg)))
-}
-
-/// For `--reverse`: the children of the commits between `start` and `end`
-/// (reachable from `end`, and `start` itself), towards `end`.
-fn children_towards(
-    repo: &Repo,
-    start: &ObjectId,
-    end: &ObjectId,
-    first_parent: bool,
-) -> HashMap<ObjectId, Vec<ObjectId>> {
-    let parents = |id: &ObjectId| -> Vec<ObjectId> {
-        let mut p = commit_parents(repo, id);
-        if first_parent {
-            p.truncate(1);
-        }
-        p
-    };
-    // Everything reachable from `start` is outside the range.
-    let mut below = std::collections::HashSet::new();
-    let mut todo = vec![*start];
-    while let Some(id) = todo.pop() {
-        if below.insert(id) {
-            todo.extend(parents(&id));
-        }
-    }
-    let mut children: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut todo = vec![*end];
-    while let Some(id) = todo.pop() {
-        if below.contains(&id) || !seen.insert(id) {
-            continue;
-        }
-        for p in parents(&id) {
-            children.entry(p).or_default().push(id);
-            todo.push(p);
-        }
-    }
-    // Older children first.
-    let time = |id: &ObjectId| match repo.read_object(id) {
-        Some(Object::Commit(c)) => c.committer().and_then(|s| s.time()).map_or(0, |t| t.seconds),
-        _ => 0,
-    };
-    for list in children.values_mut() {
-        list.sort_by_cached_key(time);
-    }
-    children
-}
-
-fn commit_parents(repo: &Repo, id: &ObjectId) -> Vec<ObjectId> {
-    match repo.read_object(id) {
-        Some(Object::Commit(c)) => c.parents().unwrap_or_default(),
-        _ => Vec::new(),
-    }
-}
-
-/// The commits in `MERGE_HEAD`.
-fn merge_heads(repo: &Repo) -> Vec<ObjectId> {
-    std::fs::read_to_string(repo.setup.git_dir.join("MERGE_HEAD"))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| ObjectId::from_hex(repo.hash, l.trim().as_bytes()).ok())
-        .collect()
-}
-
-/// The stage 0 entries of the index, and whether `path` is in it at any
-/// stage.
-fn index_paths(repo: &Repo, path: &[u8]) -> (BTreeMap<Vec<u8>, (u32, ObjectId)>, bool) {
-    let mut out = BTreeMap::new();
-    let mut found = false;
-    if let Ok((index, _)) = repo.read_index() {
-        for e in index.entries() {
-            found |= e.path() == path;
-            if e.stage() == rgit_index::Stage::MERGED {
-                out.insert(e.path().to_vec(), (e.mode.0, e.id));
-            }
-        }
-    }
-    (out, found)
 }
 
 /// The work tree version of `path` in blob form.

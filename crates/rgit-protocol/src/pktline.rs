@@ -20,6 +20,7 @@ use std::io::{self, Read, Write};
 use crate::error::{Error, Result};
 use crate::messages;
 use crate::trace::{Direction, Traced, Tracer};
+use rgit_progress::callback::Sink;
 
 /// Largest payload a writer may send (65520 bytes per pkt-line).
 pub const MAX_DATA_LEN: usize = 65516;
@@ -138,7 +139,8 @@ pub struct Reader<R> {
     peeked: bool,
     chomp: bool,
     err_packets: bool,
-    partial_errors: bool,
+    /// Where a packet cut off by the end of input is reported.
+    partial_errors: Option<Sink>,
     tracer: Tracer,
 }
 
@@ -155,16 +157,17 @@ impl<R: Read> Reader<R> {
             peeked: false,
             chomp: true,
             err_packets: true,
-            partial_errors: false,
+            partial_errors: None,
             tracer: Tracer::new(name),
         }
     }
 
-    /// Whether a packet cut off by the end of input is reported (`error:
-    /// N bytes of length header were received`, as for HTTP responses)
-    /// before [`Error::HungUp`] (default off).
-    pub fn partial_errors(&mut self, on: bool) -> &mut Self {
-        self.partial_errors = on;
+    /// Report a packet cut off by the end of input to `sink` (`error: N
+    /// bytes of length header were received`, as git does for HTTP
+    /// responses) before returning [`Error::HungUp`]; `None` (the default)
+    /// reports nothing.
+    pub fn partial_errors(&mut self, sink: Option<Sink>) -> &mut Self {
+        self.partial_errors = sink;
         self
     }
 
@@ -250,8 +253,8 @@ impl<R: Read> Reader<R> {
             return Ok(());
         }
         if got < 4 {
-            if self.partial_errors {
-                eprintln!("error: {}", messages::partial_header(got));
+            if let Some(sink) = &self.partial_errors {
+                sink.error(&messages::partial_header(got));
             }
             return Err(Error::HungUp);
         }
@@ -275,8 +278,8 @@ impl<R: Read> Reader<R> {
                 self.buf.resize(n, 0);
                 let got = read_full(&mut self.inner, &mut self.buf)?;
                 if got < n {
-                    if self.partial_errors {
-                        eprintln!("error: {}", messages::partial_body(n - got));
+                    if let Some(sink) = &self.partial_errors {
+                        sink.error(&messages::partial_body(n - got));
                     }
                     return Err(Error::HungUp);
                 }

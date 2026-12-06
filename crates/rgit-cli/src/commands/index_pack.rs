@@ -31,7 +31,7 @@ use rgit_pack::index_pack::{
     self as ip, IndexVersion, IndexedPack, Input, ObjectDb, ObjectHook, Options, Progress,
     messages as m,
 };
-use rgit_odb::{LooseOptions, ObjectDatabase};
+use rgit_odb::LooseOptions;
 use rgit_pack::ObjectKind;
 
 use crate::commands::fsck::StrictSettings;
@@ -632,7 +632,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // Packs, loose objects and alternates of the repository.
     let odb = repo
         .as_ref()
-        .map(|r| ObjectDatabase::open_with_packs(r.objects_dir(), hash, LooseOptions::default()));
+        .map(|r| crate::odb_env::open_with_packs(r.objects_dir(), hash, LooseOptions::default()));
     let checks = Checks {
         hash,
         fsck: args.fsck,
@@ -642,7 +642,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         shallow: repo
             .as_ref()
             .map(|r| {
-                rgit_fetch::shallow::read(&rgit_fetch::shallow::file_for(&r.common_dir), hash)
+                rgit_fetch::shallow::read(&rgit_fetch::shallow::file_for(&r.common_dir, &rgit_config::SystemEnv::default()), hash)
                     .into_iter()
                     .collect()
             })
@@ -669,7 +669,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut meter = rgit_pack::index_pack::meter::PackMeter::new(
         args.progress_title.as_deref(),
         args.stdin,
-        true,
+        crate::callbacks::meters(true),
     );
     let progress: Option<&mut (dyn Progress + 'static)> =
         args.verbose.then_some(&mut meter as &mut (dyn Progress + 'static));

@@ -60,7 +60,30 @@ fn usage_and_exit(unknown: Option<&str>) -> ! {
     exit(128);
 }
 
+/// `GIT_TEST_REFTABLE_AUTOCOMPACTION=false` (anything but a false value
+/// leaves it on) switches the compaction of reftable stacks off, as in the
+/// `rgit` binary.
+fn reftable_test_switch() {
+    let Some(v) = std::env::var_os("GIT_TEST_REFTABLE_AUTOCOMPACTION") else {
+        return;
+    };
+    let v = v.to_string_lossy().to_ascii_lowercase();
+    if matches!(v.as_str(), "false" | "no" | "off" | "0") {
+        rgit_refs::reftable::stack::set_initial_options(Some(
+            rgit_refs::reftable::stack::ReftableOptions {
+                auto_compact: false,
+                ..Default::default()
+            },
+        ));
+    }
+}
+
 fn main() {
+    reftable_test_switch();
+    rgit_refs::files::set_process_quarantine(std::env::var_os("GIT_QUARANTINE_PATH").is_some());
+    // Like `rgit`: locks are removed on exit and on a terminating signal.
+    rgit_fs::enable_cleanup_on_exit();
+    rgit_trace::configure_from_env();
     let mut args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
@@ -86,6 +109,14 @@ fn main() {
             exit(128);
         }
     }
+
+    // Process settings the library leaves to the host, as `rgit` sets them.
+    rgit_version::set_user_agent(std::env::var_os("GIT_USER_AGENT").as_deref());
+    rgit_object::alloc::set_limit(rgit_object::alloc::limit_from_env_value(
+        std::env::var(rgit_object::alloc::ALLOC_LIMIT_ENV)
+            .ok()
+            .as_deref(),
+    ));
 
     let Some(name) = args.first() else {
         usage_and_exit(None);

@@ -24,7 +24,7 @@ use std::io::{BufRead, Write};
 
 use bstr::ByteSlice;
 use rgit_config::SystemEnv;
-use rgit_fetch::{ConnectSettings, LocalRepo, PackOptions, Session, graph, shallow};
+use rgit_fetch::{ConnectSettings, PackOptions, Session, graph, shallow};
 use rgit_hash::ObjectId;
 use rgit_protocol::ProtocolVersion;
 use rgit_transport::IpVersion;
@@ -189,7 +189,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return diag(&args.url);
     }
     let config = repo::config(ctx, &setup);
-    let repo = LocalRepo::open(&setup, config).map_err(|e| Die::Fatal(e.to_string()))?;
+    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
     let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
 
     // The refs asked for, duplicates dropped.
@@ -222,6 +222,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         upload_pack: args.upload_pack.clone(),
         ip: IpVersion::Any,
         verbose: false,
+        sink: crate::callbacks::stderr_sink(),
+        cancel: None,
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     let negotiation = rgit_fetch::Negotiation::from_config(&repo.config).map_err(fatal)?;
     let mut session = Session::connect(&args.url, &connect, "fetch-pack").map_err(fatal)?;
@@ -327,6 +330,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let pack_opts = PackOptions {
         no_progress: args.no_progress,
+        meters: crate::callbacks::meters(!args.no_progress),
         include_tag: args.include_tag,
         unpack_limit: (args.keep == 0).then(|| rgit_fetch::unpack_limit(&repo.config)),
         deepen: args.depth,
@@ -356,7 +360,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         None
     } else {
         session
-            .fetch_pack(&repo, &wants, haves, &pack_opts)
+            .fetch_pack(&repo, &wants, haves, &pack_opts, &mut crate::callbacks::remote_progress())
             .map_err(fatal)?
     };
     let shallow_info = session.take_shallow_info();

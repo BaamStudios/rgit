@@ -6,15 +6,14 @@
 //! `index.threads`, `index.recordEndOfIndexEntries` and
 //! `index.recordOffsetTable`.
 
-use rgit_config::{BoolOrInt, ConfigSet};
-use rgit_index::{Index, OffsetTable, ReadOptions, SplitMode, SplitOptions, WriteOptions};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use rgit_config::{ConfigSet, SystemEnv};
+use rgit_index::{AddOptions, Index, PathOptions, ReadOptions, WriteOptions};
 
 use crate::Die;
 use crate::messages::index_files as msg;
-
-/// The version git uses without configuration: 2, or 3 when an entry
-/// needs extended flags.
-const DEFAULT_VERSION: u32 = 3;
 
 fn config_err(e: rgit_config::ValueError) -> Die {
     Die::Fatal(e.to_string())
@@ -24,17 +23,36 @@ fn bool_config(config: &ConfigSet, key: &str) -> Result<Option<bool>, Die> {
     config.bool(key).map_err(config_err)
 }
 
-/// `index.threads`: `None` when unset, `Some(0)` for "one per CPU"
-/// (`true` or 0), `Some(1)` for no threads (`false` or 1).
-fn threads(config: &ConfigSet) -> Result<Option<usize>, Die> {
-    let Some(entry) = config.get("index.threads") else {
-        return Ok(None);
-    };
-    Ok(Some(match entry.bool_or_int().map_err(config_err)? {
-        BoolOrInt::Bool(true) => 0,
-        BoolOrInt::Bool(false) => 1,
-        BoolOrInt::Int(n) => usize::try_from(n).unwrap_or(1),
-    }))
+/// The index file of the repository with git directory `git_dir`:
+/// `$GIT_INDEX_FILE` if set and not empty, else `<git_dir>/index`.
+pub fn index_path(git_dir: &Path) -> PathBuf {
+    let file = std::env::var_os(rgit_index::INDEX_FILE_ENV).map(PathBuf::from);
+    rgit_index::index_path(git_dir, file.as_deref())
+}
+
+/// The path checks of the index for this process (`index.maxPathLen`,
+/// `core.protectNTFS`, `core.protectHFS` of the repository the command
+/// opened, see [`apply_path_protection`] and [`apply_max_path_len`]);
+/// passed to rgit-index with every check.
+static MAX_PATH_LEN: AtomicUsize = AtomicUsize::new(PathOptions::DEFAULT.max_len);
+static PROTECT_NTFS: AtomicBool = AtomicBool::new(PathOptions::DEFAULT.protect_ntfs);
+static PROTECT_HFS: AtomicBool = AtomicBool::new(PathOptions::DEFAULT.protect_hfs);
+
+/// The settings of the index path checks of this process.
+pub fn path_options() -> PathOptions {
+    PathOptions {
+        max_len: MAX_PATH_LEN.load(Ordering::Relaxed),
+        protect_ntfs: PROTECT_NTFS.load(Ordering::Relaxed),
+        protect_hfs: PROTECT_HFS.load(Ordering::Relaxed),
+    }
+}
+
+/// [`AddOptions::default`] with the path checks of [`path_options`].
+pub fn add_options() -> AddOptions {
+    AddOptions {
+        paths: path_options(),
+        ..AddOptions::default()
+    }
 }
 
 /// Applies `core.protectNTFS` and `core.protectHFS` to the path checks of
@@ -42,10 +60,26 @@ fn threads(config: &ConfigSet) -> Result<Option<usize>, Die> {
 /// and HFS+ protection on macOS).
 pub fn apply_path_protection(config: &ConfigSet) {
     let setting = |key: &str, default: bool| config.bool(key).ok().flatten().unwrap_or(default);
-    rgit_index::set_path_protection(
-        setting("core.protectntfs", true),
+    PROTECT_NTFS.store(setting("core.protectntfs", true), Ordering::Relaxed);
+    PROTECT_HFS.store(
         setting("core.protecthfs", cfg!(target_os = "macos")),
+        Ordering::Relaxed,
     );
+}
+
+/// `core.precomposeUnicode` of the repository of this process, set by
+/// [`apply_precompose_unicode`].
+static PRECOMPOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `core.precomposeUnicode` applies here: on macOS, and with
+/// `RGIT_TEST_PRECOMPOSE_UNICODE=1` everywhere (to test the conversion on
+/// file systems that do not tell the forms apart, docs/platforms.md).
+pub fn precompose_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        rgit_worktree::precompose::supported()
+            || std::env::var_os("RGIT_TEST_PRECOMPOSE_UNICODE").is_some_and(|v| v == "1")
+    })
 }
 
 /// Applies `core.precomposeUnicode` (macOS: names read from directories
@@ -56,7 +90,18 @@ pub fn apply_precompose_unicode(config: &ConfigSet) {
         .ok()
         .flatten()
         .unwrap_or(false);
-    rgit_worktree::precompose::set_enabled(on);
+    PRECOMPOSE.store(
+        on && precompose_supported(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The `core.precomposeUnicode` value applied last
+/// ([`apply_precompose_unicode`]).
+pub fn precompose() -> rgit_worktree::precompose::Precompose {
+    rgit_worktree::precompose::Precompose::new(
+        PRECOMPOSE.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 /// Applies `core.hideDotFiles` (Windows: the hidden attribute of dot
@@ -78,7 +123,7 @@ const MAX_PATH_LEN_LIMIT: i64 = 2_147_483_647;
 /// value ends the command, as in git.
 pub fn apply_max_path_len(config: &ConfigSet) -> Result<(), Die> {
     let Some(entry) = config.get("index.maxpathlen") else {
-        rgit_index::set_max_path_len(rgit_index::DEFAULT_MAX_PATH_LEN);
+        MAX_PATH_LEN.store(rgit_index::DEFAULT_MAX_PATH_LEN, Ordering::Relaxed);
         return Ok(());
     };
     let n = entry.int(rgit_config::IntWidth::U64).map_err(config_err)?;
@@ -92,7 +137,7 @@ pub fn apply_max_path_len(config: &ConfigSet) -> Result<(), Die> {
             entry,
         )));
     }
-    rgit_index::set_max_path_len(usize::try_from(n).unwrap_or(usize::MAX));
+    MAX_PATH_LEN.store(usize::try_from(n).unwrap_or(usize::MAX), Ordering::Relaxed);
     Ok(())
 }
 
@@ -110,109 +155,30 @@ pub fn apply_unset_env_vars(config: &ConfigSet) {
 /// Options for reading the index.
 pub fn read_options(config: &ConfigSet) -> ReadOptions {
     ReadOptions {
-        threads: threads(config).ok().flatten().unwrap_or(0),
+        threads: rgit_porcelain::index::threads(config)
+            .ok()
+            .flatten()
+            .unwrap_or(0),
         ..ReadOptions::default()
     }
 }
 
-/// The version of a new index: `GIT_INDEX_VERSION`, else `index.version`,
-/// else 4 with `feature.manyFiles`; an invalid value warns and falls back
-/// to git's default.
-fn default_version(config: &ConfigSet, many_files: bool) -> Result<u32, Die> {
-    if let Some(v) = std::env::var_os("GIT_INDEX_VERSION") {
-        return Ok(match v.to_str().and_then(|s| s.parse::<u32>().ok()) {
-            Some(n @ 2..=4) => n,
-            _ => {
-                eprintln!("warning: {}", msg::invalid_version_env(DEFAULT_VERSION));
-                DEFAULT_VERSION
-            }
-        });
-    }
-    if let Some(v) = config.int("index.version").map_err(config_err)? {
-        return Ok(match u32::try_from(v) {
-            Ok(n @ 2..=4) => n,
-            _ => {
-                eprintln!("warning: {}", msg::invalid_version_config(DEFAULT_VERSION));
-                DEFAULT_VERSION
-            }
-        });
-    }
-    Ok(if many_files { 4 } else { DEFAULT_VERSION })
-}
-
-/// Options for writing `index`. The version settings only matter for an
-/// index without a version yet (a new one), and only then warn.
+/// Options for writing `index` (`rgit_porcelain::index::write_options`
+/// with the process environment); its warnings are printed.
 pub fn write_options(config: &ConfigSet, index: &Index) -> Result<WriteOptions, Die> {
-    let many_files = bool_config(config, "feature.manyfiles")?.unwrap_or(false);
-    let default_version = if index.version() == 0 {
-        default_version(config, many_files)?
-    } else {
-        DEFAULT_VERSION
-    };
-    let threads = threads(config)?;
-    // Explicitly enabled threads turn both tables on by default.
-    let threaded = threads.is_some_and(|n| n != 1);
-    let end_of_entries = bool_config(config, "index.recordendofindexentries")?.unwrap_or(threaded);
-    let offset_table = if bool_config(config, "index.recordoffsettable")?.unwrap_or(threaded) {
-        match threads.unwrap_or(0) {
-            0 => OffsetTable::Auto,
-            n => OffsetTable::Threads(n),
-        }
-    } else {
-        OffsetTable::None
-    };
-    Ok(WriteOptions {
-        skip_hash: bool_config(config, "index.skiphash")?.unwrap_or(many_files),
-        default_version,
-        end_of_entries,
-        offset_table,
-        split: split_options(config)?,
-    })
+    let mut warnings = Vec::new();
+    let opts =
+        rgit_porcelain::index::write_options(config, &SystemEnv::default(), index, &mut warnings);
+    for w in &warnings {
+        eprintln!("{w}");
+    }
+    opts.map_err(|e| Die::Fatal(e.to_string()))
 }
 
 /// `core.splitIndex` (and `GIT_TEST_SPLIT_INDEX`): `Some(true)` to split,
 /// `Some(false)` to write whole indexes, `None` to keep what was read.
 pub fn split_setting(config: &ConfigSet) -> Option<bool> {
-    let test = std::env::var("GIT_TEST_SPLIT_INDEX")
-        .ok()
-        .and_then(|v| rgit_config::value::parse_bool(Some(v.as_bytes())));
-    if test == Some(true) {
-        return Some(true);
-    }
-    config.bool("core.splitindex").ok().flatten()
-}
-
-/// The split index settings (`core.splitIndex`, `splitIndex.*`).
-fn split_options(config: &ConfigSet) -> Result<SplitOptions, Die> {
-    let mode = match split_setting(config) {
-        Some(true) => SplitMode::On,
-        Some(false) => SplitMode::Off,
-        None => SplitMode::Keep,
-    };
-    let max_percent_change = match config
-        .int("splitindex.maxpercentchange")
-        .map_err(config_err)?
-    {
-        Some(n) if (0..=100).contains(&n) => n as u32,
-        Some(n) => {
-            eprintln!("warning: {}", msg::max_percent_change_range(n));
-            20
-        }
-        None => 20,
-    };
-    let date = rgit_date::DateContext::from_env();
-    let expire = config
-        .string("splitindex.sharedindexexpire")
-        .ok()
-        .flatten()
-        .map(|v| v.to_string())
-        .unwrap_or_else(|| "2.weeks.ago".to_string());
-    let expire_before = rgit_date::parse_expiry_date(&expire, &date).unwrap_or(0);
-    Ok(SplitOptions {
-        mode,
-        max_percent_change,
-        expire_before,
-    })
+    rgit_porcelain::index::split_setting(config, &SystemEnv::default())
 }
 
 /// `core.untrackedCache` (`feature.manyFiles` makes it true by default).

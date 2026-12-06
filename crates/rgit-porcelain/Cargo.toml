@@ -1,0 +1,58 @@
+[package]
+name = "rgit-porcelain"
+description = "The git operations of rgit as a library (repository handle first; ADR 0005, tier between the plumbing crates and the facade `rgit-lib`)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# No stability promise (ADR 0005, "Stability"); not published yet.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rgit-apply = { path = "../rgit-apply" }
+rgit-attr = { path = "../rgit-attr" }
+rgit-submodule = { path = "../rgit-submodule" }
+bstr = { version = "1.13", default-features = false, features = ["std"] }
+rgit-commitgraph = { path = "../rgit-commitgraph" }
+rgit-config = { path = "../rgit-config" }
+rgit-convert = { path = "../rgit-convert" }
+rgit-bstr = { path = "../rgit-bstr" }
+rgit-date = { path = "../rgit-date" }
+rgit-diff = { path = "../rgit-diff" }
+rgit-commit = { path = "../rgit-commit" }
+rgit-fs = { path = "../rgit-fs" }
+rgit-ident = { path = "../rgit-ident" }
+rgit-hash = { path = "../rgit-hash" }
+rgit-index = { path = "../rgit-index" }
+rgit-merge = { path = "../rgit-merge" }
+rgit-messages = { path = "../rgit-messages" }
+rgit-object = { path = "../rgit-object" }
+rgit-odb = { path = "../rgit-odb" }
+rgit-pack = { path = "../rgit-pack" }
+rgit-pathspec = { path = "../rgit-pathspec" }
+rgit-progress = { path = "../rgit-progress" }
+rgit-refs = { path = "../rgit-refs" }
+rgit-rerere = { path = "../rgit-rerere" }
+rgit-remote = { path = "../rgit-remote" }
+rgit-repo = { path = "../rgit-repo" }
+rgit-worktree = { path = "../rgit-worktree" }
+rgit-mail = { path = "../rgit-mail" }
+rgit-mailinfo = { path = "../rgit-mailinfo" }
+rgit-notes = { path = "../rgit-notes" }
+rgit-trailer = { path = "../rgit-trailer" }
+rgit-revwalk = { path = "../rgit-revwalk" }
+rgit-unpack = { path = "../rgit-unpack" }
+rgit-fetch = { path = "../rgit-fetch" }
+rgit-bundle = { path = "../rgit-bundle" }
+rgit-http = { path = "../rgit-http" }
+rgit-protocol = { path = "../rgit-protocol" }
+rgit-trace = { path = "../rgit-trace" }
+rgit-transport = { path = "../rgit-transport" }
+regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode"] }
+fancy-regex = { version = "0.20", default-features = false, features = ["std", "perf", "unicode", "variable-lookbehinds", "leftmost_longest"] }
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "hybrid", "unicode"] }
+unicode-width = { version = "0.2", default-features = false }

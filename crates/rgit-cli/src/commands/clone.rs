@@ -26,22 +26,25 @@ use std::path::{Path, PathBuf};
 
 use bstr::ByteSlice;
 use rgit_config::{ConfigSet, SystemEnv};
-use rgit_fetch::{ConnectSettings, LocalRepo, PackOptions, ReceivedPack, Session, graph, refmap};
+use rgit_fetch::{ConnectSettings, PackOptions, ReceivedPack, Session, graph};
 use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
 use rgit_protocol::v2::{LsRefsArgs, RemoteRef};
-use rgit_refs::packed::{PackedRef, PackedRefs};
+use rgit_refs::packed::PackedRef;
 use rgit_refs::{RefUpdate, Transaction};
 use rgit_remote::refspec::{CloneOptions, Direction, RefspecSet, clone_refspec};
 use rgit_repo::init::{self as repo_init, InitOptions, Notice};
 use rgit_repo::{Setup, SetupOptions, StandardProtectedConfig};
 use rgit_transport::IpVersion;
 
-use crate::housekeeping::store;
 use crate::messages::clone as msg;
 use crate::prelude::*;
 use crate::refs_support::{self, Objects, UpdateHooks};
 use crate::repo::command_line;
+use rgit_porcelain::clone::{
+    self as steps, NewHead as Our, common_dir_of, is_git_directory, promisor_refs,
+    reference_objects, repository_git_dir,
+};
 
 /// Parsed command line.
 #[derive(Default)]
@@ -376,17 +379,6 @@ fn local_repository(repo: &str, cwd: &Path) -> Option<(PathBuf, Option<PathBuf>)
     None
 }
 
-/// A directory that has `HEAD`, `objects/` and `refs/`; for a linked work
-/// tree's git directory `objects/` and `refs/` are in its common
-/// directory.
-fn is_git_directory(dir: &Path) -> bool {
-    let common = common_dir_of(dir);
-    dir.is_dir()
-        && dir.join("HEAD").is_file()
-        && common.join("objects").is_dir()
-        && common.join("refs").is_dir()
-}
-
 /// A gitfile (`gitdir: <path>`) pointing to a git directory.
 fn gitfile_repository(file: &Path) -> bool {
     file.is_file() && is_git_directory(&repository_git_dir(file))
@@ -458,67 +450,21 @@ fn resolve_source(repo: &str, cwd: &Path, local: Option<bool>) -> Result<Source,
     Err(Die::Fatal(msg::repository_does_not_exist(repo)))
 }
 
-/// What is removed when the clone fails.
+/// What is removed when the clone fails (`rgit_porcelain::clone::Cleanup`),
+/// also when a signal kills it.
 struct Junk {
-    work_tree: Option<PathBuf>,
-    /// The work tree existed before (empty): remove its contents only.
-    work_tree_existed: bool,
-    git_dir: Option<PathBuf>,
-    git_dir_existed: bool,
-    armed: bool,
+    dirs: steps::Cleanup,
     /// The same directories, removed when a signal kills the clone.
     on_signal: Vec<rgit_fs::DirGuard>,
 }
 
-impl Junk {
-    fn remove(path: &Path, existed: bool) {
-        if existed {
-            if let Ok(rd) = std::fs::read_dir(path) {
-                for e in rd.flatten() {
-                    let p = e.path();
-                    if e.file_type().is_ok_and(|t| t.is_dir()) {
-                        let _ = std::fs::remove_dir_all(&p);
-                    } else {
-                        let _ = std::fs::remove_file(&p);
-                    }
-                }
-            }
-        } else {
-            let _ = std::fs::remove_dir_all(path);
-        }
-    }
-}
-
-impl Drop for Junk {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if let Some(g) = &self.git_dir {
-            Junk::remove(g, self.git_dir_existed);
-        }
-        if let Some(w) = &self.work_tree {
-            Junk::remove(w, self.work_tree_existed);
-        }
-    }
-}
-
 fn is_empty_dir(path: &Path) -> bool {
-    std::fs::read_dir(path).is_ok_and(|mut rd| rd.next().is_none())
+    steps::is_empty_dir(path)
 }
 
 /// `mkdir -p` for the target directory; git's messages on failure.
 fn create_dir(dir: &Path, shown: &str) -> Result<(), Die> {
-    if let Some(parent) = dir.parent() {
-        if !parent.as_os_str().is_empty() && std::fs::create_dir_all(parent).is_err() {
-            return Err(Die::Fatal(msg::cannot_create_leading(shown)));
-        }
-    }
-    match std::fs::create_dir(dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
-        Err(_) => Err(Die::Fatal(msg::cannot_create_work_tree(shown))),
-    }
+    steps::create_dir(dir, shown).map_err(Die::Fatal)
 }
 
 fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -> CmdResult {
@@ -618,47 +564,43 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         .map(|w| cwd.join(w));
 
     let mut junk = Junk {
-        work_tree: None,
-        work_tree_existed: existed,
-        git_dir: None,
-        git_dir_existed: existed,
-        armed: true,
+        dirs: steps::Cleanup::new(existed),
         on_signal: Vec::new(),
     };
     let mut init_git_dir = None;
     let mut init_work_tree = None;
     let (git_dir, work_tree) = if opts.bare {
-        junk.git_dir = Some(target.clone());
+        junk.dirs.git_dir = Some(target.clone());
         if !existed {
             create_dir(&target, &dir)?;
         }
         (target.clone(), None)
     } else if let Some(wt) = &env_work_tree {
-        junk.git_dir = Some(target.clone());
+        junk.dirs.git_dir = Some(target.clone());
         if !existed {
             create_dir(&target, &dir)?;
         }
         let wt_shown = wt.to_string_lossy().into_owned();
-        junk.work_tree_existed = wt.exists();
-        junk.work_tree = Some(wt.clone());
+        junk.dirs.work_tree_existed = wt.exists();
+        junk.dirs.work_tree = Some(wt.clone());
         create_dir(wt, &wt_shown)?;
         let wt = rgit_fs::path::canonicalize(wt).unwrap_or_else(|_| wt.clone());
         init_work_tree = Some(wt.clone());
         (target.clone(), Some(wt))
     } else {
-        junk.work_tree = Some(target.clone());
+        junk.dirs.work_tree = Some(target.clone());
         if !existed {
             create_dir(&target, &dir)?;
         }
         match &separate {
             Some((_, path)) => {
-                junk.git_dir_existed = path.exists();
-                junk.git_dir = Some(path.clone());
+                junk.dirs.git_dir_existed = path.exists();
+                junk.dirs.git_dir = Some(path.clone());
                 init_git_dir = Some(target.join(".git"));
                 (path.clone(), Some(target.clone()))
             }
             None => {
-                junk.git_dir_existed = false;
+                junk.dirs.git_dir_existed = false;
                 (target.join(".git"), Some(target.clone()))
             }
         }
@@ -666,8 +608,8 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
 
     // A clone interrupted by a signal leaves nothing behind either.
     for (dir, existed) in [
-        (junk.work_tree.clone(), junk.work_tree_existed),
-        (junk.git_dir.clone(), junk.git_dir_existed),
+        (junk.dirs.work_tree.clone(), junk.dirs.work_tree_existed),
+        (junk.dirs.git_dir.clone(), junk.dirs.git_dir_existed),
     ] {
         if let Some(dir) = dir {
             let abs = std::path::absolute(&dir).unwrap_or(dir);
@@ -792,7 +734,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     if let Some(uri) = &opts.bundle_uri {
         let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
         let config = refs_support::load_config(ctx, &setup)?;
-        let repo = LocalRepo::open(&setup, config).map_err(|e| Die::Fatal(e.to_string()))?;
+        let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
         let bundle_settings = ConnectSettings {
             env: &env,
             config: &repo.config,
@@ -800,6 +742,9 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             upload_pack: None,
             ip: opts.ip,
             verbose: opts.verbose,
+            sink: crate::callbacks::stderr_sink(),
+            cancel: None,
+            credentials: rgit_transport::credential::CredentialSource::Interactive,
         };
         // The bundles are unbundled in their own object format (the
         // remote's, normally). Like git, the configuration records it once
@@ -814,7 +759,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
                 setup.format.object_format = hash;
             }
             let config = refs_support::load_config(ctx, &setup).ok()?;
-            LocalRepo::open(&setup, config).ok()
+            crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).ok()
         };
         let o = rgit_fetch::bundle_uri::fetch_bundle_uri_adopting(
             &repo,
@@ -849,8 +794,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         }
     }
     if opts.shared && local_mode {
-        let dir = common_dir_of(&repository_git_dir(Path::new(&source.url))).join("objects");
-        let dir = rgit_fs::path::canonicalize(&dir).unwrap_or(dir);
+        let dir = steps::shared_objects(Path::new(&source.url));
         if !alternates.contains(&dir) {
             alternates.push(dir);
         }
@@ -860,35 +804,22 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         let src_git_dir = repository_git_dir(Path::new(&source.url));
         check_source_ownership(ctx, &src_git_dir, &cwd)?;
         let src = common_dir_of(&src_git_dir).join("objects");
-        let mut copy = LocalCopy {
+        let mut copy = steps::LocalCopy {
             hardlink: !opts.no_hardlinks,
             alternates: &mut alternates,
         };
-        copy.objects(&src, &git_dir.join("objects"))?;
+        copy.objects(&src, &git_dir.join("objects"))
+            .map_err(Die::Fatal)?;
     }
-    let alternates_file = git_dir.join("objects").join("info").join("alternates");
-    if !alternates.is_empty() {
-        let mut text = String::new();
-        for a in &alternates {
-            let a = rgit_fs::path::to_slash(rgit_fs::path::simplified(a.clone()));
-            text.push_str(&a.to_string_lossy());
-            text.push('\n');
-        }
-        let shown = alternates_file.to_string_lossy().into_owned();
-        std::fs::create_dir_all(git_dir.join("objects").join("info"))
-            .and_then(|()| std::fs::write(&alternates_file, text))
-            .map_err(|e| {
-                Die::Fatal(msg::unable_to_write(&shown, &crate::global::strerror(&e)))
-            })?;
-    }
+    let alternates_file = steps::write_alternates(&git_dir, &alternates)?;
 
     // Open the new repository like any command would.
     let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
     let config = refs_support::load_config(ctx, &setup)?;
-    rgit_protocol::sideband::set_remote_colors(crate::color::remote_colors(&config));
+    crate::color::set_remote_colors(crate::color::remote_colors(&config));
     crate::color::set_sideband_controls(&config, Some(&source.url));
     let fatal = |e: &dyn std::fmt::Display| Die::Fatal(e.to_string());
-    let repo = LocalRepo::open(&setup, config).map_err(|e| fatal(&e))?;
+    let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
     for w in &repo.warnings {
         eprintln!("warning: {w}");
     }
@@ -914,7 +845,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     // A partial clone: the server filters, the pack is a promisor pack.
     // Nothing is fetched lazily before the checkout.
     let partial = opts.filter.is_some() && !local_mode;
-    let lazy_before = rgit_odb::lazy::set_enabled(false);
+    let lazy_before = crate::promisor::lazy().set_enabled(false);
 
     // Talk to the remote.
     let connect = ConnectSettings {
@@ -924,6 +855,9 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         upload_pack: opts.upload_pack.clone(),
         ip: opts.ip,
         verbose: opts.verbose,
+        sink: crate::callbacks::stderr_sink(),
+        cancel: None,
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     // `--server-option` replaces `remote.<name>.serverOption` (given with
     // `-c`); a bad `remote.*` entry is fatal here like in git.
@@ -949,6 +883,8 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             .flatten()
             .map(|v| v.to_str_lossy().into_owned()),
         git_dir: Some(repo.git_dir.clone()),
+        sink: crate::callbacks::stderr_sink(),
+        ..Default::default()
     };
     let mut session = Session::connect_with(&source.connect_url, &connect, "clone", &helper_ctx)
         .map_err(|e| fatal(&e))?;
@@ -979,61 +915,19 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         .collect();
     let mut ls = LsRefsArgs::standard();
     ls.server_options = server_options.clone();
-    if !opts.mirror && opts.revision.is_none() {
-        ls.ref_prefixes.push("refs/heads/".into());
-        if opts.tags || opts.branch.is_some() {
-            ls.ref_prefixes.push("refs/tags/".into());
-        }
-        // The names `--branch` could stand for.
-        if let Some(b) = &opts.branch {
-            for p in ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/"] {
-                ls.ref_prefixes.push(format!("{p}{b}"));
-            }
-            ls.ref_prefixes.push(format!("refs/remotes/{b}/HEAD"));
-        }
-        for spec in &extra_fetch {
-            let src = spec.trim_start_matches('+');
-            let src = src.split(':').next().unwrap_or(src);
-            let prefix = src.split('*').next().unwrap_or(src);
-            if !prefix.is_empty() && !src.starts_with('^') {
-                ls.ref_prefixes.push(prefix.to_owned());
-            }
-        }
-        // A single branch named by --branch does not need the remote HEAD
-        // (and gets no `refs/remotes/<origin>/HEAD` over protocol v2).
-        if opts.branch.is_none() || !opts.single_branch.unwrap_or(shallow_clone) {
-            ls.ref_prefixes.push("HEAD".into());
-        }
-    }
-    let mut refs: Vec<RemoteRef> = session.list_refs(&ls).map_err(|e| fatal(&e))?;
-    // Invalid names from the server are dropped with a warning (t5702).
-    let valid = |name: &[u8]| {
-        rgit_refs::name::is_valid_refname(name, rgit_refs::name::RefNameFlags::ONELEVEL)
-    };
-    refs.retain(|r| {
-        let ok = r.name == b"HEAD" || valid(&r.name);
-        if !ok {
-            eprintln!("warning: {}", msg::invalid_advertised_ref(&r.name.to_str_lossy()));
-        }
-        ok
+    ls.ref_prefixes = steps::ref_prefixes(&steps::Listing {
+        mirror: opts.mirror,
+        revision: opts.revision.is_some(),
+        tags: opts.tags,
+        branch: opts.branch.as_deref(),
+        single_branch: opts.single_branch.unwrap_or(shallow_clone),
+        extra_fetch: &extra_fetch,
     });
-    for r in &mut refs {
-        if let Some(t) = r.symref_target.as_ref().filter(|t| !valid(t)) {
-            eprintln!("warning: {}", msg::invalid_symref_target(&t.to_str_lossy()));
-            r.symref_target = None;
-        }
-    }
-    // A v0/v1 server advertises every ref (HEAD included): keep what v2
+    let mut refs: Vec<RemoteRef> = session.list_refs(&ls).map_err(|e| fatal(&e))?;
+    // Invalid names from the server are dropped with a warning (t5702);
+    // a v0/v1 server advertises every ref (HEAD included): keep what v2
     // would list.
-    if !ls.ref_prefixes.is_empty() {
-        refs.retain(|r| {
-            r.name == b"HEAD"
-                || ls
-                    .ref_prefixes
-                    .iter()
-                    .any(|p| r.name.starts_with(p.as_bytes()))
-        });
-    }
+    steps::clean_advertised(&mut refs, &ls.ref_prefixes, &crate::callbacks::stderr_sink());
     // A remote helper that imports writes objects and references into the
     // new repository right away: it takes over the remote's object format
     // first (otherwise that happens below).
@@ -1043,7 +937,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             drop(repo);
             let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
             let config = refs_support::load_config(ctx, &setup)?;
-            let repo = LocalRepo::open(&setup, config).map_err(|e| fatal(&e))?;
+            let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
             (setup, repo)
         } else {
             (setup, repo)
@@ -1065,10 +959,6 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         refs.retain(|r| r.oid != Some(null));
     }
 
-    let remote_head = refs.iter().find(|r| r.name == b"HEAD");
-    let mut head_target: Option<String> = remote_head
-        .and_then(|h| h.symref_target.as_ref())
-        .map(|t| rgit_bstr::from_bytes(t).into_owned());
     // The local default branch name.
     let default_branch = || {
         std::env::var("GIT_TEST_DEFAULT_INITIAL_BRANCH_NAME")
@@ -1083,63 +973,22 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             })
             .unwrap_or_else(|| "master".to_owned())
     };
-    // A detached remote HEAD: the branch at the same commit, preferring
-    // the default branch name, else the first one.
-    if head_target.is_none() {
-        if let Some(oid) = remote_head.and_then(|h| h.oid) {
-            let preferred = format!("refs/heads/{}", default_branch());
-            let branches = || {
-                refs.iter()
-                    .filter(|r| r.oid == Some(oid) && r.name.starts_with(b"refs/heads/"))
-            };
-            head_target = branches()
-                .find(|r| r.name == preferred.as_bytes())
-                .or_else(|| branches().next())
-                .map(|r| rgit_bstr::from_bytes(&r.name).into_owned());
-        }
-    }
+    let head_target = steps::head_target(&refs, default_branch);
     let empty = refs.iter().all(|r| r.oid.is_none());
     // The new repository uses the remote's object format (an empty
     // repository passes it on too); it is switched below.
     let hash = session.object_format();
 
-    // The branch to check out: --branch, else the remote's HEAD.
-    let mut our: Option<Our> = None;
-    if let Some(rev) = &opts.revision {
-        let found = resolve_revision(rev, &refs, hash)
-            .ok_or_else(|| Die::Fatal(msg::remote_revision_not_found(rev, &origin)))?;
-        our = Some(Our::Tag(found.0, found.1));
-    } else if let Some(b) = &opts.branch {
-        let head = format!("refs/heads/{b}");
-        let tag = format!("refs/tags/{b}");
-        let found = |name: &str| {
-            refs.iter()
-                .find(|r| r.name == *rgit_bstr::to_bytes(name))
-                .and_then(|r| r.oid)
-        };
-        our = found(&head)
-            .map(|oid| Our::Branch(head.clone(), oid))
-            .or_else(|| found(&tag).map(|oid| Our::Tag(tag.clone(), oid)));
-        if our.is_none() {
-            return Err(Die::Fatal(msg::remote_branch_not_found(b, &origin)));
-        }
-    } else if let Some(oid) = remote_head.and_then(|h| h.oid) {
-        our = Some(match &head_target {
-            Some(t) if t.starts_with("refs/heads/") => Our::Branch(t.clone(), oid),
-            _ => Our::Detached(oid),
-        });
-    } else if remote_head.is_none() {
-        // No HEAD advertised (an unborn one the server does not show):
-        // the remote branch named like the local default branch.
-        let name = format!("refs/heads/{}", default_branch());
-        if let Some(oid) = refs
-            .iter()
-            .find(|r| r.name == name.as_bytes())
-            .and_then(|r| r.oid)
-        {
-            our = Some(Our::Branch(name, oid));
-        }
-    }
+    // The branch to check out: --revision, --branch, else the remote's HEAD.
+    let our = steps::choose_head(
+        &refs,
+        opts.revision.as_deref(),
+        opts.branch.as_deref(),
+        head_target.as_deref(),
+        &origin,
+        hash,
+        default_branch,
+    )?;
 
     // `--single-branch` without a branch to follow (the remote's HEAD is
     // unborn): nothing is fetched, as from an empty repository.
@@ -1210,7 +1059,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         drop(repo);
         let setup = open_new_repository(ctx, &git_dir, work_tree.as_deref())?;
         let config = refs_support::load_config(ctx, &setup)?;
-        let repo = LocalRepo::open(&setup, config).map_err(|e| fatal(&e))?;
+        let repo = crate::odb_env::local_repo(&setup, config, crate::callbacks::stderr_sink()).map_err(|e| fatal(&e))?;
         (setup, repo)
     };
 
@@ -1242,6 +1091,9 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
                     upload_pack: None,
                     ip: opts.ip,
                     verbose: opts.verbose,
+                    sink: crate::callbacks::stderr_sink(),
+                    cancel: None,
+                    credentials: rgit_transport::credential::CredentialSource::Interactive,
                 };
                 let o =
                     rgit_fetch::bundle_uri::fetch_bundle_list(&repo, &bundle_settings, &list);
@@ -1274,54 +1126,17 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         let specs = RefspecSet::parse_with_hash(all_specs, Direction::Fetch, hash)
             .map_err(|e| fatal(&e))?;
         let follow_tags = opts.tags && !opts.mirror && opts.revision.is_none();
-        let mut errors = Vec::new();
-        let mut mapped: Vec<(String, ObjectId)> = refmap::map_refspecs(&specs, &refs, hash, &mut errors)
-            .map_err(|e| fatal(&e))?
-            .into_iter()
-            .filter_map(|e| Some((rgit_bstr::from_bytes(&e.local?).into_owned(), e.oid)))
-            .collect();
-        for e in errors {
-            eprintln!("error: {e}");
-        }
-        // The initial refs are one transaction: a ref named twice fails it.
-        let duplicate = {
-            let mut names = HashSet::new();
-            mapped
-                .iter()
-                .find(|(n, _)| !names.insert(n.as_str()))
-                .map(|(n, _)| n.clone())
-        };
         // Without --single-branch every tag is fetched; with it, the tags
-        // pointing into the fetched history follow (below).
+        // pointing into the fetched history follow (below). The initial
+        // refs are one transaction: a ref named twice fails it.
         let all_tags = follow_tags && single_ref.is_none() && !detached_single;
-        let is_tag = |r: &RemoteRef| r.name.starts_with(b"refs/tags/") && r.oid.is_some();
-        if all_tags {
-            for r in refs.iter().filter(|r| is_tag(r)) {
-                let name = rgit_bstr::from_bytes(&r.name).into_owned();
-                if !mapped.iter().any(|(n, _)| *n == name) {
-                    mapped.push((name, r.oid.unwrap_or_else(|| hash.null())));
-                }
-            }
-        }
-        // Objects borrowed from alternates are not asked for.
-        let mut wants: Vec<ObjectId> = Vec::new();
-        let mut seen = HashSet::new();
-        // A local source's broken refs are advertised with the null id;
-        // they fail when the refs are written (below), as in git, which
-        // reads them directly.
-        if local_mode {
-            seen.insert(hash.null());
-        }
-        for (_, oid) in &mapped {
-            if seen.insert(*oid) && !repo.has_object(oid) {
-                wants.push(*oid);
-            }
-        }
-        if let Some(Our::Tag(_, oid) | Our::Detached(oid)) = &our {
-            if seen.insert(*oid) && !repo.has_object(oid) {
-                wants.push(*oid);
-            }
-        }
+        let sink = crate::callbacks::stderr_sink();
+        let mut initial = steps::map_initial_refs(&specs, &refs, hash, all_tags, &sink)?;
+        // Objects borrowed from alternates are not asked for. A local
+        // source's broken refs are advertised with the null id; they fail
+        // when the refs are written (below), as in git, which reads them
+        // directly.
+        let wants = steps::wants(&repo, &initial, our.as_ref(), local_mode);
         // With alternates, their refs and the advertised objects found
         // there are announced as `have`s.
         let advertised: Vec<ObjectId> = refs.iter().filter_map(|r| r.oid).collect();
@@ -1334,6 +1149,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         crate::switch_branch::set_progress(i32::from(show_progress), false);
         let pack_opts = PackOptions {
             no_progress: !show_progress,
+            meters: crate::callbacks::meters(show_progress),
             // git asks for tags with --single-branch also under --no-tags
             // (the tag objects arrive, no tag refs are written).
             include_tag: single_ref.is_some() && !opts.mirror,
@@ -1351,7 +1167,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         };
         packs.extend(
             session
-                .fetch_pack(&repo, &wants, haves, &pack_opts)
+                .fetch_pack(&repo, &wants, haves, &pack_opts, &mut crate::callbacks::remote_progress())
                 .map_err(|e| fatal(&e))?,
         );
 
@@ -1365,24 +1181,10 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         // --single-branch: the tags pointing into the fetched history; tag
         // objects the server did not include come in a second round.
         if follow_tags && !all_tags {
-            let mut more: Vec<ObjectId> = Vec::new();
-            for r in refs.iter().filter(|r| is_tag(r)) {
-                let name = rgit_bstr::from_bytes(&r.name).into_owned();
-                let oid = r.oid.unwrap_or_else(|| hash.null());
-                if mapped.iter().any(|(n, _)| *n == name) {
-                    continue;
-                }
-                if !repo.has_object(&r.peeled.unwrap_or(oid)) {
-                    continue;
-                }
-                if !repo.has_object(&oid) && !more.contains(&oid) {
-                    more.push(oid);
-                }
-                mapped.push((name, oid));
-            }
+            let more = steps::follow_tags(&repo, &refs, &mut initial);
             packs.extend(
                 session
-                    .fetch_pack(&repo, &more, Some(&advertised), &tag_opts)
+                    .fetch_pack(&repo, &more, Some(&advertised), &tag_opts, &mut crate::callbacks::remote_progress())
                     .map_err(|e| fatal(&e))?,
             );
         }
@@ -1400,10 +1202,10 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         if local_mode && !opts.quiet {
             eprintln!("{}", msg::DONE);
         }
-        if let Some(dup) = duplicate {
+        if let Some(dup) = initial.duplicate.take() {
             return Err(Die::Fatal(rgit_refs::messages::duplicate(&dup)));
         }
-        if let Some((name, _)) = mapped.iter().find(|(_, o)| local_mode && o.is_null()) {
+        if let Some((name, _)) = initial.refs.iter().find(|(_, o)| local_mode && o.is_null()) {
             return Err(Die::Fatal(rgit_refs::messages::no_oid_nor_target(name)));
         }
 
@@ -1411,7 +1213,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             .iter()
             .flat_map(|p| p.objects.iter().copied())
             .collect();
-        let tips: Vec<ObjectId> = mapped.iter().map(|(_, o)| *o).collect();
+        let tips: Vec<ObjectId> = initial.refs.iter().map(|(_, o)| *o).collect();
         all_tips.extend(&tips);
         if let Some(Our::Tag(_, oid) | Our::Branch(_, oid) | Our::Detached(oid)) = &our {
             all_tips.push(*oid);
@@ -1455,15 +1257,7 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
 
         // The initial reference transaction: one new `packed-refs` file,
         // without reflog entries (as git writes it).
-        let packed: Vec<PackedRef> = mapped
-            .into_iter()
-            .map(|(name, oid)| {
-                let peeled = (repo.kind(&oid) == Some(ObjectKind::Tag))
-                    .then(|| graph::peel(&repo.odb, &oid))
-                    .flatten();
-                PackedRef { name, oid, peeled }
-            })
-            .collect();
+        let packed = steps::packed_refs(&repo, initial.refs);
         write_packed_refs(&setup, &repo.config, &packed)?;
 
         if !opts.bare {
@@ -1480,7 +1274,8 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
 
     // --dissociate: copy what is borrowed, then stop borrowing.
     if opts.dissociate && !alternates.is_empty() {
-        dissociate(&repo, &all_tips, &alternates_file)?;
+        let borrowed = crate::odb_env::resolve_alternates(&repo.objects_dir());
+        steps::dissociate(&repo, &all_tips, &borrowed, &alternates_file)?;
     }
 
     // HEAD, the local branch and its upstream.
@@ -1601,8 +1396,8 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     }
 
     // From here on the repository stays, even when the checkout fails.
-    junk.armed = false;
-    rgit_odb::lazy::set_enabled(lazy_before);
+    junk.dirs.armed = false;
+    crate::promisor::lazy().set_enabled(lazy_before);
     // `--recurse-submodules`: the submodules to initialise are the active
     // ones.
     if work_tree.is_some() && !opts.no_checkout {
@@ -1761,6 +1556,7 @@ fn initial_checkout(
     let wt = Worktree {
         root: &root,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let sparse = if sparse {
         Some(crate::commands::sparse_checkout::init_for_clone(&repo)?)
@@ -1782,7 +1578,7 @@ fn initial_checkout(
         repo.odb(),
         &wt,
         &conv,
-        crate::switch_branch::progress(),
+        &crate::callbacks::meters(crate::switch_branch::progress()),
     );
     for e in &applied.errors {
         eprintln!("error: {e}");
@@ -1793,12 +1589,16 @@ fn initial_checkout(
         .ok()
         .flatten()
         .unwrap_or(false);
-    report_collisions(&root, &applied.index, &applied.collided, ignore_case);
+    let collided = steps::collided_paths(&root, &applied.index, &applied.collided, ignore_case);
+    if !collided.is_empty() {
+        eprintln!("warning: {}", msg::PATHS_COLLIDED);
+        for p in collided {
+            eprintln!("  '{}'", String::from_utf8_lossy(p));
+        }
+    }
     let opts = crate::index_config::write_options(&repo.config, &applied.index)?;
     let unable = || Die::Fatal(crate::messages::read_tree::UNABLE_TO_WRITE_INDEX.into());
-    applied
-        .index
-        .write_locked(&mut lock, &opts)
+    crate::sparse_index::write_locked(&applied.index, &mut lock, &opts)
         .map_err(|_| unable())?;
     lock.commit().map_err(|_| unable())?;
     if applied.errors.is_empty() {
@@ -1806,86 +1606,6 @@ fn initial_checkout(
     } else {
         Err(Die::Exit(128))
     }
-}
-
-/// Warns about paths of the initial checkout that were written to the
-/// same file (a case-insensitive file system): every collided path and
-/// every other entry that now names the same file (or, with
-/// `core.ignoreCase`, the same path in another case), in index order.
-fn report_collisions(
-    root: &std::path::Path,
-    index: &rgit_index::Index,
-    collided: &[Vec<u8>],
-    ignore_case: bool,
-) {
-    if collided.is_empty() {
-        return;
-    }
-    let file_id = |path: &[u8]| -> Option<(u64, u64)> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            use std::os::unix::fs::MetadataExt;
-            let m = std::fs::symlink_metadata(root.join(std::ffi::OsStr::from_bytes(path))).ok()?;
-            Some((m.dev(), m.ino()))
-        }
-        #[cfg(not(unix))]
-        {
-            // No stable file identity in std here; names are compared.
-            let _ = (root, path);
-            None
-        }
-    };
-    let ids: HashSet<(u64, u64)> = collided.iter().filter_map(|p| file_id(p)).collect();
-    let folded: HashSet<Vec<u8>> = collided.iter().map(|p| p.to_ascii_lowercase()).collect();
-    // git lists the groups together: sorted without regard to case, the
-    // members of a group in index order; an empty line follows the header.
-    let mut peers: Vec<&[u8]> = index
-        .entries()
-        .iter()
-        .filter(|e| {
-            let p = e.path();
-            collided.iter().any(|c| c.as_slice() == p)
-                || (ignore_case && folded.contains(&p.to_ascii_lowercase()))
-                || (!e.mode.is_gitlink() && file_id(p).is_some_and(|id| ids.contains(&id)))
-        })
-        .map(|e| e.path())
-        .collect();
-    peers.dedup();
-    peers.sort_by_key(|p| p.to_ascii_lowercase());
-    eprintln!("warning: {}", msg::PATHS_COLLIDED);
-    for p in peers {
-        eprintln!("  '{}'", String::from_utf8_lossy(p));
-    }
-}
-
-/// `--revision`: a full object name, or a ref the remote advertises
-/// (full name, or the usual `refs/`, `refs/tags/`, `refs/heads/`,
-/// `refs/remotes/` abbreviations). Returns the name and the object.
-fn resolve_revision(
-    rev: &str,
-    refs: &[RemoteRef],
-    hash: rgit_hash::HashKind,
-) -> Option<(String, ObjectId)> {
-    if rev.len() == hash.hex_len() {
-        if let Ok(oid) = ObjectId::from_hex(hash, rev.as_bytes()) {
-            return Some((rev.to_owned(), oid));
-        }
-    }
-    let candidates = [
-        rev.to_owned(),
-        format!("refs/{rev}"),
-        format!("refs/tags/{rev}"),
-        format!("refs/heads/{rev}"),
-        format!("refs/remotes/{rev}"),
-        format!("refs/remotes/{rev}/HEAD"),
-    ];
-    candidates.iter().find_map(|name| {
-        refs.iter()
-            .find(|r| r.name == name.as_bytes())
-            .and_then(|r| r.oid)
-            .map(|oid| (name.clone(), oid))
-    })
 }
 
 /// Reports a failed `init` step (git's messages) and the exit code.
@@ -1898,16 +1618,6 @@ fn init_failed(e: &repo_init::InitError) -> Die {
         };
     }
     Die::Exit(e.exit_code())
-}
-
-/// What `HEAD` of the new repository becomes.
-enum Our {
-    /// A branch (full name) and its tip.
-    Branch(String, ObjectId),
-    /// `--branch <tag>`: detached at the tag.
-    Tag(String, ObjectId),
-    /// The remote's HEAD is detached.
-    Detached(ObjectId),
 }
 
 /// Turn the freshly initialised (SHA-1, still empty) repository into one
@@ -2022,19 +1732,8 @@ fn write_branch_config(
     origin: &str,
     full: &str,
 ) -> Result<(), Die> {
-    let short = full.strip_prefix("refs/heads/").unwrap_or(full);
-    config_set(path, &format!("branch.{short}.remote"), origin)?;
-    config_set(path, &format!("branch.{short}.merge"), full)?;
-    let rebase = config
-        .string("branch.autosetuprebase")
-        .ok()
-        .flatten()
-        .is_some_and(|v| {
-            let v = v.to_string();
-            v == "always" || v == "remote"
-        });
-    if rebase {
-        config_set(path, &format!("branch.{short}.rebase"), "true")?;
+    for (key, value) in rgit_porcelain::clone::branch_config(config, origin, full) {
+        config_set(path, &key, &value)?;
     }
     Ok(())
 }
@@ -2124,23 +1823,9 @@ fn write_packed_refs(setup: &Setup, config: &ConfigSet, refs: &[PackedRef]) -> R
             .commit(&mut hooks)
             .map_err(|e| Die::Fatal(e.to_string()));
     }
-    let packed = PackedRefs::from_refs(refs.to_vec());
-    let mut lock = rgit_fs::LockFile::acquire(store.packed_refs_path(), &rgit_fs::LockOptions::default())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
-    lock.write_all(&packed.serialize())
-        .and_then(|()| lock.commit())
-        .map_err(|e| Die::Fatal(e.to_string()))
+    Ok(steps::write_packed_refs(&store.packed_refs_path(), refs)?)
 }
 
-
-/// The common directory of the git directory `git_dir` (its `commondir`
-/// file for a linked work tree), else `git_dir`.
-fn common_dir_of(git_dir: &Path) -> PathBuf {
-    match std::fs::read_to_string(git_dir.join("commondir")) {
-        Ok(text) => git_dir.join(text.trim_end()),
-        Err(_) => git_dir.to_path_buf(),
-    }
-}
 
 /// A local clone reads the source directly: like opening a repository, a
 /// source owned by someone else must be listed in `safe.directory`.
@@ -2161,206 +1846,4 @@ fn check_source_ownership(ctx: &Context, git_dir: &Path, cwd: &Path) -> Result<(
         path: real,
         warnings,
     }))
-}
-
-/// The object store copy of a local clone (git-clone.adoc, `--local`):
-/// every file under `objects/` is hard-linked (or copied), symbolic links
-/// are refused, and `info/alternates` is not copied but its entries are
-/// borrowed with absolute paths.
-struct LocalCopy<'a> {
-    hardlink: bool,
-    alternates: &'a mut Vec<PathBuf>,
-}
-
-impl LocalCopy<'_> {
-    fn objects(&mut self, src: &Path, dst: &Path) -> Result<(), Die> {
-        if std::fs::symlink_metadata(src).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(Die::Fatal(msg::objects_is_symlink(&src.to_string_lossy())));
-        }
-        self.dir(src, dst, Path::new(""))
-    }
-
-    fn dir(&mut self, src_root: &Path, dst_root: &Path, rel: &Path) -> Result<(), Die> {
-        let src = src_root.join(rel);
-        let dst = dst_root.join(rel);
-        if !dst.is_dir() && std::fs::create_dir_all(&dst).is_err() {
-            return Err(Die::Fatal(msg::failed_to_create_directory(
-                &dst.to_string_lossy(),
-            )));
-        }
-        let mut entries: Vec<_> = std::fs::read_dir(&src)
-            .map_err(|e| Die::Fatal(e.to_string()))?
-            .flatten()
-            .collect();
-        entries.sort_by_key(std::fs::DirEntry::file_name);
-        for e in entries {
-            let rel = rgit_fs::path::join(rel, e.file_name());
-            let ty = e.file_type().map_err(|e| Die::Fatal(e.to_string()))?;
-            if ty.is_symlink() {
-                return Err(Die::Fatal(msg::symlink_in_objects(&rel.to_string_lossy())));
-            }
-            if ty.is_dir() {
-                self.dir(src_root, dst_root, &rel)?;
-            } else if rel == Path::new("info/alternates") {
-                self.borrow_alternates(src_root, &e.path());
-            } else {
-                self.file(&e.path(), &dst_root.join(&rel))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn borrow_alternates(&mut self, objects: &Path, file: &Path) {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            return;
-        };
-        for line in text.lines() {
-            let line = line.trim_end();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let path = objects.join(line);
-            let path = rgit_fs::path::canonicalize(&path).unwrap_or(path);
-            if !self.alternates.contains(&path) {
-                self.alternates.push(path);
-            }
-        }
-    }
-
-    fn file(&self, src: &Path, dst: &Path) -> Result<(), Die> {
-        let _ = std::fs::remove_file(dst);
-        if self.hardlink && std::fs::hard_link(src, dst).is_ok() {
-            return Ok(());
-        }
-        // A copy gets the default permissions, like a new file, but keeps
-        // the modification time, so that the age of loose objects (prune
-        // expiry, `gc --prune`) carries over.
-        let copied = std::fs::File::open(src).and_then(|mut from| {
-            let mut to = std::fs::File::create(dst)?;
-            std::io::copy(&mut from, &mut to)?;
-            if let Ok(time) = from.metadata().and_then(|m| m.modified()) {
-                let _ = to.set_modified(time);
-            }
-            Ok(())
-        });
-        copied.map_err(|e| {
-            Die::Fatal(msg::failed_to_copy(
-                &dst.to_string_lossy(),
-                &crate::global::strerror(&e),
-            ))
-        })
-    }
-}
-
-/// The git directory of the local repository at `path`: `<path>/.git`
-/// (a directory or a gitfile), else `path` itself.
-fn repository_git_dir(path: &Path) -> PathBuf {
-    let gitfile = |file: &Path| -> Option<PathBuf> {
-        let text = std::fs::read_to_string(file).ok()?;
-        let target = text.trim_end().strip_prefix("gitdir: ")?;
-        Some(file.parent().unwrap_or(Path::new(".")).join(target))
-    };
-    if path.is_file() {
-        if let Some(dir) = gitfile(path) {
-            return dir;
-        }
-    }
-    let dot = path.join(".git");
-    if dot.is_dir() {
-        return dot;
-    }
-    gitfile(&dot).unwrap_or_else(|| path.to_path_buf())
-}
-
-/// The object directory of the `--reference` repository `reference`
-/// (absolute), or why it cannot be used.
-fn reference_objects(reference: &str, cwd: &Path) -> Result<PathBuf, String> {
-    let base = cwd.join(reference);
-    let path = rgit_fs::path::canonicalize(&base).unwrap_or(base);
-    let git_dir = repository_git_dir(&path);
-    if git_dir.join("commondir").is_file() {
-        return Err(msg::reference_linked_checkout(reference));
-    }
-    if !is_git_directory(&git_dir) {
-        return Err(msg::reference_not_local(reference));
-    }
-    if git_dir.join("shallow").is_file() {
-        return Err(msg::reference_shallow(reference));
-    }
-    if git_dir.join("info").join("grafts").is_file() {
-        return Err(msg::reference_grafted(reference));
-    }
-    let objects = git_dir.join("objects");
-    Ok(rgit_fs::path::canonicalize(&objects).unwrap_or(objects))
-}
-
-/// `--dissociate`: write every object reachable from `tips` into a pack
-/// of the new repository, then remove `objects/info/alternates`.
-fn dissociate(repo: &LocalRepo, tips: &[ObjectId], alternates_file: &Path) -> Result<(), Die> {
-    use rgit_pack::write::{self as pw, Tip, WriteOptions};
-    let fatal = |e: &dyn std::fmt::Display| Die::Fatal(e.to_string());
-    let hash = repo.hash;
-    let tips: Vec<Tip> = tips
-        .iter()
-        .map(|id| Tip {
-            id: *id,
-            exclude: false,
-        })
-        .collect();
-    let listed = pw::enumerate(&repo.odb, hash, &tips).map_err(|e| fatal(&e))?;
-    let ordered = pw::pack_order(&listed);
-    // Existing packs (also those of the alternates) are copied from.
-    let mut packs = repo
-        .odb
-        .packs()
-        .map(|p| p.set().packs())
-        .unwrap_or_default();
-    for dir in rgit_odb::resolve_alternates(&repo.objects_dir()) {
-        packs.extend(rgit_pack::PackSet::open(dir.join("pack"), hash).packs());
-    }
-    let opts = WriteOptions {
-        ofs_delta: true,
-        ..WriteOptions::default()
-    };
-    let (_, data) = pw::write_pack(Vec::new(), hash, &ordered, &repo.odb, &packs, &opts)
-        .map_err(|e| fatal(&e))?;
-    // The packs the local copy brought along are redundant now, like after
-    // `git repack -a -d` (packs with a `.keep` file stay).
-    let old: Vec<PathBuf> = store::local_packs(&repo.odb, &[])
-        .iter()
-        .filter(|p| !p.keep)
-        .map(store::LocalPack::base)
-        .collect();
-    let pack = rgit_fetch::store_pack_stream(repo, &mut data.as_slice())
-        .map_err(|e| fatal(&e))?;
-    pack.release();
-    let objects = repo.objects_dir();
-    let pack_dir = objects.join("pack");
-    if !old.is_empty() {
-        store::remove_multi_pack_index(&pack_dir);
-    }
-    let new_base = pack.pack.as_ref().map(|p| p.with_extension(""));
-    for base in old.iter().filter(|b| Some(*b) != new_base.as_ref()) {
-        store::delete_pack(base);
-    }
-    store::remove_pack_garbage(&pack_dir);
-    let packs_now = store::local_packs(&repo.odb, &[]);
-    store::prune_packed(&objects, &objects, hash, &packs_now, false)?;
-    match std::fs::remove_file(alternates_file) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Die::Fatal(e.to_string())),
-    }
-}
-
-/// The text of the `.promisor` file of a partial clone's pack: the
-/// remote's refs it was fetched for, `<id> <name>` per line.
-fn promisor_refs(refs: &[RemoteRef]) -> String {
-    let mut out = String::new();
-    for r in refs {
-        if let Some(oid) = r.oid {
-            out.push_str(&format!("{} {}\n", oid.to_hex(), rgit_bstr::from_bytes(&r.name)));
-        }
-    }
-    out
 }

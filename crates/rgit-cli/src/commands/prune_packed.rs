@@ -26,7 +26,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = repo::load_config(ctx, &setup)?;
     let odb = repo::odb_with_config(&setup, &config)?;
-    let objects = rgit_odb::objects_dir(&setup.common_dir);
+    let objects = crate::odb_env::objects_dir(&setup.common_dir);
     let packs = store::local_packs(&odb, &[]);
     store::prune_packed(
         &objects,
@@ -34,6 +34,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         setup.format.object_format,
         &packs,
         dry_run.get() != 0,
+        &mut |shown| {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stdout().lock(), "rm -f {}", shown.display());
+        },
     )?;
     Ok(0)
 }

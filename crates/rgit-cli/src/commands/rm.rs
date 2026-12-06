@@ -15,17 +15,15 @@
 //! outside the patterns) are left alone; pathspecs that only match such
 //! paths are reported with the `updateSparsePath` advice.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rgit_hash::ObjectId;
 use rgit_index::Stage;
 use rgit_object::{Object, ObjectKind};
-use rgit_pathspec::{MatchKind, ParseOptions, Pathspec};
+use rgit_pathspec::{ParseOptions, Pathspec};
 use rgit_worktree::stat::{Status, smudge_racy_entries};
 
 use crate::messages::rm as msg;
-use crate::messages::rm::Problem;
 use crate::prelude::*;
 use crate::repo::Mode;
 use crate::repository::{self, Repo};
@@ -43,30 +41,6 @@ fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
     #[cfg(not(unix))]
     {
         root.join(String::from_utf8_lossy(rel).as_ref())
-    }
-}
-
-/// `ENOENT` or `ENOTDIR`: the path does not exist in the work tree.
-fn is_missing(err: &std::io::Error) -> bool {
-    matches!(
-        err.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-    )
-}
-
-fn flatten_tree(repo: &Repo, tree: &ObjectId, base: &[u8], out: &mut HashMap<Vec<u8>, ObjectId>) {
-    let Some(Object::Tree(t)) = repo.read_object(tree) else {
-        return;
-    };
-    for e in t.entries {
-        let mut path = base.to_vec();
-        path.extend_from_slice(&e.name);
-        if e.mode.canonical().is_tree() {
-            path.push(b'/');
-            flatten_tree(repo, &e.oid, &path, out);
-        } else {
-            out.insert(path, e.oid);
-        }
     }
 }
 
@@ -151,59 +125,24 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     crate::sparse_index::expand_for_pathspec(&pathspec);
     let view = crate::sparse_index::sparse_view(&index);
 
-    let mut seen = vec![false; pathspec.items().len()];
     // Paths outside the sparse checkout stay without --sparse.
-    let outside = crate::sparse::Outside::new(&repo, sparse.get());
-    let mut sparse_seen = vec![false; seen.len()];
-    let mut chosen: Vec<Vec<u8>> = Vec::new();
-    for e in view.as_ref().unwrap_or(&index).entries() {
-        let mut one = vec![false; seen.len()];
-        let mut kind = pathspec.match_path_seen(e.path(), &mut one);
-        if kind.is_none() && e.mode.is_gitlink() {
-            // `submod/` names the submodule itself.
-            let mut dir = e.path().to_vec();
-            dir.push(b'/');
-            kind = pathspec.match_path_seen(&dir, &mut one).map(|_| MatchKind::Exact);
-        }
-        let Some(kind) = kind else {
-            continue;
-        };
-        if outside.entry(e) {
-            for (s, o) in sparse_seen.iter_mut().zip(one) {
-                *s |= o;
-            }
-            continue;
-        }
-        if kind == MatchKind::Recursive && !recursive {
-            let item = one
-                .iter()
-                .position(|s| *s)
-                .map(|i| pathspec.items()[i].original().to_vec())
-                .unwrap_or_default();
-            return Err(Die::Fatal(msg::not_recursive(&lossy(&item))));
-        }
-        for (s, o) in seen.iter_mut().zip(one) {
-            *s |= o;
-        }
-        if chosen.last().map(Vec::as_slice) != Some(e.path()) {
-            chosen.push(e.path().to_vec());
-        }
-    }
-    let refused: Vec<Vec<u8>> = pathspec
-        .items()
-        .iter()
-        .zip(seen.iter().zip(&sparse_seen))
-        .filter(|(_, (dense, sparse))| **sparse && !**dense)
-        .map(|(item, _)| item.original().to_vec())
-        .collect();
-    let any_seen: Vec<bool> = seen.iter().zip(&sparse_seen).map(|(a, b)| *a || *b).collect();
-    if !ignore_unmatch {
-        if let Some(item) = pathspec.unmatched(&any_seen).next() {
-            return Err(Die::Fatal(rgit_pathspec::messages::did_not_match_any_files(
-                item.original(),
-            )));
-        }
-    }
+    let outside = crate::sparse::outside(&repo, sparse.get());
+    let attr_tree = crate::attributes::PathspecAttrs::prepare(ctx, &mut repo, &pathspec)?;
+    let selection = {
+        let mut attrs =
+            attr_tree.map(|t| crate::attributes::PathspecAttrs::new(&repo, &index, t));
+        rgit_porcelain::rm::select_with(
+            view.as_ref().unwrap_or(&index),
+            &pathspec,
+            &outside,
+            recursive,
+            ignore_unmatch,
+            &mut |p, spec| attrs.as_mut().is_none_or(|a| a.check(p, spec)),
+        )
+        .map_err(|e| Die::Fatal(e.message()))?
+    };
+    let chosen = selection.chosen;
+    let refused = selection.outside_sparse;
 
     // Submodules to remove from the work tree: an embedded repository
     // needs its name from `.gitmodules` to be moved away first.
@@ -249,99 +188,44 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     if !force {
-        let mut head = HashMap::new();
-        if let Some(id) = repo.resolve("HEAD") {
-            if let Some(tree) = repo.peel_to(id, ObjectKind::Tree) {
-                flatten_tree(&repo, &tree, b"", &mut head);
-            }
-        }
-        let have_head = repo.resolve("HEAD").is_some();
-        let mut problems: [(Problem, Vec<String>); 3] = [
-            (Problem::Both, Vec::new()),
-            (Problem::Staged, Vec::new()),
-            (Problem::Local, Vec::new()),
-        ];
-        for path in &chosen {
-            let entries = index.entries_for_path(path);
-            let Some(e) = entries.iter().find(|e| e.stage() == Stage::MERGED) else {
-                // Unmerged paths are removed without checks, except that a
-                // populated submodule must match our side.
-                let ours = entries
-                    .iter()
-                    .find(|e| e.stage() == Stage::OURS)
-                    .or_else(|| entries.first());
-                if let Some(e) = ours.filter(|e| e.mode.is_gitlink()) {
-                    if !cached
-                        && crate::submodules::worktree_state(
-                            &os_path(&root, path),
-                            &e.id,
-                            repo.hash,
-                            rgit_submodule::Ignore::None,
-                            true,
-                        )
-                        .changed()
-                    {
-                        problems[2].1.push(lossy(path));
-                    }
-                }
-                continue;
+        let head_tree = repo
+            .resolve("HEAD")
+            .map(|id| repo.peel_to(id, ObjectKind::Tree));
+        let head = head_tree.map(|tree| {
+            let mut read = |t: &ObjectId| match repo.read_object(t) {
+                Some(Object::Tree(t)) => Some(t),
+                _ => None,
             };
-            // Nothing is staged for an intent-to-add entry.
-            if cached && e.flags.intent_to_add {
-                continue;
-            }
-            // A file or submodule already gone from the work tree (also
-            // when a leading directory became a file or a dangling
-            // symlink) is removed without checks.
-            if let Err(err) = std::fs::symlink_metadata(os_path(&root, path)) {
-                if is_missing(&err) {
-                    continue;
-                }
-            }
-            let staged = have_head && head.get(path.as_slice()) != Some(&e.id);
-            let local = if e.mode.is_gitlink() {
-                crate::submodules::worktree_state(
-                    &os_path(&root, path),
-                    &e.id,
-                    repo.hash,
-                    rgit_submodule::Ignore::None,
-                    true,
-                )
-                .changed()
-            } else {
-                match checker
-                .check(e)
-                .map_err(|err| Die::Fatal(format!("{}: {err}", lossy(path))))?
-            {
-                Status::Unchanged | Status::StatOnly | Status::Deleted => false,
-                Status::Modified | Status::TypeChanged => true,
-                }
-            };
-            let kind = if staged && local {
-                Some(Problem::Both)
-            } else if cached {
-                None
-            } else if staged {
-                Some(Problem::Staged)
-            } else if local {
-                Some(Problem::Local)
-            } else {
-                None
-            };
-            if let Some(k) = kind {
-                let slot = problems.iter_mut().find(|(p, _)| *p == k).expect("all kinds");
-                slot.1.push(lossy(path));
-            }
-        }
-        let mut failed = false;
+            tree.map(|tree| rgit_porcelain::rm::tree_files(&mut read, &tree))
+                .unwrap_or_default()
+        });
+        let mut submodule_changed = |path: &[u8], id: &ObjectId| {
+            crate::submodules::worktree_state(
+                &os_path(&root, path),
+                id,
+                repo.hash,
+                rgit_submodule::Ignore::None,
+                true,
+            )
+            .changed()
+        };
+        let problems = rgit_porcelain::rm::check(
+            &mut rgit_porcelain::rm::CheckContext {
+                root: &root,
+                head: head.as_ref(),
+                checker: &checker,
+                cached,
+                submodule_changed: &mut submodule_changed,
+            },
+            &index,
+            &chosen,
+        )
+        .map_err(crate::repo_objects::die)?;
         for (k, paths) in &problems {
-            if !paths.is_empty() {
-                let hints = advisor.enabled(Advice::RmHints).map_err(Die::Fatal)?;
-                eprintln!("error: {}", msg::problem(*k, paths, cached, hints));
-                failed = true;
-            }
+            let hints = advisor.enabled(Advice::RmHints).map_err(Die::Fatal)?;
+            eprintln!("error: {}", msg::problem(*k, paths, cached, hints));
         }
-        if failed {
+        if !problems.is_empty() {
             return Ok(1);
         }
     }
@@ -363,19 +247,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if dry_run || chosen.is_empty() {
         return Ok(code);
     }
-    for p in &chosen {
-        if p.ends_with(b"/") {
-            // A sparse directory entry: all files below it.
-            let range = index.dir_range(p);
-            for pos in range.rev() {
-                index.remove_at(pos);
-            }
-            continue;
-        }
-        // Removing a conflict keeps its stages for `restore --merge` (the
-        // index records them in the resolve undo extension).
-        index.remove_path(p);
-    }
+    rgit_porcelain::rm::remove_from_index(&mut index, &chosen);
     let cwd = rgit_fs::path::canonicalize(os_path(&root, &repo.prefix())).ok();
     // `.gitmodules` removed in the same call stays removed: its sections are
     // not edited and it is not staged again.
@@ -391,7 +263,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 // Without --force the directory rm was started in is only
                 // emptied, and nothing else changes.
                 if !force && rgit_fs::cwd::is_startup_dir(&dir) {
-                    empty_dir(&dir);
+                    rgit_porcelain::rm::empty_dir(&dir);
                     return Err(Die::Fatal(msg::could_not_remove(&lossy(p))));
                 }
                 if !gitmodules_removed {
@@ -411,31 +283,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     if !cached {
-        for p in &chosen {
-            let full = os_path(&root, p);
-            let removed = match std::fs::remove_file(&full) {
-                Ok(()) => true,
-                Err(err) if is_missing(&err) => false,
-                // A gitlink's directory was handled above.
-                Err(_) if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) => false,
-                // git stops at the first failure and keeps the index.
-                Err(err) => {
-                    return Err(Die::Fatal(msg::unlink_failed(
-                        &lossy(p),
-                        &crate::global::strerror(&err),
-                    )));
-                }
-            };
-            if removed {
-                // Remove now-empty leading directories.
-                let mut dir = full.parent().map(Path::to_path_buf);
-                while let Some(d) = dir {
-                    if d == root || rgit_fs::path::canonicalize(&d).ok() == cwd || std::fs::remove_dir(&d).is_err() {
-                        break;
-                    }
-                    dir = d.parent().map(Path::to_path_buf);
-                }
-            }
+        if let Err((p, err)) = rgit_porcelain::rm::remove_files(&root, &chosen, cwd.as_deref()) {
+            // git stops at the first failure and keeps the index.
+            return Err(Die::Fatal(msg::unlink_failed(
+                &lossy(&p),
+                &crate::global::strerror(&err),
+            )));
         }
     }
     if let Some(reference) = index_mtime {
@@ -443,23 +296,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, &index)?;
-    index
-        .write_file(&path, &repo.index_lock_options(), &opts)
+    crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts)
         .map_err(|e| Die::Fatal(e.to_string()))?;
     Ok(code)
-}
-
-/// Removes everything inside `dir`, keeping `dir`.
-fn empty_dir(dir: &Path) {
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in read.flatten() {
-        let path = e.path();
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = std::fs::remove_dir_all(&path);
-        } else {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
 }

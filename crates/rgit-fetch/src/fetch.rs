@@ -43,6 +43,9 @@ pub struct FetchOptions {
     pub reflog_action: String,
     /// Ask the server not to send progress.
     pub no_progress: bool,
+    /// Where the meters of the received pack are drawn when progress is
+    /// shown (not `no_progress`).
+    pub meters: rgit_progress::Meters,
     /// `-o` / `--server-option`.
     pub server_options: Vec<String>,
     /// `-k` / `--keep`: always keep the received pack.
@@ -218,12 +221,20 @@ fn follow_remote_head(repo: &LocalRepo, name: &[u8]) -> String {
         .unwrap_or_else(|| "create".into())
 }
 
-/// Fetch from `remote` into `repo`: see the crate documentation.
+/// Fetch from `remote` into `repo`: see the crate documentation. The
+/// server's messages go to `progress`, the other messages to the sinks
+/// of `repo` and `connect`.
+///
+/// # Errors
+///
+/// Whatever stops the fetch as a whole (connection, protocol, pack);
+/// failed ref updates are reported in the result instead.
 pub fn fetch(
     repo: &LocalRepo,
     remote: &Remote,
     opts: &FetchOptions,
     connect: &ConnectSettings<'_>,
+    progress: &mut dyn rgit_progress::callback::Progress,
 ) -> Result<FetchResult> {
     let vcs = remote.vcs.as_ref().map(|v| v.to_str_lossy().into_owned());
     // A remote helper named by `remote.<name>.vcs` needs no URL.
@@ -356,6 +367,8 @@ pub fn fetch(
             .then(|| remote.name.to_str_lossy().into_owned()),
         vcs,
         git_dir: Some(repo.git_dir.clone()),
+        sink: connect.sink.clone(),
+        ..Default::default()
     };
     let mut session = Session::connect_with(&url, connect, "fetch", &helper_ctx)?;
     session.check_server_options(&opts.server_options)?;
@@ -633,6 +646,7 @@ pub fn fetch(
     wants.retain(|w| !by_name.contains(w) || by_id.contains(w));
     let pack_opts = PackOptions {
         no_progress: opts.no_progress,
+        meters: opts.meters.clone(),
         include_tag: follow_tags,
         server_options: server_options.clone(),
         unpack_limit: (!opts.keep).then(|| unpack_limit(&repo.config)),
@@ -655,7 +669,7 @@ pub fn fetch(
     let mut packs: Vec<ReceivedPack> = Vec::new();
     // `--refetch`: no negotiation, everything is sent again.
     let haves = (!opts.refetch).then_some(advertised.as_slice());
-    if let Some(p) = session.fetch_pack(repo, &wants, haves, &pack_opts)? {
+    if let Some(p) = session.fetch_pack(repo, &wants, haves, &pack_opts, progress)? {
         // Refs asked for by name take the value the server sent with the
         // pack (it may have moved since the refs were listed).
         for (oid, name) in &p.wanted_refs {
@@ -686,7 +700,7 @@ pub fn fetch(
             deepen_not: Vec::new(),
             ..pack_opts.clone()
         };
-        if let Some(p) = session.fetch_pack(repo, &more, Some(&advertised), &tag_opts)? {
+        if let Some(p) = session.fetch_pack(repo, &more, Some(&advertised), &tag_opts, progress)? {
             packs.push(p);
         }
     }
@@ -801,7 +815,7 @@ pub fn fetch(
                 }
             }
             if let Err(err) = update::write_all(repo, updates) {
-                eprintln!("error: {err}");
+                repo.sink.error(&err.to_string());
                 atomic_failed = true;
                 atomic_write_failed = true;
             }

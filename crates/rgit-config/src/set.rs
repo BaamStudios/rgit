@@ -520,14 +520,14 @@ impl<'a> Loader<'a> {
                     return Ok(false);
                 };
                 let patterns = include::prepare_path_pattern(pattern, &ctx.source.origin, env)?;
-                include::path_matches(&patterns, &dir, icase)
+                include::path_matches(&patterns, &dir, icase, env)
             }
             Condition::Worktree { pattern, icase } => {
                 let Some(dir) = repo.and_then(|r| r.worktree()) else {
                     return Ok(false);
                 };
                 let patterns = include::prepare_path_pattern(pattern, &ctx.source.origin, env)?;
-                include::path_matches(&patterns, &dir, icase)
+                include::path_matches(&patterns, &dir, icase, env)
             }
             Condition::OnBranch(pattern) => match repo.and_then(|r| r.current_branch()) {
                 Some(branch) => include::branch_matches(pattern, &branch),

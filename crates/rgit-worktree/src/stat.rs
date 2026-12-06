@@ -40,6 +40,7 @@ use rgit_hash::{HashKind, ObjectId, hash_object};
 use rgit_index::{Entry, Index, Mode, Stat, Time};
 
 use crate::os;
+use crate::precompose::Precompose;
 
 /// `core.checkStat`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -496,6 +497,7 @@ pub struct Checker {
     /// The last leading directory found to be a real directory.
     dir_cache: RefCell<Vec<u8>>,
     filter: Option<Rc<dyn ContentFilter>>,
+    precompose: Precompose,
 }
 
 impl std::fmt::Debug for Checker {
@@ -529,7 +531,25 @@ impl Checker {
             hashed: Cell::new(0),
             dir_cache: RefCell::new(Vec::new()),
             filter: None,
+            precompose: Precompose::default(),
         }
+    }
+
+    /// Spells names read from directories of the work tree in precomposed
+    /// form, as `precompose` says (`core.precomposeUnicode`; off by
+    /// default). Code that lists directories through this checker's work
+    /// tree, such as `rgit-unpack`, reads the value with
+    /// [`Checker::precompose`].
+    #[must_use]
+    pub fn with_precompose(mut self, precompose: Precompose) -> Checker {
+        self.precompose = precompose;
+        self
+    }
+
+    /// `core.precomposeUnicode` for this work tree.
+    #[must_use]
+    pub fn precompose(&self) -> Precompose {
+        self.precompose
     }
 
     /// Converts regular files with `filter` before comparing them with

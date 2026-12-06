@@ -355,6 +355,8 @@ impl Commits<'_> {
         w.walk(old.as_ref(), Some(new), b"")?;
         let mut out = Output::new(Some(self.repo), self.repo.hash, self.opts, formats, false)?;
         out.set_color(self.opts)?;
+        // The program's output follows the commit id.
+        out.capture_external = true;
         let mut pairs = std::mem::take(&mut w.pairs);
         // `--find-copies-harder`: the unmodified files of the parent are
         // copy sources too.
@@ -467,7 +469,8 @@ impl Commits<'_> {
         dense: bool,
     ) -> Result<(Vec<u8>, bool), Die> {
         let repo = self.repo;
-        let out = Output::new(Some(repo), repo.hash, self.opts, self.formats, false)?;
+        let mut out = Output::new(Some(repo), repo.hash, self.opts, self.formats, false)?;
+        out.set_color(self.opts)?;
         let files = crate::diff::combined::collect(
             repo,
             &out,

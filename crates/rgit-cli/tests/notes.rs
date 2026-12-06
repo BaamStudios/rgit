@@ -256,6 +256,110 @@ fn rewrite() {
     }
 }
 
+/// Which refs a rewrite copies into and the order of its messages:
+/// environment first, then the configuration in its order; missing refs
+/// are left out with a warning, refs of the environment need not be
+/// below `refs/notes/`, only refs with a note of a rewritten commit get
+/// a commit.
+#[test]
+fn rewrite_refs_and_messages() {
+    let mut fx = repo(&["n1", "n2"]);
+    if fx.is_skipped() {
+        return;
+    }
+    fx = fx
+        .git(["notes", "--ref", "other", "add", "-m", "o", "n1"])
+        .git(["notes", "--ref", "other", "add", "-m", "dest", "n2"])
+        .git(["notes", "--ref", "o2", "add", "-m", "x", "n2"])
+        .git(["update-ref", "refs/heads/x", "refs/notes/other"])
+        .tick();
+    let n1 = String::from_utf8(fx.git_stdout(["rev-parse", "n1"])).unwrap();
+    let n2 = String::from_utf8(fx.git_stdout(["rev-parse", "n2"])).unwrap();
+    let list = format!("{} {}\n", n1.trim(), n2.trim()).into_bytes();
+    type Vars<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(Vars<'_>, &[&str]); 5] = [
+        (
+            &[
+                (
+                    "GIT_NOTES_REWRITE_REF",
+                    "refs/notes/other:refs/notes/zz:foo",
+                ),
+                ("GIT_NOTES_REWRITE_MODE", "bogus"),
+            ],
+            &[],
+        ),
+        (&[("GIT_NOTES_REWRITE_REF", "refs/heads/x")], &[]),
+        (
+            &[("GIT_NOTES_REWRITE_REF", "refs/notes/zz")],
+            &[
+                "-c",
+                "notes.rewrite.foo=false",
+                "-c",
+                "notes.rewriteMode=bad",
+            ],
+        ),
+        (
+            &[],
+            &[
+                "-c",
+                "notes.rewriteRef=refs/heads/main",
+                "-c",
+                "notes.rewriteMode=bad",
+                "-c",
+                "notes.rewriteRef=refs/notes/q*",
+                "-c",
+                "notes.rewriteRef=refs/notes/zz2",
+                "-c",
+                "notes.rewriteRef=refs/notes/o*",
+            ],
+        ),
+        (
+            &[],
+            &[
+                "-c",
+                "notes.rewriteMode=overwrite",
+                "-c",
+                "notes.rewriteRef=refs/notes/*",
+                "-c",
+                "notes.rewrite.foo=false",
+            ],
+        ),
+    ];
+    for (vars, config) in cases {
+        let mut args: Vec<&str> = config.to_vec();
+        args.extend(["notes", "copy", "--for-rewrite=foo"]);
+        let mut cmp = fx.compare(args).stdin(list.clone());
+        for (k, v) in vars {
+            cmp = cmp.env(k, v);
+        }
+        cmp.run();
+    }
+    // The rewritten commit has no note, its rewrite has one.
+    for mode in [
+        "concatenate",
+        "cat_sort_uniq",
+        "ignore",
+        "overwrite",
+        "bogus",
+    ] {
+        fx = fx.git([
+            "notes",
+            "--ref",
+            "o2",
+            "add",
+            "-f",
+            "-m",
+            "zz\naa\nzz",
+            "n2",
+        ]);
+        fx.compare(["notes", "copy", "--for-rewrite=foo"])
+            .stdin(list.clone())
+            .env("GIT_NOTES_REWRITE_REF", "refs/notes/o2")
+            .env("GIT_NOTES_REWRITE_MODE", mode)
+            .run();
+    }
+}
+
 #[test]
 fn merge() {
     let mut fx = repo(&["c1", "c2", "c3", "c4"]);

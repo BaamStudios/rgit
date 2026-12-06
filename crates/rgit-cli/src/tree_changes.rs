@@ -220,34 +220,7 @@ pub fn rename_text(a: &[u8], b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The common leading directories (`pfx` bytes, ending in `/`) and the
-/// common trailing components (`sfx` bytes, starting with `/`) of a
-/// rename. The suffix may share its `/` with the end of the prefix:
-/// `d/e` and `d/f/e` give `d/{ => f}/e`.
-pub fn rename_split(a: &[u8], b: &[u8]) -> (usize, usize) {
-    let mut pfx = 0;
-    for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
-        if x != y {
-            break;
-        }
-        if *x == b'/' {
-            pfx = i + 1;
-        }
-    }
-    let overlap = usize::from(pfx > 0);
-    let max = (a.len() + overlap - pfx).min(b.len() + overlap - pfx);
-    let mut sfx = 0;
-    for i in 1..=max {
-        let (x, y) = (a[a.len() - i], b[b.len() - i]);
-        if x != y {
-            break;
-        }
-        if x == b'/' {
-            sfx = i;
-        }
-    }
-    (pfx, sfx)
-}
+pub use rgit_porcelain::diff::format::rename_split;
 
 #[cfg(test)]
 mod tests {

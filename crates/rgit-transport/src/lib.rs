@@ -66,6 +66,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 
 use rgit_config::{ConfigSet, Environment};
+pub use rgit_progress::callback::Sink;
 
 /// A transport connection is the duplex stream of the protocol v2 client
 /// (`rgit_protocol::v2::Client`).
@@ -89,6 +90,15 @@ pub struct Settings<'a> {
     pub ip: IpVersion,
     /// Extra environment for children (the global options' exports).
     pub base_env: Vec<(OsString, OsString)>,
+    /// Where warnings about the settings go (`http.*` problems,
+    /// `transfer.credentialsInUrl=warn`).
+    pub sink: Sink,
+    /// Where a transport that needs a password gets it (HTTP): the
+    /// configured helpers only ([`CredentialSource::Helpers`]), git's
+    /// prompts as well, or a callback.
+    ///
+    /// [`CredentialSource::Helpers`]: credential::CredentialSource::Helpers
+    pub credentials: credential::CredentialSource,
 }
 
 /// Choose the transport of this crate for `url`: local paths and
@@ -101,18 +111,28 @@ pub fn transport_for(url: &str, settings: &Settings<'_>) -> Result<Option<Box<dy
         Remote::Local { path } => Some(Box::new(LocalTransport {
             path,
             base_env: settings.base_env.clone(),
+            child_env: settings.env.child_env(),
         })),
         Remote::Ssh(target) => Some(Box::new(SshTransport {
             target,
             ssh: SshCommand::from_config(settings.env, settings.config),
             ip: settings.ip,
             base_env: settings.base_env.clone(),
+            child_env: settings.env.child_env(),
         })),
         Remote::Other { scheme } if scheme == "git" => {
             let rest = &url[url.find("://").map_or(0, |i| i + 3)..];
             let target = DaemonTarget::parse(rest)?;
             let proxy = daemon::proxy_for(&target.host, settings.env, settings.config);
-            Some(Box::new(DaemonTransport { target, proxy }))
+            Some(Box::new(DaemonTransport {
+                target,
+                proxy,
+                virtual_host: settings
+                    .env
+                    .var("GIT_OVERRIDE_VIRTUAL_HOST")
+                    .and_then(|v| v.into_string().ok()),
+                child_env: settings.env.child_env(),
+            }))
         }
         Remote::Other { .. } => None,
     })

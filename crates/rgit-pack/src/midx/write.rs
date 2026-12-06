@@ -28,7 +28,7 @@ use super::{
     CHAIN_DIR, CHAIN_FILE, FILE_NAME, HEADER_LEN, ID_BTMP, ID_LOFF, ID_OIDF, ID_OIDL, ID_OOFF,
     ID_PNAM, ID_RIDX, LARGE_FLAG, MidxChain, MultiPackIndex, SIGNATURE, hash_version, layer_path,
 };
-use crate::PackIndex;
+use crate::{Notice, NoticeSink, PackIndex};
 
 /// One pack to index.
 pub struct PackInput<'a> {
@@ -270,8 +270,9 @@ pub struct WriteOptions {
     pub no_chain_file: bool,
     /// `--base=<checksum>`: `Some(None)` for `none`.
     pub base: Option<Option<String>>,
-    /// Show `Adding packfiles to multi-pack-index`.
-    pub progress: bool,
+    /// Where `Adding packfiles to multi-pack-index` is shown (hidden:
+    /// only trace2 sees it).
+    pub progress: rgit_progress::Meters,
     /// Packs to leave out although present (deleted by `expire`).
     pub drop: BTreeSet<String>,
 }
@@ -319,14 +320,21 @@ pub fn idx_names(pack_dir: &Path) -> Vec<String> {
 /// Write the MIDX of `pack_dir` (`git multi-pack-index write`).
 ///
 /// `display_dir` is the pack directory as git names it in messages (for
-/// example `.git/objects/pack`). Warnings and progress go to standard
-/// error; the checksum of a layer written with `no_chain_file` is the
-/// caller's to print.
+/// example `.git/objects/pack`). Errors loading the existing MIDX and the
+/// warnings are passed to `notice` when git prints them (they are also in
+/// [`WriteOutcome::warnings`]); the progress meter is drawn to
+/// [`WriteOptions::progress`]. The checksum of a layer written
+/// with `no_chain_file` is the caller's to print.
+///
+/// # Errors
+///
+/// [`WriteError`] for what git dies on or refuses with.
 pub fn write(
     pack_dir: &Path,
     display_dir: &str,
     kind: HashKind,
     opts: &WriteOptions,
+    notice: NoticeSink<'_>,
 ) -> Result<WriteOutcome, WriteError> {
     let mut outcome = WriteOutcome::default();
     let version = if opts.version == 0 { 1 } else { opts.version };
@@ -335,13 +343,13 @@ pub fn write(
     let mut load_errors = Vec::new();
     let existing = MidxChain::open(pack_dir, kind, &mut load_errors);
     for e in &load_errors {
-        eprintln!("error: {e}");
+        notice(Notice::Error(e));
     }
     let existing = existing.map_err(|e| WriteError::Fatal(e.0))?;
     let existing = match existing {
         Some(c) if !c.is_incremental() && !c.tip().checksum_ok() => {
             outcome.warnings.push(m::IGNORING_CHECKSUM_MISMATCH.into());
-            eprintln!("warning: {}", m::IGNORING_CHECKSUM_MISMATCH);
+            notice(Notice::Warning(m::IGNORING_CHECKSUM_MISMATCH));
             None
         }
         other => other,
@@ -421,7 +429,7 @@ pub fn write(
 
     // The packs of the directory.
     let mut packs: Vec<Found> = Vec::new();
-    let mut progress = rgit_progress::Progress::start(m::PROGRESS_ADDING, 0, opts.progress);
+    let mut progress = rgit_progress::Progress::start(m::PROGRESS_ADDING, 0, &opts.progress);
     for name in idx_names(pack_dir) {
         if opts.drop.contains(&name) {
             continue;
@@ -438,7 +446,7 @@ pub fn write(
         let pack = idx.with_extension("pack");
         let (Some(mtime), Ok(index)) = (mtime_nanos(&pack), PackIndex::open(&idx, kind)) else {
             let w = m::failed_to_add_packfile(&format!("{display_dir}/{name}"));
-            eprintln!("warning: {w}");
+            notice(Notice::Warning(&w));
             outcome.warnings.push(w);
             continue;
         };
@@ -490,7 +498,7 @@ pub fn write(
             Some(i) => preferred = Some(i),
             None => {
                 let w = m::unknown_preferred(p);
-                eprintln!("warning: {w}");
+                notice(Notice::Warning(&w));
                 outcome.warnings.push(w);
             }
         }

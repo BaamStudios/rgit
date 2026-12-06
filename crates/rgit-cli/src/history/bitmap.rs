@@ -245,7 +245,7 @@ pub fn run(
         return Ok(None);
     };
     let hash = setup.format.object_format;
-    let mut graph = Graph::new(&store.odb, hash);
+    let mut graph = Graph::new(&*store.odb, hash);
     let mut pos = Positions {
         index: &index,
         ext: Vec::new(),
@@ -482,7 +482,7 @@ pub fn test_bitmap(
     }
     // A plain walk, without using any stored bitmap.
     let hash = setup.format.object_format;
-    let mut graph = Graph::new(&store.odb, hash);
+    let mut graph = Graph::new(&*store.odb, hash);
     let mut pos = Positions {
         index: &index,
         ext: Vec::new(),
@@ -501,8 +501,12 @@ pub fn test_bitmap(
         .map_err(|e| Die::Fatal(e.to_string()))?;
     let total = walked.count() as u64;
     let show =
-        rgit_progress::stderr_is_terminal() || std::env::var_os("GIT_PROGRESS_DELAY").is_some();
-    let mut meter = rgit_progress::Progress::start(msg::PROGRESS_VERIFYING, total, show);
+        crate::callbacks::stderr_is_terminal() || std::env::var_os("GIT_PROGRESS_DELAY").is_some();
+    let mut meter = rgit_progress::Progress::start(
+        msg::PROGRESS_VERIFYING,
+        total,
+        &crate::callbacks::meters(show),
+    );
     meter.set(total);
     meter.stop();
     let mut a = (*stored).clone();

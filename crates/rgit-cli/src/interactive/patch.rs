@@ -1113,10 +1113,10 @@ impl Session<'_> {
         };
         loop {
             let _ = std::io::stdout().flush();
-            let edited = match rgit_ident::editor::launch(editor.as_deref(), &path, &launch) {
+            let edited = match crate::callbacks::launch_editor(editor.as_deref(), &path, &launch) {
                 Ok(()) => std::fs::read(&path).ok(),
                 Err(e) => {
-                    e.print();
+                    eprint!("{}", e.stderr_text());
                     None
                 }
             };
@@ -1212,8 +1212,9 @@ fn unmerged_paths(repo: &Repo, opts: &Options) -> Result<Vec<String>, Die> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let index = rgit_index::Index::read_file(&path, repo.hash, &rgit_index::ReadOptions::default())
-        .map_err(|e| Die::Fatal(e.to_string()))?;
+    let index =
+        crate::sparse_index::read_file(&path, repo.hash, &rgit_index::ReadOptions::default())
+            .map_err(|e| Die::Fatal(e.to_string()))?;
     let mut out: Vec<String> = Vec::new();
     for e in index.entries() {
         if e.stage().is_conflict() {

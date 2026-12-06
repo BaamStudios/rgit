@@ -55,7 +55,7 @@ fn resolve_object_dir(local: &Path, given: Option<String>) -> Result<PathBuf, Di
 
 fn progress_wanted(v: i32) -> bool {
     match v {
-        -1 => rgit_progress::stderr_is_terminal(),
+        -1 => crate::callbacks::stderr_is_terminal(),
         v => v != 0,
     }
 }
@@ -108,7 +108,7 @@ pub fn verify_graph(
     let dirs = cg::object_dirs(dir);
     let mut lines: Vec<String> = Vec::new();
     let mut err = std::io::stderr();
-    let outcome = verify::verify(objects, dir, &dirs, opts, shallow, progress, &mut |l| {
+    let outcome = verify::verify(objects, dir, &dirs, opts, shallow, &crate::callbacks::meters(progress), &mut |l| {
         let _ = writeln!(err, "{l}");
         lines.push(l.to_string());
     });
@@ -246,7 +246,7 @@ fn run_write(ctx: &mut Context, argv: &[String], object_dir: Option<String>) -> 
             .map_err(|_| Die::Fatal(msg::malformed_expiration(&v)))?;
         opts.expire_time = Some(i64::try_from(t).unwrap_or(i64::MAX));
     }
-    opts.progress = show;
+    opts.progress = crate::callbacks::meters(show);
 
     // Grafts and shallow clones change the history: no graph then.
     let shallow = setup.common_dir.join("shallow");
@@ -259,7 +259,7 @@ fn run_write(ctx: &mut Context, argv: &[String], object_dir: Option<String>) -> 
         let refs = crate::revisions::Refs::new(&setup, hash);
         let commits = cg::ref_commits(&odb, &refs);
         if show {
-            let mut p = rgit_progress::Progress::start_delayed(msg::COLLECTING_REFS, 0, true);
+            let mut p = rgit_progress::Progress::start_delayed(msg::COLLECTING_REFS, 0, &crate::callbacks::meters(true));
             p.set(commits.len() as u64);
             p.stop();
         }
@@ -306,7 +306,7 @@ fn run_write(ctx: &mut Context, argv: &[String], object_dir: Option<String>) -> 
 fn read_stdin_commits(odb: &rgit_odb::ObjectDatabase, show: bool) -> Result<Vec<ObjectId>, Die> {
     let hash = odb.hash_kind();
     let mut out = Vec::new();
-    let mut p = show.then(|| rgit_progress::Progress::start_delayed(msg::COLLECTING_INPUT, 0, true));
+    let mut p = show.then(|| rgit_progress::Progress::start_delayed(msg::COLLECTING_INPUT, 0, &crate::callbacks::meters(true)));
     let mut n = 0u64;
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| Die::Fatal(e.to_string()))?;
@@ -357,7 +357,7 @@ fn pack_commits(
     }
     let total: u64 = indexes.iter().map(|i| u64::from(i.len())).sum();
     let mut p = (show && !indexes.is_empty())
-        .then(|| rgit_progress::Progress::start_delayed(&msg::finding_commits(indexes.len()), total, true));
+        .then(|| rgit_progress::Progress::start_delayed(&msg::finding_commits(indexes.len()), total, &crate::callbacks::meters(true)));
     let mut out = Vec::new();
     let mut n = 0u64;
     for idx in &indexes {

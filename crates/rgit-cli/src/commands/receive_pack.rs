@@ -664,7 +664,7 @@ impl Backend for CliBackend {
             .map(|p| p.split_whitespace().map(str::to_string).collect())
             .unwrap_or_default();
         let mut tips = Vec::new();
-        for alt in rgit_odb::resolve_alternates(&self.objects_dir()) {
+        for alt in crate::odb_env::resolve_alternates(&self.objects_dir()) {
             let Some(repo) = alt.parent() else { continue };
             let repo = std::path::absolute(repo).unwrap_or_else(|_| repo.to_path_buf());
             let mut c = match &command {

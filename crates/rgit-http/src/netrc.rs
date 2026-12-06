@@ -5,13 +5,13 @@
 //! entry, `login <name>` and `password <secret>` fill it, `macdef`
 //! bodies (up to an empty line) are skipped.
 
-use std::path::PathBuf;
+use std::path::Path;
 
-/// The login and password `~/.netrc` holds for `host`; with `user`, only
-/// an entry with that login counts.
-pub fn lookup(host: &str, user: Option<&str>) -> Option<(String, String)> {
-    let home = std::env::var_os("HOME")?;
-    let text = std::fs::read_to_string(PathBuf::from(home).join(".netrc")).ok()?;
+/// The login and password the netrc file `file` (`~/.netrc`,
+/// [`crate::HttpOptions::netrc_file`]) holds for `host`; with `user`,
+/// only an entry with that login counts.
+pub fn lookup(file: &Path, host: &str, user: Option<&str>) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(file).ok()?;
     find(&text, host, user)
 }
 

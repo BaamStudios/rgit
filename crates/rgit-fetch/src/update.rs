@@ -178,10 +178,10 @@ pub fn apply_with_message(
     }
     // A branch must point to a commit.
     if local.starts_with(b"refs/heads/") && repo.kind(&new) != Some(ObjectKind::Commit) {
-        eprintln!(
-            "error: {}",
-            messages::non_commit_to_branch(&new.to_hex(), &rgit_bstr::from_bytes(local))
-        );
+        repo.sink.error(&messages::non_commit_to_branch(
+            &new.to_hex(),
+            &rgit_bstr::from_bytes(local),
+        ));
         return Status::NotCommit(Box::new(status));
     }
     let old = match &status {
@@ -193,7 +193,7 @@ pub fn apply_with_message(
     match write(repo, update) {
         Ok(()) => status,
         Err(e) => {
-            eprintln!("error: {e}");
+            repo.sink.error(&e.to_string());
             Status::Failed(Box::new(status))
         }
     }
@@ -216,10 +216,10 @@ pub fn apply_all(
         if !status.changes_ref() {
             out.push(Some(status.clone()));
         } else if local.starts_with(b"refs/heads/") && repo.kind(new) != Some(ObjectKind::Commit) {
-            eprintln!(
-                "error: {}",
-                messages::non_commit_to_branch(&new.to_hex(), &rgit_bstr::from_bytes(local))
-            );
+            repo.sink.error(&messages::non_commit_to_branch(
+                &new.to_hex(),
+                &rgit_bstr::from_bytes(local),
+            ));
             out.push(Some(Status::NotCommit(Box::new(status.clone()))));
         } else {
             out.push(None);
@@ -255,10 +255,8 @@ pub fn apply_all(
                 .iter()
                 .position(|&i| items[i].0.to_string().eq_ignore_ascii_case(name))
         {
-            eprintln!(
-                "error: {}",
-                rgit_refs::messages::cannot_process_both(name, other)
-            );
+            repo.sink
+                .error(&rgit_refs::messages::cannot_process_both(name, other));
             let i = batch.remove(pos);
             out[i] = Some(Status::Failed(Box::new(items[i].2.clone())));
             continue;
@@ -268,7 +266,7 @@ pub fn apply_all(
     match result {
         Ok(()) => {}
         Err(rgit_refs::TransactionError::Rejected(e)) => {
-            eprintln!("error: {e}");
+            repo.sink.error(&e.to_string());
             for &i in &batch {
                 out[i] = Some(Status::Failed(Box::new(items[i].2.clone())));
             }
@@ -285,7 +283,7 @@ pub fn apply_all(
                 let distinct: std::collections::HashSet<_> =
                     batch.iter().map(|&i| items[i].0.to_string()).collect();
                 if sorted.len() < distinct.len() {
-                    eprintln!("error: {}", messages::CASE_INSENSITIVE_FS);
+                    repo.sink.error(messages::CASE_INSENSITIVE_FS);
                 }
             }
             for &i in &batch {

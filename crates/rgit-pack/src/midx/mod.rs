@@ -721,6 +721,30 @@ mod tests {
         }
     }
 
+    /// A large offset outside the LOFF table ends the read with
+    /// [`crate::Error::MultiPackIndex`] (git dies there) instead of being
+    /// looked for elsewhere.
+    #[test]
+    fn large_offset_out_of_bounds_is_fatal_on_read() {
+        let x = id(0x01, 1);
+        let entries = vec![entry(x, 0, 0x1_0000_0000)];
+        let mut bytes = build(HashKind::Sha1, 1, &["a.idx"], &entries);
+        let m = open(bytes.clone()).0.unwrap().unwrap();
+        // Point the entry at LOFF slot 5 of 1.
+        let at = m.offsets + 4;
+        bytes[at..at + 4].copy_from_slice(&(LARGE_FLAG | 5).to_be_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("multi-pack-index"), &bytes).unwrap();
+        let mut errors = Vec::new();
+        let set = crate::PackSet::open_with_midx(dir.path(), HashKind::Sha1, &mut errors).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut cache = crate::DeltaBaseCache::default();
+        match set.read(&x, &mut cache, &mut |_| {}) {
+            Err(crate::Error::MultiPackIndex(text)) => assert_eq!(text, m::LARGE_OFFSET_OOB),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn broken_headers() {
         let good = build(HashKind::Sha1, 1, &["a.idx"], &[entry(id(1, 1), 0, 12)]);

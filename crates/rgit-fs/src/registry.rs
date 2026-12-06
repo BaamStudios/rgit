@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: MIT
 //! Process-wide list of files to delete when the process dies.
 //!
-//! Lock files, PID files and temp files register their paths here while they
-//! are "open". The list is removed:
+//! The list is opt-in: a library must not install signal handlers or exit
+//! hooks behind its host's back, so nothing is registered (and no hook is
+//! installed) until the program calls [`enable_cleanup_on_exit`]. The
+//! `rgit` binary does so first thing in `main`. Without it, lock, PID and
+//! temp files are still removed by `Drop` of the owning value and on every
+//! error path; only a process that dies without running destructors leaves
+//! them behind.
+//!
+//! Once enabled, lock files, PID files and temp files register their paths
+//! here while they are "open". The list is removed:
 //!
 //! * by `Drop` of the owning value (normal path, including unwinding),
 //! * at `exit(3)` (covers `std::process::exit`) through an `atexit` hook,
 //! * when one of SIGINT, SIGTERM, SIGHUP, SIGQUIT or SIGPIPE arrives.
+//!
+//! The hooks are installed at the first registration after enabling, not by
+//! [`enable_cleanup_on_exit`] itself, so a handler the program installs in
+//! between is chained to (see `hooks::install`).
 //!
 //! Directories (a clone in progress) can be registered too, with
 //! [`remove_dir_on_signal`]: they are removed recursively, or only emptied,
@@ -23,7 +35,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 #[cfg(unix)]
 use std::ffi::CString;
@@ -118,10 +130,44 @@ static FILE_CHUNKS: AtomicPtr<Chunk> = AtomicPtr::new(std::ptr::null_mut());
 #[cfg(unix)]
 static FILE_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static READERS: AtomicUsize = AtomicUsize::new(0);
+/// Set by [`enable_cleanup_on_exit`]; while false nothing is registered.
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Id of a registration made while the registry was disabled (real ids
+/// start at 1).
+const NOT_REGISTERED: u64 = 0;
 
 /// Proof of registration; pass it back to [`unregister`].
 #[derive(Debug)]
 pub(crate) struct Registration(u64);
+
+/// Switches on the process-wide cleanup of lock, PID and temp files at
+/// `exit(3)` and on SIGINT, SIGTERM, SIGHUP, SIGQUIT and SIGPIPE (Unix),
+/// and of the directories passed to [`remove_dir_on_signal`].
+///
+/// This is for programs that own the process, such as the `rgit` command
+/// line; call it once at start, before the first lock is taken. A library
+/// host that does not call it gets no signal handlers and no `atexit`
+/// hook: lock and temp files are then removed only when their owning
+/// value is dropped (or rolled back), and [`remove_dir_on_signal`] and
+/// [`remove_registered_files`] do nothing.
+///
+/// The signal handlers and the `atexit` hook are installed lazily, at the
+/// first registration after this call. A signal the process ignores at
+/// that moment stays ignored; a handler that was installed before is
+/// called after the cleanup. Calling it more than once is harmless; there
+/// is no way to switch the cleanup off again.
+///
+/// Cost while disabled: one relaxed atomic load per lock or temp file.
+///
+/// ```
+/// // First thing in the program's `main`:
+/// rgit_fs::enable_cleanup_on_exit();
+/// // Locks taken from now on are removed by a Ctrl-C before the process dies.
+/// ```
+pub fn enable_cleanup_on_exit() {
+    ENABLED.store(true, Ordering::SeqCst);
+}
 
 /// Adds `path` to the list of files removed on exit or fatal signal.
 pub(crate) fn register(path: &Path) -> Registration {
@@ -132,6 +178,9 @@ pub(crate) fn register(path: &Path) -> Registration {
 /// what is in it) when the process is killed by SIGINT, SIGTERM, SIGHUP,
 /// SIGQUIT or SIGPIPE while the returned guard lives. `path` should be
 /// absolute.
+///
+/// Does nothing (the guard is inert) unless the program called
+/// [`enable_cleanup_on_exit`].
 pub fn remove_dir_on_signal(path: &Path, keep: bool) -> DirGuard {
     DirGuard(Some(add(path, Some(keep))))
 }
@@ -157,6 +206,9 @@ impl Drop for DirGuard {
 }
 
 fn add(path: &Path, dir: Option<bool>) -> Registration {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return Registration(NOT_REGISTERED);
+    }
     let mut inner = lock_inner();
     if !inner.hooks_installed {
         inner.hooks_installed = true;
@@ -249,6 +301,9 @@ fn free_paths(ptrs: Vec<*mut libc::c_char>) {
 
 /// Removes a path from the list without touching the file.
 pub(crate) fn unregister(reg: Registration) {
+    if reg.0 == NOT_REGISTERED {
+        return;
+    }
     let mut inner = lock_inner();
     if let Some(entry) = inner.files.as_mut().and_then(|f| f.remove(&reg.0)) {
         #[cfg(unix)]
@@ -265,6 +320,9 @@ pub(crate) fn unregister(reg: Registration) {
 }
 
 /// Deletes every registered file now and empties the list.
+///
+/// Files are only registered after [`enable_cleanup_on_exit`]; before,
+/// this does nothing.
 ///
 /// Meant for a command-line front end that terminates the process in a way
 /// that skips destructors and `atexit` handlers. Values that still own a
@@ -595,6 +653,7 @@ mod tests {
     /// locks at once); the old full-copy snapshot took minutes here.
     #[test]
     fn many_registrations_are_cheap() {
+        enable_cleanup_on_exit();
         let start = std::time::Instant::now();
         let regs: Vec<Registration> = (0..30_000)
             .map(|i| register(Path::new(&format!("/nonexistent/registry-test/{i}.lock"))))

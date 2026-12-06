@@ -76,7 +76,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let setup = repo::setup(ctx, Mode::Required)?;
     let kind = setup.format.object_format;
-    let objects_dir = rgit_odb::objects_dir(&setup.common_dir);
+    let objects_dir = crate::odb_env::objects_dir(&setup.common_dir);
 
     // Objects to ignore, from standard input.
     let mut ignored = HashSet::new();
@@ -102,7 +102,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let local = load_packs(&objects_dir, kind);
     let mut alt = Vec::new();
-    for dir in rgit_odb::resolve_alternates(&objects_dir) {
+    for dir in crate::odb_env::resolve_alternates(&objects_dir) {
         alt.extend(load_packs(&dir, kind));
     }
 

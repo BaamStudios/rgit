@@ -4,28 +4,27 @@
 //!
 //! A server advertises its session id; the client records it as the
 //! trace2 value `transfer/server-sid` and, when `transfer.advertiseSID` is
-//! set, sends its own session id back in its request. The setting is
-//! process wide: [`set_advertise`] is called once the configuration is
-//! known.
-
-use std::sync::atomic::{AtomicBool, Ordering};
+//! set, sends its own session id back in its request. The setting belongs
+//! to a connection: [`crate::v0::Client::set_advertise_sid`],
+//! [`crate::v2::Client::set_advertise_sid`] and
+//! [`crate::push::Request::advertise_sid`].
 
 use rgit_trace::trace2;
 
 use crate::capabilities::{Capabilities, ProtocolVersion};
 
-static ADVERTISE: AtomicBool = AtomicBool::new(false);
-
-/// `transfer.advertiseSID`: send our session id to servers that advertise
-/// `session-id`.
-pub fn set_advertise(on: bool) {
-    ADVERTISE.store(on, Ordering::Relaxed);
-}
-
 /// The `session-id=<sid>` capability to request, if the server
-/// advertised `session-id` and advertising is on.
-pub fn capability(server: &Capabilities) -> Option<String> {
-    (ADVERTISE.load(Ordering::Relaxed) && server.contains("session-id"))
+/// advertised `session-id` and `advertise` (`transfer.advertiseSID`) is
+/// on.
+///
+/// ```
+/// use rgit_protocol::capabilities::Capabilities;
+/// let server = Capabilities::parse_v0(b"agent=x session-id=abc");
+/// assert_eq!(rgit_protocol::session_id::capability(&server, false), None);
+/// assert!(rgit_protocol::session_id::capability(&server, true).is_some());
+/// ```
+pub fn capability(server: &Capabilities, advertise: bool) -> Option<String> {
+    (advertise && server.contains("session-id"))
         .then(|| format!("session-id={}", trace2::session_id()))
 }
 
@@ -55,15 +54,12 @@ mod tests {
     fn sent_only_when_advertised_and_enabled() {
         let with = Capabilities::parse_v0(b"agent=x session-id=abc");
         let without = Capabilities::parse_v0(b"agent=x");
-        set_advertise(false);
-        assert_eq!(capability(&with), None);
-        set_advertise(true);
-        assert_eq!(capability(&without), None);
-        let cap = capability(&with).expect("session-id requested");
+        assert_eq!(capability(&with, false), None);
+        assert_eq!(capability(&without, true), None);
+        let cap = capability(&with, true).expect("session-id requested");
         let sid = cap.strip_prefix("session-id=").expect("prefix");
         assert!(!sid.is_empty() && !sid.contains(char::is_whitespace));
         // Stable within the process.
-        assert_eq!(capability(&with), Some(cap));
-        set_advertise(false);
+        assert_eq!(capability(&with, true), Some(cap));
     }
 }

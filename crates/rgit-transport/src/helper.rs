@@ -39,15 +39,17 @@
 //! so that nothing past the answer is consumed (after `import` the
 //! helper's output is handed to `git fast-import` as it is).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use bstr::ByteSlice;
 
 use crate::child::ChildConnection;
-use crate::command::Command;
+use crate::command::{ChildEnv, Command};
 use crate::{ConnectOptions, Connection, Error, Result, Transport, messages};
+use rgit_config::Environment;
+use rgit_progress::callback::Sink;
 
 /// What the caller knows about the remote besides its URL.
 #[derive(Debug, Clone, Default)]
@@ -59,6 +61,43 @@ pub struct HelperContext {
     pub vcs: Option<String>,
     /// The repository the helper works for (its `GIT_DIR`).
     pub git_dir: Option<PathBuf>,
+    /// Where the helper's messages go: `GIT_TRANSPORT_HELPER_DEBUG`
+    /// output, a program that cannot be started, a marks file that could
+    /// not be renamed. Drops them by default.
+    pub sink: Sink,
+    /// The environment the helper and its `git` children start from
+    /// ([`HelperContext::with_env`]); the process environment by default.
+    pub child_env: ChildEnv,
+    /// `GIT_EXEC_PATH` of the environment: where the `git` that runs the
+    /// helper is, when the base environment names none.
+    pub exec_path: Option<OsString>,
+    /// `GIT_TRANSPORT_HELPER_DEBUG` is set in the environment: the
+    /// conversation with the helper goes to the sink.
+    pub debug: bool,
+}
+
+impl HelperContext {
+    /// Take the environment of helpers from `env`: the variables they
+    /// start with ([`Environment::child_env`]), `GIT_EXEC_PATH` and
+    /// `GIT_TRANSPORT_HELPER_DEBUG`.
+    ///
+    /// ```
+    /// use rgit_config::MapEnv;
+    /// use rgit_transport::helper::HelperContext;
+    ///
+    /// let env = MapEnv::new([("GIT_EXEC_PATH", "/opt/git"), ("GIT_TRANSPORT_HELPER_DEBUG", "1")]);
+    /// let ctx = HelperContext::default().with_env(&env);
+    /// assert_eq!(ctx.exec_path.as_deref(), Some(std::ffi::OsStr::new("/opt/git")));
+    /// assert!(ctx.debug);
+    /// assert!(!ctx.child_env.inherits());
+    /// ```
+    #[must_use]
+    pub fn with_env(mut self, env: &dyn Environment) -> HelperContext {
+        self.child_env = env.child_env();
+        self.exec_path = env.var("GIT_EXEC_PATH");
+        self.debug = env.var("GIT_TRANSPORT_HELPER_DEBUG").is_some();
+        self
+    }
 }
 
 /// The helper program to run and its arguments.
@@ -286,12 +325,18 @@ pub struct FetchReply {
 /// the `git` of the exec path (`GIT_EXEC_PATH` among `base_env`), else
 /// this program.
 pub fn git_program(base_env: &[(OsString, OsString)]) -> OsString {
+    git_program_in(base_env, None)
+}
+
+/// [`git_program`] with `exec_path` (`GIT_EXEC_PATH` of the environment,
+/// [`HelperContext::exec_path`]) when `base_env` names none.
+pub fn git_program_in(base_env: &[(OsString, OsString)], exec_path: Option<&OsStr>) -> OsString {
     let exec_path = base_env
         .iter()
         .rev()
         .find(|(k, _)| k == "GIT_EXEC_PATH")
-        .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var_os("GIT_EXEC_PATH"));
+        .map(|(_, v)| v.as_os_str())
+        .or(exec_path);
     if let Some(dir) = exec_path {
         let git = Path::new(&dir).join("git");
         if git.is_file() {
@@ -320,8 +365,11 @@ pub struct Helper {
     conn: ChildConnection,
     caps: Capabilities,
     base_env: Vec<(OsString, OsString)>,
+    child_env: ChildEnv,
+    exec_path: Option<OsString>,
     git_dir: Option<PathBuf>,
     debug: bool,
+    sink: Sink,
     /// The options set so far, for another helper of the same session.
     options: Vec<(String, String)>,
 }
@@ -339,23 +387,26 @@ impl Helper {
         ctx: &HelperContext,
         base_env: &[(OsString, OsString)],
     ) -> Result<Helper> {
-        let mut cmd = Command::new(git_program(base_env));
+        let mut cmd = Command::new(git_program_in(base_env, ctx.exec_path.as_deref()));
         cmd.arg(format!("remote-{}", spec.name))
             .arg(rgit_bstr::to_os(&spec.remote))
             .arg(rgit_bstr::to_os(&spec.url));
-        cmd.base_env(base_env);
+        cmd.child_env(&ctx.child_env).base_env(base_env);
         if let Some(dir) = &ctx.git_dir {
             cmd.base_env(&[("GIT_DIR".into(), git_dir_value(dir))]);
         }
-        let conn = ChildConnection::spawn(&cmd)?;
-        let debug = std::env::var_os("GIT_TRANSPORT_HELPER_DEBUG").is_some();
+        let conn = ChildConnection::spawn(&cmd, &ctx.sink)?;
+        let debug = ctx.debug;
         let mut helper = Helper {
             spec,
             conn,
             caps: Capabilities::default(),
             base_env: base_env.to_vec(),
+            child_env: ctx.child_env.clone(),
+            exec_path: ctx.exec_path.clone(),
             git_dir: ctx.git_dir.clone(),
             debug,
+            sink: ctx.sink.clone(),
             options: Vec::new(),
         };
         helper.write_line("capabilities")?;
@@ -365,12 +416,14 @@ impl Helper {
                 break;
             }
             if helper.debug {
-                eprintln!("{}", messages::debug_got_cap(line.trim_start_matches('*')));
+                helper
+                    .sink
+                    .info(&messages::debug_got_cap(line.trim_start_matches('*')));
             }
             helper.caps.add(&line)?;
         }
         if helper.debug {
-            eprintln!("{}", messages::DEBUG_CAPS_COMPLETE);
+            helper.sink.info(messages::DEBUG_CAPS_COMPLETE);
         }
         Ok(helper)
     }
@@ -391,7 +444,7 @@ impl Helper {
 
     fn write_line(&mut self, line: &str) -> Result<()> {
         if self.debug {
-            eprintln!("{}", messages::debug_sent(line));
+            self.sink.info(&messages::debug_sent(line));
         }
         let mut buf = line.as_bytes().to_vec();
         buf.push(b'\n');
@@ -409,7 +462,7 @@ impl Helper {
     /// One line of output without its newline; `None` at end of file.
     fn read_line(&mut self) -> Result<Option<String>> {
         if self.debug {
-            eprintln!("{}", messages::DEBUG_WAITING);
+            self.sink.info(messages::DEBUG_WAITING);
         }
         let mut line = Vec::new();
         let mut byte = [0u8; 1];
@@ -429,7 +482,7 @@ impl Helper {
         }
         let line = String::from_utf8_lossy(&line).into_owned();
         if self.debug {
-            eprintln!("{}", messages::debug_received(&line));
+            self.sink.info(&messages::debug_received(&line));
         }
         Ok(Some(line))
     }
@@ -526,7 +579,7 @@ impl Helper {
             out.refs.push(entry);
         }
         if self.debug {
-            eprintln!("{}", messages::DEBUG_READ_LISTING);
+            self.sink.info(messages::DEBUG_READ_LISTING);
         }
         Ok(out)
     }
@@ -558,11 +611,11 @@ impl Helper {
     /// A `git <args>` child for `fast-import` / `fast-export` in the
     /// helper's repository.
     fn git_command(&self, args: &[String]) -> Command {
-        let mut cmd = Command::new(git_program(&self.base_env));
+        let mut cmd = Command::new(git_program_in(&self.base_env, self.exec_path.as_deref()));
         for a in args {
             cmd.arg(rgit_bstr::to_os(a));
         }
-        cmd.base_env(&self.base_env);
+        cmd.child_env(&self.child_env).base_env(&self.base_env);
         if let Some(dir) = &self.git_dir {
             cmd.base_env(&[("GIT_DIR".into(), git_dir_value(dir))]);
         }
@@ -599,7 +652,9 @@ impl Helper {
         if self.caps.bidi_import {
             c.stdout(self.conn.stdin_stdio()?);
         }
-        let mut child = c.spawn().map_err(|e| crate::child::spawn_error(&cmd, e))?;
+        let mut child = c
+            .spawn()
+            .map_err(|e| crate::child::spawn_error(&cmd, e, &self.sink))?;
         drop(c);
         for name in names {
             self.write_line(&format!("import {name}"))?;
@@ -638,7 +693,9 @@ impl Helper {
         cmd.trace();
         let mut c = cmd.to_std();
         c.stdout(self.conn.stdin_stdio()?);
-        let mut child = c.spawn().map_err(|e| crate::child::spawn_error(&cmd, e))?;
+        let mut child = c
+            .spawn()
+            .map_err(|e| crate::child::spawn_error(&cmd, e, &self.sink))?;
         drop(c);
         let status = child.wait()?;
         if !status.success() {
@@ -648,10 +705,11 @@ impl Helper {
         if let Some(m) = &self.caps.export_marks {
             let tmp = format!("{m}.tmp");
             if let Err(e) = std::fs::rename(&tmp, m) {
-                eprintln!(
-                    "warning: {}",
-                    messages::could_not_rename(&tmp, m, &rgit_trace::messages::strerror(&e))
-                );
+                self.sink.warning(&messages::could_not_rename(
+                    &tmp,
+                    m,
+                    &rgit_trace::messages::strerror(&e),
+                ));
             }
         }
         Ok(statuses)
@@ -712,7 +770,7 @@ impl Helper {
         let line = self.read_line_required()?;
         if line.is_empty() {
             if self.debug {
-                eprintln!("{}", messages::DEBUG_CONNECTED);
+                self.sink.info(messages::DEBUG_CONNECTED);
             }
             return Ok(Ok(Box::new(self.conn)));
         }
@@ -754,7 +812,7 @@ impl Helper {
         let line = self.read_line_required()?;
         if line.is_empty() {
             if self.debug {
-                eprintln!("{}", messages::DEBUG_CONNECTED);
+                self.sink.info(messages::DEBUG_CONNECTED);
             }
             return Ok(Ok(Box::new(StatelessConnection {
                 reader: PacketReader::new(self.conn),
@@ -763,7 +821,7 @@ impl Helper {
         }
         if line == "fallback" {
             if self.debug {
-                eprintln!("{}", messages::DEBUG_FALLBACK);
+                self.sink.info(messages::DEBUG_FALLBACK);
             }
             return Ok(Err(self));
         }
@@ -773,7 +831,7 @@ impl Helper {
     /// End the session: an empty line, then wait for the helper.
     pub fn disconnect(mut self) -> Result<()> {
         if self.debug {
-            eprintln!("{}", messages::DEBUG_DISCONNECTING);
+            self.sink.info(messages::DEBUG_DISCONNECTING);
         }
         // Not traced as a command (as git does).
         let _ = self.conn.write_all(b"\n").and_then(|()| self.conn.flush());
@@ -1107,6 +1165,8 @@ mod tests {
             remote: remote.map(Into::into),
             vcs: vcs.map(Into::into),
             git_dir: None,
+            sink: Sink::discard(),
+            ..Default::default()
         };
         spec_for(url, &ctx).map(|s| (s.name, s.remote, s.url))
     }

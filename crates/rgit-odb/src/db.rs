@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -16,22 +16,12 @@ use rgit_config::ConfigSet;
 
 use crate::alternates;
 use crate::bulk::{Bulk, BulkOptions};
+use crate::dirs::ObjectDirs;
+use crate::lazy::LazyFetch;
 use crate::packed::PackStore;
 use crate::store::{ObjectStore, RawObject};
 use crate::stream::{DEFAULT_BIG_FILE_THRESHOLD, ObjectReader};
 use crate::{Error, LooseOptions, LooseStore, ZLIB_DEFAULT_COMPRESSION, messages};
-
-/// The environment variable that overrides `$GIT_DIR/objects`.
-pub const OBJECT_DIRECTORY_ENV: &str = "GIT_OBJECT_DIRECTORY";
-
-/// The `objects` directory of a repository: `$GIT_OBJECT_DIRECTORY` if set
-/// and not empty, else `<git_dir>/objects`.
-pub fn objects_dir(git_dir: &Path) -> PathBuf {
-    match std::env::var_os(OBJECT_DIRECTORY_ENV) {
-        Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => rgit_fs::path::join(git_dir, "objects"),
-    }
-}
 
 /// Result of looking up an abbreviated id.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,16 +85,6 @@ impl LargeObjectOptions {
     }
 }
 
-/// The default error sink: every line of [`Error::skipped_copy_lines`] as
-/// `error: <line>` on standard error, like git.
-pub fn print_error_to_stderr(e: &Error) {
-    use std::io::Write;
-    let mut err = std::io::stderr().lock();
-    for line in e.skipped_copy_lines() {
-        let _ = writeln!(err, "error: {line}");
-    }
-}
-
 /// Reads objects from a list of stores and writes new ones as loose objects.
 ///
 /// Lookups ask the stores in order. When a store has an object but cannot
@@ -113,9 +93,13 @@ pub fn print_error_to_stderr(e: &Error) {
 /// skipped copies to the error sink (git prints them and goes on); if none
 /// does, the first error is returned instead and the caller reports it.
 /// Broken copies inside a set of packs are passed to the sink as they are
-/// skipped. By default the sink prints to standard error as git does
-/// ([`print_error_to_stderr`]); [`ObjectDatabase::set_error_sink`]
-/// replaces it and [`ObjectDatabase::quiet`] turns it off.
+/// skipped. The database prints nothing: without a sink
+/// ([`ObjectDatabase::set_error_sink`]) these errors are dropped. The
+/// command line installs a sink that prints every line of
+/// [`Error::skipped_copy_lines`] as `error: <line>`, as git does.
+///
+/// Missing objects are fetched from a promisor remote only through a
+/// [`LazyFetch`] handed over with [`ObjectDatabase::set_lazy_fetch`].
 ///
 /// Commands open the database of a repository with
 /// [`ObjectDatabase::open_for_repo`] (loose objects, packs and alternates).
@@ -130,6 +114,11 @@ pub struct ObjectDatabase {
     packs: Option<Arc<PackStore>>,
     stores: Vec<Arc<dyn ObjectStore>>,
     sink: Option<ErrorSink>,
+    /// The directories the database was opened with (alternates from the
+    /// caller, `GIT_OBJECT_DIRECTORY`).
+    dirs: ObjectDirs,
+    /// Fetches missing objects (partial clone); `None`: never.
+    lazy: Option<Arc<LazyFetch>>,
     large: LargeObjectOptions,
     /// The pack large objects are being written to (see `bulk.rs`).
     bulk: Mutex<Option<Bulk>>,
@@ -170,7 +159,8 @@ impl std::fmt::Debug for ObjectDatabase {
 }
 
 impl ObjectDatabase {
-    /// A database over `objects_dir` containing only its loose store.
+    /// A database over `objects_dir` containing only its loose store (no
+    /// packs, no alternates, no error sink, no lazy fetching).
     pub fn open(
         objects_dir: impl Into<PathBuf>,
         hash: HashKind,
@@ -182,7 +172,9 @@ impl ObjectDatabase {
             stores: vec![loose.clone()],
             loose,
             packs: None,
-            sink: Some(Box::new(print_error_to_stderr)),
+            sink: None,
+            dirs: ObjectDirs::default(),
+            lazy: None,
             large: LargeObjectOptions::default(),
             bulk: Mutex::new(None),
             bulk_pending: AtomicBool::new(false),
@@ -194,24 +186,39 @@ impl ObjectDatabase {
 
     /// The full database of an `objects` directory: its loose objects
     /// (where new objects are written), its packs, then the loose objects
-    /// and packs of every alternate (`objects/info/alternates`,
-    /// recursively, and `$GIT_ALTERNATE_OBJECT_DIRECTORIES`). Loose objects
+    /// and packs of every alternate (those of [`ObjectDirs::alternates`],
+    /// then `objects/info/alternates`, recursively; see
+    /// [`resolve_alternates`](crate::resolve_alternates)). Loose objects
     /// are asked before packs, as git does when reading an object (a
     /// corrupt loose copy is reported, then the packed copy is used).
+    ///
+    /// ```no_run
+    /// use rgit_hash::HashKind;
+    /// use rgit_odb::{LooseOptions, ObjectDatabase, ObjectDirs};
+    ///
+    /// let odb = ObjectDatabase::open_with_packs(
+    ///     ".git/objects",
+    ///     HashKind::Sha1,
+    ///     LooseOptions::default(),
+    ///     &ObjectDirs::default(),
+    /// );
+    /// ```
     pub fn open_with_packs(
         objects_dir: impl Into<PathBuf>,
         hash: HashKind,
         options: LooseOptions,
+        dirs: &ObjectDirs,
     ) -> ObjectDatabase {
         let objects_dir = objects_dir.into();
         let mut db = ObjectDatabase::open(&objects_dir, hash, options.clone());
+        db.dirs = dirs.clone();
         let packs = Arc::new(PackStore::open(
             rgit_fs::path::join(&objects_dir, "pack"),
             hash,
         ));
         db.push_store(packs.clone());
         db.packs = Some(packs);
-        for alt in alternates::resolve(&objects_dir) {
+        for alt in alternates::resolve(&objects_dir, dirs) {
             db.push_store(Arc::new(LooseStore::new(&alt, hash, options.clone())));
             let packs = Arc::new(PackStore::open(rgit_fs::path::join(&alt, "pack"), hash));
             db.alternate_packs.push(packs.clone());
@@ -222,63 +229,71 @@ impl ObjectDatabase {
 
     /// [`ObjectDatabase::open_with_packs`], with the multi-pack index of
     /// every pack directory in use. Problems that make a MIDX unusable are
-    /// printed as `error: <text>`; a broken MIDX git dies on is
-    /// [`Error::MultiPackIndex`].
+    /// appended to `errors` (git prints each as `error: <text>` and goes
+    /// on without the MIDX), also when opening fails; a broken MIDX git
+    /// dies on is [`Error::MultiPackIndex`].
     pub fn open_with_midx(
         objects_dir: impl Into<PathBuf>,
         hash: HashKind,
         options: LooseOptions,
+        dirs: &ObjectDirs,
+        errors: &mut Vec<String>,
     ) -> Result<ObjectDatabase, Error> {
         let objects_dir = objects_dir.into();
-        let mut errors = Vec::new();
-        let result = (|| {
-            let mut db = ObjectDatabase::open(&objects_dir, hash, options.clone());
-            let packs = Arc::new(PackStore::open_with_midx(
-                rgit_fs::path::join(&objects_dir, "pack"),
+        let mut db = ObjectDatabase::open(&objects_dir, hash, options.clone());
+        db.dirs = dirs.clone();
+        let packs = Arc::new(PackStore::open_with_midx(
+            rgit_fs::path::join(&objects_dir, "pack"),
+            hash,
+            errors,
+        )?);
+        db.push_store(packs.clone());
+        db.packs = Some(packs);
+        for alt in alternates::resolve(&objects_dir, dirs) {
+            db.push_store(Arc::new(LooseStore::new(&alt, hash, options.clone())));
+            db.push_store(Arc::new(PackStore::open_with_midx(
+                rgit_fs::path::join(&alt, "pack"),
                 hash,
-                &mut errors,
-            )?);
-            db.push_store(packs.clone());
-            db.packs = Some(packs);
-            for alt in alternates::resolve(&objects_dir) {
-                db.push_store(Arc::new(LooseStore::new(&alt, hash, options.clone())));
-                db.push_store(Arc::new(PackStore::open_with_midx(
-                    rgit_fs::path::join(&alt, "pack"),
-                    hash,
-                    &mut errors,
-                )?));
-            }
-            Ok(db)
-        })();
-        {
-            use std::io::Write;
-            let mut err = std::io::stderr().lock();
-            for e in &errors {
-                let _ = writeln!(err, "error: {e}");
-            }
+                errors,
+            )?));
         }
-        result
+        Ok(db)
     }
 
-    /// The database of a repository: [`ObjectDatabase::open_with_packs`] on
-    /// [`objects_dir`] of its common directory, with the hash algorithm of
-    /// the repository, the loose object settings from `config`
-    /// ([`LooseOptions::from_config`]) and `core.deltaBaseCacheLimit`.
+    /// The database of a repository: [`ObjectDatabase::open_with_midx`]
+    /// (or [`ObjectDatabase::open_with_packs`] when `core.multiPackIndex`
+    /// is off) on [`ObjectDirs::objects_dir`] of its common directory,
+    /// with the hash algorithm of the repository, the loose object
+    /// settings from `config` ([`LooseOptions::from_config`]), the large
+    /// object settings ([`LargeObjectOptions::from_config`]) and
+    /// `core.deltaBaseCacheLimit`.
     ///
     /// Configuration warnings are appended to `warnings` (print each as
-    /// `warning: <text>`); invalid values are an [`Error::Config`] (fatal
-    /// in git).
+    /// `warning: <text>`), problems with a multi-pack index to `errors`
+    /// (print each as `error: <text>`); invalid values are an
+    /// [`Error::Config`] (fatal in git).
     ///
     /// ```no_run
     /// # fn f(setup: &rgit_repo::Setup, config: &rgit_config::ConfigSet) {
-    /// let mut warnings = Vec::new();
-    /// let odb = rgit_odb::ObjectDatabase::open_for_repo(setup, config, &mut warnings).unwrap();
+    /// use rgit_odb::{ObjectDatabase, ObjectDirs};
+    ///
+    /// let (mut warnings, mut errors) = (Vec::new(), Vec::new());
+    /// let odb = ObjectDatabase::open_for_repo(
+    ///     setup,
+    ///     config,
+    ///     &ObjectDirs::default(),
+    ///     &mut warnings,
+    ///     &mut errors,
+    /// )
+    /// .unwrap();
     /// # }
     /// ```
     pub fn open_for_repo(
         setup: &rgit_repo::Setup,
         config: &ConfigSet,
+        dirs: &ObjectDirs,
         warnings: &mut Vec<String>,
+        errors: &mut Vec<String>,
     ) -> Result<ObjectDatabase, Error> {
         let options = LooseOptions::from_config(config, warnings)?;
         let large = LargeObjectOptions::from_config(config)?;
@@ -287,10 +302,11 @@ impl ObjectDatabase {
             .bool("core.multiPackIndex")
             .map_err(|e| Error::Config(e.to_string()))?
             .unwrap_or(true);
+        let objects_dir = dirs.objects_dir(&setup.common_dir);
         let mut db = if use_midx {
-            ObjectDatabase::open_with_midx(objects_dir(&setup.common_dir), hash, options)?
+            ObjectDatabase::open_with_midx(objects_dir, hash, options, dirs, errors)?
         } else {
-            ObjectDatabase::open_with_packs(objects_dir(&setup.common_dir), hash, options)
+            ObjectDatabase::open_with_packs(objects_dir, hash, options, dirs)
         };
         db.set_large_object_options(large);
         let limit = config.int("core.deltaBaseCacheLimit").ok().flatten();
@@ -304,6 +320,13 @@ impl ObjectDatabase {
     /// opened with them.
     pub fn packs(&self) -> Option<&Arc<PackStore>> {
         self.packs.as_ref()
+    }
+
+    /// The directories the database was opened with
+    /// ([`ObjectDatabase::open_with_packs`]); the default for
+    /// [`ObjectDatabase::open`].
+    pub fn object_dirs(&self) -> &ObjectDirs {
+        &self.dirs
     }
 
     /// The hash kind of the repository.
@@ -332,16 +355,51 @@ impl ObjectDatabase {
         self.stores.insert(index, store);
     }
 
-    /// Receive errors of object copies that are skipped during a lookup
-    /// instead of printing them (the default, see
-    /// [`print_error_to_stderr`]).
+    /// Receive the problems the database works around: errors of object
+    /// copies that are skipped during a lookup (git prints every line of
+    /// [`Error::skipped_copy_lines`] as `error: <line>`), and a failure to
+    /// finish the pack of large objects when it is finished on the way
+    /// (a lookup of one of its objects, or dropping the database; git
+    /// prints [`Error::git_lines`]). Without a sink they are dropped.
+    ///
+    /// An error git dies on in the middle of a read
+    /// ([`Error::MultiPackIndex`], e.g. a large offset outside the table of
+    /// the multi-pack index) is passed to the sink right before the read
+    /// returns it, also when it ends the lookup of a delta base in another
+    /// store (which then fails quietly). A host that ends the process like
+    /// git does it there; the library only returns the error.
+    ///
+    /// The sink is called rarely (only for damaged or unfinished data), so
+    /// it costs nothing on intact objects.
+    ///
+    /// ```no_run
+    /// # let mut odb: rgit_odb::ObjectDatabase = todo!();
+    /// odb.set_error_sink(|e| {
+    ///     for line in e.skipped_copy_lines() {
+    ///         eprintln!("error: {line}");
+    ///     }
+    /// });
+    /// ```
     pub fn set_error_sink(&mut self, sink: impl Fn(&Error) + Send + Sync + 'static) {
         self.sink = Some(Box::new(sink));
     }
 
-    /// Do not report skipped copies at all.
+    /// Drop the error sink: skipped copies are not reported at all (the
+    /// default).
     pub fn quiet(&mut self) {
         self.sink = None;
+    }
+
+    /// Fetch missing objects through `lazy` (partial clone, see
+    /// [`crate::lazy`]); `None` turns lazy fetching off for this database
+    /// (the default).
+    pub fn set_lazy_fetch(&mut self, lazy: Option<Arc<LazyFetch>>) {
+        self.lazy = lazy;
+    }
+
+    /// The lazy-fetch hook of the database, if any.
+    pub fn lazy_fetch(&self) -> Option<&Arc<LazyFetch>> {
+        self.lazy.as_ref()
     }
 
     /// Read objects through their replacements: `load` returns the
@@ -424,7 +482,12 @@ impl ObjectDatabase {
                 }
                 Ok(None) => {}
                 Err(e) if e.is_corruption() => skipped.push(e),
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if matches!(e, Error::MultiPackIndex(_)) {
+                        self.report(&e);
+                    }
+                    return Err(e);
+                }
             }
         }
         match skipped.into_iter().next() {
@@ -490,34 +553,38 @@ impl ObjectDatabase {
     /// Fetch `oid` from a promisor remote ([`crate::lazy`]); whether it
     /// may be here now.
     fn fetch_missing(&self, oid: &ObjectId) -> bool {
-        if !crate::lazy::fetch(self.loose.objects_dir(), &[*oid]) {
+        let Some(lazy) = &self.lazy else {
+            return false;
+        };
+        if !lazy.fetch(self.loose.objects_dir(), &[*oid]) {
             return false;
         }
         if self.contains(oid) {
             return true;
         }
-        crate::lazy::mark_failed(oid);
+        lazy.mark_failed(oid);
         false
     }
 
     /// Fetch those of `ids` that are missing in one batch from a promisor
     /// remote ([`crate::lazy`]), as `checkout` does before writing files.
-    /// Does nothing when no fetcher is installed or fetching is off.
+    /// Does nothing without a [`LazyFetch`] with a fetcher, or when
+    /// fetching is off.
     pub fn prefetch(&self, ids: &[ObjectId]) {
-        if !crate::lazy::enabled() {
+        let Some(lazy) = self.lazy.as_ref().filter(|l| l.enabled()) else {
             return;
-        }
+        };
         let mut seen = std::collections::HashSet::new();
         let missing: Vec<ObjectId> = ids
             .iter()
             .filter(|id| seen.insert(**id) && !self.contains(id))
             .copied()
             .collect();
-        if missing.is_empty() || !crate::lazy::fetch(self.loose.objects_dir(), &missing) {
+        if missing.is_empty() || !lazy.fetch(self.loose.objects_dir(), &missing) {
             return;
         }
         for id in missing.iter().filter(|id| !self.contains(id)) {
-            crate::lazy::mark_failed(id);
+            lazy.mark_failed(id);
         }
     }
 
@@ -541,7 +608,15 @@ impl ObjectDatabase {
         self.stores
             .iter()
             .filter(|s| !std::ptr::addr_eq(s.as_ref() as *const dyn ObjectStore, skip))
-            .find_map(|s| s.read(base).ok().flatten())
+            .find_map(|s| match s.read(base) {
+                Ok(found) => found,
+                Err(e) => {
+                    if matches!(e, Error::MultiPackIndex(_)) {
+                        self.report(&e);
+                    }
+                    None
+                }
+            })
     }
 
     /// An object, parsed.
@@ -765,11 +840,11 @@ impl ObjectDatabase {
         }
     }
 
+    /// Finish the pack of large objects, passing a failure to the error
+    /// sink.
     fn flush_reporting(&self) {
         if let Err(e) = self.flush_bulk() {
-            for line in e.git_lines() {
-                eprintln!("error: {line}");
-            }
+            self.report(&e);
         }
     }
 }
@@ -832,7 +907,12 @@ impl rgit_pack::index_pack::ObjectDb for ObjectDatabase {
     /// promisor remote, even where fetching is otherwise off (`fetch`).
     fn read(&self, id: &ObjectId) -> Result<Option<RawObject>, String> {
         match ObjectDatabase::read_here(self, id) {
-            Ok(None) if crate::lazy::fetch_anyway(self.loose.objects_dir(), &[*id]) => {
+            Ok(None)
+                if self
+                    .lazy
+                    .as_ref()
+                    .is_some_and(|l| l.fetch_anyway(self.loose.objects_dir(), &[*id])) =>
+            {
                 ObjectDatabase::read_here(self, id).map_err(|e| e.to_string())
             }
             other => other.map_err(|e| e.to_string()),

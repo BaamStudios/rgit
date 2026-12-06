@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Remote services and connection options.
 
+use rgit_progress::callback::Sink;
 use rgit_protocol::ProtocolVersion;
 
 /// A service program on the remote side.
@@ -50,6 +51,16 @@ pub struct ConnectOptions {
     /// Verbosity of the calling command (`-v` counts); smart HTTP reports
     /// its POST sizes above 1.
     pub verbosity: i32,
+    /// Where the transport's messages go: the steps of [`verbose`]
+    /// connecting, a program that cannot be started (`fatal: cannot exec
+    /// ...`, before the error that is returned), HTTP diagnostics. Drops
+    /// them by default.
+    ///
+    /// [`verbose`]: ConnectOptions::verbose
+    pub sink: Sink,
+    /// `transfer.advertiseSID`: the protocol clients of the connection send
+    /// this process's session id to servers that advertise `session-id`.
+    pub advertise_sid: bool,
 }
 
 impl ConnectOptions {
@@ -62,7 +73,9 @@ impl ConnectOptions {
             extra_parameters: Vec::new(),
             trace_name: None,
             verbose: false,
+            advertise_sid: false,
             verbosity: 0,
+            sink: Sink::discard(),
         }
     }
 

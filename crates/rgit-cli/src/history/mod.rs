@@ -11,18 +11,18 @@ mod bundle_walk;
 mod decorate;
 mod follow;
 pub mod graph;
-pub mod layout;
+pub use rgit_porcelain::pretty::layout;
 mod line_log;
 pub mod mailmap;
 mod missing;
 pub use missing::Patterns as SparseBlob;
 mod options;
 mod paths;
-pub mod pretty;
-pub(crate) mod recode;
+pub use rgit_porcelain::pretty;
+pub(crate) use rgit_porcelain::pretty::recode;
 mod reflog_walk;
 pub(crate) mod tips;
-mod userformat;
+use rgit_porcelain::pretty::userformat;
 
 use std::collections::HashMap;
 use std::io::{IsTerminal, Read, Write};
@@ -559,7 +559,7 @@ fn path_filter(
     let decorations = opts.simplify_by_decoration.then(|| {
         // The same decorations `log` shows (`--decorate-refs*`,
         // `--clear-decorations`, `log.excludeDecoration`).
-        Decorations::load(repo, &opts.decorate_filter)
+        decorate::load(repo, &opts.decorate_filter)
     });
     walk.prune = true;
     walk.rewrite_parents |= opts.parents || opts.children || opts.graph;
@@ -677,7 +677,7 @@ fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die
         opts.read_stdin(&input)?;
     }
     if opts.bisect {
-        let terms = crate::commands::bisect::Terms::of(&setup);
+        let terms = crate::commands::bisect::terms_of(&setup);
         let (new, old) = (
             format!("refs/bisect/{}", terms.new),
             format!("refs/bisect/{}", terms.old),
@@ -737,7 +737,7 @@ pub fn sequencer_commits(
         args.push("--no-walk=unsorted".to_owned());
     }
     args.extend(argv.iter().cloned());
-    let walked = walk_args(ctx, &args, true)?;
+    let walked = walk_args(ctx, &args, true, false)?;
     let mut commits = walked.commits;
     if oldest_first && (walked.limited || !walked.unsorted) {
         commits.reverse();
@@ -751,7 +751,7 @@ pub fn sequencer_commits(
 /// The commits the `rev-list` arguments `args` select, in the order of
 /// the walk (newest first unless the arguments say otherwise).
 pub fn walk_commits(ctx: &Context, args: &[String]) -> Result<Vec<ObjectId>, Die> {
-    Ok(walk_args(ctx, args, false)?.commits)
+    Ok(walk_args(ctx, args, false, false)?.commits)
 }
 
 thread_local! {
@@ -780,14 +780,23 @@ pub fn walk_with_parents(
     ctx: &Context,
     args: &[String],
 ) -> Result<Vec<(ObjectId, Vec<ObjectId>)>, Die> {
-    let walked = walk_args(ctx, args, false)?;
+    let walked = walk_args(ctx, args, false, false)?;
     Ok(walked.commits.into_iter().zip(walked.parents).collect())
+}
+
+/// The candidates of a bisection: the commits `rev-list <args>` lists as
+/// `rev-list --bisect` counts them ([`bisect::from_walk`]).
+pub fn walk_bisect_candidates(
+    ctx: &Context,
+    args: &[String],
+) -> Result<Vec<bisect::Candidate>, Die> {
+    Ok(walk_args(ctx, args, false, true)?.candidates)
 }
 
 /// The commits `rev-list <args>` lists, in walk order, each with its
 /// `--cherry-mark` mark (an equivalent change on the other side).
 pub fn walk_marked(ctx: &Context, args: &[String]) -> Result<Vec<(ObjectId, bool)>, Die> {
-    let walked = walk_args(ctx, args, false)?;
+    let walked = walk_args(ctx, args, false, false)?;
     Ok(walked.commits.into_iter().zip(walked.same).collect())
 }
 
@@ -1005,6 +1014,8 @@ struct Walked {
     limited: bool,
     /// `--no-walk=unsorted`.
     unsorted: bool,
+    /// The bisection candidates of the walk, when asked for.
+    candidates: Vec<bisect::Candidate>,
 }
 
 /// Walk the commits `args` select; an argument that names nothing is a
@@ -1012,7 +1023,13 @@ struct Walked {
 /// `revisions_only`: the arguments cannot be file names (cherry-pick and
 /// revert take no paths), so a name that is also a file is no ambiguity.
 /// This matters on case-insensitive file systems (tag `b`, file `B`).
-fn walk_args(ctx: &Context, args: &[String], revisions_only: bool) -> Result<Walked, Die> {
+/// `candidates`: also the bisection candidates of the walk.
+fn walk_args(
+    ctx: &Context,
+    args: &[String],
+    revisions_only: bool,
+    candidates: bool,
+) -> Result<Walked, Die> {
     let mut opts = Options::parse(Command::Log, args)?;
     opts.dashdash |= revisions_only;
     let setup = repo::setup(ctx, Mode::Required)?;
@@ -1144,6 +1161,17 @@ fn walk_args(ctx: &Context, args: &[String], revisions_only: bool) -> Result<Wal
                 .unwrap_or_default(),
         );
     }
+    let candidates = if candidates {
+        bisect::from_walk(
+            &walk,
+            &commits,
+            opts.walk.first_parent,
+            opts.walk.full_history,
+            opts.walk.simplify_merges,
+        )
+    } else {
+        Vec::new()
+    };
     Ok(Walked {
         commits,
         parents,
@@ -1151,6 +1179,7 @@ fn walk_args(ctx: &Context, args: &[String], revisions_only: bool) -> Result<Wal
         other,
         limited,
         unsorted,
+        candidates,
     })
 }
 
@@ -1266,7 +1295,7 @@ pub fn walk_formatted(
         },
         decorations: user
             .as_ref()
-            .map(|_| Decorations::load(&repo, &opts.decorate_filter)),
+            .map(|_| decorate::load(&repo, &opts.decorate_filter)),
         user,
         decorate: false,
         deco_colors: None,
@@ -1438,6 +1467,32 @@ impl Lookup for FormatLookup<'_, '_, '_> {
 
     fn signature(&self, id: &ObjectId, commit: &rgit_object::Commit) -> std::rc::Rc<Check> {
         self.p.signature_check(id, &commit.serialize())
+    }
+
+    fn describe(&self, id: &ObjectId, request: &userformat::DescribeRequest, out: &mut Vec<u8>) {
+        describe_child(id, &request.args, out);
+    }
+}
+
+/// `%(describe[:<options>])`: the output of `git describe` for `id`, as
+/// git runs it (a child process; empty when it fails, its errors are not
+/// shown).
+fn describe_child(id: &ObjectId, args: &[String], out: &mut Vec<u8>) {
+    use crate::argv::CommandArgs as _;
+    let Ok(exe) = rgit_fs::spawn::self_exe() else {
+        return;
+    };
+    let output = std::process::Command::new(exe)
+        .raw_arg("describe")
+        .raw_args(args)
+        .raw_arg(id.to_hex())
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    if let Ok(o) = output {
+        if o.status.success() {
+            out.extend_from_slice(o.stdout.trim_ascii_end());
+        }
     }
 }
 
@@ -2219,6 +2274,11 @@ impl Printer<'_, '_> {
         )?;
         // The printer prefixes every line (`--line-prefix`).
         out.line_prefix = None;
+        // The program's output goes between the commits; like git, log
+        // and show hand over blobs, never work tree files.
+        out.capture_external = true;
+        out.mark_external = self.graph.is_some();
+        out.worktree_files = plumbing;
         // The terminal width for --stat leaves room for the graph.
         if let (Some(g), None) = (&self.graph, diff_opts.stat_width) {
             out.stat.width = out.stat.width.saturating_sub(g.text_width()).max(1);
@@ -2260,6 +2320,7 @@ impl Printer<'_, '_> {
         // diff options.
         let mut out =
             crate::diff::output::Output::new(Some(&d.repo), d.repo.hash, &d.opts, d.formats, true)?;
+        out.set_color(&d.opts)?;
         // The printer prefixes every line (`--line-prefix`).
         out.line_prefix = None;
         let files = crate::diff::combined::collect(
@@ -2432,12 +2493,8 @@ impl Printer<'_, '_> {
             }
             self.out.push(end);
         }
-        for line in diff.split_inclusive(|&b| b == b'\n') {
-            self.out.extend_from_slice(&g.next_line());
-            self.out.extend_from_slice(line);
-        }
-        if !diff.is_empty() {
-            self.ended_line = diff.ends_with(b"\n");
+        if let Some(own_end) = graph_diff(&mut self.out, g, diff) {
+            self.ended_line = own_end;
             return;
         }
         self.ended_line = ended;
@@ -2465,14 +2522,9 @@ impl Printer<'_, '_> {
         if !text.is_empty() && !text.ends_with(b"\n") {
             self.out.push(b'\n');
         }
-        for line in diff.split_inclusive(|&b| b == b'\n') {
-            self.out.extend_from_slice(&g.next_line());
-            self.out.extend_from_slice(line);
-        }
-        self.ended_line = if diff.is_empty() {
-            text.is_empty() || text.ends_with(b"\n")
-        } else {
-            diff.ends_with(b"\n")
+        self.ended_line = match graph_diff(&mut self.out, g, diff) {
+            Some(own_end) => own_end,
+            None => text.is_empty() || text.ends_with(b"\n"),
         };
     }
 
@@ -3191,7 +3243,7 @@ fn user_settings(
     let color = crate::color::want(repo.config, Some("color.diff"), opts.color)?;
     let colors = if color {
         let commit = crate::color::slot(repo.config, "color.diff.commit", YELLOW)?;
-        Some(Colors::load(repo.config, commit)?)
+        Some(decorate::colors(repo.config, commit)?)
     } else {
         None
     };
@@ -3209,7 +3261,7 @@ fn user_settings(
         .filter(|&c| c > 0)
         .unwrap_or(80);
     Ok(Settings {
-        mailmap: mailmap::Mailmap::load(repo),
+        mailmap: mailmap::Mailmap::load(repo).0,
         date_mode,
         date_ctx: DateContext::from_env(),
         color,
@@ -3226,7 +3278,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     // `--missing=<action>` other than `error` and
     // `--exclude-promisor-objects` never fetch missing objects.
     if opts.exclude_promisor || opts.missing.is_some_and(|m| m != options::Missing::Error) {
-        rgit_odb::lazy::set_enabled(false);
+        crate::promisor::lazy().set_enabled(false);
     }
     let mut resolved = tips::resolve(repo, opts)?;
     if opts.merge {
@@ -3435,9 +3487,9 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         Some(Decorate::Short) => Some(false),
         _ => None,
     };
-    let decorations = (decorate || is_user).then(|| Decorations::load(repo, &filter));
+    let decorations = (decorate || is_user).then(|| decorate::load(repo, &filter));
     let deco_colors = match &commit_color {
-        Some(c) if decorate => Some(Colors::load(repo.config, c.clone())?),
+        Some(c) if decorate => Some(decorate::colors(repo.config, c.clone())?),
         _ => None,
     };
     let user = if is_user {
@@ -3477,7 +3529,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     };
     let signature_colors = match &commit_color {
         Some(_) if show_signature => {
-            let colors = crate::diff::color::DiffColors::from_config(repo.config)?;
+            let colors = crate::diff::color::from_config(repo.config)?;
             Some((colors.frag, colors.whitespace))
         }
         _ => None,
@@ -3507,7 +3559,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         _ => None,
     };
     let style = Style {
-        mailmap: use_mailmap.then(|| mailmap::Mailmap::load(repo)),
+        mailmap: use_mailmap.then(|| mailmap::Mailmap::load(repo).0),
         pretty,
         date_mode: opts.date_mode.clone(),
         date_ctx: DateContext::from_env(),
@@ -3896,36 +3948,13 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
             list.push(s.id);
         }
     }
-    // The reference keeps the commits history simplification hides in
-    // the list: they do not count, but where the search for a commit
-    // halfway stops depends on them.
-    // (Not so with `--full-history` and `--simplify-merges`, which keep
-    // the rewritten graph.)
-    let shown: std::collections::HashSet<ObjectId> = list.iter().copied().collect();
-    let hidden_too = !opts.walk.full_history && !opts.walk.simplify_merges;
-    if hidden_too {
-        let collected = walk.collected_sorted();
-        if !collected.is_empty() {
-            list = collected;
-        }
-    }
-    let mut cands = bisect::candidates(
+    let cands = bisect::from_walk(
+        walk,
         &list,
-        |id| {
-            if hidden_too {
-                walk.simplified_parents(id)
-            } else {
-                walk.parents(id)
-            }
-            .map(<[ObjectId]>::to_vec)
-            .unwrap_or_default()
-        },
         opts.walk.first_parent,
+        opts.walk.full_history,
+        opts.walk.simplify_merges,
     );
-    for c in &mut cands {
-        c.treesame =
-            !opts.walk.simplify_merges && (!shown.contains(&c.id) || walk.is_treesame_merge(&c.id));
-    }
     let found = bisect::find(&cands, opts.bisect_all);
     let all = bisect::counted(&cands);
     // Path limiting left nothing to count: git still names the last
@@ -3955,7 +3984,7 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
             clear: true,
             ..Default::default()
         };
-        p.decorations = Some(Decorations::load(p.repo, &filter));
+        p.decorations = Some(decorate::load(p.repo, &filter));
         p.decorate = true;
         for i in order {
             p.dist = Some(bisect::distance(found.weights[i], all));
@@ -4110,11 +4139,9 @@ fn list_objects(
     let mut count = 0usize;
     // `--progress=<header>`: the meter is brought up to date at the end;
     // it shows only when listing took longer than the progress delay.
-    let progress = p
-        .opts
-        .progress
-        .as_deref()
-        .map(|title| rgit_progress::Progress::start_delayed(title, 0, true));
+    let progress = p.opts.progress.as_deref().map(|title| {
+        rgit_progress::Progress::start_delayed(title, 0, &crate::callbacks::meters(true))
+    });
     let counting = p.opts.count;
     let missing_only = p.opts.missing_only;
     let quiet_objects = counting || missing_only;
@@ -4264,6 +4291,43 @@ fn list_objects(
     };
     missing::print_tail(&omitted, &tracker.borrow(), missing_only, p.opts.zero);
     Ok(0)
+}
+
+/// Appends `diff` with the graph `g` beside each line, except the output
+/// of external diff programs (between the markers of
+/// [`crate::diff::output::Output::mark_external`]): git lets them write
+/// straight to its output, without a graph (and what they write does not
+/// count for the end of the line). Returns whether the last of the
+/// other bytes ends a line, `None` without any.
+fn graph_diff(out: &mut Vec<u8>, g: &mut graph::Graph, diff: &[u8]) -> Option<bool> {
+    let mut own_end = None;
+    use crate::diff::output::{EXTERNAL_END, EXTERNAL_START};
+    let mut rest = diff;
+    while !rest.is_empty() {
+        let (drawn, raw, next) = match find(rest, EXTERNAL_START) {
+            Some(i) => {
+                let after = &rest[i + EXTERNAL_START.len()..];
+                let end = find(after, EXTERNAL_END).unwrap_or(after.len());
+                let next = after.get(end + EXTERNAL_END.len()..).unwrap_or_default();
+                (&rest[..i], &after[..end], next)
+            }
+            None => (rest, &[][..], &[][..]),
+        };
+        for line in drawn.split_inclusive(|&b| b == b'\n') {
+            out.extend_from_slice(&g.next_line());
+            out.extend_from_slice(line);
+        }
+        if let Some(&last) = drawn.last() {
+            own_end = Some(last == b'\n');
+        }
+        out.extend_from_slice(raw);
+        rest = next;
+    }
+    own_end
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]

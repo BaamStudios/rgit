@@ -4,7 +4,8 @@
 //! trees and blobs (`<rev>...`), untracked files too (`--untracked`) or a
 //! plain directory (`--no-index`, `grep.fallbackToNoIndex`).
 //!
-//! Matching and printing are in [`crate::grep`]. Behaviour checked against
+//! The search is in `rgit_porcelain::grep` (shared with the library),
+//! printing in [`crate::grep`]. Behaviour checked against
 //! the `git` binary:
 //!
 //! - The work tree search reads the tracked regular files (symbolic links
@@ -39,11 +40,12 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rgit_attr::State;
 use rgit_config::ConfigSet;
 use rgit_index::Index;
 use rgit_object::{Object, ObjectKind};
 use rgit_pathspec::{DirInterest, ParseOptions, Pathspec};
+use rgit_porcelain::grep::diff_attribute;
+use rgit_porcelain::grep::source::{IndexItem, IndexWalk, TreeWalk, read_worktree_file, within_depth};
 
 use crate::grep::pattern::{Atom, Matcher, Syntax, Token};
 use crate::grep::{Colors, FuncName, Options, Printer, Source};
@@ -53,7 +55,7 @@ use crate::quote::{relative_to, write_quoted};
 use crate::repo::Mode;
 use crate::repo_objects::Replacements;
 use crate::repository::{self, Repo};
-use crate::revision::{Failure, Resolver};
+use crate::revision::Failure;
 
 const TYPE_UNSET: i32 = 0;
 const TYPE_BASIC: i32 = 1;
@@ -373,19 +375,7 @@ fn syntax(args: &Args, config: &ConfigSet) -> Syntax {
         TYPE_PERL => return Syntax::Perl,
         _ => {}
     }
-    let configured = config
-        .string("grep.patterntype")
-        .ok()
-        .flatten()
-        .and_then(|v| Syntax::from_config(&v.to_string()))
-        .flatten();
-    configured.unwrap_or_else(|| {
-        if config.bool("grep.extendedregexp").ok().flatten() == Some(true) {
-            Syntax::Extended
-        } else {
-            Syntax::Basic
-        }
-    })
+    Syntax::configured(config)
 }
 
 /// A setting from the command line (`-1`: not given) or the configuration.
@@ -469,26 +459,11 @@ impl Attrs<'_> {
                 driver: None,
             };
         };
-        match attrs.lookup(path, false).get(id).clone() {
-            State::Unset => PathInfo {
-                binary: Some(true),
-                driver: None,
-            },
-            State::Set => PathInfo {
-                binary: Some(false),
-                driver: None,
-            },
-            State::Value(drv) => {
-                let key = format!("diff.{}.binary", String::from_utf8_lossy(&drv));
-                PathInfo {
-                    binary: self.config.bool(&key).ok().flatten(),
-                    driver: Some(drv),
-                }
-            }
-            _ => PathInfo {
-                binary: None,
-                driver: None,
-            },
+        let found = attrs.lookup(path, false);
+        let (binary, driver) = diff_attribute(found.get(id), self.config);
+        PathInfo {
+            binary,
+            driver: driver.map(<[u8]>::to_vec),
         }
     }
 
@@ -497,11 +472,7 @@ impl Attrs<'_> {
             return Ok(&self.default_funcname);
         };
         if !self.funcnames.contains_key(drv) {
-            let name = String::from_utf8_lossy(drv);
-            let f = match crate::diff::driver::load(self.config, &name)?.funcname {
-                Some(f) => FuncName::Custom(f),
-                None => FuncName::Default,
-            };
+            let f = rgit_porcelain::grep::funcname_of(self.config, drv).map_err(Die::Fatal)?;
             self.funcnames.insert(drv.to_vec(), f);
         }
         Ok(&self.funcnames[drv])
@@ -522,40 +493,12 @@ impl Attrs<'_> {
 }
 
 fn run_textconv(cmd: &str, data: &[u8]) -> Result<Vec<u8>, Die> {
-    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let failed = || Die::Fatal(msg::textconv_failed(cmd));
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!("rgit-textconv-{}-{n}", std::process::id()));
-    std::fs::write(&tmp, data).map_err(|_| failed())?;
-    let out = rgit_ident::editor::shell_command(cmd, &[tmp.as_os_str()])
-        .stdin(std::process::Stdio::null())
-        .output();
-    let _ = std::fs::remove_file(&tmp);
-    match out {
-        Ok(o) if o.status.success() => Ok(o.stdout),
-        _ => Err(failed()),
-    }
-}
-
-/// `--max-depth`: whether `path` lies at most `depth` directories below
-/// a pathspec item without wildcards (or matches one with wildcards).
-fn within_depth(pathspec: &Pathspec, path: &[u8], depth: i32) -> bool {
-    if depth < 0 {
-        return true;
-    }
-    let depth = depth as usize;
-    pathspec.items().iter().filter(|i| !i.is_exclude()).any(|item| {
-        if item.match_path(path).is_none() {
-            return false;
-        }
-        if item.has_wildcard() {
-            return true;
-        }
-        let pat = item.pattern();
-        let rest = path.get(pat.len()..).unwrap_or_default();
-        let rest = rest.strip_prefix(b"/").unwrap_or(rest);
-        rest.iter().filter(|&&b| b == b'/').count() <= depth
-    })
+    rgit_porcelain::grep::run_textconv(
+        cmd,
+        data,
+        &std::env::temp_dir(),
+        &rgit_config::ChildEnv::inherit(),
+    ).map_err(Die::Fatal)
 }
 
 struct Grepper<'a> {
@@ -659,37 +602,8 @@ fn walk_dir(
     pathspec: &Pathspec,
     out: &mut Vec<Vec<u8>>,
 ) {
-    let Ok(rd) = std::fs::read_dir(os_path(root, dir)) else {
-        return;
-    };
-    let mut entries: Vec<(Vec<u8>, std::fs::FileType)> = rd
-        .flatten()
-        .filter_map(|e| {
-            let name = rgit_worktree::precompose::file_name(&e.file_name());
-            Some((name, e.file_type().ok()?))
-        })
-        .filter(|(n, _)| n != b".git")
-        .collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, ft) in entries {
-        let mut path = dir.to_vec();
-        path.extend_from_slice(&name);
-        if ft.is_dir() {
-            if ex.as_mut().is_some_and(|e| e.is_excluded(&path, true)) {
-                continue;
-            }
-            if pathspec.dir_interest(&path) == DirInterest::None {
-                continue;
-            }
-            path.push(b'/');
-            walk_dir(root, &path, ex, pathspec, out);
-        } else if ft.is_file() {
-            if ex.as_mut().is_some_and(|e| e.is_excluded(&path, false)) {
-                continue;
-            }
-            out.push(path);
-        }
-    }
+    let precompose = crate::index_config::precompose();
+    rgit_porcelain::grep::source::walk_dir(root, dir, precompose, ex, pathspec, out);
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -852,7 +766,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             continue;
         }
         if paths.is_empty() {
-            match Resolver::new(&mut repo).resolve(arg) {
+            match crate::revision::resolver(&mut repo).resolve(arg) {
                 Ok(r) => {
                     let kind = repo.odb().header(&r.oid).ok().flatten().map(|h| h.kind);
                     match kind {
@@ -968,8 +882,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     match target {
         Target::WorkTree { untracked } => {
             let root = work_tree.clone().expect("work tree");
-            grep_index(&mut g, &repo, &replace, &index, Some(&root), b"")?;
-            if untracked && !g.done() {
+            // Untracked files are searched among the tracked ones, in the
+            // order of their paths.
+            let mut queue = std::collections::VecDeque::new();
+            if untracked {
                 let mut ex = if args.exclude_standard != 0 {
                     Some(super::ls_files::build_excludes(
                         &repo,
@@ -987,23 +903,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     None => Vec::new(),
                 };
                 walk_dir(&root, &start, &mut ex, &pathspec, &mut files);
-                for path in files {
-                    if g.done() {
-                        break;
-                    }
-                    if tracked.contains(path.as_slice()) || !g.wanted(&path)
-                    {
-                        continue;
-                    }
-                    let Ok(data) = std::fs::read(os_path(&root, &path)) else {
-                        continue;
-                    };
-                    let name = g.shown(b"", &path);
-                    g.search(&name, Some(&path), &data)?;
-                }
+                files.retain(|p| !tracked.contains(p.as_slice()) && g.wanted(p));
+                files.sort_unstable();
+                queue.extend(files);
+            }
+            let mut queue = untracked.then_some(&mut queue);
+            grep_index(&mut g, &repo, &replace, &index, Some(&root), b"", &mut queue)?;
+            if let Some(q) = queue {
+                grep_untracked(&mut g, &root, q, None)?;
             }
         }
-        Target::Cached => grep_index(&mut g, &repo, &replace, &index, None, b"")?,
+        Target::Cached => grep_index(&mut g, &repo, &replace, &index, None, b"", &mut None)?,
         Target::Revs(revs) => {
             for (name, id, blob) in revs {
                 if g.done() {
@@ -1042,9 +952,31 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     Ok(if g.printer.hit { 0 } else { 1 })
 }
 
+/// Search the untracked files of `queue` (sorted, below `root`) that
+/// come before `upto` (all without it).
+fn grep_untracked(
+    g: &mut Grepper<'_>,
+    root: &Path,
+    queue: &mut std::collections::VecDeque<Vec<u8>>,
+    upto: Option<&[u8]>,
+) -> Result<(), Die> {
+    while let Some(path) = queue.front() {
+        if g.done() || upto.is_some_and(|u| path.as_slice() >= u) {
+            break;
+        }
+        let path = queue.pop_front().expect("front");
+        let Ok(data) = std::fs::read(os_path(root, &path)) else {
+            continue;
+        };
+        let name = g.shown(b"", &path);
+        g.search(&name, Some(&path), &data)?;
+    }
+    Ok(())
+}
+
 /// Search the index entries: the work tree files when `root` is given
 /// (assume-unchanged and skip-worktree entries from the index), else the
-/// blobs.
+/// blobs; the untracked files of `untracked` (`--untracked`) in between.
 fn grep_index(
     g: &mut Grepper<'_>,
     repo: &Repo,
@@ -1052,71 +984,69 @@ fn grep_index(
     index: &Index,
     root: Option<&Path>,
     base: &[u8],
+    untracked: &mut Option<&mut std::collections::VecDeque<Vec<u8>>>,
 ) -> Result<(), Die> {
-    let mut last: Option<&[u8]> = None;
-    for e in index.entries() {
-        if g.done() {
-            break;
-        }
-        let full = [base, e.path()].concat();
-        let path = full.as_slice();
-        if e.mode.is_gitlink() && !e.stage().is_conflict() {
-            if let Some(ctx) = g.submodules {
-                if g.pathspec.dir_interest(path) != DirInterest::None {
-                    if let Some(mut sub) = open_submodule(ctx, repo, e.path(), root) {
-                        let sub_replace = sub.replacement_lookup();
-                        let (sub_index, _) = sub.read_index()?;
-                        let sub_root = sub.setup.work_tree.clone();
-                        let mut sub_base = path.to_vec();
-                        sub_base.push(b'/');
-                        grep_index(
-                            g,
-                            &sub,
-                            &sub_replace,
-                            &sub_index,
-                            root.and(sub_root.as_deref()),
-                            &sub_base,
-                        )?;
-                    }
-                }
+    let mut walk = IndexWalk::new(root.is_some());
+    while !g.done() {
+        let wanted = |p: &[u8]| {
+            if base.is_empty() {
+                g.wanted(p)
+            } else {
+                g.wanted(&[base, p].concat())
             }
-            continue;
-        }
-        if last == Some(e.path()) || !e.mode.is_file() {
-            continue;
-        }
-        if root.is_none() && e.stage().is_conflict() {
-            continue;
-        }
-        if !g.wanted(path) {
-            continue;
-        }
-        last = Some(e.path());
-        if e.flags.intent_to_add && (root.is_none() || e.flags.assume_valid || e.flags.skip_worktree)
-        {
-            continue;
-        }
-        // Outside the sparse checkout there is no file to search.
-        if root.is_some() && e.flags.skip_worktree && e.stage() == rgit_index::Stage::MERGED {
-            continue;
+        };
+        let Some(item) = walk.next(index.entries(), wanted) else {
+            break;
+        };
+        let (e, from_worktree) = match item {
+            IndexItem::Submodule(e) => {
+                let Some(ctx) = g.submodules else { continue };
+                let path = [base, e.path()].concat();
+                if g.pathspec.dir_interest(&path) == DirInterest::None {
+                    continue;
+                }
+                if let Some(mut sub) = open_submodule(ctx, repo, e.path(), root) {
+                    let sub_replace = sub.replacement_lookup();
+                    let (sub_index, _) = sub.read_index()?;
+                    let sub_root = sub.setup.work_tree.clone();
+                    let mut sub_base = path;
+                    sub_base.push(b'/');
+                    grep_index(
+                        g,
+                        &sub,
+                        &sub_replace,
+                        &sub_index,
+                        root.and(sub_root.as_deref()),
+                        &sub_base,
+                        &mut None,
+                    )?;
+                }
+                continue;
+            }
+            IndexItem::File {
+                entry,
+                from_worktree,
+            } => (entry, from_worktree),
+        };
+        if let (Some(q), Some(r)) = (untracked.as_deref_mut(), root) {
+            grep_untracked(g, r, q, Some(e.path()))?;
+            if g.done() {
+                break;
+            }
         }
         let data = match root {
-            Some(r) if !(e.flags.assume_valid || e.flags.skip_worktree) => {
-                match std::fs::symlink_metadata(os_path(r, e.path())) {
-                    Ok(m) if m.is_file() => match std::fs::read(os_path(r, e.path())) {
-                        Ok(d) => d,
-                        Err(_) => continue,
-                    },
-                    _ => continue,
-                }
-            }
+            Some(r) if from_worktree => match read_worktree_file(r, e.path()) {
+                Some(d) => d,
+                None => continue,
+            },
             _ => match repo.odb().read(&replace.get(&e.id)).ok().flatten() {
                 Some(o) => o.data,
                 None => continue,
             },
         };
-        let name = g.shown(b"", path);
-        g.search(&name, Some(path), &data)?;
+        let path = [base, e.path()].concat();
+        let name = g.shown(b"", &path);
+        g.search(&name, Some(&path), &data)?;
     }
     Ok(())
 }
@@ -1134,50 +1064,49 @@ fn grep_tree(
     outer: usize,
     label: &[u8],
 ) -> Result<(), Die> {
-    let Some(Object::Tree(t)) = repo.read_object(&replace.get(tree)) else {
-        return Err(Die::Fatal(msg::unable_to_read(&tree.to_hex())));
-    };
-    for e in t.entries {
-        if g.done() {
-            break;
-        }
-        let mut path = base.to_vec();
-        path.extend_from_slice(&e.name);
-        let mode = e.mode.canonical().bits();
-        if mode & 0o170000 == 0o040000 {
-            if g.pathspec.dir_interest(&path) == DirInterest::None {
-                continue;
-            }
-            path.push(b'/');
-            grep_tree(g, repo, replace, &e.oid, &path, outer, label)?;
-        } else if mode & 0o170000 == 0o160000 {
+    let mut walk = TreeWalk::new(*tree, base);
+    let pathspec = g.pathspec;
+    while !g.done() {
+        let read = |id: &rgit_hash::ObjectId| match repo.read_object(&replace.get(id)) {
+            Some(Object::Tree(t)) => Some(t.entries),
+            _ => None,
+        };
+        let dirs = |p: &[u8]| pathspec.dir_interest(p) != DirInterest::None;
+        let item = match walk.next(read, dirs) {
+            None => break,
+            Some(Err(id)) => return Err(Die::Fatal(msg::unable_to_read(&id.to_hex()))),
+            Some(Ok(item)) => item,
+        };
+        let path = item.path;
+        if item.submodule {
             let Some(ctx) = g.submodules else { continue };
-            if g.pathspec.dir_interest(&path) == DirInterest::None {
+            if g.pathspec.dir_interest(path) == DirInterest::None {
                 continue;
             }
             let Some(mut sub) = open_submodule(ctx, repo, &path[outer..], None) else {
                 continue;
             };
             let sub_replace = sub.replacement_lookup();
-            let Some(sub_tree) = sub.read_object(&sub_replace.get(&e.oid)).and_then(|o| match o {
+            let Some(sub_tree) = sub.read_object(&sub_replace.get(&item.id)).and_then(|o| match o {
                 Object::Commit(c) => c.tree().ok(),
                 _ => None,
             }) else {
                 continue;
             };
+            let mut path = path.to_vec();
             path.push(b'/');
             let outer = path.len();
             grep_tree(g, &sub, &sub_replace, &sub_tree, &path, outer, label)?;
-        } else if mode & 0o170000 == 0o100000 {
-            if !g.wanted(&path) {
-                continue;
-            }
-            let Some(obj) = repo.odb().read(&replace.get(&e.oid)).ok().flatten() else {
-                continue;
-            };
-            let name = g.shown(label, &path);
-            g.search(&name, Some(&path), &obj.data)?;
+            continue;
         }
+        if !g.wanted(path) {
+            continue;
+        }
+        let Some(obj) = repo.odb().read(&replace.get(&item.id)).ok().flatten() else {
+            continue;
+        };
+        let name = g.shown(label, path);
+        g.search(&name, Some(path), &obj.data)?;
     }
     Ok(())
 }
@@ -1192,20 +1121,17 @@ fn tree_blobs(
     base: &[u8],
     ids: &mut Vec<rgit_hash::ObjectId>,
 ) {
-    let Some(Object::Tree(t)) = repo.read_object(&replace.get(tree)) else {
-        return;
+    let mut walk = TreeWalk::new(*tree, base);
+    let read = |id: &rgit_hash::ObjectId| match repo.read_object(&replace.get(id)) {
+        Some(Object::Tree(t)) => Some(t.entries),
+        _ => None,
     };
-    for e in t.entries {
-        let mut path = base.to_vec();
-        path.extend_from_slice(&e.name);
-        let mode = e.mode.canonical().bits();
-        if mode & 0o170000 == 0o040000 {
-            if g.pathspec.dir_interest(&path) != DirInterest::None {
-                path.push(b'/');
-                tree_blobs(g, repo, replace, &e.oid, &path, ids);
+    let dirs = |p: &[u8]| g.pathspec.dir_interest(p) != DirInterest::None;
+    while let Some(item) = walk.next(read, dirs) {
+        if let Ok(item) = item {
+            if !item.submodule && g.wanted(item.path) {
+                ids.push(replace.get(&item.id));
             }
-        } else if mode & 0o170000 == 0o100000 && g.wanted(&path) {
-            ids.push(replace.get(&e.oid));
         }
     }
 }
@@ -1214,6 +1140,15 @@ fn tree_blobs(
 /// tree) when its repository exists. `root`: the work tree of `repo` is
 /// searched, so the submodule must be checked out there.
 pub(crate) fn open_submodule(ctx: &Context, repo: &Repo, path: &[u8], root: Option<&Path>) -> Option<Repo> {
+    // Only active submodules (`submodule.<name>.active`, `submodule.active`,
+    // `submodule.<name>.url`).
+    let name = crate::submodules::load_gitmodules(repo, None)
+        .ok()
+        .and_then(|gm| gm.by_path(path).map(|s| s.name.to_vec()))
+        .unwrap_or_else(|| path.to_vec());
+    if !rgit_submodule::is_active(&repo.config, &name, path) {
+        return None;
+    }
     let git_dir = crate::submodules::sub_git_dir(repo, path)?;
     let work_tree = repo
         .setup
@@ -1381,17 +1316,7 @@ fn open_files(
     pattern: Option<&str>,
     cwd: Option<PathBuf>,
 ) -> Result<(), Die> {
-    let mut args: Vec<std::ffi::OsString> = Vec::new();
-    let base = pager.rsplit('/').next().unwrap_or(pager);
-    if let Some(p) = pattern {
-        if base == "less" || base == "vi" {
-            let star = if base == "less" { "*" } else { "" };
-            args.push(format!("+/{star}{p}").into());
-        }
-    }
-    for n in names {
-        args.push(crate::untracked::os_path(Path::new(""), n).into_os_string());
-    }
+    let args = rgit_porcelain::grep::open_files_args(pager, names, pattern);
     let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
     let mut cmd = rgit_ident::editor::shell_command(pager, &refs);
     if let Some(d) = cwd {

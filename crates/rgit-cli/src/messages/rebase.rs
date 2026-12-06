@@ -3,11 +3,15 @@
 //! and its status banner (CLEANROOM.md: user-visible strings are
 //! reproduced verbatim and collected here).
 
+pub use rgit_porcelain::messages::pull::{APPLIED_AUTOSTASH, AUTOSTASH_APPLIED_WITH_CONFLICTS};
+
 pub const USAGE: &[&str] = &[
     "git rebase [-i] [options] [--exec <cmd>] [--onto <newbase> | --keep-base] [<upstream> [<branch>]]",
     "git rebase [-i] [options] [--exec <cmd>] [--onto <newbase>] --root [<branch>]",
     "git rebase --continue | --abort | --skip | --edit-todo",
 ];
+
+pub use rgit_porcelain::messages::sequencer::invalid_label;
 
 pub const HELP_ONTO: &str = "rebase onto given branch instead of upstream";
 pub const HELP_KEEP_BASE: &str = "use the merge-base of upstream and branch as the current base";
@@ -190,21 +194,13 @@ pub fn created_autostash(abbrev: &str) -> String {
     format!("Created autostash: {abbrev}")
 }
 
-pub const APPLIED_AUTOSTASH: &str = "Applied autostash.";
 pub const AUTOSTASH_CONFLICTS: &str = "Applying autostash resulted in conflicts.\n\
 Your changes are safe in the stash.\n\
 You can run \"git stash pop\" or \"git stash drop\" at any time.\n";
-/// The autostash was applied with conflicts, which are left in the index
-/// and work tree; the stash is kept too.
-pub const AUTOSTASH_APPLIED_WITH_CONFLICTS: &str = "Your local changes are stashed, however \
-applying them\nresulted in conflicts.  You can either resolve the conflicts\nand then discard \
-the stash with \"git stash drop\", or, if you\ndo not want to resolve them now, run \"git reset \
---hard\" and\napply the local changes later by running \"git stash pop\".";
 pub const AUTOSTASH_KEPT: &str = "Autostash exists; creating a new stash entry.\n\
 Your changes are safe in the stash.\n\
 You can run \"git stash pop\" or \"git stash drop\" at any time.\n";
 pub const EMPTY_ASK_DEPRECATED: &str = "--empty=ask is deprecated; use '--empty=stop' instead.";
-pub const REFLOG_COMMIT_REBASE: &str = "commit (rebase)";
 /// The hint after a todo command that could not run at all.
 pub fn rescheduled(line: &str) -> String {
     format!(
@@ -220,11 +216,6 @@ pub fn rescheduled(line: &str) -> String {
 pub const AUTOSTASH_MESSAGE: &str = "autostash";
 
 pub const EMPTY_SKIP: &str = "Otherwise, please use 'git rebase --skip'";
-
-/// Reflog messages: `<action> (<what>): <rest>`.
-pub fn reflog(action: &str, what: &str, rest: &str) -> String {
-    format!("{action} ({what}): {rest}")
-}
 
 pub fn checkout(name: &str) -> String {
     format!("checkout {name}")
@@ -344,14 +335,6 @@ pub const EDIT_TODO_NOT_INTERACTIVE: &str =
 pub const EMPTY_EXEC: &str = "empty exec command";
 pub const EXEC_NEWLINE: &str = "exec commands cannot contain newlines";
 
-pub fn does_not_accept_arguments(cmd: &str, rest: &str) -> String {
-    format!("{cmd} does not accept arguments: '{rest}'")
-}
-
-pub fn missing_arguments(cmd: &str) -> String {
-    format!("missing arguments for {cmd}")
-}
-
 pub const NOTHING_TO_DO: &str = "nothing to do";
 
 pub const FIX_WITH_EDIT_TODO: &str = "You can fix this with 'git rebase --edit-todo' and then run 'git rebase --continue'.\n\
@@ -455,26 +438,7 @@ pub fn cannot_run(cmd: &str, reason: &str) -> String {
 
 // The message of a squash/fixup chain.
 
-pub fn combination(n: usize) -> String {
-    format!("This is a combination of {n} commits.")
-}
-
-pub const FIRST_MESSAGE: &str = "This is the 1st commit message:";
-pub const FIRST_SKIPPED: &str = "The 1st commit message will be skipped:";
-
-pub fn nth_message(n: usize) -> String {
-    format!("This is the commit message #{n}:")
-}
-
-pub fn nth_skipped(n: usize) -> String {
-    format!("The commit message #{n} will be skipped:")
-}
-
 // --rebase-merges.
-
-pub fn reset_label(label: &str) -> String {
-    format!("'{label}'")
-}
 
 pub fn could_not_resolve(name: &str) -> String {
     format!("could not resolve '{name}'")
@@ -487,45 +451,6 @@ pub fn not_a_commit(oid: &str, kind: &str) -> String {
 pub fn unable_to_parse(name: &str) -> String {
     format!("unable to parse '{name}'")
 }
-
-pub fn merge_branches(labels: &str) -> String {
-    format!("Merge branches '{labels}'")
-}
-
-pub fn merge_branch(label: &str) -> String {
-    format!("Merge branch '{label}'")
-}
-
-pub fn invalid_label(label: &str) -> String {
-    format!("'{label}' is not a valid label")
-}
-
-pub fn invalid_refname(name: &str) -> String {
-    format!("'{name}' is not a valid refname")
-}
-
-pub fn update_ref_needs_full_name(name: &str) -> String {
-    format!("update-ref requires a fully qualified refname e.g. refs/heads/{name}")
-}
-
-/// A todo command that does not take a merge commit.
-pub fn no_merge_commits(cmd: &str) -> String {
-    format!("'{cmd}' does not accept merge commits")
-}
-
-pub const PICK_MERGE_HINT: &str = "'pick' does not take a merge commit. If you wanted to
-replay the merge, use 'merge -C' on the commit.";
-
-pub const REWORD_MERGE_HINT: &str = "'reword' does not take a merge commit. If you wanted to
-replay the merge and reword the commit message, use
-'merge -c' on the commit";
-
-pub const EDIT_MERGE_HINT: &str = "'edit' does not take a merge commit. If you wanted to
-replay the merge, use 'merge -C' on the commit, and then
-'break' to give the control back to you so that you can
-do 'git commit --amend && git rebase --continue'.";
-
-pub const CANNOT_SQUASH_MERGE: &str = "cannot squash merge commit into another commit";
 
 /// `--update-refs`: a branch checked out in another worktree.
 pub fn ref_checked_out_at(name: &str, path: &str) -> String {
@@ -605,3 +530,5 @@ pub fn invalid_rebase_merges(mode: &str) -> String {
 pub fn ambiguous_refname(name: &str) -> String {
     format!("Ambiguous refname: '{name}'")
 }
+
+pub use rgit_porcelain::messages::sequencer::step_reflog as reflog;

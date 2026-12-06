@@ -3,17 +3,34 @@
 //! Fetching missing objects from promisor remotes on demand (partial
 //! clone, `Documentation/technical/partial-clone.adoc`).
 //!
-//! The object database cannot run a fetch itself. The command layer
-//! installs a [`Fetcher`] with [`set_fetcher`]; when a lookup of
+//! The object database cannot run a fetch itself. The caller creates a
+//! [`LazyFetch`] with a [`Fetcher`] and hands it to the databases that may
+//! fetch ([`crate::ObjectDatabase::set_lazy_fetch`]); when a lookup of
 //! [`crate::ObjectDatabase::read`] or [`crate::ObjectDatabase::header`]
 //! finds nothing, the database asks the fetcher for the object and looks
 //! again. [`crate::ObjectDatabase::prefetch`] asks for many objects in one
-//! batch (what `checkout` does before writing files).
+//! batch (what `checkout` does before writing files). A database without
+//! a [`LazyFetch`] never fetches.
 //!
-//! Commands that must not fetch (fetch itself, index-pack, fsck, repack,
-//! `rev-list --missing=...`) turn it off with [`set_enabled`]. A fetcher
-//! is never called again from inside itself, and an object it could not
-//! deliver is not asked for again by the same process.
+//! Several databases may share one [`LazyFetch`] (an [`Arc`]): they then
+//! share its switch ([`LazyFetch::set_enabled`]) and its memory of objects
+//! asked for in vain. Commands that must not fetch (fetch itself,
+//! index-pack, fsck, repack, `rev-list --missing=...`) turn it off with
+//! [`LazyFetch::set_enabled`]. A fetcher is never called again from inside
+//! itself on the same thread, and an object it could not deliver is not
+//! asked for again through the same [`LazyFetch`].
+//!
+//! ```
+//! use std::sync::Arc;
+//! use rgit_odb::lazy::LazyFetch;
+//!
+//! let lazy = Arc::new(LazyFetch::new(Arc::new(|_objects: &std::path::Path, ids: &[rgit_hash::ObjectId]| {
+//!     // Run `git fetch` (or anything else) for `ids` here.
+//!     !ids.is_empty()
+//! })));
+//! assert!(lazy.enabled());
+//! lazy.without(|| assert!(!lazy.enabled()));
+//! ```
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -28,82 +45,127 @@ use rgit_hash::ObjectId;
 /// looks the objects up again either way).
 pub type Fetcher = dyn Fn(&Path, &[ObjectId]) -> bool + Send + Sync;
 
-static FETCHER: RwLock<Option<Arc<Fetcher>>> = RwLock::new(None);
-static ENABLED: AtomicBool = AtomicBool::new(true);
-static FAILED: Mutex<Option<HashSet<ObjectId>>> = Mutex::new(None);
-
 thread_local! {
+    /// Set while a fetcher runs on this thread: lookups the fetcher makes
+    /// itself do not fetch again (a recursion guard, not a setting).
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Install the fetcher used for every object database of this process.
-pub fn set_fetcher(f: Arc<Fetcher>) {
-    *FETCHER.write().unwrap_or_else(|p| p.into_inner()) = Some(f);
+/// The lazy-fetch hook of one or more object databases: the fetcher, an
+/// on/off switch and the objects asked for in vain.
+///
+/// Only a lookup that finds nothing touches it, so a database pays
+/// nothing for it on objects it has.
+pub struct LazyFetch {
+    fetcher: RwLock<Option<Arc<Fetcher>>>,
+    enabled: AtomicBool,
+    failed: Mutex<HashSet<ObjectId>>,
 }
 
-/// Remove the fetcher.
-pub fn clear_fetcher() {
-    *FETCHER.write().unwrap_or_else(|p| p.into_inner()) = None;
-}
-
-/// Turn fetching on or off; returns the previous setting.
-pub fn set_enabled(on: bool) -> bool {
-    ENABLED.swap(on, Ordering::SeqCst)
-}
-
-/// Whether a missing object would be fetched now.
-pub fn enabled() -> bool {
-    ENABLED.load(Ordering::SeqCst) && FETCHER.read().map(|f| f.is_some()).unwrap_or(false)
-}
-
-/// Run `f` with fetching turned off.
-pub fn without<T>(f: impl FnOnce() -> T) -> T {
-    let before = set_enabled(false);
-    let out = f();
-    set_enabled(before);
-    out
-}
-
-/// Ask the fetcher for `ids` (those not asked for in vain before).
-/// Returns whether a fetch ran.
-pub(crate) fn fetch(objects_dir: &Path, ids: &[ObjectId]) -> bool {
-    if !ENABLED.load(Ordering::SeqCst) {
-        return false;
+impl Default for LazyFetch {
+    /// No fetcher (nothing is fetched until [`LazyFetch::set_fetcher`]),
+    /// switched on.
+    fn default() -> LazyFetch {
+        LazyFetch {
+            fetcher: RwLock::new(None),
+            enabled: AtomicBool::new(true),
+            failed: Mutex::new(HashSet::new()),
+        }
     }
-    fetch_anyway(objects_dir, ids)
 }
 
-/// [`fetch`] also when fetching is turned off ([`set_enabled`]), as
-/// `index-pack` does for the delta bases of a thin pack; not when no
-/// fetcher is installed (`GIT_NO_LAZY_FETCH`).
-pub(crate) fn fetch_anyway(objects_dir: &Path, ids: &[ObjectId]) -> bool {
-    if ACTIVE.with(Cell::get) {
-        return false;
+impl std::fmt::Debug for LazyFetch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LazyFetch")
+            .field("has_fetcher", &self.has_fetcher())
+            .field("enabled", &self.enabled.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
     }
-    let Some(f) = FETCHER.read().ok().and_then(|f| f.clone()) else {
-        return false;
-    };
-    let wanted: Vec<ObjectId> = {
-        let failed = FAILED.lock().unwrap_or_else(|p| p.into_inner());
-        ids.iter()
-            .filter(|id| failed.as_ref().is_none_or(|s| !s.contains(id)))
-            .copied()
-            .collect()
-    };
-    if wanted.is_empty() {
-        return false;
-    }
-    ACTIVE.with(|a| a.set(true));
-    let ok = f(objects_dir, &wanted);
-    ACTIVE.with(|a| a.set(false));
-    ok
 }
 
-/// Remember that `id` could not be fetched: it is not asked for again.
-pub(crate) fn mark_failed(id: &ObjectId) {
-    FAILED
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get_or_insert_with(HashSet::new)
-        .insert(*id);
+impl LazyFetch {
+    /// A hook that runs `fetcher`, switched on.
+    pub fn new(fetcher: Arc<Fetcher>) -> LazyFetch {
+        let lazy = LazyFetch::default();
+        lazy.set_fetcher(fetcher);
+        lazy
+    }
+
+    /// Use `fetcher` from now on (replaces an earlier one).
+    pub fn set_fetcher(&self, fetcher: Arc<Fetcher>) {
+        *self.fetcher.write().unwrap_or_else(|p| p.into_inner()) = Some(fetcher);
+    }
+
+    /// Remove the fetcher: nothing is fetched, also not by
+    /// `index-pack` for the bases of a thin pack.
+    pub fn clear_fetcher(&self) {
+        *self.fetcher.write().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn has_fetcher(&self) -> bool {
+        self.fetcher.read().map(|f| f.is_some()).unwrap_or(false)
+    }
+
+    /// Turn fetching on or off; returns the previous setting.
+    pub fn set_enabled(&self, on: bool) -> bool {
+        self.enabled.swap(on, Ordering::SeqCst)
+    }
+
+    /// Whether a missing object would be fetched now (switched on and a
+    /// fetcher is set).
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst) && self.has_fetcher()
+    }
+
+    /// Run `f` with fetching turned off.
+    pub fn without<T>(&self, f: impl FnOnce() -> T) -> T {
+        let before = self.set_enabled(false);
+        let out = f();
+        self.set_enabled(before);
+        out
+    }
+
+    /// Ask the fetcher for `ids` (those not asked for in vain before).
+    /// Returns whether a fetch ran.
+    pub(crate) fn fetch(&self, objects_dir: &Path, ids: &[ObjectId]) -> bool {
+        if !self.enabled.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.fetch_anyway(objects_dir, ids)
+    }
+
+    /// [`LazyFetch::fetch`] also when fetching is turned off
+    /// ([`LazyFetch::set_enabled`]), as `index-pack` does for the delta
+    /// bases of a thin pack; not when no fetcher is set
+    /// (`GIT_NO_LAZY_FETCH`).
+    pub(crate) fn fetch_anyway(&self, objects_dir: &Path, ids: &[ObjectId]) -> bool {
+        if ACTIVE.with(Cell::get) {
+            return false;
+        }
+        let Some(f) = self.fetcher.read().ok().and_then(|f| f.clone()) else {
+            return false;
+        };
+        let wanted: Vec<ObjectId> = {
+            let failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+            ids.iter()
+                .filter(|id| !failed.contains(id))
+                .copied()
+                .collect()
+        };
+        if wanted.is_empty() {
+            return false;
+        }
+        ACTIVE.with(|a| a.set(true));
+        let ok = f(objects_dir, &wanted);
+        ACTIVE.with(|a| a.set(false));
+        ok
+    }
+
+    /// Remember that `id` could not be fetched: it is not asked for again.
+    pub(crate) fn mark_failed(&self, id: &ObjectId) {
+        self.failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(*id);
+    }
 }

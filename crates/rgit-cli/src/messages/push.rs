@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Messages of `git push`, as printed by the reference git 2.56.0.
 
+pub use rgit_porcelain::push::messages::{
+    ABORTING, FAILED_SUBMODULES, FAILED_TO_SIGN_CERT, HEAD_MISMATCH, NEGOTIATION_FAILED, NO_SIGNED,
+    NO_SIGNED_IF_ASKED, ONLY_IS_ON_DEMAND, UNPUSHED_HEAD, UNPUSHED_TAIL,
+    bad_push_recurse_submodules, dst_multiple_src, failed_to_push, process_failed,
+    pushing_submodule, remote_not_configured, src_must_name_ref, submodule_entry_is_tag,
+    transport_not_supported, unable_to_push_submodule,
+};
+
 pub const USAGE: &[&str] = &["git push [<options>] [<repository> [<refspec>...]]"];
 
 pub const H_VERBOSE: &str = "be more verbose";
@@ -35,29 +43,6 @@ pub fn not_supported(opt: &str) -> String {
     format!("rgit push: {opt} is not supported yet")
 }
 
-/// `fatal:` for an exporting remote helper without `refspec` capability.
-pub const EXPORT_NEEDS_REFSPEC: &str = "remote-helper doesn't support push; refspec needed";
-
-/// `fatal:` for `--dry-run` through a helper without the option.
-pub fn helper_no_dry_run(name: &str) -> String {
-    format!("helper {name} does not support dry-run")
-}
-
-/// `fatal:` for `--atomic` through a helper without the option.
-pub fn helper_no_atomic(name: &str) -> String {
-    format!("helper {name} does not support --atomic")
-}
-
-/// `fatal:` for `--push-option` through a helper without the option.
-pub fn helper_no_push_option(name: &str) -> String {
-    format!("helper {name} does not support 'push-option'")
-}
-
-/// rgit: a transport that cannot push yet.
-pub fn transport_not_supported(url: &str) -> String {
-    format!("rgit push: pushing to '{url}' is not supported yet")
-}
-
 pub const DELETE_WITHOUT_REFS: &str = "--delete doesn't make sense without any refs";
 pub const DELETE_EMPTY: &str = "--delete only accepts plain target ref names";
 pub const ALL_WITH_REFSPECS: &str = "--all can't be combined with refspecs";
@@ -69,11 +54,6 @@ pub const TAGS_WITH_ALL: &str = "options '--tags' and '--all/--branches' cannot 
 pub const EVERYTHING_UP_TO_DATE: &str = "Everything up-to-date";
 pub const NO_PUSH_OPTIONS: &str = "the receiving end does not support push options";
 pub const NO_ATOMIC: &str = "the receiving end does not support --atomic push";
-pub const NO_SIGNED: &str = "the receiving end does not support --signed push";
-pub const NO_SIGNED_IF_ASKED: &str =
-    "not sending a push certificate since the receiving end does not support --signed push";
-pub const NEGOTIATION_FAILED: &str = "push negotiation failed; proceeding anyway with push";
-pub const FAILED_TO_SIGN_CERT: &str = "failed to sign the push certificate";
 pub const BAD_GPGSIGN: &str = "invalid value for 'push.gpgsign'";
 pub fn missing_value(key: &str) -> String {
     format!("missing value for '{key}'")
@@ -81,10 +61,6 @@ pub fn missing_value(key: &str) -> String {
 pub fn bad_signed(value: &str) -> String {
     format!("bad signed argument: {value}")
 }
-pub const COULD_NOT_READ: &str = "Could not read from remote repository.\n\n\
-Please make sure you have the correct access rights\n\
-and the repository exists.";
-pub const REFLOG_MESSAGE: &str = "update by push";
 
 pub const NO_DESTINATION: &str = "No configured push destination.\n\
 Either specify the URL from the command-line or configure a remote repository using\n\
@@ -103,55 +79,6 @@ and then push using the group name\n\
 \n\
     \x20   git push <groupname>\n";
 
-pub const PUSH_DEFAULT_NOTHING: &str =
-    "You didn't specify any refspecs to push, and push.default is \"nothing\".";
-
-pub fn detached(remote: &str) -> String {
-    format!(
-        "You are not currently on a branch.\n\
-         To push the history leading to the current (detached HEAD)\n\
-         state now, use\n\
-         \n    git push {remote} HEAD:<name-of-remote-branch>\n"
-    )
-}
-
-pub fn no_upstream(branch: &str, remote: &str) -> String {
-    format!(
-        "The current branch {branch} has no upstream branch.\n\
-         To push the current branch and set the remote as upstream, use\n\
-         \n    git push --set-upstream {remote} {branch}\n\n\
-         To have this happen automatically for branches without a tracking\n\
-         upstream, see 'push.autoSetupRemote' in 'git help config'.\n"
-    )
-}
-
-pub fn upstream_mismatch(remote: &str, upstream_short: &str) -> String {
-    format!(
-        "The upstream branch of your current branch does not match\n\
-         the name of your current branch.  To push to the upstream branch\n\
-         on the remote, use\n\
-         \n    git push {remote} HEAD:{upstream_short}\n\n\
-         To push to the branch of the same name on the remote, use\n\
-         \n    git push {remote} HEAD\n\n\
-         To choose either option permanently, see push.default in 'git help config'.\n\n\
-         To avoid automatically configuring an upstream branch when its name\n\
-         won't match the local branch, see option 'simple' of branch.autoSetupMerge\n\
-         in 'git help config'.\n"
-    )
-}
-
-pub fn not_upstream_remote(remote: &str, branch: &str) -> String {
-    format!(
-        "You are pushing to remote '{remote}', which is not the upstream of\n\
-         your current branch '{branch}', without telling me what to push\n\
-         to update which remote branch."
-    )
-}
-
-pub fn multiple_upstreams(branch: &str) -> String {
-    format!("The current branch {branch} has multiple upstream branches, refusing to push.")
-}
-
 pub const NO_REFS_IN_COMMON: &str =
     "No refs in common and none specified; doing nothing.\nPerhaps you should specify a branch.";
 
@@ -169,60 +96,6 @@ pub fn did_you_mean_push(remote: &str, rest: &str) -> String {
 
 pub fn invalid_refspec(spec: &str) -> String {
     format!("invalid refspec '{spec}'")
-}
-
-pub fn src_no_match(src: &str) -> String {
-    format!("src refspec {src} does not match any")
-}
-
-pub fn src_ambiguous(src: &str) -> String {
-    format!("src refspec {src} matches more than one")
-}
-
-pub fn dst_ambiguous(dst: &str) -> String {
-    format!("dst refspec {dst} matches more than one")
-}
-
-pub fn dst_multiple_src(dst: &str) -> String {
-    format!("dst ref {dst} receives from more than one src")
-}
-
-pub fn unable_to_delete(name: &str) -> String {
-    format!("unable to delete '{name}': remote ref does not exist")
-}
-
-pub fn unqualified_dst(dst: &str, src: &str) -> String {
-    format!(
-        "The destination you provided is not a full refname (i.e.,\n\
-         starting with \"refs/\"). We tried to guess what you meant by:\n\
-         \n\
-         - Looking for a ref that matches '{dst}' on the remote side.\n\
-         - Checking if the <src> being pushed ('{src}')\n  \
-         is a ref in \"refs/{{heads,tags}}/\". If so we add a corresponding\n  \
-         refs/{{heads,tags}}/ prefix on the remote side.\n\
-         \n\
-         Neither worked, so we gave up. You must fully qualify the ref."
-    )
-}
-
-/// Advice after [`unqualified_dst`], by the type of the source object.
-pub fn unqualified_dst_hint(kind: &str, src: &str, dst: &str) -> Option<String> {
-    let (what, prefix) = match kind {
-        "commit" => ("create a new branch", "refs/heads/"),
-        "tag" => ("create a new tag", "refs/tags/"),
-        "tree" => ("tag a new tree", "refs/tags/"),
-        "blob" => ("tag a new blob", "refs/tags/"),
-        _ => return None,
-    };
-    Some(format!(
-        "The <src> part of the refspec is a {kind} object.\n\
-         Did you mean to {what} by pushing to\n\
-         '{src}:{prefix}{dst}'?"
-    ))
-}
-
-pub fn failed_to_push(url: &str) -> String {
-    format!("failed to push some refs to '{url}'")
 }
 
 pub fn atomic_failed(name: &str, status: u32) -> String {
@@ -305,41 +178,7 @@ pub fn cannot_parse_expected(expect: &str) -> String {
     format!("cannot parse expected object name '{expect}'")
 }
 
-/// git: progress meter while listing the objects to send.
-pub const PROGRESS_ENUMERATING: &str = "Enumerating objects";
-/// git: progress meter while looking up the objects to send.
-pub const PROGRESS_COUNTING: &str = "Counting objects";
-
 // --recurse-submodules
 pub fn bad_recurse_submodules(value: &str) -> String {
     format!("bad recurse-submodules argument: {value}")
-}
-pub fn bad_push_recurse_submodules(value: &str) -> String {
-    format!("bad push.recursesubmodules argument: {value}")
-}
-pub const ONLY_IS_ON_DEMAND: &str =
-    "recursing into submodule with push.recurseSubmodules=only; using on-demand instead";
-pub const UNPUSHED_HEAD: &str =
-    "The following submodule paths contain changes that can\nnot be found on any remote:\n";
-pub const UNPUSHED_TAIL: &str = "\nPlease try\n\n\tgit push --recurse-submodules=on-demand\n\nor cd to the path and use\n\n\tgit push\n\nto push them to a remote.\n\n";
-pub const ABORTING: &str = "Aborting.";
-pub fn pushing_submodule(path: &str) -> String {
-    format!("Pushing submodule '{path}'")
-}
-pub fn unable_to_push_submodule(path: &str) -> String {
-    format!("Unable to push submodule '{path}'")
-}
-pub const FAILED_SUBMODULES: &str = "failed to push all needed submodules";
-pub fn submodule_entry_is_tag(path: &str, id: &str) -> String {
-    format!("submodule entry '{path}' ({id}) is a tag, not a commit")
-}
-pub fn process_failed(path: &str) -> String {
-    format!("process for submodule '{path}' failed")
-}
-pub fn remote_not_configured(remote: &str) -> String {
-    format!("remote '{remote}' not configured")
-}
-pub const HEAD_MISMATCH: &str = "HEAD does not match the named branch in the superproject";
-pub fn src_must_name_ref(src: &str) -> String {
-    format!("src refspec '{src}' must name a ref")
 }

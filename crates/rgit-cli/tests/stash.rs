@@ -265,3 +265,78 @@ fn from_subdirectory() {
     fx.compare(["stash", "push", "--", "c"]).in_dir("d").run();
     fx.git(["stash", "-q"]).tick().same(["stash", "list"]);
 }
+
+#[test]
+fn untracked_and_staged_edge_cases() {
+    // An embedded repository is not recorded ("Ignoring path"), an empty
+    // directory goes with `clean -d`, `-a` takes ignored directories.
+    let nested = || {
+        base()
+            .write("sub/x", "x\n")
+            .git(["-C", "sub", "init", "-q"])
+            .write("empty/x", "")
+            .remove("empty/x")
+            .write(".gitignore", "build/\n*.o\n")
+            .write("build/out.o", "o\n")
+            .write("dir/new", "n\n")
+    };
+    each(
+        nested,
+        &[
+            &["stash", "-u"],
+            &["stash", "-a"],
+            &["stash", "push", "-u", "--", "dir"],
+        ],
+    );
+    let mut fx = nested().same(["stash", "-a"]);
+    if fx.is_skipped() {
+        return;
+    }
+    fx.compare(["stash", "show", "--include-untracked", "--name-status"])
+        .run();
+    let _ = fx.same(["stash", "pop"]);
+    // `--staged` with later changes to the same file: the staged change
+    // is taken out in reverse, or the stash fails when it does not apply.
+    let staged = |later: &'static str| {
+        move || {
+            base()
+                .write("f", "1\n2\n3\n4\n5\n6\n7\n8\n9\n")
+                .git(["add", "f"])
+                .git(["commit", "-q", "-m", "f"])
+                .tick()
+                .write("f", "1\ntwo\n3\n4\n5\n6\n7\n8\n9\n")
+                .git(["add", "f"])
+                .write("f", later)
+        }
+    };
+    for later in [
+        "1\ntwo\n3\n4\n5\n6\n7\n8\nnine\n",
+        "1\nTWO\n3\n4\n5\n6\n7\n8\n9\n",
+    ] {
+        let mut fx = staged(later)();
+        if fx.is_skipped() {
+            return;
+        }
+        fx.compare(["stash", "-S"]).run();
+    }
+    // With pathspecs the whole staged change leaves the work tree, but
+    // only the paths of the pathspecs leave the index.
+    let mut fx = staged("1\ntwo\n3\n4\n5\n6\n7\n8\nnine\n")()
+        .write("n", "new\n")
+        .git(["add", "n"]);
+    fx.compare(["stash", "-S", "--", "f"]).run();
+    // A stashed untracked file in the way: the merge and the index are
+    // done, then the application fails.
+    let in_way = || {
+        base()
+            .write("a", "two\n")
+            .write("c", "staged\n")
+            .git(["add", "c"])
+            .write("u", "s\n")
+            .write("v", "t\n")
+            .git(["stash", "-q", "-u"])
+            .tick()
+            .write("u", "way\n")
+    };
+    each(in_way, &[&["stash", "pop"], &["stash", "pop", "--index"]]);
+}

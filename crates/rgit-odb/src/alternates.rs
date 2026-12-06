@@ -6,9 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The environment variable listing extra object directories, separated by
-/// `:` (`;` on Windows).
-pub const ALTERNATE_OBJECT_DIRECTORIES_ENV: &str = "GIT_ALTERNATE_OBJECT_DIRECTORIES";
+use crate::ObjectDirs;
 
 /// Alternates are followed this many links deep: the entries of the
 /// repository's own file (and of the environment) are at depth 0, their
@@ -29,20 +27,26 @@ fn ends_quoted_entry(b: u8) -> bool {
 
 /// The alternate object directories of `objects_dir`, in lookup order and
 /// without duplicates or `objects_dir` itself: first those of
-/// `$GIT_ALTERNATE_OBJECT_DIRECTORIES`, then the lines of
-/// `objects/info/alternates` (relative paths are relative to the object
-/// directory holding the file), each followed by its own alternates.
-/// Directories that do not exist are left out.
-pub fn resolve(objects_dir: &Path) -> Vec<PathBuf> {
-    resolve_reporting(objects_dir, &mut |_| {})
+/// [`ObjectDirs::alternates`] (`$GIT_ALTERNATE_OBJECT_DIRECTORIES` on the
+/// command line), then the lines of `objects/info/alternates` (relative
+/// paths are relative to the object directory holding the file), each
+/// followed by its own alternates. Directories that do not exist are left
+/// out. The environment is not read: pass [`ObjectDirs::default`] for
+/// none.
+pub fn resolve(objects_dir: &Path, dirs: &ObjectDirs) -> Vec<PathBuf> {
+    resolve_reporting(objects_dir, dirs, &mut |_| {})
 }
 
 /// [`resolve`], passing the errors git prints while reading alternates
 /// (nesting too deep) to `report` (print each with `error: `).
-pub fn resolve_reporting(objects_dir: &Path, report: &mut dyn FnMut(String)) -> Vec<PathBuf> {
+pub fn resolve_reporting(
+    objects_dir: &Path,
+    dirs: &ObjectDirs,
+    report: &mut dyn FnMut(String),
+) -> Vec<PathBuf> {
     let mut seen = vec![canonical(objects_dir)];
     let mut out = Vec::new();
-    if let Some(env) = std::env::var_os(ALTERNATE_OBJECT_DIRECTORIES_ENV) {
+    if let Some(env) = &dirs.alternates {
         let env = env.to_string_lossy().into_owned();
         for entry in split_env(env.as_bytes()) {
             add(path_of(entry), 0, &mut seen, &mut out, report);
@@ -87,7 +91,7 @@ fn path_of(bytes: Vec<u8>) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The entries of `$GIT_ALTERNATE_OBJECT_DIRECTORIES`: separated by `:` (`;` on Windows);
+/// The entries of [`ObjectDirs::alternates`]: separated by `:` (`;` on Windows);
 /// an entry starting with `"` is C-quoted (and may contain `:`). Broken
 /// quoting falls back to the raw text up to the next separator.
 fn split_env(mut s: &[u8]) -> Vec<Vec<u8>> {

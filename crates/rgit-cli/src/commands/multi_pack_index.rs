@@ -8,7 +8,7 @@
 //! `--bitmap` also writes the reachability bitmap of the MIDX, or of the
 //! new layer of an incremental chain (`rgit_pack::bitmap`).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -52,7 +52,7 @@ impl Common {
 
     fn show_progress(&self) -> bool {
         match self.progress.get() {
-            -1 => rgit_progress::stderr_is_terminal(),
+            -1 => crate::callbacks::stderr_is_terminal(),
             v => v != 0,
         }
     }
@@ -96,7 +96,7 @@ impl Target {
 fn target(ctx: &Context, common: &Common) -> Result<(rgit_repo::Setup, Target), Die> {
     let setup = repo::setup(ctx, Mode::Required)?;
     let kind = setup.format.object_format;
-    let own = rgit_odb::objects_dir(&setup.common_dir);
+    let own = crate::odb_env::objects_dir(&setup.common_dir);
     let Some(given) = common.object_dir.borrow().clone() else {
         let display = own.display().to_string();
         return Ok((
@@ -119,7 +119,7 @@ fn target(ctx: &Context, common: &Common) -> Result<(rgit_repo::Setup, Target), 
     let canon = |p: &Path| rgit_fs::path::canonicalize(p).ok();
     let want = canon(&path);
     let mut candidates = vec![own.clone()];
-    candidates.extend(rgit_odb::resolve_alternates(&own));
+    candidates.extend(crate::odb_env::resolve_alternates(&own));
     let ok = want.is_some() && candidates.iter().any(|c| canon(c) == want);
     if !ok {
         let shown = want.unwrap_or_else(|| normalize(&path));
@@ -220,7 +220,7 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         incremental: incremental.get() != 0,
         no_chain_file: chain_file.get() == 0,
         base: base.take().map(|b| (b != "none" && !b.is_empty()).then_some(b)),
-        progress: common.show_progress(),
+        progress: crate::callbacks::meters(common.show_progress()),
         drop: BTreeSet::new(),
         write_rev: std::env::var("GIT_TEST_MIDX_WRITE_REV").is_ok_and(|v| v == "1" || v == "true"),
     };
@@ -236,7 +236,8 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     } else {
         Default::default()
     };
-    let outcome = mw::write(&target.pack_dir(), &target.pack_display(), target.kind, &opts)
+    let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+    let outcome = mw::write(&target.pack_dir(), &target.pack_display(), target.kind, &opts, &mut notice)
         .map_err(map_write_error)?;
     if opts.bitmap
         && let Some(sum) = outcome.written
@@ -272,7 +273,8 @@ fn verify(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     }
     drop(parser);
     let (_setup, target) = target(ctx, common)?;
-    let report = midx::verify::verify(&target.pack_dir(), target.kind, common.show_progress())
+    let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+    let report = midx::verify::verify(&target.pack_dir(), target.kind, &crate::callbacks::meters(common.show_progress()), &mut notice)
         .map_err(|e| Die::Fatal(e.0))?;
     Ok(i32::from(report.failed()))
 }
@@ -292,23 +294,6 @@ fn load_single(target: &Target, incremental_msg: &str) -> Result<Option<MidxChai
     }
 }
 
-/// Per pack-int-id: the number of objects the MIDX takes from that pack.
-fn referenced_counts(m: &midx::MultiPackIndex, progress: bool) -> Result<Vec<u64>, Die> {
-    let mut counts = vec![0u64; m.num_packs() as usize];
-    let mut p = rgit_progress::Progress::start(
-        msg::PROGRESS_COUNTING_REFERENCED,
-        u64::from(m.len()),
-        progress,
-    );
-    for i in 0..m.len() {
-        let pack = m.pack_id(i).map_err(Die::Fatal)?;
-        counts[pack as usize] += 1;
-        p.inc();
-    }
-    p.stop();
-    Ok(counts)
-}
-
 fn expire(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     let mut parser = Parser::new(&[msg::USAGE_EXPIRE], common.opts());
     let args = parser.parse(argv)?.args;
@@ -323,43 +308,17 @@ fn expire(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     };
     let m = chain.tip();
     let progress = common.show_progress();
-    let counts = referenced_counts(m, progress)?;
-    let pack_dir = target.pack_dir();
-    let mut dropped = BTreeSet::new();
-    let mut p = rgit_progress::Progress::start(
-        msg::PROGRESS_FINDING_UNREFERENCED,
-        u64::from(m.num_packs()),
-        progress,
-    );
-    for (i, name) in m.pack_names().iter().enumerate() {
-        p.inc();
-        if counts[i] != 0 {
-            continue;
-        }
-        let idx = pack_dir.join(name);
-        if idx.with_extension("keep").exists() || idx.with_extension("mtimes").exists() {
-            continue;
-        }
-        if !idx.exists() {
-            continue;
-        }
-        for f in mw::pack_files(&idx) {
-            let _ = std::fs::remove_file(f);
-        }
-        dropped.insert(name.clone());
-    }
-    p.stop();
-    if dropped.is_empty() {
-        return Ok(0);
-    }
-    let opts = mw::WriteOptions {
-        version: m.version(),
-        progress,
-        drop: dropped,
-        ..Default::default()
-    };
     let _ = &config;
-    mw::write(&pack_dir, &target.pack_display(), target.kind, &opts).map_err(map_write_error)?;
+    let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+    rgit_porcelain::maintenance::midx::expire(
+        &target.pack_dir(),
+        &target.pack_display(),
+        target.kind,
+        m,
+        &crate::callbacks::meters(progress),
+        &mut notice,
+    )
+    .map_err(map_write_error)?;
     Ok(0)
 }
 
@@ -388,95 +347,28 @@ fn repack(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         .unwrap_or(false);
     let batch = batch.get();
 
-    // Candidate packs: loadable, not cruft, not kept (unless packing kept
-    // objects).
-    struct Cand {
-        id: u32,
-        mtime: std::time::SystemTime,
-        name: String,
-        size: u64,
-        objects: u64,
-    }
-    let mut cands: Vec<Cand> = Vec::new();
-    let counts = {
-        let mut c = vec![0u64; m.num_packs() as usize];
-        for i in 0..m.len() {
-            c[m.pack_id(i).map_err(Die::Fatal)? as usize] += 1;
-        }
-        c
-    };
-    for (i, name) in m.pack_names().iter().enumerate() {
-        let idx = pack_dir.join(name);
-        let pack = idx.with_extension("pack");
-        let Ok(meta) = std::fs::metadata(&pack) else {
-            continue;
-        };
-        if idx.with_extension("mtimes").exists() {
-            continue;
-        }
-        if !pack_kept && idx.with_extension("keep").exists() {
-            continue;
-        }
-        let Ok(index) = rgit_pack::PackIndex::open(&idx, target.kind) else {
-            continue;
-        };
-        cands.push(Cand {
-            id: i as u32,
-            mtime: meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
-            name: name.clone(),
-            size: meta.len(),
-            objects: u64::from(index.len()),
-        });
-    }
-    let selected: Vec<u32> = if batch == 0 {
-        cands.iter().map(|c| c.id).collect()
-    } else {
-        cands.sort_by(|a, b| a.mtime.cmp(&b.mtime).then_with(|| a.name.cmp(&b.name)));
-        let mut total = 0u64;
-        let mut out = Vec::new();
-        for c in &cands {
-            if total >= batch {
-                break;
-            }
-            let referenced = counts[c.id as usize];
-            let expected = if c.objects == 0 {
-                0
-            } else {
-                (u128::from(c.size) * u128::from(referenced) / u128::from(c.objects)) as u64
-            };
-            if expected >= batch {
-                continue;
-            }
-            total += expected;
-            out.push(c.id);
-        }
-        out
-    };
-    if selected.len() <= 1 {
+    let Some(ids) = rgit_porcelain::maintenance::midx::repack_selection(
+        m,
+        &pack_dir,
+        target.kind,
+        pack_kept,
+        batch,
+    )
+    .map_err(Die::Fatal)?
+    else {
         return Ok(0);
-    }
-
-    // The objects the MIDX takes from the selected packs.
-    let chosen: HashSet<u32> = selected.into_iter().collect();
-    let mut ids: Vec<ObjectId> = Vec::new();
-    for i in 0..m.len() {
-        if chosen.contains(&m.pack_id(i).map_err(Die::Fatal)?) {
-            ids.push(m.id_at(i));
-        }
-    }
+    };
     let odb = repo::odb_with_config(&setup, &config)?;
-    let described = rgit_pack::write::describe(&odb, target.kind, &ids)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
-    let ordered = rgit_pack::write::pack_order(&described);
     let pack_opts = store::PackOptions::from_config(&config)?;
-    store::write_pack(&odb, &pack_dir, &ordered, &pack_opts)?;
+    rgit_porcelain::maintenance::midx::write_repack(&odb, &pack_dir, target.kind, &ids, &pack_opts)?;
 
     let opts = mw::WriteOptions {
         version: m.version(),
-        progress,
+        progress: crate::callbacks::meters(progress),
         ..Default::default()
     };
-    mw::write(&pack_dir, &target.pack_display(), target.kind, &opts).map_err(map_write_error)?;
+    let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+    mw::write(&pack_dir, &target.pack_display(), target.kind, &opts, &mut notice).map_err(map_write_error)?;
     Ok(0)
 }
 

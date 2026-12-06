@@ -349,7 +349,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let repo = Repo::open(ctx, Mode::Required)?;
-    let auto = AutoSetup::from_config(&repo.config)?;
+    let auto = crate::tracking::auto_setup(&repo.config)?;
     if let Some(name) = orphan_name {
         if !args.is_empty() {
             return Err(Die::Fatal(msg::ONE_REFERENCE_EXPECTED.to_owned()));

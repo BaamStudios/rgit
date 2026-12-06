@@ -10,7 +10,8 @@
 //! pack stream). Paths that stream never ask.
 //!
 //! The value takes the unit suffixes `k`, `m` and `g`; `0`, an empty
-//! value or an unset variable mean no limit.
+//! value or an unset variable mean no limit. The host sets the limit with
+//! [`set_limit`]; the library does not read the environment.
 
 use std::sync::OnceLock;
 
@@ -44,14 +45,35 @@ pub fn parse_limit(value: &str) -> Option<u64> {
     (n > 0).then_some(n)
 }
 
-/// The limit from the environment (read once per process).
+static LIMIT: OnceLock<Option<u64>> = OnceLock::new();
+
+/// Set the limit for this process; `None` means no limit. Only the first
+/// call has an effect; it returns whether it was that call.
+///
+/// The library never reads `GIT_ALLOC_LIMIT` itself: without this call
+/// there is no limit. The command line calls it once at startup with
+/// [`limit_from_env_value`] of the variable, so git's test suite can
+/// prove that large objects are streamed. The setting is process-wide on
+/// purpose: it is a test switch, and checking it costs one atomic load.
+///
+/// ```
+/// use rgit_object::alloc;
+/// alloc::set_limit(alloc::limit_from_env_value(Some("1k")));
+/// assert!(alloc::check(2048).is_err());
+/// ```
+pub fn set_limit(limit: Option<u64>) -> bool {
+    LIMIT.set(limit).is_ok()
+}
+
+/// The limit a `GIT_ALLOC_LIMIT` value means (`None` for an unset
+/// variable, see [`parse_limit`]).
+pub fn limit_from_env_value(value: Option<&str>) -> Option<u64> {
+    value.and_then(parse_limit)
+}
+
+/// The limit set with [`set_limit`], if any.
 pub fn limit() -> Option<u64> {
-    static LIMIT: OnceLock<Option<u64>> = OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        std::env::var(ALLOC_LIMIT_ENV)
-            .ok()
-            .and_then(|v| parse_limit(&v))
-    })
+    LIMIT.get().copied().flatten()
 }
 
 /// Check that a buffer of `size` bytes may be allocated.

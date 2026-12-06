@@ -45,26 +45,27 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         };
         let display = sup.display_path(&m.path);
         let dir = sup.work_tree.join_git(&m.path);
-        if m.unmerged {
-            out.push_str(&format!("U{} {display}\n", m.oid.to_hex()));
-            continue;
-        }
-        if !sup.is_active(&name, &m.path) || !common::is_populated(&dir) {
-            out.push_str(&format!("-{} {display}\n", m.oid.to_hex()));
-            continue;
-        }
-        let head = common::sub_head(&dir, sup.hash());
-        if head == Some(m.oid) {
-            let d = describe(&sup, &dir, &m.oid.to_hex());
-            out.push_str(&format!(" {} {display}{d}\n", m.oid.to_hex()));
-        } else {
-            let shown = if cached.get() {
-                m.oid
-            } else {
-                head.unwrap_or(m.oid)
-            };
-            let d = describe(&sup, &dir, &shown.to_hex());
-            out.push_str(&format!("+{} {display}{d}\n", shown.to_hex()));
+        use rgit_porcelain::submodule::State;
+        let (state, head) =
+            rgit_porcelain::submodule::state(&sup.repo.config, &name, m, &dir, sup.hash());
+        match state {
+            State::Unmerged | State::Uninitialized => {
+                out.push_str(&format!("{}{} {display}\n", state.marker(), m.oid.to_hex()));
+                continue;
+            }
+            State::Current => {
+                let d = describe(&sup, &dir, &m.oid.to_hex());
+                out.push_str(&format!(" {} {display}{d}\n", m.oid.to_hex()));
+            }
+            State::Modified => {
+                let shown = if cached.get() {
+                    m.oid
+                } else {
+                    head.unwrap_or(m.oid)
+                };
+                let d = describe(&sup, &dir, &shown.to_hex());
+                out.push_str(&format!("+{} {display}{d}\n", shown.to_hex()));
+            }
         }
         if recursive.get() {
             flush(&mut out);

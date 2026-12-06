@@ -392,3 +392,80 @@ fn combined_diff_order() {
         fx.compare(args).output_only().run();
     }
 }
+
+#[test]
+fn colours_and_prefixes() {
+    cases(&[
+        &["show", "--cc", "--color=always", "HEAD"],
+        &[
+            "log",
+            "-c",
+            "-p",
+            "-1",
+            "--color=always",
+            "--combined-all-paths",
+        ],
+        &["diff-tree", "--cc", "--color=always", "HEAD"],
+        &[
+            "-c",
+            "color.diff.context=yellow",
+            "-c",
+            "color.diff.meta=blue",
+            "-c",
+            "color.diff.new=green bold",
+            "show",
+            "--cc",
+            "--color=always",
+            "HEAD",
+        ],
+        &["-c", "diff.noprefix=true", "show", "--cc", "HEAD"],
+        &["show", "--cc", "--src-prefix=S/", "--dst-prefix=D/", "HEAD"],
+        &["-c", "diff.mnemonicPrefix=true", "show", "-c", "HEAD"],
+    ]);
+}
+
+/// Both sides and the resolution of a conflict lack the newline at the
+/// end: combined diffs write no "\ No newline" line.
+#[test]
+fn missing_newline_and_unmerged_work_tree() {
+    let setup = || {
+        Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q", "-b", "main"])
+            .write("f", "a\nb\nc")
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", "base"])
+            .git(["checkout", "-q", "-b", "side"])
+            .write("f", "X\nb\nc")
+            .git(["commit", "-q", "-a", "-m", "side"])
+            .git(["checkout", "-q", "main"])
+            .write("f", "Y\nb\nc\n")
+            .git(["commit", "-q", "-a", "-m", "main"])
+    };
+    let mut failed = Vec::new();
+    for args in [
+        &["diff", "-c"][..],
+        &["diff", "--cc", "--color=always"],
+        &["-c", "diff.mnemonicPrefix=true", "diff"],
+        &["-c", "diff.noprefix=true", "diff", "--cc"],
+    ] {
+        let mut fx = setup();
+        if fx.is_skipped() {
+            return;
+        }
+        // The conflicted merge, resolved in the work tree only.
+        let _ = fx.git_output(["merge", "-q", "side"]);
+        std::fs::write(fx.work_dir().join("f"), "Z\nb\nc").unwrap();
+        if let Err(m) = fx.compare(args).output_only().try_run() {
+            failed.push(m.to_string());
+        }
+    }
+    let mut fx = setup()
+        .git(["merge", "-q", "-s", "ours", "--no-commit", "side"])
+        .write("f", "Z\nb\nc")
+        .git(["commit", "-q", "-a", "-m", "merge"]);
+    if let Err(m) = fx.compare(["show", "-c"]).output_only().try_run() {
+        failed.push(m.to_string());
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+}

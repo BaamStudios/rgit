@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use common::{Git, reference, repo};
 use rgit_hash::{HashKind, ObjectId, Prefix};
 use rgit_object::{ObjectHeader, ObjectKind};
-use rgit_odb::{LooseOptions, LooseStore, ObjectDatabase, PrefixMatch};
+use rgit_odb::{LooseOptions, LooseStore, ObjectDatabase, ObjectDirs, PrefixMatch};
 
 /// Commits with similar file contents, so that `repack -f` makes deltas.
 fn history(g: &Git, tag: &str, rounds: usize) {
@@ -87,7 +87,12 @@ fn packed_loose_and_alternate_objects_read_like_git() {
         history(&g, "loose", 2);
         assert_eq!(pack_count(&g), 1);
 
-        let odb = ObjectDatabase::open_with_packs(g.objects(), hash, LooseOptions::default());
+        let odb = ObjectDatabase::open_with_packs(
+            g.objects(),
+            hash,
+            LooseOptions::default(),
+            &ObjectDirs::default(),
+        );
         let theirs = all_objects(&g);
         assert!(theirs.len() > 30, "{}", theirs.len());
 
@@ -174,8 +179,12 @@ fn corrupt_copies_are_reported_like_git() {
 
     let seen = Arc::new(Mutex::new(Vec::new()));
     let open = || {
-        let mut odb =
-            ObjectDatabase::open_with_packs(g.objects(), HashKind::Sha1, LooseOptions::default());
+        let mut odb = ObjectDatabase::open_with_packs(
+            g.objects(),
+            HashKind::Sha1,
+            LooseOptions::default(),
+            &ObjectDirs::default(),
+        );
         let s = seen.clone();
         odb.set_error_sink(move |e| {
             let lines = e

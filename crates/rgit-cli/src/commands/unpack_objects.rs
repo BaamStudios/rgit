@@ -379,7 +379,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 dest_path: &tmp_path,
             },
             &opts,
-            Some(&repo.odb as &dyn ObjectDb),
+            Some(&*repo.odb as &dyn ObjectDb),
             Some(&sink as &dyn ObjectHook),
             None,
         )
@@ -423,7 +423,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         // The parents of shallow commits (`$GIT_SHALLOW_FILE` or
         // `shallow`) are not links.
         let shallow: HashSet<ObjectId> = rgit_fetch::shallow::read(
-            &rgit_fetch::shallow::file_for(&repo.setup.common_dir),
+            &rgit_fetch::shallow::file_for(&repo.setup.common_dir, &rgit_config::SystemEnv::default()),
             hash,
         )
         .into_iter()

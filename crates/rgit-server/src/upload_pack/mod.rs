@@ -42,9 +42,11 @@ mod v0;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 
 use rgit_config::ConfigSet;
 use rgit_hash::{HashKind, ObjectId};
+use rgit_messages::Level;
 use rgit_odb::ObjectDatabase;
 use rgit_protocol::ProtocolVersion;
 use rgit_refs::RefStore;
@@ -85,6 +87,9 @@ pub struct PackObjectsCommand {
 /// A callback, see [`Options::on_activity`].
 pub type Activity = Box<dyn Fn() + Send + Sync>;
 
+/// A callback, see [`Options::on_diagnostic`].
+pub type Diagnostics = Box<dyn Fn(Level, &str) + Send + Sync>;
+
 /// How to serve.
 pub struct Options {
     /// The protocol version the client asked for (`GIT_PROTOCOL`).
@@ -105,6 +110,16 @@ pub struct Options {
     /// The namespace whose references are served (`GIT_NAMESPACE`,
     /// gitnamespaces(7)).
     pub namespace: Option<String>,
+    /// Receives the messages git's upload-pack prints to its own standard
+    /// error, not to the client (an `error:` line before a fatal error, a
+    /// `warning:` about the configuration): the level and the text
+    /// without prefix or newline. `None` drops them. The command line
+    /// prints them with [`rgit_messages::prefixed`].
+    pub on_diagnostic: Option<Diagnostics>,
+    /// The directory configuration files are named relative to in
+    /// messages (git names them relative to its current directory).
+    /// `None` names them as they were loaded.
+    pub message_dir: Option<PathBuf>,
 }
 
 impl Options {
@@ -121,6 +136,14 @@ impl Options {
             on_activity: None,
             sideband_all: None,
             namespace: None,
+            on_diagnostic: None,
+            message_dir: None,
+        }
+    }
+
+    pub(crate) fn diagnostic(&self, level: Level, text: &str) {
+        if let Some(f) = &self.on_diagnostic {
+            f(level, text);
         }
     }
 
@@ -194,7 +217,7 @@ pub(crate) enum Unborn {
 impl Settings {
     pub fn load(repo: &Repository<'_>, opts: &Options) -> Result<Settings> {
         let config = repo.config;
-        check_filter_config(config)?;
+        check_filter_config(config, opts)?;
         let flag = |name: &str| -> Result<bool> {
             config
                 .bool(name)
@@ -257,7 +280,7 @@ impl Settings {
 /// one that does not parse is fatal: `uploadpackfilter.allow` and
 /// `uploadpackfilter.<filter>.allow` are booleans,
 /// `uploadpackfilter.tree.maxDepth` an unsigned number.
-fn check_filter_config(config: &ConfigSet) -> Result<()> {
+fn check_filter_config(config: &ConfigSet, opts: &Options) -> Result<()> {
     for e in config.entries() {
         let Some(rest) = e.name.strip_prefix(b"uploadpackfilter.") else {
             continue;
@@ -266,7 +289,7 @@ fn check_filter_config(config: &ConfigSet) -> Result<()> {
             e.bool().map_err(|err| Error::fatal(err.to_string()))?;
         } else if rest == b"tree.maxdepth" {
             if e.value.is_none() {
-                return Err(missing_value(e));
+                return Err(missing_value(e, opts));
             }
             e.int(rgit_config::IntWidth::U64)
                 .map_err(|err| Error::fatal(err.to_string()))?;
@@ -277,20 +300,20 @@ fn check_filter_config(config: &ConfigSet) -> Result<()> {
         .get_all("uploadpack.blobpackfileuri")
         .find(|e| e.value.is_none())
     {
-        return Err(missing_value(e));
+        return Err(missing_value(e, opts));
     }
     Ok(())
 }
 
 /// A variable that needs a value has none: reported as git does.
-fn missing_value(e: &rgit_config::Entry) -> Error {
+fn missing_value(e: &rgit_config::Entry, opts: &Options) -> Error {
     use messages as msg;
     let name = String::from_utf8_lossy(&e.name);
-    eprintln!("error: {}", msg::missing_config_value(&name));
+    opts.diagnostic(Level::Error, &msg::missing_config_value(&name));
     let fatal = match &e.source.origin {
         rgit_config::Origin::File(p) => {
-            let cwd = std::env::current_dir().ok();
-            let shown = cwd
+            let shown = opts
+                .message_dir
                 .as_deref()
                 .and_then(|c| p.strip_prefix(c).ok())
                 .unwrap_or(p);

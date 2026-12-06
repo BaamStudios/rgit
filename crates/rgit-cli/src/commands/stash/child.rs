@@ -97,11 +97,6 @@ impl Call<'_> {
         self
     }
 
-    pub(crate) fn env(mut self, key: &str, value: &str) -> Self {
-        self.env.push((key.into(), value.into()));
-        self
-    }
-
     pub(crate) fn stdin(mut self, data: Vec<u8>) -> Self {
         self.stdin = Some(data);
         self

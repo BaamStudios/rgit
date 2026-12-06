@@ -587,7 +587,12 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
     let object_dir = std::env::var_os("GIT_OBJECT_DIRECTORY")
         .map(PathBuf::from)
         .unwrap_or_else(|| rgit_fs::path::join(&refs.common_dir, "objects"));
-    let objects = Objects::open(object_dir, kind);
+    let objects = Objects::open(
+        object_dir,
+        kind,
+        &crate::odb_env::object_dirs(),
+        crate::odb_env::prepare,
+    );
     let mut out = std::io::stdout().lock();
     let mut shown = 0;
     for (k, e) in entries.iter().rev().enumerate().skip(start) {

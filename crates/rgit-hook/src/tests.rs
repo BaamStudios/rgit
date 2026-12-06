@@ -23,6 +23,7 @@ fn hooks(text: &str, dir: Option<&Path>, run_dir: &Path) -> Hooks {
         run_dir.to_path_buf(),
         Vec::new(),
         Advisor::silent(),
+        None,
     )
 }
 
@@ -152,4 +153,36 @@ fn hookdir_needs_executable_bit() {
         std::fs::read_to_string(dir.path().join("arg")).unwrap(),
         "one\n"
     );
+}
+
+/// A writer whose bytes can be read after it was handed away.
+#[cfg(unix)]
+#[derive(Clone, Default)]
+struct Collected(std::rc::Rc<RefCell<Vec<u8>>>);
+
+#[cfg(unix)]
+impl Write for Collected {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn output_goes_to_the_writer_or_nowhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = "[hook \"a\"]\n\tcommand = \"echo out; echo err >&2\"\n\tevent = e\n";
+    let collected = Collected::default();
+    let h = hooks(cfg, None, dir.path()).with_output(Output::writer(collected.clone()));
+    let outcome = h.run("e", &RunOptions::default()).unwrap();
+    assert!(outcome.ok());
+    assert_eq!(&*collected.0.borrow(), b"out\nerr\n");
+
+    // Without an output nothing is written anywhere, and the hook runs.
+    let h = hooks(cfg, None, dir.path());
+    assert_eq!(h.run("e", &RunOptions::default()).unwrap().ran, 1);
 }

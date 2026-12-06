@@ -167,6 +167,6 @@ fn signature(resolver: &Resolver<'_>, role: Role) -> Result<Signature, Die> {
 }
 
 fn problem(p: rgit_ident::Problem) -> Die {
-    p.print();
+    eprint!("{}", p.stderr_text());
     Die::Exit(rgit_options::EXIT_FATAL)
 }

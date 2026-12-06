@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 
 [lints]
@@ -23,6 +24,7 @@ rgit-ident = { path = "../rgit-ident" }
 rgit-object = { path = "../rgit-object" }
 rgit-odb = { path = "../rgit-odb" }
 rgit-pack = { path = "../rgit-pack" }
+rgit-progress = { path = "../rgit-progress" }
 rgit-protocol = { path = "../rgit-protocol" }
 rgit-refs = { path = "../rgit-refs" }
 rgit-remote = { path = "../rgit-remote" }

@@ -151,7 +151,7 @@ fn list_all(set: &ConfigSet, env: &dyn Environment, buf: &mut Vec<u8>) -> CmdRes
 }
 
 fn problem(p: Problem) -> Die {
-    p.print();
+    eprint!("{}", p.stderr_text());
     Die::Exit(rgit_options::EXIT_FATAL)
 }
 

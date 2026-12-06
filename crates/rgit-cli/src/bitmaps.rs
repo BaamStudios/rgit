@@ -107,7 +107,11 @@ pub fn write_for_pack(
     };
     if progress {
         let n = written.selected as u64;
-        let mut meter = rgit_progress::Progress::start(msg::PROGRESS_BUILDING, n, true);
+        let mut meter = rgit_progress::Progress::start(
+            msg::PROGRESS_BUILDING,
+            n,
+            &crate::callbacks::meters(true),
+        );
         meter.set(n);
         meter.stop();
     }
@@ -672,7 +676,7 @@ pub fn write_for_midx(
     let pseudo = pseudo_input(setup, config, &store.odb, previous.as_ref())?;
     drop(previous);
     let written = match bw::write_bitmap(
-        &store.odb,
+        &*store.odb,
         hash,
         &objs,
         &candidates,

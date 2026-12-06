@@ -50,7 +50,6 @@ use rgit_refs::name::{RefNameFlags, is_valid_refname};
 use rgit_refs::{IterItem, IterOptions, MAX_SYMREF_DEPTH, RefStore, Target};
 
 use crate::messages::pack_objects as msg;
-use crate::messages::push as push_msg;
 use crate::prelude::*;
 use crate::repo::{self, Mode};
 
@@ -421,6 +420,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let show_progress = level > 0;
     opts.progress = pw::WriteProgress {
+        meters: crate::callbacks::meters(true),
         compress: show_progress,
         write: level > 1 || (show_progress && !stdout.get()),
         throughput: level > 1 && stdout.get(),
@@ -440,7 +440,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // Allowing missing objects means not fetching them; so does leaving
     // out the promisor objects.
     if missing_action != Missing::Error || omit_promisor {
-        rgit_odb::lazy::set_enabled(false);
+        crate::promisor::lazy().set_enabled(false);
     }
     let allow_missing = |id: &ObjectId| match missing_action {
         Missing::Error => false,
@@ -511,10 +511,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         let mut extra = Vec::new();
         if reflog.get() {
-            extra.extend(crate::housekeeping::reach::all_reflog_objects(&setup));
+            extra.extend(crate::housekeeping::reach::all_reflog_objects(&crate::housekeeping::sources(&setup)));
         }
         if indexed_objects.get() {
-            extra.extend(crate::housekeeping::reach::all_index_objects(&setup));
+            extra.extend(crate::housekeeping::reach::all_index_objects(&crate::housekeeping::sources(&setup)));
         }
         for id in extra {
             if odb.contains(&id) {
@@ -606,7 +606,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut listed = listed;
     if pack_loose_unreachable.get() {
         // `--pack-loose-unreachable`: the loose objects not listed go in too.
-        let objects = rgit_odb::objects_dir(&setup.cwd.join(&setup.common_dir));
+        let objects = crate::odb_env::objects_dir(&setup.cwd.join(&setup.common_dir));
         let have: std::collections::HashSet<ObjectId> = listed.iter().map(|o| o.id).collect();
         let mut extra: Vec<ObjectId> =
             crate::housekeeping::store::loose_objects(&objects, hash)
@@ -860,9 +860,9 @@ fn loosen_unreachable(
     reachable: &std::collections::HashSet<ObjectId>,
     expiry: Option<u64>,
 ) -> Result<(), Die> {
-    let objects = rgit_odb::objects_dir(&setup.cwd.join(&setup.common_dir));
+    let objects = crate::odb_env::objects_dir(&setup.cwd.join(&setup.common_dir));
     let pack_dir = objects.join("pack");
-    let alternates = rgit_odb::resolve_alternates(&objects);
+    let alternates = crate::odb_env::resolve_alternates(&objects);
     let alt_packs: Vec<std::sync::Arc<rgit_pack::Pack>> = alternates
         .iter()
         .flat_map(|alt| rgit_pack::PackSet::open(alt.join("pack"), odb.hash_kind()).packs())
@@ -913,25 +913,7 @@ pub(crate) fn show_enumerated(listed: &[ListedObject], bases: &[ListedObject]) {
 /// [`show_enumerated`]; `reused` objects sent verbatim from a bitmapped
 /// pack are not counted.
 fn show_enumerated_reused(listed: &[ListedObject], bases: &[ListedObject], reused: usize) {
-    let paths: std::collections::HashSet<u32> = listed
-        .iter()
-        .filter(|o| matches!(o.kind, ObjectKind::Tree | ObjectKind::Blob))
-        .map(|o| o.name_hash)
-        .collect();
-    let n = (listed.len()
-        + bases
-            .iter()
-            .filter(|b| paths.contains(&b.name_hash))
-            .count()) as u64;
-    let mut meter = rgit_progress::Progress::start(push_msg::PROGRESS_ENUMERATING, 0, true);
-    meter.set(n);
-    meter.stop();
-    let counted = n.saturating_sub(reused as u64);
-    let mut meter = rgit_progress::Progress::start(push_msg::PROGRESS_COUNTING, counted, true);
-    for i in 1..=counted {
-        meter.set(i);
-    }
-    meter.stop();
+    rgit_porcelain::push::send::show_enumerated(listed, bases, reused, &crate::callbacks::meters(true));
 }
 
 /// `pack.usePathWalk`: group objects by path for the delta search (also
@@ -1132,37 +1114,7 @@ pub(crate) fn island_core_first(ordered: &mut [ListedObject], islands: Option<&p
 /// `pack.windowMemory`, `pack.threads`, `pack.compression` (else
 /// `core.compression`) and `core.bigFileThreshold`. Also used by `push`.
 pub(crate) fn config_options(config: &ConfigSet) -> Result<WriteOptions, Die> {
-    let mut opts = WriteOptions {
-        compression: config_compression(config)?,
-        ..WriteOptions::default()
-    };
-    let int = |key: &str, wide: bool| -> Result<Option<i64>, Die> {
-        let v = if wide {
-            config.int64(key)
-        } else {
-            config.int(key)
-        };
-        v.map_err(|e| Die::Fatal(e.to_string()))
-    };
-    if let Some(v) = int("pack.window", false)? {
-        opts.window = v.max(0) as usize;
-    }
-    if let Some(v) = int("pack.depth", false)? {
-        opts.max_depth = v.max(0) as u32;
-    }
-    if let Some(v) = int("pack.windowmemory", true)? {
-        opts.window_memory = v.max(0) as u64;
-    }
-    if let Some(v) = int("pack.threads", false)? {
-        opts.threads = v.max(0) as usize;
-    }
-    if let Some(v) = config
-        .ulong("core.bigfilethreshold")
-        .map_err(|e| Die::Fatal(e.to_string()))?
-    {
-        opts.big_file_threshold = v;
-    }
-    Ok(opts)
+    rgit_porcelain::push::pack_options(config).map_err(Die::Fatal)
 }
 
 /// `--index-version=<version>[,<offset>]`.
@@ -1358,21 +1310,8 @@ fn set_read_only(path: &Path) {
 }
 
 /// `pack.compression`, else `core.compression`; `-1` is zlib's default.
-fn config_compression(config: &ConfigSet) -> Result<Option<u32>, Die> {
-    for key in ["pack.compression", "core.compression"] {
-        if let Ok(Some(v)) = config.int(key) {
-            return check_level(v);
-        }
-    }
-    Ok(None)
-}
-
 fn check_level(level: i64) -> Result<Option<u32>, Die> {
-    match level {
-        -1 => Ok(None),
-        0..=9 => Ok(Some(level as u32)),
-        _ => Err(Die::Fatal(msg::bad_compression(level))),
-    }
+    rgit_porcelain::push::compression_level(level).map_err(Die::Fatal)
 }
 
 fn read_line(input: &mut dyn BufRead) -> Result<Option<String>, Die> {
@@ -1464,7 +1403,7 @@ fn shallow_file_commits(ctx: &Context, setup: &rgit_repo::Setup) -> Vec<ObjectId
     let file = match ctx.shallow_file.as_deref() {
         Some("") => return Vec::new(),
         Some(f) => PathBuf::from(f),
-        None => rgit_fetch::shallow::file_for(&setup.common_dir),
+        None => rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default()),
     };
     rgit_fetch::shallow::read(&file, setup.format.object_format)
 }
@@ -1676,9 +1615,9 @@ impl Skip {
 
     fn apply(&self, odb: &ObjectDatabase, setup: &rgit_repo::Setup, listed: &mut Vec<ListedObject>) {
         let local_packs = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
-        let objects = rgit_odb::objects_dir(&setup.cwd.join(&setup.common_dir));
+        let objects = crate::odb_env::objects_dir(&setup.cwd.join(&setup.common_dir));
         let alternates = if self.packed || self.local {
-            rgit_odb::resolve_alternates(&objects)
+            crate::odb_env::resolve_alternates(&objects)
         } else {
             Vec::new()
         };

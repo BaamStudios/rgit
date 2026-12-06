@@ -86,14 +86,6 @@ pub fn already_in_progress_hint(action: &str, skip: bool) -> String {
 pub const ABORT_UNBORN: &str = "cannot abort from a branch yet to be born";
 pub const MOVED_HEAD: &str = "You seem to have moved HEAD. Not rewinding, check your HEAD!";
 
-pub fn could_not_apply(abbrev: &str, subject: &str) -> String {
-    format!("could not apply {abbrev}... {subject}")
-}
-
-pub fn could_not_revert(abbrev: &str, subject: &str) -> String {
-    format!("could not revert {abbrev}... {subject}")
-}
-
 /// The advice after a conflict that stopped the sequence.
 pub fn conflict_advice(action: &str) -> String {
     format!(
@@ -121,30 +113,6 @@ pub const CHERRY_PICK_UNMERGED: &str =
     "Cherry-picking is not possible because you have unmerged files.";
 pub const REVERT_UNMERGED: &str = "Reverting is not possible because you have unmerged files.";
 
-pub fn merge_without_mainline(id: &str) -> String {
-    format!("commit {id} is a merge but no -m option was given.")
-}
-
-pub fn no_such_parent(id: &str, n: usize) -> String {
-    format!("commit {id} does not have parent {n}")
-}
-
-pub fn cannot_get_message(abbrev: &str) -> String {
-    format!("cannot get commit message for {abbrev}")
-}
-
-pub fn invalid_command(word: &str) -> String {
-    format!("invalid command '{word}'")
-}
-
-pub fn invalid_line(n: usize, line: &str) -> String {
-    format!("invalid line {n}: {line}")
-}
-
-pub fn could_not_parse(word: &str) -> String {
-    format!("could not parse '{word}'")
-}
-
 pub fn unusable_todo(path: &str) -> String {
     format!("unusable instruction sheet: '{path}'")
 }
@@ -152,47 +120,9 @@ pub fn unusable_todo(path: &str) -> String {
 pub const PICK_DURING_REVERT: &str = "cannot cherry-pick during a revert.";
 pub const REVERT_DURING_PICK: &str = "cannot revert during a cherry-pick.";
 
-pub fn could_not_read(path: &str) -> String {
-    format!("could not read '{path}'.")
-}
-
-/// The reflog message of a commit made by the sequencer.
-pub fn reflog(action: &str, subject: &str) -> String {
-    format!("{action}: {subject}")
-}
-
-pub const FAST_FORWARD: &str = "fast-forward";
-
-/// The label of a missing parent (a root commit).
-pub const EMPTY_TREE_LABEL: &str = "(empty tree)";
-
-/// The labels of the conflict markers.
-pub fn parent_of(label: &str) -> String {
-    format!("parent of {label}")
-}
-
-/// `-x`.
-pub fn cherry_picked_from(id: &str) -> String {
-    format!("(cherry picked from commit {id})")
-}
-
-pub fn revert_subject(subject: &[u8]) -> Vec<u8> {
-    [b"Revert \"".as_slice(), subject, b"\""].concat()
-}
-
-/// Replaces "Revert " at the start of the subject of a revert of a revert.
-pub const REAPPLY: &str = "Reapply ";
-
-pub fn this_reverts(id: &str) -> String {
-    format!("This reverts commit {id}")
-}
-
-pub fn reversing_changes(parent: &str) -> String {
-    format!(", reversing\nchanges made to {parent}")
-}
-
-/// The first line of a `--reference` revert, after the comment string.
-pub const SAY_WHY: &str = " *** SAY WHY WE ARE REVERTING ON THE TITLE LINE ***";
+pub use rgit_porcelain::messages::sequencer::{
+    could_not_apply, could_not_parse, could_not_read, could_not_revert,
+};
 
 pub fn dropping(abbrev: &str, subject: &str) -> String {
     format!("dropping {abbrev} {subject} -- patch contents already upstream")

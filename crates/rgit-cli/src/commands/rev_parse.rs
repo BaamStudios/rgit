@@ -436,7 +436,7 @@ impl State<'_, '_> {
     /// `--bisect`: the refs `refs/bisect/<new>*`, then `^refs/bisect/<old>*`
     /// (prefix matches with the current terms, as the reference git).
     fn show_bisect_refs(&mut self) -> Step {
-        let terms = crate::commands::bisect::Terms::of(self.setup);
+        let terms = crate::commands::bisect::terms_of(self.setup);
         let new = format!("refs/bisect/{}", terms.new);
         let old = format!("refs/bisect/{}", terms.old);
         let mut found: Vec<(bool, String, ObjectId)> = Vec::new();
@@ -511,8 +511,8 @@ impl State<'_, '_> {
             },
             // The shared index of a split index; nothing otherwise.
             "--shared-index-path" => {
-                let path = setup.cwd.join(rgit_index::index_path(&setup.git_dir));
-                let index = rgit_index::Index::read_file_in(
+                let path = setup.cwd.join(crate::index_config::index_path(&setup.git_dir));
+                let index = crate::sparse_index::read_file_in(
                     &path,
                     setup.format.object_format,
                     &rgit_index::ReadOptions::default(),
@@ -572,7 +572,7 @@ impl State<'_, '_> {
             "--is-inside-work-tree" => setup.is_inside_work_tree().to_string(),
             "--is-inside-git-dir" => setup.is_inside_git_dir().to_string(),
             "--is-shallow-repository" => {
-                let file = rgit_fetch::shallow::file_for(&setup.common_dir);
+                let file = rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default());
                 let shallow = std::fs::metadata(file).is_ok_and(|m| m.len() > 0);
                 shallow.to_string()
             }
@@ -1203,8 +1203,8 @@ fn superproject_working_tree(setup: &Setup, command_line: &rgit_config::CommandL
     let rel = top.strip_prefix(&sup_top).ok()?;
     let rel = rgit_fs::path::to_slash(rel.to_path_buf());
     let git_dir = rgit_repo::path::absolute(&sup.git_dir, &sup.cwd);
-    let index = rgit_index::Index::read_file_in(
-        rgit_index::index_path(&git_dir),
+    let index = crate::sparse_index::read_file_in(
+        crate::index_config::index_path(&git_dir),
         sup.format.object_format,
         &rgit_index::ReadOptions::default(),
         Some(&git_dir),

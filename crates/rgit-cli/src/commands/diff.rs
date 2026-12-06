@@ -288,7 +288,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 root: &root,
                 checker: &checker,
                 hash: repo.hash,
-                submodules: submodules.as_ref(),
+                submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
                 dirty: Default::default(),
             };
             let mut pairs = collect::files(&index, &pathspec, &wt, false)?;
@@ -350,7 +350,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     root: &root,
                     checker: &checker,
                     hash: repo.hash,
-                    submodules: submodules.as_ref(),
+                    submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
                     dirty: Default::default(),
                 };
                 (
@@ -384,10 +384,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if !cached && trees.is_empty() {
         auto_refresh_index(&repo);
     }
+    let index_read = trees.len() != 2;
     page(ctx, Some(&repo), &opts)?;
     let mut out = Output::new(Some(&repo), repo.hash, &opts, formats, true)?;
     out.attr_tree = attr_tree;
     out.set_color(&opts)?;
+    // Like git, external programs get work tree files only where the
+    // index was read (not for two commits).
+    out.worktree_files = index_read;
     if let Some((s, d)) = mnemonic {
         out.mnemonic(&opts, s, d);
     }
@@ -528,6 +532,7 @@ fn diff_blobs(
     page(ctx, Some(repo), opts)?;
     let mut out = Output::new(Some(repo), repo.hash, opts, formats, true)?;
     out.attr_tree = attr_tree;
+    out.worktree_files = false;
     out.set_color(opts)?;
     let (bytes, changed) = out.render(vec![pair])?;
     Ok(out.finish(&bytes, changed, opts))

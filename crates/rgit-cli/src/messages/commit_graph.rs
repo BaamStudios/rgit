@@ -64,7 +64,3 @@ pub fn malformed_expiration(v: &str) -> String {
 pub fn could_not_read(hex: &str) -> String {
     format!("Could not read {hex}")
 }
-
-pub fn exists_in_graph_only(hex: &str) -> String {
-    format!("commit {hex} exists in commit-graph but not in the object database")
-}

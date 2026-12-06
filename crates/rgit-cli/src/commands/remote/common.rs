@@ -71,13 +71,7 @@ impl Repo {
     /// `$GIT_DIR/remotes/<name>` or `$GIT_DIR/branches/<name>`, if one
     /// exists.
     pub fn legacy_file(&self, name: &str) -> Option<PathBuf> {
-        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
-            return None;
-        }
-        ["remotes", "branches"]
-            .iter()
-            .map(|d| self.setup.common_dir.join(d).join(name))
-            .find(|p| p.is_file())
+        rgit_porcelain::remote::legacy_file(&self.setup.common_dir, name)
     }
 
     /// Whether `name` is a remote of this repository, as `add`, `rename`,
@@ -188,6 +182,9 @@ impl Repo {
                 .map(|u| u.to_str_lossy().into_owned()),
             ip: IpVersion::Any,
             verbose: false,
+            sink: crate::callbacks::stderr_sink(),
+            cancel: None,
+            credentials: rgit_transport::credential::CredentialSource::Interactive,
         };
         let fatal = |e: rgit_fetch::Error| Die::Fatal(e.to_string());
         let mut session = Session::connect(&url, &settings, "remote").map_err(fatal)?;
@@ -218,12 +215,7 @@ pub fn write_die(e: WriteError) -> Die {
 /// Whether `name` can name a remote: its remote-tracking branches
 /// `refs/remotes/<name>/<branch>` must be valid reference names (observed:
 /// git rejects names with `..`, `:`, spaces, and the empty name).
-pub fn valid_name(name: &str) -> bool {
-    let mut probe = String::from("refs/remotes/");
-    probe.push_str(name);
-    probe.push_str("/x");
-    rgit_refs::name::is_valid_refname(probe.as_bytes(), rgit_refs::name::RefNameFlags::STRICT)
-}
+pub use rgit_porcelain::remote::valid_name;
 
 /// How `git pull` integrates a branch (`branch.<name>.rebase`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

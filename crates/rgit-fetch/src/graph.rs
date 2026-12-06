@@ -279,7 +279,10 @@ pub fn refuse_graph_only_tips(repo: &crate::LocalRepo, tips: &[ObjectId]) -> cra
     }
     let objects = repo.objects_dir();
     let mut dirs = vec![objects.clone()];
-    dirs.extend(rgit_odb::resolve_alternates(&objects));
+    dirs.extend(rgit_odb::resolve_alternates(
+        &objects,
+        repo.odb.object_dirs(),
+    ));
     let opts = rgit_commitgraph::LoadOptions::new(repo.hash);
     let Some(graph) = rgit_commitgraph::Graph::load(&dirs, opts, &mut Vec::new()) else {
         return Ok(());

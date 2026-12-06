@@ -92,18 +92,20 @@ impl Modes {
             objects,
             specs,
             &PathCheckout {
-                source: tree,
-                worktree: true,
-                index: tree.is_some(),
-                overlay: self.overlay.unwrap_or(true),
-                stage: self.stage,
-                ignore_unmerged: self.force,
-                ignore_skip_worktree: self.ignore_skip_worktree,
+                how: rgit_porcelain::restore::PathCheckout {
+                    source: tree,
+                    worktree: true,
+                    index: tree.is_some(),
+                    overlay: self.overlay.unwrap_or(true),
+                    stage: self.stage,
+                    ignore_unmerged: self.force,
+                    ignore_skip_worktree: self.ignore_skip_worktree,
+                    quiet: self.quiet,
+                    merge: self
+                        .merge
+                        .then(|| rs::conflict_style(&repo.config, self.conflict.as_deref())),
+                },
                 report: report && !self.quiet,
-                quiet: self.quiet,
-                merge: self
-                    .merge
-                    .then(|| rs::conflict_style(&repo.config, self.conflict.as_deref())),
             },
         )?;
         // `post-checkout` with `HEAD` twice and flag 0 (not `restore`).
@@ -274,7 +276,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let repo = Repo::open(ctx, Mode::Required)?;
-    let auto = AutoSetup::from_config(&repo.config)?;
+    let auto = crate::tracking::auto_setup(&repo.config)?;
     let guess = sw::guess_enabled(&repo, guess.get());
     let objects = Objects::open(&repo.setup);
     let revs = Revs::new(ctx, &repo.setup)?;

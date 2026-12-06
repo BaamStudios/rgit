@@ -15,15 +15,18 @@
 //! [`FilesStore`] then forwards to [`crate::reftable::backend`], so that
 //! callers work with either format through the same type.
 
+mod iter;
 mod pack;
 mod transaction;
 
+pub use iter::RefIter;
 pub use pack::PackFilter;
 pub(crate) use transaction::check_old;
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rgit_fs::{FsyncMethod, SharedRepository, Timeout};
@@ -33,6 +36,7 @@ use crate::error::{Error, TransactionError};
 use crate::loose;
 use crate::name::{RefNameFlags, is_root_ref, is_valid_refname};
 use crate::packed::PackedRefs;
+use crate::reftable::stack::ReftableOptions;
 use crate::store::{
     IterItem, IterOptions, LogAllRefUpdates, MAX_SYMREF_DEPTH, PreparedTransaction, RefHooks,
     RefStore, RefUpdate,
@@ -56,6 +60,33 @@ pub struct FilesOptions {
     /// `core.ignorecase`: the file system treats names that differ in
     /// case as the same file, so conflicts can arise between them.
     pub ignore_case: bool,
+    /// The `reftable.*` settings for a repository in the reftable format.
+    /// `Some` hands them to the stacks of the store's repository (the
+    /// common directory and the worktree's own directory) when the store
+    /// is opened, and to the stack of another worktree when a name like
+    /// `worktrees/<id>/HEAD` reaches it; stores opened later with `None`
+    /// on the same repository use them too. `None` (the default) leaves
+    /// the stacks as they are: the default settings, or those an earlier
+    /// store of this process gave the same directory. Ignored for the
+    /// files format.
+    pub reftable: Option<ReftableOptions>,
+    /// The objects of a push are quarantined (git's `GIT_QUARANTINE_PATH`,
+    /// set for the hooks of `receive-pack`): every transaction and
+    /// `pack_refs` is refused ([`TransactionError::Quarantine`]). Also
+    /// true for every store while [`set_process_quarantine`] is on.
+    pub quarantine: bool,
+}
+
+/// See [`set_process_quarantine`].
+static PROCESS_QUARANTINE: AtomicBool = AtomicBool::new(false);
+
+/// Refuse reference updates in every store of this process, as if each
+/// had [`FilesOptions::quarantine`]. Library code never calls this and
+/// nothing here reads the environment: it is for a host whose whole
+/// process runs inside a quarantine, such as the command line started by
+/// a `pre-receive` hook with `GIT_QUARANTINE_PATH` set.
+pub fn set_process_quarantine(on: bool) {
+    PROCESS_QUARANTINE.store(on, Ordering::Relaxed);
 }
 
 impl Default for FilesOptions {
@@ -67,6 +98,8 @@ impl Default for FilesOptions {
             shared: SharedRepository::Umask,
             fsync: None,
             ignore_case: false,
+            reftable: None,
+            quarantine: false,
         }
     }
 }
@@ -84,6 +117,10 @@ pub struct FilesStore {
     /// The repository keeps its references in a reftable stack
     /// ([`crate::reftable::backend`]); the methods forward to it.
     pub(crate) reftable: bool,
+    /// The reftable stacks this store gave its settings to, held so that
+    /// they keep them while the store lives (the registry of stacks drops
+    /// stacks nobody holds).
+    rt_pins: Vec<Arc<crate::reftable::stack::Stack>>,
 }
 
 /// The parsed `packed-refs` with the stamp of the file it came from.
@@ -127,6 +164,12 @@ enum LooseRead {
 }
 
 impl FilesStore {
+    /// Whether reference updates are refused ([`FilesOptions::quarantine`],
+    /// [`set_process_quarantine`]).
+    pub(crate) fn quarantined(&self) -> bool {
+        self.options.quarantine || PROCESS_QUARANTINE.load(Ordering::Relaxed)
+    }
+
     /// A store for the repository at `git_dir`.
     pub fn new(git_dir: impl Into<PathBuf>, kind: HashKind) -> Self {
         Self::with_options(git_dir, kind, FilesOptions::default())
@@ -139,14 +182,19 @@ impl FilesStore {
         options: FilesOptions,
     ) -> Self {
         let git_dir = crate::location::resolve(&git_dir.into());
-        Self {
+        let mut store = Self {
             reftable: crate::reftable::backend::uses_reftable(&git_dir),
             git_dir,
             worktree_dir: None,
             kind,
             options,
             packed_cache: Arc::default(),
+            rt_pins: Vec::new(),
+        };
+        if let Some(stack) = store.rt_apply_options(&store.git_dir) {
+            store.rt_pins.push(stack);
         }
+        store
     }
 
     /// Per-worktree references of a linked worktree live in `dir` (its git
@@ -160,6 +208,11 @@ impl FilesStore {
                 (Ok(a), Ok(b)) if a == b
             );
         self.worktree_dir = (!same).then_some(dir);
+        if let Some(dir) = &self.worktree_dir {
+            if let Some(stack) = self.rt_apply_options(dir) {
+                self.rt_pins.push(stack);
+            }
+        }
         self
     }
 
@@ -587,7 +640,7 @@ impl RefStore for FilesStore {
         updates: Vec<RefUpdate>,
         hooks: &mut dyn RefHooks,
     ) -> Result<Box<dyn PreparedTransaction + 's>, TransactionError> {
-        if std::env::var_os("GIT_QUARANTINE_PATH").is_some() {
+        if self.quarantined() {
             return Err(TransactionError::Quarantine);
         }
         if self.reftable {

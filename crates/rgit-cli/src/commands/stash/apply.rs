@@ -6,12 +6,13 @@
 //! `--index`, the stashed index.
 
 use rgit_hash::ObjectId;
-use rgit_index::{AddOptions, Index, Stage};
+use rgit_index::AddOptions;
 use rgit_merge::{MergeResult, Options as MergeOptions};
 use rgit_unpack::{Merge, Options as UnpackOptions, Porcelain, Worktree};
 use rgit_worktree::stat::smudge_racy_entries;
 
-use super::child::{Git, TempIndex};
+use rgit_porcelain::stash::{self as ps, Out};
+
 use super::{Info, drop_entry, get_info, open, parse, refresh_index, say};
 use crate::commands::read_tree::{lock_failed, path_options, unpack_failed};
 use crate::messages::stash as msg;
@@ -35,13 +36,7 @@ impl Default for Labels {
     }
 }
 
-/// How an application ended.
-enum Outcome {
-    Clean,
-    Conflicts,
-    /// Failed; exit with this code.
-    Failed(i32),
-}
+use ps::Applied as Outcome;
 
 pub(crate) fn apply_cmd(ctx: &mut Context, args: &[String], pop: bool) -> CmdResult {
     let quiet = Cell::new(0);
@@ -102,7 +97,6 @@ pub(crate) fn apply_cmd(ctx: &mut Context, args: &[String], pop: bool) -> CmdRes
     if pop && !info.is_stash_ref {
         return Err(Die::Error(msg::not_stash_reference(&info.revision), 128));
     }
-    let git = Git::new(ctx, &repo)?;
     let index = match index.get() {
         -1 => repo
             .config
@@ -112,7 +106,7 @@ pub(crate) fn apply_cmd(ctx: &mut Context, args: &[String], pop: bool) -> CmdRes
             .unwrap_or(false),
         v => v > 0,
     };
-    match do_apply(&repo, &git, &info, index, quiet, &labels)? {
+    match do_apply(ctx, &repo, &info, index, quiet, &labels)? {
         Outcome::Clean => {
             if pop {
                 drop_entry(&repo, &info, quiet)?;
@@ -150,16 +144,22 @@ pub(crate) fn branch(ctx: &mut Context, args: &[String]) -> CmdResult {
     let mut repo = open(ctx)?;
     repo.work_tree()?;
     let info = get_info(&mut repo, &rest[1..])?;
-    let git = Git::new(ctx, &repo)?;
-    let code = git
-        .cmd(&["checkout", "-b", name.as_str(), &info.b_commit.to_hex()])
-        .status()?;
+    let argv = [
+        "checkout".to_owned(),
+        "-b".to_owned(),
+        name.clone(),
+        info.b_commit.to_hex(),
+    ];
+    let code = match crate::commands::checkout::run(ctx, &argv) {
+        Ok(code) => code,
+        Err(e) => e.emit(),
+    };
     if code != 0 {
         return Err(Die::Exit(code));
     }
     // The checkout changed HEAD and the index; read them again.
     let repo = open(ctx)?;
-    match do_apply(&repo, &git, &info, true, false, &Labels::default())? {
+    match do_apply(ctx, &repo, &info, true, false, &Labels::default())? {
         Outcome::Clean => {
             if info.is_stash_ref {
                 drop_entry(&repo, &info, false)?;
@@ -223,102 +223,119 @@ fn merge(
         .map_err(|e| Die::Fatal(e.to_string()))
 }
 
+/// The command line's side of [`rgit_porcelain::stash::apply`].
+struct Steps<'a> {
+    ctx: &'a mut Context,
+    repo: &'a Repo,
+    labels: &'a Labels,
+}
+
+impl ps::ApplySteps for Steps<'_> {
+    type Error = Die;
+
+    fn say(&mut self, to: Out, text: &[u8]) {
+        use std::io::Write;
+        match to {
+            Out::Stdout => {
+                let mut o = std::io::stdout().lock();
+                let _ = o.write_all(text);
+                let _ = o.write_all(b"\n");
+                let _ = o.flush();
+            }
+            Out::Stderr | Out::Error => {
+                let mut e = std::io::stderr().lock();
+                if to == Out::Error {
+                    let _ = e.write_all(b"error: ");
+                }
+                let _ = e.write_all(text);
+                let _ = e.write_all(b"\n");
+            }
+        }
+    }
+
+    fn refresh(&mut self) -> Result<bool, Die> {
+        Ok(refresh_index(self.repo).is_ok())
+    }
+
+    fn index_tree(&mut self) -> Result<Option<ObjectId>, Die> {
+        Ok(index_tree(self.repo))
+    }
+
+    fn merge(&mut self, base: &ObjectId, ours: &ObjectId, theirs: &ObjectId) -> Result<MergeResult, Die> {
+        merge(self.repo, *base, *ours, *theirs, self.labels)
+    }
+
+    fn log_head_reset(&mut self) {
+        log_head_reset(self.repo);
+    }
+
+    fn checkout(&mut self, c_tree: &ObjectId, result: &MergeResult) -> Result<Option<i32>, Die> {
+        Ok(checkout_result(self.repo, *c_tree, result)?.err())
+    }
+
+    fn auto_merge(&mut self, tree: &ObjectId) {
+        let _ = rgit_refs::write_root_ref_file(
+            &self.repo.setup.cwd.join(&self.repo.setup.git_dir),
+            "AUTO_MERGE",
+            format!("{}\n", tree.to_hex()).as_bytes(),
+        );
+    }
+
+    fn rerere(&mut self) -> Result<(), Die> {
+        crate::commands::rerere::run(self.ctx, &["rerere".to_owned()]).map(|_| ())
+    }
+
+    fn restore_untracked(&mut self, u: &ObjectId) -> Result<bool, Die> {
+        restore_untracked(self.repo, *u)
+    }
+
+    fn set_index(&mut self, tree: &ObjectId) -> Result<(), Die> {
+        set_index(self.repo, *tree)
+    }
+
+    fn reset_index_keep_new(&mut self, c_tree: &ObjectId) -> Result<(), Die> {
+        reset_index_keep_new(self.repo, *c_tree)
+    }
+
+    fn refresh_after(&mut self) {
+        super::refresh_after(self.repo);
+    }
+
+    fn status(&mut self) -> Result<(), Die> {
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        // Paths relative to the directory the command started in.
+        let _ = std::env::set_current_dir(&self.repo.setup.original_cwd);
+        let r = crate::commands::status::run(self.ctx, &["status".to_owned()]).map(|_| ());
+        let _ = std::env::set_current_dir(&self.repo.setup.cwd);
+        r
+    }
+}
+
 fn do_apply(
+    ctx: &mut Context,
     repo: &Repo,
-    git: &Git,
     info: &Info,
     restore_index: bool,
     quiet: bool,
     labels: &Labels,
 ) -> Result<Outcome, Die> {
-    if refresh_index(repo).is_err() {
-        eprintln!("error: {}", msg::COULD_NOT_WRITE_INDEX);
-        return Ok(Outcome::Failed(128));
-    }
-    let Some(c_tree) = index_tree(repo) else {
-        eprintln!("error: {}", msg::IN_MIDDLE_OF_MERGE);
-        return Ok(Outcome::Failed(128));
+    let parts = ps::Parts {
+        w: info.w,
+        w_tree: info.w_tree,
+        b_commit: info.b_commit,
+        b_tree: info.b_tree,
+        i_tree: info.i_tree,
+        u_tree: info.u_tree,
     };
-
-    // The stashed index, carried over to the current one.
-    let mut index_target = None;
-    if restore_index {
-        if info.b_tree == info.i_tree || c_tree == info.i_tree {
-            index_target = Some(c_tree);
-        } else {
-            let r = merge(repo, info.b_tree, c_tree, info.i_tree, labels)?;
-            if !r.clean {
-                eprintln!("{}", msg::CONFLICTS_IN_INDEX);
-                return Ok(Outcome::Failed(1));
-            }
-            index_target = Some(r.tree);
-            // git records a reset of HEAD to itself at this point.
-            log_head_reset(repo);
-        }
-    }
-
-    let mut outcome = Outcome::Clean;
-    let mut failed = None;
-    if info.w_tree == info.b_tree {
-        // Printed even with --quiet.
-        say(msg::ALREADY_UP_TO_DATE);
-    }
-    if info.w_tree != info.b_tree {
-        let result = merge(repo, info.b_tree, c_tree, info.w_tree, labels)?;
-        match checkout_result(repo, c_tree, &result)? {
-            Ok(()) => {
-                // Like every merge, the application records its result.
-                let _ = rgit_refs::write_root_ref_file(
-                    &repo.setup.cwd.join(&repo.setup.git_dir),
-                    "AUTO_MERGE",
-                    format!("{}\n", result.tree.to_hex()).as_bytes(),
-                );
-                if !quiet {
-                    let mut out = Vec::new();
-                    for m in &result.messages {
-                        out.extend_from_slice(&m.text);
-                        out.push(b'\n');
-                    }
-                    use std::io::Write;
-                    let mut o = std::io::stdout().lock();
-                    let _ = o.write_all(&out);
-                    let _ = o.flush();
-                }
-                if !result.clean {
-                    outcome = Outcome::Conflicts;
-                    // Records or replays the conflicts' resolutions.
-                    git.cmd(&["rerere"]).status()?;
-                }
-            }
-            Err(code) => failed = Some(code),
-        }
-    }
-    // The untracked files come back after the merge, even when it was
-    // refused.
-    if let Some(u) = info.u_tree {
-        if !restore_untracked(repo, git, u)? {
-            eprintln!("error: {}", msg::COULD_NOT_RESTORE_UNTRACKED);
-            failed = failed.or(Some(128));
-        }
-    }
-
-    if failed.is_none() && matches!(outcome, Outcome::Clean) {
-        match index_target {
-            Some(t) => set_index(repo, t)?,
-            None => reset_index_keep_new(repo, c_tree)?,
-        }
-    }
-
-    super::refresh_after(repo);
-    if !quiet {
-        git.cmd(&["status"])
-            .in_dir(&repo.setup.original_cwd)
-            .status()?;
-    }
-    Ok(match failed {
-        Some(code) => Outcome::Failed(code),
-        None => outcome,
-    })
+    let mut steps = Steps { ctx, repo, labels };
+    ps::apply(
+        &mut steps,
+        &parts,
+        ps::ApplyOptions {
+            index: restore_index,
+            quiet,
+        },
+    )
 }
 
 /// Moves the index and work tree from `c_tree` to the merge result,
@@ -339,6 +356,7 @@ fn checkout_result(
     let wt = Worktree {
         root: &work_tree,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let sparse_patterns = crate::sparse::load(repo);
     // Files the merge changes are written even outside the sparse
@@ -390,6 +408,7 @@ fn checkout_result(
                     .add(
                         e,
                         AddOptions {
+                            paths: crate::index_config::path_options(),
                             ok_to_replace: true,
                             skip_df_check: true,
                             ..Default::default()
@@ -412,22 +431,43 @@ fn checkout_result(
     Ok(Ok(()))
 }
 
-/// Writes the files of the untracked tree `u` into the work tree; false
-/// when one of them is in the way (reported by `checkout-index`).
-fn restore_untracked(repo: &Repo, git: &Git, u: ObjectId) -> Result<bool, Die> {
-    let tmp = TempIndex::new(repo, "stash-untracked-index");
-    let code = git
-        .cmd(&["read-tree", &u.to_hex()])
-        .index(&tmp.path)
-        .status()?;
-    if code != 0 {
-        return Ok(false);
-    }
-    let code = git
-        .cmd(&["checkout-index", "--all"])
-        .index(&tmp.path)
-        .status()?;
-    Ok(code == 0)
+/// Writes the files of the untracked tree `u` into the work tree
+/// (`checkout-index --all` from an index of `u`); false when one of them
+/// is in the way.
+fn restore_untracked(repo: &Repo, u: ObjectId) -> Result<bool, Die> {
+    let root = repo.work_tree()?;
+    let entries = rgit_unpack::tree_entries(repo.odb(), &u).map_err(unpack_failed)?;
+    let exists = |p: &[u8]| std::fs::symlink_metadata(crate::diff::collect::os_path(&root, p)).is_ok();
+    let mut write = |entries: Vec<rgit_index::Entry>| -> Result<(), Die> {
+        let mut index = rgit_index::Index::new(repo.hash);
+        let mut paths = Vec::with_capacity(entries.len());
+        for e in entries {
+            paths.push(e.path().to_vec());
+            index
+                .add(
+                    e,
+                    AddOptions {
+                        paths: crate::index_config::path_options(),
+                        ok_to_replace: true,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| Die::Fatal(e.to_string()))?;
+        }
+        let conv = crate::convert::Converter::checkout(repo, &index)?;
+        let symlinks = repo.config.bool("core.symlinks").ok().flatten().unwrap_or(true);
+        rgit_porcelain::mv::write_entries(
+            &root,
+            &mut index,
+            repo.odb(),
+            &paths,
+            &conv,
+            symlinks,
+            &crate::callbacks::stderr_sink(),
+        );
+        Ok(())
+    };
+    ps::restore_untracked(entries, &exists, &mut |m| eprintln!("{m}"), &mut write)
 }
 
 /// Without `--index`: the index goes back to `c_tree`, except that
@@ -439,47 +479,9 @@ fn reset_index_keep_new(repo: &Repo, c_tree: ObjectId) -> Result<(), Die> {
     let (merged, mtime) = repo.read_index()?;
     let mut old = Vec::new();
     super::flatten(repo, &c_tree, b"", &mut old)?;
-    old.sort_by(|a, b| a.0.cmp(&b.0));
-    let in_old = |p: &[u8]| old.binary_search_by(|o| o.0.as_slice().cmp(p)).is_ok();
-    let added: Vec<_> = merged
-        .entries()
-        .iter()
-        .filter(|e| !in_old(e.path()))
-        .cloned()
-        .collect();
-    // Keep the version and extensions of the merged index.
-    let mut index: Index = merged.clone();
-    index.clear_entries();
-    for (path, mode, id) in old {
-        let keep = merged
-            .get(&path, Stage::MERGED)
-            .filter(|e| e.mode.0 == mode && e.id == id)
-            .cloned();
-        let entry = keep.unwrap_or_else(|| {
-            rgit_index::Entry::new(path, Stage::MERGED, rgit_index::Mode(mode), id)
-        });
-        index
-            .add(
-                entry,
-                AddOptions {
-                    ok_to_replace: true,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-    }
-    for e in added {
-        index
-            .add(
-                e,
-                AddOptions {
-                    ok_to_replace: true,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-    }
-    index.set_cache_tree(None);
+    let mut index =
+        rgit_porcelain::stash::keep_new(&merged, old, crate::index_config::path_options())
+            .map_err(crate::repo_objects::die)?;
     if let Some(reference) = mtime {
         let checker = repo.checker(mtime)?;
         let _ = smudge_racy_entries(&mut index, reference, &checker);
@@ -489,15 +491,7 @@ fn reset_index_keep_new(repo: &Repo, c_tree: ObjectId) -> Result<(), Die> {
 
 /// The paths whose entries differ between trees `a` and `b`, sorted.
 fn changed_paths(repo: &Repo, a: ObjectId, b: ObjectId) -> Result<Vec<Vec<u8>>, Die> {
-    let a = rgit_unpack::tree_entries(repo.odb(), &a).map_err(unpack_failed)?;
-    let b = rgit_unpack::tree_entries(repo.odb(), &b).map_err(unpack_failed)?;
-    let key = |e: &rgit_index::Entry| (e.path().to_vec(), e.mode, e.id);
-    let a: std::collections::HashSet<_> = a.iter().map(key).collect();
-    let b: std::collections::HashSet<_> = b.iter().map(key).collect();
-    let mut out: Vec<Vec<u8>> = a.symmetric_difference(&b).map(|k| k.0.clone()).collect();
-    out.sort();
-    out.dedup();
-    Ok(out)
+    rgit_porcelain::stash::changed_paths(repo.odb(), &a, &b).map_err(unpack_failed)
 }
 
 /// With `--index`: the index becomes `tree` (stat data kept where the

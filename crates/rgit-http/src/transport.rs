@@ -7,13 +7,14 @@
 //! is buffered and sent as one POST on [`Connection::end_request`]; its
 //! response then becomes readable.
 
-use std::ffi::OsString;
 use std::io::{self, Read, Write};
 
 use bstr::ByteSlice;
-use rgit_config::{ConfigSet, SystemEnv};
+use rgit_config::ConfigSet;
 use rgit_transport::credential as cred;
-use rgit_transport::{ConnectOptions, Connection, Error as TError, Result as TResult, Transport};
+use rgit_transport::{
+    ConnectOptions, Connection, Error as TError, Result as TResult, Sink, Transport,
+};
 
 use crate::auth::{Credential, CredentialProvider};
 use crate::dumb::DumbHttp;
@@ -29,7 +30,7 @@ pub fn transport_for(
     url: &str,
     settings: &rgit_transport::Settings<'_>,
 ) -> TResult<Option<Box<dyn Transport>>> {
-    check_credentials_in_url(url, settings.config)?;
+    check_credentials_in_url(url, settings.config, &settings.sink)?;
     let scheme = url.split_once("://").map(|(s, _)| s);
     if !scheme.is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")) {
         return rgit_transport::transport_for(url, settings);
@@ -38,13 +39,9 @@ pub fn transport_for(
     let mut opts = HttpOptions::load(settings.config, &parsed, settings.env).map_err(other)?;
     apply_remote_proxy(&mut opts, settings.config, url, settings.env);
     for w in &opts.warnings {
-        eprintln!("warning: {w}");
+        settings.sink.warning(w);
     }
-    let credentials = SystemCredentials {
-        config: settings.config.clone(),
-        base_env: settings.base_env.clone(),
-        helper_caps: (false, false),
-    };
+    let credentials = ProviderAdapter::new(settings);
     Ok(Some(Box::new(
         HttpTransport::new(url, opts).with_credentials(Box::new(credentials)),
     )))
@@ -62,7 +59,8 @@ pub fn target_for(
 ) -> TResult<Option<rgit_transport::helper::Target>> {
     use rgit_transport::helper::{self, Target};
     if let Some(spec) = helper::spec_for(url, ctx) {
-        return helper::start_target(spec, ctx, &settings.base_env).map(Some);
+        let ctx = ctx.clone().with_env(settings.env);
+        return helper::start_target(spec, &ctx, &settings.base_env).map(Some);
     }
     Ok(transport_for(url, settings)?.map(Target::Transport))
 }
@@ -78,14 +76,12 @@ pub(crate) fn session_for(
     let mut opts = HttpOptions::load(settings.config, &parsed, settings.env)?;
     apply_remote_proxy(&mut opts, settings.config, url, settings.env);
     for w in &opts.warnings {
-        eprintln!("warning: {w}");
+        settings.sink.warning(w);
     }
-    let credentials = SystemCredentials {
-        config: settings.config.clone(),
-        base_env: settings.base_env.clone(),
-        helper_caps: (false, false),
-    };
-    Ok(SmartHttp::new(url, opts)?.with_credentials(credentials))
+    let credentials = ProviderAdapter::new(settings);
+    let mut session = SmartHttp::new(url, opts)?.with_credentials(credentials);
+    session.set_diagnostics(diagnostics_to(&settings.sink));
+    Ok(session)
 }
 
 /// Download the file at the `http://` or `https://` URL `url` (a bundle
@@ -93,14 +89,11 @@ pub(crate) fn session_for(
 pub fn download(url: &str, settings: &rgit_transport::Settings<'_>) -> TResult<Vec<u8>> {
     let parsed = Url::parse(url).map_err(other)?;
     let opts = HttpOptions::load(settings.config, &parsed, settings.env).map_err(other)?;
-    let credentials = SystemCredentials {
-        config: settings.config.clone(),
-        base_env: settings.base_env.clone(),
-        helper_caps: (false, false),
-    };
+    let credentials = ProviderAdapter::new(settings);
     let mut session = SmartHttp::new(url, opts)
         .map_err(other)?
         .with_credentials(credentials);
+    session.set_diagnostics(diagnostics_to(&settings.sink));
     session.get_file().map_err(other)
 }
 
@@ -113,14 +106,17 @@ pub fn download_stream(
 ) -> crate::Result<crate::RpcResponse> {
     let parsed = Url::parse(url)?;
     let opts = HttpOptions::load(settings.config, &parsed, settings.env)?;
-    let credentials = SystemCredentials {
-        config: settings.config.clone(),
-        base_env: settings.base_env.clone(),
-        helper_caps: (false, false),
-    };
-    SmartHttp::new(url, opts)?
-        .with_credentials(credentials)
-        .download()
+    let credentials = ProviderAdapter::new(settings);
+    let mut session = SmartHttp::new(url, opts)?.with_credentials(credentials);
+    session.set_diagnostics(diagnostics_to(&settings.sink));
+    session.download()
+}
+
+/// The diagnostics of a [`SmartHttp`] session as [`Sink::info`] lines (they
+/// carry their own prefixes).
+fn diagnostics_to(sink: &Sink) -> impl FnMut(&str) + Send + 'static {
+    let sink = sink.clone();
+    move |line| sink.info(line)
 }
 
 /// `remote.<name>.proxy` and `remote.<name>.proxyAuthMethod` of the remote
@@ -160,8 +156,13 @@ fn apply_remote_proxy(
 
 /// `transfer.credentialsInUrl` (`Documentation/config/transfer.adoc`):
 /// a URL with `user:password@` is allowed (default), warned about or
-/// refused. The password is shown as `<redacted>`.
-pub fn check_credentials_in_url(url: &str, config: &ConfigSet) -> TResult<()> {
+/// refused. The password is shown as `<redacted>`; the warning goes to
+/// `sink`.
+///
+/// # Errors
+///
+/// [`TError::Other`] when the setting says `die` or is not recognized.
+pub fn check_credentials_in_url(url: &str, config: &ConfigSet, sink: &Sink) -> TResult<()> {
     let mode = match config.string("transfer.credentialsinurl") {
         Ok(Some(v)) => v.to_str_lossy().into_owned(),
         _ => return Ok(()),
@@ -173,7 +174,7 @@ pub fn check_credentials_in_url(url: &str, config: &ConfigSet) -> TResult<()> {
     match mode.as_str() {
         "allow" => Ok(()),
         "warn" => {
-            eprintln!("warning: {msg}");
+            sink.warning(&msg);
             Ok(())
         }
         "die" => Err(TError::Other(msg)),
@@ -198,33 +199,33 @@ fn redact_password(url: &str) -> Option<String> {
     ))
 }
 
-/// The credential subsystem of `rgit-transport` (helpers from
-/// `credential.*`, askpass, terminal prompts) as a [`CredentialProvider`].
-struct SystemCredentials {
-    config: ConfigSet,
-    base_env: Vec<(OsString, OsString)>,
+/// The [`Credentials`](cred::Credentials) callback of the settings
+/// (helpers, git's prompts, or the caller's) as a [`CredentialProvider`].
+struct ProviderAdapter {
+    inner: Box<dyn cred::Credentials>,
     /// The capabilities (`authtype`, `state`) the helpers announced in
     /// the last `get`; `store` and `erase` pass on only those.
     helper_caps: (bool, bool),
 }
 
-impl SystemCredentials {
-    fn run(
-        &self,
-        cred: &Credential,
-        caps: (bool, bool),
-        op: impl FnOnce(&mut cred::Credential, &mut cred::CredentialContext<'_>) -> TResult<()>,
-    ) -> TResult<cred::Credential> {
-        let env = SystemEnv::default();
-        let mut prompter = cred::SystemPrompter;
-        let mut ctx = cred::CredentialContext {
-            env: &env,
-            config: &self.config,
-            base_env: self.base_env.clone(),
-            prompter: &mut prompter,
-        };
+impl ProviderAdapter {
+    fn new(settings: &rgit_transport::Settings<'_>) -> Self {
+        ProviderAdapter {
+            inner: settings.credentials.credentials(
+                settings.config,
+                settings.env,
+                &settings.base_env,
+                &settings.sink,
+            ),
+            helper_caps: (false, false),
+        }
+    }
+
+    /// `cred` in the terms of the helper protocol; `caps` are the
+    /// capabilities the caller announces.
+    fn convert(cred: &Credential, caps: (bool, bool)) -> cred::Credential {
         let s = |v: &Option<String>| v.as_deref().map(Into::into);
-        let mut c = cred::Credential {
+        cred::Credential {
             protocol: Some(cred.protocol.as_str().into()),
             host: Some(cred.host.as_str().into()),
             path: s(&cred.path),
@@ -244,17 +245,14 @@ impl SystemCredentials {
                 helper: false,
             },
             ..cred::Credential::default()
-        };
-        op(&mut c, &mut ctx)?;
-        Ok(c)
+        }
     }
 }
 
-impl CredentialProvider for SystemCredentials {
+impl CredentialProvider for ProviderAdapter {
     fn fill(&mut self, cred: &mut Credential) -> Result<(), String> {
-        let c = self
-            .run(cred, (true, true), |c, ctx| c.fill(ctx))
-            .map_err(|e| e.to_string())?;
+        let mut c = Self::convert(cred, (true, true));
+        self.inner.fill(&mut c).map_err(|e| e.to_string())?;
         self.helper_caps = (c.capa_authtype.helper, c.capa_state.helper);
         let s = |v: Option<bstr::BString>| v.map(|v| v.to_str_lossy().into_owned());
         cred.username = s(c.username);
@@ -293,11 +291,11 @@ impl CredentialProvider for SystemCredentials {
     }
 
     fn approve(&mut self, cred: &Credential) {
-        let _ = self.run(cred, self.helper_caps, |c, ctx| c.approve(ctx));
+        self.inner.approve(&Self::convert(cred, self.helper_caps));
     }
 
     fn reject(&mut self, cred: &Credential) {
-        let _ = self.run(cred, self.helper_caps, |c, ctx| c.reject(ctx));
+        self.inner.reject(&Self::convert(cred, self.helper_caps));
     }
 }
 
@@ -338,6 +336,7 @@ impl Transport for HttpTransport {
         let mut opts = self.opts.clone();
         opts.verbosity = opts.verbosity.max(options.verbosity);
         let mut session = SmartHttp::new(&self.url, opts).map_err(other)?;
+        session.set_diagnostics(diagnostics_to(&options.sink));
         if let Some(p) = self.provider.take() {
             session = session.with_credentials(p);
         }
@@ -358,6 +357,7 @@ impl Transport for HttpTransport {
                 service,
                 request: Vec::new(),
                 response: Box::new(io::empty()),
+                sink: options.sink.clone(),
             }));
         }
         let adv = match session.discover_any(service).map_err(other)? {
@@ -373,6 +373,7 @@ impl Transport for HttpTransport {
             service,
             request: Vec::new(),
             response: Box::new(io::Cursor::new(adv.data)),
+            sink: options.sink.clone(),
         }))
     }
     fn take_dumb(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
@@ -414,6 +415,8 @@ struct HttpConnection {
     service: Service,
     request: Vec<u8>,
     response: Box<dyn Read + Send>,
+    /// Where a failed `upload-archive` request is reported.
+    sink: Sink,
 }
 
 impl Read for HttpConnection {
@@ -444,7 +447,7 @@ impl Connection for HttpConnection {
             // As through git's helper: the failure is reported and the
             // response ends at once, which `archive` reports in turn.
             Err(e @ crate::Error::Rpc { .. }) if self.service == Service::UploadArchive => {
-                eprintln!("error: {e}");
+                self.sink.error(&e.to_string());
                 self.response = Box::new(io::Cursor::new(b"0000".to_vec()));
                 return Ok(());
             }

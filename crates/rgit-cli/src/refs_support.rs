@@ -11,9 +11,8 @@ use rgit_hash::{HashKind, ObjectId, Prefix};
 use rgit_object::ObjectKind;
 use rgit_odb::{LooseOptions, LooseStore};
 use rgit_pack::{DeltaBaseCache, PackSet};
-use rgit_refs::files::{FilesOptions, FilesStore};
-use rgit_refs::reflog::{Committer, FilesReflog, ReflogWriter};
-use rgit_refs::{LogAllRefUpdates, RefStore};
+use rgit_refs::files::FilesStore;
+use rgit_refs::reflog::{Committer, FilesReflog};
 use rgit_repo::Setup;
 
 use crate::Context;
@@ -31,113 +30,45 @@ pub fn load_config(ctx: &Context, setup: &Setup) -> Result<ConfigSet, crate::Die
 /// `core.sharedRepository` (default `umask`; a bad value counts as the
 /// default here, the config reader reports it elsewhere).
 pub fn shared_repository(config: &ConfigSet) -> rgit_fs::SharedRepository {
-    config
-        .string("core.sharedrepository")
-        .ok()
-        .flatten()
-        .and_then(|v| rgit_fs::SharedRepository::parse(&v.to_string()).ok())
-        .unwrap_or_default()
-}
-
-/// How reference files are flushed: the `core.fsyncMethod` when
-/// `core.fsync` includes `reference` (not by default). Bad values are
-/// reported where the object store reads the same settings.
-fn reference_fsync(config: &ConfigSet) -> Option<rgit_fs::FsyncMethod> {
-    let mut ignored = Vec::new();
-    let mut components = rgit_fs::FsyncComponents::PLATFORM_DEFAULT;
-    for entry in config.get_all("core.fsync") {
-        if let Ok(v) = entry.string() {
-            components = rgit_odb::parse_fsync(&String::from_utf8_lossy(v), &mut ignored);
-        }
-    }
-    if !components.contains(rgit_fs::FsyncComponents::REFERENCE) {
-        return None;
-    }
-    let method = config
-        .string("core.fsyncmethod")
-        .ok()
-        .flatten()
-        .and_then(|v| rgit_fs::FsyncMethod::from_name(&String::from_utf8_lossy(v)))
-        .unwrap_or_default();
-    Some(method)
+    rgit_porcelain::ref_update::shared_repository(config)
 }
 
 /// The files reference store of the repository, with
-/// `core.logAllRefUpdates` from the configuration.
+/// `core.logAllRefUpdates` from the configuration. Values of
+/// `reftable.*` outside of the format's limits end the command, as in
+/// git, which checks them when it opens the reference store.
 pub fn ref_store(setup: &Setup, config: &ConfigSet) -> FilesStore {
-    let mut options = FilesOptions::default();
-    let log_all = config
-        .string("core.logallrefupdates")
-        .ok()
-        .flatten()
-        .and_then(|v| LogAllRefUpdates::parse(&v.to_string()));
-    options.shared = shared_repository(config);
-    options.log_all_ref_updates = match log_all {
-        Some(v) => v,
-        None if setup.is_bare() => LogAllRefUpdates::False,
-        None => LogAllRefUpdates::True,
-    };
-    options.ignore_case = config
-        .bool("core.ignorecase")
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-    options.fsync = reference_fsync(config);
-    if let Ok(Some(ms)) = config.int("core.packedrefstimeout") {
-        options.packed_refs_timeout = rgit_fs::Timeout::from_millis(ms);
+    match rgit_porcelain::ref_update::ref_store(setup, config, reftable_defaults()) {
+        Ok(store) => store,
+        Err(text) => {
+            eprintln!("fatal: {text}");
+            std::process::exit(128);
+        }
     }
-    if let Ok(Some(ms)) = config.int("core.filesreflocktimeout") {
-        options.ref_lock_timeout = rgit_fs::Timeout::from_millis(ms);
-    }
-    if setup.format.ref_storage == rgit_repo::RefStorage::Reftable {
-        reftable_options(config);
-    }
-    FilesStore::with_options(
-        setup.common_dir.clone(),
-        setup.format.object_format,
-        options,
-    )
-    .with_worktree(setup.git_dir.clone())
 }
 
-/// Applies the `reftable.*` settings to the reftable stacks of this
-/// process. Values outside of the format's limits end the command, as in
-/// git, which checks them when it opens the reference store.
-fn reftable_options(config: &ConfigSet) {
-    use crate::messages::refs as msg;
-    let mut o = rgit_refs::reftable::stack::options();
-    let die = |text: &str| -> ! {
-        eprintln!("fatal: {text}");
-        std::process::exit(128);
-    };
-    if let Ok(Some(n)) = config.int("reftable.blocksize") {
-        if n > i64::from(rgit_refs::reftable::writer::MAX_BLOCK_SIZE) {
-            die(msg::REFTABLE_BLOCK_SIZE_TOO_LARGE);
-        }
-        if n > 0 {
-            o.block_size = n as u32;
+/// The default reftable settings of this process: compaction switched
+/// off by `GIT_TEST_REFTABLE_AUTOCOMPACTION` (the switch of git's test
+/// suite; anything but a false value leaves it on).
+fn reftable_defaults() -> rgit_refs::reftable::stack::ReftableOptions {
+    let mut o = rgit_refs::reftable::stack::ReftableOptions::default();
+    if let Some(v) = std::env::var_os("GIT_TEST_REFTABLE_AUTOCOMPACTION") {
+        let v = v.to_string_lossy().to_ascii_lowercase();
+        if matches!(v.as_str(), "false" | "no" | "off" | "0") {
+            o.auto_compact = false;
         }
     }
-    if let Ok(Some(n)) = config.int("reftable.restartinterval") {
-        if n > i64::from(u16::MAX) {
-            die(msg::REFTABLE_RESTART_INTERVAL_TOO_LARGE);
-        }
-        if n > 0 {
-            o.restart_interval = n as u16;
-        }
+    o
+}
+
+/// Makes every reftable stack of this process start with
+/// [`reftable_defaults`], so that the test switch applies also to stacks
+/// written before a reference store with the configuration is opened.
+pub fn init_reftable_defaults() {
+    let o = reftable_defaults();
+    if o != rgit_refs::reftable::stack::ReftableOptions::default() {
+        rgit_refs::reftable::stack::set_initial_options(Some(o));
     }
-    if let Ok(Some(b)) = config.bool("reftable.indexobjects") {
-        o.index_objects = b;
-    }
-    if let Ok(Some(n)) = config.int("reftable.geometricfactor") {
-        if n > 0 {
-            o.geometric_factor = n.min(255) as u8;
-        }
-    }
-    if let Ok(Some(ms)) = config.int("reftable.locktimeout") {
-        o.lock_timeout = rgit_fs::Timeout::from_millis(ms);
-    }
-    rgit_refs::reftable::stack::set_options(o);
 }
 
 /// The packs and loose objects of one object directory.
@@ -161,7 +92,7 @@ impl Objects {
     /// Opens the object directory of `setup`.
     pub fn open(setup: &Setup) -> Objects {
         let hash = setup.format.object_format;
-        let dir = rgit_odb::objects_dir(&setup.common_dir);
+        let dir = crate::odb_env::objects_dir(&setup.common_dir);
         Objects::at(&dir, hash)
     }
 
@@ -171,7 +102,11 @@ impl Objects {
             loose: LooseStore::new(d, hash, LooseOptions::default()),
         };
         let mut layers = vec![layer(dir)];
-        layers.extend(rgit_odb::resolve_alternates(dir).iter().map(|d| layer(d)));
+        layers.extend(
+            crate::odb_env::resolve_alternates(dir)
+                .iter()
+                .map(|d| layer(d)),
+        );
         Objects {
             layers,
             hash,
@@ -500,136 +435,97 @@ impl Revs {
 }
 
 /// Hooks for reference updates from the command line: object checks, and
-/// reflog entries through [`ReflogWriter`] (#30).
-pub struct UpdateHooks<'a> {
-    objects: &'a Objects,
-    writer: Option<ReflogWriter>,
-    store: FilesStore,
-    /// References that become symbolic: their entry is written even when
-    /// the resolved value stays the same.
-    symbolic: std::collections::HashSet<String>,
-    /// Runs the `reference-transaction` hook when set
-    /// ([`UpdateHooks::with_transaction_hook`]).
-    transaction_hook: Option<rgit_hook::Hooks>,
+/// reflog entries (#30); the logic is [`rgit_porcelain::ref_update::UpdateHooks`],
+/// this adds the process environment and the hooks of the command.
+pub struct UpdateHooks<'a>(pub rgit_porcelain::ref_update::UpdateHooks<'a, Objects>);
+
+impl rgit_porcelain::ref_update::ObjectInfo for Objects {
+    fn kind(&self, id: &ObjectId) -> Option<ObjectKind> {
+        Objects::kind(self, id)
+    }
+
+    fn peel_tag(&self, id: &ObjectId) -> Option<ObjectId> {
+        Objects::peel_tag(self, id)
+    }
+}
+
+/// The `reference-transaction` hook of `hooks` as a transaction hook.
+fn transaction_hook<'a>(
+    hooks: rgit_hook::Hooks,
+) -> rgit_porcelain::ref_update::TransactionHook<'a> {
+    Box::new(move |state: rgit_refs::HookState, input: &[u8]| {
+        let opts =
+            rgit_hook::RunOptions::with_args([state.as_str()]).stdin(rgit_hook::Input::Data(input));
+        Ok(hooks.run("reference-transaction", &opts)?.ok())
+    })
 }
 
 impl<'a> UpdateHooks<'a> {
     /// Hooks for the repository of `setup`.
     pub fn new(setup: &Setup, config: &ConfigSet, objects: &'a Objects) -> Self {
         let env = SystemEnv::default();
-        let committer = rgit_ident::IdentConfig::from_config(config)
-            .ok()
-            .and_then(|ic| {
-                rgit_ident::Resolver::new(&ic, &env)
-                    .ident(rgit_ident::Role::Committer, rgit_ident::Strictness::Lenient)
-                    .ok()
-            })
-            .map(|id| Committer::new(&id.name, &id.email, id.time, id.tz));
-        let logs = FilesReflog::new(
-            setup.git_dir.clone(),
-            setup.common_dir.clone(),
-            setup.format.object_format,
-        )
-        .with_shared(shared_repository(config));
-        UpdateHooks {
-            objects,
-            writer: committer.map(|c| ReflogWriter::new(logs, c)),
-            store: ref_store(setup, config),
-            symbolic: Default::default(),
-            // Every reference transaction runs `reference-transaction`.
-            transaction_hook: crate::hooks::with_context(
-                &crate::hooks::current_context(),
-                setup,
-                config,
-            )
-            .ok(),
-        }
+        let writer = rgit_porcelain::ref_update::reflog_writer(setup, config, &env);
+        let inner =
+            rgit_porcelain::ref_update::UpdateHooks::new(objects, ref_store(setup, config), writer)
+                // Every reference transaction runs `reference-transaction`.
+                .with_transaction_hook(
+                    crate::hooks::with_context(&crate::hooks::current_context(), setup, config)
+                        .ok()
+                        .map(transaction_hook),
+                );
+        UpdateHooks(inner)
     }
 
     /// Also run the `reference-transaction` hook of `hooks` (githooks(5)):
     /// once per phase with `<old> <new> <refname>` lines on its standard
     /// input; a failure in the `prepared` phase aborts the transaction.
-    pub fn with_transaction_hook(mut self, hooks: rgit_hook::Hooks) -> Self {
-        self.transaction_hook = Some(hooks);
-        self
+    pub fn with_transaction_hook(self, hooks: rgit_hook::Hooks) -> Self {
+        UpdateHooks(self.0.with_transaction_hook(Some(transaction_hook(hooks))))
     }
 
     /// Hooks that write no reflog entries (the caller writes them with
     /// [`UpdateHooks::log`]).
-    pub fn without_reflogs(mut self) -> Self {
-        self.writer = None;
-        self
+    pub fn without_reflogs(self) -> Self {
+        UpdateHooks(self.0.without_reflogs())
     }
 
     /// Who makes the updates (for reflog entries written elsewhere).
     pub fn committer(&self) -> Option<&Committer> {
-        self.writer.as_ref().map(|w| &w.committer)
+        self.0.committer()
     }
 
     /// The reflog files.
     pub fn reflogs(&self) -> Option<&FilesReflog> {
-        self.writer.as_ref().map(|w| &w.store)
+        self.0.reflogs()
     }
 
     /// Appends `<old> <new> <committer>\t<message>` to the log of `name`;
     /// with `create`, a missing log is created.
     pub fn log(&self, name: &str, old: ObjectId, new: ObjectId, message: &str, create: bool) {
-        if let Some(w) = &self.writer {
-            let _ = w.store.log_update(
-                name,
-                old,
-                new,
-                &w.committer,
-                &rgit_bstr::to_bytes(message),
-                create,
-            );
-        }
+        self.0.log(name, old, new, message, create);
     }
 
     /// Notes that `name` is made a symbolic reference.
     pub fn mark_symbolic(&mut self, name: &str) {
-        self.symbolic.insert(name.to_owned());
+        self.0.mark_symbolic(name);
     }
 }
 
 impl rgit_refs::RefHooks for UpdateHooks<'_> {
     fn check_object(&mut self, name: &str, oid: &ObjectId) -> Result<(), String> {
-        match self.objects.kind(oid) {
-            None => Err(rgit_refs::messages::nonexistent_object(name, oid)),
-            Some(k) if k != ObjectKind::Commit && name.starts_with("refs/heads/") => {
-                Err(rgit_refs::messages::non_commit_on_branch(oid, name))
-            }
-            Some(_) => Ok(()),
-        }
+        self.0.check_object(name, oid)
     }
 
     fn reflog_append(&mut self, update: &rgit_refs::ReflogUpdate) -> Result<(), String> {
-        // A symbolic update to a dangling target, or a dangling reference
-        // that stays dangling, gets no entry.
-        if update.new.is_null() && (update.old.is_null() || self.symbolic.contains(&update.name)) {
-            return Ok(());
-        }
-        // An unchanged value is not rewritten, so it gets no entry.
-        if update.old == update.new
-            && !self.symbolic.contains(&update.name)
-            && matches!(self.store.read_raw(&update.name), Ok(Some(rgit_refs::Target::Object(o))) if o == update.old)
-        {
-            return Ok(());
-        }
-        match &mut self.writer {
-            Some(w) => w.reflog_append(update),
-            None => Ok(()),
-        }
+        self.0.reflog_append(update)
     }
 
     fn reflog_delete(&mut self, name: &str) {
-        if let Some(w) = &mut self.writer {
-            w.reflog_delete(name);
-        }
+        self.0.reflog_delete(name);
     }
 
     fn peel(&mut self, oid: &ObjectId) -> Option<ObjectId> {
-        self.objects.peel_tag(oid)
+        self.0.peel(oid)
     }
 
     fn reference_transaction(
@@ -637,28 +533,6 @@ impl rgit_refs::RefHooks for UpdateHooks<'_> {
         state: rgit_refs::HookState,
         updates: &[(String, String, String)],
     ) -> Result<(), String> {
-        let Some(hooks) = &self.transaction_hook else {
-            return Ok(());
-        };
-        if updates.is_empty() {
-            return Ok(());
-        }
-        let mut input = Vec::new();
-        for (old, new, name) in updates {
-            input.extend_from_slice(format!("{old} {new} {name}\n").as_bytes());
-        }
-        let opts = rgit_hook::RunOptions::with_args([state.as_str()])
-            .stdin(rgit_hook::Input::Data(&input));
-        let outcome = hooks.run("reference-transaction", &opts)?;
-        let can_abort = matches!(
-            state,
-            rgit_refs::HookState::Preparing | rgit_refs::HookState::Prepared
-        );
-        if can_abort && !outcome.ok() {
-            return Err(crate::messages::hook::transaction_aborted_by_hook(
-                state.as_str(),
-            ));
-        }
-        Ok(())
+        self.0.reference_transaction(state, updates)
     }
 }

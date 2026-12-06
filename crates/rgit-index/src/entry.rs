@@ -314,70 +314,75 @@ pub const DEFAULT_MAX_PATH_LEN: usize = 1_073_740_799;
 /// 32 bits. Longer paths of a tree are refused before they are used.
 pub const MAX_ENTRY_PATH_LEN: usize = u32::MAX as usize;
 
-static MAX_PATH_LEN: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(DEFAULT_MAX_PATH_LEN);
-
-/// Sets the longest path [`verify_path`] accepts (`index.maxPathLen`) for
-/// the whole process.
-pub fn set_max_path_len(len: usize) {
-    MAX_PATH_LEN.store(len, std::sync::atomic::Ordering::Relaxed);
-}
-
-static PROTECT_NTFS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-static PROTECT_HFS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(cfg!(target_os = "macos"));
-
-/// Sets `core.protectNTFS` and `core.protectHFS` for the path checks of the
-/// whole process ([`verify_path`], [`verify_path_mode`], [`Index::add`]).
-/// Defaults, as in git: NTFS protection on every platform, HFS+ protection
-/// on macOS.
+/// The settings of the path checks ([`verify_path`], [`verify_path_mode`],
+/// [`Index::add`]): `index.maxPathLen`, `core.protectNTFS` and
+/// `core.protectHFS` of a repository.
+///
+/// The default is git's: [`DEFAULT_MAX_PATH_LEN`], NTFS protection on every
+/// platform, HFS+ protection on macOS.
+///
+/// ```
+/// use rgit_index::{PathOptions, verify_path};
+///
+/// let strict = PathOptions::default();
+/// assert!(!verify_path(b"GIT~1/config", &strict));
+/// assert!(!verify_path(b"a/b", &PathOptions { max_len: 2, ..strict }));
+/// ```
 ///
 /// [`Index::add`]: crate::Index::add
-pub fn set_path_protection(ntfs: bool, hfs: bool) {
-    PROTECT_NTFS.store(ntfs, std::sync::atomic::Ordering::Relaxed);
-    PROTECT_HFS.store(hfs, std::sync::atomic::Ordering::Relaxed);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathOptions {
+    /// `index.maxPathLen`: the longest path accepted, in bytes.
+    pub max_len: usize,
+    /// `core.protectNTFS`: refuse names NTFS takes for `.git`.
+    pub protect_ntfs: bool,
+    /// `core.protectHFS`: refuse names HFS+ takes for `.git`.
+    pub protect_hfs: bool,
 }
 
-/// The settings of [`set_path_protection`]: (`core.protectNTFS`,
-/// `core.protectHFS`).
-pub fn path_protection() -> (bool, bool) {
-    (
-        PROTECT_NTFS.load(std::sync::atomic::Ordering::Relaxed),
-        PROTECT_HFS.load(std::sync::atomic::Ordering::Relaxed),
-    )
+impl PathOptions {
+    /// git's defaults (see [`PathOptions`]).
+    pub const DEFAULT: PathOptions = PathOptions {
+        max_len: DEFAULT_MAX_PATH_LEN,
+        protect_ntfs: true,
+        protect_hfs: cfg!(target_os = "macos"),
+    };
+}
+
+impl Default for PathOptions {
+    fn default() -> PathOptions {
+        PathOptions::DEFAULT
+    }
 }
 
 /// Checks a path for the index: not empty, no leading or trailing `/`, no
-/// empty, `.`, `..` or `.git` (any case) component, not longer than the
-/// limit of [`set_max_path_len`], and no component that NTFS or HFS+ would
-/// take for `.git` while [`set_path_protection`] asks for that check.
-pub fn verify_path(path: &[u8]) -> bool {
-    let (ntfs, hfs) = path_protection();
-    verify_path_with(path, None, ntfs, hfs)
+/// empty, `.`, `..` or `.git` (any case) component, not longer than
+/// [`PathOptions::max_len`], and no component that NTFS or HFS+ would take
+/// for `.git` when `opts` asks for that check.
+pub fn verify_path(path: &[u8], opts: &PathOptions) -> bool {
+    verify_path_with(path, None, opts)
 }
 
 /// [`verify_path`] for an entry of `mode`: a symbolic link may not be named
 /// `.gitmodules` (or what NTFS or HFS+ take for it) in any directory.
-pub fn verify_path_mode(path: &[u8], mode: Mode) -> bool {
-    let (ntfs, hfs) = path_protection();
-    verify_path_with(path, Some(mode), ntfs, hfs)
+pub fn verify_path_mode(path: &[u8], mode: Mode, opts: &PathOptions) -> bool {
+    verify_path_with(path, Some(mode), opts)
 }
 
-/// [`verify_path_mode`] with explicit `core.protectNTFS` (`ntfs`) and
-/// `core.protectHFS` (`hfs`) settings.
+/// [`verify_path`] (`mode` is `None`) or [`verify_path_mode`].
 ///
-/// - NTFS: `.git` followed only by spaces and dots, `.git` followed by an
-///   alternate data stream (`.git::$INDEX_ALLOCATION`), the 8.3 short name
-///   `git~1`, and any of these behind a backslash (NTFS separates
-///   directories with backslashes too). On Windows every backslash is
-///   refused: it is a separator there, never part of a name.
-/// - HFS+: `.git` with code points HFS+ ignores when it compares names
-///   (zero-width joiners, direction marks, ...).
-pub fn verify_path_with(path: &[u8], mode: Option<Mode>, ntfs: bool, hfs: bool) -> bool {
-    if path.is_empty()
-        || path.len() > MAX_PATH_LEN.load(std::sync::atomic::Ordering::Relaxed)
-        || path.contains(&0)
-    {
+/// - NTFS ([`PathOptions::protect_ntfs`]): `.git` followed only by spaces
+///   and dots, `.git` followed by an alternate data stream
+///   (`.git::$INDEX_ALLOCATION`), the 8.3 short name `git~1`, and any of
+///   these behind a backslash (NTFS separates directories with
+///   backslashes too). On Windows every backslash is refused: it is a
+///   separator there, never part of a name.
+/// - HFS+ ([`PathOptions::protect_hfs`]): `.git` with code points HFS+
+///   ignores when it compares names (zero-width joiners, direction marks,
+///   ...).
+pub fn verify_path_with(path: &[u8], mode: Option<Mode>, opts: &PathOptions) -> bool {
+    let (ntfs, hfs) = (opts.protect_ntfs, opts.protect_hfs);
+    if path.is_empty() || path.len() > opts.max_len || path.contains(&0) {
         return false;
     }
     // A drive prefix (`C:/x`, `C:x`) names a place outside the work tree on

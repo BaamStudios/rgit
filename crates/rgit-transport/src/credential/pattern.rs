@@ -16,6 +16,8 @@
 
 use bstr::{BString, ByteSlice};
 
+use rgit_progress::callback::Sink;
+
 use super::{Credential, check_newlines, split_authority};
 
 /// A parsed `credential.<url>` subsection.
@@ -28,15 +30,15 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// Parse a possibly partial URL. `None` (after a warning) if a decoded
-    /// component contains a newline.
-    pub fn parse(s: &[u8]) -> Option<Pattern> {
+    /// Parse a possibly partial URL. `None` (after a warning to `sink`)
+    /// if a decoded component contains a newline.
+    pub fn parse(s: &[u8], sink: &Sink) -> Option<Pattern> {
         let (protocol, rest) = match s.find(b"://") {
             Some(i) => (Some(BString::from(&s[..i])), &s[i + 3..]),
             None => (None, s),
         };
         let parts = split_authority(rest);
-        if !check_newlines(&parts, s) {
+        if !check_newlines(&parts, s, sink) {
             return None;
         }
         Some(Pattern {
@@ -140,12 +142,12 @@ mod tests {
 
     fn cred(url: &str) -> Credential {
         let mut c = Credential::new();
-        c.set_url(url.as_bytes()).unwrap();
+        c.set_url(url.as_bytes(), &Sink::discard()).unwrap();
         c
     }
 
     fn m(pattern: &str, url: &str) -> bool {
-        Pattern::parse(pattern.as_bytes())
+        Pattern::parse(pattern.as_bytes(), &Sink::discard())
             .unwrap()
             .matches(&cred(url))
     }
@@ -210,6 +212,6 @@ mod tests {
 
     #[test]
     fn newline_in_pattern() {
-        assert!(Pattern::parse(b"with%0anewline").is_none());
+        assert!(Pattern::parse(b"with%0anewline", &Sink::discard()).is_none());
     }
 }

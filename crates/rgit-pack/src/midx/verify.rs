@@ -10,11 +10,11 @@
 use std::path::Path;
 
 use rgit_hash::HashKind;
-use rgit_progress::Progress;
+use rgit_progress::{Meters, Progress};
 
 use super::messages as m;
 use super::{MidxChain, MultiPackIndex, OpenError};
-use crate::PackIndex;
+use crate::{Notice, NoticeSink, PackIndex};
 
 /// Result of [`verify`].
 #[derive(Debug, Default)]
@@ -34,16 +34,42 @@ impl VerifyReport {
 
 /// Verify the MIDX of `pack_dir`. A missing MIDX verifies fine.
 ///
-/// `Err` is fatal (git dies with that message). Problems are printed to
-/// standard error as they are found, and also returned.
-pub fn verify(pack_dir: &Path, kind: HashKind, progress: bool) -> Result<VerifyReport, OpenError> {
+/// Problems are passed to `notice` as they are found (load errors as
+/// [`Notice::Error`], report lines as [`Notice::Plain`]), so that they
+/// appear between the progress meters as git shows them, and are also
+/// returned in the [`VerifyReport`].
+///
+/// # Errors
+///
+/// `Err` is fatal (git dies with that message); the load errors before it
+/// have been passed to `notice`.
+///
+/// # Example
+///
+/// ```no_run
+/// # use rgit_hash::HashKind;
+/// let report = rgit_pack::midx::verify::verify(
+///     std::path::Path::new(".git/objects/pack"),
+///     HashKind::Sha1,
+///     &rgit_progress::Meters::hidden(),
+///     &mut |n| eprintln!("{n}"),
+/// )?;
+/// assert!(!report.failed());
+/// # Ok::<(), rgit_pack::midx::OpenError>(())
+/// ```
+pub fn verify(
+    pack_dir: &Path,
+    kind: HashKind,
+    progress: &Meters,
+    notice: NoticeSink<'_>,
+) -> Result<VerifyReport, OpenError> {
     let mut report = VerifyReport::default();
     let chain = MidxChain::open(pack_dir, kind, &mut report.load_errors);
     let chain = match chain {
         Ok(c) => c,
         Err(e) => {
             for l in &report.load_errors {
-                eprintln!("error: {l}");
+                notice(Notice::Error(l));
             }
             return Err(e);
         }
@@ -51,15 +77,15 @@ pub fn verify(pack_dir: &Path, kind: HashKind, progress: bool) -> Result<VerifyR
     let Some(chain) = chain else {
         if !report.load_errors.is_empty() {
             for e in &report.load_errors {
-                eprintln!("error: {e}");
+                notice(Notice::Error(e));
             }
             report.load_errors.push(m::EXISTS_BUT_UNPARSABLE.into());
-            eprintln!("error: {}", m::EXISTS_BUT_UNPARSABLE);
+            notice(Notice::Error(m::EXISTS_BUT_UNPARSABLE));
         }
         return Ok(report);
     };
     let mut say = |r: &mut VerifyReport, line: String| {
-        eprintln!("{line}");
+        notice(Notice::Plain(&line));
         r.problems.push(line);
     };
 
@@ -89,7 +115,7 @@ fn verify_layer(
     pack_dir: &Path,
     kind: HashKind,
     midx: &MultiPackIndex,
-    progress: bool,
+    progress: &Meters,
     report: &mut VerifyReport,
     say: &mut Say<'_>,
 ) -> Result<(), OpenError> {

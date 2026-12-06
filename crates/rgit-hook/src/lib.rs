@@ -10,20 +10,25 @@
 //! `advice.ignoredHook` hint.
 //!
 //! Hooks run in the given directory (the top of the work tree, or the git
-//! directory of a bare repository) with the caller's environment. Their
-//! standard output goes to standard error unless the caller keeps it apart
-//! (`pre-push`); standard input is empty, a file or bytes fed through a
-//! pipe. The exit codes of all hooks of an event are or-ed together.
+//! directory of a bare repository) with the caller's environment; standard
+//! input is empty, a file or bytes fed through a pipe. The exit codes of
+//! all hooks of an event are or-ed together.
+//!
+//! Their output goes where the caller's [`Output`] says: nowhere (the
+//! default), collected into a writer, or (the command line) straight to
+//! the process's standard error, with standard output kept apart when the
+//! caller asks (`pre-push`).
 //!
 //! With more than one job (`-j`, `hook.<event>.jobs`, `hook.jobs`; the
 //! configured values only when every configured hook has
 //! `hook.<name>.parallel`), the output of each hook is collected and
-//! written to standard error in one piece; events that work on shared
-//! state still run one hook at a time.
+//! written in one piece; events that work on shared state still run one
+//! hook at a time.
 
 mod config;
 pub mod messages;
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -86,8 +91,113 @@ pub fn is_known(name: &str) -> bool {
     KNOWN_HOOKS.contains(&name)
 }
 
-fn warn(text: &str) {
-    let _ = writeln!(std::io::stderr(), "warning: {text}");
+/// A message for the user that does not stop the hooks: a configuration
+/// warning or the `advice.ignoredHook` hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Notice<'a> {
+    /// `warning: <text>`; the text has no prefix and no newline.
+    Warning(&'a str),
+    /// An advice hint, already rendered as git prints it (`hint: ` lines
+    /// in the advice colour, newline-terminated).
+    Hint(&'a str),
+}
+
+impl Notice<'_> {
+    /// The bytes git writes to standard error for the notice.
+    ///
+    /// ```
+    /// use rgit_hook::Notice;
+    /// assert_eq!(Notice::Warning("w").stderr_text(), "warning: w\n");
+    /// assert_eq!(Notice::Hint("hint: h\n").stderr_text(), "hint: h\n");
+    /// ```
+    pub fn stderr_text(&self) -> String {
+        match self {
+            Notice::Warning(t) => format!("warning: {t}\n"),
+            Notice::Hint(t) => (*t).to_owned(),
+        }
+    }
+}
+
+/// Receives the [`Notice`]s of a [`Hooks`] when git would print them.
+pub type Notices = Box<dyn Fn(Notice<'_>)>;
+
+/// Where the output of the hooks goes (see [`Hooks::with_output`]).
+///
+/// Without one, the hooks' standard output and standard error are
+/// dropped. With [`Output::writer`], each hook's output (both streams) is
+/// collected through a pipe and written to the writer when the hook ends,
+/// together with the messages about hooks that cannot be started or die
+/// of a signal.
+///
+/// ```
+/// use std::sync::{Arc, Mutex};
+///
+/// #[derive(Clone, Default)]
+/// struct Shared(Arc<Mutex<Vec<u8>>>);
+/// impl std::io::Write for Shared {
+///     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+///         self.0.lock().unwrap().extend_from_slice(b);
+///         Ok(b.len())
+///     }
+///     fn flush(&mut self) -> std::io::Result<()> {
+///         Ok(())
+///     }
+/// }
+///
+/// let collected = Shared::default();
+/// let output = rgit_hook::Output::writer(collected.clone());
+/// # let _ = output;
+/// ```
+pub struct Output {
+    writer: RefCell<Box<dyn Write>>,
+    /// Hooks run one at a time get this as standard output (unless kept
+    /// apart) and inherit standard error.
+    direct: Option<Box<dyn Fn() -> Stdio>>,
+    /// Called before the hooks of an event start.
+    before: Option<Box<dyn Fn()>>,
+}
+
+impl Output {
+    /// Collect the hooks' output into `writer`.
+    pub fn writer(writer: impl Write + 'static) -> Output {
+        Output {
+            writer: RefCell::new(Box::new(writer)),
+            direct: None,
+            before: None,
+        }
+    }
+
+    /// What the command line does: a hook that runs alone writes its
+    /// standard output to `direct()` (the process's standard error) and
+    /// inherits standard error; with [`RunOptions::separate_stdout`] it
+    /// inherits standard output too. The output of hooks run in parallel
+    /// and the messages about hooks go to `writer`. `before` runs before
+    /// the hooks of an event start (the command line flushes its standard
+    /// output).
+    pub fn direct(
+        writer: impl Write + 'static,
+        direct: impl Fn() -> Stdio + 'static,
+        before: impl Fn() + 'static,
+    ) -> Output {
+        Output {
+            writer: RefCell::new(Box::new(writer)),
+            direct: Some(Box::new(direct)),
+            before: Some(Box::new(before)),
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        let mut w = self.writer.borrow_mut();
+        let _ = w.write_all(bytes);
+        let _ = w.flush();
+    }
+
+    fn line(&self, text: &str) {
+        let mut w = self.writer.borrow_mut();
+        let _ = writeln!(w, "{text}");
+        let _ = w.flush();
+    }
 }
 
 fn cpus() -> usize {
@@ -231,27 +341,82 @@ pub struct Hooks {
     dir: Option<HookDir>,
     run_dir: PathBuf,
     env: Vec<(OsString, OsString)>,
+    child_env: rgit_fs::spawn::ChildEnv,
     advisor: Advisor,
     warned: std::cell::Cell<bool>,
+    notices: Option<Notices>,
+    output: Option<Output>,
 }
 
 impl Hooks {
     /// Hooks configured in `config`, the hook directory `dir`, run in
     /// `run_dir` (absolute) with the extra environment `env`.
+    ///
+    /// Warnings about the configuration and advice hints go to `notices`
+    /// when git prints them (the first ones while reading `config`, here);
+    /// `None` drops them. The output of the hooks themselves is dropped
+    /// unless [`Hooks::with_output`] says where it goes.
     pub fn new(
         config: &ConfigSet,
         dir: Option<HookDir>,
         run_dir: PathBuf,
         env: Vec<(OsString, OsString)>,
         advisor: Advisor,
+        notices: Option<Notices>,
     ) -> Hooks {
-        Hooks {
-            config: HookConfig::read(config),
+        let mut hooks = Hooks {
+            config: HookConfig::default(),
             dir,
             run_dir,
             env,
+            child_env: rgit_fs::spawn::ChildEnv::inherit(),
             advisor,
             warned: std::cell::Cell::new(false),
+            notices,
+            output: None,
+        };
+        hooks.config = HookConfig::read(config, &|t| hooks.warn(t));
+        hooks
+    }
+
+    /// Send the output of the hooks to `output` instead of dropping it.
+    #[must_use]
+    pub fn with_output(mut self, output: Output) -> Hooks {
+        self.output = Some(output);
+        self
+    }
+
+    /// Start the hooks from the environment `env` instead of the one of
+    /// the process (a library passes the environment of its repository
+    /// handle); the variables given to [`Hooks::new`] and
+    /// [`RunOptions::env`] are set on top of it.
+    ///
+    /// ```
+    /// use rgit_fs::spawn::ChildEnv;
+    /// # let config = rgit_config::ConfigSet::new();
+    /// let mut env = ChildEnv::empty();
+    /// env.set("PATH", "/usr/bin:/bin");
+    /// let hooks = rgit_hook::Hooks::new(
+    ///     &config,
+    ///     None,
+    ///     std::env::temp_dir(),
+    ///     Vec::new(),
+    ///     rgit_messages::Advisor::default(),
+    ///     None,
+    /// )
+    /// .with_child_env(env);
+    /// assert!(!hooks.exists("pre-commit"));
+    /// ```
+    #[must_use]
+    pub fn with_child_env(mut self, env: rgit_fs::spawn::ChildEnv) -> Hooks {
+        self.child_env = env;
+        self
+    }
+
+    /// Pass `warning: <text>` to the notice sink.
+    fn warn(&self, text: &str) {
+        if let Some(n) = &self.notices {
+            n(Notice::Warning(text));
         }
     }
 
@@ -264,7 +429,7 @@ impl Hooks {
     fn check(&self) -> Result<(), String> {
         self.config.check()?;
         if !self.warned.replace(true) {
-            self.config.warn_misplaced_jobs();
+            self.config.warn_misplaced_jobs(&|t| self.warn(t));
         }
         Ok(())
     }
@@ -282,7 +447,9 @@ impl Hooks {
     fn advise_ignored(&self, shown: &Path) {
         if self.advisor.enabled(Advice::IgnoredHook).unwrap_or(false) {
             let text = msg::ignored_hook(&shown.to_string_lossy());
-            let _ = std::io::stderr().write_all(self.advisor.hint(&text).as_bytes());
+            if let Some(n) = &self.notices {
+                n(Notice::Hint(&self.advisor.hint(&text)));
+            }
         }
     }
 
@@ -296,7 +463,7 @@ impl Hooks {
             let n = &self.config.named[name];
             if n.enabled == Some(false) {
                 if n.command.is_none() {
-                    warn(&msg::disabled_without_command(name));
+                    self.warn(&msg::disabled_without_command(name));
                 }
                 continue;
             }
@@ -304,7 +471,7 @@ impl Hooks {
                 continue;
             }
             if name == event && !is_known(event) {
-                warn(&msg::same_as_event(name));
+                self.warn(&msg::same_as_event(name));
             }
             let Some((command, _)) = &n.command else {
                 continue;
@@ -354,7 +521,7 @@ impl Hooks {
         for name in self.config.events.get(event).into_iter().flatten() {
             let n = &self.config.named[name];
             if n.enabled == Some(false) && n.command.is_none() {
-                warn(&msg::disabled_without_command(name));
+                self.warn(&msg::disabled_without_command(name));
             }
             let state = if event_off {
                 State::EventDisabled
@@ -393,7 +560,7 @@ impl Hooks {
         }
         // Like git, the job settings are checked (and warned about) even
         // when no hook runs.
-        let configured_jobs = self.config.jobs_for(event);
+        let configured_jobs = self.config.jobs_for(event, &|t| self.warn(t));
         let hooks = self.find(event)?;
         if hooks.is_empty() {
             let found = self.config.events.get(event).is_some_and(|l| !l.is_empty());
@@ -416,7 +583,7 @@ impl Hooks {
                     // Every configured hook of the event, enabled or not.
                     for name in self.config.events.get(event).into_iter().flatten() {
                         if self.config.named[name].parallel != Some(true) {
-                            warn(&msg::not_marked_parallel(name, &j.to_string()));
+                            self.warn(&msg::not_marked_parallel(name, &j.to_string()));
                         }
                     }
                 }
@@ -433,7 +600,9 @@ impl Hooks {
         } else {
             jobs
         };
-        let _ = std::io::stdout().flush();
+        if let Some(before) = self.output.as_ref().and_then(|o| o.before.as_ref()) {
+            before();
+        }
         let _sigpipe = SigpipeIgnored::new();
         rgit_trace::trace2::region_enter("hook", event, Some(&format!("max:{width}")), false);
         let mut code = 0;
@@ -441,7 +610,7 @@ impl Hooks {
         for hook in &hooks {
             while running.len() >= width {
                 if let Some(r) = running.pop_front() {
-                    code |= r.finish();
+                    code |= r.finish(self.output.as_ref());
                 }
             }
             match self.start(event, hook, opts, piped) {
@@ -450,7 +619,7 @@ impl Hooks {
             }
         }
         while let Some(r) = running.pop_front() {
-            code |= r.finish();
+            code |= r.finish(self.output.as_ref());
         }
         rgit_trace::trace2::region_leave();
         Ok(Outcome {
@@ -493,6 +662,7 @@ impl Hooks {
             }
         };
         cmd.current_dir(&self.run_dir);
+        self.child_env.apply(&mut cmd);
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
         let data = match opts.stdin {
@@ -513,8 +683,17 @@ impl Hooks {
             }
         };
         let mut reader = None;
-        if piped {
-            match std::io::pipe() {
+        let direct = self.output.as_ref().and_then(|o| o.direct.as_ref());
+        match (&self.output, direct) {
+            (None, _) => {
+                cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+            (Some(_), Some(direct)) if !piped => {
+                if !opts.separate_stdout {
+                    cmd.stdout(direct());
+                }
+            }
+            (Some(_), _) => match std::io::pipe() {
                 Ok((r, w)) => {
                     if let Ok(w2) = w.try_clone() {
                         cmd.stdout(w2);
@@ -523,11 +702,12 @@ impl Hooks {
                     reader = Some(r);
                 }
                 Err(_) => {
-                    cmd.stdout(stderr_stdio());
+                    match direct {
+                        Some(direct) => cmd.stdout(direct()),
+                        None => cmd.stdout(Stdio::null()).stderr(Stdio::null()),
+                    };
                 }
-            }
-        } else if !opts.separate_stdout {
-            cmd.stdout(stderr_stdio());
+            },
         }
         let traced = if rgit_trace::trace2::enabled() {
             let mut argv = vec![shown.clone()];
@@ -553,11 +733,9 @@ impl Hooks {
                 if let Some(t) = traced {
                     t.exit(-1, -1);
                 }
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "{}",
-                    msg::cannot_exec(&shown, &strerror(&e))
-                );
+                if let Some(o) = &self.output {
+                    o.line(&msg::cannot_exec(&shown, &strerror(&e)));
+                }
                 return Err(1);
             }
         };
@@ -595,8 +773,9 @@ struct Running {
 }
 
 impl Running {
-    /// Waits for the hook and returns its exit code.
-    fn finish(mut self) -> i32 {
+    /// Waits for the hook, passes on its collected output, and returns
+    /// its exit code.
+    fn finish(mut self, out: Option<&Output>) -> i32 {
         let status = self.child.wait();
         if let Some(t) = self.traced.take() {
             match &status {
@@ -608,8 +787,8 @@ impl Running {
             let _ = f.join();
         }
         if let Some(o) = self.output.take() {
-            if let Ok(buf) = o.join() {
-                let _ = std::io::stderr().write_all(&buf);
+            if let (Ok(buf), Some(out)) = (o.join(), out) {
+                out.write(&buf);
             }
         }
         match status {
@@ -620,11 +799,9 @@ impl Running {
                     {
                         use std::os::unix::process::ExitStatusExt;
                         if let Some(sig) = s.signal() {
-                            let _ = writeln!(
-                                std::io::stderr(),
-                                "{}",
-                                msg::died_of_signal(&self.shown, sig)
-                            );
+                            if let Some(out) = out {
+                                out.line(&msg::died_of_signal(&self.shown, sig));
+                            }
                             return 128 + sig;
                         }
                     }
@@ -640,25 +817,6 @@ impl Running {
 /// [`rgit_fs::spawn`]).
 pub fn file_command(path: &Path) -> Command {
     rgit_fs::spawn::command(path)
-}
-
-/// Standard error of this process as a child's standard output.
-fn stderr_stdio() -> Stdio {
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsFd;
-        if let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() {
-            return Stdio::from(fd);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsHandle;
-        if let Ok(handle) = std::io::stderr().as_handle().try_clone_to_owned() {
-            return Stdio::from(handle);
-        }
-    }
-    Stdio::inherit()
 }
 
 /// The system's description of an I/O error, without Rust's

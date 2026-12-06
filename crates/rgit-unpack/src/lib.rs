@@ -30,7 +30,8 @@
 //! #         head: rgit_hash::ObjectId, target: rgit_hash::ObjectId) {
 //! // `git switch <branch>`: two-way merge HEAD -> target, update the work
 //! // tree, report all problems in porcelain wording.
-//! let wt = Worktree { root, checker };
+//! let sink = rgit_progress::callback::Sink::discard();
+//! let wt = Worktree { root, checker, sink: &sink };
 //! let mut opts = Options {
 //!     update: true,
 //!     show_all_errors: true,

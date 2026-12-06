@@ -36,11 +36,6 @@ pub const HELP_SINGLE_WORKTREE: &str =
     "limits processing to reflogs from the current worktree only";
 pub const ARGH_TIMESTAMP: &str = "timestamp";
 
-/// `reflog expire --verbose`: what happens to an entry.
-pub const KEEP: &str = "keep";
-pub const PRUNE: &str = "prune";
-pub const WOULD_PRUNE: &str = "would prune";
-
 pub fn invalid_timestamp_option(value: &str, option: &str) -> String {
     format!("invalid timestamp '{value}' given to '--{option}'")
 }

@@ -153,7 +153,7 @@ fn info_value(setup: &Setup, key: &str) -> Option<Vec<u8>> {
     Some(match key {
         "layout.bare" => bool_text(setup.is_bare()),
         "layout.shallow" => {
-            let file = rgit_fetch::shallow::file_for(&setup.common_dir);
+            let file = rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default());
             bool_text(std::fs::metadata(file).is_ok_and(|m| m.len() > 0))
         }
         "object.format" => setup.format.object_format.name().as_bytes().to_vec(),
@@ -264,7 +264,7 @@ fn structure(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let format = format.get().unwrap_or(Format::Table);
     let setup = crate::repo::setup(ctx, crate::repo::Mode::Required)?;
     let show = match progress.get() {
-        -1 => rgit_progress::stderr_is_terminal(),
+        -1 => crate::callbacks::stderr_is_terminal(),
         n => n != 0,
     };
     let repo = Repo::open(ctx, setup)?;
@@ -279,7 +279,7 @@ fn structure(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
 fn collect(repo: &Repo, show: bool) -> Stats {
     let mut stats = Stats::default();
-    let mut progress = rgit_progress::Progress::start_delayed(msg::COUNTING_REFERENCES, 0, show);
+    let mut progress = rgit_progress::Progress::start_delayed(msg::COUNTING_REFERENCES, 0, &crate::callbacks::meters(show));
     let refs = repo.refs.list("refs/");
     for (name, oid) in &refs {
         if name.starts_with("refs/heads/") {
@@ -298,7 +298,7 @@ fn collect(repo: &Repo, show: bool) -> Stats {
     }
     progress.stop();
 
-    let mut progress = rgit_progress::Progress::start_delayed(msg::COUNTING_OBJECTS, 0, show);
+    let mut progress = rgit_progress::Progress::start_delayed(msg::COUNTING_OBJECTS, 0, &crate::callbacks::meters(show));
     let mut seen: HashSet<ObjectId> = HashSet::new();
     let hash = repo.hash;
     // Annotated tags first, then the commits newest first, then the trees

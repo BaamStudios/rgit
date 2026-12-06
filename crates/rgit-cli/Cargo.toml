@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 build = "build.rs"
 
@@ -14,8 +15,8 @@ workspace = true
 [[bin]]
 name = "rgit"
 path = "src/main.rs"
-# The library crate `rgit` owns `target/doc/rgit` (ADR 0005); the internals
-# of the binary are not part of the documentation.
+# The library `rgit` (package `rgit-lib`) owns `target/doc/rgit` (ADR 0005);
+# the internals of the binary are not part of the documentation.
 doc = false
 
 [features]
@@ -29,7 +30,7 @@ mimalloc = ["dep:mimalloc"]
 mimalloc = { version = "0.1.52", optional = true, default-features = false }
 bstr = { version = "1.13", default-features = false, features = ["std"] }
 # The library API (ADR 0005); commands move onto it step by step.
-rgit = { path = "../rgit" }
+rgit-lib = { path = "../rgit-lib" }
 rgit-archive = { path = "../rgit-archive" }
 rgit-bstr = { path = "../rgit-bstr" }
 rgit-attr = { path = "../rgit-attr" }
@@ -58,6 +59,7 @@ rgit-odb = { path = "../rgit-odb" }
 rgit-options = { path = "../rgit-options" }
 rgit-pack = { path = "../rgit-pack" }
 rgit-pathspec = { path = "../rgit-pathspec" }
+rgit-porcelain = { path = "../rgit-porcelain" }
 rgit-protocol = { path = "../rgit-protocol" }
 rgit-refs = { path = "../rgit-refs" }
 rgit-remote = { path = "../rgit-remote" }

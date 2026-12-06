@@ -2,30 +2,17 @@
 //! Messages about upstream tracking of new branches (`branch`, `switch`,
 //! `checkout`), as printed by the reference git.
 
+pub use rgit_porcelain::messages::tracking::{
+    ambiguous_object_name, ambiguous_tracking, not_a_branch, refname_ambiguous, set_up_to_track,
+    upstream_does_not_exist,
+};
+
 pub const HELP_TRACK: &str = "set branch tracking configuration";
 pub const TRACK_ARGH: &str = "(direct|inherit)";
 pub const TRACK_EXPECTS: &str = "option `--track' expects \"direct\" or \"inherit\"";
-pub const MULTIPLE_REFS_REBASE: &str =
-    "cannot inherit upstream tracking configuration of multiple refs when rebasing is requested";
 
 pub fn malformed_auto_setup_rebase() -> String {
     "malformed value for branch.autosetuprebase".to_owned()
-}
-
-pub fn refname_ambiguous(name: &str) -> String {
-    format!("refname '{name}' is ambiguous.")
-}
-
-pub fn ambiguous_object_name(name: &str) -> String {
-    format!("ambiguous object name: '{name}'")
-}
-
-pub fn not_a_branch(name: &str) -> String {
-    format!("cannot set up tracking information; starting point '{name}' is not a branch")
-}
-
-pub fn upstream_does_not_exist(name: &str) -> String {
-    format!("the requested upstream branch '{name}' does not exist")
 }
 
 /// Advice `setUpstreamFailure` (starts with an empty `hint:` line).
@@ -37,18 +24,6 @@ run \"git fetch\" to retrieve it.
 If you are planning to push out a new local branch that
 will track its remote counterpart, you may want to use
 \"git push -u\" to set the upstream config as you push.";
-
-pub fn inherit_no_remote(name: &str) -> String {
-    format!("asked to inherit tracking from '{name}', but no remote is set")
-}
-
-pub fn inherit_no_merge(name: &str) -> String {
-    format!("asked to inherit tracking from '{name}', but no merge configuration is set")
-}
-
-pub fn ambiguous_tracking(full: &str) -> String {
-    format!("not tracking: ambiguous information for ref '{full}'")
-}
 
 /// The hint after [`ambiguous_tracking`], one line per remote.
 pub fn hint_ambiguous_tracking(full: &str, remotes: &[String]) -> String {
@@ -67,23 +42,6 @@ pub fn hint_ambiguous_tracking(full: &str, remotes: &[String]) -> String {
          hint: different remotes' fetch refspecs map into different\n\
          hint: tracking namespaces.\n",
     );
-    s
-}
-
-pub fn set_up_to_track(branch: &str, upstream: &str, rebase: bool) -> String {
-    if rebase {
-        format!("branch '{branch}' set up to track '{upstream}' by rebasing.")
-    } else {
-        format!("branch '{branch}' set up to track '{upstream}'.")
-    }
-}
-
-/// Several upstreams: a header line followed by one indented line each.
-pub fn set_up_to_track_many(branch: &str, upstreams: &[String]) -> String {
-    let mut s = format!("branch '{branch}' set up to track:");
-    for u in upstreams {
-        s.push_str(&format!("\n  {u}"));
-    }
     s
 }
 

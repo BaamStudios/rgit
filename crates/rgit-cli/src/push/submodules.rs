@@ -17,35 +17,15 @@ use std::process::{Command, Stdio};
 
 use rgit_config::ConfigSet;
 use rgit_hash::ObjectId;
-use rgit_object::Object;
-use rgit_revwalk::walk::{Walk, WalkOptions};
 
 use crate::Die;
 use crate::messages::push as msg;
-use crate::refs_support::Objects;
 use crate::repository::Repo;
 
-/// How to treat submodules.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    No,
-    Check,
-    OnDemand,
-    Only,
-    /// What a superproject's `on-demand` push passes to a submodule:
-    /// recurse further only if the submodule is configured to.
-    OnlyIsOnDemand,
-}
+pub use rgit_porcelain::push::submodules::Mode;
 
 fn parse(value: &str) -> Option<Mode> {
-    Some(match value {
-        "check" => Mode::Check,
-        "on-demand" => Mode::OnDemand,
-        "only" => Mode::Only,
-        "only-is-on-demand" => Mode::OnlyIsOnDemand,
-        "no" | "false" | "off" | "0" => Mode::No,
-        _ => return None,
-    })
+    Mode::parse(value)
 }
 
 /// `--recurse-submodules=<value>`.
@@ -59,17 +39,7 @@ pub fn parse_cli(value: &str) -> Result<Mode, String> {
 /// `push.recurseSubmodules` (or `submodule.recurse`, which means
 /// `on-demand`).
 fn configured(config: &ConfigSet) -> Result<Mode, Die> {
-    if let Some(e) = config.get("push.recursesubmodules") {
-        let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
-        return parse(&v)
-            .filter(|m| *m != Mode::OnlyIsOnDemand)
-            .ok_or_else(|| Die::Fatal(msg::bad_push_recurse_submodules(&v)));
-    }
-    Ok(if rgit_submodule::settings::recurse(config) {
-        Mode::OnDemand
-    } else {
-        Mode::No
-    })
+    Mode::configured(config).map_err(|v| Die::Fatal(msg::bad_push_recurse_submodules(&v)))
 }
 
 /// The mode of a push: the command line, else the configuration. A
@@ -179,76 +149,19 @@ fn find_unpushed(
     new: &[ObjectId],
     remote_has: &[ObjectId],
 ) -> Result<Vec<Unpushed>, Die> {
-    let objects = Objects::open(&repo.setup);
-    let mut walk = Walk::new(
-        crate::switch_branch::CommitReader(&objects),
-        WalkOptions::default(),
-    );
-    let mut any = false;
-    for id in new {
-        if let Some(c) = crate::switch_branch::peel_commit(&objects, id) {
-            any |= walk.push(&c, false).is_ok();
-        }
-    }
-    if !any {
-        return Ok(Vec::new());
-    }
-    for id in remote_has {
-        if let Some(c) = crate::switch_branch::peel_commit(&objects, id) {
-            let _ = walk.push(&c, true);
-        }
-    }
-    // path -> (name, recorded commits)
-    let mut subs: Vec<(Vec<u8>, Vec<u8>, Vec<ObjectId>)> = Vec::new();
-    for c in walk.collect_all().unwrap_or_default() {
-        let Some(Object::Commit(commit)) = repo.read_object(&c) else {
-            continue;
-        };
-        let Ok(tree) = commit.tree() else { continue };
-        let parents = commit.parents().unwrap_or_default();
-        let mut found = Vec::new();
-        if parents.is_empty() {
-            crate::fetch_submodules::gitlink_changes(repo, None, Some(&tree), b"", &mut found);
-        }
-        for p in &parents {
-            let ptree = match repo.read_object(p) {
-                Some(Object::Commit(pc)) => pc.tree().ok(),
-                _ => None,
-            };
-            crate::fetch_submodules::gitlink_changes(
-                repo,
-                ptree.as_ref(),
-                Some(&tree),
-                b"",
-                &mut found,
-            );
-        }
-        if found.is_empty() {
-            continue;
-        }
-        let gm = crate::fetch_submodules::commit_gitmodules(repo, &tree);
-        for (path, id) in found {
-            let name = gm
-                .as_ref()
-                .and_then(|g| g.by_path(&path))
-                .map_or_else(|| path.clone(), |s| s.name.to_vec());
-            match subs.iter_mut().find(|(p, _, _)| *p == path) {
-                Some((_, _, ids)) => {
-                    if !ids.contains(&id) {
-                        ids.push(id);
-                    }
-                }
-                None => subs.push((path, name, vec![id])),
-            }
-        }
-    }
-    subs.sort_by(|a, b| a.0.cmp(&b.0));
+    let hash = repo.setup.format.object_format;
+    let subs = rgit_porcelain::push::submodules::pushed_gitlinks(&repo.odb, hash, new, remote_has);
     let Some(wt) = repo.setup.work_tree.as_ref() else {
         return Ok(Vec::new());
     };
     let root = repo.setup.cwd.join(wt);
     let mut out = Vec::new();
-    for (path, name, ids) in subs {
+    for rgit_porcelain::push::submodules::PushedGitlink {
+        path,
+        name,
+        commits: ids,
+    } in subs
+    {
         let dir = crate::diff::collect::os_path(&root, &path);
         let git_dir =
             match rgit_submodule::gitdir::git_dir_of(&dir).filter(|g| g.join("HEAD").exists()) {

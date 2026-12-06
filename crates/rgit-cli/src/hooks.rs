@@ -3,7 +3,6 @@
 //! (`core.hooksPath` or `$GIT_DIR/hooks`), the directory hooks run in and
 //! the environment they inherit (githooks(5)).
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use rgit_config::{ConfigSet, SystemEnv};
@@ -20,21 +19,12 @@ fn tidy(p: &Path) -> PathBuf {
         .unwrap_or_else(|_| p.to_path_buf())
 }
 
+pub use rgit_porcelain::HookContext;
+
 /// What hooks inherit from the command line: the environment of child
 /// processes (`-c` settings, `--git-dir`, ...) and `--no-advice`.
-#[derive(Debug, Clone, Default)]
-pub struct HookContext {
-    env: Vec<(OsString, OsString)>,
-    no_advice: bool,
-}
-
-impl HookContext {
-    pub fn new(ctx: &Context) -> Self {
-        HookContext {
-            env: ctx.child_env(),
-            no_advice: ctx.no_advice,
-        }
-    }
+pub fn hook_context(ctx: &Context) -> HookContext {
+    HookContext::new(ctx.child_env(), ctx.no_advice)
 }
 
 /// The hooks of an opened repository.
@@ -44,7 +34,7 @@ pub fn of(repo: &crate::repo_objects::Repo) -> Result<Hooks, Die> {
 
 /// The hooks of the repository of `setup`.
 pub fn for_repo(ctx: &Context, setup: &Setup, config: &ConfigSet) -> Result<Hooks, Die> {
-    with_context(&HookContext::new(ctx), setup, config)
+    with_context(&hook_context(ctx), setup, config)
 }
 
 /// The hooks of the repository of `setup`, for `hc`.
@@ -80,7 +70,7 @@ pub fn with_context(hc: &HookContext, setup: &Setup, config: &ConfigSet) -> Resu
             HookDir { shown, path }
         }
     };
-    let mut child_env = hc.env.clone();
+    let mut child_env = hc.env().to_vec();
     // In a bare repository the hooks run in the git directory, and git
     // tells them so.
     if setup.work_tree.is_none()
@@ -92,8 +82,8 @@ pub fn with_context(hc: &HookContext, setup: &Setup, config: &ConfigSet) -> Resu
     if let Some(p) = &setup.prefix {
         child_env.push(("GIT_PREFIX".into(), p.clone()));
     }
-    let advisor = rgit_messages::Advisor::new(config, &env, hc.no_advice).map_err(Die::Fatal)?;
-    Ok(Hooks::new(config, Some(dir), run_dir, child_env, advisor))
+    let advisor = rgit_messages::Advisor::new(config, &env, hc.no_advice()).map_err(Die::Fatal)?;
+    Ok(Hooks::new(config, Some(dir), run_dir, child_env, advisor, notices()).with_output(output()))
 }
 
 /// The configured hooks outside a repository (they run in `cwd`).
@@ -104,7 +94,45 @@ pub fn outside_repo(ctx: &Context, cwd: PathBuf, config: &ConfigSet) -> Result<H
         cwd,
         ctx.child_env(),
         ctx.advisor(config)?,
-    ))
+        notices(),
+    )
+    .with_output(output()))
+}
+
+/// The hooks' warnings and hints go to standard error.
+fn notices() -> Option<rgit_hook::Notices> {
+    Some(Box::new(|n| {
+        use std::io::Write as _;
+        let _ = std::io::stderr().write_all(n.stderr_text().as_bytes());
+    }))
+}
+
+/// The hooks' output goes to standard error as git sends it: a hook run
+/// alone writes there directly, and our standard output is flushed first.
+fn output() -> rgit_hook::Output {
+    rgit_hook::Output::direct(std::io::stderr(), stderr_stdio, || {
+        use std::io::Write as _;
+        let _ = std::io::stdout().flush();
+    })
+}
+
+/// Standard error of this process as a child's standard output.
+fn stderr_stdio() -> std::process::Stdio {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        if let Ok(fd) = std::io::stderr().as_fd().try_clone_to_owned() {
+            return std::process::Stdio::from(fd);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        if let Ok(handle) = std::io::stderr().as_handle().try_clone_to_owned() {
+            return std::process::Stdio::from(handle);
+        }
+    }
+    std::process::Stdio::inherit()
 }
 
 /// Runs `event` with `opts`; a configuration error is fatal.
@@ -130,19 +158,12 @@ pub fn post_checkout(
     Ok(run(&hooks, "post-checkout", &RunOptions::with_args(args))?.code)
 }
 
-/// What a command changed besides the index, for the arguments of
-/// `post-index-change` (githooks(5)): the work tree, or the skip-worktree
-/// bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IndexChange {
-    Workdir,
-    SkipWorktree,
-}
+pub use rgit_porcelain::sparse::IndexChange;
 
 /// The repository whose index writes run `post-index-change`.
 struct IndexHook {
-    /// The absolute path of its index file.
-    index: PathBuf,
+    /// Its index file and what the next write changed besides entries.
+    watch: rgit_porcelain::sparse::IndexWatch,
     hc: HookContext,
     setup: Setup,
     config: ConfigSet,
@@ -150,7 +171,6 @@ struct IndexHook {
 
 thread_local! {
     static INDEX_HOOK: std::cell::RefCell<Option<IndexHook>> = const { std::cell::RefCell::new(None) };
-    static INDEX_FLAGS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
 }
 
 /// Remember `repo` as the repository whose index writes run the
@@ -161,15 +181,14 @@ pub fn watch_index(repo: &crate::repo_objects::Repo) {
         if h.is_some() {
             return;
         }
-        let path = rgit_index::index_path(&repo.setup.git_dir);
+        let path = crate::index_config::index_path(&repo.setup.git_dir);
         *h = Some(IndexHook {
-            index: absolute(&repo.setup.cwd.join(path)),
+            watch: rgit_porcelain::sparse::IndexWatch::new(&repo.setup.cwd, &path),
             hc: repo.hook_context.clone(),
             setup: repo.setup.clone(),
             config: repo.config.clone(),
         });
     });
-    rgit_index::set_write_observer(index_written);
 }
 
 /// What hooks of the command inherit (from the first repository it
@@ -185,38 +204,24 @@ pub fn current_context() -> HookContext {
 
 /// The next index write also changed `what`.
 pub fn index_changes(what: IndexChange) {
-    INDEX_FLAGS.with(|f| {
-        let (mut w, mut s) = f.get();
-        match what {
-            IndexChange::Workdir => w = true,
-            IndexChange::SkipWorktree => s = true,
+    INDEX_HOOK.with(|h| {
+        if let Some(h) = h.borrow().as_ref() {
+            h.watch.changes(what);
         }
-        f.set((w, s));
     });
-}
-
-fn absolute(p: &Path) -> PathBuf {
-    let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    rgit_repo::path::normalize(&p)
 }
 
 /// Runs `post-index-change <updated-workdir> <updated-skipworktree>`
 /// after the watched index file was written.
-fn index_written(path: &Path) {
-    let path = absolute(path);
+pub(crate) fn index_written(path: &Path) {
     INDEX_HOOK.with(|h| {
         let h = h.borrow();
-        let Some(h) = h.as_ref().filter(|h| h.index == path) else {
+        let Some((h, [w, s])) = h.as_ref().and_then(|h| Some((h, h.watch.written(path)?))) else {
             return;
         };
-        let (w, s) = INDEX_FLAGS.with(|f| f.replace((false, false)));
         let Ok(hooks) = with_context(&h.hc, &h.setup, &h.config) else {
             return;
         };
-        let flag = |b: bool| if b { "1" } else { "0" }.to_owned();
-        let _ = hooks.run(
-            "post-index-change",
-            &RunOptions::with_args([flag(w), flag(s)]),
-        );
+        let _ = hooks.run("post-index-change", &RunOptions::with_args([w, s]));
     });
 }

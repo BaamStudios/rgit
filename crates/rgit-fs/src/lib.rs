@@ -15,11 +15,14 @@
 //!   in, for call sites that stand for a `qsort` in git.
 //!
 //! Every lock, PID and temp file still open is removed when the value is
-//! dropped, when the process calls `exit` (also via
+//! dropped. A program that owns its process (the `rgit` command line) can
+//! also have them removed when the process calls `exit` (also via
 //! `std::process::exit`) and, on Unix, when it receives SIGINT, SIGTERM,
-//! SIGHUP, SIGQUIT or SIGPIPE. After cleaning up, the signal is re-raised
-//! with its previous disposition so the exit status reports it. Signals the
-//! process ignores stay ignored.
+//! SIGHUP, SIGQUIT or SIGPIPE, by calling [`enable_cleanup_on_exit`] at
+//! start. After cleaning up, the signal is re-raised with its previous
+//! disposition so the exit status reports it. Signals the process ignores
+//! stay ignored. A library host that does not opt in gets no signal
+//! handlers and no `atexit` hook.
 //!
 //! ```no_run
 //! use std::io::Write;
@@ -62,7 +65,9 @@ pub use lock::{
 pub use perm::{SharedRepository, SharedRepositoryError};
 #[cfg(windows)]
 pub use redirect::redirect_std_handles;
-pub use registry::{DirGuard, remove_dir_on_signal, remove_registered_files};
+pub use registry::{
+    DirGuard, enable_cleanup_on_exit, remove_dir_on_signal, remove_registered_files,
+};
 pub use remove::remove_file;
 pub use rename::rename;
 pub use tempfile::{OBJECT_PREFIX, PACK_PREFIX, TempFile};

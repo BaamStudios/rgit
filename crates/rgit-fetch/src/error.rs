@@ -29,6 +29,13 @@ pub enum Error {
     /// Local I/O.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// The caller cancelled the fetch through the
+    /// [`Cancel`](rgit_progress::callback::Cancel) token of its
+    /// [`ConnectSettings`](crate::ConnectSettings). The pack being
+    /// received is removed; no reference was changed by the step that
+    /// stopped.
+    #[error("{}", rgit_progress::messages::CANCELLED)]
+    Cancelled,
 }
 
 impl Error {

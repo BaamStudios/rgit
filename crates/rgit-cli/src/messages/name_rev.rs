@@ -23,9 +23,7 @@ pub const LIST_OR_ALL: &str = "Specify either a list, or --all, not both!";
 pub const STDIN_DEPRECATED: &str = "--stdin is deprecated. Please use --annotate-stdin instead, which is functionally equivalent.\nThis option will be removed in a future release.";
 pub const UNDEFINED: &str = "undefined";
 
-pub fn cannot_describe(hex: &str) -> String {
-    format!("cannot describe '{hex}'")
-}
+pub use rgit_porcelain::messages::describe::cannot_describe;
 
 pub fn could_not_get_sha1(arg: &str) -> String {
     format!("Could not get sha1 for {arg}. Skipping.")

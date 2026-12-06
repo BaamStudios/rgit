@@ -56,28 +56,24 @@ fn init_one(sup: &mut Super, gm: &Gitmodules, m: &Module, quiet: bool) -> Result
     let name = gm
         .name_for_path(&m.path)
         .ok_or_else(|| Die::Fatal(msg::no_url_found(&display)))?;
-    check_gitmodules_update(gm, &name)?;
+    let plan = rgit_porcelain::submodule::init_plan(&sup.repo.config, gm, &name, &m.path)?;
     // Mark it active unless `submodule.active` already covers it.
-    if !common::is_active(&sup.repo.config, &name, &m.path) {
+    if plan.activate {
         sup.set_config(&format!("submodule.{name}.active"), Some("true"))?;
     }
-    let url_key = format!("submodule.{name}.url");
-    if get_string(&sup.repo.config, &url_key).is_none() {
-        let Some(url) = gm.get(&name, "url") else {
-            return Err(Die::Fatal(msg::no_url_found(&display)));
-        };
-        let url = sup.resolve_url(&url, true)?;
-        sup.set_config(&url_key, Some(&url))?;
+    if plan.missing_url {
+        return Err(Die::Fatal(msg::no_url_found(&display)));
+    }
+    if let Some(url) = &plan.url {
+        let url = sup.resolve_url(url, true)?;
+        sup.set_config(&format!("submodule.{name}.url"), Some(&url))?;
         if !quiet {
             eprintln!("{}", msg::registered(&name, &url, &display));
         }
     }
     sup.assign_git_dir(&name)?;
-    let update_key = format!("submodule.{name}.update");
-    if get_string(&sup.repo.config, &update_key).is_none() {
-        if let Some(mode) = gm.get(&name, "update") {
-            sup.set_config(&update_key, Some(&mode))?;
-        }
+    if let Some(mode) = &plan.update {
+        sup.set_config(&format!("submodule.{name}.update"), Some(mode))?;
     }
     sup.reload_config()
 }

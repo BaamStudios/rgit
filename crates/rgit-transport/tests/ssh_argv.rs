@@ -181,6 +181,7 @@ fn run_rgit(t: &Path, c: &Case) -> (Vec<u8>, Option<String>) {
         ssh: SshCommand::from_config(&env, &config),
         ip: c.ip,
         base_env: vec![(OsString::from("OUT"), out.clone().into_os_string())],
+        child_env: Default::default(),
     };
     let mut opts = ConnectOptions::new(Service::UploadPack);
     opts.protocol_version = match c.version {

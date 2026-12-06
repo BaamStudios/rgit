@@ -119,6 +119,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         root: &root,
         index: &index,
         attrs,
+        outcome: rgit_attr::Outcome::default(),
         query,
         cached: cached.get(),
         nul: nul.get(),
@@ -168,6 +169,8 @@ struct Checker<'a, W: Write> {
     root: &'a std::path::Path,
     index: &'a rgit_index::Index,
     attrs: Attributes<'a>,
+    /// Reused for every path.
+    outcome: rgit_attr::Outcome,
     query: Query,
     cached: bool,
     nul: bool,
@@ -189,7 +192,8 @@ impl<W: Write> Checker<'_, W> {
         })?;
         let is_dir = full.last() == Some(&b'/');
         let path = full.strip_suffix(b"/").unwrap_or(&full);
-        let outcome = self.attrs.lookup(path, is_dir);
+        self.attrs.lookup_into(path, is_dir, &mut self.outcome);
+        let outcome = &self.outcome;
         print_warnings(&mut self.attrs);
         let mut rec = Vec::new();
         match &self.query {

@@ -87,7 +87,7 @@ pub mod range_diff;
 pub mod read_tree;
 pub mod rebase;
 pub mod recurse_submodules;
-pub mod ref_filter;
+pub use rgit_porcelain::ref_filter::messages as ref_filter;
 pub mod reflog;
 pub mod refs;
 pub mod remote;
@@ -348,9 +348,4 @@ pub fn bad_format_field(cmd: &str, field: &str) -> String {
 
 pub fn abbrev_not_numeric(opt: &str) -> String {
     format!("option `{opt}' expects a numerical value")
-}
-
-/// A gentle setup ignores a repository it cannot use.
-pub fn ignoring_git_dir(dir: &str, reason: &str) -> String {
-    format!("ignoring git dir '{dir}': {reason}")
 }

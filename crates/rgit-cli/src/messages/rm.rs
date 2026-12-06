@@ -15,11 +15,6 @@ pub const HELP_IGNORE_UNMATCH: &str = "exit with a zero status even if nothing m
 
 pub const NO_PATHSPEC: &str = "No pathspec was given. Which files should I remove?";
 
-#[must_use]
-pub fn not_recursive(path: &str) -> String {
-    format!("not removing '{path}' recursively without -r")
-}
-
 pub const GITMODULES_UNSTAGED: &str =
     "please stage your changes to .gitmodules or stash them to proceed";
 
@@ -40,47 +35,8 @@ pub fn rm(path: &str) -> String {
     format!("rm '{path}'")
 }
 
-/// Kinds of the up-to-date check failure.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Problem {
-    Both,
-    Staged,
-    Local,
-}
-
-#[must_use]
-/// The up-to-date check failure for `paths`; `hints` adds the
-/// `(use ...)` line (advice `rmHints`).
-pub fn problem(kind: Problem, paths: &[String], cached: bool, hints: bool) -> String {
-    let many = paths.len() > 1;
-    let head = match (kind, many) {
-        (Problem::Both, false) => {
-            "the following file has staged content different from both the\nfile and the HEAD:"
-        }
-        (Problem::Both, true) => {
-            "the following files have staged content different from both the\nfile and the HEAD:"
-        }
-        (Problem::Staged, false) => "the following file has changes staged in the index:",
-        (Problem::Staged, true) => "the following files have changes staged in the index:",
-        (Problem::Local, false) => "the following file has local modifications:",
-        (Problem::Local, true) => "the following files have local modifications:",
-    };
-    let hint = if kind == Problem::Both || cached {
-        "(use -f to force removal)"
-    } else {
-        "(use --cached to keep the file, or -f to force removal)"
-    };
-    let mut s = head.to_string();
-    for p in paths {
-        s.push_str("\n    ");
-        s.push_str(p);
-    }
-    if hints {
-        s.push('\n');
-        s.push_str(hint);
-    }
-    s
-}
+// The up-to-date check of `rm` (also done by the library).
+pub use rgit_porcelain::messages::rm_problem as problem;
 
 pub const HELP_SPARSE: &str = "allow updating entries outside of the sparse-checkout cone";
 

@@ -89,11 +89,13 @@ pub fn hostname() -> String {
     }
     #[cfg(not(unix))]
     {
+        // `GetComputerNameW` only fails for names longer than Windows
+        // allows; the process environment is not consulted.
         #[cfg(windows)]
         if let Some(name) = rgit_fs::path::computer_name() {
             return name;
         }
-        std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into())
+        "localhost".into()
     }
 }
 

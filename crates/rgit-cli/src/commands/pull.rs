@@ -53,30 +53,7 @@ use crate::prelude::*;
 use crate::refs_support::{self, Objects, UpdateHooks};
 use crate::repo::Mode;
 use crate::repository::Repo;
-
-/// How the fetched commits are integrated (`--rebase=<mode>`,
-/// `pull.rebase`, `branch.<name>.rebase`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Rebase {
-    False,
-    True,
-    Merges,
-    Interactive,
-}
-
-/// `true`, `false` (any boolean), `merges`/`m`, `interactive`/`i`.
-fn parse_rebase(value: &str) -> Option<Rebase> {
-    match value {
-        "merges" | "m" => return Some(Rebase::Merges),
-        "interactive" | "i" => return Some(Rebase::Interactive),
-        _ => {}
-    }
-    match rgit_config::value::parse_bool(Some(value.as_bytes())) {
-        Some(true) => Some(Rebase::True),
-        Some(false) => Some(Rebase::False),
-        None => None,
-    }
-}
+use rgit_porcelain::pull::{Rebase, parse_rebase};
 
 /// One option passed on as typed (`OPT_PASSTHRU`).
 type Pass = RefCell<Option<String>>;
@@ -492,45 +469,6 @@ fn lossy(b: &[u8]) -> String {
     rgit_bstr::from_bytes(b).into_owned()
 }
 
-/// The last value of `key`, `None` when unset (a value-less key is
-/// "true").
-fn config_value(repo: &Repo, key: &str) -> Option<String> {
-    let e = repo.config.get(rgit_bstr::to_bytes(key))?;
-    Some(e.value.as_ref().map_or_else(|| "true".to_owned(), |v| lossy(v)))
-}
-
-/// `branch.<name>.rebase`, else `pull.rebase`.
-fn configured_rebase(repo: &Repo, branch: Option<&str>) -> Result<Option<Rebase>, Die> {
-    let mut keys = Vec::new();
-    if let Some(b) = branch {
-        keys.push(format!("branch.{b}.rebase"));
-    }
-    keys.push("pull.rebase".to_owned());
-    for key in keys {
-        if let Some(v) = config_value(repo, &key) {
-            return parse_rebase(&v)
-                .map(Some)
-                .ok_or_else(|| fatal(msg::invalid_option_value(&key, &v)));
-        }
-    }
-    Ok(None)
-}
-
-/// `pull.ff` as the option it stands for.
-fn configured_ff(repo: &Repo) -> Result<Option<String>, Die> {
-    let Some(v) = config_value(repo, "pull.ff") else {
-        return Ok(None);
-    };
-    if v == "only" {
-        return Ok(Some("--ff-only".to_owned()));
-    }
-    match rgit_config::value::parse_bool(Some(v.as_bytes())) {
-        Some(true) => Ok(Some("--ff".to_owned())),
-        Some(false) => Ok(Some("--no-ff".to_owned())),
-        None => Err(fatal(msg::invalid_option_value("pull.ff", &v))),
-    }
-}
-
 /// `pull.autostash`, overridden by `--[no-]autostash`.
 fn autostash(repo: &Repo, args: &Args) -> Option<bool> {
     match args.autostash {
@@ -595,7 +533,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut rebase = args.rebase;
     let rebase_given = rebase.is_some();
     if rebase.is_none() {
-        rebase = configured_rebase(&repo, branch.as_deref())?;
+        rebase = rgit_porcelain::pull::configured_rebase(&repo.config, branch.as_deref())?;
     }
     // A rebase was asked for (even if --ff-only overrides it below): the
     // work tree must be clean before anything is fetched.
@@ -611,7 +549,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut ff = args.ff.clone();
     let ff_given = ff.is_some();
     if ff.is_none() {
-        ff = configured_ff(&repo)?;
+        ff = rgit_porcelain::pull::configured_ff(&repo.config)?.map(str::to_owned);
     }
     if ff.as_deref() == Some("--ff-only") {
         if ff_given || !rebase_given {
@@ -946,20 +884,10 @@ fn is_ancestor(repo: &Repo, a: &ObjectId, b: &ObjectId) -> Result<bool, Die> {
 /// The objects of `FETCH_HEAD` marked for merging.
 fn fetch_heads(repo: &Repo, git_dir: &std::path::Path) -> Vec<ObjectId> {
     let data = std::fs::read(git_dir.join("FETCH_HEAD")).unwrap_or_default();
-    let mut heads = Vec::new();
-    for line in data.split(|&b| b == b'\n') {
-        let mut parts = line.splitn(3, |&b| b == b'\t');
-        let (Some(id), Some(flag)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        if !flag.is_empty() {
-            continue;
-        }
-        if let Ok(id) = ObjectId::from_hex(repo.hash, id) {
-            heads.push(id);
-        }
-    }
-    heads
+    rgit_porcelain::pull::merge_heads(&data, repo.hash)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
 }
 
 /// Why nothing was fetched for merging.

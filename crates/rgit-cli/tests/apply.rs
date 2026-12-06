@@ -298,6 +298,62 @@ fn incomplete_lines() {
     }
 }
 
+/// `--ignore-whitespace` matching: runs of whitespace (space, tab, CR)
+/// match each other, but whitespace never matches none, at the start,
+/// inside or at the end of a line; the line ends (trailing CRs and LFs)
+/// are ignored; form feed and vertical tab are not whitespace. Each case
+/// is a removed line and a context line against a file line.
+#[test]
+fn ignore_whitespace_matching() {
+    let cases: &[(&str, &str)] = &[
+        ("y", "  y"),
+        (" y", "   y"),
+        ("a b", "a \t b"),
+        ("ab", "a b"),
+        ("y", "y  "),
+        ("y ", "y \t "),
+        ("y  ", "y"),
+        ("y", "y\r"),
+        ("y", "y\r\r"),
+        ("y", "y \r"),
+        ("y ", "y\r"),
+        ("y ", "y \r"),
+        ("y", "y\r "),
+        ("y\r", "y "),
+        ("a b", "a\rb"),
+        ("a b", "a\x0cb"),
+        ("a b", "a\x0bb"),
+        ("\ty", "    y"),
+        ("", "   "),
+        ("   ", ""),
+        (" ", "\t\t"),
+        (" ", "\r"),
+    ];
+    for &(patch_line, file_line) in cases {
+        let file = format!("x\n{file_line}\nz\nw\n");
+        let setup = |fx: Fixture| fx.write("w", file.as_str());
+        let removed = format!("--- a/w\n+++ b/w\n@@ -1,3 +1,3 @@\n x\n-{patch_line}\n+Y\n z\n");
+        case_with(&removed, &["--ignore-whitespace"], setup, "");
+        let context = format!("--- a/w\n+++ b/w\n@@ -2,3 +2,3 @@\n {patch_line}\n z\n-w\n+W\n");
+        case_with(&context, &["--ignore-whitespace"], setup, "");
+    }
+    // Without a line feed at the end of the file.
+    let setup = |fx: Fixture| fx.write("w", "x\ny\nz\r");
+    case_with(
+        "--- a/w\n+++ b/w\n@@ -1,3 +1,3 @@\n x\n y\n-z\n+Z\n",
+        &["--ignore-whitespace"],
+        setup,
+        "",
+    );
+    let setup = |fx: Fixture| fx.write("w", "x\ny\nz ");
+    case_with(
+        "--- a/w\n+++ b/w\n@@ -1,3 +1,3 @@\n x\n y\n-z\n+Z\n",
+        &["--ignore-whitespace"],
+        setup,
+        "",
+    );
+}
+
 #[test]
 fn parse_errors() {
     let cases = [

@@ -16,33 +16,17 @@ use std::path::Path;
 
 use bstr::ByteSlice;
 use rgit_config::{ConfigSet, SystemEnv};
-use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
-use rgit_protocol::v2::{Client, LsRefsArgs, RemoteRef};
-use rgit_protocol::{Capabilities, Packet, ProtocolVersion, Reader};
 use rgit_remote::{BranchConfig, Remotes};
-use rgit_transport::helper::{HelperContext, Target};
-use rgit_transport::{ConnectOptions, Connection, IpVersion, Service, Settings};
+use rgit_transport::helper::HelperContext;
+use rgit_transport::{IpVersion, Settings};
 
-use rgit_hash::ObjectId;
 use rgit_repo::Setup;
 
 use crate::messages::ls_remote as msg;
 use crate::ref_filter::{Kind, RefValues, SortKey, Value};
 use crate::refs_support::Objects;
 use crate::prelude::*;
-
-/// Tail match of git's ls-remote patterns: `<pattern>` matches a ref whose
-/// name is the pattern or ends in `/<pattern>` (globs allowed).
-fn tail_match(patterns: &[String], name: &[u8]) -> bool {
-    if patterns.is_empty() {
-        return true;
-    }
-    patterns.iter().any(|p| {
-        let glob = format!("*/{p}");
-        wildmatch(p.as_bytes(), name, WildmatchFlags::NONE)
-            || wildmatch(glob.as_bytes(), name, WildmatchFlags::NONE)
-    })
-}
+use rgit_porcelain::ls_remote::Entry;
 
 /// The configuration outside a repository: system, global and `-c`.
 /// A bad `remote.*` configuration, reported like git (`error: missing
@@ -84,22 +68,6 @@ fn current_branch(git_dir: &Path) -> Option<Vec<u8>> {
     let head = rgit_refs::read_head_file(git_dir).ok()?;
     head.strip_prefix(b"ref: refs/heads/")
         .map(|r| r.trim_ascii_end().to_vec())
-}
-
-/// Skip the `# service=git-upload-pack` header and its flush in front of
-/// a smart HTTP advertisement.
-fn skip_service_header(reader: &mut Reader<Box<dyn Connection>>) -> rgit_protocol::Result<()> {
-    if !reader.get_ref().is_stateless() {
-        return Ok(());
-    }
-    if matches!(reader.peek()?, Some(Packet::Data(d)) if d.starts_with(b"# service=")) {
-        reader.read()?;
-        match reader.read()? {
-            Packet::Flush => {}
-            other => return Err(other.unexpected()),
-        }
-    }
-    Ok(())
 }
 
 
@@ -217,187 +185,43 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return Ok(0);
     }
 
-    let refs: Vec<RemoteRef> = if let Some(path) = rgit_fetch::bundle::bundle_path(&url) {
-        match rgit_fetch::bundle::open(&path) {
-            Ok(b) => rgit_fetch::bundle::remote_refs(&b.header),
-            Err(e) => return Err(bundle_open_error(&url, e)),
-        }
-    } else {
-    let vcs = remote.vcs.as_ref().map(|v| v.to_str_lossy().into_owned());
-    let protocol = vcs.clone().unwrap_or_else(|| rgit_fetch::protocol_name(&url));
-    rgit_remote::check_allowed(protocol.as_bytes(), &config, &env)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
     let settings = Settings {
         env: &env,
         config: &config,
         ip: IpVersion::Any,
         base_env: ctx.child_env(),
+        sink: crate::callbacks::stderr_sink(),
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
-    let fatal = |e: &dyn std::fmt::Display| Die::Fatal(e.to_string());
     let helper_ctx = HelperContext {
         remote: remote
             .is_configured()
             .then(|| remote.name.to_str_lossy().into_owned()),
-        vcs,
+        vcs: remote.vcs.as_ref().map(|v| v.to_str_lossy().into_owned()),
         git_dir: setup.as_ref().map(|s| s.git_dir.clone()),
+        sink: crate::callbacks::stderr_sink(),
+        ..Default::default()
     };
-    let target = rgit_http::target_for(&url, &settings, &helper_ctx).map_err(|e| fatal(&e))?;
-    let version = rgit_fetch::protocol_version(&config, &env).map_err(|e| fatal(&e))?;
-    let (transport, helper) = match target {
-        Some(Target::Transport(t)) => (Some(t), None),
-        Some(Target::Helper(mut h)) => {
-            h.standard_options(false, 1).map_err(|e| fatal(&e))?;
-            // Protocol v2 goes through `stateless-connect` when the helper
-            // offers it.
-            if version == ProtocolVersion::V2 && h.capabilities().stateless_connect {
-                match h
-                    .stateless_connect(Service::UploadPack, &helper_ctx)
-                    .map_err(|e| fatal(&e))?
-                {
-                    Ok(t) => (Some(t), None),
-                    Err(h) => (None, Some(Box::new(h))),
-                }
-            } else {
-                (None, Some(h))
-            }
-        }
-        None => (None, None),
+    let query = rgit_porcelain::ls_remote::Query {
+        branches: branches.get(),
+        tags: tags.get(),
+        upload_pack: upload_pack.borrow().clone(),
+        server_options: server_options.borrow().clone(),
     };
-    let refs: Vec<RemoteRef> = if let Some(mut helper) = helper {
-        let list = helper.list(false).map_err(|e| fatal(&e))?;
-        helper.disconnect().map_err(|e| fatal(&e))?;
-        rgit_fetch::helper_refs(&list)
-    } else { 'listed: {
-    let Some(mut transport) = transport else {
-        return Err(Die::Fatal(msg::no_remote_helper(
-            url.split("://").next().unwrap_or(&url),
-        )));
-    };
-    let mut options = ConnectOptions::new(Service::UploadPack);
-    options.program = upload_pack.borrow().clone().or_else(|| {
-        remote
-            .upload_pack
-            .as_ref()
-            .map(|p| p.to_str_lossy().into_owned())
-    });
-    options.protocol_version = version;
-    options.trace_name = Some("ls-remote".into());
-    let conn = match transport.connect(&options) {
-        Ok(c) => c,
-        Err(e) => {
-            // A dumb HTTP server: its `info/refs` and `HEAD`.
-            let Some(Ok(dumb)) = transport
-                .take_dumb()
-                .map(|d| d.downcast::<rgit_http::DumbHttp>())
-            else {
-                return Err(fatal(&e));
-            };
-            let mut remote = rgit_fetch::dumb::DumbRemote::new(*dumb);
-            break 'listed remote.refs().map_err(|e| fatal(&e))?;
-        }
-    };
-    let mut reader = Reader::new(conn, "ls-remote");
-    skip_service_header(&mut reader).map_err(|e| fatal(&e))?;
-    // A service that ends without saying anything (no repository, a
-    // failing upload-pack) has printed its own error already.
-    if reader.peek().map_err(|e| fatal(&e))?.is_none() {
-        let _ = reader.into_inner().close();
-        return Err(Die::Fatal(msg::READ_FAILED.into()));
-    }
-    match ProtocolVersion::read(&mut reader).map_err(|e| fatal(&e))? {
-        ProtocolVersion::V2 => {
-            let caps = Capabilities::read_v2(&mut reader).map_err(|e| fatal(&e))?;
-            let mut client = Client::with_capabilities(reader, caps).map_err(|e| fatal(&e))?;
-            let mut ls = LsRefsArgs::standard();
-            // `-o` replaces `remote.<name>.serverOption`.
-            ls.server_options = if server_options.borrow().is_empty() {
-                remote
-                    .server_options
-                    .iter()
-                    .map(|o| o.to_str_lossy().into_owned())
-                    .collect()
-            } else {
-                server_options.borrow().clone()
-            };
-            if branches.get() {
-                ls.ref_prefixes.push("refs/heads/".into());
-            }
-            if tags.get() {
-                ls.ref_prefixes.push("refs/tags/".into());
-            }
-            let refs = client.ls_refs(&ls).map_err(|e| fatal(&e))?;
-            client.close().map_err(|e| fatal(&e))?;
-            client.into_inner().close().map_err(|e| fatal(&e))?;
-            refs
-        }
-        v => {
-            // The advertisement is read first, as git does: a server that
-            // is still writing it would otherwise fail on a closed pipe.
-            let refs = rgit_protocol::v0::read_advertisement(&mut reader, v)
-                .map_err(|e| fatal(&e))?
-                .refs;
-            if !server_options.borrow().is_empty() {
-                eprintln!("hint: {}", rgit_fetch::messages::SERVER_OPTIONS_HINT);
-                return Err(Die::Fatal(rgit_fetch::messages::SERVER_OPTIONS_NEED_V2.into()));
-            }
-            let mut conn = reader.into_inner();
-            if !conn.is_stateless() {
-                // End the session: a flush packet instead of wants. A
-                // server that is gone already does not need it.
-                let _ = conn.write_all(b"0000");
-                let _ = conn.end_request();
-            }
-            // How the server ends after the flush does not matter (git
-            // does not look at its exit status either).
-            let _ = conn.close();
-            refs
-        }
-    }
-    }};
-    refs
-    };
+    let refs = rgit_porcelain::ls_remote::list(&url, &remote, &query, &settings, &helper_ctx)?;
     if dest.is_none() && !quiet.get() {
         eprintln!("From {url}");
     }
-    let mut entries: Vec<Entry> = Vec::new();
-    for r in &refs {
-        let Some(oid) = r.oid else { continue };
-        let name = r.name.as_slice();
-        if refs_only.get() && !name.starts_with(b"refs/") {
-            continue;
-        }
-        if (branches.get() || tags.get())
-            && !((branches.get() && name.starts_with(b"refs/heads/"))
-                || (tags.get() && name.starts_with(b"refs/tags/")))
-        {
-            continue;
-        }
-        if !tail_match(patterns, name) {
-            continue;
-        }
-        let name = rgit_bstr::from_bytes(name).into_owned();
-        let target = r
-            .symref_target
-            .as_ref()
-            .filter(|_| symref.get())
-            .map(|t| rgit_bstr::from_bytes(t).into_owned());
-        let peeled = r.peeled.filter(|_| !refs_only.get());
-        entries.push(Entry {
-            name: name.clone(),
-            oid,
-            symref: target,
-        });
-        if let Some(p) = peeled {
-            let peeled_name = format!("{name}^{{}}");
-            if tail_match(patterns, peeled_name.as_bytes()) {
-                entries.push(Entry {
-                    name: peeled_name,
-                    oid: p,
-                    symref: None,
-                });
-            }
-        }
-    }
+    let mut entries = rgit_porcelain::ls_remote::entries(
+        &refs,
+        &rgit_porcelain::ls_remote::Show {
+            branches: branches.get(),
+            tags: tags.get(),
+            refs_only: refs_only.get(),
+            symref: symref.get(),
+            patterns,
+        },
+    );
     let found = !entries.is_empty();
     if !sort_keys.is_empty() {
         entries = sort_entries(entries, &sort_keys, setup.as_ref(), &config)?;
@@ -411,28 +235,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let _ = writeln!(out, "{}\t{}", e.oid.to_hex(), e.name);
     }
     Ok(if exit_code.get() && !found { 2 } else { 0 })
-}
-
-/// The error for a bundle file that cannot be read.
-pub(crate) fn bundle_open_error(url: &str, e: rgit_fetch::bundle::OpenError) -> Die {
-    use rgit_bundle::HeaderError;
-    match e {
-        rgit_fetch::bundle::OpenError::CannotOpen(e) => Die::Fatal(e.to_string()),
-        rgit_fetch::bundle::OpenError::Header(HeaderError::NotABundle) => {
-            Die::Fatal(rgit_bundle::messages::not_a_bundle(url))
-        }
-        rgit_fetch::bundle::OpenError::Header(HeaderError::Error(m) | HeaderError::Fatal(m)) => {
-            Die::Fatal(m)
-        }
-        rgit_fetch::bundle::OpenError::Header(HeaderError::Io(e)) => Die::Fatal(e.to_string()),
-    }
-}
-
-/// One line of the listing (with its `ref:` line for `--symref`).
-struct Entry {
-    name: String,
-    oid: ObjectId,
-    symref: Option<String>,
 }
 
 /// `entries` in `--sort` order. Outside a repository only `refname` keys

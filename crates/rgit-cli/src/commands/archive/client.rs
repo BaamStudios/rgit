@@ -8,7 +8,7 @@ use rgit_archive::messages as amsg;
 use rgit_archive::remote::{self, Ack};
 use rgit_config::SystemEnv;
 use rgit_protocol::pktline::{Reader, Writer};
-use rgit_protocol::sideband::{Progress, SidebandReader};
+use rgit_protocol::sideband::SidebandReader;
 use rgit_remote::Remotes;
 use rgit_transport::{ConnectOptions, IpVersion, Service, Settings};
 
@@ -65,6 +65,8 @@ pub fn run(
         config: &config,
         ip: IpVersion::Any,
         base_env: ctx.child_env(),
+        sink: crate::callbacks::stderr_sink(),
+        credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
     let Some(mut transport) = rgit_http::transport_for(&url, &settings).map_err(|e| fatal(&e))?
     else {
@@ -73,6 +75,7 @@ pub fn run(
         )));
     };
     let mut options = ConnectOptions::new(Service::UploadArchive);
+    options.sink = crate::callbacks::stderr_sink();
     options.program = exec;
     options.trace_name = Some("archive".into());
     // Over HTTP `git-upload-archive` is reached through protocol v2
@@ -101,7 +104,7 @@ pub fn run(
 
     let dest = Dest::open(output.as_deref())?;
     let mut out = dest.into_writer();
-    let mut sideband = SidebandReader::new(reader, Progress::stderr());
+    let mut sideband = SidebandReader::new(reader, crate::callbacks::remote_progress());
     let mut buf = vec![0u8; 65536];
     loop {
         match sideband.read(&mut buf) {

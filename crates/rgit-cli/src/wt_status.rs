@@ -189,75 +189,29 @@ pub struct Header {
     pub bisecting: Option<Option<String>>,
 }
 
-/// A cherry-pick or revert in progress, for the status banner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sequencing {
-    pub revert: bool,
-    /// The abbreviated commit of `CHERRY_PICK_HEAD` or `REVERT_HEAD`;
-    /// `None` when only the sequence (`.git/sequencer`) is left.
-    pub commit: Option<String>,
+pub use rgit_porcelain::status::operation::Sequencing;
+
+/// The git directory of `repo` and an abbreviation of commits as the
+/// status banners show them.
+fn banner_input(repo: &Repo) -> (std::path::PathBuf, impl Fn(ObjectId) -> String + '_) {
+    let dir = repo.setup.cwd.join(&repo.setup.git_dir);
+    (dir, move |id: ObjectId| {
+        repo.abbrev(&id, repo.default_abbrev())
+    })
 }
 
 /// The cherry-pick or revert in progress in `repo`, if any.
 pub fn sequencing(repo: &Repo) -> Option<Sequencing> {
-    let dir = repo.setup.cwd.join(&repo.setup.git_dir);
-    if dir.join("rebase-merge").is_dir() {
-        // The rebase banner replaces the cherry-pick one.
-        return None;
-    }
-    let pseudo = |name: &str| {
-        rgit_refs::read_root_ref_text(&dir, name)
-            .ok()
-            .and_then(|s| ObjectId::from_hex(repo.hash, s.trim_end().as_bytes()).ok())
-    };
-    let abbrev = |id: ObjectId| repo.abbrev(&id, repo.default_abbrev());
-    if let Some(id) = pseudo("CHERRY_PICK_HEAD") {
-        return Some(Sequencing {
-            revert: false,
-            commit: Some(abbrev(id)),
-        });
-    }
-    if let Some(id) = pseudo("REVERT_HEAD") {
-        return Some(Sequencing {
-            revert: true,
-            commit: Some(abbrev(id)),
-        });
-    }
-    let todo = std::fs::read_to_string(dir.join("sequencer/todo")).ok()?;
-    let first = todo
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#'))?;
-    let word = first.split([' ', '\t']).next().unwrap_or_default();
-    let revert = match word {
-        "pick" | "p" => false,
-        "revert" => true,
-        _ => return None,
-    };
-    Some(Sequencing {
-        revert,
-        commit: None,
-    })
+    let (dir, abbrev) = banner_input(repo);
+    rgit_porcelain::status::operation::sequencing(&dir, repo.hash, abbrev)
 }
 
 /// A bisection in progress (`BISECT_LOG`), for the status banner: the
 /// branch it started from (an abbreviated commit when it started on a
 /// detached `HEAD`), `None` when that is not known.
 pub fn bisecting(repo: &Repo) -> Option<Option<String>> {
-    let dir = repo.setup.cwd.join(&repo.setup.git_dir);
-    if !dir.join("BISECT_LOG").exists() {
-        return None;
-    }
-    let start = std::fs::read_to_string(dir.join("BISECT_START")).ok();
-    let start = start
-        .map(|s| s.trim_end_matches('\n').to_string())
-        .filter(|s| !s.is_empty());
-    Some(
-        start.map(|s| match ObjectId::from_hex(repo.hash, s.as_bytes()) {
-            Ok(id) => repo.abbrev(&id, repo.default_abbrev()),
-            Err(_) => s,
-        }),
-    )
+    let (dir, abbrev) = banner_input(repo);
+    rgit_porcelain::status::operation::bisecting(&dir, repo.hash, abbrev)
 }
 
 /// The banner lines of a bisection in progress.
@@ -296,15 +250,7 @@ pub struct Rebasing {
 /// The `am` session in progress in `repo` (`.git/rebase-apply` with
 /// `applying`), if any: whether the current patch is empty.
 pub fn am_session(repo: &Repo) -> Option<bool> {
-    let dir = repo
-        .setup
-        .cwd
-        .join(&repo.setup.git_dir)
-        .join("rebase-apply");
-    if !dir.join("applying").exists() {
-        return None;
-    }
-    Some(std::fs::metadata(dir.join("patch")).is_ok_and(|m| m.len() == 0))
+    rgit_porcelain::status::operation::am_session(&repo.setup.cwd.join(&repo.setup.git_dir))
 }
 
 /// The banner lines of an `am` session (`empty`: the current patch is
@@ -329,88 +275,18 @@ pub fn am_lines(empty: bool, hints: bool) -> Vec<String> {
 
 /// The rebase in progress in `repo`, if any.
 pub fn rebasing(repo: &Repo) -> Option<Rebasing> {
-    let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);
-    let mut dir = git_dir.join("rebase-merge");
-    let mut apply = false;
-    if !dir.is_dir() {
-        dir = git_dir.join("rebase-apply");
-        if !dir.is_dir() || dir.join("applying").exists() {
-            return None;
-        }
-        apply = true;
-    }
-    let read = |name: &str| crate::rebase::read_text(dir.join(name)).unwrap_or_default();
-    let abbrev = |id: ObjectId| repo.abbrev(&id, repo.default_abbrev());
-    let onto = ObjectId::from_hex(repo.hash, read("onto").trim().as_bytes())
-        .map(abbrev)
-        .unwrap_or_default();
-    let head_name = read("head-name");
-    let branch = head_name
-        .trim_end()
-        .strip_prefix("refs/heads/")
-        .map(str::to_owned);
-    let lines = |text: String| -> Vec<String> {
-        text.lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| {
-                let mut parts = l.splitn(3, [' ', '\t']);
-                let mut word = parts.next().unwrap_or_default().to_owned();
-                let Some(mut name) = parts.next() else {
-                    return l.to_owned();
-                };
-                let mut rest = parts.next();
-                // `fixup -C <commit>`, `merge -c <commit>`.
-                if matches!(name, "-C" | "-c")
-                    && let Some(r) = rest
-                {
-                    word = format!("{word} {name}");
-                    let mut more = r.splitn(2, [' ', '\t']);
-                    name = more.next().unwrap_or_default();
-                    rest = more.next();
-                }
-                let name = ObjectId::from_hex(repo.hash, name.as_bytes())
-                    .map(abbrev)
-                    .unwrap_or_else(|_| name.to_owned());
-                // The parents of a `merge` are abbreviated too.
-                let merged;
-                if matches!(word.as_str(), "merge" | "m")
-                    && let Some(r) = rest
-                {
-                    let mut words: Vec<String> = Vec::new();
-                    let mut comment = false;
-                    for w in r.split(' ') {
-                        comment |= w.starts_with('#');
-                        words.push(match ObjectId::from_hex(repo.hash, w.as_bytes()) {
-                            Ok(id) if !comment => abbrev(id),
-                            _ => w.to_owned(),
-                        });
-                    }
-                    merged = words.join(" ");
-                    rest = Some(merged.as_str());
-                }
-                match rest {
-                    Some(r) => format!("{word} {name} {r}"),
-                    None => format!("{word} {name}"),
-                }
-            })
-            .collect()
-    };
+    let (dir, abbrev) = banner_input(repo);
+    let r = rgit_porcelain::status::operation::rebasing(&dir, repo.hash, &abbrev)?;
     Some(Rebasing {
-        apply,
-        onto,
-        branch,
-        done: lines(read("done")),
-        todo: lines(read("git-rebase-todo")),
+        apply: r.apply,
+        onto: r.onto.map(&abbrev).unwrap_or_default(),
+        branch: r.branch,
+        done: r.done,
+        todo: r.todo,
         done_path: rgit_fs::path::join(&repo.setup.git_dir, "rebase-merge/done")
             .to_string_lossy()
             .into_owned(),
-        editing: !repo
-            .setup
-            .cwd
-            .join(&repo.setup.git_dir)
-            .join("MERGE_MSG")
-            .exists(),
+        editing: r.editing,
     })
 }
 

@@ -26,6 +26,7 @@ fn child() {
     let Ok(mode) = std::env::var(MODE) else {
         return;
     };
+    rgit_fs::enable_cleanup_on_exit();
     let dir = std::path::PathBuf::from(std::env::var(DIR).unwrap());
     let opts = LockOptions::new().pid_file(true);
     let mut locks = Vec::new();

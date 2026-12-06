@@ -19,8 +19,9 @@ use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 
 use rgit_config::{ConfigSet, Environment};
 
-use crate::command::Command;
+use crate::command::{ChildEnv, Command};
 use crate::{ChildConnection, ConnectOptions, Connection, Error, Result, Transport, messages};
+use rgit_progress::callback::Sink;
 
 /// Default port of `git daemon`.
 pub const DEFAULT_PORT: u16 = 9418;
@@ -76,12 +77,10 @@ impl DaemonTarget {
     }
 
     /// The `host=` parameter.
-    fn host_param(&self) -> String {
-        // The test suite's knob for the virtual host sent to the daemon.
-        let virtual_host = std::env::var("GIT_OVERRIDE_VIRTUAL_HOST")
-            .ok()
-            .filter(|h| !h.is_empty());
-        let host = virtual_host.unwrap_or_else(|| self.host.clone());
+    fn host_param(&self, virtual_host: Option<&str>) -> String {
+        let host = virtual_host
+            .filter(|h| !h.is_empty())
+            .map_or_else(|| self.host.clone(), str::to_owned);
         let host = if host.contains(':') {
             format!("[{host}]")
         } else {
@@ -95,13 +94,28 @@ impl DaemonTarget {
 
     /// The request packet (without the length header).
     pub fn request(&self, options: &ConnectOptions) -> Vec<u8> {
+        self.request_for(options, None)
+    }
+
+    /// [`DaemonTarget::request`] naming `virtual_host` instead of the
+    /// host (`GIT_OVERRIDE_VIRTUAL_HOST`, the test suite's knob).
+    ///
+    /// ```
+    /// use rgit_transport::daemon::DaemonTarget;
+    /// use rgit_transport::{ConnectOptions, Service};
+    ///
+    /// let target = DaemonTarget::parse("example.org/r.git").unwrap();
+    /// let req = target.request_for(&ConnectOptions::new(Service::UploadPack), Some("v"));
+    /// assert_eq!(req, b"git-upload-pack /r.git\0host=v\0");
+    /// ```
+    pub fn request_for(&self, options: &ConnectOptions, virtual_host: Option<&str>) -> Vec<u8> {
         let mut req = Vec::new();
         req.extend_from_slice(options.service.name().as_bytes());
         req.push(b' ');
         req.extend_from_slice(self.path.as_bytes());
         req.push(0);
         req.extend_from_slice(b"host=");
-        req.extend_from_slice(self.host_param().as_bytes());
+        req.extend_from_slice(self.host_param(virtual_host).as_bytes());
         req.push(0);
         if let Some(gp) = options.git_protocol() {
             req.push(0);
@@ -123,6 +137,11 @@ pub struct DaemonTransport {
     /// as `<command> <host> <port>` and carries the connection on its
     /// standard input and output.
     pub proxy: Option<String>,
+    /// `GIT_OVERRIDE_VIRTUAL_HOST` of the environment: the `host=` sent
+    /// instead of the target's (a knob of the test suite).
+    pub virtual_host: Option<String>,
+    /// The environment the proxy command starts from.
+    pub child_env: ChildEnv,
 }
 
 /// The proxy command for `host`: `GIT_PROXY_COMMAND` if set, else the
@@ -160,42 +179,42 @@ pub fn proxy_for(host: &str, env: &dyn Environment, config: &ConfigSet) -> Optio
 
 impl DaemonTransport {
     /// Run the proxy command for the target.
-    fn open_proxy(&self, proxy: &str) -> Result<Box<dyn Connection>> {
+    fn open_proxy(&self, proxy: &str, sink: &Sink) -> Result<Box<dyn Connection>> {
         let host = self.target.host.as_str();
         if host.starts_with('-') {
             return Err(Error::Other(messages::strange_hostname(host)));
         }
         let port = self.target.port.unwrap_or(DEFAULT_PORT).to_string();
         let mut cmd = Command::new(proxy);
-        cmd.arg(host).arg(port);
-        match ChildConnection::spawn(&cmd) {
+        cmd.child_env(&self.child_env).arg(host).arg(port);
+        match ChildConnection::spawn(&cmd, sink) {
             Ok(c) => Ok(Box::new(c)),
             Err(_) => Err(Error::Other(messages::cannot_start_proxy(proxy))),
         }
     }
 
-    /// Connect to the first address of the host that accepts.
-    fn open(&self, verbose: bool) -> Result<TcpStream> {
+    /// Connect to the first address of the host that accepts. With
+    /// `verbose` the steps go to `sink` (`Looking up <host> ... done.`).
+    fn open(&self, verbose: bool, sink: &Sink) -> Result<TcpStream> {
         let host = self.target.host.as_str();
         let port = self.target.port.unwrap_or(DEFAULT_PORT);
-        let mut err = io::stderr();
         if verbose {
-            let _ = write!(err, "{}", messages::looking_up(host));
+            sink.partial(&messages::looking_up(host));
         }
         let addrs: Vec<SocketAddr> = match (host, port).to_socket_addrs() {
             Ok(a) => a.collect(),
             Err(_) => return Err(Error::Other(messages::unable_to_look_up(host, port))),
         };
         if verbose {
-            let _ = writeln!(err, "{}", messages::DONE);
-            let _ = write!(err, "{}", messages::connecting_to(host, port));
+            sink.partial(&format!("{}\n", messages::DONE));
+            sink.partial(&messages::connecting_to(host, port));
         }
         let mut failures = String::new();
         for (i, addr) in addrs.iter().enumerate() {
             match TcpStream::connect(addr) {
                 Ok(s) => {
                     if verbose {
-                        let _ = writeln!(err, "{} {}", addr.ip(), messages::DONE);
+                        sink.partial(&format!("{} {}\n", addr.ip(), messages::DONE));
                     }
                     return Ok(s);
                 }
@@ -217,9 +236,9 @@ impl Transport for DaemonTransport {
             return Err(Error::Other(messages::NEWLINE_FORBIDDEN.into()));
         }
         let mut conn: Box<dyn Connection> = match &self.proxy {
-            Some(proxy) => self.open_proxy(proxy)?,
+            Some(proxy) => self.open_proxy(proxy, &options.sink)?,
             None => {
-                let stream = self.open(options.verbose)?;
+                let stream = self.open(options.verbose, &options.sink)?;
                 let read = stream.try_clone()?;
                 Box::new(TcpConnection {
                     read,
@@ -227,7 +246,9 @@ impl Transport for DaemonTransport {
                 })
             }
         };
-        let req = self.target.request(options);
+        let req = self
+            .target
+            .request_for(options, self.virtual_host.as_deref());
         if let Some(name) = &options.trace_name {
             rgit_protocol::trace::Tracer::new(name.clone()).packet(
                 rgit_protocol::trace::Direction::Write,
@@ -308,7 +329,7 @@ mod tests {
         assert_eq!(t.path, "~u/x");
         let t = DaemonTarget::parse("[::1]:99/x").unwrap();
         assert_eq!(t.host, "::1");
-        assert_eq!(t.host_param(), "[::1]:99");
+        assert_eq!(t.host_param(None), "[::1]:99");
         assert!(DaemonTarget::parse("h").is_err());
         assert_eq!(DaemonTarget::parse("h:x/r").unwrap().host, "h:x");
     }

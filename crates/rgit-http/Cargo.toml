@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 rust-version.workspace = true
 
 [lints]
@@ -12,6 +13,7 @@ workspace = true
 
 [dependencies]
 rgit-config = { path = "../rgit-config" }
+rgit-progress = { path = "../rgit-progress" }
 rgit-protocol = { path = "../rgit-protocol" }
 rgit-remote = { path = "../rgit-remote" }
 rgit-trace = { path = "../rgit-trace" }

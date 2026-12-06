@@ -191,6 +191,10 @@ pub enum Error {
         /// The `.pack` file.
         path: PathBuf,
     },
+    /// The multi-pack index is broken in a way git dies on while reading
+    /// an object (`multi-pack-index large offset out of bounds`): no other
+    /// copy is looked for. The text is git's message without `fatal: `.
+    MultiPackIndex(String),
 }
 
 impl Error {
@@ -246,6 +250,7 @@ impl fmt::Display for Error {
             Error::IndexUnavailable { path } => f.write_str(
                 &crate::midx::messages::packfile_index_unavailable(&path.display().to_string()),
             ),
+            Error::MultiPackIndex(text) => f.write_str(text),
         }
     }
 }

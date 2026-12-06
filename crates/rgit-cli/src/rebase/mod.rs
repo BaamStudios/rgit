@@ -65,15 +65,13 @@ use crate::repo::Mode;
 use crate::repository::Repo;
 use crate::sequencer::{self, Fail};
 use crate::signing::{self, Sign, SignError};
+use rgit_porcelain::sequencer::steps::{self, CURRENT_FIXUPS, MESSAGE_SQUASH, SQUASH_FIRST};
+use rgit_porcelain::sequencer::{
+    self as sequencer_state, author_script, engine, parse_quoted_list, sq_quote,
+};
 
 /// What happens to commits that become empty (`--empty`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Empty {
-    #[default]
-    Drop,
-    Keep,
-    Stop,
-}
+pub use rgit_porcelain::sequencer::steps::Empty;
 
 /// The options of a new rebase.
 #[derive(Debug, Clone, Default)]
@@ -230,47 +228,6 @@ fn parse_oid(repo: &Repo, text: &str) -> Option<ObjectId> {
     ObjectId::from_hex(repo.hash, text.trim().as_bytes()).ok()
 }
 
-/// A value of the `author-script` (shell single quotes).
-fn sq_quote(v: &[u8]) -> String {
-    let mut out = String::from("'");
-    for c in lossy(v).chars() {
-        if c == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(c);
-        }
-    }
-    out.push('\'');
-    out
-}
-
-fn sq_unquote(v: &str) -> String {
-    let mut out = String::new();
-    let mut quoted = false;
-    let mut chars = v.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => quoted = !quoted,
-            '\\' if !quoted => {
-                if let Some(n) = chars.next() {
-                    out.push(n);
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn author_script(author: &Signature) -> String {
-    format!(
-        "GIT_AUTHOR_NAME={}\nGIT_AUTHOR_EMAIL={}\nGIT_AUTHOR_DATE={}\n",
-        sq_quote(&author.name),
-        sq_quote(&author.email),
-        sq_quote(format!("@{}", author.time).as_bytes()),
-    )
-}
-
 /// Checks that `author-script` names the author's name, email and date
 /// exactly once each and nothing else.
 fn check_author_script(path: &Path) -> Result<(), String> {
@@ -292,18 +249,12 @@ fn check_author_script(path: &Path) -> Result<(), String> {
 }
 
 fn read_author_script(path: &Path) -> Vec<(String, String)> {
-    let text = read_text(path).unwrap_or_default();
-    text.lines()
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.trim().to_owned(), sq_unquote(v)))
-        .collect()
+    rgit_porcelain::sequencer::parse_author_script(&read_text(path).unwrap_or_default())
 }
 
 /// The current time in the local time zone (`--reset-author-date`).
 fn now() -> rgit_object::Time {
-    let (secs, tz) = rgit_ident::ident::now();
-    let minutes = tz / 100 * 60 + tz % 100;
-    rgit_object::Time::new(secs as i64, minutes)
+    steps::now()
 }
 
 /// The commit `name` names, if any.
@@ -327,7 +278,7 @@ fn print_bad(ctx: &Context, repo: &Repo, bad: &[todo::BadLine]) -> Result<(), Di
         let _ = advisor.advise(Advice::RebaseTodoError, h);
     };
     for b in bad {
-        b.print(&advise);
+        todo::print_bad_line(b, &advise);
     }
     Ok(())
 }
@@ -389,45 +340,20 @@ pub(crate) fn fork_point(
     refname: &str,
     head: &ObjectId,
 ) -> Result<Option<ObjectId>, Die> {
-    let mut candidates = Vec::new();
-    if let Some(cur) = repo.refs.resolve(refname) {
-        candidates.push(cur);
-    }
     let text =
         rgit_refs::reflog::FilesReflog::new(&repo.setup.git_dir, &repo.setup.common_dir, repo.hash)
             .read_raw(refname)
             .ok()
             .flatten()
             .unwrap_or_default();
-    let mut entries: Vec<ObjectId> = Vec::new();
-    for line in text.split(|&b| b == b'\n') {
-        let mut fields = line.split(|&b| b == b' ');
-        for field in [fields.next(), fields.next()].into_iter().flatten() {
-            if let Ok(id) = ObjectId::from_hex(repo.hash, field)
-                && !id.is_null()
-            {
-                entries.push(id);
-            }
-        }
-    }
-    candidates.extend(entries.into_iter().rev());
-    // The candidate closest to `head` among those it contains.
-    let mut seen = HashSet::new();
-    let mut best: Option<ObjectId> = None;
-    for c in candidates {
-        if !seen.insert(c) {
-            continue;
-        }
-        if !matches!(repo.read_object(&c), Some(Object::Commit(_))) || !is_ancestor(repo, &c, head)?
-        {
-            continue;
-        }
-        match best {
-            Some(b) if !is_ancestor(repo, &b, &c)? => {}
-            _ => best = Some(c),
-        }
-    }
-    Ok(best)
+    rgit_porcelain::history::fork_point(
+        repo.refs.resolve(refname),
+        &text,
+        repo.hash,
+        head,
+        |c| matches!(repo.read_object(c), Some(Object::Commit(_))),
+        |a, b| is_ancestor(repo, a, b),
+    )
 }
 
 /// Whether the index or the work tree differ from `HEAD`: (unstaged,
@@ -446,7 +372,8 @@ fn local_changes(repo: &mut Repo) -> Result<(bool, bool), Die> {
     if smudged > 0 || index.entries().iter().map(|e| e.stat).ne(before) {
         if let Ok(opts) = crate::index_config::write_options(&repo.config, &index) {
             let path = repo.setup.cwd.join(repo.index_path());
-            let _ = index.write_file(&path, &repo.index_lock_options(), &opts);
+            let _ =
+                crate::sparse_index::write_file(&index, &path, &repo.index_lock_options(), &opts);
         }
     }
     let staged = match head {
@@ -880,17 +807,12 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
     if !o.no_verify {
         let hooks = crate::hooks::for_repo(ctx, &repo.setup, &repo.config)?;
         if hooks.exists("pre-rebase") {
-            let mut args: Vec<String> = Vec::new();
-            if let Some(u) = &o.upstream {
-                args.push(u.clone());
-            } else if o.root {
-                args.push("--root".to_owned());
-            } else if let Some(u) = &upstream_name {
-                args.push(u.clone());
-            }
-            if let Some(b) = &o.branch {
-                args.push(b.clone());
-            }
+            let args = steps::pre_rebase_args(
+                o.upstream.as_deref(),
+                o.root,
+                upstream_name.as_deref(),
+                o.branch.as_deref(),
+            );
             let outcome = crate::hooks::run(&hooks, "pre-rebase", &RunOptions::with_args(args))?;
             if !outcome.ok() {
                 if let Some(s) = stash {
@@ -1183,13 +1105,8 @@ pub fn start(ctx: &mut Context, o: &Options) -> CmdResult {
     )? {
         return Ok(code);
     }
+    let mut rb = Rebase::new(ctx, &repo, state, action, false);
     drop(repo);
-    let mut rb = Rebase {
-        ctx,
-        state,
-        action,
-        apply: false,
-    };
     if let (Some(last), Some(next)) = (skipped.last(), todo.peek())
         && last.cmd == todo::Cmd::Pick
         && next.cmd.melds()
@@ -1392,7 +1309,7 @@ fn sequence_edit(ctx: &Context, repo: &Repo, path: &Path) -> Result<(), i32> {
     let editor = match rgit_ident::editor::sequence_editor(&repo.config, &env) {
         Ok(e) => e,
         Err(p) => {
-            p.print();
+            eprint!("{}", p.stderr_text());
             return Err(rgit_options::EXIT_FATAL);
         }
     };
@@ -1407,8 +1324,8 @@ fn sequence_edit(ctx: &Context, repo: &Repo, path: &Path) -> Result<(), i32> {
         cwd: None,
     };
     let _ = std::io::stdout().flush();
-    if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), path, &opts) {
-        e.print();
+    if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), path, &opts) {
+        eprint!("{}", e.stderr_text());
         return Err(1);
     }
     Ok(())
@@ -1530,34 +1447,11 @@ fn validate(
 /// How many refs the short name `name` could mean (`refs/<name>`,
 /// `refs/tags/<name>`, `refs/heads/<name>`, ...).
 fn ref_matches(repo: &Repo, name: &str) -> usize {
-    if name.starts_with("refs/") {
-        return 1;
-    }
-    let mut full: Vec<String> = ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"]
-        .iter()
-        .map(|p| format!("{p}{name}"))
-        .collect();
-    full.push(format!("refs/remotes/{name}/HEAD"));
-    full.iter()
-        .filter(|f| repo.refs.resolve(f).is_some())
-        .count()
+    rgit_porcelain::refs::ref_matches(&repo.refs, name)
 }
 
 fn full_ref_name(repo: &Repo, name: &str) -> String {
-    if name.starts_with("refs/") {
-        return name.to_owned();
-    }
-    for prefix in ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"] {
-        let full = format!("{prefix}{name}");
-        if repo.refs.resolve(&full).is_some() {
-            return full;
-        }
-    }
-    let full = format!("refs/remotes/{name}/HEAD");
-    if repo.refs.resolve(&full).is_some() {
-        return full;
-    }
-    name.to_owned()
+    rgit_porcelain::refs::full_ref_name(&repo.refs, name)
 }
 
 /// `--root` without `--onto`: an empty root commit to replay onto.
@@ -1715,10 +1609,7 @@ fn write(path: &Path, data: impl AsRef<[u8]>) -> Result<(), Die> {
 /// names that are not UTF-8 (escaped by [`rgit_bstr`]) go in as their raw
 /// bytes, as git writes them. Data that is not UTF-8 is written as it is.
 pub(crate) fn unescape(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    match std::str::from_utf8(data) {
-        Ok(s) => rgit_bstr::to_bytes(s),
-        Err(_) => std::borrow::Cow::Borrowed(data),
-    }
+    rgit_porcelain::sequencer::unescape(data)
 }
 
 /// A state file as text, bytes that are not UTF-8 escaped
@@ -1756,56 +1647,29 @@ fn write_state(
     if s.verbose {
         write(&f("verbose"), "")?;
     }
-    if s.signoff {
-        write(&f("signoff"), "--signoff\n")?;
+    steps::Settings {
+        signoff: s.signoff,
+        cdate_is_adate: s.cdate_is_adate,
+        ignore_date: s.ignore_date,
+        empty: s.empty,
+        gpg_sign: s.gpg_sign.as_ref().map(Sign::to_opt),
+        trailers: s.trailers.clone(),
+        rerere: s.rerere,
+        reschedule_failed_exec: s.reschedule_failed_exec,
     }
-    if s.cdate_is_adate {
-        write(&f("cdate_is_adate"), "")?;
-    }
-    if s.ignore_date {
-        write(&f("ignore_date"), "")?;
-    }
-    match s.empty {
-        Empty::Drop => write(&f("drop_redundant_commits"), "")?,
-        Empty::Keep => write(&f("keep_redundant_commits"), "")?,
-        Empty::Stop => {}
-    }
+    .write(&dir)
+    .map_err(io_die)?;
     if let Some(st) = &s.strategy {
         write(&f("strategy"), format!("{st}\n"))?;
     }
     if !s.xopts.is_empty() {
-        let quoted: Vec<String> = s
-            .xopts
-            .iter()
-            .map(|x| format!("\"{}\"", x.replace('\\', "\\\\").replace('"', "\\\"")))
-            .collect();
-        write(&f("strategy_opts"), format!("{}\n", quoted.join(" ")))?;
+        write(&f("strategy_opts"), sequencer_state::quoted_list(&s.xopts))?;
     }
     if let Some(a) = &s.autostash {
         write(&f("autostash"), format!("{a}\n"))?;
     }
-    if let Some(sign) = &s.gpg_sign {
-        write(&f("gpg_sign_opt"), format!("{}\n", sign.to_opt()))?;
-    }
     if let Some(sq) = &s.squash_onto {
         write(&f("squash-onto"), format!("{}\n", sq.to_hex()))?;
-    }
-    if !s.trailers.is_empty() {
-        let lines: String = s.trailers.iter().map(|t| format!("{t}\n")).collect();
-        write(&f("trailer"), lines)?;
-    }
-    if let Some(r) = s.rerere {
-        let opt = if r {
-            "--rerere-autoupdate"
-        } else {
-            "--no-rerere-autoupdate"
-        };
-        write(&f("allow_rerere_autoupdate"), format!("{opt}\n"))?;
-    }
-    if s.reschedule_failed_exec {
-        write(&f("reschedule-failed-exec"), "")?;
-    } else {
-        write(&f("no-reschedule-failed-exec"), "")?;
     }
     let text = todo.text();
     write(&f("git-rebase-todo.backup"), text.clone() + help)?;
@@ -1837,22 +1701,21 @@ fn read_state(repo: &Repo, dir: &Path) -> Result<State, Die> {
                 .to_string_lossy(),
         )));
     };
-    let empty = if exists("keep_redundant_commits") {
-        Empty::Keep
-    } else if exists("drop_redundant_commits") {
-        Empty::Drop
-    } else {
-        Empty::Stop
-    };
+    let settings = steps::Settings::read(dir);
     let xopts = read("strategy_opts")
         .map(|s| parse_quoted_list(&s))
         .unwrap_or_default();
-    let signoff = exists("signoff");
-    let cdate_is_adate = exists("cdate_is_adate");
-    let ignore_date = exists("ignore_date");
-    let trailers: Vec<String> = read("trailer")
-        .map(|s| s.lines().map(str::to_owned).collect())
-        .unwrap_or_default();
+    let forces = settings.forces();
+    let steps::Settings {
+        signoff,
+        cdate_is_adate,
+        ignore_date,
+        empty,
+        gpg_sign,
+        trailers,
+        rerere,
+        reschedule_failed_exec,
+    } = settings;
     Ok(State {
         head_name,
         onto,
@@ -1867,82 +1730,47 @@ fn read_state(repo: &Repo, dir: &Path) -> Result<State, Die> {
         xopts,
         autostash: read("autostash").map(|s| s.trim().to_owned()),
         squash_onto: oid("squash-onto"),
-        force: signoff || cdate_is_adate || ignore_date || !trailers.is_empty(),
-        reschedule_failed_exec: exists("reschedule-failed-exec"),
-        gpg_sign: read("gpg_sign_opt").and_then(|s| Sign::from_opt(s.trim_end_matches('\n'))),
+        force: forces,
+        reschedule_failed_exec,
+        gpg_sign: gpg_sign.as_deref().and_then(Sign::from_opt),
         trailers,
-        rerere: match read("allow_rerere_autoupdate").as_deref().map(str::trim) {
-            Some("--rerere-autoupdate") => Some(true),
-            Some("--no-rerere-autoupdate") => Some(false),
-            _ => None,
-        },
+        rerere,
     })
-}
-
-fn parse_quoted_list(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut any = false;
-    let mut chars = s.trim_end().chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                any = true;
-            }
-            '\\' if quoted => {
-                if let Some(n) = chars.next() {
-                    cur.push(n);
-                }
-            }
-            ' ' if !quoted => {
-                if any {
-                    out.push(std::mem::take(&mut cur));
-                    any = false;
-                }
-            }
-            c => {
-                cur.push(c);
-                any = true;
-            }
-        }
-    }
-    if any {
-        out.push(cur);
-    }
-    out
 }
 
 // ----------------------------------------------------------------------
 // Replaying.
 
-/// How a step ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Done,
-    /// The rebase stops; the command exits with this code.
-    Exit(i32),
-    /// The command could not run at all (local changes in the way): it
-    /// goes back to the front of the todo list.
-    Rescheduled,
-}
-
-/// The files of a `squash`/`fixup` chain in progress.
-const CURRENT_FIXUPS: &str = "current-fixups";
-const MESSAGE_SQUASH: &str = "message-squash";
-const SQUASH_FIRST: &str = "message-squash-first";
-const REWRITTEN_PENDING: &str = "rewritten-pending";
-
+/// A rebase in progress, run by the command line.
 struct Rebase<'c> {
     ctx: &'c mut Context,
     state: State,
     action: String,
     /// The rebase in progress uses the apply back end (`rebase-apply`).
     apply: bool,
+    /// The absolute git directory and `.git/rebase-merge` in it.
+    gd: PathBuf,
+    merge_dir: PathBuf,
+    hash: rgit_hash::HashKind,
+    /// The repository as the current command reads it; opened again after
+    /// anything that may change it behind the handle (a child process).
+    cache: Option<Repo>,
 }
 
 impl<'c> Rebase<'c> {
+    fn new(ctx: &'c mut Context, repo: &Repo, state: State, action: String, apply: bool) -> Self {
+        Rebase {
+            ctx,
+            state,
+            action,
+            apply,
+            gd: git_dir(repo),
+            merge_dir: state_dir(repo),
+            hash: repo.hash,
+            cache: None,
+        }
+    }
+
     fn load(ctx: &'c mut Context) -> Result<Rebase<'c>, Die> {
         let repo = Repo::open(ctx, Mode::Required)?;
         repo.work_tree()?;
@@ -1955,17 +1783,23 @@ impl<'c> Rebase<'c> {
             return Err(Die::Fatal(msg::NO_REBASE_IN_PROGRESS.to_owned()));
         };
         let state = read_state(&repo, &dir)?;
-        drop(repo);
-        Ok(Rebase {
-            ctx,
-            state,
-            action: reflog_action(),
-            apply,
-        })
+        Ok(Rebase::new(ctx, &repo, state, reflog_action(), apply))
     }
 
     fn repo(&self) -> Result<Repo, Die> {
         Repo::open(self.ctx, Mode::Required)
+    }
+
+    /// The context and the cached repository.
+    fn parts(&mut self) -> Result<(&mut Context, &mut Repo), Die> {
+        if self.cache.is_none() {
+            self.cache = Some(Repo::open(self.ctx, Mode::Required)?);
+        }
+        Ok((&mut *self.ctx, self.cache.as_mut().expect("opened")))
+    }
+
+    fn cached(&mut self) -> Result<&mut Repo, Die> {
+        Ok(self.parts()?.1)
     }
 
     /// "You can amend the commit now", with the signing option.
@@ -2011,157 +1845,22 @@ impl<'c> Rebase<'c> {
         })
     }
 
-    fn count_done(&self) -> Result<usize, Die> {
-        let text = read_text(self.dir()?.join("done")).unwrap_or_default();
-        Ok(text
-            .lines()
-            .filter(|l| {
-                let l = l.trim();
-                !l.is_empty() && !l.starts_with('#')
-            })
-            .count())
-    }
-
-    /// Runs the commands of `todo`, then finishes the rebase.
-    fn run(&mut self, mut todo: todo::Todo) -> CmdResult {
+    /// Runs the commands of `todo` through the shared loop
+    /// ([`engine::run_todo`]), then finishes the rebase.
+    fn run(&mut self, todo: todo::Todo) -> CmdResult {
         let dir = self.dir()?;
-        let mut done = self.count_done()?;
-        loop {
-            // Blank and comment lines go to `done` with the next command.
-            let mut skipped = Vec::new();
-            while let Some(todo::Line::Comment(c)) = todo.lines.first() {
-                skipped.push(c.clone());
-                todo.lines.remove(0);
-            }
-            let Some(item) = todo.pop() else {
-                break;
-            };
-            let mut done_file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("done"))
-                .map_err(io_die)?;
-            for c in skipped {
-                writeln!(done_file, "{c}").map_err(io_die)?;
-            }
-            writeln!(done_file, "{}", item.line()).map_err(io_die)?;
-            drop(done_file);
-            write(&dir.join("git-rebase-todo"), todo.text())?;
-            done += 1;
-            let total = done + todo.count();
-            write(&dir.join("msgnum"), format!("{done}\n"))?;
-            write(&dir.join("end"), format!("{total}\n"))?;
-            if !self.state.quiet {
-                let end = if self.state.verbose { "\n" } else { "\r" };
-                eprint!("{}{end}", msg::progress(done, total));
-            }
-            use todo::Cmd;
-            self.remove_git_file("AUTO_MERGE")?;
-            let step = match item.cmd {
-                Cmd::Pick | Cmd::Reword | Cmd::Edit => self.pick(&item, &todo).map_err(fail_die)?,
-                Cmd::Squash | Cmd::Fixup => self.meld(&item, &todo).map_err(fail_die)?,
-                Cmd::Exec => self.exec(&item, &mut todo)?,
-                Cmd::Break => {
-                    let mut repo = self.repo()?;
-                    if let Some(h) = sequencer::head_commit(&mut repo) {
-                        let subject = match repo.read_object(&h) {
-                            Some(Object::Commit(c)) => lossy(sequencer::subject_line(c.message())),
-                            _ => String::new(),
-                        };
-                        let abbrev = repo.abbrev(&h, repo.default_abbrev());
-                        eprintln!("{}", msg::stopped_at(&abbrev, &subject));
-                    }
-                    Step::Exit(0)
-                }
-                Cmd::Drop | Cmd::Noop => Step::Done,
-                Cmd::Label => self.label(&item)?,
-                Cmd::Reset => self.reset(&item)?,
-                Cmd::Merge => self.merge(&item, &todo).map_err(fail_die)?,
-                Cmd::UpdateRef => self.update_ref(&item)?,
-            };
-            match step {
-                Step::Done => {
-                    // An editor or `exec` may have edited the list.
-                    let now = read_text(dir.join("git-rebase-todo")).unwrap_or_default();
-                    if now != todo.text() {
-                        todo = match self.read_todo()? {
-                            Ok(t) => t,
-                            Err(()) => return Ok(1),
-                        };
-                    }
-                }
-                Step::Exit(code) => return Ok(code),
-                Step::Rescheduled => {
-                    todo.push_front(item);
-                    return self.reschedule(&todo);
-                }
-            }
-        }
-        self.finish()
+        engine::run_todo(&mut Steps { rb: self, dir }, todo)
     }
 
-    /// Applies the change of `id` onto `head` (a cherry-pick without the
-    /// commit): `Ok(None)` when the work tree could not be updated.
-    fn apply(
-        &mut self,
-        repo: &Repo,
-        id: &ObjectId,
-        commit: &Commit,
-        head_tree: ObjectId,
-    ) -> Result<Option<rgit_merge::MergeResult>, Fail> {
-        let parent = commit.parents().unwrap_or_default().first().copied();
-        let empty_tree = ObjectId::empty_tree(repo.hash);
-        let abbrev = repo.abbrev(id, repo.default_abbrev());
-        let subject = lossy(sequencer::subject_line(commit.message()));
-        let label = format!("{abbrev} ({subject})");
-        let commit_tree = commit.tree().map_err(|e| Fail::Error(e.to_string()))?;
-        let parent_tree = match parent {
-            Some(p) => sequencer::tree_of(repo, &p)?,
-            None => empty_tree,
-        };
-        let parent_label = match parent {
-            Some(_) => seqmsg::parent_of(&label),
-            None => seqmsg::EMPTY_TREE_LABEL.to_owned(),
-        };
-        if let Some(name) = self
-            .state
-            .strategy
-            .clone()
-            .filter(|s| !matches!(s.as_str(), "ort" | "recursive" | "subtree"))
-            && let Some(result) = self.custom_strategy(repo, &name, parent, id, head_tree)?
-        {
-            if result.is_none() {
-                // The strategy failed: the pick is rescheduled.
-                let subject = lossy(sequencer::subject_line(commit.message()));
-                eprintln!("error: {}", seqmsg::could_not_apply(&abbrev, &subject));
-                self.ctx
-                    .advisor(&repo.config)?
-                    .advise(Advice::MergeConflict, msg::CONFLICT_ADVICE)
-                    .map_err(Die::Fatal)?;
-            }
-            return Ok(result);
-        }
-        let result = sequencer::merge_with(
-            repo,
-            self.state.strategy.as_deref(),
-            &self.state.xopts,
-            &parent_tree,
-            &head_tree,
-            &commit_tree,
-            (&parent_label, "HEAD", &label),
-        )?;
-        if result.tree == empty_tree {
-            repo.odb()
-                .write(ObjectKind::Tree, b"")
-                .map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
-        }
-        match sequencer::two_way(repo, head_tree, result.tree, Some(&result), true) {
-            Err(Fail::Printed) => return Ok(None),
-            r => r?,
-        }
-        // A clean pick is silent (as in git).
-        self.print_merge_messages(repo, &result, !result.clean)?;
-        Ok(Some(result))
+    /// Runs one command of the todo list (`todo` holds the rest) with the
+    /// shared step bodies ([`steps::step`]).
+    fn step(&mut self, item: &todo::Item, todo: &mut todo::Todo) -> Result<engine::Flow<i32>, Die> {
+        self.cache = None;
+        Ok(match steps::step(self, item, todo)? {
+            steps::Step::Done => engine::Flow::Next,
+            steps::Step::Stop(stop) => engine::Flow::Stop(stop.exit_code()),
+            steps::Step::Rescheduled => engine::Flow::Reschedule,
+        })
     }
 
     /// A pick with a custom strategy: the `git-merge-<name>` program
@@ -2171,7 +1870,6 @@ impl<'c> Rebase<'c> {
     /// program failed other than with conflicts.
     fn custom_strategy(
         &mut self,
-        repo: &Repo,
         name: &str,
         parent: Option<ObjectId>,
         id: &ObjectId,
@@ -2209,7 +1907,6 @@ impl<'c> Rebase<'c> {
         } else {
             head_tree
         };
-        let _ = (repo, name);
         if code > 1 {
             return Ok(Some(None));
         }
@@ -2220,1139 +1917,6 @@ impl<'c> Rebase<'c> {
             messages: Vec::new(),
             rename_limit_needed: None,
         })))
-    }
-
-    fn print_merge_messages(
-        &mut self,
-        repo: &Repo,
-        result: &rgit_merge::MergeResult,
-        show: bool,
-    ) -> Result<(), Fail> {
-        let mut out = Vec::new();
-        for m in result.messages.iter().filter(|_| show) {
-            out.extend_from_slice(&m.text);
-            out.push(b'\n');
-        }
-        {
-            let mut o = std::io::stdout().lock();
-            let _ = o.write_all(&out);
-            let _ = o.flush();
-        }
-        crate::commands::merge_tree::advise_submodules(self.ctx, repo, result)?;
-        write_root_ref(
-            &git_dir(repo),
-            "AUTO_MERGE",
-            format!("{}\n", result.tree.to_hex()),
-        )?;
-        Ok(())
-    }
-
-    /// Records a conflicted stop at `id` and prints the advice.
-    fn stop_conflicted(
-        &mut self,
-        repo: &Repo,
-        id: &ObjectId,
-        result: &rgit_merge::MergeResult,
-        message: &[u8],
-        author: &Signature,
-        rest: Option<&str>,
-    ) -> Result<Step, Fail> {
-        let comment = crate::commands::commit::comment_string(repo, b"")?;
-        let paths: Vec<Vec<u8>> = result.conflicts.iter().map(|c| c.path.clone()).collect();
-        let mut m = message.to_vec();
-        if rest.is_some() {
-            m.extend_from_slice(&sequencer::conflicts_block(
-                &comment,
-                &paths,
-                repo.quote_path(),
-            ));
-        }
-        self.write_stopped(repo, id, &m, author, false)?;
-        let abbrev = repo.abbrev(id, repo.default_abbrev());
-        let subject = match repo.read_object(id) {
-            Some(Object::Commit(c)) => lossy(sequencer::subject_line(c.message())),
-            _ => String::new(),
-        };
-        eprintln!("error: {}", seqmsg::could_not_apply(&abbrev, &subject));
-        self.ctx
-            .advisor(&repo.config)?
-            .advise(Advice::MergeConflict, msg::CONFLICT_ADVICE)
-            .map_err(Die::Fatal)?;
-        crate::rerere::auto(self.ctx, self.state.rerere)?;
-        match rest {
-            Some(rest) => eprintln!("{}", msg::could_not_apply(&abbrev, rest)),
-            None => eprint!("{}", self.edit_advice()),
-        }
-        Ok(Step::Exit(1))
-    }
-
-    /// `pick`, `reword` and `edit`: replays one commit onto `HEAD`.
-    fn pick(&mut self, item: &todo::Item, todo: &todo::Todo) -> Result<Step, Fail> {
-        self.remove_git_file("REBASE_HEAD")?;
-        let mut repo = self.repo()?;
-        let id = item.commit.expect("pick has a commit");
-        let head = sequencer::head_commit(&mut repo)
-            .ok_or_else(|| Fail::Error(seqmsg::could_not_read("HEAD")))?;
-        let head_tree = sequencer::tree_of(&repo, &head)?;
-        let commit = sequencer::read_commit(&repo, &id)?;
-        let parent = commit.parents().unwrap_or_default().first().copied();
-
-        let ff = !self.state.force
-            && match parent {
-                Some(p) => p == head,
-                None => Some(head) == self.state.squash_onto,
-            };
-        if ff {
-            let tree = sequencer::tree_of(&repo, &id)?;
-            match sequencer::two_way(&repo, head_tree, tree, None, true) {
-                Err(Fail::Printed) => return Ok(Step::Rescheduled),
-                r => r?,
-            }
-            let what = seqmsg::reflog("rebase", seqmsg::FAST_FORWARD);
-            sequencer::update_head(self.ctx, &repo, id, Some(head), &what)?;
-            return self.after_pick(repo, item, id, todo, true);
-        }
-
-        let Some(result) = self.apply(&repo, &id, &commit, head_tree)? else {
-            return Ok(Step::Rescheduled);
-        };
-        let comment = crate::commands::commit::comment_string(&repo, b"")?;
-        let mut message = commit.message().to_vec();
-        if self.state.signoff {
-            message = sequencer::signoff_message(&repo, &message, &comment)?;
-        }
-        message = self.add_trailers(&repo, message, &comment)?;
-        let original_author = self.author_of(&commit, &id, false)?;
-        let author = self.author_of(&commit, &id, self.state.ignore_date)?;
-        let subject = lossy(sequencer::subject_line(commit.message()));
-
-        if !result.clean {
-            return self.stop_conflicted(
-                &repo,
-                &id,
-                &result,
-                &message,
-                &original_author,
-                Some(&item.arg),
-            );
-        }
-
-        let commit_tree = commit.tree().map_err(|e| Fail::Error(e.to_string()))?;
-        let parent_tree = match parent {
-            Some(p) => sequencer::tree_of(&repo, &p)?,
-            None => ObjectId::empty_tree(repo.hash),
-        };
-        if result.tree == head_tree && commit_tree != parent_tree {
-            match self.state.empty {
-                Empty::Drop => {
-                    eprintln!("{}", seqmsg::dropping(&id.to_hex(), &subject));
-                    return Ok(Step::Done);
-                }
-                Empty::Keep => {}
-                Empty::Stop => {
-                    self.write_stopped(&repo, &id, &message, &original_author, true)?;
-                    drop(repo);
-                    self.commit_child(&["-n".to_owned(), "--no-edit".to_owned()], &[], true)?;
-                    let abbrev = repo_abbrev(self, &id)?;
-                    eprintln!("{}", msg::could_not_apply(&abbrev, &item.arg));
-                    return Ok(Step::Exit(1));
-                }
-            }
-        }
-
-        // With --root, the empty placeholder commit is not a parent: the
-        // first commit becomes a root.
-        let parents: &[ObjectId] = if Some(head) == self.state.squash_onto {
-            &[]
-        } else {
-            std::slice::from_ref(&head)
-        };
-        let new = self.commit(
-            &mut repo,
-            parents,
-            result.tree,
-            commit.encoding(),
-            &author,
-            message.clone(),
-            &comment,
-            item.cmd.name(),
-        )?;
-        if new.is_none() {
-            // Signing failed: stop like git (with `CHERRY_PICK_HEAD`) so
-            // that `--continue` commits.
-            self.write_stopped(&repo, &id, &message, &original_author, true)?;
-            drop(repo);
-            let abbrev = repo_abbrev(self, &id)?;
-            eprintln!("{}", msg::could_not_apply(&abbrev, &item.arg));
-            return Ok(Step::Exit(1));
-        }
-        self.after_pick(repo, item, id, todo, false)
-    }
-
-    /// After `id` was replayed as `HEAD`: `reword` lets the user edit the
-    /// message, `edit` stops.
-    fn after_pick(
-        &mut self,
-        mut repo: Repo,
-        item: &todo::Item,
-        id: ObjectId,
-        todo: &todo::Todo,
-        fast_forward: bool,
-    ) -> Result<Step, Fail> {
-        let new = sequencer::head_commit(&mut repo)
-            .ok_or_else(|| Fail::Error(seqmsg::could_not_read("HEAD")))?;
-        match item.cmd {
-            todo::Cmd::Reword => {
-                drop(repo);
-                let env = vec![(
-                    "GIT_REFLOG_ACTION".to_owned(),
-                    format!("{} (reword)", self.action),
-                )];
-                // The pre-commit and commit-msg hooks run, as in git
-                // (rebase --no-verify only skips pre-rebase).
-                let args = ["--amend", "--allow-empty", "-e"].map(str::to_owned);
-                let code = self.commit_child(&args, &env, false)?;
-                self.remove_git_file("AUTO_MERGE")?;
-                if code != 0 {
-                    return Ok(Step::Exit(1));
-                }
-                let mut repo = self.repo()?;
-                let new = sequencer::head_commit(&mut repo).unwrap_or(new);
-                self.record_rewritten(&id, &new, todo.peek())?;
-                Ok(Step::Done)
-            }
-            todo::Cmd::Edit => {
-                let commit = sequencer::read_commit(&repo, &id)?;
-                let author = self.author_of(&commit, &id, false)?;
-                write(
-                    &state_dir(&repo).join("amend"),
-                    format!("{}\n", new.to_hex()),
-                )?;
-                let mut message = commit.message().to_vec();
-                if fast_forward {
-                    message.push(b'\n');
-                } else {
-                    // The recorded message is the one the pick used, with
-                    // the sign-off and trailers, so amending at
-                    // `--continue` keeps them.
-                    let comment = crate::commands::commit::comment_string(&repo, b"")?;
-                    if self.state.signoff {
-                        message = sequencer::signoff_message(&repo, &message, &comment)?;
-                    }
-                    message = self.add_trailers(&repo, message, &comment)?;
-                }
-                self.write_stopped(&repo, &id, &message, &author, false)?;
-                let _ = std::fs::remove_file(git_dir(&repo).join("MERGE_MSG"));
-                let abbrev = repo.abbrev(&id, repo.default_abbrev());
-                eprintln!("{}", msg::stopped_at_edit(&abbrev, &item.arg));
-                eprint!("{}", self.edit_advice());
-                Ok(Step::Exit(0))
-            }
-            _ => {
-                self.record_rewritten(&id, &new, todo.peek())?;
-                Ok(Step::Done)
-            }
-        }
-    }
-
-    /// `squash` and `fixup`: melds a commit into `HEAD`.
-    fn meld(&mut self, item: &todo::Item, todo: &todo::Todo) -> Result<Step, Fail> {
-        self.remove_git_file("REBASE_HEAD")?;
-        let mut repo = self.repo()?;
-        let id = item.commit.expect("meld has a commit");
-        let head = sequencer::head_commit(&mut repo)
-            .ok_or_else(|| Fail::Error(seqmsg::could_not_read("HEAD")))?;
-        let head_commit = sequencer::read_commit(&repo, &head)?;
-        let head_tree = sequencer::tree_of(&repo, &head)?;
-        let commit = sequencer::read_commit(&repo, &id)?;
-        let dir = state_dir(&repo);
-
-        // The chain so far.
-        let mut chain = read_text(dir.join(CURRENT_FIXUPS)).unwrap_or_default();
-        if chain.is_empty() {
-            write(&dir.join(SQUASH_FIRST), head_commit.message())?;
-        }
-        let flag = item.flag.map(|f| format!(" -{f}")).unwrap_or_default();
-        chain.push_str(&format!("{}{flag} {}\n", item.cmd.name(), id.to_hex()));
-        write(&dir.join(CURRENT_FIXUPS), &chain)?;
-        let comment = crate::commands::commit::comment_string(&repo, b"")?;
-        let (template, wants_editor) = self.squash_message(&repo, &comment)?;
-        write(&dir.join(MESSAGE_SQUASH), &template)?;
-        let last = !todo.peek().is_some_and(|i| i.cmd.melds());
-
-        let Some(result) = self.apply(&repo, &id, &commit, head_tree)? else {
-            // Not applied: the chain is as before.
-            let before = chain.lines().count() - 1;
-            if before == 0 {
-                self.end_chain(&repo)?;
-            } else {
-                let kept: Vec<&str> = chain.lines().take(before).collect();
-                write(&dir.join(CURRENT_FIXUPS), kept.join("\n") + "\n")?;
-                let (t, _) = self.squash_message(&repo, &comment)?;
-                write(&dir.join(MESSAGE_SQUASH), &t)?;
-            }
-            return Ok(Step::Rescheduled);
-        };
-        let author = head_commit
-            .author()
-            .and_then(|a| a.to_owned())
-            .ok_or_else(|| Fail::Error(seqmsg::cannot_get_message(&head.to_hex())))?;
-        if !result.clean {
-            let original = self.author_of(&commit, &id, false)?;
-            write(&dir.join("amend"), format!("{}\n", head.to_hex()))?;
-            return self.stop_conflicted(&repo, &id, &result, &template, &original, None);
-        }
-
-        // `--empty=drop`: a meld whose changes `HEAD` has already is
-        // dropped like a pick that became empty. It leaves the chain
-        // without amending `HEAD` and is not listed for `post-rewrite`
-        // (observed, t5407); when it ended the chain, the commits that
-        // waited for the final one get `HEAD`.
-        let commit_parent_tree = match commit.parents().unwrap_or_default().first() {
-            Some(p) => sequencer::tree_of(&repo, p)?,
-            None => ObjectId::empty_tree(repo.hash),
-        };
-        let commit_tree = commit.tree().map_err(|e| Fail::Error(e.to_string()))?;
-        if matches!(self.state.empty, Empty::Drop)
-            && result.tree == head_tree
-            && commit_tree != commit_parent_tree
-        {
-            let subject = lossy(sequencer::subject_line(commit.message()));
-            eprintln!("{}", seqmsg::dropping(&id.to_hex(), &subject));
-            let kept: Vec<&str> = chain.lines().take(chain.lines().count() - 1).collect();
-            if kept.is_empty() || last {
-                self.end_chain(&repo)?;
-            } else {
-                write(&dir.join(CURRENT_FIXUPS), kept.join("\n") + "\n")?;
-                let (t, _) = self.squash_message(&repo, &comment)?;
-                write(&dir.join(MESSAGE_SQUASH), &t)?;
-            }
-            if last {
-                self.flush_rewritten_pending(&head)?;
-            }
-            return Ok(Step::Done);
-        }
-
-        // A meld that leaves the (non-empty) commit empty stops: `commit
-        // --amend` refuses it, and the user decides.
-        let head_parent_tree = match head_commit.parents().unwrap_or_default().first() {
-            Some(p) => sequencer::tree_of(&repo, p)?,
-            None => ObjectId::empty_tree(repo.hash),
-        };
-        if result.tree == head_parent_tree && head_tree != head_parent_tree {
-            let original = self.author_of(&commit, &id, false)?;
-            write(&dir.join("amend"), format!("{}\n", head.to_hex()))?;
-            self.write_stopped(&repo, &id, &template, &original, false)?;
-            drop(repo);
-            let args = vec![
-                "--amend".to_owned(),
-                "-n".to_owned(),
-                "--cleanup=strip".to_owned(),
-                "-F".to_owned(),
-                dir.join(MESSAGE_SQUASH).to_string_lossy().into_owned(),
-            ];
-            let env = vec![(
-                "GIT_REFLOG_ACTION".to_owned(),
-                format!("{} ({})", self.action, item.cmd.name()),
-            )];
-            // git shows the refusal on standard output when the message
-            // would be edited (a squash), else on standard error.
-            let to_stderr = !(last && wants_editor);
-            if self.commit_child(&args, &env, to_stderr)? == 0 {
-                // Not refused after all (a hook changed the index).
-                let mut repo = self.repo()?;
-                let new = sequencer::head_commit(&mut repo).unwrap_or(head);
-                self.clear_stop()?;
-                if last {
-                    self.end_chain(&repo)?;
-                }
-                self.record_rewritten(&id, &new, todo.peek())?;
-                return Ok(Step::Done);
-            }
-            eprint!("{}", self.edit_advice());
-            return Ok(Step::Exit(1));
-        }
-
-        if last && wants_editor {
-            let gd = git_dir(&repo);
-            write_root_ref(&gd, "REBASE_HEAD", format!("{}\n", id.to_hex()))?;
-            write(&gd.join("MERGE_MSG"), &template)?;
-            drop(repo);
-            let env = vec![(
-                "GIT_REFLOG_ACTION".to_owned(),
-                format!("{} ({})", self.action, item.cmd.name()),
-            )];
-            let args = vec![
-                "--amend".to_owned(),
-                "--allow-empty".to_owned(),
-                "-n".to_owned(),
-                "-e".to_owned(),
-                "-F".to_owned(),
-                dir.join(MESSAGE_SQUASH).to_string_lossy().into_owned(),
-            ];
-            let code = self.commit_child(&args, &env, false)?;
-            self.remove_git_file("AUTO_MERGE")?;
-            self.remove_git_file("MERGE_MSG")?;
-            if code != 0 {
-                return Ok(Step::Exit(1));
-            }
-            let mut repo = self.repo()?;
-            let new = sequencer::head_commit(&mut repo).unwrap_or(head);
-            self.end_chain(&repo)?;
-            self.record_rewritten(&id, &new, todo.peek())?;
-            return Ok(Step::Done);
-        }
-
-        let message = if last {
-            let m = rgit_commit::message::cleanup(
-                &template,
-                rgit_commit::message::Cleanup::Strip.resolve(false),
-                &comment,
-            );
-            // The `--trailer`s go into the final message of the chain.
-            self.add_trailers(&repo, m, &comment)?
-        } else {
-            template
-        };
-        let parents = head_commit.parents().unwrap_or_default();
-        let new = self.commit(
-            &mut repo,
-            &parents,
-            result.tree,
-            head_commit.encoding(),
-            &author,
-            message,
-            &comment,
-            item.cmd.name(),
-        )?;
-        let Some(new) = new else {
-            return Ok(Step::Exit(1));
-        };
-        // The commit amended `HEAD`.
-        let hooks = crate::hooks::for_repo(self.ctx, &repo.setup, &repo.config)?;
-        if hooks.exists("post-rewrite") {
-            let data = format!("{} {}\n", head.to_hex(), new.to_hex());
-            let mut o = RunOptions::with_args(["amend"]);
-            o.stdin = Input::Data(data.as_bytes());
-            crate::hooks::run(&hooks, "post-rewrite", &o)?;
-        }
-        if last {
-            self.end_chain(&repo)?;
-        }
-        self.record_rewritten(&id, &new, todo.peek())?;
-        Ok(Step::Done)
-    }
-
-    /// A `squash`/`fixup` that stopped is not applied after all (`--skip`,
-    /// or `--continue` with nothing staged): it leaves the chain, and when
-    /// the chain ends here, the commit gets the message of the rest.
-    fn drop_from_chain(&mut self, todo: &todo::Todo, what: &str) -> Result<Option<i32>, Die> {
-        let repo = self.repo()?;
-        let dir = state_dir(&repo);
-        let chain = read_text(dir.join(CURRENT_FIXUPS)).unwrap_or_default();
-        if chain.is_empty() {
-            return Ok(None);
-        }
-        let all: Vec<&str> = chain.lines().collect();
-        let kept = &all[..all.len().saturating_sub(1)];
-        if kept.is_empty() {
-            self.end_chain(&repo)?;
-            return Ok(None);
-        }
-        write(&dir.join(CURRENT_FIXUPS), kept.join("\n") + "\n")?;
-        if todo.peek().is_some_and(|i| i.cmd.melds()) {
-            return Ok(None);
-        }
-        let comment = crate::commands::commit::comment_string(&repo, b"")?;
-        let (template, wants_editor) = self.squash_message(&repo, &comment).map_err(fail_die)?;
-        write(&dir.join(MESSAGE_SQUASH), &template)?;
-        let mut args = vec![
-            "--amend".to_owned(),
-            "--allow-empty".to_owned(),
-            "-n".to_owned(),
-        ];
-        if wants_editor {
-            args.push("-e".to_owned());
-        } else {
-            args.push("--cleanup=strip".to_owned());
-        }
-        args.push("-F".to_owned());
-        args.push(dir.join(MESSAGE_SQUASH).to_string_lossy().into_owned());
-        drop(repo);
-        let env = vec![(
-            "GIT_REFLOG_ACTION".to_owned(),
-            format!("{} ({what})", self.action),
-        )];
-        let code = self.commit_child(&args, &env, true)?;
-        if code != 0 {
-            return Ok(Some(code));
-        }
-        let repo = self.repo()?;
-        self.end_chain(&repo)?;
-        Ok(None)
-    }
-
-    /// Forgets the `squash`/`fixup` chain.
-    fn end_chain(&self, repo: &Repo) -> Result<(), Die> {
-        let dir = state_dir(repo);
-        for f in [CURRENT_FIXUPS, MESSAGE_SQUASH, SQUASH_FIRST] {
-            let _ = std::fs::remove_file(dir.join(f));
-        }
-        Ok(())
-    }
-
-    /// The message of the `squash`/`fixup` chain in progress, and whether
-    /// the user edits it at the end.
-    fn squash_message(&self, repo: &Repo, comment: &str) -> Result<(Vec<u8>, bool), Fail> {
-        let dir = state_dir(repo);
-        let first = std::fs::read(dir.join(SQUASH_FIRST)).unwrap_or_default();
-        let chain = read_text(dir.join(CURRENT_FIXUPS)).unwrap_or_default();
-        let mut members: Vec<(todo::Cmd, Option<char>, Vec<u8>)> = Vec::new();
-        for line in chain.lines() {
-            let mut words = line.split(' ');
-            let cmd = match words.next() {
-                Some("squash") => todo::Cmd::Squash,
-                _ => todo::Cmd::Fixup,
-            };
-            let mut next = words.next().unwrap_or_default();
-            let mut flag = None;
-            if let Some(f) = next.strip_prefix('-') {
-                flag = f.chars().next();
-                next = words.next().unwrap_or_default();
-            }
-            let Some(id) = parse_oid(repo, next) else {
-                continue;
-            };
-            let commit = sequencer::read_commit(repo, &id)?;
-            members.push((cmd, flag, commit.message().to_vec()));
-        }
-        // --signoff: the replaced messages carry the trailer.
-        if self.state.signoff {
-            let n = members.len();
-            for (k, m) in members.iter_mut().enumerate() {
-                if m.1.is_some() && k + 1 < n {
-                    m.2 = sequencer::signoff_message(repo, &m.2, comment)?;
-                }
-            }
-        }
-        Ok(squash_template(comment, &first, &members))
-    }
-
-    /// `exec`: runs a shell command; stops when it fails or leaves
-    /// changes behind.
-    fn exec(&mut self, item: &todo::Item, todo: &mut todo::Todo) -> Result<Step, Die> {
-        let cmd = item.arg.as_str();
-        if !self.state.quiet {
-            eprintln!("{}", msg::executing(cmd));
-        }
-        let _ = std::io::stdout().flush();
-        let mut repo = self.repo()?;
-        let work_tree = repo.work_tree()?;
-        // A plain program runs directly, anything else through the shell.
-        let plain = !cmd.is_empty()
-            && cmd
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_./+,:@".contains(&b));
-        let mut command = if plain {
-            rgit_fs::spawn::command(cmd)
-        } else {
-            let mut c = std::process::Command::new(rgit_fs::spawn::shell_path());
-            c.raw_arg("-c").raw_arg(cmd);
-            c
-        };
-        command.current_dir(&work_tree).envs(self.ctx.child_env());
-        let ok = match command.status() {
-            Ok(s) => s.success(),
-            Err(e) => {
-                if cfg!(windows) && plain {
-                    // Git for Windows says "spawn", with the C library's reason.
-                    let reason = if e.kind() == std::io::ErrorKind::NotFound {
-                        "No such file or directory".to_owned()
-                    } else {
-                        rgit_fs::messages::strerror(&e)
-                    };
-                    eprintln!("error: cannot spawn {cmd}: {reason}");
-                } else {
-                    let reason = rgit_fs::messages::strerror(&e);
-                    eprintln!("error: {}", msg::cannot_run(cmd, &reason));
-                }
-                false
-            }
-        };
-        if !ok {
-            eprintln!("warning: {}", msg::execution_failed(cmd));
-            eprintln!("{}", msg::EXEC_FAILED_ADVICE);
-            if self.state.reschedule_failed_exec {
-                todo.push_front(item.clone());
-                write(&state_dir(&repo).join("git-rebase-todo"), todo.text())?;
-                let advisor = self.ctx.advisor(&repo.config)?;
-                eprint!("{}", advisor.hint(&msg::rescheduled(&item.line())));
-            }
-            return Ok(Step::Exit(1));
-        }
-        let (unstaged, staged) = local_changes(&mut repo)?;
-        if unstaged || staged {
-            eprintln!(
-                "error: {}",
-                if unstaged {
-                    msg::UNSTAGED_CHANGES
-                } else {
-                    msg::UNCOMMITTED_CHANGES
-                }
-            );
-            eprintln!("warning: {}", msg::execution_left_changes(cmd));
-            return Ok(Step::Exit(1));
-        }
-        Ok(Step::Done)
-    }
-
-    /// `label <name>`: `refs/rewritten/<name>` at `HEAD`.
-    fn label(&mut self, item: &todo::Item) -> Result<Step, Die> {
-        let mut repo = self.repo()?;
-        let name = item.arg.split([' ', '\t']).next().unwrap_or_default();
-        let full = format!("refs/rewritten/{name}");
-        let Some(head) = sequencer::head_commit(&mut repo) else {
-            return Err(Die::Fatal(seqmsg::could_not_read("HEAD")));
-        };
-        if !rgit_refs::name::is_valid_refname(full.as_bytes(), Default::default()) {
-            eprintln!("error: {}", msg::invalid_label(name));
-            return Ok(Step::Rescheduled);
-        }
-        let old = repo.refs.resolve(&full);
-        let update = match old {
-            Some(o) => RefUpdate::update(full.as_str(), head, Some(o)),
-            None => RefUpdate::create(full.as_str(), head),
-        };
-        let what = msg::reflog(&self.action, "label", name);
-        ref_tx(self.ctx, &repo, update.message(what), false)?;
-        Ok(Step::Done)
-    }
-
-    /// The commit a `reset` or `merge` names: a label or a revision.
-    fn resolve_label(&mut self, repo: &mut Repo, name: &str) -> Option<ObjectId> {
-        if name == "[new root]" {
-            // Without `--root` the placeholder is made when first needed.
-            if self.state.squash_onto.is_none() {
-                let id = squash_onto_commit(repo).ok()?;
-                write(
-                    &state_dir(repo).join("squash-onto"),
-                    format!("{}\n", id.to_hex()),
-                )
-                .ok()?;
-                self.state.squash_onto = Some(id);
-            }
-            return self.state.squash_onto;
-        }
-        if let Some(id) = repo.refs.resolve(&format!("refs/rewritten/{name}")) {
-            return Some(id);
-        }
-        let id = repo.resolve(name)?;
-        let commit = repo.peel_to(id, ObjectKind::Commit);
-        if commit.is_none()
-            && let Some(kind) = repo.object_kind(&id)
-        {
-            eprintln!("error: {}", msg::not_a_commit(&id.to_hex(), kind.as_str()));
-        }
-        commit
-    }
-
-    /// `reset <label>`: moves `HEAD`, the index and the work tree.
-    fn reset(&mut self, item: &todo::Item) -> Result<Step, Die> {
-        let mut repo = self.repo()?;
-        let name = if item.arg.starts_with("[new root]") {
-            "[new root]"
-        } else {
-            item.arg.split([' ', '\t']).next().unwrap_or_default()
-        };
-        let Some(target) = self.resolve_label(&mut repo, name) else {
-            eprintln!("error: {}", msg::could_not_resolve(name));
-            return Ok(Step::Rescheduled);
-        };
-        let head = sequencer::head_commit(&mut repo);
-        let old_tree = match head {
-            Some(h) => sequencer::tree_of(&repo, &h).map_err(fail_die)?,
-            None => ObjectId::empty_tree(repo.hash),
-        };
-        let new_tree = sequencer::tree_of(&repo, &target).map_err(fail_die)?;
-        match sequencer::two_way(&repo, old_tree, new_tree, None, true) {
-            Err(Fail::Printed) => return Ok(Step::Rescheduled),
-            r => r.map_err(fail_die)?,
-        }
-        let what = msg::reflog(&self.action, "reset", &msg::reset_label(name));
-        detach_head(self.ctx, &repo, target, &what)?;
-        Ok(Step::Done)
-    }
-
-    /// `merge [-C <commit> | -c <commit>] <label> [# <oneline>]`.
-    fn merge(&mut self, item: &todo::Item, todo: &todo::Todo) -> Result<Step, Fail> {
-        let mut repo = self.repo()?;
-        let (labels, oneline) = match item.arg.split_once('#') {
-            Some((l, o)) => (l.trim(), Some(o.trim())),
-            None => (item.arg.trim(), None),
-        };
-        let names: Vec<&str> = labels.split_whitespace().collect();
-        let mut targets = Vec::new();
-        for name in &names {
-            let Some(target) = self.resolve_label(&mut repo, name) else {
-                eprintln!("error: {}", msg::could_not_resolve(name));
-                eprintln!("error: {}", msg::unable_to_parse(name));
-                return Ok(Step::Rescheduled);
-            };
-            targets.push(target);
-        }
-        let name = names[0];
-        let target = targets[0];
-        let head = sequencer::head_commit(&mut repo)
-            .ok_or_else(|| Fail::Error(seqmsg::could_not_read("HEAD")))?;
-        let original = match item.commit {
-            Some(c) => Some(sequencer::read_commit(&repo, &c)?),
-            None => None,
-        };
-        let mut wanted = vec![head];
-        wanted.extend(&targets);
-        // The original merge with the same parents is reused.
-        let reuse = item.commit.filter(|_| {
-            !self.state.force
-                && original
-                    .as_ref()
-                    .is_some_and(|o| o.parents().unwrap_or_default() == wanted)
-        });
-        // A merge into the placeholder of `[new root]` is a fast-forward.
-        let into_root = (Some(head) == self.state.squash_onto && targets.len() == 1)
-            .then_some(target)
-            .filter(|_| reuse.is_none());
-        if let Some(c) = reuse.or(into_root) {
-            let head_tree = sequencer::tree_of(&repo, &head)?;
-            let tree = sequencer::tree_of(&repo, &c)?;
-            match sequencer::two_way(&repo, head_tree, tree, None, true) {
-                Err(Fail::Printed) => return Ok(Step::Rescheduled),
-                r => r?,
-            }
-            let what = seqmsg::reflog("rebase", seqmsg::FAST_FORWARD);
-            sequencer::update_head(self.ctx, &repo, c, Some(head), &what)?;
-            let mut new = c;
-            if item.flag == Some('c') {
-                // `-c`: the user rewords the reused merge.
-                drop(repo);
-                let code = self.reword_merge()?;
-                if code != 0 {
-                    return Ok(Step::Exit(1));
-                }
-                let mut repo = self.repo()?;
-                new = sequencer::head_commit(&mut repo).unwrap_or(new);
-            }
-            if let Some(orig) = item.commit {
-                self.record_rewritten(&orig, &new, todo.peek())?;
-            }
-            return Ok(Step::Done);
-        }
-        // Nothing to merge when every head is already part of `HEAD`.
-        let mut merged = true;
-        for t in &targets {
-            merged &= is_ancestor(&repo, t, &head).map_err(Fail::Die)?;
-        }
-        let message: Vec<u8> = match &original {
-            Some(o) => o.message().to_vec(),
-            None => match oneline.filter(|o| !o.is_empty()) {
-                Some(o) => o.as_bytes().to_vec(),
-                None if names.len() > 1 => msg::merge_branches(&names.join(" ")).into_bytes(),
-                None => msg::merge_branch(name).into_bytes(),
-            },
-        };
-        let author = match &original {
-            Some(o) => o.author().and_then(|a| a.to_owned()),
-            None => None,
-        };
-        let mut author = match author {
-            Some(a) => a,
-            None => sequencer::ident(&repo, Role::Author)?,
-        };
-        if self.state.ignore_date {
-            author.time = now();
-        }
-        if merged {
-            // git leaves the message of a new merge it did not make.
-            if item.commit.is_none() {
-                write(&git_dir(&repo).join("MERGE_MSG"), &message)?;
-            }
-            return Ok(Step::Done);
-        }
-        let custom = self
-            .state
-            .strategy
-            .as_deref()
-            .is_some_and(|s| !matches!(s, "ort" | "recursive"));
-        if targets.len() > 1 || custom {
-            drop(repo);
-            return self.merge_child(item, todo, &targets, &message, &author);
-        }
-        let head_tree = sequencer::tree_of(&repo, &head)?;
-        let mut opts = rgit_merge::Options {
-            branch1: b"HEAD".to_vec(),
-            branch2: name.as_bytes().to_vec(),
-            style: crate::commands::merge_file::config_style(&repo.config)?,
-            allow_unrelated_histories: true,
-            ..rgit_merge::Options::default()
-        };
-        crate::commands::merge_tree::apply_rename_config(&repo.config, &mut opts);
-        for x in &self.state.xopts {
-            let _ = crate::commands::merge_tree::apply_strategy_option(&mut opts, x);
-        }
-        let result = {
-            let commits = commits_of(&repo);
-            rgit_merge::merge_commits(repo.odb(), &commits, &head, &target, &opts)
-                .map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?
-        };
-        match sequencer::two_way(&repo, head_tree, result.tree, Some(&result), true) {
-            Err(Fail::Printed) => return Ok(Step::Rescheduled),
-            r => r?,
-        }
-        self.print_merge_messages(&repo, &result, true)?;
-        let gd = git_dir(&repo);
-        if !result.clean {
-            write(&gd.join("MERGE_HEAD"), target.to_hex())?;
-            self.write_merge_stop(&repo, item, &message, &author)?;
-            if let Some(c) = item.commit {
-                // git records the merge as rewritten to the old `HEAD`.
-                self.record_rewritten(&c, &head, None)?;
-            }
-            let label = match item.commit {
-                Some(c) => repo.abbrev(&c, repo.default_abbrev()),
-                None => name.to_owned(),
-            };
-            crate::rerere::auto(self.ctx, self.state.rerere)?;
-            eprintln!("{}", msg::could_not_apply(&label, &item.arg));
-            return Ok(Step::Exit(1));
-        }
-        let comment = crate::commands::commit::comment_string(&repo, b"")?;
-        let new = self.commit(
-            &mut repo,
-            &[head, target],
-            result.tree,
-            original.as_ref().and_then(|o| o.encoding()),
-            &author,
-            message,
-            &comment,
-            "merge",
-        )?;
-        let Some(mut new) = new else {
-            return Ok(Step::Exit(1));
-        };
-        if item.commit.is_none() || item.flag == Some('c') {
-            // A new merge, or `-c`: the user edits the message.
-            drop(repo);
-            let code = self.reword_merge()?;
-            self.remove_git_file("AUTO_MERGE")?;
-            if code != 0 {
-                return Ok(Step::Exit(1));
-            }
-            let mut repo = self.repo()?;
-            new = sequencer::head_commit(&mut repo).unwrap_or(new);
-        }
-        if let Some(c) = item.commit {
-            self.record_rewritten(&c, &new, todo.peek())?;
-        }
-        Ok(Step::Done)
-    }
-
-    /// Lets the user edit the message of the merge just made (`HEAD`).
-    fn reword_merge(&self) -> Result<i32, Die> {
-        let env = vec![(
-            "GIT_REFLOG_ACTION".to_owned(),
-            format!("{} (merge)", self.action),
-        )];
-        let args = ["--amend", "--allow-empty", "-n", "-e"].map(str::to_owned);
-        self.commit_child(&args, &env, false)
-    }
-
-    /// `--trailer`: the trailers added to a replayed commit's message (as
-    /// `interpret-trailers --trailer` does, following `trailer.*`).
-    fn add_trailers(&self, repo: &Repo, message: Vec<u8>, comment: &str) -> Result<Vec<u8>, Fail> {
-        if self.state.trailers.is_empty() {
-            return Ok(message);
-        }
-        let conf = sequencer::trailer_config(repo)?;
-        let opts = rgit_trailer::Options {
-            comment: comment.as_bytes().into(),
-            ..rgit_trailer::Options::default()
-        };
-        let args: Vec<rgit_trailer::NewTrailer> = self
-            .state
-            .trailers
-            .iter()
-            .map(|t| rgit_trailer::NewTrailer::new(t.as_bytes()))
-            .collect();
-        let mut on_error = |m: &str| eprintln!("error: {m}");
-        Ok(rgit_trailer::process(&message, &conf, &opts, &args, &mut on_error).to_vec())
-    }
-
-    /// The state of a `merge` that stopped with conflicts.
-    fn write_merge_stop(
-        &self,
-        repo: &Repo,
-        item: &todo::Item,
-        message: &[u8],
-        author: &Signature,
-    ) -> Result<(), Die> {
-        match item.commit {
-            Some(c) => self.write_stopped(repo, &c, message, author, false),
-            None => {
-                let dir = state_dir(repo);
-                write(&git_dir(repo).join("MERGE_MSG"), message)?;
-                write(&dir.join("message"), message)?;
-                write(&dir.join("author-script"), author_script(author))
-            }
-        }
-    }
-
-    /// An octopus `merge`, or one with a strategy rgit's merge does not
-    /// implement itself: done by `merge -s <strategy>` as a child, with
-    /// the original author.
-    fn merge_child(
-        &mut self,
-        item: &todo::Item,
-        todo: &todo::Todo,
-        targets: &[ObjectId],
-        message: &[u8],
-        author: &Signature,
-    ) -> Result<Step, Fail> {
-        let repo = self.repo()?;
-        let dir = state_dir(&repo);
-        let gd = git_dir(&repo);
-        let edit = item.commit.is_none() || item.flag == Some('c');
-        let mut text = message.to_vec();
-        // Like git, a line break separates the message from the help
-        // below it in the editor.
-        if edit || !text.ends_with(b"\n") {
-            text.push(b'\n');
-        }
-        write(&dir.join("message"), text)?;
-        let strategy = self
-            .state
-            .strategy
-            .clone()
-            .unwrap_or_else(|| if targets.len() > 1 { "octopus" } else { "ort" }.to_owned());
-        let mut args: Vec<String> = [
-            "merge",
-            if edit { "--edit" } else { "--no-edit" },
-            "--no-ff",
-            "--no-log",
-            "--no-stat",
-            "--no-verify",
-            "--allow-unrelated-histories",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        args.push(match &self.state.gpg_sign {
-            Some(sign) => sign.to_opt(),
-            None => "--no-gpg-sign".to_owned(),
-        });
-        args.push(format!("--strategy={strategy}"));
-        for x in &self.state.xopts {
-            args.push(format!("-X{x}"));
-        }
-        args.push("-F".to_owned());
-        args.push(dir.join("message").to_string_lossy().into_owned());
-        args.extend(targets.iter().map(ObjectId::to_hex));
-        let mut env: Vec<(String, String)> = vec![
-            ("GIT_AUTHOR_NAME".into(), lossy(&author.name)),
-            ("GIT_AUTHOR_EMAIL".into(), lossy(&author.email)),
-            ("GIT_AUTHOR_DATE".into(), format!("@{}", author.time)),
-        ];
-        if self.state.cdate_is_adate {
-            env.push(("GIT_COMMITTER_DATE".into(), format!("@{}", author.time)));
-        }
-        drop(repo);
-        let _ = std::io::stdout().flush();
-        let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
-        let status = std::process::Command::new(exe)
-            .raw_args(&args)
-            .envs(self.ctx.child_env())
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .status()
-            .map_err(io_die)?;
-        if !status.success() {
-            if !gd.join("MERGE_HEAD").exists() {
-                return Ok(Step::Rescheduled);
-            }
-            let repo = self.repo()?;
-            self.write_merge_stop(&repo, item, message, author)?;
-            let label = match item.commit {
-                Some(c) => repo.abbrev(&c, repo.default_abbrev()),
-                None => item
-                    .arg
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned(),
-            };
-            eprintln!("{}", msg::could_not_apply(&label, &item.arg));
-            return Ok(Step::Exit(1));
-        }
-        let mut repo = self.repo()?;
-        if let (Some(c), Some(new)) = (item.commit, sequencer::head_commit(&mut repo)) {
-            self.record_rewritten(&c, &new, todo.peek())?;
-        }
-        Ok(Step::Done)
-    }
-
-    /// `update-ref <ref>`: the ref is set to `HEAD` at the end.
-    fn update_ref(&mut self, item: &todo::Item) -> Result<Step, Die> {
-        let mut repo = self.repo()?;
-        let Some(head) = sequencer::head_commit(&mut repo) else {
-            return Err(Die::Fatal(seqmsg::could_not_read("HEAD")));
-        };
-        update_refs::record(&repo, &item.arg, head)?;
-        Ok(Step::Done)
-    }
-
-    /// The author of the replayed commit (`--reset-author-date`).
-    fn author_of(
-        &self,
-        commit: &Commit,
-        id: &ObjectId,
-        reset_date: bool,
-    ) -> Result<Signature, Fail> {
-        let mut author = commit
-            .author()
-            .and_then(|a| a.to_owned())
-            .ok_or_else(|| Fail::Error(seqmsg::cannot_get_message(&id.to_hex())))?;
-        if reset_date {
-            author.time = now();
-        }
-        Ok(author)
-    }
-
-    /// Records a stop at `id`: the message, author, patch and
-    /// `REBASE_HEAD` (and `CHERRY_PICK_HEAD` for an empty result).
-    fn write_stopped(
-        &self,
-        repo: &Repo,
-        id: &ObjectId,
-        message: &[u8],
-        author: &Signature,
-        empty: bool,
-    ) -> Result<(), Die> {
-        let dir = state_dir(repo);
-        let gd = git_dir(repo);
-        write(&dir.join("message"), message)?;
-        write(&gd.join("MERGE_MSG"), message)?;
-        write(&dir.join("author-script"), author_script(author))?;
-        let hex = format!("{}\n", id.to_hex());
-        write(&dir.join("stopped-sha"), &hex)?;
-        write_root_ref(&gd, "REBASE_HEAD", &hex)?;
-        if empty {
-            write_root_ref(&gd, "CHERRY_PICK_HEAD", &hex)?;
-        }
-        let parent = match repo.read_object(id) {
-            Some(Object::Commit(c)) => c.parents().unwrap_or_default().first().map(|p| p.to_hex()),
-            _ => None,
-        }
-        .unwrap_or_else(|| ObjectId::empty_tree(repo.hash).to_hex());
-        let (_, patch) = run_child(
-            self.ctx,
-            &["diff", "--no-color", "--no-ext-diff", &parent, &id.to_hex()],
-            true,
-        )?;
-        write(&dir.join("patch"), patch)?;
-        Ok(())
-    }
-
-    /// Creates a commit and moves `HEAD` to it: hooks `prepare-commit-msg`
-    /// and `post-commit`, the reflog entry `rebase (<what>): <subject>`.
-    /// `None`: signing failed (the error has been printed).
-    #[allow(clippy::too_many_arguments)]
-    fn commit(
-        &mut self,
-        repo: &mut Repo,
-        parents: &[ObjectId],
-        tree: ObjectId,
-        encoding: Option<&[u8]>,
-        author: &Signature,
-        message: Vec<u8>,
-        comment: &str,
-        what: &str,
-    ) -> Result<Option<ObjectId>, Fail> {
-        let head = sequencer::head_commit(repo);
-        let mut committer = sequencer::ident(repo, Role::Committer)?;
-        if self.state.cdate_is_adate {
-            committer.time = author.time;
-        }
-        let hooks = crate::hooks::for_repo(self.ctx, &repo.setup, &repo.config)?;
-        let message = if hooks.exists("prepare-commit-msg") {
-            let editmsg = git_dir(repo).join("COMMIT_EDITMSG");
-            write(&editmsg, &message)?;
-            let shown = rgit_fs::path::join(&repo.setup.git_dir, "COMMIT_EDITMSG");
-            let shown = shown.to_string_lossy().into_owned();
-            let mut o = RunOptions::with_args([shown.as_str(), "message"]);
-            o.env.push(("GIT_EDITOR".into(), ":".into()));
-            let _ = std::io::stdout().flush();
-            let outcome = crate::hooks::run(&hooks, "prepare-commit-msg", &o)?;
-            if !outcome.ok() {
-                return Err(Fail::Printed);
-            }
-            let edited = std::fs::read(&editmsg).map_err(io_die)?;
-            rgit_commit::message::cleanup(
-                &edited,
-                rgit_commit::message::Cleanup::Verbatim.resolve(false),
-                comment,
-            )
-        } else {
-            message
-        };
-        // `commit.cleanup` applies to the replayed messages.
-        let message = match repo
-            .config
-            .string("commit.cleanup")
-            .ok()
-            .flatten()
-            .map(|v| v.to_string())
-            .as_deref()
-        {
-            Some("strip") => rgit_commit::message::cleanup(
-                &message,
-                rgit_commit::message::Cleanup::Strip.resolve(false),
-                comment,
-            ),
-            Some("whitespace") => rgit_commit::message::cleanup(
-                &message,
-                rgit_commit::message::Cleanup::Whitespace.resolve(false),
-                comment,
-            ),
-            _ => message,
-        };
-        let new = rgit_commit::NewCommit {
-            tree,
-            parents,
-            author,
-            committer: &committer,
-            encoding,
-            message: &message,
-        };
-        let mut object = new.to_commit();
-        if let Some(sign) = &self.state.gpg_sign {
-            match signing::sign_commit(&repo.config, repo.hash, &mut object, sign, &committer) {
-                Ok(()) => {}
-                Err(SignError::Failed) => {
-                    eprintln!(
-                        "error: {}",
-                        crate::messages::signing::FAILED_TO_WRITE_COMMIT
-                    );
-                    return Ok(None);
-                }
-                Err(SignError::Die(d)) => return Err(Fail::Die(d)),
-            }
-        }
-        let oid = repo
-            .odb()
-            .write(ObjectKind::Commit, &object.serialize())
-            .map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
-        let subject = lossy(rgit_commit::message::first_line(&message));
-        let what = msg::reflog(&self.action, what, &subject);
-        sequencer::update_head(self.ctx, repo, oid, head, &what)?;
-        let o = RunOptions::with_args(std::iter::empty::<&str>());
-        crate::hooks::run(&hooks, "post-commit", &o)?;
-        Ok(Some(oid))
     }
 
     /// Runs `git commit` with `args` (and the environment `env`); with
@@ -3441,55 +2005,25 @@ impl<'c> Rebase<'c> {
         Ok(1)
     }
 
-    /// Records that `old` became `new`; while a `squash`/`fixup` chain
-    /// goes on (`next` melds) the old commits wait for the final one.
+    /// Records that `old` became `new` ([`steps::record_rewritten`]).
     fn record_rewritten(
         &self,
         old: &ObjectId,
         new: &ObjectId,
         next: Option<&todo::Item>,
     ) -> Result<(), Die> {
-        let dir = self.dir()?;
-        let pending_path = dir.join(REWRITTEN_PENDING);
-        if next.is_some_and(|i| i.cmd.melds()) {
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&pending_path)
-                .map_err(io_die)?;
-            return writeln!(f, "{}", old.to_hex()).map_err(io_die);
-        }
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("rewritten-list"))
-            .map_err(io_die)?;
-        let pending = read_text(&pending_path).unwrap_or_default();
-        for p in pending.lines().filter(|l| !l.is_empty()) {
-            writeln!(f, "{p} {}", new.to_hex()).map_err(io_die)?;
-        }
-        let _ = std::fs::remove_file(&pending_path);
-        writeln!(f, "{} {}", old.to_hex(), new.to_hex()).map_err(io_die)
+        steps::record_rewritten(self, old, new, next)
     }
 
-    /// Lists the commits waiting in a `squash`/`fixup` chain as rewritten
-    /// to `new`.
-    fn flush_rewritten_pending(&self, new: &ObjectId) -> Result<(), Die> {
-        let dir = self.dir()?;
-        let pending_path = dir.join(REWRITTEN_PENDING);
-        let pending = read_text(&pending_path).unwrap_or_default();
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("rewritten-list"))
-            .map_err(io_die)?;
-        for p in pending.lines().filter(|l| !l.is_empty()) {
-            writeln!(f, "{p} {}", new.to_hex()).map_err(io_die)?;
-        }
-        let _ = std::fs::remove_file(&pending_path);
+    /// Forgets the `squash`/`fixup` chain.
+    fn end_chain(&self, _repo: &Repo) -> Result<(), Die> {
+        steps::end_chain(self);
+        Ok(())
+    }
+
+    /// Forgets the stop ([`steps::clear_stop`]).
+    fn clear_stop(&self) -> Result<(), Die> {
+        steps::clear_stop(self);
         Ok(())
     }
 
@@ -3553,26 +2087,636 @@ impl<'c> Rebase<'c> {
         applied.report();
         Ok(if applied.ok() { 0 } else { 1 })
     }
+}
 
-    /// Forgets the stop: the pseudo-refs and the stopped commit's files.
-    /// `REBASE_HEAD` stays until the next pick replaces it, also after the
-    /// last one (as with git; only `--abort` removes it).
-    fn clear_stop(&self) -> Result<(), Die> {
-        for f in ["MERGE_MSG", "CHERRY_PICK_HEAD", "MERGE_HEAD"] {
-            self.remove_git_file(f)?;
+/// `--trailer`: the trailers added to a replayed commit's message (as
+/// `interpret-trailers --trailer` does, following `trailer.*`).
+fn add_trailers(
+    trailers: &[String],
+    repo: &Repo,
+    message: Vec<u8>,
+    comment: &str,
+) -> Result<Vec<u8>, Die> {
+    if trailers.is_empty() {
+        return Ok(message);
+    }
+    let conf = sequencer::trailer_config(repo)?;
+    let mut on_error = |m: &str| eprintln!("error: {m}");
+    Ok(steps::add_trailers(
+        &message,
+        trailers,
+        &conf,
+        comment,
+        &mut on_error,
+    ))
+}
+
+/// The command line's side of the shared step bodies: its merge
+/// strategies, `git commit` as the editor, hooks, signing, `exec` and
+/// git's messages.
+impl steps::StepHost for Rebase<'_> {
+    type Error = Die;
+
+    fn dir(&self) -> &Path {
+        &self.merge_dir
+    }
+
+    fn git_dir(&self) -> &Path {
+        &self.gd
+    }
+
+    fn hash(&self) -> rgit_hash::HashKind {
+        self.hash
+    }
+
+    fn flags(&self) -> steps::Flags {
+        let s = &self.state;
+        steps::Flags {
+            force: s.force,
+            signoff: s.signoff,
+            ignore_date: s.ignore_date,
+            cdate_is_adate: s.cdate_is_adate,
+            empty: s.empty,
+            quiet: s.quiet,
+            reschedule_failed_exec: s.reschedule_failed_exec,
+            squash_onto: s.squash_onto,
         }
-        let dir = self.dir()?;
-        for f in ["message", "author-script", "stopped-sha", "patch", "amend"] {
-            let _ = std::fs::remove_file(dir.join(f));
+    }
+
+    fn action(&self) -> &str {
+        &self.action
+    }
+
+    fn strategy(&self) -> Option<&str> {
+        self.state.strategy.as_deref()
+    }
+
+    fn set_squash_onto(&mut self, id: ObjectId) {
+        self.state.squash_onto = Some(id);
+    }
+
+    fn io_error(&self, _path: &Path, error: std::io::Error) -> Die {
+        io_die(error)
+    }
+
+    fn error(&self, message: String) -> Die {
+        Die::Error(message, 1)
+    }
+
+    fn fatal(&self, message: String) -> Die {
+        Die::Fatal(message)
+    }
+
+    fn repo(&mut self) -> Result<&rgit_porcelain::Repo, Die> {
+        Ok(self.cached()?)
+    }
+
+    fn head(&mut self) -> Result<Option<ObjectId>, Die> {
+        Ok(sequencer::head_commit(self.cached()?))
+    }
+
+    fn read_commit(&mut self, id: &ObjectId) -> Result<Commit, Die> {
+        sequencer::read_commit(self.cached()?, id).map_err(fail_die)
+    }
+
+    fn tree_of(&mut self, id: &ObjectId) -> Result<ObjectId, Die> {
+        sequencer::tree_of(self.cached()?, id).map_err(fail_die)
+    }
+
+    fn abbrev(&mut self, id: &ObjectId) -> Result<String, Die> {
+        let repo = self.cached()?;
+        Ok(repo.abbrev(id, repo.default_abbrev()))
+    }
+
+    fn comment(&mut self) -> Result<String, Die> {
+        crate::commands::commit::comment_string(self.cached()?, b"")
+    }
+
+    fn ident(&mut self, role: Role) -> Result<Signature, Die> {
+        sequencer::ident(self.cached()?, role)
+    }
+
+    fn now(&mut self) -> rgit_object::Time {
+        now()
+    }
+
+    fn resolve(&mut self, name: &str) -> Result<Option<ObjectId>, Die> {
+        let repo = self.cached()?;
+        let Some(id) = repo.resolve(name) else {
+            return Ok(None);
+        };
+        let commit = repo.peel_to(id, ObjectKind::Commit);
+        if commit.is_none()
+            && let Some(kind) = repo.object_kind(&id)
+        {
+            eprintln!("error: {}", msg::not_a_commit(&id.to_hex(), kind.as_str()));
+        }
+        Ok(commit)
+    }
+
+    fn is_ancestor(&mut self, a: &ObjectId, b: &ObjectId) -> Result<bool, Die> {
+        is_ancestor(self.cached()?, a, b)
+    }
+
+    fn new_root(&mut self) -> Result<ObjectId, Die> {
+        squash_onto_commit(self.cached()?)
+    }
+
+    fn checkout(
+        &mut self,
+        old: ObjectId,
+        new: ObjectId,
+        result: Option<&rgit_merge::MergeResult>,
+    ) -> Result<bool, Die> {
+        match sequencer::two_way(self.cached()?, old, new, result, true) {
+            Err(Fail::Printed) => Ok(false),
+            r => r.map(|()| true).map_err(fail_die),
+        }
+    }
+
+    fn move_head(&mut self, new: ObjectId, old: Option<ObjectId>, reflog: &str) -> Result<(), Die> {
+        let (ctx, repo) = self.parts()?;
+        sequencer::update_head(ctx, repo, new, old, reflog)
+    }
+
+    fn detach_head(&mut self, new: ObjectId, reflog: &str) -> Result<(), Die> {
+        let (ctx, repo) = self.parts()?;
+        detach_head(ctx, repo, new, reflog)
+    }
+
+    fn set_ref(
+        &mut self,
+        name: &str,
+        new: ObjectId,
+        old: Option<ObjectId>,
+        reflog: &str,
+    ) -> Result<(), Die> {
+        let update = match old {
+            Some(o) => RefUpdate::update(name, new, Some(o)),
+            None => RefUpdate::create(name, new),
+        };
+        let (ctx, repo) = self.parts()?;
+        ref_tx(ctx, repo, update.message(reflog.to_owned()), false)
+    }
+
+    fn custom_pick(
+        &mut self,
+        parent: Option<ObjectId>,
+        id: &ObjectId,
+        head_tree: ObjectId,
+        _label: &str,
+    ) -> Result<Option<Option<rgit_merge::MergeResult>>, Die> {
+        let Some(name) = self
+            .state
+            .strategy
+            .clone()
+            .filter(|s| !matches!(s.as_str(), "ort" | "recursive" | "subtree"))
+        else {
+            return Ok(None);
+        };
+        let r = self
+            .custom_strategy(&name, parent, id, head_tree)
+            .map_err(fail_die)?;
+        self.cache = None;
+        let Some(result) = r else {
+            return Ok(None);
+        };
+        if result.is_none() {
+            // The strategy failed: the pick is rescheduled.
+            let (ctx, repo) = self.parts()?;
+            let commit = sequencer::read_commit(repo, id).map_err(fail_die)?;
+            let subject = lossy(sequencer::subject_line(commit.message()));
+            let abbrev = repo.abbrev(id, repo.default_abbrev());
+            eprintln!("error: {}", seqmsg::could_not_apply(&abbrev, &subject));
+            ctx.advisor(&repo.config)?
+                .advise(Advice::MergeConflict, msg::CONFLICT_ADVICE)
+                .map_err(Die::Fatal)?;
+        }
+        Ok(Some(result))
+    }
+
+    fn merge_trees(
+        &mut self,
+        base: &ObjectId,
+        ours: &ObjectId,
+        theirs: &ObjectId,
+        labels: [&str; 3],
+    ) -> Result<rgit_merge::MergeResult, Die> {
+        self.parts()?;
+        let repo = self.cache.as_ref().expect("opened");
+        sequencer::merge_with(
+            repo,
+            self.state.strategy.as_deref(),
+            &self.state.xopts,
+            base,
+            ours,
+            theirs,
+            (labels[0], labels[1], labels[2]),
+        )
+        .map_err(fail_die)
+    }
+
+    fn merge_commits(
+        &mut self,
+        head: &ObjectId,
+        target: &ObjectId,
+        name: &str,
+    ) -> Result<rgit_merge::MergeResult, Die> {
+        self.parts()?;
+        let repo = self.cache.as_ref().expect("opened");
+        let mut opts = rgit_merge::Options {
+            branch1: b"HEAD".to_vec(),
+            branch2: name.as_bytes().to_vec(),
+            style: crate::commands::merge_file::config_style(&repo.config)?,
+            allow_unrelated_histories: true,
+            ..rgit_merge::Options::default()
+        };
+        crate::commands::merge_tree::apply_rename_config(&repo.config, &mut opts);
+        for x in &self.state.xopts {
+            let _ = crate::commands::merge_tree::apply_strategy_option(&mut opts, x);
+        }
+        let commits = commits_of(repo);
+        rgit_merge::merge_commits(repo.odb(), &commits, head, target, &opts)
+            .map_err(|e| Die::Fatal(e.to_string()))
+    }
+
+    fn merge_messages(&mut self, result: &rgit_merge::MergeResult, show: bool) -> Result<(), Die> {
+        let mut out = Vec::new();
+        for m in result.messages.iter().filter(|_| show) {
+            out.extend_from_slice(&m.text);
+            out.push(b'\n');
+        }
+        {
+            let mut o = std::io::stdout().lock();
+            let _ = o.write_all(&out);
+            let _ = o.flush();
+        }
+        let (ctx, repo) = self.parts()?;
+        crate::commands::merge_tree::advise_submodules(ctx, repo, result)
+    }
+
+    fn merge_heads(
+        &mut self,
+        targets: &[ObjectId],
+        strategy: &str,
+        author: &Signature,
+        edit: bool,
+    ) -> Result<bool, Die> {
+        let mut args: Vec<String> = [
+            "merge",
+            if edit { "--edit" } else { "--no-edit" },
+            "--no-ff",
+            "--no-log",
+            "--no-stat",
+            "--no-verify",
+            "--allow-unrelated-histories",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        args.push(match &self.state.gpg_sign {
+            Some(sign) => sign.to_opt(),
+            None => "--no-gpg-sign".to_owned(),
+        });
+        args.push(format!("--strategy={strategy}"));
+        for x in &self.state.xopts {
+            args.push(format!("-X{x}"));
+        }
+        args.push("-F".to_owned());
+        args.push(
+            self.merge_dir
+                .join("message")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        args.extend(targets.iter().map(ObjectId::to_hex));
+        let mut env: Vec<(String, String)> = vec![
+            ("GIT_AUTHOR_NAME".into(), lossy(&author.name)),
+            ("GIT_AUTHOR_EMAIL".into(), lossy(&author.email)),
+            ("GIT_AUTHOR_DATE".into(), format!("@{}", author.time)),
+        ];
+        if self.state.cdate_is_adate {
+            env.push(("GIT_COMMITTER_DATE".into(), format!("@{}", author.time)));
+        }
+        let _ = std::io::stdout().flush();
+        let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
+        let status = std::process::Command::new(exe)
+            .raw_args(&args)
+            .envs(self.ctx.child_env())
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .status()
+            .map_err(io_die)?;
+        self.cache = None;
+        Ok(status.success())
+    }
+
+    fn prepare_message(&mut self, message: Vec<u8>, comment: &str) -> Result<Vec<u8>, Die> {
+        let gd = self.gd.clone();
+        let (ctx, repo) = self.parts()?;
+        let hooks = crate::hooks::for_repo(ctx, &repo.setup, &repo.config)?;
+        if !hooks.exists("prepare-commit-msg") {
+            return Ok(message);
+        }
+        let editmsg = gd.join("COMMIT_EDITMSG");
+        write(&editmsg, &message)?;
+        let shown = rgit_fs::path::join(&repo.setup.git_dir, "COMMIT_EDITMSG");
+        let shown = shown.to_string_lossy().into_owned();
+        let mut o = RunOptions::with_args([shown.as_str(), "message"]);
+        o.env.push(("GIT_EDITOR".into(), ":".into()));
+        let _ = std::io::stdout().flush();
+        let outcome = crate::hooks::run(&hooks, "prepare-commit-msg", &o)?;
+        if !outcome.ok() {
+            return Err(Die::Exit(1));
+        }
+        let edited = std::fs::read(&editmsg).map_err(io_die)?;
+        Ok(rgit_commit::message::cleanup(
+            &edited,
+            rgit_commit::message::Cleanup::Verbatim.resolve(false),
+            comment,
+        ))
+    }
+
+    fn sign(&mut self, commit: &mut Commit, committer: &Signature) -> Result<bool, Die> {
+        self.parts()?;
+        let Some(sign) = &self.state.gpg_sign else {
+            return Ok(true);
+        };
+        let repo = self.cache.as_ref().expect("opened");
+        match signing::sign_commit(&repo.config, repo.hash, commit, sign, committer) {
+            Ok(()) => Ok(true),
+            Err(SignError::Failed) => {
+                eprintln!(
+                    "error: {}",
+                    crate::messages::signing::FAILED_TO_WRITE_COMMIT
+                );
+                Ok(false)
+            }
+            Err(SignError::Die(d)) => Err(d),
+        }
+    }
+
+    fn record(
+        &mut self,
+        commit: Commit,
+        head: Option<ObjectId>,
+        reflog: String,
+    ) -> Result<ObjectId, Die> {
+        use rgit_porcelain::commit::RecordError;
+        let (ctx, repo) = self.parts()?;
+        let setup = &repo.setup;
+        let config = refs_support::load_config(ctx, setup)?;
+        let store = refs_support::ref_store(setup, &config);
+        let objects = Objects::open(setup);
+        let mut hooks = UpdateHooks::new(setup, &config, &objects);
+        rgit_porcelain::commit::record_head::<std::convert::Infallible>(
+            repo.odb(),
+            &store,
+            &mut hooks,
+            commit,
+            head,
+            reflog,
+            None,
+        )
+        .map_err(|e| match e {
+            RecordError::Write(e) => Die::Fatal(e.to_string()),
+            RecordError::Ref(e) => Die::Fatal(e.to_string()),
+            RecordError::Sign(never) => match never {},
+        })
+    }
+
+    fn post_commit(&mut self) -> Result<(), Die> {
+        let (ctx, repo) = self.parts()?;
+        let hooks = crate::hooks::for_repo(ctx, &repo.setup, &repo.config)?;
+        let o = RunOptions::with_args(std::iter::empty::<&str>());
+        crate::hooks::run(&hooks, "post-commit", &o)?;
+        Ok(())
+    }
+
+    fn post_rewrite_amend(&mut self, old: &ObjectId, new: &ObjectId) -> Result<(), Die> {
+        let (ctx, repo) = self.parts()?;
+        let hooks = crate::hooks::for_repo(ctx, &repo.setup, &repo.config)?;
+        if hooks.exists("post-rewrite") {
+            let data = format!("{} {}\n", old.to_hex(), new.to_hex());
+            let mut o = RunOptions::with_args(["amend"]);
+            o.stdin = Input::Data(data.as_bytes());
+            crate::hooks::run(&hooks, "post-rewrite", &o)?;
+        }
+        Ok(())
+    }
+
+    fn edit_commit(&mut self, edit: steps::EditCommit<'_>) -> Result<i32, Die> {
+        use steps::EditCommit as E;
+        let squash = self
+            .merge_dir
+            .join(steps::MESSAGE_SQUASH)
+            .to_string_lossy()
+            .into_owned();
+        let env = |what: &str| {
+            vec![(
+                "GIT_REFLOG_ACTION".to_owned(),
+                format!("{} ({what})", self.action),
+            )]
+        };
+        let (args, env, to_stderr): (Vec<&str>, _, bool) = match edit {
+            E::Reword => (vec!["--amend", "--allow-empty", "-e"], env("reword"), false),
+            E::StopEmpty => (vec!["-n", "--no-edit"], Vec::new(), true),
+            E::MeldEmpty { what, to_stderr } => (
+                vec!["--amend", "-n", "--cleanup=strip", "-F", &squash],
+                env(what),
+                to_stderr,
+            ),
+            E::Meld {
+                what,
+                edit,
+                to_stderr,
+            } => (
+                vec![
+                    "--amend",
+                    "--allow-empty",
+                    "-n",
+                    if edit { "-e" } else { "--cleanup=strip" },
+                    "-F",
+                    &squash,
+                ],
+                env(what),
+                to_stderr,
+            ),
+            E::Merge => (
+                vec!["--amend", "--allow-empty", "-n", "-e"],
+                env("merge"),
+                false,
+            ),
+        };
+        let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+        let code = self.commit_child(&args, &env, to_stderr)?;
+        self.cache = None;
+        Ok(code)
+    }
+
+    fn signoff(&mut self, message: &[u8], comment: &str) -> Result<Vec<u8>, Die> {
+        sequencer::signoff_message(self.cached()?, message, comment).map_err(fail_die)
+    }
+
+    fn add_trailers(&mut self, message: Vec<u8>, comment: &str) -> Result<Vec<u8>, Die> {
+        if self.state.trailers.is_empty() {
+            return Ok(message);
+        }
+        self.parts()?;
+        let repo = self.cache.as_ref().expect("opened");
+        add_trailers(&self.state.trailers, repo, message, comment)
+    }
+
+    fn write_patch(&mut self, parent: &ObjectId, id: &ObjectId) -> Result<(), Die> {
+        let (_, patch) = run_child(
+            self.ctx,
+            &[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                &parent.to_hex(),
+                &id.to_hex(),
+            ],
+            true,
+        )?;
+        write(&self.merge_dir.join("patch"), patch)
+    }
+
+    fn rerere(&mut self) -> Result<(), Die> {
+        crate::rerere::auto(self.ctx, self.state.rerere)?;
+        self.cache = None;
+        Ok(())
+    }
+
+    fn exec(&mut self, cmd: &str) -> Result<bool, Die> {
+        let _ = std::io::stdout().flush();
+        let work_tree = self.cached()?.work_tree()?;
+        self.cache = None;
+        // A plain program runs directly, anything else through the shell.
+        let plain = !cmd.is_empty()
+            && cmd
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./+,:@".contains(&b));
+        let mut command = if plain {
+            rgit_fs::spawn::command(cmd)
+        } else {
+            let mut c = std::process::Command::new(rgit_fs::spawn::shell_path());
+            c.raw_arg("-c").raw_arg(cmd);
+            c
+        };
+        command.current_dir(&work_tree).envs(self.ctx.child_env());
+        Ok(match command.status() {
+            Ok(s) => s.success(),
+            Err(e) => {
+                if cfg!(windows) && plain {
+                    // Git for Windows says "spawn", with the C library's reason.
+                    let reason = if e.kind() == std::io::ErrorKind::NotFound {
+                        "No such file or directory".to_owned()
+                    } else {
+                        rgit_fs::messages::strerror(&e)
+                    };
+                    eprintln!("error: cannot spawn {cmd}: {reason}");
+                } else {
+                    let reason = rgit_fs::messages::strerror(&e);
+                    eprintln!("error: {}", msg::cannot_run(cmd, &reason));
+                }
+                false
+            }
+        })
+    }
+
+    fn local_changes(&mut self) -> Result<(bool, bool), Die> {
+        local_changes(self.cached()?)
+    }
+
+    fn note(&mut self, note: steps::Note<'_>) -> Result<(), Die> {
+        use steps::Note as N;
+        match note {
+            N::StoppedAt { abbrev, subject } => eprintln!("{}", msg::stopped_at(abbrev, subject)),
+            N::StoppedAtEdit { abbrev, rest } => {
+                eprintln!("{}", msg::stopped_at_edit(abbrev, rest));
+            }
+            N::EditAdvice => eprint!("{}", self.edit_advice()),
+            N::Conflict { abbrev, subject } => {
+                eprintln!("error: {}", seqmsg::could_not_apply(abbrev, subject));
+                let (ctx, repo) = self.parts()?;
+                ctx.advisor(&repo.config)?
+                    .advise(Advice::MergeConflict, msg::CONFLICT_ADVICE)
+                    .map_err(Die::Fatal)?;
+            }
+            N::CouldNotApply { label, rest } => eprintln!("{}", msg::could_not_apply(label, rest)),
+            N::Dropping { id, subject } => {
+                eprintln!("{}", seqmsg::dropping(&id.to_hex(), subject));
+            }
+            N::Executing { command } => eprintln!("{}", msg::executing(command)),
+            N::ExecFailed { command } => {
+                eprintln!("warning: {}", msg::execution_failed(command));
+                eprintln!("{}", msg::EXEC_FAILED_ADVICE);
+            }
+            N::Rescheduled { line } => {
+                let (ctx, repo) = self.parts()?;
+                let advisor = ctx.advisor(&repo.config)?;
+                eprint!("{}", advisor.hint(&msg::rescheduled(line)));
+            }
+            N::ExecLeftChanges { command, unstaged } => {
+                eprintln!(
+                    "error: {}",
+                    if unstaged {
+                        msg::UNSTAGED_CHANGES
+                    } else {
+                        msg::UNCOMMITTED_CHANGES
+                    }
+                );
+                eprintln!("warning: {}", msg::execution_left_changes(command));
+            }
+            N::InvalidLabel { name } => eprintln!("error: {}", msg::invalid_label(name)),
+            N::CouldNotResolve { name } => eprintln!("error: {}", msg::could_not_resolve(name)),
+            N::UnableToParse { name } => eprintln!("error: {}", msg::unable_to_parse(name)),
+            _ => {}
         }
         Ok(())
     }
 }
 
-/// The abbreviated name of `id`.
-fn repo_abbrev(rb: &Rebase<'_>, id: &ObjectId) -> Result<String, Die> {
-    let repo = rb.repo()?;
-    Ok(repo.abbrev(id, repo.default_abbrev()))
+/// The commands of a rebase for the shared loop: the editor, hooks,
+/// `exec`, signing and the messages are the command line's.
+struct Steps<'r, 'c> {
+    rb: &'r mut Rebase<'c>,
+    dir: PathBuf,
+}
+
+impl engine::TodoSteps for Steps<'_, '_> {
+    type Stop = i32;
+    type Error = Die;
+
+    fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn io_error(&self, _path: &Path, error: std::io::Error) -> Die {
+        io_die(error)
+    }
+
+    fn progress(&mut self, done: usize, total: usize) {
+        if !self.rb.state.quiet {
+            let end = if self.rb.state.verbose { "\n" } else { "\r" };
+            eprint!("{}{end}", msg::progress(done, total));
+        }
+    }
+
+    fn step(&mut self, item: &todo::Item, todo: &mut todo::Todo) -> Result<engine::Flow<i32>, Die> {
+        self.rb.step(item, todo)
+    }
+
+    fn reread(&mut self) -> Result<Result<todo::Todo, i32>, Die> {
+        Ok(self.rb.read_todo()?.map_err(|()| 1))
+    }
+
+    fn reschedule(&mut self, todo: &todo::Todo) -> CmdResult {
+        self.rb.reschedule(todo)
+    }
+
+    fn finish(&mut self) -> CmdResult {
+        self.rb.finish()
+    }
 }
 
 /// Removes the labels (`refs/rewritten/*`) of `--rebase-merges`.
@@ -3586,91 +2730,6 @@ fn delete_labels(ctx: &Context, repo: &Repo) -> Result<(), Die> {
         )?;
     }
     Ok(())
-}
-
-/// The message of a `squash`/`fixup` chain: `first` is the message of
-/// the commit the others meld into; `members` the melded commits with
-/// their command, `-C`/`-c` flag and message. Also whether the user
-/// edits it (a `squash` or `fixup -c` took part).
-fn squash_template(
-    comment: &str,
-    first: &[u8],
-    members: &[(todo::Cmd, Option<char>, Vec<u8>)],
-) -> (Vec<u8>, bool) {
-    let n = members.len() + 1;
-    let mut shown = vec![true; n];
-    let mut squash_seen = false;
-    let mut edit = false;
-    for (k, (cmd, flag, _)) in members.iter().enumerate() {
-        let i = k + 1;
-        match (cmd, flag) {
-            (todo::Cmd::Squash, _) => {
-                squash_seen = true;
-                edit = true;
-            }
-            (_, None) => shown[i] = false,
-            (_, Some(f)) => {
-                if *f == 'c' {
-                    edit = true;
-                }
-                if !squash_seen {
-                    for s in shown.iter_mut().take(i) {
-                        *s = false;
-                    }
-                }
-            }
-        }
-    }
-    let mut out = Vec::new();
-    let line = |out: &mut Vec<u8>, text: &str| {
-        out.extend_from_slice(comment.as_bytes());
-        out.push(b' ');
-        out.extend_from_slice(text.as_bytes());
-        out.push(b'\n');
-    };
-    line(&mut out, &msg::combination(n));
-    for i in 0..n {
-        let message: &[u8] = if i == 0 { first } else { &members[i - 1].2 };
-        let header = match (i, shown[i]) {
-            (0, true) => msg::FIRST_MESSAGE.to_owned(),
-            (0, false) => msg::FIRST_SKIPPED.to_owned(),
-            (_, true) => msg::nth_message(i + 1),
-            (_, false) => msg::nth_skipped(i + 1),
-        };
-        if i > 0 {
-            out.push(b'\n');
-        }
-        line(&mut out, &header);
-        out.push(b'\n');
-        let mut body = message.to_vec();
-        if !body.ends_with(b"\n") {
-            body.push(b'\n');
-        }
-        if shown[i] {
-            let marked = i > 0
-                && [&b"squash! "[..], b"fixup! ", b"amend! "]
-                    .iter()
-                    .any(|p| body.starts_with(p));
-            if marked {
-                let end = body.iter().position(|&b| b == b'\n').unwrap_or(body.len());
-                out.extend_from_slice(comment.as_bytes());
-                out.push(b' ');
-                out.extend_from_slice(&body[..end]);
-                out.extend_from_slice(&body[end..]);
-            } else {
-                out.extend_from_slice(&body);
-            }
-        } else {
-            for l in body.split_inclusive(|&b| b == b'\n') {
-                out.extend_from_slice(comment.as_bytes());
-                if l != b"\n" {
-                    out.push(b' ');
-                }
-                out.extend_from_slice(l);
-            }
-        }
-    }
-    (out, edit)
 }
 
 /// Resets the index and work tree from `old` to the tree `new`, throwing
@@ -3815,7 +2874,7 @@ pub fn continue_rebase(ctx: &mut Context) -> CmdResult {
         if in_chain {
             // A conflicted `squash`/`fixup`: the user edits the message.
             let comment = crate::commands::commit::comment_string(&repo, b"")?;
-            let (template, _) = rb.squash_message(&repo, &comment).map_err(fail_die)?;
+            let (template, _) = steps::squash_message(&mut rb, &comment)?;
             write(&dir.join(MESSAGE_SQUASH), &template)?;
             let args = vec![
                 "--amend".to_owned(),
@@ -3889,7 +2948,7 @@ pub fn continue_rebase(ctx: &mut Context) -> CmdResult {
         }
     } else if in_chain {
         rb.clear_stop()?;
-        if let Some(code) = rb.drop_from_chain(&next, "continue")? {
+        if let Some(code) = steps::drop_from_chain(&mut rb, &next, "continue")? {
             return Ok(code);
         }
     } else if amend.is_some()
@@ -3942,7 +3001,7 @@ pub fn skip(ctx: &mut Context) -> CmdResult {
     rb.clear_stop()?;
     // The skipped commit's merge result goes with it.
     rb.remove_git_file("AUTO_MERGE")?;
-    if let Some(code) = rb.drop_from_chain(&todo, "skip")? {
+    if let Some(code) = steps::drop_from_chain(&mut rb, &todo, "skip")? {
         return Ok(code);
     }
     rb.run(todo)

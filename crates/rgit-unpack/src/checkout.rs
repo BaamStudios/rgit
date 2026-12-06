@@ -363,11 +363,18 @@ fn make_symlink(_target: &Path, _link: &Path) -> io::Result<()> {
 
 /// Removes the work tree file of a deleted index entry at `rel` and then
 /// every leading directory that became empty. A gitlink's directory is only
-/// removed when empty. A path beyond a symbolic link is left alone.
+/// removed when empty. A path beyond a symbolic link is left alone. A
+/// directory that stays (a populated submodule, a directory where a file
+/// was) is reported to `sink` as a warning.
 ///
 /// # Errors
 /// When an existing file cannot be removed.
-pub fn remove_entry(root: &Path, rel: &[u8], gitlink: bool) -> io::Result<()> {
+pub fn remove_entry(
+    root: &Path,
+    rel: &[u8],
+    gitlink: bool,
+    sink: &rgit_progress::callback::Sink,
+) -> io::Result<()> {
     if beyond_non_dir(root, rel) {
         return Ok(());
     }
@@ -377,21 +384,18 @@ pub fn remove_entry(root: &Path, rel: &[u8], gitlink: bool) -> io::Result<()> {
             // A populated submodule stays; git warns about it.
             if gitlink {
                 if let Err(e) = fs::remove_dir(&full) {
-                    eprintln!(
-                        "warning: {}",
-                        crate::messages::unable_to_rmdir(
-                            &String::from_utf8_lossy(rel),
-                            &strerror(&e)
-                        )
-                    );
+                    sink.warning(&crate::messages::unable_to_rmdir(
+                        &String::from_utf8_lossy(rel),
+                        &strerror(&e),
+                    ));
                 }
             } else if let Err(e) = rgit_fs::remove_file(&full) {
                 // A directory where a file was stays (and keeps whatever is
                 // in it); git only warns.
-                eprintln!(
-                    "warning: {}",
-                    crate::messages::unable_to_unlink(&String::from_utf8_lossy(rel), &strerror(&e))
-                );
+                sink.warning(&crate::messages::unable_to_unlink(
+                    &String::from_utf8_lossy(rel),
+                    &strerror(&e),
+                ));
             }
         }
         Ok(_) => fs::remove_file(&full)?,

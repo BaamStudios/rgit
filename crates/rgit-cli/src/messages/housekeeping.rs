@@ -4,42 +4,14 @@
 //! (CLEANROOM.md: user-visible strings are reproduced verbatim and
 //! collected here).
 
+pub use rgit_porcelain::maintenance::messages::{
+    HOOK_FAILED, REPACK_FILTER_TO_NEEDS_FILTER, REPACK_GEOMETRIC_AND_ALL,
+};
+
 // ------------------------------------------------------------ shared
 
 pub fn bad_object(name: &str) -> String {
     format!("bad object {name}")
-}
-
-pub fn unable_to_read(hex: &str) -> String {
-    format!("unable to read {hex}")
-}
-
-pub fn unable_to_read_tree(hex: &str) -> String {
-    format!("unable to read tree ({hex})")
-}
-
-pub fn could_not_read(hex: &str) -> String {
-    format!("Could not read {hex}")
-}
-
-pub fn failed_to_traverse(hex: &str) -> String {
-    format!("Failed to traverse parents of commit {hex}")
-}
-
-pub fn reflog_references_pruned(name: &str) -> String {
-    format!("reflog of '{name}' references pruned commits")
-}
-
-pub fn unable_to_parse(name: &str) -> String {
-    format!("unable to parse object: {name}")
-}
-
-pub fn bad_compression(level: i64) -> String {
-    format!("bad pack compression level {level}")
-}
-
-pub fn cannot_write(path: &str, err: &str) -> String {
-    format!("unable to write {path}: {err}")
 }
 
 pub fn malformed_expiration(v: &str) -> String {
@@ -78,23 +50,8 @@ pub fn gc_last_run(log_path: &str, log: &str) -> String {
     )
 }
 
-pub fn invalid_config(key: &str, value: &str) -> String {
-    format!("Invalid {key}: '{value}'")
-}
-
 pub fn failed_to_run(cmd: &str) -> String {
     format!("failed to run {cmd}")
-}
-
-/// `pack-objects --cruft`: a `gc.recentObjectsHook` command failed.
-pub const HOOK_FAILED: &str = "unable to enumerate additional recent objects";
-
-pub fn hook_failed(cmd: &str) -> String {
-    format!("unable to enumerate additional recent objects: '{cmd}' failed")
-}
-
-pub fn hook_bad_line(line: &str) -> String {
-    format!("invalid extra cruft tip: '{line}'")
 }
 
 // ------------------------------------------------------------- prune
@@ -114,10 +71,6 @@ pub fn unrecognized_argument(arg: &str) -> String {
 }
 
 /// An unknown line in `objects/info/packs` (`update-server-info`).
-pub fn info_packs_unrecognized(line: &str) -> String {
-    format!("unrecognized: {line}")
-}
-
 pub fn removing_stale(path: &str) -> String {
     format!("Removing stale temporary file {path}")
 }
@@ -189,8 +142,6 @@ pub const REPACK_DROP_ONLY_BLOB_LIMIT: &str =
     "--drop-filtered only supports --filter=blob:limit=<n> for now";
 pub const REPACK_DROP_NEEDS_PROMISOR: &str = "--drop-filtered requires a promisor remote";
 pub const REPACK_DROP_IN_PROGRESS: &str = "--drop-filtered cannot be used while another operation (merge, rebase, am, cherry-pick, revert, or bisect) is in progress";
-pub const REPACK_FILTER_TO_NEEDS_FILTER: &str =
-    "option '--filter-to' can only be used along with '--filter'";
 pub fn repack_drop_in_index(path: &str, oid: &str) -> String {
     format!("cannot drop '{path}' ({oid}): it is referenced by the current index")
 }
@@ -203,8 +154,6 @@ pub fn midx_bad_layer_threshold(v: i64) -> String {
 pub const REPACK_PRECIOUS: &str = "cannot delete packs in a precious-objects repo";
 pub const REPACK_KEEP_AND_CRUFT: &str =
     "options '-k/--keep-unreachable' and '--cruft' cannot be used together";
-pub const REPACK_GEOMETRIC_AND_ALL: &str =
-    "options '--geometric' and '-A/-a' cannot be used together";
 
 /// `pack-objects --cruft`: a pack name in the input that does not exist.
 pub fn could_not_find_pack(name: &str) -> String {
@@ -216,14 +165,6 @@ pub fn promisor_pack_excluded(path: &str) -> String {
 }
 
 /// `repack -b` cannot write a bitmap: the pack lacks an object.
-pub fn bitmap_no_closure(id: &str) -> String {
-    format!(
-        "Failed to write bitmap index. Packfile doesn't have full closure (object {id} is missing)"
-    )
-}
-
-pub const FAILED_TO_WRITE_BITMAP: &str = "failed to write bitmap index";
-
 pub const REPACK_INCREMENTAL_BITMAP: &str =
     "Incremental repacks are incompatible with bitmap indexes.  Use
 --no-write-bitmap-index or disable the pack.writeBitmaps configuration.";

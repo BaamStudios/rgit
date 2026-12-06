@@ -49,6 +49,7 @@ mod attributes;
 mod autocorrect;
 mod bitmaps;
 mod branch_submodules;
+mod callbacks;
 mod cmdlist;
 mod color;
 mod column;
@@ -78,7 +79,8 @@ mod library;
 mod maintenance;
 mod messages;
 mod notes;
-mod objects;
+use rgit_porcelain::objects;
+mod odb_env;
 mod pager;
 mod patch_id;
 mod promisor;
@@ -89,7 +91,7 @@ mod rebase;
 mod recurse_submodules;
 mod ref_filter;
 mod reflog_expire;
-mod refs;
+use rgit_porcelain::refs;
 mod refs_support;
 mod replace_objects;
 mod repo;
@@ -321,7 +323,7 @@ fn print_main_help() {
 /// out file names) are converted to the precomposed form the index uses.
 /// Only looks at the configuration when an argument is not ASCII.
 fn precompose_arguments(ctx: &Context, argv: &mut [String]) {
-    if !rgit_worktree::precompose::supported() || argv.iter().all(|a| a.is_ascii()) {
+    if !crate::index_config::precompose_supported() || argv.iter().all(|a| a.is_ascii()) {
         return;
     }
     let Ok(early) = alias::EarlyConfig::load(ctx) else {
@@ -417,7 +419,9 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
         // few commands that run a filter need it.
         let child = ctx.clone();
         let pager_started = pager::started();
-        rgit_convert::filter::set_base_env_with(move || child.child_env_with(pager_started));
+        convert::filters()
+            .session()
+            .set_base_env_with(move || child.child_env_with(pager_started));
         promisor::install(ctx, name);
         return Some((cmd.run)(ctx, argv));
     }
@@ -642,16 +646,30 @@ fn main() {
     let start = std::time::Instant::now();
     reset_sigpipe();
     die_by_sigpipe_on_broken_stdout();
+    // Lock and temp files go away on exit and on a terminating signal
+    // (the hooks are installed with the first lock, see `rgit_fs`).
+    rgit_fs::enable_cleanup_on_exit();
+    // `GIT_TRACE*` and trace2 settings come from the environment.
+    rgit_trace::configure_from_env();
     #[cfg(windows)]
     rgit_fs::redirect_std_handles();
     // Before `-C`: the directory changes made later must not remove.
     rgit_fs::cwd::record();
+    refs_support::init_reftable_defaults();
     #[allow(unused_mut)]
     let mut args: Vec<String> = std::env::args_os().map(argv::to_string).collect();
     #[cfg(windows)]
     take_dashed_argv0(&mut args);
     #[cfg(windows)]
     adjust_msys_environment();
+    // Process settings the library leaves to the host.
+    rgit_version::set_user_agent(std::env::var_os("GIT_USER_AGENT").as_deref());
+    rgit_refs::files::set_process_quarantine(std::env::var_os("GIT_QUARANTINE_PATH").is_some());
+    rgit_object::alloc::set_limit(rgit_object::alloc::limit_from_env_value(
+        std::env::var(rgit_object::alloc::ALLOC_LIMIT_ENV)
+            .ok()
+            .as_deref(),
+    ));
     telemetry::init(&args);
     // The command runs on a thread with a stack of its own: scripts start
     // git under a small stack limit (t5551/t5559 clone under
@@ -666,10 +684,12 @@ fn main() {
         .stack_size(64 << 20)
         .spawn(move || {
             restore_signal_mask(&thread_mask);
-            match run(cmd_args) {
+            let code = match run(cmd_args) {
                 Ok(code) => code,
                 Err(die) => die.emit(),
-            }
+            };
+            convert::hand_over();
+            code
         })
         .map(|t| t.join().unwrap_or(101))
         .unwrap_or_else(|_| {
@@ -684,7 +704,7 @@ fn main() {
     let _ = rgit_fs::finish_batch();
     rgit_trace::trace2::exit(code);
     // Filter processes see the end of their input and finish.
-    rgit_convert::filter::finish_all();
+    convert::finish_filters();
     let _ = std::io::stdout().flush();
     // GIT_TRACE_PERFORMANCE: the whole command line as invoked.
     rgit_trace::trace_command_performance(start, &args);

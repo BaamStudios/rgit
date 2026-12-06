@@ -9,6 +9,8 @@ use bstr::BString;
 
 use crate::origin::path_bytes;
 
+pub use rgit_fs::spawn::ChildEnv;
+
 /// What configuration loading needs from the environment.
 pub trait Environment {
     /// An environment variable.
@@ -20,6 +22,22 @@ pub trait Environment {
     /// git's runtime prefix (for `%(prefix)/` expansion).
     fn runtime_prefix(&self) -> Option<PathBuf> {
         None
+    }
+
+    /// The environment of the programs started for a repository opened
+    /// with this environment (hooks, filters, helpers, signing programs):
+    /// how it differs from the environment of the process. The default
+    /// inherits the process environment unchanged.
+    ///
+    /// ```
+    /// use rgit_config::{Environment, MapEnv, SystemEnv};
+    ///
+    /// assert!(SystemEnv::default().child_env().is_unchanged());
+    /// let fixed = MapEnv::new([("PATH", "/usr/bin:/bin")]).child_env();
+    /// assert!(!fixed.inherits());
+    /// ```
+    fn child_env(&self) -> ChildEnv {
+        ChildEnv::inherit()
     }
 
     /// An environment variable as bytes.
@@ -150,12 +168,116 @@ impl Environment for MapEnv {
         self.vars.get(name).cloned()
     }
 
+    /// A fixed set is all a started program gets: an empty environment
+    /// with the variables of the map (sorted by name).
+    fn child_env(&self) -> ChildEnv {
+        let mut names: Vec<&String> = self.vars.keys().collect();
+        names.sort();
+        let mut env = ChildEnv::empty();
+        for name in names {
+            env.set(name, &self.vars[name]);
+        }
+        env
+    }
+
     fn user_home(&self, user: &str) -> Option<PathBuf> {
         self.users.get(user).cloned()
     }
 
     fn runtime_prefix(&self) -> Option<PathBuf> {
         self.prefix.clone()
+    }
+}
+
+/// Another environment with variables set or removed: what the
+/// environment reads and what started programs get.
+///
+/// ```
+/// use rgit_config::{Environment, MapEnv, OverlayEnv};
+///
+/// let mut env = OverlayEnv::new(MapEnv::new([("HOME", "/home/a"), ("LANG", "C")]));
+/// env.set("HOME", "/home/b").remove("LANG");
+/// assert_eq!(env.var("HOME").as_deref(), Some(std::ffi::OsStr::new("/home/b")));
+/// assert_eq!(env.var("LANG"), None);
+/// let child = env.child_env();
+/// assert_eq!(child.lookup("LANG"), Some(None));
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct OverlayEnv<E> {
+    base: E,
+    vars: Vec<(String, Option<OsString>)>,
+}
+
+impl<E: Environment> OverlayEnv<E> {
+    /// `base` unchanged.
+    pub fn new(base: E) -> OverlayEnv<E> {
+        OverlayEnv {
+            base,
+            vars: Vec::new(),
+        }
+    }
+
+    /// Set `name` to `value`.
+    pub fn set(&mut self, name: impl Into<String>, value: impl Into<OsString>) -> &mut Self {
+        self.vars.push((name.into(), Some(value.into())));
+        self
+    }
+
+    /// Remove `name`.
+    pub fn remove(&mut self, name: impl Into<String>) -> &mut Self {
+        self.vars.push((name.into(), None));
+        self
+    }
+
+    /// The environment below the changes.
+    pub fn base(&self) -> &E {
+        &self.base
+    }
+}
+
+impl<E: Environment> Environment for OverlayEnv<E> {
+    fn var(&self, name: &str) -> Option<OsString> {
+        match self.vars.iter().rev().find(|(k, _)| k == name) {
+            Some((_, v)) => v.clone(),
+            None => self.base.var(name),
+        }
+    }
+
+    fn user_home(&self, user: &str) -> Option<PathBuf> {
+        self.base.user_home(user)
+    }
+
+    fn runtime_prefix(&self) -> Option<PathBuf> {
+        self.base.runtime_prefix()
+    }
+
+    fn child_env(&self) -> ChildEnv {
+        let mut env = self.base.child_env();
+        for (k, v) in &self.vars {
+            match v {
+                Some(v) => env.set(k, v),
+                None => env.remove(k),
+            };
+        }
+        env
+    }
+}
+
+impl<E: Environment + ?Sized> Environment for std::sync::Arc<E> {
+    fn var(&self, name: &str) -> Option<OsString> {
+        (**self).var(name)
+    }
+
+    fn user_home(&self, user: &str) -> Option<PathBuf> {
+        (**self).user_home(user)
+    }
+
+    fn runtime_prefix(&self) -> Option<PathBuf> {
+        (**self).runtime_prefix()
+    }
+
+    fn child_env(&self) -> ChildEnv {
+        (**self).child_env()
     }
 }
 

@@ -567,29 +567,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
-name = "rgit"
-version = "0.1.0"
-dependencies = [
- "bstr",
- "rgit-attr",
- "rgit-config",
- "rgit-convert",
- "rgit-date",
- "rgit-difftest",
- "rgit-fs",
- "rgit-hash",
- "rgit-index",
- "rgit-object",
- "rgit-odb",
- "rgit-refs",
- "rgit-repo",
- "rgit-revwalk",
- "rgit-worktree",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
 name = "rgit-apply"
 version = "0.1.0"
 dependencies = [
@@ -642,7 +619,6 @@ dependencies = [
  "mimalloc",
  "regex",
  "regex-automata",
- "rgit",
  "rgit-apply",
  "rgit-archive",
  "rgit-attr",
@@ -662,6 +638,7 @@ dependencies = [
  "rgit-http",
  "rgit-ident",
  "rgit-index",
+ "rgit-lib",
  "rgit-mail",
  "rgit-mailinfo",
  "rgit-mailnet",
@@ -673,6 +650,7 @@ dependencies = [
  "rgit-options",
  "rgit-pack",
  "rgit-pathspec",
+ "rgit-porcelain",
  "rgit-progress",
  "rgit-protocol",
  "rgit-refs",
@@ -784,6 +762,7 @@ dependencies = [
  "rgit-object",
  "rgit-odb",
  "rgit-pack",
+ "rgit-progress",
  "rgit-protocol",
  "rgit-refs",
  "rgit-remote",
@@ -838,6 +817,7 @@ dependencies = [
  "http",
  "libc",
  "rgit-config",
+ "rgit-progress",
  "rgit-protocol",
  "rgit-remote",
  "rgit-trace",
@@ -876,6 +856,51 @@ dependencies = [
  "rgit-fs",
  "rgit-hash",
  "rgit-trace",
+ "thiserror",
+]
+
+[[package]]
+name = "rgit-lib"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "rgit-apply",
+ "rgit-attr",
+ "rgit-bstr",
+ "rgit-commit",
+ "rgit-commitgraph",
+ "rgit-config",
+ "rgit-convert",
+ "rgit-date",
+ "rgit-diff",
+ "rgit-difftest",
+ "rgit-fetch",
+ "rgit-fs",
+ "rgit-hash",
+ "rgit-hook",
+ "rgit-ident",
+ "rgit-index",
+ "rgit-merge",
+ "rgit-messages",
+ "rgit-notes",
+ "rgit-object",
+ "rgit-odb",
+ "rgit-pack",
+ "rgit-pathspec",
+ "rgit-porcelain",
+ "rgit-progress",
+ "rgit-protocol",
+ "rgit-refs",
+ "rgit-remote",
+ "rgit-repo",
+ "rgit-rerere",
+ "rgit-revwalk",
+ "rgit-submodule",
+ "rgit-trailer",
+ "rgit-transport",
+ "rgit-unpack",
+ "rgit-worktree",
+ "tempfile",
  "thiserror",
 ]
 
@@ -993,10 +1018,58 @@ dependencies = [
 ]
 
 [[package]]
+name = "rgit-porcelain"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "fancy-regex",
+ "regex",
+ "regex-automata",
+ "rgit-apply",
+ "rgit-attr",
+ "rgit-bstr",
+ "rgit-bundle",
+ "rgit-commit",
+ "rgit-commitgraph",
+ "rgit-config",
+ "rgit-convert",
+ "rgit-date",
+ "rgit-diff",
+ "rgit-fetch",
+ "rgit-fs",
+ "rgit-hash",
+ "rgit-http",
+ "rgit-ident",
+ "rgit-index",
+ "rgit-mail",
+ "rgit-mailinfo",
+ "rgit-merge",
+ "rgit-messages",
+ "rgit-notes",
+ "rgit-object",
+ "rgit-odb",
+ "rgit-pack",
+ "rgit-pathspec",
+ "rgit-progress",
+ "rgit-protocol",
+ "rgit-refs",
+ "rgit-remote",
+ "rgit-repo",
+ "rgit-rerere",
+ "rgit-revwalk",
+ "rgit-submodule",
+ "rgit-trace",
+ "rgit-trailer",
+ "rgit-transport",
+ "rgit-unpack",
+ "rgit-worktree",
+ "unicode-width",
+]
+
+[[package]]
 name = "rgit-progress"
 version = "0.1.0"
 dependencies = [
- "libc",
  "rgit-trace",
 ]
 
@@ -1006,6 +1079,7 @@ version = "0.1.0"
 dependencies = [
  "rgit-bstr",
  "rgit-hash",
+ "rgit-progress",
  "rgit-trace",
  "rgit-version",
  "tempfile",
@@ -1044,6 +1118,7 @@ name = "rgit-repo"
 version = "0.1.0"
 dependencies = [
  "bstr",
+ "rgit-bstr",
  "rgit-config",
  "rgit-difftest",
  "rgit-fs",
@@ -1171,6 +1246,7 @@ dependencies = [
  "rgit-config",
  "rgit-difftest",
  "rgit-fs",
+ "rgit-progress",
  "rgit-protocol",
  "rgit-trace",
  "rustix",

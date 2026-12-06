@@ -138,7 +138,7 @@ fn unstaged_diff(repo: &Repo, index: &Index) -> Result<Vec<u8>, Die> {
         root: &root,
         checker: &checker,
         hash: repo.hash,
-        submodules: submodules.as_ref(),
+        submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
         dirty: Default::default(),
     };
     let pairs = collect::files(index, &Pathspec::default(), &wt, false)?;

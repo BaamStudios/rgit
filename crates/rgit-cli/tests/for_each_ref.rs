@@ -408,3 +408,79 @@ fn tag_list_formats() {
         ],
     );
 }
+
+/// A ref listed in name order before one whose history cannot be read:
+/// git formats references as it reads them, so the first line is
+/// printed, and its buffered standard output reaches a pipe after the
+/// messages of the failure. A broken reference is warned about first
+/// for the same reason.
+#[test]
+fn reachability_failure_and_warning_order() {
+    let fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let mut fx = fx;
+    for i in 1..=3 {
+        fx = fx
+            .write("f", format!("{i}\n"))
+            .git(["add", "f"])
+            .git(["commit", "-q", "-m", &format!("c{i}")])
+            .tick();
+    }
+    fx = fx
+        .git(["branch", "a", "HEAD~1"])
+        .git(["checkout", "-q", "--orphan", "other"])
+        .git(["commit", "-q", "--allow-empty", "-m", "other"])
+        .git(["checkout", "-q", "main"])
+        .git(["branch", "0early", "other"])
+        .write(".git/refs/heads/m-broken", "garbage\n");
+    let root = String::from_utf8(fx.git_stdout(["rev-parse", "main~2"])).unwrap();
+    let root = root.trim();
+    let mut fx = fx.remove(format!(".git/objects/{}/{}", &root[..2], &root[2..]));
+
+    let cases: &[&[&str]] = &[
+        &["for-each-ref", "--format=%(refname)", "--contains=other"],
+        &["for-each-ref", "--format=%(refname)", "--no-contains=other"],
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "--contains=other",
+            "--sort=-refname",
+        ],
+        &["for-each-ref", "--format=%(refname)", "--points-at=other"],
+        &["for-each-ref", "--format=%(refname)"],
+    ];
+    all_same(&mut fx, cases);
+
+    // Both streams into one pipe: the order git writes them in.
+    #[cfg(unix)]
+    {
+        let run = |program: &std::path::Path, args: &[&str]| {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c")
+                .arg("exec \"$0\" \"$@\" 2>&1")
+                .arg(program)
+                .args(args)
+                .current_dir(fx.work_dir())
+                .env("HOME", fx.home_dir())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(std::process::Stdio::null());
+            let out = cmd.output().expect("run");
+            (out.stdout, out.status.code())
+        };
+        let rgit = std::path::PathBuf::from(env!("CARGO_BIN_EXE_rgit"));
+        for args in cases {
+            let git = run(fx.reference_git(), args);
+            let ours = run(&rgit, args);
+            assert_eq!(
+                String::from_utf8_lossy(&ours.0),
+                String::from_utf8_lossy(&git.0),
+                "{args:?}"
+            );
+            assert_eq!(ours.1, git.1, "{args:?}");
+        }
+    }
+}

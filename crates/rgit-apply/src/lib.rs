@@ -61,7 +61,8 @@ impl Hunk {
         };
     }
 
-    fn reverse(&mut self) {
+    /// Turns the hunk around (`-R`): added lines become removed ones.
+    pub fn reverse(&mut self) {
         std::mem::swap(&mut self.old_start, &mut self.new_start);
         std::mem::swap(&mut self.old_count, &mut self.new_count);
         for l in &mut self.lines {
@@ -172,7 +173,8 @@ pub struct ApplyOptions {
     /// `--allow-overlap`.
     pub allow_overlap: bool,
     /// `--ignore-space-change`: lines match when they differ only in the
-    /// amount of whitespace; context lines keep the file's whitespace.
+    /// amount of whitespace (not in whether there is any) or in their
+    /// line ends; context lines keep the file's whitespace.
     pub ignore_whitespace: bool,
 }
 
@@ -245,26 +247,51 @@ fn split_image(data: &[u8]) -> Vec<Line> {
     out
 }
 
-/// `line` with each run of whitespace as one space and none at the end.
-fn squeeze(line: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(line.len());
-    let mut space = false;
-    for &c in line {
-        if c.is_ascii_whitespace() {
-            space = true;
-        } else {
-            if space {
-                out.push(b' ');
+/// Whitespace for `--ignore-whitespace` matching: space, tab, CR, LF
+/// (form feed and vertical tab are not).
+fn is_ws(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// `line` without its line end: every trailing CR and LF.
+fn strip_eol(line: &[u8]) -> &[u8] {
+    let n = line
+        .iter()
+        .rposition(|&c| c != b'\r' && c != b'\n')
+        .map_or(0, |i| i + 1);
+    &line[..n]
+}
+
+/// Whether `p` and `l` differ only in the amount of whitespace, as
+/// `--ignore-whitespace` matches lines (determined against the reference
+/// git): the line ends (trailing CRs and LFs) are ignored; elsewhere a
+/// run of whitespace matches any other run, but whitespace on one side
+/// never matches none on the other, at the start and end of the line
+/// as well as inside it.
+fn same_but_whitespace(p: &[u8], l: &[u8]) -> bool {
+    let (p, l) = (strip_eol(p), strip_eol(l));
+    let (mut i, mut j) = (0, 0);
+    while i < p.len() && j < l.len() {
+        let (a, b) = (p[i], l[j]);
+        if is_ws(a) && is_ws(b) {
+            while i < p.len() && is_ws(p[i]) {
+                i += 1;
             }
-            space = false;
-            out.push(c);
+            while j < l.len() && is_ws(l[j]) {
+                j += 1;
+            }
+        } else if a == b {
+            i += 1;
+            j += 1;
+        } else {
+            return false;
         }
     }
-    out
+    i == p.len() && j == l.len()
 }
 
 fn same_line(p: &[u8], l: &[u8], ignore_ws: bool) -> bool {
-    p == l || (ignore_ws && squeeze(p) == squeeze(l))
+    p == l || (ignore_ws && same_but_whitespace(p, l))
 }
 
 /// Fixes the whitespace of one line (`--whitespace=fix`).
@@ -290,12 +317,18 @@ fn line_matches(p: &[u8], l: &[u8], opts: &ApplyOptions, fix: Option<Fixer>) -> 
 /// when only after fixing whitespace (which also lets blank lines at the
 /// end of the preimage lie beyond the end of the image, as long as a
 /// non-blank line matches inside it).
+///
+/// Unless `strict_end`, a last preimage line without its line feed (`\ No
+/// newline at end of file`, or `--inaccurate-eof`) also matches the same
+/// line with one, as git matches it (the bytes of the preimage are a
+/// prefix of the image there); the line is then replaced whole.
 fn matches_at(
     img: &[Line],
     pre: &[&[u8]],
     at: usize,
     opts: &ApplyOptions,
     fix: Option<Fixer>,
+    strict_end: bool,
 ) -> Option<bool> {
     let inside = img.len().checked_sub(at)?.min(pre.len());
     let mut exact = true;
@@ -306,9 +339,13 @@ fn matches_at(
         }
         exact = false;
     }
-    for (p, l) in pre[..inside].iter().zip(&img[at..at + inside]) {
+    for (k, (p, l)) in pre[..inside].iter().zip(&img[at..at + inside]).enumerate() {
         if l.patched && !opts.allow_overlap {
             return None;
+        }
+        let last = k + 1 == pre.len();
+        if last && !strict_end && !p.ends_with(b"\n") && l.text.strip_suffix(b"\n") == Some(p) {
+            continue;
         }
         exact &= line_matches(p, &l.text, opts, fix)?;
     }
@@ -334,7 +371,7 @@ fn find_pos(
         (Some(_), Some(over)) => Some(fits.map_or(over, |f| f.max(over))),
         _ => fits,
     }?;
-    let try_at = |at: usize| matches_at(img, pre, at, opts, fix).map(|e| (at, e));
+    let try_at = |at: usize| matches_at(img, pre, at, opts, fix, end).map(|e| (at, e));
     if begin || end {
         let ends = |at: usize| at + pre.len() >= img.len();
         if begin {

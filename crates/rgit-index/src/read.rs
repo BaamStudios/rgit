@@ -19,7 +19,7 @@ pub struct ReadOptions {
     /// calling thread only.
     pub threads: usize,
     /// Keep sparse directory entries instead of expanding them with the
-    /// registered tree reader ([`crate::set_tree_reader`]).
+    /// caller's tree reader ([`crate::IndexHooks::tree_reader`]).
     pub keep_sparse: bool,
 }
 

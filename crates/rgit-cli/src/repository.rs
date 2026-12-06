@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! A set-up repository for plumbing that lists trees and the index:
-//! [`crate::repo_objects::Repo`] (configuration, object database with
-//! packs and alternates) plus revision lookup, abbreviations and output
-//! settings.
+//! The repository handle of the commands: [`rgit_porcelain::Repo`]
+//! (configuration, object database with packs and alternates, references,
+//! abbreviations) opened the command line's way, plus what has not moved
+//! into the library yet: revision lookup, the conversion of work tree
+//! files and reading the index.
+//!
+//! Opening here does what the library leaves to its caller: it takes the
+//! inputs from [`Context`] and the process environment, moves into the
+//! directory the command runs in, prints the diagnostics and installs the
+//! process-wide hooks of the plumbing crates (path protection and
+//! friends, the sparse index reader, the index write observer).
 
 use std::cell::{OnceCell, RefCell};
 use std::ops::{Deref, DerefMut};
@@ -10,20 +17,19 @@ use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use rgit_hash::{HashKind, ObjectId, Prefix};
+use rgit_hash::ObjectId;
 use rgit_index::{Index, Time};
-use rgit_object::{Object, ObjectKind};
-use rgit_odb::ObjectDatabase;
+use rgit_object::ObjectKind;
 use rgit_worktree::stat::{CheckStat, Checker, StatOptions, index_mtime};
 
 use crate::convert::Converter;
 use crate::repo::{self, Mode};
 use crate::repo_objects;
-use crate::revision::Resolver;
+
 use crate::{Context, Die};
 
-/// Shortest abbreviation git prints.
-pub const MIN_ABBREV: usize = 4;
+pub use rgit_porcelain::MIN_ABBREV;
+pub use rgit_porcelain::submodule::{submodule_head, submodule_of_other_hash};
 
 /// The pathspec switches from the environment and the global options.
 pub fn pathspec_globals(ctx: &Context) -> rgit_pathspec::GlobalFlags {
@@ -35,38 +41,9 @@ pub fn pathspec_globals(ctx: &Context) -> rgit_pathspec::GlobalFlags {
     g
 }
 
-/// The commit checked out in the submodule (or nested repository) at the
-/// directory `dir`: its `.git` directory or `gitdir:` file, then `HEAD`.
-pub fn submodule_head(dir: &std::path::Path, hash: HashKind) -> Option<rgit_hash::ObjectId> {
-    use rgit_refs::RefStore;
-    let dot_git = dir.join(".git");
-    let meta = std::fs::metadata(&dot_git).ok()?;
-    let git_dir = if meta.is_dir() {
-        dot_git
-    } else {
-        let data = std::fs::read(&dot_git).ok()?;
-        let rest = data.strip_prefix(b"gitdir:")?;
-        let target = std::str::from_utf8(rest).ok()?.trim();
-        dir.join(target)
-    };
-    rgit_refs::files::FilesStore::new(git_dir, hash)
-        .resolve_oid("HEAD")
-        .ok()
-        .flatten()
-}
-
-/// Whether the nested repository at `dir` has a commit checked out but
-/// uses another object format than `hash`: its commit cannot be recorded
-/// in a gitlink.
-pub fn submodule_of_other_hash(dir: &std::path::Path, hash: HashKind) -> bool {
-    let other = match hash {
-        HashKind::Sha1 => HashKind::Sha256,
-        HashKind::Sha256 => HashKind::Sha1,
-    };
-    submodule_head(dir, other).is_some()
-}
-
-/// A repository opened by a command.
+/// A repository opened by a command: the library's handle
+/// ([`rgit_porcelain::Repo`], reached through `Deref`) and the caches of
+/// the parts that are still command line code.
 pub struct Repo {
     inner: repo_objects::Repo,
     auto_abbrev: OnceCell<usize>,
@@ -115,7 +92,7 @@ impl DerefMut for Repo {
 /// compared with these to find their place in the work tree.
 fn precompose_setup(setup: &mut rgit_repo::Setup) {
     use std::borrow::Cow;
-    if !rgit_worktree::precompose::enabled() {
+    if !crate::index_config::precompose().enabled() {
         return;
     }
     fn nfc(text: &std::ffi::OsStr) -> Option<String> {
@@ -147,26 +124,7 @@ impl Repo {
     /// Set up the repository and open its configuration and objects.
     pub fn open(ctx: &Context, mode: Mode) -> Result<Repo, Die> {
         let setup = repo::setup(ctx, mode)?;
-        let mut inner = repo_objects::Repo::open(ctx, setup)?;
-        crate::index_config::apply_max_path_len(&inner.config)?;
-        crate::index_config::apply_path_protection(&inner.config);
-        crate::index_config::apply_unset_env_vars(&inner.config);
-        crate::index_config::apply_precompose_unicode(&inner.config);
-        crate::index_config::apply_hide_dot_files(&inner.config);
-        precompose_setup(&mut inner.setup);
-        let repo = Repo {
-            inner,
-            auto_abbrev: OnceCell::new(),
-            converter: OnceCell::new(),
-            trees: RefCell::new(crate::objects::Recent::new(4096, 16 << 20)),
-            untracked_toggled: std::cell::Cell::new(false),
-            sparse_converted: std::cell::Cell::new(false),
-            fsmonitor_changed: std::cell::Cell::new(false),
-            fsmonitor_reported: std::cell::RefCell::default(),
-            split_toggled: std::cell::Cell::new(false),
-        };
-        crate::sparse_index::install(&repo);
-        Ok(repo)
+        Repo::from_setup(ctx, setup)
     }
 
     /// Open the repository of an existing `setup` (e.g. one a command
@@ -179,17 +137,7 @@ impl Repo {
         crate::index_config::apply_precompose_unicode(&inner.config);
         crate::index_config::apply_hide_dot_files(&inner.config);
         precompose_setup(&mut inner.setup);
-        let repo = Repo {
-            inner,
-            auto_abbrev: OnceCell::new(),
-            converter: OnceCell::new(),
-            trees: RefCell::new(crate::objects::Recent::new(4096, 16 << 20)),
-            untracked_toggled: std::cell::Cell::new(false),
-            sparse_converted: std::cell::Cell::new(false),
-            fsmonitor_changed: std::cell::Cell::new(false),
-            fsmonitor_reported: std::cell::RefCell::default(),
-            split_toggled: std::cell::Cell::new(false),
-        };
+        let repo = Repo::wrap(inner);
         crate::sparse_index::install(&repo);
         Ok(repo)
     }
@@ -199,8 +147,14 @@ impl Repo {
         let Some(setup) = repo::setup_gently(ctx)? else {
             return Ok(None);
         };
-        let repo = Repo {
-            inner: repo_objects::Repo::open(ctx, setup)?,
+        let repo = Repo::wrap(repo_objects::Repo::open(ctx, setup)?);
+        crate::sparse_index::install(&repo);
+        Ok(Some(repo))
+    }
+
+    fn wrap(inner: repo_objects::Repo) -> Repo {
+        Repo {
+            inner,
             auto_abbrev: OnceCell::new(),
             converter: OnceCell::new(),
             trees: RefCell::new(crate::objects::Recent::new(4096, 16 << 20)),
@@ -209,9 +163,7 @@ impl Repo {
             fsmonitor_changed: std::cell::Cell::new(false),
             fsmonitor_reported: std::cell::RefCell::default(),
             split_toggled: std::cell::Cell::new(false),
-        };
-        crate::sparse_index::install(&repo);
-        Ok(Some(repo))
+        }
     }
 
     /// The content of tree `id` (the empty tree even when it is not
@@ -222,7 +174,7 @@ impl Repo {
         if let Some((_, data)) = self.trees.borrow_mut().get(id) {
             return Some(data);
         }
-        match self.inner.odb.read(id) {
+        match self.odb.read(id) {
             Ok(Some(raw)) if raw.kind == ObjectKind::Tree => {
                 let data: Rc<[u8]> = raw.data.into();
                 self.trees
@@ -234,16 +186,11 @@ impl Repo {
         }
     }
 
-    /// The object database (loose objects, packs, alternates).
-    pub fn odb(&self) -> &ObjectDatabase {
-        &self.inner.odb
-    }
-
     /// Resolve an object name (`gitrevisions(7)`); `None` when it does not
     /// name an object. Errors git reports on the way (`expected tree type,
     /// ...`) are printed.
     pub fn resolve(&mut self, name: &str) -> Option<ObjectId> {
-        Resolver::new(&mut self.inner)
+        crate::revision::resolver(&mut self.inner)
             .resolve(name)
             .ok()
             .map(|r| r.oid)
@@ -252,7 +199,7 @@ impl Repo {
     /// Resolve an object name with the tree entry mode and the path a
     /// `<tree-ish>:<path>` or `:<path>` name gives.
     pub fn resolve_entry(&mut self, name: &str) -> Option<(ObjectId, Option<u32>, Option<String>)> {
-        let mut r = Resolver::new(&mut self.inner);
+        let mut r = crate::revision::resolver(&mut self.inner);
         let resolved = r.resolve(name).ok()?;
         let path = r.object_path(name);
         Some((resolved.oid, resolved.mode, path))
@@ -261,22 +208,17 @@ impl Repo {
     /// Why `name` does not resolve, when git says more than "ambiguous
     /// argument" (`path 'x' does not exist in 'HEAD'`).
     pub fn resolve_diagnosis(&mut self, name: &str) -> Option<String> {
-        match Resolver::new(&mut self.inner).resolve(name) {
+        match crate::revision::resolver(&mut self.inner).resolve(name) {
             Err(crate::revision::Failure::Missing { diagnosis }) => diagnosis,
             Err(crate::revision::Failure::Fatal(m)) => Some(m),
             _ => None,
         }
     }
 
-    /// The type of an object, `None` if it is missing.
-    pub fn object_kind(&self, id: &ObjectId) -> Option<ObjectKind> {
-        self.odb().header(id).ok().flatten().map(|h| h.kind)
-    }
-
     /// Resolve `name` to an object of type `kind`; an ambiguous short id
     /// is narrowed to the candidates that peel to `kind`.
     pub fn resolve_as(&mut self, name: &str, kind: ObjectKind) -> Option<ObjectId> {
-        let mut r = Resolver::new(&mut self.inner);
+        let mut r = crate::revision::resolver(&mut self.inner);
         r.want = Some(kind);
         let id = r.resolve(name).ok()?.oid;
         r.peel_to(id, kind, None)
@@ -284,89 +226,7 @@ impl Repo {
 
     /// Peel tags and commits down to an object of type `kind`.
     pub fn peel_to(&mut self, id: ObjectId, kind: ObjectKind) -> Option<ObjectId> {
-        Resolver::new(&mut self.inner).peel_to(id, kind, None)
-    }
-
-    /// Read and parse an object.
-    pub fn read_object(&self, id: &ObjectId) -> Option<Object> {
-        self.inner.odb.read_object(id).ok().flatten()
-    }
-
-    /// The current directory relative to the top of the work tree, with a
-    /// trailing `/`, or empty.
-    pub fn prefix(&self) -> Vec<u8> {
-        self.setup
-            .prefix
-            .as_ref()
-            .map(|p| p.as_encoded_bytes().to_vec())
-            .unwrap_or_default()
-    }
-
-    /// A command line path relative to the current directory (or absolute)
-    /// as a path relative to the top of the work tree: `.` and empty
-    /// components dropped, `..` resolved, a trailing `/` kept. The error is
-    /// the path when it lies outside the work tree.
-    pub fn prefix_path(&self, arg: &[u8]) -> Result<Vec<u8>, ()> {
-        let mut full: Vec<u8> = Vec::new();
-        // On Windows `\` separates directories as well and a drive letter
-        // starts an absolute path (`C:/work/tree/file`).
-        let typed: Vec<u8> = if cfg!(windows) {
-            arg.iter()
-                .map(|&b| if b == b'\\' { b'/' } else { b })
-                .collect()
-        } else {
-            arg.to_vec()
-        };
-        let arg = typed.as_slice();
-        if arg.first() == Some(&b'/') || rgit_fs::path::drive_prefix_len(arg) == 2 {
-            let top = self
-                .setup
-                .work_tree
-                .as_ref()
-                .map(|w| w.as_os_str().as_encoded_bytes().to_vec())
-                .ok_or(())?;
-            let top: Vec<u8> = if cfg!(windows) {
-                top.iter()
-                    .map(|&b| if b == b'\\' { b'/' } else { b })
-                    .collect()
-            } else {
-                top
-            };
-            // A Windows path differs in case only at most: `c:/x` is `C:/x`.
-            let same = arg.len() >= top.len()
-                && if cfg!(windows) {
-                    arg[..top.len()].eq_ignore_ascii_case(&top)
-                } else {
-                    arg[..top.len()] == top[..]
-                };
-            if !same {
-                return Err(());
-            }
-            let rest = &arg[top.len()..];
-            if !(rest.is_empty() || rest.starts_with(b"/")) {
-                return Err(());
-            }
-            full.extend_from_slice(rest);
-        } else {
-            full.extend_from_slice(&self.prefix());
-            full.extend_from_slice(arg);
-        }
-        let trailing = full.ends_with(b"/") && !full.is_empty();
-        let mut parts: Vec<&[u8]> = Vec::new();
-        for c in full.split(|&b| b == b'/') {
-            match c {
-                b"" | b"." => {}
-                b".." => {
-                    parts.pop().ok_or(())?;
-                }
-                c => parts.push(c),
-            }
-        }
-        let mut out = parts.join(&b'/');
-        if trailing && !out.is_empty() {
-            out.push(b'/');
-        }
-        Ok(out)
+        crate::revision::resolver(&mut self.inner).peel_to(id, kind, None)
     }
 
     fn config_bool(&self, key: &str, default: bool) -> bool {
@@ -394,11 +254,6 @@ impl Repo {
     /// `core.sharedRepository`.
     pub fn index_lock_options(&self) -> rgit_fs::LockOptions {
         rgit_fs::LockOptions::new().shared(crate::refs_support::shared_repository(&self.config))
-    }
-
-    /// The index file (`$GIT_INDEX_FILE` or `<git-dir>/index`).
-    pub fn index_path(&self) -> PathBuf {
-        rgit_index::index_path(&self.setup.git_dir)
     }
 
     /// Read the index; also returns the index file's mtime for the racy-git
@@ -441,8 +296,9 @@ impl Repo {
         let mtime = index_mtime(&path).ok().flatten();
         let mut opts = crate::index_config::read_options(&self.config);
         opts.keep_sparse = keep_sparse;
-        let mut index = Index::read_file_in(&path, self.hash, &opts, Some(&self.setup.git_dir))
-            .map_err(|e| self.index_error(&e))?;
+        let mut index =
+            crate::sparse_index::read_file_in(&path, self.hash, &opts, Some(&self.setup.git_dir))
+                .map_err(|e| self.index_error(&e))?;
         if keep_sparse {
             crate::sparse_index::before_sparse_read(&mut index);
         }
@@ -476,16 +332,6 @@ impl Repo {
         Ok((index, mtime))
     }
 
-    /// `core.ignoreCase`: the work tree's file system folds case, so paths
-    /// that differ only in case name the same file (git-config(1)).
-    pub fn ignore_case(&self) -> bool {
-        self.config
-            .bool("core.ignorecase")
-            .ok()
-            .flatten()
-            .unwrap_or(false)
-    }
-
     /// The top of the work tree, or git's error for commands that need one.
     pub fn work_tree(&self) -> Result<PathBuf, Die> {
         self.setup
@@ -503,7 +349,9 @@ impl Repo {
             self.stat_options(),
             index_mtime,
         );
-        Ok(checker.with_filter(self.converter()?))
+        Ok(checker
+            .with_filter(self.converter()?)
+            .with_precompose(crate::index_config::precompose()))
     }
 
     /// The conversion of work tree files into blobs (line endings,
@@ -535,47 +383,11 @@ impl Repo {
         Ok(())
     }
 
-    /// `core.quotePath` (default true).
-    pub fn quote_path(&self) -> bool {
-        self.config
-            .bool("core.quotepath")
-            .ok()
-            .flatten()
-            .unwrap_or(true)
-    }
-
     /// The default abbreviation length: `core.abbrev`, else computed from
     /// the number of objects.
     pub fn default_abbrev(&self) -> usize {
         *self
             .auto_abbrev
             .get_or_init(|| crate::revision::default_abbrev(&self.inner))
-    }
-
-    /// `id` abbreviated to at least `len` digits (full when `len` is 0 or
-    /// at least the full length), unique among all objects.
-    pub fn abbrev(&self, id: &ObjectId, len: usize) -> String {
-        let hex = id.to_hex();
-        if len == 0 || len >= hex.len() {
-            return hex;
-        }
-        let mut len = len.max(MIN_ABBREV);
-        while len < hex.len() {
-            let Ok(prefix) = Prefix::new(*id, len) else {
-                break;
-            };
-            let mut other = false;
-            for store in self.odb().stores() {
-                let _ = store.for_each_prefix_match(&prefix, &mut |o| other |= o != *id);
-                if other {
-                    break;
-                }
-            }
-            if !other {
-                break;
-            }
-            len += 1;
-        }
-        hex[..len].to_string()
     }
 }

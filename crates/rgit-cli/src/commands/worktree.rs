@@ -77,39 +77,19 @@ fn display(p: &Path) -> String {
     p.display().to_string()
 }
 
-/// `target` relative to the directory `base` (both absolute, normalised).
-fn relative_path(target: &Path, base: &Path) -> PathBuf {
-    rgit_fs::path::relative(target, base)
-}
 
 /// Whether links are written with relative paths: `--[no-]relative-paths`,
 /// else `worktree.useRelativePaths`.
 fn use_relative(repo: &Repo, opt: i32) -> bool {
-    match opt {
-        0 => false,
-        1 => true,
-        _ => repo
-            .config
-            .bool("worktree.userelativepaths")
-            .ok()
-            .flatten()
-            .unwrap_or(false),
-    }
+    worktrees::use_relative(&repo.config, (opt >= 0).then_some(opt > 0))
 }
 
 /// Write the two links between the admin directory `admin` and the work
 /// tree `wt`: `<admin>/gitdir` and `<wt>/.git`.
 fn write_links(admin: &Path, wt: &Path, relative: bool) -> Result<(), Die> {
-    let admin = worktrees::real(admin);
-    let wt = worktrees::real(wt);
-    let dot_git = wt.join_git(".git");
-    let (to_admin, to_wt) = if relative {
-        (relative_path(&admin, &wt), relative_path(&dot_git, &admin))
-    } else {
-        (admin.clone(), dot_git.clone())
-    };
-    write_file(&dot_git, format!("gitdir: {}\n", to_admin.display()).as_bytes())?;
-    write_file(&admin.join_git("gitdir"), format!("{}\n", to_wt.display()).as_bytes())
+    worktrees::write_links(admin, wt, relative).map_err(|(path, e)| {
+        fatal(format!("could not write '{}': {}", path.display(), strerror(&e)))
+    })
 }
 
 fn write_file(path: &Path, data: &[u8]) -> Result<(), Die> {
@@ -119,20 +99,9 @@ fn write_file(path: &Path, data: &[u8]) -> Result<(), Die> {
 
 /// Relative links need `extensions.relativeWorktrees` (and repository
 /// format version 1).
-fn enable_relative_extension(ctx: &Context, repo: &Repo) -> Result<(), Die> {
-    if repo
-        .config
-        .bool("extensions.relativeworktrees")
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-    {
-        return Ok(());
-    }
-    let child = Child::in_repo(ctx, repo)?;
-    child.run(&["config", "core.repositoryformatversion", "1"], false)?;
-    child.run(&["config", "extensions.relativeWorktrees", "true"], false)?;
-    Ok(())
+fn enable_relative_extension(_ctx: &Context, repo: &Repo) -> Result<(), Die> {
+    worktrees::enable_relative_extension(&repo.setup.absolute_common_dir(), &repo.config)
+        .map_err(crate::repo_objects::die)
 }
 
 /// rgit's own commands, run as children (in the new worktree for `add`).
@@ -287,57 +256,7 @@ fn branch_exists(repo: &Repo, name: &str) -> bool {
     repo.refs.resolve(&format!("refs/heads/{name}")).is_some()
 }
 
-/// The final component of `path` (git names the branch and the admin
-/// directory after it).
-fn basename(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-/// A name for `worktrees/<id>`: the base name, with a number appended
-/// while it is taken.
-fn new_id(common: &Path, path: &Path) -> String {
-    let mut base = sanitize_id(&basename(path));
-    if base.is_empty() {
-        base = "worktree".into();
-    }
-    let dir = common.join_git("worktrees");
-    if !dir.join_git(&base).exists() {
-        return base;
-    }
-    let mut n = 1;
-    loop {
-        let id = format!("{base}{n}");
-        if !dir.join_git(&id).exists() {
-            return id;
-        }
-        n += 1;
-    }
-}
-
-/// The base name made a valid ref name component, the way git names the
-/// admin directory: characters a ref cannot hold and a leading dot
-/// become `-`, runs of dots collapse, `@{` loses its brace and trailing
-/// `.lock` goes.
-fn sanitize_id(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars() {
-        let prev = out.chars().last();
-        let bad = c.is_ascii_control() || " ~^:?*[\\".contains(c);
-        if bad || (c == '.' && prev.is_none()) || (c == '{' && prev == Some('@')) {
-            out.push('-');
-        } else if c == '.' && prev == Some('.') {
-            continue;
-        } else {
-            out.push(c);
-        }
-    }
-    while let Some(stripped) = out.strip_suffix(".lock") {
-        out = stripped.to_string();
-    }
-    out
-}
+use worktrees::{basename, new_id};
 
 /// Refuses a path that exists (unless it is an empty directory) or that
 /// belongs to a registered worktree which is missing (unless forced).
@@ -784,37 +703,24 @@ fn add_worktree(
 
 /// With `extensions.worktreeConfig`, the new worktree starts with the main
 /// worktree's `config.worktree`, without `core.bare` and `core.worktree`.
-fn copy_worktree_config(ctx: &Context, repo: &Repo, common: &Path, admin: &Path) -> Result<(), Die> {
-    if !repo.setup.format.worktree_config {
-        return Ok(());
-    }
-    let src = common.join_git("config.worktree");
-    let Ok(data) = std::fs::read(&src) else {
-        return Ok(());
-    };
-    let dst = admin.join_git("config.worktree");
-    write_file(&dst, &data)?;
-    let child = Child::in_repo(ctx, repo)?;
-    let file = dst.display().to_string();
-    for key in ["core.bare", "core.worktree"] {
-        // Not set is fine.
-        let _ = child.output(&["config", "--file", &file, "--unset-all", key]);
-    }
-    Ok(())
+fn copy_worktree_config(_ctx: &Context, repo: &Repo, common: &Path, admin: &Path) -> Result<(), Die> {
+    worktrees::copy_worktree_config(repo.setup.format.worktree_config, common, admin)
+        .map_err(|(path, e)| fatal(format!("could not write '{}': {}", path.display(), strerror(&e))))
 }
 
 /// In a sparse checkout the new worktree starts with the current
 /// worktree's sparse-checkout patterns (git-sparse-checkout(1), `set`).
 fn copy_sparse_checkout(repo: &Repo, admin: &Path) -> Result<(), Die> {
-    if !crate::sparse::enabled(&repo.config) {
-        return Ok(());
-    }
-    let Ok(data) = std::fs::read(crate::sparse::file_path(repo)) else {
-        return Ok(());
-    };
-    let info = admin.join_git("info");
-    std::fs::create_dir_all(&info).map_err(|e| Die::Fatal(e.to_string()))?;
-    write_file(&info.join_git("sparse-checkout"), &data)
+    let enabled = crate::sparse::enabled(&repo.config);
+    worktrees::copy_sparse_checkout(enabled, &crate::sparse::file_path(repo), admin).map_err(
+        |(path, e)| {
+            if path.ends_with("info") {
+                Die::Fatal(e.to_string())
+            } else {
+                fatal(format!("could not write '{}': {}", path.display(), strerror(&e)))
+            }
+        },
+    )
 }
 
 /// `post-checkout` with `<null> <new> 1`, run in the new worktree.
@@ -832,7 +738,7 @@ fn run_post_checkout(
     setup.work_tree = Some(wt.to_path_buf());
     setup.cwd = wt.to_path_buf();
     setup.prefix = None;
-    let hc = crate::hooks::HookContext::new(ctx);
+    let hc = crate::hooks::hook_context(ctx);
     let hooks = crate::hooks::with_context(&hc, &setup, &repo.config)?;
     let args = [
         null.to_hex(),
@@ -845,9 +751,7 @@ fn run_post_checkout(
 }
 
 /// Removes `worktrees/` when it is empty.
-fn prune_worktrees_dir(common: &Path) {
-    let _ = std::fs::remove_dir(common.join_git("worktrees"));
-}
+use worktrees::prune_worktrees_dir;
 
 // --------------------------------------------------------------- list
 
@@ -1250,34 +1154,9 @@ fn prune(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
         }
     };
-    // Stale entries go in directory order, like git; the remaining ones
-    // are then sorted by path and id, and of those sharing a path (with
-    // each other or the main worktree) all but the first are duplicates.
-    // Which one stays does not depend on the directory order (observed).
-    let mut valid: Vec<(PathBuf, String)> = Vec::new();
-    for id in worktrees::linked_ids_unsorted(&common) {
-        let admin = common.join_git("worktrees").join_git(&id);
-        if let Some(reason) = worktrees::prune_reason(&admin, expire.map(to_system_time)) {
-            remove(&id, reason);
-        } else if !admin.join_git("locked").exists() {
-            if let Some(target) = worktrees::gitdir_target(&admin) {
-                valid.push((worktrees::real(&worktrees::main_path(&target)), id));
-            }
-        }
-    }
-    valid.sort_by(|a, b| {
-        a.0.as_os_str()
-            .as_encoded_bytes()
-            .cmp(b.0.as_os_str().as_encoded_bytes())
-            .then_with(|| rgit_bstr::cmp(&a.1, &b.1))
-    });
-    let main = worktrees::real(&worktrees::main_path(&common));
-    let mut previous: Option<&PathBuf> = None;
-    for (path, id) in &valid {
-        if *path == main || previous == Some(path) {
-            remove(id, msg::PRUNE_DUPLICATE);
-        }
-        previous = Some(path);
+    // Stale entries go in directory order, like git, then the duplicates.
+    for (id, reason) in worktrees::prunable(&common, expire.map(to_system_time)) {
+        remove(&id, reason);
     }
     if !dry_run.get() {
         prune_worktrees_dir(&common);

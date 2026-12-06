@@ -33,9 +33,6 @@ pub fn could_not_find_midx(name: &str) -> String {
     format!("could not find MIDX: {name}")
 }
 
-pub const PROGRESS_COUNTING_REFERENCED: &str = "Counting referenced objects";
-pub const PROGRESS_FINDING_UNREFERENCED: &str = "Finding and deleting unreferenced packfiles";
-
 pub const COMPACT_V1: &str = "cannot perform MIDX compaction with v1 format";
 pub const COMPACT_UNIQUE: &str = "MIDX compaction endpoints must be unique";
 

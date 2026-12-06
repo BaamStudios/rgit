@@ -38,7 +38,7 @@ use rgit_odb::ObjectDatabase;
 use rgit_protocol::push::{Command, Request};
 use rgit_remote::{BranchConfig, Direction, PushDefault, Refspec, RefspecSet, Remote, Remotes};
 use rgit_protocol::push::{AdvertisedRef, Advertisement};
-use rgit_transport::helper::{Helper, HelperContext, HelperSpec, OptionReply, Target};
+use rgit_transport::helper::{Helper, HelperContext};
 use rgit_transport::{ConnectOptions, IpVersion, Service, Settings};
 
 use crate::messages::push as msg;
@@ -48,6 +48,7 @@ use crate::push::output::{self, Style, prettify};
 use crate::push::send::{self, Outgoing};
 use crate::push::submodules::Mode as SubMode;
 use crate::push::{Objects, PushRef, Status, check_refs};
+use rgit_porcelain::push::{Expect, Leases, apply_report};
 use crate::refs_support;
 use crate::repo::{self, Mode};
 
@@ -147,14 +148,6 @@ struct LeaseArgs {
     refs: Vec<(String, Option<String>)>,
 }
 
-/// What a lease expects of a remote ref.
-#[derive(Clone, Copy)]
-enum Expect {
-    /// The value of our remote-tracking ref for it (absent: none).
-    Tracking,
-    /// This value (`None`: the ref must not exist).
-    Value(Option<ObjectId>),
-}
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let verbose = Cell::new(0);
@@ -285,7 +278,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = repo::config(ctx, &setup);
-    rgit_protocol::sideband::set_remote_colors(crate::color::remote_colors(&config));
+    crate::color::set_remote_colors(crate::color::remote_colors(&config));
     crate::color::set_sideband_controls(&config, None);
     let advisor = ctx.advisor(&config)?.without_color_ui();
     advisor.check_env().map_err(Die::Fatal)?;
@@ -626,8 +619,6 @@ fn remote_group(config: &ConfigSet, name: &str) -> Option<Vec<String>> {
     found.then_some(out)
 }
 
-/// The refspec `push.default` stands for when nothing else says what to
-/// push.
 fn default_refspec(
     mode: PushDefault,
     remotes: &Remotes,
@@ -636,89 +627,8 @@ fn default_refspec(
     auto_setup: bool,
     set_upstream: &mut bool,
 ) -> Result<String, Die> {
-    if mode == PushDefault::Nothing {
-        return Err(Die::Fatal(msg::PUSH_DEFAULT_NOTHING.into()));
-    }
-    if mode == PushDefault::Matching {
-        return Ok(":".into());
-    }
-    let Some(b) = branch else {
-        return Err(Die::Fatal(msg::detached(remote)));
-    };
-    let name = b.name.to_string();
-    let current = format!("refs/heads/{name}:refs/heads/{name}");
-    if mode == PushDefault::Current {
-        return Ok(current);
-    }
-    let fetch_remote = remotes.default_remote_name(b.remote.as_ref().map(|r| r.as_ref()));
-    let triangular = fetch_remote != remote;
-    if triangular {
-        return if mode == PushDefault::Upstream {
-            Err(Die::Fatal(msg::not_upstream_remote(remote, &name)))
-        } else {
-            Ok(current)
-        };
-    }
-    if b.merge.is_empty() || b.remote.is_none() {
-        if auto_setup {
-            *set_upstream = true;
-            return Ok(current);
-        }
-        return Err(Die::Fatal(msg::no_upstream(&name, remote)));
-    }
-    if b.merge.len() > 1 {
-        return Err(Die::Fatal(msg::multiple_upstreams(&name)));
-    }
-    let merge = b.merge[0].to_string();
-    if mode == PushDefault::Simple && merge != format!("refs/heads/{name}") {
-        let short = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
-        return Err(Die::Fatal(msg::upstream_mismatch(remote, short)));
-    }
-    Ok(format!("refs/heads/{name}:{merge}"))
-}
-
-/// `--follow-tags`: annotated tags missing on the remote whose commit is
-/// in the history being pushed go along.
-fn follow_tags(
-    list: &mut Vec<PushRef>,
-    local_refs: &[(String, ObjectId)],
-    remote: &[rgit_protocol::push::AdvertisedRef],
-    odb: &ObjectDatabase,
-    objects: &Objects<'_>,
-) {
-    let pushed: Vec<ObjectId> = list.iter().filter_map(|r| r.new).collect();
-    if pushed.is_empty() {
-        return;
-    }
-    for (name, oid) in local_refs {
-        if !name.starts_with("refs/tags/")
-            || objects.kind(oid) != Some(rgit_object::ObjectKind::Tag)
-            || remote.iter().any(|r| r.name == *name)
-            || list.iter().any(|r| r.dst == *name)
-        {
-            continue;
-        }
-        let Some(target) = rgit_fetch::graph::peel(odb, oid) else {
-            continue;
-        };
-        if !pushed
-            .iter()
-            .any(|tip| rgit_fetch::graph::is_ancestor(odb, &target, tip))
-        {
-            continue;
-        }
-        list.push(PushRef {
-            dst: name.clone(),
-            old: None,
-            new: Some(*oid),
-            src: Some(name.clone()),
-            force: false,
-            status: Status::None,
-            forced_update: false,
-            lease_forced: false,
-            remote_msg: None,
-        });
-    }
+    rgit_porcelain::push::default_refspec(mode, remotes, remote, branch, auto_setup, set_upstream)
+        .map_err(Die::Fatal)
 }
 
 /// `push.pushOption` (config/push.adoc): the default push options, used
@@ -787,44 +697,6 @@ fn anonymize(url: &str) -> String {
     }
 }
 
-/// The connection of a push through a remote helper without `connect`:
-/// there is no pack protocol, everything written is dropped.
-struct NoConnection;
-
-impl std::io::Read for NoConnection {
-    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-        Ok(0)
-    }
-}
-
-impl std::io::Write for NoConnection {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl rgit_transport::Connection for NoConnection {
-    fn is_stateless(&self) -> bool {
-        false
-    }
-
-    fn end_request(&mut self) -> rgit_transport::Result<()> {
-        Ok(())
-    }
-
-    fn split(&mut self) -> (&mut (dyn std::io::Read + Send), &mut dyn rgit_transport::WriteHalf) {
-        unreachable!("no pack is sent through a remote helper without connect")
-    }
-
-    fn close(self: Box<Self>) -> rgit_transport::Result<()> {
-        Ok(())
-    }
-}
-
 /// Default colour of `color.push.error` and `color.transport.rejected`.
 const RED: &str = "\x1b[31m";
 
@@ -858,7 +730,7 @@ impl Push<'_> {
     ) -> Result<Vec<u8>, Die> {
         use rgit_ident::ident::{IdentConfig, Resolver, Role, Strictness};
         let icfg = IdentConfig::from_config(self.config).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let env = SystemEnv::default();
@@ -904,41 +776,24 @@ impl Push<'_> {
         Ok(cert)
     }
 
-    /// The refs of a remote helper (`list for-push`) as an advertisement;
-    /// unknown values (`?`) are the null id. An exporting helper needs
-    /// `refspec`. A helper that can neither `push` nor `export` is still
-    /// asked for its refs (a plain `list`, as git sends it); the push
-    /// then fails in [`Self::helper_send`].
+    /// The refs of a remote helper (`list for-push`) as an advertisement
+    /// (`rgit_porcelain::push::helper::advertisement`).
     fn helper_advertisement(&self, h: &mut Helper) -> Result<Advertisement, Die> {
         let f = self.flags;
-        let caps = h.capabilities().clone();
-        if !caps.push && (caps.export || caps.import) && caps.refspecs.is_empty() {
-            eprintln!("warning: {}", rgit_fetch::messages::HELPER_NEEDS_REFSPEC);
-        }
         let verbosity = if f.quiet { 0 } else { 1 + f.verbosity };
-        h.standard_options(f.progress, verbosity).map_err(fatal)?;
-        // An exporting helper gets a plain `list` (as git sends it).
-        let listed = h.list(caps.push).map_err(fatal)?;
-        if !caps.push && caps.export && caps.refspecs.is_empty() {
-            return Err(Die::Fatal(msg::EXPORT_NEEDS_REFSPEC.into()));
-        }
-        let null = ObjectId::null(self.setup.format.object_format);
-        let refs = rgit_fetch::helper_refs(&listed)
-            .into_iter()
-            .map(|r| AdvertisedRef {
-                name: rgit_bstr::from_bytes(&r.name).into_owned(),
-                oid: r.oid.unwrap_or(null),
-            })
-            .collect();
-        Ok(Advertisement {
-            refs,
-            ..Advertisement::default()
-        })
+        rgit_porcelain::push::helper::advertisement(
+            h,
+            f.progress,
+            verbosity,
+            self.setup.format.object_format,
+            &crate::callbacks::stderr_sink(),
+        )
+        .map_err(Die::Fatal)
     }
 
-    /// Send the pending updates of `list` through a remote helper (`push`,
-    /// else `export` through `git fast-export`) and set their status from
-    /// its answer. `false` when the helper failed (git then only reports
+    /// Send the pending updates of `list` through a remote helper
+    /// (`rgit_porcelain::push::helper::send`) and write the private refs
+    /// that follow. `false` when the helper failed (git then only reports
     /// the failed push).
     fn helper_send(
         &self,
@@ -946,135 +801,31 @@ impl Push<'_> {
         list: &mut [PushRef],
         listed: &[AdvertisedRef],
     ) -> Result<bool, Die> {
+        use rgit_porcelain::push::helper::{self as ph, Sent};
         let f = self.flags;
-        let caps = h.capabilities().clone();
-        let name = h.spec().name.clone();
-        if !list.iter().any(|r| r.status == Status::None) {
-            let _ = h.disconnect();
-            return Ok(true);
-        }
-        if f.dry_run && h.set_option("dry-run", "true").map_err(fatal)? != OptionReply::Ok {
-            return Err(Die::Fatal(msg::helper_no_dry_run(&name)));
-        }
-        if f.force {
-            h.set_option("force", "true").map_err(fatal)?;
-        }
-        if f.atomic && h.set_option("atomic", "true").map_err(fatal)? != OptionReply::Ok {
-            return Err(Die::Fatal(msg::helper_no_atomic(&name)));
-        }
-        for o in &f.push_options {
-            if h.set_option("push-option", o).map_err(fatal)? != OptionReply::Ok {
-                return Err(Die::Fatal(msg::helper_no_push_option(&name)));
-            }
-        }
-        // The value the helper's private ref holds is the old value as far
-        // as rgit knows.
-        let private_value = |dst: &str| caps.private_ref(dst).and_then(|p| self.refs.resolve(&p));
-        let pending: Vec<usize> = (0..list.len())
-            .filter(|&i| list[i].status == Status::None)
-            .collect();
-        let result = if caps.push {
-            let commands: Vec<(bool, String, String)> = pending
-                .iter()
-                .map(|&i| {
-                    let r = &list[i];
-                    let src = match r.new {
-                        Some(_) => r.src.clone().unwrap_or_default(),
-                        None => String::new(),
-                    };
-                    (r.force && !r.lease_forced, src, r.dst.clone())
-                })
-                .collect();
-            h.push(&commands)
-        } else {
-            let mut args: Vec<String> = Vec::new();
-            for r in listed {
-                if let Some(p) = caps.private_ref(&r.name) {
-                    if self.refs.resolve(&p).is_some() && !args.contains(&format!("^{p}")) {
-                        args.push(format!("^{p}"));
-                    }
-                }
-            }
-            for &i in &pending {
-                let r = &mut list[i];
-                if r.old.is_none() {
-                    r.old = private_value(&r.dst);
-                }
-                // A deletion is the refspec `:<dst>` without a ref to export.
-                if r.new.is_none() {
-                    args.push("--refspec".into());
-                    args.push(format!(":{}", r.dst));
-                    continue;
-                }
-                let Some(src) = r.src.clone() else {
-                    continue;
-                };
-                let src_ref = match (src.as_str(), self.head) {
-                    ("HEAD", Some(head)) => head.to_owned(),
-                    _ => src.clone(),
-                };
-                if src_ref != r.dst {
-                    args.push("--refspec".into());
-                    args.push(format!("{src_ref}:{}", r.dst));
-                }
-                args.push(src);
-            }
-            h.export(&args)
+        let flags = ph::Flags {
+            dry_run: f.dry_run,
+            force: f.force,
+            atomic: f.atomic,
+            push_options: &f.push_options,
         };
-        let statuses = match result {
-            Ok(s) => s,
-            Err(e) => {
-                if let rgit_transport::Error::Other(m) = &e {
-                    if m.as_str() != rgit_transport::messages::helper_aborted(&name) {
-                        eprintln!("fatal: {m}");
-                        return Err(Die::Exit(rgit_options::EXIT_FATAL));
-                    }
-                }
-                return Ok(false);
-            }
-        };
-        let store = refs_support::ref_store(self.setup, self.config);
-        let objects = refs_support::Objects::open(self.setup);
-        let mut hooks = refs_support::UpdateHooks::new(self.setup, self.config, &objects);
         let hash = self.setup.format.object_format;
-        for &i in &pending {
-            let r = &mut list[i];
-            match statuses.iter().find(|s| s.name == r.dst) {
-                None if caps.push => r.status = Status::RemoteFailure,
-                // Nothing to export for it: the helper has it already.
-                None => r.status = Status::UpToDate,
-                Some(s) => match s.error.as_deref() {
-                    None => r.status = Status::Ok,
-                    Some("non-fast forward") => r.status = Status::RejectNonFf,
-                    Some("already exists") => r.status = Status::RejectAlreadyExists,
-                    Some("fetch first") => r.status = Status::RejectFetchFirst,
-                    Some("needs force") => r.status = Status::RejectNeedsForce,
-                    Some("stale info") => r.status = Status::RejectStale,
-                    Some("forced update") => {
-                        r.status = Status::Ok;
-                        r.forced_update = true;
-                    }
-                    Some(why) => {
-                        r.status = Status::RemoteReject;
-                        r.remote_msg = (!why.is_empty()).then(|| why.to_owned());
-                    }
-                },
-            }
-            // The private ref follows a successful push.
-            if r.status != Status::Ok || f.dry_run || caps.no_private_update || caps.refspecs.is_empty() {
-                continue;
-            }
-            let Some(private) = caps.private_ref(&r.dst) else {
-                continue;
-            };
-            let update = match r.new {
-                Some(new) => rgit_refs::RefUpdate::update(&private, new, None),
-                None => rgit_refs::RefUpdate::delete(&private, hash, None),
-            }
-            .message(msg::REFLOG_MESSAGE);
-            let mut tx = rgit_refs::Transaction::new(&store);
-            if let Err(e) = tx.push(update).and_then(|()| tx.commit(&mut hooks)) {
-                eprintln!("error: {e}");
+        let resolve = |name: &str| self.refs.resolve(name);
+        let updates = match ph::send(&mut h, list, listed, &flags, &resolve, self.head, hash)
+            .map_err(Die::Fatal)?
+        {
+            Sent::Failed => return Ok(false),
+            Sent::Done(u) => u,
+        };
+        if !updates.is_empty() {
+            let store = refs_support::ref_store(self.setup, self.config);
+            let objects = refs_support::Objects::open(self.setup);
+            let mut hooks = refs_support::UpdateHooks::new(self.setup, self.config, &objects);
+            for update in updates {
+                let mut tx = rgit_refs::Transaction::new(&store);
+                if let Err(e) = tx.push(update).and_then(|()| tx.commit(&mut hooks)) {
+                    eprintln!("error: {e}");
+                }
             }
         }
         let _ = h.disconnect();
@@ -1156,6 +907,8 @@ impl Push<'_> {
             config: self.config,
             ip: f.ip,
             base_env: self.ctx.child_env(),
+            sink: crate::callbacks::stderr_sink(),
+            credentials: rgit_transport::credential::CredentialSource::Interactive,
         };
         let vcs = self.remote.vcs.as_ref().map(|v| v.to_str_lossy().into_owned());
         let helper_ctx = HelperContext {
@@ -1165,6 +918,8 @@ impl Push<'_> {
                 .then(|| self.remote.name.to_str_lossy().into_owned()),
             vcs,
             git_dir: Some(self.setup.git_dir.clone()),
+            sink: crate::callbacks::stderr_sink(),
+            ..Default::default()
         };
         if helper_ctx.vcs.is_some() || rgit_transport::helper::spec_for(url, &helper_ctx).is_some()
         {
@@ -1176,69 +931,30 @@ impl Push<'_> {
         }
         // A remote helper without `connect` is driven with `list for-push`
         // and `push`/`export` instead of the pack protocol.
-        let mut helper: Option<Helper> = None;
-        let mut transport = match rgit_http::target_for(url, &settings, &helper_ctx).map_err(fatal)? {
-            Some(Target::Transport(t)) => Some(t),
-            Some(Target::Helper(h)) => {
-                helper = Some(*h);
-                None
-            }
-            None => return Err(Die::Fatal(msg::transport_not_supported(url))),
+        let options = || -> Result<ConnectOptions, String> {
+            let mut opts = ConnectOptions::new(Service::ReceivePack);
+            opts.sink = crate::callbacks::stderr_sink();
+            opts.program = f.receive_pack.clone();
+            // There is no protocol v2 push: asking for 2 asks for nothing.
+            opts.protocol_version =
+                match rgit_fetch::protocol_version(self.config, &env).map_err(|e| e.to_string())? {
+                    rgit_protocol::ProtocolVersion::V1 => rgit_protocol::ProtocolVersion::V1,
+                    _ => rgit_protocol::ProtocolVersion::V0,
+                };
+            opts.trace_name = Some("push".into());
+            opts.verbosity = f.verbosity;
+            Ok(opts)
         };
-        rgit_remote::check_allowed(
-            rgit_fetch::protocol_name(url).as_bytes(),
-            self.config,
-            &env,
-        )
-        .map_err(fatal)?;
-        let mut opts = ConnectOptions::new(Service::ReceivePack);
-        opts.program = f.receive_pack.clone();
-        // There is no protocol v2 push: asking for 2 asks for nothing.
-        opts.protocol_version = match rgit_fetch::protocol_version(self.config, &env)
-            .map_err(fatal)?
-        {
-            rgit_protocol::ProtocolVersion::V1 => rgit_protocol::ProtocolVersion::V1,
-            _ => rgit_protocol::ProtocolVersion::V0,
-        };
-        opts.trace_name = Some("push".into());
-        opts.verbosity = f.verbosity;
-        rgit_protocol::session_id::set_advertise(
-            self.config
-                .bool("transfer.advertiseSID")
-                .ok()
-                .flatten()
-                .unwrap_or(false),
-        );
-        let mut connected = None;
-        if helper.is_none() {
-            if let Some(t) = transport.as_mut() {
-                match t.connect(&opts) {
-                    Ok(c) => connected = Some(c),
-                    Err(e) => {
-                        if t.take_dumb().is_none() {
-                            return Err(fatal(e));
-                        }
-                        // A dumb server: the push goes through WebDAV, by
-                        // `remote-http` as with git.
-                        let spec = HelperSpec {
-                            name: url
-                                .split("://")
-                                .next()
-                                .unwrap_or("http")
-                                .to_ascii_lowercase(),
-                            remote: helper_ctx.remote.clone().unwrap_or_else(|| url.to_string()),
-                            url: url.to_string(),
-                        };
-                        helper = Some(
-                            Helper::start(spec, &helper_ctx, &settings.base_env).map_err(fatal)?,
-                        );
-                    }
-                }
-            }
-        }
+        let (mut helper, connected) =
+            match rgit_porcelain::push::connect(url, &settings, &helper_ctx, options)
+                .map_err(Die::Fatal)?
+            {
+                rgit_porcelain::push::Opened::Pack(c) => (None, Some(c)),
+                rgit_porcelain::push::Opened::Helper(h) => (Some(*h), None),
+            };
         let mut session = match (&mut helper, connected) {
             (Some(h), _) => send::Session {
-                conn: Box::new(NoConnection),
+                conn: Box::new(rgit_porcelain::push::helper::NoConnection),
                 adv: self.helper_advertisement(h)?,
             },
             (None, Some(conn)) => {
@@ -1282,7 +998,7 @@ impl Push<'_> {
             errors.retain(|e| !list.iter().any(|r| e.error == msg::dst_multiple_src(&r.dst)));
         }
         if f.follow_tags {
-            follow_tags(&mut list, &local_refs, &session.adv.refs, self.odb, &objects);
+            rgit_porcelain::push::follow_tags(&mut list, &local_refs, &session.adv.refs, &objects);
         }
         if !errors.is_empty() {
             for e in &errors {
@@ -1443,6 +1159,12 @@ impl Push<'_> {
                 atomic: f.atomic,
                 push_options: f.push_options.clone(),
                 push_options_requested: false,
+                advertise_sid: self
+                    .config
+                    .bool("transfer.advertiseSID")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
             };
             let mut out = Outgoing {
                 commands,
@@ -1451,13 +1173,15 @@ impl Push<'_> {
                 hash,
                 objects: Vec::new(),
                 shallow: rgit_fetch::shallow::read(
-                    &rgit_fetch::shallow::file_for(&self.setup.common_dir),
+                    &rgit_fetch::shallow::file_for(&self.setup.common_dir, &rgit_config::SystemEnv::default()),
                     hash,
                 ),
                 bases: Vec::new(),
                 thin: f.thin,
                 pack: crate::commands::pack_objects::config_options(self.config)?,
                 progress: f.progress,
+                meters: crate::callbacks::meters(f.progress),
+                sink: crate::callbacks::stderr_sink(),
                 use_bitmaps: !matches!(self.config.bool("push.usebitmaps"), Ok(Some(false))),
                 cert: None,
             };
@@ -1491,7 +1215,7 @@ impl Push<'_> {
                     }
                 }
             }
-            let result = send::exchange(&mut session, &out);
+            let result = send::exchange(&mut session, &out, &mut crate::callbacks::remote_progress());
             // A server that exits with an error after its report fails
             // the push as a whole (the report still stands), like git.
             transport_failed = session.conn.close().is_err() && result.is_ok();
@@ -1562,20 +1286,7 @@ impl Push<'_> {
     /// be updated on its input. False when it refuses the push.
     fn pre_push(&self, url: &str, list: &[PushRef], null: ObjectId) -> Result<bool, Die> {
         let hooks = crate::hooks::for_repo(self.ctx, self.setup, self.config)?;
-        let mut input = String::new();
-        for r in list.iter().filter(|r| r.status == Status::None) {
-            let src = match (&r.new, &r.src) {
-                (None, _) => "(delete)",
-                (Some(_), Some(s)) => s.as_str(),
-                (Some(_), None) => r.dst.as_str(),
-            };
-            input.push_str(&format!(
-                "{src} {} {} {}\n",
-                r.new.unwrap_or(null).to_hex(),
-                r.dst,
-                r.old.unwrap_or(null).to_hex()
-            ));
-        }
+        let input = rgit_porcelain::push::pre_push_input(list, null);
         let name = if self.remote.is_configured() {
             self.remote.name.to_string()
         } else {
@@ -1595,49 +1306,17 @@ impl Push<'_> {
     /// that are up to date stay so.
     fn apply_leases(&self, list: &mut [PushRef]) {
         let f = self.flags;
-        if f.leases.is_empty() && !f.lease_all {
-            return;
-        }
-        for r in list.iter_mut() {
-            if r.status != Status::None || (r.old.is_some() && r.old == r.new) {
-                continue;
-            }
-            let named = f.leases.iter().find(|(name, _)| {
-                !name.is_empty()
-                    && rgit_remote::refspec::refname_match(name.as_bytes(), r.dst.as_bytes())
-            });
-            let expect = match named {
-                Some((_, e)) => *e,
-                None if f.lease_all => Expect::Tracking,
-                None => continue,
-            };
-            // Forcing a ref under a lease is reported as a forced update
-            // even when it fast-forwards.
-            if r.force {
-                r.forced_update = true;
-                continue;
-            }
-            let (expected, tracking) = match expect {
-                Expect::Value(v) => (v, false),
-                Expect::Tracking => (self.tracking_value(&r.dst), true),
-            };
-            if r.old != expected {
-                r.status = Status::RejectStale;
-                continue;
-            }
-            if tracking && f.if_includes {
-                if let (Some(tip), Some(new)) = (expected, r.new) {
-                    if !self.integrated(r.src.as_deref(), new, &tip) {
-                        r.status = Status::RejectRemoteUpdated;
-                        continue;
-                    }
-                }
-            }
-            // A remote helper does not see the lease (git sends it as
-            // `option cas`, which the HTTP helper does not take).
-            r.lease_forced = !r.force;
-            r.force = true;
-        }
+        let leases = Leases {
+            named: &f.leases,
+            all: f.lease_all,
+            if_includes: f.if_includes,
+        };
+        rgit_porcelain::push::apply_leases(
+            list,
+            &leases,
+            &|dst| self.tracking_value(dst),
+            &|src, new, tip| self.integrated(src, new, tip),
+        );
     }
 
     /// Our remote-tracking ref's value for the remote ref `dst`.
@@ -1649,20 +1328,12 @@ impl Push<'_> {
     /// Whether `tip` is reachable from `new` or from an entry of the
     /// reflog of the local ref `src` stands for.
     fn integrated(&self, src: Option<&str>, new: ObjectId, tip: &ObjectId) -> bool {
-        if rgit_fetch::graph::is_ancestor(self.odb, tip, &new) {
-            return true;
-        }
         let local = match src {
             Some("HEAD") => self.head,
             other => other,
         };
-        let Some(entries) = local.and_then(|l| self.refs.reflog(l)) else {
-            return false;
-        };
-        entries
-            .iter()
-            .rev()
-            .any(|e| rgit_fetch::graph::is_ancestor(self.odb, tip, e))
+        let reflog = local.and_then(|l| self.refs.reflog(l)).unwrap_or_default();
+        rgit_porcelain::push::integrated(self.odb, &reflog, new, tip)
     }
 
     fn rejection_hints(&self, list: &[PushRef]) -> Result<(), Die> {
@@ -1697,27 +1368,16 @@ impl Push<'_> {
         let objects = refs_support::Objects::open(self.setup);
         let mut hooks = refs_support::UpdateHooks::new(self.setup, self.config, &objects);
         let hash = self.setup.format.object_format;
-        for r in list
-            .iter()
-            .filter(|r| matches!(r.status, Status::Ok | Status::UpToDate))
-        {
-            let Some(tracking) = remote.fetch.map_src(r.dst.as_bytes()) else {
+        for r in list {
+            let exists = |name: &str| self.refs.resolve(name).is_some();
+            let Some((tracking, update)) =
+                rgit_porcelain::push::tracking_update(remote, r, hash, exists)
+            else {
                 continue;
             };
-            let tracking = tracking.to_string();
             if self.flags.verbose {
                 eprintln!("{}", msg::updating_tracking(&tracking));
             }
-            let update = match r.new {
-                Some(new) => rgit_refs::RefUpdate::update(&tracking, new, None),
-                None => {
-                    if self.refs.resolve(&tracking).is_none() {
-                        continue;
-                    }
-                    rgit_refs::RefUpdate::delete(&tracking, hash, None)
-                }
-            }
-            .message(msg::REFLOG_MESSAGE);
             let mut tx = rgit_refs::Transaction::new(&store);
             if let Err(e) = tx.push(update).and_then(|()| tx.commit(&mut hooks)) {
                 eprintln!("error: {e}");
@@ -1905,7 +1565,7 @@ pub fn run_send_pack(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = repo::config(ctx, &setup);
-    rgit_protocol::sideband::set_remote_colors(crate::color::remote_colors(&config));
+    crate::color::set_remote_colors(crate::color::remote_colors(&config));
     let advisor = ctx.advisor(&config)?.without_color_ui();
     let hash = setup.format.object_format;
     let odb = repo::odb_with_config(&setup, &config)?;
@@ -1991,68 +1651,4 @@ pub fn run_send_pack(ctx: &mut Context, argv: &[String]) -> CmdResult {
         flags: &flags,
     };
     push.to_url(dest)
-}
-
-/// Take the server's report into the list. A report line answers the
-/// first command for its ref (several updates of one ref: the later ones
-/// get none). With `report-status-v2` one command can get several `ok`
-/// lines whose options name what was really updated (a `proc-receive`
-/// hook rewriting `refs/for/<branch>`): each becomes its own entry, in
-/// report order after the command, with the reported name and values.
-fn apply_report(list: &mut Vec<PushRef>, reports: &[rgit_protocol::push::RefReport]) {
-    let mut answered: Vec<String> = Vec::new();
-    let mut out = Vec::with_capacity(list.len());
-    for mut r in list.drain(..) {
-        if r.status != Status::None {
-            out.push(r);
-            continue;
-        }
-        let first = !answered.contains(&r.dst);
-        answered.push(r.dst.clone());
-        let lines: Vec<_> = if first {
-            reports.iter().filter(|x| x.name == r.dst).collect()
-        } else {
-            Vec::new()
-        };
-        let Some((head, rest)) = lines.split_first() else {
-            r.status = Status::RemoteFailure;
-            out.push(r);
-            continue;
-        };
-        let template = r.clone();
-        apply_report_line(&mut r, head);
-        out.push(r);
-        for x in rest {
-            let mut extra = template.clone();
-            apply_report_line(&mut extra, x);
-            out.push(extra);
-        }
-    }
-    *list = out;
-}
-
-/// One report line for `r`: its status and the `report-status-v2`
-/// options. With options the summary shows the reported values; the
-/// update counts as forced only when the server says so.
-fn apply_report_line(r: &mut PushRef, x: &rgit_protocol::push::RefReport) {
-    if let Some(e) = &x.error {
-        r.status = Status::RemoteReject;
-        r.remote_msg = Some(e.clone()).filter(|m| !m.is_empty());
-        return;
-    }
-    r.status = Status::Ok;
-    let o = &x.options;
-    if !o.any() {
-        return;
-    }
-    if let Some(name) = &o.refname {
-        r.dst = name.clone();
-    }
-    if let Some(old) = o.old_oid {
-        r.old = Some(old).filter(|id| !id.is_null());
-    }
-    if let Some(new) = o.new_oid {
-        r.new = Some(new).filter(|id| !id.is_null());
-    }
-    r.forced_update = o.forced_update;
 }

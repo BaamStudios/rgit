@@ -196,7 +196,7 @@ git does not require reference names and file names to be UTF-8.
   `BString`; text the library itself produces (error messages) is `String`.
 
 Step 1 already has these types. `rgit-refs` still takes `str` (#214 changes
-that); until then the facade converts in one module (`crates/rgit/src/refs.rs`)
+that); until then the facade converts in one module (`crates/rgit-lib/src/refs.rs`)
 and returns `Error::InvalidRefName` for a name that is not UTF-8.
 
 ### 4. Errors
@@ -279,7 +279,7 @@ crate by crate, each time a group that needs the crate moves.
 ### 6. Threads
 
 - `Repository` is `Send + Sync` (checked at compile time in
-  `crates/rgit/src/lib.rs`). Operations take `&self`. One handle serves many
+  `crates/rgit-lib/src/lib.rs`). Operations take `&self`. One handle serves many
   threads; opening the same repository twice is also fine.
 - Per-operation state (the index, attribute and ignore stacks, caches of
   trees) lives in the operation, not in the handle, so there is no interior
@@ -391,7 +391,7 @@ pull request that touches the moved files.
   run the binary against git and do not care where the code lives. That is
   what makes a move safe.
 - **The conformance suite stays** the acceptance test of behaviour.
-- **The facade has its own differential tests** (`crates/rgit/tests/`):
+- **The facade has its own differential tests** (`crates/rgit-lib/tests/`):
   repositories are built with the reference git, and each answer of the API
   is compared with what git prints for the same question (`status
   --porcelain`, `rev-list`, `rev-parse`, `for-each-ref`, `log --format`).
@@ -405,7 +405,7 @@ pull request that touches the moved files.
 - **Rustdoc examples** on every operation of the facade. They compile in
   CI; examples that need a repository are `no_run` until the API can create
   one itself (`init`, `add`, `commit`), then they run.
-- **Purity check** (#734): a script in CI greps `crates/rgit` and
+- **Purity check** (#734): a script in CI greps `crates/rgit-lib` and
   `crates/rgit-porcelain` for `println!`, `eprintln!`, `process::exit`,
   `std::env::var`, `set_current_dir` and `static mut` outside tests and
   comments, with an allow-list for the reviewed exceptions. The plumbing crates are added as
@@ -415,7 +415,7 @@ pull request that touches the moved files.
 
 ## Step 1 (the pull request that adds this ADR)
 
-- `crates/rgit`: `Repository`, `OpenOptions`, `Head`, `Reference`,
+- `crates/rgit-lib`: `Repository`, `OpenOptions`, `Head`, `Reference`,
   `rev_parse`, `log`, `status`, `Cancel`, `Error`, `Diagnostic`; no
   dependency on `rgit-cli`, no printing, no environment access except
   through `Environment`; 19 differential tests against git and compiled
@@ -424,7 +424,8 @@ pull request that touches the moved files.
   the command line's error type, and `tests/library.rs` is the three-way
   test. No command is switched yet (see "The handle is first").
 - The bin target `rgit` of `rgit-cli` has `doc = false`: the library crate
-  has the same name and owns `target/doc/rgit`.
+  has the same name and owns `target/doc/rgit` (the package is `rgit-lib`
+  since #735, 06.12.2026, the library name stays `rgit`).
 
 Limits of step 1, each removed by the step named:
 
@@ -437,15 +438,77 @@ Limits of step 1, each removed by the step named:
 | Reference names that are not UTF-8 are refused | #214, then #736 |
 | `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `TZ` and the trace variables are still read from the process by the plumbing | #724 |
 
+### Status update, 6 December 2026
+
+This section records the state after the library waves of December 2026;
+the decision above is unchanged.
+
+| Limit of step 1 | State |
+|---|---|
+| `status`: renames, ahead/behind, operation in progress, submodule detail | removed (#726) |
+| `status` and filter drivers | removed (#725): content goes through the porcelain converter with `clean`/`process` drivers |
+| Replace refs, grafts, commit-graph | removed (#723): the facade wraps `rgit_porcelain::Repo`; `log` with paths also uses the changed-path Bloom filters |
+| The facade's own glue | revisions and content conversion call `rgit-porcelain`; the status walk is the porcelain's except the untracked walk |
+| Reference names that are not UTF-8 | removed (#214, #736) |
+| Environment read from the process | `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_ALLOC_LIMIT` are no longer read by the library; open (#724): the local time zone without `TZ` in the `Environment`, some variables of the transfer code, the environment of programs the library starts, tracing |
+
+| Step | State |
+|---|---|
+| 2, handle (#723) | done |
+| 3, work tree content (#725) | done |
+| 4, status (#726) | done |
+| 5, diff (#727) | done |
+| 6, history (#728) | done, with notes, reflogs, pretty formats, shortlog, name-rev, signatures, grep and `for-each-ref` formats |
+| 7, index and commit (#729) | done, with stash and sparse checkout |
+| 8, branches, tags, switch (#730) | done, with worktrees and reference transactions |
+| 9, merge and sequencer (#731) | done, with apply and bisect |
+| 10, transfer (#732) | done: fetch, push, pull, clone, ls-remote, submodules, credentials |
+| 11, maintenance (#733) | done: gc, repack, prune, pack-refs, commit-graph, multi-pack index, maintenance run, fsck |
+| Process-wide state (#724) | in progress |
+| Purity check in CI (#734) | done |
+| Name and publication (#735) | name decided (package `rgit-lib`, library `rgit`, 06.12.2026); publication open |
+
+Each area has a facade API and a guide in `docs/library`; the command line
+and the facade run the same `rgit-porcelain` code on the same handle
+(`rgit_porcelain::Repo`); commands call the porcelain directly, since they
+need git's output formats, and use the facade for its error mapping. What the
+facade does not offer yet is listed under "Remaining work" in
+`docs/library/api-roadmap.md`.
+
+### Status update, 6 December 2026 (evening)
+
+Wave 8 closed the remaining-work list of the roadmap. The decision above
+stands unchanged; what changed is how much of it is carried out:
+
+| Topic | State |
+|---|---|
+| Process-wide state (#724) | done for everything the facade calls: `OpenOptions` sets the index file, object directories, alternates, namespace and work tree (`index_file`, `object_dir`, `alternate`, `namespace`, `work_tree`) and the variables of child programs (`env_var`, `env_remove`); every program the library starts (hooks, filter and merge drivers, textconv, signing programs, credential helpers, transports) gets the handle's environment through one spawn helper; dates without `TZ` take the system's zone; the transfer code reads its variables through the `Environment`; reftable compaction and `transfer.advertiseSID` are per handle or connection. What stays in plumbing are switches only the command line sets, facilities of the process (tracing, message catalogs) and caches without settings (`ci/lib-purity-allow.txt`). |
+| Cancellation | the writing operations take a `Cancel` too (index, branches, tags, stash, merge, sequencer, apply, `am`); `Sink` is part of the API; since the evening also `multi_pack_index_write`, `maintenance_run_with`, `maintenance_run_auto` and the sparse checkout methods (`SparseCheckoutOptions::cancel`, `sparse_checkout_disable_with`). |
+| History, diff, search | `describe --contains/--dirty/--broken` and blobs; `blame` of the work tree, `--reverse`, `--since`, textconv, ignored revisions; the diff options of the command line (pickaxe, filters, `-B`, `-R`, `--relative`, order files, colours, `--color-moved`, dirstat, external diff programs, the textconv cache); `grep` with untracked files, plain directories, submodules and function context; `refresh_index`. |
+| Index, stash, sparse, branches | `attr:` pathspecs, signing with the configured programs, rerere and automatic maintenance after `commit`, submodules in `reset`, `restore`, `remove`; `stash --patch` through a callback; `sparse_checkout_set/add/reapply/disable/list`; signed tags, the hooks of branch and tag commands, `add_worktree` in every setting. |
+| Merge and sequencer | custom strategies (`StrategyRequest`), hooks and autostash for `merge`; `am` in the library (`rgit_porcelain::am`, shared with the command and the `apply` back end of rebase); every rebase option, notes, `post-rewrite` and rerere; `bisect_run`, `bisect_replay`, `bisect_visualize`. |
+| Transfer and maintenance | signed pushes, `--force-if-includes`, `push.negotiate`, submodules and remote helpers in push; every `pull.rebase` mode; the clone options; `submodule_foreach/sync/deinit` and every update mode; legacy remote files; `gc` with cruft packs and all its steps, every `git maintenance` task, `maintenance_run_auto`. |
+
+What is left is listed under "Remaining work" in
+`docs/library/api-roadmap.md`: the features that need a terminal (an
+editor, hunk selection on the terminal, `gitk`), which stay with the
+command line because the library takes callbacks instead, and the M8 performance work of the facade
+(owned commits from `log`, owned object buffers, no untracked cache).
+In the step table of the morning's update, process-wide state (#724) is
+now done as described; #735 (name and publication) is the open question
+that keeps the facade at `0.x`.
+
 ## Open questions (owner)
 
-Tracked in #735.
+Tracked in #735. Question 1 is decided (06.12.2026).
 
 1. **Crate name.** `rgit` on crates.io belongs to another project (a git
    web interface, 0.11.0). Options: publish the facade under another package
    name and keep the library name (`[lib] name = "rgit"` in a package such as
    `rgit-lib`), choose a new name for package and library, or ask the owner
-   of the name. Until decided, `crates/rgit` has `publish = false`. The names
+   of the name. Decided by the owner on 06.12.2026: the package is
+   `rgit-lib` (`crates/rgit-lib`), the library name stays `rgit`
+   (`[lib] name = "rgit"`, imported as `use rgit::...`); it keeps `publish = false` until the publication question (2.) is settled. The names
    `rgit-hash`, `rgit-object`, `rgit-refs`, `rgit-repo`, `rgit-config`,
    `rgit-cli` were free on 2026-11-26.
 2. **Publishing the lower crates.** The facade cannot be published without

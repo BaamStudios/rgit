@@ -16,6 +16,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process;
 
+pub use rgit_config::ChildEnv;
 use rgit_trace::{Location, TRACE, quote_arg_into, quote_argv};
 
 /// The repository-local environment variables a transport child must not
@@ -78,6 +79,7 @@ pub struct Command {
     set_env: Vec<(String, OsString)>,
     unset_env: Vec<String>,
     base_env: Vec<(OsString, OsString)>,
+    child_env: ChildEnv,
 }
 
 impl Command {
@@ -118,6 +120,25 @@ impl Command {
         self
     }
 
+    /// Start the child from `env` instead of the process environment
+    /// (the environment of a library's repository handle); the base and
+    /// set variables are applied on top of it.
+    ///
+    /// ```
+    /// use rgit_transport::command::{ChildEnv, Command};
+    ///
+    /// let mut env = ChildEnv::empty();
+    /// env.set("PATH", "/usr/bin:/bin");
+    /// let mut cmd = Command::new("true");
+    /// cmd.child_env(&env).env("GIT_DIR", ".");
+    /// let std = cmd.to_std();
+    /// assert_eq!(std.get_envs().count(), 2);
+    /// ```
+    pub fn child_env(&mut self, env: &ChildEnv) -> &mut Self {
+        self.child_env = env.clone();
+        self
+    }
+
     /// Remove the repository-local variables ([`LOCAL_ENV_VARS`]).
     /// `GIT_PREFIX` is always listed: git sets it in its own environment
     /// during setup.
@@ -133,7 +154,11 @@ impl Command {
     }
 
     fn is_present(&self, name: &str) -> bool {
-        self.base_env.iter().any(|(k, _)| k == name) || std::env::var_os(name).is_some()
+        self.base_env.iter().any(|(k, _)| k == name)
+            || match self.child_env.lookup(name) {
+                Some(v) => v.is_some(),
+                None => std::env::var_os(name).is_some(),
+            }
     }
 
     fn lookup_env(&self, name: &str) -> Option<OsString> {
@@ -143,7 +168,10 @@ impl Command {
         if let Some((_, v)) = self.base_env.iter().rev().find(|(k, _)| k == name) {
             return Some(v.clone());
         }
-        std::env::var_os(name)
+        match self.child_env.lookup(name) {
+            Some(v) => v.map(OsStr::to_os_string),
+            None => std::env::var_os(name),
+        }
     }
 
     /// The command as given (program and arguments).
@@ -218,6 +246,7 @@ impl Command {
         for a in &argv[1..] {
             rgit_fs::spawn::push_arg(&mut c, a);
         }
+        self.child_env.apply(&mut c);
         for (k, v) in &self.base_env {
             c.env(k, v);
         }

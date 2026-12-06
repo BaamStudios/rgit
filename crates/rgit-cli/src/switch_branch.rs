@@ -82,7 +82,7 @@ static PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// `option` is `--[no-]progress` (-1 when not given).
 pub fn set_progress(option: i32, quiet: bool) {
     let on = match option {
-        -1 => !quiet && rgit_progress::stderr_is_terminal(),
+        -1 => !quiet && crate::callbacks::stderr_is_terminal(),
         n => n != 0,
     };
     PROGRESS.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -166,31 +166,11 @@ fn check_other_worktrees(repo: &Repo, branch: &str) -> Result<(), Die> {
 /// `switch` refuses to leave a merge, rebase, am session, cherry-pick or
 /// revert in progress (git-switch.adoc); bisecting only gets a warning.
 pub fn check_in_progress(repo: &Repo) -> Result<(), Die> {
-    let dir = &repo.setup.git_dir;
     let store = refs_support::ref_store(&repo.setup, &repo.config);
-    let pseudo = |name: &str| store.resolve_oid(name).ok().flatten().is_some();
-    let refuse =
-        |what: &str, command: &str| Err(Die::Fatal(msg::cannot_switch_in_progress(what, command)));
-    if dir.join("MERGE_HEAD").is_file() {
-        return refuse("while merging", "merge");
-    }
-    if dir.join("rebase-apply").is_dir() {
-        if dir.join("rebase-apply/applying").exists() {
-            return refuse("in the middle of an am session", "am");
-        }
-        return refuse("while rebasing", "rebase");
-    }
-    if dir.join("rebase-merge").is_dir() {
-        return refuse("while rebasing", "rebase");
-    }
-    if pseudo("CHERRY_PICK_HEAD") {
-        return refuse("while cherry-picking", "cherry-pick");
-    }
-    if pseudo("REVERT_HEAD") {
-        return refuse("while reverting", "revert");
-    }
-    if dir.join("BISECT_LOG").is_file() {
-        eprintln!("warning: {}", msg::SWITCHING_WHILE_BISECTING);
+    let warning = rgit_porcelain::switch::check_in_progress(&repo.setup.git_dir, &store)
+        .map_err(crate::repo_objects::die)?;
+    if let Some(w) = warning {
+        eprintln!("{w}");
     }
     Ok(())
 }
@@ -244,33 +224,16 @@ pub fn subject_in(objects: &Objects, id: &ObjectId, output: &[u8]) -> Vec<u8> {
 /// the merge does not take them for local changes (porcelain refreshes
 /// before merging).
 pub fn refresh_stat(index: &mut Index, checker: &Checker) {
-    for pos in 0..index.len() {
-        let e = &index.entries()[pos];
-        if e.stage() != Stage::MERGED
-            || e.flags.skip_worktree
-            || e.flags.assume_valid
-            || e.flags.intent_to_add
-            || e.mode.is_gitlink()
-        {
-            continue;
-        }
-        if let Ok(Status::StatOnly) = checker.check(e) {
-            if let Ok(Some(meta)) = checker.lstat(e.path()) {
-                if let Some(entry) = index.entry_mut(pos) {
-                    checker.refresh(entry, &meta);
-                }
-            }
-        }
-    }
+    rgit_porcelain::switch::refresh_stat(index, checker);
 }
 
 /// Writes `index` into the held `index.lock` and commits it.
 pub fn write_index(repo: &Repo, index: &Index, mut lock: LockFile) -> Result<(), Die> {
     let opts = crate::index_config::write_options(&repo.config, index)?;
     let fail = || Die::Fatal(crate::messages::read_tree::UNABLE_TO_WRITE_INDEX.into());
-    index.write_locked(&mut lock, &opts).map_err(|_| fail())?;
+    crate::sparse_index::write_locked(index, &mut lock, &opts).map_err(|_| fail())?;
     lock.commit().map_err(|_| fail())?;
-    rgit_index::notify_written(&repo.setup.cwd.join(repo.index_path()));
+    crate::sparse_index::notify_written(&repo.setup.cwd.join(repo.index_path()));
     Ok(())
 }
 
@@ -324,6 +287,7 @@ fn move_index_inner(
     let wt = Worktree {
         root: &work_tree,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let merge = if force {
         Merge::OneWay(new)
@@ -372,10 +336,10 @@ fn move_index_inner(
     };
     crate::sparse_index::unpacked();
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;
-    let progress = PROGRESS.load(std::sync::atomic::Ordering::Relaxed);
+    let progress = crate::callbacks::meters(PROGRESS.load(std::sync::atomic::Ordering::Relaxed));
     let applied = match &updater {
-        Some(u) => plan.apply_submodules(repo.odb(), &wt, &conv, progress, u, force),
-        None => plan.apply_with_progress(repo.odb(), &wt, &conv, progress),
+        Some(u) => plan.apply_submodules(repo.odb(), &wt, &conv, &progress, u, force),
+        None => plan.apply_with_progress(repo.odb(), &wt, &conv, &progress),
     };
     crate::sparse::print_warnings(&applied.sparse_warnings, true);
     let mut index = applied.index;
@@ -634,7 +598,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
                 store: &store,
                 revs,
             };
-            plan.apply(&trepo, &c.name, auto, req.quiet)?;
+            crate::tracking::apply(plan, &trepo, &c.name, auto, req.quiet)?;
         }
     }
 
@@ -1033,8 +997,7 @@ pub fn check_new_branch_name(repo: &Repo, name: &str) -> Result<(), Die> {
 
 /// The advice settings of `repo` (`--no-advice` is known process-wide).
 fn advisor(repo: &Repo) -> Result<rgit_messages::Advisor, Die> {
-    rgit_messages::Advisor::new(&repo.config, &rgit_config::SystemEnv::default(), false)
-        .map_err(Die::Fatal)
+    crate::global::advisor(&repo.config).map_err(Die::Fatal)
 }
 
 /// `--orphan <name>`: `HEAD` becomes the unborn branch `name`; with

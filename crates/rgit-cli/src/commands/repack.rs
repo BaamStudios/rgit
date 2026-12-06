@@ -81,10 +81,10 @@ use std::collections::HashSet;
 use std::io::Write;
 
 use rgit_hash::ObjectId;
-use rgit_pack::write::ListedObject;
 
 use crate::housekeeping::reach::{self, BadRef, Walk};
 use crate::housekeeping::{server_info, store};
+use rgit_porcelain::maintenance::repack;
 use crate::messages::housekeeping as msg;
 use crate::prelude::*;
 use crate::repo::{self, Mode};
@@ -331,7 +331,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let odb = repo::odb_with_config(&setup, &config)?;
     let kind = setup.format.object_format;
-    let objects_dir = rgit_odb::objects_dir(&setup.common_dir);
+    let objects_dir = crate::odb_env::objects_dir(&setup.common_dir);
     let pack_dir = objects_dir.join("pack");
     let common = setup.absolute_common_dir();
 
@@ -377,12 +377,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         } else {
             Default::default()
         };
-        let g = Geometric {
+        let g = rgit_porcelain::maintenance::geometric::Geometric {
+            alternates: crate::odb_env::resolve_alternates(&objects_dir),
             factor: geometric.get().max(1) as u64,
             local: local.get(),
             pack_kept,
             delete,
-            quiet: quiet.get(),
             size_limit,
             fixed,
             keep_midx: layers.is_some(),
@@ -409,8 +409,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 .collect();
             rescue = cruft_only_reachable(&setup, &odb, &objects_dir, &local_packs)?;
         }
-        let (preferred, redundant) =
-            g.run(&odb, &pack_dir, &objects_dir, &keep_names, &opts, &rescue)?;
+        let rgit_porcelain::maintenance::geometric::GeometricOutcome {
+            preferred,
+            redundant,
+            wrote,
+        } = g.run(&odb, &pack_dir, &objects_dir, &keep_names, &opts, &rescue)?;
+        if !wrote && !quiet.get() {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{}", msg::REPACK_NOTHING_NEW);
+        }
         // The cruft packs left (one whose objects were all rescued may now
         // be the new pack).
         let mut midx_drop: std::collections::BTreeSet<String> = cruft_idx
@@ -424,7 +431,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if delete {
             store::remove_pack_garbage(&pack_dir);
             let packs_now = store::local_packs(&odb, &keep_names);
-            store::prune_packed(&objects_dir, &objects_dir, kind, &packs_now, false)?;
+            store::prune_packed(&objects_dir, &objects_dir, kind, &packs_now, false, &mut |_| {})?;
         }
         // With -l, the objects of an alternate are not in the MIDX: a bitmap
         // would not cover everything.
@@ -432,7 +439,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if midx_bitmap
             && midx_mode.is_some()
             && local.get()
-            && !rgit_odb::resolve_alternates(&objects_dir).is_empty()
+            && !crate::odb_env::resolve_alternates(&objects_dir).is_empty()
         {
             eprintln!(
                 "warning: {}",
@@ -488,97 +495,34 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         None => HashSet::new(),
     };
-    let kept: Vec<&store::LocalPack> = packs.iter().filter(|p| p.keep).collect();
-    let in_kept = |id: &ObjectId| kept.iter().any(|p| p.pack.contains(id));
-    let in_local_pack = |id: &ObjectId| packs.iter().any(|p| p.pack.contains(id));
-    let loose: Vec<(ObjectId, std::path::PathBuf, u64)> =
-        store::loose_objects(&objects_dir, kind);
-    let loose_ids: HashSet<ObjectId> = loose.iter().map(|(id, _, _)| *id).collect();
-    let is_local = |id: &ObjectId| loose_ids.contains(id) || in_local_pack(id);
-
-    // What is reachable. Promisor objects are left to the promisor packs.
+    // What is reachable, and what goes into the new pack. Promisor
+    // objects are left to the promisor packs.
     let partial = crate::promisor::has_remote(&config);
-    let mut walk = Walk::new(&odb, reach::shallow_commits(&common, kind));
-    if partial {
-        // The walk stops at the objects of promisor packs and passes over
-        // missing objects they refer to; an object they refer to that is
-        // here outside the promisor packs (a blob in the index, say) is
-        // still packed when reachable.
-        let in_packs = odb.promisor_pack_objects();
-        walk.seen.extend(
-            odb.promisor_objects()
-                .iter()
-                .filter(|id| in_packs.contains(id) || !odb.contains(id))
-                .copied(),
-        );
-    }
-    let needs_walk = pack_everything || !loose_ids.is_empty();
-    if needs_walk {
-        let roots = reach::roots(&setup, &odb).map_err(|e| match e {
-            BadRef::Unparsable(n) | BadRef::Missing(n) => Die::Fatal(msg::bad_object(&n)),
-        })?;
-        for name in reach::pruned_reflogs(&setup, &odb) {
-            eprintln!("warning: {}", msg::reflog_references_pruned(&name));
-        }
-        // Missing reflog entries are skipped, but not a missing parent of
-        // a commit only a reflog reaches.
-        walk.strict_parents = true;
-        let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
-        walk.walk(&strict, false)?;
-        walk.walk(&roots.weak, true)?;
-    }
-
-    // What goes into the new pack.
-    let mut chosen: Vec<ListedObject> = walk
-        .listed
-        .iter()
-        .filter(|o| pack_kept || !in_kept(&o.id))
-        .filter(|o| !local.get() || is_local(&o.id))
-        .filter(|o| pack_everything || (loose_ids.contains(&o.id) && !in_local_pack(&o.id)))
-        .copied()
-        .collect();
-    if pack_everything && keep_unreachable.get() {
-        let mut extra: Vec<ObjectId> = Vec::new();
-        for p in packs.iter().filter(|p| !p.keep) {
-            extra.extend(p.pack.index().ids().filter(|id| !walk.seen.contains(id)));
-        }
-        extra.extend(loose_ids.iter().filter(|id| !walk.seen.contains(id)));
-        extra.sort();
-        extra.dedup();
-        let described = rgit_pack::write::describe(&odb, kind, &extra)
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-        chosen.extend(described.into_iter().filter(|o| pack_kept || !in_kept(&o.id)));
-    }
-    // The objects of the promisor packs go into one promisor pack.
-    let mut promisor_name = None;
-    if partial && pack_everything {
-        let mut ids: Vec<ObjectId> = packs
-            .iter()
-            .filter(|p| !p.keep && p.pack.is_promisor())
-            .flat_map(|p| p.pack.index().ids().collect::<Vec<_>>())
-            .filter(|id| !dropped.contains(id))
-            .collect();
-        ids.sort();
-        ids.dedup();
-        if !ids.is_empty() {
-            let described = rgit_pack::write::describe(&odb, kind, &ids)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
-            let ordered = rgit_pack::write::pack_order(&described);
-            if let Some(c) = store::write_pack(&odb, &pack_dir, &ordered, &opts)? {
-                let name = format!("pack-{}", c.to_hex());
-                let marker = pack_dir.join(format!("{name}.promisor"));
-                if !marker.exists() {
-                    std::fs::write(&marker, b"")
-                        .map_err(|e| Die::Fatal(format!("{}: {e}", marker.display())))?;
-                }
-                promisor_name = Some(format!("{name}.pack"));
-            }
-        }
-    }
-    if partial && write_bitmaps && write_midx.borrow().is_none() && pack_everything {
-        check_closure(&odb, &chosen)?;
-    }
-    let mut ordered = rgit_pack::write::pack_order(&chosen);
+    let selection = repack::select(
+        &crate::housekeeping::sources(&setup),
+        &odb,
+        &objects_dir,
+        packs,
+        &opts,
+        &repack::SelectOptions {
+            dropped: &dropped,
+            pack_kept,
+            local: local.get(),
+            pack_everything,
+            keep_unreachable: keep_unreachable.get(),
+            partial,
+            check_closure: partial
+                && write_bitmaps
+                && write_midx.borrow().is_none()
+                && pack_everything,
+        },
+        &crate::callbacks::stderr_sink(),
+    )?;
+    let packs = &selection.packs;
+    let walk = &selection.walk;
+    let chosen = &selection.chosen;
+    let promisor_name = selection.promisor_pack.clone();
+    let mut ordered = rgit_pack::write::pack_order(chosen);
     // `--path-walk`, `pack.usePathWalk`: as pack-objects does.
     let path_walk = match path_walk.get() {
         -1 => super::pack_objects::use_path_walk(&config),
@@ -666,7 +610,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // With -l, an alternate's objects stay out of the pack, even when it has
     // none yet (and it may gain some later).
     let complete = chosen.len() >= walk.listed.len()
-        && !(local.get() && !rgit_odb::resolve_alternates(&objects_dir).is_empty());
+        && !(local.get() && !crate::odb_env::resolve_alternates(&objects_dir).is_empty());
     let pack_bitmap = !filtered && write_bitmaps && write_midx.borrow().is_none();
     if pack_bitmap && explicit_bitmaps {
         if !complete {
@@ -696,20 +640,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             &odb,
             &idx,
             &walk_commits,
-            !quiet.get() && rgit_progress::stderr_is_terminal(),
+            !quiet.get() && crate::callbacks::stderr_is_terminal(),
         )?;
     }
     // A pack written again under its old name keeps only the files this run
     // writes: a `.bitmap` or `.rev` from before goes.
-    for sum in &new_packs {
-        let base = pack_dir.join(format!("pack-{}", sum.to_hex()));
-        if !bitmap_written {
-            let _ = std::fs::remove_file(base.with_extension("bitmap"));
-        }
-        if !opts.rev {
-            let _ = std::fs::remove_file(base.with_extension("rev"));
-        }
-    }
+    repack::drop_stale_companions(&pack_dir, &new_packs, bitmap_written, opts.rev);
     if new_packs.is_empty() && filter_names.is_empty() && !quiet.get() {
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{}", msg::REPACK_NOTHING_NEW);
@@ -724,7 +660,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         // What the filter left out of the replaced packs goes into a pack
         // of its own.
         let mut input = String::new();
-        for p in &packs {
+        for p in packs {
             if new_names.contains(&p.file_name) {
                 continue;
             }
@@ -814,38 +750,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if pack_everything {
             if all_loosen && !keep_unreachable.get() {
                 let hooked = crate::housekeeping::recent_objects_hook(&config, &odb)?;
-                let rescued =
-                    rescue_recent(&odb, &walk, &packs, &loose, unpack_expire, &hooked, &common)?;
-                let mut loosened = 0usize;
-                for p in &replaced {
-                    let old_pack = unpack_expire.is_some_and(|t| p.mtime < t);
-                    let cruft_pack = p.pack.is_cruft();
-                    for id in p.pack.index().ids() {
-                        let mtime = if cruft_pack {
-                            p.pack.object_mtime(&id).map_or(p.mtime, u64::from)
-                        } else {
-                            p.mtime
-                        };
-                        let old = if cruft_pack {
-                            unpack_expire.is_some_and(|t| mtime < t)
-                        } else {
-                            old_pack
-                        };
-                        if old && !rescued.contains(&id) {
-                            continue;
-                        }
-                        if walk.seen.contains(&id)
-                            || new_ids.contains(&id)
-                            || in_kept(&id)
-                            || loose_ids.contains(&id)
-                            || in_alternate(&odb, &id)
-                        {
-                            continue;
-                        }
-                        store::loosen(&odb, &id, mtime)?;
-                        loosened += 1;
-                    }
-                }
+                let loosened = repack::loosen_unreachable(
+                    &odb,
+                    &selection,
+                    &repack::Loosen {
+                        replaced: &replaced,
+                        new_ids: &new_ids,
+                        expire: unpack_expire,
+                        recent: &hooked,
+                        common: &common,
+                    },
+                )?;
                 // As git's pack-objects child reports it.
                 rgit_trace::trace2::data(
                     "pack-objects",
@@ -854,23 +769,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     true,
                 );
             }
-            // The MIDX goes when it lists a pack that is deleted.
-            let mut midx_errors = Vec::new();
-            let midx_lists_old = rgit_pack::midx::MidxChain::open(&pack_dir, kind, &mut midx_errors)
-                .ok()
-                .flatten()
-                .is_none_or(|m| replaced.iter().any(|p| m.contains_pack(&p.file_name)));
-            if !replaced.is_empty() && midx_lists_old {
-                store::remove_multi_pack_index(&pack_dir);
-            }
-            for p in &replaced {
-                store::delete_pack(&p.base());
-            }
-            remove_stale_tmp_packs(&pack_dir);
+            repack::delete_replaced(&pack_dir, kind, &replaced);
         }
         store::remove_pack_garbage(&pack_dir);
         let packs_now = store::local_packs(&odb, &keep_names);
-        store::prune_packed(&objects_dir, &objects_dir, kind, &packs_now, false)?;
+        store::prune_packed(&objects_dir, &objects_dir, kind, &packs_now, false, &mut |_| {})?;
         if pack_everything {
             // Commits dropped with the old packs leave `.git/shallow`.
             let fresh = repo::odb_with_config(&setup, &config)?;
@@ -1023,14 +926,15 @@ impl LayerPlan {
                 incremental: true,
                 no_chain_file: true,
                 base: Some((staying > 0).then(|| layers[staying - 1].checksum().to_hex())),
-                progress: !quiet && rgit_progress::stderr_is_terminal(),
+                progress: crate::callbacks::meters(!quiet && crate::callbacks::stderr_is_terminal()),
                 only: Some(only),
                 preferred: preferred.map(|(_, n)| n),
                 drop: self.drop.clone(),
                 ..Default::default()
             };
             let display = pack_dir.display().to_string();
-            let outcome = mw::write(pack_dir, &display, kind, &opts).map_err(map_err)?;
+            let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
+            let outcome = mw::write(pack_dir, &display, kind, &opts, &mut notice).map_err(map_err)?;
             chain.extend(outcome.written);
         }
         let unchanged = chain.len() == layers.len()
@@ -1068,7 +972,7 @@ fn cruft_only_reachable(
     let kind = odb.hash_kind();
     let common = setup.absolute_common_dir();
     let mut walk = Walk::new(odb, reach::shallow_commits(&common, kind));
-    let roots = reach::roots(setup, odb).map_err(|e| match e {
+    let roots = reach::roots(&crate::housekeeping::sources(setup), odb).map_err(|e| match e {
         BadRef::Unparsable(n) | BadRef::Missing(n) => Die::Fatal(msg::bad_object(&n)),
     })?;
     let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
@@ -1125,7 +1029,7 @@ fn write_midx_after(
         },
         bitmap,
         incremental: mode == "incremental",
-        progress: !quiet && rgit_progress::stderr_is_terminal(),
+        progress: crate::callbacks::meters(!quiet && crate::callbacks::stderr_is_terminal()),
         // A new incremental layer leaves out kept packs.
         only: (mode == "incremental")
             .then(|| {
@@ -1144,8 +1048,9 @@ fn write_midx_after(
     } else {
         Default::default()
     };
+    let mut notice = |n: rgit_pack::Notice<'_>| eprintln!("{n}");
     let outcome =
-        rgit_pack::midx::write::write(pack_dir, &display, kind, &opts).map_err(|e| match e {
+        rgit_pack::midx::write::write(pack_dir, &display, kind, &opts, &mut notice).map_err(|e| match e {
             rgit_pack::midx::write::WriteError::Error(m) => Die::Error(m, 255),
             rgit_pack::midx::write::WriteError::Fatal(m) => Die::Fatal(m),
         })?;
@@ -1196,7 +1101,16 @@ fn update_server_info(
             .unwrap_or(true);
     if update_info {
         let packs_now = store::local_packs(odb, keep_names);
-        let _ = server_info::update(setup, odb, &packs_now, opts.shared, false);
+        let objects = crate::odb_env::objects_dir(&setup.common_dir);
+        let _ = server_info::update(
+            setup,
+            &objects,
+            odb,
+            &packs_now,
+            opts.shared,
+            false,
+            &crate::callbacks::stderr_sink(),
+        );
     }
 }
 
@@ -1285,8 +1199,8 @@ fn check_drop_safe(setup: &rgit_repo::Setup, candidates: &[ObjectId]) -> Result<
         return Ok(());
     }
     let wanted: HashSet<&ObjectId> = candidates.iter().collect();
-    let index = rgit_index::Index::read_file(
-        rgit_index::index_path(dir),
+    let index = crate::sparse_index::read_file(
+        crate::index_config::index_path(dir),
         setup.format.object_format,
         &rgit_index::ReadOptions::default(),
     );
@@ -1474,342 +1388,5 @@ impl CruftJob<'_> {
             input.push('\n');
         }
         crate::housekeeping::run_pack_objects(self.ctx, self.setup, &args, &input)
-    }
-}
-
-/// `--geometric=<factor>`.
-struct Geometric {
-    factor: u64,
-    local: bool,
-    pack_kept: bool,
-    delete: bool,
-    quiet: bool,
-    /// `--max-pack-size` (`pack.packSizeLimit`).
-    size_limit: Option<u64>,
-    /// Packs (`.pack` names) that do not take part although local: those
-    /// of the incremental MIDX layers that stay as they are. Their objects
-    /// stay where they are.
-    fixed: HashSet<String>,
-    /// The MIDX is rewritten layer by layer afterwards
-    /// (`--write-midx=incremental`): deleting packs leaves it alone.
-    keep_midx: bool,
-}
-
-impl Geometric {
-    fn run(
-        &self,
-        odb: &rgit_odb::ObjectDatabase,
-        pack_dir: &std::path::Path,
-        objects_dir: &std::path::Path,
-        keep_names: &[String],
-        opts: &store::PackOptions,
-        rescue: &[ObjectId],
-    ) -> Result<(Option<String>, Vec<String>), Die> {
-        let kind = odb.hash_kind();
-        let local_packs = store::local_packs(odb, keep_names);
-        // The packs taking part, with whether they are local.
-        let mut candidates: Vec<(std::sync::Arc<rgit_pack::Pack>, bool)> = local_packs
-            .iter()
-            .filter(|p| (self.pack_kept || !p.keep) && !p.pack.is_cruft())
-            .filter(|p| !self.fixed.contains(&p.file_name))
-            .map(|p| (p.pack.clone(), true))
-            .collect();
-        if !self.local {
-            let local_names: HashSet<String> =
-                local_packs.iter().map(|p| p.file_name.clone()).collect();
-            for alt in rgit_odb::resolve_alternates(objects_dir) {
-                let set = rgit_pack::PackSet::open(alt.join("pack"), kind);
-                for p in set.packs() {
-                    let name = p
-                        .path()
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    // The same pack in both places counts once.
-                    if p.is_keep() || p.is_cruft() || local_names.contains(&name) {
-                        continue;
-                    }
-                    candidates.push((p, false));
-                }
-            }
-        }
-        candidates.sort_by_key(|(p, _)| p.index().len());
-        let file_name = |p: &rgit_pack::Pack| {
-            p.path()
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        };
-        let kept_names: HashSet<String> = local_packs
-            .iter()
-            .filter(|p| p.keep)
-            .map(|p| p.file_name.clone())
-            .collect();
-
-        // Promisor packs form their own progression (and their roll-up is
-        // a promisor pack again); loose objects join the other one.
-        let mut groups = Vec::new();
-        for promisor in [false, true] {
-            let packs: Vec<(std::sync::Arc<rgit_pack::Pack>, bool)> = candidates
-                .iter()
-                .filter(|(p, _)| p.is_promisor() == promisor)
-                .cloned()
-                .collect();
-            let counts: Vec<u64> = packs.iter().map(|(p, _)| u64::from(p.index().len())).collect();
-            let split = geometric_split(&counts, self.factor);
-            groups.push((promisor, packs, split));
-        }
-        let staying: Vec<&std::sync::Arc<rgit_pack::Pack>> = groups
-            .iter()
-            .flat_map(|(_, packs, split)| packs[*split..].iter().map(|(p, _)| p))
-            .collect();
-        // Objects of the packs that stay, and of kept packs, are left out.
-        let excluded = |id: &ObjectId| {
-            staying.iter().any(|p| p.contains(id))
-                || (!self.pack_kept && local_packs.iter().any(|p| p.keep && p.pack.contains(id)))
-                || local_packs
-                    .iter()
-                    .any(|p| self.fixed.contains(&p.file_name) && p.pack.contains(id))
-        };
-
-        let mut wrote = false;
-        let mut removed = false;
-        let mut rolled_up: Option<String> = None;
-        let mut redundant: Vec<String> = Vec::new();
-        for (promisor, packs, split) in &groups {
-            let rolled = &packs[..*split];
-            let mut ids: Vec<ObjectId> = Vec::new();
-            let mut seen: HashSet<ObjectId> = HashSet::new();
-            for (p, _) in rolled.iter().rev() {
-                let index = p.index();
-                let mut by_offset: Vec<(u64, u32)> = (0..index.len())
-                    .filter_map(|pos| index.offset_at(pos).ok().map(|off| (off, pos)))
-                    .collect();
-                by_offset.sort_unstable();
-                for (_, pos) in by_offset {
-                    let id = index.id_at(pos);
-                    if !excluded(&id) && seen.insert(id) {
-                        ids.push(id);
-                    }
-                }
-            }
-            if !promisor {
-                // Loose objects go in as well; a copy in a cruft pack does
-                // not count as packed.
-                let mut loose = store::loose_objects(objects_dir, kind);
-                loose.sort_by_key(|a| a.0);
-                for (id, _, _) in loose {
-                    let packed = local_packs.iter().any(|p| {
-                        !p.pack.is_cruft()
-                            && p.pack.contains(&id)
-                            && !rolled.iter().any(|(r, _)| r.contains(&id))
-                    });
-                    if !packed && !excluded(&id) && seen.insert(id) {
-                        ids.push(id);
-                    }
-                }
-                // Reachable objects only cruft packs have.
-                for id in rescue {
-                    if !excluded(id) && seen.insert(*id) {
-                        ids.push(*id);
-                    }
-                }
-            }
-            let described = rgit_pack::write::describe(odb, kind, &ids)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
-            let ordered = rgit_pack::write::pack_order(&described);
-            let written = store::write_packs(odb, pack_dir, &ordered, opts, self.size_limit)?;
-            if written.is_empty() {
-                continue;
-            }
-            wrote = true;
-            let new_names: Vec<String> = written
-                .iter()
-                .map(|c| format!("pack-{}.pack", c.to_hex()))
-                .collect();
-            for new_name in &new_names {
-                if !*promisor {
-                    rolled_up.get_or_insert_with(|| new_name.clone());
-                    // Rescued objects that make up a whole cruft pack give
-                    // the same pack: it holds reachable objects now.
-                    let mtimes = pack_dir.join(new_name).with_extension("mtimes");
-                    if !rescue.is_empty() && mtimes.exists() {
-                        let _ = std::fs::remove_file(&mtimes);
-                    }
-                }
-                if *promisor {
-                    let marker = pack_dir.join(new_name).with_extension("promisor");
-                    if !marker.exists() {
-                        let _ = std::fs::write(&marker, b"");
-                    }
-                }
-            }
-            // The rolled-up packs are redundant now: not in a MIDX, also
-            // when they stay without -d.
-            for (p, is_local) in rolled {
-                let name = file_name(p);
-                if *is_local && !new_names.contains(&name) {
-                    redundant.push(
-                        p.path()
-                            .with_extension("idx")
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
-                    );
-                }
-            }
-            if self.delete {
-                for (p, is_local) in rolled {
-                    let name = file_name(p);
-                    if !is_local || kept_names.contains(&name) || new_names.contains(&name) {
-                        continue;
-                    }
-                    store::delete_pack(&p.path().with_extension(""));
-                    removed = true;
-                }
-            }
-        }
-        if removed && !self.keep_midx {
-            store::remove_multi_pack_index(pack_dir);
-        }
-        if !wrote && !self.quiet {
-            let mut out = std::io::stdout().lock();
-            let _ = writeln!(out, "{}", msg::REPACK_NOTHING_NEW);
-        }
-        // The preferred pack of a MIDX: the largest local pack left of the
-        // progression, else the pack rolled up.
-        let preferred = groups
-            .iter()
-            .filter(|(promisor, _, _)| !promisor)
-            .flat_map(|(_, packs, split)| packs[*split..].iter())
-            .rfind(|(_, is_local)| *is_local)
-            .map(|(p, _)| file_name(p))
-            .or(rolled_up);
-        Ok((preferred, redundant))
-    }
-}
-
-/// How many of the packs (object counts in ascending order) to roll up so
-/// that each remaining pack holds at least `factor` times the objects of
-/// the next smaller one, and of all rolled-up ones together: the largest
-/// packs that already form such a progression stay, and smaller ones are
-/// added to the roll-up while it outgrows the next pack.
-fn geometric_split(counts: &[u64], factor: u64) -> usize {
-    let n = counts.len();
-    let mut split = 0;
-    for i in (1..n).rev() {
-        if counts[i] < factor.saturating_mul(counts[i - 1]) {
-            split = i;
-            break;
-        }
-    }
-    if split == 0 {
-        return 0;
-    }
-    let mut sum: u64 = counts[..split].iter().sum();
-    while split < n && counts[split] < factor.saturating_mul(sum) {
-        sum += counts[split];
-        split += 1;
-    }
-    split
-}
-
-/// With `--unpack-unreachable=<date>`: the unreachable objects that are
-/// reachable from unreachable but recent ones (loose objects, or objects
-/// of packs, newer than the date). They are loosened whatever the age of
-/// their pack, so that a recent object being written by another process
-/// (a new tree naming an old blob) stays complete; `prune` keeps them for
-/// the same reason.
-fn rescue_recent(
-    odb: &rgit_odb::ObjectDatabase,
-    walk: &Walk<'_>,
-    packs: &[store::LocalPack],
-    loose: &[(ObjectId, std::path::PathBuf, u64)],
-    expire: Option<u64>,
-    hooked: &[ObjectId],
-    common: &std::path::Path,
-) -> Result<HashSet<ObjectId>, Die> {
-    let Some(expire) = expire else {
-        return Ok(HashSet::new());
-    };
-    let mut recent: Vec<ObjectId> = hooked.to_vec();
-    recent.extend(loose
-        .iter()
-        .filter(|(id, _, mtime)| *mtime > expire && !walk.seen.contains(id))
-        .map(|(id, _, _)| *id));
-    recent.extend(store::recent_packed(packs, expire).filter(|id| !walk.seen.contains(id)));
-    if recent.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let kind = odb.hash_kind();
-    let mut extra = Walk::new(odb, reach::shallow_commits(common, kind));
-    extra.seen = walk.seen.clone();
-    extra.walk(&recent, true)?;
-    Ok(extra
-        .seen
-        .into_iter()
-        .filter(|id| !walk.seen.contains(id))
-        .collect())
-}
-
-/// The object is available from an alternate object database.
-fn in_alternate(odb: &rgit_odb::ObjectDatabase, id: &ObjectId) -> bool {
-    // The first two stores are the repository's own loose objects and
-    // packs; the rest belong to alternates.
-    odb.stores().iter().skip(2).any(|s| s.contains(id))
-}
-
-/// Remove `.tmp-*` files left in `objects/pack` by interrupted runs of
-/// other processes.
-fn remove_stale_tmp_packs(pack_dir: &std::path::Path) {
-    let own = format!(".tmp-{}-", std::process::id());
-    let Ok(rd) = std::fs::read_dir(pack_dir) else {
-        return;
-    };
-    for e in rd.flatten() {
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with(".tmp-") && !name.starts_with(&own) {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
-
-/// `-b` in a partial clone: a bitmap needs every object the pack refers
-/// to in the pack, which fails when promisor objects are left out.
-fn check_closure(odb: &rgit_odb::ObjectDatabase, chosen: &[ListedObject]) -> Result<(), Die> {
-    let ids: HashSet<ObjectId> = chosen.iter().map(|o| o.id).collect();
-    for o in chosen {
-        let Ok(Some(raw)) = odb.read(&o.id) else {
-            continue;
-        };
-        let mut refs = HashSet::new();
-        rgit_odb::referenced_ids(odb.hash_kind(), raw.kind, &raw.data, &mut refs);
-        let mut refs: Vec<ObjectId> = refs.into_iter().filter(|r| !ids.contains(r)).collect();
-        refs.sort();
-        if let Some(missing) = refs.first() {
-            eprintln!("warning: {}", msg::bitmap_no_closure(&missing.to_hex()));
-            return Err(Die::Fatal(msg::FAILED_TO_WRITE_BITMAP.into()));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::geometric_split;
-
-    #[test]
-    fn split() {
-        // Already a progression.
-        assert_eq!(geometric_split(&[3, 6, 12], 2), 0);
-        assert_eq!(geometric_split(&[], 2), 0);
-        assert_eq!(geometric_split(&[5], 2), 0);
-        // The two small packs are rolled up.
-        assert_eq!(geometric_split(&[3, 3, 12, 24], 2), 2);
-        // The roll-up (3 + 3) grows past the 7-object pack.
-        assert_eq!(geometric_split(&[3, 3, 7, 27], 2), 3);
-        assert_eq!(geometric_split(&[3, 3, 6], 2), 3);
-        assert_eq!(geometric_split(&[1, 3, 3, 20, 40], 2), 3);
     }
 }

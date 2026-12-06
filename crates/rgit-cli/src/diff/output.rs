@@ -6,10 +6,9 @@
 
 use std::io::Write;
 
-use rgit_diff::diffcore::{self, Detect, filter::DiffFilter, pickaxe::Criterion};
+use rgit_diff::diffcore::{self, Detect, filter::DiffFilter};
 use rgit_diff::{
-    DiffOptions, PatchExtra, PatchFile, PatchOptions, diff_text, is_binary, quote_path,
-    write_file_patch_extra,
+    PatchExtra, PatchFile, PatchOptions, diff_text, is_binary, quote_path, write_file_patch_extra,
 };
 use rgit_hash::{HashKind, ObjectId};
 use rgit_object::Object;
@@ -27,26 +26,9 @@ use crate::Die;
 use crate::messages::diff as msg;
 use crate::repository::Repo;
 use rgit_diff::ws_rule::{self, WsRule};
+use rgit_porcelain::diff::format::PathStyle;
 
-/// A patch with its empty context lines (`" \n"` in a hunk) written as
-/// empty lines (`diff.suppressBlankEmpty`).
-fn suppress_blank_empty(patch: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(patch.len());
-    let mut in_hunk = false;
-    for line in patch.split_inclusive(|&b| b == b'\n') {
-        if line.starts_with(b"@@") {
-            in_hunk = true;
-        } else if line.starts_with(b"diff ") {
-            in_hunk = false;
-        }
-        if in_hunk && line == b" \n" {
-            out.push(b'\n');
-        } else {
-            out.extend_from_slice(line);
-        }
-    }
-    out
-}
+use rgit_porcelain::diff::patch::suppress_blank_empty;
 
 /// An abbreviated object id of a raw line, followed by "..." when
 /// `GIT_PRINT_SHA1_ELLIPSIS` is `yes` (git(1), ENVIRONMENT).
@@ -58,6 +40,12 @@ pub fn raw_ellipsis(mut id: String, hash: HashKind) -> String {
     }
     id
 }
+
+/// Starts the output of an external program in rendered bytes
+/// ([`Output::mark_external`]).
+pub const EXTERNAL_START: &[u8] = b"\x00\x01rgit-external-start\x01\x00";
+/// Ends it.
+pub const EXTERNAL_END: &[u8] = b"\x00\x01rgit-external-end\x01\x00";
 
 /// Output settings, resolved from options and configuration.
 pub struct Output<'a> {
@@ -128,6 +116,21 @@ pub struct Output<'a> {
     /// Standard input (`-`) and named pipes of `--no-index`, read once;
     /// they have no object id.
     pub streams: Vec<(std::path::PathBuf, Vec<u8>)>,
+    /// Whether an external diff program may get the work tree file of a
+    /// side whose contents it holds (as git does where the index was
+    /// read: not for `diff <commit> <commit>`, blobs, log or show).
+    pub worktree_files: bool,
+    /// Whether the output of external diff programs goes into the
+    /// rendered bytes (for commands that write it with other output
+    /// later: log, show, diff-tree) instead of straight to the output.
+    pub capture_external: bool,
+    /// With [`Output::capture_external`]: the captured output of each
+    /// program is put between [`EXTERNAL_START`] and [`EXTERNAL_END`]
+    /// (for `log --graph`, which draws no graph beside it, like git).
+    pub mark_external: bool,
+    /// The index and its mtime, read when an external program first
+    /// asks for a work tree file.
+    ext_index: std::cell::OnceCell<Option<(rgit_index::Index, Option<rgit_index::Time>)>>,
     /// `--relative[=<path>]` / `diff.relative`: the directory prefix.
     pub relative: Option<Vec<u8>>,
     /// `--dirstat` parameters (with `diff.dirstat`).
@@ -183,61 +186,12 @@ fn submodule_format_config(repo: Option<&Repo>) -> SubmoduleFormat {
     })
 }
 
-/// A compiled pickaxe criterion.
-pub enum Pickaxe {
-    Literal(Vec<u8>),
-    Count(regex::bytes::Regex),
-    Grep(regex::bytes::Regex),
-    Objects(Vec<ObjectId>),
-}
+pub use rgit_porcelain::diff::core::Pickaxe;
 
-/// Compile a pickaxe pattern (an extended POSIX regular expression).
-fn pickaxe_regex(pattern: &str, icase: bool) -> Result<regex::bytes::Regex, Die> {
-    let translated = rgit_revwalk::walk::grep::translate(pattern, true)
-        .map_err(|reason| Die::Fatal(msg::invalid_regex(pattern, reason)))?;
-    regex::bytes::RegexBuilder::new(&translated)
-        .unicode(icase && crate::grep::pattern::utf8_locale())
-        .case_insensitive(icase)
-        .build()
-        .map_err(|e| {
-            let reason = rgit_revwalk::walk::grep::reason(&e.to_string());
-            Die::Fatal(msg::invalid_regex(pattern, reason))
-        })
-}
-
-/// The diffcore settings: `diff.renames` (porcelain only),
-/// `diff.renameLimit` and the command line.
-fn core_options(
-    repo: Option<&Repo>,
-    opts: &DiffOpts,
-    porcelain: bool,
-) -> Result<diffcore::Options, Die> {
-    let mut core = diffcore::Options::default();
-    if porcelain {
-        if let Some(e) = repo.and_then(|r| r.config.get("diff.renames")) {
-            let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
-            core.detect = match v.to_ascii_lowercase().as_str() {
-                "copies" | "copy" => Detect::Copies,
-                _ => {
-                    if e.bool().map_err(|e| Die::Fatal(e.to_string()))? {
-                        Detect::Renames
-                    } else {
-                        Detect::Off
-                    }
-                }
-            };
-        } else {
-            core.detect = Detect::Renames;
-        }
-    }
-    if let Some(r) = repo {
-        if let Some(e) = r.config.get("diff.renamelimit") {
-            let n = e
-                .int(rgit_config::IntWidth::I32)
-                .map_err(|e| Die::Fatal(e.to_string()))?;
-            core.rename_limit = usize::try_from(n.max(0)).unwrap_or(0);
-        }
-    }
+/// The diffcore settings: those of the configuration
+/// ([`rgit_porcelain::diff::settings::Settings::core`]), then the command
+/// line.
+fn core_options(mut core: diffcore::Options, opts: &DiffOpts) -> diffcore::Options {
     if let Some(d) = opts.detect {
         core.detect = d;
     }
@@ -255,7 +209,7 @@ fn core_options(
     if let Some(e) = opts.rename_empty {
         core.rename_empty = e;
     }
-    Ok(core)
+    core
 }
 
 /// Columns a prefix takes on the terminal (colour sequences take none).
@@ -286,29 +240,7 @@ fn terminal_width() -> usize {
         .unwrap_or(80)
 }
 
-/// The `--compact-summary` note of a pair, if any.
-fn compact_note(old: Option<&Side>, new: Option<&Side>) -> Option<String> {
-    let flags = |mode: u32| match mode & 0o170000 {
-        0o120000 => " +l",
-        _ if mode & 0o111 != 0 => " +x",
-        _ => "",
-    };
-    match (old, new) {
-        (None, Some(n)) => Some(format!("new{}", flags(n.mode))),
-        (Some(o), None) => Some(format!("gone{}", flags(o.mode))),
-        (Some(o), Some(n)) if o.mode != n.mode && (o.mode & 0o170000) == (n.mode & 0o170000) => {
-            Some(
-                if n.mode & 0o111 != 0 {
-                    "mode +x"
-                } else {
-                    "mode -x"
-                }
-                .to_owned(),
-            )
-        }
-        _ => None,
-    }
-}
+use rgit_porcelain::diff::format::compact_note;
 
 /// A side with its contents loaded.
 struct Loaded {
@@ -379,10 +311,6 @@ impl<'a> Output<'a> {
         porcelain: bool,
     ) -> Result<Output<'a>, Die> {
         let config_bool = |key: &str| repo.and_then(|r| r.config.bool(key).ok().flatten());
-        let config_int = |key: &str| {
-            repo.and_then(|r| r.config.int(key).ok().flatten())
-                .and_then(|v| usize::try_from(v).ok())
-        };
         let default_abbrev = repo.map_or(7, |r| r.default_abbrev());
         let abbrev_len = |a: Option<usize>| match a {
             None => default_abbrev,
@@ -402,30 +330,13 @@ impl<'a> Output<'a> {
                 _ => default_abbrev,
             }
         };
-        let mut diff = DiffOptions::default();
-        if porcelain {
-            // A value that is no integer or is negative is fatal.
-            let strict_int = |key: &str| -> Result<Option<usize>, Die> {
-                let Some(e) = repo.and_then(|r| r.config.get(key)) else {
-                    return Ok(None);
-                };
-                let n = e
-                    .int(rgit_config::IntWidth::I32)
-                    .map_err(|err| Die::Fatal(err.to_string()))?;
-                usize::try_from(n)
-                    .map(Some)
-                    .map_err(|_| Die::Fatal(crate::revisions::unable_to_parse(key, e)))
-            };
-            if let Some(c) = strict_int("diff.context")? {
-                diff.context = c;
-            }
-            if let Some(c) = strict_int("diff.interhunkcontext")? {
-                diff.interhunk_context = c;
-            }
-        }
-        if let Some(h) = config_bool("diff.indentheuristic") {
-            diff.indent_heuristic = h;
-        }
+        // The `diff.*` settings, shared with the library (errors in git's
+        // order: diff.context, diff.interHunkContext, diff.algorithm,
+        // diff.renames, diff.renameLimit).
+        let settings =
+            rgit_porcelain::diff::settings::Settings::read(repo.map(|r| &r.config), porcelain)
+                .map_err(crate::repo_objects::die)?;
+        let mut diff = settings.diff.clone();
         if let Some(c) = opts.context {
             diff.context = c;
         }
@@ -445,22 +356,6 @@ impl<'a> Output<'a> {
         if let Some(h) = opts.indent_heuristic {
             diff.indent_heuristic = h;
         }
-        // diff.algorithm applies to the porcelain commands only; the
-        // command line wins (`--minimal` means minimal Myers).
-        if porcelain {
-            if let Some(e) = repo.and_then(|r| r.config.get("diff.algorithm")) {
-                let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
-                let Some((algorithm, minimal)) = rgit_diff::Algorithm::parse(&v) else {
-                    crate::messages::print_error(&msg::unknown_config_value("diff.algorithm", &v));
-                    return Err(Die::Fatal(crate::revisions::unable_to_parse(
-                        "diff.algorithm",
-                        e,
-                    )));
-                };
-                diff.algorithm = algorithm;
-                diff.minimal = minimal;
-            }
-        }
         if let Some(a) = opts.algorithm {
             diff.algorithm = a;
         }
@@ -472,25 +367,12 @@ impl<'a> Output<'a> {
         diff.function_context = opts.function_context.unwrap_or(false);
         diff.ignore_blank_lines = opts.ignore_blank_lines;
         diff.ignore_regex = rgit_diff::IgnoreRegexes(opts.ignore_regex.clone());
-        let quote_high = repo.is_none_or(|r| r.quote_path());
-        let mut src = b"a/".to_vec();
-        let mut dst = b"b/".to_vec();
-        if porcelain && !opts.default_prefix && config_bool("diff.noprefix") == Some(true) {
-            src.clear();
-            dst.clear();
-        } else if porcelain && !opts.default_prefix {
-            // diff.srcPrefix / diff.dstPrefix (config/diff.adoc).
-            let config_str = |key: &str| {
-                repo.and_then(|r| r.config.string(key).ok().flatten())
-                    .map(|v| v.to_vec())
-            };
-            if let Some(p) = config_str("diff.srcprefix") {
-                src = p;
-            }
-            if let Some(p) = config_str("diff.dstprefix") {
-                dst = p;
-            }
-        }
+        let quote_high = settings.quote_path;
+        let (mut src, mut dst) = if porcelain && !opts.default_prefix {
+            settings.prefixes()
+        } else {
+            (b"a/".to_vec(), b"b/".to_vec())
+        };
         if opts.no_prefix {
             src.clear();
             dst.clear();
@@ -506,15 +388,9 @@ impl<'a> Output<'a> {
         }
         // diff.statNameWidth and diff.statGraphWidth apply to the
         // porcelain commands (not format-patch).
-        let (stat_name_width, stat_graph_width) = if porcelain {
-            (
-                config_int("diff.statnamewidth"),
-                config_int("diff.statgraphwidth"),
-            )
-        } else {
-            (None, None)
-        };
-        let core = core_options(repo, opts, porcelain)?;
+        let (stat_name_width, stat_graph_width) =
+            (settings.stat_name_width, settings.stat_graph_width);
+        let core = core_options(settings.core.clone(), opts);
         // diff.colorMoved / diff.colorMovedWS apply to the porcelain only.
         let config_value = |key: &str| {
             repo.filter(|_| porcelain)
@@ -683,19 +559,16 @@ impl<'a> Output<'a> {
                 Some((true, _)) if opts.pickaxe_regex => {
                     return Err(Die::Fatal(msg::G_WITH_PICKAXE_REGEX.to_string()));
                 }
-                Some((true, p)) => Some(Pickaxe::Grep(pickaxe_regex(p, icase)?)),
-                Some((false, p)) if opts.pickaxe_regex => {
-                    Some(Pickaxe::Count(pickaxe_regex(p, icase)?))
-                }
-                // A literal string ignoring case: the escaped pattern.
-                Some((false, p)) if icase => Some(Pickaxe::Count(
-                    regex::bytes::RegexBuilder::new(&regex::escape(p))
-                        .unicode(crate::grep::pattern::utf8_locale())
-                        .case_insensitive(true)
-                        .build()
-                        .map_err(|e| Die::Fatal(msg::invalid_regex(p, &e.to_string())))?,
-                )),
-                Some((false, p)) => Some(Pickaxe::Literal(p.as_bytes().to_vec())),
+                Some((grep, p)) => Some(
+                    Pickaxe::new(
+                        p,
+                        *grep,
+                        opts.pickaxe_regex,
+                        icase,
+                        crate::grep::pattern::utf8_locale(),
+                    )
+                    .map_err(Die::Fatal)?,
+                ),
             }
         };
         Ok(Output {
@@ -704,7 +577,7 @@ impl<'a> Output<'a> {
             pickaxe_all: opts.pickaxe_all,
             filter: opts.diff_filter.clone(),
             irreversible_delete: opts.irreversible_delete,
-            suppress_blank_empty: config_bool("diff.suppressblankempty") == Some(true),
+            suppress_blank_empty: settings.suppress_blank_empty,
             submodule_format: match opts.submodule_format {
                 Some(f) => f,
                 None if porcelain => submodule_format_config(repo),
@@ -720,6 +593,10 @@ impl<'a> Output<'a> {
             dirstat,
             relative,
             streams: Vec::new(),
+            worktree_files: true,
+            capture_external: false,
+            mark_external: false,
+            ext_index: std::cell::OnceCell::new(),
             line_prefix: opts.line_prefix.clone(),
             indicators: [
                 opts.indicators[0].unwrap_or(b'+'),
@@ -804,7 +681,7 @@ impl<'a> Output<'a> {
             }
         };
         self.colors = if on {
-            Some(DiffColors::from_config(config)?)
+            Some(super::color::from_config(config)?)
         } else {
             None
         };
@@ -963,43 +840,16 @@ impl<'a> Output<'a> {
 
     fn load_big(&self, side: &Side, path: &[u8]) -> Option<Loaded> {
         let repo = self.repo?;
-        if !is_file_mode(side.mode) || type_bits(side.mode) == 0o120000 {
-            return None;
-        }
-        if type_bits(side.mode) == GITLINK_MODE {
-            return None;
-        }
-        let odb = repo.odb();
-        let (oid, size, from_odb) = match &side.file {
-            Some(file) => {
-                if self.streams.iter().any(|(p, _)| p == file) {
-                    return None;
-                }
-                let meta = std::fs::metadata(file).ok()?;
-                if !crate::large::streams_file(odb, &meta) {
-                    return None;
-                }
-                if self.convert && repo.converter().ok()?.converts(path) {
-                    return None;
-                }
-                let mut f = std::fs::File::open(file).ok()?;
-                let oid = crate::large::hash_stream(
-                    self.hash,
-                    rgit_object::ObjectKind::Blob,
-                    meta.len(),
-                    &mut f,
-                )
-                .ok()?;
-                (oid, meta.len(), false)
+        if let Some(file) = &side.file {
+            if self.streams.iter().any(|(p, _)| p == file) {
+                return None;
             }
-            None => {
-                let h = odb.header(&side.oid).ok()??;
-                if h.kind != rgit_object::ObjectKind::Blob || !odb.is_big(h.size) {
-                    return None;
-                }
-                (side.oid, h.size, true)
-            }
-        };
+        }
+        let (oid, size) =
+            rgit_porcelain::diff::patch::big_side(repo.odb(), self.hash, side, || {
+                self.convert && repo.converter().map_or(true, |c| c.converts(path))
+            })?;
+        let from_odb = side.file.is_none();
         Some(Loaded {
             mode: side.mode,
             oid,
@@ -1011,73 +861,22 @@ impl<'a> Output<'a> {
         })
     }
 
-    fn write_path(&self, out: &mut Vec<u8>, path: &[u8]) {
-        if self.nul {
-            out.extend_from_slice(path);
-            out.push(0);
-        } else {
-            quote_path(out, path, self.quote_high);
-            out.push(b'\n');
+    /// How raw and name lines write paths.
+    fn path_style(&self) -> PathStyle {
+        PathStyle {
+            nul: self.nul,
+            quote: self.quote_high,
         }
-    }
-
-    /// The status letter (with the score of renames, copies and
-    /// rewrites) and the path(s) of a raw or `--name-status` line.
-    fn write_status(&self, out: &mut Vec<u8>, p: &Pair) {
-        out.push(p.status());
-        if p.is_rename() || p.is_rewrite() {
-            write!(out, "{:03}", p.percent()).unwrap();
-        }
-        out.push(if self.nul { 0 } else { b'\t' });
-        if p.is_rename() {
-            if self.nul {
-                out.extend_from_slice(&p.old_path);
-                out.push(0);
-            } else {
-                quote_path(out, &p.old_path, self.quote_high);
-                out.push(b'\t');
-            }
-        }
-        self.write_path(out, p.shown_path());
     }
 
     fn display_name(&self, p: &Pair) -> Vec<u8> {
-        let q = |path: &[u8]| {
-            let mut o = Vec::new();
-            quote_path(&mut o, path, self.quote_high);
-            o
-        };
-        if p.old_path == p.path {
-            return q(&p.path);
-        }
-        let (a, b) = (&p.old_path, &p.path);
-        let (pre, suf) = crate::tree_changes::rename_split(a, b);
-        let mut out = Vec::new();
-        if pre > 0 || suf > 0 {
-            let mid = |x: &[u8]| q(&x[pre.min(x.len() - suf)..x.len() - suf]);
-            out.extend_from_slice(&q(&a[..pre]));
-            out.push(b'{');
-            out.extend_from_slice(&mid(a));
-            out.extend_from_slice(b" => ");
-            out.extend_from_slice(&mid(b));
-            out.push(b'}');
-            out.extend_from_slice(&q(&a[a.len() - suf..]));
-        } else {
-            out.extend_from_slice(&q(a));
-            out.extend_from_slice(b" => ");
-            out.extend_from_slice(&q(b));
-        }
-        out
+        rgit_porcelain::diff::format::display_name(p, self.quote_high)
     }
 
     /// The contents of a side for diffcore (unreadable contents are empty;
     /// the output reports the error later).
-    fn core_contents(&self, side: &diffcore::Side<(usize, Option<std::path::PathBuf>)>) -> Vec<u8> {
-        let s = Side {
-            mode: side.mode,
-            oid: side.oid,
-            file: side.extra.1.clone(),
-        };
+    fn core_contents(&self, side: &rgit_porcelain::diff::core::CoreSide) -> Vec<u8> {
+        let s = rgit_porcelain::diff::core::side_of(side);
         self.load(&s, &side.path)
             .map(|l| l.data)
             .unwrap_or_default()
@@ -1097,7 +896,7 @@ impl<'a> Output<'a> {
         let Some(repo) = self.repo else {
             return;
         };
-        if !rgit_odb::lazy::enabled() {
+        if !crate::promisor::lazy().enabled() {
             return;
         }
         let blob = |s: &Option<Side>| {
@@ -1166,187 +965,60 @@ impl<'a> Output<'a> {
     pub fn diffcore_with(&self, pairs: Vec<Pair>, pickaxe: bool) -> Result<Vec<Pair>, Die> {
         self.prefetch(&pairs);
         let pick = self.pickaxe.as_ref().filter(|_| pickaxe);
-        if !self.core.active() && pick.is_none() && !self.filter.is_active() {
-            return Ok(pairs);
-        }
-        type Extra = (usize, Option<std::path::PathBuf>);
-        let side = |i: usize, path: &[u8], s: &Option<Side>| {
-            s.as_ref().map(|s| diffcore::Side {
-                path: path.to_vec(),
-                mode: s.mode,
-                oid: s.oid,
-                extra: (i, s.file.clone()),
-            })
-        };
-        let mut unmerged: Vec<(usize, Pair)> = Vec::new();
-        let mut input: Vec<diffcore::FilePair<Extra>> = Vec::new();
-        // The command's pairs, to keep their names (`--no-index` shows
-        // `/dev/null` for a missing side).
-        let mut originals: Vec<Option<Pair>> = Vec::with_capacity(pairs.len());
-        // With copy detection the old side of an unmerged path is a copy
-        // source like a modified file's; the pair itself is not shown.
-        let unmerged_sources = self.core.detect == Detect::Copies;
-        let mut source_only = std::collections::HashSet::new();
-        for (i, p) in pairs.into_iter().enumerate() {
-            if p.unmerged {
-                if unmerged_sources && let Some(old) = &p.old {
-                    let one = side(i, &p.old_path, &p.old);
-                    let two = diffcore::Side {
-                        path: p.path.clone(),
-                        mode: old.mode,
-                        oid: ObjectId::null(self.hash),
-                        extra: (i, None),
-                    };
-                    input.push(diffcore::FilePair::new(one, Some(two)));
-                    source_only.insert(i);
-                }
-                unmerged.push((i, p));
-                originals.push(None);
-                continue;
-            }
-            let one = side(i, &p.old_path, &p.old);
-            let mut two = side(i, &p.path, &p.new);
-            if p.dirty_submodule != 0 {
-                // A dirty submodule keeps the recorded commit; diffcore
-                // must not drop it as unmodified.
-                if let Some(t) = two.as_mut() {
-                    t.oid = ObjectId::null(self.hash);
-                }
-            }
-            input.push(diffcore::FilePair::new(one, two));
-            originals.push(Some(p));
-        }
+        type Extra = rgit_porcelain::diff::core::Extra;
         let contents = |s: &diffcore::Side<Extra>| self.core_contents(s);
-        let (mut result, report) = diffcore::run(input, &self.core, &contents);
+        // With textconv the pickaxe looks at the converted text (and a
+        // failing filter is fatal).
+        let conv_failed = std::cell::Cell::new(false);
+        let converted = |s: &diffcore::Side<Extra>| {
+            let data = self.core_contents(s);
+            if !self.textconv || !is_file_mode(s.mode) || type_bits(s.mode) == 0o120000 {
+                return data;
+            }
+            match self
+                .diff_attr(&s.path)
+                .ok()
+                .and_then(|a| a.textconv().map(str::to_owned))
+            {
+                Some(cmd) => super::driver::run_textconv(&cmd, &data).unwrap_or_else(|()| {
+                    conv_failed.set(true);
+                    Vec::new()
+                }),
+                None => data,
+            }
+        };
+        let run = pick.map(|how| rgit_porcelain::diff::core::PickaxeRun {
+            how,
+            all: self.pickaxe_all,
+            // `-a`, and textconv output, count as text.
+            text: matches!(how, Pickaxe::Grep(_))
+                && (self.text || (self.textconv && self.any_textconv())),
+        });
+        let (pairs, report) = rgit_porcelain::diff::core::transform(
+            pairs,
+            &self.core,
+            run,
+            &self.filter,
+            self.hash,
+            &contents,
+            &converted,
+        );
         if let Some(n) = report.rename_limit_needed {
             self.limit_needed
                 .set(Some((n, report.copies_from_modified_only)));
         }
-        let mut pickaxe_hit = true;
-        if let Some(how) = pick {
-            // With textconv the pickaxe looks at the converted text (and a
-            // failing filter is fatal).
-            let conv_failed = std::cell::Cell::new(false);
-            let converted = |s: &diffcore::Side<Extra>| {
-                let data = self.core_contents(s);
-                if !self.textconv || !is_file_mode(s.mode) || type_bits(s.mode) == 0o120000 {
-                    return data;
-                }
-                match self
-                    .diff_attr(&s.path)
-                    .ok()
-                    .and_then(|a| a.textconv().map(str::to_owned))
-                {
-                    Some(cmd) => super::driver::run_textconv(&cmd, &data).unwrap_or_else(|()| {
-                        conv_failed.set(true);
-                        Vec::new()
-                    }),
-                    None => data,
-                }
-            };
-            let literal;
-            let count_re;
-            let grep_re;
-            let criterion = match how {
-                Pickaxe::Literal(s) => {
-                    literal = move |d: &[u8]| diffcore::pickaxe::count_literal(d, s);
-                    Criterion::Count(&literal)
-                }
-                Pickaxe::Count(re) => {
-                    count_re = move |d: &[u8]| re.find_iter(d).count();
-                    Criterion::Count(&count_re)
-                }
-                Pickaxe::Grep(re) => {
-                    grep_re = move |l: &[u8]| re.is_match(l);
-                    Criterion::Grep {
-                        matches: &grep_re,
-                        // `-a`, and textconv output, count as text.
-                        text: self.text || (self.textconv && self.any_textconv()),
-                    }
-                }
-                Pickaxe::Objects(ids) => Criterion::Objects(ids),
-            };
-            result = diffcore::pickaxe::pickaxe(result, &criterion, self.pickaxe_all, &converted);
-            if conv_failed.get() {
-                return Err(Die::Fatal(
-                    crate::messages::userdiff::UNABLE_TO_READ_FILES.into(),
-                ));
-            }
-            pickaxe_hit = !result.is_empty();
-        }
-        // Back to the command's pairs, in order (unmerged paths where they
-        // were).
-        let mut out: Vec<(usize, Pair)> = Vec::with_capacity(result.len() + unmerged.len());
-        for fp in result {
-            let anchor = fp.two.as_ref().or(fp.one.as_ref()).map_or(0, |s| s.extra.0);
-            let back = |s: &Option<diffcore::Side<Extra>>| {
-                s.as_ref().map(|s| Side {
-                    mode: s.mode,
-                    oid: s.oid,
-                    file: s.extra.1.clone(),
-                })
-            };
-            let path = fp
-                .two
-                .as_ref()
-                .or(fp.one.as_ref())
-                .map(|s| s.path.clone())
-                .unwrap_or_default();
-            let old_path = fp
-                .one
-                .as_ref()
-                .map_or_else(|| path.clone(), |s| s.path.clone());
-            let renamed = match fp.status {
-                diffcore::Status::Renamed => Some(b'R'),
-                diffcore::Status::Copied => Some(b'C'),
-                _ => None,
-            };
-            if renamed.is_none() && source_only.contains(&anchor) {
-                continue;
-            }
-            if renamed.is_none() {
-                if let Some(mut p) = originals.get_mut(anchor).and_then(Option::take) {
-                    p.score = fp.score;
-                    out.push((anchor, p));
-                    continue;
-                }
-            }
-            out.push((
-                anchor,
-                Pair {
-                    old_path,
-                    path,
-                    old: back(&fp.one),
-                    new: back(&fp.two),
-                    unmerged: false,
-                    renamed,
-                    score: fp.score,
-                    dirty_submodule: 0,
-                },
+        if conv_failed.get() {
+            return Err(Die::Fatal(
+                crate::messages::userdiff::UNABLE_TO_READ_FILES.into(),
             ));
         }
-        // Unmerged paths never match a pickaxe.
-        if pick.is_none() || (self.pickaxe_all && pickaxe_hit) {
-            for (i, p) in unmerged {
-                let pos = out.partition_point(|(a, _)| *a < i);
-                out.insert(pos, (i, p));
-            }
-        }
-        let pairs = out.into_iter().map(|(_, p)| p).collect();
-        Ok(self
-            .filter
-            .apply_by(pairs, |p: &Pair| (p.status(), p.is_rewrite())))
+        Ok(pairs)
     }
 
     /// Write everything; returns the output and whether there were changes.
     pub fn render(&self, mut pairs: Vec<Pair>) -> Result<(Vec<u8>, bool), Die> {
         if self.reverse {
-            for p in &mut pairs {
-                if !p.unmerged {
-                    std::mem::swap(&mut p.old, &mut p.new);
-                    std::mem::swap(&mut p.old_path, &mut p.path);
-                }
-            }
+            rgit_porcelain::diff::core::reverse(&mut pairs);
         }
         // --no-index: files that are only on one side get their ids
         // (hashed for rename detection) when both added and deleted files
@@ -1501,26 +1173,24 @@ impl<'a> Output<'a> {
                     _ if !self.convert && s.file.is_some() && !(one_sided && renames_ran) => null,
                     _ => s.oid,
                 };
-                let (om, oo) = p.old.as_ref().map_or((0, null), |s| (s.mode, id(s, o)));
-                let (nm, no) = p.new.as_ref().map_or((0, null), |s| (s.mode, id(s, n)));
-                write!(
-                    out,
-                    ":{om:06o} {nm:06o} {} {} ",
-                    raw_ellipsis(self.abbrev(&oo, self.raw_abbrev), self.hash),
-                    raw_ellipsis(self.abbrev(&no, self.raw_abbrev), self.hash)
-                )
-                .unwrap();
-                self.write_status(&mut out, p);
+                let oo = p.old.as_ref().map_or(null, |s| id(s, o));
+                let no = p.new.as_ref().map_or(null, |s| id(s, n));
+                self.path_style().write_raw(
+                    &mut out,
+                    p,
+                    &raw_ellipsis(self.abbrev(&oo, self.raw_abbrev), self.hash),
+                    &raw_ellipsis(self.abbrev(&no, self.raw_abbrev), self.hash),
+                );
             }
         }
         if f.name_only || f.name_status {
             for (p, _, _) in &items {
                 if f.name_status {
-                    self.write_status(&mut out, p);
+                    self.path_style().write_status(&mut out, p);
                 } else {
                     // The new side's name (they differ for --no-index and
                     // blob pairs).
-                    self.write_path(&mut out, &p.path);
+                    self.path_style().write_path(&mut out, &p.path);
                 }
             }
         }
@@ -1660,34 +1330,7 @@ impl<'a> Output<'a> {
                 full.path = full_paths[k].clone();
                 full.old_path = full_old_paths[k].clone();
                 let name = self.display_name(&full);
-                if let Some(c) = p.renamed {
-                    let word = if c == b'C' { "copy" } else { "rename" };
-                    write!(out, " {word} ").unwrap();
-                    out.extend_from_slice(&name);
-                    writeln!(out, " ({}%)", p.percent()).unwrap();
-                } else if p.is_rewrite() {
-                    out.extend_from_slice(b" rewrite ");
-                    out.extend_from_slice(&name);
-                    writeln!(out, " ({}%)", p.percent()).unwrap();
-                }
-                let mut line = |what: &str, mode: u32| {
-                    write!(out, " {what} mode {mode:06o} ").unwrap();
-                    out.extend_from_slice(&name);
-                    out.push(b'\n');
-                };
-                match (&p.old, &p.new) {
-                    (None, Some(s)) => line("create", s.mode),
-                    (Some(s), None) => line("delete", s.mode),
-                    (Some(a), Some(b)) if a.mode != b.mode && p.is_rename() => {
-                        writeln!(out, " mode change {:06o} => {:06o}", a.mode, b.mode).unwrap();
-                    }
-                    (Some(a), Some(b)) if a.mode != b.mode => {
-                        write!(out, " mode change {:06o} => {:06o} ", a.mode, b.mode).unwrap();
-                        out.extend_from_slice(&name);
-                        out.push(b'\n');
-                    }
-                    _ => {}
-                }
+                rgit_porcelain::diff::format::write_summary(&mut out, p, &name);
             }
         }
         if f.patch || f.check {
@@ -1778,12 +1421,31 @@ impl<'a> Output<'a> {
                     // The program writes to our output: what we have so
                     // far goes first (patches waiting for --color-moved
                     // keep their place).
+                    if self.capture_external {
+                        if self.mark_external {
+                            out.extend_from_slice(EXTERNAL_START);
+                        }
+                        item_changed[idx] = self.run_external(
+                            &prog,
+                            p,
+                            o,
+                            n,
+                            idx,
+                            items.len(),
+                            false,
+                            Some(&mut out),
+                        )?;
+                        if self.mark_external {
+                            out.extend_from_slice(EXTERNAL_END);
+                        }
+                        continue;
+                    }
                     if pending.is_empty() {
                         self.write_out(&out);
                         out.clear();
                     }
                     item_changed[idx] =
-                        self.run_external(&prog, p, o, n, idx, items.len(), false)?;
+                        self.run_external(&prog, p, o, n, idx, items.len(), false, None)?;
                     continue;
                 }
                 if !item_changed[idx] {
@@ -1889,7 +1551,7 @@ impl<'a> Output<'a> {
                         let w = super::words::Words {
                             mode: *mode,
                             regex,
-                            colors: self.colors.as_ref(),
+                            colors: self.colors.as_ref().map(super::words::colors),
                             diff: &self.patch.diff,
                         };
                         w.patch(out, &plain);
@@ -2012,7 +1674,7 @@ impl<'a> Output<'a> {
             let w = super::words::Words {
                 mode: *mode,
                 regex: regex.as_ref(),
-                colors: self.colors.as_ref(),
+                colors: self.colors.as_ref().map(super::words::colors),
                 diff: &self.patch.diff,
             };
             for (plain, _, _) in items {
@@ -2279,6 +1941,7 @@ impl Output<'_> {
         idx: usize,
         total: usize,
         quiet: bool,
+        capture: Option<&mut Vec<u8>>,
     ) -> Result<bool, Die> {
         let sides = if p.unmerged {
             None
@@ -2292,21 +1955,16 @@ impl Output<'_> {
         // name follows, without an extended header.
         let renamed_names = (p.renamed.is_none() && !p.unmerged && p.old_path != p.path)
             .then(|| (&p.path[..], String::new()));
-        let rename = p.renamed.map(|c| {
-            let word = if c == b'C' { "copy" } else { "rename" };
+        let rename = p.renamed.map(|_| {
             let q = |path: &[u8]| {
                 let mut v = Vec::new();
                 quote_path(&mut v, path, self.quote_high);
                 String::from_utf8_lossy(&v).into_owned()
             };
+            let abbrev = |id: &ObjectId| self.abbrev(id, self.index_abbrev);
             (
                 &p.path[..],
-                format!(
-                    "similarity index {}%\n{word} from {}\n{word} to {}\n",
-                    p.percent(),
-                    q(&p.old_path),
-                    q(&p.path)
-                ),
+                rgit_porcelain::diff::external::rename_header(p, q, abbrev),
             )
         });
         let rename = rename.or(renamed_names);
@@ -2329,7 +1987,7 @@ impl Output<'_> {
         // Like every command that set up a repository, the program sees
         // where in the work tree we were started (`GIT_PREFIX`).
         let prefix = self.repo.map(|r| external::os(&r.prefix()));
-        external::run(prog, &call, cwd.as_deref(), prefix, quiet, stdout)
+        external::run(prog, &call, cwd.as_deref(), prefix, quiet, stdout, capture)
     }
 
     /// The `--output` file, created by the first call and appended to
@@ -2397,20 +2055,30 @@ impl Output<'_> {
         let repo = self.repo.filter(|_| self.convert && regular);
         let mut shown = data;
         if let (Some(repo), false) = (repo, in_worktree) {
-            // git hands over the work tree file when it has the same
-            // contents.
-            if let Some(root) = &repo.setup.work_tree {
+            // git hands over the work tree file when its index entry (where
+            // the index was read) has the side's contents and the file
+            // is unchanged by its stat data (not racily clean).
+            if let Some(root) = repo
+                .setup
+                .work_tree
+                .as_ref()
+                .filter(|_| self.worktree_files)
+            {
                 let full = root.join(external::os(&file));
                 let meta = std::fs::symlink_metadata(&full).ok();
-                if meta.is_some_and(|m| m.is_file()) && type_bits(s.mode) != 0o120000 {
-                    if let Ok(raw) = std::fs::read(&full) {
-                        let conv = repo.converter()?;
-                        let opts = rgit_convert::Options::inspect(conv.config());
-                        let blob = conv.to_git(path, raw, opts)?;
-                        if rgit_hash::hash_object(self.hash, "blob", &blob).ok() == Some(s.oid) {
-                            in_worktree = true;
-                        }
-                    }
+                let index = self
+                    .ext_index
+                    .get_or_init(|| repo.read_index().ok())
+                    .as_ref();
+                if let (Some(meta), Some((index, mtime))) = (meta, index)
+                    && meta.is_file()
+                    && type_bits(s.mode) != 0o120000
+                    && let Some(e) = index.get(&file, rgit_index::Stage::MERGED)
+                {
+                    let opts = repo.stat_options();
+                    in_worktree = e.id == s.oid
+                        && rgit_worktree::stat::compare(e, &meta, &opts).is_empty()
+                        && !mtime.is_some_and(|m| rgit_worktree::stat::is_racy(e, m, &opts));
                 }
             }
             if !in_worktree && type_bits(s.mode) != 0o120000 {
@@ -2441,7 +2109,7 @@ impl Output<'_> {
             let attr = self.diff_attr(&p.old_path)?;
             if let Some(prog) = self.external_program(&attr) {
                 changed[idx] = !prog.trust_exit_code
-                    || self.run_external(&prog, p, o, n, idx, items.len(), true)?;
+                    || self.run_external(&prog, p, o, n, idx, items.len(), true, None)?;
             }
         }
         Ok(())

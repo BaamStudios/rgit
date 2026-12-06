@@ -81,6 +81,116 @@ pub fn set_unset_env_vars(list: &str) {
     let _ = list;
 }
 
+/// The environment a started program gets, described as a change of the
+/// process environment: inherit it (the default, what the command line
+/// does), or start from an empty one; then set and remove variables.
+///
+/// A library hands each program it starts (hooks, filters, credential
+/// helpers, signing programs, merge drivers, textconv, transport helpers)
+/// the environment of the repository handle this way instead of the one
+/// of the process. Apply it with [`ChildEnv::apply`] right after the
+/// [`Command`] is made: the variables the caller sets afterwards (`GIT_DIR`
+/// for a hook, ...) win over it.
+///
+/// ```
+/// use rgit_fs::spawn::ChildEnv;
+///
+/// let mut env = ChildEnv::empty();
+/// env.set("PATH", "/usr/bin:/bin").set("LANG", "C").remove("LANG");
+/// let mut cmd = std::process::Command::new("true");
+/// env.apply(&mut cmd);
+/// assert!(!env.inherits());
+/// assert_eq!(env.lookup("PATH"), Some(Some(std::ffi::OsStr::new("/usr/bin:/bin"))));
+/// assert_eq!(env.lookup("LANG"), Some(None));
+/// assert_eq!(env.lookup("HOME"), Some(None));
+/// assert!(ChildEnv::default().is_unchanged());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChildEnv {
+    clear: bool,
+    /// Changes in order; `None` removes the variable.
+    vars: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+}
+
+impl ChildEnv {
+    /// The environment of the process, unchanged (the same as
+    /// [`ChildEnv::default`]).
+    #[must_use]
+    pub fn inherit() -> ChildEnv {
+        ChildEnv::default()
+    }
+
+    /// An empty environment: the program gets only what is
+    /// [`set`](ChildEnv::set) (and what the caller adds).
+    #[must_use]
+    pub fn empty() -> ChildEnv {
+        ChildEnv {
+            clear: true,
+            vars: Vec::new(),
+        }
+    }
+
+    /// Set `name` to `value`.
+    pub fn set(
+        &mut self,
+        name: impl Into<std::ffi::OsString>,
+        value: impl Into<std::ffi::OsString>,
+    ) -> &mut ChildEnv {
+        self.vars.push((name.into(), Some(value.into())));
+        self
+    }
+
+    /// Remove `name`.
+    pub fn remove(&mut self, name: impl Into<std::ffi::OsString>) -> &mut ChildEnv {
+        self.vars.push((name.into(), None));
+        self
+    }
+
+    /// Whether the program starts from the process environment.
+    #[must_use]
+    pub fn inherits(&self) -> bool {
+        !self.clear
+    }
+
+    /// Whether the program gets the process environment as it is.
+    #[must_use]
+    pub fn is_unchanged(&self) -> bool {
+        !self.clear && self.vars.is_empty()
+    }
+
+    /// What this says about `name`: `Some(Some(value))` set,
+    /// `Some(None)` absent (removed, or never set in an empty
+    /// environment), `None` inherited from the process.
+    #[must_use]
+    pub fn lookup(&self, name: impl AsRef<OsStr>) -> Option<Option<&OsStr>> {
+        let name = name.as_ref();
+        match self.vars.iter().rev().find(|(k, _)| k == name) {
+            Some((_, v)) => Some(v.as_deref()),
+            None if self.clear => Some(None),
+            None => None,
+        }
+    }
+
+    /// The variables set, in order (later ones win).
+    pub fn vars(&self) -> impl Iterator<Item = (&OsStr, Option<&OsStr>)> {
+        self.vars.iter().map(|(k, v)| (k.as_os_str(), v.as_deref()))
+    }
+
+    /// Give `command` this environment. Call it before the caller's own
+    /// [`Command::env`] calls: clearing removes those too.
+    pub fn apply(&self, command: &mut Command) {
+        if self.clear {
+            command.env_clear();
+        }
+        for (k, v) in &self.vars {
+            match v {
+                Some(v) => command.env(k, v),
+                None => command.env_remove(k),
+            };
+        }
+    }
+}
+
 /// A command for `program`: [`Command::new`] on Unix; on Windows the
 /// program is resolved (see the module documentation) so that scripts work.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
@@ -107,6 +217,27 @@ pub fn command_in(program: impl AsRef<OsStr>, dir: Option<&std::path::Path>) -> 
         let _ = dir;
         Command::new(program)
     }
+}
+
+/// [`command_in`] with the environment `env`: the one spawn helper every
+/// program the library starts goes through.
+///
+/// ```
+/// use rgit_fs::spawn::{ChildEnv, command_with};
+///
+/// let mut env = ChildEnv::inherit();
+/// env.set("RGIT_EXAMPLE", "1");
+/// let cmd = command_with("true", None, &env);
+/// assert_eq!(cmd.get_envs().count(), 1);
+/// ```
+pub fn command_with(
+    program: impl AsRef<OsStr>,
+    dir: Option<&std::path::Path>,
+    env: &ChildEnv,
+) -> Command {
+    let mut c = command_in(program, dir);
+    env.apply(&mut c);
+    c
 }
 
 /// The path of the running program for starting `git` again.

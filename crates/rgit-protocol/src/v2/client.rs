@@ -52,7 +52,8 @@ use crate::agent;
 use crate::capabilities::{Capabilities, ProtocolVersion};
 use crate::error::{Error, Result};
 use crate::pktline::{Packet, Reader, Writer};
-use crate::sideband::{Band, Progress, demux};
+use crate::sideband::{Band, demux};
+use rgit_progress::callback::Progress as RemoteProgress;
 
 use super::negotiate::{INITIAL_HAVES, MAX_IN_VAIN, Negotiator, next_have_count};
 
@@ -299,6 +300,7 @@ pub struct Client<C> {
     caps: Capabilities,
     format: HashKind,
     agent: String,
+    advertise_sid: bool,
     /// The current `fetch` response is multiplexed (`sideband-all`).
     sideband_all: bool,
     /// Progress (sideband 2) met while reading a multiplexed response, not
@@ -352,6 +354,7 @@ impl<C: Duplex> Client<C> {
             caps,
             format,
             agent: agent::agent().to_owned(),
+            advertise_sid: false,
             sideband_all: false,
             pending: Vec::new(),
             pending_error: None,
@@ -384,6 +387,12 @@ impl<C: Duplex> Client<C> {
     /// [`agent::agent`]).
     pub fn set_agent(&mut self, agent: impl Into<String>) {
         self.agent = agent.into();
+    }
+
+    /// `transfer.advertiseSID`: send this process's session id when the
+    /// server advertises `session-id` (off by default).
+    pub fn set_advertise_sid(&mut self, on: bool) {
+        self.advertise_sid = on;
     }
 
     /// Whether the server accepts `filter` in `fetch`.
@@ -443,7 +452,7 @@ impl<C: Duplex> Client<C> {
             let agent = format!("agent={}", self.agent);
             self.line(&agent)?;
         }
-        if let Some(sid) = crate::session_id::capability(&self.caps) {
+        if let Some(sid) = crate::session_id::capability(&self.caps, self.advertise_sid) {
             self.line(&sid)?;
         }
         if self.caps.contains("object-format") {
@@ -500,12 +509,13 @@ impl<C: Duplex> Client<C> {
 
     /// Show the progress and error messages met in a multiplexed
     /// response.
-    fn drain<P: Write>(&mut self, progress: &mut Progress<P>) -> Result<()> {
+    fn drain<P: RemoteProgress + ?Sized>(&mut self, progress: &mut P) -> Result<()> {
         for p in std::mem::take(&mut self.pending) {
-            progress.feed(&p)?;
+            progress.remote_message(&p);
         }
         if let Some(m) = self.pending_error.take() {
-            progress.remote_error(&m)?;
+            progress.remote_end();
+            progress.remote_error(&m);
         }
         Ok(())
     }
@@ -672,11 +682,11 @@ impl<C: Duplex> Client<C> {
         &mut self,
         args: &FetchArgs,
         negotiator: &mut dyn Negotiator,
-        progress: &mut Progress<P>,
+        progress: &mut P,
         mut on_pack: F,
     ) -> Result<FetchOutcome>
     where
-        P: Write,
+        P: RemoteProgress + ?Sized,
         F: FnMut(&[u8]) -> io::Result<()>,
     {
         self.sideband_all = args.sideband_all && self.supports_sideband_all();
@@ -695,11 +705,11 @@ impl<C: Duplex> Client<C> {
         &mut self,
         args: &FetchArgs,
         negotiator: &mut dyn Negotiator,
-        progress: &mut Progress<P>,
+        progress: &mut P,
         on_pack: &mut F,
     ) -> Result<FetchOutcome>
     where
-        P: Write,
+        P: RemoteProgress + ?Sized,
         F: FnMut(&[u8]) -> io::Result<()>,
     {
         let mut outcome = FetchOutcome::default();
@@ -941,11 +951,11 @@ impl<C: Duplex> Client<C> {
 
     /// The sections after `acknowledgments` (or of a response to `done`),
     /// starting with the header packet `first`.
-    fn read_sections<P: Write, F: FnMut(&[u8]) -> io::Result<()>>(
+    fn read_sections<P: RemoteProgress + ?Sized, F: FnMut(&[u8]) -> io::Result<()>>(
         &mut self,
         first: Pkt,
         outcome: &mut FetchOutcome,
-        progress: &mut Progress<P>,
+        progress: &mut P,
         on_pack: &mut F,
     ) -> Result<()> {
         // Sections must come in this order; each may appear once.
@@ -1053,9 +1063,9 @@ impl<C: Duplex> Client<C> {
 
     /// The side-band-64k stream of the `packfile` section, up to its flush
     /// packet.
-    fn read_packfile<P: Write, F: FnMut(&[u8]) -> io::Result<()>>(
+    fn read_packfile<P: RemoteProgress + ?Sized, F: FnMut(&[u8]) -> io::Result<()>>(
         &mut self,
-        progress: &mut Progress<P>,
+        progress: &mut P,
         on_pack: &mut F,
     ) -> Result<()> {
         let name = self.reader.tracer_mut().name().to_owned();
@@ -1068,22 +1078,26 @@ impl<C: Duplex> Client<C> {
     }
 }
 
-pub(crate) fn read_sideband<R: Read, P: Write, F: FnMut(&[u8]) -> io::Result<()>>(
+pub(crate) fn read_sideband<
+    R: Read,
+    P: RemoteProgress + ?Sized,
+    F: FnMut(&[u8]) -> io::Result<()>,
+>(
     reader: &mut Reader<R>,
-    progress: &mut Progress<P>,
+    progress: &mut P,
     on_pack: &mut F,
 ) -> Result<()> {
     loop {
         let packet = match reader.read_or_eof() {
             Ok(Some(p)) => p,
             Ok(None) | Err(Error::HungUp) => {
-                progress.finish()?;
+                progress.remote_end();
                 return Err(Error::SidebandDisconnect);
             }
             Err(e) => return Err(e),
         };
         let Packet::Data(payload) = packet else {
-            progress.finish()?;
+            progress.remote_end();
             return Ok(());
         };
         match demux(payload) {
@@ -1092,16 +1106,17 @@ pub(crate) fn read_sideband<R: Read, P: Write, F: FnMut(&[u8]) -> io::Result<()>
                     on_pack(d)?;
                 }
             }
-            Ok(Band::Progress(p)) => progress.feed(p)?,
+            Ok(Band::Progress(p)) => progress.remote_message(p),
             Ok(Band::Error(m)) => {
                 let msg = m.to_vec();
-                progress.remote_error(&msg)?;
+                progress.remote_end();
+                progress.remote_error(&msg);
                 let text = String::from_utf8_lossy(&msg);
                 let text = text.strip_suffix('\n').unwrap_or(&text);
                 return Err(Error::SidebandFatal(text.to_owned()));
             }
             Err(e) => {
-                progress.finish()?;
+                progress.remote_end();
                 return Err(e);
             }
         }

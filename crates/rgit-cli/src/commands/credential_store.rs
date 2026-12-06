@@ -41,7 +41,7 @@ pub fn run(_ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     drop(parser);
     let action = args[0].as_str();
-    let want = read_helper_request(&mut io::stdin().lock()).map_err(|e| Die::Fatal(e.to_string()))?;
+    let want = read_helper_request(&mut io::stdin().lock(), &crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))?;
 
     let explicit = file.borrow().clone().map(PathBuf::from);
     let files = match explicit {

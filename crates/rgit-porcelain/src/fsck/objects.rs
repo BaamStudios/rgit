@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: MIT
+//! Reading and checking every object of the repository.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use rgit_hash::{HashKind, ObjectId};
+use rgit_object::fsck::{self, Control, MsgId, Severity, SpecialFile};
+use rgit_object::{ObjectKind, TreeIter};
+use rgit_odb::{LooseOptions, LooseStore};
+use rgit_pack::{DeltaBaseCache, PackSet};
+
+use super::{
+    Checker, ERROR_OBJECT, ERROR_PACK, Emit, Event, HAS, KIND_SHIFT, PROMISOR, Step, USED,
+    kind_code, messages as msg, severity_of,
+};
+use crate::Repo;
+
+/// Largest `.gitattributes` blob git parses (100 MiB).
+const MAX_ATTRIBUTES_SIZE: usize = 100 << 20;
+/// Longest `.gitattributes` line git parses.
+const MAX_ATTRIBUTES_LINE: usize = 2048;
+
+/// The loose object files below `dir`, sorted by id.
+fn loose_ids(dir: &Path, hash: HashKind) -> Vec<(ObjectId, PathBuf)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    let mut subdirs: Vec<(String, PathBuf)> = rd
+        .filter_map(Result::ok)
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                rgit_fs::path::to_slash(e.path()),
+            )
+        })
+        .filter(|(n, _)| n.len() == 2 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .collect();
+    subdirs.sort();
+    for (prefix, sub) in subdirs {
+        let Ok(rd) = std::fs::read_dir(&sub) else {
+            continue;
+        };
+        let mut names: Vec<(String, PathBuf)> = rd
+            .filter_map(Result::ok)
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    rgit_fs::path::to_slash(e.path()),
+                )
+            })
+            .collect();
+        names.sort();
+        for (name, path) in names {
+            if name.len() + 2 != hash.hex_len() {
+                continue;
+            }
+            if let Ok(oid) = ObjectId::from_hex(hash, format!("{prefix}{name}").as_bytes()) {
+                out.push((oid, path));
+            }
+        }
+    }
+    out
+}
+
+/// The links of one object while it is read.
+#[derive(Default)]
+pub(super) struct LinkBuf {
+    links: Vec<(ObjectId, ObjectKind)>,
+    nums: Vec<u32>,
+    /// With `name_objects`: the paths of tree entries (`name` or
+    /// `name/`), ending at `ends[i]`.
+    paths: Vec<u8>,
+    ends: Vec<u32>,
+}
+
+impl LinkBuf {
+    fn clear(&mut self) {
+        self.links.clear();
+        self.nums.clear();
+        self.paths.clear();
+        self.ends.clear();
+    }
+
+    fn push(&mut self, oid: ObjectId, kind: ObjectKind, names: bool, path: &[u8], slash: bool) {
+        self.links.push((oid, kind));
+        if names {
+            self.paths.extend_from_slice(path);
+            if slash {
+                self.paths.push(b'/');
+            }
+            self.ends.push(self.paths.len() as u32);
+        }
+    }
+}
+
+impl Checker {
+    /// Read, verify and check every object (with
+    /// [`super::Options::full`], those of the alternates too).
+    pub fn scan_objects(&mut self, repo: &Repo, emit: &mut Emit<'_>) {
+        let mut dirs = repo.object_dirs();
+        if !self.opts.full {
+            dirs.truncate(1);
+        }
+        if self.opts.verbose {
+            emit(Event::Step(Step::ObjectDirectories {
+                several: dirs.len() > 1,
+            }));
+        }
+        let hash = self.hash;
+        let loose: Vec<Vec<(ObjectId, PathBuf)>> =
+            dirs.iter().map(|d| loose_ids(d, hash)).collect();
+        let packs: Vec<_> = dirs
+            .iter()
+            .flat_map(|dir| PackSet::open(dir.join("pack"), hash).packs())
+            .collect();
+        // Number the objects: sorted, so that a number is found by binary
+        // search.
+        let mut ids: Vec<ObjectId> = Vec::with_capacity(
+            loose.iter().map(Vec::len).sum::<usize>()
+                + packs
+                    .iter()
+                    .map(|p| p.index().len() as usize)
+                    .sum::<usize>(),
+        );
+        for l in &loose {
+            ids.extend(l.iter().map(|(id, _)| *id));
+        }
+        for p in &packs {
+            let index = p.index();
+            ids.extend((0..index.len()).map(|pos| index.id_at(pos)));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        self.set_ids(ids);
+
+        // Like git, the meters follow the checks of object contents: none
+        // with connectivity_only.
+        let progress = self.opts.meters.is_shown() && !self.opts.connectivity_only;
+        let mut links = LinkBuf::default();
+        for (dir, objects) in dirs.iter().zip(&loose) {
+            let store = LooseStore::new(dir, hash, LooseOptions::default());
+            // One step per fan-out directory, shown as its objects are read.
+            let mut meter = progress.then(|| {
+                rgit_progress::Progress::start(
+                    msg::CHECKING_OBJECT_DIRECTORIES,
+                    256,
+                    &self.opts.meters,
+                )
+            });
+            for (i, (oid, path)) in objects.iter().enumerate() {
+                if i % 256 == 0 && self.cancelled() {
+                    return;
+                }
+                if let Some(m) = &mut meter {
+                    m.set(u64::from(oid.as_bytes()[0]) + 1);
+                }
+                self.scan_loose(&store, oid, path, &mut links, emit);
+            }
+            if let Some(mut m) = meter {
+                m.set(256);
+                m.stop();
+            }
+        }
+        drop(loose);
+        let total: u64 = packs.iter().map(|p| u64::from(p.index().len())).sum();
+        // The packed objects, counted pack by pack.
+        let mut meter = (progress && self.opts.full && total > 0).then(|| {
+            rgit_progress::Progress::start(msg::CHECKING_OBJECTS, total, &self.opts.meters)
+        });
+        let mut done = 0u64;
+        if let Some(m) = &mut meter {
+            m.set(0);
+        }
+        for pack in &packs {
+            self.scan_pack(pack, &mut links, emit);
+            done += u64::from(pack.index().len());
+            if let Some(m) = &mut meter {
+                m.set(done);
+            }
+        }
+        if let Some(m) = meter {
+            m.stop();
+        }
+        self.check_special_blobs(repo, emit);
+        // Missing promisor objects are expected only in a repository with
+        // a promisor remote.
+        if self.any_promisor && !crate::maintenance::has_promisor_remote(&repo.config) {
+            for f in &mut self.flags {
+                *f &= !PROMISOR;
+            }
+            self.any_promisor = false;
+        }
+    }
+
+    fn scan_loose(
+        &mut self,
+        store: &LooseStore,
+        oid: &ObjectId,
+        path: &Path,
+        links: &mut LinkBuf,
+        emit: &mut Emit<'_>,
+    ) {
+        if self.opts.connectivity_only {
+            // Only the type, and the links of commits, trees and tags.
+            match store.header(oid) {
+                Ok(Some(h)) if h.kind == ObjectKind::Blob => {
+                    self.note_object(oid, ObjectKind::Blob, None, links, emit);
+                }
+                Ok(Some(_)) => {
+                    if let Ok(Some(o)) = store.read(oid) {
+                        self.note_object(oid, o.kind, Some(&o.data), links, emit);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let big = matches!(store.header(oid),
+            Ok(Some(h)) if h.kind == ObjectKind::Blob && h.size > self.big_file_threshold);
+        let verified = if big {
+            // Large blobs are hashed as a stream and not kept.
+            store.verify_stream(oid).map(|h| rgit_odb::RawObject {
+                kind: h.kind,
+                data: Vec::new(),
+            })
+        } else {
+            store.verify(oid)
+        };
+        match verified {
+            Ok(o) => {
+                if self.opts.verbose {
+                    emit(Event::Step(Step::Object {
+                        id: oid,
+                        kind: o.kind,
+                    }));
+                }
+                if big {
+                    self.note_object(oid, o.kind, None, links, emit);
+                } else {
+                    self.note_object(oid, o.kind, Some(&o.data), links, emit);
+                    self.check_object(oid, o.kind, &o.data, emit);
+                }
+            }
+            Err(error) => {
+                self.errors |= ERROR_OBJECT;
+                emit(Event::CorruptLoose {
+                    id: oid,
+                    path,
+                    error: &error,
+                });
+            }
+        }
+    }
+
+    fn scan_pack(&mut self, pack: &rgit_pack::Pack, links: &mut LinkBuf, emit: &mut Emit<'_>) {
+        let index = pack.index();
+        let data = match pack.data() {
+            Ok(d) => d,
+            Err(error) => {
+                emit(Event::BadPack {
+                    pack: pack.path(),
+                    error: &error,
+                });
+                self.errors |= ERROR_PACK;
+                return;
+            }
+        };
+        if !self.opts.connectivity_only {
+            if let Err(error) = index
+                .verify_checksum()
+                .and_then(|()| data.verify_checksum())
+            {
+                emit(Event::BadPack {
+                    pack: pack.path(),
+                    error: &error,
+                });
+                self.errors |= ERROR_PACK;
+            }
+        }
+        let mut entries: Vec<(u64, u32)> = (0..index.len())
+            .filter_map(|pos| index.offset_at(pos).ok().map(|off| (off, pos)))
+            .collect();
+        entries.sort_unstable();
+        let mut cache = DeltaBaseCache::new(rgit_pack::DEFAULT_DELTA_BASE_CACHE_LIMIT);
+        let promisor = pack.is_promisor();
+        let hash = self.hash;
+        for (i, (offset, pos)) in entries.into_iter().enumerate() {
+            if i % 256 == 0 && self.cancelled() {
+                return;
+            }
+            let oid = index.id_at(pos);
+            if promisor {
+                self.mark_promisor(&oid);
+                if let Ok(o) = pack.read_at(offset, &mut cache, &mut |_| None) {
+                    if o.kind != ObjectKind::Blob {
+                        let mut tmp = Vec::new();
+                        links_of(hash, o.kind, &o.data, &mut tmp);
+                        for id in tmp {
+                            self.mark_promisor(&id);
+                        }
+                    }
+                }
+            }
+            if self.opts.connectivity_only {
+                match pack.object_info(offset) {
+                    Ok((ObjectKind::Blob, _)) => {
+                        self.note_object(&oid, ObjectKind::Blob, None, links, emit);
+                    }
+                    Ok(_) => {
+                        if let Ok(o) = pack.read_at(offset, &mut cache, &mut |_| None) {
+                            self.note_object(&oid, o.kind, Some(&o.data), links, emit);
+                        }
+                    }
+                    Err(_) => {}
+                }
+                continue;
+            }
+            // Large whole blobs are hashed as a stream.
+            let big = matches!(pack.object_info(offset),
+                Ok((ObjectKind::Blob, size)) if size > self.big_file_threshold);
+            if big {
+                if let Ok(Some((kind, size, mut r))) = pack.stream_at(offset) {
+                    let actual = hash_stream(hash, kind, size, &mut r).ok();
+                    if actual != Some(oid) {
+                        emit(Event::PackedHashMismatch {
+                            id: &oid,
+                            actual,
+                            pack: pack.path(),
+                            offset,
+                        });
+                        self.errors |= ERROR_OBJECT;
+                        continue;
+                    }
+                    if self.opts.verbose {
+                        emit(Event::Step(Step::Object { id: &oid, kind }));
+                    }
+                    self.note_object(&oid, kind, None, links, emit);
+                    continue;
+                }
+            }
+            match pack.read_at(offset, &mut cache, &mut |_| None) {
+                Ok(o) => {
+                    let actual = rgit_hash::hash_object(hash, o.kind.name(), &o.data).ok();
+                    if actual != Some(oid) {
+                        emit(Event::PackedHashMismatch {
+                            id: &oid,
+                            actual,
+                            pack: pack.path(),
+                            offset,
+                        });
+                        self.errors |= ERROR_OBJECT;
+                        continue;
+                    }
+                    if self.opts.verbose {
+                        emit(Event::Step(Step::Object {
+                            id: &oid,
+                            kind: o.kind,
+                        }));
+                    }
+                    self.note_object(&oid, o.kind, Some(&o.data), links, emit);
+                    self.check_object(&oid, o.kind, &o.data, emit);
+                }
+                Err(error) => {
+                    emit(Event::PackedUnreadable {
+                        id: &oid,
+                        error: &error,
+                    });
+                    self.errors |= ERROR_OBJECT;
+                }
+            }
+        }
+    }
+
+    fn mark_promisor(&mut self, id: &ObjectId) {
+        let n = self.number(id);
+        self.flags[n as usize] |= PROMISOR;
+        self.any_promisor = true;
+    }
+
+    /// Record that `oid` exists with type `kind`, and its links.
+    fn note_object(
+        &mut self,
+        oid: &ObjectId,
+        kind: ObjectKind,
+        data: Option<&[u8]>,
+        buf: &mut LinkBuf,
+        emit: &mut Emit<'_>,
+    ) {
+        let hash = self.hash;
+        let names = self.opts.name_objects;
+        buf.clear();
+        let mut broken: Option<String> = None;
+        if let Some(data) = data {
+            match kind {
+                ObjectKind::Tree => {
+                    for e in TreeIter::new(hash, data) {
+                        match e {
+                            Ok(e) => {
+                                let (kind, slash) = match e.mode_bits & 0o170000 {
+                                    0o040000 => (ObjectKind::Tree, true),
+                                    // Submodule commits live elsewhere.
+                                    0o160000 => continue,
+                                    _ => (ObjectKind::Blob, false),
+                                };
+                                buf.push(e.oid, kind, names, e.name, slash);
+                                if e.mode_bits & 0o170000 != 0o120000 {
+                                    if let Some(
+                                        s @ (SpecialFile::Gitattributes | SpecialFile::Gitmodules),
+                                    ) = fsck::special_file(e.name)
+                                    {
+                                        self.special.push((e.oid, s));
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                broken = Some(err.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+                ObjectKind::Commit => {
+                    if let Ok(c) = rgit_object::Commit::parse(hash, data) {
+                        if let Ok(t) = c.tree() {
+                            buf.push(t, ObjectKind::Tree, names, b"", false);
+                        }
+                        let parents = c.parents();
+                        for p in parents.as_deref().unwrap_or_default() {
+                            buf.push(*p, ObjectKind::Commit, names, b"", false);
+                        }
+                        if self.opts.root && parents.is_ok_and(|p| p.is_empty()) {
+                            emit(Event::Root { id: oid });
+                        }
+                    }
+                }
+                ObjectKind::Tag => {
+                    if let Ok(t) = rgit_object::Tag::parse(hash, data) {
+                        if let (Ok(target), Ok(k)) = (t.object(), t.target_kind()) {
+                            buf.push(target, k, names, b"", false);
+                            if self.opts.tags {
+                                emit(Event::Tagged {
+                                    tag: oid,
+                                    target: &target,
+                                    kind: k,
+                                    name: t.name().unwrap_or_default(),
+                                });
+                            }
+                        }
+                    }
+                }
+                ObjectKind::Blob => {}
+            }
+        }
+        if let Some(cause) = &broken {
+            emit(Event::TreeError { id: oid, cause });
+            if !self.opts.connectivity_only {
+                emit(Event::BrokenLinks { id: oid, kind });
+                self.errors |= ERROR_OBJECT;
+            }
+        }
+        // An object is known with one type; a link that wants another one
+        // is broken.
+        let mut mismatch = false;
+        for i in 0..buf.links.len() {
+            let (lid, lkind) = buf.links[i];
+            let t = self.touch(&lid);
+            buf.nums.push(t);
+            self.flags[t as usize] |= USED;
+            match self.kind_of(t) {
+                None => self.set_kind(t, lkind),
+                Some(k) if k != lkind => {
+                    emit(Event::TypeMismatch {
+                        id: &lid,
+                        is: k,
+                        expected: lkind,
+                    });
+                    mismatch = true;
+                }
+                Some(_) => {}
+            }
+        }
+        if mismatch && broken.is_none() {
+            emit(Event::BrokenLinks { id: oid, kind });
+            self.errors |= ERROR_OBJECT;
+        }
+        let n = self.touch(oid);
+        if self.has(n) {
+            return;
+        }
+        if let Some(expected) = self.kind_of(n).filter(|&k| k != kind) {
+            emit(Event::TypeMismatch {
+                id: oid,
+                is: expected,
+                expected: kind,
+            });
+            self.errors |= ERROR_OBJECT;
+        }
+        self.flags[n as usize] |= HAS;
+        self.set_kind(n, kind);
+        self.objects += 1;
+        self.link_start[n as usize] = self.links.len() as u32;
+        self.link_len[n as usize] = buf.nums.len() as u32;
+        for (i, &t) in buf.nums.iter().enumerate() {
+            self.links
+                .push(t | u32::from(kind_code(buf.links[i].1)) << KIND_SHIFT);
+        }
+        if names {
+            let base = self.path_bytes.len() as u32;
+            self.path_bytes.extend_from_slice(&buf.paths);
+            let mut ends = buf.ends.iter();
+            for _ in 0..buf.nums.len() {
+                let end = ends.next().copied().unwrap_or(0);
+                self.link_path_end.push(base + end);
+            }
+        }
+    }
+
+    /// Run the object checks and report the findings.
+    fn check_object(&mut self, oid: &ObjectId, kind: ObjectKind, data: &[u8], emit: &mut Emit<'_>) {
+        if !self.skip.is_empty() && self.skip.contains(oid) {
+            return;
+        }
+        let mut failed = false;
+        let options = fsck::Options {
+            max_pathname_len: self.max_pathname_len,
+            allow_group_writable: !self.opts.strict,
+        };
+        // In a tag, the check of the header after `tagger` runs after an
+        // error too, and its verdict replaces the earlier ones (as in git).
+        let mut extra_header: Option<bool> = None;
+        let is_tag = kind == ObjectKind::Tag;
+        let severities = &self.severities;
+        let strict = self.opts.strict;
+        fsck::check_object(kind, self.hash, data, &options, &mut |finding| {
+            let level = severity_of(severities, strict, finding.id);
+            if finding.id == MsgId::ExtraHeaderEntry {
+                extra_header = Some(matches!(level, Severity::Error | Severity::Fatal));
+            }
+            if level == Severity::Ignore {
+                return Control::Continue;
+            }
+            emit(Event::Object {
+                id: oid,
+                kind,
+                msg_id: finding.id,
+                severity: level,
+                detail: &finding.detail,
+                cause: finding.cause.as_ref(),
+            });
+            if level == Severity::Error {
+                failed = true;
+                if !is_tag {
+                    return Control::Stop;
+                }
+            }
+            Control::Continue
+        });
+        if let Some(v) = extra_header {
+            failed = v;
+        }
+        if failed {
+            self.errors |= ERROR_OBJECT;
+        }
+    }
+
+    fn report_on(
+        &mut self,
+        oid: &ObjectId,
+        kind: ObjectKind,
+        id: MsgId,
+        text: &str,
+        emit: &mut Emit<'_>,
+    ) {
+        if self.skip.contains(oid) {
+            return;
+        }
+        let severity = self.severity(id);
+        match severity {
+            Severity::Ignore => return,
+            Severity::Error => self.errors |= ERROR_OBJECT,
+            _ => {}
+        }
+        emit(Event::Object {
+            id: oid,
+            kind,
+            msg_id: id,
+            severity,
+            detail: text,
+            cause: None,
+        });
+    }
+
+    /// Checks of `.gitattributes` and `.gitmodules` blobs named by trees.
+    fn check_special_blobs(&mut self, repo: &Repo, emit: &mut Emit<'_>) {
+        let special = std::mem::take(&mut self.special);
+        if self.opts.connectivity_only {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (oid, which) in special {
+            if !seen.insert((oid, which)) {
+                continue;
+            }
+            let Ok(Some(o)) = repo.odb.read_unreplaced(&oid) else {
+                continue;
+            };
+            if o.kind != ObjectKind::Blob {
+                let (id, text) = match which {
+                    SpecialFile::Gitmodules => (MsgId::GitmodulesBlob, msg::GITMODULES_BLOB),
+                    _ => (MsgId::GitattributesBlob, msg::GITATTRIBUTES_BLOB),
+                };
+                self.report_on(&oid, o.kind, id, text, emit);
+                continue;
+            }
+            if which == SpecialFile::Gitmodules {
+                for (id, text) in rgit_submodule::fsck::check(&o.data) {
+                    self.report_on(&oid, ObjectKind::Blob, id, &text, emit);
+                }
+                continue;
+            }
+            if o.data.len() > MAX_ATTRIBUTES_SIZE {
+                self.report_on(
+                    &oid,
+                    ObjectKind::Blob,
+                    MsgId::GitattributesLarge,
+                    msg::GITATTRIBUTES_LARGE,
+                    emit,
+                );
+            } else if o
+                .data
+                .split(|&b| b == b'\n')
+                .any(|l| l.len() >= MAX_ATTRIBUTES_LINE)
+            {
+                self.report_on(
+                    &oid,
+                    ObjectKind::Blob,
+                    MsgId::GitattributesLineLength,
+                    msg::GITATTRIBUTES_LINE_LENGTH,
+                    emit,
+                );
+            }
+        }
+    }
+}
+
+/// The ids an object refers to (for promisor objects).
+fn links_of(hash: HashKind, kind: ObjectKind, data: &[u8], out: &mut Vec<ObjectId>) {
+    match kind {
+        ObjectKind::Tree => {
+            for e in TreeIter::new(hash, data) {
+                let Ok(e) = e else { break };
+                if e.mode_bits & 0o170000 != 0o160000 {
+                    out.push(e.oid);
+                }
+            }
+        }
+        ObjectKind::Commit => {
+            if let Ok(c) = rgit_object::Commit::parse(hash, data) {
+                out.extend(c.tree());
+                out.extend(c.parents().unwrap_or_default());
+            }
+        }
+        ObjectKind::Tag => {
+            if let Ok(t) = rgit_object::Tag::parse(hash, data) {
+                out.extend(t.object());
+            }
+        }
+        ObjectKind::Blob => {}
+    }
+}
+
+/// The id of an object of `size` bytes read from `reader`.
+fn hash_stream(
+    hash: HashKind,
+    kind: ObjectKind,
+    size: u64,
+    reader: &mut dyn Read,
+) -> std::io::Result<ObjectId> {
+    let mut h = rgit_hash::object_hasher(hash, kind.name(), size);
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut left = size;
+    while left > 0 {
+        let want = left.min(buf.len() as u64) as usize;
+        let n = match reader.read(&mut buf[..want]) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        h.update(&buf[..n]);
+        left -= n as u64;
+    }
+    h.finalize()
+        .map_err(|e| std::io::Error::other(e.to_string()))
+}

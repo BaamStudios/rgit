@@ -99,6 +99,30 @@ fn iteration_matches_for_each_ref() {
                 &ours,
             );
         }
+        // The streaming iteration lists exactly what `iter` lists.
+        for prefix in [
+            "",
+            "refs/",
+            "refs/heads/",
+            "refs/heads/a",
+            "refs/heads/a/",
+            "refs/heads/a/b",
+            "refs/tags/",
+            "refs/remotes/o/",
+            "refs/nothing/",
+        ] {
+            let opts = IterOptions::prefix(prefix);
+            let streamed: Vec<IterItem> = store
+                .refs(&opts)
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                streamed,
+                store.iter(&opts).unwrap(),
+                "{label} stream {prefix}"
+            );
+        }
         let git = run_git(
             &repo,
             &a,

@@ -144,9 +144,10 @@ pub fn answer(have: &Credential) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rgit_progress::callback::Sink;
 
     fn cred(lines: &str) -> Credential {
-        super::super::read_helper_request(&mut lines.as_bytes()).unwrap()
+        super::super::read_helper_request(&mut lines.as_bytes(), &Sink::discard()).unwrap()
     }
 
     #[test]

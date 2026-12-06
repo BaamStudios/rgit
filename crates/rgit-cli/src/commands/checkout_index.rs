@@ -472,8 +472,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if let Some(mut lock) = lock.take() {
         if state.refreshed {
             let opts = crate::index_config::write_options(&repo.config, &index)?;
-            index
-                .write_locked(&mut lock, &opts)
+            crate::sparse_index::write_locked(&index, &mut lock, &opts)
                 .and_then(|()| lock.commit())
                 .map_err(|_| Die::Fatal(crate::messages::read_tree::UNABLE_TO_WRITE_INDEX.into()))?;
         }

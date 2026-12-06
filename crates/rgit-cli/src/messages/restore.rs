@@ -30,15 +30,6 @@ pub fn could_not_resolve(name: &str) -> String {
 pub fn unknown_conflict_style(style: &str) -> String {
     format!("unknown conflict style '{style}'")
 }
-/// `--ours` (`side`: "our") or `--theirs` ("their") for an unmerged path
-/// without that stage.
-pub fn no_version(path: &str, side: &str) -> String {
-    format!("path '{path}' does not have {side} version")
-}
-
-pub fn not_all_versions(path: &str) -> String {
-    format!("path '{path}' does not have all necessary versions")
-}
 
 pub fn recreated_conflicts(n: usize) -> String {
     if n == 1 {

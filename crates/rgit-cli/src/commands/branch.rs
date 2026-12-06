@@ -26,8 +26,7 @@ use rgit_hash::ObjectId;
 use rgit_object::{Commit, ObjectKind};
 use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
 use rgit_refs::files::FilesStore;
-use rgit_refs::name::check_branch_name;
-use rgit_refs::{IterItem, IterOptions, RefStore, RefUpdate, Target, Transaction};
+use rgit_refs::{IterItem, IterOptions, RefStore, Target};
 use rgit_remote::{BranchConfig, Remotes, upstream_ref};
 use rgit_repo::Setup;
 use rgit_revwalk::walk::{CommitInfo, CommitSource, Walk, WalkOptions};
@@ -115,11 +114,21 @@ impl Ctx<'_> {
         self.objects.abbrev(oid, 7)
     }
 
-    fn run_tx(&self, update: RefUpdate, hooks: &mut UpdateHooks<'_>) -> Result<(), Die> {
-        let mut tx = Transaction::new(&self.store);
-        tx.push(update)
-            .and_then(|()| tx.commit(hooks))
-            .map_err(|e| Die::Fatal(e.to_string()))
+    /// Runs `f` with the library's view of the command's repository.
+    fn with_porcelain<T>(
+        &self,
+        f: impl FnOnce(&rgit_porcelain::branch::Context<'_, Objects>) -> T,
+    ) -> T {
+        let make_hooks = || self.hooks().0;
+        let pc = rgit_porcelain::branch::Context {
+            setup: self.setup,
+            config: self.config,
+            store: &self.store,
+            objects: self.objects,
+            current: self.current.as_deref(),
+            hooks: &make_hooks,
+        };
+        f(&pc)
     }
 
     /// The upstream ref of branch `name` from its configuration.
@@ -162,7 +171,7 @@ fn not_valid_name(ctx: &Ctx<'_>, name: &str) -> Die {
 }
 
 fn valid_name(name: &str) -> bool {
-    name != "HEAD" && check_branch_name(name.as_bytes()).is_ok()
+    rgit_porcelain::branch::is_valid_name(name)
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -290,7 +299,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = refs_support::load_config(ctx, &setup)?;
     let advisor = ctx.advisor(&config)?;
-    let auto = AutoSetup::from_config(&config)?;
+    let auto = crate::tracking::auto_setup(&config)?;
     let store = refs_support::ref_store(&setup, &config);
     let objects = Objects::open(&setup);
     let revs = Revs::new(ctx, &setup)?;
@@ -468,7 +477,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         forked: upstream_patterns(&c, &forked)?,
         keys: crate::ref_filter::parse_sort_keys(&sort_specs)?,
         format: match format.borrow().as_deref() {
-            Some(f) => Some(crate::ref_filter::RefFormat::parse(f)?),
+            Some(f) => Some(crate::ref_filter::parse_format(f)?),
             None => None,
         },
         omit_empty: omit_empty.get(),
@@ -524,59 +533,18 @@ fn create(
     if !valid_name(name) {
         return Err(not_valid_name(c, name));
     }
-    let refname = format!("refs/heads/{name}");
-    let existing = match c.store.read_raw(&refname) {
-        Ok(Some(_)) if !force => return Err(Die::Fatal(msg::already_exists(name))),
-        Ok(Some(_)) => c.store.resolve_oid(&refname).ok().flatten(),
-        _ => None,
-    };
-    if existing.is_some() {
-        if let Some(path) = c.used_by(name) {
-            return Err(Die::Fatal(msg::cannot_force_update_checked_out(name, &path)));
-        }
-    }
-    // Without a start point the current branch is looked up by its full
-    // name (a tag of the same name must not make it ambiguous).
-    let (start, lookup) = match args.get(1) {
-        Some(s) => (s.clone(), s.clone()),
-        None => (
-            tracking::default_start(&c.store),
-            tracking::default_start_ref(&c.store),
-        ),
-    };
-    let start = start.as_str();
-    let oid = c
-        .revs
-        .resolve(&lookup)
-        .or_else(|| merge_base_start(c, &lookup))
-        .and_then(|id| c.objects.peel(&id).or(Some(id)));
-    let repo = c.tracking_repo();
-    let plan = tracking::plan(&repo, name, &lookup, oid.is_some(), track, &c.auto)?;
-    if oid.is_none() {
-        // A name that only matches a symbolic ref pointing nowhere.
-        for pattern in ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/"] {
-            for suffix in ["", "/HEAD"] {
-                if suffix == "/HEAD" && pattern != "refs/remotes/" {
-                    continue;
-                }
-                let full = format!("{pattern}{lookup}{suffix}");
-                if let Ok(Some(Target::Symbolic(_))) = c.store.read_raw(&full) {
-                    if c.revs.resolve(&full).is_none() {
-                        crate::argv::errln(&format!("warning: {}", msg::ignoring_dangling_symref(&full)));
-                    }
-                }
-            }
-        }
-    }
-    let oid = oid.ok_or_else(|| Die::Fatal(msg::not_valid_object_name(start)))?;
-    let mut hooks = c.hooks();
-    let update = match existing {
-        Some(old) => RefUpdate::update(refname.as_str(), oid, Some(old)).message(msg::reset_to(start)),
-        None => RefUpdate::create(refname.as_str(), oid).message(msg::created_from(start)),
-    };
-    c.run_tx(update.create_reflog(create_reflog), &mut hooks)?;
-    if let Some(plan) = plan {
-        plan.apply(&repo, name, &c.auto, c.quiet)?;
+    let options = rgit_porcelain::branch::CreateOptions::new(c.auto)
+        .with_force(force)
+        .with_create_reflog(create_reflog)
+        .with_track(track.porcelain());
+    let created = c.with_porcelain(|pc| {
+        c.revs.with_resolver(|r| {
+            rgit_porcelain::branch::create(pc, r, name, args.get(1).map(String::as_str), &options)
+        })
+    });
+    let created = created.map_err(|e| tracking::die(e, c.config))?;
+    if let Some(applied) = &created.tracking {
+        tracking::report(applied, name, c.quiet);
     }
     Ok(0)
 }
@@ -626,22 +594,6 @@ fn create_recursive(
     let code = create(c, args, parser, track, force, create_reflog)?;
     crate::branch_submodules::run(&subs, &sub, false)?;
     Ok(code)
-}
-
-/// `<a>...<b>` as a start point: the single merge base of the two (a
-/// missing side is `HEAD`).
-fn merge_base_start(c: &Ctx<'_>, start: &str) -> Option<ObjectId> {
-    let (a, b) = start.split_once("...")?;
-    let side = |s: &str| {
-        let s = if s.is_empty() { "HEAD" } else { s };
-        c.revs.resolve(s).and_then(|id| c.objects.peel(&id).or(Some(id)))
-    };
-    let (a, b) = (side(a)?, side(b)?);
-    let bases = c.revs.with_resolver(|r| r.merge_bases(&a, &b)).ok()?;
-    match bases.as_slice() {
-        [one] => Some(*one),
-        _ => None,
-    }
 }
 
 /// Is `name` the branch of this or another worktree (an unborn one when
@@ -694,7 +646,7 @@ fn edit_branch_description(ctx: &Context, c: &Ctx<'_>, args: &[String]) -> CmdRe
     std::fs::write(&path, &text).map_err(|e| Die::Fatal(e.to_string()))?;
     let env = rgit_config::SystemEnv::default();
     let editor = rgit_ident::editor::editor(c.config, &env).map_err(|p| {
-        p.print();
+        eprint!("{}", p.stderr_text());
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
     let opts = rgit_ident::editor::LaunchOptions {
@@ -705,8 +657,8 @@ fn edit_branch_description(ctx: &Context, c: &Ctx<'_>, args: &[String]) -> CmdRe
         env: ctx.child_env(),
         cwd: None,
     };
-    if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &opts) {
-        e.print();
+    if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), &path, &opts) {
+        eprint!("{}", e.stderr_text());
         return Err(Die::Exit(1));
     }
     let edited = std::fs::read(&path).map_err(|e| Die::Fatal(e.to_string()))?;
@@ -720,114 +672,60 @@ fn edit_branch_description(ctx: &Context, c: &Ctx<'_>, args: &[String]) -> CmdRe
 }
 
 fn delete_branches(c: &Ctx<'_>, args: &[String], force: bool, remote: bool) -> CmdResult {
-    let hash = c.setup.format.object_format;
+    use rgit_porcelain::branch::DeleteError;
     let head_oid = c.revs.resolve("HEAD");
     let mut code = 0;
     for name in args {
+        let r = c.with_porcelain(|pc| {
+            c.revs.with_resolver(|r| {
+                rgit_porcelain::branch::delete(pc, r, name, force, remote, head_oid.as_ref())
+            })
+        });
+        let deleted = match r {
+            Ok(d) => d,
+            Err(DeleteError::NotMerged { message, warnings }) => {
+                crate::repo_objects::print_diagnostics(&warnings);
+                crate::argv::errln(&format!("error: {message}"));
+                c.advisor
+                    .advise(Advice::ForceDeleteBranch, &msg::hint_force_delete(name))
+                    .map_err(Die::Fatal)?;
+                code = 1;
+                continue;
+            }
+            Err(e) => {
+                crate::argv::errln(&format!("error: {e}"));
+                code = 1;
+                continue;
+            }
+        };
+        crate::repo_objects::print_diagnostics(&deleted.warnings);
+        if c.quiet {
+            continue;
+        }
+        let Some(oid) = deleted.id else {
+            crate::argv::outln(&msg::deleted(name, deleted.target.as_deref().unwrap_or_default()));
+            continue;
+        };
         let refname = if remote {
             format!("refs/remotes/{name}")
         } else {
             format!("refs/heads/{name}")
         };
-        // Checked out here, or a rebase or bisect here works on it.
-        let busy = (!remote)
-            .then(|| crate::worktrees::busy_here(c.setup, &refname))
-            .flatten();
-        if busy == Some(crate::worktrees::Busy::Bisect) && c.current.as_deref() != Some(name.as_str()) {
-            crate::argv::errln(&format!("error: {}", msg::cannot_delete_for_bisect(name, &c.worktree_path())));
-            code = 1;
-            continue;
-        }
-        if !remote && ((c.current.as_deref() == Some(name.as_str()) && !c.setup.is_bare()) || busy.is_some()) {
-            crate::argv::errln(&format!("error: {}", msg::cannot_delete_checked_out(name, &c.worktree_path())));
-            code = 1;
-            continue;
-        }
-        let oid = match c.store.read_raw(&refname) {
-            Ok(Some(Target::Object(oid))) => oid,
-            // A symbolic reference goes by itself, whatever it points to.
-            Ok(Some(Target::Symbolic(target))) if !remote => {
-                let mut hooks = c.hooks();
-                let mut tx = Transaction::new(&c.store);
-                let r = tx
-                    .push(RefUpdate::symref_delete(refname.as_str(), hash, None).no_deref(true))
-                    .and_then(|()| tx.commit(&mut hooks));
-                if let Err(e) = r {
-                    crate::argv::errln(&format!("error: {e}"));
-                    code = 1;
-                } else if !c.quiet {
-                    crate::argv::outln(&msg::deleted(name, &target));
-                }
-                continue;
-            }
-            _ => {
-                if remote {
-                    crate::argv::errln(&format!("error: {}", msg::remote_not_found(name)));
-                } else {
-                    crate::argv::errln(&format!("error: {}", msg::not_found(name)));
-                }
-                code = 1;
-                continue;
-            }
+        // A reference with a bad name is shown as "broken".
+        let was = if rgit_refs::name::is_valid_refname(
+            &rgit_bstr::to_bytes(&refname),
+            rgit_refs::name::RefNameFlags::STRICT,
+        ) {
+            c.abbrev(&oid)
+        } else {
+            "broken".to_owned()
         };
-        if let Some(path) = (!remote).then(|| c.used_elsewhere(name)).flatten() {
-            let bisecting = crate::worktrees::list(c.setup, false).iter().any(|w| {
-                w.path.display().to_string() == path
-                    && std::fs::read_to_string(w.git_dir.join("BISECT_START"))
-                        .is_ok_and(|s| s.trim_end() == name.as_str())
-            });
-            if bisecting {
-                crate::argv::errln(&format!("error: {}", msg::cannot_delete_for_bisect(name, &path)));
-                code = 1;
-                continue;
-            }
-            crate::argv::errln(&format!("error: {}", msg::cannot_delete_checked_out(name, &path)));
-            code = 1;
-            continue;
-        }
-        if !force && !remote && !merged_enough(c, name, &oid, head_oid.as_ref()) {
-            crate::argv::errln(&format!("error: {}", msg::not_fully_merged(name)));
-            c.advisor
-                .advise(Advice::ForceDeleteBranch, &msg::hint_force_delete(name))
-                .map_err(Die::Fatal)?;
-            code = 1;
-            continue;
-        }
-        let mut hooks = c.hooks();
-        let mut tx = Transaction::new(&c.store);
-        let r = tx
-            .push(RefUpdate::delete(refname.as_str(), hash, Some(oid)).no_deref(true))
-            .and_then(|()| tx.commit(&mut hooks));
-        if let Err(e) = r {
-            crate::argv::errln(&format!("error: {e}"));
-            code = 1;
-            continue;
-        }
-        if !remote {
-            let _ = config_write::rename_section_in_file(
-                &c.config_path(),
-                &Default::default(),
-                &crate::tracking::branch_key(name, ""),
-                None,
-            );
-        }
-        if !c.quiet {
-            // A reference with a bad name is shown as "broken".
-            let was = if rgit_refs::name::is_valid_refname(
-                &rgit_bstr::to_bytes(&refname),
-                rgit_refs::name::RefNameFlags::STRICT,
-            ) {
-                c.abbrev(&oid)
-            } else {
-                "broken".to_owned()
-            };
-            let line = if remote {
-                msg::deleted_remote(name, &was)
-            } else {
-                msg::deleted(name, &was)
-            };
-            crate::argv::outln(&line);
-        }
+        let line = if remote {
+            msg::deleted_remote(name, &was)
+        } else {
+            msg::deleted(name, &was)
+        };
+        crate::argv::outln(&line);
     }
     Ok(code)
 }
@@ -1012,27 +910,6 @@ fn delete_merged_branches(
     Ok(code)
 }
 
-/// `branch -d`: the branch must be merged into its upstream, or into
-/// `HEAD` when it has none. Warns when the two answers differ.
-fn merged_enough(c: &Ctx<'_>, name: &str, oid: &ObjectId, head: Option<&ObjectId>) -> bool {
-    let upstream = c
-        .upstream_of(name)
-        .and_then(|r| c.revs.resolve(&r).map(|o| (r, o)));
-    let head_merged = head.is_some_and(|h| c.revs.is_ancestor(oid, h));
-    let Some((up_name, up_oid)) = upstream else {
-        return head_merged;
-    };
-    let merged = c.revs.is_ancestor(oid, &up_oid);
-    if head.is_some() && merged != head_merged {
-        if merged {
-            crate::argv::errln(&format!("warning: {}", msg::merged_to_upstream_not_head(name, &up_name)));
-        } else {
-            crate::argv::errln(&format!("warning: {}", msg::merged_to_head_not_upstream(name, &up_name)));
-        }
-    }
-    merged
-}
-
 fn rename_or_copy(c: &Ctx<'_>, args: &[String], is_copy: bool, force: bool) -> CmdResult {
     let (old, new) = match args.len() {
         0 => return Err(Die::Fatal(msg::BRANCH_NAME_REQUIRED.to_owned())),
@@ -1045,262 +922,22 @@ fn rename_or_copy(c: &Ctx<'_>, args: &[String], is_copy: bool, force: bool) -> C
         _ if is_copy => return Err(Die::Fatal(msg::TOO_MANY_COPY.to_owned())),
         _ => return Err(Die::Fatal(msg::TOO_MANY_RENAME.to_owned())),
     };
-    let old_ref = format!("refs/heads/{old}");
-    let new_ref = format!("refs/heads/{new}");
-    if !is_copy {
-        if let Some(path) = crate::worktrees::rebasing(c.setup, &old_ref) {
-            return Err(Die::Fatal(msg::being_rebased(&old_ref, &path.display().to_string())));
-        }
-    }
-    let bisected = crate::worktrees::list(c.setup, false).into_iter().find(|w| {
-        std::fs::read_to_string(w.git_dir.join("BISECT_START"))
-            .is_ok_and(|s| s.trim_end() == old.as_str())
-    });
-    if let Some(w) = bisected {
-        return Err(Die::Fatal(msg::being_bisected(&old_ref, &w.path.display().to_string())));
-    }
-    let is_current = c.current.as_deref() == Some(old.as_str());
-    // Other worktrees whose HEAD is on the old branch.
-    let others: Vec<crate::worktrees::Worktree> = crate::worktrees::list(c.setup, false)
-        .into_iter()
-        .filter(|w| !w.current && w.head_ref.as_deref() == Some(old_ref.as_str()))
-        .collect();
-    let oid = c.branch_oid(&old);
-    if oid.is_none() {
-        // An unborn branch exists as the HEAD of some worktree.
-        let unborn = is_current || !others.is_empty();
-        if unborn && is_copy {
-            return Err(Die::Fatal(msg::no_commit_on_branch(&old)));
-        }
-        if !unborn {
-            return Err(Die::Fatal(msg::no_branch_named(&old)));
-        }
-    }
-    if !valid_name(&new) {
-        return Err(not_valid_name(c, &new));
-    }
-    let target = c.branch_oid(&new);
-    if target.is_some() && old != new {
-        if !force {
-            return Err(Die::Fatal(msg::already_exists(&new)));
-        }
-        let used = if c.current.as_deref() == Some(new.as_str()) {
-            Some(c.worktree_path())
-        } else {
-            c.used_elsewhere(&new)
-        };
-        if let Some(path) = used {
-            return Err(Die::Fatal(msg::cannot_force_update_checked_out(&new, &path)));
-        }
-    }
-
-    let Some(oid) = oid else {
-        // Unborn branch: only the HEADs on it change.
-        if is_current {
-            let mut hooks = c.hooks().without_reflogs();
-            hooks.mark_symbolic("HEAD");
-            c.run_tx(
-                RefUpdate::symref_update("HEAD", new_ref.as_str(), None).no_deref(true),
-                &mut hooks,
-            )?;
-        }
-        if !move_other_heads(&others, &new_ref, |_| {}) {
-            return Err(Die::Fatal(msg::renamed_head_not_updated(&new)));
-        }
-        return Ok(0);
-    };
-    let message = if is_copy {
-        msg::copied_reflog(&old_ref, &new_ref)
-    } else {
-        msg::renamed_reflog(&old_ref, &new_ref)
-    };
-    let hash = c.setup.format.object_format;
-    let hooks = c.hooks();
-    let logs = hooks.reflogs().cloned();
-    // A reflog that is a symbolic link is neither moved nor copied.
-    if let Some(l) = logs.as_ref().filter(|_| old != new) {
-        if std::fs::symlink_metadata(l.path(&old_ref)).is_ok_and(|m| m.file_type().is_symlink()) {
-            crate::argv::errln(&format!("error: {}", msg::reflog_is_symlink(&old_ref)));
-            let failed = if is_copy { msg::COPY_FAILED } else { msg::RENAME_FAILED };
-            return Err(Die::Fatal(failed.to_owned()));
-        }
-    }
-
-    if c.store.is_reftable() && old != new {
-        // One table holds the whole rename (or copy): references and
-        // logs, as git writes it.
-        let Some(committer) = hooks.committer().cloned() else {
-            return Err(Die::Fatal(
-                if is_copy { msg::COPY_FAILED } else { msg::RENAME_FAILED }.to_owned(),
-            ));
-        };
-        if let Err(e) = c
-            .store
-            .rename_reftable(&old_ref, &new_ref, &committer, &message, is_copy)
-        {
-            crate::argv::errln(&format!("error: {e}"));
-            let failed = if is_copy { msg::COPY_FAILED } else { msg::RENAME_FAILED };
-            return Err(Die::Fatal(failed.to_owned()));
-        }
-        if !is_copy && is_current {
-            let mut h = c.hooks();
-            h.mark_symbolic("HEAD");
-            c.run_tx(
-                RefUpdate::symref_update("HEAD", new_ref.as_str(), None)
-                    .no_deref(true)
-                    .message(message.as_str()),
-                &mut h,
-            )?;
-        }
-    } else {
-        // A forced target goes away first, with its log.
-        if let Some(t) = target {
-            if old != new {
-                let mut quiet = c.hooks();
-                c.run_tx(
-                    RefUpdate::delete(new_ref.as_str(), hash, Some(t)).no_deref(true),
-                    &mut quiet,
-                )?;
-            }
-        }
-        if let Some(logs) = &logs {
-            if is_copy {
-                if old != new {
-                    logs.copy(&old_ref, &new_ref)
-                        .map_err(|e| Die::Fatal(e.to_string()))?;
-                }
-            } else {
-                logs.rename(&old_ref, &new_ref)
-                    .map_err(|e| Die::Fatal(e.to_string()))?;
-            }
-        }
-        if !is_copy && old != new {
-            // Deleting the old branch notes the change in HEAD's log when HEAD
-            // is on it.
-            let mut h = c.hooks();
-            c.run_tx(
-                RefUpdate::delete(old_ref.as_str(), hash, Some(oid))
-                    .no_deref(true)
-                    .message(message.as_str()),
-                &mut h,
-            )?;
-            // Its log was moved above; the delete must not take it along.
-        }
-        if old != new {
-            let mut silent = c.hooks().without_reflogs();
-            // A dangling symbolic reference of the new name is overwritten.
-            let dangling = matches!(c.store.read_raw(&new_ref), Ok(Some(Target::Symbolic(_))));
-            let update = if dangling {
-                RefUpdate::update(new_ref.as_str(), oid, None)
-            } else {
-                RefUpdate::create(new_ref.as_str(), oid)
-            };
-            c.run_tx(update.no_deref(true), &mut silent)?;
-        }
-        let create_log = logs
-            .as_ref()
-            .is_some_and(|l| l.exists(&new_ref) || l.exists(&old_ref))
-            || log_all_ref_updates(c);
-        hooks.log(&new_ref, oid, oid, &message, create_log);
-        if !is_copy && is_current {
-            let mut silent = c.hooks().without_reflogs();
-            silent.mark_symbolic("HEAD");
-            c.run_tx(
-                RefUpdate::symref_update("HEAD", new_ref.as_str(), None).no_deref(true),
-                &mut silent,
-            )?;
-            if old != new {
-                hooks.log("HEAD", ObjectId::null(hash), oid, &message, false);
-            }
-        }
-
-    }
-
-    if !is_copy && old != new {
-        // Other worktrees on the renamed branch follow it.
-        let moved = move_other_heads(&others, &new_ref, |w| {
-            let head = match &w.id {
-                Some(id) => format!("worktrees/{id}/HEAD"),
-                None => "main-worktree/HEAD".to_owned(),
-            };
-            hooks.log(&head, ObjectId::null(hash), oid, &message, false);
-        });
-        if !moved {
-            return Err(Die::Fatal(msg::renamed_head_not_updated(&new)));
-        }
-    }
-
-    let old_section = crate::tracking::branch_key(&old, "");
-    let new_section = crate::tracking::branch_key(&new, "");
-    if old != new {
-        let path = c.config_path();
-        let r = if is_copy {
-            config_write::copy_section_in_file(
-                &path,
-                &Default::default(),
-                &old_section,
-                &new_section,
-            )
-        } else {
-            config_write::rename_section_in_file(
-                &path,
-                &Default::default(),
-                &old_section,
-                Some(&new_section),
-            )
-        };
-        if let Err(e) = r {
-            if !matches!(
-                e.edit_error(),
-                Some(rgit_config::EditError::NoSuchSection(_))
-            ) {
-                return Err(Die::Fatal(e.to_string()));
-            }
-        }
-    }
+    c.with_porcelain(|pc| {
+        rgit_porcelain::branch::rename_or_copy(pc, &old, &new, is_copy, force, |n| {
+            PorcelainOrDie(not_valid_name(c, n))
+        })
+    })
+    .map_err(|e: PorcelainOrDie| e.0)?;
     Ok(0)
 }
 
-/// Points the `HEAD` of each of `others` at `new_ref` under its lock,
-/// calling `done` for each one moved. Reports the ones that could not be
-/// updated; false when there was one.
-fn move_other_heads(
-    others: &[crate::worktrees::Worktree],
-    new_ref: &str,
-    mut done: impl FnMut(&crate::worktrees::Worktree),
-) -> bool {
-    let mut ok = true;
-    for w in others {
-        let head = rgit_fs::path::join(&w.git_dir, "HEAD");
-        let in_stack = rgit_refs::write_head_symref(&w.git_dir, new_ref).map_err(|e| e.to_string());
-        let written = match in_stack {
-            Ok(true) => Ok(()),
-            Err(e) => Err(e),
-            Ok(false) => rgit_fs::LockFile::acquire(&head, &rgit_fs::LockOptions::new())
-            .map_err(|e| rgit_refs::messages::cannot_lock("HEAD", e))
-            .and_then(|mut lock| {
-                lock.file_mut()
-                    .write_all(&rgit_bstr::to_bytes(&format!("ref: {new_ref}\n")))
-                    .and_then(|()| lock.commit())
-                    .map_err(|e| e.to_string())
-            }),
-        };
-        match written {
-            Ok(()) => done(w),
-            Err(e) => {
-                crate::argv::errln(&format!("error: {e}"));
-                crate::argv::errln(&format!("error: {}", msg::head_of_worktree_not_updated(&w.path.display().to_string())));
-                ok = false;
-            }
-        }
-    }
-    ok
-}
+/// The error of [`rgit_porcelain::branch::rename_or_copy`]: git's report
+/// of a library error, or the one for an invalid name.
+struct PorcelainOrDie(Die);
 
-fn log_all_ref_updates(c: &Ctx<'_>) -> bool {
-    match c.config.bool("core.logallrefupdates") {
-        Ok(Some(v)) => v,
-        _ => c.setup.work_tree.is_some(),
+impl From<rgit_porcelain::Error> for PorcelainOrDie {
+    fn from(e: rgit_porcelain::Error) -> Self {
+        PorcelainOrDie(crate::repo_objects::die(e))
     }
 }
 
@@ -1352,7 +989,7 @@ fn set_upstream_to(c: &Ctx<'_>, upstream: &str, args: &[String]) -> CmdResult {
         crate::argv::errln(&format!("warning: {}", tmsg::own_upstream(&branch)));
         return Ok(0);
     }
-    plan.apply(&repo, &branch, &c.auto, c.quiet)?;
+    tracking::apply(&plan, &repo, &branch, &c.auto, c.quiet)?;
     Ok(0)
 }
 

@@ -111,7 +111,7 @@ fn print_refs(header: &Header, names: &[String]) {
 
 fn open_repo(ctx: &Context, setup: &rgit_repo::Setup) -> Result<LocalRepo, Die> {
     let config = crate::repo::load_config(ctx, setup)?;
-    LocalRepo::open(setup, config).map_err(|e| Die::Fatal(e.to_string()))
+    crate::odb_env::local_repo(setup, config, crate::callbacks::stderr_sink()).map_err(|e| Die::Fatal(e.to_string()))
 }
 
 fn list_heads(argv: &[String]) -> CmdResult {
@@ -142,10 +142,10 @@ fn verify(ctx: &Context, argv: &[String]) -> CmdResult {
     let repo = open_repo(ctx, &setup)?;
     let check = fb::check_prerequisites(&repo, &bundle.header);
     if let Prerequisites::Missing(_) = check {
-        check.report();
+        check.report(&crate::callbacks::stderr_sink());
         return Ok(1);
     }
-    check.report();
+    check.report(&crate::callbacks::stderr_sink());
     if check == Prerequisites::Ok {
         eprintln!("{}", msg::is_okay(shown_name(file)));
     }
@@ -189,11 +189,11 @@ fn unbundle(ctx: &Context, argv: &[String]) -> CmdResult {
     let repo = open_repo(ctx, &setup)?;
     let check = fb::check_prerequisites(&repo, &bundle.header);
     if check != Prerequisites::Ok {
-        check.report();
+        check.report(&crate::callbacks::stderr_sink());
         return Ok(1);
     }
     let opts = fb::UnbundleOptions {
-        progress: progress.get() > 0,
+        progress: crate::callbacks::meters(progress.get() > 0),
         title: Some(msg::UNBUNDLING.to_owned()),
         fsck: None,
     };
@@ -416,6 +416,7 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
     let mut opts = super::pack_objects::config_options(&config)?;
     opts.ofs_delta = true;
     opts.progress = pw::WriteProgress {
+        meters: crate::callbacks::meters(show_progress),
         compress: show_progress,
         write: show_progress,
         throughput: show_progress,

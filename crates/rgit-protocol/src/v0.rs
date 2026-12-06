@@ -33,7 +33,7 @@
 //!   With `no-done`, a stateless response that said `ready` continues with
 //!   the final `ACK` and the pack.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 
 use rgit_hash::{HashKind, ObjectId};
 
@@ -41,9 +41,9 @@ use crate::agent;
 use crate::capabilities::{Capabilities, NO_REFS_NAME, ProtocolVersion, split_ref_line};
 use crate::error::{Error, Result};
 use crate::pktline::{Packet, Reader, Writer};
-use crate::sideband::Progress;
 use crate::v2::client::{Duplex, FetchArgs, FetchOutcome, RemoteRef, ShallowInfo, read_sideband};
 use crate::v2::negotiate::{INITIAL_HAVES, MAX_IN_VAIN, Negotiator, next_have_count};
+use rgit_progress::callback::Progress as RemoteProgress;
 
 /// A parsed v0/v1 ref advertisement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +182,7 @@ pub struct Client<C> {
     format: HashKind,
     stateless: bool,
     agent: String,
+    advertise_sid: bool,
     /// Whether a request was sent (a session without one ends with a
     /// flush packet).
     requested: bool,
@@ -206,8 +207,15 @@ impl<C: Duplex> Client<C> {
             format: adv.format,
             stateless,
             agent: agent::agent().to_owned(),
+            advertise_sid: false,
             requested: false,
         }
+    }
+
+    /// `transfer.advertiseSID`: send this process's session id when the
+    /// server advertises `session-id` (off by default).
+    pub fn set_advertise_sid(&mut self, on: bool) {
+        self.advertise_sid = on;
     }
 
     /// The server's capabilities.
@@ -291,7 +299,10 @@ impl<C: Duplex> Client<C> {
         if has("agent") {
             out.push(format!("agent={}", self.agent));
         }
-        out.extend(crate::session_id::capability(&self.caps));
+        out.extend(crate::session_id::capability(
+            &self.caps,
+            self.advertise_sid,
+        ));
         if self.format != HashKind::Sha1 {
             out.push(format!("object-format={}", self.format.name()));
         }
@@ -346,11 +357,11 @@ impl<C: Duplex> Client<C> {
         &mut self,
         args: &FetchArgs,
         negotiator: &mut dyn Negotiator,
-        progress: &mut Progress<P>,
+        progress: &mut P,
         mut on_pack: F,
     ) -> Result<FetchOutcome>
     where
-        P: Write,
+        P: RemoteProgress + ?Sized,
         F: FnMut(&[u8]) -> io::Result<()>,
     {
         let mut outcome = FetchOutcome::default();

@@ -374,7 +374,7 @@ impl Replace<'_> {
 
         let env = rgit_config::SystemEnv::default();
         let editor = rgit_ident::editor::editor(&self.repo.config, &env).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let advisor = self.ctx.advisor(&self.repo.config)?;
@@ -385,8 +385,8 @@ impl Replace<'_> {
             env: self.ctx.child_env(),
             cwd: None,
         };
-        if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &opts) {
-            e.print();
+        if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), &path, &opts) {
+            eprint!("{}", e.stderr_text());
             return Err(Die::Error(msg::EDITING_FAILED.into(), FAILED));
         }
 

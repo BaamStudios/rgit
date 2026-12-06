@@ -13,8 +13,9 @@ use std::io::Write;
 mod trivial;
 
 use rgit_hash::ObjectId;
-use rgit_merge::{
-    Algorithm, DirectoryRenames, Favor, MergeResult, MessageKind, ObjectCommits, Options, Subtree,
+use rgit_merge::{MergeResult, MessageKind, ObjectCommits, Options};
+pub(crate) use rgit_porcelain::merge::{
+    StrategyOptionError, apply_rename_config, apply_strategy_option,
 };
 use rgit_object::ObjectKind;
 
@@ -22,7 +23,7 @@ use crate::messages::merge_tree as msg;
 use crate::prelude::*;
 use crate::repo::Mode;
 use crate::repository::Repo;
-use crate::revision::Resolver;
+
 
 const MODE_WRITE_TREE: i32 = 1;
 const MODE_TRIVIAL: i32 = 2;
@@ -183,40 +184,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     Ok(if result.clean { 0 } else { 1 })
 }
 
-/// Applies the rename settings of the configuration to merge options:
-/// `merge.renames` (else `diff.renames`), `merge.renameLimit` (else
-/// `diff.renameLimit`) and `merge.directoryRenames`
-/// (git-config(1)). Unparsable values keep the defaults.
-pub(crate) fn apply_rename_config(config: &rgit_config::ConfigSet, opts: &mut Options) {
-    let renames = |key: &str| {
-        let e = config.get(key)?;
-        match e.string().ok().map(|v| v.to_ascii_lowercase()) {
-            Some(v) if v == b"copies" || v == b"copy" => Some(true),
-            _ => e.bool().ok(),
-        }
-    };
-    if let Some(on) = renames("merge.renames").or_else(|| renames("diff.renames")) {
-        opts.renames = on;
-    }
-    let limit = |key: &str| config.int(key).ok().flatten();
-    if let Some(n) = limit("merge.renamelimit").or_else(|| limit("diff.renamelimit")) {
-        opts.rename_limit = usize::try_from(n).unwrap_or(0);
-    }
-    if let Some(e) = config.get("merge.directoryrenames") {
-        let conflict = e
-            .string()
-            .is_ok_and(|v| v.eq_ignore_ascii_case(b"conflict"));
-        opts.directory_renames = if conflict {
-            DirectoryRenames::Conflict
-        } else {
-            match e.bool() {
-                Ok(true) => DirectoryRenames::True,
-                Ok(false) => DirectoryRenames::False,
-                Err(_) => opts.directory_renames,
-            }
-        };
-    }
-}
 
 /// One merge: of the trees `a` and `b` against the tree-ish `base`, or of
 /// the commits `a` and `b`.
@@ -358,14 +325,6 @@ fn merge_stdin(
     Ok(0)
 }
 
-/// Why a `-X` option was not applied.
-pub(crate) enum StrategyOptionError {
-    /// git does not know it.
-    Unknown,
-    /// rgit does not implement it yet (none at the moment).
-    #[allow(dead_code)]
-    Unsupported,
-}
 
 /// Applies one `-X` option.
 fn strategy_option(opts: &mut Options, x: &str) -> Result<(), Die> {
@@ -375,62 +334,11 @@ fn strategy_option(opts: &mut Options, x: &str) -> Result<(), Die> {
     })
 }
 
-/// Applies one `-X` option to the merge options (shared with `merge`).
-pub(crate) fn apply_strategy_option(opts: &mut Options, x: &str) -> Result<(), StrategyOptionError> {
-    let unknown = || StrategyOptionError::Unknown;
-    let (name, value) = match x.split_once('=') {
-        Some((n, v)) => (n, Some(v)),
-        None => (x, None),
-    };
-    match (name, value) {
-        ("ours", None) => opts.favor = Favor::Ours,
-        ("theirs", None) => opts.favor = Favor::Theirs,
-        ("no-renames", None) => opts.renames = false,
-        ("find-renames", None) => {
-            opts.renames = true;
-            opts.rename_score = rgit_diff::diffcore::DEFAULT_RENAME_SCORE;
-        }
-        ("find-renames" | "rename-threshold", Some(v)) => {
-            if !valid_similarity(v) {
-                return Err(unknown());
-            }
-            opts.renames = true;
-            if let (Some(score), "") = rgit_diff::diffcore::parse_score(v) {
-                opts.rename_score = score;
-            }
-        }
-        ("diff-algorithm", Some(v)) => match Algorithm::parse(v) {
-            Some((algorithm, minimal)) => {
-                opts.algorithm = algorithm;
-                opts.minimal = minimal;
-            }
-            None => return Err(unknown()),
-        },
-        ("patience", None) => (opts.algorithm, opts.minimal) = (Algorithm::Patience, false),
-        ("histogram", None) => (opts.algorithm, opts.minimal) = (Algorithm::Histogram, false),
-        ("ignore-space-change", None) => opts.whitespace.change = true,
-        ("ignore-all-space", None) => opts.whitespace.all = true,
-        ("ignore-space-at-eol", None) => opts.whitespace.at_eol = true,
-        ("ignore-cr-at-eol", None) => opts.whitespace.cr_at_eol = true,
-        ("renormalize", None) => opts.renormalize = true,
-        ("no-renormalize", None) => opts.renormalize = false,
-        ("subtree", None) => opts.subtree = Subtree::Guess,
-        ("subtree", Some(p)) => opts.subtree = Subtree::Path(p.as_bytes().to_vec()),
-        _ => return Err(unknown()),
-    }
-    Ok(())
-}
 
-/// A similarity score as `find-renames=<n>` takes it: digits, optionally
-/// with a fraction or a percent sign.
-fn valid_similarity(v: &str) -> bool {
-    let digits = v.strip_suffix('%').unwrap_or(v);
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-}
 
 /// Resolves a branch argument to a commit; git's wording on failure.
 fn commit_arg(repo: &mut Repo, name: &str) -> Result<ObjectId, Die> {
-    let mut r = Resolver::new(repo);
+    let mut r = crate::revision::resolver(repo);
     let found = r
         .resolve(name)
         .ok()
@@ -443,7 +351,7 @@ fn commit_arg(repo: &mut Repo, name: &str) -> Result<ObjectId, Die> {
 
 /// Resolves a tree-ish argument (`--merge-base` mode).
 fn tree_arg(repo: &mut Repo, name: &str) -> Result<ObjectId, Die> {
-    let mut r = Resolver::new(repo);
+    let mut r = crate::revision::resolver(repo);
     let oid = r
         .resolve(name)
         .ok()

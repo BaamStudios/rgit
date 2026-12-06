@@ -215,6 +215,9 @@ impl PackSet {
     /// - `Err(Error::Corrupt)`: packs list it but no copy can be read; the
     ///   reasons were passed to `report`. The caller may still find a loose
     ///   copy.
+    /// - `Err(Error::MultiPackIndex)`: the multi-pack index is broken in a
+    ///   way git dies on (also when a delta base is read); no other copy
+    ///   is tried.
     ///
     /// `REF_DELTA` bases missing from a pack are looked up in the other
     /// packs.
@@ -253,7 +256,10 @@ impl PackSet {
     ) -> Result<Option<Object>, Error> {
         let packs = self.packs();
         let mut first_failure: Option<PathBuf> = None;
-        if let Some((pack, offset)) = self.midx_location(id, &packs, report) {
+        // An error git dies on while a delta base is read; it ends the
+        // read instead of the base being looked for elsewhere.
+        let mut fatal: Option<Error> = None;
+        if let Some((pack, offset)) = self.midx_location(id, &packs, report)? {
             let mut external = |base: &ObjectId| -> Option<Object> {
                 if depth >= 64 {
                     return None;
@@ -261,10 +267,18 @@ impl PackSet {
                 let mut tmp = DeltaBaseCache::new(0);
                 match self.read_once(base, &mut tmp, &mut |_| {}, depth + 1, &mut |_| None) {
                     Ok(Some(o)) => Some(o),
+                    Err(e @ Error::MultiPackIndex(_)) => {
+                        fatal = Some(e);
+                        None
+                    }
                     _ => fallback(base),
                 }
             };
-            match pack.read_at(offset, cache, &mut external) {
+            let result = pack.read_at(offset, cache, &mut external);
+            if let Some(e) = fatal.take() {
+                return Err(e);
+            }
+            match result {
                 Ok(o) => return Ok(Some(o)),
                 Err(e) => {
                     report(&e);
@@ -290,11 +304,18 @@ impl PackSet {
                     let mut tmp = DeltaBaseCache::new(0);
                     match self.read_once(base, &mut tmp, &mut |_| {}, depth + 1, &mut |_| None) {
                         Ok(Some(o)) => Some(o),
+                        Err(e @ Error::MultiPackIndex(_)) => {
+                            fatal = Some(e);
+                            None
+                        }
                         _ => fallback(base),
                     }
                 };
                 pack.read_at(offset, cache, &mut external)
             });
+            if let Some(e) = fatal.take() {
+                return Err(e);
+            }
             match result {
                 Ok(o) => return Ok(Some(o)),
                 Err(e) => {
@@ -312,37 +333,41 @@ impl PackSet {
     /// The pack and offset the multi-pack index selected for `id`, if the
     /// MIDX lists it and that pack is loaded. A listed pack whose index
     /// cannot be loaded is reported (`packfile ... index unavailable`).
+    /// A large offset outside the MIDX's table is
+    /// [`Error::MultiPackIndex`]: git dies there, as nothing else can find
+    /// the object in the right pack.
     fn midx_location(
         &self,
         id: &ObjectId,
         packs: &[Arc<Pack>],
         report: Report<'_>,
-    ) -> Option<(Arc<Pack>, u64)> {
-        let (layer, pos) = self.midx.as_ref()?.lookup(id)?;
-        let pack_id = layer.pack_id(pos).ok()?;
+    ) -> Result<Option<(Arc<Pack>, u64)>, Error> {
+        let Some((layer, pos)) = self.midx.as_ref().and_then(|m| m.lookup(id)) else {
+            return Ok(None);
+        };
+        let Ok(pack_id) = layer.pack_id(pos) else {
+            return Ok(None);
+        };
         let offset = match layer.offset(pos) {
             Ok(o) => o,
-            // git dies when it reads such an offset; nothing else can
-            // find the object in the right pack.
             Err(e) if e == crate::midx::messages::LARGE_OFFSET_OOB => {
-                use std::io::Write as _;
-                let _ = std::io::stdout().flush();
-                eprintln!("fatal: {e}");
-                std::process::exit(128);
+                return Err(Error::MultiPackIndex(e));
             }
-            Err(_) => return None,
+            Err(_) => return Ok(None),
         };
-        let name = layer.pack_name(pack_id)?;
+        let Some(name) = layer.pack_name(pack_id) else {
+            return Ok(None);
+        };
         let idx = rgit_fs::path::join(&self.dir, name);
         if let Some(p) = packs.iter().find(|p| p.index().path() == idx) {
-            return Some((p.clone(), offset));
+            return Ok(Some((p.clone(), offset)));
         }
         if idx.exists() {
             report(&Error::IndexUnavailable {
                 path: idx.with_extension("pack"),
             });
         }
-        None
+        Ok(None)
     }
 
     /// All ids starting with `prefix` across all packs, sorted, without

@@ -56,10 +56,3 @@ pub fn count_summary(count: u64, size: &str, human: bool) -> String {
         format!("{count} objects, {size} kilobytes")
     }
 }
-
-pub fn garbage(path: &str) -> String {
-    format!("garbage found: {path}")
-}
-pub const NO_PACK: &str = "no corresponding .pack";
-pub const NO_IDX: &str = "no corresponding .idx";
-pub const NO_IDX_OR_PACK: &str = "no corresponding .idx or .pack";

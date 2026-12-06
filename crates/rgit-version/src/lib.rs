@@ -76,11 +76,27 @@ pub fn agent_from(user_agent: Option<&OsStr>, sysname: &str) -> String {
     }
 }
 
-/// The agent string of this process (`GIT_USER_AGENT` or the default),
-/// computed once.
+static AGENT: OnceLock<String> = OnceLock::new();
+
+/// Set the agent string of this process from a `GIT_USER_AGENT` value
+/// (`None`: the default). Only the first call, made before [`agent`] is
+/// first used, has an effect; it returns whether it took effect.
+///
+/// The library does not read `GIT_USER_AGENT` itself; the command line
+/// passes the variable once at startup.
+///
+/// ```
+/// rgit_version::set_user_agent(Some(std::ffi::OsStr::new("my tool")));
+/// assert_eq!(rgit_version::agent(), "my.tool");
+/// ```
+pub fn set_user_agent(user_agent: Option<&OsStr>) -> bool {
+    AGENT.set(agent_from(user_agent, &sysname())).is_ok()
+}
+
+/// The agent string of this process: the one given to
+/// [`set_user_agent`], else the default ([`default_agent`]).
 pub fn agent() -> &'static str {
-    static AGENT: OnceLock<String> = OnceLock::new();
-    AGENT.get_or_init(|| agent_from(std::env::var_os("GIT_USER_AGENT").as_deref(), &sysname()))
+    AGENT.get_or_init(|| default_agent(&sysname()))
 }
 
 #[cfg(test)]

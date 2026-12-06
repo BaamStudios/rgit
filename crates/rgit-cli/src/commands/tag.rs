@@ -25,18 +25,15 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rgit_commit::message::{self as cmsg, Cleanup};
+use rgit_commit::message::Cleanup;
 use rgit_config::SystemEnv;
 use rgit_config::color::ColorBool;
-use rgit_date::DateContext;
 use rgit_hash::ObjectId;
 use rgit_ident::ident::{IdentConfig, Resolver, Role, Strictness};
-use rgit_object::fsck::{self, Control, Severity};
-use rgit_object::{Object, ObjectKind, SignatureRef, Tag};
+use rgit_object::{ObjectKind, SignatureRef, Tag};
 use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
 use rgit_refs::files::FilesStore;
-use rgit_refs::name::{RefNameFlags, check_refname_format};
-use rgit_refs::{IterItem, IterOptions, RefStore, RefUpdate, Target, Transaction};
+use rgit_refs::{IterItem, IterOptions, RefStore, Target};
 
 use crate::ref_filter::{self, RefFormat, RefValues, RepoParts, SortKey};
 use crate::messages::tag as msg;
@@ -298,7 +295,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             });
             let format = format.borrow().clone();
             if let Some(f) = &format {
-                values.prepare(RefFormat::parse(f)?.atoms())?;
+                values.prepare(crate::ref_filter::parse_format(f)?.atoms())?;
             }
             verify(&values, &objects, &config, &store, &args, format)
         }
@@ -470,7 +467,7 @@ fn contains_replaced(
 impl List<'_> {
     fn run(&self) -> CmdResult {
         let format = match &self.format {
-            Some(f) => Some(RefFormat::parse(f)?),
+            Some(f) => Some(crate::ref_filter::parse_format(f)?),
             None => None,
         };
         if format.as_ref().is_some_and(RefFormat::has_rest) {
@@ -687,33 +684,28 @@ fn delete(
     objects: &Objects,
     names: &[String],
 ) -> CmdResult {
+    use rgit_porcelain::tag::DeleteError;
     let mut code = 0;
-    let mut found = Vec::new();
-    for name in names {
-        let refname = format!("{TAG_PREFIX}{name}");
-        match store.read_raw(&refname) {
-            Ok(Some(Target::Object(oid))) => found.push((name, refname, oid)),
-            _ => {
-                crate::argv::errln(&format!("error: {}", msg::not_found(name)));
-                code = 1;
-            }
-        }
+    let (found, missing) = rgit_porcelain::tag::find(store, names);
+    for name in missing {
+        crate::argv::errln(&format!("error: {}", msg::not_found(name)));
+        code = 1;
     }
     if found.is_empty() {
         return Ok(code);
     }
     let mut hooks = UpdateHooks::new(setup, config, objects);
-    let mut tx = Transaction::new(store);
-    for (_, refname, oid) in &found {
-        tx.push(RefUpdate::delete(refname.as_str(), repo.hash, Some(*oid)).no_deref(true))
-            .map_err(|e| fatal(e.to_string()))?;
-    }
-    if let Err(e) = tx.commit(&mut hooks) {
-        crate::argv::errln(&format!("error: {e}"));
-        return Ok(1);
+    match rgit_porcelain::tag::delete(store, &mut hooks, repo.hash, &found) {
+        Ok(()) => {}
+        Err(DeleteError::Name(e)) => return Err(fatal(e.to_string())),
+        Err(DeleteError::Failed(e)) => {
+            crate::argv::errln(&format!("error: {e}"));
+            return Ok(1);
+        }
+        Err(_) => return Ok(1),
     }
     let mut out = crate::argv::stdout();
-    for (name, _, oid) in &found {
+    for (name, oid) in &found {
         let _ = writeln!(out, "{}", msg::deleted(name, &repo.abbrev(oid, repo.default_abbrev())));
     }
     Ok(code)
@@ -724,7 +716,7 @@ fn delete(
 fn verify(values: &RefValues<'_>, objects: &Objects, config: &rgit_config::ConfigSet, store: &FilesStore, names: &[String], format: Option<String>) -> CmdResult {
     let mut settings = None;
     let format = match format {
-        Some(f) => Some(RefFormat::parse(&f)?),
+        Some(f) => Some(crate::ref_filter::parse_format(&f)?),
         None => None,
     };
     let flags = crate::commands::verify_tag::Flags {
@@ -786,26 +778,13 @@ impl Create<'_> {
         let target = revs
             .resolve(self.object)
             .ok_or_else(|| fatal(msg::failed_to_resolve(self.object)))?;
-        let refname = format!("{TAG_PREFIX}{}", self.name);
-        if self.name.starts_with('-')
-            || self.name == "HEAD"
-            || check_refname_format(refname.as_bytes(), RefNameFlags::STRICT).is_err()
-        {
-            return Err(fatal(msg::invalid_name(self.name)));
-        }
-        let existing = match store.read_raw(&refname) {
-            Ok(Some(_)) => store.resolve_oid(&refname).ok().flatten(),
-            _ => None,
-        };
+        let refname = rgit_porcelain::tag::refname(self.name).map_err(crate::repo_objects::die)?;
+        let existing = rgit_porcelain::tag::existing(store, &refname);
         if existing.is_some() && !self.force {
             return Err(fatal(msg::already_exists(self.name)));
         }
-        let cleanup = match self.cleanup.as_deref() {
-            None | Some("strip") => Cleanup::Strip,
-            Some("whitespace") => Cleanup::Whitespace,
-            Some("verbatim") => Cleanup::Verbatim,
-            Some(m) => return Err(fatal(msg::invalid_cleanup(m))),
-        };
+        let cleanup = rgit_porcelain::tag::parse_cleanup(self.cleanup.as_deref())
+            .map_err(crate::repo_objects::die)?;
         let kind = objects
             .kind(&target)
             .ok_or_else(|| fatal(msg::failed_to_resolve(self.object)))?;
@@ -815,7 +794,7 @@ impl Create<'_> {
         let mut edited = false;
         let new = if self.annotate || self.sign {
             let (oid, used_editor) =
-                self.write_tag(ctx, repo, config, objects, target, kind, existing, cleanup, &editmsg)?;
+                self.write_tag(ctx, repo, config, target, kind, existing, cleanup, &editmsg)?;
             edited = used_editor;
             if kind == ObjectKind::Tag {
                 let advisor = ctx.advisor(config)?;
@@ -828,34 +807,9 @@ impl Create<'_> {
             target
         };
 
-        let abbrev = repo.abbrev(&target, repo.default_abbrev());
-        let what = match kind {
-            ObjectKind::Commit => match repo.read_object(&target) {
-                Some(Object::Commit(c)) => {
-                    let subject = lossy(cmsg::first_line(c.message()));
-                    let date = c
-                        .committer()
-                        .and_then(|s| s.time())
-                        .and_then(|t| short_date(t.seconds))
-                        .unwrap_or_default();
-                    msg::reflog_commit(&subject, &date)
-                }
-                _ => String::new(),
-            },
-            ObjectKind::Tree => msg::REFLOG_TREE.to_owned(),
-            ObjectKind::Blob => msg::REFLOG_BLOB.to_owned(),
-            ObjectKind::Tag => msg::REFLOG_TAG.to_owned(),
-        };
-        let update = match existing {
-            Some(old) => RefUpdate::update(refname.as_str(), new, Some(old)),
-            None => RefUpdate::create(refname.as_str(), new),
-        }
-        .message(msg::reflog_tagging(&abbrev, &what))
-        .create_reflog(self.create_reflog);
+        let message = rgit_porcelain::tag::reflog_message(repo, &target, kind, repo.default_abbrev());
         let mut hooks = UpdateHooks::new(&repo.setup, config, objects);
-        let mut tx = Transaction::new(store);
-        tx.push(update)
-            .and_then(|()| tx.commit(&mut hooks))
+        rgit_porcelain::tag::update(store, &mut hooks, &refname, new, existing, &message, self.create_reflog)
             .map_err(|e| fatal(e.to_string()))?;
         if edited {
             let _ = std::fs::remove_file(&editmsg);
@@ -876,7 +830,6 @@ impl Create<'_> {
         ctx: &Context,
         repo: &Repo,
         config: &rgit_config::ConfigSet,
-        objects: &Objects,
         target: ObjectId,
         kind: ObjectKind,
         existing: Option<ObjectId>,
@@ -886,42 +839,26 @@ impl Create<'_> {
         let message_given = self.given.is_some();
         let mut message = self.given.clone().unwrap_or_default();
         let use_editor = !message_given || self.edit;
-        let comment = comment_string(config);
+        let comment = rgit_porcelain::tag::comment_string(config);
         let mut reused = false;
         if !message_given {
             message = b"\n".to_vec();
-            if let Some(old) = existing {
-                if let Some((ObjectKind::Tag, data)) = objects.read(&old) {
-                    if let Ok(t) = Tag::parse(objects.hash(), &data) {
-                        message = t.message_and_signature().0.to_vec();
-                        reused = true;
-                    }
-                }
+            if let Some(m) = existing.and_then(|old| rgit_porcelain::tag::old_message(repo, &old)) {
+                message = m;
+                reused = true;
             }
         }
         if !self.trailers.is_empty() {
-            message = add_trailers(&message, self.trailers);
+            message = rgit_porcelain::tag::add_trailers(&message, self.trailers);
         }
         if use_editor {
             if !message_given && !reused {
-                let text = if cleanup == Cleanup::Strip {
-                    msg::template_strip(self.name, &comment)
-                } else {
-                    msg::template_keep(self.name, &comment)
-                };
-                for l in text.lines() {
-                    message.extend_from_slice(comment.as_bytes());
-                    if !l.is_empty() {
-                        message.push(b' ');
-                    }
-                    message.extend_from_slice(l.as_bytes());
-                    message.push(b'\n');
-                }
+                rgit_porcelain::tag::append_template(&mut message, self.name, &comment, cleanup);
             }
             std::fs::write(editmsg, &message).map_err(|e| fatal(e.to_string()))?;
             let env = SystemEnv::default();
             let editor = rgit_ident::editor::editor(config, &env).map_err(|p| {
-                p.print();
+                eprint!("{}", p.stderr_text());
                 Die::Exit(rgit_options::EXIT_FATAL)
             })?;
             let advisor = ctx.advisor(config)?;
@@ -932,20 +869,20 @@ impl Create<'_> {
                 env: ctx.child_env(),
                 cwd: None,
             };
-            if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), editmsg, &opts) {
-                e.print();
+            if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), editmsg, &opts) {
+                eprint!("{}", e.stderr_text());
                 crate::argv::errln(msg::SUPPLY_MESSAGE);
                 return Err(Die::Exit(1));
             }
             message = std::fs::read(editmsg).map_err(|e| fatal(e.to_string()))?;
         }
-        let cleaned = cmsg::cleanup(&message, cleanup, &comment);
+        let cleaned = rgit_porcelain::tag::cleanup(&message, cleanup, &comment);
         if use_editor && !message_given && cleaned.is_empty() {
             return Err(fatal(msg::NO_TAG_MESSAGE));
         }
 
         let icfg = IdentConfig::from_config(config).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let env = SystemEnv::default();
@@ -959,8 +896,14 @@ impl Create<'_> {
         let tagger = SignatureRef::parse(&raw)
             .and_then(|s| s.to_owned())
             .ok_or_else(|| fatal(lossy(&raw)))?;
-        let mut data = Tag::new(target, kind, self.name, Some(&tagger), cleaned).serialize();
-        if self.sign {
+        let new_tag = rgit_porcelain::tag::NewTag {
+            name: self.name,
+            target,
+            kind,
+            tagger: &tagger,
+            message: &cleaned,
+        };
+        let mut sign = |data: &[u8]| -> Result<Vec<u8>, Die> {
             let settings = crate::signing::Settings::from_config(config)?;
             let sign = match &self.local_user {
                 Some(k) => crate::signing::Sign::Key(k.clone()),
@@ -968,32 +911,24 @@ impl Create<'_> {
             };
             let ident = format!("{} <{}>", lossy(&tagger.name), lossy(&tagger.email));
             let signed = crate::signing::signing_key(&settings, &sign, &ident)
-                .and_then(|k| crate::signing::sign_buffer(&settings, &data, &k));
+                .and_then(|k| crate::signing::sign_buffer(&settings, data, &k));
             match signed {
-                Ok(sig) => data.extend_from_slice(&sig),
-                Err(crate::signing::SignError::Die(d)) => return Err(d),
+                Ok(sig) => Ok(sig),
+                Err(crate::signing::SignError::Die(d)) => Err(d),
                 Err(crate::signing::SignError::Failed) => {
                     crate::argv::errln(&format!("error: {}", crate::messages::signing::UNABLE_TO_SIGN_TAG));
                     crate::argv::errln(&msg::message_left_in(&editmsg_shown(repo)));
-                    return Err(Die::Exit(128));
+                    Err(Die::Exit(128))
                 }
             }
-        }
-        // The object must pass the checks of `git mktag`.
-        let mut problem = None;
-        fsck::check_tag(repo.hash, &data, &mut |f| {
-            if matches!(f.id.default_severity(), Severity::Fatal | Severity::Error) {
-                problem.get_or_insert_with(|| f.to_string());
-            }
-            Control::Continue
-        });
-        if let Some(p) = problem {
-            return Err(fatal(p));
-        }
-        let oid = repo
-            .odb()
-            .write(ObjectKind::Tag, &data)
-            .map_err(|e| fatal(e.to_string()))?;
+        };
+        let sign: Option<rgit_porcelain::tag::Sign<'_, Die>> =
+            if self.sign { Some(&mut sign) } else { None };
+        let oid = rgit_porcelain::tag::write_object(repo, &new_tag, sign).map_err(|e| match e {
+            rgit_porcelain::tag::ObjectError::Sign(d) => d,
+            rgit_porcelain::tag::ObjectError::Fatal(e) => crate::repo_objects::die(e),
+            _ => Die::Exit(128),
+        })?;
         Ok((oid, use_editor))
     }
 }
@@ -1047,74 +982,6 @@ fn config_bool(config: &rgit_config::ConfigSet, key: &str) -> Option<bool> {
     config.bool(key).ok().flatten()
 }
 
-/// The comment string (`core.commentChar` / `core.commentString`, the
-/// last one wins; `auto` falls back to `#` for a fresh template).
-fn comment_string(config: &rgit_config::ConfigSet) -> String {
-    let v = config
-        .entries()
-        .iter()
-        .rev()
-        .find(|e| e.name == "core.commentchar" || e.name == "core.commentstring")
-        .and_then(|e| e.value.as_ref())
-        .map(|v| lossy(v));
-    match v.as_deref() {
-        Some(s) if !s.is_empty() && s != "auto" => s.to_owned(),
-        _ => "#".into(),
-    }
-}
-
-/// `YYYY-MM-DD` of `secs` in UTC.
-fn short_date(secs: i64) -> Option<String> {
-    let mode = rgit_date::parse_date_mode("short", false).ok()?;
-    rgit_date::show_date(secs.max(0) as u64, 0, &mode, &DateContext::from_env()).ok()
-}
-
-/// Whether `line` looks like a trailer (`<token>: <value>`).
-fn is_trailer(line: &[u8]) -> bool {
-    let Some(colon) = line.iter().position(|&b| b == b':') else {
-        return false;
-    };
-    colon > 0
-        && line[..colon]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
-}
-
-/// `--trailer <token>[(=|:)<value>]...`: appended to the trailer block at
-/// the end of `message`, or as a new paragraph.
-fn add_trailers(message: &[u8], trailers: &[String]) -> Vec<u8> {
-    let mut lines = Vec::new();
-    for t in trailers {
-        let (token, value) = match t.find(['=', ':']) {
-            Some(i) => (t[..i].trim(), t[i + 1..].trim()),
-            None => (t.trim(), ""),
-        };
-        lines.push(format!("{token}: {value}\n"));
-    }
-    let trimmed_len = message
-        .iter()
-        .rposition(|b| !b.is_ascii_whitespace())
-        .map_or(0, |p| p + 1);
-    let mut out;
-    if trimmed_len == 0 {
-        out = message.to_vec();
-    } else {
-        let body = &message[..trimmed_len];
-        let last_para = match body.windows(2).rposition(|w| w == b"\n\n") {
-            Some(p) => &body[p + 2..],
-            None => body,
-        };
-        let has_block = body.windows(2).any(|w| w == b"\n\n")
-            && last_para.split(|&b| b == b'\n').all(is_trailer);
-        out = body.to_vec();
-        out.extend_from_slice(if has_block { b"\n" } else { b"\n\n" });
-    }
-    for l in lines {
-        out.extend_from_slice(l.as_bytes());
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,8 +1027,8 @@ mod tests {
 
     #[test]
     fn trailers() {
-        assert_eq!(add_trailers(b"msg\n", &["a=b".into()]), b"msg\n\na: b\n");
-        assert_eq!(add_trailers(b"msg\n\nX: y\n", &["c:d".into()]), b"msg\n\nX: y\nc: d\n");
-        assert_eq!(add_trailers(b"\n", &["e: f".into()]), b"\ne: f\n");
+        assert_eq!(rgit_porcelain::tag::add_trailers(b"msg\n", &["a=b".into()]), b"msg\n\na: b\n");
+        assert_eq!(rgit_porcelain::tag::add_trailers(b"msg\n\nX: y\n", &["c:d".into()]), b"msg\n\nX: y\nc: d\n");
+        assert_eq!(rgit_porcelain::tag::add_trailers(b"\n", &["e: f".into()]), b"\ne: f\n");
     }
 }

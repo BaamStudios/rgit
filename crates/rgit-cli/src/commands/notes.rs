@@ -343,7 +343,7 @@ impl Cmd<'_> {
         std::fs::write(&path, &text).map_err(|e| fatal(e.to_string()))?;
         let env = rgit_config::SystemEnv::default();
         let editor = rgit_ident::editor::editor(config, &env).map_err(|p| {
-            p.print();
+            eprint!("{}", p.stderr_text());
             Die::Exit(rgit_options::EXIT_FATAL)
         })?;
         let advisor = self.ctx.advisor(config)?;
@@ -352,8 +352,8 @@ impl Cmd<'_> {
             env: self.ctx.child_env(),
             cwd: None,
         };
-        if let Err(e) = rgit_ident::editor::launch(editor.as_deref(), &path, &opts) {
-            e.print();
+        if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), &path, &opts) {
+            eprint!("{}", e.stderr_text());
             return Err(fatal(msg::SUPPLY_CONTENTS));
         }
         let data = std::fs::read(&path).map_err(|e| fatal(e.to_string()))?;
@@ -596,13 +596,7 @@ impl Cmd<'_> {
             names.push((a.to_owned(), b.to_owned()));
         }
         if let Some(cmd) = rewrite {
-            let Some(mut rw) = support::Rewrite::init(self.repo, cmd)? else {
-                return Ok(0);
-            };
-            for (from, to) in &pairs {
-                rw.copy(self.repo.odb(), from, to)?;
-            }
-            rw.finish(self.repo, &msg::added_by("notes copy"), None)?;
+            support::rewrite(self.repo, cmd, &pairs, &msg::added_by("notes copy"), None)?;
             return Ok(0);
         }
         let mut loaded = self.load("copy", true)?;

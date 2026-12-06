@@ -14,7 +14,7 @@ use crate::messages::merge_file as msg;
 use crate::prelude::*;
 use crate::repo::{self, Mode};
 use crate::repo_objects::Repo;
-use crate::revision::Resolver;
+
 
 const FAVOR_OURS: i32 = 1;
 const FAVOR_THEIRS: i32 = 2;
@@ -166,30 +166,23 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
 /// `merge.conflictStyle`; an invalid value ends the command.
 pub(crate) fn config_style(config: &rgit_config::ConfigSet) -> Result<ConflictStyle, Die> {
-    let mut style = ConflictStyle::Merge;
-    for e in config.get_all("merge.conflictstyle") {
-        let value = match e.string() {
-            Ok(v) => v.to_string(),
-            Err(err) => {
-                crate::messages::print_error(&err.to_string());
-                return Err(Die::Fatal(crate::revisions::unable_to_parse(
-                    "merge.conflictstyle",
-                    e,
-                )));
+    use rgit_porcelain::merge::ConflictStyleError as E;
+    rgit_porcelain::merge::conflict_style(config).map_err(|err| {
+        let entry = match err {
+            E::Value { entry, message } => {
+                crate::messages::print_error(&message);
+                entry
             }
-        };
-        style = match ConflictStyle::from_name(&value) {
-            Some(s) => s,
-            None => {
+            E::Unknown { entry, value } => {
                 crate::messages::print_error(&msg::unknown_conflict_style(&value));
-                return Err(Die::Fatal(crate::revisions::unable_to_parse(
-                    "merge.conflictstyle",
-                    e,
-                )));
+                entry
             }
         };
-    }
-    Ok(style)
+        Die::Fatal(crate::revisions::unable_to_parse(
+            "merge.conflictstyle",
+            entry,
+        ))
+    })
 }
 
 fn prefixed(prefix: &str, path: &str) -> String {
@@ -209,7 +202,7 @@ fn read_file(path: &str) -> Result<Vec<u8>, Die> {
 }
 
 fn read_object(repo: &mut Repo, name: &str) -> Result<Vec<u8>, Die> {
-    let oid = Resolver::new(repo)
+    let oid = crate::revision::resolver(repo)
         .resolve(name)
         .map_err(|_| Die::Error(msg::object_does_not_exist(name), EXIT_ERROR))?
         .oid;

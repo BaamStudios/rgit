@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The two external inputs of every date operation: "now" and the local time zone.
 
+use std::ffi::{OsStr, OsString};
+
 use jiff::Timestamp as JTimestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
@@ -14,29 +16,56 @@ pub const TEST_DATE_NOW_ENV: &str = "GIT_TEST_DATE_NOW";
 /// "Now" plus the local time zone, the inputs every date operation depends on.
 ///
 /// Library code never reads the clock or `TZ` by itself; callers build a
-/// context once (usually with [`DateContext::from_env`]) and pass it down.
+/// context once and pass it down: with [`DateContext::new`] or
+/// [`DateContext::utc`] from fixed values, with [`DateContext::from_vars`]
+/// from an environment they hand over, or (the command line) with
+/// [`DateContext::from_env`] from the process environment.
+///
+/// ```
+/// use rgit_date::{DateContext, TimeZone};
+///
+/// let ctx = DateContext::new(1_700_000_000, TimeZone::UTC);
+/// assert_eq!(ctx.local_tz(ctx.now), 0);
+/// ```
 #[derive(Clone, Debug)]
 pub struct DateContext {
     /// Current time in seconds since the epoch.
     pub now: i64,
     /// The local time zone (`TZ`), used by the `-local` modes and the
-    /// parser; looked up on first use for [`DateContext::from_env`] (that
-    /// reads the system time zone database, which most commands never
-    /// need).
+    /// parser; looked up on first use for [`DateContext::from_env`] and
+    /// [`DateContext::from_vars`] (that reads the system time zone
+    /// database, which most commands never need).
     zone: std::sync::OnceLock<TimeZone>,
+    /// Where the zone comes from when it is looked up.
+    zone_from: ZoneFrom,
+}
+
+/// The source of a [`DateContext`]'s zone that is looked up on first use.
+#[derive(Clone, Debug)]
+enum ZoneFrom {
+    /// `TZ` of the process ([`local_zone`]).
+    Process,
+    /// The value of `TZ` the caller handed over ([`zone_from_tz`]).
+    Value(Option<OsString>),
 }
 
 impl DateContext {
+    /// A context with the fixed time `now` (seconds since the epoch) and
+    /// the local zone `zone`.
     pub fn new(now: i64, zone: TimeZone) -> Self {
         DateContext {
             now,
             zone: std::sync::OnceLock::from(zone),
+            zone_from: ZoneFrom::Value(None),
         }
     }
 
     /// The local time zone.
     pub fn zone(&self) -> &TimeZone {
-        self.zone.get_or_init(local_zone)
+        self.zone.get_or_init(|| match &self.zone_from {
+            ZoneFrom::Process => local_zone(),
+            ZoneFrom::Value(tz) => zone_from_tz(tz.as_deref()),
+        })
     }
 
     /// A context in UTC.
@@ -44,12 +73,41 @@ impl DateContext {
         DateContext::new(now, TimeZone::UTC)
     }
 
-    /// Current time from `GIT_TEST_DATE_NOW` or the system clock, local zone
-    /// from `TZ` / the system configuration.
+    /// A context from the environment `var` hands over (a lookup of
+    /// variables by name): the current time from `GIT_TEST_DATE_NOW` or
+    /// the system clock, the local zone from `TZ` or, when `var` has no
+    /// `TZ`, the system configuration ([`zone_from_tz`]). The process
+    /// environment is not consulted; the zone is looked up on first use.
+    ///
+    /// ```
+    /// use rgit_date::DateContext;
+    ///
+    /// let ctx = DateContext::from_vars(|name| match name {
+    ///     "GIT_TEST_DATE_NOW" => Some("1700000000".into()),
+    ///     "TZ" => Some("UTC".into()),
+    ///     _ => None,
+    /// });
+    /// assert_eq!(ctx.now, 1_700_000_000);
+    /// assert_eq!(ctx.local_tz(ctx.now), 0);
+    /// ```
+    pub fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Self {
+        DateContext {
+            now: now_from_vars(&var),
+            zone: std::sync::OnceLock::new(),
+            zone_from: ZoneFrom::Value(var("TZ")),
+        }
+    }
+
+    /// [`DateContext::from_vars`] with the process environment, for the
+    /// command line: current time from `GIT_TEST_DATE_NOW` or the system
+    /// clock, local zone from `TZ` / the system configuration
+    /// ([`local_zone`]). Library code takes a context from its caller
+    /// instead.
     pub fn from_env() -> Self {
         DateContext {
             now: now_from_env(),
             zone: std::sync::OnceLock::new(),
+            zone_from: ZoneFrom::Process,
         }
     }
 
@@ -155,9 +213,22 @@ impl DateContext {
     }
 }
 
-/// Read `GIT_TEST_DATE_NOW`, falling back to the system clock.
+/// Read `GIT_TEST_DATE_NOW` of the process, falling back to the system
+/// clock (for the command line; see [`now_from_vars`]).
 pub fn now_from_env() -> i64 {
-    if let Ok(v) = std::env::var(TEST_DATE_NOW_ENV) {
+    now_from_vars(|name| std::env::var_os(name))
+}
+
+/// `GIT_TEST_DATE_NOW` of the environment `var` hands over (a lookup by
+/// name), falling back to the system clock. A value that is not valid
+/// Unicode is ignored.
+///
+/// ```
+/// let now = rgit_date::now_from_vars(|_| Some("42 seconds".into()));
+/// assert_eq!(now, 42);
+/// ```
+pub fn now_from_vars(var: impl Fn(&str) -> Option<OsString>) -> i64 {
+    if let Some(v) = var(TEST_DATE_NOW_ENV).and_then(|v| v.into_string().ok()) {
         return leading_number(&v);
     }
     std::time::SystemTime::now()
@@ -195,9 +266,10 @@ pub fn tz_to_minutes(tz: i32) -> i64 {
 /// in November) on current systems.
 const DEFAULT_RULES: &str = ",M3.2.0,M11.1.0";
 
-/// The local time zone from `TZ` / the system configuration, like the C
-/// library git uses: a POSIX `TZ` value with a summer time name but no
-/// rules gets [`DEFAULT_RULES`] instead of being ignored.
+/// The local time zone from `TZ` of the process / the system
+/// configuration, like the C library git uses: a POSIX `TZ` value with a
+/// summer time name but no rules gets `DEFAULT_RULES` instead of being
+/// ignored. For the command line; see [`zone_from_tz`].
 pub fn local_zone() -> TimeZone {
     if let Some(z) = std::env::var("TZ").ok().as_deref().and_then(ruleless_posix) {
         return z;
@@ -205,7 +277,228 @@ pub fn local_zone() -> TimeZone {
     TimeZone::system()
 }
 
-/// `TZ=CET-1CEST`-style values with [`DEFAULT_RULES`] added; `None` for
+/// The local time zone for the value `tz` of `TZ` (`None`: not set), as
+/// [`local_zone`] finds it for the process: a zone name (`Europe/Berlin`,
+/// also with a leading `:` or as a path below a `zoneinfo/` directory), a
+/// POSIX rule (`CET-1CEST,M3.5.0,M10.5.0/3`, also without rules as in
+/// [`local_zone`]), a path to a TZif file; empty is UTC, a value that
+/// names no zone is UTC as well. Without `TZ` the zone of the system
+/// configuration applies (`/etc/localtime`; UTC on systems without it,
+/// where the process zone cannot be found without the process
+/// environment).
+///
+/// The result depends on `tz` and the system configuration only: the
+/// environment of the process is not read (a library passes `TZ` of its
+/// own environment, and a handle without `TZ` gets the zone of the
+/// system, not the one the process was started with).
+///
+/// ```
+/// use rgit_date::{DateContext, zone_from_tz};
+///
+/// let utc = DateContext::new(0, zone_from_tz(Some("UTC".as_ref())));
+/// assert_eq!(utc.local_tz(0), 0);
+/// let east = DateContext::new(0, zone_from_tz(Some("XYZ-2".as_ref())));
+/// assert_eq!(east.local_tz(0), 200);
+/// ```
+pub fn zone_from_tz(tz: Option<&OsStr>) -> TimeZone {
+    let Some(tz) = tz else {
+        return configured_zone();
+    };
+    let Some(tz) = tz.to_str() else {
+        return TimeZone::UTC;
+    };
+    if let Some(z) = ruleless_posix(tz) {
+        return z;
+    }
+    if tz.is_empty() {
+        return TimeZone::UTC;
+    }
+    let name = match tz.strip_prefix(':') {
+        Some(rest) => rest,
+        None => match TimeZone::posix(tz) {
+            Ok(z) => return z,
+            Err(_) => tz,
+        },
+    };
+    if let Some(at) = name.rfind("zoneinfo/")
+        && let Ok(z) = TimeZone::get(&name[at + "zoneinfo/".len()..])
+    {
+        return z;
+    }
+    if let Ok(z) = TimeZone::get(name) {
+        return z;
+    }
+    std::fs::read(name)
+        .ok()
+        .and_then(|data| TimeZone::tzif(name, &data).ok())
+        .unwrap_or(TimeZone::UTC)
+}
+
+/// The zone of the system configuration, without `TZ`.
+fn configured_zone() -> TimeZone {
+    #[cfg(unix)]
+    {
+        let path = std::path::Path::new("/etc/localtime");
+        if let Ok(target) = std::fs::read_link(path)
+            && let Some(target) = target.to_str()
+            && let Some(at) = target.rfind("zoneinfo/")
+            && let Ok(z) = TimeZone::get(&target[at + "zoneinfo/".len()..])
+        {
+            return z;
+        }
+        if let Ok(data) = std::fs::read(path)
+            && let Ok(z) = TimeZone::tzif("Local", &data)
+        {
+            return z;
+        }
+    }
+    // Windows keeps the zone in the registry; its current rules are read
+    // through `GetTimeZoneInformation` (the C library's `localtime` uses
+    // the same), not through jiff's lookup, which consults `TZ` first.
+    #[cfg(windows)]
+    {
+        windows_zone::current().unwrap_or(TimeZone::UTC)
+    }
+    #[cfg(not(windows))]
+    {
+        TimeZone::UTC
+    }
+}
+
+/// One transition date of a Windows zone (`SYSTEMTIME` in its
+/// "day-in-month" form: `day` is the week of the month, 5 the last).
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+struct WinRule {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+}
+
+/// The POSIX `TZ` value of a Windows zone: biases in minutes (UTC =
+/// local + bias), the start of standard and of daylight time. `None` for
+/// rules in absolute form (a year set), which POSIX cannot express.
+#[cfg(any(windows, test))]
+fn posix_from_windows(
+    bias: i32,
+    standard_bias: i32,
+    daylight_bias: i32,
+    standard: WinRule,
+    daylight: WinRule,
+) -> Option<String> {
+    let offset = |minutes: i32| {
+        let sign = if minutes < 0 { "-" } else { "" };
+        let m = minutes.unsigned_abs();
+        if m % 60 == 0 {
+            format!("{sign}{}", m / 60)
+        } else {
+            format!("{sign}{}:{:02}", m / 60, m % 60)
+        }
+    };
+    let mut out = format!("STD{}", offset(bias + standard_bias));
+    if daylight.month == 0 || standard.month == 0 {
+        return Some(out);
+    }
+    if standard.year != 0 || daylight.year != 0 {
+        return None;
+    }
+    let rule = |r: WinRule| {
+        format!(
+            "M{}.{}.{}/{}:{:02}:{:02}",
+            r.month,
+            r.day.clamp(1, 5),
+            r.day_of_week,
+            r.hour,
+            r.minute,
+            r.second
+        )
+    };
+    out.push_str(&format!(
+        "DST{},{},{}",
+        offset(bias + daylight_bias),
+        rule(daylight),
+        rule(standard)
+    ));
+    Some(out)
+}
+
+/// The zone Windows is configured with, without the process environment.
+#[cfg(windows)]
+mod windows_zone {
+    use jiff::tz::TimeZone;
+
+    use super::{WinRule, posix_from_windows};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: SystemTime,
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: SystemTime,
+        daylight_bias: i32,
+    }
+
+    unsafe extern "system" {
+        fn GetTimeZoneInformation(info: *mut TimeZoneInformation) -> u32;
+    }
+
+    fn rule(t: SystemTime) -> WinRule {
+        WinRule {
+            year: t.year,
+            month: t.month,
+            day_of_week: t.day_of_week,
+            day: t.day,
+            hour: t.hour,
+            minute: t.minute,
+            second: t.second,
+        }
+    }
+
+    /// The current rules of the configured zone.
+    pub(super) fn current() -> Option<TimeZone> {
+        let mut info = std::mem::MaybeUninit::<TimeZoneInformation>::zeroed();
+        // SAFETY: `info` is a properly sized and aligned
+        // TIME_ZONE_INFORMATION that the call fills in.
+        let rc = unsafe { GetTimeZoneInformation(info.as_mut_ptr()) };
+        if rc == u32::MAX {
+            return None;
+        }
+        // SAFETY: zero-initialised plain data, filled by the call.
+        let info = unsafe { info.assume_init() };
+        let spec = match posix_from_windows(
+            info.bias,
+            info.standard_bias,
+            info.daylight_bias,
+            rule(info.standard_date),
+            rule(info.daylight_date),
+        ) {
+            Some(spec) => spec,
+            None => format!("STD{}", (info.bias + info.standard_bias) / 60),
+        };
+        TimeZone::posix(&spec).ok()
+    }
+}
+
+/// `TZ=CET-1CEST`-style values with `DEFAULT_RULES` added; `None` for
 /// anything else (zone names, complete POSIX strings).
 fn ruleless_posix(tz: &str) -> Option<TimeZone> {
     let spec = tz.strip_prefix(':').unwrap_or(tz);
@@ -287,5 +580,42 @@ mod ruleless_tests {
         assert!(ruleless_posix("UTC").is_none());
         assert!(ruleless_posix("Europe/Berlin").is_none());
         assert!(ruleless_posix("CET-1CEST,M3.5.0,M10.5.0/3").is_none());
+    }
+}
+
+#[cfg(test)]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn windows_rules_become_posix() {
+        let r = |month, day_of_week, day, hour| WinRule {
+            year: 0,
+            month,
+            day_of_week,
+            day,
+            hour,
+            minute: 0,
+            second: 0,
+        };
+        // W. Europe Standard Time.
+        let berlin = posix_from_windows(-60, 0, -60, r(10, 0, 5, 3), r(3, 0, 5, 2)).unwrap();
+        assert_eq!(berlin, "STD-1DST-2,M3.5.0/2:00:00,M10.5.0/3:00:00");
+        let z = TimeZone::posix(&berlin).unwrap();
+        let summer = JTimestamp::from_second(1_782_907_200).unwrap(); // 2026-07-01
+        let winter = JTimestamp::from_second(1_767_268_800).unwrap(); // 2026-01-01
+        assert_eq!(z.to_offset(summer).seconds(), 7200);
+        assert_eq!(z.to_offset(winter).seconds(), 3600);
+        // India Standard Time: no daylight time, half hours.
+        let india = posix_from_windows(-330, 0, 0, r(0, 0, 0, 0), r(0, 0, 0, 0)).unwrap();
+        assert_eq!(india, "STD-5:30");
+        assert_eq!(
+            TimeZone::posix(&india).unwrap().to_offset(winter).seconds(),
+            19800
+        );
+        // Absolute dates cannot be written as POSIX rules.
+        let mut abs = r(3, 0, 5, 2);
+        abs.year = 2026;
+        assert_eq!(posix_from_windows(-60, 0, -60, r(10, 0, 5, 3), abs), None);
     }
 }

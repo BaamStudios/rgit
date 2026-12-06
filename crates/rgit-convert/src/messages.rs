@@ -75,6 +75,12 @@ pub fn cannot_exec(program: &str, reason: &str) -> String {
     format!("cannot exec '{program}': {reason}")
 }
 
+/// A filter program given with a path could not be started (Git for
+/// Windows, which starts the program itself).
+pub fn cannot_spawn(program: &str, reason: &str) -> String {
+    format!("cannot spawn {program}: {reason}")
+}
+
 /// A filter program looked up in `PATH` could not be started.
 pub fn cannot_run(program: &str, reason: &str) -> String {
     // Git for Windows starts the program itself: `cannot spawn`.

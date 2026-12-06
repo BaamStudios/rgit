@@ -17,7 +17,7 @@
 //!   command line).
 //! - [`color`]: the `color` value type and color booleans.
 //! - [`urlmatch`]: `<section>.<url>.<key>` lookups (`http.<url>.*`).
-//! - [`edit`], [`write`]: set/add/replace-all/unset/unset-all and
+//! - [`edit`], [`write`](mod@write): set/add/replace-all/unset/unset-all and
 //!   rename/remove-section, keeping everything else in the file as it was,
 //!   written through `<file>.lock`.
 //!
@@ -43,7 +43,7 @@ pub mod write;
 
 pub use cmdline::CommandLine;
 pub use edit::{EditError, SetRequest, ValuePattern};
-pub use env::{Environment, MapEnv, SystemEnv};
+pub use env::{ChildEnv, Environment, MapEnv, OverlayEnv, SystemEnv};
 pub use error::{Error, Level, ValueError, ValueErrorKind};
 pub use include::{RepoFacts, StaticRepoFacts};
 pub use key::{Key, KeyError};

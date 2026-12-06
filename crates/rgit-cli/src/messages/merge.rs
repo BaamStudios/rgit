@@ -62,44 +62,6 @@ pub fn incompatible(a: &str, b: &str) -> String {
 
 pub const LOG_NOT_A_NUMBER: &str = "option `log' expects a numerical value";
 
-pub const ALREADY_UP_TO_DATE: &str = "Already up to date.";
-pub const FAST_FORWARD: &str = "Fast-forward";
-pub const SQUASH_NOT_UPDATING: &str = "Squash commit -- not updating HEAD";
-pub const AUTOMATIC_FAILED: &str =
-    "Automatic merge failed; fix conflicts and then commit the result.";
-pub const WENT_WELL: &str = "Automatic merge went well; stopped before committing as requested";
-pub const NOT_COMMITTING: &str = "Not committing merge; use 'git commit' to complete the merge.";
-pub const EMPTY_MESSAGE: &str = "Empty commit message.";
-
-pub fn updating(from: &str, to: &str) -> String {
-    format!("Updating {from}..{to}")
-}
-
-pub fn made_by(strategy: &str) -> String {
-    format!("Merge made by the '{strategy}' strategy.")
-}
-
-pub fn strategy_failed(strategy: &str) -> String {
-    format!("Merge with strategy {strategy} failed.")
-}
-
-/// Staged changes found before a merge (`error: `, paths follow indented
-/// by two spaces).
-pub const LOCAL_CHANGES: &str =
-    "Your local changes to the following files would be overwritten by merge:";
-
-pub const NOT_POSSIBLE_FF: &str = "Not possible to fast-forward, aborting.";
-/// Advice `diverging`.
-pub const DIVERGING_HINT: &str = "\
-Diverging branches can't be fast-forwarded, you need to either:
-
-\tgit merge --no-ff
-
-or:
-
-\tgit rebase
-";
-
 pub const NO_MERGE_TO_ABORT: &str = "There is no merge to abort (MERGE_HEAD missing).";
 pub const NO_MERGE_IN_PROGRESS: &str = "There is no merge in progress (MERGE_HEAD missing).";
 pub const NOT_CONCLUDED: &str = "You have not concluded your merge (MERGE_HEAD exists).
@@ -134,144 +96,19 @@ pub fn unknown_strategy(name: &str, custom: &[String]) -> String {
 /// Custom strategies are programs named this followed by the strategy.
 pub const STRATEGY_PROGRAM_PREFIX: &str = "git-merge-";
 
-// Merge attributes and drivers.
-pub fn invalid_marker_size(v: &str) -> String {
-    format!("invalid marker-size '{v}', expecting an integer")
-}
-pub const FAILED_INTERNAL_MERGE: &str = "failed to execute internal merge";
-
-// Trying several strategies.
-pub fn trying_strategy(name: &str) -> String {
-    format!("Trying merge strategy {name}...")
-}
-pub const REWINDING: &str = "Rewinding the tree to pristine...";
-/// Reflog message of putting saved local changes back.
-pub const UPDATING_HEAD: &str = "updating HEAD";
-pub fn using_strategy(name: &str) -> String {
-    format!("Using the {name} strategy to prepare resolving by hand.")
-}
-pub const NO_STRATEGY_HANDLED: &str = "No merge strategy handled the merge.";
-
-// The trivial in-index merge.
-pub const TRYING_TRIVIAL: &str = "Trying really trivial in-index merge...";
-pub const WONDERFUL: &str = "Wonderful.";
-pub const NOPE: &str = "Nope.";
-pub const IN_INDEX_MERGE: &str = "In-index merge";
-pub const FILE_LEVEL_MERGING: &str = "Merge requires file-level merging";
-
 // The resolve strategy.
-pub const TRYING_SIMPLE: &str = "Trying simple merge.";
-pub const SIMPLE_FAILED: &str = "Simple merge failed, trying Automatic merge.";
-pub fn resolve_local_changes(paths: &[String]) -> String {
-    let mut s =
-        "Error: Your local changes to the following files would be overwritten by merge".to_owned();
-    for p in paths {
-        s.push_str("\n    ");
-        s.push_str(p);
-    }
-    s
-}
-pub fn resolve_unreadable_blob(id: &str) -> String {
-    format!("unable to read blob object {id}")
-}
-pub const RESOLVE_COULD_NOT_STAT: &str = "Could not stat : No such file or directory";
-pub fn added_differently(path: &str) -> String {
-    format!("Added {path} in both, but differently.")
-}
-pub fn resolve_auto_merging(path: &str) -> String {
-    format!("Auto-merging {path}")
-}
-pub fn resolve_content_conflict(path: &str) -> String {
-    format!("ERROR: content conflict in {path}")
-}
-pub fn resolve_not_handling(path: &str, base: &str, ours: &str, theirs: &str) -> String {
-    format!("ERROR: {path}: Not handling case {base} -> {ours} -> {theirs}")
-}
-pub fn resolve_symlink(path: &str) -> String {
-    format!("ERROR: {path}: Not merging symbolic link changes.")
-}
-/// A content conflict and a permissions conflict on the same path.
-pub fn resolve_content_and_permissions(path: &str, base: &str, ours: &str, theirs: &str) -> String {
-    format!("ERROR: content conflict, permissions conflict: {base}->{ours},{theirs} in {path}")
-}
-pub fn resolve_permissions(path: &str, base: &str, ours: &str, theirs: &str) -> String {
-    format!("ERROR: permissions conflict: {base}->{ours},{theirs} in {path}")
-}
+pub use rgit_porcelain::messages::merge::resolve_local_changes;
 
-pub const UNRELATED_HISTORIES: &str = "refusing to merge unrelated histories";
-pub const ONLY_ONE_INTO_EMPTY: &str = "Can merge only exactly one commit into empty head";
-pub const SQUASH_INTO_EMPTY: &str = "Squash commit into empty head not supported yet";
 pub const READ_TREE_FAILED: &str = "read-tree failed";
 
-/// Reflog message of a merge into an unborn branch.
-pub const REFLOG_INITIAL: &str = "initial pull";
-
-pub fn reflog(action: &str, what: &str) -> String {
-    format!("{action}: {what}")
-}
-
-/// The template below the message when the merge commit is edited.
-pub fn edit_template(c: &str) -> String {
-    format!(
-        "{c} Please enter a commit message to explain why this merge is necessary,\n\
-         {c} especially if it merges an updated upstream into a topic branch.\n\
-         {c}\n\
-         {c} Lines starting with '{c}' will be ignored, and an empty message aborts\n\
-         {c} the commit.\n"
-    )
-}
-
 pub const SQUASHED_HEADER: &str = "Squashed commit of the following:";
-pub const CONFLICTS: &str = "Conflicts:";
-
-pub const KIND_BRANCH: &str = "branch";
-pub const KIND_TAG: &str = "tag";
-pub const KIND_REMOTE: &str = "remote-tracking branch";
-pub const KIND_COMMIT: &str = "commit";
-pub const KIND_BRANCHES: &str = "branches";
-pub const KIND_TAGS: &str = "tags";
-pub const KIND_REMOTES: &str = "remote-tracking branches";
-pub const KIND_COMMITS: &str = "commits";
-pub const EARLY_PART: &str = "(early part)";
-
-// Credit lines of the merge message log.
-pub fn credit_by_one(name: &str) -> String {
-    format!("By {name}")
-}
-pub fn credit_by_two(a: &str, an: usize, b: &str, bn: usize) -> String {
-    format!("By {a} ({an}) and {b} ({bn})")
-}
-pub fn credit_by_many(a: &str, an: usize) -> String {
-    format!("By {a} ({an}) and others")
-}
-pub fn credit_via(name: &str) -> String {
-    format!("Via {name}")
-}
-
-pub fn commits_count(n: usize) -> String {
-    format!(" ({n} commits)")
-}
-
-// rgit's own messages for what is not implemented yet.
-pub fn octopus_trying(name: &str) -> String {
-    format!("Trying simple merge with {name}\n")
-}
-pub fn octopus_fast_forward(name: &str) -> String {
-    format!("Fast-forwarding to: {name}\n")
-}
-pub fn octopus_up_to_date(name: &str) -> String {
-    format!("Already up to date with {name}\n")
-}
-pub const OCTOPUS_STOP: &str = "Should not be doing an octopus.\n";
-pub const MERGE_PROGRAM_FAILED: &str = "merge program failed";
-
-pub fn option_not_supported(name: &str) -> String {
-    format!("rgit merge: {name} is not supported yet")
-}
-
-/// `--autostash`: the merge stopped before its commit.
-pub const APPLY_STASH_WHEN_FINISHED: &str =
-    "When finished, apply stashed changes with `git stash pop`";
+pub use rgit_porcelain::messages::merge::{
+    CONFLICTS, DIVERGING_HINT, MERGE_PROGRAM_FAILED, NOT_POSSIBLE_FF, OCTOPUS_STOP,
+    RESOLVE_COULD_NOT_STAT, SIMPLE_FAILED, TRYING_SIMPLE, added_differently, octopus_fast_forward,
+    octopus_trying, octopus_up_to_date, resolve_auto_merging, resolve_content_and_permissions,
+    resolve_content_conflict, resolve_not_handling, resolve_permissions, resolve_symlink,
+    resolve_unreadable_blob,
+};
 
 /// `merge-recursive --<option>` with an unknown strategy option.
 pub fn merge_recursive_unknown_option(opt: &str) -> String {

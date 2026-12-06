@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use rgit_config::{CommandLine, LoadOptions, Loader, SourceSpec, SystemEnv};
-use rgit_repo::{Error, Setup, SetupOptions, StandardProtectedConfig};
+use rgit_repo::{Error, Setup, SetupOptions};
 
 use crate::{Context, Die};
 
@@ -201,35 +201,21 @@ fn setup_inner(
             }
         }
     }
-    let mut protected = StandardProtectedConfig::new(&env, command_line(ctx));
-    let setup = if required {
-        rgit_repo::setup(&opts, &mut protected).map_err(die)?
-    } else {
-        match rgit_repo::discover(&opts, &mut protected) {
-            // Like git's gentle setup: a repository of an unknown format
-            // is ignored with a warning.
-            Err(
-                e @ (Error::VersionTooNew(_)
-                | Error::UnknownExtensions(_)
-                | Error::V1OnlyExtensions(_)),
-            ) => {
-                let dir = ignored_git_dir(&opts);
-                let mut err = std::io::stderr();
-                let _ = writeln!(err, "warning: {e}");
-                let _ = writeln!(
-                    err,
-                    "warning: {}",
-                    crate::messages::ignoring_git_dir(&dir, &e.to_string())
-                );
-                return Ok(None);
+    let found = rgit_porcelain::setup::discover(&opts, &env, command_line(ctx), required);
+    let setup = match found {
+        Ok(rgit_porcelain::setup::Discovery::Found(s)) => s,
+        Ok(rgit_porcelain::setup::Discovery::Ignored(diagnostics)) => {
+            let mut err = std::io::stderr();
+            for d in diagnostics {
+                let _ = writeln!(err, "{d}");
             }
-            Err(_) if SILENT_DISCOVERY.load(std::sync::atomic::Ordering::Relaxed) => {
-                return Err(Die::Exit(rgit_options::EXIT_FATAL));
-            }
-            Err(e) => return Err(die(e)),
-            Ok(Ok(s)) => s,
-            Ok(Err(_)) => return Ok(None),
+            return Ok(None);
         }
+        Ok(_) => return Ok(None),
+        Err(_) if !required && SILENT_DISCOVERY.load(std::sync::atomic::Ordering::Relaxed) => {
+            return Err(Die::Exit(rgit_options::EXIT_FATAL));
+        }
+        Err(e) => return Err(die(e)),
     };
     let mut err = std::io::stderr();
     for w in &setup.warnings {
@@ -314,29 +300,6 @@ pub fn die(e: Error) -> Die {
     Die::Exit(rgit_options::EXIT_FATAL)
 }
 
-/// The git directory a gentle setup ignores, as git shows it: `.git` in
-/// the current directory, else the path found above it.
-fn ignored_git_dir(opts: &SetupOptions) -> String {
-    if let Some(d) = &opts.git_dir {
-        return d.display().to_string();
-    }
-    let mut dir = opts.cwd.as_path();
-    loop {
-        let candidate = dir.join(".git");
-        if candidate.exists() {
-            return if dir == opts.cwd {
-                ".git".to_string()
-            } else {
-                candidate.display().to_string()
-            };
-        }
-        match dir.parent() {
-            Some(p) => dir = p,
-            None => return ".git".to_string(),
-        }
-    }
-}
-
 /// The configuration of the repository (all scopes plus `-c`), or as much
 /// of it as can be read.
 pub fn config(ctx: &Context, setup: &Setup) -> rgit_config::ConfigSet {
@@ -399,7 +362,7 @@ pub fn odb_with_midx_or_die(
     kind: rgit_hash::HashKind,
     options: rgit_odb::LooseOptions,
 ) -> rgit_odb::ObjectDatabase {
-    match rgit_odb::ObjectDatabase::open_with_midx(dir, kind, options.clone()) {
+    match crate::odb_env::open_with_midx(dir, kind, options.clone()) {
         Ok(db) => db,
         Err(e) => {
             crate::argv::errln(&format!("fatal: {e}"));
@@ -408,31 +371,12 @@ pub fn odb_with_midx_or_die(
     }
 }
 
-/// The pack set of `pack_dir`, with its multi-pack index when `use_midx`
-/// (`core.multiPackIndex`). Problems that make the MIDX unusable are
-/// printed as `error: ...`; one git dies on is returned as fatal.
-pub fn pack_set(
-    pack_dir: std::path::PathBuf,
-    kind: rgit_hash::HashKind,
-    use_midx: bool,
-) -> Result<rgit_pack::PackSet, Die> {
-    if !use_midx {
-        return Ok(rgit_pack::PackSet::open(pack_dir, kind));
-    }
-    let mut errors = Vec::new();
-    let set = rgit_pack::PackSet::open_with_midx(pack_dir, kind, &mut errors);
-    for e in &errors {
-        crate::argv::errln(&format!("error: {e}"));
-    }
-    set.map_err(|e| Die::Fatal(e.0))
-}
-
 pub fn odb_with_config(
     setup: &Setup,
     config: &rgit_config::ConfigSet,
 ) -> Result<rgit_odb::ObjectDatabase, Die> {
     let mut warnings = Vec::new();
-    let odb = rgit_odb::ObjectDatabase::open_for_repo(setup, config, &mut warnings)
+    let odb = crate::odb_env::open_for_repo(setup, config, &mut warnings)
         .map_err(|e| Die::Fatal(e.to_string()))?;
     let mut err = std::io::stderr();
     for w in warnings {

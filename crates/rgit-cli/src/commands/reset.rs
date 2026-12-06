@@ -28,7 +28,7 @@
 use std::path::{Path, PathBuf};
 
 use rgit_hash::ObjectId;
-use rgit_index::{AddOptions, Entry, Index, Mode as IndexMode, Stage};
+use rgit_index::Index;
 use rgit_object::{Object, ObjectKind};
 use rgit_pathspec::{ParseOptions, Pathspec};
 use rgit_refs::{RefUpdate, Transaction};
@@ -105,40 +105,8 @@ fn tree_of(objects: &Objects, id: &ObjectId) -> Option<ObjectId> {
     }
 }
 
-/// The blobs (and gitlinks) of `tree`, with full paths, in tree order.
-fn flatten(
-    repo: &Repo,
-    tree: &ObjectId,
-    base: &[u8],
-    whole: &[Vec<u8>],
-    out: &mut Vec<(Vec<u8>, u32, ObjectId)>,
-) -> Result<(), Die> {
-    let Some(Object::Tree(t)) = repo.read_object(tree) else {
-        return Err(Die::Fatal(msg::failed_to_resolve_tree(&tree.to_hex())));
-    };
-    for e in t.entries {
-        let mut path = base.to_vec();
-        path.extend_from_slice(&e.name);
-        let mode = e.mode.canonical();
-        if mode.is_tree() {
-            path.push(b'/');
-            if whole.binary_search(&path).is_ok() {
-                // As the sparse directory entry of the index has it.
-                out.push((path, 0o040000, e.oid));
-                continue;
-            }
-            flatten(repo, &e.oid, &path, whole, out)?;
-        } else {
-            out.push((path, mode.bits(), e.oid));
-        }
-    }
-    Ok(())
-}
-
 /// Makes the index entries selected by `wanted` match `tree` (`None`: the
-/// empty tree). Unchanged entries keep their stat data and flags; with
-/// `intent_to_add`, selected paths missing from the tree become
-/// intent-to-add entries instead of being removed.
+/// empty tree), see [`rgit_porcelain::index::reset_entries`].
 fn reset_index(
     repo: &Repo,
     index: &mut Index,
@@ -146,100 +114,21 @@ fn reset_index(
     wanted: &dyn Fn(&[u8]) -> bool,
     intent_to_add: bool,
 ) -> Result<(), Die> {
-    // The sparse directory entries of an index read with
-    // `read_index_sparse` hold what `tree` has there (the callers made
-    // sure): they are compared whole.
-    let whole: Vec<Vec<u8>> = index
-        .entries()
-        .iter()
-        .filter(|e| e.mode.is_dir())
-        .map(|e| e.path().to_vec())
-        .collect();
-    let mut target = Vec::new();
-    if let Some(tree) = tree {
-        flatten(repo, tree, b"", &whole, &mut target)?;
-    }
-    target.retain(|(p, _, _)| wanted(p));
-    target.sort_by(|a, b| a.0.cmp(&b.0));
-
-    // Paths in the index that the tree does not have.
-    let mut gone: Vec<(Vec<u8>, IndexMode, bool)> = Vec::new();
-    let mut last: Option<&[u8]> = None;
-    for e in index.entries() {
-        if last == Some(e.path()) || !wanted(e.path()) {
-            continue;
-        }
-        last = Some(e.path());
-        if target
-            .binary_search_by(|t| t.0.as_slice().cmp(e.path()))
-            .is_err()
-        {
-            let ita = e.stage() == Stage::MERGED && e.flags.intent_to_add;
-            gone.push((e.path().to_vec(), e.mode, ita));
-        }
-    }
-    let empty_blob = repo.hash.empty_blob();
     let sparse = crate::sparse::load(repo);
-    if intent_to_add && !gone.is_empty() {
-        repo.odb()
-            .write(ObjectKind::Blob, b"")
-            .map_err(|e| Die::Fatal(e.to_string()))?;
-    }
-    for (path, mode, ita) in gone {
-        if intent_to_add {
-            if ita {
-                continue;
-            }
-            index.remove_path(&path);
-            let mut entry = Entry::new(path, Stage::MERGED, mode, empty_blob);
-            entry.flags.intent_to_add = true;
-            index
-                .add(entry, AddOptions::default())
-                .map_err(|e| Die::Fatal(e.to_string()))?;
-        } else {
-            index.remove_path(&path);
-        }
-    }
-
-    for (path, mode, id) in target {
-        let same = {
-            let entries = index.entries_for_path(&path);
-            entries.len() == 1
-                && entries[0].stage() == Stage::MERGED
-                && entries[0].mode.0 == mode
-                && entries[0].id == id
-                && !entries[0].flags.intent_to_add
-        };
-        if same {
-            continue;
-        }
-        // The skip-worktree bit stays; a new entry outside the sparse
-        // checkout gets it.
-        let skip = match index.get(&path, Stage::MERGED) {
-            Some(old) => old.flags.skip_worktree,
-            None => sparse.as_ref().is_some_and(|s| !s.includes(&path)),
-        };
-        index.remove_path(&path);
-        let mut entry = Entry::new(path, Stage::MERGED, IndexMode(mode), id);
-        entry.flags.skip_worktree = skip;
-        index
-            .add(
-                entry,
-                AddOptions {
-                    ok_to_replace: true,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| match e {
-                rgit_index::AddError::InvalidPath(p) => {
-                    let p = String::from_utf8_lossy(&p).into_owned();
-                    eprintln!("error: {}", msg::invalid_path(&p));
-                    Die::Fatal(msg::make_cache_entry_failed(&p))
-                }
-                e => Die::Fatal(e.to_string()),
-            })?;
-    }
-    Ok(())
+    let outside = |path: &[u8]| sparse.as_ref().is_some_and(|s| !s.includes(path));
+    let mut read_tree = |id: &ObjectId| match repo.read_object(id) {
+        Some(Object::Tree(t)) => Some(t),
+        _ => None,
+    };
+    let mut cx = rgit_porcelain::index::ResetContext {
+        hash: repo.hash,
+        odb: repo.odb(),
+        read_tree: &mut read_tree,
+        outside_sparse: Some(&outside),
+        paths: crate::index_config::path_options(),
+    };
+    rgit_porcelain::index::reset_entries(&mut cx, index, tree, wanted, intent_to_add)
+        .map_err(crate::repo_objects::die)
 }
 
 /// Refreshes the stat data of `index` and returns the "Unstaged changes"
@@ -360,7 +249,7 @@ fn split_args(repo: &Repo, revs: &Revs, args: &[String]) -> Result<Args, Die> {
 fn write_index(repo: &Repo, index: &Index) -> Result<(), Die> {
     let path = repo.setup.cwd.join(repo.index_path());
     let opts = crate::index_config::write_options(&repo.config, index)?;
-    match index.write_file(&path, &rgit_fs::LockOptions::default(), &opts) {
+    match crate::sparse_index::write_file(index, &path, &rgit_fs::LockOptions::default(), &opts) {
         Ok(()) => Ok(()),
         Err(rgit_index::WriteError::Lock(e)) => {
             if let Some(w) = e.warning() {
@@ -417,6 +306,13 @@ fn reset_patch(
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
+    run_as(ctx, argv, None)
+}
+
+/// `reset` run by another command that records the move of `HEAD` with
+/// its own reflog message `reflog` and leaves `ORIG_HEAD` alone (`am
+/// --abort`).
+pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -> CmdResult {
     let quiet = Cell::new(0);
     let no_refresh = Cell::new(false);
     let mode = Cell::new(0);
@@ -710,7 +606,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let config = refs_support::load_config(ctx, &repo.setup)?;
     let store = refs_support::ref_store(&repo.setup, &config);
     let mut hooks = UpdateHooks::new(&repo.setup, &config, &objects);
-    if let Some(old) = head {
+    if let Some(old) = head.filter(|_| reflog.is_none()) {
         let update = RefUpdate::update("ORIG_HEAD", old, None)
             .no_deref(true)
             .message(msg::UPDATING_ORIG_HEAD);
@@ -719,7 +615,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .and_then(|()| tx.commit(&mut hooks))
             .map_err(|e| Die::Error(e.to_string(), 1))?;
     }
-    let update = RefUpdate::update("HEAD", commit, head).message(msg::moving_to(&rev_name));
+    let message = reflog.map_or_else(|| msg::moving_to(&rev_name), str::to_owned);
+    let update = RefUpdate::update("HEAD", commit, head).message(message);
     let mut tx = Transaction::new(&store);
     tx.push(update)
         .and_then(|()| tx.commit(&mut hooks))
@@ -768,6 +665,7 @@ fn reset_worktree(
     let wt = Worktree {
         root: &work_tree,
         checker: &checker,
+        sink: &crate::callbacks::stderr_sink(),
     };
     let merge = match mode {
         KEEP => Merge::TwoWay {
@@ -820,7 +718,7 @@ fn reset_worktree(
     crate::sparse_index::unpacked();
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;
     let applied = match &updater {
-        Some(u) => plan.apply_submodules(repo.odb(), &wt, &conv, false, u, mode == HARD),
+        Some(u) => plan.apply_submodules(repo.odb(), &wt, &conv, &rgit_progress::Meters::hidden(), u, mode == HARD),
         None => plan.apply(repo.odb(), &wt, &conv),
     };
     crate::sparse::print_warnings(&applied.sparse_warnings, false);
@@ -852,36 +750,11 @@ fn save_merge_autostash(ctx: &Context, git_dir: &Path) -> Result<(), Die> {
     crate::rebase::store_autostash(ctx, &stash)
 }
 
-/// Forgets an operation in progress after a whole reset: the merge state
-/// files, and a cherry-pick or revert (with its sequencer directory).
-/// Returns what was cancelled ("cherry picking" or "revert"), for
-/// `checkout`'s warning.
+/// Forget the state of an operation in progress
+/// ([`rgit_porcelain::index::remove_branch_state`]).
 pub(crate) fn remove_branch_state(
     git_dir: &Path,
     hash: rgit_hash::HashKind,
 ) -> Option<&'static str> {
-    let holds_oid = |name: &str| {
-        rgit_refs::read_root_ref_text(git_dir, name)
-            .ok()
-            .is_some_and(|s| ObjectId::from_hex(hash, s.trim_end().as_bytes()).is_ok())
-    };
-    let mut cancelled = None;
-    for (name, what) in [("CHERRY_PICK_HEAD", "cherry picking"), ("REVERT_HEAD", "revert")] {
-        if holds_oid(name) {
-            cancelled = cancelled.or(Some(what));
-            let _ = rgit_refs::remove_root_ref_file(git_dir, name);
-        }
-    }
-    // The sequence ends with its last commit (sequencer.adoc: a reset
-    // after the final pick forgets the cherry-pick).
-    if cancelled.is_some() && crate::sequencer::at_last_pick(git_dir) {
-        let _ = std::fs::remove_dir_all(git_dir.join("sequencer"));
-    }
-    for name in ["MERGE_HEAD", "MERGE_RR", "MERGE_MSG", "MERGE_MODE", "SQUASH_MSG"] {
-        let _ = std::fs::remove_file(git_dir.join(name));
-    }
-    if holds_oid("AUTO_MERGE") {
-        let _ = rgit_refs::remove_root_ref_file(git_dir, "AUTO_MERGE");
-    }
-    cancelled
+    rgit_porcelain::index::remove_branch_state(git_dir, hash, crate::sequencer::at_last_pick)
 }

@@ -300,7 +300,8 @@ pub(crate) fn send<R: Read, W: Write>(
         return Err(e);
     }
     if !status.success() {
-        eprintln!("error: {}", msg::PACK_OBJECTS_DIED);
+        s.opts
+            .diagnostic(rgit_messages::Level::Error, msg::PACK_OBJECTS_DIED);
         let w = &mut s.out.writer;
         let _ = relay(w, mode, BAND_ERROR, msg::ABORTING_PACKET.as_bytes());
         let _ = w.flush_io();

@@ -199,6 +199,9 @@ pub struct HttpOptions {
     /// Warnings git prints for unusable values (`unsupported ssl version
     /// ...: using default`); the caller prints them as `warning: <line>`.
     pub warnings: Vec<String>,
+    /// The `.netrc` file credentials may come from (`$HOME/.netrc` of the
+    /// environment; `None` without `HOME`).
+    pub netrc_file: Option<PathBuf>,
 }
 
 /// `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` as libcurl
@@ -229,6 +232,7 @@ impl Default for HttpOptions {
             ssl_ca_path: None,
             proxy: None,
             env_proxy: EnvProxy::default(),
+            netrc_file: None,
             extra_headers: Vec::new(),
             user_agent: default_user_agent(),
             low_speed_limit: 0,
@@ -510,6 +514,7 @@ impl HttpOptions {
     /// Apply environment overrides and read proxy and language variables.
     pub fn apply_env(&mut self, env: &dyn Environment) {
         let var = |n: &str| env.var(n).map(|v| v.to_string_lossy().into_owned());
+        self.netrc_file = env.var("HOME").map(|h| PathBuf::from(h).join(".netrc"));
         if env.var("GIT_SSL_NO_VERIFY").is_some() {
             self.ssl_verify = false;
         }

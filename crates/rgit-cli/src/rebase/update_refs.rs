@@ -11,25 +11,16 @@
 //! ones are added. The layout and the messages were taken from the
 //! behaviour of the `git` binary.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
-use rgit_hash::ObjectId;
 use rgit_refs::RefUpdate;
 
-use super::todo::{self, Cmd, Item, Line};
-use super::{Repo, msg, ref_tx, state_dir, write};
+use super::todo;
+use super::{Repo, msg, ref_tx, state_dir};
 use crate::prelude::*;
 
-const FILE: &str = "update-refs";
-
-/// One ref of the file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Record {
-    /// The value when the rebase started (`None`: the ref did not exist).
-    pub before: Option<ObjectId>,
-    /// The commit recorded by `update-ref` (`None`: not reached yet).
-    pub after: Option<ObjectId>,
-}
+use rgit_porcelain::sequencer::update_refs as state;
+pub(crate) use rgit_porcelain::sequencer::update_refs::Record;
 
 /// Adds `update-ref` commands after each commit (or merge) of `todo` that local
 /// branches point to; a branch checked out in a worktree gets a comment
@@ -41,145 +32,27 @@ pub(crate) fn add_commands(repo: &Repo, todo: &mut todo::Todo, head_name: &str, 
         &repo.setup,
         crate::worktrees::main_is_bare(&repo.setup, &repo.config),
     );
-    let mut at: HashMap<ObjectId, Vec<String>> = HashMap::new();
-    for (name, id) in repo.refs.list("refs/heads/") {
-        at.entry(id).or_default().push(name);
-    }
-    let lines = std::mem::take(&mut todo.lines);
-    for line in lines {
-        let commit = line
-            .item()
-            .filter(|i| i.cmd.picks() || matches!(i.cmd, Cmd::Drop | Cmd::Merge))
-            .and_then(|i| i.commit);
-        todo.lines.push(line);
-        let Some(names) = commit.and_then(|c| at.get(&c)) else {
-            continue;
-        };
-        let mut names = names.clone();
-        names.sort();
-        let used: Vec<Option<String>> = names
-            .iter()
-            .map(|n| {
-                crate::worktrees::checked_out(&worktrees, n, true)
-                    .map(|w| w.path.display().to_string())
-            })
-            .collect();
-        let elsewhere = names
-            .iter()
-            .zip(&used)
-            .any(|(n, u)| n != head_name && u.is_some());
-        // git lists the branches of a commit in reverse order.
-        for (name, used) in names.iter().zip(&used).rev() {
-            if name == head_name && !elsewhere {
-                continue;
-            }
-            match used {
-                Some(path) => todo.lines.push(Line::Comment(format!(
-                    "{comment} {}",
-                    msg::ref_checked_out_at(name, path)
-                ))),
-                None => todo
-                    .lines
-                    .push(Line::Cmd(Item::new(Cmd::UpdateRef, name.clone()))),
-            }
-            todo.lines.push(Line::Comment(String::new()));
-        }
-    }
+    state::add_commands(
+        todo,
+        repo.refs.list("refs/heads/"),
+        head_name,
+        |n| {
+            crate::worktrees::checked_out(&worktrees, n, true).map(|w| w.path.display().to_string())
+        },
+        |name, path| format!("{comment} {}", msg::ref_checked_out_at(name, path)),
+    );
 }
 
 /// The records of the file.
 pub(crate) fn read(repo: &Repo) -> BTreeMap<String, Record> {
-    let text = super::read_text(state_dir(repo).join(FILE)).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    let parse = |s: &str| {
-        ObjectId::from_hex(repo.hash, s.trim().as_bytes())
-            .ok()
-            .filter(|id| !id.is_null())
-    };
-    let mut out = BTreeMap::new();
-    for chunk in lines.chunks(3) {
-        if let [name, before, after] = chunk {
-            out.insert(
-                (*name).to_owned(),
-                Record {
-                    before: parse(before),
-                    after: parse(after),
-                },
-            );
-        }
-    }
-    out
-}
-
-fn write_records(repo: &Repo, records: &BTreeMap<String, Record>) -> Result<(), Die> {
-    let path = state_dir(repo).join(FILE);
-    if records.is_empty() {
-        let _ = std::fs::remove_file(path);
-        return Ok(());
-    }
-    let null = ObjectId::null(repo.hash);
-    let mut text = String::new();
-    for (name, r) in records {
-        text.push_str(&format!(
-            "{name}\n{}\n{}\n",
-            r.before.unwrap_or(null).to_hex(),
-            r.after.unwrap_or(null).to_hex()
-        ));
-    }
-    write(&path, text)
-}
-
-/// The refs of the `update-ref` commands in `text` (a todo or done list).
-fn names_in(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|l| {
-            let l = l.trim_start();
-            let (word, rest) = l.split_once([' ', '\t'])?;
-            matches!(word, "update-ref" | "u").then(|| rest.trim().to_owned())
-        })
-        .filter(|n| !n.is_empty())
-        .collect()
+    state::read(&state_dir(repo), repo.hash)
 }
 
 /// Makes the file follow the `update-ref` commands of the done list and
 /// `todo`: removed refs are dropped, new ones recorded with their value.
 pub(crate) fn sync(repo: &Repo, todo: &todo::Todo) -> Result<(), Die> {
-    let done = super::read_text(state_dir(repo).join("done")).unwrap_or_default();
-    let mut wanted = names_in(&done);
-    wanted.extend(
-        todo.items()
-            .filter(|i| i.cmd == Cmd::UpdateRef)
-            .map(|i| i.arg.clone()),
-    );
-    let old = read(repo);
-    if wanted.is_empty() && old.is_empty() {
-        return Ok(());
-    }
-    let mut records = BTreeMap::new();
-    for name in wanted {
-        if records.contains_key(&name) {
-            continue;
-        }
-        let r = old.get(&name).cloned().unwrap_or_else(|| Record {
-            before: repo.refs.resolve(&name),
-            after: None,
-        });
-        records.insert(name, r);
-    }
-    write_records(repo, &records)
-}
-
-/// `update-ref <ref>`: records `head` for `name`.
-pub(crate) fn record(repo: &Repo, name: &str, head: ObjectId) -> Result<(), Die> {
-    let mut records = read(repo);
-    records
-        .entry(name.to_owned())
-        .or_insert_with(|| Record {
-            before: repo.refs.resolve(name),
-            after: None,
-        })
-        .after = Some(head);
-    write_records(repo, &records)
+    state::sync(&state_dir(repo), repo.hash, todo, |n| repo.refs.resolve(n))
+        .map_err(|e| Die::Fatal(e.to_string()))
 }
 
 /// What [`apply`] did: the refs it moved, the ones it could not move, and

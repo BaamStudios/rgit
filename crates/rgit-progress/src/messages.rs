@@ -39,6 +39,10 @@ fn humanise(n: u64, suffix: &str) -> String {
     }
 }
 
+/// The error of an operation stopped by its cancel token (the library's
+/// own text; git has no such message).
+pub const CANCELLED: &str = "the operation was cancelled";
+
 #[cfg(test)]
 mod tests {
     use super::*;

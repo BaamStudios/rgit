@@ -1,0 +1,64 @@
+[package]
+name = "rgit-lib"
+description = "rgit as a library: a small, documented API over the rgit crates (open, status, log, rev-parse; see docs/adr/0005-library-api.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+# Not published yet: the name `rgit-lib` is decided (#735, owner
+# decision 06.12.2026); how the lower crates are published is still open.
+publish = false
+
+# Package `rgit-lib` (the name `rgit` on crates.io is taken, #735); the
+# library keeps the name `rgit`, so programs write `use rgit::...`.
+[lib]
+name = "rgit"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+rgit-fs = { path = "../rgit-fs" }
+bstr = { version = "1.13", default-features = false, features = ["std"] }
+rgit-apply = { path = "../rgit-apply" }
+rgit-attr = { path = "../rgit-attr" }
+rgit-bstr = { path = "../rgit-bstr" }
+rgit-commit = { path = "../rgit-commit" }
+rgit-commitgraph = { path = "../rgit-commitgraph" }
+rgit-config = { path = "../rgit-config" }
+rgit-convert = { path = "../rgit-convert" }
+rgit-date = { path = "../rgit-date" }
+rgit-diff = { path = "../rgit-diff" }
+rgit-fetch = { path = "../rgit-fetch" }
+rgit-protocol = { path = "../rgit-protocol" }
+rgit-hash = { path = "../rgit-hash" }
+rgit-hook = { path = "../rgit-hook" }
+rgit-ident = { path = "../rgit-ident" }
+rgit-notes = { path = "../rgit-notes" }
+rgit-index = { path = "../rgit-index" }
+rgit-messages = { path = "../rgit-messages" }
+rgit-merge = { path = "../rgit-merge" }
+rgit-rerere = { path = "../rgit-rerere" }
+rgit-object = { path = "../rgit-object" }
+rgit-odb = { path = "../rgit-odb" }
+rgit-pack = { path = "../rgit-pack" }
+rgit-porcelain = { path = "../rgit-porcelain" }
+rgit-progress = { path = "../rgit-progress" }
+rgit-pathspec = { path = "../rgit-pathspec" }
+rgit-refs = { path = "../rgit-refs" }
+rgit-remote = { path = "../rgit-remote" }
+rgit-repo = { path = "../rgit-repo" }
+rgit-revwalk = { path = "../rgit-revwalk" }
+rgit-submodule = { path = "../rgit-submodule" }
+rgit-trailer = { path = "../rgit-trailer" }
+rgit-transport = { path = "../rgit-transport" }
+rgit-unpack = { path = "../rgit-unpack" }
+rgit-worktree = { path = "../rgit-worktree" }
+thiserror = "2"
+
+[dev-dependencies]
+rgit-difftest = { path = "../rgit-difftest" }
+tempfile = "3"

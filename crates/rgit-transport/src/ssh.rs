@@ -23,7 +23,7 @@
 //! options; success selects `ssh`, failure `simple`.
 
 use std::ffi::OsString;
-use std::io::Write;
+
 use std::process::Stdio;
 
 use bstr::{BString, ByteSlice};
@@ -34,6 +34,7 @@ use crate::command::{Command, sq_quote};
 use crate::os::os_string;
 use crate::url::SshTarget;
 use crate::{ConnectOptions, Connection, Error, Result, Transport, messages};
+use rgit_progress::callback::Sink;
 
 /// The command-line dialect of the ssh program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,11 +313,16 @@ pub struct SshTransport {
     pub ip: IpVersion,
     /// Extra environment for children (see [`Command::base_env`]).
     pub base_env: Vec<(OsString, OsString)>,
+    /// The environment the ssh program starts from (see
+    /// [`Command::child_env`]).
+    pub child_env: crate::command::ChildEnv,
 }
 
 impl SshTransport {
-    /// Determine the variant, running the `-G` probe if needed.
-    pub fn resolve_variant(&self, git_protocol: Option<&str>) -> Result<Variant> {
+    /// Determine the variant, running the `-G` probe if needed. A probe
+    /// that cannot be started is reported to `sink` (`error: cannot run
+    /// ...`) and gives [`Variant::Simple`].
+    pub fn resolve_variant(&self, git_protocol: Option<&str>, sink: &Sink) -> Result<Variant> {
         let v = self.ssh.configured_variant();
         if v != Variant::Auto {
             return Ok(v);
@@ -334,7 +340,7 @@ impl SshTransport {
         for a in args {
             cmd.arg(a);
         }
-        cmd.base_env(&self.base_env);
+        cmd.child_env(&self.child_env).base_env(&self.base_env);
         if let Some(gp) = git_protocol {
             cmd.env("GIT_PROTOCOL", gp);
         }
@@ -349,14 +355,10 @@ impl SshTransport {
             Ok(s) if s.success() => Variant::Ssh,
             Ok(_) => Variant::Simple,
             Err(e) => {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "error: {}",
-                    messages::cannot_run(
-                        &cmd.program_display(),
-                        &rgit_trace::messages::strerror(&e)
-                    )
-                );
+                sink.error(&messages::cannot_run(
+                    &cmd.program_display(),
+                    &rgit_trace::messages::strerror(&e),
+                ));
                 Variant::Simple
             }
         })
@@ -366,7 +368,7 @@ impl SshTransport {
     /// for callers that need to show it.
     pub fn command_for(&self, options: &ConnectOptions) -> Result<Command> {
         let gp = options.git_protocol();
-        let variant = self.resolve_variant(gp.as_deref())?;
+        let variant = self.resolve_variant(gp.as_deref(), &options.sink)?;
         let remote = remote_command(options.program(), &self.target.path);
         let send_protocol = if variant == Variant::Ssh {
             gp.as_deref()
@@ -386,7 +388,7 @@ impl SshTransport {
         for a in args {
             cmd.arg(a);
         }
-        cmd.base_env(&self.base_env);
+        cmd.child_env(&self.child_env).base_env(&self.base_env);
         cmd.unset_local_env();
         if let Some(gp) = send_protocol {
             cmd.env("GIT_PROTOCOL", gp);
@@ -398,7 +400,7 @@ impl SshTransport {
 impl Transport for SshTransport {
     fn connect(&mut self, options: &ConnectOptions) -> Result<Box<dyn Connection>> {
         let cmd = self.command_for(options)?;
-        Ok(Box::new(ChildConnection::spawn(&cmd)?))
+        Ok(Box::new(ChildConnection::spawn(&cmd, &options.sink)?))
     }
 }
 

@@ -145,7 +145,10 @@ impl ObjectStore for PackStore {
                 &mut |e| report(&Error::Pack(e.clone())),
                 bases,
             )
-            .map_err(Error::PackSummary)
+            .map_err(|e| match e {
+                rgit_pack::Error::MultiPackIndex(text) => Error::MultiPackIndex(text),
+                e => Error::PackSummary(e),
+            })
     }
 
     fn stream(&self, oid: &ObjectId) -> Result<Option<ObjectReader>, Error> {

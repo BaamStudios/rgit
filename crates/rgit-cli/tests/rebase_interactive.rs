@@ -194,6 +194,24 @@ fn custom_lists() {
     scripts(|fx| fx, &refs);
 }
 
+/// Every command starts without the `REBASE_HEAD` of the stop before it
+/// (`break` and `drop` too).
+#[test]
+fn rebase_head_after_a_stop() {
+    let cases = [
+        todo(&["edit topic~6", "break", "pick topic~5"]),
+        todo(&["edit topic~6", "drop topic~5"]),
+        todo(&["edit topic~6", "exec false", "pick topic~5"]),
+        todo(&["pick topic~6", "edit topic~5"]),
+    ];
+    let all: Vec<String> = cases
+        .iter()
+        .map(|t| format!("{t}; git rebase -i main; git rebase --continue"))
+        .collect();
+    let refs: Vec<&str> = all.iter().map(String::as_str).collect();
+    scripts(|fx| fx, &refs);
+}
+
 #[test]
 fn squash_and_fixup() {
     let cases = [
