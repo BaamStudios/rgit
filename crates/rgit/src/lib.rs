@@ -196,7 +196,7 @@ pub use maintenance::{
 };
 pub use merge::{
     ConflictSide, FastForward, MergeConflict, MergeOptions, MergeOutcome, Operation, PickOptions,
-    RebaseOptions, RebaseOutcome, SequenceOutcome, TreeMerge,
+    RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo, SequenceOutcome, TreeMerge,
 };
 pub use object::{
     Blob, BlobReader, EntryMode, Object, ObjectKind, Tag, Tree, TreeEntries, TreeEntry,

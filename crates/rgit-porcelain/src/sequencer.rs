@@ -164,8 +164,8 @@ pub fn revert_title(message: &[u8]) -> Vec<u8> {
     }
 }
 
-/// The body of a revert: "This reverts commit <name>" with
-/// ", reversing changes made to <parent>" for a merge, then ".".
+/// The body of a revert: `This reverts commit <name>` with
+/// `, reversing changes made to <parent>` for a merge, then `.`.
 pub fn revert_body(name: &str, mainline_parent: Option<&str>) -> Vec<u8> {
     let mut m = msg::this_reverts(name).into_bytes();
     if let Some(p) = mainline_parent {

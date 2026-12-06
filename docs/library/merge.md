@@ -106,11 +106,63 @@ println!("{outcome:?}");
 # }
 ```
 
-A non-interactive rebase with the merge back end: the commits of the branch
-that are not in the upstream (merge commits and empty commits left out) are
-replayed in `.git/rebase-merge` onto the upstream or `RebaseOptions::onto`;
-commits that become empty are dropped. Reflog entries are git's
-(`rebase (start)`, `rebase (pick)`, `rebase (finish)`).
+A rebase with the merge back end: the commits of the branch that are not in
+the upstream (merge commits, empty commits and commits whose patch id shows
+their change is upstream already left out) are replayed in
+`.git/rebase-merge` onto the upstream or `RebaseOptions::onto`; commits
+that become empty are dropped. Reflog entries are git's (`rebase (start)`,
+`rebase (pick)`, `rebase (finish)`). `RebaseOptions::reapply_cherry_picks`
+keeps the commits that are upstream already.
+
+### Todo lists
+
+`rebase_todo` returns the list a rebase would work through, as
+`git rebase -i` shows it in the editor; change it and pass it back with
+`RebaseOptions::todo`:
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{RebaseCommand, RebaseOptions, RebaseOutcome};
+let repo = rgit::Repository::open(".")?;
+let options = RebaseOptions::new("main");
+let mut todo = repo.rebase_todo(&options)?;
+println!("already upstream: {:?}", todo.skipped());
+// Stop after the first commit, drop the last one.
+let commands = todo.commands_mut();
+if let Some(&RebaseCommand::Pick(first)) = commands.first() {
+    commands[0] = RebaseCommand::Edit(first);
+}
+if let Some(last) = commands.last_mut()
+    && let RebaseCommand::Pick(id) = *last
+{
+    *last = RebaseCommand::Drop(id);
+}
+if let RebaseOutcome::Stopped { head, .. } = repo.rebase(&options.todo(todo))? {
+    // Amend: stage changes, then go on (they are folded into `head`).
+    println!("stopped at {head}");
+    repo.continue_operation()?;
+}
+# Ok(())
+# }
+```
+
+The commands are `Pick`, `Edit`, `Drop` and `Break`; an `edit` or `break`
+ends with `RebaseOutcome::Stopped` (`SequenceOutcome::Stopped` from
+`continue_operation`). The state is git's, so `git rebase --continue` can
+take over, and the library goes on with a list git wrote as long as it only
+holds these commands (others give `Error::Unsupported` before anything
+runs).
+
+### One loop for the library and the command line
+
+`cherry-pick`, `revert` and `rebase` run through the same loop in
+`rgit_porcelain::sequencer::engine` whether the `rgit` command or the
+library starts them: it writes the todo list, `done`, `msgnum`, `end` and
+`abort-safety` and decides when a run stops. The steps are the caller's
+(`PickSteps`, `TodoSteps`): the command line brings the editor, hooks,
+`exec`, signing, rerere and its messages, the library brings none. The todo
+list parser (`rgit_porcelain::sequencer::todo`) and the patch-id parser
+(`rgit_porcelain::patch_id`) are shared the same way.
 
 ## Going on
 
@@ -126,11 +178,12 @@ commits that become empty are dropped. Reflog entries are git's
 - `merge` with several heads (octopus), and strategies other than `ort`.
 - Merge drivers from `.gitattributes`, `merge.log`, tag messages in the
   default message.
-- Rebase: interactive todo lists (only `pick` lines are run), the `apply`
-  back end, `--fork-point`, skipping commits whose patch is already
-  upstream, `--rebase-merges`, the `patch` file of a stopped pick.
+- Rebase: the todo commands `reword`, `squash`, `fixup`, `exec`, `label`,
+  `reset`, `merge` and `update-ref`, the `apply` back end, `--fork-point`,
+  `--rebase-merges`, the `patch` file of a stopped pick.
 - Sparse checkouts (`Error::Unsupported`).
 
-The command line still runs its own loops for these operations; the pieces
-both share (strategy options, conflict index, messages, state files) live
-in `rgit-porcelain`.
+The steps themselves (merging a commit, committing it) are still written
+twice, once with the command line's hooks and messages and once for the
+library; the loop, the todo list, the state files, the strategy options,
+the conflict index and the messages are shared in `rgit-porcelain`.

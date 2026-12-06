@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use rgit::{
     Error, FastForward, MapEnv, MergeOptions, MergeOutcome, OpenOptions, Operation, PickOptions,
-    RebaseOptions, RebaseOutcome, Repository, SequenceOutcome,
+    RebaseCommand, RebaseOptions, RebaseOutcome, Repository, SequenceOutcome,
 };
 use rgit_difftest::Fixture;
 use rgit_difftest::env::{AUTHOR_EMAIL, AUTHOR_NAME, COMMITTER_EMAIL, COMMITTER_NAME};
@@ -578,6 +578,116 @@ fn rebase_conflicts_continue_skip_and_abort_like_git() {
     repo.rebase(&RebaseOptions::new("main")).unwrap();
     std::fs::write(lib.join("a.txt"), "resolved\n").unwrap();
     in_lib(&fx, &["add", "a.txt"]);
+    let outcome = repo.continue_operation().unwrap();
+    assert!(
+        matches!(outcome, SequenceOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    assert_same(&fx, &lib, &state);
+}
+
+#[test]
+fn rebase_skips_commits_already_upstream_like_git() {
+    // `main` got the change of "topic file" by a cherry-pick.
+    let fx = branches()
+        .git(["cherry-pick", "topic"])
+        .tick()
+        .git(["switch", "-q", "topic"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let picked = repo.rev_parse("topic").unwrap();
+    let todo = repo.rebase_todo(&RebaseOptions::new("main")).unwrap();
+    assert_eq!(todo.skipped(), [picked]);
+    assert_eq!(
+        todo.commands(),
+        [RebaseCommand::Pick(repo.rev_parse("topic~1").unwrap())]
+    );
+
+    let fx = fx.git(["rebase", "-q", "main"]);
+    let outcome = repo.rebase(&RebaseOptions::new("main")).unwrap();
+    assert!(
+        matches!(outcome, RebaseOutcome::Rebased { .. }),
+        "{outcome:?}"
+    );
+    assert_same(&fx, &lib, &["a.txt", "t.txt"]);
+
+    // With --reapply-cherry-picks nothing is left out.
+    let todo = repo
+        .rebase_todo(&RebaseOptions::new("main~1").reapply_cherry_picks(true))
+        .unwrap();
+    assert!(todo.skipped().is_empty());
+}
+
+#[test]
+fn rebase_todo_edit_and_break_like_git() {
+    let fx = branches().git(["switch", "-q", "topic"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let lib = copy(&fx);
+    let repo = open(&fx, &lib);
+    let state = [
+        "a.txt",
+        "t.txt",
+        ".git/REBASE_HEAD",
+        ".git/rebase-merge/head-name",
+        ".git/rebase-merge/onto",
+        ".git/rebase-merge/orig-head",
+        ".git/rebase-merge/git-rebase-todo",
+        ".git/rebase-merge/done",
+        ".git/rebase-merge/msgnum",
+        ".git/rebase-merge/end",
+        ".git/rebase-merge/message",
+        ".git/rebase-merge/author-script",
+        ".git/rebase-merge/stopped-sha",
+        ".git/rebase-merge/amend",
+        ".git/rebase-merge/rewritten-list",
+    ];
+    let first = repo.rev_parse("topic~1").unwrap();
+    let second = repo.rev_parse("topic").unwrap();
+    let options = RebaseOptions::new("main");
+    let mut todo = repo.rebase_todo(&options).unwrap();
+    assert_eq!(
+        todo.commands(),
+        [RebaseCommand::Pick(first), RebaseCommand::Pick(second)]
+    );
+    todo.commands_mut()[0] = RebaseCommand::Edit(first);
+    todo.commands_mut().insert(1, RebaseCommand::Break);
+
+    // The library stops after the edited commit.
+    let outcome = repo.rebase(&options.clone().todo(todo)).unwrap();
+    let RebaseOutcome::Stopped { commit, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(commit, Some(first));
+    assert_eq!(repo.operation(), Some(Operation::Rebase));
+
+    // git works through the same list.
+    let list = fx.work_dir().parent().unwrap().join("todo");
+    std::fs::copy(lib.join(".git/rebase-merge/git-rebase-todo.backup"), &list).unwrap();
+    let editor = format!("sequence.editor=cp {}", list.display());
+    let fx = fx.git(["-c", editor.as_str(), "rebase", "-q", "-i", "main"]);
+    assert_same(&fx, &lib, &state);
+
+    // Amend with a staged change, then stop at the break.
+    let fx = fx
+        .write("e.txt", "edited\n")
+        .git(["add", "e.txt"])
+        .git(["rebase", "--continue"]);
+    std::fs::write(lib.join("e.txt"), "edited\n").unwrap();
+    in_lib(&fx, &["add", "e.txt"]);
+    let outcome = repo.continue_operation().unwrap();
+    assert!(
+        matches!(outcome, SequenceOutcome::Stopped { commit: None, .. }),
+        "{outcome:?}"
+    );
+    assert_same(&fx, &lib, &state);
+
+    // The rest.
+    let fx = fx.git(["rebase", "--continue"]);
     let outcome = repo.continue_operation().unwrap();
     assert!(
         matches!(outcome, SequenceOutcome::Completed { .. }),

@@ -271,7 +271,7 @@ impl Todo {
 #[derive(Debug, Clone)]
 pub struct BadLine {
     /// The error lines (without "error: "), the reason first, then
-    /// "invalid line <n>: <line>".
+    /// `invalid line <n>: <line>`.
     pub errors: Vec<String>,
     /// The advice (`rebaseTodoError`) to show after the first error line.
     pub hint: Option<&'static str>,

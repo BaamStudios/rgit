@@ -32,7 +32,10 @@ use self::work::{Move, conflict};
 use crate::object::EntryMode;
 use crate::{Error, Repository, Result};
 
-pub use self::sequence::{Operation, PickOptions, RebaseOptions, RebaseOutcome, SequenceOutcome};
+pub use self::sequence::{
+    Operation, PickOptions, RebaseCommand, RebaseOptions, RebaseOutcome, RebaseTodo,
+    SequenceOutcome,
+};
 
 /// When [`Repository::merge`] may move `HEAD` forward instead of creating
 /// a merge commit (`--ff`, `--ff-only`, `--no-ff`).
