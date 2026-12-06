@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rgit_hash::{HashKind, Hasher, ObjectId};
+use rgit_hash::{HashKind, Hasher, IdBuildHasher, ObjectId};
 use rgit_object::{Commit, Tag, TreeIter};
 
 use super::{
@@ -134,17 +134,20 @@ enum Node {
     Commit {
         tree: ObjectId,
         parents: Vec<ObjectId>,
+        /// Committer date (0 if it has none).
+        date: i64,
     },
-    Tree(Vec<(ObjectId, bool, Vec<u8>)>),
+    /// The raw tree, parsed where it is walked (no copy of every name).
+    Tree(Vec<u8>),
     Tag(ObjectId),
     Blob,
 }
 
-/// Reads and caches the commits and trees of the walk.
+/// Reads the commits and trees of the walk; caches the commits.
 pub struct Graph<'a, S: ObjectSource + ?Sized> {
     source: &'a S,
     hash: HashKind,
-    nodes: HashMap<ObjectId, std::sync::Arc<Node>>,
+    nodes: HashMap<ObjectId, std::sync::Arc<Node>, IdBuildHasher>,
 }
 
 impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
@@ -153,7 +156,7 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
         Graph {
             source,
             hash,
-            nodes: HashMap::new(),
+            nodes: HashMap::default(),
         }
     }
 
@@ -180,20 +183,13 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
                 Node::Commit {
                     tree: c.tree().map_err(|_| bad())?,
                     parents: c.parents().map_err(|_| bad())?,
+                    date: c
+                        .committer()
+                        .and_then(|s| s.time())
+                        .map_or(0, |t| t.seconds),
                 }
             }
-            ObjectKind::Tree => {
-                let mut entries = Vec::new();
-                for e in TreeIter::new(self.hash, &obj.data) {
-                    let e = e.map_err(|_| bad())?;
-                    match e.mode_bits & 0o170000 {
-                        0o160000 => {}
-                        0o040000 => entries.push((e.oid, true, e.name.to_vec())),
-                        _ => entries.push((e.oid, false, e.name.to_vec())),
-                    }
-                }
-                Node::Tree(entries)
-            }
+            ObjectKind::Tree => Node::Tree(obj.data),
             ObjectKind::Tag => {
                 let t = Tag::parse(self.hash, &obj.data).map_err(|_| bad())?;
                 Node::Tag(t.object().map_err(|_| bad())?)
@@ -201,7 +197,11 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
             ObjectKind::Blob => Node::Blob,
         };
         let node = std::sync::Arc::new(node);
-        if !matches!(*node, Node::Blob) {
+        // Trees are not kept: all trees of a large history do not fit in
+        // memory with their entries, and each is walked about once per
+        // bitmap at most (the bitmaps of older selected commits stop the
+        // walk at their commits). Commits and tags are small.
+        if matches!(*node, Node::Commit { .. } | Node::Tag(_)) {
             self.nodes.insert(*id, node.clone());
         }
         Ok(node)
@@ -209,6 +209,11 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
 
     /// The committer date of `commit` (0 if it has none).
     pub fn commit_date(&self, commit: &ObjectId) -> Result<i64, BuildError> {
+        if let Some(node) = self.nodes.get(commit)
+            && let Node::Commit { date, .. } = **node
+        {
+            return Ok(date);
+        }
         let obj = self
             .source
             .read(commit)
@@ -240,17 +245,11 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
             return Ok(Vec::new());
         }
         Ok(match &*self.node(id, kind)? {
-            Node::Tree(entries) => entries
-                .iter()
-                .map(|(oid, is_tree, _)| {
-                    let k = if *is_tree {
-                        ObjectKind::Tree
-                    } else {
-                        ObjectKind::Blob
-                    };
-                    (*oid, k)
-                })
-                .collect(),
+            Node::Tree(data) => {
+                let mut out = Vec::new();
+                tree_entries(self.hash, id, data, |oid, k, _| out.push((oid, k)))?;
+                out
+            }
             Node::Tag(target) => {
                 let k = self
                     .source
@@ -312,21 +311,17 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
                 on_commit(bit, bm);
             }
             match &*self.node(&id, kind)? {
-                Node::Commit { tree, parents } => {
+                Node::Commit { tree, parents, .. } => {
                     stack.push((*tree, ObjectKind::Tree));
                     for p in parents.iter().rev() {
                         stack.push((*p, ObjectKind::Commit));
                     }
                 }
-                Node::Tree(entries) => {
-                    for (oid, is_tree, _) in entries.iter().rev() {
-                        let k = if *is_tree {
-                            ObjectKind::Tree
-                        } else {
-                            ObjectKind::Blob
-                        };
-                        stack.push((*oid, k));
-                    }
+                Node::Tree(data) => {
+                    // Pushed in reverse, to be walked in tree order.
+                    let first = stack.len();
+                    tree_entries(self.hash, &id, data, |oid, k, _| stack.push((oid, k)))?;
+                    stack[first..].reverse();
                 }
                 Node::Tag(target) => {
                     let k = self
@@ -352,49 +347,102 @@ impl<'a, S: ObjectSource + ?Sized> Graph<'a, S> {
         bit_of: &dyn Fn(&ObjectId) -> Option<usize>,
     ) -> Result<Vec<u32>, BuildError> {
         let mut out = vec![0u32; n];
-        let mut seen: HashSet<ObjectId> = HashSet::new();
+        // Objects of the pack are marked by bit, others by id.
+        let mut seen_bits = vec![false; n];
+        let mut seen_other: HashSet<ObjectId, IdBuildHasher> = HashSet::default();
+        let mut seen = |id: &ObjectId| -> (bool, Option<usize>) {
+            match bit_of(id) {
+                Some(b) => (!std::mem::replace(&mut seen_bits[b], true), Some(b)),
+                None => (seen_other.insert(*id), None),
+            }
+        };
         for c in commits {
             let tree = match &*self.node(c, ObjectKind::Commit)? {
                 Node::Commit { tree, .. } => *tree,
                 _ => continue,
             };
-            if !seen.insert(tree) {
+            if !seen(&tree).0 {
                 continue;
             }
-            // Depth first: (tree, next entry, path of the tree).
-            let root = self.node(&tree, ObjectKind::Tree)?;
-            let mut stack: Vec<(std::sync::Arc<Node>, usize, Vec<u8>)> =
-                vec![(root, 0, Vec::new())];
-            while let Some((node, pos, path)) = stack.last_mut() {
-                let Node::Tree(entries) = &**node else {
-                    stack.pop();
-                    continue;
-                };
-                let Some((oid, is_tree, name)) = entries.get(*pos) else {
+            // Depth first: per tree its entries with the name hashes of
+            // their paths (the hash is a fold over the bytes of the path,
+            // so it is continued from the tree's), and the next entry.
+            let mut stack: Vec<(Vec<NamedEntry>, usize)> =
+                vec![(self.named_entries(&tree, None)?, 0)];
+            while let Some((entries, pos)) = stack.last_mut() {
+                let Some(&(oid, is_tree, full)) = entries.get(*pos) else {
                     stack.pop();
                     continue;
                 };
                 *pos += 1;
-                let (oid, is_tree) = (*oid, *is_tree);
-                if !seen.insert(oid) {
+                let (new, bit) = seen(&oid);
+                if !new {
                     continue;
                 }
-                let mut full = path.clone();
-                if !full.is_empty() {
-                    full.push(b'/');
-                }
-                full.extend_from_slice(name);
-                if let Some(b) = bit_of(&oid) {
-                    out[b] = name_hash_v1(&full);
+                if let Some(b) = bit {
+                    out[b] = full;
                 }
                 if is_tree {
-                    let child = self.node(&oid, ObjectKind::Tree)?;
-                    stack.push((child, 0, full));
+                    let entries = self.named_entries(&oid, Some(full))?;
+                    stack.push((entries, 0));
                 }
             }
         }
         Ok(out)
     }
+}
+
+impl<S: ObjectSource + ?Sized> Graph<'_, S> {
+    /// The entries of tree `id` with the name hashes of their paths, given
+    /// the hash of the tree's path (`None` for a root tree).
+    fn named_entries(
+        &mut self,
+        id: &ObjectId,
+        path: Option<u32>,
+    ) -> Result<Vec<NamedEntry>, BuildError> {
+        let mut out = Vec::new();
+        if let Node::Tree(data) = &*self.node(id, ObjectKind::Tree)? {
+            let prefix = path.map_or(0, |h| name_hash_continue(h, b"/"));
+            tree_entries(self.hash, id, data, |oid, k, name| {
+                out.push((oid, k == ObjectKind::Tree, name_hash_continue(prefix, name)));
+            })?;
+        }
+        Ok(out)
+    }
+}
+
+/// A tree entry: id, whether it is a tree, name hash of its path.
+type NamedEntry = (ObjectId, bool, u32);
+
+/// Call `f` with the id, type and name of every entry of the tree `id`
+/// (content `data`), in order; gitlinks are left out.
+fn tree_entries(
+    hash: HashKind,
+    id: &ObjectId,
+    data: &[u8],
+    mut f: impl FnMut(ObjectId, ObjectKind, &[u8]),
+) -> Result<(), BuildError> {
+    for e in TreeIter::new(hash, data) {
+        let e = e.map_err(|_| BuildError::Read(*id, "corrupt object".into()))?;
+        match e.mode_bits & 0o170000 {
+            0o160000 => {}
+            0o040000 => f(e.oid, ObjectKind::Tree, e.name),
+            _ => f(e.oid, ObjectKind::Blob, e.name),
+        }
+    }
+    Ok(())
+}
+
+/// [`name_hash_v1`] of `prefix` followed by `more`, from the hash of
+/// `prefix`.
+fn name_hash_continue(mut hash: u32, more: &[u8]) -> u32 {
+    for &c in more {
+        if matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
+            continue;
+        }
+        hash = (hash >> 2).wrapping_add(u32::from(c) << 24);
+    }
+    hash
 }
 
 /// One selected commit and its bitmap.
@@ -704,7 +752,7 @@ impl MaskSets {
 /// be selected, in pack (walk) order; `preferred` tells the preferred
 /// tips; `pseudo_input` the pseudo-merge groups.
 #[allow(clippy::too_many_arguments)]
-pub fn write_bitmap<S: ObjectSource + ?Sized>(
+pub fn write_bitmap<S: ObjectSource + Sync + ?Sized>(
     source: &S,
     hash: HashKind,
     objs: &Objects<'_>,
@@ -715,7 +763,7 @@ pub fn write_bitmap<S: ObjectSource + ?Sized>(
     opts: Options,
 ) -> Result<Written, BuildError> {
     let n = objs.objects.len();
-    let bit_map: HashMap<ObjectId, usize> = objs
+    let bit_map: HashMap<ObjectId, usize, IdBuildHasher> = objs
         .objects
         .iter()
         .enumerate()
@@ -734,27 +782,39 @@ pub fn write_bitmap<S: ObjectSource + ?Sized>(
     // order with glibc, macOS's quicksort reorders them.
     rgit_fs::qsort::system_qsort_by(&mut picked, |&a, &b| dated[a].1.cmp(&dated[b].1));
     let selected: Vec<ObjectId> = picked.iter().map(|&i| dated[i].0).collect();
-    let maximal = count_maximal(&mut graph, &selected)?;
-    let entries = build(&mut graph, &selected, n, &bit_of)?;
-    let hashes = match names {
-        NameHashes::Given(v) => v,
-        NameHashes::Walk if opts.hash_cache => {
-            let mut v = graph.name_hashes(candidates, n, &bit_of)?;
-            // Annotated tags are named by their `tag` header.
-            for (bit, (id, kind)) in objs.objects.iter().enumerate() {
-                if *kind != ObjectKind::Tag {
-                    continue;
+    // The name hashes need a walk over all trees of their own: it runs
+    // on another thread, beside the bitmaps.
+    let walk_names = |names: NameHashes| -> Result<Vec<u32>, BuildError> {
+        match names {
+            NameHashes::Given(v) => Ok(v),
+            NameHashes::Walk if opts.hash_cache => {
+                let mut v = Graph::new(source, hash).name_hashes(candidates, n, &bit_of)?;
+                // Annotated tags are named by their `tag` header.
+                for (bit, (id, kind)) in objs.objects.iter().enumerate() {
+                    if *kind != ObjectKind::Tag {
+                        continue;
+                    }
+                    if let Ok(Some(obj)) = source.read(id)
+                        && let Ok(t) = Tag::parse(hash, &obj.data)
+                    {
+                        v[bit] = t.name().map_or(0, name_hash_v1);
+                    }
                 }
-                if let Ok(Some(obj)) = source.read(id)
-                    && let Ok(t) = Tag::parse(hash, &obj.data)
-                {
-                    v[bit] = t.name().map_or(0, name_hash_v1);
-                }
+                Ok(v)
             }
-            v
+            NameHashes::Walk => Ok(Vec::new()),
         }
-        NameHashes::Walk => Vec::new(),
     };
+    let (maximal, entries, hashes) = std::thread::scope(|s| {
+        let names = s.spawn(move || walk_names(names));
+        let bitmaps = (|| {
+            let maximal = count_maximal(&mut graph, &selected)?;
+            let entries = build(&mut graph, &selected, n, &bit_of)?;
+            Ok((maximal, entries))
+        })();
+        let hashes = names.join().expect("name hash thread");
+        bitmaps.and_then(|(m, e)| Ok((m, e, hashes?)))
+    })?;
     let selected_set: HashSet<ObjectId> = selected.iter().copied().collect();
     let groups = pseudo::group_commits(
         pseudo_input,
@@ -800,7 +860,7 @@ pub fn write_bitmap<S: ObjectSource + ?Sized>(
 /// candidate. `walk_order` is the order the commits were found in when
 /// the pack was built (git's revision walk order); without it, pack order
 /// is used.
-pub fn write_pack_bitmap<S: ObjectSource + ?Sized>(
+pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
     pack: &crate::Pack,
     source: &S,
     walk_order: Option<&[ObjectId]>,
@@ -821,11 +881,28 @@ pub fn write_pack_bitmap<S: ObjectSource + ?Sized>(
     let mut objects = Vec::with_capacity(by_offset.len());
     let mut index_pos = Vec::with_capacity(by_offset.len());
     let mut commits: Vec<ObjectId> = Vec::new();
+    // The type of an `OFS_DELTA` is that of its base, which comes earlier
+    // in the pack: known already when going by offset.
+    let mut kind_at: HashMap<u64, ObjectKind> = HashMap::with_capacity(by_offset.len());
     for &(off, p) in &by_offset {
         let id = idx.id_at(p);
-        let (kind, _) = pack
-            .object_info(off)
-            .map_err(|e| BuildError::Read(id, e.to_string()))?;
+        let header = pack.data().and_then(|d| d.entry_header(off)).ok();
+        let known = match header.map(|h| h.kind) {
+            Some(crate::data::EntryKind::Base(k)) => Some(k),
+            Some(crate::data::EntryKind::OfsDelta { base_offset }) => {
+                kind_at.get(&base_offset).copied()
+            }
+            _ => None,
+        };
+        let kind = match known {
+            Some(k) => k,
+            None => {
+                pack.object_info(off)
+                    .map_err(|e| BuildError::Read(id, e.to_string()))?
+                    .0
+            }
+        };
+        kind_at.insert(off, kind);
         if kind == ObjectKind::Commit {
             commits.push(id);
         }
@@ -864,6 +941,15 @@ pub fn write_pack_bitmap<S: ObjectSource + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_hash_continues() {
+        let full = b"some dir/sub/a longer file name.txt";
+        let mut h = name_hash_continue(0, b"some dir");
+        h = name_hash_continue(h, b"/");
+        h = name_hash_continue(h, b"sub/a longer file name.txt");
+        assert_eq!(h, name_hash_v1(full));
+    }
 
     #[test]
     fn windows() {
