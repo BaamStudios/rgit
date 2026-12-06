@@ -38,7 +38,7 @@ pub struct CloneOptions {
     shared: bool,
     dissociate: bool,
     filter: Option<String>,
-    transfer: Transfer,
+    pub(super) transfer: Transfer,
 }
 
 transfer_setters!(CloneOptions);
@@ -508,8 +508,13 @@ impl Repository {
                 }
             }
         }
+        // HEAD in a transaction of its own: the branch it names may be the
+        // one the initial HEAD points to already (`init.defaultBranch`).
         let remote_head_name = format!("refs/remotes/{origin}/HEAD");
-        repo.run_updates(&store, updates, &["HEAD", remote_head_name.as_str()])?;
+        let (head, others): (Vec<Update>, Vec<Update>) =
+            updates.into_iter().partition(|u| u.name == "HEAD");
+        repo.run_updates(&store, others, &[remote_head_name.as_str()])?;
+        repo.run_updates(&store, head, &["HEAD"])?;
         for p in &packs {
             p.release();
         }
@@ -534,7 +539,7 @@ impl Repository {
     }
 
     /// The checkout of a fresh clone.
-    fn initial_checkout(&self, commit: ObjectId, transfer: &Transfer) -> Result<()> {
+    pub(super) fn initial_checkout(&self, commit: ObjectId, transfer: &Transfer) -> Result<()> {
         let top = self.require_work_dir()?.to_path_buf();
         let tree = self.parse_commit(&commit)?.tree;
         let attrs = self.attribute_options();

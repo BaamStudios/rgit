@@ -811,3 +811,44 @@ and the repository exists.";
         format!("unable to find remote helper for '{scheme}'")
     }
 }
+
+/// Messages of `submodule`.
+pub mod submodule {
+    /// No `.gitmodules` entry has the path.
+    pub fn no_mapping(path: &str) -> String {
+        format!("no submodule mapping found in .gitmodules for path '{path}'")
+    }
+
+    /// `.gitmodules` has no URL for the submodule.
+    pub fn no_url_found(path: &str) -> String {
+        format!("No url found for submodule path '{path}' in .gitmodules")
+    }
+
+    /// A relative URL without a default remote URL (`warning: `).
+    pub fn no_remote_url(remote: &str) -> String {
+        format!(
+            "could not look up configuration 'remote.{remote}.url'. Assuming this repository is its own authoritative upstream."
+        )
+    }
+
+    /// A command as update mode in `.gitmodules`.
+    pub fn invalid_update_value(name: &str) -> String {
+        format!("invalid value for 'submodule.{name}.update'")
+    }
+    /// Neither the configuration nor `.gitmodules` has a URL.
+    pub fn cannot_clone_without_url(name: &str) -> String {
+        format!("cannot clone submodule '{name}' without a URL")
+    }
+
+    /// The recorded commit is missing after fetching.
+    pub fn fetched_but_missing(path: &str, oid: &str) -> String {
+        format!(
+            "Fetched in submodule path '{path}', but it did not contain {oid}. Direct fetching of that commit failed."
+        )
+    }
+
+    /// An unknown `submodule.<name>.update`.
+    pub fn invalid_update_mode(mode: &str, path: &str) -> String {
+        format!("Invalid update mode '{mode}' configured for submodule path '{path}'")
+    }
+}

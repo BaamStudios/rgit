@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT
+//! Submodules (#732): status, init and update against the reference
+//! `git` in a twin superproject.
+
+use rgit::{OpenOptions, SubmoduleState, SubmoduleUpdateOptions};
+use rgit_difftest::Fixture;
+
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).expect("git output is UTF-8 in these tests")
+}
+
+fn status(fx: &Fixture, dir: &str) -> String {
+    text(fx.git_stdout(["-C", dir, "submodule", "status"]))
+}
+
+fn config(fx: &Fixture, dir: &str) -> String {
+    text(
+        fx.git_output([
+            "-C",
+            dir,
+            "config",
+            "--local",
+            "--get-regexp",
+            "^submodule\\.",
+        ])
+        .stdout,
+    )
+}
+
+#[test]
+fn submodules_like_git() {
+    let fx = Fixture::new();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let sub = root.join("sub").display().to_string();
+    let fx = fx
+        .git(["init", "-q", "-b", "main", "sub"])
+        .write("sub/s.txt", "one\n")
+        .git(["-C", "sub", "add", "."])
+        .git(["-C", "sub", "commit", "-q", "-m", "s1"])
+        .tick()
+        .write("sub/s.txt", "two\n")
+        .git(["-C", "sub", "commit", "-q", "-am", "s2"])
+        .git(["init", "-q", "-b", "main", "super"])
+        .write("super/a.txt", "a\n")
+        .git(["-C", "super", "add", "."])
+        .git([
+            "-C",
+            "super",
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &sub,
+            "lib/sub",
+        ])
+        .git(["-C", "super/lib/sub", "checkout", "-q", "HEAD~1"])
+        .git(["-C", "super", "add", "lib/sub"])
+        .git(["-C", "super", "commit", "-q", "-m", "with sub"])
+        .git(["clone", "-q", "super", "twin"])
+        .git(["clone", "-q", "super", "ours"]);
+
+    let repo = OpenOptions::isolated().open(root.join("ours")).unwrap();
+    let before = repo.submodules().unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].path, "lib/sub");
+    assert_eq!(before[0].name.as_deref(), Some("lib/sub"));
+    assert_eq!(before[0].state, SubmoduleState::Uninitialized);
+    assert!(!before[0].active);
+    assert_eq!(status(&fx, "ours"), status(&fx, "twin"));
+
+    // init
+    let fx = fx.git(["-C", "twin", "submodule", "init", "-q"]);
+    repo.submodule_init(&[]).unwrap();
+    assert_eq!(config(&fx, "ours"), config(&fx, "twin"));
+    assert!(repo.submodules().unwrap()[0].active);
+
+    // update
+    let fx = fx.git([
+        "-C",
+        "twin",
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "-q",
+    ]);
+    let after = repo
+        .submodule_update(SubmoduleUpdateOptions::new().open_options(OpenOptions::isolated()))
+        .unwrap();
+    assert_eq!(after[0].state, SubmoduleState::Current);
+    assert_eq!(after[0].checked_out, after[0].recorded);
+    assert_eq!(status(&fx, "ours"), status(&fx, "twin"));
+    assert_eq!(config(&fx, "ours"), config(&fx, "twin"));
+    assert_eq!(
+        std::fs::read(root.join("ours/lib/sub/.git")).unwrap(),
+        std::fs::read(root.join("twin/lib/sub/.git")).unwrap()
+    );
+    assert_eq!(
+        std::fs::read(root.join("ours/lib/sub/s.txt")).unwrap(),
+        b"one\n"
+    );
+    assert!(
+        fx.git_stdout(["-C", "ours/lib/sub", "status", "--porcelain"])
+            .is_empty()
+    );
+    assert_eq!(
+        text(fx.git_stdout(["-C", "ours/lib/sub", "config", "core.worktree"])),
+        text(fx.git_stdout(["-C", "twin/lib/sub", "config", "core.worktree"]))
+    );
+
+    // Another commit checked out: `+`, and update brings it back.
+    let fx = fx.git(["-C", "ours/lib/sub", "checkout", "-q", "main"]);
+    let moved = repo.submodules().unwrap();
+    assert_eq!(moved[0].state, SubmoduleState::Modified);
+    let back = repo
+        .submodule_update(SubmoduleUpdateOptions::new().open_options(OpenOptions::isolated()))
+        .unwrap();
+    assert_eq!(back[0].state, SubmoduleState::Current);
+    assert_eq!(status(&fx, "ours"), status(&fx, "twin"));
+}
+
+#[test]
+fn update_with_init_clones() {
+    let fx = Fixture::new();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let sub = root.join("sub").display().to_string();
+    let fx = fx
+        .git(["init", "-q", "-b", "main", "sub"])
+        .write("sub/s.txt", "one\n")
+        .git(["-C", "sub", "add", "."])
+        .git(["-C", "sub", "commit", "-q", "-m", "s1"])
+        .git(["init", "-q", "-b", "main", "super"])
+        .git([
+            "-C",
+            "super",
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &sub,
+            "s",
+        ])
+        .git(["-C", "super", "commit", "-q", "-m", "with sub"])
+        .git(["clone", "-q", "super", "ours"]);
+    // The new repository's initial branch is the remote's: HEAD is set
+    // apart from the branch.
+    let open = OpenOptions::isolated().config_override("init.defaultbranch", Some("main"));
+    let repo = open.open(root.join("ours")).unwrap();
+    let after = repo
+        .submodule_update(SubmoduleUpdateOptions::new().init(true).open_options(open))
+        .unwrap();
+    assert_eq!(after[0].state, SubmoduleState::Current);
+    assert!(root.join("ours/.git/modules/s/HEAD").is_file());
+    assert_eq!(std::fs::read(root.join("ours/s/s.txt")).unwrap(), b"one\n");
+    assert_eq!(
+        text(fx.git_stdout(["-C", "ours", "submodule", "status"]))
+            .chars()
+            .next(),
+        Some(' ')
+    );
+}

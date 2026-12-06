@@ -2,6 +2,8 @@
 //! Messages, usage and option help of the `git submodule` command (CLEANROOM.md:
 //! user-visible strings are reproduced verbatim and collected here).
 
+pub use rgit_porcelain::messages::submodule::*;
+
 /// The usage of `git submodule` itself (printed for `-h`, unknown
 /// subcommands and misplaced options).
 pub const USAGE: &str = "\
@@ -99,21 +101,10 @@ pub const HELP_SYNC_QUIET: &str = "suppress output of synchronizing submodule ur
 
 // Errors.
 
-pub fn no_mapping(path: &str) -> String {
-    format!("no submodule mapping found in .gitmodules for path '{path}'")
-}
-pub fn no_url_found(path: &str) -> String {
-    format!("No url found for submodule path '{path}' in .gitmodules")
-}
 pub fn not_initialized(path: &str) -> String {
     format!("Submodule path '{path}' not initialized")
 }
 pub const MAYBE_INIT: &str = "Maybe you want to use 'update --init'?";
-pub fn no_remote_url(remote: &str) -> String {
-    format!(
-        "could not look up configuration 'remote.{remote}.url'. Assuming this repository is its own authoritative upstream."
-    )
-}
 pub fn registered(name: &str, url: &str, path: &str) -> String {
     format!("Submodule '{name}' ({url}) registered for path '{path}'")
 }
@@ -161,9 +152,6 @@ pub fn skipping_unmerged(path: &str) -> String {
 pub fn skipping(path: &str) -> String {
     format!("Skipping submodule '{path}'")
 }
-pub fn cannot_clone_without_url(name: &str) -> String {
-    format!("cannot clone submodule '{name}' without a URL")
-}
 pub fn clone_failed(url: &str, path: &str) -> String {
     format!("clone of '{url}' into submodule path '{path}' failed")
 }
@@ -194,19 +182,11 @@ pub fn custom_failed(cmd: &str, oid: &str, path: &str) -> String {
 pub fn unable_to_fetch(path: &str) -> String {
     format!("Unable to fetch in submodule path '{path}'")
 }
-pub fn fetched_but_missing(path: &str, oid: &str) -> String {
-    format!(
-        "Fetched in submodule path '{path}', but it did not contain {oid}. Direct fetching of that commit failed."
-    )
-}
 pub fn no_current_revision(remote: &str, path: &str) -> String {
     format!("Unable to find current {remote} revision in submodule path '{path}'")
 }
 pub fn failed_recurse(path: &str) -> String {
     format!("Failed to recurse into submodule path '{path}'")
-}
-pub fn invalid_update_mode(mode: &str, path: &str) -> String {
-    format!("Invalid update mode '{mode}' configured for submodule path '{path}'")
 }
 pub const RELATIVE_FROM_TOPLEVEL: &str =
     "Relative path can only be used from the toplevel of the working tree";
@@ -278,9 +258,6 @@ pub const SUMMARY_BLOB: &str = "blob";
 pub const SUMMARY_SUBMODULE: &str = "submodule";
 pub fn outside_repository(path: &str, root: &str) -> String {
     format!("{path}: '{path}' is outside repository at '{root}'")
-}
-pub fn invalid_update_value(name: &str) -> String {
-    format!("invalid value for 'submodule.{name}.update'")
 }
 pub fn preparing_tasks(n: i64) -> String {
     format!("run_processes_parallel: preparing to run up to {n} tasks")

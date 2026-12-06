@@ -42,6 +42,7 @@ rgit-refs = { path = "../rgit-refs" }
 rgit-remote = { path = "../rgit-remote" }
 rgit-repo = { path = "../rgit-repo" }
 rgit-revwalk = { path = "../rgit-revwalk" }
+rgit-submodule = { path = "../rgit-submodule" }
 rgit-trailer = { path = "../rgit-trailer" }
 rgit-transport = { path = "../rgit-transport" }
 rgit-unpack = { path = "../rgit-unpack" }
