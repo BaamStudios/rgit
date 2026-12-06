@@ -418,6 +418,66 @@ pub fn write_links(
     write(admin.join_git("gitdir"), format!("{}\n", to_wt.display()))
 }
 
+/// The linked worktrees of `common` that `git worktree prune` removes,
+/// with the reason `-v` shows, in git's order: the stale ones (see
+/// [`prune_reason`]) in directory order, then of the remaining ones
+/// sharing a path (with each other or the main worktree) all but the
+/// first, sorted by path and id.
+///
+/// ```no_run
+/// let common = std::path::Path::new("/srv/repo/.git");
+/// for (id, reason) in rgit_porcelain::worktrees::prunable(common, None) {
+///     println!("Removing worktrees/{id}: {reason}");
+/// }
+/// ```
+#[must_use]
+pub fn prunable(common: &Path, expire: Option<SystemTime>) -> Vec<(String, &'static str)> {
+    let mut out = Vec::new();
+    let mut valid: Vec<(PathBuf, String)> = Vec::new();
+    for id in linked_ids_unsorted(common) {
+        let admin = common.join_git("worktrees").join_git(&id);
+        if let Some(reason) = prune_reason(&admin, expire) {
+            out.push((id, reason));
+        } else if !admin.join_git("locked").exists() {
+            if let Some(target) = gitdir_target(&admin) {
+                valid.push((real(&main_path(&target)), id));
+            }
+        }
+    }
+    // Which duplicate stays does not depend on the directory order.
+    valid.sort_by(|a, b| {
+        a.0.as_os_str()
+            .as_encoded_bytes()
+            .cmp(b.0.as_os_str().as_encoded_bytes())
+            .then_with(|| rgit_bstr::cmp(&a.1, &b.1))
+    });
+    let main = real(&main_path(common));
+    let mut previous: Option<&PathBuf> = None;
+    for (path, id) in &valid {
+        if *path == main || previous == Some(path) {
+            out.push((id.clone(), crate::messages::worktree::PRUNE_DUPLICATE));
+        }
+        previous = Some(path);
+    }
+    out
+}
+
+/// Remove the worktrees [`prunable`] names (their administrative
+/// directories) and then an empty `worktrees` directory; returns them.
+pub fn prune(common: &Path, expire: Option<SystemTime>) -> Vec<(String, &'static str)> {
+    let doomed = prunable(common, expire);
+    for (id, _) in &doomed {
+        let admin = common.join_git("worktrees").join_git(id);
+        if admin.is_dir() {
+            let _ = std::fs::remove_dir_all(&admin);
+        } else {
+            let _ = std::fs::remove_file(&admin);
+        }
+    }
+    prune_worktrees_dir(common);
+    doomed
+}
+
 /// Removes `$GIT_COMMON_DIR/worktrees` when it is empty.
 pub fn prune_worktrees_dir(common: &Path) {
     let _ = std::fs::remove_dir(common.join_git("worktrees"));

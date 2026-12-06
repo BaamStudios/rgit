@@ -1127,10 +1127,10 @@ fn legacy_remote_files_like_git() {
     for d in ["ours", "twin"] {
         fx = fx
             .write(
-                &format!("{d}/.git/remotes/old"),
+                format!("{d}/.git/remotes/old"),
                 "URL: ../up\nPull: refs/heads/main:refs/heads/origin\nPush: refs/heads/main:refs/heads/main\n",
             )
-            .write(&format!("{d}/.git/branches/br"), "../up#main\n");
+            .write(format!("{d}/.git/branches/br"), "../up#main\n");
     }
     let fx = fx
         .git(["-C", "twin", "remote", "rename", "old", "old"])

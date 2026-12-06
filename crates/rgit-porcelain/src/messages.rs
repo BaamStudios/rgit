@@ -60,6 +60,8 @@ pub fn transaction_aborted_by_hook(state: &str) -> String {
 pub mod worktree {
     // Prune reasons (`prune -v`, `list -v`).
     pub const PRUNE_NOT_DIR: &str = "not a valid directory";
+    /// A worktree registered twice for one path.
+    pub const PRUNE_DUPLICATE: &str = "duplicate entry";
     pub const PRUNE_NO_GITDIR: &str = "gitdir file does not exist";
     pub const PRUNE_UNREADABLE_GITDIR: &str = "unable to read gitdir file";
     pub const PRUNE_INVALID_GITDIR: &str = "invalid gitdir file";

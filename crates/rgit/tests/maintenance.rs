@@ -501,3 +501,217 @@ fn fsck_reports_roots_tags_and_references_like_git() {
     assert_eq!(Some(report.exit_code), git.status.code());
     assert!(!report.is_ok());
 }
+
+/// A copy of the fixture's repository at `twin` (objects with their
+/// times), for git to work on beside the library.
+fn twin(fx: &Fixture) -> std::path::PathBuf {
+    let to = fx.home_dir().join("twin");
+    let status = std::process::Command::new("cp")
+        .arg("-a")
+        .arg(fx.work_dir())
+        .arg(&to)
+        .status()
+        .expect("cp");
+    assert!(status.success());
+    to
+}
+
+fn git_in(fx: &Fixture, dir: &std::path::Path, args: &[&str]) -> String {
+    let mut all = vec!["-C", dir.to_str().unwrap()];
+    all.extend_from_slice(args);
+    text(fx.git_stdout(all))
+}
+
+/// The objects of the cruft packs of `dir` (sorted), and how many there
+/// are.
+fn cruft_objects(dir: &std::path::Path) -> (usize, Vec<String>) {
+    let pack_dir = dir.join(".git/objects/pack");
+    let mut packs = 0;
+    let mut ids = Vec::new();
+    for e in std::fs::read_dir(&pack_dir).unwrap().flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "mtimes") {
+            packs += 1;
+            let out = std::process::Command::new("git")
+                .arg("show-index")
+                .stdin(std::fs::File::open(p.with_extension("idx")).unwrap())
+                .output()
+                .unwrap();
+            for line in text(out.stdout).lines() {
+                ids.push(line.split(' ').nth(1).unwrap().to_owned());
+            }
+        }
+    }
+    ids.sort();
+    (packs, ids)
+}
+
+#[test]
+fn gc_writes_cruft_packs_like_git() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    // A dropped commit (unreachable) and a loose blob nobody refers to.
+    let fx = fx
+        .git(["repack", "-q", "-d"])
+        .write("c.txt", "dropped\n")
+        .git(["add", "c.txt"])
+        .git(["commit", "-q", "-m", "dropped"])
+        .git(["reset", "-q", "--hard", "HEAD~1"])
+        .git(["reflog", "expire", "--expire=now", "--all"])
+        .git(["repack", "-q"])
+        .write("lost.txt", "nobody refers to me\n")
+        .git(["hash-object", "-w", "lost.txt"]);
+    let twin = twin(&fx);
+    git_in(&fx, &twin, &["gc", "-q"]);
+    let repo = open(&fx);
+    let report = repo.gc(&GcOptions::new()).unwrap();
+    assert!(report.ran);
+    let ours = fx.work_dir();
+    let (packs, objects) = cruft_objects(&ours);
+    assert_eq!(packs, 1);
+    assert_eq!(objects.len(), 4, "{objects:?}");
+    assert_eq!((packs, objects), cruft_objects(&twin));
+    let count = |dir: &std::path::Path| {
+        let out = git_in(&fx, dir, &["count-objects", "-v"]);
+        (counted(&out, "count"), counted(&out, "packs"))
+    };
+    assert_eq!(count(&ours), count(&twin));
+    assert_fsck(&fx);
+    // A second gc keeps one cruft pack, as git does.
+    git_in(&fx, &twin, &["gc", "-q"]);
+    repo.gc(&GcOptions::new()).unwrap();
+    assert_eq!(cruft_objects(&ours), cruft_objects(&twin));
+    // `--prune=now` drops them.
+    git_in(&fx, &twin, &["gc", "-q", "--prune=now"]);
+    repo.gc(&GcOptions::new().prune_before(std::time::SystemTime::now()))
+        .unwrap();
+    assert_eq!(cruft_objects(&ours), cruft_objects(&twin));
+    assert_eq!(count(&ours), count(&twin));
+}
+
+#[test]
+fn gc_expires_reflogs_prunes_worktrees_and_rerere_like_git() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .git(["config", "gc.reflogExpire", "now"])
+        .git(["config", "gc.reflogExpireUnreachable", "now"])
+        .git(["config", "gc.worktreePruneExpire", "now"])
+        .git(["worktree", "add", "-q", "../gone", "side"])
+        .write(
+            ".git/rr-cache/0123456789012345678901234567890123456789/preimage",
+            "x\n",
+        );
+    std::fs::remove_dir_all(fx.work_dir().join("../gone")).unwrap();
+    // An unresolved record older than 15 days.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86400);
+    let pre = fx
+        .work_dir()
+        .join(".git/rr-cache/0123456789012345678901234567890123456789/preimage");
+    std::fs::File::options()
+        .write(true)
+        .open(&pre)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let twin = twin(&fx);
+    git_in(&fx, &twin, &["gc", "-q"]);
+    let repo = open(&fx);
+    let report = repo.gc(&GcOptions::new()).unwrap();
+    assert_eq!(report.worktrees.len(), 1, "{report:?}");
+    assert!(report.reflogs.pruned > 0, "{report:?}");
+    let ours = fx.work_dir();
+    for dir in [&ours, &twin] {
+        assert!(!dir.join(".git/worktrees").exists(), "{}", dir.display());
+    }
+    assert!(!pre.exists());
+    assert_eq!(
+        git_in(&fx, &ours, &["reflog", "show", "--all"]),
+        git_in(&fx, &twin, &["reflog", "show", "--all"])
+    );
+    assert_eq!(
+        twin.join(".git/rr-cache/0123456789012345678901234567890123456789/preimage")
+            .exists(),
+        pre.exists()
+    );
+}
+
+#[test]
+fn gc_auto_asks_the_pre_auto_gc_hook() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    // Two packs, one more than `gc.autoPackLimit`.
+    let fx = fx
+        .git(["repack", "-q"])
+        .write("c.txt", "sea\n")
+        .git(["add", "c.txt"])
+        .git(["commit", "-q", "-m", "fourth"])
+        .git(["repack", "-q"])
+        .git(["config", "gc.autoPackLimit", "1"])
+        .write_executable(".git/hooks/pre-auto-gc", "#!/bin/sh\nexit 1\n");
+    let repo = open(&fx);
+    // Without hooks the run happens; the hook vetoes it.
+    let vetoed = repo
+        .gc(&GcOptions::new().auto(true).run_hooks(true))
+        .unwrap();
+    assert!(!vetoed.ran);
+    let out = fx.git_output(["gc", "--auto", "--no-detach"]);
+    assert!(out.status.success());
+    let git = text(fx.git_stdout(["count-objects", "-v"]));
+    assert_eq!(counted(&git, "packs"), 2, "{git}");
+    assert!(repo.gc(&GcOptions::new().auto(true)).unwrap().ran);
+    let git = text(fx.git_stdout(["count-objects", "-v"]));
+    assert_eq!(counted(&git, "packs"), 1, "{git}");
+}
+
+#[test]
+fn maintenance_tasks_like_git() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx.git(["clone", "-q", ".", "../upstream"]);
+    let upstream = fx.work_dir().join("../upstream");
+    let fx = fx.git(["remote", "add", "up", upstream.to_str().unwrap()]);
+    let twin = twin(&fx);
+    for task in ["loose-objects", "prefetch"] {
+        git_in(
+            &fx,
+            &twin,
+            &["maintenance", "run", "--quiet", &format!("--task={task}")],
+        );
+    }
+    let repo = open(&fx);
+    repo.maintenance_run(&[MaintenanceTask::LooseObjects, MaintenanceTask::Prefetch])
+        .unwrap();
+    let ours = fx.work_dir();
+    let packs = |dir: &std::path::Path| {
+        let mut names: Vec<String> = std::fs::read_dir(dir.join(".git/objects/pack"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".pack"))
+            .map(|n| n.split('-').next().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(packs(&ours), packs(&twin));
+    let count = |dir: &std::path::Path| {
+        let out = git_in(&fx, dir, &["count-objects", "-v"]);
+        (counted(&out, "count"), counted(&out, "in-pack"))
+    };
+    assert_eq!(count(&ours), count(&twin));
+    let prefetched = |dir: &std::path::Path| {
+        git_in(&fx, dir, &["for-each-ref", "refs/prefetch", "refs/remotes"])
+    };
+    assert_eq!(prefetched(&ours), prefetched(&twin));
+    assert!(prefetched(&ours).contains("refs/prefetch/remotes/up/main"));
+    assert_fsck(&fx);
+}

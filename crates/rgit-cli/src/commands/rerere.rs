@@ -125,29 +125,12 @@ fn gc(rr: &Rerere) -> Result<(), Die> {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let cutoff = |key: &str, days: u64| -> Result<u64, Die> {
-        let value = rr
-            .repo
-            .config
-            .string(key)
-            .map_err(|e| Die::Fatal(e.to_string()))?
-            .map(|v| v.to_string());
-        let Some(v) = value else {
-            return Ok(now.saturating_sub(days * 86400));
-        };
-        if let Ok(n) = v.trim().parse::<i64>() {
-            let secs = n.saturating_mul(86400);
-            return Ok(if secs >= 0 {
-                now.saturating_sub(secs.unsigned_abs())
-            } else {
-                now.saturating_add(secs.unsigned_abs())
-            });
-        }
-        rgit_date::parse_expiry_date(&v, &rgit_date::DateContext::from_env())
-            .map_err(|_| Die::Fatal(format!("Invalid {key}: '{v}'")))
-    };
-    let resolved = cutoff("gc.rerereresolved", 60)?;
-    let unresolved = cutoff("gc.rerereunresolved", 15)?;
+    let (resolved, unresolved) = rgit_porcelain::maintenance::gc::rerere_cutoffs(
+        &rr.repo.config,
+        now,
+        &rgit_date::DateContext::from_env(),
+    )
+    .map_err(Die::Fatal)?;
     rgit_rerere::gc(&rr.cache, rr.repo.hash, resolved, unresolved);
     Ok(())
 }

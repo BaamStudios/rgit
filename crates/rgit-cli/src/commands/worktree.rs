@@ -1154,34 +1154,9 @@ fn prune(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
         }
     };
-    // Stale entries go in directory order, like git; the remaining ones
-    // are then sorted by path and id, and of those sharing a path (with
-    // each other or the main worktree) all but the first are duplicates.
-    // Which one stays does not depend on the directory order (observed).
-    let mut valid: Vec<(PathBuf, String)> = Vec::new();
-    for id in worktrees::linked_ids_unsorted(&common) {
-        let admin = common.join_git("worktrees").join_git(&id);
-        if let Some(reason) = worktrees::prune_reason(&admin, expire.map(to_system_time)) {
-            remove(&id, reason);
-        } else if !admin.join_git("locked").exists() {
-            if let Some(target) = worktrees::gitdir_target(&admin) {
-                valid.push((worktrees::real(&worktrees::main_path(&target)), id));
-            }
-        }
-    }
-    valid.sort_by(|a, b| {
-        a.0.as_os_str()
-            .as_encoded_bytes()
-            .cmp(b.0.as_os_str().as_encoded_bytes())
-            .then_with(|| rgit_bstr::cmp(&a.1, &b.1))
-    });
-    let main = worktrees::real(&worktrees::main_path(&common));
-    let mut previous: Option<&PathBuf> = None;
-    for (path, id) in &valid {
-        if *path == main || previous == Some(path) {
-            remove(id, msg::PRUNE_DUPLICATE);
-        }
-        previous = Some(path);
+    // Stale entries go in directory order, like git, then the duplicates.
+    for (id, reason) in worktrees::prunable(&common, expire.map(to_system_time)) {
+        remove(&id, reason);
     }
     if !dry_run.get() {
         prune_worktrees_dir(&common);

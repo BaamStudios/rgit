@@ -36,9 +36,9 @@ rgit-pack = { path = "../rgit-pack" }
 rgit-pathspec = { path = "../rgit-pathspec" }
 rgit-progress = { path = "../rgit-progress" }
 rgit-refs = { path = "../rgit-refs" }
+rgit-rerere = { path = "../rgit-rerere" }
 rgit-remote = { path = "../rgit-remote" }
 rgit-repo = { path = "../rgit-repo" }
-rgit-rerere = { path = "../rgit-rerere" }
 rgit-worktree = { path = "../rgit-worktree" }
 rgit-mail = { path = "../rgit-mail" }
 rgit-mailinfo = { path = "../rgit-mailinfo" }

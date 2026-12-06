@@ -14,6 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rgit_hash::ObjectId;
 use rgit_porcelain::maintenance as pm;
 
+mod steps;
+
 use crate::error::{Diagnostic, Level};
 use crate::{Cancel, Error, ObjectKind, Repository, Result};
 
@@ -687,9 +689,9 @@ impl CollectSink {
 
 /// How [`Repository::repack`] packs, as `git repack` takes it.
 ///
-/// The library writes ordinary packs. Geometric repacks, `--filter`,
-/// cruft packs and reachability bitmaps are left to the command line for
-/// now.
+/// The library writes ordinary packs and cruft packs
+/// ([`RepackOptions::cruft`]). Geometric repacks, `--filter` and
+/// reachability bitmaps are left to the command line for now.
 ///
 /// ```
 /// // Like `git repack -a -d -l`.
@@ -712,6 +714,8 @@ pub struct RepackOptions {
     max_pack_size: Option<u64>,
     write_midx: bool,
     update_server_info: Option<bool>,
+    cruft: bool,
+    cruft_expiration: Option<SystemTime>,
     meters: Meters,
     cancel: Option<Cancel>,
 }
@@ -747,6 +751,36 @@ impl RepackOptions {
     #[must_use]
     pub fn unpack_unreachable(mut self, time: SystemTime) -> RepackOptions {
         self.unpack_unreachable = Some(time);
+        self
+    }
+
+    /// Like [`RepackOptions::all`], but the unreachable objects of the
+    /// replaced packs and the unreachable loose objects go into a cruft
+    /// pack (`--cruft`): one pack with a `.mtimes` file recording each
+    /// object's time, replacing the cruft packs there were.
+    ///
+    /// ```
+    /// // Like `git repack -d -l --cruft --cruft-expiration=2.weeks.ago`.
+    /// let two_weeks = std::time::Duration::from_secs(14 * 86400);
+    /// let options = rgit::RepackOptions::new()
+    ///     .cruft(true)
+    ///     .cruft_expiration(std::time::SystemTime::now() - two_weeks)
+    ///     .delete(true)
+    ///     .local(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn cruft(mut self, yes: bool) -> RepackOptions {
+        self.cruft = yes;
+        self
+    }
+
+    /// With [`RepackOptions::cruft`]: unreachable objects older than
+    /// `time` are dropped instead (`--cruft-expiration`), unless a newer
+    /// one of them refers to them.
+    #[must_use]
+    pub fn cruft_expiration(mut self, time: SystemTime) -> RepackOptions {
+        self.cruft_expiration = Some(time);
         self
     }
 
@@ -874,6 +908,7 @@ pub struct GcOptions {
     prune: Option<Option<SystemTime>>,
     keep_largest_pack: bool,
     force: bool,
+    run_hooks: bool,
     meters: Meters,
     cancel: Option<Cancel>,
 }
@@ -923,6 +958,20 @@ impl GcOptions {
         self
     }
 
+    /// Ask the `pre-auto-gc` hook before an automatic run
+    /// ([`GcOptions::auto`]); a hook that fails stops the run. Off by
+    /// default: a library call runs no programs unless asked to.
+    ///
+    /// ```
+    /// let options = rgit::GcOptions::new().auto(true).run_hooks(true);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn run_hooks(mut self, yes: bool) -> GcOptions {
+        self.run_hooks = yes;
+        self
+    }
+
     /// Run even if another gc seems to run (`--force`).
     #[must_use]
     pub fn force(mut self, yes: bool) -> GcOptions {
@@ -959,6 +1008,10 @@ pub struct GcReport {
     pub prune: PruneReport,
     /// The commit-graph write.
     pub commit_graph: CommitGraphReport,
+    /// The reflog expiry.
+    pub reflogs: crate::ReflogExpireReport,
+    /// The ids of the stale work trees pruned (below `worktrees/`).
+    pub worktrees: Vec<String>,
 }
 
 /// A task of [`Repository::maintenance_run`] (git-maintenance(1),
@@ -973,10 +1026,27 @@ pub enum MaintenanceTask {
     CommitGraph,
     /// `pack-refs`: [`Repository::pack_refs`] with `--all --auto`.
     PackRefs,
-    /// `incremental-repack` and `geometric-repack` are not run by the
-    /// library yet: [`Error::Unsupported`]. Named here so that a caller
-    /// can ask for them by name.
+    /// `incremental-repack` is not run by the library yet (the
+    /// multi-pack-index `expire` and `repack` steps live in the command
+    /// line): [`Error::Unsupported`].
     IncrementalRepack,
+    /// `prefetch`: fetch every remote into `refs/prefetch/`
+    /// ([`FetchOptions::prefetch`](crate::FetchOptions::prefetch)).
+    Prefetch,
+    /// `loose-objects`: delete the loose objects a pack has, then pack up
+    /// to `maintenance.loose-objects.batchSize` loose objects into a
+    /// `loose-*.pack`.
+    LooseObjects,
+    /// `reflog-expire`: [`Repository::expire_reflogs`] of all reflogs.
+    ReflogExpire,
+    /// `worktree-prune`: remove stale work trees
+    /// (`gc.worktreePruneExpire`).
+    WorktreePrune,
+    /// `rerere-gc`: remove old `rerere` records.
+    RerereGc,
+    /// `geometric-repack` is not run by the library yet (geometric
+    /// repacks live in the command line): [`Error::Unsupported`].
+    GeometricRepack,
 }
 
 impl MaintenanceTask {
@@ -988,13 +1058,19 @@ impl MaintenanceTask {
             MaintenanceTask::CommitGraph => "commit-graph",
             MaintenanceTask::PackRefs => "pack-refs",
             MaintenanceTask::IncrementalRepack => "incremental-repack",
+            MaintenanceTask::Prefetch => "prefetch",
+            MaintenanceTask::LooseObjects => "loose-objects",
+            MaintenanceTask::ReflogExpire => "reflog-expire",
+            MaintenanceTask::WorktreePrune => "worktree-prune",
+            MaintenanceTask::RerereGc => "rerere-gc",
+            MaintenanceTask::GeometricRepack => "geometric-repack",
         }
     }
 }
 
 use crate::messages::{GC_TOO_MANY_LOOSE, REPACK_PRECIOUS, gc_running};
 
-fn maintenance(message: impl Into<String>) -> Error {
+pub(super) fn maintenance(message: impl Into<String>) -> Error {
     Error::Maintenance {
         message: message.into(),
         diagnostics: Vec::new(),
@@ -1005,7 +1081,7 @@ impl Repository {
     /// A database of the repository's object directory that knows its
     /// main pack directory as such (the steps of a repack look at the
     /// local packs), opened for one maintenance call.
-    fn maintenance_odb(&self) -> Result<rgit_odb::ObjectDatabase> {
+    pub(super) fn maintenance_odb(&self) -> Result<rgit_odb::ObjectDatabase> {
         let mut warnings = Vec::new();
         let mut errors = Vec::new();
         let odb = rgit_odb::ObjectDatabase::open_for_repo(
@@ -1024,7 +1100,7 @@ impl Repository {
         odb.map_err(|e| maintenance(e.to_string()))
     }
 
-    fn date_context(&self) -> rgit_date::DateContext {
+    pub(super) fn date_context(&self) -> rgit_date::DateContext {
         rgit_date::DateContext::from_vars(|name| self.env.var(name))
     }
 
@@ -1067,8 +1143,8 @@ impl Repository {
         let kind = self.object_format();
         let objects_dir = self.objects_dir();
         let pack_dir = objects_dir.join("pack");
-        let loosen = options.loosen && !options.all;
-        let pack_everything = options.all || options.loosen;
+        let loosen = options.loosen && !options.all && !options.cruft;
+        let pack_everything = options.all || options.loosen || options.cruft;
         let mut opts = pm::store::PackOptions::from_config(config).map_err(porcelain_error)?;
         opts.write.reuse_delta = !options.no_reuse_delta;
         if let Some(d) = options.depth {
@@ -1137,7 +1213,7 @@ impl Repository {
             .collect();
         new_names.extend(selection.promisor_pack.clone());
         let new_ids: std::collections::HashSet<ObjectId> = ordered.iter().map(|o| o.id).collect();
-        let replaced: Vec<&pm::store::LocalPack> = selection
+        let mut replaced: Vec<&pm::store::LocalPack> = selection
             .packs
             .iter()
             .filter(|p| !p.keep && !new_names.contains(&p.file_name))
@@ -1148,6 +1224,13 @@ impl Repository {
         };
         if options.delete {
             check(cancel)?;
+            if options.cruft && !options.keep_unreachable {
+                if let Some(id) = self.write_cruft(odb, &pack_dir, &opts, options, &replaced)? {
+                    let name = format!("pack-{}.pack", id.to_hex());
+                    replaced.retain(|p| p.file_name != name);
+                    report.packs.push(id);
+                }
+            }
             if pack_everything {
                 if loosen && !options.keep_unreachable {
                     report.loosened = pm::repack::loosen_unreachable(
@@ -1218,17 +1301,58 @@ impl Repository {
         Ok(report)
     }
 
+    /// The cruft pack of a repack with [`RepackOptions::cruft`]: the
+    /// candidates are the loose objects and those of the `replaced`
+    /// packs that no staying pack (now including the new one) has.
+    fn write_cruft(
+        &self,
+        odb: &rgit_odb::ObjectDatabase,
+        pack_dir: &Path,
+        opts: &pm::store::PackOptions,
+        options: &RepackOptions,
+        replaced: &[&pm::store::LocalPack],
+    ) -> Result<Option<ObjectId>> {
+        if let Some(packs) = odb.packs() {
+            packs.set().rescan();
+        }
+        let packs_now = pm::store::local_packs(odb, &options.keep_packs);
+        let discarded: Vec<bool> = packs_now
+            .iter()
+            .map(|p| replaced.iter().any(|r| r.file_name == p.file_name))
+            .collect();
+        // "now" is the present: objects dated in the future stay.
+        let now = u64::try_from(self.date_context().now.max(0)).unwrap_or(0);
+        let expire = options
+            .cruft_expiration
+            .map(seconds)
+            .filter(|&t| t != 0)
+            .map(|t| t.min(now));
+        if expire.is_some() && self.config.get("gc.recentobjectshook").is_some() {
+            return Err(Error::Unsupported {
+                feature: "gc.recentObjectsHook",
+                detail: "repack --cruft".into(),
+            });
+        }
+        let selection = pm::cruft::select(odb, &packs_now, &discarded, expire, &[], options.local)
+            .map_err(porcelain_error)?;
+        pm::store::write_cruft_pack(odb, pack_dir, &selection, opts).map_err(porcelain_error)
+    }
+
     /// Clean up the repository, like `git gc`: pack the references
-    /// (`gc.packRefs`), repack everything reachable into one pack, keep
-    /// unreachable objects younger than the prune date loose and delete
-    /// the older ones, and write the commit-graph (`gc.writeCommitGraph`).
-    /// `gc.pid` keeps two runs apart, also with the `git` command.
+    /// (`gc.packRefs`), expire the reflogs (`gc.reflogExpire`,
+    /// `gc.reflogExpireUnreachable`), prune stale work trees
+    /// (`gc.worktreePruneExpire`) and old `rerere` records
+    /// (`gc.rerereResolved`, `gc.rerereUnresolved`), repack everything
+    /// reachable into one pack, put the unreachable objects younger than
+    /// the prune date into a cruft pack (`gc.cruftPacks`, default; with
+    /// `gc.cruftPacks=false` they stay loose) and drop the older ones, and
+    /// write the commit-graph (`gc.writeCommitGraph`). `gc.pid` keeps two
+    /// runs apart, also with the `git` command. An automatic run asks the
+    /// `pre-auto-gc` hook first when [`GcOptions::run_hooks`] is set.
     ///
-    /// Differences to `git gc` for now: unreachable objects are kept as
-    /// loose objects, as with `gc.cruftPacks=false` (the library does not
-    /// write cruft packs yet); reflogs are not expired, stale work trees
-    /// and `rerere` records are left; the `pre-auto-gc` hook does not run
-    /// and there is no detached background run.
+    /// Differences to `git gc`: there is no detached background run
+    /// (`gc.autoDetach`), `gc.maxCruftSize` does not split the cruft pack,
+    /// and `gc.repackFilter` and `gc.recentObjectsHook` are refused.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -1244,9 +1368,11 @@ impl Repository {
     /// # Errors
     /// [`Error::Config`] for an expiry setting that does not parse,
     /// [`Error::Maintenance`] when another gc runs (and the run is not
-    /// automatic or forced), for `gc.repackFilter` (not supported) and the
-    /// errors of [`Repository::repack`] and [`Repository::prune`];
-    /// [`Error::Cancelled`].
+    /// automatic or forced) or the `pre-auto-gc` hook cannot be run,
+    /// [`Error::Unsupported`] for `gc.repackFilter` and (with an
+    /// expiration) `gc.recentObjectsHook`, and the errors of
+    /// [`Repository::expire_reflogs`], [`Repository::repack`] and
+    /// [`Repository::prune`]; [`Error::Cancelled`].
     pub fn gc(&self, options: &GcOptions) -> Result<GcReport> {
         let cancel = options.cancel.as_ref();
         check(cancel)?;
@@ -1274,6 +1400,9 @@ impl Repository {
                 return Ok(GcReport::default());
             }
             full_repack = packs_too_many;
+            if options.run_hooks && !self.pre_auto_gc()? {
+                return Ok(GcReport::default());
+            }
         }
         let _lock = match pm::gc::PidLock::take(&self.setup.common_dir, options.force) {
             Ok(Ok(lock)) => lock,
@@ -1288,11 +1417,16 @@ impl Repository {
         if settings.pack_refs {
             self.pack_refs(&PackRefsOptions::new().all(true))?;
         }
+        if settings.reflog_expire {
+            report.reflogs = self.gc_expire_reflogs()?;
+        }
+        report.worktrees = self.gc_prune_worktrees(&settings.worktree_prune_expire)?;
+        self.gc_rerere()?;
         if self.setup.format.precious_objects {
             return Ok(report);
         }
         check(cancel)?;
-        // The plan of `git gc`, with unreachable objects kept loose.
+        // The plan of `git gc`.
         let prune_text = match options.prune {
             Some(Some(_)) => Some(String::new()),
             Some(None) => None,
@@ -1305,7 +1439,7 @@ impl Repository {
                 aggressive: options.aggressive,
                 quiet: true,
                 full: full_repack,
-                cruft: Some(false),
+                cruft: None,
                 max_cruft_size: None,
                 expire_to: None,
                 keep_largest_pack: options.keep_largest_pack,
@@ -1333,6 +1467,12 @@ impl Repository {
         }
         match &plan.full {
             Some(pm::gc::Unreachable::Delete) => repack = repack.all(true),
+            Some(pm::gc::Unreachable::Cruft { .. }) => {
+                repack = repack.cruft(true);
+                if let Some(t) = prune_expire {
+                    repack = repack.cruft_expiration(steps::time_of(t));
+                }
+            }
             Some(_) => {
                 repack = repack.loosen_unreachable(true);
                 if let Some(t) = prune_expire {
@@ -1365,20 +1505,28 @@ impl Repository {
     }
 
     /// Run maintenance tasks, like `git maintenance run --task=<task>`,
-    /// in the order given.
+    /// in the order given, in this process (no detached run).
+    /// `commit-graph` is skipped with `core.commitGraph=false`.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
     /// use rgit::MaintenanceTask;
     /// let repo = rgit::Repository::open(".")?;
-    /// repo.maintenance_run(&[MaintenanceTask::PackRefs, MaintenanceTask::CommitGraph])?;
+    /// repo.maintenance_run(&[
+    ///     MaintenanceTask::Prefetch,
+    ///     MaintenanceTask::LooseObjects,
+    ///     MaintenanceTask::PackRefs,
+    ///     MaintenanceTask::CommitGraph,
+    /// ])?;
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
-    /// The errors of the tasks; [`Error::Unsupported`] for
-    /// [`MaintenanceTask::IncrementalRepack`].
+    /// The errors of the tasks (the first one stops the run; `prefetch`
+    /// fetches the other remotes before reporting a failed one);
+    /// [`Error::Unsupported`] for [`MaintenanceTask::IncrementalRepack`]
+    /// and [`MaintenanceTask::GeometricRepack`].
     pub fn maintenance_run(&self, tasks: &[MaintenanceTask]) -> Result<()> {
         for task in tasks {
             match task {
@@ -1386,12 +1534,31 @@ impl Repository {
                     self.gc(&GcOptions::new())?;
                 }
                 MaintenanceTask::CommitGraph => {
-                    self.commit_graph_write(&CommitGraphOptions::new().split(true))?;
+                    if self.config.bool("core.commitgraph").ok().flatten() != Some(false) {
+                        self.commit_graph_write(&CommitGraphOptions::new().split(true))?;
+                    }
                 }
                 MaintenanceTask::PackRefs => {
                     self.pack_refs(&PackRefsOptions::new().all(true).auto(true))?;
                 }
-                MaintenanceTask::IncrementalRepack => {
+                MaintenanceTask::Prefetch => self.prefetch_task()?,
+                MaintenanceTask::LooseObjects => {
+                    self.loose_objects_task()?;
+                }
+                MaintenanceTask::ReflogExpire => {
+                    self.gc_expire_reflogs()?;
+                }
+                MaintenanceTask::WorktreePrune => {
+                    let expire = self
+                        .config
+                        .string("gc.worktreepruneexpire")
+                        .ok()
+                        .flatten()
+                        .map_or_else(|| "3.months.ago".to_owned(), |v| v.to_string());
+                    self.gc_prune_worktrees(&expire)?;
+                }
+                MaintenanceTask::RerereGc => self.gc_rerere()?,
+                MaintenanceTask::IncrementalRepack | MaintenanceTask::GeometricRepack => {
                     return Err(Error::Unsupported {
                         feature: "maintenance task",
                         detail: task.name().into(),

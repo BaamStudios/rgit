@@ -312,6 +312,33 @@ pub fn write_pack(
         .next())
 }
 
+/// Write the cruft pack of `selection` ([`super::cruft::select`]): the
+/// pack with its `.idx` (and `.rev`) and the `.mtimes` file with the time
+/// of each object. Returns its name, or `None` without objects.
+///
+/// # Errors
+/// The pack or one of its files cannot be written.
+pub fn write_cruft_pack(
+    odb: &ObjectDatabase,
+    pack_dir: &Path,
+    selection: &super::cruft::Selection,
+    opts: &PackOptions,
+) -> Result<Option<ObjectId>, Error> {
+    let Some(checksum) = write_pack(odb, pack_dir, &selection.objects, opts)? else {
+        return Ok(None);
+    };
+    let mut ids: Vec<ObjectId> = selection.objects.iter().map(|o| o.id).collect();
+    ids.sort_unstable();
+    let times: Vec<u32> = ids
+        .iter()
+        .map(|id| selection.mtimes.get(id).copied().unwrap_or(0))
+        .collect();
+    let bytes = rgit_pack::mtimes::mtimes_bytes(odb.hash_kind(), &checksum, &times);
+    let dest = pack_dir.join(format!("pack-{}.mtimes", checksum.to_hex()));
+    write_file(&dest, "tmp_mtimes_", &bytes, opts.shared)?;
+    Ok(Some(checksum))
+}
+
 /// [`write_pack`] with a size limit (`--max-pack-size`,
 /// `pack.packSizeLimit`): the objects may go into several packs, each at
 /// most `max_size` bytes unless one object alone is larger. Returns the
@@ -319,6 +346,23 @@ pub fn write_pack(
 pub fn write_packs(
     odb: &ObjectDatabase,
     pack_dir: &Path,
+    objects: &[ListedObject],
+    opts: &PackOptions,
+    max_size: Option<u64>,
+) -> Result<Vec<ObjectId>, Error> {
+    write_packs_named(odb, pack_dir, "pack", objects, opts, max_size)
+}
+
+/// [`write_packs`] with the file names `<prefix>-<checksum>.pack` (the
+/// `loose-objects` maintenance task writes `loose-*.pack`, like `git
+/// pack-objects .git/objects/pack/loose`).
+///
+/// # Errors
+/// The pack or one of its files cannot be written.
+pub fn write_packs_named(
+    odb: &ObjectDatabase,
+    pack_dir: &Path,
+    prefix_name: &str,
     objects: &[ListedObject],
     opts: &PackOptions,
     max_size: Option<u64>,
@@ -362,7 +406,7 @@ pub fn write_packs(
     }
     let mut names = Vec::new();
     for tmp in temps {
-        names.push(install_pack(tmp, pack_dir, hash, opts)?);
+        names.push(install_pack(tmp, pack_dir, prefix_name, hash, opts)?);
     }
     Ok(names)
 }
@@ -372,6 +416,7 @@ pub fn write_packs(
 fn install_pack(
     tmp: rgit_fs::TempFile,
     pack_dir: &Path,
+    prefix_name: &str,
     hash: HashKind,
     opts: &PackOptions,
 ) -> Result<ObjectId, Error> {
@@ -382,7 +427,7 @@ fn install_pack(
     let indexed = ip::index_pack(Input::File(&tmp_path), &ip_opts, None, None, None)
         .map_err(|e| Error::fatal(e.to_string()))?;
     let checksum = indexed.checksum();
-    let base = pack_dir.join(format!("pack-{}", checksum.to_hex()));
+    let base = pack_dir.join(format!("{prefix_name}-{}", checksum.to_hex()));
     let with = |ext: &str| base.with_extension(ext);
     if with("pack").exists() && with("idx").exists() {
         // The same objects in the same order: nothing to replace, but a

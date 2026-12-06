@@ -57,7 +57,6 @@ pub use rgit_porcelain::messages::worktree::{
     cannot_locked, dirty, failed_to_delete, invalid_reference, is_main, missing_locked,
     missing_registered, not_a_working_tree,
 };
-pub const PRUNE_DUPLICATE: &str = "duplicate entry";
 
 pub fn removing(id: &str, reason: &str) -> String {
     format!("Removing worktrees/{id}: {reason}")

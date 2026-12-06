@@ -188,6 +188,7 @@ pub struct FetchOptions {
     force: bool,
     dry_run: bool,
     write_fetch_head: bool,
+    prefetch: bool,
     transfer: Transfer,
 }
 
@@ -280,6 +281,21 @@ impl FetchOptions {
     #[must_use]
     pub fn write_fetch_head(mut self, write: bool) -> FetchOptions {
         self.write_fetch_head = write;
+        self
+    }
+
+    /// Fetch into `refs/prefetch/` (`--prefetch`, the `prefetch`
+    /// maintenance task): each refspec's destination moves below
+    /// `refs/prefetch/`, tag refspecs and the remote's `HEAD` are left
+    /// out; the remote-tracking branches stay as they are.
+    ///
+    /// ```
+    /// let options = rgit::FetchOptions::new().prefetch(true).write_fetch_head(false);
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn prefetch(mut self, prefetch: bool) -> FetchOptions {
+        self.prefetch = prefetch;
         self
     }
 }
@@ -830,7 +846,7 @@ fn anonymize(url: &str) -> String {
 impl Repository {
     /// The configuration as the files have it now (see the module
     /// documentation).
-    fn fresh_config(&self) -> Result<ConfigSet> {
+    pub(crate) fn fresh_config(&self) -> Result<ConfigSet> {
         crate::repository::load_config(&self.setup, &*self.env, &self.command_line)
     }
 
@@ -1198,6 +1214,7 @@ impl Repository {
             force: options.force,
             dry_run: options.dry_run,
             write_fetch_head: options.write_fetch_head,
+            prefetch: options.prefetch,
             reflog_action: format!("fetch {}", anonymize(&remote.name.to_str_lossy())),
             no_progress: quiet,
             meters: transfer.meters.clone(),

@@ -63,6 +63,13 @@ impl RefHooks<'_> {
         })
     }
 
+    /// Runs hook `event` without arguments: whether it succeeded (a
+    /// missing hook does), or why it could not be run.
+    pub(crate) fn run_check(&self, event: &str) -> std::result::Result<bool, String> {
+        let opts = rgit_hook::RunOptions::with_args(std::iter::empty::<&str>());
+        Ok(self.hooks.run(event, &opts)?.ok())
+    }
+
     /// Runs hook `event` with `args`; a hook that fails or cannot be run
     /// is reported as a warning (the operation is done by then, as in git).
     pub(crate) fn run_after(&self, event: &str, args: &[&str]) {

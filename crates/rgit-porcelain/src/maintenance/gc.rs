@@ -403,3 +403,63 @@ impl Drop for PidLock {
         let _ = std::fs::remove_file(&self.path);
     }
 }
+
+/// The cut-offs of `git rerere gc` (seconds since the epoch, before
+/// `now`): `gc.rerereResolved` (default 60 days) and
+/// `gc.rerereUnresolved` (15 days), each a number of days or a date.
+///
+/// ```
+/// let config = rgit_config::ConfigSet::new();
+/// let date = rgit_date::DateContext::default();
+/// let (resolved, unresolved) = rgit_porcelain::maintenance::gc::rerere_cutoffs(&config, 100 * 86400, &date).unwrap();
+/// assert_eq!((resolved, unresolved), (40 * 86400, 85 * 86400));
+/// ```
+///
+/// # Errors
+/// `Invalid <key>: '<value>'` for a value that is neither.
+pub fn rerere_cutoffs(
+    config: &ConfigSet,
+    now: u64,
+    date: &DateContext,
+) -> Result<(u64, u64), String> {
+    let cutoff = |key: &str, days: u64| -> Result<u64, String> {
+        let value = config
+            .string(key)
+            .map_err(|e| e.to_string())?
+            .map(|v| v.to_string());
+        let Some(v) = value else {
+            return Ok(now.saturating_sub(days * 86400));
+        };
+        if let Ok(n) = v.trim().parse::<i64>() {
+            let secs = n.saturating_mul(86400);
+            return Ok(if secs >= 0 {
+                now.saturating_sub(secs.unsigned_abs())
+            } else {
+                now.saturating_add(secs.unsigned_abs())
+            });
+        }
+        rgit_date::parse_expiry_date(&v, date).map_err(|_| format!("Invalid {key}: '{v}'"))
+    };
+    Ok((
+        cutoff("gc.rerereresolved", 60)?,
+        cutoff("gc.rerereunresolved", 15)?,
+    ))
+}
+
+/// `git rerere gc` on the `rr-cache` of the common directory `common`
+/// with the cut-offs of [`rerere_cutoffs`].
+///
+/// # Errors
+/// The error of [`rerere_cutoffs`].
+pub fn rerere_gc(
+    common: &Path,
+    config: &ConfigSet,
+    hash: HashKind,
+    now: u64,
+    date: &DateContext,
+) -> Result<(), String> {
+    let (resolved, unresolved) = rerere_cutoffs(config, now, date)?;
+    let cache = rgit_rerere::Cache::new(common.join("rr-cache"));
+    rgit_rerere::gc(&cache, hash, resolved, unresolved);
+    Ok(())
+}
