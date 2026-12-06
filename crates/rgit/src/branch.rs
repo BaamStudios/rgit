@@ -21,7 +21,7 @@ mod worktree;
 
 pub use create::{BranchCreated, BranchOptions, Tracking};
 pub use switch::{SwitchOptions, SwitchOutcome};
-pub use tag::{TagOptions, TagReference, Tags};
+pub use tag::{TagOptions, TagReference, TagSigner, Tags};
 pub use transaction::{Expected, ReferenceTransaction};
 pub use worktree::{Worktree, WorktreeAddOptions};
 

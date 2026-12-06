@@ -39,7 +39,7 @@ pub const NO_SIGNATURE: &str = "no signature found";
 
 // tag
 
-pub const UNABLE_TO_SIGN_TAG: &str = "unable to sign the tag";
+pub use rgit_porcelain::signing::UNABLE_TO_SIGN_TAG;
 
 // --show-signature on merges
 

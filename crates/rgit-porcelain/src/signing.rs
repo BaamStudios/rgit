@@ -37,6 +37,9 @@ pub const SSH_SIGNING_KEY_UNSET: &str = "user.signingKey needs to be set for ssh
 pub const SSH_SIGN_NEEDED: &str =
     "ssh-keygen -Y sign is needed for ssh signing (available in openssh version 8.2p1+)";
 
+/// `git tag -s` could not sign the tag object.
+pub const UNABLE_TO_SIGN_TAG: &str = "unable to sign the tag";
+
 /// The signing program failed; `stderr` is its standard error.
 #[must_use]
 pub fn sign_failed(stderr: &str) -> String {

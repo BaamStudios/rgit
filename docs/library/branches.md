@@ -137,9 +137,37 @@ The message of an annotated tag is cleaned up like `git tag -m` does
 (`TagOptions::cleanup`, by default `strip`: comment lines and surplus
 blank lines go), and the reflog message is git's
 (`tag: tagging <id> (<subject>, <date>)`, written when the tag has a
-reflog, see `TagOptions::create_reflog`). Signed tags are not made by the
-library; the command line signs through a callback of
-`rgit_porcelain::tag::write_object`.
+reflog, see `TagOptions::create_reflog`).
+
+### Signed tags
+
+An annotated tag is signed like `git tag -s`: `sign_with_key(None)` uses
+the configured program and key (`gpg.format`, `gpg.program`,
+`user.signingKey`, for SSH `gpg.ssh.defaultKeyCommand`), and
+`sign_with_key(Some(key))` is `git tag -u <key>`. The signing code is the
+command line's (`rgit_porcelain::signing`); the programs run in the top of
+the work tree. `config_signing(true)` reads `tag.gpgSign` and
+`tag.forceSignAnnotated` as `git tag -a` does; a library call runs no
+programs unless asked to. `sign(callback)` signs with code of your own:
+it gets the tag object and returns the signature to append.
+
+```rust,no_run
+use rgit::TagOptions;
+
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+// `git tag -s -m "Release 1.1" v1.1`
+repo.create_tag("v1.1", "HEAD", TagOptions::new().message("Release 1.1").sign_with_key(None))?;
+// Signed only when `tag.gpgSign` says so.
+repo.create_tag("v1.2", "HEAD", TagOptions::new().message("Release 1.2").config_signing(true))?;
+# Ok(())
+# }
+```
+
+A signature needs a message (`Error::InvalidArgument` without one). When
+the program fails the error is `Error::Refused` with git's message
+(`unable to sign the tag`) and what the program said in its
+diagnostics; a missing SSH key is `Error::Config`. No tag is made then.
 
 ## Switch branches
 

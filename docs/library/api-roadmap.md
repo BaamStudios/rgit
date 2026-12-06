@@ -107,21 +107,13 @@ facilities of the process (see
 **Index, commit, stash, sparse** ([index-and-commit](index-and-commit.md),
 [stash](stash.md), [sparse](sparse.md))
 
-- `attr:` pathspec magic.
-- `commit`: `commit.gpgSign` and `user.signingKey` are not read (signing
-  goes through the callback); the `rerere` and `gc --auto` steps.
-- `reset` and `restore` do not recurse into submodules; `remove` does not
-  absorb a submodule's git directory; moving a submodule is refused.
-- `stash`: `--patch`; `rerere` after a conflicted application;
-  `stash_show` does not read `diff.*`/`stash.show*`.
 - Sparse checkout: changing the patterns (`sparse-checkout set/add/
-  reapply`); `add_worktree` in a sparse checkout; `remove` does not
-  refuse paths outside the patterns.
+  reapply`); `add_worktree` in a sparse checkout.
 
 **Branches** ([branches](branches.md))
 
-- Signed tags; hooks for `delete_branch`, `delete_tag`, `rename_branch`
-  and `add_worktree`.
+- Hooks for `delete_branch`, `delete_tag`, `rename_branch` and
+  `add_worktree`.
 - `add_worktree` with reftable, `extensions.worktreeConfig` or a sparse
   checkout; `worktree.useRelativePaths`.
 
