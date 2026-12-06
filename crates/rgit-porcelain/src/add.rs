@@ -295,7 +295,7 @@ pub enum EntryError<E> {
 #[must_use]
 pub fn insert_failure(err: &rgit_odb::Error, path: &str) -> String {
     let mut lines = err.git_lines();
-    lines.push(format!("{path}: failed to insert into database"));
+    lines.push(crate::messages::add::failed_to_insert(path));
     lines.join("\nerror: ")
 }
 

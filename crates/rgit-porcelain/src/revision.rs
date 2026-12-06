@@ -286,10 +286,7 @@ impl History {
     }
 }
 
-/// `commit <id> exists in commit-graph but not in the object database`.
-pub fn exists_in_graph_only(hex: &str) -> String {
-    format!("commit {hex} exists in commit-graph but not in the object database")
-}
+pub use crate::messages::revision::exists_in_graph_only;
 
 /// An object database error as git reports it: an invalid type ends the
 /// operation, other corruption makes only this object unusable.

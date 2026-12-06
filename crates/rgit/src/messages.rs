@@ -111,3 +111,78 @@ pub const RESTORE_NOTHING: &str = "you must specify path(s) to restore";
 
 /// `git commit --amend` on an unborn branch.
 pub const NOTHING_TO_AMEND: &str = "You have nothing to amend.";
+
+/// `git bisect` before `git bisect start`.
+pub const BISECT_NEED_START: &str = "You need to start by \"git bisect start\"";
+
+/// `git bisect <word>` with more than one revision where one is allowed.
+pub fn bisect_one_argument(word: &str) -> String {
+    format!("'git bisect {word}' can take only one argument.")
+}
+
+/// `git prune` in a repository whose objects must not be deleted.
+pub const PRUNE_PRECIOUS: &str = "cannot prune in a precious-objects repo";
+
+/// `git repack -d` in a repository whose objects must not be deleted.
+pub const REPACK_PRECIOUS: &str = "cannot delete packs in a precious-objects repo";
+
+/// `git gc` that leaves too many loose objects behind.
+pub const GC_TOO_MANY_LOOSE: &str =
+    "There are too many unreachable loose objects; run 'git prune' to remove them.";
+
+/// `git gc` while another one holds its lock.
+pub fn gc_running(host: &str, pid: u32) -> String {
+    format!("gc is already running on machine '{host}' pid {pid} (use --force if not)")
+}
+
+/// `git merge` with an index that has conflicts.
+pub const MERGING_UNMERGED: &str = "Merging is not possible because you have unmerged files.";
+
+/// `git merge` that would overwrite local changes.
+pub const MERGE_LOCAL_CHANGES: &str =
+    "Your local changes to the following files would be overwritten by merge";
+
+/// `git merge --no-ff` into an unborn branch.
+pub const NO_FF_INTO_EMPTY_HEAD: &str =
+    "Non-fast-forward commit does not make sense into an empty head";
+
+/// The first line of `SQUASH_MSG`.
+pub const SQUASHED_COMMITS: &str = "Squashed commit of the following:\n";
+
+/// A merge, cherry-pick or revert while a merge is in progress.
+pub const MERGE_IN_PROGRESS: &str = "You have not concluded your merge (MERGE_HEAD exists).";
+
+/// A merge, cherry-pick or revert while a cherry-pick is in progress.
+pub const CHERRY_PICK_IN_PROGRESS: &str = "a cherry-pick is already in progress";
+
+/// A rebase with changes in the work tree.
+pub const REBASE_UNSTAGED: &str = "cannot rebase: You have unstaged changes.";
+
+/// Continuing a sequence with staged changes it cannot commit.
+pub const STAGED_CHANGES: &str = "you have staged changes in your working tree";
+
+/// Aborting a sequence after `HEAD` moved.
+pub const HEAD_MOVED: &str = "You seem to have moved HEAD. Not rewinding, check your HEAD!";
+
+/// A pick or revert that would overwrite local changes (`action`:
+/// `cherry-pick`, `revert`).
+pub fn pick_local_changes(action: &str) -> String {
+    format!("your local changes would be overwritten by {action}.")
+}
+
+/// The format of `git for-each-ref` without `--format`.
+pub const FOR_EACH_REF_FORMAT: &str = "%(objectname) %(objecttype)\t%(refname)";
+
+/// `git push --atomic` to a receiver without the capability.
+pub const NO_ATOMIC_PUSH: &str = "the receiving end does not support --atomic push";
+
+/// `git push -o` to a receiver without the capability.
+pub const NO_PUSH_OPTIONS: &str = "the receiving end does not support push options";
+
+/// `git clone` into a directory that has files.
+pub fn clone_destination_exists(path: &std::path::Path) -> String {
+    format!(
+        "destination path '{}' already exists and is not an empty directory.",
+        path.display()
+    )
+}

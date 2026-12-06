@@ -50,7 +50,7 @@ fn run(branch: &str, dir: &std::ffi::OsStr) -> rgit::Result<bool> {
             for c in &conflicts {
                 println!("CONFLICT: {}", c.path);
             }
-            println!("Automatic merge failed; fix conflicts and then commit the result.");
+            println!("the merge stopped on conflicts: resolve them, then commit");
             return Ok(false);
         }
         other => println!("{other:?}"),

@@ -1331,14 +1331,14 @@ impl Repository {
         if options.atomic && !session.adv.caps.contains("atomic") {
             core::send::finish_empty(session);
             return Err(Error::Refused {
-                message: "the receiving end does not support --atomic push".to_owned(),
+                message: crate::messages::NO_ATOMIC_PUSH.to_owned(),
                 diagnostics: Vec::new(),
             });
         }
         if !options.push_options.is_empty() && !session.adv.caps.contains("push-options") {
             core::send::finish_empty(session);
             return Err(Error::Refused {
-                message: "the receiving end does not support push options".to_owned(),
+                message: crate::messages::NO_PUSH_OPTIONS.to_owned(),
                 diagnostics: Vec::new(),
             });
         }

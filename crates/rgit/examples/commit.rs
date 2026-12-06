@@ -26,7 +26,7 @@ fn main() -> ExitCode {
     match run(&dir, message.as_encoded_bytes(), hooks) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Error::NothingToCommit) => {
-            println!("nothing to commit, working tree clean");
+            println!("no staged changes, so no commit was made");
             ExitCode::from(1)
         }
         Err(e) => {

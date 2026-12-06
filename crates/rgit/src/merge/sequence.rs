@@ -529,8 +529,8 @@ impl Repository {
     pub(super) fn refuse_in_progress(&self) -> Result<()> {
         let message = match self.operation() {
             None => return Ok(()),
-            Some(Operation::Merge) => "You have not concluded your merge (MERGE_HEAD exists).",
-            Some(Operation::CherryPick) => "a cherry-pick is already in progress",
+            Some(Operation::Merge) => crate::messages::MERGE_IN_PROGRESS,
+            Some(Operation::CherryPick) => crate::messages::CHERRY_PICK_IN_PROGRESS,
             Some(Operation::Revert) => "a revert is already in progress",
             Some(Operation::Rebase) => "a rebase is already in progress",
         };
@@ -747,7 +747,7 @@ impl Repository {
             self.status(crate::StatusOptions::new().untracked_files(crate::UntrackedFiles::No))?;
         if !status.entries.is_empty() {
             return Err(Error::Conflict {
-                message: "cannot rebase: You have unstaged changes.".into(),
+                message: crate::messages::REBASE_UNSTAGED.into(),
                 paths: status.entries.into_iter().map(|e| e.path).collect(),
                 diagnostics: Vec::new(),
             });
@@ -1380,8 +1380,7 @@ impl Repository {
 
     /// The index as a tree, after checking that it has no unmerged paths.
     pub(super) fn resolved_tree(&self) -> Result<ObjectId> {
-        let index = self
-            .require_merged_index("Committing is not possible because you have unmerged files.")?;
+        let index = self.require_merged_index(crate::messages::UNMERGED_FILES)?;
         if index.entries().is_empty() {
             return Ok(ObjectId::empty_tree(self.object_format()));
         }
@@ -1502,7 +1501,7 @@ impl Repository {
                 ));
             }
             if amend.is_none() && stopped.is_none() {
-                return Err(conflict("you have staged changes in your working tree"));
+                return Err(conflict(crate::messages::STAGED_CHANGES));
             }
         }
         if staged {
@@ -1773,9 +1772,7 @@ impl Repository {
                 if head != safety {
                     // HEAD moved since the sequence stopped: leave it.
                     let _ = std::fs::remove_dir_all(&dir);
-                    return Err(conflict(
-                        "You seem to have moved HEAD. Not rewinding, check your HEAD!",
-                    ));
+                    return Err(conflict(crate::messages::HEAD_MOVED));
                 }
                 if let Some(start) = start {
                     self.rollback_to_head()?;
@@ -2048,10 +2045,7 @@ impl pick::PickHost for PickHost<'_> {
                 }
             }
             pick::Refusal::LocalChanges { action, head_tree } => {
-                let message = format!(
-                    "your local changes would be overwritten by {}.",
-                    action.name()
-                );
+                let message = crate::messages::pick_local_changes(action.name());
                 match repo
                     .index_now()
                     .and_then(|index| repo.require_index_at(&index, &head_tree, &message))
@@ -2063,7 +2057,7 @@ impl pick::PickHost for PickHost<'_> {
             pick::Refusal::InvalidCleanup { mode } => {
                 Error::config(format!("Invalid cleanup mode {mode}"))
             }
-            _ => conflict("Aborting commit due to empty commit message."),
+            _ => conflict(crate::messages::EMPTY_MESSAGE),
         }
     }
 

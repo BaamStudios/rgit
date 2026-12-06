@@ -464,7 +464,7 @@ impl Repository {
         let fmt_text = options
             .format
             .as_deref()
-            .unwrap_or("%(objectname) %(objecttype)\t%(refname)");
+            .unwrap_or(crate::messages::FOR_EACH_REF_FORMAT);
         let format = RefFormat::parse(fmt_text).map_err(|e| self.format_error(fmt_text, e))?;
         if format.has_rest() {
             return Err(Error::InvalidArgument {

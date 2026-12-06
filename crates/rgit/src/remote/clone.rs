@@ -197,10 +197,7 @@ impl Repository {
         {
             return Err(Error::Create {
                 path: path.to_path_buf(),
-                message: format!(
-                    "destination path '{}' already exists and is not an empty directory.",
-                    path.display()
-                ),
+                message: crate::messages::clone_destination_exists(path),
                 diagnostics: Vec::new(),
             });
         }

@@ -74,9 +74,7 @@ impl Repository {
         self.engine_options(&options.strategy_options, [b"", b"", b""], false)?;
         let (head, branch) = self.head_state()?;
         if head.is_none() && options.fast_forward == FastForward::Never {
-            return Err(conflict(
-                "Non-fast-forward commit does not make sense into an empty head",
-            ));
+            return Err(conflict(crate::messages::NO_FF_INTO_EMPTY_HEAD));
         }
         let cleanup = match self
             .config
@@ -200,7 +198,7 @@ impl Repository {
     /// `SQUASH_MSG`: the commits of `theirs` not in `head`, in the format
     /// of `git log --no-merges` (medium).
     fn squash_message(&self, head: ObjectId, theirs: &[ObjectId]) -> Result<Vec<u8>> {
-        let mut out = b"Squashed commit of the following:\n".to_vec();
+        let mut out = crate::messages::SQUASHED_COMMITS.as_bytes().to_vec();
         let mut log = crate::LogOptions::new().rev(format!("^{}", head.to_hex()));
         for t in theirs {
             log = log.rev(t.to_hex());

@@ -1833,3 +1833,55 @@ pub mod apply {
         format!("unable to rmdir '{path}': {err}")
     }
 }
+
+/// Messages of `remote add`, `rename` and `remove`.
+pub mod remote {
+    /// `remote add` / `rename` to a name that is taken.
+    pub fn already_exists(name: &str) -> String {
+        format!("remote {name} already exists.")
+    }
+
+    /// A name that cannot be part of `refs/remotes/<name>/`.
+    pub fn invalid_name(name: &str) -> String {
+        format!("'{name}' is not a valid remote name")
+    }
+
+    /// A new name inside the ref namespace of another remote.
+    pub fn subset_of(name: &str, other: &str) -> String {
+        format!("remote name '{name}' is a subset of existing remote '{other}'")
+    }
+
+    /// A new name whose ref namespace holds another remote's.
+    pub fn superset_of(name: &str, other: &str) -> String {
+        format!("remote name '{name}' is a superset of existing remote '{other}'")
+    }
+
+    /// `rename` and `remove` of a remote that does not exist.
+    pub fn no_such_remote_colon(name: &str) -> String {
+        format!("No such remote: '{name}'")
+    }
+
+    /// A fetch refspec `rename` leaves alone.
+    pub fn not_updating_refspec(spec: &str) -> String {
+        format!(
+            "Not updating non-default fetch refspec\n\t{spec}\n\tPlease update the configuration manually if necessary."
+        )
+    }
+}
+
+/// Messages of the revision machinery.
+pub mod revision {
+    /// A commit the commit-graph lists that the object database lacks
+    /// (`core.commitGraph` paranoia).
+    pub fn exists_in_graph_only(hex: &str) -> String {
+        format!("commit {hex} exists in commit-graph but not in the object database")
+    }
+}
+
+/// Messages of `add`.
+pub mod add {
+    /// The last line of a refused blob of the work tree file `path`.
+    pub fn failed_to_insert(path: &str) -> String {
+        format!("{path}: failed to insert into database")
+    }
+}

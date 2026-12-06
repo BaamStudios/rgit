@@ -636,8 +636,7 @@ impl Repository {
     }
 }
 
-/// `prune` in a repository whose objects must not be deleted.
-const PRUNE_PRECIOUS: &str = "cannot prune in a precious-objects repo";
+use crate::messages::PRUNE_PRECIOUS;
 
 /// A notice of the pack crate as a diagnostic.
 pub(crate) fn notice_diagnostic(n: &rgit_pack::Notice<'_>) -> Diagnostic {
@@ -993,14 +992,7 @@ impl MaintenanceTask {
     }
 }
 
-/// Messages of the repack and gc of the library, as git words them.
-const REPACK_PRECIOUS: &str = "cannot delete packs in a precious-objects repo";
-const GC_TOO_MANY_LOOSE: &str =
-    "There are too many unreachable loose objects; run 'git prune' to remove them.";
-
-fn gc_running(host: &str, pid: u32) -> String {
-    format!("gc is already running on machine '{host}' pid {pid} (use --force if not)")
-}
+use crate::messages::{GC_TOO_MANY_LOOSE, REPACK_PRECIOUS, gc_running};
 
 fn maintenance(message: impl Into<String>) -> Error {
     Error::Maintenance {

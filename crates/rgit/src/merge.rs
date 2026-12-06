@@ -480,7 +480,4 @@ pub(crate) fn merge_error(e: rgit_merge::Error) -> Error {
     }
 }
 
-pub(crate) const MERGING_UNMERGED: &str =
-    "Merging is not possible because you have unmerged files.";
-pub(crate) const LOCAL_CHANGES: &str =
-    "Your local changes to the following files would be overwritten by merge";
+pub(crate) use crate::messages::{MERGE_LOCAL_CHANGES as LOCAL_CHANGES, MERGING_UNMERGED};

@@ -335,7 +335,7 @@ impl Repository {
         if mark == BisectMark::New && revs.len() > 1 {
             return Err(Error::InvalidArgument {
                 argument: word.clone(),
-                message: format!("'git bisect {word}' can take only one argument."),
+                message: crate::messages::bisect_one_argument(&word),
             });
         }
         let mut ids = Vec::new();
@@ -486,5 +486,5 @@ fn refused(message: impl Into<String>) -> Error {
 }
 
 fn msg_need_start() -> &'static str {
-    "You need to start by \"git bisect start\""
+    crate::messages::BISECT_NEED_START
 }
