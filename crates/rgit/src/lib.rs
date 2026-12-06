@@ -150,6 +150,7 @@ mod convert;
 mod credentials;
 mod diff;
 mod error;
+mod grep;
 mod history;
 mod index;
 mod init;
@@ -177,6 +178,7 @@ pub use diff::{
     HunkLines, Hunks, LineOrigin, Patch,
 };
 pub use error::{Diagnostic, Error, Level, Result, Source};
+pub use grep::{GrepFile, GrepLine, GrepLines, GrepMatches, GrepOptions, GrepSource};
 pub use history::{
     Blame, BlameHunk, BlameLine, BlameOptions, DescribeOptions, Description, PatternSyntax,
 };

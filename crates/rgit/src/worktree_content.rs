@@ -215,6 +215,13 @@ impl AttributeChecker<'_> {
             .map(move |(name, id)| (name.as_bstr(), AttrValue::from_state(out.get(*id))))
     }
 
+    /// The state of the first attribute of the checker for `path`
+    /// (without converting it to an [`AttrValue`]).
+    pub(crate) fn first_state(&mut self, path: &[u8]) -> &State {
+        self.lookup(path);
+        self.out.get(self.names[0].1)
+    }
+
     /// All attributes `path` has that are not unspecified, in the order
     /// their names were first seen (`git check-attr --all`).
     pub fn check_all(
