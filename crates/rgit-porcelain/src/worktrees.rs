@@ -422,3 +422,38 @@ pub fn write_links(
 pub fn prune_worktrees_dir(common: &Path) {
     let _ = std::fs::remove_dir(common.join_git("worktrees"));
 }
+
+/// The branches a fetch must not update: those checked out in a work tree
+/// of the repository (including one being rebased or bisected), with the
+/// work tree's path.
+pub fn checked_out_branches(
+    setup: &Setup,
+    config: &rgit_config::ConfigSet,
+) -> Vec<(String, PathBuf)> {
+    let bare_main = main_is_bare(setup, config);
+    let mut out = Vec::new();
+    for wt in list(setup, bare_main) {
+        if wt.bare {
+            continue;
+        }
+        if let Some(r) = &wt.head_ref {
+            out.push((r.clone(), wt.path.clone()));
+        }
+        let read = |p: PathBuf| {
+            std::fs::read_to_string(p)
+                .ok()
+                .map(|s| s.trim_end().to_owned())
+        };
+        for dir in ["rebase-merge", "rebase-apply"] {
+            if let Some(r) = read(wt.git_dir.join(dir).join("head-name"))
+                && r.starts_with("refs/")
+            {
+                out.push((r, wt.path.clone()));
+            }
+        }
+        if let Some(b) = read(wt.git_dir.join("BISECT_START")) {
+            out.push((format!("refs/heads/{b}"), wt.path.clone()));
+        }
+    }
+    out
+}

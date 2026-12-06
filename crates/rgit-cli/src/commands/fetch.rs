@@ -18,7 +18,6 @@
 //! ignored: `-k`.
 
 use std::io::{BufRead, IsTerminal, Write};
-use std::path::PathBuf;
 
 use bstr::ByteSlice;
 use rgit_config::SystemEnv;
@@ -805,7 +804,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         server_options: args.server_options.clone(),
         keep: args.keep,
         refmap: args.refmap.clone(),
-        checked_out: checked_out_branches(&setup, &repo.config),
+        checked_out: rgit_porcelain::worktrees::checked_out_branches(&setup, &repo.config),
         refetch: args.refetch,
         atomic: args.atomic,
         negotiation_tips: negotiation.as_ref().map(|n| n.0.clone()),
@@ -1188,36 +1187,6 @@ fn negotiation_tips(
         }
     }
     Ok(Some((tips, included)))
-}
-
-/// Branches checked out in a worktree, or being rebased or bisected
-/// there, with the worktree's path.
-fn checked_out_branches(
-    setup: &rgit_repo::Setup,
-    config: &rgit_config::ConfigSet,
-) -> Vec<(String, PathBuf)> {
-    let bare_main = crate::worktrees::main_is_bare(setup, config);
-    let mut out = Vec::new();
-    for wt in crate::worktrees::list(setup, bare_main) {
-        if wt.bare {
-            continue;
-        }
-        if let Some(r) = &wt.head_ref {
-            out.push((r.clone(), wt.path.clone()));
-        }
-        let read = |p: PathBuf| std::fs::read_to_string(p).ok().map(|s| s.trim_end().to_owned());
-        for dir in ["rebase-merge", "rebase-apply"] {
-            if let Some(r) = read(wt.git_dir.join(dir).join("head-name")) {
-                if r.starts_with("refs/") {
-                    out.push((r, wt.path.clone()));
-                }
-            }
-        }
-        if let Some(b) = read(wt.git_dir.join("BISECT_START")) {
-            out.push((format!("refs/heads/{b}"), wt.path.clone()));
-        }
-    }
-    out
 }
 
 /// `--set-upstream`: the current branch tracks the one ref fetched for

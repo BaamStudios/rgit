@@ -1056,10 +1056,7 @@ impl Repository {
             deepen = Some(i32::MAX as u32);
         }
         let quiet = transfer.progress.is_none() && transfer.remote_messages.is_none();
-        let checked_out = match (&self.setup.work_tree, self.current_branch(&self.refs)) {
-            (Some(top), Some(branch)) => vec![(format!("refs/heads/{branch}"), top.clone())],
-            _ => Vec::new(),
-        };
+        let checked_out = rgit_porcelain::worktrees::checked_out_branches(&self.setup, &config);
         let opts = rgit_fetch::FetchOptions {
             refspecs: options.refspecs.clone(),
             tags: match options.tags {
