@@ -109,6 +109,50 @@ pub fn select(
     recursive: bool,
     ignore_unmatch: bool,
 ) -> std::result::Result<Selection, SelectError> {
+    select_with(
+        index,
+        pathspec,
+        outside,
+        recursive,
+        ignore_unmatch,
+        &mut |_, _| true,
+    )
+}
+
+/// [`select`] for pathspecs with `attr:` magic: `attr_check(path, spec)`
+/// decides whether a path meets an item's attribute requirements (see
+/// [`crate::pathspec_attrs::PathspecAttrs::check`]).
+///
+/// # Errors
+/// As [`select`].
+///
+/// ```
+/// use rgit_index::{Entry, Index, Mode, Stage};
+/// use rgit_pathspec::{Magic, ParseOptions, Pathspec};
+/// use rgit_porcelain::rm::select_with;
+/// use rgit_porcelain::sparse::Outside;
+///
+/// let mut index = Index::new(rgit_hash::HashKind::Sha1);
+/// let id = rgit_hash::HashKind::Sha1.empty_blob();
+/// for p in [&b"a.txt"[..], b"b.txt"] {
+///     index.add(Entry::new(p.to_vec(), Stage::MERGED, Mode::FILE, id), Default::default())?;
+/// }
+/// let opts = ParseOptions { allowed_magic: Magic::ALL, ..ParseOptions::default() };
+/// let pathspec = Pathspec::parse(&[":(attr:foo)*.txt"], &opts)?;
+/// // Only a.txt carries the attribute `foo`.
+/// let picked = select_with(&index, &pathspec, &Outside::new(None, false), false, false,
+///     &mut |path, _| path == b"a.txt").unwrap();
+/// assert_eq!(picked.chosen, vec![b"a.txt".to_vec()]);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn select_with(
+    index: &Index,
+    pathspec: &Pathspec,
+    outside: &Outside,
+    recursive: bool,
+    ignore_unmatch: bool,
+    attr_check: &mut dyn FnMut(&[u8], &rgit_pathspec::AttrSpec) -> bool,
+) -> std::result::Result<Selection, SelectError> {
     let n = pathspec.items().len();
     let mut seen = vec![false; n];
     let mut sparse_seen = vec![false; n];
@@ -116,13 +160,13 @@ pub fn select(
     let mut chosen: Vec<Vec<u8>> = Vec::new();
     for e in index.entries() {
         one.iter_mut().for_each(|s| *s = false);
-        let mut kind = pathspec.match_path_seen(e.path(), &mut one);
+        let mut kind = pathspec.match_path_with(e.path(), Some(&mut one), attr_check);
         if kind.is_none() && e.mode.is_gitlink() {
             // `submod/` names the submodule itself.
             let mut dir = e.path().to_vec();
             dir.push(b'/');
             kind = pathspec
-                .match_path_seen(&dir, &mut one)
+                .match_path_with(&dir, Some(&mut one), attr_check)
                 .map(|_| MatchKind::Exact);
         }
         let Some(kind) = kind else {

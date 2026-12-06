@@ -131,6 +131,18 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
         remerge(repo, path, base, ours, theirs, style)
     };
     let meters = crate::switch_branch::progress().then(|| crate::callbacks::meters(true));
+    // `attr:` magic, against the index as it was read.
+    let attr_index = ps
+        .items()
+        .iter()
+        .any(|i| i.attr().is_some())
+        .then(|| index.clone());
+    let attrs = attr_index
+        .as_ref()
+        .map(|ix| std::cell::RefCell::new(crate::attributes::PathspecAttrs::new(repo, ix, None)));
+    let attr_check = |p: &[u8], spec: &rgit_pathspec::AttrSpec| {
+        attrs.as_ref().is_none_or(|a| a.borrow_mut().check(p, spec))
+    };
     let cx = rgit_porcelain::restore::Context {
         root: &work_tree,
         odb: repo.odb(),
@@ -142,6 +154,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
             .map(|u| u as &dyn rgit_porcelain::restore::Submodules),
         remerge: &remerge,
         meters: meters.as_ref(),
+        attr_check: attrs.is_some().then_some(&attr_check as _),
     };
     let source_entries = match &how.source {
         Some(t) => rgit_unpack::tree_entries(repo.odb(), t).map_err(unpack_failed)?,

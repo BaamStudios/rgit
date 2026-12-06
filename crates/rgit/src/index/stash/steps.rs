@@ -77,6 +77,7 @@ impl<'a> Push<'a> {
     fn tracked_matches(&self, head: &ObjectId, source: Option<&ObjectId>) -> Result<Vec<BString>> {
         let spec = self.pathspec()?;
         let index = self.repo.read_index()?;
+        let matcher = self.repo.spec_match(&spec, &index);
         let entries = |tree: &ObjectId| {
             rgit_unpack::tree_entries(&*self.repo.odb, tree)
                 .map_err(|e| Error::corrupt_message(e.to_string()))
@@ -98,7 +99,7 @@ impl<'a> Push<'a> {
         }
         Ok(paths
             .into_iter()
-            .filter(|p| keep.contains(p) && (spec.is_empty() || spec.match_path(p).is_some()))
+            .filter(|p| keep.contains(p) && (spec.is_empty() || matcher.match_path(p).is_some()))
             .map(|p| literal(&p))
             .collect())
     }
@@ -165,9 +166,10 @@ impl ps::PushSteps for Push<'_> {
         // Every pathspec must match a file of the index.
         let spec = self.pathspec()?;
         let index = self.repo.read_index()?;
+        let matcher = self.repo.spec_match(&spec, &index);
         let mut seen = vec![false; spec.items().len()];
         for e in index.entries() {
-            let _ = spec.match_path_seen(e.path(), &mut seen);
+            let _ = matcher.match_path_seen(e.path(), &mut seen);
         }
         if let Some(item) = spec.unmatched(&seen).next() {
             let item = item.original();
@@ -181,7 +183,14 @@ impl ps::PushSteps for Push<'_> {
 
     fn changes(&mut self, untracked: Untracked) -> Result<ps::Changes> {
         let spec = self.pathspec()?;
-        let wanted = |p: &[u8]| spec.is_empty() || spec.match_path(p).is_some();
+        // `attr:` magic reads `.gitattributes` with the index as fall-back.
+        let index = if spec.items().iter().any(|i| i.attr().is_some()) {
+            self.repo.read_index()?
+        } else {
+            rgit_index::Index::new(self.repo.object_format())
+        };
+        let matcher = self.repo.spec_match(&spec, &index);
+        let wanted = |p: &[u8]| spec.is_empty() || matcher.match_path(p).is_some();
         let status = self
             .repo
             .status(StatusOptions::new().untracked_files(UntrackedFiles::No))?;
@@ -412,13 +421,14 @@ impl Push<'_> {
                     .unwrap_or(false),
         );
         let git_dir = std::fs::canonicalize(repo.git_dir()).ok();
+        let matcher = repo.spec_match(spec, &index);
         let mut walk = rgit_porcelain::add::Walk {
             root: self.top.clone(),
             index: &index,
             pathspec: spec,
             matcher: |p: &[u8], seen: Option<&mut [bool]>| match seen {
-                Some(seen) => spec.match_path_seen(p, seen),
-                None => spec.match_path(p),
+                Some(seen) => matcher.match_path_seen(p, seen),
+                None => matcher.match_path(p),
             },
             excludes: repo.index_excludes(&self.top),
             force: all,

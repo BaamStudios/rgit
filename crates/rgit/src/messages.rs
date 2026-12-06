@@ -186,3 +186,16 @@ pub fn clone_destination_exists(path: &std::path::Path) -> String {
         path.display()
     )
 }
+
+/// `git rm`/`git add` about paths outside the sparse checkout, followed
+/// by the paths, one per line.
+pub fn outside_sparse(paths: &[bstr::BString]) -> String {
+    let mut text = String::from(
+        "The following paths and/or pathspecs matched paths that exist\noutside of your sparse-checkout definition, so will not be\nupdated in the index:",
+    );
+    for p in paths {
+        text.push('\n');
+        text.push_str(&String::from_utf8_lossy(p));
+    }
+    text
+}

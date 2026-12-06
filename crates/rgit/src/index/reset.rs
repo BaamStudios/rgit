@@ -364,9 +364,17 @@ impl Repository {
             let pathspec = self.pathspec(&top, &pathspecs)?;
             let tree = self.tree_of_spec(target)?;
             let (mut index, lock, mtime) = self.read_index_locked()?;
+            // `attr:` magic reads `.gitattributes` from the index as read.
+            let snapshot = if pathspec.items().iter().any(|i| i.attr().is_some()) {
+                index.clone()
+            } else {
+                rgit_index::Index::new(self.object_format())
+            };
+            let matcher = self.spec_match(&pathspec, &snapshot);
             self.reset_index_entries(&mut index, tree.as_ref(), &|p| {
-                pathspec.match_path(p).is_some()
+                matcher.match_path(p).is_some()
             })?;
+            matcher.finish(self);
             crate::cancel::check(cancel)?;
             return self.write_locked_index(&mut index, mtime, lock);
         }
@@ -528,6 +536,8 @@ impl Repository {
         };
         let index = Rc::new(index);
         let work = self.work(Rc::clone(&index), mtime)?;
+        let matcher = self.spec_match(&pathspec, &index);
+        let attr_check = |p: &[u8], spec: &rgit_pathspec::AttrSpec| matcher.attrs_met(p, spec);
         let mut index = (*index).clone();
         let collected = Arc::new(Mutex::new(Vec::new()));
         let sink = Sink::new(Arc::new(Collect(Arc::clone(&collected))));
@@ -540,6 +550,7 @@ impl Repository {
             submodules: None,
             remerge: &pr::text_remerge,
             meters: None,
+            attr_check: Some(&attr_check),
         };
         let how = pr::PathCheckout {
             source,

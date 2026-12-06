@@ -145,9 +145,32 @@ repo.remove(["secrets.env"], RemoveOptions::new().cached(true))?;
 ```
 
 The checks and the removal are `rgit_porcelain::rm`, the same code as
-`rgit rm`. A submodule whose directory holds its own `.git` directory
-is unstaged with a warning and its directory is kept (the command line
-absorbs the git directory first; the library does not yet).
+`rgit rm`.
+
+Removing a submodule works as in git: a `.git` directory inside the
+submodule is first moved to `.git/modules/<name>` (absorbed, shared code
+in `rgit_porcelain::submodule_dirs`), then the directory goes, its
+section leaves `.gitmodules` and `.gitmodules` is staged. Unstaged
+changes to `.gitmodules` refuse the call (`Error::Refused`, `please
+stage your changes to .gitmodules or stash them to proceed`).
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::RemoveOptions;
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.remove(["vendor/lib"], RemoveOptions::new())?;
+// The history of the submodule is kept in .git/modules/<name>.
+assert!(repo.git_dir().join("modules/vendor/lib").is_dir());
+# Ok(())
+# }
+```
+
+In a sparse checkout, paths outside the patterns are left alone and the
+call ends with `Error::OutsideSparse` (git's list, exit code 1) after
+removing the others, which the error lists in `done`;
+`RemoveOptions::sparse(true)` is `git rm --sparse` (see
+[sparse](sparse.md#removing-files)).
 
 ## Moving and renaming
 
@@ -168,6 +191,25 @@ let repo = rgit::Repository::open("/path/to/checkout")?;
 repo.rename("README", "README.md", MoveOptions::new())?;
 for (from, to) in repo.rename("src/old", "src/new", MoveOptions::new().dry_run(true))? {
     println!("would move {from} to {to}");
+}
+# Ok(())
+# }
+```
+
+A submodule moves like a file: its `.git` file and the `core.worktree`
+of its git directory are pointed at the new place, and its `path` in
+`.gitmodules` changes and is staged (a submodule without a section gets
+a warning in the diagnostics). As with `remove`, unstaged changes to
+`.gitmodules` refuse the move.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::MoveOptions;
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.rename("lib", "third_party/lib", MoveOptions::new())?;
+for d in repo.take_diagnostics() {
+    eprintln!("{d}");
 }
 # Ok(())
 # }
@@ -355,10 +397,34 @@ Restoring a conflicted path from the index is `Error::Conflict`
 | `Refused` | empty message, reset mode with paths, soft reset during a merge, a work tree file that cannot be written | 128 |
 | `Conversion` | a `required` filter driver failed; `core.safecrlf=true` refuses a conversion | 128 |
 
+## Selecting files by attribute
+
+Every pathspec of `add`, `remove`, `reset`, `restore` and the stash
+calls understands `attr:` magic (gitglossary(7)): `:(attr:foo)` selects
+the paths whose `.gitattributes` set `foo`, `:(attr:-foo)` those that
+unset it, `:(attr:!foo)` those that leave it unspecified and
+`:(attr:diff=c)` those with that value; `builtin_objectmode` is the
+file's mode. The attributes come from `attr.tree` when it is set, else
+from the work tree with the index as fall-back, and are read only when
+an item with `attr:` reaches a path (`rgit_porcelain::pathspec_attrs`,
+shared with the command line).
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{AddOptions, RestoreOptions};
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+// Stage the generated files only.
+repo.add([":(attr:generated)"], AddOptions::new())?;
+// Throw away the changes to everything else below src/.
+repo.restore(RestoreOptions::new([":(exclude,attr:generated)src/"]))?;
+# Ok(())
+# }
+```
+
 ## Limits of this version
 
-- The library does not evaluate `attr:` pathspec magic. Sparse
-  checkouts and the sparse index are handled as described in
+- Sparse checkouts and the sparse index are handled as described in
   [sparse](sparse.md).
 - `commit` signs only through the `sign` callback (`commit.gpgSign`
   and `user.signingKey` are not read); the `rerere` and `gc --auto`

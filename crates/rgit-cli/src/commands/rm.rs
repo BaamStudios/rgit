@@ -127,14 +127,20 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     // Paths outside the sparse checkout stay without --sparse.
     let outside = crate::sparse::outside(&repo, sparse.get());
-    let selection = rgit_porcelain::rm::select(
-        view.as_ref().unwrap_or(&index),
-        &pathspec,
-        &outside,
-        recursive,
-        ignore_unmatch,
-    )
-    .map_err(|e| Die::Fatal(e.message()))?;
+    let attr_tree = crate::attributes::PathspecAttrs::prepare(ctx, &mut repo, &pathspec)?;
+    let selection = {
+        let mut attrs =
+            attr_tree.map(|t| crate::attributes::PathspecAttrs::new(&repo, &index, t));
+        rgit_porcelain::rm::select_with(
+            view.as_ref().unwrap_or(&index),
+            &pathspec,
+            &outside,
+            recursive,
+            ignore_unmatch,
+            &mut |p, spec| attrs.as_mut().is_none_or(|a| a.check(p, spec)),
+        )
+        .map_err(|e| Die::Fatal(e.message()))?
+    };
     let chosen = selection.chosen;
     let refused = selection.outside_sparse;
 

@@ -115,7 +115,7 @@ fn state_of(s: State) -> SubmoduleState {
 
 impl Repository {
     /// `.gitmodules` from the work tree, else the index, else `HEAD`.
-    fn gitmodules(&self, top: &Path) -> Gitmodules {
+    pub(crate) fn gitmodules(&self, top: &Path) -> Gitmodules {
         let file = top.join(".gitmodules");
         let data = match std::fs::symlink_metadata(&file) {
             Ok(m) if m.is_file() => std::fs::read(&file).ok(),

@@ -11,6 +11,7 @@
 mod commit;
 mod rename;
 mod reset;
+mod spec;
 mod stash;
 
 use std::path::{Path, PathBuf};
@@ -447,6 +448,7 @@ pub struct RemoveOptions {
     ignore_unmatch: bool,
     dry_run: bool,
     cancel: Option<crate::Cancel>,
+    sparse: bool,
 }
 
 impl RemoveOptions {
@@ -512,6 +514,19 @@ impl RemoveOptions {
     #[must_use]
     pub fn dry_run(mut self, yes: bool) -> RemoveOptions {
         self.dry_run = yes;
+        self
+    }
+
+    /// Also remove entries outside the sparse checkout
+    /// (`git rm --sparse`). Without it such paths are left alone and
+    /// reported in [`Error::OutsideSparse`].
+    ///
+    /// ```
+    /// let options = rgit::RemoveOptions::new().cached(true).sparse(true);
+    /// ```
+    #[must_use]
+    pub fn sparse(mut self, yes: bool) -> RemoveOptions {
+        self.sparse = yes;
         self
     }
 }
@@ -654,8 +669,9 @@ impl Repository {
         )
     }
 
-    /// `pathspecs` parsed against the top of the work tree `top` (no
-    /// `attr:` magic: the library does not evaluate it yet).
+    /// `pathspecs` parsed against the top of the work tree `top`; match
+    /// through [`Repository::spec_match`] so that `attr:` magic is
+    /// evaluated.
     pub(crate) fn pathspec<I, S>(&self, top: &Path, pathspecs: I) -> Result<Pathspec>
     where
         I: IntoIterator<Item = S>,
@@ -664,7 +680,7 @@ impl Repository {
         let args: Vec<Vec<u8>> = pathspecs.into_iter().map(|s| s.as_ref().to_vec()).collect();
         let opts = ParseOptions {
             root: Some(top.as_os_str().as_encoded_bytes().to_vec()),
-            allowed_magic: Magic::ALL & !Magic::ATTR,
+            allowed_magic: Magic::ALL,
             implicit_base: rgit_pathspec::ImplicitBase::Top,
             ..ParseOptions::default()
         };
@@ -770,6 +786,7 @@ impl Repository {
         let (index, lock, mtime) = self.read_index_locked()?;
         let index = Rc::new(index);
         let work = self.work(Rc::clone(&index), mtime)?;
+        let matcher = self.spec_match(&pathspec, &index);
         let write = !options.dry_run;
         let mut out = AddOutcome::default();
         let mut seen = vec![false; pathspec.items().len()];
@@ -796,11 +813,11 @@ impl Repository {
             let path = e.path();
             if outside.entry(e) {
                 if !pathspec.is_empty() {
-                    let _ = pathspec.match_path_seen(path, &mut sparse_seen);
+                    let _ = matcher.match_path_seen(path, &mut sparse_seen);
                 }
                 continue;
             }
-            if !pathspec.is_empty() && pathspec.match_path_seen(path, &mut seen).is_none() {
+            if !pathspec.is_empty() && matcher.match_path_seen(path, &mut seen).is_none() {
                 continue;
             }
             if e.flags.skip_worktree && e.stage() == Stage::MERGED {
@@ -890,8 +907,8 @@ impl Repository {
                 index: &index,
                 pathspec: &pathspec,
                 matcher: |p: &[u8], seen: Option<&mut [bool]>| match seen {
-                    Some(seen) => pathspec.match_path_seen(p, seen),
-                    None => pathspec.match_path(p),
+                    Some(seen) => matcher.match_path_seen(p, seen),
+                    None => matcher.match_path(p),
                 },
                 excludes: self.index_excludes(&top),
                 force: options.force,
@@ -956,6 +973,7 @@ impl Repository {
                 .map_err(Error::corrupt)?;
         }
         self.push_diagnostics(notes);
+        matcher.finish(self);
         work.filter.finish(self)?;
 
         out.outside_sparse = pathspec
@@ -1015,6 +1033,11 @@ impl Repository {
     /// content differs (so that the change would be lost) stops the call
     /// before anything is removed.
     ///
+    /// A submodule's embedded `.git` directory is first moved to
+    /// `.git/modules/<name>`; its directory then goes, and its section
+    /// leaves `.gitmodules`, which is staged. Pathspecs may use `attr:`
+    /// magic.
+    ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
     /// let repo = rgit::Repository::open("/path/to/checkout")?;
@@ -1029,8 +1052,11 @@ impl Repository {
     /// [`Error::InvalidArgument`] for a pathspec that matches no file in the
     /// index; [`Error::Refused`] for a directory without
     /// [`RemoveOptions::recursive`]; [`Error::Conflict`] for files with
-    /// changes that would be lost; [`Error::Locked`] when another writer
-    /// holds the index.
+    /// changes that would be lost; [`Error::Refused`] for a submodule
+    /// while `.gitmodules` has unstaged changes; [`Error::OutsideSparse`]
+    /// (after removing the other paths) for paths outside the sparse
+    /// checkout without [`RemoveOptions::sparse`]; [`Error::Locked`] when
+    /// another writer holds the index.
     pub fn remove<I, S>(&self, pathspecs: I, options: RemoveOptions) -> Result<Vec<BString>>
     where
         I: IntoIterator<Item = S>,
@@ -1044,15 +1070,25 @@ impl Repository {
         };
         let pathspec = self.pathspec(&top, pathspecs)?;
         let (mut index, lock, mtime) = self.read_index_locked()?;
-        let outside = rgit_porcelain::sparse::Outside::new(self.sparse_patterns(), false);
-        let selection = rgit_porcelain::rm::select(
+        let outside = rgit_porcelain::sparse::Outside::new(
+            if options.sparse {
+                None
+            } else {
+                self.sparse_patterns()
+            },
+            options.sparse,
+        );
+        let matcher = self.spec_match(&pathspec, &index);
+        let selection = rgit_porcelain::rm::select_with(
             &index,
             &pathspec,
             &outside,
             options.recursive,
             options.ignore_unmatch,
-        )
-        .map_err(|e| match e {
+            &mut |p, spec| matcher.attrs_met(p, spec),
+        );
+        matcher.finish(self);
+        let selection = selection.map_err(|e| match e {
             rgit_porcelain::rm::SelectError::NotRecursive(_) => Error::Refused {
                 message: e.message(),
                 diagnostics: Vec::new(),
@@ -1063,13 +1099,6 @@ impl Repository {
             },
         })?;
         let chosen = selection.chosen;
-        if !options.force {
-            self.check_removable(&index, &chosen, &top, mtime, options.cached)?;
-        }
-        let removed: Vec<BString> = chosen.iter().map(|p| BString::from(p.as_slice())).collect();
-        if options.dry_run {
-            return Ok(removed);
-        }
         let gitlinks: Vec<Vec<u8>> = chosen
             .iter()
             .filter(|p| {
@@ -1080,30 +1109,151 @@ impl Repository {
             })
             .cloned()
             .collect();
-        rgit_porcelain::rm::remove_from_index(&mut index, &chosen);
-        crate::cancel::check(options.cancel.as_ref())?;
-        self.write_locked_index(&mut index, mtime, lock)?;
-        if !options.cached {
+        // Submodules leave the work tree with their git directories
+        // absorbed into `.git/modules`, and their sections leave
+        // `.gitmodules`, as `git rm` does.
+        if !gitlinks.is_empty() {
+            self.check_gitmodules_staged(&index, &top, mtime)?;
+        }
+        let gitmodules = if gitlinks.is_empty() || options.cached {
+            None
+        } else {
+            Some(self.gitmodules(&top))
+        };
+        if let Some(gm) = &gitmodules {
             for p in &gitlinks {
-                // A submodule with its git directory inside stays (moving
-                // it to `.git/modules` needs the submodule configuration).
+                if os_path(&top, p).join(".git").is_dir()
+                    && gm.name_for_path(&String::from_utf8_lossy(p)).is_none()
+                {
+                    return Err(Error::Refused {
+                        message: format!("could not lookup name for submodule '{}'", BStr::new(p)),
+                        diagnostics: Vec::new(),
+                    });
+                }
+            }
+            crate::cancel::check(options.cancel.as_ref())?;
+            for p in &gitlinks {
+                if let Some(name) = gm.name_for_path(&String::from_utf8_lossy(p)) {
+                    // git's "Migrating git directory" lines are progress
+                    // text; the library does not report them.
+                    rgit_porcelain::submodule_dirs::absorb_git_dir(
+                        &self.repo,
+                        &os_path(&top, p),
+                        name.as_bytes(),
+                        Some(p),
+                        &mut |_| {},
+                    )
+                    .map_err(|e| Error::Refused {
+                        message: e.to_string(),
+                        diagnostics: Vec::new(),
+                    })?;
+                }
+            }
+        }
+        if !options.force {
+            self.check_removable(&index, &chosen, &top, mtime, options.cached)?;
+        }
+        let removed: Vec<BString> = chosen.iter().map(|p| BString::from(p.as_slice())).collect();
+        let outside_sparse: Vec<BString> = if options.ignore_unmatch {
+            Vec::new()
+        } else {
+            selection
+                .outside_sparse
+                .into_iter()
+                .map(BString::from)
+                .collect()
+        };
+        let finish = |removed: Vec<BString>| {
+            if outside_sparse.is_empty() {
+                Ok(removed)
+            } else {
+                Err(Error::OutsideSparse {
+                    paths: outside_sparse.clone(),
+                    done: removed,
+                })
+            }
+        };
+        if options.dry_run || chosen.is_empty() {
+            return finish(removed);
+        }
+        rgit_porcelain::rm::remove_from_index(&mut index, &chosen);
+        // Nothing has changed yet: a cancelled removal stops here.
+        crate::cancel::check(options.cancel.as_ref())?;
+        if let Some(gm) = &gitmodules {
+            let gitmodules_removed = chosen.iter().any(|p| p.as_slice() == b".gitmodules");
+            let mut changed = false;
+            let mut notes = Vec::new();
+            for p in &gitlinks {
                 let dir = os_path(&top, p);
-                if dir.join(".git").is_dir() {
-                    self.push_diagnostics([Diagnostic::warning(format!(
-                        "submodule '{}' keeps its directory: it holds its git directory",
-                        BStr::new(p)
-                    ))]);
-                } else if dir.join(".git").exists() {
+                if let Some(name) = gm.name_for_path(&String::from_utf8_lossy(p)) {
+                    if !gitmodules_removed {
+                        changed |=
+                            rgit_porcelain::submodule_dirs::remove_section(&top, name.as_bytes());
+                    }
+                } else if top.join(".gitmodules").exists() {
+                    notes.push(Diagnostic::warning(
+                        rgit_porcelain::submodule_dirs::no_gitmodules_section(
+                            &String::from_utf8_lossy(p),
+                        ),
+                    ));
+                }
+                if dir.join(".git").exists() {
                     let _ = std::fs::remove_dir_all(&dir);
                 } else {
                     let _ = std::fs::remove_dir(&dir);
                 }
             }
+            self.push_diagnostics(notes);
+            if changed {
+                let entry = rgit_porcelain::submodule_dirs::gitmodules_entry(&self.odb, &top)
+                    .map_err(|e| Error::Refused {
+                        message: e.to_string(),
+                        diagnostics: Vec::new(),
+                    })?;
+                index.remove_path(b".gitmodules");
+                add_entry(&mut index, entry)?;
+                index.invalidate_path(b".gitmodules");
+            }
+        }
+        if !options.cached {
             if let Err((p, e)) = rgit_porcelain::rm::remove_files(&top, &chosen, None) {
                 return Err(Error::io(os_path(&top, &p), e));
             }
         }
-        Ok(removed)
+        self.write_locked_index(&mut index, mtime, lock)?;
+        finish(removed)
+    }
+
+    /// `git rm` refuses to remove a submodule while `.gitmodules` has
+    /// unstaged changes (its section would be staged with them).
+    pub(super) fn check_gitmodules_staged(
+        &self,
+        index: &rgit_index::Index,
+        top: &Path,
+        mtime: Option<rgit_index::Time>,
+    ) -> Result<()> {
+        let Some(e) = index.get(b".gitmodules", Stage::MERGED) else {
+            return Ok(());
+        };
+        if std::fs::symlink_metadata(top.join(".gitmodules")).is_err() {
+            return Ok(());
+        }
+        let checker = Checker::new(
+            top,
+            self.object_format(),
+            crate::status::stat_options(self),
+            mtime,
+        );
+        if matches!(
+            checker.check(e),
+            Ok(Checked::Modified | Checked::TypeChanged)
+        ) {
+            return Err(Error::Refused {
+                message: "please stage your changes to .gitmodules or stash them to proceed".into(),
+                diagnostics: Vec::new(),
+            });
+        }
+        Ok(())
     }
 
     /// The up-to-date check of `git rm` for `chosen`

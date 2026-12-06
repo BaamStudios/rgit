@@ -357,18 +357,7 @@ pub fn set_child_config(value: Option<String>) {
 /// `submodule.<name>.gitdir`, else (or when that is not set)
 /// `$GIT_DIR/modules/<name>`.
 pub fn module_dir(repo: &Repo, name: &[u8]) -> std::path::PathBuf {
-    let git_dir = repo.setup.absolute_git_dir();
-    if repo.setup.format.submodule_path_config {
-        let key = [b"submodule.", name, b".gitdir"].concat();
-        if let Some(v) = repo.config.get(&key).and_then(|e| e.value.clone()) {
-            let top = match &repo.setup.work_tree {
-                Some(wt) => repo.setup.cwd.join_git(wt),
-                None => git_dir.parent().unwrap_or(&git_dir).to_path_buf(),
-            };
-            return rgit_submodule::gitdir::resolve_configured(&top, &v);
-        }
-    }
-    rgit_submodule::gitdir::modules_dir(&git_dir, name)
+    rgit_porcelain::submodule_dirs::module_dir(repo, name)
 }
 
 /// The git directory of the submodule at `path` (relative to the top of
@@ -651,81 +640,22 @@ pub fn status_summary(
     out.push(b'\n');
 }
 
-/// `path` relative to the directory `from` (both absolute and normalized).
-fn relative_path(from: &Path, to: &Path) -> std::path::PathBuf {
-    rgit_fs::path::relative(to, from)
-}
-
 /// After `git mv` moved the submodule at `src` to `dst` (index already
 /// updated): point its `.git` file and the `core.worktree` of its git
 /// directory to the new place, and change and stage its `path` in
 /// `.gitmodules`.
 pub fn moved(repo: &Repo, index: &mut Index, src: &[u8], dst: &[u8]) -> Result<(), Die> {
-    use rgit_config::write::set_in_file;
-    use rgit_config::{SetRequest, ValuePattern};
     let Some(root) = repo.setup.work_tree.clone() else {
         return Ok(());
     };
-    let root = rgit_repo::path::normalize(&root);
-    let old_dir = crate::diff::collect::os_path(&root, src);
-    let new_dir = crate::diff::collect::os_path(&root, dst);
-    let dot_git = new_dir.join_git(".git");
-    if std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_file()) {
-        if let Ok(data) = std::fs::read(&dot_git) {
-            if let Some(rest) = data.strip_prefix(b"gitdir:") {
-                let target = String::from_utf8_lossy(rest.trim_ascii()).into_owned();
-                let target = Path::new(&target);
-                let git_dir = rgit_repo::path::normalize(&if rgit_fs::path::is_absolute(target) {
-                    target.to_path_buf()
-                } else {
-                    old_dir.join_git(target)
-                });
-                let rel = relative_path(&new_dir, &git_dir);
-                let _ = std::fs::write(&dot_git, format!("gitdir: {}\n", rel.display()));
-                let config = git_dir.join_git("config");
-                if config.exists() {
-                    let wt = relative_path(&git_dir, &new_dir);
-                    let value = wt.to_string_lossy().into_owned();
-                    let req = SetRequest {
-                        key: b"core.worktree",
-                        value: Some(value.as_bytes()),
-                        pattern: &ValuePattern::Any,
-                        all: false,
-                        comment: None,
-                    };
-                    let _ = set_in_file(&config, &Default::default(), &req);
-                }
-            }
-        }
+    let changed = rgit_porcelain::submodule_dirs::moved(&root, src, dst, &mut |w| {
+        eprintln!("warning: {w}");
+    })
+    .map_err(crate::repo_objects::die)?;
+    if changed {
+        stage_gitmodules(repo, index)?;
     }
-    // `.gitmodules`
-    let file = root.join_git(rgit_submodule::GITMODULES);
-    let Ok(data) = std::fs::read(&file) else {
-        return Ok(());
-    };
-    let origin = Origin::File(file.to_string_lossy().into_owned());
-    let Ok((gm, _)) = Gitmodules::parse(&data, &origin, Mode::Current) else {
-        return Ok(());
-    };
-    let Some(sub) = gm.by_path(src) else {
-        eprintln!(
-            "warning: {}",
-            crate::messages::rm::no_gitmodules_section(&String::from_utf8_lossy(src))
-        );
-        return Ok(());
-    };
-    let mut key = b"submodule.".to_vec();
-    key.extend_from_slice(&sub.name);
-    key.extend_from_slice(b".path");
-    let req = SetRequest {
-        key: &key,
-        value: Some(dst),
-        pattern: &ValuePattern::Any,
-        all: false,
-        comment: None,
-    };
-    set_in_file(&file, &Default::default(), &req).map_err(|e| Die::Fatal(e.to_string()))?;
-    stage_gitmodules(repo, index)
+    Ok(())
 }
 
 /// Add the work tree's `.gitmodules` to the index.
@@ -733,21 +663,8 @@ pub fn stage_gitmodules(repo: &Repo, index: &mut Index) -> Result<(), Die> {
     let Some(root) = repo.setup.work_tree.as_ref() else {
         return Ok(());
     };
-    let file = root.join_git(rgit_submodule::GITMODULES);
-    let data = std::fs::read(&file).map_err(|e| Die::Fatal(e.to_string()))?;
-    let id = repo
-        .odb()
-        .write(rgit_object::ObjectKind::Blob, &data)
+    let e = rgit_porcelain::submodule_dirs::gitmodules_entry(repo.odb(), root)
         .map_err(|e| Die::Fatal(e.to_string()))?;
-    let mut e = rgit_index::Entry::new(
-        b".gitmodules".to_vec(),
-        Stage::MERGED,
-        rgit_index::Mode::FILE,
-        id,
-    );
-    if let Ok(m) = std::fs::symlink_metadata(&file) {
-        e.stat = rgit_worktree::stat::stat_from_metadata(&m);
-    }
     index.remove_path(b".gitmodules");
     index
         .add(e, crate::index_config::add_options())
@@ -766,110 +683,20 @@ pub fn absorb_git_dir(
     name: &[u8],
     shown: Option<&[u8]>,
 ) -> Result<(), Die> {
-    let target = module_dir(repo, name);
-    move_git_dir(dir, &target, shown)?;
-    if let Some(p) = shown {
-        if let Some(git_dir) = rgit_submodule::gitdir::git_dir_of(dir) {
-            absorb_nested(dir, &git_dir, p)?;
-        }
-    }
-    Ok(())
-}
-
-/// Absorb the embedded `.git` directories of the submodules nested in the
-/// submodule at `dir` (git directory `git_dir`, shown as `shown`) into
-/// `<git_dir>/modules/<name>`, recursively.
-fn absorb_nested(dir: &Path, git_dir: &Path, shown: &[u8]) -> Result<(), Die> {
-    let file = dir.join_git(rgit_submodule::GITMODULES);
-    let Ok(data) = std::fs::read(&file) else {
-        return Ok(());
-    };
-    let origin = Origin::File(file.to_string_lossy().into_owned());
-    let Ok((gm, _)) = Gitmodules::parse(&data, &origin, Mode::Current) else {
-        return Ok(());
-    };
-    for sub in gm.iter() {
-        let Some(path) = sub.path.as_ref() else {
-            continue;
-        };
-        let sub_dir = crate::diff::collect::os_path(dir, path);
-        let mut sub_shown = shown.to_vec();
-        sub_shown.push(b'/');
-        sub_shown.extend_from_slice(path);
-        let target = rgit_submodule::gitdir::modules_dir(git_dir, &sub.name);
-        move_git_dir(&sub_dir, &target, Some(&sub_shown))?;
-        if let Some(g) = rgit_submodule::gitdir::git_dir_of(&sub_dir) {
-            absorb_nested(&sub_dir, &g, &sub_shown)?;
-        }
-    }
-    Ok(())
-}
-
-/// Move `<dir>/.git` (when it is a directory) to `target`, leaving a `.git`
-/// file and `core.worktree` behind.
-fn move_git_dir(dir: &Path, target: &Path, shown: Option<&[u8]>) -> Result<(), Die> {
-    use rgit_config::write::set_in_file;
-    use rgit_config::{SetRequest, ValuePattern};
-    let dot_git = dir.join_git(".git");
-    if !std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_dir()) {
-        return Ok(());
-    }
-    let from =
-        rgit_repo::path::normalize(&std::path::absolute(&dot_git).unwrap_or(dot_git.clone()));
-    let to = rgit_repo::path::normalize(target);
-    if let Some(p) = shown {
-        eprintln!(
-            "{}",
-            msg::migrating(
-                &String::from_utf8_lossy(p),
-                &from.to_string_lossy(),
-                &to.to_string_lossy()
-            )
-        );
-    }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Die::Fatal(e.to_string()))?;
-    }
-    std::fs::rename(&dot_git, target).map_err(|e| {
-        Die::Fatal(msg::could_not_migrate(
-            &from.to_string_lossy(),
-            &to.to_string_lossy(),
-            &crate::global::strerror(&e),
-        ))
-    })?;
-    let dir = rgit_repo::path::normalize(&std::path::absolute(dir).unwrap_or(dir.to_path_buf()));
-    let target = rgit_repo::path::normalize(target);
-    let rel = relative_path(&dir, &target);
-    std::fs::write(&dot_git, format!("gitdir: {}\n", rel.display()))
-        .map_err(|e| Die::Fatal(e.to_string()))?;
-    let wt = relative_path(&target, &dir).to_string_lossy().into_owned();
-    let req = SetRequest {
-        key: b"core.worktree",
-        value: Some(wt.as_bytes()),
-        pattern: &ValuePattern::Any,
-        all: false,
-        comment: None,
-    };
-    set_in_file(&target.join_git("config"), &Default::default(), &req)
-        .map_err(|e| Die::Fatal(e.to_string()))
+    rgit_porcelain::submodule_dirs::absorb_git_dir(repo, dir, name, shown, &mut |line| {
+        eprintln!("{line}");
+    })
+    .map_err(crate::repo_objects::die)
 }
 
 /// Remove `[submodule "<name>"]` from the work tree's `.gitmodules`;
 /// whether there was one.
 pub fn remove_section(repo: &Repo, name: &[u8]) -> Result<bool, Die> {
-    let Some(root) = repo.setup.work_tree.as_ref() else {
-        return Ok(false);
-    };
-    let file = root.join_git(rgit_submodule::GITMODULES);
-    if !file.exists() {
-        return Ok(false);
-    }
-    let mut section = b"submodule.".to_vec();
-    section.extend_from_slice(name);
-    match rgit_config::write::rename_section_in_file(&file, &Default::default(), &section, None) {
-        Ok(()) => Ok(true),
-        Err(_) => Ok(false),
-    }
+    Ok(repo
+        .setup
+        .work_tree
+        .as_ref()
+        .is_some_and(|root| rgit_porcelain::submodule_dirs::remove_section(root, name)))
 }
 
 /// The prefix options for a diff inside the submodule at `path`: the

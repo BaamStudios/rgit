@@ -38,6 +38,32 @@ fn main() -> rgit::Result<()> {
 }
 ```
 
+## Removing files
+
+`Repository::remove` leaves paths outside the patterns alone, as
+`git rm` does: the paths inside are removed and the call ends with
+`Error::OutsideSparse`, whose `paths` are what git lists (`The following
+paths and/or pathspecs matched paths that exist outside of your
+sparse-checkout definition, ...`) and whose `done` are the paths
+removed; its exit code is 1. `RemoveOptions::sparse(true)` (`--sparse`)
+removes them too, `ignore_unmatch(true)` keeps quiet about them.
+
+```rust,no_run
+use rgit::{Error, OpenOptions, RemoveOptions};
+
+fn main() -> rgit::Result<()> {
+    let repo = OpenOptions::new().discover(".")?;
+    match repo.remove(["docs/", "src/old.rs"], RemoveOptions::new().recursive(true)) {
+        Ok(removed) => println!("{} removed", removed.len()),
+        Err(Error::OutsideSparse { paths, done }) => {
+            println!("{} removed; outside the sparse checkout: {paths:?}", done.len());
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+```
+
 ## The building blocks (`rgit_porcelain::sparse`)
 
 The command line and the facade share the code in
@@ -96,6 +122,5 @@ O(files in HEAD) rather than O(files checked out).
 
 - `Repository::add_worktree` still refuses a repository with
   `core.sparseCheckout` (the new worktree would need its own patterns).
-- `Repository::remove` does not refuse paths outside the patterns yet.
 - Changing the patterns (`git sparse-checkout set/add/reapply`) is not
   part of the facade.

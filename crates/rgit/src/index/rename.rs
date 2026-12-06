@@ -105,9 +105,8 @@ impl Repository {
     /// refuses (`bad source`, `destination exists`, `not under version
     /// control`, ... with `, source=<src>, destination=<dst>`), a source
     /// or destination outside the sparse checkout, and a rename the file
-    /// system refuses; [`Error::Unsupported`] for a submodule (its
-    /// `.gitmodules` entry is not updated by the library yet);
-    /// [`Error::Locked`] when another writer holds the index.
+    /// system refuses, and a submodule while `.gitmodules` has unstaged
+    /// changes; [`Error::Locked`] when another writer holds the index.
     pub fn rename(
         &self,
         src: impl AsRef<[u8]>,
@@ -155,19 +154,9 @@ impl Repository {
         }
         plan.check_parents().map_err(refused)?;
         if plan.moves_gitlink(&index) {
-            return Err(Error::Unsupported {
-                feature: "moving submodules",
-                detail: plan
-                    .moves
-                    .iter()
-                    .find(|m| {
-                        index
-                            .get(&m.src, rgit_index::Stage::MERGED)
-                            .is_some_and(|e| e.mode.is_gitlink())
-                    })
-                    .map(|m| BStr::new(&m.src).to_string())
-                    .unwrap_or_default(),
-            });
+            // Moving a submodule edits `.gitmodules`; unstaged changes
+            // there would be staged with it.
+            self.check_gitmodules_staged(&index, &top, mtime)?;
         }
         let moved: Vec<(BString, BString)> = plan
             .moves
@@ -225,6 +214,27 @@ impl Repository {
                 shown.join("\n")
             ))]);
         }
+        let mut notes = Vec::new();
+        for (src, dst) in &done.moved_links {
+            let changed = rgit_porcelain::submodule_dirs::moved(&top, src, dst, &mut |w| {
+                notes.push(Diagnostic::warning(w));
+            })
+            .map_err(|e| Error::Refused {
+                message: e.to_string(),
+                diagnostics: Vec::new(),
+            })?;
+            if changed {
+                let entry = rgit_porcelain::submodule_dirs::gitmodules_entry(&self.odb, &top)
+                    .map_err(|e| Error::Refused {
+                        message: e.to_string(),
+                        diagnostics: Vec::new(),
+                    })?;
+                index.remove_path(b".gitmodules");
+                super::add_entry(&mut index, entry)?;
+                index.invalidate_path(b".gitmodules");
+            }
+        }
+        self.push_diagnostics(notes);
         work.filter.finish(self)?;
         drop(work);
         self.write_locked_index(&mut index, mtime, lock)?;

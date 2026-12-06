@@ -398,6 +398,17 @@ pub enum Error {
         /// What git prints before the message.
         diagnostics: Vec<Diagnostic>,
     },
+    /// [`Repository::remove`](crate::Repository::remove) left paths alone
+    /// because they lie outside the sparse checkout (git prints the list
+    /// and exits with 1). The other paths were removed: they are in
+    /// `done`. Exit code 1.
+    #[error("{}", messages::outside_sparse(.paths))]
+    OutsideSparse {
+        /// The pathspecs and paths outside the sparse checkout.
+        paths: Vec<BString>,
+        /// What was removed (`rm '<path>'`).
+        done: Vec<BString>,
+    },
 }
 
 impl Error {
@@ -405,13 +416,14 @@ impl Error {
     /// for everything it reports with `fatal:` (also [`Error::Locked`],
     /// [`Error::Conflict`], [`Error::ReferenceNotFound`] and
     /// [`Error::Maintenance`]), 130 (interrupted) for a cancelled
-    /// operation, and 1 for a failed hook and for a commit with nothing to
-    /// commit (`git commit` exits with 1 there).
+    /// operation, and 1 for a failed hook, for a commit with nothing to
+    /// commit (`git commit` exits with 1 there) and for
+    /// [`Error::OutsideSparse`].
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         match self {
             Error::Cancelled => 130,
-            Error::HookFailed { .. } | Error::NothingToCommit => 1,
+            Error::HookFailed { .. } | Error::NothingToCommit | Error::OutsideSparse { .. } => 1,
             _ => 128,
         }
     }

@@ -99,6 +99,9 @@ pub fn text_remerge(
         .map_or_else(|_| ours.to_vec(), |r| r.content))
 }
 
+/// Whether a path meets the attribute requirements of a pathspec item.
+pub type AttrCheck<'a> = dyn Fn(&[u8], &rgit_pathspec::AttrSpec) -> bool + 'a;
+
 /// What [`checkout_paths`] works with.
 pub struct Context<'a> {
     /// The top of the work tree.
@@ -119,6 +122,10 @@ pub struct Context<'a> {
     /// Progress meters for the files a filter driver delays (`Filtering
     /// content`); `None` shows none.
     pub meters: Option<&'a rgit_progress::Meters>,
+    /// Decides the `attr:` magic of the pathspec (see
+    /// [`crate::pathspec_attrs::PathspecAttrs::check`]); `None` lets
+    /// items with `attr:` match as if their requirements held.
+    pub attr_check: Option<&'a AttrCheck<'a>>,
 }
 
 /// Why [`checkout_paths`] changed nothing.
@@ -211,6 +218,7 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
     make_filter: impl FnOnce(&Index) -> std::result::Result<F, E>,
 ) -> std::result::Result<Restored, E> {
     let ps = pathspec;
+    let check = |p: &[u8], spec: &rgit_pathspec::AttrSpec| cx.attr_check.is_none_or(|f| f(p, spec));
     let checker = cx.checker;
     let mut seen = vec![false; ps.len()];
     let mut actions: Vec<(Vec<u8>, Action)> = Vec::new();
@@ -234,7 +242,7 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
     // resolve undo record).
     if how.source.is_none() && how.merge.is_some() {
         for r in index.resolve_undo_records() {
-            if ps.match_path(&r.path).is_none() {
+            if ps.match_path_with(&r.path, None, &mut &check).is_none() {
                 continue;
             }
             index.remove_path(&r.path);
@@ -255,7 +263,10 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
             let entries = source_entries;
             let mut in_tree: HashSet<Vec<u8>> = HashSet::new();
             for e in entries {
-                if ps.match_path_seen(e.path(), &mut seen).is_none() {
+                if ps
+                    .match_path_with(e.path(), Some(&mut seen), &mut &check)
+                    .is_none()
+                {
                     continue;
                 }
                 in_tree.insert(e.path().to_vec());
@@ -279,7 +290,9 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
                 // Tracked paths the source does not have.
                 let mut last: Option<&[u8]> = None;
                 for e in &original {
-                    if ps.match_path_seen(e.path(), &mut seen).is_none()
+                    if ps
+                        .match_path_with(e.path(), Some(&mut seen), &mut &check)
+                        .is_none()
                         || in_tree.contains(e.path())
                         || last == Some(e.path())
                     {
@@ -310,7 +323,10 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
                 if e.flags.skip_worktree && !how.ignore_skip_worktree {
                     continue;
                 }
-                if ps.match_path_seen(e.path(), &mut seen).is_none() {
+                if ps
+                    .match_path_with(e.path(), Some(&mut seen), &mut &check)
+                    .is_none()
+                {
                     continue;
                 }
                 if e.stage().is_conflict() {
