@@ -9,7 +9,7 @@
 //! its results into the types of this crate.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rgit_hash::ObjectId;
 use rgit_porcelain::maintenance as pm;
@@ -683,5 +683,730 @@ impl CollectSink {
             .lock()
             .map(|mut l| std::mem::take(&mut *l))
             .unwrap_or_default()
+    }
+}
+
+/// How [`Repository::repack`] packs, as `git repack` takes it.
+///
+/// The library writes ordinary packs. Geometric repacks, `--filter`,
+/// cruft packs and reachability bitmaps are left to the command line for
+/// now.
+///
+/// ```
+/// // Like `git repack -a -d -l`.
+/// let options = rgit::RepackOptions::new().all(true).delete(true).local(true);
+/// # let _ = options;
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct RepackOptions {
+    all: bool,
+    loosen: bool,
+    unpack_unreachable: Option<SystemTime>,
+    keep_unreachable: bool,
+    delete: bool,
+    local: bool,
+    keep_packs: Vec<String>,
+    pack_kept_objects: Option<bool>,
+    no_reuse_delta: bool,
+    depth: Option<u32>,
+    window: Option<usize>,
+    max_pack_size: Option<u64>,
+    write_midx: bool,
+    update_server_info: Option<bool>,
+    meters: Meters,
+    cancel: Option<Cancel>,
+}
+
+impl RepackOptions {
+    /// Pack the reachable loose objects no pack has into a new pack
+    /// (`git repack`).
+    #[must_use]
+    pub fn new() -> RepackOptions {
+        RepackOptions::default()
+    }
+
+    /// Pack everything reachable into one new pack (`-a`); with
+    /// [`RepackOptions::delete`] the old packs and their unreachable
+    /// objects go.
+    #[must_use]
+    pub fn all(mut self, yes: bool) -> RepackOptions {
+        self.all = yes;
+        self
+    }
+
+    /// Like [`RepackOptions::all`], but the unreachable objects of the
+    /// replaced packs are kept as loose objects (`-A`), unless older than
+    /// [`RepackOptions::unpack_unreachable`].
+    #[must_use]
+    pub fn loosen_unreachable(mut self, yes: bool) -> RepackOptions {
+        self.loosen = yes;
+        self
+    }
+
+    /// With [`RepackOptions::loosen_unreachable`]: unreachable objects
+    /// older than `time` are dropped instead (`--unpack-unreachable`).
+    #[must_use]
+    pub fn unpack_unreachable(mut self, time: SystemTime) -> RepackOptions {
+        self.unpack_unreachable = Some(time);
+        self
+    }
+
+    /// Put the unreachable objects into the new pack as well (`-k`).
+    #[must_use]
+    pub fn keep_unreachable(mut self, yes: bool) -> RepackOptions {
+        self.keep_unreachable = yes;
+        self
+    }
+
+    /// Delete what the new pack makes redundant (`-d`).
+    #[must_use]
+    pub fn delete(mut self, yes: bool) -> RepackOptions {
+        self.delete = yes;
+        self
+    }
+
+    /// Leave out objects borrowed from alternates (`-l`).
+    #[must_use]
+    pub fn local(mut self, yes: bool) -> RepackOptions {
+        self.local = yes;
+        self
+    }
+
+    /// Leave the pack `name` (`pack-<hash>.pack`) alone (`--keep-pack`),
+    /// as packs with a `.keep` file are.
+    #[must_use]
+    pub fn keep_pack(mut self, name: impl Into<String>) -> RepackOptions {
+        self.keep_packs.push(name.into());
+        self
+    }
+
+    /// Pack the objects of kept packs too (`--pack-kept-objects`; default
+    /// `repack.packKeptObjects`, else no).
+    #[must_use]
+    pub fn pack_kept_objects(mut self, yes: bool) -> RepackOptions {
+        self.pack_kept_objects = Some(yes);
+        self
+    }
+
+    /// Do not reuse deltas of the old packs (`-f`).
+    #[must_use]
+    pub fn no_reuse_delta(mut self, yes: bool) -> RepackOptions {
+        self.no_reuse_delta = yes;
+        self
+    }
+
+    /// Longest delta chain (`--depth`, default 50).
+    #[must_use]
+    pub fn depth(mut self, depth: u32) -> RepackOptions {
+        self.depth = Some(depth);
+        self
+    }
+
+    /// Objects each object is compared with in the delta search
+    /// (`--window`, default 10).
+    #[must_use]
+    pub fn window(mut self, window: usize) -> RepackOptions {
+        self.window = Some(window);
+        self
+    }
+
+    /// Split the new pack at this size in bytes (`--max-pack-size`;
+    /// default `pack.packSizeLimit`; at least 1 MiB).
+    #[must_use]
+    pub fn max_pack_size(mut self, bytes: u64) -> RepackOptions {
+        self.max_pack_size = Some(bytes);
+        self
+    }
+
+    /// Write a multi-pack index of the packs afterwards (`--write-midx`).
+    #[must_use]
+    pub fn write_midx(mut self, yes: bool) -> RepackOptions {
+        self.write_midx = yes;
+        self
+    }
+
+    /// Rewrite the catalog files of dumb transports afterwards (default
+    /// `repack.updateServerInfo`, else yes; `-n` turns it off).
+    #[must_use]
+    pub fn update_server_info(mut self, yes: bool) -> RepackOptions {
+        self.update_server_info = Some(yes);
+        self
+    }
+
+    /// Draw progress meters there (`Writing objects`, ...).
+    #[must_use]
+    pub fn meters(mut self, meters: Meters) -> RepackOptions {
+        self.meters = meters;
+        self
+    }
+
+    /// Stop with [`Error::Cancelled`] when `cancel` is cancelled (checked
+    /// between the steps; nothing is deleted before the new pack is
+    /// complete).
+    #[must_use]
+    pub fn cancel(mut self, cancel: Cancel) -> RepackOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+}
+
+/// What [`Repository::repack`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RepackReport {
+    /// The checksums of the packs written (empty: nothing new to pack).
+    pub packs: Vec<ObjectId>,
+    /// Objects of the replaced packs written as loose objects.
+    pub loosened: u64,
+    /// Packs deleted.
+    pub deleted_packs: u64,
+}
+
+/// What [`Repository::gc`] removes besides packing, as `git gc` takes it.
+///
+/// ```
+/// let options = rgit::GcOptions::new().aggressive(true);
+/// # let _ = options;
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct GcOptions {
+    auto: bool,
+    aggressive: bool,
+    prune: Option<Option<SystemTime>>,
+    keep_largest_pack: bool,
+    force: bool,
+    meters: Meters,
+    cancel: Option<Cancel>,
+}
+
+impl GcOptions {
+    /// A full run with the settings of the repository (`git gc`).
+    #[must_use]
+    pub fn new() -> GcOptions {
+        GcOptions::default()
+    }
+
+    /// Only run when there is enough to do (`--auto`): more loose objects
+    /// than `gc.auto` or more packs than `gc.autoPackLimit`. With only too
+    /// many loose objects, the old packs are left alone.
+    #[must_use]
+    pub fn auto(mut self, yes: bool) -> GcOptions {
+        self.auto = yes;
+        self
+    }
+
+    /// Search deltas anew, deeper (`--aggressive`, `gc.aggressiveDepth`).
+    #[must_use]
+    pub fn aggressive(mut self, yes: bool) -> GcOptions {
+        self.aggressive = yes;
+        self
+    }
+
+    /// Unreachable objects modified before `time` go (`--prune=<date>`;
+    /// default `gc.pruneExpire`, else two weeks ago).
+    #[must_use]
+    pub fn prune_before(mut self, time: SystemTime) -> GcOptions {
+        self.prune = Some(Some(time));
+        self
+    }
+
+    /// Keep every unreachable object (`--no-prune`).
+    #[must_use]
+    pub fn no_prune(mut self) -> GcOptions {
+        self.prune = Some(None);
+        self
+    }
+
+    /// Leave the largest pack alone (`--keep-largest-pack`).
+    #[must_use]
+    pub fn keep_largest_pack(mut self, yes: bool) -> GcOptions {
+        self.keep_largest_pack = yes;
+        self
+    }
+
+    /// Run even if another gc seems to run (`--force`).
+    #[must_use]
+    pub fn force(mut self, yes: bool) -> GcOptions {
+        self.force = yes;
+        self
+    }
+
+    /// Draw progress meters there.
+    #[must_use]
+    pub fn meters(mut self, meters: Meters) -> GcOptions {
+        self.meters = meters;
+        self
+    }
+
+    /// Stop with [`Error::Cancelled`] when `cancel` is cancelled (checked
+    /// between the steps).
+    #[must_use]
+    pub fn cancel(mut self, cancel: Cancel) -> GcOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+}
+
+/// What [`Repository::gc`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GcReport {
+    /// Whether it ran (an automatic run with nothing to do, or one that
+    /// found another gc running, does not).
+    pub ran: bool,
+    /// The repack.
+    pub repack: RepackReport,
+    /// The prune.
+    pub prune: PruneReport,
+    /// The commit-graph write.
+    pub commit_graph: CommitGraphReport,
+}
+
+/// A task of [`Repository::maintenance_run`] (git-maintenance(1),
+/// "TASKS").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MaintenanceTask {
+    /// `gc`: [`Repository::gc`].
+    Gc,
+    /// `commit-graph`: a new layer of the commit-graph of the reachable
+    /// commits.
+    CommitGraph,
+    /// `pack-refs`: [`Repository::pack_refs`] with `--all --auto`.
+    PackRefs,
+    /// `incremental-repack` and `geometric-repack` are not run by the
+    /// library yet: [`Error::Unsupported`]. Named here so that a caller
+    /// can ask for them by name.
+    IncrementalRepack,
+}
+
+impl MaintenanceTask {
+    /// git's name of the task.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            MaintenanceTask::Gc => "gc",
+            MaintenanceTask::CommitGraph => "commit-graph",
+            MaintenanceTask::PackRefs => "pack-refs",
+            MaintenanceTask::IncrementalRepack => "incremental-repack",
+        }
+    }
+}
+
+/// Messages of the repack and gc of the library, as git words them.
+const REPACK_PRECIOUS: &str = "cannot delete packs in a precious-objects repo";
+const GC_TOO_MANY_LOOSE: &str =
+    "There are too many unreachable loose objects; run 'git prune' to remove them.";
+
+fn gc_running(host: &str, pid: u32) -> String {
+    format!("gc is already running on machine '{host}' pid {pid} (use --force if not)")
+}
+
+fn maintenance(message: impl Into<String>) -> Error {
+    Error::Maintenance {
+        message: message.into(),
+        diagnostics: Vec::new(),
+    }
+}
+
+impl Repository {
+    /// A database of the repository's object directory that knows its
+    /// main pack directory as such (the steps of a repack look at the
+    /// local packs), opened for one maintenance call.
+    fn maintenance_odb(&self) -> Result<rgit_odb::ObjectDatabase> {
+        let mut warnings = Vec::new();
+        let mut errors = Vec::new();
+        let odb = rgit_odb::ObjectDatabase::open_for_repo(
+            &self.setup,
+            &self.config,
+            &rgit_odb::ObjectDirs::default(),
+            &mut warnings,
+            &mut errors,
+        );
+        self.push_diagnostics(warnings.into_iter().map(Diagnostic::warning).chain(
+            errors.into_iter().map(|text| Diagnostic {
+                level: Level::Error,
+                text,
+            }),
+        ));
+        odb.map_err(|e| maintenance(e.to_string()))
+    }
+
+    fn date_context(&self) -> rgit_date::DateContext {
+        rgit_date::DateContext::from_vars(|name| self.env.var(name))
+    }
+
+    /// Pack the objects of the repository, like `git repack`: by default
+    /// the reachable loose objects no pack has go into a new pack; with
+    /// [`RepackOptions::all`] everything reachable goes into one.
+    ///
+    /// The handle sees the new packs afterwards.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let options = rgit::RepackOptions::new().all(true).delete(true);
+    /// let report = repo.repack(&options)?;
+    /// println!("{} new packs, {} deleted", report.packs.len(), report.deleted_packs);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// [`Error::Maintenance`] for a broken reference or missing object (the
+    /// walk stops before anything is deleted), a pack that cannot be
+    /// written, or [`RepackOptions::delete`] in a repository whose
+    /// objects must not be deleted (`extensions.preciousObjects`);
+    /// [`Error::Cancelled`].
+    pub fn repack(&self, options: &RepackOptions) -> Result<RepackReport> {
+        let cancel = options.cancel.as_ref();
+        self.repack_inner(options)
+            .map_err(|e| cancelled_or(cancel, e))
+    }
+
+    fn repack_inner(&self, options: &RepackOptions) -> Result<RepackReport> {
+        let cancel = options.cancel.as_ref();
+        check(cancel)?;
+        let odb = &self.maintenance_odb()?;
+        let config = &self.config;
+        if options.delete && self.setup.format.precious_objects {
+            return Err(maintenance(REPACK_PRECIOUS));
+        }
+        let kind = self.object_format();
+        let objects_dir = self.objects_dir();
+        let pack_dir = objects_dir.join("pack");
+        let loosen = options.loosen && !options.all;
+        let pack_everything = options.all || options.loosen;
+        let mut opts = pm::store::PackOptions::from_config(config).map_err(porcelain_error)?;
+        opts.write.reuse_delta = !options.no_reuse_delta;
+        if let Some(d) = options.depth {
+            opts.write.max_depth = d.min(rgit_pack::write::MAX_DEPTH);
+        }
+        if let Some(w) = options.window {
+            opts.write.window = w;
+        }
+        if options.meters.is_shown() {
+            opts.write.progress = rgit_pack::write::WriteProgress {
+                meters: options.meters.clone(),
+                compress: true,
+                write: true,
+                throughput: false,
+            };
+        }
+        let pack_kept = options.pack_kept_objects.unwrap_or_else(|| {
+            config
+                .bool("repack.packkeptobjects")
+                .ok()
+                .flatten()
+                .unwrap_or(false)
+        });
+        let size_limit = match options.max_pack_size {
+            Some(0) => None,
+            Some(v) => Some(v),
+            None => config
+                .int64("pack.packsizelimit")
+                .map_err(Error::config)?
+                .filter(|&v| v > 0)
+                .map(|v| v as u64),
+        }
+        .map(|v| v.max(1 << 20));
+
+        let collected = CollectSink::default();
+        let sink = collected.sink();
+        let packs = pm::store::local_packs(odb, &options.keep_packs);
+        let dropped = std::collections::HashSet::new();
+        let selection = pm::repack::select(
+            &self.reach_sources(),
+            odb,
+            &objects_dir,
+            packs,
+            &opts,
+            &pm::repack::SelectOptions {
+                dropped: &dropped,
+                pack_kept,
+                local: options.local,
+                pack_everything,
+                keep_unreachable: options.keep_unreachable,
+                partial: pm::has_promisor_remote(config),
+                check_closure: false,
+            },
+            &sink,
+        );
+        self.push_diagnostics(collected.take());
+        let selection = selection.map_err(porcelain_error)?;
+        check(cancel)?;
+        let ordered = rgit_pack::write::pack_order(&selection.chosen);
+        let new_packs = pm::store::write_packs(odb, &pack_dir, &ordered, &opts, size_limit)
+            .map_err(porcelain_error)?;
+        pm::repack::drop_stale_companions(&pack_dir, &new_packs, false, opts.rev);
+        let mut new_names: Vec<String> = new_packs
+            .iter()
+            .map(|c| format!("pack-{}.pack", c.to_hex()))
+            .collect();
+        new_names.extend(selection.promisor_pack.clone());
+        let new_ids: std::collections::HashSet<ObjectId> = ordered.iter().map(|o| o.id).collect();
+        let replaced: Vec<&pm::store::LocalPack> = selection
+            .packs
+            .iter()
+            .filter(|p| !p.keep && !new_names.contains(&p.file_name))
+            .collect();
+        let mut report = RepackReport {
+            packs: new_packs,
+            ..RepackReport::default()
+        };
+        if options.delete {
+            check(cancel)?;
+            if pack_everything {
+                if loosen && !options.keep_unreachable {
+                    report.loosened = pm::repack::loosen_unreachable(
+                        odb,
+                        &selection,
+                        &pm::repack::Loosen {
+                            replaced: &replaced,
+                            new_ids: &new_ids,
+                            expire: options.unpack_unreachable.map(seconds),
+                            recent: &[],
+                            common: &self.setup.common_dir,
+                        },
+                    )
+                    .map_err(porcelain_error)? as u64;
+                }
+                pm::repack::delete_replaced(&pack_dir, kind, &replaced);
+                report.deleted_packs = replaced.len() as u64;
+            }
+            pm::store::remove_pack_garbage(&pack_dir);
+            if let Some(packs) = odb.packs() {
+                packs.set().rescan();
+            }
+            let packs_now = pm::store::local_packs(odb, &options.keep_packs);
+            pm::store::prune_packed(
+                &objects_dir,
+                &objects_dir,
+                kind,
+                &packs_now,
+                false,
+                &mut |_| {},
+            )
+            .map_err(porcelain_error)?;
+            if pack_everything {
+                // Commits dropped with the old packs leave `shallow`.
+                pm::reach::prune_shallow(odb, &self.setup.common_dir, kind);
+            }
+        }
+        drop(selection);
+        if let Some(packs) = odb.packs() {
+            packs.set().rescan();
+        }
+        if options.write_midx && !pm::store::local_packs(odb, &[]).is_empty() {
+            self.multi_pack_index_write(&MultiPackIndexOptions::new())?;
+        }
+        let server_info = options.update_server_info.unwrap_or_else(|| {
+            config
+                .bool("repack.updateserverinfo")
+                .ok()
+                .flatten()
+                .unwrap_or(true)
+        });
+        if server_info {
+            let packs_now = pm::store::local_packs(odb, &options.keep_packs);
+            let collected = CollectSink::default();
+            let _ = pm::server_info::update(
+                &self.setup,
+                &objects_dir,
+                odb,
+                &packs_now,
+                opts.shared,
+                false,
+                &collected.sink(),
+            );
+            self.push_diagnostics(collected.take());
+        }
+        // The handle sees the new packs and forgets the deleted ones.
+        self.repo.local_packs().rescan();
+        Ok(report)
+    }
+
+    /// Clean up the repository, like `git gc`: pack the references
+    /// (`gc.packRefs`), repack everything reachable into one pack, keep
+    /// unreachable objects younger than the prune date loose and delete
+    /// the older ones, and write the commit-graph (`gc.writeCommitGraph`).
+    /// `gc.pid` keeps two runs apart, also with the `git` command.
+    ///
+    /// Differences to `git gc` for now: unreachable objects are kept as
+    /// loose objects, as with `gc.cruftPacks=false` (the library does not
+    /// write cruft packs yet); reflogs are not expired, stale work trees
+    /// and `rerere` records are left; the `pre-auto-gc` hook does not run
+    /// and there is no detached background run.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let report = repo.gc(&rgit::GcOptions::new().auto(true))?;
+    /// if report.ran {
+    ///     println!("{} objects pruned", report.prune.objects);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// [`Error::Config`] for an expiry setting that does not parse,
+    /// [`Error::Maintenance`] when another gc runs (and the run is not
+    /// automatic or forced), for `gc.repackFilter` (not supported) and the
+    /// errors of [`Repository::repack`] and [`Repository::prune`];
+    /// [`Error::Cancelled`].
+    pub fn gc(&self, options: &GcOptions) -> Result<GcReport> {
+        let cancel = options.cancel.as_ref();
+        check(cancel)?;
+        let date = self.date_context();
+        let settings =
+            pm::gc::Settings::read(&self.config, self.is_bare(), options.prune.is_some(), &date)
+                .map_err(|e| Error::Config { message: e.message })?;
+        let prune_expire: Option<u64> = match options.prune {
+            Some(t) => t.map(seconds),
+            None => match settings.prune_expire.as_deref() {
+                Some("never") | None => None,
+                Some(e) => Some(rgit_date::parse_expiry_date(e, &date).unwrap_or(0)),
+            },
+        };
+        let objects = self.objects_dir();
+        let kind = self.object_format();
+        let mut full_repack = true;
+        if options.auto {
+            if settings.auto <= 0 {
+                return Ok(GcReport::default());
+            }
+            let packs_too_many = settings.auto_pack_limit > 0
+                && pm::gc::count_packs(&objects) > settings.auto_pack_limit;
+            if !packs_too_many && !pm::gc::too_many_loose(&objects, settings.auto, kind) {
+                return Ok(GcReport::default());
+            }
+            full_repack = packs_too_many;
+        }
+        let _lock = match pm::gc::PidLock::take(&self.setup.common_dir, options.force) {
+            Ok(Ok(lock)) => lock,
+            Ok(Err(_)) if options.auto => return Ok(GcReport::default()),
+            Ok(Err(r)) => return Err(maintenance(gc_running(&r.host, r.pid))),
+            Err(e) => return Err(Error::io(self.setup.common_dir.join("gc.pid"), e)),
+        };
+        let mut report = GcReport {
+            ran: true,
+            ..GcReport::default()
+        };
+        if settings.pack_refs {
+            self.pack_refs(&PackRefsOptions::new().all(true))?;
+        }
+        if self.setup.format.precious_objects {
+            return Ok(report);
+        }
+        check(cancel)?;
+        // The plan of `git gc`, with unreachable objects kept loose.
+        let prune_text = match options.prune {
+            Some(Some(_)) => Some(String::new()),
+            Some(None) => None,
+            None => settings.prune_expire.clone(),
+        };
+        let plan = pm::gc::repack_plan(
+            &settings,
+            &pm::gc::PlanOptions {
+                prune_expire: prune_text.as_deref(),
+                aggressive: options.aggressive,
+                quiet: true,
+                full: full_repack,
+                cruft: Some(false),
+                max_cruft_size: None,
+                expire_to: None,
+                keep_largest_pack: options.keep_largest_pack,
+            },
+            &self.maintenance_odb()?,
+        );
+        if plan.filter.is_some() || plan.filter_to.is_some() {
+            return Err(Error::Unsupported {
+                feature: "gc.repackFilter",
+                detail: "gc".into(),
+            });
+        }
+        let mut repack = RepackOptions::new()
+            .delete(true)
+            .local(true)
+            .meters(options.meters.clone());
+        if let Some((depth, window)) = plan.aggressive {
+            repack = repack
+                .no_reuse_delta(true)
+                .depth(u32::try_from(depth.max(0)).unwrap_or(u32::MAX))
+                .window(usize::try_from(window.max(0)).unwrap_or(usize::MAX));
+        }
+        if let Some(cancel) = &options.cancel {
+            repack = repack.cancel(cancel.clone());
+        }
+        match &plan.full {
+            Some(pm::gc::Unreachable::Delete) => repack = repack.all(true),
+            Some(_) => {
+                repack = repack.loosen_unreachable(true);
+                if let Some(t) = prune_expire {
+                    repack = repack.unpack_unreachable(UNIX_EPOCH + Duration::from_secs(t));
+                }
+            }
+            None => repack = repack.update_server_info(true),
+        }
+        for p in &plan.keep_packs {
+            repack = repack.keep_pack(p.clone());
+        }
+        report.repack = self.repack(&repack)?;
+        if let Some(t) = prune_expire {
+            let mut prune = PruneOptions::new();
+            if t != u64::MAX {
+                prune = prune.expire(UNIX_EPOCH + Duration::from_secs(t));
+            }
+            if let Some(cancel) = &options.cancel {
+                prune = prune.cancel(cancel.clone());
+            }
+            report.prune = self.prune(&prune)?;
+        }
+        if settings.write_commit_graph {
+            report.commit_graph = self.commit_graph_write(&CommitGraphOptions::new())?;
+        }
+        if options.auto && pm::gc::too_many_loose(&objects, settings.auto, kind) {
+            self.push_diagnostics([Diagnostic::warning(GC_TOO_MANY_LOOSE)]);
+        }
+        Ok(report)
+    }
+
+    /// Run maintenance tasks, like `git maintenance run --task=<task>`,
+    /// in the order given.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// use rgit::MaintenanceTask;
+    /// let repo = rgit::Repository::open(".")?;
+    /// repo.maintenance_run(&[MaintenanceTask::PackRefs, MaintenanceTask::CommitGraph])?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// The errors of the tasks; [`Error::Unsupported`] for
+    /// [`MaintenanceTask::IncrementalRepack`].
+    pub fn maintenance_run(&self, tasks: &[MaintenanceTask]) -> Result<()> {
+        for task in tasks {
+            match task {
+                MaintenanceTask::Gc => {
+                    self.gc(&GcOptions::new())?;
+                }
+                MaintenanceTask::CommitGraph => {
+                    self.commit_graph_write(&CommitGraphOptions::new().split(true))?;
+                }
+                MaintenanceTask::PackRefs => {
+                    self.pack_refs(&PackRefsOptions::new().all(true).auto(true))?;
+                }
+                MaintenanceTask::IncrementalRepack => {
+                    return Err(Error::Unsupported {
+                        feature: "maintenance task",
+                        detail: task.name().into(),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 }

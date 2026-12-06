@@ -4,8 +4,8 @@
 //! or answers the same question.
 
 use rgit::{
-    CommitGraphOptions, MultiPackIndexOptions, OpenOptions, PackRefsOptions, PruneOptions, Pruned,
-    Repository,
+    CommitGraphOptions, GcOptions, MaintenanceTask, MultiPackIndexOptions, OpenOptions,
+    PackRefsOptions, PruneOptions, Pruned, RepackOptions, Repository,
 };
 use rgit_difftest::Fixture;
 
@@ -199,4 +199,193 @@ fn multi_pack_index_write_is_verified_by_git() {
     assert!(sum.is_some());
     let verify = fx.git_output(["multi-pack-index", "verify", "--no-progress"]);
     assert!(verify.status.success(), "{verify:?}");
+}
+
+/// `git fsck` finds nothing wrong.
+fn assert_fsck(fx: &Fixture) {
+    let out = fx.git_output(["fsck", "--no-progress", "--strict"]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn repack_packs_loose_objects() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let report = repo.repack(&RepackOptions::new().delete(true)).unwrap();
+    assert_eq!(report.packs.len(), 1);
+    let git = text(fx.git_stdout(["count-objects", "-v"]));
+    assert_eq!(counted(&git, "count"), 0, "{git}");
+    assert_eq!(counted(&git, "packs"), 1, "{git}");
+    assert_fsck(&fx);
+    // Nothing new: no new pack.
+    let again = repo.repack(&RepackOptions::new().delete(true)).unwrap();
+    assert!(again.packs.is_empty(), "{again:?}");
+}
+
+#[test]
+fn repack_all_replaces_the_old_packs() {
+    let fx = small_history().git(["repack", "-q", "-d"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .write("c.txt", "sea\n")
+        .git(["add", "c.txt"])
+        .git(["commit", "-q", "-m", "fourth"])
+        .git(["repack", "-q", "-d"]);
+    let repo = open(&fx);
+    let report = repo
+        .repack(&RepackOptions::new().all(true).delete(true).local(true))
+        .unwrap();
+    assert_eq!(report.packs.len(), 1);
+    assert_eq!(report.deleted_packs, 2);
+    let git = text(fx.git_stdout(["count-objects", "-v"]));
+    assert_eq!(counted(&git, "packs"), 1, "{git}");
+    assert_fsck(&fx);
+}
+
+#[test]
+fn repack_loosens_unreachable_objects() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    // An unreachable object only the old pack has.
+    let fx = fx
+        .write("lost.txt", "unreachable\n")
+        .git(["hash-object", "-w", "lost.txt"])
+        .git(["repack", "-q", "-a", "-d", "-k"]);
+    let lost = text(fx.git_stdout(["hash-object", "lost.txt"]));
+    let repo = open(&fx);
+    let report = repo
+        .repack(&RepackOptions::new().loosen_unreachable(true).delete(true))
+        .unwrap();
+    assert_eq!(report.loosened, 1, "{report:?}");
+    assert_eq!(report.deleted_packs, 1, "{report:?}");
+    assert!(
+        fx.git_output(["cat-file", "-e", lost.trim()])
+            .status
+            .success()
+    );
+    let git = text(fx.git_stdout(["count-objects", "-v"]));
+    assert_eq!(counted(&git, "count"), 1, "{git}");
+    assert_eq!(counted(&git, "packs"), 1, "{git}");
+    assert_fsck(&fx);
+}
+
+#[test]
+fn repack_refuses_to_delete_precious_objects() {
+    let fx = small_history()
+        .git(["config", "core.repositoryformatversion", "1"])
+        .git(["config", "extensions.preciousObjects", "true"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let err = repo.repack(&RepackOptions::new().delete(true)).unwrap_err();
+    assert!(matches!(err, rgit::Error::Maintenance { .. }), "{err:?}");
+}
+
+#[test]
+fn gc_cleans_up_like_git() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .write("lost.txt", "nobody refers to me\n")
+        .git(["hash-object", "-w", "lost.txt"]);
+    let lost = text(fx.git_stdout(["hash-object", "lost.txt"]));
+    let repo = open(&fx);
+    let report = repo
+        .gc(&GcOptions::new()
+            .prune_before(std::time::SystemTime::now() + std::time::Duration::from_secs(60)))
+        .unwrap();
+    assert!(report.ran);
+    assert_eq!(report.prune.objects, 1, "{report:?}");
+    assert_eq!(report.commit_graph.commits, 3);
+    assert!(
+        !fx.git_output(["cat-file", "-e", lost.trim()])
+            .status
+            .success()
+    );
+    let git = text(fx.git_stdout(["count-objects", "-v"]));
+    assert_eq!(counted(&git, "count"), 0, "{git}");
+    assert_eq!(counted(&git, "packs"), 1, "{git}");
+    assert!(fx.work_dir().join(".git/packed-refs").exists());
+    assert!(!fx.work_dir().join(".git/gc.pid").exists());
+    assert_fsck(&fx);
+    let verify = fx.git_output(["commit-graph", "verify"]);
+    assert!(verify.status.success(), "{verify:?}");
+}
+
+#[test]
+fn gc_keeps_recent_unreachable_objects() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .write("lost.txt", "recent\n")
+        .git(["hash-object", "-w", "lost.txt"]);
+    let lost = text(fx.git_stdout(["hash-object", "lost.txt"]));
+    let repo = open(&fx);
+    let report = repo.gc(&GcOptions::new()).unwrap();
+    assert_eq!(report.prune.objects, 0);
+    assert!(
+        fx.git_output(["cat-file", "-e", lost.trim()])
+            .status
+            .success()
+    );
+    assert_fsck(&fx);
+}
+
+#[test]
+fn gc_auto_does_nothing_in_a_small_repository() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let report = repo.gc(&GcOptions::new().auto(true)).unwrap();
+    assert!(!report.ran);
+    let git = text(fx.git_stdout(["count-objects", "-v"]));
+    assert_eq!(counted(&git, "packs"), 0, "{git}");
+}
+
+#[test]
+fn gc_respects_a_running_gc() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    // A gc of another host, fresh: it cannot be checked, so it counts.
+    let fx = fx.write(".git/gc.pid", "1 some-other-host-of-the-test");
+    let repo = open(&fx);
+    let err = repo.gc(&GcOptions::new()).unwrap_err();
+    assert!(
+        err.to_string().starts_with("gc is already running"),
+        "{err}"
+    );
+    assert!(repo.gc(&GcOptions::new().force(true)).unwrap().ran);
+}
+
+#[test]
+fn maintenance_run_runs_the_tasks() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    repo.maintenance_run(&[MaintenanceTask::PackRefs, MaintenanceTask::CommitGraph])
+        .unwrap();
+    let verify = fx.git_output(["commit-graph", "verify"]);
+    assert!(verify.status.success(), "{verify:?}");
+    let err = repo
+        .maintenance_run(&[MaintenanceTask::IncrementalRepack])
+        .unwrap_err();
+    assert!(matches!(err, rgit::Error::Unsupported { .. }), "{err:?}");
 }
