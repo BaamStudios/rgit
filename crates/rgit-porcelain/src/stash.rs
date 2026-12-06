@@ -5,7 +5,7 @@
 //! are the reflog of `refs/stash`, newest first.
 //!
 //! This module reads entries ([`entries`], [`parts`], [`reflog_position`]),
-//! writes them ([`write_commits`], [`store`]) and removes them
+//! writes them ([`push`], [`create`], [`store`]) and removes them
 //! ([`drop_entry`]); [`keep_new`] is the index after an application
 //! without `--index`. The command line and the library build `push`,
 //! `apply`, `pop` and `branch` from these.

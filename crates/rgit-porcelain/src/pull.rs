@@ -93,7 +93,7 @@ pub fn configured_ff(config: &ConfigSet) -> Result<Option<&'static str>> {
 }
 
 /// The lines of `FETCH_HEAD` (its contents `data`) marked for merging:
-/// the object and the description ("branch 'x' of <url>").
+/// the object and the description ("branch 'x' of \<url\>").
 pub fn merge_heads(data: &[u8], hash: HashKind) -> Vec<(ObjectId, &str)> {
     let mut heads = Vec::new();
     for line in data.split(|&b| b == b'\n') {
@@ -114,7 +114,7 @@ pub fn merge_heads(data: &[u8], hash: HashKind) -> Vec<(ObjectId, &str)> {
 
 /// The title of the merge of the `FETCH_HEAD` heads `heads` into the
 /// branch `into` (short name, `HEAD` when detached), as
-/// `git fmt-merge-msg` writes it ("Merge branch 'x' of <url>").
+/// `git fmt-merge-msg` writes it ("Merge branch 'x' of \<url\>").
 pub fn merge_title(config: &ConfigSet, heads: &[(ObjectId, &str)], into: &str) -> String {
     let kind = HeadKind::Fetch;
     crate::merge::title(config, heads.iter().map(|(_, d)| (&kind, *d)), into)

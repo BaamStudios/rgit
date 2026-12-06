@@ -260,7 +260,7 @@ pub enum HeadKind {
     /// Anything else.
     Commit,
     /// A head from `FETCH_HEAD`; the name is its description
-    /// ("branch 'x' of <url>").
+    /// ("branch 'x' of \<url\>").
     Fetch,
 }
 
@@ -292,9 +292,9 @@ pub struct Origin {
     pub name: String,
 }
 
-/// Splits a `FETCH_HEAD` description ("branch 'x' of <url>", "tag 't' of
-/// <url>", "remote-tracking branch 'r' of <url>", "'<name>' of <url>" or
-/// just "<url>").
+/// Splits a `FETCH_HEAD` description ("branch 'x' of \<url\>", "tag 't' of
+/// \<url\>", "remote-tracking branch 'r' of \<url\>", "'\<name\>' of \<url\>" or
+/// just "\<url\>").
 pub fn fetch_origin(desc: &str) -> Origin {
     let typed = [
         ("branch ", Slot::Branch),
@@ -344,7 +344,7 @@ pub fn origin(kind: &HeadKind, name: &str) -> Origin {
     }
 }
 
-/// Whether `merge.suppressDest` leaves " into <name>" out (default:
+/// Whether `merge.suppressDest` leaves " into \<name\>" out (default:
 /// `main` and `master`).
 pub fn suppressed(config: &ConfigSet, into: &str) -> bool {
     let mut globs: Option<Vec<Vec<u8>>> = None;
@@ -363,8 +363,8 @@ pub fn suppressed(config: &ConfigSet, into: &str) -> bool {
 
 /// The title line of a merge message (git-fmt-merge-msg(1)): per source in
 /// the order of appearance "HEAD, branches 'a' and 'b', remote-tracking
-/// branch 'r', tag 't', commit 'c' of <url>", sources separated by "; ",
-/// then " into <into>" unless `merge.suppressDest` matches.
+/// branch 'r', tag 't', commit 'c' of \<url\>", sources separated by "; ",
+/// then " into \<into\>" unless `merge.suppressDest` matches.
 pub fn title<'h>(
     config: &ConfigSet,
     heads: impl IntoIterator<Item = (&'h HeadKind, &'h str)>,

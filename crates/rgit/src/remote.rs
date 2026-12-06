@@ -136,7 +136,7 @@ macro_rules! transfer_setters {
             }
 
             /// The server's messages (what git shows as `remote: ...`),
-            /// one complete line at a time at [`MessageLevel::Info`]; the
+            /// one complete line at a time at [`MessageLevel::Info`](crate::MessageLevel::Info); the
             /// lines a server redraws with `\r` (its progress meters) are
             /// given in their final form.
             #[must_use]
@@ -154,7 +154,7 @@ macro_rules! transfer_setters {
             }
 
             /// Stop the transfer when `cancel` is cancelled (at the next
-            /// packet; nothing is left half written). [`Error::Cancelled`].
+            /// packet; nothing is left half written). [`Error::Cancelled`](crate::Error::Cancelled).
             #[must_use]
             pub fn cancel(mut self, cancel: crate::Cancel) -> Self {
                 self.transfer.cancel = Some(cancel);

@@ -86,7 +86,7 @@ impl Repository {
     /// `options`) (`git pull <remote>`): rebase onto it when
     /// `branch.<name>.rebase` / `pull.rebase` (or
     /// [`PullOptions::rebase`]) says so, else merge it with the message
-    /// git writes ("Merge branch 'main' of <url>").
+    /// git writes ("Merge branch 'main' of \<url\>").
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {

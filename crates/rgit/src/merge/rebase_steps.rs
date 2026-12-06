@@ -61,7 +61,7 @@ type ExecFn = dyn Fn(&str, &Path) -> bool + Send + Sync;
 /// The parts of an interactive rebase that the caller plays: the editor
 /// of commit messages and the commands of `exec`
 /// ([`RebaseOptions::callbacks`](crate::RebaseOptions::callbacks),
-/// [`Repository::continue_rebase`]).
+/// [`Repository::continue_operation_with`](crate::Repository::continue_operation_with)).
 ///
 /// ```
 /// let callbacks = rgit::RebaseCallbacks::new()

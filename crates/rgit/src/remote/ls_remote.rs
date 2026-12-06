@@ -106,9 +106,9 @@ impl Repository {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidArgument`] for an unknown remote name without a
-    /// URL; [`Error::Network`], [`Error::Authentication`] or
-    /// [`Error::Transfer`] when the remote cannot be listed.
+    /// [`Error::InvalidArgument`](crate::Error::InvalidArgument) for an unknown remote name without a
+    /// URL; [`Error::Network`](crate::Error::Network), [`Error::Authentication`](crate::Error::Authentication) or
+    /// [`Error::Transfer`](crate::Error::Transfer) when the remote cannot be listed.
     pub fn ls_remote(
         &self,
         remote: &str,

@@ -4,7 +4,7 @@
 //! for-each-ref-options.adoc, ref-reachability-filters.adoc,
 //! config/versionsort.adoc).
 //!
-//! - [`format`]: parsing `--format` strings and sort keys into atoms;
+//! - [`format`](mod@format): parsing `--format` strings and sort keys into atoms;
 //! - [`eval`]: the value of an atom for one reference and expanding a
 //!   format (`%(if)`, `%(align)`, quoting, colours);
 //! - [`filter`]: the name patterns and the reachability filters
