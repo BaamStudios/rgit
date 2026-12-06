@@ -211,3 +211,150 @@ fn remove_refuses_paths_outside_the_sparse_checkout() {
         .unwrap();
     assert_eq!(state(&lib), state(&git));
 }
+
+/// Reports `SIG_CREATED` and prints a fixed armoured signature.
+#[cfg(unix)]
+const GPG_STUB: &str = "#!/bin/sh\n\
+echo \"$*\" >>gpg-args\n\
+cat >/dev/null\n\
+echo '[GNUPG:] SIG_CREATED D 1 8 00 1 X' >&2\n\
+printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nc2ln\\n-----END PGP SIGNATURE-----\\n'\n";
+
+#[cfg(unix)]
+fn signing(gpg_sign: bool) -> Fixture {
+    let fx = Fixture::new()
+        .git(["init", "-q"])
+        .write_executable("gpg-stub", GPG_STUB)
+        .write(".gitignore", "gpg-*\n")
+        .git(["config", "gpg.program", "./gpg-stub"])
+        .git(["config", "user.signingKey", "KEY1"])
+        .write("a", "a\n")
+        .git(["add", "a", ".gitignore"]);
+    if gpg_sign {
+        fx.git(["config", "commit.gpgSign", "true"])
+    } else {
+        fx
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_signs_with_the_configured_program() {
+    use rgit::CommitOptions;
+    // `commit.gpgSign` with `config_signing(true)`.
+    let git = signing(true).git(["commit", "-q", "-m", "signed"]);
+    let lib = signing(true);
+    open(&lib)
+        .commit(CommitOptions::new().message("signed").config_signing(true))
+        .unwrap();
+    let cat = |fx: &Fixture| fx.git_stdout(["cat-file", "commit", "HEAD"]);
+    assert_eq!(cat(&lib), cat(&git));
+    let args = |fx: &Fixture| std::fs::read_to_string(fx.work_dir().join("gpg-args")).unwrap();
+    assert_eq!(args(&lib), args(&git));
+
+    // Without `config_signing` the setting is not read.
+    let lib = signing(true);
+    open(&lib)
+        .commit(CommitOptions::new().message("signed"))
+        .unwrap();
+    assert!(!lib.work_dir().join("gpg-args").exists());
+
+    // `-S<key>`.
+    let git = signing(false).git(["commit", "-q", "-SOTHER", "-m", "signed"]);
+    let lib = signing(false);
+    open(&lib)
+        .commit(
+            CommitOptions::new()
+                .message("signed")
+                .sign_with_key(Some("OTHER")),
+        )
+        .unwrap();
+    assert_eq!(cat(&lib), cat(&git));
+    assert_eq!(args(&lib), args(&git));
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_reports_a_failed_signature() {
+    use rgit::CommitOptions;
+    let lib = signing(false).write_executable(
+        "gpg-stub",
+        "#!/bin/sh\ncat >/dev/null\necho 'no secret key' >&2\nexit 2\n",
+    );
+    let err = open(&lib)
+        .commit(CommitOptions::new().message("signed").sign_with_key(None))
+        .unwrap_err();
+    let Error::Refused {
+        message,
+        diagnostics,
+    } = &err
+    else {
+        panic!("unexpected {err:?}");
+    };
+    assert_eq!(message, "failed to write commit object");
+    assert_eq!(
+        diagnostics[0].to_string(),
+        "error: gpg failed to sign the data:\nno secret key\n"
+    );
+}
+
+/// A merge of `side` into `main` that conflicts in `f`, with rerere on.
+fn conflicted() -> Fixture {
+    Fixture::new()
+        .git(["init", "-q", "-b", "main"])
+        .git(["config", "rerere.enabled", "true"])
+        .write("f", "base\n")
+        .git(["add", "f"])
+        .git(["commit", "-q", "-m", "base"])
+        .git(["checkout", "-q", "-b", "side"])
+        .write("f", "side\n")
+        .git(["commit", "-q", "-am", "side"])
+        .git(["checkout", "-q", "main"])
+        .write("f", "main\n")
+        .git(["commit", "-q", "-am", "main"])
+}
+
+fn rr_cache(fx: &Fixture) -> Vec<String> {
+    let mut out = Vec::new();
+    for dir in std::fs::read_dir(fx.work_dir().join(".git/rr-cache")).unwrap() {
+        let dir = dir.unwrap();
+        for f in std::fs::read_dir(dir.path()).unwrap() {
+            let f = f.unwrap().path();
+            out.push(format!(
+                "{}/{}: {}",
+                dir.file_name().to_string_lossy(),
+                f.file_name().unwrap().to_string_lossy(),
+                std::fs::read_to_string(&f).unwrap()
+            ));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn commit_records_the_resolution_with_rerere() {
+    use rgit::CommitOptions;
+    let resolved = |fx: Fixture| {
+        let out = fx.git_output(["merge", "-q", "side"]);
+        assert!(!out.status.success());
+        fx.write("f", "resolved\n").git(["add", "f"])
+    };
+    let git = resolved(conflicted()).git(["commit", "-q", "--no-edit"]);
+    let lib = resolved(conflicted());
+    let repo = open(&lib);
+    repo.commit(CommitOptions::new().message("Merge branch 'side'"))
+        .unwrap();
+    assert_eq!(rr_cache(&lib), rr_cache(&git));
+    assert!(
+        rr_cache(&lib)
+            .iter()
+            .any(|l| l.contains("postimage: resolved"))
+    );
+    let said: Vec<String> = repo
+        .take_diagnostics()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(said, ["Recorded resolution for 'f'."]);
+}

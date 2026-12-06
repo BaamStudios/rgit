@@ -34,6 +34,7 @@ rgit-notes = { path = "../rgit-notes" }
 rgit-index = { path = "../rgit-index" }
 rgit-messages = { path = "../rgit-messages" }
 rgit-merge = { path = "../rgit-merge" }
+rgit-rerere = { path = "../rgit-rerere" }
 rgit-object = { path = "../rgit-object" }
 rgit-odb = { path = "../rgit-odb" }
 rgit-pack = { path = "../rgit-pack" }

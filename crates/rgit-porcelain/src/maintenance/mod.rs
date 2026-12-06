@@ -28,6 +28,22 @@ pub mod store;
 
 pub use count::{ObjectCounts, count_objects};
 
+/// Whether the automatic maintenance after a command (`git commit`,
+/// `git merge`, `git fetch`, ...) runs: `maintenance.auto`, else unless
+/// `gc.auto` is 0 or less.
+///
+/// ```
+/// let config = rgit_config::ConfigSet::default();
+/// assert!(rgit_porcelain::maintenance::auto_enabled(&config));
+/// ```
+#[must_use]
+pub fn auto_enabled(config: &rgit_config::ConfigSet) -> bool {
+    match config.bool("maintenance.auto").ok().flatten() {
+        Some(on) => on,
+        None => config.int("gc.auto").ok().flatten().is_none_or(|n| n > 0),
+    }
+}
+
 /// Seconds since the epoch of a file time (0 when unknown).
 pub fn secs(t: std::io::Result<std::time::SystemTime>) -> u64 {
     t.ok()

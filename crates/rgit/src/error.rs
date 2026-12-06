@@ -28,6 +28,9 @@ pub enum Level {
     /// A line a hook wrote (asked for with `run_hooks`); shown as it is,
     /// without a prefix.
     HookOutput,
+    /// A note git prints without a prefix (`Recorded preimage for
+    /// '<path>'`, `Resolved '<path>' using previous resolution.`).
+    Info,
 }
 
 impl Level {
@@ -38,7 +41,7 @@ impl Level {
             Level::Hint => "hint: ",
             Level::Warning => "warning: ",
             Level::Error => "error: ",
-            Level::HookOutput => "",
+            Level::HookOutput | Level::Info => "",
         }
     }
 }

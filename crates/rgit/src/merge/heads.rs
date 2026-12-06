@@ -141,7 +141,7 @@ impl Repository {
     /// The merge attributes and drivers for a merge with the tree
     /// `theirs`: `merge` attributes from the work tree (or `attr.tree`),
     /// configured drivers run by the shell in the work tree.
-    fn merge_drivers(
+    pub(crate) fn merge_drivers(
         &self,
         renormalize: bool,
         theirs: &ObjectId,

@@ -309,10 +309,10 @@ match repo.commit(options) {
 # }
 ```
 
-**Signing.** The library starts no `gpg` or `ssh-keygen` of its own:
-`sign(callback)` gets the commit as it will be stored and returns the
-signature, which becomes the `gpgsig` header (`gpgsig-sha256` in a
-SHA-256 repository). A callback that fails is `Error::Refused`
+**Signing.** There are two ways to sign. `sign(callback)` gets the
+commit as it will be stored and returns the signature, which becomes
+the `gpgsig` header (`gpgsig-sha256` in a SHA-256 repository); the
+library runs nothing itself. A callback that fails is `Error::Refused`
 (`failed to write commit object`), and nothing is written.
 
 ```rust,no_run
@@ -326,6 +326,60 @@ repo.commit(
         .message("Signed release")
         .sign(Box::new(|payload: &[u8]| my_signer(payload))),
 )?;
+# Ok(())
+# }
+```
+
+Or the library runs the configured program as `git commit -S` does
+(shared code: `rgit_porcelain::signing`): `sign_with_key(key)` is
+`-S[<key>]`, and `config_signing(true)` reads `commit.gpgSign` and signs
+when it is true. `gpg.format` picks `gpg`, `gpgsm` or `ssh-keygen`
+(`gpg.program`, `gpg.<format>.program`); the key is the one given, else
+`user.signingKey`, else the committer identity (for SSH
+`gpg.ssh.defaultKeyCommand`). The programs run at the top of the work
+tree. A failure is `Error::Refused` (`failed to write commit object`)
+with the program's messages in the diagnostics; a missing SSH key
+setting is `Error::Config`.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::{CommitOptions, Error};
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+// Sign if the repository asks for it (commit.gpgSign).
+repo.commit(CommitOptions::new().message("Routine").config_signing(true))?;
+// Always sign, with a given key.
+match repo.commit(CommitOptions::new().message("Release").sign_with_key(Some("0xABCD1234"))) {
+    Err(Error::Refused { message, diagnostics }) => {
+        for d in &diagnostics {
+            eprintln!("{d}");
+        }
+        eprintln!("fatal: {message}");
+    }
+    other => {
+        other?;
+    }
+}
+# Ok(())
+# }
+```
+
+**rerere and `gc --auto`.** With rerere on (`rerere.enabled`, or an
+`rr-cache` directory), `commit` records the resolutions of the
+conflicts it concludes, as `git commit` does; git's lines (`Recorded
+resolution for 'f'.`) arrive as `Level::Info` diagnostics.
+`auto_gc(true)` runs `gc --auto` afterwards (off by default; its
+failures are not the commit's).
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::CommitOptions;
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.commit(CommitOptions::new().message("Merge branch 'side'").auto_gc(true))?;
+for d in repo.take_diagnostics() {
+    eprintln!("{d}");
+}
 # Ok(())
 # }
 ```
@@ -426,9 +480,6 @@ repo.restore(RestoreOptions::new([":(exclude,attr:generated)src/"]))?;
 
 - Sparse checkouts and the sparse index are handled as described in
   [sparse](sparse.md).
-- `commit` signs only through the `sign` callback (`commit.gpgSign`
-  and `user.signingKey` are not read); the `rerere` and `gc --auto`
-  steps of the command are left out.
 - `reset` and `restore` do not recurse into submodules.
 - Hooks run with the environment of the handle (see
   [getting started](getting-started.md#programs-the-library-starts))

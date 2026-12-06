@@ -227,6 +227,7 @@ mod repository;
 mod revision;
 mod shortlog;
 mod signature;
+mod signing;
 mod status;
 mod worktree_content;
 

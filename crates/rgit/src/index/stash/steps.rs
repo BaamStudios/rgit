@@ -692,8 +692,7 @@ impl ps::ApplySteps for Apply<'_> {
     }
 
     fn rerere(&mut self) -> Result<()> {
-        // The library does not record resolutions yet.
-        Ok(())
+        self.repo.rerere_auto()
     }
 
     fn restore_untracked(&mut self, u: &ObjectId) -> Result<bool> {

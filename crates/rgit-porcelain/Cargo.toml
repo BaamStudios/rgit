@@ -38,6 +38,7 @@ rgit-progress = { path = "../rgit-progress" }
 rgit-refs = { path = "../rgit-refs" }
 rgit-remote = { path = "../rgit-remote" }
 rgit-repo = { path = "../rgit-repo" }
+rgit-rerere = { path = "../rgit-rerere" }
 rgit-worktree = { path = "../rgit-worktree" }
 rgit-mail = { path = "../rgit-mail" }
 rgit-notes = { path = "../rgit-notes" }

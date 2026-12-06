@@ -9,5 +9,3 @@ pub const USAGE: &[&str] =
 pub const HELP_AUTOUPDATE: &str = "register clean resolutions in index";
 
 pub const FORGET_WITHOUT_PATHS: &str = "'git rerere forget' without paths is deprecated";
-
-pub const CORRUPT_MERGE_RR: &str = "corrupt MERGE_RR";

@@ -10,6 +10,7 @@
 
 mod commit;
 mod rename;
+mod rerere;
 mod reset;
 mod spec;
 mod stash;

@@ -65,6 +65,9 @@ pub struct CommitOptions {
     hook_output: Option<HookOutput>,
     signer: Option<CommitSigner>,
     cancel: Option<crate::Cancel>,
+    program_key: Option<Option<String>>,
+    config_signing: bool,
+    auto_gc: bool,
 }
 
 impl std::fmt::Debug for CommitOptions {
@@ -81,6 +84,9 @@ impl std::fmt::Debug for CommitOptions {
             .field("run_hooks", &self.run_hooks)
             .field("cleanup", &self.cleanup)
             .field("signed", &self.signer.is_some())
+            .field("program_key", &self.program_key)
+            .field("config_signing", &self.config_signing)
+            .field("auto_gc", &self.auto_gc)
             .finish_non_exhaustive()
     }
 }
@@ -186,8 +192,9 @@ impl CommitOptions {
 
     /// Sign the commit with `signer` (`git commit -S`): it gets the
     /// commit object and returns the signature, which goes into the
-    /// object's `gpgsig` header. The library does not run `gpg` itself
-    /// (`commit.gpgSign` is not read); the signer may.
+    /// object's `gpgsig` header. To sign with the configured programs
+    /// instead see [`CommitOptions::sign_with_key`] and
+    /// [`CommitOptions::config_signing`].
     ///
     /// ```
     /// let options = rgit::CommitOptions::new()
@@ -201,6 +208,54 @@ impl CommitOptions {
     #[must_use]
     pub fn sign(mut self, signer: CommitSigner) -> CommitOptions {
         self.signer = Some(signer);
+        self
+    }
+
+    /// Sign the commit with the configured program (`git commit
+    /// -S[<key>]`): `gpg.format` chooses `gpg`, `gpgsm` or `ssh-keygen`
+    /// (`gpg.program`, `gpg.<format>.program`), `key` the key (`None`:
+    /// `user.signingKey`, else the committer identity, for SSH
+    /// `gpg.ssh.defaultKeyCommand`). The programs run in the top of the
+    /// work tree. A [`CommitOptions::sign`] callback takes precedence.
+    ///
+    /// ```
+    /// let options = rgit::CommitOptions::new()
+    ///     .message("Signed")
+    ///     .sign_with_key(Some("ABCD1234"));
+    /// ```
+    #[must_use]
+    pub fn sign_with_key(mut self, key: Option<&str>) -> CommitOptions {
+        self.program_key = Some(key.map(str::to_owned));
+        self
+    }
+
+    /// Read `commit.gpgSign` (opt-in): when it is true and neither
+    /// [`CommitOptions::sign`] nor [`CommitOptions::sign_with_key`] is
+    /// given, the commit is signed with the configured program and
+    /// `user.signingKey`, as `git commit` does. Off by default: a library
+    /// call runs no programs unless asked to.
+    ///
+    /// ```
+    /// let options = rgit::CommitOptions::new().message("Maybe signed").config_signing(true);
+    /// ```
+    #[must_use]
+    pub fn config_signing(mut self, yes: bool) -> CommitOptions {
+        self.config_signing = yes;
+        self
+    }
+
+    /// After the commit, run `gc --auto` as `git commit` does
+    /// ([`Repository::gc`](crate::Repository::gc) with
+    /// [`GcOptions::auto`](crate::GcOptions::auto), unless
+    /// `maintenance.auto` or `gc.auto=0` switch it off); its failures are
+    /// not the commit's. Off by default.
+    ///
+    /// ```
+    /// let options = rgit::CommitOptions::new().message("Tidy").auto_gc(true);
+    /// ```
+    #[must_use]
+    pub fn auto_gc(mut self, yes: bool) -> CommitOptions {
+        self.auto_gc = yes;
         self
     }
 
@@ -636,10 +691,30 @@ impl Repository {
         let kinds = crate::branch::Kinds(&self.odb);
         let mut update_hooks = self.update_hooks(&kinds, ref_hooks.as_ref())?;
         let store = self.ref_store()?;
-        let mut sign = options
-            .signer
-            .take()
-            .map(|mut f| move |payload: &[u8]| f(payload));
+        // The program signer: `-S[<key>]`, else `commit.gpgSign` when
+        // asked to read it; a callback wins.
+        let program_key = options.program_key.take().or_else(|| {
+            (options.config_signing
+                && self.config.bool("commit.gpgsign").ok().flatten() == Some(true))
+            .then_some(None)
+        });
+        let program = match (&options.signer, program_key) {
+            (None, Some(key)) => Some(self.program_signer(
+                key,
+                format!(
+                    "{} <{}>",
+                    BStr::new(&committer.name),
+                    BStr::new(&committer.email)
+                ),
+            )?),
+            _ => None,
+        };
+        type SignFn<'s> = dyn FnMut(&[u8]) -> std::result::Result<Vec<u8>, String> + 's;
+        let mut sign: Option<Box<SignFn<'_>>> = match (options.signer.take(), &program) {
+            (Some(mut f), _) => Some(Box::new(move |payload: &[u8]| f(payload))),
+            (None, Some(p)) => Some(Box::new(|payload: &[u8]| p.sign(payload))),
+            (None, None) => None,
+        };
         let id = pc::record(
             &self.odb,
             &store,
@@ -656,6 +731,13 @@ impl Repository {
             },
         )
         .map_err(|e| match e {
+            pc::RecordError::Sign(_) if program.as_ref().is_some_and(|p| p.failed()) => program
+                .as_ref()
+                .and_then(|p| p.error(rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT))
+                .unwrap_or(Error::Refused {
+                    message: rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT.to_string(),
+                    diagnostics: Vec::new(),
+                }),
             pc::RecordError::Sign(text) => Error::Refused {
                 message: rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT.to_string(),
                 diagnostics: vec![Diagnostic {
@@ -674,30 +756,33 @@ impl Repository {
             env: &hook_env,
             author: &author,
             committer: &committer,
+            auto_gc: false,
         };
         let amended = head.filter(|_| options.amend);
+        steps.auto_gc = options.auto_gc;
         pc::after_commit(&mut steps, amended, id, false)?;
         Ok(id)
     }
 }
 
-/// What follows a commit of the library: the `post-commit` and
-/// `post-rewrite` hooks (when they run; their failure does not undo the
-/// commit, githooks(5)) and the notes of an amended commit. `rerere` and
-/// `gc --auto` are left to the caller.
+/// What follows a commit of the library: `rerere` (when it is on), the
+/// `post-commit` and `post-rewrite` hooks (when they run; their failure
+/// does not undo the commit, githooks(5)), the notes of an amended commit
+/// and `gc --auto` (when asked for).
 struct After<'a, 'h> {
     repo: &'a Repository,
     hooks: Option<&'a mut Hooks<'h>>,
     env: &'a [(OsString, OsString)],
     author: &'a rgit_object::Signature,
     committer: &'a rgit_object::Signature,
+    auto_gc: bool,
 }
 
 impl pc::AfterCommit for After<'_, '_> {
     type Error = Error;
 
     fn rerere(&mut self) -> Result<()> {
-        Ok(())
+        self.repo.rerere_auto()
     }
 
     fn post_commit(&mut self) -> Result<()> {
@@ -719,7 +804,11 @@ impl pc::AfterCommit for After<'_, '_> {
         Ok(())
     }
 
-    fn auto_gc(&mut self) {}
+    fn auto_gc(&mut self) {
+        if self.auto_gc && rgit_porcelain::maintenance::auto_enabled(&self.repo.config) {
+            let _ = self.repo.gc(&crate::GcOptions::new().auto(true));
+        }
+    }
 }
 
 impl Signature {

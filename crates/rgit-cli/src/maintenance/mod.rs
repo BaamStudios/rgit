@@ -101,10 +101,7 @@ fn run_auto_with(ctx: &Context, quiet: bool, refetch: bool) {
 
 /// `maintenance.auto`, else a `gc.auto` above 0.
 fn auto_enabled(config: &ConfigSet) -> bool {
-    match config.bool("maintenance.auto").ok().flatten() {
-        Some(on) => on,
-        None => config.int("gc.auto").ok().flatten().is_none_or(|n| n > 0),
-    }
+    rgit_porcelain::maintenance::auto_enabled(config)
 }
 
 /// Whether the automatic maintenance continues in the background.

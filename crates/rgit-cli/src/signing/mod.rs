@@ -21,17 +21,14 @@
 
 pub(crate) mod verify;
 
-use std::process::{Command, Stdio};
-
 use rgit_config::{ConfigSet, SystemEnv};
 use rgit_hash::HashKind;
-use rgit_object::{Commit, Header, Signature};
-use rgit_porcelain::signature::{strip_cr, temp_arg, temp_file};
+use rgit_object::{Commit, Signature};
 
 use crate::Die;
 use crate::messages::signing as msg;
 
-pub(crate) use rgit_porcelain::signature::{Format, Trust};
+pub(crate) use rgit_porcelain::signature::Trust;
 
 /// The `gpg.*` settings ([`rgit_porcelain::signature::Settings`]) read
 /// with the process environment.
@@ -54,24 +51,6 @@ impl Settings {
             .map(Settings)
             .map_err(|b| crate::comment::bad_entry(b.entry, &b.message))
     }
-}
-
-fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
-}
-
-/// Program output inside an `error:` message: control characters other
-/// than tab and newline become `?`, like git's message printing does.
-fn reported(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_control() && c != '\t' && c != '\n' {
-                '?'
-            } else {
-                c
-            }
-        })
-        .collect()
 }
 
 /// Which key signs: `-S` (the default key) or `-S<keyid>`.
@@ -143,15 +122,8 @@ pub(crate) fn sign_commit(
         String::from_utf8_lossy(&committer.email)
     );
     let key = signing_key(&settings, sign, &ident)?;
-    let mut value = sign_buffer(&settings, &commit.serialize(), &key)?;
-    while value.last() == Some(&b'\n') {
-        value.pop();
-    }
-    let name: &[u8] = match hash {
-        HashKind::Sha256 => b"gpgsig-sha256",
-        _ => b"gpgsig",
-    };
-    commit.block_mut().headers.push(Header::new(name, value));
+    let value = sign_buffer(&settings, &commit.serialize(), &key)?;
+    rgit_porcelain::signing::add_commit_signature(commit, hash, value);
     Ok(())
 }
 
@@ -182,156 +154,50 @@ pub(crate) fn create_commit(
 
 /// The key to sign with: `-S<key>`, `user.signingKey`, else for SSH the
 /// output of `gpg.ssh.defaultKeyCommand` and for the other formats the
-/// committer identity `ident`.
+/// committer identity `ident` ([`rgit_porcelain::signing::signing_key`]).
 pub(crate) fn signing_key(
     settings: &Settings,
     sign: &Sign,
     ident: &str,
 ) -> Result<String, SignError> {
-    if let Sign::Key(k) = sign {
-        return Ok(k.clone());
-    }
-    match &settings.signing_key {
-        Some(k) if !k.is_empty() || settings.format != Format::Ssh => return Ok(k.clone()),
-        Some(_) => {
-            // Set but empty: the default key command is not asked.
-            eprintln!("error: {}", msg::SSH_SIGNING_KEY_UNSET);
-            return Err(SignError::Failed);
-        }
-        None => {}
-    }
-    if settings.format != Format::Ssh {
-        return Ok(ident.to_owned());
-    }
-    let Some(command) = &settings.default_key_command else {
-        return Err(SignError::Die(Die::Fatal(msg::SSH_KEY_NEEDED.to_owned())));
+    let key = match sign {
+        Sign::Key(k) => Some(k.as_str()),
+        Sign::Default => None,
     };
-    let out = Command::new(rgit_fs::spawn::shell_path())
-        .arg("-c")
-        .arg(command)
-        .stdin(Stdio::null())
-        .output();
-    let (ok, stdout, stderr) = match out {
-        Ok(o) => (o.status.success(), o.stdout, o.stderr),
-        Err(_) => (false, Vec::new(), Vec::new()),
-    };
-    let (stdout, stderr) = (lossy(&stdout), lossy(&stderr));
-    if !ok {
-        eprintln!(
-            "warning: {}",
-            msg::default_key_command_failed(&stderr, &stdout)
-        );
-    } else if let Some(key) = stdout.lines().find(|l| l.starts_with("key::")) {
-        return Ok(key.to_owned());
-    } else {
-        eprintln!(
-            "warning: {}",
-            msg::default_key_command_no_keys(&stderr, &stdout)
-        );
-    }
-    eprintln!("error: {}", msg::SSH_SIGNING_KEY_UNSET);
-    Err(SignError::Failed)
+    let mut said = Vec::new();
+    rgit_porcelain::signing::signing_key(settings, key, ident, &mut said).map_err(failed)
 }
 
 /// Signs `payload` with `key` in the configured format and returns the
-/// armoured signature (ending with a newline).
+/// armoured signature (ending with a newline,
+/// [`rgit_porcelain::signing::sign_buffer`]).
 pub(crate) fn sign_buffer(
     settings: &Settings,
     payload: &[u8],
     key: &str,
 ) -> Result<Vec<u8>, SignError> {
-    let program = settings.program(settings.format);
-    if settings.format == Format::Ssh {
-        return sign_ssh(settings, &program, payload, key);
-    }
-    let (ok, signature, status) = run(&program, &["--status-fd=2", "-bsau", key], Some(payload));
-    let status = if status.is_empty() {
-        msg::NO_GPG_OUTPUT.as_bytes().to_vec()
-    } else {
-        status
-    };
-    let created = status.starts_with(b"[GNUPG:] SIG_CREATED ")
-        || status.windows(22).any(|w| w == b"\n[GNUPG:] SIG_CREATED ");
-    if !ok || !created || signature.is_empty() {
-        eprintln!("error: {}", reported(&msg::sign_failed(&lossy(&status))));
-        return Err(SignError::Failed);
-    }
-    Ok(strip_cr(&signature))
-}
-
-fn sign_ssh(
-    settings: &Settings,
-    program: &str,
-    payload: &[u8],
-    key: &str,
-) -> Result<Vec<u8>, SignError> {
-    let literal = key
-        .strip_prefix("key::")
-        .or_else(|| key.starts_with("ssh-").then_some(key));
-    let key_file = match literal {
-        Some(k) => match temp_file(&settings.temp_dir, ".git_signing_key_tmp", k.as_bytes()) {
-            Ok(f) => Some(f),
-            Err(e) => {
-                eprintln!("error: {}", msg::cannot_create_temp(&e));
-                return Err(SignError::Failed);
-            }
-        },
-        None => None,
-    };
-    let buffer = match temp_file(&settings.temp_dir, ".git_signing_buffer_tmp", payload) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("error: {}", msg::cannot_create_temp(&e));
-            return Err(SignError::Failed);
-        }
-    };
-    let key_path = key_file
-        .as_ref()
-        .map_or_else(|| settings.expand_home(key), |f| temp_arg(f.path()));
-    let buffer_path = temp_arg(buffer.path());
-    let mut args = vec!["-Y", "sign", "-n", "git", "-f", key_path.as_str()];
-    if key_file.is_some() {
-        args.push("-U");
-    }
-    args.push(&buffer_path);
-    let (ok, _, stderr) = run(program, &args, None);
-    let sig_path = format!("{buffer_path}.sig");
-    if !ok {
-        let _ = std::fs::remove_file(&sig_path);
-        let stderr = lossy(&stderr);
-        if stderr.contains("usage:") {
-            eprintln!("error: {}", msg::SSH_SIGN_NEEDED);
-        } else {
-            eprintln!("error: {}", reported(&stderr));
-        }
-        return Err(SignError::Failed);
-    }
-    match std::fs::read(&sig_path) {
-        Ok(sig) => {
-            let _ = std::fs::remove_file(&sig_path);
-            Ok(strip_cr(&sig))
-        }
-        Err(e) => {
-            eprintln!(
-                "error: {}",
-                msg::failed_reading_ssh_signature(&sig_path, &rgit_messages::strerror(&e))
-            );
-            Err(SignError::Failed)
-        }
-    }
-}
-
-/// Runs `program args...`, feeding `input` (when given) to its standard
-/// input: (success, standard output, standard error). A program that
-/// cannot be started prints git's `cannot exec` message.
-pub(crate) fn run(program: &str, args: &[&str], input: Option<&[u8]>) -> (bool, Vec<u8>, Vec<u8>) {
     // A program that exits without reading its input must not kill us
     // with SIGPIPE (git ignores it while feeding the program too).
     let _sigpipe = IgnoreSigpipe::new();
-    let mut diagnostics = Vec::new();
-    let out = rgit_porcelain::signature::run(None, program, args, input, &mut diagnostics);
-    print_diagnostics(&diagnostics);
-    out
+    let mut said = Vec::new();
+    let signature =
+        rgit_porcelain::signing::sign_buffer(settings, payload, key, &mut said).map_err(failed)?;
+    print_diagnostics(&said);
+    Ok(signature)
+}
+
+/// Prints what the signing code said and maps its error.
+fn failed(e: rgit_porcelain::signing::SignError) -> SignError {
+    match e {
+        rgit_porcelain::signing::SignError::Failed(said) => {
+            print_diagnostics(&said);
+            SignError::Failed
+        }
+        rgit_porcelain::signing::SignError::Fatal(text, said) => {
+            print_diagnostics(&said);
+            SignError::Die(Die::Fatal(text))
+        }
+    }
 }
 
 /// Prints what the porcelain reports while checking or signing.

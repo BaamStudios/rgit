@@ -2,39 +2,8 @@
 //! Messages of signing and verification (CLEANROOM.md: user-visible
 //! strings are reproduced verbatim and collected here).
 
-/// Shown instead of the signing program's standard error when it printed
-/// nothing.
-pub const NO_GPG_OUTPUT: &str = "(no gpg output)";
-
-/// The signing program failed; `stderr` is its standard error.
-pub fn sign_failed(stderr: &str) -> String {
-    format!("gpg failed to sign the data:\n{stderr}")
-}
-
-pub use rgit_porcelain::messages::signing::cannot_create_temp;
-
 /// The commit object could not be written (signing failed).
 pub use rgit_porcelain::messages::FAILED_TO_WRITE_COMMIT;
-
-pub const SSH_KEY_NEEDED: &str =
-    "either user.signingkey or gpg.ssh.defaultKeyCommand needs to be configured";
-
-pub const SSH_SIGNING_KEY_UNSET: &str = "user.signingKey needs to be set for ssh signing";
-
-pub fn default_key_command_failed(stderr: &str, stdout: &str) -> String {
-    format!("gpg.ssh.defaultKeyCommand failed: {stderr} {stdout}")
-}
-
-pub fn default_key_command_no_keys(stderr: &str, stdout: &str) -> String {
-    format!("gpg.ssh.defaultKeyCommand succeeded but returned no keys: {stderr} {stdout}")
-}
-
-pub const SSH_SIGN_NEEDED: &str =
-    "ssh-keygen -Y sign is needed for ssh signing (available in openssh version 8.2p1+)";
-
-pub fn failed_reading_ssh_signature(path: &str, reason: &str) -> String {
-    format!("failed reading ssh signing data buffer from '{path}': {reason}")
-}
 
 /// A tag merged into a commit whose signature could not be checked.
 pub const NO_SIGNATURE_SHOWN: &str = "No signature";
