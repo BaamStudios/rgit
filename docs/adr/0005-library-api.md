@@ -474,6 +474,30 @@ need git's output formats, and use the facade for its error mapping. What the
 facade does not offer yet is listed under "Remaining work" in
 `docs/library/api-roadmap.md`.
 
+### Status update, 6 December 2026 (evening)
+
+Wave 8 closed the remaining-work list of the roadmap. The decision above
+stands unchanged; what changed is how much of it is carried out:
+
+| Topic | State |
+|---|---|
+| Process-wide state (#724) | done for everything the facade calls: `OpenOptions` sets the index file, object directories, alternates, namespace and work tree (`index_file`, `object_dir`, `alternate`, `namespace`, `work_tree`) and the variables of child programs (`env_var`, `env_remove`); every program the library starts (hooks, filter and merge drivers, textconv, signing programs, credential helpers, transports) gets the handle's environment through one spawn helper; dates without `TZ` take the system's zone; the transfer code reads its variables through the `Environment`; reftable compaction and `transfer.advertiseSID` are per handle or connection. What stays in plumbing are switches only the command line sets, facilities of the process (tracing, message catalogs) and caches without settings (`ci/lib-purity-allow.txt`). |
+| Cancellation | the writing operations take a `Cancel` too (index, branches, tags, stash, merge, sequencer, apply, `am`); `Sink` is part of the API. Not yet: `multi_pack_index_write`, `maintenance_run(_auto)`, `sparse_checkout_*`. |
+| History, diff, search | `describe --contains/--dirty/--broken` and blobs; `blame` of the work tree, `--reverse`, `--since`, textconv, ignored revisions; the diff options of the command line (pickaxe, filters, `-B`, `-R`, `--relative`, order files, colours, `--color-moved`, dirstat, external diff programs, the textconv cache); `grep` with untracked files, plain directories, submodules and function context; `refresh_index`. |
+| Index, stash, sparse, branches | `attr:` pathspecs, signing with the configured programs, rerere and automatic maintenance after `commit`, submodules in `reset`, `restore`, `remove`; `stash --patch` through a callback; `sparse_checkout_set/add/reapply/disable/list`; signed tags, the hooks of branch and tag commands, `add_worktree` in every setting. |
+| Merge and sequencer | custom strategies (`StrategyRequest`), hooks and autostash for `merge`; `am` in the library (`rgit_porcelain::am`, shared with the command and the `apply` back end of rebase); every rebase option, notes, `post-rewrite` and rerere; `bisect_run`, `bisect_replay`, `bisect_visualize`. |
+| Transfer and maintenance | signed pushes, `--force-if-includes`, `push.negotiate`, submodules and remote helpers in push; every `pull.rebase` mode; the clone options; `submodule_foreach/sync/deinit` and every update mode; legacy remote files; `gc` with cruft packs and all its steps, every `git maintenance` task, `maintenance_run_auto`. |
+
+What is left is listed under "Remaining work" in
+`docs/library/api-roadmap.md`: the features that need a terminal (an
+editor, hunk selection on the terminal, `gitk`), which stay with the
+command line because the library takes callbacks instead, the
+cancellation gaps above, and the M8 performance work of the facade
+(owned commits from `log`, owned object buffers, no untracked cache).
+In the step table of the morning's update, process-wide state (#724) is
+now done as described; #735 (name and publication) is the open question
+that keeps the facade at `0.x`.
+
 ## Open questions (owner)
 
 Tracked in #735.
