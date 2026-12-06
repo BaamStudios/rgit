@@ -1079,7 +1079,7 @@ pub mod shortlog {
 }
 
 pub mod signing {
-    //! Messages of signature verification.
+    //! Messages of signing and signature verification.
 
     use crate::{Diagnostic, Level};
 
@@ -1122,6 +1122,45 @@ pub mod signing {
     pub const SSH_GOOD_PREFIX: &str = "Good \"git\" signature for ";
     /// The first words of `ssh-keygen -Y check-novalidate`.
     pub const SSH_GOOD_UNTRUSTED_PREFIX: &str = "Good \"git\" signature with ";
+
+    /// Shown instead of the signing program's standard error when it printed
+    /// nothing.
+    pub const NO_GPG_OUTPUT: &str = "(no gpg output)";
+    /// `gpg.format=ssh` without a key.
+    pub const SSH_KEY_NEEDED: &str =
+        "either user.signingkey or gpg.ssh.defaultKeyCommand needs to be configured";
+    /// `user.signingKey` set but empty with `gpg.format=ssh`.
+    pub const SSH_SIGNING_KEY_UNSET: &str = "user.signingKey needs to be set for ssh signing";
+    /// An `ssh-keygen` without `-Y sign`.
+    pub const SSH_SIGN_NEEDED: &str =
+        "ssh-keygen -Y sign is needed for ssh signing (available in openssh version 8.2p1+)";
+
+    /// `git tag -s` could not sign the tag object.
+    pub const UNABLE_TO_SIGN_TAG: &str = "unable to sign the tag";
+
+    /// The signing program failed; `stderr` is its standard error.
+    #[must_use]
+    pub fn sign_failed(stderr: &str) -> String {
+        format!("gpg failed to sign the data:\n{stderr}")
+    }
+
+    /// `gpg.ssh.defaultKeyCommand` failed.
+    #[must_use]
+    pub fn default_key_command_failed(stderr: &str, stdout: &str) -> String {
+        format!("gpg.ssh.defaultKeyCommand failed: {stderr} {stdout}")
+    }
+
+    /// `gpg.ssh.defaultKeyCommand` printed no `key::` line.
+    #[must_use]
+    pub fn default_key_command_no_keys(stderr: &str, stdout: &str) -> String {
+        format!("gpg.ssh.defaultKeyCommand succeeded but returned no keys: {stderr} {stdout}")
+    }
+
+    /// The signature file of `ssh-keygen` could not be read.
+    #[must_use]
+    pub fn failed_reading_ssh_signature(path: &str, reason: &str) -> String {
+        format!("failed reading ssh signing data buffer from '{path}': {reason}")
+    }
 }
 
 /// The words of the sequencer (`cherry-pick`, `revert`, `rebase`).
@@ -1622,6 +1661,24 @@ pub mod submodule {
     /// An unknown `submodule.<name>.update`.
     pub fn invalid_update_mode(mode: &str, path: &str) -> String {
         format!("Invalid update mode '{mode}' configured for submodule path '{path}'")
+    }
+
+    /// `Migrating git directory of '<path>' from\n'<from>' to\n'<to>'`.
+    #[must_use]
+    pub fn migrating_message(path: &str, from: &str, to: &str) -> String {
+        format!("Migrating git directory of '{path}' from\n'{from}' to\n'{to}'")
+    }
+
+    /// The warning for a submodule without a section in `.gitmodules`.
+    #[must_use]
+    pub fn no_gitmodules_section(path: &str) -> String {
+        format!("Could not find section in .gitmodules where path={path}")
+    }
+
+    /// The embedded git directory of a submodule could not be moved.
+    #[must_use]
+    pub fn could_not_migrate(from: &str, to: &str, reason: &str) -> String {
+        format!("could not migrate git directory from '{from}' to '{to}': {reason}")
     }
 }
 

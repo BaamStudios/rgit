@@ -26,44 +26,11 @@ use rgit_object::{Commit, Header};
 use crate::Diagnostic;
 use crate::signature::{Format, Settings, run_with, strip_cr, temp_arg, temp_file};
 
-/// Shown instead of the signing program's standard error when it printed
-/// nothing.
-pub const NO_GPG_OUTPUT: &str = "(no gpg output)";
-/// `gpg.format=ssh` without a key.
-pub const SSH_KEY_NEEDED: &str =
-    "either user.signingkey or gpg.ssh.defaultKeyCommand needs to be configured";
-/// `user.signingKey` set but empty with `gpg.format=ssh`.
-pub const SSH_SIGNING_KEY_UNSET: &str = "user.signingKey needs to be set for ssh signing";
-/// An `ssh-keygen` without `-Y sign`.
-pub const SSH_SIGN_NEEDED: &str =
-    "ssh-keygen -Y sign is needed for ssh signing (available in openssh version 8.2p1+)";
-
-/// `git tag -s` could not sign the tag object.
-pub const UNABLE_TO_SIGN_TAG: &str = "unable to sign the tag";
-
-/// The signing program failed; `stderr` is its standard error.
-#[must_use]
-pub fn sign_failed(stderr: &str) -> String {
-    format!("gpg failed to sign the data:\n{stderr}")
-}
-
-/// `gpg.ssh.defaultKeyCommand` failed.
-#[must_use]
-pub fn default_key_command_failed(stderr: &str, stdout: &str) -> String {
-    format!("gpg.ssh.defaultKeyCommand failed: {stderr} {stdout}")
-}
-
-/// `gpg.ssh.defaultKeyCommand` printed no `key::` line.
-#[must_use]
-pub fn default_key_command_no_keys(stderr: &str, stdout: &str) -> String {
-    format!("gpg.ssh.defaultKeyCommand succeeded but returned no keys: {stderr} {stdout}")
-}
-
-/// The signature file of `ssh-keygen` could not be read.
-#[must_use]
-pub fn failed_reading_ssh_signature(path: &str, reason: &str) -> String {
-    format!("failed reading ssh signing data buffer from '{path}': {reason}")
-}
+pub use crate::messages::signing::{
+    NO_GPG_OUTPUT, SSH_KEY_NEEDED, SSH_SIGN_NEEDED, SSH_SIGNING_KEY_UNSET, UNABLE_TO_SIGN_TAG,
+    default_key_command_failed, default_key_command_no_keys, failed_reading_ssh_signature,
+    sign_failed,
+};
 
 /// Why no signature was made.
 #[derive(Debug)]

@@ -18,17 +18,7 @@ use rgit_submodule::{Gitmodules, Mode, Origin};
 use crate::diff::collect::os_path;
 use crate::{Error, Repo, Result};
 
-/// `Migrating git directory of '<path>' from\n'<from>' to\n'<to>'`.
-#[must_use]
-pub fn migrating_message(path: &str, from: &str, to: &str) -> String {
-    format!("Migrating git directory of '{path}' from\n'{from}' to\n'{to}'")
-}
-
-/// The warning for a submodule without a section in `.gitmodules`.
-#[must_use]
-pub fn no_gitmodules_section(path: &str) -> String {
-    format!("Could not find section in .gitmodules where path={path}")
-}
+pub use crate::messages::submodule::{migrating_message, no_gitmodules_section};
 
 /// The git directory of the submodule `name`:
 /// `$GIT_COMMON_DIR/modules/<name>`, or `submodule.<name>.gitdir` with
@@ -151,11 +141,10 @@ fn move_dot_git(
         std::fs::create_dir_all(parent).map_err(|e| Error::fatal(e.to_string()))?;
     }
     std::fs::rename(&dot_git, target).map_err(|e| {
-        Error::fatal(format!(
-            "could not migrate git directory from '{}' to '{}': {}",
-            from.to_string_lossy(),
-            to.to_string_lossy(),
-            rgit_messages::strerror(&e),
+        Error::fatal(crate::messages::submodule::could_not_migrate(
+            &from.to_string_lossy(),
+            &to.to_string_lossy(),
+            &rgit_messages::strerror(&e),
         ))
     })?;
     let dir = rgit_repo::path::normalize(dir);
