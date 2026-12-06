@@ -137,11 +137,39 @@
 //! [API roadmap]: https://github.com/BaamStudios/rgit/blob/main/docs/library/api-roadmap.md
 //! [ADR 0005]: https://github.com/BaamStudios/rgit/blob/main/docs/adr/0005-library-api.md
 
-// The code of the getting-started guide is compiled with the doc tests,
-// so the guide cannot drift from the API.
+// The code of the guides in docs/library is compiled with the doc tests,
+// so the guides cannot drift from the API.
 #[cfg(doctest)]
-#[doc = include_str!("../../../docs/library/getting-started.md")]
-struct GettingStartedGuide;
+macro_rules! guides {
+    ($($name:ident = $file:literal;)*) => {
+        $(
+            #[doc = include_str!(concat!("../../../docs/library/", $file))]
+            struct $name;
+        )*
+    };
+}
+#[cfg(doctest)]
+guides! {
+    GettingStartedGuide = "getting-started.md";
+    ApplyGuide = "apply.md";
+    BisectGuide = "bisect.md";
+    BranchesGuide = "branches.md";
+    CredentialsGuide = "credentials.md";
+    DiffGuide = "diff.md";
+    GrepGuide = "grep.md";
+    HistoryGuide = "history.md";
+    IndexAndCommitGuide = "index-and-commit.md";
+    MaintenanceGuide = "maintenance.md";
+    MergeGuide = "merge.md";
+    PrettyGuide = "pretty.md";
+    RefFilterGuide = "ref_filter.md";
+    RevisionsGuide = "revisions.md";
+    SparseGuide = "sparse.md";
+    StashGuide = "stash.md";
+    StatusGuide = "status.md";
+    TransferGuide = "transfer.md";
+    WorktreeContentGuide = "worktree_content.md";
+}
 
 mod apply;
 mod bisect;

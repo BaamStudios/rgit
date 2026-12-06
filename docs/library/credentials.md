@@ -18,7 +18,7 @@ callback that does what `git` does: helpers, then `GIT_ASKPASS` /
 
 ## The callback
 
-```rust
+```rust,ignore
 pub trait Credentials: Send {
     /// Complete `cred`: `username` and `password`, or `authtype` and
     /// `credential` for a pre-encoded `Authorization` value.
