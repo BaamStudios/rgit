@@ -385,6 +385,15 @@ impl<'a> Walk<'a> {
     }
 
     fn read(&self, id: &ObjectId) -> Option<rgit_object::RawObject> {
+        // Packs first, as git reads: in a packed repository asking the
+        // loose store first costs a failed `open` per object.
+        if !self.odb.has_replacements() {
+            if let Some(packs) = self.odb.packs() {
+                if let Ok(Some(o)) = rgit_odb::ObjectStore::read(packs.as_ref(), id) {
+                    return Some(o);
+                }
+            }
+        }
         self.odb.read(id).ok().flatten()
     }
 
