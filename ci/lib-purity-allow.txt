@@ -13,9 +13,8 @@
 crates/rgit-config/src/env.rs:std::env::var_os  #734 SystemEnv: the process Environment that OpenOptions::new() hands in (ADR 0005 section 5)
 crates/rgit-config/src/env.rs:std::env::current_exe  #734 SystemEnv: runtime prefix of a relocatable installation (Windows)
 crates/rgit-convert/src/encoding.rs:static MAP  #734 immutable lazy table (JIS X 0212), no settings
-crates/rgit-date/src/context.rs:std::env::var_os  #724 now_from_env (TZ/GIT_TEST_DATE_NOW of the process, command-line helper; libraries use now_from_vars) and zone_from_tz comparing with TZ only to reuse the cached system zone
-crates/rgit-date/src/context.rs:std::env::var  #724 local_zone: TZ of the process for the command line; libraries use zone_from_tz
-crates/rgit-date/src/context.rs:std::env::var_os  #724 now_from_env (TZ/GIT_TEST_DATE_NOW of the process, command-line helper; libraries use now_from_vars) and zone_from_tz comparing with TZ only to reuse the cached system zone
+crates/rgit-date/src/context.rs:std::env::var  #734 local_zone: TZ of the process, command-line helper (DateContext::from_env); libraries use zone_from_tz
+crates/rgit-date/src/context.rs:std::env::var_os  #734 now_from_env: GIT_TEST_DATE_NOW of the process, command-line helper (DateContext::from_env); libraries use now_from_vars
 crates/rgit-diff/src/binary/delta.rs:static TABLES  #734 performance cache, no observable state (immutable lazy hash tables)
 crates/rgit-diff/src/lines.rs:thread_local! SLOTS  #734 performance cache, no observable state (per-thread buffer reuse)
 crates/rgit-fetch/src/promisor.rs:static ACCEPTED  #724 promisor remotes accepted during this process; needs a per-fetch result instead

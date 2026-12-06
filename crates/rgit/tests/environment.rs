@@ -140,3 +140,52 @@ fn filter_drivers_get_the_environment_of_the_handle() {
     assert_eq!(blob(&git), b"clean-unset\n");
     assert_eq!(blob(&lib), blob(&git));
 }
+
+/// `%ad` with `--date=local` by git run with exactly `tz` as `TZ`
+/// (`None`: no `TZ`, the zone of the system).
+fn git_local_date(fx: &Fixture, tz: Option<&str>) -> String {
+    let mut cmd = std::process::Command::new(fx.reference_git());
+    cmd.env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", fx.home_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["log", "-1", "--format=%ad", "--date=local"])
+        .current_dir(fx.work_dir());
+    if let Some(tz) = tz {
+        cmd.env("TZ", tz);
+    }
+    let out = cmd.output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+}
+
+#[test]
+fn local_dates_take_tz_from_the_handle() {
+    let fx = hooked().git(["commit", "-q", "-m", "one"]);
+    if fx.is_skipped() {
+        return;
+    }
+    for tz in [None, Some("XYZ-2"), Some("America/New_York"), Some("UTC")] {
+        let mut env = MapEnv::new([("GIT_CONFIG_NOSYSTEM", "1")]);
+        if let Some(tz) = tz {
+            env.set("TZ", tz);
+        }
+        let repo = OpenOptions::new()
+            .environment(env)
+            .open(fx.work_dir())
+            .unwrap();
+        let head = repo.head().unwrap().id().unwrap();
+        let ours = repo
+            .commit_format("%ad")
+            .unwrap()
+            .date_format("local")
+            .unwrap()
+            .format(&head)
+            .unwrap();
+        assert_eq!(
+            ours.to_string().trim_end(),
+            git_local_date(&fx, tz),
+            "TZ={tz:?}"
+        );
+    }
+}

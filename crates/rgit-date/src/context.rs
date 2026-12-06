@@ -287,9 +287,10 @@ pub fn local_zone() -> TimeZone {
 /// where the process zone cannot be found without the process
 /// environment).
 ///
-/// The result depends on `tz` only. When `tz` equals `TZ` of the process,
-/// the shared lookup of [`local_zone`] is used, which gives the same zone
-/// and caches the system configuration.
+/// The result depends on `tz` and the system configuration only: the
+/// environment of the process is not read (a library passes `TZ` of its
+/// own environment, and a handle without `TZ` gets the zone of the
+/// system, not the one the process was started with).
 ///
 /// ```
 /// use rgit_date::{DateContext, zone_from_tz};
@@ -300,9 +301,6 @@ pub fn local_zone() -> TimeZone {
 /// assert_eq!(east.local_tz(0), 200);
 /// ```
 pub fn zone_from_tz(tz: Option<&OsStr>) -> TimeZone {
-    if std::env::var_os("TZ").as_deref() == tz {
-        return local_zone();
-    }
     let Some(tz) = tz else {
         return configured_zone();
     };
@@ -354,7 +352,16 @@ fn configured_zone() -> TimeZone {
             return z;
         }
     }
-    TimeZone::UTC
+    // Windows keeps the zone in the registry, which the system lookup
+    // reads.
+    #[cfg(windows)]
+    {
+        TimeZone::system()
+    }
+    #[cfg(not(windows))]
+    {
+        TimeZone::UTC
+    }
 }
 
 /// `TZ=CET-1CEST`-style values with [`DEFAULT_RULES`] added; `None` for
