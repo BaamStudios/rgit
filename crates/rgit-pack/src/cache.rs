@@ -12,6 +12,30 @@ pub const DEFAULT_DELTA_BASE_CACHE_LIMIT: usize = 96 * 1024 * 1024;
 
 type Key = (u64, u64);
 
+/// FxHash-style hasher for the (pack, offset) keys: SipHash costs more
+/// than the lookup itself here, and the keys come from the pack, not from
+/// an attacker who could choose collisions cheaply.
+#[derive(Default, Clone, Copy)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+}
+
+type KeyMap<V> = HashMap<Key, V, std::hash::BuildHasherDefault<KeyHasher>>;
+
 struct Entry {
     kind: ObjectKind,
     data: Arc<[u8]>,
@@ -28,7 +52,7 @@ pub struct DeltaBaseCache {
     limit: usize,
     used: usize,
     tick: u64,
-    map: HashMap<Key, Entry>,
+    map: KeyMap<Entry>,
     lru: BTreeMap<u64, Key>,
 }
 
@@ -45,7 +69,7 @@ impl DeltaBaseCache {
             limit,
             used: 0,
             tick: 0,
-            map: HashMap::new(),
+            map: KeyMap::default(),
             lru: BTreeMap::new(),
         }
     }

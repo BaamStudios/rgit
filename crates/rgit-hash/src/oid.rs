@@ -64,7 +64,7 @@ fn decode_hex_into(hex: &[u8], out: &mut [u8]) -> Result<(), Error> {
 ///
 /// [`Display`](fmt::Display) prints lowercase hex; a precision abbreviates,
 /// so `format!("{id:.7}")` gives the first seven hex digits.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectId {
     /// A SHA-1 id.
     Sha1([u8; 20]),
@@ -194,6 +194,18 @@ impl ObjectId {
     /// Whether this id starts with `prefix` (and has the same kind).
     pub fn starts_with(&self, prefix: &Prefix) -> bool {
         prefix.cmp_oid(self) == Ordering::Equal
+    }
+}
+
+/// Hashes the first eight bytes of the id only: they are uniformly
+/// distributed already (see [`crate::OidHasher`]). Ids of different kinds
+/// may hash alike; they still compare unequal.
+impl std::hash::Hash for ObjectId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        let b = self.as_bytes();
+        state.write_u64(u64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]));
     }
 }
 
