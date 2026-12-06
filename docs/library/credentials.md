@@ -97,8 +97,9 @@ call fails with `Error::Credential` (exit code 128) instead of prompting.
 
 Helpers are programs, run like git runs them: `credential.helper = store`
 runs `git credential-store`, an absolute path runs that program, and a
-value starting with `!` is a shell snippet. They inherit the environment
-of the process.
+value starting with `!` is a shell snippet. They get the environment of
+the handle (`OpenOptions::environment`, `env_var`, `env_remove`; the
+process environment for `OpenOptions::new()`).
 
 ## In the plumbing
 

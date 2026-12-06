@@ -70,6 +70,17 @@ impl RefFilterOptions {
     /// `cancel` is cancelled. The token is checked before the operation
     /// starts and before it writes, so a cancelled operation leaves the
     /// repository as it was.
+    ///
+    /// The listing checks it again every 256 references and ends
+    /// with the error.
+    ///
+    /// ```
+    /// let cancel = rgit::Cancel::new();
+    /// let options = rgit::RefFilterOptions::new().cancel(cancel.clone());
+    /// // Any thread can stop the operation with `cancel.cancel()`.
+    /// cancel.cancel();
+    /// # let _ = options;
+    /// ```
     #[must_use]
     pub fn cancel(mut self, cancel: crate::Cancel) -> RefFilterOptions {
         self.cancel = Some(cancel);

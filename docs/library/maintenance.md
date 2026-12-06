@@ -207,8 +207,25 @@ both backends.
 
 Options of `repack`, `gc`, `commit_graph_write`, `multi_pack_index_write`
 and `fsck` take `Meters`; hidden meters are the default. Drawing them
-needs a receiver of their text (`rgit_progress::callback::Sink`), which is
-not part of the stable API yet.
+needs a receiver of their text, `rgit::Sink`:
+
+```rust,no_run
+use std::sync::Arc;
+
+struct Stderr;
+impl rgit::Messages for Stderr {
+    fn message(&self, _level: rgit::MessageLevel, text: &str) {
+        eprint!("{text}");
+    }
+}
+
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/srv/git/project.git")?;
+let meters = rgit::Meters::new(rgit::Sink::new(Arc::new(Stderr)), 80);
+repo.gc(&rgit::GcOptions::new().meters(meters))?;
+# Ok(())
+# }
+```
 
 A `Cancel` token stops `prune`, `repack`, `gc`, `commit_graph_write` and
 `fsck` with `Error::Cancelled` between steps. A cancelled `repack` never

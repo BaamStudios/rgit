@@ -82,6 +82,19 @@ impl PickOptions {
     /// `cancel` is cancelled. The token is checked before the operation
     /// starts and before it writes, so a cancelled operation leaves the
     /// repository as it was.
+    ///
+    /// A sequence also checks it before each commit and, when
+    /// cancelled, stops there and stays in progress
+    /// ([`Repository::continue_operation`](crate::Repository::continue_operation),
+    /// [`Repository::abort_operation`](crate::Repository::abort_operation)).
+    ///
+    /// ```
+    /// let cancel = rgit::Cancel::new();
+    /// let options = rgit::PickOptions::new().cancel(cancel.clone());
+    /// // Any thread can stop the operation with `cancel.cancel()`.
+    /// cancel.cancel();
+    /// # let _ = options;
+    /// ```
     #[must_use]
     pub fn cancel(mut self, cancel: crate::Cancel) -> PickOptions {
         self.cancel = Some(cancel);
@@ -248,6 +261,19 @@ impl RebaseOptions {
     /// `cancel` is cancelled. The token is checked before the operation
     /// starts and before it writes, so a cancelled operation leaves the
     /// repository as it was.
+    ///
+    /// A sequence also checks it before each commit and, when
+    /// cancelled, stops there and stays in progress
+    /// ([`Repository::continue_operation`](crate::Repository::continue_operation),
+    /// [`Repository::abort_operation`](crate::Repository::abort_operation)).
+    ///
+    /// ```
+    /// let cancel = rgit::Cancel::new();
+    /// let options = rgit::RebaseOptions::new("main").cancel(cancel.clone());
+    /// // Any thread can stop the operation with `cancel.cancel()`.
+    /// cancel.cancel();
+    /// # let _ = options;
+    /// ```
     #[must_use]
     pub fn cancel(mut self, cancel: crate::Cancel) -> RebaseOptions {
         self.cancel = Some(cancel);

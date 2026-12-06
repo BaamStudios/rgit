@@ -364,5 +364,6 @@ Restoring a conflicted path from the index is `Error::Conflict`
   and `user.signingKey` are not read); the `rerere` and `gc --auto`
   steps of the command are left out.
 - `reset` and `restore` do not recurse into submodules.
-- Hooks run with the environment of the process plus the identity of
-  the commit, not with the `Environment` of the handle.
+- Hooks run with the environment of the handle (see
+  [getting started](getting-started.md#programs-the-library-starts))
+  plus the identity of the commit.

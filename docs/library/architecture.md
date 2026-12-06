@@ -299,15 +299,15 @@ library user:
 
 | Where | State | Effect on the facade today |
 |---|---|---|
-| `rgit-odb` | the lazy-fetch hook of a partial clone, handed to the object database by its owner | The facade hands none: a missing object of a partial clone is `Error::ObjectNotFound`. The facade opens with `repository_variables(false)`: `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` are not read, also not from the handle's `Environment`; the command line passes them. |
+| `rgit-odb` | the lazy-fetch hook of a partial clone, handed to the object database by its owner | The facade hands none: a missing object of a partial clone is `Error::ObjectNotFound`. The facade opens with `repository_variables(false)`: `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_INDEX_FILE` are not read, also not from the handle's `Environment`; `OpenOptions::object_dir`, `alternate` and `index_file` set them, the command line passes the variables. |
 | `rgit-object` | `GIT_ALLOC_LIMIT`, set once by the host (`alloc::set_limit`) | The library never reads the variable; without the call there is no limit. Only the command line sets it. |
 | `rgit-refs` | reftable defaults (`set_initial_options`); the registry of open reftable stacks; the registry of resolved reference directories; the quarantine switch of the command line; a per-thread capture of reftable updates for hooks | the facade sets no defaults and no switch |
-| `rgit-date` | `TZ` and `GIT_TEST_DATE_NOW` in the command line helpers | The facade builds its `DateContext` from the handle's `Environment`; when that sets no `TZ`, the local zone of the process is used. |
-| `rgit-fetch`, `rgit-http`, `rgit-transport` | `GIT_SHALLOW_FILE`, `HOME` for `~/.netrc`, `GIT_EXEC_PATH` and `GIT_TRANSPORT_HELPER_DEBUG` of the process; promisor remotes accepted in this process; the SIGPIPE guard while writing to a child | read on the transfer paths of the facade too |
+| `rgit-date` | `TZ` and `GIT_TEST_DATE_NOW` in the command line helpers (`DateContext::from_env`) | The facade builds its `DateContext` from the handle's `Environment`; when that sets no `TZ`, the zone of the system configuration applies (`/etc/localtime`, the registry on Windows), not the `TZ` of the process. |
+| `rgit-fetch`, `rgit-http`, `rgit-transport` | promisor remotes accepted in this process; the SIGPIPE guard while writing to a child | `GIT_SHALLOW_FILE` (`LocalRepo::set_shallow_file`), `HOME` for `.netrc` (`HttpOptions::netrc_file`), `GIT_EXEC_PATH`, `GIT_TRANSPORT_HELPER_DEBUG` (`HelperContext::with_env`) and `GIT_OVERRIDE_VIRTUAL_HOST` come from the `Environment` of the transfer settings |
 | `rgit-hook` | SIGPIPE ignored while a hook's standard input is fed, restored on drop | when the options ask for hooks |
-| `rgit-protocol`, `rgit-version` | `transfer.advertiseSID`, `color.remote`, `sideband.allowControlCharacters`, `GIT_USER_AGENT`, set by the host | not set by the facade: defaults apply |
+| `rgit-protocol`, `rgit-version` | `transfer.advertiseSID`, `color.remote`, `sideband.allowControlCharacters`, `GIT_USER_AGENT`, set by the host | not set by the facade: defaults apply, except `transfer.advertiseSID`, which a fetch session sets from the configuration it connects with |
 | `rgit-messages` | the message catalogs and their charset from the process locale | translated messages follow the process locale |
-| `rgit-convert`, hooks, credential helpers, signing | programs started by the library | inherit the process environment (plus `GIT_DIR`/`GIT_WORK_TREE` where git sets them) |
+| `rgit-fs` (`spawn::ChildEnv`) | programs started by the library: hooks, filter and merge drivers, textconv, signature programs, credential helpers, `ssh`, remote helpers, local service programs | They start from the handle's environment (`Environment::child_env`, kept as `rgit_porcelain::Repo::child_env`): the process environment for `SystemEnv`, exactly the variables of a `MapEnv`, changes of an `OverlayEnv` (`OpenOptions::env_var`/`env_remove`), plus `GIT_DIR`/`GIT_WORK_TREE` where git sets them. Left: `core.alternateRefsCommand` and the askpass program of the command line's prompts. |
 | `rgit-protocol`, `rgit-http`, `rgit-trace` | `GIT_TRACE*`, `GIT_CURL_VERBOSE`, `GIT_TRACE_REDACT` | tracing is a facility of the process: off unless the host turns it on |
 | `rgit-fs` | the cleanup registry of lock and temporary files with exit and signal handlers; the fsync batch directory and counters; `core.hideDotFiles` | The registry is switched on only by the command line; the library's lock and temporary files are removed by `Drop`. |
 
@@ -318,16 +318,19 @@ allowlist of the purity check (`ci/lib-purity-allow.txt`, see
 How it is removed (#724), crate by crate. Done already: the object
 directories and the lazy fetch hook are arguments of the object database,
 `GIT_ALLOC_LIMIT` is set by the host, dates take their clock and zone from
-a `DateContext`, and the `rgit-fs` cleanup registry is opt-in. Left:
+a `DateContext` (without reading the process environment), the `rgit-fs`
+cleanup registry is opt-in, the transfer code reads its variables through
+the `Environment` of its settings, and every program the library starts
+gets the handle's environment through one spawn helper
+(`rgit_fs::spawn::ChildEnv`, `command_with`). Left:
 
-- Variables still read from the process on transfer paths
-  (`GIT_SHALLOW_FILE`, `HOME` for `.netrc`, `GIT_EXEC_PATH`) become
-  arguments taken from the `Environment` of the connection settings.
 - Statics with a setting (reftable defaults, `transfer.advertiseSID`,
   `color.remote`, `sideband.allowControlCharacters`, `core.hideDotFiles`,
   the fsync batch) become fields of the handle or options of the call.
-- Programs the library starts get the `Environment` of the handle instead
-  of the process environment.
+  The reftable defaults are a host switch of the command line's test
+  suite next to the per-store `FilesOptions::reftable`;
+  `transfer.advertiseSID` needs a flag on the request builders of
+  protocol v0, v2 and push.
 - Tracing stays a facility of the process: off unless the host turns it
   on, with a target set by the host.
 

@@ -149,7 +149,9 @@ is handed back without a copy.
 Filters run in the top of the work tree with `GIT_DIR` and
 `GIT_WORK_TREE` set to the repository (so a filter that calls `git` finds
 it whatever the environment of the host process is) and `GIT_PREFIX`
-empty; otherwise they inherit the environment of the process.
+empty; otherwise they get the environment of the handle (the process
+environment for `OpenOptions::new()`, exactly the variables of a `MapEnv`,
+see [getting started](getting-started.md#programs-the-library-starts)).
 
 Errors: `Error::Conversion` (with the path, git's message and the
 messages before it, such as `error: external filter 'false' failed 1`)

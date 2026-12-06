@@ -231,6 +231,12 @@ repo.fetch("origin", options)?;
   finished line at a time; `progress(Arc<Mutex<dyn Progress>>)` gets it raw.
 - `cancel(Cancel)`: stop at the next packet (`Error::Cancelled`).
 
+`ssh`, remote helpers, credential helpers and the service programs of
+local transfers start with the environment of the handle; `HOME` (for
+`~/.netrc`), `GIT_SHALLOW_FILE`, `GIT_EXEC_PATH` and `GIT_SSH*` are read
+from it too, never from the process unless the handle uses the process
+environment (`OpenOptions::new()`).
+
 ## Errors
 
 `Error::Authentication` (login refused), `Error::Network` (unreachable,

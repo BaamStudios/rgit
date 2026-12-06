@@ -78,21 +78,15 @@ says otherwise.
 
 **Process and environment** (#724)
 
-- Programs the library runs (hooks, filter drivers, credential helpers,
-  signing programs) inherit the environment of the process, not the
-  `Environment` of the handle.
-- The local time zone comes from the process when the `Environment` sets
-  no `TZ`.
-- Transfer still reads `GIT_SHALLOW_FILE`, `HOME` (for `~/.netrc`) and
-  `GIT_EXEC_PATH` from the process; reftable defaults and some protocol
-  settings are statics set by the host (see
-  [architecture](architecture.md#process-wide-state)).
-- Setters on `OpenOptions` for an index file, object directory,
-  alternates, namespace and an explicit work tree.
-- A receiver for progress text (`rgit_progress::callback::Sink`) is used
-  by `Meters` but is not part of the stable API yet.
-- `Cancel`: the writing operations of the index, branch and merge areas,
-  `for_each_ref` and `apply` take no token yet.
+- `transfer.advertiseSID`, `color.remote` and
+  `sideband.allowControlCharacters` are statics the host sets (a fetch
+  session sets `transfer.advertiseSID`); the reftable defaults of the
+  command line's test switch are a static next to the per-store option
+  (see [architecture](architecture.md#process-wide-state)).
+- `core.alternateRefsCommand` and the askpass program of the command
+  line's prompts start with the process environment.
+- `reset`, `delete_branch`, `rename_branch`, `delete_tag` and the stash
+  operations take no `Cancel` (they have no options type).
 
 **History and text** ([history](history.md), [pretty](pretty.md))
 

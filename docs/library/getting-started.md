@@ -176,16 +176,118 @@ fn main() -> rgit::Result<()> {
 `OpenOptions` is `Clone + Send + Sync`: build it once and open many
 repositories with it.
 
-Known gaps (#724): programs the library starts (hooks, filter drivers,
-credential helpers, signing programs) inherit the environment of the
-process, the local time zone comes from the process when the environment
-sets no `TZ`, and a few variables of the transfer code are still read from
-the process; see [the overview](README.md#guarantees).
+### Programs the library starts
 
-**Left for later** (ADR 0005, "No process-wide state"): further setters on
-`OpenOptions` for what the `git` command takes from `GIT_INDEX_FILE`,
-`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`
-and an explicit work tree, added when the first caller needs them.
+Hooks, filter drivers, merge drivers, textconv programs, signature
+programs, credential helpers, `ssh`, remote helpers and the service
+programs of local transfers get the environment of the handle, not the
+one of the process: `OpenOptions::new()` hands them the process
+environment as `git` would, a `MapEnv` is all they get (an empty
+environment with exactly its variables; include `PATH` when the programs
+need it), and `env_var`/`env_remove` change single variables over
+whatever environment the options have. The process environment itself is
+never changed.
+
+```rust,no_run
+use rgit::{CommitOptions, MapEnv, OpenOptions};
+
+fn main() -> rgit::Result<()> {
+    // The user's environment, with one variable more and one less for
+    // everything the handle reads and starts.
+    let repo = OpenOptions::new()
+        .env_var("BUILD_ID", "42")
+        .env_remove("GIT_ASKPASS")
+        .open("/srv/checkout")?;
+    repo.commit(CommitOptions::new().message("ci\n").run_hooks(true))?;
+
+    // A fixed set: hooks see these variables and nothing else.
+    let env = MapEnv::new([
+        ("HOME", "/var/lib/myservice"),
+        ("PATH", "/usr/bin:/bin"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+    ]);
+    let repo = OpenOptions::new().environment(env).open("/srv/checkout")?;
+    repo.commit(CommitOptions::new().message("service\n").run_hooks(true))?;
+    Ok(())
+}
+```
+
+The other values the `git` command takes from its environment come from
+the handle's as well: the local time zone of dates (`TZ`; without it the
+zone of the system configuration, `/etc/localtime`, not the zone the
+process was started with), `GIT_SHALLOW_FILE`, `HOME` for `~/.netrc`,
+`GIT_EXEC_PATH` and `GIT_TRANSPORT_HELPER_DEBUG` of the transfer code.
+
+```rust,no_run
+use rgit::{MapEnv, OpenOptions};
+
+fn main() -> rgit::Result<()> {
+    // Dates in `--date=local` style are shown in Berlin time, whatever
+    // the process's TZ is.
+    let repo = OpenOptions::new()
+        .environment(MapEnv::new([("TZ", "Europe/Berlin"), ("GIT_CONFIG_NOSYSTEM", "1")]))
+        .open("/srv/checkout")?;
+    let head = repo.head()?.id().expect("a commit");
+    let date = repo.commit_format("%ad")?.date_format("local")?.format(&head)?;
+    println!("{date}");
+    Ok(())
+}
+```
+
+### Other files: index, objects, work tree, namespace
+
+What the `git` command takes from `GIT_INDEX_FILE`,
+`GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
+`GIT_NAMESPACE` and `GIT_WORK_TREE` is a setter of `OpenOptions` (the
+variables themselves are not read). Relative paths count from the top of
+the work tree (the git directory of a bare repository); a relative work
+tree from the path given to `open`. Programs the handle starts get the
+variables as `git` has them.
+
+```rust,no_run
+use rgit::{AddOptions, OpenOptions};
+
+fn main() -> rgit::Result<()> {
+    // Stage into a second index, leaving the real one alone.
+    let repo = OpenOptions::new()
+        .index_file(".git/staging-index")
+        .open("/srv/checkout")?;
+    repo.add(["README"], AddOptions::new())?;
+    println!("{}", repo.index_path().display());
+
+    // A bare repository with its files elsewhere (git --work-tree).
+    let repo = OpenOptions::new()
+        .work_tree("/srv/deploy/www")
+        .open("/srv/git/site.git")?;
+    repo.add(["index.html"], AddOptions::new())?;
+
+    // Objects from a shared store; new objects into a quarantine.
+    let repo = OpenOptions::new()
+        .alternate("/srv/git/shared/objects")
+        .object_dir("/srv/quarantine/objects")
+        .namespace("customer-a")
+        .open("/srv/git/project.git")?;
+    println!("{:?}", repo.namespace_prefix());
+    Ok(())
+}
+```
+
+As with `git`, a namespace changes what a server started for the
+repository serves (hooks and the service programs see `GIT_NAMESPACE`),
+not the references the handle itself reads and writes;
+`namespace_prefix()` gives the prefix for callers that serve references
+themselves.
+
+The example `staging_index` (`cargo run -p rgit --example staging_index
+-- <dir> <index-file> <path>...`) puts these together: a second index, an
+extra variable for the programs the handle starts, and a `Cancel` token.
+
+Left (#724): `transfer.advertiseSID`, `color.remote` and
+`sideband.allowControlCharacters` are still settings the host sets for
+the whole process (the library leaves the defaults; fetch sets
+`transfer.advertiseSID` from the configuration), and the reftable
+defaults of the command line's test switch are a process setting next to
+the per-store option; see [the overview](README.md#guarantees).
 
 ## HEAD and references
 
@@ -454,6 +556,36 @@ left half done: reading operations have nothing to undo, and writing
 operations take their locks with guards that are released on the way
 out.
 
+The writing operations take a token too: `add`, `remove`, `rename`,
+`restore`, `commit`, `create_branch_with`, `create_tag`, `switch`,
+`add_worktree`, `merge`, `cherry_pick`, `revert`, `rebase` and `apply`,
+and the listing of `for_each_ref`. They check it before they start and
+again before they write, so a cancelled one leaves the repository as it
+was. A sequence of picks and a rebase check it before each commit: they
+stop with `Error::Cancelled` and stay in progress, to be continued with
+`continue_operation` or undone with `abort_operation`.
+
+```rust,no_run
+use rgit::{AddOptions, Cancel, Error, RebaseOptions, Repository};
+
+fn main() -> rgit::Result<()> {
+    let repo = Repository::open(".")?;
+    let cancel = Cancel::new();
+    match repo.add(["."], AddOptions::new().cancel(cancel.clone())) {
+        Err(Error::Cancelled) => println!("nothing was staged"),
+        other => println!("{other:?}"),
+    }
+    match repo.rebase(&RebaseOptions::new("main").cancel(cancel)) {
+        Err(Error::Cancelled) if repo.operation().is_some() => {
+            // Stopped between two commits: finish it later.
+            repo.continue_operation()?;
+        }
+        other => println!("{other:?}"),
+    }
+    Ok(())
+}
+```
+
 `head`, `find_reference`, `references` and `rev_parse` take no token; they
 do a bounded amount of work.
 
@@ -461,6 +593,35 @@ Transfer and maintenance also take `Progress` and `Messages` callbacks
 (called on the calling thread, at coarse granularity) and fetch and push
 a `Credentials` callback; see the [transfer](transfer.md),
 [credentials](credentials.md) and [maintenance](maintenance.md) guides.
+
+Progress meters (`Meters`) draw their lines into a `Sink`, the shared
+handle to a `Messages` receiver: the pieces arrive as
+`MessageLevel::Partial` text with the `\r` that redraws a line and the
+final line feed, so writing them one after another to a terminal shows
+what `git` shows.
+
+```rust
+use std::sync::{Arc, Mutex};
+
+use rgit::{MessageLevel, Messages, Meters, Sink};
+
+#[derive(Default)]
+struct Screen(Mutex<String>);
+
+impl Messages for Screen {
+    fn message(&self, level: MessageLevel, text: &str) {
+        if level == MessageLevel::Partial {
+            self.0.lock().unwrap().push_str(text);
+        }
+    }
+}
+
+let screen = Arc::new(Screen::default());
+// 80 columns; give `meters` to `FetchOptions::meters`, `CloneOptions`,
+// the maintenance options, ...
+let meters = Meters::new(Sink::new(screen.clone()), 80);
+assert!(meters.is_shown());
+```
 
 ## Sharing a handle between threads
 

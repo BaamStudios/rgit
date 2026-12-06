@@ -33,6 +33,34 @@ Paths are matched after resolving their first segment through the file's
 var(..)` and `std::env::var(..)` are all `std::env::var`, while a method
 such as `Command::current_dir` or `Environment::var` is not a finding.
 
+## Programs the library starts
+
+A child process inherits the environment of the process unless told
+otherwise, which the check cannot see. Library code therefore starts
+programs through one helper: `rgit_fs::spawn::ChildEnv` describes the
+environment a child gets (inherit, or empty; then variables set and
+removed), `Environment::child_env` makes one from the environment a
+repository was opened with, and `rgit_fs::spawn::command_with` (or
+`ChildEnv::apply` right after a `Command` is made,
+`rgit_transport::command::Command::child_env` for transport commands)
+applies it before the caller's own variables. The handle keeps it as
+`rgit_porcelain::Repo::child_env`; hooks (`Hooks::with_child_env`),
+filter drivers (`Converter::child_env`), merge drivers
+(`drivers::Host::child_env`), textconv (`run_textconv_with`), signature
+programs (`Settings::child_env`, `run_with`), credential helpers, `ssh`,
+remote helpers and local service programs take it from there or from the
+`Environment` of their settings.
+
+```rust
+use rgit_config::{Environment, MapEnv};
+use rgit_fs::spawn::command_with;
+
+let env = MapEnv::new([("PATH", "/usr/bin:/bin")]);
+// An empty environment with PATH only, then what this call adds.
+let mut cmd = command_with("true", None, &env.child_env());
+cmd.env("GIT_DIR", ".");
+```
+
 ## The allowlist
 
 The library crates still contain such code while the global-state work

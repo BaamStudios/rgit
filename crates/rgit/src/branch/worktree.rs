@@ -88,6 +88,14 @@ impl WorktreeAddOptions {
     /// `cancel` is cancelled. The token is checked before the operation
     /// starts and before it writes, so a cancelled operation leaves the
     /// repository as it was.
+    ///
+    /// ```
+    /// let cancel = rgit::Cancel::new();
+    /// let options = rgit::WorktreeAddOptions::new().cancel(cancel.clone());
+    /// // Any thread can stop the operation with `cancel.cancel()`.
+    /// cancel.cancel();
+    /// # let _ = options;
+    /// ```
     pub fn cancel(mut self, cancel: crate::Cancel) -> WorktreeAddOptions {
         self.cancel = Some(cancel);
         self
