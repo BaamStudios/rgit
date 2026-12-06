@@ -5,13 +5,12 @@
 
 use rgit_config::{ConfigSet, SystemEnv};
 use rgit_hash::ObjectId;
-use rgit_ident::ident::{IdentConfig, Resolver, Role, Strictness};
+use rgit_ident::ident::Role;
 use rgit_notes::{Combine, Notes, refname};
-use rgit_object::{Object, ObjectKind, Signature, SignatureRef};
+use rgit_object::{ObjectKind, Signature};
 use rgit_odb::ObjectDatabase;
-use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
 use rgit_refs::files::FilesStore;
-use rgit_refs::{IterItem, IterOptions, RefStore, RefUpdate, Transaction};
+use rgit_refs::{RefStore, RefUpdate, Transaction};
 
 use crate::Die;
 use crate::messages::notes as msg;
@@ -22,23 +21,10 @@ use crate::repository::Repo;
 /// `refs/notes/commits`.
 pub fn default_ref(config: &ConfigSet) -> String {
     let env = std::env::var("GIT_NOTES_REF").ok();
-    let cfg = config
-        .string("core.notesref")
-        .ok()
-        .flatten()
-        .map(|v| v.to_string());
-    refname::default_ref(env.as_deref(), cfg.as_deref())
+    rgit_porcelain::notes::default_ref(config, env.as_deref())
 }
 
-/// The tree of the notes ref (or revision) `name`, `None` when it does not
-/// resolve. A commit gives its tree.
-pub fn notes_tree(odb: &ObjectDatabase, id: &ObjectId) -> Option<ObjectId> {
-    match odb.read_object(id).ok().flatten()? {
-        Object::Commit(c) => c.tree().ok(),
-        Object::Tree(_) => Some(*id),
-        _ => None,
-    }
-}
+pub use rgit_porcelain::notes::{DisplayOptions, blob, glob_refs, has_glob, notes_tree};
 
 /// A notes ref loaded for changing it.
 pub struct Loaded {
@@ -88,21 +74,10 @@ pub fn load(repo: &mut Repo, name: &str, writable: bool) -> Result<Loaded, Die> 
 
 /// An identity for notes commits.
 pub fn signature(config: &ConfigSet, role: Role) -> Result<Signature, Die> {
-    let icfg = IdentConfig::from_config(config).map_err(|p| {
-        eprint!("{}", p.stderr_text());
+    rgit_porcelain::notes::identity(config, &SystemEnv::default(), role).map_err(|text| {
+        eprint!("{text}");
         Die::Exit(rgit_options::EXIT_FATAL)
-    })?;
-    let env = SystemEnv::default();
-    let ident = Resolver::new(&icfg, &env)
-        .ident(role, Strictness::Strict)
-        .map_err(|e| {
-            eprint!("{}", e.stderr_text());
-            Die::Exit(rgit_options::EXIT_FATAL)
-        })?;
-    let raw = ident.to_bstring();
-    SignatureRef::parse(&raw)
-        .and_then(|s| s.to_owned())
-        .ok_or_else(|| Die::Fatal(String::from_utf8_lossy(&raw).into_owned()))
+    })
 }
 
 /// Writes a commit with the tree of `notes`, `parents` and message
@@ -127,21 +102,13 @@ pub fn write_commit_by(
     message: &[u8],
     author: Option<&Signature>,
 ) -> Result<ObjectId, Die> {
-    let tree = notes.write(odb).map_err(|e| Die::Fatal(e.to_string()))?;
     let author = match author {
         Some(a) => a.clone(),
         None => signature(config, Role::Author)?,
     };
     let committer = signature(config, Role::Committer)?;
-    let new = rgit_commit::NewCommit {
-        tree,
-        parents,
-        author: &author,
-        committer: &committer,
-        encoding: None,
-        message,
-    };
-    rgit_commit::create_commit(odb, &new).map_err(|e| Die::Fatal(e.to_string()))
+    rgit_porcelain::notes::write_commit(odb, notes, parents, message, &author, &committer)
+        .map_err(Die::Fatal)
 }
 
 /// Points `refname` at `new` (expected to be at `old`), with the reflog
@@ -204,28 +171,6 @@ impl Loaded {
         self.dirty = false;
         Ok(())
     }
-}
-
-/// The names of the existing refs that match the glob `pattern`, sorted.
-pub fn glob_refs(store: &FilesStore, pattern: &str) -> Vec<String> {
-    let Ok(items) = store.iter(&IterOptions::default()) else {
-        return Vec::new();
-    };
-    let mut out: Vec<String> = items
-        .iter()
-        .filter_map(|i| match i {
-            IterItem::Ref(r) => Some(r.name.clone()),
-            _ => None,
-        })
-        .filter(|n| wildmatch(pattern.as_bytes(), n.as_bytes(), WildmatchFlags::NONE))
-        .collect();
-    out.sort();
-    out
-}
-
-/// Whether `s` contains glob characters.
-pub fn has_glob(s: &str) -> bool {
-    s.contains(['*', '?', '['])
 }
 
 /// Copying notes from rewritten commits to their rewrites
@@ -394,192 +339,48 @@ pub fn rewrite_list(
     rewrite_after(ctx, command, &pairs, message, None)
 }
 
-/// Which notes the `log` family shows (`--notes`, `--no-notes`,
-/// `--show-notes`, `--[no-]standard-notes`, `notes.displayRef`,
-/// `GIT_NOTES_DISPLAY_REF`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DisplayOptions {
-    /// Notes are shown at all (`None`: the command's default).
-    pub show: Option<bool>,
-    /// The default and display refs are used (`None`: unless
-    /// `--notes=<ref>` asked for specific refs).
-    pub standard: Option<bool>,
-    /// Refs given with `--notes=<ref>` / `--show-notes=<ref>` (expanded).
-    pub extra: Vec<String>,
-    /// `--show-notes-by-default`: the default notes are shown unless an
-    /// option says otherwise, whatever the format.
-    pub by_default: bool,
-}
-
-impl DisplayOptions {
-    /// Handles one of the notes options; `false` when `arg` is none.
-    pub fn parse(&mut self, arg: &str) -> bool {
-        match arg {
-            "--notes" => {
-                self.show = Some(true);
-                self.standard = Some(true);
-            }
-            "--show-notes" => self.show = Some(true),
-            "--no-notes" => {
-                self.show = Some(false);
-                self.standard = Some(false);
-                self.extra.clear();
-            }
-            "--show-notes-by-default" => self.by_default = true,
-            "--standard-notes" => self.standard = Some(true),
-            "--no-standard-notes" => self.standard = Some(false),
-            _ => {
-                if let Some(r) = arg.strip_prefix("--notes=") {
-                    self.show = Some(true);
-                    if self.standard.is_none() {
-                        self.standard = Some(false);
-                    }
-                    self.extra.push(refname::expand(r));
-                } else if let Some(r) = arg.strip_prefix("--show-notes=") {
-                    self.show = Some(true);
-                    self.extra.push(refname::expand(r));
-                } else {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    /// Whether notes are shown, `default` when no option said so.
-    pub fn shown(&self, default: bool) -> bool {
-        self.show.unwrap_or(default || self.by_default)
-    }
-}
-
 /// `notes.displayRef` without a value is an error (checked whenever notes
 /// are to be shown).
 pub fn check_display_config(config: &ConfigSet) -> Result<(), Die> {
-    for e in config.entries() {
-        if e.name == "notes.displayref" && e.value.is_none() {
-            let name = String::from_utf8_lossy(e.name.as_ref()).into_owned();
-            return Err(crate::comment::bad_entry(
-                e,
-                &crate::messages::comment::missing_value(&name),
-            ));
-        }
-    }
-    Ok(())
+    rgit_porcelain::notes::check_display_config(config)
+        .map_err(|m| crate::comment::bad_entry(m.entry, &m.message()))
 }
 
-/// The notes of the refs to show, in order.
-pub struct Display {
-    refs: Vec<(String, Notes)>,
+/// The notes of the refs to show ([`rgit_porcelain::notes::Display`]),
+/// loaded with the process environment.
+#[derive(Debug, Default)]
+pub struct Display(rgit_porcelain::notes::Display);
+
+impl std::ops::Deref for Display {
+    type Target = rgit_porcelain::notes::Display;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl Display {
-    /// Loads the notes refs `opts` select. `resolve` gives the object a
-    /// ref name stands for. Fails on `notes.displayRef` without value.
+    /// Loads the notes refs `opts` select. Fails on `notes.displayRef`
+    /// without value.
     pub fn load(
         opts: &DisplayOptions,
         config: &ConfigSet,
         store: &FilesStore,
         odb: &ObjectDatabase,
     ) -> Result<Display, Die> {
-        check_display_config(config)?;
-        let mut names: Vec<(String, bool)> = Vec::new();
-        if opts.standard != Some(false) {
-            names.push((default_ref(config), false));
-            match std::env::var("GIT_NOTES_DISPLAY_REF") {
-                Ok(v) => {
-                    for p in v.split(':').filter(|s| !s.is_empty()) {
-                        names.push((p.to_owned(), false));
-                    }
-                }
-                Err(_) => {
-                    for e in config.entries() {
-                        if e.name != "notes.displayref" {
-                            continue;
-                        }
-                        let Some(v) = &e.value else {
-                            let name = String::from_utf8_lossy(e.name.as_ref()).into_owned();
-                            return Err(crate::comment::bad_entry(
-                                e,
-                                &crate::messages::comment::missing_value(&name),
-                            ));
-                        };
-                        names.push((String::from_utf8_lossy(v).into_owned(), false));
-                    }
-                }
-            }
+        let notes_ref = std::env::var("GIT_NOTES_REF").ok();
+        let display_ref = std::env::var("GIT_NOTES_DISPLAY_REF").ok();
+        let env = rgit_porcelain::notes::DisplayRefs {
+            notes_ref: notes_ref.as_deref(),
+            display_ref: display_ref.as_deref(),
+        };
+        let mut diagnostics = Vec::new();
+        let display =
+            rgit_porcelain::notes::Display::load(opts, config, env, store, odb, &mut diagnostics)
+                .map_err(|m| crate::comment::bad_entry(m.entry, &m.message()));
+        for d in diagnostics {
+            eprintln!("{d}");
         }
-        for e in &opts.extra {
-            names.push((e.clone(), true));
-        }
-        let mut refs: Vec<(String, Notes)> = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
-        for (name, warn) in names {
-            let found = if has_glob(&name) {
-                glob_refs(store, &name)
-            } else {
-                match store.resolve_oid(&name).ok().flatten() {
-                    Some(_) => vec![name],
-                    None => {
-                        if warn {
-                            eprintln!("warning: {}", msg::invalid_display_ref(&name));
-                        }
-                        Vec::new()
-                    }
-                }
-            };
-            for n in found {
-                if seen.contains(&n) {
-                    continue;
-                }
-                seen.push(n.clone());
-                let Some(id) = store.resolve_oid(&n).ok().flatten() else {
-                    continue;
-                };
-                let tree = notes_tree(odb, &id);
-                if let Ok(notes) = Notes::load(odb, tree.as_ref()) {
-                    refs.push((n, notes));
-                }
-            }
-        }
-        Ok(Display { refs })
-    }
-
-    /// The notes of `id` as `%N` shows them: the notes of all refs, one
-    /// after the other.
-    pub fn raw(&self, odb: &ObjectDatabase, id: &ObjectId) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        let mut any = false;
-        for (_, notes) in &self.refs {
-            if let Some(note) = notes.get(id) {
-                if let Some(data) = blob(odb, &note) {
-                    any = true;
-                    out.extend_from_slice(&data);
-                }
-            }
-        }
-        any.then_some(out)
-    }
-
-    /// The notes of `id` as the built-in formats show them: for every ref
-    /// with a note `\nNotes (<ref>):\n` and the indented lines.
-    pub fn formatted(&self, odb: &ObjectDatabase, id: &ObjectId) -> Vec<u8> {
-        let mut out = Vec::new();
-        for (name, notes) in &self.refs {
-            if let Some(note) = notes.get(id) {
-                if let Some(data) = blob(odb, &note) {
-                    out.push(b'\n');
-                    rgit_notes::display::append(&mut out, name, &data, true);
-                }
-            }
-        }
-        out
-    }
-}
-
-/// The content of blob `id`.
-pub fn blob(odb: &ObjectDatabase, id: &ObjectId) -> Option<Vec<u8>> {
-    match odb.read(id).ok().flatten() {
-        Some(raw) if raw.kind == ObjectKind::Blob => Some(raw.data),
-        _ => None,
+        Ok(Display(display?))
     }
 }

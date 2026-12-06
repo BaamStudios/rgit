@@ -99,6 +99,7 @@ pub mod maintenance;
 pub mod merge;
 pub mod messages;
 pub mod mv;
+pub mod notes;
 pub mod object_name;
 pub mod objects;
 pub mod options;

@@ -157,10 +157,6 @@ pub fn refusing_rewrite(refname: &str) -> String {
     format!("Refusing to rewrite notes in {refname} (outside of refs/notes/)")
 }
 
-pub fn invalid_display_ref(refname: &str) -> String {
-    format!("notes ref {refname} is invalid")
-}
-
 /// The commit message (and reflog message) of a notes change.
 pub fn added_by(cmd: &str) -> String {
     format!("Notes added by 'git {cmd}'")

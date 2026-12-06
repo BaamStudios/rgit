@@ -769,6 +769,15 @@ pub mod merge {
 }
 
 /// The words of the sequencer (`cherry-pick`, `revert`, `rebase`).
+pub mod notes {
+    //! Messages of notes.
+
+    #[must_use]
+    pub fn invalid_display_ref(refname: &str) -> String {
+        format!("notes ref {refname} is invalid")
+    }
+}
+
 pub mod pretty {
     //! Messages of the pretty formats, the mailmap and the decorations.
 
