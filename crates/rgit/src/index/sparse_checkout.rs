@@ -17,24 +17,27 @@ use rgit_porcelain::sparse_checkout as ps;
 use rgit_worktree::sparse::Sparse;
 
 use super::reset::Smudge;
+use crate::cancel::check;
 use crate::error::{Diagnostic, Level};
-use crate::{Error, Repository, Result};
+use crate::{Cancel, Error, Repository, Result};
 
 /// The options of [`Repository::sparse_checkout_set`],
 /// [`Repository::sparse_checkout_add`] and
-/// [`Repository::sparse_checkout_reapply`].
+/// [`Repository::sparse_checkout_reapply`] (and the cancel token of
+/// [`Repository::sparse_checkout_disable_with`]).
 ///
 /// ```
 /// // `git sparse-checkout set --no-cone --sparse-index`
 /// let options = rgit::SparseCheckoutOptions::new().cone(false).sparse_index(true);
 /// # let _ = options;
 /// ```
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 #[must_use]
 pub struct SparseCheckoutOptions {
     cone: Option<bool>,
     sparse_index: Option<bool>,
     skip_checks: bool,
+    cancel: Option<Cancel>,
 }
 
 impl SparseCheckoutOptions {
@@ -63,6 +66,16 @@ impl SparseCheckoutOptions {
     /// slash.
     pub fn skip_checks(mut self, yes: bool) -> SparseCheckoutOptions {
         self.skip_checks = yes;
+        self
+    }
+
+    /// Return [`Error::Cancelled`] when `cancel` is cancelled, checked at
+    /// the start and once more before anything is written (the new
+    /// patterns are worked out first); once writing has begun the
+    /// operation completes, so the settings, the pattern file, the index
+    /// and the work tree always agree.
+    pub fn cancel(mut self, cancel: Cancel) -> SparseCheckoutOptions {
+        self.cancel = Some(cancel);
         self
     }
 }
@@ -246,7 +259,9 @@ impl Repository {
     /// [`SparseCheckoutOptions::skip_checks`]); [`Error::Config`] when the
     /// configuration cannot be written; [`Error::Locked`] when the index
     /// or the pattern file is locked; [`Error::Conversion`] if a
-    /// `required` filter driver fails.
+    /// `required` filter driver fails; [`Error::Cancelled`] when the token
+    /// of [`SparseCheckoutOptions::cancel`] is cancelled before anything
+    /// is written.
     pub fn sparse_checkout_set<I, S>(
         &self,
         patterns: I,
@@ -257,9 +272,12 @@ impl Repository {
         S: AsRef<[u8]>,
     {
         self.require_work_dir()?;
+        let cancel = options.cancel.as_ref();
+        check(cancel)?;
         let cone = ps::decide_cone(&self.config, options.cone);
         let args: Vec<Vec<u8>> = patterns.into_iter().map(|p| p.as_ref().to_vec()).collect();
         let data = self.new_sparse_patterns(false, cone, options.skip_checks, &args)?;
+        check(cancel)?;
         self.write_sparse_config(true, cone, options.sparse_index)?;
         self.write_sparse_patterns(&data, cone, options.sparse_index)
     }
@@ -294,12 +312,15 @@ impl Repository {
         S: AsRef<[u8]>,
     {
         self.require_work_dir()?;
+        let cancel = options.cancel.as_ref();
+        check(cancel)?;
         if !self.sparse_enabled() {
             return Err(refused(msg::NO_SPARSE_TO_ADD));
         }
         let cone = rgit_porcelain::sparse::cone_config(&self.config).unwrap_or(true);
         let args: Vec<Vec<u8>> = patterns.into_iter().map(|p| p.as_ref().to_vec()).collect();
         let data = self.new_sparse_patterns(true, cone, options.skip_checks, &args)?;
+        check(cancel)?;
         self.write_sparse_patterns(&data, cone, None)
     }
 
@@ -357,6 +378,7 @@ impl Repository {
     /// [`Repository::sparse_checkout_set`].
     pub fn sparse_checkout_reapply(&self, options: SparseCheckoutOptions) -> Result<()> {
         self.require_work_dir()?;
+        check(options.cancel.as_ref())?;
         if !self.sparse_enabled() {
             return Err(refused(msg::MUST_BE_SPARSE_REAPPLY));
         }
@@ -387,7 +409,27 @@ impl Repository {
     /// # Errors
     /// As [`Repository::sparse_checkout_set`].
     pub fn sparse_checkout_disable(&self) -> Result<()> {
+        self.sparse_checkout_disable_with(SparseCheckoutOptions::new())
+    }
+
+    /// [`Repository::sparse_checkout_disable`] with options: only
+    /// [`SparseCheckoutOptions::cancel`] applies (checked before anything
+    /// is written).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open("/path/to/checkout")?;
+    /// let cancel = rgit::Cancel::new();
+    /// repo.sparse_checkout_disable_with(rgit::SparseCheckoutOptions::new().cancel(cancel))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::sparse_checkout_set`].
+    pub fn sparse_checkout_disable_with(&self, options: SparseCheckoutOptions) -> Result<()> {
         self.require_work_dir()?;
+        check(options.cancel.as_ref())?;
         let (all, _) = Sparse::parse(b"/*\n", false, false);
         let _lock = self.lock_sparse_file()?;
         self.update_sparse(&all, Some(false))?;

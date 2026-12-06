@@ -525,9 +525,9 @@ endings, `ident` and `working-tree-encoding` (see the
 ## Cancelling from another thread
 
 `status`, `log` and the other long operations (`diff`, `grep`, `blame`,
-transfer, `gc`, `repack`, `prune`, `commit_graph_write`, `fsck`) take a
-`Cancel` token (`multi_pack_index_write` and the `maintenance_run`
-methods do not yet). Clone it, give one copy to the
+transfer, `gc`, `repack`, `prune`, `commit_graph_write`,
+`multi_pack_index_write`, `maintenance_run_with`, `maintenance_run_auto`,
+`fsck`) take a `Cancel` token. Clone it, give one copy to the
 operation and keep the other; `cancel()` makes the operation return
 `Error::Cancelled` at its next check (between commits of a log, between
 entries and directories of a status). `Cancel` is a shared atomic flag:
@@ -588,11 +588,16 @@ in their options (`ResetOptions::cancel`, `DeleteBranchOptions::cancel`,
 `RenameBranchOptions::cancel`, `DeleteTagOptions::cancel`); the stash
 operations without an options type have a `_with` form that takes the
 token: `stash_drop_with`, `stash_clear_with`, `stash_store_with` and
-`stash_branch_with`. They check it before they
+`stash_branch_with`. The sparse checkout methods take it in
+`SparseCheckoutOptions::cancel` (`sparse_checkout_disable_with` for
+`disable`; `sparse_checkout_list` only reads one file and takes none).
+They check it before they
 start and again before they write, so a cancelled one leaves the
 repository as it was. A sequence of picks and a rebase check it before each commit: they
 stop with `Error::Cancelled` and stay in progress, to be continued with
-`continue_operation` or undone with `abort_operation`.
+`continue_operation` or undone with `abort_operation`. `maintenance_run_with`
+and `maintenance_run_auto` check it before each task (and hand it to `gc`
+and `commit-graph`); the tasks done before stay done.
 
 ```rust,no_run
 use rgit::{AddOptions, Cancel, Error, RebaseOptions, Repository};

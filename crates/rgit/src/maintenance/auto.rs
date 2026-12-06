@@ -6,9 +6,12 @@
 use rgit_porcelain::maintenance as pm;
 use rgit_porcelain::maintenance::auto::Task;
 
-use super::{CommitGraphOptions, GcOptions, MaintenanceTask, PackRefsOptions};
+use super::{
+    CommitGraphOptions, GcOptions, MaintenanceRunOptions, MaintenanceTask, PackRefsOptions,
+};
+use crate::cancel::check;
 use crate::error::Diagnostic;
-use crate::{Error, Repository, Result};
+use crate::{Cancel, Error, Repository, Result};
 
 /// How [`Repository::maintenance_run_auto`] runs.
 ///
@@ -19,6 +22,7 @@ use crate::{Error, Repository, Result};
 #[derive(Debug, Clone, Default)]
 pub struct MaintenanceAutoOptions {
     run_hooks: bool,
+    cancel: Option<Cancel>,
 }
 
 impl MaintenanceAutoOptions {
@@ -37,6 +41,16 @@ impl MaintenanceAutoOptions {
     #[must_use]
     pub fn run_hooks(mut self, yes: bool) -> MaintenanceAutoOptions {
         self.run_hooks = yes;
+        self
+    }
+
+    /// Stop with [`Error::Cancelled`] when `cancel` is cancelled: checked
+    /// at the start and before each due task, and handed to `gc` and
+    /// `commit-graph`. Unlike a failing task, a cancelled one stops the
+    /// run; tasks that finished stay done.
+    #[must_use]
+    pub fn cancel(mut self, cancel: Cancel) -> MaintenanceAutoOptions {
+        self.cancel = Some(cancel);
         self
     }
 }
@@ -100,11 +114,14 @@ impl Repository {
     /// # Errors
     /// [`Error::Config`] for an unknown `maintenance.strategy` or a
     /// setting that does not parse; [`Error::Maintenance`] when the
-    /// `pre-auto-gc` hook cannot be run.
+    /// `pre-auto-gc` hook cannot be run; [`Error::Cancelled`] when the
+    /// token of [`MaintenanceAutoOptions::cancel`] is cancelled.
     pub fn maintenance_run_auto(
         &self,
         options: &MaintenanceAutoOptions,
     ) -> Result<MaintenanceAutoReport> {
+        let cancel = options.cancel.as_ref();
+        check(cancel)?;
         let mut report = MaintenanceAutoReport::default();
         let config = &self.config;
         if !pm::auto_enabled(config) {
@@ -170,9 +187,13 @@ impl Repository {
             .chain(due.iter().copied().filter(|t| t.has_background()))
             .collect();
         for t in order {
+            check(cancel)?;
             let task = facade_task(t);
             report.ran.push(task);
-            if let Err(e) = self.auto_task(task, options.run_hooks) {
+            if let Err(e) = self.auto_task(task, options.run_hooks, cancel) {
+                if matches!(e, Error::Cancelled) {
+                    return Err(e);
+                }
                 report.failed.push(task);
                 self.push_diagnostics([
                     Diagnostic::warning(e.to_string()),
@@ -184,19 +205,38 @@ impl Repository {
     }
 
     /// One task of an automatic run.
-    fn auto_task(&self, task: MaintenanceTask, run_hooks: bool) -> Result<()> {
+    fn auto_task(
+        &self,
+        task: MaintenanceTask,
+        run_hooks: bool,
+        cancel: Option<&Cancel>,
+    ) -> Result<()> {
         match task {
             MaintenanceTask::Gc => {
-                self.gc(&GcOptions::new().auto(true).run_hooks(run_hooks))?;
+                let mut gc = GcOptions::new().auto(true).run_hooks(run_hooks);
+                if let Some(c) = cancel {
+                    gc = gc.cancel(c.clone());
+                }
+                self.gc(&gc)?;
             }
             MaintenanceTask::PackRefs => {
                 self.pack_refs(&PackRefsOptions::new().all(true).auto(true))?;
             }
             MaintenanceTask::CommitGraph => {
-                self.commit_graph_write(&CommitGraphOptions::new().split(true))?;
+                let mut graph = CommitGraphOptions::new().split(true);
+                if let Some(c) = cancel {
+                    graph = graph.cancel(c.clone());
+                }
+                self.commit_graph_write(&graph)?;
             }
             MaintenanceTask::GeometricRepack => self.geometric_repack_task(run_hooks)?,
-            other => self.maintenance_run(&[other])?,
+            other => {
+                let mut run = MaintenanceRunOptions::new();
+                if let Some(c) = cancel {
+                    run = run.cancel(c.clone());
+                }
+                self.maintenance_run_with(&[other], &run)?;
+            }
         }
         Ok(())
     }

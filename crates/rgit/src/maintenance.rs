@@ -328,6 +328,7 @@ pub struct MultiPackIndexOptions {
     preferred: Option<String>,
     incremental: bool,
     meters: Meters,
+    cancel: Option<Cancel>,
 }
 
 impl MultiPackIndexOptions {
@@ -356,6 +357,44 @@ impl MultiPackIndexOptions {
     #[must_use]
     pub fn meters(mut self, meters: Meters) -> MultiPackIndexOptions {
         self.meters = meters;
+        self
+    }
+
+    /// Return [`Error::Cancelled`] instead of starting when `cancel` is
+    /// cancelled (the index is written in one step, which then
+    /// completes).
+    #[must_use]
+    pub fn cancel(mut self, cancel: Cancel) -> MultiPackIndexOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+}
+
+/// How [`Repository::maintenance_run_with`] runs its tasks.
+///
+/// ```
+/// let cancel = rgit::Cancel::new();
+/// let options = rgit::MaintenanceRunOptions::new().cancel(cancel.clone());
+/// # let _ = options;
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct MaintenanceRunOptions {
+    cancel: Option<Cancel>,
+}
+
+impl MaintenanceRunOptions {
+    /// Run every task given.
+    #[must_use]
+    pub fn new() -> MaintenanceRunOptions {
+        MaintenanceRunOptions::default()
+    }
+
+    /// Stop with [`Error::Cancelled`] when `cancel` is cancelled: checked
+    /// before each task and handed to the tasks that check it themselves
+    /// (`gc`, `commit-graph`). Tasks that finished stay done.
+    #[must_use]
+    pub fn cancel(mut self, cancel: Cancel) -> MaintenanceRunOptions {
+        self.cancel = Some(cancel);
         self
     }
 }
@@ -638,11 +677,13 @@ impl Repository {
     ///
     /// # Errors
     /// [`Error::Maintenance`] when there are no packs, the preferred pack
-    /// is not there, or the file cannot be written.
+    /// is not there, or the file cannot be written; [`Error::Cancelled`]
+    /// when the token of [`MultiPackIndexOptions::cancel`] is cancelled.
     pub fn multi_pack_index_write(
         &self,
         options: &MultiPackIndexOptions,
     ) -> Result<Option<ObjectId>> {
+        check(options.cancel.as_ref())?;
         let pack_dir = self.objects_dir().join("pack");
         let opts = rgit_pack::midx::write::WriteOptions {
             version: match self.config.int("midx.version").ok().flatten() {
@@ -1745,14 +1786,49 @@ impl Repository {
     /// The errors of the tasks (the first one stops the run; `prefetch`
     /// fetches the other remotes before reporting a failed one).
     pub fn maintenance_run(&self, tasks: &[MaintenanceTask]) -> Result<()> {
+        self.maintenance_run_with(tasks, &MaintenanceRunOptions::new())
+    }
+
+    /// [`Repository::maintenance_run`] with options: a [`Cancel`] token
+    /// checked before each task.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// use rgit::{MaintenanceRunOptions, MaintenanceTask};
+    /// let repo = rgit::Repository::open(".")?;
+    /// let cancel = rgit::Cancel::new();
+    /// let options = MaintenanceRunOptions::new().cancel(cancel.clone());
+    /// repo.maintenance_run_with(&[MaintenanceTask::Gc], &options)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::maintenance_run`]; [`Error::Cancelled`] when the
+    /// token is cancelled before a task (or inside `gc`).
+    pub fn maintenance_run_with(
+        &self,
+        tasks: &[MaintenanceTask],
+        options: &MaintenanceRunOptions,
+    ) -> Result<()> {
+        let cancel = options.cancel.as_ref();
         for task in tasks {
+            check(cancel)?;
             match task {
                 MaintenanceTask::Gc => {
-                    self.gc(&GcOptions::new())?;
+                    let mut gc = GcOptions::new();
+                    if let Some(c) = cancel {
+                        gc = gc.cancel(c.clone());
+                    }
+                    self.gc(&gc)?;
                 }
                 MaintenanceTask::CommitGraph => {
                     if self.config.bool("core.commitgraph").ok().flatten() != Some(false) {
-                        self.commit_graph_write(&CommitGraphOptions::new().split(true))?;
+                        let mut graph = CommitGraphOptions::new().split(true);
+                        if let Some(c) = cancel {
+                            graph = graph.cancel(c.clone());
+                        }
+                        self.commit_graph_write(&graph)?;
                     }
                 }
                 MaintenanceTask::PackRefs => {

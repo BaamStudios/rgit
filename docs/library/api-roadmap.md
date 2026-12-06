@@ -94,10 +94,6 @@ the hunk callback of `StashOptions::patch`, `PullOptions::interactive`,
   returns the commits, `bisect_visualize`), the pager, colour decisions and
   the output formats of the commands.
 
-**Cancel tokens** ([getting started](getting-started.md#cancelling-from-another-thread)):
-`multi_pack_index_write`, `maintenance_run`, `maintenance_run_auto` and
-the `sparse_checkout_*` methods take no `Cancel` yet.
-
 **Performance** (M8, [performance](performance.md))
 
 - `log` hands out owned commits; objects are read into an owned buffer

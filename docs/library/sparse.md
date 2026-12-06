@@ -129,7 +129,7 @@ methods of `Repository`:
 | `git sparse-checkout set [--[no-]cone] [--[no-]sparse-index] [--skip-checks] <patterns>` | `sparse_checkout_set(patterns, SparseCheckoutOptions)` |
 | `git sparse-checkout add [--skip-checks] <patterns>` | `sparse_checkout_add(patterns, SparseCheckoutOptions)` |
 | `git sparse-checkout reapply [--[no-]cone] [--[no-]sparse-index]` | `sparse_checkout_reapply(SparseCheckoutOptions)` |
-| `git sparse-checkout disable` | `sparse_checkout_disable()` |
+| `git sparse-checkout disable` | `sparse_checkout_disable()`, `sparse_checkout_disable_with(SparseCheckoutOptions)` (only its `cancel`) |
 | `git sparse-checkout list` | `sparse_checkout_list()` → `SparsePatterns` |
 
 ```rust,no_run
@@ -168,6 +168,12 @@ removed: it stays, with a warning in the diagnostics, until a later
 `sparse_checkout_reapply`. In cone mode a directory outside the cone that
 holds only ignored files is removed; one with other untracked files
 stays, with git's warning.
+
+`SparseCheckoutOptions::cancel` takes a `Cancel` token. It is checked
+when the call starts and once more after the new patterns are worked out,
+before the first write; a cancelled call returns `Error::Cancelled` and
+changes nothing. Once writing has begun the call completes, so the
+settings, the pattern file, the index and the work tree agree.
 
 Non-cone patterns are lines of a gitignore-style file (no patterns at
 all is `/*` and `!/*/`, the files at the top). A pattern without a

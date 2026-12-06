@@ -11,6 +11,10 @@ use rgit::{
     RenameBranchOptions, Repository, ResetMode, ResetOptions, RestoreOptions, StashApplyOptions,
     StashOptions, SwitchOptions, TagOptions,
 };
+use rgit::{
+    MaintenanceAutoOptions, MaintenanceRunOptions, MaintenanceTask, MultiPackIndexOptions,
+    SparseCheckoutOptions,
+};
 use rgit_difftest::Fixture;
 use rgit_difftest::env::{AUTHOR_EMAIL, AUTHOR_NAME, COMMITTER_EMAIL, COMMITTER_NAME};
 
@@ -193,6 +197,85 @@ fn cancelled_writes_change_nothing() {
     assert!(is_cancelled(r.stash_store_with(side, None, &c())));
     assert_eq!(state(&fx), before);
     assert_eq!(r.operation(), None);
+}
+
+/// Every file below `.git` with its contents.
+fn git_dir(fx: &Fixture) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                let data = std::fs::read(&path).unwrap();
+                out.push((path, data));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&fx.work_dir().join(".git"), &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn cancelled_maintenance_and_sparse_checkout_change_nothing() {
+    let fx = repo()
+        .git(["repack", "-q", "-d"])
+        .git(["config", "gc.auto", "1"])
+        .git(["config", "maintenance.pack-refs.auto", "1"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let before = (state(&fx), git_dir(&fx));
+    let r = open(&fx);
+    let c = cancelled;
+    assert!(is_cancelled(r.multi_pack_index_write(
+        &MultiPackIndexOptions::new().cancel(c())
+    )));
+    assert!(is_cancelled(r.maintenance_run_with(
+        &[MaintenanceTask::PackRefs, MaintenanceTask::Gc],
+        &MaintenanceRunOptions::new().cancel(c())
+    )));
+    assert!(is_cancelled(r.maintenance_run_auto(
+        &MaintenanceAutoOptions::new().cancel(c())
+    )));
+    assert!(is_cancelled(r.sparse_checkout_set(
+        ["dir"],
+        SparseCheckoutOptions::new().cancel(c())
+    )));
+    assert!(is_cancelled(r.sparse_checkout_disable_with(
+        SparseCheckoutOptions::new().cancel(c())
+    )));
+    assert_eq!((state(&fx), git_dir(&fx)), before);
+    // In a sparse checkout: `add` and `reapply`.
+    let fx = fx.git(["sparse-checkout", "set", "--cone", "dir"]);
+    let before = (state(&fx), git_dir(&fx));
+    let r = open(&fx);
+    assert!(is_cancelled(r.sparse_checkout_add(
+        ["other"],
+        SparseCheckoutOptions::new().cancel(c())
+    )));
+    assert!(is_cancelled(r.sparse_checkout_reapply(
+        SparseCheckoutOptions::new().cone(false).cancel(c())
+    )));
+    assert!(is_cancelled(r.sparse_checkout_disable_with(
+        SparseCheckoutOptions::new().cancel(c())
+    )));
+    assert_eq!((state(&fx), git_dir(&fx)), before);
+    // Not cancelled, the same calls run.
+    let live = Cancel::new;
+    r.sparse_checkout_disable_with(SparseCheckoutOptions::new().cancel(live()))
+        .unwrap();
+    r.maintenance_run_with(
+        &[MaintenanceTask::PackRefs],
+        &MaintenanceRunOptions::new().cancel(live()),
+    )
+    .unwrap();
+    r.multi_pack_index_write(&MultiPackIndexOptions::new().cancel(live()))
+        .unwrap();
+    r.maintenance_run_auto(&MaintenanceAutoOptions::new().cancel(live()))
+        .unwrap();
 }
 
 /// A rebase whose `exec` cancels the token: it stops before the next

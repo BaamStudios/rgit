@@ -8,8 +8,7 @@ it with `fsck`. Everything runs in the calling process; nothing is
 printed and no background process is started.
 
 Every long operation takes progress meters and a [`Cancel`] token in its
-options (`multi_pack_index_write`, `maintenance_run` and
-`maintenance_run_auto` take no token yet). The defaults are hidden meters
+options (`maintenance_run` through `maintenance_run_with`). The defaults are hidden meters
 and no token.
 
 ## How big is the repository?
@@ -395,7 +394,9 @@ repo.gc(&rgit::GcOptions::new().meters(meters))?;
 ```
 
 A `Cancel` token stops `prune`, `repack`, `gc`, `commit_graph_write` and
-`fsck` with `Error::Cancelled` between steps. A cancelled `repack` never
+`fsck` with `Error::Cancelled` between steps; `multi_pack_index_write`
+checks it before it starts, `maintenance_run_with` and
+`maintenance_run_auto` before each task (tasks done stay done). A cancelled `repack` never
 deletes anything before its new pack is complete.
 
 ```rust,no_run
