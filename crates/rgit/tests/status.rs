@@ -220,7 +220,7 @@ fn operations_in_progress() {
         Some(InProgress::Rebase(r)) => {
             assert!(!r.apply);
             assert_eq!(r.onto.map(|id| id.to_string()), Some(main_id));
-            assert_eq!(r.branch.as_deref(), Some("side"));
+            assert_eq!(r.branch.as_ref().unwrap(), "side");
             assert_eq!(r.done.len(), 1);
             assert!(r.done[0].starts_with("pick "), "{:?}", r.done);
             assert!(r.todo.is_empty());

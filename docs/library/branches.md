@@ -205,6 +205,58 @@ per-worktree configuration (`extensions.worktreeConfig`) or a sparse
 checkout for now (`Error::Unsupported`), and writes absolute links
 (`worktree.useRelativePaths` is not applied).
 
+## Reference names are byte strings
+
+git takes any bytes `git check-ref-format` allows as a reference name,
+also bytes that are not UTF-8. The library does the same everywhere a
+reference name goes in or comes out (#214, #736):
+
+- **In**: every call that takes a name or a revision expression takes
+  `impl AsRef<[u8]>` (`&str`, `&[u8]`, `BString`, `&BStr`), so
+  `create_branch(b"caf\xe9", "HEAD", false)` and `rev_parse(b"caf\xe9~1")`
+  work like their UTF-8 forms. The one exception is
+  `set_upstream(branch, Option<&str>)`: `None` would not infer a type
+  through a generic, so `set_upstream_bytes(branch, Option<&[u8]>)` takes
+  an upstream that is not UTF-8.
+- **Out**: names are `BString` / `&BStr` with the raw bytes: `Reference`,
+  `Head`, `Branch` (also `symbolic` and `upstream`), `TagReference`,
+  `Worktree::branch`, `UpstreamStatus::{name, shorthand}`,
+  `RebaseInProgress::branch`, `InProgress::Bisect::start`,
+  `Description::name`, and the `spec` of revision errors.
+- **As text**: `Display` of `BStr` is lossy (U+FFFD for bytes that are not
+  UTF-8); `.to_str()` (trait `bstr::ByteSlice`) gives a `&str` when the
+  name is UTF-8. `Description` prints lossily too; `as_bstr()` has git's
+  exact bytes. Error messages (`String`) show such names lossily.
+- **Written**: what the library writes holds the raw bytes as git does:
+  loose reference files and `packed-refs`, reftable records, reflogs,
+  `branch.<name>.*` sections of the configuration, the `tag` header of an
+  annotated tag, `HEAD` of a new repository (`InitOptions::initial_branch`)
+  and the state files of a rebase.
+- `find_reference` refuses a name `check-ref-format --allow-onelevel`
+  rejects (`InvalidRefName`) instead of looking it up.
+
+```rust,no_run
+use bstr::ByteSlice;
+
+fn main() -> rgit::Result<()> {
+    let repo = rgit::Repository::open(".")?;
+    repo.create_branch(b"caf\xe9", "HEAD", false)?;
+    for branch in repo.branches(rgit::BranchFilter::Local)? {
+        match branch.shorthand().to_str() {
+            Ok(name) => println!("{name}"),
+            Err(_) => println!("{:?} (not UTF-8)", branch.shorthand()),
+        }
+    }
+    let id = repo.rev_parse(b"caf\xe9")?;
+    println!("{id}");
+    Ok(())
+}
+```
+
+Internally the reference backend carries such names in a `str` with the
+bytes that are not UTF-8 escaped (`rgit-bstr`); the library converts at
+its edge, and for UTF-8 names the conversion borrows and costs nothing.
+
 ## Errors at a glance
 
 | Situation | Error |

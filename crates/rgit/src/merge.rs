@@ -406,7 +406,9 @@ impl Repository {
         self.require_work_dir()?;
         self.refuse_in_progress()?;
         let arg = rev.as_ref();
-        let name = String::from_utf8_lossy(arg).into_owned();
+        // Bytes that are not UTF-8 escaped, as the reflog and the message
+        // helpers take them.
+        let name = crate::refs::backend_name(arg).into_owned();
         let object = self.rev_parse(arg)?;
         let theirs = self.rev_parse([arg, b"^{commit}".as_slice()].concat())?;
         let index = self.require_merged_index(MERGING_UNMERGED)?;
@@ -587,7 +589,8 @@ impl Repository {
             None => "HEAD",
         };
         let kinds: [(&HeadKind, &str); 1] = [(&kind, shown.as_str())];
-        let mut out = rgit_porcelain::merge::title(&self.config, kinds, into).into_bytes();
+        let title = rgit_porcelain::merge::title(&self.config, kinds, into);
+        let mut out = rgit_bstr::to_bytes(&title).into_owned();
         out.push(b'\n');
         Ok(out)
     }

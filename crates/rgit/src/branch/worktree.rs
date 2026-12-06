@@ -5,14 +5,14 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use bstr::BString;
+use bstr::{BString, ByteSlice};
 use rgit_fs::path::JoinGit as _;
 use rgit_hash::ObjectId;
 use rgit_porcelain::messages::worktree as msg;
 use rgit_porcelain::worktrees;
 use rgit_refs::{RefStore, RefUpdate};
 
-use crate::refs::backend_name;
+use crate::refs::{api_name_owned, backend_name};
 use crate::{Error, OpenOptions, Repository, Result, StatusOptions, UntrackedFiles};
 
 /// A worktree of the repository, as [`Repository::worktrees`] lists it.
@@ -58,7 +58,7 @@ impl Worktree {
             is_bare: w.bare,
             is_current: w.current,
             head: w.head,
-            branch: w.head_ref.map(BString::from),
+            branch: w.head_ref.map(api_name_owned),
             locked,
             prunable,
         }
@@ -257,18 +257,18 @@ impl Repository {
         // The branch to check out.
         let branch = match (&options.branch, &options.new_branch) {
             (Some(name), _) => {
-                let short = backend_name(name)?;
-                let full = format!("refs/heads/{short}");
+                let full = format!("refs/heads/{}", backend_name(name));
+                let shown = &*name.to_str_lossy();
                 if self.refs.resolve_oid(&full).ok().flatten().is_none() {
                     return Err(Error::ReferenceNotFound {
                         name: name.clone(),
-                        message: msg::invalid_reference(short),
+                        message: msg::invalid_reference(shown),
                     });
                 }
                 if !options.force {
                     if let Some(w) = worktrees::checked_out(&all, &full, true) {
                         return Err(refuse(msg::already_used_by(
-                            short,
+                            shown,
                             &w.path.display().to_string(),
                         )));
                     }
@@ -277,7 +277,7 @@ impl Repository {
             }
             (None, Some(name)) => {
                 self.create_branch(name, start, false)?;
-                Some(format!("refs/heads/{}", backend_name(name)?))
+                Some(format!("refs/heads/{}", backend_name(name)))
             }
             (None, None) => None,
         };

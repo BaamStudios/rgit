@@ -7,7 +7,7 @@ use rgit_porcelain::ref_update::ObjectInfo;
 use rgit_refs::{IterItem, Peeled, RefStore, RefUpdate};
 
 use super::Kinds;
-use crate::refs::backend_name;
+use crate::refs::{api_name_owned, backend_name};
 use crate::{Error, Repository, Result};
 
 /// A tag, as [`Repository::tags`] lists it.
@@ -74,7 +74,7 @@ impl Iterator for Tags<'_> {
                 Peeled::Unknown => self.kinds.peel_tag(&id).unwrap_or(id),
             };
             return Some(TagReference {
-                name: BString::from(r.name),
+                name: api_name_owned(r.name),
                 id,
                 target,
             });
@@ -168,10 +168,10 @@ impl Repository {
         options: TagOptions,
     ) -> Result<ObjectId> {
         let name_bytes = name.as_ref();
-        let short = backend_name(name_bytes)?;
+        let short = &*backend_name(name_bytes);
         let full = format!("refs/tags/{short}");
         if !rgit_refs::name::is_valid_refname(
-            full.as_bytes(),
+            [&b"refs/tags/"[..], name_bytes].concat().as_slice(),
             rgit_refs::name::RefNameFlags::STRICT,
         ) {
             return Err(Error::InvalidRefName {
@@ -183,14 +183,14 @@ impl Repository {
         let old = store.resolve_oid(&full).ok().flatten();
         if old.is_some() && !options.force {
             return Err(Error::Conflict {
-                message: rgit_porcelain::messages::tag::already_exists(short),
+                message: rgit_porcelain::messages::tag::already_exists(&name_bytes.to_str_lossy()),
                 paths: Vec::new(),
                 diagnostics: Vec::new(),
             });
         }
         let id = match &options.message {
             None => object,
-            Some(message) => self.write_tag_object(short, &object, message.as_bstr())?,
+            Some(message) => self.write_tag_object(name_bytes, &object, message.as_bstr())?,
         };
         let expected = old.unwrap_or_else(|| ObjectId::null(self.object_format()));
         self.run_updates(
@@ -202,7 +202,7 @@ impl Repository {
     }
 
     /// Writes an annotated tag object `name` for `object`.
-    fn write_tag_object(&self, name: &str, object: &ObjectId, message: &BStr) -> Result<ObjectId> {
+    fn write_tag_object(&self, name: &[u8], object: &ObjectId, message: &BStr) -> Result<ObjectId> {
         let kind = Kinds(&self.odb)
             .kind(object)
             .ok_or(Error::ObjectNotFound { id: *object })?;
@@ -217,7 +217,7 @@ impl Repository {
         data.extend_from_slice(b"\ntype ");
         data.extend_from_slice(kind.name().as_bytes());
         data.extend_from_slice(b"\ntag ");
-        data.extend_from_slice(name.as_bytes());
+        data.extend_from_slice(name);
         data.extend_from_slice(b"\ntagger ");
         data.extend_from_slice(&tagger.to_bstring());
         data.extend_from_slice(b"\n\n");
@@ -238,13 +238,12 @@ impl Repository {
     /// [`Error::Locked`].
     pub fn delete_tag(&self, name: impl AsRef<[u8]>) -> Result<ObjectId> {
         let name_bytes = name.as_ref();
-        let short = backend_name(name_bytes)?;
-        let full = format!("refs/tags/{short}");
+        let full = format!("refs/tags/{}", backend_name(name_bytes));
         let store = self.ref_store()?;
         let Ok(Some(rgit_refs::Target::Object(id))) = store.read_raw(&full) else {
             return Err(Error::ReferenceNotFound {
                 name: name_bytes.into(),
-                message: rgit_porcelain::messages::tag::not_found(short),
+                message: rgit_porcelain::messages::tag::not_found(&name_bytes.to_str_lossy()),
             });
         };
         self.run_updates(

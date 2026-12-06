@@ -4,7 +4,6 @@
 
 use std::cell::OnceCell;
 
-use bstr::BString;
 use rgit_hash::ObjectId;
 use rgit_index::{Index, Stage};
 use rgit_odb::ObjectDatabase;
@@ -128,13 +127,16 @@ impl Repository {
                 };
             }
         };
+        // `spec` is the backend's form (bytes that are not UTF-8
+        // escaped): the error gives the raw bytes back.
+        let spec = crate::refs::api_name(spec);
         match message {
             Some(message) => Error::Revision {
-                spec: spec.into(),
-                message,
+                spec,
+                message: rgit_bstr::lossy(&message).into_owned(),
                 diagnostics: diagnostics(resolver),
             },
-            None => Error::RevisionNotFound { spec: spec.into() },
+            None => Error::RevisionNotFound { spec },
         }
     }
 
@@ -167,14 +169,9 @@ impl Repository {
     /// a more specific reason (ambiguous short id, reflog too short, no
     /// upstream, path not in the tree).
     pub fn rev_parse(&self, spec: impl AsRef<[u8]>) -> Result<ObjectId> {
-        let spec = spec.as_ref();
-        // Until reference names are byte strings in the backend (#214), an
-        // expression that is not UTF-8 cannot name anything.
-        let Ok(text) = std::str::from_utf8(spec) else {
-            return Err(Error::RevisionNotFound {
-                spec: BString::from(spec),
-            });
-        };
+        // Bytes that are not UTF-8 (in reference names) are escaped the
+        // way the revision parser takes them.
+        let text = &*crate::refs::backend_name(spec.as_ref());
         self.with_resolver(|resolver| {
             let result = resolver.resolve_with(text, Flags::default());
             match result {

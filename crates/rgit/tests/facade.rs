@@ -185,9 +185,11 @@ fn references_are_listed_with_byte_string_names() {
     assert_eq!(head.id, main.id);
     assert_eq!(repo.find_reference("refs/heads/none").unwrap(), None);
 
-    // A name that is not UTF-8 is a value of the API, and an error (not a
-    // panic) while the backend cannot store it.
-    let err = repo.find_reference(b"refs/heads/caf\xe9").unwrap_err();
+    // A name that is not UTF-8 is a value of the API like any other
+    // (tests/refname_bytes.rs has such references); this one does not
+    // exist. What `check-ref-format` rejects is an error.
+    assert_eq!(repo.find_reference(b"refs/heads/caf\xe9").unwrap(), None);
+    let err = repo.find_reference("refs/heads/a..b").unwrap_err();
     assert!(matches!(err, Error::InvalidRefName { .. }), "{err:?}");
 }
 
@@ -269,9 +271,13 @@ fn rev_parse_errors_carry_the_message_of_git() {
         }
     }
 
-    // Not UTF-8: names nothing (and does not panic).
+    // Not UTF-8: looked up like any name; this one names nothing, and the
+    // error gives the bytes back.
     let err = repo.rev_parse(b"ma\xffin").unwrap_err();
-    assert!(matches!(err, Error::RevisionNotFound { .. }), "{err:?}");
+    assert!(
+        matches!(&err, Error::RevisionNotFound { spec } if spec == b"ma\xffin".as_slice()),
+        "{err:?}"
+    );
 }
 
 /// The ids of a log as lines, like `git rev-list` prints them.

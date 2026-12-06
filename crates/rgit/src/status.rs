@@ -29,6 +29,7 @@ use rgit_worktree::stat::{CheckStat, Checker, ContentFilter, StatOptions, index_
 
 use crate::convert::Filter;
 use crate::error::Diagnostic;
+use crate::refs::{api_name_owned, backend_name};
 use crate::{Cancel, Error, Head, OpenOptions, Repository, Result, messages};
 
 /// How one side of a path differs.
@@ -368,10 +369,11 @@ pub enum AheadBehind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UpstreamStatus {
-    /// Its full name (`refs/remotes/origin/main`).
-    pub name: String,
+    /// Its full name (`refs/remotes/origin/main`). A byte string:
+    /// reference names need not be UTF-8.
+    pub name: BString,
     /// Its short name as git shows it (`origin/main`).
-    pub shorthand: String,
+    pub shorthand: BString,
     /// How the branch relates to it.
     pub ahead_behind: AheadBehind,
 }
@@ -395,9 +397,9 @@ pub struct RebaseInProgress {
     pub apply: bool,
     /// The new base.
     pub onto: Option<ObjectId>,
-    /// The branch being rebased (short name); `None` for a detached
-    /// `HEAD`.
-    pub branch: Option<String>,
+    /// The branch being rebased (short name, a byte string); `None` for
+    /// a detached `HEAD`.
+    pub branch: Option<BString>,
     /// The commands done so far (`pick <id> <subject>`, ...).
     pub done: Vec<String>,
     /// The commands still to do.
@@ -436,8 +438,9 @@ pub enum InProgress {
     /// A bisection; `start`: the branch (or commit) it started from, if
     /// known.
     Bisect {
-        /// The branch or the full commit id it started from.
-        start: Option<String>,
+        /// The branch or the full commit id it started from (a byte
+        /// string: branch names need not be UTF-8).
+        start: Option<BString>,
     },
 }
 
@@ -966,19 +969,17 @@ impl Repository {
         let Some(branch) = head.branch() else {
             return Ok(None);
         };
-        let Some(branch) = branch
-            .strip_prefix(b"refs/heads/")
-            .and_then(|b| b.to_str().ok())
-        else {
+        let Some(branch) = branch.strip_prefix(b"refs/heads/") else {
             return Ok(None);
         };
+        let branch = &*backend_name(branch);
         let resolve = |name: &str| self.refs_resolve(name);
         let found = self
             .with_resolver(|r| core::upstream::upstream(r, resolve, branch, head.id(), count))
             .map_err(|e| Error::corrupt_message(e.to_string()))?;
         Ok(found.map(|up| UpstreamStatus {
-            name: up.full,
-            shorthand: up.short,
+            name: api_name_owned(up.full),
+            shorthand: api_name_owned(up.short),
             ahead_behind: match up.tracking {
                 core::upstream::Tracking::Gone => AheadBehind::Gone,
                 core::upstream::Tracking::Counts(ahead, behind) => {
@@ -1021,14 +1022,16 @@ impl Repository {
             out.push(InProgress::Rebase(RebaseInProgress {
                 apply: r.apply,
                 onto: r.onto,
-                branch: r.branch,
+                branch: r.branch.map(api_name_owned),
                 done: r.done,
                 todo: r.todo,
                 editing: r.editing,
             }));
         }
         if let Some(start) = op::bisecting(dir, hash, full) {
-            out.push(InProgress::Bisect { start });
+            out.push(InProgress::Bisect {
+                start: start.map(api_name_owned),
+            });
         }
         out
     }

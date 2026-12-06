@@ -2,9 +2,14 @@
 //! References (ADR 0005, "Names are byte strings").
 //!
 //! This module is the only place of the crate that talks to `rgit-refs`.
-//! Reference names are byte strings in this API. The reference backend
-//! still takes `str` (#214); [`backend_name`] and [`api_name`] are the two
-//! conversions that go away when it takes byte strings as well.
+//! Reference names are byte strings in this API, any bytes
+//! `git check-ref-format` accepts (also bytes that are not UTF-8). The
+//! reference backend carries such names losslessly in a `str`, with the
+//! bytes that are not UTF-8 escaped as `rgit_bstr` does (#214);
+//! [`backend_name`] and [`api_name`] are the two conversions. Both borrow
+//! (cost nothing) for names that are UTF-8.
+
+use std::borrow::Cow;
 
 use bstr::{BStr, BString, ByteSlice};
 use rgit_hash::ObjectId;
@@ -12,14 +17,24 @@ use rgit_refs::{IterItem, IterOptions, RefStore};
 
 use crate::{Error, Repository, Result};
 
-/// A name of this API as the backend takes it.
-pub(crate) fn backend_name(name: &[u8]) -> Result<&str> {
-    std::str::from_utf8(name).map_err(|_| Error::InvalidRefName { name: name.into() })
+/// A name (or revision expression) of this API as the backend takes it:
+/// UTF-8 borrowed as it is, other bytes escaped.
+pub(crate) fn backend_name(name: &[u8]) -> Cow<'_, str> {
+    rgit_bstr::from_bytes(name)
 }
 
-/// A name of the backend as this API gives it out.
-fn api_name(name: &str) -> BString {
-    BString::from(name)
+/// A name of the backend as this API gives it out: its raw bytes.
+pub(crate) fn api_name(name: &str) -> BString {
+    BString::from(rgit_bstr::to_bytes(name).into_owned())
+}
+
+/// [`api_name`] for an owned backend name (no copy for UTF-8 names).
+pub(crate) fn api_name_owned(name: String) -> BString {
+    if rgit_bstr::has_escapes(&name) {
+        api_name(&name)
+    } else {
+        BString::from(name)
+    }
 }
 
 fn refs_error(e: rgit_refs::Error) -> Error {
@@ -149,7 +164,7 @@ impl Repository {
             Some(rgit_refs::Target::Symbolic(name)) => {
                 let id = self.refs.resolve_oid(&name).map_err(refs_error)?;
                 Ok(Head::Branch {
-                    name: api_name(&name),
+                    name: api_name_owned(name),
                     id,
                 })
             }
@@ -164,19 +179,23 @@ impl Repository {
     /// up here, see [`Repository::rev_parse`] for those.
     ///
     /// # Errors
-    /// [`Error::InvalidRefName`] for a name the backend cannot take,
+    /// [`Error::InvalidRefName`] for a name `git check-ref-format
+    /// --allow-onelevel` rejects (bytes that are not UTF-8 are fine),
     /// [`Error::Corrupt`] for an unreadable reference.
     pub fn find_reference(&self, name: impl AsRef<[u8]>) -> Result<Option<Reference>> {
         let name = name.as_ref();
-        let backend = backend_name(name)?;
-        let Some(target) = self.refs.read_raw(backend).map_err(refs_error)? else {
+        if !rgit_refs::name::is_valid_refname(name, rgit_refs::name::RefNameFlags::ONELEVEL) {
+            return Err(Error::InvalidRefName { name: name.into() });
+        }
+        let backend = backend_name(name);
+        let Some(target) = self.refs.read_raw(&backend).map_err(refs_error)? else {
             return Ok(None);
         };
         let (target, id) = match target {
             rgit_refs::Target::Object(id) => (Target::Object(id), Some(id)),
             rgit_refs::Target::Symbolic(to) => {
-                let id = self.refs.resolve_oid(backend).map_err(refs_error)?;
-                (Target::Symbolic(api_name(&to)), id)
+                let id = self.refs.resolve_oid(&backend).map_err(refs_error)?;
+                (Target::Symbolic(api_name_owned(to)), id)
             }
         };
         Ok(Some(Reference {
@@ -207,7 +226,7 @@ impl Repository {
     /// ```
     ///
     /// # Errors
-    /// As [`Repository::find_reference`].
+    /// [`Error::Corrupt`] if the references cannot be listed.
     pub fn references(&self, prefix: impl AsRef<[u8]>) -> Result<References> {
         Ok(References {
             items: self.reference_items(prefix.as_ref())?,
@@ -216,7 +235,7 @@ impl Repository {
 
     /// The backend's items below `prefix`, sorted by name.
     pub(crate) fn reference_items(&self, prefix: &[u8]) -> Result<std::vec::IntoIter<IterItem>> {
-        let prefix = backend_name(prefix)?;
+        let prefix = backend_name(prefix);
         Ok(self
             .refs
             .iter(&IterOptions::prefix(prefix))
@@ -236,10 +255,10 @@ pub struct References {
 pub(crate) fn api_reference(r: rgit_refs::Reference) -> Reference {
     let target = match r.target {
         rgit_refs::Target::Object(id) => Target::Object(id),
-        rgit_refs::Target::Symbolic(to) => Target::Symbolic(api_name(&to)),
+        rgit_refs::Target::Symbolic(to) => Target::Symbolic(api_name_owned(to)),
     };
     Reference {
-        name: api_name(&r.name),
+        name: api_name_owned(r.name),
         target,
         id: r.oid,
     }

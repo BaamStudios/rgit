@@ -17,6 +17,7 @@ workspace = true
 rgit-fs = { path = "../rgit-fs" }
 bstr = { version = "1.13", default-features = false, features = ["std"] }
 rgit-attr = { path = "../rgit-attr" }
+rgit-bstr = { path = "../rgit-bstr" }
 rgit-commit = { path = "../rgit-commit" }
 rgit-config = { path = "../rgit-config" }
 rgit-convert = { path = "../rgit-convert" }

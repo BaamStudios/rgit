@@ -693,7 +693,11 @@ impl Repository {
         std::fs::create_dir_all(&dir).map_err(|e| Error::io(&dir, e))?;
         let head_name = branch.clone().unwrap_or_else(|| "detached HEAD".to_owned());
         let f = |name: &str| dir.join(name);
-        write_file(f("head-name"), format!("{head_name}\n").as_bytes())?;
+        // State files hold raw bytes; the names here are escaped.
+        write_file(
+            f("head-name"),
+            &rgit_bstr::to_bytes(&format!("{head_name}\n")),
+        )?;
         write_file(f("onto"), format!("{}\n", onto.to_hex()).as_bytes())?;
         write_file(
             f("orig-head"),
@@ -725,7 +729,7 @@ impl Repository {
             return Err(e);
         }
         self.write_orig_head(orig_head)?;
-        let onto_name = String::from_utf8_lossy(onto_arg).into_owned();
+        let onto_name = crate::refs::backend_name(onto_arg);
         self.detach_head(onto, &format!("rebase (start): checkout {onto_name}"))?;
         Ok(match self.run_rebase()? {
             SequenceOutcome::Completed { head } => {
@@ -940,7 +944,7 @@ impl Repository {
             .0
             .ok_or_else(|| Error::corrupt_message("could not read 'HEAD'"))?;
         let head_name =
-            String::from_utf8_lossy(&std::fs::read(dir.join("head-name")).unwrap_or_default())
+            rgit_bstr::from_vec(std::fs::read(dir.join("head-name")).unwrap_or_default())
                 .trim_end()
                 .to_owned();
         let onto = String::from_utf8_lossy(&std::fs::read(dir.join("onto")).unwrap_or_default())
@@ -1324,11 +1328,10 @@ impl Repository {
                 let orig = self.state_id("rebase-merge/orig-head").ok_or_else(|| {
                     Error::corrupt_message("could not read 'rebase-merge/orig-head'")
                 })?;
-                let head_name = String::from_utf8_lossy(
-                    &std::fs::read(dir.join("head-name")).unwrap_or_default(),
-                )
-                .trim_end()
-                .to_owned();
+                let head_name =
+                    rgit_bstr::from_vec(std::fs::read(dir.join("head-name")).unwrap_or_default())
+                        .trim_end()
+                        .to_owned();
                 self.reset_hard_to(orig)?;
                 if head_name.starts_with("refs/") {
                     let what = format!("rebase (abort): returning to {head_name}");

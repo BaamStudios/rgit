@@ -21,6 +21,7 @@ use rgit_revwalk::walk::WalkOptions;
 use rgit_revwalk::walk::grep::{CommitGrep, GrepOptions, Syntax};
 
 use crate::error::Diagnostic;
+use crate::refs::api_name_owned;
 use crate::{Cancel, Error, LogOptions, Repository, Result, messages};
 
 /// The syntax of the patterns of [`LogOptions::grep`],
@@ -503,16 +504,27 @@ pub struct Description {
     /// The described commit.
     pub commit: ObjectId,
     /// The name (`v1.2`; `tags/v1.2` with [`DescribeOptions::all`]);
-    /// `None` when only the object name could be given.
-    pub name: Option<String>,
+    /// `None` when only the object name could be given. A byte string:
+    /// reference names need not be UTF-8 (`.to_str()` gives a `&str`
+    /// when they are).
+    pub name: Option<BString>,
     /// Commits between the name and the commit (0: the commit is named).
     pub depth: usize,
-    text: String,
+    text: BString,
+}
+
+impl Description {
+    /// What `git describe` prints, as raw bytes; `Display` shows the
+    /// same with bytes that are not UTF-8 replaced by U+FFFD.
+    #[must_use]
+    pub fn as_bstr(&self) -> &BStr {
+        self.text.as_bstr()
+    }
 }
 
 impl std::fmt::Display for Description {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text)
+        std::fmt::Display::fmt(self.text.as_bstr(), f)
     }
 }
 
@@ -541,9 +553,7 @@ impl Repository {
     pub fn describe(&self, options: DescribeOptions) -> Result<Description> {
         let rev = options.rev.clone().unwrap_or_else(|| BString::from("HEAD"));
         self.with_resolver(|resolver| {
-            let Ok(text) = rev.to_str() else {
-                return Err(Error::RevisionNotFound { spec: rev.clone() });
-            };
+            let text = &*crate::refs::backend_name(&rev);
             let id = resolver
                 .resolve(text)
                 .map_err(|e| Repository::revision_error(resolver, text, e))?;
@@ -636,19 +646,19 @@ impl Describer<'_, '_> {
             commit: self.commit,
             name: None,
             depth: 0,
-            text: self.hex(),
+            text: self.hex().into(),
         }
     }
 
     fn named(&self, repo: &Repository, n: &Name, depth: usize) -> Description {
         let (name, own) = porcelain_describe::display(self.objects, n, self.options.all);
         if let Some(own) = &own {
-            repo.push_diagnostics([Diagnostic::warning(describe_msg::externally_known(
-                &n.path, own,
-            ))]);
+            let text = describe_msg::externally_known(&n.path, own);
+            repo.push_diagnostics([Diagnostic::warning(rgit_bstr::lossy(&text))]);
         }
         let long =
             own.is_some() || (self.options.abbrev != Some(0) && (depth > 0 || self.options.long));
+        // `name` is the backend's form: bytes that are not UTF-8 escaped.
         let text = if long {
             format!("{name}-{depth}-g{}", self.hex())
         } else {
@@ -656,9 +666,9 @@ impl Describer<'_, '_> {
         };
         Description {
             commit: self.commit,
-            name: Some(name),
+            name: Some(api_name_owned(name)),
+            text: api_name_owned(text),
             depth,
-            text,
         }
     }
 }
@@ -878,9 +888,7 @@ impl Repository {
         let path = path.as_ref();
         let rev = options.rev.clone().unwrap_or_else(|| BString::from("HEAD"));
         let id = self.with_resolver(|resolver| {
-            let Ok(text) = rev.to_str() else {
-                return Err(Error::RevisionNotFound { spec: rev.clone() });
-            };
+            let text = &*crate::refs::backend_name(&rev);
             let id = resolver
                 .resolve(text)
                 .map_err(|e| Repository::revision_error(resolver, text, e))?;

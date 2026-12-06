@@ -476,9 +476,7 @@ impl Repository {
     /// The commits a revision argument of `git log` stands for, each with
     /// whether it is excluded: `<rev>`, `^<rev>`, `A..B`, `A...B`.
     fn rev_argument(&self, rev: &BStr) -> Result<Vec<(ObjectId, bool)>> {
-        let Ok(text) = rev.to_str() else {
-            return Err(Error::RevisionNotFound { spec: rev.into() });
-        };
+        let text = &*crate::refs::backend_name(rev);
         self.with_resolver(|resolver| {
             let fail = |e| Repository::revision_error(resolver, text, e);
             let commit =

@@ -4,7 +4,6 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use bstr::ByteSlice;
 use rgit_config::Environment;
 use rgit_hash::HashKind;
 use rgit_repo::RefStorage;
@@ -210,7 +209,6 @@ impl Repository {
     /// repository cannot be created (an invalid branch name, a repository
     /// of a different object or reference format already there, a file
     /// in the way), [`Error::Config`] for unreadable configuration,
-    /// [`Error::InvalidRefName`] for a branch name that is not UTF-8,
     /// and the errors of [`OpenOptions::open`].
     pub fn init(path: impl AsRef<Path>, options: InitOptions) -> Result<Repository> {
         let path = path.as_ref();
@@ -222,14 +220,10 @@ impl Repository {
             diagnostics: Vec::new(),
         })?;
         let dir = rgit_fs::path::canonicalize(&dir).map_err(|e| Error::io(path, e))?;
-        let initial_branch = match options.initial_branch {
-            Some(name) => Some(
-                name.to_str()
-                    .map_err(|_| Error::InvalidRefName { name: name.clone() })?
-                    .to_owned(),
-            ),
-            None => None,
-        };
+        let initial_branch = options
+            .initial_branch
+            .as_ref()
+            .map(|name| crate::refs::backend_name(name).into_owned());
         let init_options = repo_init::InitOptions {
             git_dir: if options.bare {
                 dir.clone()

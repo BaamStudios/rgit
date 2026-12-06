@@ -327,10 +327,12 @@ impl Repository {
             self.push_diagnostics([diagnostic(warning)]);
         }
         let previous = self.head()?;
-        let old_branch = previous.branch().map(|b| b.to_str_lossy().into_owned());
+        // Names below are the backend's (bytes that are not UTF-8
+        // escaped); messages show them lossily.
+        let old_branch = previous.branch().map(|b| backend_name(b).into_owned());
         let old_oid = previous.id();
         let refuse = |message: String| Error::Conflict {
-            message,
+            message: rgit_bstr::lossy(&message).into_owned(),
             paths: Vec::new(),
             diagnostics: Vec::new(),
         };
@@ -352,12 +354,12 @@ impl Repository {
         // name for the reflog, the branch to create and its start).
         let (branch, new_oid, shown, create) = match &options.target {
             Target::Branch(name) => {
-                let short = backend_name(name)?;
+                let short = &*backend_name(name);
                 let full = format!("refs/heads/{short}");
                 let Some(id) = store.resolve_oid(&full).ok().flatten() else {
                     return Err(Error::ReferenceNotFound {
                         name: name.clone(),
-                        message: wmsg::invalid_reference(short),
+                        message: wmsg::invalid_reference(&name.to_str_lossy()),
                     });
                 };
                 check_elsewhere(short, &full)?;
@@ -365,10 +367,10 @@ impl Repository {
             }
             Target::Detach(rev) => {
                 let id = self.resolve_commit(rev)?;
-                (None, id, rev.to_str_lossy().into_owned(), None)
+                (None, id, backend_name(rev).into_owned(), None)
             }
             Target::Create { name, start, reset } => {
-                let short = backend_name(name)?;
+                let short = &*backend_name(name);
                 if !rgit_porcelain::branch::is_valid_name(short) {
                     return Err(Error::InvalidRefName { name: name.clone() });
                 }
@@ -383,8 +385,8 @@ impl Repository {
                 let start_name = start.as_ref().map_or(b"HEAD".as_bstr(), |s| s.as_bstr());
                 let id = self.resolve_commit(start_name)?;
                 let message = match existing {
-                    Some(_) => bmsg::reset_to(&start_name.to_str_lossy()),
-                    None => bmsg::created_from(&start_name.to_str_lossy()),
+                    Some(_) => bmsg::reset_to(&backend_name(start_name)),
+                    None => bmsg::created_from(&backend_name(start_name)),
                 };
                 let update = RefUpdate::update(
                     full.as_str(),

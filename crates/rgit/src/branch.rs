@@ -31,7 +31,7 @@ use rgit_refs::files::FilesStore;
 use rgit_refs::{IterItem, RefStore, RefUpdate, Transaction, TransactionError};
 use rgit_remote::{BranchConfig, Remotes};
 
-use crate::refs::backend_name;
+use crate::refs::{api_name, api_name_owned, backend_name};
 use crate::{Diagnostic, Error, Level, Repository, Result};
 
 /// Object lookups for the hooks of a reference transaction.
@@ -63,7 +63,7 @@ impl ObjectInfo for Kinds<'_> {
 pub(crate) fn transaction_error(e: TransactionError) -> Error {
     use rgit_fs::LockError;
     use rgit_refs::LockReason;
-    let message = e.to_string();
+    let message = rgit_bstr::lossy(&e.to_string()).into_owned();
     match e {
         TransactionError::CannotLock {
             reason: LockReason::Lock(LockError::Exists { lock_path, .. }),
@@ -73,7 +73,9 @@ pub(crate) fn transaction_error(e: TransactionError) -> Error {
             path: lock_path.as_os_str().as_encoded_bytes().into(),
             message,
         },
-        TransactionError::BadName(name) => Error::InvalidRefName { name: name.into() },
+        TransactionError::BadName(name) => Error::InvalidRefName {
+            name: api_name_owned(name),
+        },
         TransactionError::Io { path, source } => Error::Io { path, source },
         TransactionError::Read(e) => Error::corrupt(e),
         TransactionError::CannotLock { .. }
@@ -110,7 +112,8 @@ pub(crate) fn conflict(e: rgit_porcelain::Error) -> Error {
     match e.kind() {
         rgit_porcelain::ErrorKind::Config(_) => Error::config(&e),
         _ => {
-            let message = e.to_string();
+            // Names that are not UTF-8 come escaped from the porcelain.
+            let message = rgit_bstr::lossy(&e.to_string()).into_owned();
             let (_, diagnostics) = e.into_parts();
             Error::Conflict {
                 message,
@@ -123,11 +126,12 @@ pub(crate) fn conflict(e: rgit_porcelain::Error) -> Error {
 
 /// `refs/heads/<name>` for a short branch name, checked.
 fn branch_ref(name: &[u8]) -> Result<(String, String)> {
-    let short = backend_name(name)?;
-    if !rgit_porcelain::branch::is_valid_name(short) {
+    let short = backend_name(name);
+    if !rgit_porcelain::branch::is_valid_name(&short) {
         return Err(Error::InvalidRefName { name: name.into() });
     }
-    Ok((short.to_owned(), format!("refs/heads/{short}")))
+    let full = format!("refs/heads/{short}");
+    Ok((short.into_owned(), full))
 }
 
 impl Repository {
@@ -280,7 +284,7 @@ impl std::fmt::Debug for Branches<'_> {
 impl Branches<'_> {
     fn upstream(&self, short: &str) -> Option<BString> {
         let remotes = self.remotes.as_ref()?;
-        let b = BranchConfig::from_config(&self.repo.config, short.as_bytes()).ok()?;
+        let b = BranchConfig::from_config(&self.repo.config, &rgit_bstr::to_bytes(short)).ok()?;
         b.merge.first()?;
         rgit_remote::upstream_ref(remotes, Some(&self.repo.setup.git_dir), Some(&b)).ok()
     }
@@ -305,11 +309,11 @@ impl Iterator for Branches<'_> {
             BranchKind::Remote => None,
         };
         let symbolic = match &r.target {
-            rgit_refs::Target::Symbolic(to) => Some(BString::from(to.as_str())),
+            rgit_refs::Target::Symbolic(to) => Some(api_name(to)),
             rgit_refs::Target::Object(_) => None,
         };
         Some(Branch {
-            name: BString::from(r.name),
+            name: api_name_owned(r.name),
             kind,
             id: r.oid,
             symbolic,
@@ -404,7 +408,7 @@ impl Repository {
         let existing = match store.read_raw(&full) {
             Ok(Some(_)) if !force => {
                 return Err(Error::Conflict {
-                    message: msg::already_exists(&short),
+                    message: msg::already_exists(&rgit_bstr::lossy(&short)),
                     paths: Vec::new(),
                     diagnostics: Vec::new(),
                 });
@@ -423,14 +427,15 @@ impl Repository {
             };
             if let Some(path) = used {
                 return Err(Error::Conflict {
-                    message: msg::cannot_force_update_checked_out(&short, &path),
+                    message: msg::cannot_force_update_checked_out(&rgit_bstr::lossy(&short), &path),
                     paths: Vec::new(),
                     diagnostics: Vec::new(),
                 });
             }
         }
         let id = self.resolve_commit(start)?;
-        let shown = start.to_str_lossy();
+        // Reflog messages carry raw bytes the escaped way.
+        let shown = backend_name(start);
         let update = match existing {
             Some(old) => {
                 RefUpdate::update(full.as_str(), id, Some(old)).message(msg::reset_to(&shown))
@@ -455,8 +460,9 @@ impl Repository {
     pub fn delete_branch(&self, name: impl AsRef<[u8]>, force: bool) -> Result<ObjectId> {
         use rgit_porcelain::messages::branch as msg;
         let name = name.as_ref();
-        let short = backend_name(name)?;
+        let short = &*backend_name(name);
         let full = format!("refs/heads/{short}");
+        let shown = &*name.to_str_lossy();
         let store = self.ref_store()?;
         let refuse = |message: String| Error::Conflict {
             message,
@@ -466,7 +472,7 @@ impl Repository {
         let here = self.work_dir().map(|p| p.display().to_string());
         if self.current_branch(&store).as_deref() == Some(short) && !self.is_bare() {
             return Err(refuse(msg::cannot_delete_checked_out(
-                short,
+                shown,
                 here.as_deref().unwrap_or_default(),
             )));
         }
@@ -474,27 +480,27 @@ impl Repository {
             let path = here.as_deref().unwrap_or_default();
             return Err(refuse(match busy {
                 rgit_porcelain::worktrees::Busy::Bisect => {
-                    msg::cannot_delete_for_bisect(short, path)
+                    msg::cannot_delete_for_bisect(shown, path)
                 }
-                _ => msg::cannot_delete_checked_out(short, path),
+                _ => msg::cannot_delete_checked_out(shown, path),
             }));
         }
         let Ok(Some(rgit_refs::Target::Object(id))) = store.read_raw(&full) else {
             return Err(Error::ReferenceNotFound {
                 name: name.into(),
-                message: msg::not_found(short),
+                message: msg::not_found(shown),
             });
         };
         if let Some(path) =
             rgit_porcelain::worktrees::checked_out_elsewhere(&self.setup, &self.config, &full)
         {
             return Err(refuse(msg::cannot_delete_checked_out(
-                short,
+                shown,
                 &path.display().to_string(),
             )));
         }
         if !force && !self.merged(short, &id)? {
-            return Err(refuse(msg::not_fully_merged(short)));
+            return Err(refuse(msg::not_fully_merged(shown)));
         }
         let update =
             RefUpdate::delete(full.as_str(), self.object_format(), Some(id)).no_deref(true);
@@ -507,10 +513,10 @@ impl Repository {
     /// `HEAD` without one), as `git branch -d` requires.
     fn merged(&self, short: &str, id: &ObjectId) -> Result<bool> {
         let upstream = Remotes::from_config(&self.config).ok().and_then(|remotes| {
-            let b = BranchConfig::from_config(&self.config, short.as_bytes()).ok()?;
+            let b = BranchConfig::from_config(&self.config, &rgit_bstr::to_bytes(short)).ok()?;
             let up =
                 rgit_remote::upstream_ref(&remotes, Some(&self.setup.git_dir), Some(&b)).ok()?;
-            self.refs.resolve_oid(&up.to_str_lossy()).ok().flatten()
+            self.refs.resolve_oid(&backend_name(&up)).ok().flatten()
         });
         let into = match upstream {
             Some(up) => Some(up),
@@ -550,9 +556,9 @@ impl Repository {
     ) -> Result<()> {
         use rgit_porcelain::messages::branch as msg;
         let old_name = old.as_ref();
-        let old = backend_name(old_name)?;
+        let old = &*backend_name(old_name);
         let new_name = new.as_ref();
-        let new = backend_name(new_name)?;
+        let new = &*backend_name(new_name);
         let store = self.ref_store()?;
         let current = self.current_branch(&store);
         let full = format!("refs/heads/{old}");
@@ -566,7 +572,7 @@ impl Repository {
         if !exists {
             return Err(Error::ReferenceNotFound {
                 name: old_name.into(),
-                message: msg::no_branch_named(old),
+                message: msg::no_branch_named(&old_name.to_str_lossy()),
             });
         }
         let kinds = Kinds(&self.odb);
@@ -613,9 +619,30 @@ impl Repository {
         branch: impl AsRef<[u8]>,
         upstream: Option<&str>,
     ) -> Result<Vec<Diagnostic>> {
+        self.set_upstream_bytes(branch, upstream.map(str::as_bytes))
+    }
+
+    /// [`Repository::set_upstream`] for an upstream name that is not
+    /// UTF-8 (any bytes a reference name may hold).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// repo.set_upstream_bytes(b"caf\xe9", Some(&b"origin/caf\xe9"[..]))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::set_upstream`].
+    pub fn set_upstream_bytes(
+        &self,
+        branch: impl AsRef<[u8]>,
+        upstream: Option<&[u8]>,
+    ) -> Result<Vec<Diagnostic>> {
         use rgit_porcelain::messages::branch as msg;
         let name = branch.as_ref();
-        let short = backend_name(name)?;
+        let short = &*backend_name(name);
         let config = self.setup.common_dir.join("config");
         let to_config = |e: rgit_porcelain::Error| Error::config(&e);
         let Some(upstream) = upstream else {
@@ -631,17 +658,16 @@ impl Repository {
         {
             return Err(Error::ReferenceNotFound {
                 name: name.into(),
-                message: msg::not_found(short),
+                message: msg::not_found(&name.to_str_lossy()),
             });
         }
         let not_found = || Error::RevisionNotFound {
             spec: upstream.into(),
         };
-        let candidates = [
-            upstream.to_owned(),
-            format!("refs/heads/{upstream}"),
-            format!("refs/remotes/{upstream}"),
-        ];
+        let upstream = backend_name(upstream);
+        let heads = format!("refs/heads/{upstream}");
+        let remotes = format!("refs/remotes/{upstream}");
+        let candidates = [upstream.into_owned(), heads, remotes];
         let full = candidates
             .into_iter()
             .filter(|c| c.starts_with("refs/heads/") || c.starts_with("refs/remotes/"))

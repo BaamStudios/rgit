@@ -199,8 +199,10 @@ fn main() -> rgit::Result<()> {
 - `find_reference` takes full names only (`refs/heads/main`, `HEAD`). To
   resolve a short name the way git does (`main`, `origin/main`, `v1.0`), use
   `rev_parse`.
-- `references` returns a `Vec` for now. Reference names that are not UTF-8
-  are refused with `Error::InvalidRefName` until #214 and #736.
+- Reference names that are not UTF-8 (`refs/heads/caf\xe9`, made by git
+  from a Latin-1 terminal) work everywhere: listed, found, resolved and
+  written with their raw bytes. See "Reference names are byte strings" in
+  [branches.md](branches.md).
 
 **Planned** (step 8, #730): `branches()`, `tags()`, creating, deleting and
 renaming branches and tags, `switch`, and reference transactions.

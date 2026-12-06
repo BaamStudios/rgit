@@ -352,7 +352,7 @@ impl Repository {
             if let Some(old) = head {
                 self.update_ref("ORIG_HEAD", old, None, "updating ORIG_HEAD", None, true)?;
             }
-            let message = format!("reset: moving to {}", String::from_utf8_lossy(target));
+            let message = format!("reset: moving to {}", crate::refs::backend_name(target));
             self.update_ref("HEAD", commit, head, &message, committer, false)?;
         }
         rgit_porcelain::index::remove_branch_state(git_dir, self.object_format(), |_| false);

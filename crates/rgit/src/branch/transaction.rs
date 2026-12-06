@@ -160,14 +160,14 @@ impl ReferenceTransaction<'_> {
                     name,
                     new,
                     expected,
-                } => RefUpdate::update(backend_name(name)?, *new, expected.old(hash)),
+                } => RefUpdate::update(backend_name(name), *new, expected.old(hash)),
                 Update::Delete { name, expected } => {
-                    RefUpdate::delete(backend_name(name)?, hash, expected.old(hash))
+                    RefUpdate::delete(backend_name(name), hash, expected.old(hash))
                 }
                 Update::Symbolic { name, target } => {
-                    let name = backend_name(name)?;
-                    symbolic.push(name);
-                    RefUpdate::symref_update(name, backend_name(target)?, None).no_deref(true)
+                    let name = backend_name(name);
+                    symbolic.push(name.clone());
+                    RefUpdate::symref_update(name, backend_name(target), None).no_deref(true)
                 }
             };
             updates.push(match &self.message {
@@ -176,6 +176,7 @@ impl ReferenceTransaction<'_> {
             });
         }
         let store = repo.ref_store()?;
+        let symbolic: Vec<&str> = symbolic.iter().map(|n| &**n).collect();
         repo.run_updates(&store, updates, &symbolic)
     }
 }
