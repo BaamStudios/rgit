@@ -437,6 +437,43 @@ Limits of step 1, each removed by the step named:
 | Reference names that are not UTF-8 are refused | #214, then #736 |
 | `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `TZ` and the trace variables are still read from the process by the plumbing | #724 |
 
+### Status update, 6 December 2026
+
+This section records the state after the library waves of December 2026;
+the decision above is unchanged.
+
+| Limit of step 1 | State |
+|---|---|
+| `status`: renames, ahead/behind, operation in progress, submodule detail | removed (#726) |
+| `status` and filter drivers | removed (#725): content goes through the porcelain converter with `clean`/`process` drivers |
+| Replace refs, grafts, commit-graph | removed (#723): the facade wraps `rgit_porcelain::Repo`; `log` with paths also uses the changed-path Bloom filters |
+| The facade's own glue | revisions and content conversion call `rgit-porcelain`; the status walk is the porcelain's except the untracked walk |
+| Reference names that are not UTF-8 | removed (#214, #736) |
+| Environment read from the process | `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_ALLOC_LIMIT` are no longer read by the library; open (#724): the local time zone without `TZ` in the `Environment`, some variables of the transfer code, the environment of programs the library starts, tracing |
+
+| Step | State |
+|---|---|
+| 2, handle (#723) | done |
+| 3, work tree content (#725) | done |
+| 4, status (#726) | done |
+| 5, diff (#727) | done |
+| 6, history (#728) | done, with notes, reflogs, pretty formats, shortlog, name-rev, signatures, grep and `for-each-ref` formats |
+| 7, index and commit (#729) | done, with stash and sparse checkout |
+| 8, branches, tags, switch (#730) | done, with worktrees and reference transactions |
+| 9, merge and sequencer (#731) | done, with apply and bisect |
+| 10, transfer (#732) | done: fetch, push, pull, clone, ls-remote, submodules, credentials |
+| 11, maintenance (#733) | done: gc, repack, prune, pack-refs, commit-graph, multi-pack index, maintenance run, fsck |
+| Process-wide state (#724) | in progress |
+| Purity check in CI (#734) | done |
+| Name and publication (#735) | open |
+
+Each area has a facade API and a guide in `docs/library`; the command line
+and the facade run the same `rgit-porcelain` code on the same handle
+(`rgit_porcelain::Repo`); commands call the porcelain directly, since they
+need git's output formats, and use the facade for its error mapping. What the
+facade does not offer yet is listed under "Remaining work" in
+`docs/library/api-roadmap.md`.
+
 ## Open questions (owner)
 
 Tracked in #735.
