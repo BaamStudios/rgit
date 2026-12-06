@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use bstr::{BStr, BString, ByteSlice};
 use rgit_hash::ObjectId;
 use rgit_pathspec::{ParseOptions, Pathspec};
-use rgit_porcelain::blame::{Scoreboard, Settings};
+use rgit_porcelain::blame::{IgnoreRevsError, Scoreboard, Settings, WorkTreeError};
 use rgit_porcelain::bloom::{BloomAnswer, BloomFilter};
 use rgit_porcelain::describe::{self as porcelain_describe, Name, Names, Search};
 use rgit_porcelain::messages::{blame as blame_msg, describe as describe_msg};
@@ -1009,8 +1009,26 @@ pub struct BlameOptions {
     moves: bool,
     copies: u8,
     ignore_revs: Vec<ObjectId>,
+    ignore_revs_files: Vec<std::path::PathBuf>,
     show_root: Option<bool>,
+    final_version: FinalVersion,
+    reverse: Option<BString>,
+    since: Option<i64>,
+    excludes: Vec<BString>,
+    no_textconv: bool,
     cancel: Option<Cancel>,
+}
+
+/// Which version of the file [`Repository::blame`] blames.
+#[derive(Debug, Clone, Default)]
+enum FinalVersion {
+    /// The commit of [`BlameOptions::rev`].
+    #[default]
+    Commit,
+    /// The work tree file, on top of the commit.
+    WorkTree,
+    /// Given contents, on top of the commit.
+    Contents(Vec<u8>),
 }
 
 impl BlameOptions {
@@ -1021,7 +1039,10 @@ impl BlameOptions {
     }
 
     /// The commit whose version of the file is blamed (a revision
-    /// expression; default `HEAD`). The work tree is not looked at.
+    /// expression; default `HEAD`). With [`BlameOptions::work_tree`] or
+    /// [`BlameOptions::contents`] the commit the uncommitted version is
+    /// compared with; with [`BlameOptions::reverse`] the end of the
+    /// range.
     #[must_use]
     pub fn rev(mut self, rev: impl AsRef<[u8]>) -> BlameOptions {
         self.rev = Some(rev.as_ref().into());
@@ -1082,6 +1103,98 @@ impl BlameOptions {
         self
     }
 
+    /// Blame the work tree version of the file, as `git blame <path>`
+    /// does without a revision: lines that differ from the commit
+    /// ([`BlameOptions::rev`], default `HEAD`, plus `MERGE_HEAD` during a
+    /// merge) belong to a pseudo commit with the null object id
+    /// ("Not Committed Yet"; see [`BlameHunk::is_uncommitted`]). The file
+    /// is read in its repository form (as `git add` would store it).
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let blame = repo.blame("src/lib.rs", rgit::BlameOptions::new().work_tree(true))?;
+    /// let mine = blame.hunks().iter().filter(|h| h.is_uncommitted()).count();
+    /// println!("{mine} uncommitted hunks");
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn work_tree(mut self, work_tree: bool) -> BlameOptions {
+        self.final_version = if work_tree {
+            FinalVersion::WorkTree
+        } else {
+            FinalVersion::Commit
+        };
+        self
+    }
+
+    /// `--contents`: blame `data` as if it were the file on top of the
+    /// commit ([`BlameOptions::rev`], default `HEAD`); its own lines
+    /// belong to the null object id, as with [`BlameOptions::work_tree`].
+    #[must_use]
+    pub fn contents(mut self, data: impl Into<Vec<u8>>) -> BlameOptions {
+        self.final_version = FinalVersion::Contents(data.into());
+        self
+    }
+
+    /// `--reverse <start>..<rev>`: blame the version of `start` and walk
+    /// forward towards [`BlameOptions::rev`] (default `HEAD`): each line
+    /// gets the last commit in which it still existed. Cannot be combined
+    /// with [`BlameOptions::work_tree`] or [`BlameOptions::contents`].
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let blame = repo.blame("README.md", rgit::BlameOptions::new().reverse("v1.0"))?;
+    /// for hunk in blame.hunks() {
+    ///     println!("lines {}+{} lived until {}", hunk.final_start, hunk.lines, hunk.commit);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn reverse(mut self, start: impl AsRef<[u8]>) -> BlameOptions {
+        self.reverse = Some(start.as_ref().into());
+        self
+    }
+
+    /// `--since=<date>`: commits older than `seconds` (since the epoch)
+    /// are boundaries that take every line reaching them.
+    #[must_use]
+    pub fn since(mut self, seconds: i64) -> BlameOptions {
+        self.since = Some(seconds);
+        self
+    }
+
+    /// `^<rev>` (or `<rev>..` before [`BlameOptions::rev`]): the commits
+    /// reachable from `rev` are boundaries.
+    #[must_use]
+    pub fn exclude(mut self, rev: impl AsRef<[u8]>) -> BlameOptions {
+        self.excludes.push(rev.as_ref().into());
+        self
+    }
+
+    /// `--ignore-revs-file`: ignore the commits listed in `path` (full
+    /// object names, one per line, `#` comments), after those of the
+    /// files of `blame.ignoreRevsFile`; an empty path forgets the files
+    /// named before it (also those of the configuration).
+    #[must_use]
+    pub fn ignore_revs_file(mut self, path: impl Into<std::path::PathBuf>) -> BlameOptions {
+        self.ignore_revs_files.push(path.into());
+        self
+    }
+
+    /// `--[no-]textconv`: run each version of the file through the
+    /// textconv filter of its `diff=<driver>` attribute
+    /// (`diff.<driver>.textconv`) before comparing. On by default, as for
+    /// `git blame`.
+    #[must_use]
+    pub fn textconv(mut self, textconv: bool) -> BlameOptions {
+        self.no_textconv = !textconv;
+        self
+    }
+
     /// Stop with [`Error::Cancelled`] once `cancel` is cancelled (checked
     /// before the computation starts).
     #[must_use]
@@ -1116,6 +1229,17 @@ pub struct BlameHunk {
     /// The lines stayed with a commit of [`BlameOptions::ignore_rev`]
     /// because no older line matched.
     pub unblamable: bool,
+}
+
+impl BlameHunk {
+    /// The lines are not committed: they come from the work tree
+    /// ([`BlameOptions::work_tree`]) or the given contents
+    /// ([`BlameOptions::contents`]); [`BlameHunk::commit`] is the null
+    /// object id.
+    #[must_use]
+    pub fn is_uncommitted(&self) -> bool {
+        self.commit.is_null()
+    }
 }
 
 /// One line of a [`Blame`].
@@ -1196,25 +1320,62 @@ impl Repository {
     /// # }
     /// ```
     ///
-    /// Not done (yet) compared with the command: the work tree version
-    /// (blame without a revision), `textconv` filters, `--reverse`,
-    /// `--since`, ranges like `A..B`, `blame.ignoreRevsFile`.
+    /// The final version can also be the work tree
+    /// ([`BlameOptions::work_tree`]) or given contents
+    /// ([`BlameOptions::contents`]); [`BlameOptions::reverse`] walks
+    /// forward instead. The commits of `blame.ignoreRevsFile` are ignored
+    /// like those of [`BlameOptions::ignore_rev`].
     ///
     /// # Errors
-    /// [`Error::PathNotFound`] when the commit has no such file,
-    /// [`Error::InvalidArgument`] for a line range outside the file, the
-    /// errors of [`Repository::rev_parse`], [`Error::ObjectNotFound`] for
-    /// missing objects, [`Error::Cancelled`].
+    /// [`Error::PathNotFound`] when the commit (or for the work tree, the
+    /// index and `HEAD`) has no such file,
+    /// [`Error::InvalidArgument`] for a line range outside the file, an
+    /// unreadable ignore-revs file or one with a line that is not an
+    /// object name, and for [`BlameOptions::reverse`] combined with the
+    /// work tree or contents or with the same start and end;
+    /// [`Error::Io`] when the work tree file cannot be read; the errors of
+    /// [`Repository::rev_parse`], [`Error::ObjectNotFound`] for missing
+    /// objects, [`Error::Cancelled`].
     pub fn blame(&self, path: impl AsRef<[u8]>, options: BlameOptions) -> Result<Blame> {
         let path = path.as_ref();
         let rev = options.rev.clone().unwrap_or_else(|| BString::from("HEAD"));
-        let id = self.with_resolver(|resolver| {
-            let text = &*crate::refs::backend_name(&rev);
-            let id = resolver
-                .resolve(text)
-                .map_err(|e| Repository::revision_error(resolver, text, e))?;
-            commit_of(resolver, &id)
-        })?;
+        let commit = |rev: &BStr| {
+            self.with_resolver(|resolver| {
+                let text = &*crate::refs::backend_name(rev);
+                let id = resolver
+                    .resolve(text)
+                    .map_err(|e| Repository::revision_error(resolver, text, e))?;
+                commit_of(resolver, &id)
+            })
+        };
+        let id = commit(rev.as_bstr())?;
+        let start = match &options.reverse {
+            Some(start) => {
+                if !matches!(options.final_version, FinalVersion::Commit) {
+                    return Err(Error::InvalidArgument {
+                        argument: "--reverse".to_owned(),
+                        message: blame_msg::CONTENTS_AND_REVERSE.to_owned(),
+                    });
+                }
+                let s = commit(start.as_bstr())?;
+                if s == id {
+                    return Err(Error::InvalidArgument {
+                        argument: "--reverse".to_owned(),
+                        message: blame_msg::more_than_one_to_dig(
+                            &start.to_str_lossy(),
+                            &rev.to_str_lossy(),
+                        ),
+                    });
+                }
+                Some((start, s))
+            }
+            None => None,
+        };
+        let excludes = options
+            .excludes
+            .iter()
+            .map(|r| commit(r.as_bstr()))
+            .collect::<Result<Vec<_>>>()?;
         if let Some(cancel) = &options.cancel {
             cancel.check()?;
         }
@@ -1229,14 +1390,87 @@ impl Repository {
             rgit_porcelain::blame::Error::Missing(id) => Error::ObjectNotFound { id },
         };
         let shown = path.to_str_lossy();
-        let n = sb.commit(&id).map_err(missing)?;
-        let origin =
-            sb.final_origin(n, path)
-                .map_err(missing)?
-                .ok_or_else(|| Error::PathNotFound {
-                    path: path.into(),
-                    message: blame_msg::no_such_path_in(&shown, &rev.to_str_lossy()),
+        if !options.no_textconv {
+            let checker = std::cell::RefCell::new(
+                self.attribute_checker(["diff"], crate::AttributeSource::WorkTree)?,
+            );
+            let top = self.work_dir().map(std::path::Path::to_path_buf);
+            let config = &self.config;
+            sb.textconv = Some(rgit_porcelain::blame::textconv_filter(
+                move |p: &[u8]| {
+                    // A symbolic link in the work tree shows its target.
+                    let link = top.as_ref().is_some_and(|w| {
+                        std::fs::symlink_metadata(w.join(&*p.to_os_str_lossy()))
+                            .is_ok_and(|m| m.file_type().is_symlink())
+                    });
+                    if link {
+                        return None;
+                    }
+                    let mut checker = checker.borrow_mut();
+                    let rgit_attr::State::Value(v) = checker.first_state(p) else {
+                        return None;
+                    };
+                    let name = String::from_utf8_lossy(v).into_owned();
+                    rgit_porcelain::diff::driver::load(config, &name)
+                        .ok()?
+                        .textconv
+                },
+                self.temp_dir(),
+            ));
+        }
+        let not_found = |message: String| Error::PathNotFound {
+            path: path.into(),
+            message,
+        };
+        let origin = match (&start, options.final_version) {
+            (Some((name, start)), _) => {
+                let children = rgit_porcelain::blame::children_towards(
+                    &self.repo,
+                    start,
+                    &id,
+                    options.first_parent,
+                );
+                sb.reverse(children);
+                let n = sb.commit(start).map_err(missing)?;
+                sb.reverse_start = Some(n);
+                sb.final_origin(n, path).map_err(missing)?.ok_or_else(|| {
+                    not_found(blame_msg::no_such_path_in(&shown, &name.to_str_lossy()))
+                })?
+            }
+            (None, FinalVersion::Commit) => {
+                let n = sb.commit(&id).map_err(missing)?;
+                sb.final_origin(n, path).map_err(missing)?.ok_or_else(|| {
+                    not_found(blame_msg::no_such_path_in(&shown, &rev.to_str_lossy()))
+                })?
+            }
+            (None, version) => {
+                let contents = match version {
+                    FinalVersion::Contents(data) => Some(data),
+                    _ => None,
+                };
+                let index = self.read_index().ok();
+                let now = rgit_date::DateContext::from_vars(|name| self.env.var(name)).now;
+                let (_, origin) = rgit_porcelain::blame::work_tree_origin(
+                    &mut sb,
+                    &self.repo,
+                    index.as_ref(),
+                    path,
+                    vec![id],
+                    contents,
+                    || self.blame_work_tree_file(path),
+                    now,
+                )
+                .map_err(|e| match e {
+                    WorkTreeError::NoSuchPath => not_found(blame_msg::no_such_path_in_head(&shown)),
+                    WorkTreeError::Missing(id) => Error::ObjectNotFound { id },
+                    WorkTreeError::Read(e) => e,
                 })?;
+                origin
+            }
+        };
+        for id in &excludes {
+            sb.exclude(id).map_err(missing)?;
+        }
         let final_blob = sb.content(origin).map_err(missing)?;
         let len = final_blob.len();
         let range = match options.lines {
@@ -1275,6 +1509,21 @@ impl Repository {
         Ok(Blame { hunks, content })
     }
 
+    /// The work tree file `path` in blob form, for
+    /// [`BlameOptions::work_tree`].
+    fn blame_work_tree_file(&self, path: &[u8]) -> Result<Vec<u8>> {
+        let top = self.require_work_dir()?;
+        let full = top.join(&*path.to_os_str_lossy());
+        let meta = full.symlink_metadata().map_err(|e| Error::io(&full, e))?;
+        if meta.file_type().is_symlink() {
+            return std::fs::read_link(&full)
+                .map(|t| t.into_os_string().into_encoded_bytes())
+                .map_err(|e| Error::io(&full, e));
+        }
+        let data = std::fs::read(&full).map_err(|e| Error::io(&full, e))?;
+        self.convert_to_git(path, data)
+    }
+
     /// The settings of the blame computation: the options and the diff
     /// configuration (`diff.algorithm`, `diff.indentHeuristic`,
     /// `blame.showRoot`).
@@ -1290,13 +1539,37 @@ impl Repository {
         if let Some(h) = config_bool("diff.indentheuristic") {
             diff.indent_heuristic = h;
         }
-        let ignore: HashSet<ObjectId> = options.ignore_revs.iter().copied().collect();
+        let mut ignore: HashSet<ObjectId> = HashSet::new();
+        let files =
+            rgit_porcelain::blame::ignore_revs_files(&self.config, self.work_dir(), &[] as &[&str]);
+        let files = if options.ignore_revs_files.is_empty() {
+            files
+        } else {
+            let mut all = files;
+            for f in &options.ignore_revs_files {
+                if f.as_os_str().is_empty() {
+                    all.clear();
+                } else {
+                    all.push(f.clone());
+                }
+            }
+            all
+        };
+        rgit_porcelain::blame::read_ignore_revs(&files, self.object_format(), &mut ignore)
+            .map_err(|e| Error::InvalidArgument {
+                argument: match &e {
+                    IgnoreRevsError::CannotOpen(p) => p.to_string_lossy().into_owned(),
+                    IgnoreRevsError::InvalidName(l) => String::from_utf8_lossy(l).into_owned(),
+                },
+                message: e.to_string(),
+            })?;
+        ignore.extend(options.ignore_revs.iter().copied());
         Ok(Settings {
             first_parent: options.first_parent,
             show_root: options
                 .show_root
                 .unwrap_or_else(|| config_bool("blame.showroot").unwrap_or(false)),
-            since: None,
+            since: options.since,
             diff,
             ignore_whitespace: options.ignore_whitespace,
             moves: (options.moves || options.copies > 0).then_some(20),

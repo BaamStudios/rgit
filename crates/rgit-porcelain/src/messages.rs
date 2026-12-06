@@ -69,6 +69,34 @@ pub mod blame {
         format!("no such path {path} in {rev}")
     }
 
+    /// Neither the index nor `HEAD` has the file to blame.
+    pub fn no_such_path_in_head(path: &str) -> String {
+        format!("no such path '{path}' in HEAD")
+    }
+
+    /// An ignore-revs file cannot be read.
+    pub fn cannot_open_revs_file(path: &str) -> String {
+        format!("could not open object name list: {path}")
+    }
+
+    /// A line of an ignore-revs file is not an object name.
+    pub fn invalid_object_name(name: &str) -> String {
+        format!("invalid object name: {name}")
+    }
+
+    /// `--ignore-rev` names no commit.
+    pub fn cannot_find_ignored(rev: &str) -> String {
+        format!("cannot find revision {rev} to ignore")
+    }
+
+    /// `--contents` with `--reverse`.
+    pub const CONTENTS_AND_REVERSE: &str = "--contents and --reverse do not blend well.";
+
+    /// `--reverse` with the same commit as start and end.
+    pub fn more_than_one_to_dig(a: &str, b: &str) -> String {
+        format!("More than one commit to dig up from, {a} and {b}?")
+    }
+
     /// A line range that starts after the end of the file.
     pub fn only_lines(path: &str, n: usize) -> String {
         let unit = if n == 1 { "line" } else { "lines" };

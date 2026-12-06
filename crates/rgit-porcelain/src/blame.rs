@@ -38,6 +38,12 @@ use rgit_hash::HashKind;
 use rgit_odb::ObjectDatabase;
 
 mod fuzzy;
+mod setup;
+
+pub use setup::{
+    IgnoreRevsError, WorkTreeError, children_towards, commit_parents, ignore_revs_files,
+    index_paths, merge_heads, read_ignore_revs, textconv_filter, work_tree_origin,
+};
 
 /// The contents of one version of the file, split into lines.
 pub struct Blob {

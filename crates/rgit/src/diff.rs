@@ -842,13 +842,7 @@ impl<'r> Diff<'r> {
     /// Where textconv filters get their temporary files: `$TMPDIR`, else
     /// the system's temporary directory.
     fn tmp_dir(&self) -> std::path::PathBuf {
-        let env = &self.source.repo.env;
-        let var = |name: &str| env.var(name).filter(|v| !v.is_empty());
-        match var("TMPDIR").or_else(|| var("TEMP")).or_else(|| var("TMP")) {
-            Some(v) => std::path::PathBuf::from(v),
-            None if cfg!(windows) => self.source.repo.git_dir().to_path_buf(),
-            None => std::path::PathBuf::from("/tmp"),
-        }
+        self.source.repo.temp_dir()
     }
 
     /// The contents of both sides of an entry: read while the diff was
@@ -1604,6 +1598,19 @@ fn settings(
 }
 
 impl Repository {
+    /// Where textconv filters and external diff programs get their
+    /// temporary files: `$TMPDIR` (`TEMP`, `TMP`) of the handle's
+    /// environment, else the system's temporary directory.
+    pub(crate) fn temp_dir(&self) -> std::path::PathBuf {
+        let env = &self.env;
+        let var = |name: &str| env.var(name).filter(|v| !v.is_empty());
+        match var("TMPDIR").or_else(|| var("TEMP")).or_else(|| var("TMP")) {
+            Some(v) => std::path::PathBuf::from(v),
+            None if cfg!(windows) => self.git_dir().to_path_buf(),
+            None => std::path::PathBuf::from("/tmp"),
+        }
+    }
+
     /// The tree, commit or tag `id` peeled to its tree.
     fn tree_of(&self, id: &ObjectId) -> Result<ObjectId> {
         let mut id = *id;

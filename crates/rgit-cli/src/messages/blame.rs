@@ -51,12 +51,7 @@ pub const EXTERNAL_FILE: &str = "External file (--contents)";
 pub const EXTERNAL_FILE_MAIL: &str = "<external.file>";
 
 pub const INVALID_EMPTY_RANGE: &str = "-L invalid empty range";
-pub const CONTENTS_AND_REVERSE: &str = "--contents and --reverse do not blend well.";
 pub const NO_COMMIT_TO_DIG: &str = "No commit to dig up from?";
-
-pub fn more_than_one_to_dig(a: &str, b: &str) -> String {
-    format!("More than one commit to dig up from, {a} and {b}?")
-}
 
 pub fn summary(path: &str, source: &str) -> String {
     format!("Version of {path} from {source}")
@@ -82,10 +77,6 @@ pub fn no_funcname_match(re: &str, line: usize) -> String {
 
 pub fn invalid_regex(re: &str, reason: &str) -> String {
     format!("-L parameter '{re}': {reason}")
-}
-
-pub fn no_such_path_in_head(path: &str) -> String {
-    format!("no such path '{path}' in HEAD")
 }
 
 pub fn cannot_lstat(path: &str, err: &str) -> String {
@@ -132,20 +123,11 @@ pub fn unable_to_read(hex: &str) -> String {
 
 pub const HELP_TEXTCONV: &str = "use textconv filters for the blamed file";
 
-pub fn cannot_find_ignored(rev: &str) -> String {
-    format!("cannot find revision {rev} to ignore")
-}
-
-pub fn cannot_open_revs_file(path: &str) -> String {
-    format!("could not open object name list: {path}")
-}
-
-pub fn invalid_object_name(name: &str) -> String {
-    format!("invalid object name: {name}")
-}
-
 pub fn cannot_read_graft_file(path: &str, err: &str) -> String {
     format!("reading graft file '{path}' failed: {err}")
 }
 
-pub use rgit_porcelain::messages::blame::{no_such_path_in, only_lines};
+pub use rgit_porcelain::messages::blame::{
+    CONTENTS_AND_REVERSE, cannot_find_ignored, more_than_one_to_dig, no_such_path_in,
+    no_such_path_in_head, only_lines,
+};

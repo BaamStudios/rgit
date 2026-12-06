@@ -475,3 +475,106 @@ fn blame_errors() {
     let out = fx.git_output(["blame", "-L", "9,12", "c.txt"]);
     assert_eq!(text(out.stderr), format!("fatal: {err}\n"));
 }
+
+#[test]
+fn blame_work_tree_reverse_since_and_ignore_files_match_git() {
+    let fx = history();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    // The work tree version: a changed line and a new one.
+    std::fs::write(
+        fx.work_dir().join("c.txt"),
+        "zero\none\nTWO\nthree\nfour\nfive\nsix\n",
+    )
+    .unwrap();
+    assert_eq!(
+        rgit_blame(&repo, "c.txt", BlameOptions::new().work_tree(true)),
+        git_blame(&fx, &["c.txt"])
+    );
+    let blame = repo
+        .blame("c.txt", BlameOptions::new().work_tree(true))
+        .unwrap();
+    assert!(blame.hunks().iter().any(rgit::BlameHunk::is_uncommitted));
+    assert_eq!(
+        rgit_blame(
+            &repo,
+            "c.txt",
+            BlameOptions::new().contents("zero\nnew\n2\n").rev("HEAD~1")
+        ),
+        {
+            let input = fx.work_dir().join("../contents.txt");
+            std::fs::write(&input, "zero\nnew\n2\n").unwrap();
+            let input = input.to_str().unwrap().to_owned();
+            git_blame(&fx, &["--contents", &input, "HEAD~1", "--", "c.txt"])
+        }
+    );
+    let err = repo
+        .blame("missing.txt", BlameOptions::new().work_tree(true))
+        .unwrap_err();
+    let out = fx.git_output(["blame", "missing.txt"]);
+    assert_eq!(text(out.stderr), format!("fatal: {err}\n"));
+
+    // `--reverse`, `--since`, `^rev`.
+    assert_eq!(
+        rgit_blame(
+            &repo,
+            "a.txt",
+            BlameOptions::new().reverse("v1").rev("light")
+        ),
+        git_blame(&fx, &["--reverse", "v1..light", "--", "a.txt"])
+    );
+    let since = fx.time() - 2;
+    assert_eq!(
+        rgit_blame(&repo, "c.txt", BlameOptions::new().since(since)),
+        git_blame(&fx, &[&format!("--since={since}"), "HEAD", "--", "c.txt"])
+    );
+    assert_eq!(
+        rgit_blame(&repo, "c.txt", BlameOptions::new().exclude("v1")),
+        git_blame(&fx, &["v1..HEAD", "--", "c.txt"])
+    );
+
+    // `blame.ignoreRevsFile` from the configuration, and a file given.
+    let last = text(fx.git_stdout(["rev-parse", "HEAD"]));
+    std::fs::write(
+        fx.work_dir().join(".ignore-revs"),
+        format!("# skip\n{last}"),
+    )
+    .unwrap();
+    fx.git_stdout(["config", "blame.ignoreRevsFile", ".ignore-revs"]);
+    let repo = open(&fx);
+    assert_eq!(
+        rgit_blame(&repo, "c.txt", BlameOptions::new()),
+        git_blame(&fx, &["HEAD", "--", "c.txt"])
+    );
+    assert_eq!(
+        rgit_blame(&repo, "c.txt", BlameOptions::new().ignore_revs_file("")),
+        git_blame(&fx, &["--ignore-revs-file=", "HEAD", "--", "c.txt"])
+    );
+    std::fs::write(fx.work_dir().join(".ignore-revs"), "nonsense\n").unwrap();
+    let err = repo.blame("c.txt", BlameOptions::new()).unwrap_err();
+    let out = fx.git_output(["blame", "HEAD", "--", "c.txt"]);
+    assert_eq!(text(out.stderr), format!("fatal: {err}\n"));
+}
+
+#[test]
+fn blame_textconv_matches_git() {
+    let fx = history()
+        .write(".gitattributes", "*.txt diff=upper\n")
+        .git(["config", "diff.upper.textconv", "tr a-z A-Z <"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    assert_eq!(
+        rgit_blame(&repo, "c.txt", BlameOptions::new()),
+        git_blame(&fx, &["HEAD", "--", "c.txt"])
+    );
+    let blame = repo.blame("c.txt", BlameOptions::new()).unwrap();
+    assert!(blame.content().starts_with(b"ZERO\n"));
+    let plain = repo
+        .blame("c.txt", BlameOptions::new().textconv(false))
+        .unwrap();
+    assert!(plain.content().starts_with(b"zero\n"));
+}
