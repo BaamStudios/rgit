@@ -74,10 +74,17 @@ match repo.merge("topic", &rgit::MergeOptions::new())? {
 The default message is git's ("Merge branch 'topic'", "Merge tag ..",
 "Merge commit ..", with "into <branch>" as git adds it), followed by the
 message of an annotated tag that was named and the shortlog of
-`merge.log`. The signature of a signed tag is shown as comments, but the
-library does not run gpg to check it; the merge commit gets git's
+`merge.log`. The signature of a signed tag is checked (gpg runs, as
+with git) and the result shown as comments; the merge commit gets git's
 `mergetag` header. Without a strategy, `pull.twohead` (one head) and
-`pull.octopus` (several heads) choose among the built-in strategies.
+`pull.octopus` (several heads) choose the strategies; several are tried
+in turn, as git does.
+
+The decisions (fast-forward, squash, the state files `MERGE_HEAD`,
+`MERGE_MSG`, `MERGE_MODE`, `AUTO_MERGE`, the message, the commit) are
+`rgit_porcelain::merge::session`, the same code the `rgit merge` command
+runs; the command adds hooks, the editor, `--autostash` and custom
+strategies through its `Host`.
 
 The `merge` attribute of `.gitattributes` applies as with git: `binary`,
 `union`, `text`, a configured `merge.<driver>.driver` (run by the shell in
@@ -257,8 +264,8 @@ messages, the library its callbacks and nothing else. The todo list parser
 
 ## Not yet
 
-- Custom merge strategies (`git-merge-<name>` programs), trying several
-  strategies in turn, checking tag signatures, `--autostash`.
+- Custom merge strategies (`git-merge-<name>` programs give
+  `Error::Unsupported`), `--autostash`, hooks.
 - Rebase: octopus `merge` commands in a todo list, the `apply` back end,
   `--fork-point`, `--root`, `--update-refs` for the branches in the range
   (`update-ref` commands work), the `patch` file of a stopped pick.

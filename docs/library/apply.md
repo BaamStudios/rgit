@@ -26,9 +26,12 @@ written. When one does not apply, the call returns `Error::Conflict` with
 the failing paths and git's messages (`patch failed: a.txt:3`,
 `a.txt: patch does not apply`), and nothing changes.
 
-Parsing and hunk matching are `rgit-apply`; the three-way merge, binary
-results and whitespace checks are `rgit_porcelain::apply`, shared with
-the `rgit apply` command.
+Parsing and hunk matching are `rgit-apply`; the loop over the input
+(filtering, whitespace checks, checking every file before writing, the
+writing itself, `.rej` files and the descriptions) is
+`rgit_porcelain::apply::session`, which the `rgit apply` command runs
+too: the command prints what the session reports, the library turns it
+into diagnostics.
 
 ## Options
 
@@ -38,7 +41,12 @@ the `rgit apply` command.
 | `target(ApplyTarget::Index)` | `--cached` (also in a bare repository) |
 | `target(ApplyTarget::Both)` | `--index`: the work tree files must match the index |
 | `three_way(true)` | `--3way` (implies `--index` unless `--cached`); conflicts in the file and in index stages 1-3 |
-| `reject(true)` | `--reject`, but the hunks left out are returned instead of written to `.rej` files |
+| `reject(true)` | `--reject`: the hunks left out are returned in the outcome |
+| `reject_files(true)` | with `reject`: also write them to `<path>.rej`, as git does |
+| `check(true)` | `--check`: nothing is written |
+| `stat(true)`, `numstat(true)`, `summary(true)` | `--stat`, `--numstat`, `--summary`: the text git prints is `ApplyOutcome::report`; nothing is applied |
+| `include(pattern)`, `exclude(pattern)` | `--include=<pattern>`, `--exclude=<pattern>` (in the order given) |
+| `intent_to_add(true)` | `--intent-to-add` (with `ApplyTarget::WorkTree`) |
 | `reverse(true)` | `-R` |
 | `whitespace(WhitespaceAction::Warn / Fix / Error)` | `--whitespace=warn / fix / error-all` |
 | `ignore_space_change(true)` | `--ignore-space-change` |
@@ -56,16 +64,15 @@ the `rgit apply` command.
 `Rejected { hunks }` (with `reject`). `whitespace_errors` and
 `whitespace_fixed` count the lines with whitespace errors. Warnings
 (a file mode that differs from the patch, whitespace errors with
-`WhitespaceAction::Warn`) go to `Repository::take_diagnostics`.
+`WhitespaceAction::Warn`, the messages of `--3way` and `--reject`) go to
+`Repository::take_diagnostics`. `report` holds the output of `stat`,
+`numstat` and `summary`.
 
 ## Not yet
 
-- `--stat`, `--numstat`, `--summary`, `--check` and
-  `--build-fake-ancestor` (only applying); `--include`/`--exclude`,
-  `--intent-to-add`, `--inaccurate-eof`, `--allow-overlap`,
-  `--unsafe-paths`.
-- `--ours`/`--theirs`/`--union` for the three-way merge; adding the same
-  new file on both sides (`--3way` on a path already in the index) is
-  refused as `already exists in index`.
+- `--build-fake-ancestor`, `--inaccurate-eof`, `--allow-overlap`,
+  `--unsafe-paths`, `--no-add`, `-z`, `--verbose` (the settings exist in
+  the session; the library has no options for them yet).
+- `--ours`/`--theirs`/`--union` for the three-way merge.
 - `git am` stays with the command line (mailbox splitting and parsing);
   it applies each message with the command's `apply`.
