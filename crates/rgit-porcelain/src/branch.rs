@@ -599,7 +599,8 @@ pub fn delete<O: ObjectInfo + ?Sized>(
             warnings,
         });
     }
-    run(RefUpdate::delete(refname.as_str(), hash, Some(oid)).no_deref(true))?;
+    // As in git, no old value is expected: the hooks see the null id.
+    run(RefUpdate::delete(refname.as_str(), hash, None).no_deref(true))?;
     if !remote {
         remove_config(&c.config_path(), name);
     }
@@ -817,7 +818,9 @@ where
             // Its log was moved above; the delete must not take it along.
         }
         if old != new {
-            let mut silent = (c.hooks)().without_reflogs();
+            // git writes the new name directly, without a transaction:
+            // no `reference-transaction` hook.
+            let mut silent = (c.hooks)().without_reflogs().with_transaction_hook(None);
             // A dangling symbolic reference of the new name is overwritten.
             let dangling = matches!(c.store.read_raw(&new_ref), Ok(Some(Target::Symbolic(_))));
             let update = if dangling {

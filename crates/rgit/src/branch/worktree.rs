@@ -81,6 +81,8 @@ pub struct WorktreeAddOptions {
     force: bool,
     lock: Option<String>,
     cancel: Option<crate::Cancel>,
+    relative_paths: Option<bool>,
+    run_hooks: bool,
 }
 
 impl WorktreeAddOptions {
@@ -140,6 +142,37 @@ impl WorktreeAddOptions {
     /// Lock the new worktree with this reason (`--lock --reason`).
     pub fn lock(mut self, reason: impl Into<String>) -> WorktreeAddOptions {
         self.lock = Some(reason.into());
+        self
+    }
+
+    /// Link the worktree and the repository with relative paths
+    /// (`--relative-paths`, `--no-relative-paths`); default
+    /// `worktree.useRelativePaths`. Relative links turn on
+    /// `extensions.relativeWorktrees` (and repository format version 1),
+    /// as git does.
+    ///
+    /// ```
+    /// let options = rgit::WorktreeAddOptions::new().relative_paths(true);
+    /// # let _ = options;
+    /// ```
+    pub fn relative_paths(mut self, yes: bool) -> WorktreeAddOptions {
+        self.relative_paths = Some(yes);
+        self
+    }
+
+    /// Run the hooks `git worktree add` runs: `reference-transaction`
+    /// for the update of the new `HEAD` (and of a new branch) and
+    /// `post-checkout` (`<null> <commit> 1`) in the new worktree after
+    /// the checkout (default: no hooks). What they write goes to
+    /// [`Repository::take_diagnostics`] of the repository; a failing
+    /// `post-checkout` is a warning there, the worktree stays.
+    ///
+    /// ```
+    /// let options = rgit::WorktreeAddOptions::new().new_branch("topic").run_hooks(true);
+    /// # let _ = options;
+    /// ```
+    pub fn run_hooks(mut self, yes: bool) -> WorktreeAddOptions {
+        self.run_hooks = yes;
         self
     }
 }
@@ -231,9 +264,15 @@ impl Repository {
     /// [`WorktreeAddOptions::force`]), or the branch is checked out
     /// elsewhere or exists already (`new_branch`);
     /// [`Error::ReferenceNotFound`] for a branch that does not exist;
-    /// [`Error::Unsupported`] for a reftable repository, per-worktree
-    /// configuration or a sparse checkout; [`Error::Io`]. A failed add
-    /// leaves nothing behind.
+    /// [`Error::Conflict`] when a `reference-transaction` hook refuses
+    /// (with [`WorktreeAddOptions::run_hooks`]); [`Error::Io`]. A failed
+    /// add leaves nothing behind.
+    ///
+    /// Reftable repositories, per-worktree configuration
+    /// (`extensions.worktreeConfig`: the new worktree starts with the
+    /// main worktree's `config.worktree`) and sparse checkouts (it starts
+    /// with the current patterns and checks out only what they select)
+    /// work as with `git worktree add`.
     pub fn add_worktree(
         &self,
         path: impl AsRef<Path>,
@@ -245,24 +284,6 @@ impl Repository {
         let base = self.work_dir().unwrap_or(self.common_dir());
         let path = rgit_repo::path::normalize(&base.join(path.as_ref()));
         let shown = path.display().to_string();
-        if self.setup.format.ref_storage == rgit_repo::RefStorage::Reftable {
-            return Err(Error::Unsupported {
-                feature: "worktrees of reftable repositories",
-                detail: shown,
-            });
-        }
-        if self.setup.format.worktree_config {
-            return Err(Error::Unsupported {
-                feature: "per-worktree configuration",
-                detail: "extensions.worktreeConfig".to_owned(),
-            });
-        }
-        if self.config.bool("core.sparsecheckout").ok().flatten() == Some(true) {
-            return Err(Error::Unsupported {
-                feature: "sparse checkout",
-                detail: "core.sparseCheckout".to_owned(),
-            });
-        }
         let start = options
             .commit
             .as_ref()
@@ -295,7 +316,11 @@ impl Repository {
                 Some(full)
             }
             (None, Some(name)) => {
-                self.create_branch(name, start, false)?;
+                self.create_branch_with(
+                    name,
+                    Some(start),
+                    crate::BranchOptions::new().run_hooks(options.run_hooks),
+                )?;
                 Some(format!("refs/heads/{}", backend_name(name)))
             }
             (None, None) => None,
@@ -331,10 +356,38 @@ impl Repository {
         let made = (|| -> Result<Worktree> {
             std::fs::create_dir_all(admin.join_git("refs")).map_err(|e| Error::io(&admin, e))?;
             write_file(&admin.join_git("locked"), msg::INITIALIZING.as_bytes())?;
-            worktrees::write_links(&admin, &path, false).map_err(|(p, e)| Error::io(p, e))?;
+            let relative = worktrees::use_relative(&self.config, options.relative_paths);
+            worktrees::write_links(&admin, &path, relative).map_err(|(p, e)| Error::io(p, e))?;
             write_file(&admin.join_git("commondir"), b"../..\n")?;
-            let null = ObjectId::null(self.object_format()).to_hex();
-            write_file(&admin.join_git("HEAD"), format!("{null}\n").as_bytes())?;
+            let null = ObjectId::null(self.object_format());
+            if self.setup.format.ref_storage == rgit_repo::RefStorage::Reftable {
+                // The worktree gets a stack of its own for its
+                // per-worktree references; `HEAD` lives there.
+                let shared = rgit_porcelain::ref_update::shared_repository(&self.config);
+                rgit_refs::reftable::backend::create(&admin, self.object_format(), shared)
+                    .map_err(|e| Error::io(&admin, e))?;
+            } else {
+                write_file(
+                    &admin.join_git("HEAD"),
+                    format!("{}\n", null.to_hex()).as_bytes(),
+                )?;
+            }
+            if relative {
+                worktrees::enable_relative_extension(&common, &self.config).map_err(|e| {
+                    Error::Config {
+                        message: e.to_string(),
+                    }
+                })?;
+            }
+            worktrees::copy_worktree_config(self.setup.format.worktree_config, &common, &admin)
+                .map_err(|(p, e)| Error::io(p, e))?;
+            let sparse = self.config.bool("core.sparsecheckout").ok().flatten() == Some(true);
+            worktrees::copy_sparse_checkout(
+                sparse,
+                &rgit_porcelain::sparse::file_path(&self.setup.absolute_git_dir()),
+                &admin,
+            )
+            .map_err(|(p, e)| Error::io(p, e))?;
 
             // Check out in the new worktree.
             let mut open = OpenOptions::new();
@@ -345,10 +398,31 @@ impl Repository {
                 Some(full) => RefUpdate::symref_update("HEAD", full.as_str(), None),
                 None => RefUpdate::update("HEAD", commit, None),
             };
-            wt.run_updates(&store, vec![head.no_deref(true)], &["HEAD"])?;
+            let hooks = wt.ref_hooks(options.run_hooks)?;
+            wt.run_updates_with(&store, vec![head.no_deref(true)], &["HEAD"], hooks.as_ref())?;
             let tree = wt.commit_tree(&commit)?;
             let empty = ObjectId::empty_tree(self.object_format());
             wt.move_index(&path, empty, (tree, commit, branch.clone()), false)?;
+            // git checks out with `reset --hard`: `ORIG_HEAD`, a reflog
+            // entry for `HEAD`, and `AUTO_MERGE` goes (twice, as git
+            // does, for the hooks).
+            let hard = [
+                RefUpdate::update("ORIG_HEAD", commit, None)
+                    .no_deref(true)
+                    .message("updating ORIG_HEAD".to_owned()),
+                RefUpdate::update("HEAD", commit, Some(commit))
+                    .message("reset: moving to HEAD".to_owned()),
+                RefUpdate::delete("AUTO_MERGE", self.object_format(), None).no_deref(true),
+                RefUpdate::delete("AUTO_MERGE", self.object_format(), None).no_deref(true),
+            ];
+            for update in hard {
+                wt.run_updates_with(&store, vec![update], &[], hooks.as_ref())?;
+            }
+            if let Some(hooks) = &hooks {
+                hooks.run_after("post-checkout", &[&null.to_hex(), &commit.to_hex(), "1"]);
+            }
+            drop(hooks);
+            self.push_diagnostics(wt.take_diagnostics());
             match &options.lock {
                 Some(reason) => {
                     write_file(&admin.join_git("locked"), format!("{reason}\n").as_bytes())?

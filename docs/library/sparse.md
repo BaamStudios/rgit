@@ -18,6 +18,7 @@ The library honours both; nothing has to be switched on.
 | `Repository::status`, `Repository::diff`, `Repository::index` | read the index with sparse directories expanded; skip-worktree files are not reported as deleted; a skip-worktree file present in the work tree loses the bit (unless `sparse.expectFilesOutsideOfPatterns`) |
 | `Repository::add` | leaves files outside the patterns and skip-worktree entries alone and lists them in `AddOutcome::outside_sparse` (git exits with 1); `AddOptions::sparse(true)` is `git add --sparse` |
 | `Repository::reset`, `Repository::restore` | new entries outside the patterns get the skip-worktree bit; `--hard` and `restore --worktree` write no file outside the patterns |
+| `Repository::add_worktree` | the new worktree starts with the current patterns (in its own `info/sparse-checkout`) and writes only the files inside them, as `git worktree add` does |
 | `Repository::switch`, `Repository::merge` (and cherry-pick, revert, rebase) | update only the files inside the patterns; files the update could not bring in line are warnings in the diagnostics |
 | every index write | a sparse index is written sparse again, as git would (new directories outside the cone collapsed, directories listed file by file kept so) |
 
@@ -120,7 +121,5 @@ O(files in HEAD) rather than O(files checked out).
 
 ## Not yet
 
-- `Repository::add_worktree` still refuses a repository with
-  `core.sparseCheckout` (the new worktree would need its own patterns).
 - Changing the patterns (`git sparse-checkout set/add/reapply`) is not
   part of the facade.

@@ -81,16 +81,7 @@ fn display(p: &Path) -> String {
 /// Whether links are written with relative paths: `--[no-]relative-paths`,
 /// else `worktree.useRelativePaths`.
 fn use_relative(repo: &Repo, opt: i32) -> bool {
-    match opt {
-        0 => false,
-        1 => true,
-        _ => repo
-            .config
-            .bool("worktree.userelativepaths")
-            .ok()
-            .flatten()
-            .unwrap_or(false),
-    }
+    worktrees::use_relative(&repo.config, (opt >= 0).then_some(opt > 0))
 }
 
 /// Write the two links between the admin directory `admin` and the work
@@ -108,20 +99,9 @@ fn write_file(path: &Path, data: &[u8]) -> Result<(), Die> {
 
 /// Relative links need `extensions.relativeWorktrees` (and repository
 /// format version 1).
-fn enable_relative_extension(ctx: &Context, repo: &Repo) -> Result<(), Die> {
-    if repo
-        .config
-        .bool("extensions.relativeworktrees")
-        .ok()
-        .flatten()
-        .unwrap_or(false)
-    {
-        return Ok(());
-    }
-    let child = Child::in_repo(ctx, repo)?;
-    child.run(&["config", "core.repositoryformatversion", "1"], false)?;
-    child.run(&["config", "extensions.relativeWorktrees", "true"], false)?;
-    Ok(())
+fn enable_relative_extension(_ctx: &Context, repo: &Repo) -> Result<(), Die> {
+    worktrees::enable_relative_extension(&repo.setup.absolute_common_dir(), &repo.config)
+        .map_err(crate::repo_objects::die)
 }
 
 /// rgit's own commands, run as children (in the new worktree for `add`).
@@ -723,37 +703,24 @@ fn add_worktree(
 
 /// With `extensions.worktreeConfig`, the new worktree starts with the main
 /// worktree's `config.worktree`, without `core.bare` and `core.worktree`.
-fn copy_worktree_config(ctx: &Context, repo: &Repo, common: &Path, admin: &Path) -> Result<(), Die> {
-    if !repo.setup.format.worktree_config {
-        return Ok(());
-    }
-    let src = common.join_git("config.worktree");
-    let Ok(data) = std::fs::read(&src) else {
-        return Ok(());
-    };
-    let dst = admin.join_git("config.worktree");
-    write_file(&dst, &data)?;
-    let child = Child::in_repo(ctx, repo)?;
-    let file = dst.display().to_string();
-    for key in ["core.bare", "core.worktree"] {
-        // Not set is fine.
-        let _ = child.output(&["config", "--file", &file, "--unset-all", key]);
-    }
-    Ok(())
+fn copy_worktree_config(_ctx: &Context, repo: &Repo, common: &Path, admin: &Path) -> Result<(), Die> {
+    worktrees::copy_worktree_config(repo.setup.format.worktree_config, common, admin)
+        .map_err(|(path, e)| fatal(format!("could not write '{}': {}", path.display(), strerror(&e))))
 }
 
 /// In a sparse checkout the new worktree starts with the current
 /// worktree's sparse-checkout patterns (git-sparse-checkout(1), `set`).
 fn copy_sparse_checkout(repo: &Repo, admin: &Path) -> Result<(), Die> {
-    if !crate::sparse::enabled(&repo.config) {
-        return Ok(());
-    }
-    let Ok(data) = std::fs::read(crate::sparse::file_path(repo)) else {
-        return Ok(());
-    };
-    let info = admin.join_git("info");
-    std::fs::create_dir_all(&info).map_err(|e| Die::Fatal(e.to_string()))?;
-    write_file(&info.join_git("sparse-checkout"), &data)
+    let enabled = crate::sparse::enabled(&repo.config);
+    worktrees::copy_sparse_checkout(enabled, &crate::sparse::file_path(repo), admin).map_err(
+        |(path, e)| {
+            if path.ends_with("info") {
+                Die::Fatal(e.to_string())
+            } else {
+                fatal(format!("could not write '{}': {}", path.display(), strerror(&e)))
+            }
+        },
+    )
 }
 
 /// `post-checkout` with `<null> <new> 1`, run in the new worktree.

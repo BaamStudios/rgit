@@ -121,7 +121,7 @@ pub struct BranchCreated {
 impl Repository {
     /// The library's view of this repository for the branch operations
     /// of `rgit-porcelain`; runs `f` with it.
-    fn with_branch_context<T>(
+    pub(super) fn with_branch_context<T>(
         &self,
         store: &FilesStore,
         ref_hooks: Option<&RefHooks<'_>>,
@@ -268,39 +268,35 @@ impl Repository {
     /// [`Error::Conflict`] if a worktree has it checked out or it is not
     /// fully merged, [`Error::Locked`].
     pub fn delete_branch(&self, name: impl AsRef<[u8]>, force: bool) -> Result<ObjectId> {
-        self.delete_branch_cancellable(name.as_ref(), force, None)
+        self.delete_branch_with(name, super::DeleteBranchOptions::new().force(force))
     }
 
-    /// [`Repository::delete_branch`] that stops with
-    /// [`Error::Cancelled`] before it changes anything when `cancel` is
-    /// cancelled.
+    /// [`Repository::delete_branch`] with [`DeleteBranchOptions`](super::DeleteBranchOptions):
+    /// `-D` and the `reference-transaction` hook.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
+    /// use rgit::DeleteBranchOptions;
+    ///
     /// let repo = rgit::Repository::open(".")?;
-    /// repo.delete_branch_with("old-topic", false, &rgit::Cancel::new())?;
+    /// repo.delete_branch_with("topic", DeleteBranchOptions::new().force(true).run_hooks(true))?;
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
-    /// As [`Repository::delete_branch`], and [`Error::Cancelled`].
+    /// As [`Repository::delete_branch`]; [`Error::Conflict`] when a hook
+    /// refuses.
     pub fn delete_branch_with(
         &self,
         name: impl AsRef<[u8]>,
-        force: bool,
-        cancel: &crate::Cancel,
+        options: super::DeleteBranchOptions,
     ) -> Result<ObjectId> {
-        self.delete_branch_cancellable(name.as_ref(), force, Some(cancel))
-    }
-
-    fn delete_branch_cancellable(
-        &self,
-        name: &[u8],
-        force: bool,
-        cancel: Option<&crate::Cancel>,
-    ) -> Result<ObjectId> {
+        let cancel = options.cancel.as_ref();
         crate::cancel::check(cancel)?;
+        let force = options.force;
+        let ref_hooks = self.ref_hooks(options.run_hooks)?;
+        let name = name.as_ref();
         let short = &*backend_name(name);
         let store = self.ref_store()?;
         let head = self.head()?.id();
@@ -309,7 +305,7 @@ impl Repository {
             .resolve_oid(&format!("refs/heads/{short}"))
             .ok()
             .flatten();
-        let r = self.with_branch_context(&store, None, |c| {
+        let r = self.with_branch_context(&store, ref_hooks.as_ref(), |c| {
             self.with_resolver(|r| {
                 rgit_porcelain::branch::delete(c, r, short, force, false, head.as_ref())
             })

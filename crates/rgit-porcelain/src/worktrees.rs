@@ -457,3 +457,94 @@ pub fn checked_out_branches(
     }
     out
 }
+
+/// Whether `worktree add` writes the links relative to each other:
+/// `given` (`--[no-]relative-paths`), else `worktree.useRelativePaths`.
+///
+/// ```
+/// let config = rgit_config::ConfigSet::new();
+/// assert!(!rgit_porcelain::worktrees::use_relative(&config, None));
+/// assert!(rgit_porcelain::worktrees::use_relative(&config, Some(true)));
+/// ```
+#[must_use]
+pub fn use_relative(config: &rgit_config::ConfigSet, given: Option<bool>) -> bool {
+    given.unwrap_or_else(|| {
+        config
+            .bool("worktree.userelativepaths")
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    })
+}
+
+/// Relative links need `extensions.relativeWorktrees` and repository
+/// format version 1: sets both in `<common>/config` unless the extension
+/// is on already (`config`).
+///
+/// # Errors
+/// The configuration file cannot be written.
+pub fn enable_relative_extension(
+    common: &Path,
+    config: &rgit_config::ConfigSet,
+) -> crate::Result<()> {
+    if config
+        .bool("extensions.relativeworktrees")
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    let file = common.join_git("config");
+    crate::submodule::set_in_file(&file, "core.repositoryformatversion", Some("1"))?;
+    crate::submodule::set_in_file(&file, "extensions.relativeWorktrees", Some("true"))
+}
+
+/// With `extensions.worktreeConfig` (`enabled`), the new worktree at
+/// `admin` starts with the main worktree's `config.worktree`, without
+/// `core.bare` and `core.worktree`. Nothing happens without that file.
+///
+/// # Errors
+/// The file that could not be written, with the reason.
+pub fn copy_worktree_config(
+    enabled: bool,
+    common: &Path,
+    admin: &Path,
+) -> Result<(), (PathBuf, std::io::Error)> {
+    if !enabled {
+        return Ok(());
+    }
+    let Ok(data) = std::fs::read(common.join_git("config.worktree")) else {
+        return Ok(());
+    };
+    let dst = admin.join_git("config.worktree");
+    std::fs::write(&dst, data).map_err(|e| (dst.clone(), e))?;
+    for key in ["core.bare", "core.worktree"] {
+        // Not set is fine.
+        let _ = crate::submodule::set_in_file(&dst, key, None);
+    }
+    Ok(())
+}
+
+/// In a sparse checkout (`enabled`) the new worktree at `admin` starts
+/// with the patterns of `file` (the current worktree's
+/// `info/sparse-checkout`). Nothing happens without that file.
+///
+/// # Errors
+/// The directory or file that could not be made, with the reason.
+pub fn copy_sparse_checkout(
+    enabled: bool,
+    file: &Path,
+    admin: &Path,
+) -> Result<(), (PathBuf, std::io::Error)> {
+    if !enabled {
+        return Ok(());
+    }
+    let Ok(data) = std::fs::read(file) else {
+        return Ok(());
+    };
+    let info = admin.join_git("info");
+    std::fs::create_dir_all(&info).map_err(|e| (info.clone(), e))?;
+    let dst = info.join_git("sparse-checkout");
+    std::fs::write(&dst, data).map_err(|e| (dst, e))
+}

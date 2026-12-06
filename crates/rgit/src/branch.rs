@@ -14,12 +14,14 @@ struct BranchesGuide;
 
 mod create;
 mod hooks;
+mod options;
 mod switch;
 mod tag;
 mod transaction;
 mod worktree;
 
 pub use create::{BranchCreated, BranchOptions, Tracking};
+pub use options::{DeleteBranchOptions, DeleteTagOptions, RenameBranchOptions};
 pub use switch::{SwitchOptions, SwitchOutcome};
 pub use tag::{TagOptions, TagReference, TagSigner, Tags};
 pub use transaction::{Expected, ReferenceTransaction};
@@ -412,45 +414,40 @@ impl Repository {
         new: impl AsRef<[u8]>,
         force: bool,
     ) -> Result<()> {
-        self.rename_branch_cancellable(old.as_ref(), new.as_ref(), force, None)
+        self.rename_branch_with(old, new, RenameBranchOptions::new().force(force))
     }
 
-    /// [`Repository::rename_branch`] that stops with
-    /// [`Error::Cancelled`] before it changes anything when `cancel` is
-    /// cancelled.
+    /// [`Repository::rename_branch`] with [`RenameBranchOptions`]: `-M`
+    /// and the `reference-transaction` hook.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
+    /// use rgit::RenameBranchOptions;
+    ///
     /// let repo = rgit::Repository::open(".")?;
-    /// repo.rename_branch_with("topic", "feature", false, &rgit::Cancel::new())?;
+    /// repo.rename_branch_with("master", "main", RenameBranchOptions::new().run_hooks(true))?;
+    /// for d in repo.take_diagnostics() {
+    ///     println!("{d}");
+    /// }
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
-    /// As [`Repository::rename_branch`], and [`Error::Cancelled`].
+    /// As [`Repository::rename_branch`]; [`Error::Conflict`] when a hook
+    /// refuses.
     pub fn rename_branch_with(
         &self,
         old: impl AsRef<[u8]>,
         new: impl AsRef<[u8]>,
-        force: bool,
-        cancel: &crate::Cancel,
-    ) -> Result<()> {
-        self.rename_branch_cancellable(old.as_ref(), new.as_ref(), force, Some(cancel))
-    }
-
-    fn rename_branch_cancellable(
-        &self,
-        old: &[u8],
-        new: &[u8],
-        force: bool,
-        cancel: Option<&crate::Cancel>,
+        options: RenameBranchOptions,
     ) -> Result<()> {
         use rgit_porcelain::messages::branch as msg;
+        let cancel = options.cancel.as_ref();
         crate::cancel::check(cancel)?;
-        let old_name = old;
+        let old_name = old.as_ref();
         let old = &*backend_name(old_name);
-        let new_name = new;
+        let new_name = new.as_ref();
         let new = &*backend_name(new_name);
         let store = self.ref_store()?;
         let current = self.current_branch(&store);
@@ -468,21 +465,12 @@ impl Repository {
                 message: msg::no_branch_named(&old_name.to_str_lossy()),
             });
         }
-        let kinds = Kinds(&self.odb);
-        let writer =
-            || rgit_porcelain::ref_update::reflog_writer(&self.setup, &self.config, &*self.env);
-        let make = || UpdateHooks::new(&kinds, store.clone(), writer());
-        let c = rgit_porcelain::branch::Context {
-            setup: &self.setup,
-            config: &self.config,
-            store: &store,
-            objects: &kinds,
-            current: current.as_deref(),
-            hooks: &make,
-        };
-        rgit_porcelain::branch::rename_or_copy(&c, old, new, false, force, |_| {
-            Wrapped(Error::InvalidRefName {
-                name: new_name.into(),
+        let hooks = self.ref_hooks(options.run_hooks)?;
+        self.with_branch_context(&store, hooks.as_ref(), |c| {
+            rgit_porcelain::branch::rename_or_copy(c, old, new, false, options.force, |_| {
+                Wrapped(Error::InvalidRefName {
+                    name: new_name.into(),
+                })
             })
         })
         .map_err(|Wrapped(e)| e)

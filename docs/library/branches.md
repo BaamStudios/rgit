@@ -241,8 +241,37 @@ for d in repo.take_diagnostics() {
 # }
 ```
 
-`delete_branch`, `delete_tag`, `rename_branch` and `add_worktree` run no
-hooks yet.
+Deleting and renaming take options with the same switch:
+`delete_branch_with` (`DeleteBranchOptions`, `force` is `-D`),
+`rename_branch_with` (`RenameBranchOptions`, `force` is `-M`) and
+`delete_tag_with` (`DeleteTagOptions`). The hook sees what git's hook
+sees: a deletion with the null id as old value, a rename as the deletion
+of the old name (the new name is written without a transaction, as git
+does), and for the current branch the update of `HEAD`.
+`WorktreeAddOptions::run_hooks` runs `reference-transaction` for the new
+branch and the new worktree's `HEAD`, `ORIG_HEAD` and `AUTO_MERGE`, and
+`post-checkout` (`<null> <commit> 1`) in the new worktree; their output
+goes to the diagnostics of the repository that called `add_worktree`.
+
+```rust,no_run
+use rgit::{DeleteBranchOptions, DeleteTagOptions, RenameBranchOptions, WorktreeAddOptions};
+
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+// `git branch -D old-topic`, `git branch -m master main`, `git tag -d v0.9`
+repo.delete_branch_with("old-topic", DeleteBranchOptions::new().force(true).run_hooks(true))?;
+repo.rename_branch_with("master", "main", RenameBranchOptions::new().run_hooks(true))?;
+repo.delete_tag_with("v0.9", DeleteTagOptions::new().run_hooks(true))?;
+// `git worktree add -b review ../review`, with `post-checkout`.
+repo.add_worktree("../review", WorktreeAddOptions::new().new_branch("review").run_hooks(true))?;
+for d in repo.take_diagnostics() {
+    println!("{d}");
+}
+# Ok(())
+# }
+```
+
+The plain `delete_branch`, `rename_branch` and `delete_tag` run no hooks.
 
 ## Reference transactions
 
@@ -298,10 +327,34 @@ repo.remove_worktree(&wt.path, false)?;
 # }
 ```
 
-`add_worktree` refuses repositories with the reftable format, with
-per-worktree configuration (`extensions.worktreeConfig`) or a sparse
-checkout for now (`Error::Unsupported`), and writes absolute links
-(`worktree.useRelativePaths` is not applied).
+The new worktree is set up as `git worktree add` sets it up, also in
+these cases:
+
+- Reftable repositories: the worktree gets its own reftable stack for
+  `HEAD` and its other per-worktree references.
+- Per-worktree configuration (`extensions.worktreeConfig`): the new
+  worktree starts with the main worktree's `config.worktree`, without
+  `core.bare` and `core.worktree`.
+- Sparse checkouts: the new worktree starts with the current patterns
+  (cone or not) and only the files inside them are written.
+- Relative links: `WorktreeAddOptions::relative_paths(true)`
+  (`--relative-paths`), by default `worktree.useRelativePaths`, links the
+  worktree and the repository with relative paths and turns on
+  `extensions.relativeWorktrees`.
+
+Like git, the checkout leaves `ORIG_HEAD` and a `reset: moving to HEAD`
+entry in the new worktree's `HEAD` reflog.
+
+```rust,no_run
+use rgit::WorktreeAddOptions;
+
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/src/project")?;
+// A worktree that can move along with the repository.
+repo.add_worktree("../project-review", WorktreeAddOptions::new().relative_paths(true))?;
+# Ok(())
+# }
+```
 
 ## Reference names are byte strings
 
@@ -365,4 +418,4 @@ its edge, and for UTF-8 names the conversion borrows and costs nothing.
 | A lock file held by another writer | `Locked` |
 | Bare repository for `switch` | `BareRepository` |
 | A `required` filter driver failed | `Conversion` |
-| `add_worktree` in a sparse checkout, with reftable or per-worktree configuration | `Unsupported` |
+| A `reference-transaction` hook refused (with `run_hooks`) | `Conflict` |

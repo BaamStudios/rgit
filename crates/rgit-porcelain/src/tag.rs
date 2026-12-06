@@ -329,9 +329,10 @@ pub fn delete(
     found: &[(&str, ObjectId)],
 ) -> std::result::Result<(), DeleteError> {
     let mut tx = Transaction::new(store);
-    for (name, oid) in found {
+    // As in git, no old value is expected: the hooks see the null id.
+    for (name, _) in found {
         let refname = format!("{PREFIX}{name}");
-        tx.push(RefUpdate::delete(refname.as_str(), hash, Some(*oid)).no_deref(true))
+        tx.push(RefUpdate::delete(refname.as_str(), hash, None).no_deref(true))
             .map_err(DeleteError::Name)?;
     }
     tx.commit(hooks).map_err(DeleteError::Failed)

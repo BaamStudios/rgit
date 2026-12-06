@@ -437,37 +437,33 @@ impl Repository {
     /// [`Error::ReferenceNotFound`] if there is no such tag,
     /// [`Error::Locked`].
     pub fn delete_tag(&self, name: impl AsRef<[u8]>) -> Result<ObjectId> {
-        self.delete_tag_cancellable(name.as_ref(), None)
+        self.delete_tag_with(name, super::DeleteTagOptions::new())
     }
 
-    /// [`Repository::delete_tag`] that stops with [`Error::Cancelled`]
-    /// before it changes anything when `cancel` is cancelled.
+    /// [`Repository::delete_tag`] with
+    /// [`DeleteTagOptions`](super::DeleteTagOptions): the
+    /// `reference-transaction` hook.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
     /// let repo = rgit::Repository::open(".")?;
-    /// repo.delete_tag_with("v0.1", &rgit::Cancel::new())?;
+    /// repo.delete_tag_with("v0.9", rgit::DeleteTagOptions::new().run_hooks(true))?;
     /// # Ok(())
     /// # }
     /// ```
     ///
     /// # Errors
-    /// As [`Repository::delete_tag`], and [`Error::Cancelled`].
+    /// As [`Repository::delete_tag`]; [`Error::Conflict`] when a hook
+    /// refuses.
     pub fn delete_tag_with(
         &self,
         name: impl AsRef<[u8]>,
-        cancel: &crate::Cancel,
+        options: super::DeleteTagOptions,
     ) -> Result<ObjectId> {
-        self.delete_tag_cancellable(name.as_ref(), Some(cancel))
-    }
-
-    fn delete_tag_cancellable(
-        &self,
-        name: &[u8],
-        cancel: Option<&crate::Cancel>,
-    ) -> Result<ObjectId> {
+        let cancel = options.cancel.as_ref();
         crate::cancel::check(cancel)?;
-        let name_bytes = name;
+        let ref_hooks = self.ref_hooks(options.run_hooks)?;
+        let name_bytes = name.as_ref();
         let short = &*backend_name(name_bytes);
         let store = self.ref_store()?;
         let names = [short.to_owned()];
@@ -479,7 +475,7 @@ impl Repository {
             });
         };
         let kinds = Kinds(&self.odb);
-        let mut hooks = self.update_hooks(&kinds, None)?;
+        let mut hooks = self.update_hooks(&kinds, ref_hooks.as_ref())?;
         rgit_porcelain::tag::delete(&store, &mut hooks, self.object_format(), &found).map_err(
             |e| match e {
                 rgit_porcelain::tag::DeleteError::Name(e)

@@ -237,9 +237,10 @@ pub use apply::{
 };
 pub use bisect::{BisectMark, BisectOptions, BisectStep};
 pub use branch::{
-    Branch, BranchCreated, BranchFilter, BranchKind, BranchOptions, Branches, Expected,
-    ReferenceTransaction, SwitchOptions, SwitchOutcome, TagOptions, TagReference, TagSigner, Tags,
-    Tracking, Worktree, WorktreeAddOptions,
+    Branch, BranchCreated, BranchFilter, BranchKind, BranchOptions, Branches, DeleteBranchOptions,
+    DeleteTagOptions, Expected, ReferenceTransaction, RenameBranchOptions, SwitchOptions,
+    SwitchOutcome, TagOptions, TagReference, TagSigner, Tags, Tracking, Worktree,
+    WorktreeAddOptions,
 };
 pub use cancel::Cancel;
 pub use config::{Config, ConfigEditor, ConfigEntry, ConfigScope};

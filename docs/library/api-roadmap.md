@@ -108,14 +108,7 @@ facilities of the process (see
 [stash](stash.md), [sparse](sparse.md))
 
 - Sparse checkout: changing the patterns (`sparse-checkout set/add/
-  reapply`); `add_worktree` in a sparse checkout.
-
-**Branches** ([branches](branches.md))
-
-- Hooks for `delete_branch`, `delete_tag`, `rename_branch` and
-  `add_worktree`.
-- `add_worktree` with reftable, `extensions.worktreeConfig` or a sparse
-  checkout; `worktree.useRelativePaths`.
+  reapply`).
 
 **Merge, sequencer, apply, bisect** ([merge](merge.md), [apply](apply.md),
 [bisect](bisect.md))
