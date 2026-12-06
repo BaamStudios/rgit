@@ -168,6 +168,10 @@ impl ObjectLookup for Objects {
         self.0.prefix_matches(prefix)
     }
 
+    fn abbrev_matches(&self, prefix: &Prefix) -> Result<Vec<ObjectId>, LookupError> {
+        self.0.abbrev_matches(prefix)
+    }
+
     fn is_shallow(&self, oid: &ObjectId) -> bool {
         self.0.is_shallow(oid)
     }

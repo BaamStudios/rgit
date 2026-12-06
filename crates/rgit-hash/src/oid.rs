@@ -310,11 +310,19 @@ impl Prefix {
         if self.kind() != oid.kind() {
             return self.kind().cmp(&oid.kind());
         }
+        self.cmp_bytes(oid.as_bytes())
+    }
+
+    /// [`Prefix::cmp_oid`] for the raw bytes of an id of the same kind
+    /// (e.g. straight from a pack index).
+    ///
+    /// # Panics
+    /// If `bytes` is shorter than the prefix.
+    pub fn cmp_bytes(&self, bytes: &[u8]) -> Ordering {
         let a = self.id.as_bytes();
-        let b = oid.as_bytes();
         let full = self.hex_len / 2;
-        match a[..full].cmp(&b[..full]) {
-            Ordering::Equal if self.hex_len % 2 == 1 => a[full].cmp(&(b[full] & 0xf0)),
+        match a[..full].cmp(&bytes[..full]) {
+            Ordering::Equal if self.hex_len % 2 == 1 => a[full].cmp(&(bytes[full] & 0xf0)),
             other => other,
         }
     }

@@ -276,10 +276,10 @@ impl PackIndex {
         };
         // First position not before the prefix, then first one after it.
         let lower = partition(range.clone(), |p| {
-            prefix.cmp_oid(&self.id_at(p)) == std::cmp::Ordering::Greater
+            prefix.cmp_bytes(self.id_bytes(p)) == std::cmp::Ordering::Greater
         });
         let upper = partition(lower..range.end, |p| {
-            prefix.cmp_oid(&self.id_at(p)) != std::cmp::Ordering::Less
+            prefix.cmp_bytes(self.id_bytes(p)) != std::cmp::Ordering::Less
         });
         lower..upper
     }

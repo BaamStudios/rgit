@@ -513,6 +513,16 @@ impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> ObjectLookup for Objects<D, 
         Ok(out)
     }
 
+    fn abbrev_matches(&self, prefix: &Prefix) -> Result<Vec<ObjectId>, LookupError> {
+        let mut out = Vec::new();
+        for store in self.odb().stores() {
+            store
+                .for_each_prefix_match_quick(prefix, &mut |id| out.push(id))
+                .map_err(odb_error)?;
+        }
+        Ok(out)
+    }
+
     fn is_shallow(&self, oid: &ObjectId) -> bool {
         self.history().shallow.contains(oid)
     }

@@ -383,13 +383,33 @@ impl PackSet {
         out.into_iter().take(limit).collect()
     }
 
+    /// Call `f` for every id starting with `prefix` in the packs known so
+    /// far (no rescan), pack by pack: unsorted, an id in several packs
+    /// comes several times.
+    pub fn for_each_prefix_match(&self, prefix: &Prefix, f: &mut dyn FnMut(ObjectId)) {
+        let state = self.state.read().expect("lock");
+        for pack in &state.packs {
+            let idx = pack.index();
+            for pos in idx.lookup_prefix(prefix) {
+                f(idx.id_at(pos));
+            }
+        }
+    }
+
     /// Every id in every pack, sorted, without duplicates.
     pub fn all_ids(&self) -> Vec<ObjectId> {
-        let mut out = BTreeSet::new();
-        for pack in self.packs() {
+        let packs = self.packs();
+        let mut out = Vec::with_capacity(packs.iter().map(|p| p.index().len() as usize).sum());
+        for pack in &packs {
             out.extend(pack.index().ids());
         }
-        out.into_iter().collect()
+        // Each index is sorted already: with one pack this is a single
+        // pass, with several the stable sort merges the sorted runs.
+        if packs.len() > 1 {
+            out.sort();
+            out.dedup();
+        }
+        out
     }
 }
 
