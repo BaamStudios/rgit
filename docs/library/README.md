@@ -20,6 +20,7 @@ people who work on it.
 | [Architecture](architecture.md) | The crates, the data flow of `open`, `status` and `log`, process-wide state, how the command line uses the same code |
 | [Status](status.md) | `Repository::status`: entries, renames, upstream and ahead/behind, operations in progress, submodules, cost |
 | [Merge, cherry-pick, revert, rebase](merge.md) | `merge`, `merge_trees`, `cherry_pick`, `revert`, `rebase`, and going on with `continue_operation`, `skip_operation`, `abort_operation` (#731) |
+| [Commits as text](pretty.md) | `format_commit`, mailmap and encodings, notes, reflogs, signature verification, shortlog, name-rev (#728) |
 | [Performance](performance.md) | The rules that keep the library layer as fast as the command line, and how they relate to M8 |
 | [API roadmap](api-roadmap.md) | Every area of the API with its status (done, in progress, planned) and issue |
 | [Purity](purity.md) | What "no printing, no exit, no process state" means in code, and the check that enforces it (#734) |
