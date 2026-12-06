@@ -410,6 +410,9 @@ pub struct Walk<'a> {
     /// ([`rgit_pack::bitmap::name_hash_v1`] of its whole path), 0 when
     /// it was not found in the tree of a commit.
     pub bitmap_names: Vec<u32>,
+    /// What the listed annotated tags point to (for
+    /// [`rgit_pack::write::pack_order`]).
+    pub tag_targets: rgit_hash::OidMap<ObjectId>,
     /// Trees and blobs marked outside the trees of commits (tips, trees
     /// that tags point to); a bitmap names them by the path they are
     /// found under first in the trees of the commits.
@@ -432,6 +435,7 @@ impl<'a> Walk<'a> {
             seen: HashSet::default(),
             listed: Vec::new(),
             bitmap_names: Vec::new(),
+            tag_targets: rgit_hash::OidMap::default(),
             foreign: rgit_hash::OidSet::default(),
             names_exact: true,
             seq: 0,
@@ -456,13 +460,11 @@ impl<'a> Walk<'a> {
         if kind == ObjectKind::Blob {
             self.foreign.insert(id);
         }
-        self.listed.push(ListedObject {
-            id,
-            kind,
-            tag_target,
-            // No path: the delta search orders these by type and size.
-            name_hash: 0,
-        });
+        if let Some(target) = tag_target {
+            self.tag_targets.insert(id, target);
+        }
+        // No path: the delta search orders these by type and size.
+        self.listed.push(ListedObject::new(id, kind));
         self.bitmap_names.push(0);
     }
 
@@ -472,7 +474,6 @@ impl<'a> Walk<'a> {
         self.listed.push(ListedObject {
             id,
             kind,
-            tag_target: None,
             name_hash,
         });
         self.bitmap_names.push(full);

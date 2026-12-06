@@ -674,7 +674,7 @@ pub fn dissociate(
         })
         .collect();
     let listed = pw::enumerate(&repo.odb, hash, &tips).map_err(|e| fatal(&e))?;
-    let ordered = pw::pack_order(&listed);
+    let ordered = pw::pack_order(&listed, &pw::tag_targets(&repo.odb, &listed));
     let mut packs = repo
         .odb
         .packs()

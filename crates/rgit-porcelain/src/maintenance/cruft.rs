@@ -186,7 +186,7 @@ pub fn select(
         .collect();
     let described = pw::describe(odb, kind, &ids).map_err(|e| Error::fatal(e.to_string()))?;
     Ok(Selection {
-        objects: pw::pack_order(&described),
+        objects: pw::pack_order(&described, &pw::tag_targets(odb, &described)),
         mtimes: chosen,
     })
 }

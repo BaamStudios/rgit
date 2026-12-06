@@ -171,7 +171,10 @@ pub fn select(
 
     let described =
         pw::describe(odb, odb.hash_kind(), &chosen).map_err(|e| Die::Fatal(e.to_string()))?;
-    Ok(pw::pack_order(&described))
+    Ok(pw::pack_order(
+        &described,
+        &pw::tag_targets(odb, &described),
+    ))
 }
 
 /// The ids of `pack` in the order of their offsets.

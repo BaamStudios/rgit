@@ -144,7 +144,10 @@ pub fn pack_objects(
     if out.progress && !listed.is_empty() {
         show_enumerated(&listed, &bases, 0, &out.meters);
     }
-    Ok((pw::pack_order(&listed), bases))
+    Ok((
+        pw::pack_order(&listed, &pw::tag_targets(&source, &listed)),
+        bases,
+    ))
 }
 
 /// The trace2 data the `pack-objects` child reports for the pack it

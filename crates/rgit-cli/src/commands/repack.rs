@@ -522,7 +522,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let walk = &selection.walk;
     let chosen = selection.chosen();
     let promisor_name = selection.promisor_pack.clone();
-    let mut ordered = rgit_pack::write::pack_order(chosen);
+    let mut ordered = rgit_pack::write::pack_order(chosen, &selection.tag_targets(&odb));
     // `--path-walk`, `pack.usePathWalk`: as pack-objects does.
     let path_walk = match path_walk.get() {
         -1 => super::pack_objects::use_path_walk(&config),

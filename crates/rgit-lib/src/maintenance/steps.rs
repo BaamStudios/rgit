@@ -90,7 +90,8 @@ impl Repository {
         }
         let opts =
             pm::store::PackOptions::from_config(&self.config).map_err(super::porcelain_error)?;
-        let ordered = rgit_pack::write::pack_order(&listed);
+        let ordered =
+            rgit_pack::write::pack_order(&listed, &rgit_pack::write::tag_targets(&odb, &listed));
         let written = pm::store::write_packs_named(
             &odb,
             &objects.join("pack"),

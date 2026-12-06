@@ -68,6 +68,23 @@ impl Selection<'_> {
         self.chosen.as_deref().unwrap_or(&self.walk.listed)
     }
 
+    /// What the annotated tags of [`Selection::chosen`] point to (for
+    /// [`rgit_pack::write::pack_order`]): as the walk found them, and
+    /// read from `odb` for tags added outside the walk.
+    pub fn tag_targets(&self, odb: &ObjectDatabase) -> rgit_hash::OidMap<ObjectId> {
+        let mut out = self.walk.tag_targets.clone();
+        if self.chosen.is_some() {
+            let extra: Vec<ListedObject> = self
+                .chosen()
+                .iter()
+                .filter(|o| o.kind == rgit_object::ObjectKind::Tag && !out.contains_key(&o.id))
+                .copied()
+                .collect();
+            out.extend(rgit_pack::write::tag_targets(odb, &extra));
+        }
+        out
+    }
+
     /// Whether a kept pack holds `id`.
     pub fn in_kept(&self, id: &ObjectId) -> bool {
         self.packs.iter().any(|p| p.keep && p.pack.contains(id))
@@ -182,7 +199,10 @@ pub fn select<'a>(
         if !ids.is_empty() {
             let described = rgit_pack::write::describe(odb, kind, &ids)
                 .map_err(|e| Error::fatal(e.to_string()))?;
-            let ordered = rgit_pack::write::pack_order(&described);
+            let ordered = rgit_pack::write::pack_order(
+                &described,
+                &rgit_pack::write::tag_targets(odb, &described),
+            );
             if let Some(c) = store::write_pack(odb, &pack_dir, &ordered, pack_options)? {
                 let name = format!("pack-{}", c.to_hex());
                 let marker = pack_dir.join(format!("{name}.promisor"));

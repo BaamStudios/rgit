@@ -723,7 +723,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if show_progress {
         show_enumerated_reused(&listed, &bases, pack_reused);
     }
-    let mut ordered = pw::pack_order(&listed);
+    let mut ordered = pw::pack_order(&listed, &pw::tag_targets(repo.source, &listed));
     // The ordered copy is all the writing needs.
     drop(listed);
     island_core_first(&mut ordered, opts.islands.as_deref());
