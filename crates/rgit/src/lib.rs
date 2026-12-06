@@ -187,9 +187,9 @@ pub use index::{
 pub use init::{InitOptions, RefFormat};
 pub use log::{Commit, Log, LogOptions, Order, Signature, Time};
 pub use maintenance::{
-    CommitGraphOptions, CommitGraphReport, GcOptions, GcReport, MaintenanceTask, Meters,
-    MultiPackIndexOptions, ObjectCounts, PackRefsOptions, PruneOptions, PruneReport, Pruned,
-    RepackOptions, RepackReport,
+    CommitGraphOptions, CommitGraphReport, FsckFinding, FsckOptions, FsckReport, GcOptions,
+    GcReport, MaintenanceTask, Meters, MultiPackIndexOptions, ObjectCounts, PackRefsOptions,
+    PruneOptions, PruneReport, Pruned, RepackOptions, RepackReport,
 };
 pub use merge::{
     ConflictSide, FastForward, MergeConflict, MergeOptions, MergeOutcome, Operation, PickOptions,

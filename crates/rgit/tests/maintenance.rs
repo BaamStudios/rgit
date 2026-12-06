@@ -389,3 +389,76 @@ fn maintenance_run_runs_the_tasks() {
         .unwrap_err();
     assert!(matches!(err, rgit::Error::Unsupported { .. }), "{err:?}");
 }
+
+#[test]
+fn fsck_finds_dangling_objects_like_git() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .write("lost.txt", "dangling\n")
+        .git(["hash-object", "-w", "lost.txt"]);
+    let git = text(fx.git_stdout(["fsck", "--no-progress", "--no-reflogs"]));
+    let repo = open(&fx);
+    let mut dangling = Vec::new();
+    let report = repo
+        .fsck_each(&rgit::FsckOptions::new(), |f| {
+            if let rgit::FsckFinding::Dangling { id, kind } = f {
+                dangling.push(format!("dangling {kind} {id}"));
+            }
+        })
+        .unwrap();
+    assert!(report.is_ok(), "{report:?}");
+    let expected: Vec<&str> = git.lines().collect();
+    assert_eq!(dangling, expected);
+    assert_eq!(report.dangling, 1);
+}
+
+#[test]
+fn fsck_reports_missing_and_broken_objects() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    // A commit whose author line lacks the email, and a removed blob.
+    let tree = text(fx.git_stdout(["rev-parse", "HEAD^{tree}"]));
+    let fx = fx.write(
+        "bad.txt",
+        format!(
+            "tree {}\nauthor nobody 1 +0000\ncommitter A <a@b> 1 +0000\n\nbad\n",
+            tree.trim()
+        ),
+    );
+    let bad = text(fx.git_stdout([
+        "hash-object",
+        "-t",
+        "commit",
+        "--literally",
+        "-w",
+        "bad.txt",
+    ]));
+    let blob = text(fx.git_stdout(["rev-parse", "HEAD:b.txt"]));
+    let blob = blob.trim();
+    std::fs::remove_file(
+        fx.work_dir()
+            .join(format!(".git/objects/{}/{}", &blob[..2], &blob[2..])),
+    )
+    .unwrap();
+    let repo = open(&fx);
+    let mut object_errors = Vec::new();
+    let mut missing = Vec::new();
+    let report = repo
+        .fsck_each(&rgit::FsckOptions::new(), |f| match f {
+            rgit::FsckFinding::Object { id, message_id, .. } => {
+                object_errors.push((id.to_string(), message_id));
+            }
+            rgit::FsckFinding::Missing { id, kind, .. } => missing.push((id.to_string(), kind)),
+            _ => {}
+        })
+        .unwrap();
+    assert!(!report.is_ok());
+    assert_eq!(object_errors, [(bad.trim().to_string(), "missingEmail")]);
+    assert_eq!(missing, [(blob.to_string(), rgit::ObjectKind::Blob)]);
+    assert!(!fx.git_output(["fsck", "--no-progress"]).status.success());
+}
