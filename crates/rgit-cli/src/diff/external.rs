@@ -17,7 +17,8 @@ pub fn global(config: Option<&ConfigSet>) -> Option<Program> {
 
 /// Run `prog` for one pair in `cwd`, with `GIT_PREFIX` set to `prefix`
 /// when given; returns whether the files differ. With `quiet` the output
-/// is discarded; `stdout` is where it goes instead of our standard output.
+/// is discarded; `capture` is where it is collected, else `stdout` where
+/// it goes instead of our standard output.
 pub fn run(
     prog: &Program,
     call: &Call<'_>,
@@ -25,11 +26,13 @@ pub fn run(
     prefix: Option<std::ffi::OsString>,
     quiet: bool,
     stdout: Option<std::fs::File>,
+    capture: Option<&mut Vec<u8>>,
 ) -> Result<bool, Die> {
-    let output = match (quiet, stdout) {
-        (true, _) => Output::Null,
-        (false, Some(f)) => Output::File(f),
-        (false, None) => Output::Inherit,
+    let output = match (quiet, stdout, capture) {
+        (true, _, _) => Output::Null,
+        (false, _, Some(c)) => Output::Capture(c),
+        (false, Some(f), None) => Output::File(f),
+        (false, None, None) => Output::Inherit,
     };
     rgit_porcelain::diff::external::run(
         prog,

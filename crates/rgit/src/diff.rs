@@ -2207,24 +2207,20 @@ impl<'r> Diff<'r> {
         let data = contents.map(|c| c.data.clone()).unwrap_or_default();
         let repo = self.source.repo;
         let mut in_worktree = side.file.is_some() && regular;
-        // (Only diffs that read the index, as git.)
-        if !in_worktree && regular && !symlink && self.index.is_some() {
-            // git hands over the work tree file when it has the same
-            // contents.
-            if let Some(top) = repo.work_dir() {
-                let full = top.join(external::os(&file));
-                if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) {
-                    if let Ok(raw) = std::fs::read(&full) {
-                        let blob = match &self.source.filter {
-                            Some(f) => rgit_worktree::stat::ContentFilter::to_git(&**f, &file, raw),
-                            None => raw,
-                        };
-                        in_worktree = rgit_hash::hash_object(repo.object_format(), "blob", &blob)
-                            .ok()
-                            == Some(side.oid);
-                    }
-                }
-            }
+        // git hands over the work tree file when its index entry (only
+        // diffs that read the index) has the side's contents and the file
+        // is unchanged by its stat data (not racily clean).
+        if let (false, true, false, Some(index), Some(top)) =
+            (in_worktree, regular, symlink, &self.index, repo.work_dir())
+            && let Some(e) = index.get(&file, rgit_index::Stage::MERGED)
+            && e.id == side.oid
+            && let Ok(meta) = std::fs::symlink_metadata(top.join(external::os(&file)))
+            && meta.is_file()
+        {
+            let opts = crate::status::stat_options(repo);
+            let mtime = index_mtime(&repo.repo.index_path()).ok().flatten();
+            in_worktree = rgit_worktree::stat::compare(e, &meta, &opts).is_empty()
+                && !mtime.is_some_and(|m| rgit_worktree::stat::is_racy(e, m, &opts));
         }
         let data = match (&self.source.filter, in_worktree || symlink || !regular) {
             (Some(f), false) => {

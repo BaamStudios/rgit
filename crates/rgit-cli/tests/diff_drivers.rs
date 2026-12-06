@@ -463,3 +463,53 @@ fn index_attributes_only_where_the_index_is_read() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The program gets the work tree file for a side with its contents only
+/// where git read the index; between two commits, for blobs and in
+/// `log`/`show` it gets temporary files. Its output in `log`, `show` and
+/// `diff-tree` comes after the commit it belongs to.
+#[test]
+fn external_diff_files_and_order_per_command() {
+    let fx = || {
+        Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q"])
+            .write_executable(
+                "kind",
+                "#!/bin/sh\nk() { case $1 in /dev/null) echo null;; /*) echo tmp;; *) echo \"$1\";; esac; }\necho \"$1 $(k \"$2\") $(k \"$5\")\"\n",
+            )
+            .write("a", "one\n")
+            .git(["add", "a"])
+            .git(["commit", "-q", "-m", "one"])
+            .tick()
+            .write("a", "two\n")
+            .write("b", "bee\n")
+            .git(["add", "a", "b"])
+            .git(["commit", "-q", "-m", "two"])
+    };
+    let mut failed = Vec::new();
+    for argv in [
+        &["diff", "HEAD~1", "HEAD"][..],
+        &["diff", "HEAD~1..HEAD"],
+        &["diff", "HEAD~1:a", "HEAD:a"],
+        &["diff", "HEAD~1"],
+        &["diff", "--cached", "HEAD~1"],
+        &["diff-index", "-p", "--ext-diff", "HEAD~1"],
+        &["diff-tree", "-p", "--ext-diff", "HEAD~1", "HEAD"],
+        &["diff-tree", "-p", "--ext-diff", "HEAD"],
+        &["diff-tree", "-p", "--ext-diff", "--root", "-r", "HEAD~1"],
+        &["log", "-p", "--ext-diff", "--format=%s"],
+        &["log", "-p", "--stat", "--ext-diff", "--format=%s"],
+        &["show", "--ext-diff"],
+    ] {
+        if let Err(m) = fx()
+            .compare(argv)
+            .env("GIT_EXTERNAL_DIFF", "./kind")
+            .checks(Check::OUTPUT)
+            .try_run()
+        {
+            failed.push(m.to_string());
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+}

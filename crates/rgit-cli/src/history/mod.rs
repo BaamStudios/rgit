@@ -2245,6 +2245,10 @@ impl Printer<'_, '_> {
         )?;
         // The printer prefixes every line (`--line-prefix`).
         out.line_prefix = None;
+        // The program's output goes between the commits; like git, log
+        // and show hand over blobs, never work tree files.
+        out.capture_external = true;
+        out.worktree_files = plumbing;
         // The terminal width for --stat leaves room for the graph.
         if let (Some(g), None) = (&self.graph, diff_opts.stat_width) {
             out.stat.width = out.stat.width.saturating_sub(g.text_width()).max(1);

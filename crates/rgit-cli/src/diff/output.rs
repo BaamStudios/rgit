@@ -110,6 +110,17 @@ pub struct Output<'a> {
     /// Standard input (`-`) and named pipes of `--no-index`, read once;
     /// they have no object id.
     pub streams: Vec<(std::path::PathBuf, Vec<u8>)>,
+    /// Whether an external diff program may get the work tree file of a
+    /// side whose contents it holds (as git does where the index was
+    /// read: not for `diff <commit> <commit>`, blobs, log or show).
+    pub worktree_files: bool,
+    /// Whether the output of external diff programs goes into the
+    /// rendered bytes (for commands that write it with other output
+    /// later: log, show, diff-tree) instead of straight to the output.
+    pub capture_external: bool,
+    /// The index and its mtime, read when an external program first
+    /// asks for a work tree file.
+    ext_index: std::cell::OnceCell<Option<(rgit_index::Index, Option<rgit_index::Time>)>>,
     /// `--relative[=<path>]` / `diff.relative`: the directory prefix.
     pub relative: Option<Vec<u8>>,
     /// `--dirstat` parameters (with `diff.dirstat`).
@@ -572,6 +583,9 @@ impl<'a> Output<'a> {
             dirstat,
             relative,
             streams: Vec::new(),
+            worktree_files: true,
+            capture_external: false,
+            ext_index: std::cell::OnceCell::new(),
             line_prefix: opts.line_prefix.clone(),
             indicators: [
                 opts.indicators[0].unwrap_or(b'+'),
@@ -1396,12 +1410,25 @@ impl<'a> Output<'a> {
                     // The program writes to our output: what we have so
                     // far goes first (patches waiting for --color-moved
                     // keep their place).
+                    if self.capture_external {
+                        item_changed[idx] = self.run_external(
+                            &prog,
+                            p,
+                            o,
+                            n,
+                            idx,
+                            items.len(),
+                            false,
+                            Some(&mut out),
+                        )?;
+                        continue;
+                    }
                     if pending.is_empty() {
                         self.write_out(&out);
                         out.clear();
                     }
                     item_changed[idx] =
-                        self.run_external(&prog, p, o, n, idx, items.len(), false)?;
+                        self.run_external(&prog, p, o, n, idx, items.len(), false, None)?;
                     continue;
                 }
                 if !item_changed[idx] {
@@ -1897,6 +1924,7 @@ impl Output<'_> {
         idx: usize,
         total: usize,
         quiet: bool,
+        capture: Option<&mut Vec<u8>>,
     ) -> Result<bool, Die> {
         let sides = if p.unmerged {
             None
@@ -1942,7 +1970,7 @@ impl Output<'_> {
         // Like every command that set up a repository, the program sees
         // where in the work tree we were started (`GIT_PREFIX`).
         let prefix = self.repo.map(|r| external::os(&r.prefix()));
-        external::run(prog, &call, cwd.as_deref(), prefix, quiet, stdout)
+        external::run(prog, &call, cwd.as_deref(), prefix, quiet, stdout, capture)
     }
 
     /// The `--output` file, created by the first call and appended to
@@ -2010,20 +2038,30 @@ impl Output<'_> {
         let repo = self.repo.filter(|_| self.convert && regular);
         let mut shown = data;
         if let (Some(repo), false) = (repo, in_worktree) {
-            // git hands over the work tree file when it has the same
-            // contents.
-            if let Some(root) = &repo.setup.work_tree {
+            // git hands over the work tree file when its index entry (where
+            // the index was read) has the side's contents and the file
+            // is unchanged by its stat data (not racily clean).
+            if let Some(root) = repo
+                .setup
+                .work_tree
+                .as_ref()
+                .filter(|_| self.worktree_files)
+            {
                 let full = root.join(external::os(&file));
                 let meta = std::fs::symlink_metadata(&full).ok();
-                if meta.is_some_and(|m| m.is_file()) && type_bits(s.mode) != 0o120000 {
-                    if let Ok(raw) = std::fs::read(&full) {
-                        let conv = repo.converter()?;
-                        let opts = rgit_convert::Options::inspect(conv.config());
-                        let blob = conv.to_git(path, raw, opts)?;
-                        if rgit_hash::hash_object(self.hash, "blob", &blob).ok() == Some(s.oid) {
-                            in_worktree = true;
-                        }
-                    }
+                let index = self
+                    .ext_index
+                    .get_or_init(|| repo.read_index().ok())
+                    .as_ref();
+                if let (Some(meta), Some((index, mtime))) = (meta, index)
+                    && meta.is_file()
+                    && type_bits(s.mode) != 0o120000
+                    && let Some(e) = index.get(&file, rgit_index::Stage::MERGED)
+                {
+                    let opts = repo.stat_options();
+                    in_worktree = e.id == s.oid
+                        && rgit_worktree::stat::compare(e, &meta, &opts).is_empty()
+                        && !mtime.is_some_and(|m| rgit_worktree::stat::is_racy(e, m, &opts));
                 }
             }
             if !in_worktree && type_bits(s.mode) != 0o120000 {
@@ -2054,7 +2092,7 @@ impl Output<'_> {
             let attr = self.diff_attr(&p.old_path)?;
             if let Some(prog) = self.external_program(&attr) {
                 changed[idx] = !prog.trust_exit_code
-                    || self.run_external(&prog, p, o, n, idx, items.len(), true)?;
+                    || self.run_external(&prog, p, o, n, idx, items.len(), true, None)?;
             }
         }
         Ok(())
