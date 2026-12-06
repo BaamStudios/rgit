@@ -71,6 +71,52 @@ pub fn candidates(
         .collect()
 }
 
+/// The candidates of a finished walk as `rev-list --bisect` counts them:
+/// `shown` are the commits the walk listed. Path limiting with the
+/// default history simplification keeps the commits it hid in the list,
+/// linked through their simplified parents: they do not count, but where
+/// the search for a commit halfway stops depends on them (observed with
+/// the reference `rev-list --bisect-vars`). With `full_history` or
+/// `simplify_merges` the listed commits with their rewritten parents are
+/// the graph. Listed merges found TREESAME do not count either.
+pub fn from_walk<S: crate::walk::CommitSource>(
+    walk: &crate::walk::Walk<S>,
+    shown: &[ObjectId],
+    first_parent: bool,
+    full_history: bool,
+    simplify_merges: bool,
+) -> Vec<Candidate> {
+    let hidden_too = !full_history && !simplify_merges;
+    let collected = if hidden_too {
+        walk.collected_sorted()
+    } else {
+        Vec::new()
+    };
+    let list = if collected.is_empty() {
+        shown
+    } else {
+        &collected[..]
+    };
+    let listed: std::collections::HashSet<&ObjectId> = shown.iter().collect();
+    let mut cands = candidates(
+        list,
+        |id| {
+            if hidden_too {
+                walk.simplified_parents(id)
+            } else {
+                walk.parents(id)
+            }
+            .map(<[ObjectId]>::to_vec)
+            .unwrap_or_default()
+        },
+        first_parent,
+    );
+    for c in &mut cands {
+        c.treesame = !simplify_merges && (!listed.contains(&c.id) || walk.is_treesame_merge(&c.id));
+    }
+    cands
+}
+
 /// The result of [`find`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bisection {

@@ -129,19 +129,20 @@ pub trait History {
     /// The error of the caller.
     type Error: From<Error>;
 
-    /// The commits `rev-list [--first-parent] <bad> ^<good>... -- <paths>`
-    /// lists, in its order, each with its (rewritten) parents.
+    /// The candidates of `rev-list [--first-parent] <bad> ^<good>... --
+    /// <paths>` as `rev-list --bisect` counts them
+    /// ([`rgit_revwalk::bisect::from_walk`]: with paths also the commits
+    /// history simplification hid, which do not count).
     ///
     /// # Errors
     /// As the walk fails.
-    #[allow(clippy::type_complexity)]
     fn walk(
         &mut self,
         bad: &ObjectId,
         goods: &[ObjectId],
         first_parent: bool,
         paths: &[String],
-    ) -> Result<Vec<(ObjectId, Vec<ObjectId>)>, Self::Error>;
+    ) -> Result<Vec<bisect::Candidate>, Self::Error>;
 
     /// The merge bases of `one` and `others`.
     ///
@@ -614,8 +615,13 @@ impl<'a> State<'a> {
         }
         let first_parent = self.first_parent();
         let names: Vec<String> = self.names().into_iter().filter(|n| n != "--").collect();
-        let list = history.walk(&bad, &goods, first_parent, &names)?;
-        if list.is_empty() {
+        let cands = history.walk(&bad, &goods, first_parent, &names)?;
+        // Every commit of the walk (also those that do not count), in
+        // walk order: the possible first new commits when only skipped
+        // ones are left.
+        let ids: Vec<ObjectId> = cands.iter().map(|c| c.id).collect();
+        let all = bisect::counted(&cands);
+        if all == 0 {
             if goods.iter().any(|g| history.is_ancestor(&bad, g)) {
                 self.remove("BISECT_EXPECTED_REV");
                 self.remove("BISECT_ANCESTORS_OK");
@@ -623,17 +629,9 @@ impl<'a> State<'a> {
             }
             return done(warnings, Step::NoTestable);
         }
-        let ids: Vec<ObjectId> = list.iter().map(|(id, _)| *id).collect();
-        let parents: std::collections::HashMap<ObjectId, Vec<ObjectId>> =
-            list.into_iter().collect();
-        let cands = bisect::candidates(
-            &ids,
-            |id| parents.get(id).cloned().unwrap_or_default(),
-            first_parent,
-        );
-        let all = cands.len();
         let skipped = |i: usize| skips.contains(&cands[i].id);
-        let (chosen, weight, order) = if (0..all).any(skipped) {
+        let (chosen, weight, order) = if (0..cands.len()).any(|i| !cands[i].treesame && skipped(i))
+        {
             // Sorted by distance; the best unless it is skipped, then one
             // of the others, biased towards the better ones.
             let full = bisect::find(&cands, true);

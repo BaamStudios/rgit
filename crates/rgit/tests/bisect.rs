@@ -314,3 +314,48 @@ fn visualize_lists_the_commits_still_in_question() {
         "extra path"
     );
 }
+
+/// Limited to a path that changes only on the side branch merged at the
+/// end: the commits history simplification hides stay in the search
+/// without counting, as in git (the commit to test, the log with the
+/// possible first bad commits when only skipped ones are left).
+#[test]
+fn paths_changed_only_on_a_merged_branch_like_git() {
+    for skip_first in [false, true] {
+        let fx = history();
+        if fx.is_skipped() {
+            return;
+        }
+        let good = rev(&fx, "main^1~9");
+        let lib = copy(&fx);
+        let repo = open(&fx, &lib);
+        let fx = fx.git(["bisect", "start", "--no-checkout", "HEAD", &good, "--", "s"]);
+        let mut step = repo
+            .bisect_start(&BisectOptions::new().bad("HEAD").good(&good).paths(["s"]))
+            .unwrap();
+        let mut rounds = 0;
+        while let Some(c) = commit_of(&step) {
+            let expected = read(&fx.work_dir(), ".git/BISECT_HEAD");
+            assert_eq!(format!("{c}\n"), expected, "round {rounds}");
+            let hex = c.to_hex();
+            let (word, mark) = if skip_first && rounds == 0 {
+                ("skip", BisectMark::Skip)
+            } else {
+                ("bad", BisectMark::New)
+            };
+            // (git exits with 2 when only skipped commits are left.)
+            let _ = fx.git_output(["bisect", word, &hex]);
+            step = repo.bisect_mark(mark, &[&hex]).unwrap();
+            rounds += 1;
+            assert!(rounds < 10);
+        }
+        assert!(rounds > 0);
+        for f in [".git/BISECT_LOG", ".git/BISECT_NAMES"] {
+            assert_eq!(
+                read(&lib, f),
+                read(&fx.work_dir(), f),
+                "{f} skip={skip_first}"
+            );
+        }
+    }
+}

@@ -25,7 +25,7 @@ impl History for Hist<'_, '_> {
         goods: &[ObjectId],
         first_parent: bool,
         paths: &[String],
-    ) -> Result<Vec<(ObjectId, Vec<ObjectId>)>, Die> {
+    ) -> Result<Vec<rgit_revwalk::bisect::Candidate>, Die> {
         let mut args: Vec<String> = Vec::new();
         if first_parent {
             args.push("--first-parent".into());
@@ -36,7 +36,7 @@ impl History for Hist<'_, '_> {
         }
         args.push("--".into());
         args.extend(paths.iter().cloned());
-        crate::history::walk_with_parents(self.0.ctx, &args)
+        crate::history::walk_bisect_candidates(self.0.ctx, &args)
     }
 
     fn merge_bases(&mut self, one: &ObjectId, others: &[ObjectId]) -> Result<Vec<ObjectId>, Die> {

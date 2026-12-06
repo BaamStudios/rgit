@@ -737,7 +737,7 @@ pub fn sequencer_commits(
         args.push("--no-walk=unsorted".to_owned());
     }
     args.extend(argv.iter().cloned());
-    let walked = walk_args(ctx, &args, true)?;
+    let walked = walk_args(ctx, &args, true, false)?;
     let mut commits = walked.commits;
     if oldest_first && (walked.limited || !walked.unsorted) {
         commits.reverse();
@@ -751,7 +751,7 @@ pub fn sequencer_commits(
 /// The commits the `rev-list` arguments `args` select, in the order of
 /// the walk (newest first unless the arguments say otherwise).
 pub fn walk_commits(ctx: &Context, args: &[String]) -> Result<Vec<ObjectId>, Die> {
-    Ok(walk_args(ctx, args, false)?.commits)
+    Ok(walk_args(ctx, args, false, false)?.commits)
 }
 
 thread_local! {
@@ -780,14 +780,23 @@ pub fn walk_with_parents(
     ctx: &Context,
     args: &[String],
 ) -> Result<Vec<(ObjectId, Vec<ObjectId>)>, Die> {
-    let walked = walk_args(ctx, args, false)?;
+    let walked = walk_args(ctx, args, false, false)?;
     Ok(walked.commits.into_iter().zip(walked.parents).collect())
+}
+
+/// The candidates of a bisection: the commits `rev-list <args>` lists as
+/// `rev-list --bisect` counts them ([`bisect::from_walk`]).
+pub fn walk_bisect_candidates(
+    ctx: &Context,
+    args: &[String],
+) -> Result<Vec<bisect::Candidate>, Die> {
+    Ok(walk_args(ctx, args, false, true)?.candidates)
 }
 
 /// The commits `rev-list <args>` lists, in walk order, each with its
 /// `--cherry-mark` mark (an equivalent change on the other side).
 pub fn walk_marked(ctx: &Context, args: &[String]) -> Result<Vec<(ObjectId, bool)>, Die> {
-    let walked = walk_args(ctx, args, false)?;
+    let walked = walk_args(ctx, args, false, false)?;
     Ok(walked.commits.into_iter().zip(walked.same).collect())
 }
 
@@ -1005,6 +1014,8 @@ struct Walked {
     limited: bool,
     /// `--no-walk=unsorted`.
     unsorted: bool,
+    /// The bisection candidates of the walk, when asked for.
+    candidates: Vec<bisect::Candidate>,
 }
 
 /// Walk the commits `args` select; an argument that names nothing is a
@@ -1012,7 +1023,13 @@ struct Walked {
 /// `revisions_only`: the arguments cannot be file names (cherry-pick and
 /// revert take no paths), so a name that is also a file is no ambiguity.
 /// This matters on case-insensitive file systems (tag `b`, file `B`).
-fn walk_args(ctx: &Context, args: &[String], revisions_only: bool) -> Result<Walked, Die> {
+/// `candidates`: also the bisection candidates of the walk.
+fn walk_args(
+    ctx: &Context,
+    args: &[String],
+    revisions_only: bool,
+    candidates: bool,
+) -> Result<Walked, Die> {
     let mut opts = Options::parse(Command::Log, args)?;
     opts.dashdash |= revisions_only;
     let setup = repo::setup(ctx, Mode::Required)?;
@@ -1144,6 +1161,17 @@ fn walk_args(ctx: &Context, args: &[String], revisions_only: bool) -> Result<Wal
                 .unwrap_or_default(),
         );
     }
+    let candidates = if candidates {
+        bisect::from_walk(
+            &walk,
+            &commits,
+            opts.walk.first_parent,
+            opts.walk.full_history,
+            opts.walk.simplify_merges,
+        )
+    } else {
+        Vec::new()
+    };
     Ok(Walked {
         commits,
         parents,
@@ -1151,6 +1179,7 @@ fn walk_args(ctx: &Context, args: &[String], revisions_only: bool) -> Result<Wal
         other,
         limited,
         unsorted,
+        candidates,
     })
 }
 
@@ -3919,36 +3948,13 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
             list.push(s.id);
         }
     }
-    // The reference keeps the commits history simplification hides in
-    // the list: they do not count, but where the search for a commit
-    // halfway stops depends on them.
-    // (Not so with `--full-history` and `--simplify-merges`, which keep
-    // the rewritten graph.)
-    let shown: std::collections::HashSet<ObjectId> = list.iter().copied().collect();
-    let hidden_too = !opts.walk.full_history && !opts.walk.simplify_merges;
-    if hidden_too {
-        let collected = walk.collected_sorted();
-        if !collected.is_empty() {
-            list = collected;
-        }
-    }
-    let mut cands = bisect::candidates(
+    let cands = bisect::from_walk(
+        walk,
         &list,
-        |id| {
-            if hidden_too {
-                walk.simplified_parents(id)
-            } else {
-                walk.parents(id)
-            }
-            .map(<[ObjectId]>::to_vec)
-            .unwrap_or_default()
-        },
         opts.walk.first_parent,
+        opts.walk.full_history,
+        opts.walk.simplify_merges,
     );
-    for c in &mut cands {
-        c.treesame =
-            !opts.walk.simplify_merges && (!shown.contains(&c.id) || walk.is_treesame_merge(&c.id));
-    }
     let found = bisect::find(&cands, opts.bisect_all);
     let all = bisect::counted(&cands);
     // Path limiting left nothing to count: git still names the last

@@ -727,3 +727,33 @@ fn visualize_states_and_arguments() {
         ],
     );
 }
+
+/// Path limiting to a file that changes only on a side branch merged
+/// later: the commits history simplification hides (the merge, the
+/// commits of `main`) stay in the search without counting.
+#[test]
+fn paths_changed_only_on_a_merged_branch() {
+    let mut fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    steps(
+        &mut fx,
+        &[
+            &["bisect", "start", "t12", "t2", "--", "s"],
+            &["bisect", "good"],
+            &["bisect", "bad"],
+            &["bisect", "log"],
+            &["bisect", "reset"],
+            &["bisect", "start", "t12", "t2", "--", "s"],
+            &["bisect", "bad"],
+            &["bisect", "skip"],
+            &["bisect", "reset"],
+            &["bisect", "start", "--first-parent", "t12", "t2", "--", "s"],
+            &["bisect", "reset"],
+            &["bisect", "start", "t12", "t2", "--", "n", "s"],
+            &["bisect", "good"],
+            &["bisect", "reset"],
+        ],
+    );
+}

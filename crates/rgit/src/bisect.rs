@@ -257,7 +257,7 @@ impl History for Hist<'_> {
         goods: &[ObjectId],
         first_parent: bool,
         paths: &[String],
-    ) -> Result<Vec<(ObjectId, Vec<ObjectId>)>> {
+    ) -> Result<Vec<rgit_revwalk::bisect::Candidate>> {
         let mut log = LogOptions::new()
             .rev(bad.to_hex())
             .first_parent(first_parent);
@@ -268,10 +268,7 @@ impl History for Hist<'_> {
         for g in goods {
             log = log.rev(format!("^{}", g.to_hex()));
         }
-        self.0
-            .log(log)?
-            .map(|c| c.map(|c| (c.id, c.parents)))
-            .collect()
+        self.0.log(log)?.bisect_candidates(first_parent, false)
     }
 
     fn merge_bases(&mut self, one: &ObjectId, others: &[ObjectId]) -> Result<Vec<ObjectId>> {

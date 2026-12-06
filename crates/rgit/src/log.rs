@@ -372,6 +372,26 @@ impl Iterator for Log<'_> {
 }
 
 impl Log<'_> {
+    /// Runs the walk to its end and gives its candidates as `rev-list
+    /// --bisect` counts them (bisect).
+    pub(crate) fn bisect_candidates(
+        mut self,
+        first_parent: bool,
+        full_history: bool,
+    ) -> Result<Vec<rgit_revwalk::bisect::Candidate>> {
+        let mut shown = Vec::new();
+        while let Some(id) = self.walk.next_commit()? {
+            shown.push(id);
+        }
+        Ok(rgit_revwalk::bisect::from_walk(
+            &self.walk,
+            &shown,
+            first_parent,
+            full_history,
+            false,
+        ))
+    }
+
     /// Commit `id` for handing out: the one the walk read (when it did
     /// not come from the commit-graph), with the parents the walk used.
     fn commit(&mut self, id: ObjectId) -> Result<Commit> {
