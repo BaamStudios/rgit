@@ -904,7 +904,12 @@ fn bare_repositories_and_no_operation() {
 /// An editor for git that does what [`upper_topic`] does for the library.
 fn editor(fx: &Fixture) -> String {
     let path = fx.work_dir().parent().unwrap().join("editor.sh");
-    std::fs::write(&path, "#!/bin/sh\nsed -i 's/topic/TOPIC/g' \"$1\"\n").unwrap();
+    // No `sed -i`: BSD sed reads the next argument as the backup suffix.
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nsed 's/topic/TOPIC/g' \"$1\" >\"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
