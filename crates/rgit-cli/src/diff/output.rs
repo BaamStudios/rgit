@@ -2057,7 +2057,8 @@ impl Output<'_> {
         if let (Some(repo), false) = (repo, in_worktree) {
             // git hands over the work tree file when its index entry (where
             // the index was read) has the side's contents and the file
-            // is unchanged by its stat data (not racily clean).
+            // is unchanged by its stat data; a racily clean file only when
+            // its contents still match.
             if let Some(root) = repo
                 .setup
                 .work_tree
@@ -2075,10 +2076,11 @@ impl Output<'_> {
                     && type_bits(s.mode) != 0o120000
                     && let Some(e) = index.get(&file, rgit_index::Stage::MERGED)
                 {
-                    let opts = repo.stat_options();
                     in_worktree = e.id == s.oid
-                        && rgit_worktree::stat::compare(e, &meta, &opts).is_empty()
-                        && !mtime.is_some_and(|m| rgit_worktree::stat::is_racy(e, m, &opts));
+                        && matches!(
+                            repo.checker(*mtime)?.check_with(e, &meta),
+                            Ok(rgit_worktree::stat::Status::Unchanged)
+                        );
                 }
             }
             if !in_worktree && type_bits(s.mode) != 0o120000 {
