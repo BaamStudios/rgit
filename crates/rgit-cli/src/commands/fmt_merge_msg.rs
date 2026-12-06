@@ -170,20 +170,5 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// `merge.log`, else `merge.summary`: a number, or a boolean (true means
 /// 20).
 fn config_log(repo: &Repo) -> usize {
-    for key in ["merge.log", "merge.summary"] {
-        let Some(e) = repo.config.get(key) else {
-            continue;
-        };
-        return match e.value.as_ref() {
-            None => DEFAULT_LOG,
-            Some(v) => match String::from_utf8_lossy(v).trim().parse::<i64>() {
-                Ok(n) => usize::try_from(n).unwrap_or(0),
-                Err(_) => match rgit_config::value::parse_bool(Some(v)) {
-                    Some(true) => DEFAULT_LOG,
-                    _ => 0,
-                },
-            },
-        };
-    }
-    0
+    rgit_porcelain::merge::message::log_limit(&repo.config, &["merge.log", "merge.summary"])
 }

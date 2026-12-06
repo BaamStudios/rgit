@@ -4,6 +4,11 @@
 //! the configuration and from `-X`, the index after a merge, and the
 //! default merge message (git-fmt-merge-msg(1)).
 
+pub mod drivers;
+pub mod message;
+pub mod resolve;
+pub mod strategy;
+
 use rgit_config::ConfigSet;
 use rgit_config::Entry as ConfigEntry;
 use rgit_diff::Algorithm;

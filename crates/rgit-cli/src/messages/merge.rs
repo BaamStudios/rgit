@@ -135,10 +135,6 @@ pub fn unknown_strategy(name: &str, custom: &[String]) -> String {
 pub const STRATEGY_PROGRAM_PREFIX: &str = "git-merge-";
 
 // Merge attributes and drivers.
-pub fn invalid_marker_size(v: &str) -> String {
-    format!("invalid marker-size '{v}', expecting an integer")
-}
-pub const FAILED_INTERNAL_MERGE: &str = "failed to execute internal merge";
 
 // Trying several strategies.
 pub fn trying_strategy(name: &str) -> String {
@@ -160,8 +156,6 @@ pub const IN_INDEX_MERGE: &str = "In-index merge";
 pub const FILE_LEVEL_MERGING: &str = "Merge requires file-level merging";
 
 // The resolve strategy.
-pub const TRYING_SIMPLE: &str = "Trying simple merge.";
-pub const SIMPLE_FAILED: &str = "Simple merge failed, trying Automatic merge.";
 pub fn resolve_local_changes(paths: &[String]) -> String {
     let mut s =
         "Error: Your local changes to the following files would be overwritten by merge".to_owned();
@@ -170,32 +164,6 @@ pub fn resolve_local_changes(paths: &[String]) -> String {
         s.push_str(p);
     }
     s
-}
-pub fn resolve_unreadable_blob(id: &str) -> String {
-    format!("unable to read blob object {id}")
-}
-pub const RESOLVE_COULD_NOT_STAT: &str = "Could not stat : No such file or directory";
-pub fn added_differently(path: &str) -> String {
-    format!("Added {path} in both, but differently.")
-}
-pub fn resolve_auto_merging(path: &str) -> String {
-    format!("Auto-merging {path}")
-}
-pub fn resolve_content_conflict(path: &str) -> String {
-    format!("ERROR: content conflict in {path}")
-}
-pub fn resolve_not_handling(path: &str, base: &str, ours: &str, theirs: &str) -> String {
-    format!("ERROR: {path}: Not handling case {base} -> {ours} -> {theirs}")
-}
-pub fn resolve_symlink(path: &str) -> String {
-    format!("ERROR: {path}: Not merging symbolic link changes.")
-}
-/// A content conflict and a permissions conflict on the same path.
-pub fn resolve_content_and_permissions(path: &str, base: &str, ours: &str, theirs: &str) -> String {
-    format!("ERROR: content conflict, permissions conflict: {base}->{ours},{theirs} in {path}")
-}
-pub fn resolve_permissions(path: &str, base: &str, ours: &str, theirs: &str) -> String {
-    format!("ERROR: permissions conflict: {base}->{ours},{theirs} in {path}")
 }
 
 pub const UNRELATED_HISTORIES: &str = "refusing to merge unrelated histories";
@@ -222,38 +190,16 @@ pub fn edit_template(c: &str) -> String {
 }
 
 pub const SQUASHED_HEADER: &str = "Squashed commit of the following:";
-pub use rgit_porcelain::messages::merge::{CONFLICTS, EARLY_PART, KIND_COMMIT, KIND_TAG};
+pub use rgit_porcelain::messages::merge::{
+    CONFLICTS, MERGE_PROGRAM_FAILED, OCTOPUS_STOP, RESOLVE_COULD_NOT_STAT, SIMPLE_FAILED,
+    TRYING_SIMPLE, added_differently, octopus_fast_forward, octopus_trying, octopus_up_to_date,
+    resolve_auto_merging, resolve_content_and_permissions, resolve_content_conflict,
+    resolve_not_handling, resolve_permissions, resolve_symlink, resolve_unreadable_blob,
+};
 
 // Credit lines of the merge message log.
-pub fn credit_by_one(name: &str) -> String {
-    format!("By {name}")
-}
-pub fn credit_by_two(a: &str, an: usize, b: &str, bn: usize) -> String {
-    format!("By {a} ({an}) and {b} ({bn})")
-}
-pub fn credit_by_many(a: &str, an: usize) -> String {
-    format!("By {a} ({an}) and others")
-}
-pub fn credit_via(name: &str) -> String {
-    format!("Via {name}")
-}
-
-pub fn commits_count(n: usize) -> String {
-    format!(" ({n} commits)")
-}
 
 // rgit's own messages for what is not implemented yet.
-pub fn octopus_trying(name: &str) -> String {
-    format!("Trying simple merge with {name}\n")
-}
-pub fn octopus_fast_forward(name: &str) -> String {
-    format!("Fast-forwarding to: {name}\n")
-}
-pub fn octopus_up_to_date(name: &str) -> String {
-    format!("Already up to date with {name}\n")
-}
-pub const OCTOPUS_STOP: &str = "Should not be doing an octopus.\n";
-pub const MERGE_PROGRAM_FAILED: &str = "merge program failed";
 
 pub fn option_not_supported(name: &str) -> String {
     format!("rgit merge: {name} is not supported yet")

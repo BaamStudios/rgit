@@ -531,6 +531,95 @@ pub mod merge {
     pub const KIND_COMMITS: &str = "commits";
     /// After a branch named `<branch>~<n>` that is not its tip.
     pub const EARLY_PART: &str = "(early part)";
+
+    /// The credit line of a shortlog with one other author.
+    pub fn credit_by_one(name: &str) -> String {
+        format!("By {name}")
+    }
+    /// The credit line of a shortlog with two authors.
+    pub fn credit_by_two(a: &str, an: usize, b: &str, bn: usize) -> String {
+        format!("By {a} ({an}) and {b} ({bn})")
+    }
+    /// The credit line of a shortlog with more than two authors.
+    pub fn credit_by_many(a: &str, an: usize) -> String {
+        format!("By {a} ({an}) and others")
+    }
+    /// The credit line naming another committer.
+    pub fn credit_via(name: &str) -> String {
+        format!("Via {name}")
+    }
+    /// After the heading of a shortlog cut short.
+    pub fn commits_count(n: usize) -> String {
+        format!(" ({n} commits)")
+    }
+
+    /// The octopus strategy merges a head.
+    pub fn octopus_trying(name: &str) -> String {
+        format!("Trying simple merge with {name}\n")
+    }
+    /// The octopus strategy fast-forwards to a head.
+    pub fn octopus_fast_forward(name: &str) -> String {
+        format!("Fast-forwarding to: {name}\n")
+    }
+    /// The octopus strategy finds a head already merged.
+    pub fn octopus_up_to_date(name: &str) -> String {
+        format!("Already up to date with {name}\n")
+    }
+    /// The octopus strategy stops at a conflict before the last head.
+    pub const OCTOPUS_STOP: &str = "Should not be doing an octopus.\n";
+    /// A strategy failed.
+    pub const MERGE_PROGRAM_FAILED: &str = "merge program failed";
+
+    /// The `resolve` strategy starts.
+    pub const TRYING_SIMPLE: &str = "Trying simple merge.";
+    /// The `resolve` strategy merges file by file.
+    pub const SIMPLE_FAILED: &str = "Simple merge failed, trying Automatic merge.";
+    /// `resolve` without the empty blob.
+    pub fn resolve_unreadable_blob(id: &str) -> String {
+        format!("unable to read blob object {id}")
+    }
+    /// `resolve` without the empty blob, second line.
+    pub const RESOLVE_COULD_NOT_STAT: &str = "Could not stat : No such file or directory";
+    /// `resolve`: a path added on both sides.
+    pub fn added_differently(path: &str) -> String {
+        format!("Added {path} in both, but differently.")
+    }
+    /// `resolve`: a content merge.
+    pub fn resolve_auto_merging(path: &str) -> String {
+        format!("Auto-merging {path}")
+    }
+    /// `resolve`: a content conflict.
+    pub fn resolve_content_conflict(path: &str) -> String {
+        format!("ERROR: content conflict in {path}")
+    }
+    /// `resolve`: a case it does not merge.
+    pub fn resolve_not_handling(path: &str, base: &str, ours: &str, theirs: &str) -> String {
+        format!("ERROR: {path}: Not handling case {base} -> {ours} -> {theirs}")
+    }
+    /// `resolve`: a symbolic link changed on both sides.
+    pub fn resolve_symlink(path: &str) -> String {
+        format!("ERROR: {path}: Not merging symbolic link changes.")
+    }
+    /// A content conflict and a permissions conflict on the same path.
+    pub fn resolve_content_and_permissions(
+        path: &str,
+        base: &str,
+        ours: &str,
+        theirs: &str,
+    ) -> String {
+        format!("ERROR: content conflict, permissions conflict: {base}->{ours},{theirs} in {path}")
+    }
+    /// `resolve`: a permissions conflict.
+    pub fn resolve_permissions(path: &str, base: &str, ours: &str, theirs: &str) -> String {
+        format!("ERROR: permissions conflict: {base}->{ours},{theirs} in {path}")
+    }
+
+    /// An invalid `conflict-marker-size` attribute.
+    pub fn invalid_marker_size(v: &str) -> String {
+        format!("invalid marker-size '{v}', expecting an integer")
+    }
+    /// A custom merge driver could not be run.
+    pub const FAILED_INTERNAL_MERGE: &str = "failed to execute internal merge";
 }
 
 /// The words of the sequencer (`cherry-pick`, `revert`, `rebase`).

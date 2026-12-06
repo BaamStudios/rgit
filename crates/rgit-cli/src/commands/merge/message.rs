@@ -10,9 +10,8 @@
 //! tip); everything else is a "commit" with the name as given.
 
 use rgit_hash::ObjectId;
-use rgit_object::{Commit, Object, ObjectKind};
-use rgit_porcelain::merge::{Slot, fetch_origin};
-use rgit_revwalk::walk::{CommitInfo, CommitSource, Walk, WalkOptions};
+use rgit_object::ObjectKind;
+use rgit_porcelain::merge::message as core;
 
 use crate::history::pretty;
 use crate::messages::merge as msg;
@@ -22,168 +21,22 @@ use crate::repository::Repo;
 pub(crate) use rgit_porcelain::merge::HeadKind as Kind;
 
 /// A commit to merge, with the name it was given.
-#[derive(Debug, Clone)]
-pub(crate) struct Head {
-    /// The argument as given (the conflict label, the reflog).
-    pub arg: String,
-    /// The name in the message.
-    pub name: String,
-    pub kind: Kind,
-    pub commit: ObjectId,
-    /// The message of an annotated tag that was named.
-    pub tag_message: Option<Vec<u8>>,
-    /// The raw object of a signed annotated tag that was named (it goes
-    /// into the `mergetag` header of the merge commit).
-    pub signed_tag: Option<Vec<u8>>,
-    /// An annotated tag that is not in its natural place: `refs/tags/`
-    /// under its own name holds another object (git-merge(1): such a tag
-    /// is merged with `--no-ff` by default).
-    pub misplaced_tag: bool,
-}
+pub(crate) use rgit_porcelain::merge::message::Head;
 
-/// The raw tag `object` when it is a signed tag of `commit` (checked
-/// against the `git` binary: only signed tags give a `mergetag` header).
-pub(crate) fn signed_tag(repo: &Repo, object: ObjectId, commit: ObjectId) -> Option<Vec<u8>> {
-    if object == commit {
-        return None;
-    }
-    let raw = repo.odb().read(&object).ok()??;
-    if raw.kind != ObjectKind::Tag {
-        return None;
-    }
-    rgit_object::split_signature(&raw.data).1?;
-    Some(raw.data)
-}
-
-/// The `mergetag` headers for the merged `parents` (all but the first),
-/// in parent order.
-pub(super) fn mergetags(heads: &[Head], parents: &[ObjectId]) -> Vec<rgit_object::Header> {
-    parents
-        .iter()
-        .skip(1)
-        .filter_map(|p| heads.iter().find(|h| h.commit == *p))
-        .filter_map(|h| h.signed_tag.as_ref())
-        .map(|raw| {
-            let value = raw.strip_suffix(b"\n").unwrap_or(raw);
-            rgit_object::Header::new("mergetag", value)
-        })
-        .collect()
-}
+pub(crate) use rgit_porcelain::merge::message::{mergetags, name_head, signed_tag};
 
 /// The full ref name `name` stands for, if any.
 pub(super) fn dwim(repo: &Repo, name: &str) -> Option<String> {
     rgit_porcelain::merge::dwim_candidates(name).find(|c| repo.refs.resolve(c).is_some())
 }
 
-
-/// Names the head `arg` (resolved to `commit`; `object` is what the name
-/// resolved to before peeling).
-pub(super) fn name_head(repo: &Repo, arg: &str, object: ObjectId, commit: ObjectId) -> Head {
-    let (tag_message, misplaced_tag) = match repo.read_object(&object) {
-        Some(Object::Tag(t)) if object != commit => {
-            let natural = t.name().is_some_and(|n| {
-                let full = format!("refs/tags/{}", String::from_utf8_lossy(n));
-                repo.refs.resolve(&full) == Some(object)
-            });
-            (Some(t.message().to_vec()), !natural)
-        }
-        _ => (None, false),
-    };
-    let (kind, name) = rgit_porcelain::merge::name_head(arg, &commit, tag_message.is_some(), |r| {
-        repo.refs.resolve(r)
-    });
-    Head {
-        arg: arg.to_string(),
-        name,
-        kind,
-        commit,
-        tag_message,
-        signed_tag: signed_tag(repo, object, commit),
-        misplaced_tag,
-    }
-}
-
-
-
-/// The title line (git-fmt-merge-msg(1)): per source in the order of
-/// appearance "HEAD, branches 'a' and 'b', remote-tracking branch 'r',
-/// tag 't', commit 'c' of <url>", sources separated by "; ", then " into
-/// <branch>".
-fn title(repo: &Repo, heads: &[Head], into: &str) -> String {
-    rgit_porcelain::merge::title(
-        &repo.config,
-        heads.iter().map(|h| (&h.kind, h.name.as_str())),
-        into,
-    )
-}
-
-/// The heading of a fetched head in the `--log` part: "<name>" from this
-/// repository, "'<name>' of <url>" from another, "tag '<name>'" with the
-/// source for tags, only the source for anything else.
-fn fetch_log_heading(desc: &str) -> String {
-    let o = fetch_origin(desc);
-    let local = o.src == ".";
-    match o.slot {
-        Slot::Branch | Slot::Remote if local => o.name.trim_matches('\'').to_owned(),
-        Slot::Branch | Slot::Remote => format!("{} of {}", o.name, o.src),
-        Slot::Tag if local => format!("{} {}", msg::KIND_TAG, o.name),
-        Slot::Tag => format!("{} {} of {}", msg::KIND_TAG, o.name, o.src),
-        Slot::Head | Slot::Commit => o.src,
-    }
-}
-
-/// A walk source over the repository's commits.
-struct Commits<'a>(&'a Repo);
-
-impl CommitSource for Commits<'_> {
-    type Error = ();
-    fn load(&mut self, id: &ObjectId) -> Result<CommitInfo, ()> {
-        match self.0.read_object(id) {
-            Some(Object::Commit(c)) => Ok(CommitInfo {
-                parents: c.parents().map_err(|_| ())?,
-                time: c
-                    .committer()
-                    .and_then(|s| s.time())
-                    .map_or(0, |t| t.seconds),
-            }),
-            _ => Err(()),
-        }
-    }
-}
-
 /// Commits reachable from `tip` but not from `exclude`, newest first.
 pub(crate) fn new_commits(repo: &Repo, tip: &ObjectId, exclude: Option<&ObjectId>) -> Vec<ObjectId> {
-    new_commits_of(repo, std::slice::from_ref(tip), exclude)
+    core::new_commits(repo, std::slice::from_ref(tip), exclude)
 }
-
-/// Commits reachable from `tips` but not from `exclude`, newest first.
-fn new_commits_of(repo: &Repo, tips: &[ObjectId], exclude: Option<&ObjectId>) -> Vec<ObjectId> {
-    let mut walk = Walk::new(Commits(repo), WalkOptions::default());
-    for tip in tips {
-        if walk.push(tip, false).is_err() {
-            return Vec::new();
-        }
-    }
-    if let Some(x) = exclude {
-        if walk.push(x, true).is_err() {
-            return Vec::new();
-        }
-    }
-    walk.collect_all().unwrap_or_default()
-}
-
-fn read_commit(repo: &Repo, id: &ObjectId) -> Option<Commit> {
-    match repo.read_object(id)? {
-        Object::Commit(c) => Some(c),
-        _ => None,
-    }
-}
-
-/// A name and address.
-type Ident = (Vec<u8>, Vec<u8>);
 
 /// The name and address of the current author and committer.
-fn current_idents(repo: &Repo) -> [Option<Ident>; 2] {
+fn current_idents(repo: &Repo) -> [Option<core::Ident>; 2] {
     use rgit_ident::ident::{IdentConfig, Resolver, Role, Strictness};
     let env = rgit_config::SystemEnv::default();
     let Ok(cfg) = IdentConfig::from_config(&repo.config) else {
@@ -197,98 +50,6 @@ fn current_idents(repo: &Repo) -> [Option<Ident>; 2] {
     })
 }
 
-/// The credit lines before a shortlog (observed with the `git` binary):
-/// "By <author>" when somebody else wrote some of the commits (with
-/// counts for two authors, "and others" for more; most commits first,
-/// then the newest), and "Via <committer>" when somebody else committed
-/// the newest one.
-fn credits(commits: &[Commit], me: &[Option<Ident>; 2], comment: &str) -> Vec<u8> {
-    let mut authors: Vec<(Ident, usize)> = Vec::new();
-    for c in commits {
-        let Some(a) = c.author() else { continue };
-        let key = (a.name.to_vec(), a.email.to_vec());
-        match authors.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, n)) => *n += 1,
-            None => authors.push((key, 1)),
-        }
-    }
-    let mut out = Vec::new();
-    let all_mine = authors.iter().all(|(k, _)| Some(k) == me[0].as_ref());
-    if !authors.is_empty() && !all_mine {
-        authors.sort_by_key(|a| std::cmp::Reverse(a.1));
-        let name = |i: usize| String::from_utf8_lossy(&authors[i].0.0).into_owned();
-        let line = match authors.len() {
-            1 => msg::credit_by_one(&name(0)),
-            2 => msg::credit_by_two(&name(0), authors[0].1, &name(1), authors[1].1),
-            _ => msg::credit_by_many(&name(0), authors[0].1),
-        };
-        out.extend_from_slice(format!("{comment} {line}\n").as_bytes());
-    }
-    if let Some(c) = commits.first().and_then(|c| c.committer()) {
-        let key = (c.name.to_vec(), c.email.to_vec());
-        if Some(&key) != me[1].as_ref() {
-            let line = msg::credit_via(&String::from_utf8_lossy(&key.0));
-            out.extend_from_slice(format!("{comment} {line}\n").as_bytes());
-        }
-    }
-    out
-}
-
-/// The `--log` part: the credit lines, "* side:" and up to `limit`
-/// subjects of the commits merged (merges left out).
-/// How `head` is named in its shortlog and before its tag message
-/// ("tag 'x' of <url>", "branch 'x'").
-fn heading(head: &Head) -> String {
-    match head.kind {
-        Kind::Branch | Kind::Remote => head.name.clone(),
-        Kind::Fetch => fetch_log_heading(&head.name),
-        Kind::EarlyPart => format!("'{}' {}", head.name, msg::EARLY_PART),
-        Kind::Tag => format!("{} '{}'", msg::KIND_TAG, head.name),
-        Kind::Commit => format!("{} '{}'", msg::KIND_COMMIT, head.name),
-    }
-}
-
-fn shortlog(
-    repo: &Repo,
-    head: &Head,
-    ours: Option<&ObjectId>,
-    limit: usize,
-    me: &[Option<Ident>; 2],
-    comment: &str,
-) -> Vec<u8> {
-    let commits: Vec<Commit> = new_commits(repo, &head.commit, ours)
-        .iter()
-        .filter_map(|id| read_commit(repo, id))
-        .filter(|c| c.parents().map_or(0, |p| p.len()) < 2)
-        .collect();
-    let subjects: Vec<Vec<u8>> = commits
-        .iter()
-        .map(|c| pretty::subject(&pretty::message_lines(c.message())))
-        .collect();
-    // A head without new commits still gets its (empty) heading.
-    let mut out = if subjects.is_empty() {
-        Vec::new()
-    } else {
-        credits(&commits, me, comment)
-    };
-    out.extend_from_slice(b"* ");
-    out.extend_from_slice(&rgit_bstr::to_bytes(&heading(head)));
-    out.push(b':');
-    if subjects.len() > limit {
-        out.extend_from_slice(msg::commits_count(subjects.len()).as_bytes());
-    }
-    out.push(b'\n');
-    for s in subjects.iter().take(limit) {
-        out.extend_from_slice(b"  ");
-        out.extend_from_slice(s);
-        out.push(b'\n');
-    }
-    if subjects.len() > limit {
-        out.extend_from_slice(b"  ...\n");
-    }
-    out
-}
-
 /// The default message of merging `head` into `into` (`HEAD` when
 /// detached), with the tag message and a shortlog of at most `log`
 /// commits.
@@ -300,83 +61,41 @@ pub(crate) fn default_message(
     log: usize,
 ) -> Vec<u8> {
     // Branch names that are not UTF-8 go into the message as their bytes.
-    let mut out = rgit_bstr::to_bytes(&title(repo, heads, into)).into_owned();
+    let mut out = rgit_bstr::to_bytes(&core::title(&repo.config, heads, into)).into_owned();
     out.push(b'\n');
     out.extend_from_slice(&tag_part(repo, heads));
     out.extend_from_slice(&log_part(repo, heads, ours, log));
     out
 }
 
-/// The messages of the annotated tags among `heads`, cleaned up, each
-/// after an empty line, with a signature and what checking it says as
-/// comments. Several are each introduced by a comment line naming the tag
-/// (checked against the `git` binary).
+/// The messages of the annotated tags among `heads` (see
+/// [`core::tag_part`]), signatures checked with the configured programs.
 pub(crate) fn tag_part(repo: &Repo, heads: &[Head]) -> Vec<u8> {
-    let tagged: Vec<&Head> = heads.iter().filter(|h| h.tag_message.is_some()).collect();
-    let several = tagged.len() > 1;
     let comment = crate::comment::comment(&repo.config)
         .map(|c| c.or_hash())
         .unwrap_or_else(|_| b"#".to_vec());
-    let mut out = Vec::new();
-    if several {
-        out.push(b'\n');
-    }
-    for head in tagged {
-        let Some(t) = &head.tag_message else { continue };
-        let (text, sig) = rgit_object::split_signature(t);
-        let body = rgit_commit::message::stripspace(text, None);
-        if several {
-            out.push(b'\n');
-            out.extend_from_slice(&comment);
-            out.extend_from_slice(&rgit_bstr::to_bytes(&format!(" {}\n", heading(head))));
-            out.extend_from_slice(&body);
-        } else if !body.is_empty() {
-            out.push(b'\n');
-            out.extend_from_slice(&body);
-        }
-        // The signature and what checking it says, as comments
-        // (observed with the `git` binary).
-        if let (Some(sig), Some(raw)) = (sig, &head.signed_tag) {
-            let mut shown = sig.to_vec();
-            if !shown.ends_with(b"\n") {
-                shown.push(b'\n');
-            }
-            if let (Ok(settings), Some((payload, signature))) = (
-                crate::signing::Settings::from_config(&repo.config),
-                crate::signing::verify::tag_signature(raw),
-            ) {
-                let c = crate::signing::verify::check(&settings, &payload, &signature);
-                shown.extend_from_slice(&c.output);
-            }
-            out.push(b'\n');
-            for line in shown.split_inclusive(|&b| b == b'\n') {
-                out.extend_from_slice(&comment);
-                if line != b"\n" {
-                    out.push(b' ');
-                }
-                out.extend_from_slice(line);
-            }
-        }
-    }
-    out
+    core::tag_part(heads, &comment, |raw| {
+        let settings = crate::signing::Settings::from_config(&repo.config).ok()?;
+        let (payload, signature) = crate::signing::verify::tag_signature(raw)?;
+        Some(crate::signing::verify::check(&settings, &payload, &signature).output)
+    })
 }
 
 /// The shortlog to append to a message (with its leading empty line).
 pub(crate) fn log_part(repo: &Repo, heads: &[Head], ours: Option<&ObjectId>, log: usize) -> Vec<u8> {
-    let mut out = Vec::new();
     if log == 0 {
-        return out;
+        return Vec::new();
     }
     let me = current_idents(repo);
     let comment = crate::commands::commit::comment_string(repo, b"").unwrap_or_else(|_| "#".to_owned());
-    for head in heads {
-        let s = shortlog(repo, head, ours, log, &me, &comment);
-        if !s.is_empty() {
-            out.push(b'\n');
-            out.extend_from_slice(&s);
-        }
+    core::log_part(repo, heads, ours, log, &me, &comment)
+}
+
+fn read_commit(repo: &Repo, id: &ObjectId) -> Option<rgit_object::Commit> {
+    match repo.read_object(id)? {
+        rgit_object::Object::Commit(c) => Some(c),
+        _ => None,
     }
-    out
 }
 
 /// `SQUASH_MSG`: "Squashed commit of the following:" and the commits
@@ -396,7 +115,7 @@ pub(super) fn squash_message(repo: &Repo, theirs: &[ObjectId], ours: Option<&Obj
     };
     let mut first = true;
     // Like `log --no-merges`.
-    for id in new_commits_of(repo, theirs, ours) {
+    for id in core::new_commits(repo, theirs, ours) {
         let Some(commit) = read_commit(repo, &id) else {
             continue;
         };

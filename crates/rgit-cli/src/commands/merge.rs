@@ -483,18 +483,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         _ => {}
     }
     let log = match args.log {
-        -1 => match repo.config.get("merge.log").and_then(|e| e.value.as_ref()) {
-            // A number, or a boolean (true means 20).
-            Some(v) => match lossy(v).trim().parse::<i64>() {
-                Ok(n) => usize::try_from(n).unwrap_or(0),
-                Err(_) => match rgit_config::value::parse_bool(Some(v)) {
-                    Some(true) => DEFAULT_LOG,
-                    _ => 0,
-                },
-            },
-            None if repo.config.get("merge.log").is_some() => DEFAULT_LOG,
-            None => 0,
-        },
+        -1 => rgit_porcelain::merge::message::log_limit(&repo.config, &["merge.log"]),
         v => usize::try_from(v).unwrap_or(0),
     };
 
@@ -921,12 +910,17 @@ impl Session<'_> {
             .is_some_and(|o| matches!(o, rgit_object::Object::Tag(_)))
     }
 
-    fn commits(&self) -> ObjectCommits<'_> {
-        let shallow = std::fs::read_to_string(self.repo.setup.common_dir.join("shallow"))
+    /// The shallow commits (`.git/shallow`).
+    fn shallow(&self) -> std::collections::HashSet<ObjectId> {
+        std::fs::read_to_string(self.repo.setup.common_dir.join("shallow"))
             .unwrap_or_default()
             .lines()
             .filter_map(|l| ObjectId::from_hex(self.repo.hash, l.trim().as_bytes()).ok())
-            .collect();
+            .collect()
+    }
+
+    fn commits(&self) -> ObjectCommits<'_> {
+        let shallow = self.shallow();
         let len = self.repo.default_abbrev();
         let repo = &self.repo;
         ObjectCommits {
@@ -1723,22 +1717,8 @@ impl Session<'_> {
     /// The commits of `tips` that are not ancestors of another one, in
     /// their order.
     fn independent(&self, tips: &[ObjectId]) -> Result<Vec<ObjectId>, Die> {
-        let commits = self.commits();
-        let mut out = Vec::new();
-        'outer: for (i, a) in tips.iter().enumerate() {
-            for (j, b) in tips.iter().enumerate() {
-                if i == j || a == b {
-                    continue;
-                }
-                let bases =
-                    rgit_merge::merge_bases(&commits, a, b).map_err(|e| fatal(e.to_string()))?;
-                if bases.contains(a) {
-                    continue 'outer;
-                }
-            }
-            out.push(*a);
-        }
-        Ok(out)
+        rgit_porcelain::merge::strategy::independent(&self.commits(), tips)
+            .map_err(|e| fatal(e.to_string()))
     }
 
     /// The octopus strategy: the heads are merged one after the other
@@ -1771,77 +1751,53 @@ impl Session<'_> {
             eprintln!("{}", msg::strategy_failed(&self.strategy));
             return Err(Die::Exit(2));
         }
-        let mut merged: Vec<ObjectId> = vec![head];
-        let mut tree = head_tree;
-        let mut trees_merged = false;
-        let mut last: Option<MergeResult> = None;
-        let mut out = Vec::new();
-        for (i, h) in heads.iter().enumerate() {
-            let commits = self.commits();
-            let mut bases: Vec<ObjectId> = Vec::new();
-            for m in &merged {
-                for b in rgit_merge::merge_bases(&commits, m, &h.commit)
-                    .map_err(|e| fatal(e.to_string()))?
-                {
-                    if !bases.contains(&b) {
-                        bases.push(b);
-                    }
-                }
-            }
-            drop(commits);
-            let bases = self.independent(&bases)?;
-            if bases.contains(&h.commit) {
-                out.extend_from_slice(msg::octopus_up_to_date(&h.arg).as_bytes());
-                continue;
-            }
-            if !trees_merged && self.args.ff != FF_NO && bases == merged {
-                out.extend_from_slice(msg::octopus_fast_forward(&h.arg).as_bytes());
-                tree = self.tree_of(&h.commit)?;
-                merged = vec![h.commit];
-                continue;
-            }
-            out.extend_from_slice(msg::octopus_trying(&h.arg).as_bytes());
-            trees_merged = true;
-            let base_tree = match bases.first() {
-                Some(b) => self.tree_of(b)?,
-                None => ObjectId::empty_tree(self.repo.hash),
+        let named: Vec<(ObjectId, &str)> = heads.iter().map(|h| (h.commit, h.arg.as_str())).collect();
+        let fast_forward = self.args.ff != FF_NO;
+        let run = {
+            let odb = self.repo.odb.clone();
+            let commits = ObjectCommits {
+                objects: &*odb,
+                shallow: self.shallow(),
+                // Only merge bases are asked for.
+                label: Box::new(|id: &ObjectId| id.to_hex().into_bytes()),
             };
-            let their_tree = self.tree_of(&h.commit)?;
-            let mut opts = self.engine_options(h)?;
-            // The octopus strategy merges file by file, without renames.
-            opts.renames = false;
-            let r = rgit_merge::merge_trees(self.repo.odb(), &base_tree, &tree, &their_tree, &opts)
-                .map_err(|e| fatal(e.to_string()))?;
-            for m in &r.messages {
-                out.extend_from_slice(&m.text);
-                out.push(b'\n');
-            }
-            merged.push(h.commit);
-            tree = r.tree;
-            if !r.clean {
-                if i + 1 < heads.len() {
-                    let mut o = std::io::stdout().lock();
-                    let _ = o.write_all(&out);
-                    let _ = o.write_all(msg::OCTOPUS_STOP.as_bytes());
-                    let _ = o.flush();
-                    drop(o);
-                    eprintln!("fatal: {}", msg::MERGE_PROGRAM_FAILED);
-                    eprintln!("{}", msg::strategy_failed(&self.strategy));
-                    return Err(Die::Exit(2));
-                }
-                last = Some(r);
-                break;
-            }
+            let tree_of = |c: &ObjectId| match odb.read_object(c) {
+                Ok(Some(rgit_object::Object::Commit(commit))) => commit
+                    .tree()
+                    .map_err(|_| fatal(rgit_merge::messages::not_a_commit(&c.to_hex()))),
+                _ => Err(fatal(rgit_merge::messages::not_a_commit(&c.to_hex()))),
+            };
+            rgit_porcelain::merge::strategy::octopus(
+                &*odb,
+                &commits,
+                head,
+                head_tree,
+                &named,
+                fast_forward,
+                |i| self.engine_options(&heads[i]),
+                tree_of,
+                |e| fatal(e.to_string()),
+            )?
+        };
+        if run.failed {
+            let mut o = std::io::stdout().lock();
+            let _ = o.write_all(&run.out);
+            let _ = o.flush();
+            drop(o);
+            eprintln!("fatal: {}", msg::MERGE_PROGRAM_FAILED);
+            eprintln!("{}", msg::strategy_failed(&self.strategy));
+            return Err(Die::Exit(2));
         }
         {
             let mut o = std::io::stdout().lock();
-            let _ = o.write_all(&out);
+            let _ = o.write_all(&run.out);
             let _ = o.flush();
         }
-        let result = match last {
+        let merged = run.merged;
+        let result = match run.conflicted {
             Some(r) => r,
             None => MergeResult {
-                tree,
+                tree: run.tree,
                 clean: true,
                 conflicts: Vec::new(),
                 messages: Vec::new(),
@@ -2406,10 +2362,7 @@ pub(crate) use rgit_porcelain::merge::renormalize_config;
 
 /// The built-in strategies.
 fn is_builtin_strategy(name: &str) -> bool {
-    matches!(
-        name,
-        "ort" | "recursive" | "ours" | "octopus" | "resolve" | "subtree"
-    )
+    rgit_porcelain::merge::strategy::is_builtin(name)
 }
 
 /// Rejects strategy names that are neither built in nor a `git-merge-<name>`
