@@ -3,8 +3,8 @@
 //! library against the reference `git` (ADR 0005, step 8, #730).
 
 use rgit::{
-    BranchFilter, Error, Expected, Head, MapEnv, OpenOptions, Repository, SwitchOptions,
-    TagOptions, WorktreeAddOptions,
+    BranchFilter, BranchOptions, Error, Expected, Head, MapEnv, OpenOptions, Repository,
+    SwitchOptions, TagOptions, Tracking, WorktreeAddOptions,
 };
 use rgit_difftest::Fixture;
 
@@ -523,5 +523,185 @@ fn worktrees_are_added_listed_and_removed() {
             .matches("worktree ")
             .count(),
         1
+    );
+}
+
+#[test]
+fn new_branches_track_like_git_branch() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    // A remote-tracking start point becomes the upstream
+    // (`branch.autoSetupMerge` true by default), as with `git branch`.
+    let fx = fx.git(["branch", "theirs", "origin/main"]);
+    let made = repo
+        .create_branch_with(
+            "ours",
+            Some(b"origin/main".as_slice()),
+            BranchOptions::new(),
+        )
+        .unwrap();
+    assert_eq!(made.upstreams, ["origin/main"]);
+    let config = |b: &str| {
+        git(
+            &fx,
+            &["config", "--get-regexp", &format!("^branch\\.{b}\\.")],
+        )
+    };
+    assert_eq!(config("ours"), config("theirs").replace("theirs", "ours"));
+    // A local start point only with `--track`.
+    let made = repo
+        .create_branch_with("plain", Some(b"side".as_slice()), BranchOptions::new())
+        .unwrap();
+    assert!(made.upstreams.is_empty());
+    let made = repo
+        .create_branch_with(
+            "tracked",
+            Some(b"side".as_slice()),
+            BranchOptions::new().tracking(Tracking::Direct),
+        )
+        .unwrap();
+    assert_eq!(made.upstreams, ["side"]);
+    assert_eq!(
+        config("tracked"),
+        "branch.tracked.remote .\nbranch.tracked.merge refs/heads/side\n"
+    );
+    let err = repo
+        .create_branch_with(
+            "x",
+            Some(b"v1".as_slice()),
+            BranchOptions::new().tracking(Tracking::Direct),
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "cannot set up tracking information; starting point 'v1' is not a branch"
+    );
+    let err = repo
+        .create_branch_with("x", Some(b"nothing".as_slice()), BranchOptions::new())
+        .unwrap_err();
+    assert!(matches!(err, Error::RevisionNotFound { .. }), "{err:?}");
+    // `<a>...<b>` is their merge base; no start point is `HEAD`.
+    let id = repo.create_branch("base", "main...side", false).unwrap();
+    assert_eq!(id.to_string(), rev(&fx, "main"));
+    let made = repo
+        .create_branch_with("here", None, BranchOptions::new())
+        .unwrap();
+    assert_eq!(made.id.to_string(), rev(&fx, "HEAD"));
+
+    // A symbolic branch is deleted by itself.
+    let fx = fx.git(["symbolic-ref", "refs/heads/alias", "refs/heads/side"]);
+    let id = repo.delete_branch("alias", false).unwrap();
+    assert_eq!(id.to_string(), rev(&fx, "side"));
+    assert_eq!(
+        git(
+            &fx,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads/side",
+                "refs/heads/alias"
+            ]
+        ),
+        "refs/heads/side\n"
+    );
+}
+
+#[test]
+fn tag_reflog_and_cleanup_match_git() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let fx = fx.git([
+        "tag",
+        "--create-reflog",
+        "-m",
+        "  two\n\n# comment\n",
+        "theirs",
+        "side",
+    ]);
+    let ours = repo
+        .create_tag(
+            "ours",
+            "side",
+            TagOptions::new()
+                .message("  two\n\n# comment\n")
+                .create_reflog(true),
+        )
+        .unwrap();
+    let theirs = git(&fx, &["cat-file", "tag", "theirs"]);
+    let made = git(&fx, &["cat-file", "tag", &ours.to_string()]);
+    assert_eq!(made, theirs.replace("tag theirs\n", "tag ours\n"));
+    assert_eq!(
+        git(&fx, &["reflog", "show", "--format=%gs", "refs/tags/ours"]),
+        git(&fx, &["reflog", "show", "--format=%gs", "refs/tags/theirs"])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_run_only_when_asked() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let hooks = fx.work_dir().join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    for (name, text) in [
+        ("reference-transaction", "echo \"rt $1\"; cat"),
+        ("post-checkout", "echo \"pc $3\""),
+    ] {
+        use std::os::unix::fs::PermissionsExt;
+        let path = hooks.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let repo = open(&fx);
+    let _ = repo.take_diagnostics();
+    repo.create_branch("quiet", "HEAD", false).unwrap();
+    assert!(repo.take_diagnostics().is_empty());
+
+    let made = repo
+        .create_branch_with(
+            "loud",
+            Some(b"HEAD".as_slice()),
+            BranchOptions::new().run_hooks(true),
+        )
+        .unwrap();
+    let lines: Vec<String> = repo
+        .take_diagnostics()
+        .into_iter()
+        .filter(|d| d.level == rgit::Level::HookOutput)
+        .map(|d| d.text)
+        .collect();
+    let null = "0".repeat(40);
+    let update = format!("{null} {} refs/heads/loud", made.id);
+    assert_eq!(
+        lines,
+        [
+            "rt preparing".to_owned(),
+            update.clone(),
+            "rt prepared".to_owned(),
+            update.clone(),
+            "rt committed".to_owned(),
+            update,
+        ]
+    );
+
+    repo.switch(SwitchOptions::branch("side").run_hooks(true))
+        .unwrap();
+    let lines: Vec<String> = repo
+        .take_diagnostics()
+        .into_iter()
+        .map(|d| d.text)
+        .filter(|t| t.starts_with("pc") || t.starts_with("rt"))
+        .collect();
+    assert_eq!(
+        lines,
+        ["rt preparing", "rt prepared", "rt committed", "pc 1"]
     );
 }

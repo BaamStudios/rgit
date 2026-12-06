@@ -45,6 +45,10 @@ let all: Vec<rgit::Reference> = repo.references("refs/")?.collect();
 # }
 ```
 
+The iterators `references`, `branches` and `tags` read the reference
+store as they go: loose references directory by directory, merged with
+`packed-refs`, without collecting the list first.
+
 ## Create, rename and delete branches
 
 ```rust,no_run
@@ -74,6 +78,38 @@ its upstream (or into `HEAD` when it has none) with
 `Error::Conflict` ("the branch 'feature' is not fully merged"). A branch
 that a worktree has checked out is never deleted or force-moved.
 
+Creating and deleting run the code of `git branch`. A start point that
+is a remote-tracking branch becomes the upstream of the new branch as
+`branch.autoSetupMerge` says (by default it does); `create_branch_with`
+chooses the tracking (`--track`, `--track=inherit`, `--no-track`), forces,
+creates the reflog and runs hooks, and tells what upstream was set up:
+
+```rust,no_run
+use rgit::{BranchOptions, Tracking};
+
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+
+// `git branch --track fix main`
+let made = repo.create_branch_with(
+    "fix",
+    Some(b"main".as_slice()),
+    BranchOptions::new().tracking(Tracking::Direct),
+)?;
+for up in &made.upstreams {
+    println!("branch 'fix' set up to track '{up}'.");
+}
+
+// `git branch --no-track scratch` (start point `HEAD`).
+repo.create_branch_with("scratch", None, BranchOptions::new().tracking(Tracking::Never))?;
+# Ok(())
+# }
+```
+
+A start point `<a>...<b>` names the merge base of the two. A symbolic
+branch (`git symbolic-ref refs/heads/alias refs/heads/main`) is deleted
+by `delete_branch` by itself; what it points to stays.
+
 ## Tags
 
 ```rust,no_run
@@ -97,7 +133,13 @@ repo.delete_tag("last-good")?;
 # }
 ```
 
-Signed tags are not made by the library.
+The message of an annotated tag is cleaned up like `git tag -m` does
+(`TagOptions::cleanup`, by default `strip`: comment lines and surplus
+blank lines go), and the reflog message is git's
+(`tag: tagging <id> (<subject>, <date>)`, written when the tag has a
+reflog, see `TagOptions::create_reflog`). Signed tags are not made by the
+library; the command line signs through a callback of
+`rgit_porcelain::tag::write_object`.
 
 ## Switch branches
 
@@ -143,8 +185,36 @@ same conversions as `git switch` (line endings, `ident`,
 `working-tree-encoding`, `smudge` and `process` filter drivers); a
 `required` driver that fails gives `Error::Conversion`. Repositories with
 a sparse checkout are refused with `Error::Unsupported` before anything
-is written. The library runs no hooks here (`post-checkout`,
-`reference-transaction`).
+is written.
+
+## Hooks
+
+By default the library runs no hooks. `run_hooks(true)` on
+`BranchOptions`, `TagOptions`, `SwitchOptions` and
+`ReferenceTransaction` runs the hooks the command runs:
+`reference-transaction` for every reference update (a hook that fails in
+the `prepared` phase aborts the transaction, `Error::Conflict`) and, for
+`switch`, `post-checkout` (a failing `post-checkout` is a warning; the
+switch is done). What the hooks write goes to the diagnostics as
+`Level::HookOutput` lines:
+
+```rust,no_run
+use rgit::{Level, SwitchOptions};
+
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.switch(SwitchOptions::branch("main").run_hooks(true))?;
+for d in repo.take_diagnostics() {
+    if d.level == Level::HookOutput {
+        println!("hook: {}", d.text);
+    }
+}
+# Ok(())
+# }
+```
+
+`delete_branch`, `delete_tag`, `rename_branch` and `add_worktree` run no
+hooks yet.
 
 ## Reference transactions
 
