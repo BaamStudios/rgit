@@ -21,12 +21,14 @@ use std::rc::Rc;
 
 use bstr::{BStr, BString, ByteSlice};
 use rgit_diff::diffcore::{self, Detect};
+use rgit_diff::ws_rule::WsRule;
 use rgit_diff::{PatchOptions, Whitespace};
 use rgit_hash::ObjectId;
 use rgit_index::Index;
 use rgit_object::ObjectKind;
 use rgit_pathspec::{ImplicitBase, ParseOptions, Pathspec};
 use rgit_porcelain::diff::collect::{self, Pair, TREE_MODE, TreeDiff, WorkTree};
+use rgit_porcelain::diff::color;
 use rgit_porcelain::diff::combined::{self, UnmergedAs};
 use rgit_porcelain::diff::driver::{self, DiffAttr, Drivers};
 use rgit_porcelain::diff::format::{self, PathStyle};
@@ -106,6 +108,7 @@ pub struct DiffOptions {
     word_diff: Option<WordDiff>,
     word_regex: Option<BString>,
     pub(crate) select: crate::diff_select::Selection,
+    color: bool,
     submodules: crate::IgnoreSubmodules,
     refresh: bool,
     cancel: Option<Cancel>,
@@ -136,6 +139,7 @@ impl DiffOptions {
             word_diff: None,
             word_regex: None,
             select: crate::diff_select::Selection::default(),
+            color: false,
             submodules: crate::IgnoreSubmodules::FromConfig,
             refresh: false,
             cancel: None,
@@ -363,6 +367,31 @@ impl DiffOptions {
         self
     }
 
+    /// `--color`: colour the output of [`Diff::write_patch`] (also word
+    /// diffs) and the graph of [`Diff::write_stat`] with the slots of
+    /// `color.diff.<slot>` (git's defaults otherwise); whitespace errors
+    /// (`core.whitespace`, the `whitespace` attribute) are highlighted on
+    /// the lines `diff.wsErrorHighlight` names (added lines by default).
+    /// Whether to colour at all (`color.diff`, `color.ui`, a terminal) is
+    /// the caller's decision. Combined diffs of unmerged paths stay plain.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let diff = repo.diff(rgit::DiffOptions::index_to_work_tree().color(true))?;
+    /// diff.write_patch(&mut std::io::stdout().lock())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// [`Repository::diff`] fails with [`Error::Config`] for a colour or
+    /// whitespace setting git would reject.
+    #[must_use]
+    pub fn color(mut self, color: bool) -> DiffOptions {
+        self.color = color;
+        self
+    }
+
     /// `--ignore-submodules=<when>`: how much of the submodules' work
     /// trees counts (a submodule with new commits, modified or untracked
     /// content shows as `Subproject commit <id>-dirty`). The default,
@@ -452,6 +481,9 @@ pub struct StatOptions {
     pub graph_width: Option<usize>,
     /// Only the first this many files, then a ` ...` line.
     pub count: Option<usize>,
+    /// `--compact-summary`: created and deleted files and mode changes
+    /// as a note after the name (`(new)`, `(gone)`, `(mode +x)`, ...).
+    pub compact_summary: bool,
 }
 
 impl Default for StatOptions {
@@ -461,7 +493,109 @@ impl Default for StatOptions {
             name_width: None,
             graph_width: None,
             count: None,
+            compact_summary: false,
         }
+    }
+}
+
+/// How [`Diff::write_dirstat`] counts (`--dirstat=<param>,...`).
+///
+/// ```
+/// let options = rgit::DirstatOptions::new().lines().cumulative(true).cutoff_permille(100);
+/// assert!(rgit::DirstatOptions::new().parse("files,10").is_ok());
+/// # let _ = options;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DirstatOptions {
+    params: rgit_porcelain::diff::dirstat::Params,
+}
+
+impl DirstatOptions {
+    /// git's defaults: changed bytes (`changes`), not cumulative, a
+    /// cut-off of 3 percent.
+    #[must_use]
+    pub fn new() -> DirstatOptions {
+        DirstatOptions::default()
+    }
+
+    /// The defaults with `diff.dirstat` of `repo` applied, as `git diff
+    /// --dirstat` starts.
+    ///
+    /// # Errors
+    /// [`Error::Config`] for a parameter git does not know (git warns and
+    /// goes on; its message is the error's).
+    pub fn from_config(repo: &Repository) -> Result<DirstatOptions> {
+        match repo.config.get("diff.dirstat") {
+            Some(e) => {
+                let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
+                let mut params = rgit_porcelain::diff::dirstat::Params::default();
+                let errors = params.apply(&v);
+                if errors.is_empty() {
+                    Ok(DirstatOptions { params })
+                } else {
+                    Err(Error::Config {
+                        message: errors.concat().trim_end().to_owned(),
+                    })
+                }
+            }
+            None => Ok(DirstatOptions::new()),
+        }
+    }
+
+    /// Apply a comma-separated parameter list as `--dirstat=<list>`
+    /// takes it (`changes`, `lines`, `files`, `cumulative`,
+    /// `noncumulative`, a cut-off percentage such as `10` or `2.5`).
+    ///
+    /// # Errors
+    /// [`Error::InvalidArgument`] naming the parameters git does not
+    /// know.
+    pub fn parse(mut self, params: &str) -> Result<DirstatOptions> {
+        let errors = self.params.apply(params);
+        if errors.is_empty() {
+            Ok(self)
+        } else {
+            Err(Error::InvalidArgument {
+                argument: params.to_owned(),
+                message: errors.concat().trim_end().to_owned(),
+            })
+        }
+    }
+
+    /// Count changed bytes (the default).
+    #[must_use]
+    pub fn changes(mut self) -> DirstatOptions {
+        self.params.measure = rgit_porcelain::diff::dirstat::Measure::Changes;
+        self
+    }
+
+    /// Count added and removed lines (`--dirstat=lines`).
+    #[must_use]
+    pub fn lines(mut self) -> DirstatOptions {
+        self.params.measure = rgit_porcelain::diff::dirstat::Measure::Lines;
+        self
+    }
+
+    /// Count changed files (`--dirstat=files`, `--dirstat-by-file`).
+    #[must_use]
+    pub fn files(mut self) -> DirstatOptions {
+        self.params.measure = rgit_porcelain::diff::dirstat::Measure::Files;
+        self
+    }
+
+    /// `cumulative`: a directory also counts what its listed
+    /// sub-directories have.
+    #[must_use]
+    pub fn cumulative(mut self, cumulative: bool) -> DirstatOptions {
+        self.params.cumulative = cumulative;
+        self
+    }
+
+    /// Directories with less than `permille` per mille of the total are
+    /// not listed (git's default is 30, three percent).
+    #[must_use]
+    pub fn cutoff_permille(mut self, permille: u64) -> DirstatOptions {
+        self.params.permille = permille;
+        self
     }
 }
 
@@ -666,6 +800,50 @@ pub struct Diff<'r> {
     /// The `--relative` directory cut off the paths (attributes are
     /// looked up with it).
     relative: Option<BString>,
+    /// The colours of [`DiffOptions::color`].
+    colors: Option<Box<Paint>>,
+}
+
+/// What a coloured patch needs: the colour slots, `core.whitespace` and
+/// `diff.wsErrorHighlight`.
+struct Paint {
+    colors: color::DiffColors,
+    base_rule: WsRule,
+    highlight: u8,
+}
+
+impl Paint {
+    /// The colours and whitespace settings of `repo`'s configuration.
+    fn read(repo: &Repository) -> Result<Paint> {
+        let colors = color::DiffColors::from_config(&repo.config).map_err(|bad| Error::Config {
+            message: rgit_porcelain::messages::pretty::invalid_color(&bad.value),
+        })?;
+        let value = |key: &str| {
+            repo.config
+                .get(key)
+                .map(|e| e.value.as_ref().map(|v| v.to_string()).unwrap_or_default())
+        };
+        let base_rule = match value("core.whitespace") {
+            Some(v) => WsRule::parse(&v).map_err(|_| Error::Config {
+                message: rgit_porcelain::diff::messages::WS_RULE_CONFLICT.to_owned(),
+            })?,
+            None => WsRule::default(),
+        };
+        let highlight = match value("diff.wserrorhighlight") {
+            Some(v) => color::parse_highlight(&v).ok_or_else(|| Error::Config {
+                message: rgit_porcelain::diff::messages::unknown_config_value(
+                    "diff.wserrorhighlight",
+                    &v,
+                ),
+            })?,
+            None => color::HIGHLIGHT_NEW,
+        };
+        Ok(Paint {
+            colors,
+            base_rule,
+            highlight,
+        })
+    }
 }
 
 impl std::fmt::Debug for Diff<'_> {
@@ -680,11 +858,13 @@ impl std::fmt::Debug for Diff<'_> {
 struct DiffAttrs<'r> {
     attrs: rgit_attr::Attributes<'r>,
     id: rgit_attr::AttrId,
+    /// The `whitespace` attribute (for coloured patches).
+    ws_id: rgit_attr::AttrId,
     out: rgit_attr::Outcome,
     drivers: Drivers,
     /// The path asked for last and the answer (asked for both sides of a
-    /// pair and for the patch options).
-    last: Option<(Vec<u8>, DiffAttr)>,
+    /// pair and for the patch options), with its `whitespace` state.
+    last: Option<(Vec<u8>, DiffAttr, rgit_attr::State)>,
 }
 
 /// The line counts of one entry ([`Diff::stats`]), as `git diff
@@ -779,6 +959,11 @@ impl<'r> Diff<'r> {
 
     /// What the `diff` attribute says about `path`.
     fn diff_attr(&self, path: &[u8]) -> Result<DiffAttr> {
+        self.attrs_of(path).map(|(attr, _)| attr)
+    }
+
+    /// The `diff` attribute of `path` and its `whitespace` state.
+    fn attrs_of(&self, path: &[u8]) -> Result<(DiffAttr, rgit_attr::State)> {
         let full;
         let path = match &self.relative {
             Some(prefix) => {
@@ -804,23 +989,32 @@ impl<'r> Diff<'r> {
             };
             let mut attrs = rgit_attr::Attributes::new(&repo.attribute_options(), source);
             let id = attrs.id(b"diff");
+            let ws_id = attrs.id(b"whitespace");
             RefCell::new(DiffAttrs {
                 attrs,
                 id,
+                ws_id,
                 out: rgit_attr::Outcome::default(),
                 drivers: Drivers::default(),
                 last: None,
             })
         });
         let mut a = cell.borrow_mut();
-        if let Some((p, attr)) = &a.last {
+        if let Some((p, attr, ws)) = &a.last {
             if p == path {
-                return Ok(attr.clone());
+                return Ok((attr.clone(), ws.clone()));
             }
         }
-        let DiffAttrs { attrs, id, out, .. } = &mut *a;
+        let DiffAttrs {
+            attrs,
+            id,
+            ws_id,
+            out,
+            ..
+        } = &mut *a;
         attrs.lookup_into(path, false, out);
         let state = out.get(*id).clone();
+        let ws = out.get(*ws_id).clone();
         let warnings = attrs.take_warnings();
         if !warnings.is_empty() {
             repo.push_diagnostics(
@@ -833,8 +1027,27 @@ impl<'r> Diff<'r> {
             .drivers
             .resolve(&repo.config, &state)
             .map_err(Error::config)?;
-        a.last = Some((path.to_vec(), attr.clone()));
-        Ok(attr)
+        a.last = Some((path.to_vec(), attr.clone(), ws.clone()));
+        Ok((attr, ws))
+    }
+
+    /// The whitespace rule of `path`: `core.whitespace` as changed by the
+    /// `whitespace` attribute.
+    fn ws_rule(&self, path: &[u8], base: WsRule) -> Result<WsRule> {
+        let (_, ws) = self.attrs_of(path)?;
+        Ok(match ws {
+            rgit_attr::State::Set => WsRule {
+                bits: rgit_diff::ws_rule::ATTRIBUTE_SET_RULES,
+                tab_width: base.tab_width,
+            },
+            rgit_attr::State::Unset => WsRule::none(base.tab_width),
+            rgit_attr::State::Value(v) => {
+                WsRule::parse(&String::from_utf8_lossy(&v)).map_err(|_| Error::Config {
+                    message: rgit_porcelain::diff::messages::WS_RULE_CONFLICT.to_owned(),
+                })?
+            }
+            rgit_attr::State::Unspecified => base,
+        })
     }
 
     /// `c` (the side at `path`) with what the `diff` attribute makes of
@@ -936,7 +1149,25 @@ impl<'r> Diff<'r> {
         let driver_options = self.driver_options(&attr);
         let options = driver_options.as_ref().unwrap_or(&self.pair_options);
         let Some((mode, regex)) = &self.word_diff else {
-            patch::write_pair(out, p, o.as_deref(), n.as_deref(), options, &abbrev);
+            let Some(paint) = &self.colors else {
+                patch::write_pair(out, p, o.as_deref(), n.as_deref(), options, &abbrev);
+                return Ok(());
+            };
+            let mut plain = Vec::new();
+            patch::write_pair(&mut plain, p, o.as_deref(), n.as_deref(), options, &abbrev);
+            let symlink = |c: &Option<Cow<'_, Contents>>| {
+                c.as_ref().is_some_and(|c| c.mode & 0o170000 == 0o120000)
+            };
+            let ws = color::WsContext {
+                rule: self.ws_rule(&p.path, paint.base_rule)?,
+                highlight: paint.highlight,
+                old_data: o.as_ref().map_or(&[][..], |c| &c.data[..]),
+                new_data: n.as_ref().map_or(&[][..], |c| &c.data[..]),
+                new_symlink: symlink(&n),
+                old_symlink: symlink(&o),
+                indicators: *b"+- ",
+            };
+            color::patch(out, &paint.colors, &plain, &ws, &[]);
             return Ok(());
         };
         let mut plain = Vec::new();
@@ -952,7 +1183,14 @@ impl<'r> Diff<'r> {
                 WordDiff::Porcelain => words::Mode::Porcelain,
             },
             regex,
-            colors: None,
+            colors: self.colors.as_ref().map(|c| words::WordColors {
+                context: &c.colors.context,
+                meta: &c.colors.meta,
+                frag: &c.colors.frag,
+                func: &c.colors.func,
+                old: &c.colors.old,
+                new: &c.colors.new,
+            }),
             diff: &options.patch.diff,
         };
         words.patch(out, &plain);
@@ -1138,7 +1376,7 @@ impl<'r> Diff<'r> {
 
     /// The `--stat` lines of all entries with a count, and the names
     /// `--numstat` shows for them.
-    fn stat_lines(&self) -> Result<(Vec<FileStat>, Vec<Vec<u8>>)> {
+    fn stat_lines(&self, compact: bool) -> Result<(Vec<FileStat>, Vec<Vec<u8>>)> {
         let quote = self.pair_options.patch.quote_path;
         let mut files = Vec::new();
         let mut names = Vec::new();
@@ -1148,7 +1386,10 @@ impl<'r> Diff<'r> {
                 continue;
             };
             let p = &entry.pair;
-            let name = format::display_name(p, quote);
+            let mut name = format::display_name(p, quote);
+            if compact && let Some(note) = format::compact_note(p.old.as_ref(), p.new.as_ref()) {
+                name.extend_from_slice(format!(" ({note})").as_bytes());
+            }
             names.push(if self.nul && p.is_rename() {
                 let mut n = vec![0];
                 n.extend_from_slice(&p.old_path);
@@ -1184,7 +1425,7 @@ impl<'r> Diff<'r> {
     /// As for [`Diff::patch`]; an error of `out` as [`Error::Io`];
     /// [`Error::Cancelled`].
     pub fn write_stat(&self, out: &mut impl Write, options: &StatOptions) -> Result<()> {
-        let (files, _) = self.stat_lines()?;
+        let (files, _) = self.stat_lines(options.compact_summary)?;
         let layout = StatLayout {
             width: options.width,
             name_width: options.name_width.or(self.stat_widths.0),
@@ -1192,7 +1433,68 @@ impl<'r> Diff<'r> {
             count: options.count,
         };
         let mut buf = Vec::new();
-        stat::write_stat(&mut buf, &files, &layout, None);
+        let colors = self
+            .colors
+            .as_ref()
+            .map(|c| (c.colors.new.as_str(), c.colors.old.as_str()));
+        stat::write_stat(&mut buf, &files, &layout, colors);
+        write_out(out, &buf)
+    }
+
+    /// Writes what `git diff --dirstat` prints: the share of the changes
+    /// per directory, `%4d.%d%% <dir>/` per line, children before their
+    /// parents.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let diff = repo.diff(rgit::DiffOptions::index_to_work_tree())?;
+    /// let options = rgit::DirstatOptions::from_config(&repo)?.parse("lines,10")?;
+    /// diff.write_dirstat(&mut std::io::stdout().lock(), &options)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As for [`Diff::write_stat`].
+    pub fn write_dirstat(&self, out: &mut impl Write, options: &DirstatOptions) -> Result<()> {
+        use rgit_porcelain::diff::dirstat::{self, Measure};
+        let params = &options.params;
+        let mut files: Vec<(Vec<u8>, u64)> = Vec::new();
+        for entry in &self.entries {
+            self.check_cancel()?;
+            let p = &entry.pair;
+            if p.unmerged {
+                continue;
+            }
+            let both = self.contents(entry)?;
+            let (o, n) = (both.0.as_ref(), both.1.as_ref());
+            let same = matches!((o, n), (Some(o), Some(n)) if if o.oid.is_null() || n.oid.is_null() {
+                o.data == n.data
+            } else {
+                o.oid == n.oid
+            });
+            if same && !p.is_rename() && o.map(|c| c.mode) == n.map(|c| c.mode) {
+                continue;
+            }
+            let od = o.map_or(&[][..], |c| &c.data[..]);
+            let nd = n.map_or(&[][..], |c| &c.data[..]);
+            let dmg = if same {
+                0
+            } else {
+                let lines = if rgit_diff::is_binary(od) || rgit_diff::is_binary(nd) {
+                    None
+                } else if params.measure == Measure::Lines {
+                    self.file_stats(entry)?.map(|s| (s.insertions, s.deletions))
+                } else {
+                    Some((0, 0))
+                };
+                dirstat::damage(params.measure, od, nd, lines)
+            };
+            files.push((p.shown_path().to_vec(), dmg));
+        }
+        let mut buf = Vec::new();
+        dirstat::write(&mut buf, &mut files, params);
         write_out(out, &buf)
     }
 
@@ -1202,7 +1504,7 @@ impl<'r> Diff<'r> {
     /// # Errors
     /// As for [`Diff::write_stat`].
     pub fn write_numstat(&self, out: &mut impl Write) -> Result<()> {
-        let (files, names) = self.stat_lines()?;
+        let (files, names) = self.stat_lines(false)?;
         let mut buf = Vec::new();
         stat::write_numstat(&mut buf, &files, &names, self.nul);
         write_out(out, &buf)
@@ -2038,6 +2340,11 @@ impl Repository {
             attrs: OnceCell::new(),
             combined: combined_files,
             relative,
+            colors: if options.color {
+                Some(Box::new(Paint::read(self)?))
+            } else {
+                None
+            },
         })
     }
 }

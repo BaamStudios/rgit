@@ -255,6 +255,11 @@ pub fn patch(
         if in_header && !line.starts_with(b"@@") {
             if line.starts_with(b"Binary files ") {
                 out.extend_from_slice(line);
+            } else if let Some(name) = line.strip_suffix(b"\t") {
+                // The tab after a `---`/`+++` name with a space comes
+                // after the reset.
+                paint(out, &c.meta, name);
+                out.push(b'\t');
             } else {
                 paint(out, &c.meta, line);
             }

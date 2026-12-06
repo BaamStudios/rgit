@@ -182,7 +182,7 @@ pub fn invalid_ignore_regex(pattern: &str) -> String {
 
 pub const BAD_WS_ERROR_HIGHLIGHT: &str = "error: unknown value after ws-error-highlight=\n";
 
-pub const WS_RULE_CONFLICT: &str = "cannot enforce both tab-in-indent and indent-with-non-tab";
+pub use rgit_porcelain::diff::messages::WS_RULE_CONFLICT;
 
 pub fn ws_check_line(path: &str, line: usize, what: &str) -> String {
     format!("{path}:{line}: {what}.\n")

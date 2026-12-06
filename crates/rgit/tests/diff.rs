@@ -911,3 +911,71 @@ fn selection_and_order_match_git() {
     let out = fx.git_output(["diff", "--diff-filter=Q", "HEAD~1", "HEAD"]);
     assert_eq!(text(out.stderr), format!("error: {err}\n"));
 }
+
+#[test]
+fn colours_dirstat_and_compact_summary_match_git() {
+    let fx = two_commits()
+        .write(".gitattributes", "*.txt whitespace=trailing-space\n")
+        .write("a.txt", lines(20, "a") + "trailing \n\tmixed  \n")
+        .write("dir/deep/c.txt", lines(12, "c"));
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx);
+    let (one, two) = (id(&repo, "HEAD~1"), id(&repo, "HEAD"));
+    let o = || DiffOptions::tree_to_tree(Some(one), Some(two));
+    same(
+        &fx,
+        &repo,
+        o().color(true),
+        &["diff", "--color=always", "HEAD~1", "HEAD"],
+    );
+    same(
+        &fx,
+        &repo,
+        DiffOptions::index_to_work_tree().color(true),
+        &["diff", "--color=always"],
+    );
+    let stat =
+        |s: rgit::StatOptions| move |d: &rgit::Diff<'_>, out: &mut Vec<u8>| d.write_stat(out, &s);
+    let compact = rgit::StatOptions {
+        compact_summary: true,
+        ..Default::default()
+    };
+    same_with(
+        &fx,
+        &repo,
+        o(),
+        &["diff", "--stat=80", "--compact-summary", "HEAD~1", "HEAD"],
+        stat(compact),
+    );
+    same_with(
+        &fx,
+        &repo,
+        o().color(true),
+        &["diff", "--stat=80", "--color=always", "HEAD~1", "HEAD"],
+        stat(rgit::StatOptions::default()),
+    );
+    let fx = fx.git(["add", "-A"]);
+    let repo = open(&fx);
+    let staged = || DiffOptions::tree_to_index(id(&repo, "HEAD"));
+    for (params, args) in [
+        (rgit::DirstatOptions::new(), "--dirstat"),
+        (rgit::DirstatOptions::new().lines(), "--dirstat=lines"),
+        (
+            rgit::DirstatOptions::new()
+                .parse("files,0,cumulative")
+                .unwrap(),
+            "--dirstat=files,0,cumulative",
+        ),
+    ] {
+        same_with(
+            &fx,
+            &repo,
+            staged(),
+            &["diff", "--cached", args],
+            move |d: &rgit::Diff<'_>, out: &mut Vec<u8>| d.write_dirstat(out, &params),
+        );
+    }
+    assert!(rgit::DirstatOptions::new().parse("bogus").is_err());
+}
