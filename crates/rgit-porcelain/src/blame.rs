@@ -58,9 +58,9 @@ impl Blob {
     pub fn new(data: Vec<u8>) -> Blob {
         let mut bounds = Vec::with_capacity(data.len() / 32 + 1);
         let mut start = 0;
-        while let Some(p) = bstr::ByteSlice::find_byte(&data[start..], b'\n') {
-            bounds.push((start, start + p + 1));
-            start += p + 1;
+        for p in memchr::memchr_iter(b'\n', &data) {
+            bounds.push((start, p + 1));
+            start = p + 1;
         }
         if start < data.len() {
             bounds.push((start, data.len()));
@@ -122,6 +122,8 @@ impl Blob {
 pub struct Node {
     /// Null for the pseudo commit of the work tree or `--contents`.
     pub id: ObjectId,
+    /// The commit, once lines are blamed on it (`None` before and for
+    /// the pseudo commit).
     pub commit: Option<Rc<Commit>>,
     parents: Option<Vec<ObjectId>>,
     tree: Option<ObjectId>,
@@ -334,7 +336,8 @@ impl<'r> Scoreboard<'r> {
         };
         self.nodes.push(Node {
             id: *id,
-            commit: Some(Rc::new(commit)),
+            // Kept only for the commits lines end up with (see `finish`).
+            commit: None,
             parents: Some(parents),
             tree,
             time,
@@ -537,11 +540,18 @@ impl<'r> Scoreboard<'r> {
             }
             for (o, es) in groups.into_iter().rev() {
                 self.pass_blame(n, o, es)?;
+                // Its lines have moved on: the contents are needed again
+                // only if more arrive (then they are read again), so they
+                // do not pile up over the history. The pseudo commit's
+                // contents cannot be read again and stay.
+                if !self.nodes[self.origins[o].commit].id.is_null() {
+                    self.origins[o].content.take();
+                }
             }
         }
         // Anything left (cannot happen) stays with its suspect.
         for (_, es) in std::mem::take(&mut self.pending) {
-            self.finish(es);
+            self.finish(es)?;
         }
         Ok(())
     }
@@ -551,16 +561,16 @@ impl<'r> Scoreboard<'r> {
         let too_old = self.settings.since.is_some_and(|s| node.time < s);
         if node.uninteresting || too_old {
             self.nodes[n].boundary = true;
-            self.finish(entries);
+            self.finish(entries)?;
             return Ok(());
         }
         let parents = self.parents(n);
         if parents.is_empty() {
             let root = self.children.is_none() && !self.settings.show_root;
-            if (root && self.nodes[n].commit.is_some()) || self.reverse_start == Some(n) {
+            if (root && !self.nodes[n].id.is_null()) || self.reverse_start == Some(n) {
                 self.nodes[n].boundary = true;
             }
-            self.finish(entries);
+            self.finish(entries)?;
             return Ok(());
         }
         let mut porigins = Vec::with_capacity(parents.len());
@@ -571,6 +581,14 @@ impl<'r> Scoreboard<'r> {
             if let Some(po) = po
                 && self.same_content(po, o)?
             {
+                // The contents (and their line ids) go along: the next
+                // diff needs them in the parent.
+                let same_path = self.origins[po].path == self.origins[o].path;
+                if (same_path || self.textconv.is_none())
+                    && let Some(c) = self.origins[o].content.get().cloned()
+                {
+                    let _ = self.origins[po].content.set(c);
+                }
                 let moved = entries
                     .into_iter()
                     .map(|e| Entry { suspect: po, ..e })
@@ -617,16 +635,29 @@ impl<'r> Scoreboard<'r> {
         if !rest.is_empty() && self.reverse_start == Some(n) {
             self.nodes[n].boundary = true;
         }
-        self.finish(rest);
+        self.finish(rest)?;
         Ok(())
     }
 
     /// The suspects of `entries` are final.
-    fn finish(&mut self, entries: Vec<Entry>) {
+    fn finish(&mut self, entries: Vec<Entry>) -> Res<()> {
+        for e in &entries {
+            let n = self.origins[e.suspect].commit;
+            if self.nodes[n].commit.is_none() && !self.nodes[n].id.is_null() {
+                let id = self.nodes[n].id;
+                let (kind, data) = self.read(&id)?;
+                if kind != ObjectKind::Commit {
+                    return Err(Error::Missing(id));
+                }
+                let commit = Commit::parse(self.hash, &data).map_err(|_| Error::Missing(id))?;
+                self.nodes[n].commit = Some(Rc::new(commit));
+            }
+        }
         if !entries.is_empty() {
             self.batches.push(self.done.len());
             self.done.extend(entries);
         }
+        Ok(())
     }
 
     fn same_content(&self, a: usize, b: usize) -> Res<bool> {
@@ -1056,15 +1087,51 @@ impl<'r> Scoreboard<'r> {
 
     /// The ids of the lines of `blob`.
     fn ids<'b>(&self, blob: &'b Blob) -> &'b [u32] {
+        self.ids_like(blob, None)
+    }
+
+    /// The ids of the lines of `blob`; the lines it shares with the start
+    /// and the end of `like` (another version, its ids known) take their
+    /// ids from there instead of being looked up.
+    fn ids_like<'b>(&self, blob: &'b Blob, like: Option<&Blob>) -> &'b [u32] {
         blob.ids.get_or_init(|| {
-            let mut interner = self.interner.borrow_mut();
-            if self.settings.ignore_whitespace {
-                (0..blob.len())
-                    .map(|i| interner.id(&strip_ws(blob.line(i))))
-                    .collect()
-            } else {
-                (0..blob.len()).map(|i| interner.id(blob.line(i))).collect()
+            let mut out = vec![0u32; blob.len()];
+            let (mut head, mut tail) = (0, blob.len());
+            if let Some(l) = like
+                && let Some(lids) = l.ids.get()
+            {
+                let hp = crate::history::common_prefix(&blob.data, &l.data);
+                head = blob.bounds.partition_point(|&(_, e)| e <= hp);
+                out[..head].copy_from_slice(&lids[..head]);
+                let s = crate::history::common_suffix(&blob.data[hp..], &l.data[hp..]);
+                let (blen, llen) = (blob.data.len(), l.data.len());
+                let mut t = blob.bounds.partition_point(|&(st, _)| st < blen - s);
+                // The first shared line must start a line in `like` too.
+                while t < blob.len() {
+                    let at = blob.bounds[t].0 + llen - blen;
+                    if at == 0 || l.data[at - 1] == b'\n' {
+                        break;
+                    }
+                    t += 1;
+                }
+                let n = blob.len() - t;
+                if n > 0
+                    && n <= l.len()
+                    && l.bounds[l.len() - n].0 == blob.bounds[t].0 + llen - blen
+                {
+                    out[t..].copy_from_slice(&lids[l.len() - n..]);
+                    tail = t;
+                }
             }
+            let mut interner = self.interner.borrow_mut();
+            for (i, id) in out.iter_mut().enumerate().take(tail).skip(head) {
+                *id = if self.settings.ignore_whitespace {
+                    interner.id(&strip_ws(blob.line(i)))
+                } else {
+                    interner.id(blob.line(i))
+                };
+            }
+            out
         })
     }
 
@@ -1083,7 +1150,8 @@ impl<'r> Scoreboard<'r> {
         let nb = target.lines_within(&tr, b.len());
         let ra = pr.start..pr.start + na;
         let rb = tr.start..tr.start + nb;
-        let (pids, tids) = (self.ids(parent), self.ids(target));
+        let tids = self.ids(target);
+        let pids = self.ids_like(parent, Some(target));
         // Dense ids for this diff.
         let (ia, ib, classes) = {
             let mut dense = self.dense.borrow_mut();

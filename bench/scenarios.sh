@@ -20,16 +20,17 @@
 #   $OBJS   `rev-list --objects --all` of $BARE (input for pack-objects)
 
 # Per-repository parameters: a large revision range, a file with long history
-# (blame, log -L) and a grep pattern.
+# (blame, log -L, path-limited log), a directory with many changes
+# (path-limited rev-list) and a grep pattern.
 case $REPO in
 git)
-    A=v2.40.0 B=v2.50.0 FILE=Makefile LINES=1,40 PATTERN=strbuf_addf
+    A=v2.40.0 B=v2.50.0 FILE=Makefile LINES=1,40 DIR=builtin PATTERN=strbuf_addf
     ;;
 gitea)
-    A=v1.20.0 B=v1.24.0 FILE=go.mod LINES=1,20 PATTERN=context.Context
+    A=v1.20.0 B=v1.24.0 FILE=go.mod LINES=1,20 DIR=routers PATTERN=context.Context
     ;;
 linux)
-    A=v6.1 B=v6.6 FILE=Makefile LINES=1,40 PATTERN=EXPORT_SYMBOL_GPL
+    A=v6.1 B=v6.6 FILE=Makefile LINES=1,40 DIR=fs/ext4 PATTERN=EXPORT_SYMBOL_GPL
     ;;
 *)
     echo "scenarios.sh: no parameters for repository '$REPO'" >&2
@@ -47,6 +48,8 @@ sc rev-list-objects -- -C "$WT" rev-list --all --objects
 sc cat-file-batch-check -- -C "$WT" cat-file --batch-all-objects --batch-check
 sc diff-stat -- -C "$WT" diff --stat "$A" "$B"
 sc blame -- -C "$WT" blame -- "$FILE"
+sc log-path -- -C "$WT" log --oneline -- "$FILE"
+sc rev-list-count-dir -- -C "$WT" rev-list --count HEAD -- "$DIR"
 sc grep -- -C "$WT" grep -e "$PATTERN"
 sc fetch-noop -- -C "$WT" fetch -q origin
 

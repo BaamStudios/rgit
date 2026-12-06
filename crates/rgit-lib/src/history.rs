@@ -169,6 +169,8 @@ pub(crate) struct Filter {
     trees: HashMap<ObjectId, ObjectId>,
     /// Scratch path of the tree comparison.
     base: Vec<u8>,
+    /// The trees compared last (the parent's are the next commit's).
+    tree_cache: rgit_porcelain::history::TreeCache,
     grep: Option<CommitGrep>,
     /// The output encoding the text filters match in.
     encoding: Vec<u8>,
@@ -252,6 +254,7 @@ impl Filter {
             pathspec,
             trees: HashMap::new(),
             base: Vec::new(),
+            tree_cache: rgit_porcelain::history::TreeCache::new(),
             grep,
             encoding,
             mailmap,
@@ -363,14 +366,16 @@ impl Filter {
         let Some(pathspec) = &self.pathspec else {
             return Ok(false);
         };
-        let differ = rgit_porcelain::history::trees_differ(
-            &repo.objects(),
-            pathspec,
-            Some(&a),
-            b.as_ref(),
-            &mut self.base,
-        )
-        .map_err(|tree| Error::corrupt_message(messages::bad_tree(&tree)))?;
+        let differ = self
+            .tree_cache
+            .differ(
+                &repo.objects(),
+                pathspec,
+                Some(&a),
+                b.as_ref(),
+                &mut self.base,
+            )
+            .map_err(|tree| Error::corrupt_message(messages::bad_tree(&tree)))?;
         Ok(!differ)
     }
 }
