@@ -1924,3 +1924,102 @@ pub mod sparse_checkout {
         )
     }
 }
+
+/// `git am` and the `apply` back end of `git rebase`.
+pub mod am {
+    pub const NOT_RESUMING: &str = "Resolve operation not in progress, we are not resuming.";
+    pub const FORMAT_DETECTION_FAILED: &str = "Patch format detection failed.";
+    pub const PATCH_IS_EMPTY: &str = "Patch is empty.";
+    pub const ALREADY_APPLIED: &str = "No changes -- Patch already applied.";
+    pub const NO_CHANGES: &str = "No changes - did you forget to use 'git add'?\n\
+    If there is nothing left to stage, chances are that something else\n\
+    already introduced the same changes; you might want to skip this patch.";
+    pub const UNMERGED: &str = "You still have unmerged paths in your index.\n\
+    You should 'git add' each file with resolved conflicts to mark them as such.\n\
+    You might run `git rm` on a file to accept \"deleted by them\" for it.";
+    pub const RECORDED_EMPTY: &str = "No changes - recorded it as an empty commit.";
+    pub const USING_INDEX_INFO: &str = "Using index info to reconstruct a base tree...";
+    pub const FALLING_BACK: &str = "Falling back to patching base and 3-way merge...";
+    /// First line of an stgit series file (format detection).
+    pub const STGIT_SERIES_MARK: &str = "# This series applies on GIT commit";
+    /// First line of an hg export (format detection).
+    pub const HG_MARK: &str = "# HG changeset patch";
+    /// The subject of the message Pine keeps its folder data in (skipped).
+    pub const PINE_INTERNAL_DATA: &str = "DON'T DELETE THIS MESSAGE -- FOLDER INTERNAL DATA";
+    pub const NUL_IN_MESSAGE: &str = "a NUL byte in commit log message not allowed.";
+    /// The label of the constructed base in conflict markers.
+    pub const FAKE_ANCESTOR_LABEL: &str = "constructed fake ancestor";
+    pub const NO_FAKE_ANCESTOR: &str = "could not build fake ancestor";
+    pub const FAILED_TO_MERGE: &str = "Failed to merge in the changes.";
+    pub const MOVED_HEAD: &str =
+        "You seem to have moved HEAD since the last 'am' failure.\nNot rewinding to ORIG_HEAD";
+    pub const FORMAT_FLOWED: &str =
+        "Patch sent with format=flowed; space at the end of lines might be lost.";
+    pub const BINARY_NOOP: &str = "The -b/--binary option has been a no-op for long time, and\n\
+    it will be removed. Please do not use it anymore.";
+    pub const HINT_SHOW_PATCH: &str =
+        "Use 'git am --show-current-patch=diff' to see the failed patch";
+    /// The hints after a failed patch; `cmd` is `git am` or `git am -i`.
+    pub fn hint_continue(cmd: &str) -> String {
+        format!("When you have resolved this problem, run \"{cmd} --continue\".")
+    }
+    pub fn hint_skip(cmd: &str) -> String {
+        format!("If you prefer to skip this patch, run \"{cmd} --skip\" instead.")
+    }
+    pub fn hint_allow_empty(cmd: &str) -> String {
+        format!("To record the empty patch as an empty commit, run \"{cmd} --allow-empty\".")
+    }
+    pub fn hint_abort(cmd: &str) -> String {
+        format!("To restore the original branch and stop patching, run \"{cmd} --abort\".")
+    }
+
+    /// `--interactive`.
+    pub const COMMIT_BODY_IS: &str = "Commit Body is:";
+    pub const BODY_RULE: &str = "--------------------------";
+    pub const APPLY_PROMPT: &str = "Apply? [y]es/[n]o/[e]dit/[v]iew patch/[a]ccept all: ";
+    pub const CANNOT_READ_STDIN: &str = "unable to read from stdin; aborting";
+
+    pub fn previous_dir_exists(dir: &str) -> String {
+        format!("previous rebase directory {dir} still exists but mbox given.")
+    }
+
+    pub fn dirty_index(paths: &str) -> String {
+        format!("Dirty index: cannot apply patches (dirty: {paths})")
+    }
+
+    pub fn applying(subject: &str) -> String {
+        format!("Applying: {subject}")
+    }
+
+    pub fn patch_failed(num: &str, subject: &str) -> String {
+        format!("Patch failed at {num} {subject}")
+    }
+
+    pub fn skipping(subject: &str) -> String {
+        format!("Skipping: {subject}")
+    }
+
+    pub fn creating_empty(subject: &str) -> String {
+        format!("Creating an empty commit: {subject}")
+    }
+
+    pub fn invalid_value(option: &str, value: &str) -> String {
+        format!("invalid value for '{option}': '{value}'")
+    }
+
+    pub fn cannot_be_used_together(a: &str, b: &str) -> String {
+        format!("options '{a}' and '{b}' cannot be used together")
+    }
+
+    pub fn invalid_patch_format(value: &str) -> String {
+        format!("Invalid value for --patch-format: {value}")
+    }
+
+    pub fn could_not_open(path: &str, reason: &str) -> String {
+        format!("could not open '{path}' for reading: {reason}")
+    }
+
+    pub fn could_not_parse(path: &str) -> String {
+        format!("could not parse {path}")
+    }
+}

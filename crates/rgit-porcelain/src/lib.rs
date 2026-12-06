@@ -87,6 +87,7 @@
 //! [`Setup::cwd`]: rgit_repo::Setup::cwd
 
 pub mod add;
+pub mod am;
 pub mod apply;
 pub mod bisect;
 pub mod blame;

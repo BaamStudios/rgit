@@ -1042,6 +1042,7 @@ dependencies = [
  "rgit-ident",
  "rgit-index",
  "rgit-mail",
+ "rgit-mailinfo",
  "rgit-merge",
  "rgit-messages",
  "rgit-notes",

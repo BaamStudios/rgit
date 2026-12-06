@@ -41,6 +41,7 @@ rgit-repo = { path = "../rgit-repo" }
 rgit-rerere = { path = "../rgit-rerere" }
 rgit-worktree = { path = "../rgit-worktree" }
 rgit-mail = { path = "../rgit-mail" }
+rgit-mailinfo = { path = "../rgit-mailinfo" }
 rgit-notes = { path = "../rgit-notes" }
 rgit-trailer = { path = "../rgit-trailer" }
 rgit-revwalk = { path = "../rgit-revwalk" }
