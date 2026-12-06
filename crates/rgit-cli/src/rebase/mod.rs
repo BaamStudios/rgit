@@ -1940,7 +1940,11 @@ impl<'c> Rebase<'c> {
     /// Runs one command of the todo list (`todo` holds the rest).
     fn step(&mut self, item: &todo::Item, todo: &mut todo::Todo) -> Result<Step, Die> {
         use todo::Cmd;
-        self.remove_git_file("AUTO_MERGE")?;
+        // Every command starts without the stop of the one before (git
+        // removes REBASE_HEAD even for `break` and `drop`).
+        for f in ["AUTO_MERGE", "REBASE_HEAD"] {
+            self.remove_git_file(f)?;
+        }
         Ok(match item.cmd {
             Cmd::Pick | Cmd::Reword | Cmd::Edit => self.pick(item, todo).map_err(fail_die)?,
             Cmd::Squash | Cmd::Fixup => self.meld(item, todo).map_err(fail_die)?,
@@ -3420,7 +3424,7 @@ impl<'c> Rebase<'c> {
     }
 
     /// Forgets the stop: the pseudo-refs and the stopped commit's files.
-    /// `REBASE_HEAD` stays until the next pick replaces it, also after the
+    /// `REBASE_HEAD` stays until the next command starts, also after the
     /// last one (as with git; only `--abort` removes it).
     fn clear_stop(&self) -> Result<(), Die> {
         for f in ["MERGE_MSG", "CHERRY_PICK_HEAD", "MERGE_HEAD"] {
