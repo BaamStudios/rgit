@@ -40,6 +40,11 @@ pub(super) struct Push<'a> {
     subject: String,
     /// Tracked files whose work tree version is saved.
     changed: Vec<Vec<u8>>,
+    /// `-p`: the hunk selection.
+    pub(super) patch: Option<super::HunkSelector>,
+    /// `-p`: the files whose picked hunks leave the work tree, with what
+    /// stays of them (path, mode, blob).
+    reverts: Vec<(Vec<u8>, rgit_index::Mode, ObjectId)>,
 }
 
 impl<'a> Push<'a> {
@@ -53,6 +58,8 @@ impl<'a> Push<'a> {
             unmerged: Vec::new(),
             subject: String::new(),
             changed: Vec::new(),
+            patch: None,
+            reverts: Vec::new(),
         })
     }
 
@@ -257,8 +264,9 @@ impl ps::PushSteps for Push<'_> {
         tree
     }
 
-    fn patch_tree(&mut self, _head: &ps::Head) -> Result<ObjectId> {
-        Err(no_patch())
+    fn patch_tree(&mut self, head: &ps::Head) -> Result<ObjectId> {
+        let select = self.patch.clone().ok_or_else(no_patch)?;
+        self.picked_tree(head, &select)
     }
 
     fn write_commit(
@@ -394,14 +402,157 @@ impl ps::PushSteps for Push<'_> {
         )
     }
 
-    fn revert_patch(&mut self, _created: &ps::Created, _keep_index: bool) -> Result<()> {
-        Err(no_patch())
+    fn revert_patch(&mut self, created: &ps::Created, keep_index: bool) -> Result<()> {
+        // The picked hunks leave the work tree: the files are restored
+        // from a tree that has what stays of them.
+        if !self.reverts.is_empty() {
+            let head_tree = self.repo.parse_commit(&created.head)?.tree;
+            let mut index = Index::new(self.repo.object_format());
+            for e in rgit_unpack::tree_entries(&*self.repo.odb, &head_tree)
+                .map_err(|e| Error::corrupt_message(e.to_string()))?
+            {
+                index
+                    .add(e, IndexAddOptions::default())
+                    .map_err(Error::corrupt)?;
+            }
+            let add = IndexAddOptions {
+                ok_to_replace: true,
+                ..Default::default()
+            };
+            for (path, mode, id) in &self.reverts {
+                index.remove_path(path);
+                index
+                    .add(
+                        rgit_index::Entry::new(path.clone(), Stage::MERGED, *mode, *id),
+                        add,
+                    )
+                    .map_err(Error::corrupt)?;
+            }
+            let tree = rgit_commit::write_tree(&self.repo.odb, &index, &Default::default())
+                .map_err(|e| Error::corrupt_message(e.to_string()))?;
+            let paths: Vec<BString> = self.reverts.iter().map(|(p, _, _)| literal(p)).collect();
+            self.repo
+                .restore(RestoreOptions::new(&paths).source(tree.to_hex()))
+                .map_err(|e| Error::Refused {
+                    message: msg::CANNOT_REMOVE_WORKTREE.to_owned(),
+                    diagnostics: vec![Diagnostic {
+                        level: crate::Level::Error,
+                        text: e.to_string(),
+                    }],
+                })?;
+        }
+        if !keep_index {
+            self.repo.reset("HEAD", ResetMode::Mixed, self.paths)?;
+        }
+        Ok(())
     }
 
     fn refresh_after(&mut self) {}
 }
 
 impl Push<'_> {
+    /// `-p`: the tree of `HEAD` with the hunks `select` picks
+    /// (`rgit_porcelain::stash::file_hunks`, `apply_selected`); records
+    /// what stays of each file for [`ps::PushSteps::revert_patch`].
+    fn picked_tree(&mut self, head: &ps::Head, select: &super::HunkSelector) -> Result<ObjectId> {
+        let repo = self.repo;
+        let spec = self.pathspec()?;
+        let current = repo.read_index()?;
+        let matcher = repo.spec_match(&spec, &current);
+        let status = repo.status(StatusOptions::new().untracked_files(UntrackedFiles::No))?;
+        let head_entries = rgit_unpack::tree_entries(&*repo.odb, &head.tree)
+            .map_err(|e| Error::corrupt_message(e.to_string()))?;
+        let index_path = repo.index_file();
+        let mtime = index_mtime(&index_path).map_err(|e| Error::io(&index_path, e))?;
+        let work = repo.work(Rc::new(current.clone()), mtime)?;
+        let mut tree = Index::new(repo.object_format());
+        for e in &head_entries {
+            tree.add(e.clone(), IndexAddOptions::default())
+                .map_err(Error::corrupt)?;
+        }
+        let blob = |id: &ObjectId| repo.read_kind(id, rgit_object::ObjectKind::Blob);
+        let add = IndexAddOptions {
+            ok_to_replace: true,
+            ..Default::default()
+        };
+        let mut notes = Vec::new();
+        for e in &status.entries {
+            let State::Tracked { index, worktree } = e.state else {
+                continue;
+            };
+            if index == Change::Unmodified && worktree == Change::Unmodified {
+                continue;
+            }
+            let path: &[u8] = e.path.as_ref();
+            if !spec.is_empty() && matcher.match_path(path).is_none() {
+                continue;
+            }
+            let Some(old) = head_entries
+                .binary_search_by(|h| h.path().cmp(path))
+                .ok()
+                .map(|i| &head_entries[i])
+                .filter(|h| h.mode.is_file())
+            else {
+                continue;
+            };
+            match repo.worktree_entry(&work, path, Some(old.mode), true, &mut notes)? {
+                None => {
+                    if select.select(path, b"") {
+                        tree.remove_path(path);
+                        self.reverts.push((path.to_vec(), old.mode, old.id));
+                    }
+                }
+                Some(new) if new.id == old.id || new.mode != old.mode => {}
+                Some(new) => {
+                    let (before, after) = (blob(&old.id)?, blob(&new.id)?);
+                    if rgit_diff::is_binary(&before) || rgit_diff::is_binary(&after) {
+                        continue;
+                    }
+                    let hunks = ps::file_hunks(path, &before, &after);
+                    let picked: Vec<bool> =
+                        hunks.iter().map(|h| select.select(path, &h.raw)).collect();
+                    if !picked.contains(&true) {
+                        continue;
+                    }
+                    let failed = || Error::Refused {
+                        message: msg::CANNOT_SAVE_WORKTREE.to_owned(),
+                        diagnostics: Vec::new(),
+                    };
+                    let stashed =
+                        ps::apply_selected(&before, &hunks, &picked, false).ok_or_else(failed)?;
+                    let left =
+                        ps::apply_selected(&after, &hunks, &picked, true).ok_or_else(failed)?;
+                    let write = |data: &[u8]| {
+                        repo.odb
+                            .write(rgit_object::ObjectKind::Blob, data)
+                            .map_err(Error::corrupt)
+                    };
+                    let id = write(&stashed)?;
+                    tree.remove_path(path);
+                    tree.add(
+                        rgit_index::Entry::new(path.to_vec(), Stage::MERGED, old.mode, id),
+                        add,
+                    )
+                    .map_err(Error::corrupt)?;
+                    self.reverts.push((path.to_vec(), old.mode, write(&left)?));
+                }
+            }
+        }
+        work.filter.finish(repo)?;
+        matcher.finish(repo);
+        repo.push_diagnostics(notes);
+        let id = rgit_commit::write_tree(&repo.odb, &tree, &Default::default())
+            .map_err(|e| Error::corrupt_message(e.to_string()))?;
+        if id == head.tree {
+            self.said.push(msg::NO_CHANGES_SELECTED.to_owned());
+            return Err(Error::Refused {
+                message: msg::NO_CHANGES_SELECTED.to_owned(),
+                diagnostics: Vec::new(),
+            });
+        }
+        Ok(id)
+    }
+
     /// The untracked files below the pathspecs (`ls-files --others`,
     /// with the ignored ones when `all`), sorted; an embedded repository
     /// as `<path>/`.

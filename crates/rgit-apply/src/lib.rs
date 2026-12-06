@@ -61,7 +61,8 @@ impl Hunk {
         };
     }
 
-    fn reverse(&mut self) {
+    /// Turns the hunk around (`-R`): added lines become removed ones.
+    pub fn reverse(&mut self) {
         std::mem::swap(&mut self.old_start, &mut self.new_start);
         std::mem::swap(&mut self.old_count, &mut self.new_count);
         for l in &mut self.lines {

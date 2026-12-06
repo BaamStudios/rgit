@@ -1149,3 +1149,77 @@ pub fn unapply_staged(
     }
     Ok(out)
 }
+
+/// The hunks of the change of `path` from `old` to `new` (both text), as
+/// `git stash -p` offers them: a patch with three lines of context.
+/// Each hunk's `raw` is its text from the `@@` line on. Empty for equal
+/// contents.
+///
+/// ```
+/// let hunks = rgit_porcelain::stash::file_hunks(b"f", b"1\n2\n3\n", b"1\ntwo\n3\n");
+/// assert_eq!(hunks.len(), 1);
+/// assert!(hunks[0].raw.starts_with(b"@@ -1,3 +1,3 @@"));
+/// ```
+#[must_use]
+pub fn file_hunks(path: &[u8], old: &[u8], new: &[u8]) -> Vec<rgit_apply::Hunk> {
+    if old == new {
+        return Vec::new();
+    }
+    let hash = HashKind::Sha1;
+    let side = |data| rgit_diff::PatchFile {
+        path,
+        mode: 0o100644,
+        oid: hash.null(),
+        data,
+    };
+    let mut text = Vec::new();
+    let opts = rgit_diff::PatchOptions {
+        text: true,
+        ..Default::default()
+    };
+    rgit_diff::write_file_patch(&mut text, Some(&side(old)), Some(&side(new)), &opts);
+    let mut parse = rgit_apply::ParseOptions::default();
+    let parsed = rgit_apply::parse(&text, "<stdin>", &mut parse);
+    match parsed.patches.map(|mut p| p.pop()) {
+        Ok(Some(patch)) => patch.hunks,
+        _ => Vec::new(),
+    }
+}
+
+/// `git stash -p`: `base` with the hunks of `hunks` whose `selected` flag
+/// is set applied (`reverse`: taken out again, for the work tree file
+/// after the entry is stored). `None` when a hunk does not apply.
+///
+/// ```
+/// use rgit_porcelain::stash::{apply_selected, file_hunks};
+/// let old = b"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+/// let new = b"one\n2\n3\n4\n5\n6\n7\n8\n9\nten\n";
+/// let hunks = file_hunks(b"f", old, new);
+/// assert_eq!(hunks.len(), 2);
+/// let stashed = apply_selected(old, &hunks, &[true, false], false).unwrap();
+/// assert_eq!(stashed, b"one\n2\n3\n4\n5\n6\n7\n8\n9\n10\n");
+/// let left = apply_selected(new, &hunks, &[true, false], true).unwrap();
+/// assert_eq!(left, b"1\n2\n3\n4\n5\n6\n7\n8\n9\nten\n");
+/// ```
+#[must_use]
+pub fn apply_selected(
+    base: &[u8],
+    hunks: &[rgit_apply::Hunk],
+    selected: &[bool],
+    reverse: bool,
+) -> Option<Vec<u8>> {
+    let chosen: Vec<rgit_apply::Hunk> = hunks
+        .iter()
+        .zip(selected)
+        .filter(|(_, s)| **s)
+        .map(|(h, _)| {
+            let mut h = h.clone();
+            if reverse {
+                h.reverse();
+            }
+            h
+        })
+        .collect();
+    let applied = rgit_apply::apply_hunks(base, &chosen, &rgit_apply::ApplyOptions::default());
+    applied.is_clean().then_some(applied.content)
+}

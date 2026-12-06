@@ -7,7 +7,9 @@
 
 mod steps;
 
-use bstr::BString;
+use std::sync::{Arc, Mutex};
+
+use bstr::{BStr, BString};
 use rgit_hash::ObjectId;
 use rgit_merge::MergeResult;
 use rgit_object::ObjectKind;
@@ -40,13 +42,68 @@ struct IndexAndCommitGuide;
 #[derive(Debug, Clone, Default)]
 pub struct StashOptions {
     message: Option<String>,
-    keep_index: bool,
+    keep_index: Option<bool>,
     include_untracked: bool,
     include_ignored: bool,
     staged: bool,
     paths: Vec<BString>,
     run_hooks: bool,
     cancel: Option<crate::Cancel>,
+    patch: Option<HunkSelector>,
+}
+
+/// One hunk [`StashOptions::patch`] offers: a change of a tracked file
+/// between `HEAD` and the work tree, as `git stash -p` shows it.
+#[derive(Debug, Clone, Copy)]
+pub struct StashHunk<'a> {
+    path: &'a BStr,
+    text: &'a BStr,
+}
+
+impl<'a> StashHunk<'a> {
+    /// The file, from the top of the work tree.
+    #[must_use]
+    pub fn path(&self) -> &'a BStr {
+        self.path
+    }
+
+    /// The hunk as `git diff` prints it, from the `@@ -a,b +c,d @@` line
+    /// on (three lines of context); empty for the deletion of the file.
+    #[must_use]
+    pub fn text(&self) -> &'a BStr {
+        self.text
+    }
+
+    /// Whether the hunk is the deletion of the whole file.
+    #[must_use]
+    pub fn is_deletion(&self) -> bool {
+        self.text.is_empty()
+    }
+}
+
+/// The hunk selection of [`StashOptions::patch`], shared by the clones of
+/// the options.
+#[derive(Clone)]
+pub(crate) struct HunkSelector(pub(crate) Arc<Mutex<SelectHunk>>);
+
+/// The callback of [`StashOptions::patch`].
+type SelectHunk = dyn FnMut(&StashHunk<'_>) -> bool + Send;
+
+impl std::fmt::Debug for HunkSelector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HunkSelector")
+    }
+}
+
+impl HunkSelector {
+    pub(crate) fn select(&self, path: &[u8], text: &[u8]) -> bool {
+        let hunk = StashHunk {
+            path: BStr::new(path),
+            text: BStr::new(text),
+        };
+        let mut f = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        f(&hunk)
+    }
 }
 
 impl StashOptions {
@@ -69,7 +126,32 @@ impl StashOptions {
     /// (`--keep-index`).
     #[must_use]
     pub fn keep_index(mut self, yes: bool) -> StashOptions {
-        self.keep_index = yes;
+        self.keep_index = Some(yes);
+        self
+    }
+
+    /// Stash only the hunks `select` picks (`git stash -p`): it is called
+    /// for every hunk of the changes between `HEAD` and the work tree of
+    /// the tracked files (below [`StashOptions::paths`]), in path order,
+    /// and returns whether to stash it. The entry's work tree state is
+    /// `HEAD` with the picked hunks; they leave the work tree, the rest
+    /// stays. The index stays too unless [`StashOptions::keep_index`] is
+    /// set to false (as `--patch` implies `--keep-index`). Binary files
+    /// and mode changes are not offered.
+    ///
+    /// ```
+    /// // Stash the changes to `src/` that touch `TODO` lines.
+    /// let options = rgit::StashOptions::new().patch(|hunk| {
+    ///     hunk.path().starts_with(b"src/") && hunk.text().windows(4).any(|w| w == b"TODO")
+    /// });
+    /// # let _ = options;
+    /// ```
+    #[must_use]
+    pub fn patch(
+        mut self,
+        select: impl FnMut(&StashHunk<'_>) -> bool + Send + 'static,
+    ) -> StashOptions {
+        self.patch = Some(HunkSelector(Arc::new(Mutex::new(select))));
         self
     }
 
@@ -201,6 +283,20 @@ pub enum StashShow {
     OnlyUntracked,
 }
 
+/// What `git stash show` shows without options, from the configuration
+/// ([`Repository::stash_show_settings`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StashShowSettings {
+    /// The files: `stash.showIncludeUntracked` (default: the tracked
+    /// files only).
+    pub show: StashShow,
+    /// `stash.showStat` (default true): the `--stat` summary.
+    pub stat: bool,
+    /// `stash.showPatch` (default false): the patch.
+    pub patch: bool,
+}
+
 /// One entry of the stash ([`Repository::stashes`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -322,13 +418,14 @@ impl Repository {
             } else {
                 ps::Untracked::None
             },
-            keep_index: options.keep_index,
+            keep_index: options.keep_index.unwrap_or(options.patch.is_some()),
             staged: options.staged,
-            patch: false,
+            patch: options.patch.is_some(),
             pathspec: !options.paths.is_empty(),
             quiet: true,
         };
         let mut steps = steps::Push::new(self, &options.paths, options.run_hooks)?;
+        steps.patch = options.patch.clone();
         if push {
             return ps::push(&mut steps, &opts);
         }
@@ -500,6 +597,70 @@ impl Repository {
             }
         };
         self.diff(options)
+    }
+
+    /// What `git stash show` shows without options:
+    /// `stash.showIncludeUntracked`, `stash.showStat` and
+    /// `stash.showPatch` of the configuration.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open("/path/to/checkout")?;
+    /// let settings = repo.stash_show_settings();
+    /// let diff = repo.stash_show(0, settings.show)?;
+    /// if settings.patch {
+    ///     diff.write_patch(&mut std::io::stdout())?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn stash_show_settings(&self) -> StashShowSettings {
+        let flag =
+            |key: &str, default: bool| self.config.bool(key).ok().flatten().unwrap_or(default);
+        StashShowSettings {
+            show: if flag("stash.showincludeuntracked", false) {
+                StashShow::IncludeUntracked
+            } else {
+                StashShow::Tracked
+            },
+            stat: flag("stash.showstat", true),
+            patch: flag("stash.showpatch", false),
+        }
+    }
+
+    /// Writes `stash@{n}` to `out` as `git stash show` does without
+    /// options: the files and formats of
+    /// [`Repository::stash_show_settings`] (the summary of `--stat`,
+    /// then, after an empty line, the patch), with the `diff.*` settings
+    /// of the repository. Nothing when both formats are off.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open("/path/to/checkout")?;
+    /// repo.write_stash_show(0, &mut std::io::stdout())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::stash_show`]; [`Error::Io`] when `out` fails.
+    pub fn write_stash_show(&self, n: usize, out: &mut impl std::io::Write) -> Result<()> {
+        let settings = self.stash_show_settings();
+        if !settings.stat && !settings.patch {
+            return Ok(());
+        }
+        let diff = self.stash_show(n, settings.show)?;
+        if settings.stat {
+            diff.write_stat(out, &Default::default())?;
+        }
+        if settings.patch {
+            if settings.stat && !diff.is_empty() {
+                out.write_all(b"\n").map_err(|e| Error::io("<output>", e))?;
+            }
+            diff.write_patch(out)?;
+        }
+        Ok(())
     }
 
     /// Creates the branch `name` at the commit `stash@{n}` was made on,

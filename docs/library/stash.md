@@ -12,7 +12,7 @@ library: `git stash push`, `list`, `show`, `apply`, `pop`, `drop`,
 | Apply an entry | `git stash apply [--index] stash@{n}` | `Repository::stash_apply(n, StashApplyOptions)` → `StashOutcome` |
 | Apply and drop | `git stash pop` | `Repository::stash_pop(n, StashApplyOptions)` |
 | Drop an entry | `git stash drop stash@{n}` | `Repository::stash_drop(n)` → `ObjectId` |
-| Show an entry | `git stash show [-u \| --only-untracked]` | `Repository::stash_show(n, StashShow)` → `Diff` |
+| Show an entry | `git stash show [-u \| --only-untracked]` | `Repository::stash_show(n, StashShow)` → `Diff`; `write_stash_show(n, out)` |
 | Branch from an entry | `git stash branch <name> stash@{n}` | `Repository::stash_branch(name, n)` → `StashOutcome` |
 | Drop all entries | `git stash clear` | `Repository::stash_clear()` |
 | Record without storing | `git stash create` | `Repository::stash_create(StashOptions)` → `Option<ObjectId>` |
@@ -51,7 +51,8 @@ The options are those of `git stash push`:
 | `include_untracked(true)` | `--include-untracked` | untracked (not ignored) files are saved and removed |
 | `include_ignored(true)` | `--all` | untracked files including the ignored ones are saved and removed |
 | `staged(true)` | `--staged` | only the staged changes are saved and removed |
-| `paths([...])` | `-- <pathspec>` | only the changes below these paths |
+| `paths([...])` | `-- <pathspec>` | only the changes below these paths (`attr:` magic included) |
+| `patch(select)` | `--patch` | only the hunks `select` picks |
 | `run_hooks(true)` | | the `reference-transaction` hook runs for `refs/stash` |
 
 After saving, the saved changes are removed as `git stash` removes
@@ -64,6 +65,34 @@ to the work tree, so later changes to the same files stay; when they
 overlap, the entry is stored but `Error::Conflict` ("Cannot remove
 worktree changes") reports that the work tree is unchanged, as git
 does.
+
+### Picking hunks
+
+`git stash -p` asks which hunks to stash. The library asks a callback:
+`patch(select)` calls `select` for every hunk of the changes between
+`HEAD` and the work tree of the tracked files, in path order;
+`StashHunk::text` is the hunk from its `@@` line on (three lines of
+context), `StashHunk::is_deletion` marks a deleted file. The entry's work
+tree state is `HEAD` with the picked hunks; the picked hunks leave the
+work tree and the rest stays. As with `--patch`, the index stays
+(`keep_index(false)` resets it). Nothing picked is `Error::Refused` (`No
+changes selected`) and changes nothing. Binary files and mode changes
+are not offered. The hunks are `rgit_porcelain::stash::file_hunks` and
+`apply_selected`.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::StashOptions;
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+// Set aside the debugging output, keep the rest of the work.
+let options = StashOptions::new()
+    .message("debug prints")
+    .patch(|hunk| hunk.text().windows(5).any(|w| w == b"+dbg!"));
+repo.stash_push(options)?;
+# Ok(())
+# }
+```
 
 `stash_create` records the same commits without storing the entry or
 removing anything; `stash_store` stores such a commit (it must have at
@@ -81,6 +110,26 @@ untracked files of the entry count as added, with
 let repo = rgit::Repository::open("/path/to/checkout")?;
 let diff = repo.stash_show(0, rgit::StashShow::IncludeUntracked)?;
 diff.write_stat(&mut std::io::stdout(), &Default::default())?;
+# Ok(())
+# }
+```
+
+The `diff.*` settings of the repository apply (`diff.context`,
+`diff.algorithm`, `diff.renames`, ...). What `git stash show` prints
+without options depends on `stash.showStat` (default true),
+`stash.showPatch` (default false) and `stash.showIncludeUntracked`:
+`stash_show_settings` reads them, and `write_stash_show` writes the entry
+as git would (the summary, an empty line, the patch).
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+let repo = rgit::Repository::open("/path/to/checkout")?;
+// Exactly what `git stash show` prints.
+repo.write_stash_show(0, &mut std::io::stdout())?;
+// Or choose the format yourself, with the configured files.
+let settings = repo.stash_show_settings();
+let diff = repo.stash_show(0, settings.show)?;
+diff.write_name_only(&mut std::io::stdout())?;
 # Ok(())
 # }
 ```
@@ -117,7 +166,9 @@ markers, like `git stash apply`; `stash_pop` then keeps the entry. A
 stashed untracked file that exists again does not stop the merge: the
 tracked changes are applied, then `Error::Conflict` ("could not restore
 untracked files from stash") names the files in the way, and the entry
-stays. `stash_branch` creates the branch at the commit the entry was
+stays. With rerere on (`rerere.enabled`), a conflicted application
+records the preimages as `git stash` does (`Recorded preimage for
+'<path>'` in the diagnostics, `Level::Info`). `stash_branch` creates the branch at the commit the entry was
 made on, switches to it and pops the entry with its index.
 
 ## Errors of this area
@@ -145,11 +196,5 @@ and diagnostics. Both run the steps in the same order.
 
 ## Limits of this version
 
-- No `--patch` (it needs the user).
-- `rerere` does not run after a conflicted application (`git stash`
-  runs it when `rerere.enabled` is set).
-- `stash_show` compares with the diff defaults of the library, not with
-  `diff.*`/`stash.showStat`/`stash.showPatch` settings; the caller
-  chooses the format.
 - Only the update of `refs/stash` runs hooks (`reference-transaction`);
   `git stash` runs none of its own either.

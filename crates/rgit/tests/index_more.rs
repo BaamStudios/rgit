@@ -421,3 +421,148 @@ fn restore_recurses_into_submodules() {
         .unwrap();
     assert_eq!(submodule_state(&lib), submodule_state(&git));
 }
+
+/// `f` with changes at both ends (two hunks) and `g` deleted.
+fn two_hunks() -> Fixture {
+    Fixture::new()
+        .git(["init", "-q"])
+        .write("f", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n")
+        .write("g", "g\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "base"])
+        .write("f", "one\n2\n3\n4\n5\n6\n7\n8\n9\nten\n")
+        .remove("g")
+}
+
+#[test]
+fn stash_patch_takes_the_picked_hunks() {
+    use rgit::StashOptions;
+    let fx = two_hunks();
+    let repo = open(&fx);
+    let mut offered = Vec::new();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&seen);
+    let id = repo
+        .stash_push(StashOptions::new().patch(move |hunk| {
+            log.lock()
+                .unwrap()
+                .push((hunk.path().to_string(), hunk.is_deletion()));
+            hunk.text().starts_with(b"@@ -1,")
+        }))
+        .unwrap();
+    assert!(id.is_some());
+    offered.extend(seen.lock().unwrap().iter().cloned());
+    assert_eq!(
+        offered,
+        [
+            ("f".to_string(), false),
+            ("f".to_string(), false),
+            ("g".to_string(), true)
+        ]
+    );
+    // The first hunk is in the entry and gone from the work tree; the
+    // second and the deletion stay.
+    let show = String::from_utf8(fx.git_stdout(["stash", "show", "-p"])).unwrap();
+    assert!(show.contains("-1\n+one\n"), "{show}");
+    assert!(!show.contains("+ten"), "{show}");
+    assert_eq!(
+        std::fs::read_to_string(fx.work_dir().join("f")).unwrap(),
+        "1\n2\n3\n4\n5\n6\n7\n8\n9\nten\n"
+    );
+    assert!(!fx.work_dir().join("g").exists());
+    // git applies the entry: the picked hunk alone.
+    let fx = fx.git(["checkout", "--", "f"]).git(["stash", "pop", "-q"]);
+    assert_eq!(
+        std::fs::read_to_string(fx.work_dir().join("f")).unwrap(),
+        "one\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
+    );
+
+    // Nothing picked: refused, nothing changes.
+    let fx = two_hunks();
+    let err = open(&fx)
+        .stash_push(StashOptions::new().patch(|_| false))
+        .unwrap_err();
+    assert_eq!(err.to_string(), "No changes selected");
+    assert!(
+        fx.git_output(["rev-parse", "-q", "--verify", "refs/stash"])
+            .stdout
+            .is_empty()
+    );
+}
+
+#[test]
+fn stash_apply_records_conflicts_with_rerere() {
+    use rgit::{StashApplyOptions, StashOutcome};
+    let stashed = || {
+        Fixture::new()
+            .git(["init", "-q"])
+            .git(["config", "rerere.enabled", "true"])
+            .write("f", "base\n")
+            .git(["add", "f"])
+            .git(["commit", "-q", "-m", "base"])
+            .write("f", "stashed\n")
+            .git(["stash", "-q"])
+            .write("f", "committed\n")
+            .git(["commit", "-q", "-am", "next"])
+    };
+    let git = stashed();
+    assert!(!git.git_output(["stash", "apply", "-q"]).status.success());
+    let lib = stashed();
+    let repo = open(&lib);
+    let out = repo.stash_apply(0, StashApplyOptions::new()).unwrap();
+    assert!(matches!(out, StashOutcome::Conflicts { .. }));
+    assert_eq!(rr_cache(&lib), rr_cache(&git));
+    assert_eq!(rr_cache(&lib).len(), 1);
+    let said: Vec<String> = repo
+        .take_diagnostics()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        said.contains(&"Recorded preimage for 'f'".to_string()),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn write_stash_show_follows_the_stash_settings() {
+    let stashed = |settings: &[(&str, &str)]| {
+        let mut fx = Fixture::new()
+            .git(["init", "-q"])
+            .write("f", "1\n2\n")
+            .git(["add", "f"])
+            .git(["commit", "-q", "-m", "base"])
+            .write("f", "1\n3\n")
+            .write("new", "n\n")
+            .git(["stash", "-q", "-u"]);
+        for (k, v) in settings {
+            fx = fx.git(["config", k, v]);
+        }
+        fx
+    };
+    for settings in [
+        &[][..],
+        &[("stash.showPatch", "true")],
+        &[("stash.showStat", "false"), ("stash.showPatch", "true")],
+        &[
+            ("stash.showIncludeUntracked", "true"),
+            ("stash.showPatch", "true"),
+        ],
+        &[("stash.showStat", "false")],
+        &[
+            ("diff.context", "0"),
+            ("stash.showPatch", "true"),
+            ("stash.showStat", "false"),
+        ],
+    ] {
+        let fx = stashed(settings);
+        let mut out = Vec::new();
+        open(&fx).write_stash_show(0, &mut out).unwrap();
+        let git = fx.git_output(["stash", "show"]).stdout;
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            String::from_utf8_lossy(&git),
+            "{settings:?}"
+        );
+    }
+}
