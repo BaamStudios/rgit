@@ -1422,12 +1422,20 @@ pub struct FsckOptions {
     strict: bool,
     unreachable: bool,
     connectivity_only: bool,
+    no_dangling: bool,
+    root: bool,
+    tags: bool,
+    no_reflogs: bool,
+    local_only: bool,
+    no_references: bool,
+    lost_found: bool,
     meters: Meters,
     cancel: Option<Cancel>,
 }
 
 impl FsckOptions {
-    /// Check every object and the connectivity (`git fsck`).
+    /// Check every object, the connectivity and the reference database
+    /// (`git fsck`).
     #[must_use]
     pub fn new() -> FsckOptions {
         FsckOptions::default()
@@ -1440,11 +1448,19 @@ impl FsckOptions {
         self
     }
 
-    /// Report every unreachable object, not only the dangling ones
-    /// (`--unreachable`).
+    /// Report unreachable objects that other unreachable objects refer
+    /// to as [`FsckFinding::Unreachable`] (`--unreachable`).
     #[must_use]
     pub fn unreachable(mut self, yes: bool) -> FsckOptions {
         self.unreachable = yes;
+        self
+    }
+
+    /// Report dangling objects as [`FsckFinding::Dangling`] (the
+    /// default; `--no-dangling` turns it off). They are counted either way.
+    #[must_use]
+    pub fn dangling(mut self, yes: bool) -> FsckOptions {
+        self.no_dangling = !yes;
         self
     }
 
@@ -1456,7 +1472,53 @@ impl FsckOptions {
         self
     }
 
-    /// Draw a `Checking objects` meter there.
+    /// Report root commits as [`FsckFinding::Root`] (`--root`).
+    #[must_use]
+    pub fn root(mut self, yes: bool) -> FsckOptions {
+        self.root = yes;
+        self
+    }
+
+    /// Report tags as [`FsckFinding::Tagged`] (`--tags`).
+    #[must_use]
+    pub fn tags(mut self, yes: bool) -> FsckOptions {
+        self.tags = yes;
+        self
+    }
+
+    /// Whether reflog entries keep objects reachable (the default;
+    /// `--no-reflogs`).
+    #[must_use]
+    pub fn reflogs(mut self, yes: bool) -> FsckOptions {
+        self.no_reflogs = !yes;
+        self
+    }
+
+    /// Whether the objects of the alternates are checked too (the
+    /// default; `--no-full`).
+    #[must_use]
+    pub fn full(mut self, yes: bool) -> FsckOptions {
+        self.local_only = !yes;
+        self
+    }
+
+    /// Whether the reference files are checked (the default;
+    /// `--no-references`).
+    #[must_use]
+    pub fn references(mut self, yes: bool) -> FsckOptions {
+        self.no_references = !yes;
+        self
+    }
+
+    /// Write the dangling objects to `lost-found/commit/<id>` and
+    /// `lost-found/other/<id>` in the git directory (`--lost-found`).
+    #[must_use]
+    pub fn lost_found(mut self, yes: bool) -> FsckOptions {
+        self.lost_found = yes;
+        self
+    }
+
+    /// Draw the meters of the checks there (`Checking objects`, ...).
     #[must_use]
     pub fn meters(mut self, meters: Meters) -> FsckOptions {
         self.meters = meters;
@@ -1472,12 +1534,13 @@ impl FsckOptions {
     }
 }
 
-/// One problem [`Repository::fsck_each`] found.
+/// One thing [`Repository::fsck_each`] found, in the order `git fsck`
+/// reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FsckFinding<'a> {
     /// The content of an object fails a check of fsck-msgids
-    /// (`error: object <id>: <msgId>: <detail>` in git's words).
+    /// (`error in commit <id>: <msgId>: <detail>` in git's words).
     Object {
         /// The object.
         id: ObjectId,
@@ -1505,8 +1568,26 @@ pub enum FsckFinding<'a> {
         /// Why.
         message: &'a str,
     },
-    /// An object refers to one that does not exist (`broken link`).
-    Missing {
+    /// The links of an object cannot be followed: a tree that cannot be
+    /// parsed, or a link to an object of another type.
+    BrokenLinks {
+        /// The object.
+        id: ObjectId,
+        /// Its type.
+        kind: ObjectKind,
+    },
+    /// An object is referred to as another type than it has.
+    TypeMismatch {
+        /// The object.
+        id: ObjectId,
+        /// The type it has.
+        kind: ObjectKind,
+        /// The type it is referred to as.
+        expected: ObjectKind,
+    },
+    /// A reachable object refers to one that does not exist (`broken
+    /// link`).
+    BrokenLink {
         /// The object that refers to it.
         from: ObjectId,
         /// The missing object.
@@ -1514,12 +1595,70 @@ pub enum FsckFinding<'a> {
         /// Its type, as the reference says.
         kind: ObjectKind,
     },
-    /// A reference does not resolve to an existing object.
+    /// A reachable object does not exist (`missing blob <id>`).
+    Missing {
+        /// The missing object.
+        id: ObjectId,
+        /// Its type, as the references say.
+        kind: ObjectKind,
+    },
+    /// A reference, reflog entry or branch does not resolve to a usable
+    /// object (`invalid sha1 pointer`, `not a commit`, ...).
     BadReference {
-        /// The reference, or the file, as git names it.
+        /// The reference, as git names it.
         name: &'a str,
         /// What is wrong.
         message: &'a str,
+    },
+    /// A reference file fails a check of fsck-msgids
+    /// (`error: refs/heads/x: badRefContent: ...`).
+    Reference {
+        /// The reference.
+        name: &'a str,
+        /// The message id (`badRefContent`, `badHeadTarget`, ...).
+        message_id: &'static str,
+        /// [`Level::Error`] or [`Level::Warning`].
+        level: Level,
+        /// What is wrong.
+        detail: &'a str,
+    },
+    /// An index cannot be read, or its cache tree names a tree that does
+    /// not exist.
+    Index {
+        /// The index file.
+        path: &'a Path,
+        /// What is wrong.
+        message: &'a str,
+    },
+    /// A pack, reverse index, bitmap or multi-pack index file is
+    /// damaged.
+    Pack {
+        /// The file, or the pack directory for a multi-pack index.
+        path: &'a Path,
+        /// What is wrong.
+        message: &'a str,
+    },
+    /// A problem of the commit-graph, as `git commit-graph verify`
+    /// reports it.
+    CommitGraph {
+        /// What is wrong.
+        message: &'a str,
+    },
+    /// A root commit (only with [`FsckOptions::root`]).
+    Root {
+        /// The commit.
+        id: ObjectId,
+    },
+    /// A tag (only with [`FsckOptions::tags`]).
+    Tagged {
+        /// The tag object.
+        tag: ObjectId,
+        /// What it points to.
+        id: ObjectId,
+        /// The type of that.
+        kind: ObjectKind,
+        /// The tag name.
+        name: &'a [u8],
     },
     /// An unreachable object that no other object refers to.
     Dangling {
@@ -1544,8 +1683,8 @@ pub enum FsckFinding<'a> {
 pub struct FsckReport {
     /// Objects checked.
     pub objects: u64,
-    /// Findings at the error level: failed checks, hash mismatches,
-    /// unreadable objects, missing objects and bad references.
+    /// Findings at the error level: everything but warnings, dangling
+    /// and unreachable objects, root commits and tags.
     pub errors: u64,
     /// Findings at the warning level.
     pub warnings: u64,
@@ -1553,13 +1692,17 @@ pub struct FsckReport {
     pub dangling: u64,
     /// Unreachable objects that are not dangling.
     pub unreachable: u64,
+    /// The exit code `git fsck` would end with: 1 bad objects, 2 missing
+    /// objects or bad pointers, 4 bad packs, 8 bad references or
+    /// indexes, 16 a bad commit-graph, combined.
+    pub exit_code: i32,
 }
 
 impl FsckReport {
     /// Whether nothing is wrong (dangling objects are not wrong).
     #[must_use]
     pub fn is_ok(&self) -> bool {
-        self.errors == 0
+        self.errors == 0 && self.exit_code == 0
     }
 }
 
@@ -1569,6 +1712,14 @@ fn object_kind(kind: rgit_object::ObjectKind) -> ObjectKind {
         rgit_object::ObjectKind::Tree => ObjectKind::Tree,
         rgit_object::ObjectKind::Blob => ObjectKind::Blob,
         rgit_object::ObjectKind::Tag => ObjectKind::Tag,
+    }
+}
+
+fn level(severity: rgit_object::fsck::Severity) -> Level {
+    if severity == rgit_object::fsck::Severity::Error {
+        Level::Error
+    } else {
+        Level::Warning
     }
 }
 
@@ -1589,22 +1740,24 @@ impl Repository {
     /// ```
     ///
     /// # Errors
-    /// [`Error::Maintenance`] when the objects cannot be listed;
-    /// [`Error::Cancelled`]. Problems in the repository are findings, not
-    /// errors.
+    /// [`Error::Maintenance`] for a bad `fsck.<msg-id>` setting, an
+    /// unreadable `fsck.skipList` or a `lost-found` file that cannot be
+    /// written; [`Error::Cancelled`]. Problems in the repository are
+    /// findings, not errors.
     pub fn fsck(&self, options: &FsckOptions) -> Result<FsckReport> {
         self.fsck_each(options, |_| {})
     }
 
     /// [`Repository::fsck`], handing every finding to `found` as it is
-    /// made: object checks and broken links while the objects are read,
-    /// bad references, then dangling and unreachable objects in object
-    /// name order.
+    /// made, in the order `git fsck` reports them: the reference files,
+    /// then the objects as they are read (each once), the heads (refs,
+    /// reflogs, indexes), broken links of reachable objects, damaged pack
+    /// files, then missing, dangling and unreachable objects, then the
+    /// commit-graph. This is the checker `rgit fsck` runs.
     ///
-    /// What git checks beyond this is not checked yet: the reference
-    /// database (`--references`), the index and cache trees, `.gitmodules`
-    /// blobs, pack, reverse index, bitmap and multi-pack index files, and
-    /// `fsck.skipList`.
+    /// Not checked here: a reftable stack (its `HEAD`s are), and objects
+    /// replaced by replace refs are read as stored but the commit-graph is
+    /// verified through them.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -1625,220 +1778,224 @@ impl Repository {
         options: &FsckOptions,
         mut found: impl FnMut(FsckFinding<'_>),
     ) -> Result<FsckReport> {
+        use rgit_porcelain::fsck::{self as pf, Event};
         let cancel = options.cancel.as_ref();
         check(cancel)?;
+        let opts = pf::Options {
+            unreachable: true,
+            dangling: false,
+            tags: options.tags,
+            root: options.root,
+            reflogs: !options.no_reflogs,
+            full: !options.local_only,
+            connectivity_only: options.connectivity_only,
+            strict: options.strict,
+            lost_found: options.lost_found,
+            references: !options.no_references,
+            meters: options.meters.clone(),
+            cancel: options.cancel.clone(),
+            ..pf::Options::default()
+        };
         let hash = self.object_format();
-        let odb = &*self.odb;
-        // Sorted: an object's number is its position, found by binary
-        // search, so the links need no map.
-        let all: Vec<ObjectId> = odb
-            .all_objects()
-            .map_err(|e| maintenance(e.to_string()))?
-            .into_iter()
-            .collect();
-        let index = |id: &ObjectId| all.binary_search(id).ok();
-        let mut report = FsckReport {
-            objects: all.len() as u64,
-            ..FsckReport::default()
+        let read_index = |path: &Path| {
+            rgit_index::Index::read_file(path, hash, &rgit_index::ReadOptions::verified())
         };
-        let mut kinds: Vec<Option<ObjectKind>> = vec![None; all.len()];
-        // The links of object i are links[starts[i]..starts[i + 1]].
-        let mut starts: Vec<u32> = Vec::with_capacity(all.len() + 1);
-        let mut links: Vec<u32> = Vec::new();
-        let mut referenced = vec![false; all.len()];
-        let partial = pm::has_promisor_remote(&self.config);
-        let mut progress = options.meters.is_shown().then(|| {
-            rgit_progress::Progress::start_delayed(
-                "Checking objects",
-                all.len() as u64,
-                &options.meters,
-            )
-        });
-        let level_of = |id: rgit_object::fsck::MsgId| -> Option<Level> {
-            let key = format!("fsck.{}", id.name().to_ascii_lowercase());
-            let configured = self
-                .config
-                .string(&key)
-                .ok()
-                .flatten()
-                .and_then(|v| rgit_object::fsck::parse_severity(&v.to_string()));
-            match configured.unwrap_or(id.default_severity()) {
-                rgit_object::fsck::Severity::Fatal | rgit_object::fsck::Severity::Error => {
-                    Some(Level::Error)
-                }
-                rgit_object::fsck::Severity::Warn => Some(Level::Warning),
-                rgit_object::fsck::Severity::Info if options.strict => Some(Level::Error),
-                _ => None,
-            }
-        };
-        for (i, id) in all.iter().enumerate() {
-            if i % 256 == 0 {
-                check(cancel)?;
-            }
-            starts.push(links.len() as u32);
-            if let Some(p) = progress.as_mut() {
-                p.inc();
-            }
-            let obj = match odb.read_unreplaced(id) {
-                Ok(Some(o)) => o,
-                Ok(None) => continue,
-                Err(e) => {
-                    report.errors += 1;
-                    found(FsckFinding::Unreadable {
+        let mut report = FsckReport::default();
+        let mut text = String::new();
+        let mut emit = |ev: Event<'_>| {
+            use std::fmt::Write as _;
+            text.clear();
+            let finding = match ev {
+                Event::Object {
+                    id,
+                    kind,
+                    msg_id,
+                    severity,
+                    detail,
+                    ..
+                } => FsckFinding::Object {
+                    id: *id,
+                    kind: object_kind(kind),
+                    message_id: msg_id.name(),
+                    level: level(severity),
+                    detail,
+                },
+                Event::Reference {
+                    name,
+                    id,
+                    severity,
+                    detail,
+                } => FsckFinding::Reference {
+                    name,
+                    message_id: id.name(),
+                    level: level(severity),
+                    detail,
+                },
+                Event::CorruptLoose { id, error, .. } => match error {
+                    rgit_odb::Error::HashMismatch { actual, .. } => FsckFinding::HashMismatch {
                         id: *id,
-                        message: &e.to_string(),
-                    });
-                    continue;
-                }
-            };
-            let kind = object_kind(obj.kind);
-            kinds[i] = Some(kind);
-            if !options.connectivity_only {
-                if let Ok(actual) = rgit_hash::hash_object(hash, obj.kind.name(), &obj.data)
-                    && actual != *id
-                {
-                    report.errors += 1;
-                    found(FsckFinding::HashMismatch { id: *id, actual });
-                }
-                rgit_object::fsck::check_object(
-                    obj.kind,
-                    hash,
-                    &obj.data,
-                    &rgit_object::fsck::Options::default(),
-                    &mut |f| {
-                        if let Some(level) = level_of(f.id) {
-                            if level == Level::Error {
-                                report.errors += 1;
-                            } else {
-                                report.warnings += 1;
-                            }
-                            found(FsckFinding::Object {
-                                id: *id,
-                                kind,
-                                message_id: f.id.name(),
-                                level,
-                                detail: &f.detail,
-                            });
-                        }
-                        rgit_object::fsck::Control::Continue
+                        actual: *actual,
                     },
-                );
-            }
-            let mut link = |to: ObjectId, to_kind: ObjectKind| match index(&to) {
-                Some(j) => {
-                    links.push(j as u32);
-                    if j != i {
-                        referenced[j] = true;
+                    e => {
+                        let _ = write!(text, "{e}");
+                        FsckFinding::Unreadable {
+                            id: *id,
+                            message: &text,
+                        }
+                    }
+                },
+                Event::PackedHashMismatch {
+                    id,
+                    actual: Some(actual),
+                    ..
+                } => FsckFinding::HashMismatch { id: *id, actual },
+                Event::PackedHashMismatch { id, .. } => FsckFinding::Unreadable {
+                    id: *id,
+                    message: "hash mismatch",
+                },
+                Event::PackedUnreadable { id, error } => {
+                    let _ = write!(text, "{error}");
+                    FsckFinding::Unreadable {
+                        id: *id,
+                        message: &text,
                     }
                 }
-                None if partial => {}
-                None => {
-                    report.errors += 1;
-                    found(FsckFinding::Missing {
-                        from: *id,
-                        id: to,
-                        kind: to_kind,
-                    });
+                Event::BrokenLinks { id, kind } => FsckFinding::BrokenLinks {
+                    id: *id,
+                    kind: object_kind(kind),
+                },
+                Event::TypeMismatch { id, is, expected } => FsckFinding::TypeMismatch {
+                    id: *id,
+                    kind: object_kind(is),
+                    expected: object_kind(expected),
+                },
+                Event::BrokenLink {
+                    from, to, to_kind, ..
+                } => FsckFinding::BrokenLink {
+                    from: *from,
+                    id: *to,
+                    kind: object_kind(to_kind),
+                },
+                Event::Missing {
+                    id,
+                    kind: Some(kind),
+                    ..
+                } => FsckFinding::Missing {
+                    id: *id,
+                    kind: object_kind(kind),
+                },
+                Event::InvalidPointer { name, id } => {
+                    let _ = write!(text, "invalid sha1 pointer {id}");
+                    FsckFinding::BadReference {
+                        name,
+                        message: &text,
+                    }
                 }
+                Event::NotACommit { name } => FsckFinding::BadReference {
+                    name,
+                    message: "not a commit",
+                },
+                Event::InvalidReflogEntry { name, id } => {
+                    let _ = write!(text, "invalid reflog entry {id}");
+                    FsckFinding::BadReference {
+                        name,
+                        message: &text,
+                    }
+                }
+                Event::IndexUnreadable { path, error } => {
+                    let _ = write!(text, "{error}");
+                    FsckFinding::Index {
+                        path,
+                        message: &text,
+                    }
+                }
+                Event::InvalidCacheTree { id, index } => {
+                    let _ = write!(text, "invalid sha1 pointer {id} in cache-tree");
+                    FsckFinding::Index {
+                        path: Path::new(index),
+                        message: &text,
+                    }
+                }
+                Event::BadPack { pack, error } => {
+                    let _ = write!(text, "{error}");
+                    FsckFinding::Pack {
+                        path: pack,
+                        message: &text,
+                    }
+                }
+                Event::Midx(rgit_pack::Notice::Error(message)) => FsckFinding::Pack {
+                    path: Path::new("multi-pack-index"),
+                    message,
+                },
+                Event::MidxUnreadable { error } => {
+                    let _ = write!(text, "{error}");
+                    FsckFinding::Pack {
+                        path: Path::new("multi-pack-index"),
+                        message: &text,
+                    }
+                }
+                Event::RevIndexInvalid { pack, problems } => {
+                    text.push_str(&problems.join("; "));
+                    FsckFinding::Pack {
+                        path: pack,
+                        message: &text,
+                    }
+                }
+                Event::RevIndexUnreadable { pack, error } => FsckFinding::Pack {
+                    path: pack,
+                    message: error,
+                },
+                Event::BitmapChecksum { path } => FsckFinding::Pack {
+                    path,
+                    message: "invalid checksum",
+                },
+                Event::CommitGraph { line } => FsckFinding::CommitGraph { message: line },
+                Event::Root { id } => FsckFinding::Root { id: *id },
+                Event::Tagged {
+                    tag,
+                    target,
+                    kind,
+                    name,
+                } => FsckFinding::Tagged {
+                    tag: *tag,
+                    id: *target,
+                    kind: object_kind(kind),
+                    name,
+                },
+                Event::Unreachable { id, kind, dangling } => {
+                    let kind = object_kind(kind);
+                    if dangling {
+                        report.dangling += 1;
+                        if !options.no_dangling {
+                            found(FsckFinding::Dangling { id: *id, kind });
+                        }
+                    } else {
+                        report.unreachable += 1;
+                        if options.unreachable {
+                            found(FsckFinding::Unreachable { id: *id, kind });
+                        }
+                    }
+                    return;
+                }
+                _ => return,
             };
-            match obj.kind {
-                rgit_object::ObjectKind::Commit => {
-                    if let Ok(c) = rgit_object::Commit::parse(hash, &obj.data) {
-                        if let Ok(t) = c.tree() {
-                            link(t, ObjectKind::Tree);
-                        }
-                        for p in c.parents().unwrap_or_default() {
-                            link(p, ObjectKind::Commit);
-                        }
-                    }
-                }
-                rgit_object::ObjectKind::Tree => {
-                    for e in rgit_object::TreeIter::new(hash, &obj.data).flatten() {
-                        // Submodule commits live in other repositories.
-                        if e.mode_bits & 0o170000 == 0o160000 {
-                            continue;
-                        }
-                        let k = if e.is_tree() {
-                            ObjectKind::Tree
-                        } else {
-                            ObjectKind::Blob
-                        };
-                        link(e.oid, k);
-                    }
-                }
-                rgit_object::ObjectKind::Tag => {
-                    if let Ok(t) = rgit_object::Tag::parse(hash, &obj.data)
-                        && let (Ok(to), Ok(k)) = (t.object(), t.target_kind())
-                    {
-                        link(to, object_kind(k));
-                    }
-                }
-                rgit_object::ObjectKind::Blob => {}
-            }
-        }
-        starts.push(links.len() as u32);
-        if let Some(p) = progress {
-            p.stop();
-        }
-        check(cancel)?;
-
-        // Mark what the references, reflogs and indexes reach.
-        let roots = match pm::reach::roots(&self.reach_sources(), odb) {
-            Ok(r) => r,
-            Err(bad) => {
-                let (name, message) = match &bad {
-                    pm::reach::BadRef::Unparsable(n) => (n.as_str(), "invalid reference"),
-                    pm::reach::BadRef::Missing(n) => (n.as_str(), "invalid sha1 pointer"),
-                };
-                report.errors += 1;
-                found(FsckFinding::BadReference { name, message });
-                pm::reach::Roots::default()
-            }
-        };
-        let mut reached = vec![false; all.len()];
-        let mut stack: Vec<u32> = Vec::new();
-        for id in roots.refs.iter().map(|(_, id)| id).chain(&roots.weak) {
-            match index(id) {
-                Some(j) if !reached[j] => {
-                    reached[j] = true;
-                    stack.push(j as u32);
-                }
-                Some(_) => {}
-                None => {
-                    if let Some((name, _)) = roots.refs.iter().find(|(_, r)| r == id) {
+            match finding {
+                FsckFinding::Object { level, .. } | FsckFinding::Reference { level, .. } => {
+                    if level == Level::Error {
                         report.errors += 1;
-                        found(FsckFinding::BadReference {
-                            name,
-                            message: "invalid sha1 pointer",
-                        });
+                    } else {
+                        report.warnings += 1;
                     }
                 }
+                FsckFinding::Root { .. } | FsckFinding::Tagged { .. } => {}
+                _ => report.errors += 1,
             }
-        }
-        while let Some(i) = stack.pop() {
-            let i = i as usize;
-            for &j in &links[starts[i] as usize..starts[i + 1] as usize] {
-                if !reached[j as usize] {
-                    reached[j as usize] = true;
-                    stack.push(j);
-                }
-            }
-        }
-        for (i, id) in all.iter().enumerate() {
-            if reached[i] {
-                continue;
-            }
-            let Some(kind) = kinds[i] else { continue };
-            if !referenced[i] {
-                report.dangling += 1;
-                found(FsckFinding::Dangling { id: *id, kind });
-            } else {
-                report.unreachable += 1;
-                if options.unreachable {
-                    found(FsckFinding::Unreachable { id: *id, kind });
-                }
-            }
-        }
+            found(finding);
+        };
+        let summary = pf::run(&self.repo, opts, &read_index, &mut emit).map_err(porcelain_error)?;
+        check(cancel)?;
+        report.objects = summary.objects;
+        report.exit_code = summary.exit_code;
         Ok(report)
     }
 }

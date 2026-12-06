@@ -162,10 +162,16 @@ fn main() -> rgit::Result<()> {
 
 ## Checking: fsck
 
-`fsck_each` reads every object once, checks its hash and its content
-(the checks of fsck-msgids, with `fsck.<msg-id>` and `strict`), follows
-its links and reports what it finds as typed values; `fsck` only counts.
-Problems of the repository are findings, not errors.
+`fsck_each` runs the checker of `rgit fsck` (`rgit_porcelain::fsck`):
+it checks the reference files, reads every object once, checks its hash
+and its content (the checks of fsck-msgids, with `fsck.<msg-id>`,
+`fsck.skipList` and `strict`; `.gitmodules` and `.gitattributes` blobs
+too), marks what the refs, reflogs and indexes (with their cache trees)
+reach, verifies the pack, reverse index, bitmap, multi-pack index and
+commit-graph files and reports what it finds as typed values, in the
+order `git fsck` prints them; `fsck` only counts. Problems of the
+repository are findings, not errors; `FsckReport::exit_code` is the exit
+code `git fsck` would end with.
 
 ```rust,no_run
 fn main() -> rgit::Result<()> {
@@ -175,7 +181,11 @@ fn main() -> rgit::Result<()> {
         FsckFinding::Object { id, message_id, detail, .. } => {
             println!("object {id}: {message_id}: {detail}")
         }
-        FsckFinding::Missing { from, id, kind } => println!("broken link from {from} to {kind} {id}"),
+        FsckFinding::BrokenLink { from, id, kind } => println!("broken link from {from} to {kind} {id}"),
+        FsckFinding::Missing { id, kind } => println!("missing {kind} {id}"),
+        FsckFinding::Reference { name, message_id, detail, .. } => {
+            println!("{name}: {message_id}: {detail}")
+        }
         FsckFinding::Dangling { id, kind } => println!("dangling {kind} {id}"),
         other => println!("{other:?}"),
     })?;
@@ -184,9 +194,14 @@ fn main() -> rgit::Result<()> {
 }
 ```
 
-Not checked yet: the reference database (`--references`), the index and
-its cache trees, `.gitmodules` blobs, pack, reverse index, bitmap and
-multi-pack index files, and `fsck.skipList`.
+`FsckOptions` also takes `root` and `tags` (report root commits and tags),
+`dangling`, `unreachable`, `reflogs`, `full` (alternates),
+`references`, `connectivity_only` and `lost_found` (write the dangling
+objects to `lost-found` in the git directory), as `git fsck` does.
+
+Not checked by the library: a reftable stack (the command line checks it
+with `rgit refs verify`'s code); `HEAD` of every worktree is checked in
+both backends.
 
 ## Progress and cancelling
 

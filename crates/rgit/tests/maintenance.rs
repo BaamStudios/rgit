@@ -462,3 +462,42 @@ fn fsck_reports_missing_and_broken_objects() {
     assert_eq!(missing, [(blob.to_string(), rgit::ObjectKind::Blob)]);
     assert!(!fx.git_output(["fsck", "--no-progress"]).status.success());
 }
+
+#[test]
+fn fsck_reports_roots_tags_and_references_like_git() {
+    let fx = small_history();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx.write(".git/refs/heads/bad", "nonsense\n");
+    let git = fx.git_output(["fsck", "--no-progress", "--root", "--tags"]);
+    let repo = open(&fx);
+    let mut lines = Vec::new();
+    let mut references = Vec::new();
+    let report = repo
+        .fsck_each(
+            &rgit::FsckOptions::new().root(true).tags(true),
+            |f| match f {
+                rgit::FsckFinding::Root { id } => lines.push(format!("root {id}")),
+                rgit::FsckFinding::Tagged {
+                    tag,
+                    id,
+                    kind,
+                    name,
+                } => lines.push(format!(
+                    "tagged {kind} {id} ({}) in {tag}",
+                    String::from_utf8_lossy(name)
+                )),
+                rgit::FsckFinding::Reference {
+                    name, message_id, ..
+                } => references.push((name.to_owned(), message_id)),
+                _ => {}
+            },
+        )
+        .unwrap();
+    let expected: Vec<String> = text(git.stdout).lines().map(str::to_owned).collect();
+    assert_eq!(lines, expected);
+    assert_eq!(references, [("refs/heads/bad".to_owned(), "badRefContent")]);
+    assert_eq!(Some(report.exit_code), git.status.code());
+    assert!(!report.is_ok());
+}
