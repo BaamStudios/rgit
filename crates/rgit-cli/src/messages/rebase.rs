@@ -204,7 +204,6 @@ pub const AUTOSTASH_KEPT: &str = "Autostash exists; creating a new stash entry.\
 Your changes are safe in the stash.\n\
 You can run \"git stash pop\" or \"git stash drop\" at any time.\n";
 pub const EMPTY_ASK_DEPRECATED: &str = "--empty=ask is deprecated; use '--empty=stop' instead.";
-pub const REFLOG_COMMIT_REBASE: &str = "commit (rebase)";
 /// The hint after a todo command that could not run at all.
 pub fn rescheduled(line: &str) -> String {
     format!(

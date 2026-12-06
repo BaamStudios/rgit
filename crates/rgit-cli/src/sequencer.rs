@@ -1663,4 +1663,4 @@ pub(crate) fn two_way(
     Ok(())
 }
 
-pub use rgit_porcelain::sequencer::{at_last_pick, post_commit_cleanup};
+pub use rgit_porcelain::sequencer::at_last_pick;

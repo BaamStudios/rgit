@@ -195,7 +195,10 @@ the same commit ids as git.
 
 **Amend, merges, parents.** `amend(true)` replaces `HEAD`, keeping its
 parents, author and (without `message`) message. A merge in progress
-(`MERGE_HEAD`) becomes a merge commit and its state is removed.
+(`MERGE_HEAD`) becomes a merge commit and its state is removed; a
+commit during a cherry-pick or revert concludes it (`CHERRY_PICK_HEAD`,
+`REVERT_HEAD`, a finished sequencer and `SQUASH_MSG` are removed, the
+reflog says `commit (cherry-pick)`), as `git commit` does.
 `parents([...])` sets the parents explicitly (an empty list makes a root
 commit). `allow_empty(true)` records a commit without changes;
 otherwise that is `Error::NothingToCommit` (exit code 1, like git). An
@@ -291,6 +294,8 @@ Restoring a conflicted path from the index is `Error::Conflict`
 - `commit` does not sign (`commit.gpgSign` is not applied), does not
   run `post-rewrite` and does not copy notes on `amend`; the `rerere`
   and `gc --auto` steps of the command are left out.
+- A commit that concludes a cherry-pick takes the author of the
+  identity, not of the picked commit as `git commit` does.
 - `reset` and `restore` do not recurse into submodules.
 - Hooks run with the environment of the process plus the identity of
   the commit, not with the `Environment` of the handle.

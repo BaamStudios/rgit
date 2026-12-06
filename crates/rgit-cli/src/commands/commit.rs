@@ -2110,19 +2110,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .write(ObjectKind::Commit, &object.serialize())
         .map_err(|e| fatal(e.to_string()))?;
 
-    let kind = if args.amend {
-        msg::REFLOG_AMEND
-    } else if merging {
-        msg::REFLOG_MERGE
-    } else if cherry_pick_head.is_some() && crate::rebase::in_progress(&git_dir) {
-        crate::messages::rebase::REFLOG_COMMIT_REBASE
-    } else if cherry_pick_head.is_some() {
-        msg::REFLOG_CHERRY_PICK
-    } else if parents.is_empty() {
-        msg::REFLOG_INITIAL
-    } else {
-        msg::REFLOG_COMMIT
+    let concludes = rgit_porcelain::commit::Concludes {
+        amend: args.amend,
+        merge: merging,
+        cherry_pick: cherry_pick_head.is_some(),
+        revert: reverting,
+        rebase: cherry_pick_head.is_some() && crate::rebase::in_progress(&git_dir),
+        initial: parents.is_empty(),
     };
+    let kind = concludes.reflog_kind();
     // GIT_REFLOG_ACTION replaces the "commit (...)" prefix (the sequencer
     // sets it when it lets `git commit` edit a picked commit).
     let action_env = std::env::var("GIT_REFLOG_ACTION")
@@ -2145,22 +2141,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .and_then(|()| tx.commit(&mut hooks))
         .map_err(|e| fatal(e.to_string()))?;
 
-    if merging {
-        for f in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
-            let _ = rgit_refs::remove_root_ref_file(&git_dir, f);
-        }
-    }
-    if cherry_pick_head.is_some() || reverting || git_dir.join("MERGE_MSG").exists() {
-        for f in ["MERGE_MSG", "AUTO_MERGE"] {
-            let _ = rgit_refs::remove_root_ref_file(&git_dir, f);
-        }
-        crate::sequencer::post_commit_cleanup(&git_dir);
-    }
-    if git_dir.join("SQUASH_MSG").exists() {
-        for f in ["SQUASH_MSG", "MERGE_MSG", "AUTO_MERGE"] {
-            let _ = rgit_refs::remove_root_ref_file(&git_dir, f);
-        }
-    }
+    concludes.clean_up(&git_dir);
     if deferred {
         write_index(&repo, &mut index.clone(), index_mtime)?;
     }

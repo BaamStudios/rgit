@@ -91,3 +91,77 @@ pub fn prepare(new: &NewCommit<'_>) -> Result<Prepared> {
         commit: new.to_commit(),
     })
 }
+
+/// The reflog kind of a commit that concludes a pick of `git rebase`.
+pub const REFLOG_REBASE: &str = "commit (rebase)";
+
+/// What a new commit concludes: picks the reflog kind
+/// ([`Concludes::reflog_kind`]) and the state files removed after it
+/// ([`Concludes::clean_up`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Concludes {
+    /// `commit --amend`.
+    pub amend: bool,
+    /// A merge in progress (`MERGE_HEAD`).
+    pub merge: bool,
+    /// A cherry-pick in progress (`CHERRY_PICK_HEAD`).
+    pub cherry_pick: bool,
+    /// A revert in progress (`REVERT_HEAD`).
+    pub revert: bool,
+    /// A rebase in progress (with `cherry_pick`: a pick of the rebase).
+    pub rebase: bool,
+    /// The first commit of the branch.
+    pub initial: bool,
+}
+
+impl Concludes {
+    /// The kind for [`reflog_message`].
+    ///
+    /// ```
+    /// use rgit_porcelain::commit::Concludes;
+    /// let c = Concludes { initial: true, ..Concludes::default() };
+    /// assert_eq!(c.reflog_kind(), "commit (initial)");
+    /// ```
+    #[must_use]
+    pub fn reflog_kind(&self) -> &'static str {
+        if self.amend {
+            REFLOG_AMEND
+        } else if self.merge {
+            REFLOG_MERGE
+        } else if self.cherry_pick && self.rebase {
+            REFLOG_REBASE
+        } else if self.cherry_pick {
+            REFLOG_CHERRY_PICK
+        } else if self.initial {
+            REFLOG_INITIAL
+        } else {
+            REFLOG_COMMIT
+        }
+    }
+
+    /// Removes the state files the commit concludes from `git_dir`, as
+    /// `git commit` does after the ref update: the merge state
+    /// (`MERGE_HEAD`, `MERGE_MSG`, `MERGE_MODE`, `AUTO_MERGE`), after a
+    /// cherry-pick or revert (or a left-over `MERGE_MSG`) its pick heads
+    /// and a finished sequencer, and a `SQUASH_MSG`. Files that cannot be
+    /// removed stay.
+    pub fn clean_up(&self, git_dir: &std::path::Path) {
+        use rgit_refs::remove_root_ref_file;
+        if self.merge {
+            for f in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
+                let _ = remove_root_ref_file(git_dir, f);
+            }
+        }
+        if self.cherry_pick || self.revert || git_dir.join("MERGE_MSG").exists() {
+            for f in ["MERGE_MSG", "AUTO_MERGE"] {
+                let _ = remove_root_ref_file(git_dir, f);
+            }
+            crate::sequencer::post_commit_cleanup(git_dir);
+        }
+        if git_dir.join("SQUASH_MSG").exists() {
+            for f in ["SQUASH_MSG", "MERGE_MSG", "AUTO_MERGE"] {
+                let _ = remove_root_ref_file(git_dir, f);
+            }
+        }
+    }
+}

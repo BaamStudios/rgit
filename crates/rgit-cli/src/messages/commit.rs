@@ -239,9 +239,7 @@ pub fn files_changed(files: usize, ins: usize, del: usize) -> String {
 
 // The reflog messages of the `HEAD` update live with the code that
 // writes them.
-pub use rgit_porcelain::commit::{
-    REFLOG_AMEND, REFLOG_CHERRY_PICK, REFLOG_COMMIT, REFLOG_INITIAL, REFLOG_MERGE, reflog_message,
-};
+pub use rgit_porcelain::commit::reflog_message;
 
 pub const AMEND_DURING_MERGE: &str = "You are in the middle of a merge -- cannot amend.";
 pub const PARTIAL_DURING_MERGE: &str = "cannot do a partial commit during a merge.";

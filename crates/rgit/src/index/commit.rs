@@ -337,7 +337,8 @@ impl Repository {
     /// Record the index as a new commit on the current branch (or the
     /// detached `HEAD`) and return its id, as `git commit -m <message>`
     /// does. A merge in progress (`MERGE_HEAD`) becomes a merge commit,
-    /// and its state is removed.
+    /// and its state is removed, as is the state of a cherry-pick or
+    /// revert the commit concludes.
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -432,7 +433,10 @@ impl Repository {
         }
 
         let git_dir = self.git_dir();
-        let merge_heads: Vec<ObjectId> = if options.amend || options.parents.is_some() {
+        // The state of a merge or pick in progress counts unless the
+        // parents are given.
+        let picking = !options.amend && options.parents.is_none();
+        let merge_heads: Vec<ObjectId> = if !picking {
             Vec::new()
         } else {
             std::fs::read(git_dir.join("MERGE_HEAD"))
@@ -550,15 +554,15 @@ impl Repository {
             .odb
             .write(ObjectKind::Commit, &prepared.commit.serialize())
             .map_err(Error::corrupt)?;
-        let kind = if options.amend {
-            pc::REFLOG_AMEND
-        } else if parents.len() > 1 && !merge_heads.is_empty() {
-            pc::REFLOG_MERGE
-        } else if head.is_none() {
-            pc::REFLOG_INITIAL
-        } else {
-            pc::REFLOG_COMMIT
+        let concludes = pc::Concludes {
+            amend: options.amend,
+            merge: parents.len() > 1 && !merge_heads.is_empty(),
+            cherry_pick: picking && rgit_refs::root_ref_exists(git_dir, "CHERRY_PICK_HEAD"),
+            revert: picking && rgit_refs::root_ref_exists(git_dir, "REVERT_HEAD"),
+            rebase: git_dir.join("rebase-merge").is_dir(),
+            initial: head.is_none(),
         };
+        let kind = concludes.reflog_kind();
         let reflog = pc::reflog_message(kind, &String::from_utf8_lossy(cmsg::first_line(&message)));
         let reflog_committer = Committer::new(
             &committer.name,
@@ -571,11 +575,7 @@ impl Repository {
             },
         );
         self.update_ref("HEAD", id, head, &reflog, Some(reflog_committer), false)?;
-        if !merge_heads.is_empty() {
-            for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"] {
-                let _ = rgit_refs::remove_root_ref_file(git_dir, name);
-            }
-        }
+        concludes.clean_up(git_dir);
         self.write_locked_index(&mut index, mtime, lock)?;
         if let Some(hooks) = hooks.as_mut() {
             // Its failure does not undo the commit (githooks(5)).

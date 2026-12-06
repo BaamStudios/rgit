@@ -257,6 +257,44 @@ fn commit_makes_the_commit_git_makes() {
     assert_eq!(state(&lib), state(&git));
 }
 
+/// A commit during a cherry-pick concludes it as `git commit` does:
+/// the reflog says so and `CHERRY_PICK_HEAD` goes.
+#[test]
+fn commit_concludes_a_cherry_pick() {
+    let fixture = || {
+        let fx = Fixture::new()
+            .git(["init", "-q", "-b", "main"])
+            .write("a.txt", "base\n")
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", "base"])
+            .tick()
+            .git(["checkout", "-q", "-b", "side"])
+            .write("a.txt", "side\n")
+            .git(["commit", "-q", "-am", "side"])
+            .tick()
+            .git(["checkout", "-q", "main"])
+            .write("a.txt", "main\n")
+            .git(["commit", "-q", "-am", "main"])
+            .tick();
+        // Conflicts: git exits with 1.
+        let _ = fx.git_output(["cherry-pick", "side"]);
+        fx.write("a.txt", "both\n").git(["add", "a.txt"])
+    };
+    let (git, lib) = (fixture(), fixture());
+    if git.is_skipped() {
+        return;
+    }
+    let git = git.git(["commit", "-q", "-m", "picked"]);
+    open(&lib)
+        .commit(CommitOptions::new().message("picked"))
+        .unwrap();
+    // The ids differ: git keeps the author of the picked commit, the
+    // library does not (yet).
+    let without_head = |s: String| s.lines().skip(2).collect::<Vec<_>>().join("\n");
+    assert_eq!(without_head(state(&lib)), without_head(state(&git)));
+    assert!(!lib.work_dir().join(".git/CHERRY_PICK_HEAD").exists());
+}
+
 #[test]
 fn commit_on_an_unborn_branch_and_nothing_to_commit() {
     let make = || {
