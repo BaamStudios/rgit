@@ -2,6 +2,8 @@
 //! Messages, usage line and option help of `git pull` (CLEANROOM.md:
 //! user-visible strings are reproduced verbatim and collected here).
 
+pub use rgit_porcelain::messages::pull::*;
+
 pub const USAGE: &[&str] = &["git pull [<options>] [<repository> [<refspec>...]]"];
 
 pub const GROUP_MERGING: &str = "Options related to merging";
@@ -28,10 +30,6 @@ pub const HELP_EDIT: &str = "edit message before committing";
 pub const HELP_FF: &str = "allow fast-forward";
 pub const HELP_VERIFY: &str = "control use of pre-merge-commit and commit-msg hooks";
 pub const HELP_ALLOW_UNRELATED: &str = "allow merging unrelated histories";
-
-pub fn invalid_option_value(option: &str, value: &str) -> String {
-    format!("invalid value for '{option}': '{value}'")
-}
 
 /// `error:` before a pull with conflicts in the index.
 pub const UNMERGED: &str = "Pulling is not possible because you have unmerged files.";

@@ -100,6 +100,7 @@ pub mod object_name;
 pub mod objects;
 pub mod options;
 pub mod patch_id;
+pub mod pull;
 pub mod push;
 pub mod ref_update;
 pub mod refs;

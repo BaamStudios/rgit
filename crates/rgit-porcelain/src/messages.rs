@@ -852,3 +852,11 @@ pub mod submodule {
         format!("Invalid update mode '{mode}' configured for submodule path '{path}'")
     }
 }
+
+/// Messages of `pull`.
+pub mod pull {
+    /// A configuration value or option value that is not valid.
+    pub fn invalid_option_value(option: &str, value: &str) -> String {
+        format!("invalid value for '{option}': '{value}'")
+    }
+}

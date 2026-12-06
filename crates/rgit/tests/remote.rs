@@ -699,3 +699,108 @@ fn push_follow_tags_and_pre_push_like_git() {
     assert_eq!(outcome.updates.len(), 2, "{outcome:?}");
     assert_eq!(refs(&fx, "server"), refs(&fx, "twin-server"));
 }
+
+#[test]
+fn pull_like_git() {
+    let fx = setup();
+    if fx.is_skipped() {
+        return;
+    }
+    let root = fx.work_dir();
+    let fx = fx
+        .git(["clone", "-q", "upstream", "ours3"])
+        .git(["clone", "-q", "upstream", "twin3"])
+        .write("upstream/u.txt", "upstream\n")
+        .git(["-C", "upstream", "add", "."])
+        .git(["-C", "upstream", "commit", "-q", "-m", "upstream change"]);
+    let repo = OpenOptions::isolated()
+        .config_override("user.name", Some("A U Thor"))
+        .config_override("user.email", Some("author@example.com"))
+        .open(root.join("ours3"))
+        .unwrap();
+
+    // A fast-forward.
+    let fx = fx.git(["-C", "twin3", "pull", "-q", "--no-rebase", "origin"]);
+    let outcome = repo
+        .pull("origin", rgit::PullOptions::new().rebase(false))
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            rgit::PullOutcome::Merged(rgit::MergeOutcome::FastForward { .. })
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(refs(&fx, "ours3"), refs(&fx, "twin3"));
+    assert!(
+        fx.git_stdout(["-C", "ours3", "status", "--porcelain"])
+            .is_empty()
+    );
+
+    // A real merge: the message git writes.
+    let fx = ["ours3", "twin3"]
+        .iter()
+        .fold(fx, |fx, d| {
+            fx.write(format!("{d}/local.txt"), "local\n")
+                .git(["-C", d, "add", "."])
+                .git(["-C", d, "commit", "-q", "-m", "local"])
+        })
+        .write("upstream/v.txt", "again\n")
+        .git(["-C", "upstream", "add", "."])
+        .git(["-C", "upstream", "commit", "-q", "-m", "upstream again"])
+        .git(["-C", "twin3", "pull", "-q", "--no-rebase", "origin"]);
+    let outcome = repo
+        .pull("origin", rgit::PullOptions::new().rebase(false))
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            rgit::PullOutcome::Merged(rgit::MergeOutcome::Merged { .. })
+        ),
+        "{outcome:?}"
+    );
+    let show = |d: &str| text(fx.git_stdout(["-C", d, "log", "-1", "--format=%s%n%T%n%P"]));
+    let (ours, twin) = (show("ours3"), show("twin3"));
+    let line = |s: &str, i: usize| s.lines().nth(i).unwrap_or("").to_owned();
+    assert_eq!(line(&ours, 0), line(&twin, 0));
+    assert_eq!(line(&ours, 1), line(&twin, 1));
+
+    // A rebase onto the next upstream commit.
+    let fx = fx
+        .write("upstream/w.txt", "third\n")
+        .git(["-C", "upstream", "add", "."])
+        .git(["-C", "upstream", "commit", "-q", "-m", "upstream third"])
+        .write("ours3/mine.txt", "mine\n")
+        .git(["-C", "ours3", "add", "."])
+        .git(["-C", "ours3", "commit", "-q", "-m", "mine"])
+        .write("twin3/mine.txt", "mine\n")
+        .git(["-C", "twin3", "add", "."])
+        .git(["-C", "twin3", "commit", "-q", "-m", "mine"])
+        .git(["-C", "twin3", "pull", "-q", "--rebase", "origin"]);
+    let outcome = repo
+        .pull("origin", rgit::PullOptions::new().rebase(true))
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            rgit::PullOutcome::Rebased(rgit::RebaseOutcome::Rebased { .. })
+        ),
+        "{outcome:?}"
+    );
+    let subjects = |d: &str| text(fx.git_stdout(["-C", d, "log", "--format=%s %T"]));
+    assert_eq!(subjects("ours3"), subjects("twin3"));
+
+    // Nothing to merge: a refspec that names no branch of the remote.
+    let err = repo
+        .pull(
+            "origin",
+            rgit::PullOptions::new()
+                .refspec("refs/heads/nope")
+                .rebase(false),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Transfer { .. } | Error::Refused { .. }),
+        "{err:?}"
+    );
+}

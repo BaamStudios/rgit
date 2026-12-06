@@ -190,10 +190,12 @@ transfer_setters!(FetchOptions);
 
 mod clone;
 mod ls_remote;
+mod pull;
 mod submodule;
 
 pub use clone::CloneOptions;
 pub use ls_remote::{LsRemoteOptions, RemoteReference};
+pub use pull::{PullOptions, PullOutcome};
 pub use submodule::{Submodule, SubmoduleState, SubmoduleUpdateOptions};
 
 impl FetchOptions {
