@@ -52,6 +52,17 @@ pub fn check_in_progress(git_dir: &Path, store: &dyn RefStore) -> Result<Option<
 /// the merge does not take them for local changes (porcelain refreshes
 /// before merging).
 pub fn refresh_stat(index: &mut Index, checker: &Checker) {
+    refresh_stat_threads(index, checker, 1);
+}
+
+/// [`refresh_stat`] with the files looked at on up to `threads` threads
+/// first (git's `core.preloadIndex`).
+pub fn refresh_stat_threads(index: &mut Index, checker: &Checker, threads: usize) {
+    let preloaded = if threads > 1 {
+        checker.preload(index.entries(), threads)
+    } else {
+        Vec::new()
+    };
     for pos in 0..index.len() {
         let e = &index.entries()[pos];
         if e.stage() != Stage::MERGED
@@ -62,12 +73,17 @@ pub fn refresh_stat(index: &mut Index, checker: &Checker) {
         {
             continue;
         }
-        if let Ok(Status::StatOnly) = checker.check(e) {
-            if let Ok(Some(meta)) = checker.lstat(e.path()) {
-                if let Some(entry) = index.entry_mut(pos) {
-                    checker.refresh(entry, &meta);
+        match checker.check_preloaded(e, preloaded.get(pos).and_then(Option::as_ref)) {
+            Ok(Status::Unchanged) => checker.note_uptodate(e),
+            Ok(Status::StatOnly) => {
+                if let Ok(Some(meta)) = checker.lstat(e.path()) {
+                    if let Some(entry) = index.entry_mut(pos) {
+                        checker.refresh(entry, &meta);
+                        checker.note_uptodate(entry);
+                    }
                 }
             }
+            _ => {}
         }
     }
 }

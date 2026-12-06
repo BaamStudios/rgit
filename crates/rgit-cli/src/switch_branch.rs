@@ -227,6 +227,12 @@ pub fn refresh_stat(index: &mut Index, checker: &Checker) {
     rgit_porcelain::switch::refresh_stat(index, checker);
 }
 
+/// [`refresh_stat`] on several threads unless `core.preloadIndex` is off.
+pub fn refresh_stat_repo(repo: &Repo, index: &mut Index, checker: &Checker) {
+    let threads = crate::commands::status::preload_threads(repo);
+    rgit_porcelain::switch::refresh_stat_threads(index, checker, threads);
+}
+
 /// Writes `index` into the held `index.lock` and commits it.
 pub fn write_index(repo: &Repo, index: &Index, mut lock: LockFile) -> Result<(), Die> {
     let opts = crate::index_config::write_options(&repo.config, index)?;
@@ -259,13 +265,29 @@ pub fn move_index_with(
     force: bool,
     cmd: Porcelain,
 ) -> Result<Moved, Die> {
-    move_index_inner(repo, old, new, force, cmd, true)?.ok_or(Die::Exit(1))
+    move_index_inner(repo, old, new, force, cmd, true, true)?.ok_or(Die::Exit(1))
+}
+
+/// [`move_index`] without working out the local changes
+/// ([`Moved::changes`] stays empty), for a quiet switch.
+fn move_index_unlisted(
+    repo: &Repo,
+    old: ObjectId,
+    new: ObjectId,
+    force: bool,
+) -> Result<Moved, Die> {
+    move_index_inner(repo, old, new, force, Porcelain::Checkout, true, false)?.ok_or(Die::Exit(1))
 }
 
 /// [`move_index`] that answers `None`, without a message, when local
 /// changes would be overwritten.
-fn try_move_index(repo: &Repo, old: ObjectId, new: ObjectId) -> Result<Option<Moved>, Die> {
-    move_index_inner(repo, old, new, false, Porcelain::Checkout, false)
+fn try_move_index(
+    repo: &Repo,
+    old: ObjectId,
+    new: ObjectId,
+    list: bool,
+) -> Result<Option<Moved>, Die> {
+    move_index_inner(repo, old, new, false, Porcelain::Checkout, false, list)
 }
 
 fn move_index_inner(
@@ -275,6 +297,7 @@ fn move_index_inner(
     force: bool,
     cmd: Porcelain,
     report: bool,
+    list: bool,
 ) -> Result<Option<Moved>, Die> {
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
@@ -282,7 +305,7 @@ fn move_index_inner(
     // Unpacking keeps sparse directory entries the trees agree with.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
-    refresh_stat(&mut index, &checker);
+    refresh_stat_repo(repo, &mut index, &checker);
     let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
     let wt = Worktree {
         root: &work_tree,
@@ -347,7 +370,7 @@ fn move_index_inner(
     if let Some(reference) = mtime {
         let _ = smudge_racy_entries(&mut index, reference, &checker);
     }
-    let changes = if force {
+    let changes = if force || !list {
         Vec::new()
     } else {
         local_changes(repo, &index, new, &checker)?
@@ -542,7 +565,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
         crate::convert::set_checkout_meta(refname, Some(&new_oid));
         let env = merge_mode().filter(|_| !req.force);
         let moved = match &env {
-            Some(env) => match try_move_index(repo, old_tree, new_tree) {
+            Some(env) => match try_move_index(repo, old_tree, new_tree, !req.quiet) {
                 Ok(Some(m)) => Ok(m),
                 Ok(None) => {
                     carried = true;
@@ -551,6 +574,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
                 }
                 Err(e) => Err(e),
             },
+            None if req.quiet => move_index_unlisted(repo, old_tree, new_tree, req.force),
             None => move_index(repo, old_tree, new_tree, req.force),
         };
         crate::convert::set_checkout_meta(None, None);

@@ -178,3 +178,40 @@ fn reads_follow_replacements() {
     assert_eq!(odb.read(&a).unwrap().unwrap().data, b"original\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Loose lookups answer from a listing of `objects/xx` read once; objects
+/// written behind the database's back (another store, another process)
+/// are still found, and removed ones are not.
+#[test]
+fn listing_cache_sees_objects_written_elsewhere() {
+    let hash = HashKind::Sha1;
+    let dir = temp_objects("listing");
+    let odb = ObjectDatabase::open(&dir, hash, LooseOptions::default());
+    let other = LooseStore::new(&dir, hash, LooseOptions::default());
+    let mut rng = Rng::new(7);
+    for i in 0..64 {
+        let data = rng.bytes(i);
+        let id = rgit_hash::hash_object(hash, "blob", &data).unwrap();
+        // The miss fills the listing of the directory.
+        assert!(!odb.contains(&id));
+        assert!(odb.read(&id).unwrap().is_none());
+        other.write(ObjectKind::Blob, &data).unwrap();
+        // Written by another store: found after all.
+        assert!(odb.contains(&id));
+        assert_eq!(odb.header(&id).unwrap().unwrap().size, i as u64);
+        assert_eq!(odb.read(&id).unwrap().unwrap().data, data);
+        assert!(odb.stream(&id).unwrap().is_some());
+        // Written through the database: in its listing right away.
+        let mine = odb
+            .write(ObjectKind::Blob, &[data.as_slice(), b"x"].concat())
+            .unwrap();
+        assert!(odb.contains(&mine));
+        let full = Prefix::new(id, 40).unwrap();
+        assert_eq!(odb.resolve_prefix(&full).unwrap(), PrefixMatch::Unique(id));
+        // Removed behind its back: gone.
+        std::fs::remove_file(other.path_of(&id)).unwrap();
+        assert!(!odb.contains(&id));
+        assert!(odb.read(&id).unwrap().is_none());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

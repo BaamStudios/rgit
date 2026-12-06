@@ -279,6 +279,87 @@ impl Index {
         Ok(())
     }
 
+    /// [`Index::add`] for each of `entries` in turn, with the same result,
+    /// but the new paths are merged in at once instead of one insertion
+    /// each (which moves the rest of the index every time). Paths that
+    /// clash with each other or with existing entries (a file where a
+    /// directory is, the same path twice) take the one-by-one way.
+    ///
+    /// # Errors
+    /// As [`Index::add`], for the first entry that fails; the entries
+    /// before it are added.
+    pub fn add_all(&mut self, entries: Vec<Entry>, opts: AddOptions) -> Result<(), AddError> {
+        if entries.len() < 2 || !self.can_add_all(&entries, &opts) {
+            for e in entries {
+                self.add(e, opts)?;
+            }
+            return Ok(());
+        }
+        let mut new = Vec::new();
+        for entry in entries {
+            self.invalidate_path(&entry.path);
+            match self.position(&entry.path, entry.stage) {
+                Ok(pos) => {
+                    let base = self.entries[pos].base;
+                    self.entries[pos] = entry;
+                    self.entries[pos].base = base;
+                }
+                Err(_) => {
+                    if self.path_range(&entry.path).is_empty() {
+                        self.untracked_changed(&entry.path);
+                    }
+                    new.push(entry);
+                }
+            }
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        new.sort_by(|a, b| a.cmp_key(&b.path, b.stage));
+        let old = std::mem::take(&mut self.entries);
+        let mut merged = Vec::with_capacity(old.len() + new.len());
+        let mut new = new.into_iter().peekable();
+        for e in old {
+            while let Some(n) = new.next_if(|n| n.cmp_key(&e.path, e.stage).is_lt()) {
+                merged.push(n);
+            }
+            merged.push(e);
+        }
+        merged.extend(new);
+        self.entries = merged;
+        Ok(())
+    }
+
+    /// Whether [`Index::add_all`] may merge `entries` in at once: every
+    /// path is valid, none is there twice, and none is a leading
+    /// directory of another or of an existing entry at its stage, or has
+    /// an existing entry below it.
+    fn can_add_all(&self, entries: &[Entry], opts: &AddOptions) -> bool {
+        let mut seen = std::collections::HashSet::with_capacity(entries.len());
+        if !entries
+            .iter()
+            .all(|e| seen.insert((e.path.as_slice(), e.stage)))
+        {
+            return false;
+        }
+        entries.iter().all(|e| {
+            (opts.skip_path_check || verify_path_mode(&e.path, e.mode, &opts.paths))
+                && (opts.skip_df_check
+                    || (e
+                        .path
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, b)| **b == b'/')
+                        .all(|(i, _)| {
+                            let dir = &e.path[..i];
+                            !seen.contains(&(dir, e.stage)) && self.position(dir, e.stage).is_err()
+                        })
+                        && !self
+                            .dir_range(&e.path)
+                            .any(|i| self.entries[i].stage == e.stage)))
+        })
+    }
+
     /// Convenience for [`Index::add`] with a new stage-0 entry.
     pub fn add_path(
         &mut self,

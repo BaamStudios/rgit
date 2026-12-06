@@ -316,6 +316,14 @@ impl ObjectDatabase {
         Ok(db)
     }
 
+    /// Use delta base caches of `limit` bytes (`core.deltaBaseCacheLimit`)
+    /// for the packs of the main `objects` directory.
+    pub fn set_delta_base_cache_limit(&self, limit: usize) {
+        if let Some(packs) = &self.packs {
+            packs.set_cache_limit(limit);
+        }
+    }
+
     /// The packs of the main `objects` directory, if the database was
     /// opened with them.
     pub fn packs(&self) -> Option<&Arc<PackStore>> {
@@ -450,24 +458,71 @@ impl ObjectDatabase {
         }
     }
 
+    /// Ask the stores in order for `oid` with `f`. Stores may answer from
+    /// cached listings (loose objects); at the first sign that the lookup
+    /// fails (a broken copy, or no copy anywhere) they are refreshed
+    /// ([`ObjectStore::refresh`]) and, if that may help, the lookup starts
+    /// over before anything was reported.
     fn first_in_stores<T>(
         &self,
+        oid: &ObjectId,
         report_skipped: bool,
         mut f: impl FnMut(&dyn ObjectStore, &mut dyn FnMut(&Error)) -> Result<Option<T>, Error>,
+    ) -> Result<Option<T>, Error> {
+        let mut refreshed = false;
+        loop {
+            let mut restart = false;
+            let result = self.first_in_stores_once(
+                report_skipped,
+                &mut |e: &Error| {
+                    if restart {
+                        return;
+                    }
+                    if !refreshed {
+                        refreshed = true;
+                        if self.refresh(oid) {
+                            restart = true;
+                            return;
+                        }
+                    }
+                    if report_skipped {
+                        self.report(e)
+                    }
+                },
+                &mut f,
+            );
+            if restart {
+                continue;
+            }
+            let failed = match &result {
+                Ok(None) => true,
+                Err(e) => e.is_corruption(),
+                Ok(Some(_)) => false,
+            };
+            if failed && !refreshed {
+                refreshed = true;
+                if self.refresh(oid) {
+                    continue;
+                }
+            }
+            return result;
+        }
+    }
+
+    fn first_in_stores_once<T>(
+        &self,
+        report_skipped: bool,
+        report: &mut dyn FnMut(&Error),
+        f: &mut impl FnMut(&dyn ObjectStore, &mut dyn FnMut(&Error)) -> Result<Option<T>, Error>,
     ) -> Result<Option<T>, Error> {
         // Broken copies of whole stores. They are reported only when a later
         // store delivers the object; otherwise the first one is returned and
         // the caller reports it (git prints the full message then).
         let mut skipped: Vec<Error> = Vec::new();
         // Copies a store skipped internally (inside a set of packs) are
-        // reported right away, as git does.
-        let mut report = |e: &Error| {
-            if report_skipped {
-                self.report(e)
-            }
-        };
+        // reported right away (through `report`), as git does.
         for store in &self.stores {
-            match f(store.as_ref(), &mut report) {
+            match f(store.as_ref(), report) {
                 Ok(Some(v)) => {
                     if report_skipped {
                         // A pack summary's causes were reported already.
@@ -499,7 +554,19 @@ impl ObjectDatabase {
     /// Whether any store has the object.
     pub fn contains(&self, oid: &ObjectId) -> bool {
         self.settle(oid);
-        self.stores.iter().any(|s| s.contains(oid)) || is_empty_tree(oid)
+        self.stores.iter().any(|s| s.contains(oid))
+            || is_empty_tree(oid)
+            || (self.refresh(oid) && self.stores.iter().any(|s| s.contains(oid)))
+    }
+
+    /// A lookup of `oid` missed everywhere: let the stores drop cached
+    /// listings that may be out of date; whether looking again may help.
+    fn refresh(&self, oid: &ObjectId) -> bool {
+        let mut any = false;
+        for s in &self.stores {
+            any |= s.refresh(oid);
+        }
+        any
     }
 
     /// Type and size of an object. Unlike [`ObjectDatabase::read`], copies
@@ -524,7 +591,8 @@ impl ObjectDatabase {
     /// remote.
     pub fn header_here(&self, oid: &ObjectId) -> Result<Option<ObjectHeader>, Error> {
         self.settle(oid);
-        match self.first_in_stores(false, |s, r| s.header_reporting(oid, r)) {
+        let found = self.first_in_stores(oid, false, |s, r| s.header_reporting(oid, r));
+        match found {
             // A delta whose base is corrupt in its pack may still be
             // readable with a base from another store.
             Err(e) if e.is_corruption() => match self.read_here(oid) {
@@ -592,7 +660,7 @@ impl ObjectDatabase {
     /// remote.
     pub fn read_here(&self, oid: &ObjectId) -> Result<Option<RawObject>, Error> {
         self.settle(oid);
-        let found = self.first_in_stores(true, |s, r| {
+        let found = self.first_in_stores(oid, true, |s, r| {
             // A delta base that is corrupt in this store may have a good
             // copy in another one (git reads it from there).
             s.read_with_bases(oid, r, &mut |base| self.base_elsewhere(s, base))
@@ -605,18 +673,21 @@ impl ObjectDatabase {
 
     /// Read `base` silently from the stores other than `skip`.
     fn base_elsewhere(&self, skip: &dyn ObjectStore, base: &ObjectId) -> Option<RawObject> {
-        self.stores
-            .iter()
-            .filter(|s| !std::ptr::addr_eq(s.as_ref() as *const dyn ObjectStore, skip))
-            .find_map(|s| match s.read(base) {
-                Ok(found) => found,
-                Err(e) => {
-                    if matches!(e, Error::MultiPackIndex(_)) {
-                        self.report(&e);
+        let lookup = || {
+            self.stores
+                .iter()
+                .filter(|s| !std::ptr::addr_eq(s.as_ref() as *const dyn ObjectStore, skip))
+                .find_map(|s| match s.read(base) {
+                    Ok(found) => found,
+                    Err(e) => {
+                        if matches!(e, Error::MultiPackIndex(_)) {
+                            self.report(&e);
+                        }
+                        None
                     }
-                    None
-                }
-            })
+                })
+        };
+        lookup().or_else(|| self.refresh(base).then(lookup).flatten())
     }
 
     /// An object, parsed.
@@ -694,6 +765,45 @@ impl ObjectDatabase {
         self.promisor_objects().contains(oid)
     }
 
+    /// Every object id in all stores, sorted, without duplicates, as a
+    /// vector ([`ObjectDatabase::all_objects`] without building a tree).
+    pub fn all_object_ids(&self) -> Result<Vec<ObjectId>, Error> {
+        self.settle_all();
+        let mut all = Vec::new();
+        for store in &self.stores {
+            store.for_each_object(&mut |oid| all.push(oid))?;
+        }
+        // Packs hand out sorted runs: with one of them (the usual case)
+        // there is nothing to sort, and the stable sort merges several.
+        if !all.is_sorted() {
+            all.sort();
+        }
+        all.dedup();
+        Ok(all)
+    }
+
+    /// Every object id in all stores once, in the order that is cheapest
+    /// to read (`cat-file --batch-all-objects --unordered`, as observed
+    /// from git): loose objects by directory, then each pack in entry
+    /// order, newest pack first; ids found again are left out. With each
+    /// the header, if the store knew it without a lookup.
+    pub fn all_objects_unordered(&self) -> Result<Vec<(ObjectId, Option<ObjectHeader>)>, Error> {
+        self.settle_all();
+        let mut all = Vec::new();
+        let mut sources = 0;
+        for store in &self.stores {
+            let before = all.len();
+            store.for_each_object_unordered(&mut |oid, h| all.push((oid, h)))?;
+            sources += usize::from(all.len() > before);
+        }
+        if sources > 1 {
+            let mut seen =
+                rgit_hash::OidSet::with_capacity_and_hasher(all.len(), Default::default());
+            all.retain(|(oid, _)| seen.insert(*oid));
+        }
+        Ok(all)
+    }
+
     /// Every object id in all stores (sorted, without duplicates).
     pub fn all_objects(&self) -> Result<BTreeSet<ObjectId>, Error> {
         self.settle_all();
@@ -710,10 +820,27 @@ impl ObjectDatabase {
     /// freshened). Returns its id.
     pub fn write(&self, kind: ObjectKind, data: &[u8]) -> Result<ObjectId, Error> {
         let oid = rgit_hash::hash_object(self.hash, kind.name(), data)?;
-        if self.stores.iter().any(|s| s.freshen(&oid)) {
+        self.write_hashed(oid, kind, data)
+    }
+
+    /// [`ObjectDatabase::write`] of content whose id `oid` the caller has
+    /// computed already (it is not hashed again).
+    pub fn write_hashed(
+        &self,
+        oid: ObjectId,
+        kind: ObjectKind,
+        data: &[u8],
+    ) -> Result<ObjectId, Error> {
+        if self.freshen(&oid) {
             return Ok(oid);
         }
-        self.loose.write(kind, data)
+        self.loose.write_hashed(oid, kind, data)
+    }
+
+    /// Refreshes the modification time of the copy of `oid` some store
+    /// has; false when none has it.
+    pub fn freshen(&self, oid: &ObjectId) -> bool {
+        self.stores.iter().any(|s| s.freshen(oid))
     }
 
     /// Serialise and store an object.
@@ -771,7 +898,8 @@ impl ObjectDatabase {
     /// refs.
     pub fn stream_unreplaced(&self, oid: &ObjectId) -> Result<Option<ObjectReader>, Error> {
         self.settle(oid);
-        match self.first_in_stores(true, |s, _| s.stream(oid)) {
+        let found = self.first_in_stores(oid, true, |s, _| s.stream(oid));
+        match found {
             Ok(None) if is_empty_tree(oid) => Ok(Some(ObjectReader::from_raw(empty_tree()))),
             other => other,
         }

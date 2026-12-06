@@ -29,7 +29,7 @@ use rgit_object::{Commit, SignatureRef};
 use super::decorate::{Colors, Parts};
 use super::layout;
 use super::mailmap::Mailmap;
-use super::{RESET, message_lines, subject};
+use super::{RESET, message_lines, message_subject};
 use crate::signature::Check;
 
 /// Repository lookups the placeholders need.
@@ -573,7 +573,7 @@ impl<L: Lookup> Expander<'_, L> {
                     out.extend_from_slice(e);
                 }
             }
-            b's' => out.extend_from_slice(&subject(&message_lines(item.commit.message()))),
+            b's' => out.extend_from_slice(&message_subject(item.commit.message())),
             b'f' => out.extend(sanitize(item.commit.message())),
             b'b' => out.extend_from_slice(message_body(item.commit.message())),
             b'B' => out.extend_from_slice(item.commit.message()),

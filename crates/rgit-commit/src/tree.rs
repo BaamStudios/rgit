@@ -50,6 +50,9 @@ impl std::error::Error for WriteTreeError {}
 
 type Item<'a> = (&'a [u8], u32, ObjectId);
 
+/// Reports an index entry whose object does not exist.
+type MissingCheck<'a> = &'a dyn Fn(&Item<'_>) -> Option<WriteTreeError>;
+
 /// Write the trees for `index` (or its `prefix` subdirectory) and return
 /// the top tree's id. Intent-to-add entries are left out; gitlinks are not
 /// checked for existence.
@@ -99,21 +102,24 @@ pub fn write_tree_cached(
             path: path.to_vec(),
         });
     }
-    if !opts.missing_ok {
-        for (path, mode, id) in &items {
-            if *mode & 0o170000 == 0o160000 {
-                continue;
-            }
-            if !matches!(odb.header(id), Ok(Some(_))) {
-                return Err(WriteTreeError::MissingObject {
-                    mode: *mode,
-                    id: *id,
-                    path: path.to_vec(),
-                });
+    // Whether an object the index names exists: the pack indexes and the
+    // loose objects answer that without reading it; only then is the
+    // header looked up (which may fetch it from a promisor remote).
+    let exists = |id: &ObjectId| odb.contains(id) || matches!(odb.header(id), Ok(Some(_)));
+    let missing = |item: &Item<'_>| -> Option<WriteTreeError> {
+        let (path, mode, id) = *item;
+        (mode & 0o170000 != 0o160000 && !exists(&id)).then(|| WriteTreeError::MissingObject {
+            mode,
+            id,
+            path: path.to_vec(),
+        })
+    };
+    if let Some(p) = opts.prefix {
+        if !opts.missing_ok {
+            if let Some(e) = items.iter().find_map(&missing) {
+                return Err(e);
             }
         }
-    }
-    if let Some(p) = opts.prefix {
         let dir = p.trim_end_matches('/');
         if !dir.is_empty() {
             let want = format!("{dir}/");
@@ -125,10 +131,30 @@ pub fn write_tree_cached(
             if sub.is_empty() {
                 return Err(WriteTreeError::PrefixNotFound(p.to_owned()));
             }
-            return build(odb, &sub, want.len(), b"").map(|(id, _)| (id, None));
+            let b = Builder {
+                odb,
+                check: None,
+                exists: &exists,
+            };
+            return b
+                .build(&sub, want.len(), b"", None)
+                .map(|(id, _)| (id, None));
         }
     }
-    let (id, root) = build(odb, &items, 0, b"")?;
+    // The valid parts of the index's cache tree stand for the trees below
+    // them, as in git: those are neither checked nor written again.
+    let cached = if has_ita {
+        None
+    } else {
+        index.cache_tree().map(|c| &c.root)
+    };
+    let check = (!opts.missing_ok && opts.prefix.is_none()).then_some(&missing as MissingCheck<'_>);
+    let b = Builder {
+        odb,
+        check,
+        exists: &exists,
+    };
+    let (id, root) = b.build(&items, 0, b"", cached)?;
     Ok((id, (!has_ita).then_some(CacheTree { root })))
 }
 
@@ -152,57 +178,91 @@ fn directory_file_conflicts(index: &Index) -> Vec<(Vec<u8>, Vec<u8>)> {
     out
 }
 
-/// Build the tree for `items` (in index order), whose paths all share the
-/// first `strip` bytes.
-fn build(
-    odb: &ObjectDatabase,
-    items: &[Item<'_>],
-    strip: usize,
-    name: &[u8],
-) -> Result<(ObjectId, TreeNode), WriteTreeError> {
-    let mut tree = Tree::new();
-    let mut children = Vec::new();
-    let mut i = 0;
-    while i < items.len() {
-        let rest = &items[i].0[strip..];
-        match rest.iter().position(|&c| c == b'/') {
-            None => {
-                let mode = EntryMode::from_octal(format!("{:o}", items[i].1).as_bytes())
-                    .ok_or(WriteTreeError::BadMode)?;
-                tree.entries.push(TreeEntry::new(mode, rest, items[i].2));
-                i += 1;
-            }
-            // A sparse directory entry (gitformat-index(5)): the tree as
-            // it is, a cache tree leaf covering this one entry.
-            Some(slash) if slash + 1 == rest.len() && items[i].1 & 0o170000 == 0o040000 => {
-                let dir = &rest[..slash];
-                let mode = EntryMode::from_octal(b"40000").ok_or(WriteTreeError::BadMode)?;
-                tree.entries.push(TreeEntry::new(mode, dir, items[i].2));
-                children.push(TreeNode::new_valid(dir.to_vec(), 1, items[i].2));
-                i += 1;
-            }
-            Some(slash) => {
-                let name = &rest[..=slash];
-                let mut j = i + 1;
-                while j < items.len() && items[j].0[strip..].starts_with(name) {
-                    j += 1;
+/// Writes trees for [`write_tree_cached`].
+struct Builder<'a> {
+    odb: &'a ObjectDatabase,
+    /// Reports a blob (or sparse directory tree) that does not exist.
+    check: Option<MissingCheck<'a>>,
+    exists: &'a dyn Fn(&ObjectId) -> bool,
+}
+
+impl Builder<'_> {
+    /// The valid node of `cached` that covers exactly `items`, when its
+    /// tree exists.
+    fn reusable<'c>(&self, cached: Option<&'c TreeNode>, items: usize) -> Option<&'c TreeNode> {
+        let node = cached?;
+        let id = node.id()?;
+        (node.entry_count()? as usize == items && (self.exists)(id)).then_some(node)
+    }
+
+    /// Build the tree for `items` (in index order), whose paths all share
+    /// the first `strip` bytes; `cached` is the cache tree node of this
+    /// directory, if any.
+    fn build(
+        &self,
+        items: &[Item<'_>],
+        strip: usize,
+        name: &[u8],
+        cached: Option<&TreeNode>,
+    ) -> Result<(ObjectId, TreeNode), WriteTreeError> {
+        if let Some(node) = self.reusable(cached, items.len()) {
+            let mut node = node.clone();
+            node.name = name.to_vec();
+            return Ok((*node.id().expect("valid node"), node));
+        }
+        let mut tree = Tree::new();
+        let mut children = Vec::new();
+        let mut i = 0;
+        while i < items.len() {
+            let rest = &items[i].0[strip..];
+            match rest.iter().position(|&c| c == b'/') {
+                None => {
+                    if let Some(e) = self.check.and_then(|c| c(&items[i])) {
+                        return Err(e);
+                    }
+                    let mode = EntryMode::from_octal(format!("{:o}", items[i].1).as_bytes())
+                        .ok_or(WriteTreeError::BadMode)?;
+                    tree.entries.push(TreeEntry::new(mode, rest, items[i].2));
+                    i += 1;
                 }
-                let (oid, node) = build(odb, &items[i..j], strip + slash + 1, &rest[..slash])?;
-                children.push(node);
-                let mode = EntryMode::from_octal(b"40000").ok_or(WriteTreeError::BadMode)?;
-                tree.entries.push(TreeEntry::new(mode, &rest[..slash], oid));
-                i = j;
+                // A sparse directory entry (gitformat-index(5)): the tree as
+                // it is, a cache tree leaf covering this one entry.
+                Some(slash) if slash + 1 == rest.len() && items[i].1 & 0o170000 == 0o040000 => {
+                    if let Some(e) = self.check.and_then(|c| c(&items[i])) {
+                        return Err(e);
+                    }
+                    let dir = &rest[..slash];
+                    let mode = EntryMode::from_octal(b"40000").ok_or(WriteTreeError::BadMode)?;
+                    tree.entries.push(TreeEntry::new(mode, dir, items[i].2));
+                    children.push(TreeNode::new_valid(dir.to_vec(), 1, items[i].2));
+                    i += 1;
+                }
+                Some(slash) => {
+                    let name = &rest[..=slash];
+                    let mut j = i + 1;
+                    while j < items.len() && items[j].0[strip..].starts_with(name) {
+                        j += 1;
+                    }
+                    let dir = &rest[..slash];
+                    let sub = cached.and_then(|n| n.child(dir));
+                    let (oid, node) = self.build(&items[i..j], strip + slash + 1, dir, sub)?;
+                    children.push(node);
+                    let mode = EntryMode::from_octal(b"40000").ok_or(WriteTreeError::BadMode)?;
+                    tree.entries.push(TreeEntry::new(mode, dir, oid));
+                    i = j;
+                }
             }
         }
+        tree.entries.sort_by(TreeEntry::cmp_tree_order);
+        let id = self
+            .odb
+            .write(ObjectKind::Tree, &tree.serialize())
+            .map_err(WriteTreeError::Odb)?;
+        // Subtrees are kept ordered by name length, then name.
+        children.sort_by(|a, b| a.name.len().cmp(&b.name.len()).then(a.name.cmp(&b.name)));
+        let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+        let mut node = TreeNode::new_valid(name.to_vec(), count, id);
+        node.children = children;
+        Ok((id, node))
     }
-    tree.entries.sort_by(TreeEntry::cmp_tree_order);
-    let id = odb
-        .write(ObjectKind::Tree, &tree.serialize())
-        .map_err(WriteTreeError::Odb)?;
-    // Subtrees are kept ordered by name length, then name.
-    children.sort_by(|a, b| a.name.len().cmp(&b.name.len()).then(a.name.cmp(&b.name)));
-    let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
-    let mut node = TreeNode::new_valid(name.to_vec(), count, id);
-    node.children = children;
-    Ok((id, node))
 }

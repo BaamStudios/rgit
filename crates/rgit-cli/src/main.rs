@@ -642,8 +642,114 @@ fn adjust_msys_environment() {
     }
 }
 
+/// Commands that touch little memory and end quickly: transparent huge
+/// pages only cost them time (each 2 MiB page is zeroed on first touch)
+/// and memory, while the commands that walk history or packs gain from
+/// them (#952).
+const SMALL_COMMANDS: &[&str] = &[
+    "add",
+    "check-attr",
+    "check-ignore",
+    "commit",
+    "commit-tree",
+    "config",
+    "diff-files",
+    "diff-index",
+    "hash-object",
+    "ls-files",
+    "maintenance",
+    "mktree",
+    "rev-parse",
+    "show-ref",
+    "status",
+    "symbolic-ref",
+    "update-index",
+    "update-ref",
+    "var",
+    "version",
+    "write-tree",
+];
+
+/// The command `argv` runs: its first word after the global options (the
+/// value of `-C`, `-c` and the like skipped), or the command of a dashed
+/// `git-<cmd>` name. Only a guess, for process tuning.
+fn command_name<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> Option<&'a str> {
+    let mut it = argv.into_iter();
+    let base = it.next()?.to_str()?;
+    let base = base.rsplit(['/', '\\']).next().unwrap_or(base);
+    if let Some(cmd) = base.strip_prefix("git-") {
+        return Some(cmd.strip_suffix(".exe").unwrap_or(cmd));
+    }
+    while let Some(a) = it.next() {
+        let a = a.to_str()?;
+        match a {
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix"
+            | "--config-env" | "--list-cmds" | "--attr-source" => {
+                it.next();
+            }
+            "--version" | "-v" => return Some("version"),
+            _ if a.starts_with('-') => {}
+            _ => return Some(a),
+        }
+    }
+    None
+}
+
+/// Turns transparent huge pages off for a [`SMALL_COMMANDS`] process
+/// `argv` runs, on for the others. Children inherit the setting; an
+/// `rgit` child decides afresh.
+#[cfg(target_os = "linux")]
+fn tune_huge_pages<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) {
+    let small = command_name(argv).is_some_and(|c| SMALL_COMMANDS.contains(&c));
+    // SAFETY: prctl with integer arguments only.
+    unsafe {
+        let off = libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0);
+        if off >= 0 && (off == 1) != small {
+            libc::prctl(
+                libc::PR_SET_THP_DISABLE,
+                libc::c_ulong::from(small),
+                0,
+                0,
+                0,
+            );
+        }
+    }
+}
+
+/// With glibc, [`tune_huge_pages`] runs before mimalloc sets up its first
+/// arena (its constructor has priority 101): glibc passes `argc` and
+/// `argv` to the functions of `.init_array`. Nothing is allocated here,
+/// which would set mimalloc up first.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[used]
+#[unsafe(link_section = ".init_array.00100")]
+static TUNE_HUGE_PAGES: extern "C" fn(libc::c_int, *const *const libc::c_char) = {
+    extern "C" fn tune(argc: libc::c_int, argv: *const *const libc::c_char) {
+        use std::os::unix::ffi::OsStrExt;
+        if argv.is_null() {
+            return;
+        }
+        let n = usize::try_from(argc).unwrap_or(0).min(16);
+        let args = (0..n)
+            // SAFETY: glibc passes the process's `argc` and `argv`.
+            .map(|i| unsafe { *argv.add(i) })
+            .take_while(|p| !p.is_null())
+            // SAFETY: each `argv` element is a NUL-terminated string.
+            .map(|p| {
+                std::ffi::OsStr::from_bytes(unsafe { std::ffi::CStr::from_ptr(p) }.to_bytes())
+            });
+        tune_huge_pages(args);
+    }
+    tune
+};
+
 fn main() {
     let start = std::time::Instant::now();
+    #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
+    {
+        let argv: Vec<_> = std::env::args_os().take(16).collect();
+        tune_huge_pages(argv.iter().map(std::ffi::OsString::as_os_str));
+    }
     reset_sigpipe();
     die_by_sigpipe_on_broken_stdout();
     // Lock and temp files go away on exit and on a terminating signal

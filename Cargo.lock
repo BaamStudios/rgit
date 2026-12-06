@@ -1024,6 +1024,7 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "fancy-regex",
+ "memchr",
  "regex",
  "regex-automata",
  "rgit-apply",

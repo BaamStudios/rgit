@@ -249,9 +249,18 @@ impl PackIndex {
         }
         let want = id.as_bytes();
         let Range { mut start, mut end } = self.fanout_range(want[0]);
+        // Compare the leading eight bytes as a number first: a call of
+        // `memcmp` per step costs more than the step itself.
+        let lead = |b: &[u8]| u64::from_be_bytes(b[..8].try_into().expect("ids are longer"));
+        let want_lead = lead(want);
         while start < end {
             let mid = start + (end - start) / 2;
-            match self.id_bytes(mid).cmp(want) {
+            let have = self.id_bytes(mid);
+            let order = match lead(have).cmp(&want_lead) {
+                std::cmp::Ordering::Equal => have.cmp(want),
+                other => other,
+            };
+            match order {
                 std::cmp::Ordering::Less => start = mid + 1,
                 std::cmp::Ordering::Greater => end = mid,
                 std::cmp::Ordering::Equal => return Some(mid),
@@ -276,10 +285,10 @@ impl PackIndex {
         };
         // First position not before the prefix, then first one after it.
         let lower = partition(range.clone(), |p| {
-            prefix.cmp_oid(&self.id_at(p)) == std::cmp::Ordering::Greater
+            prefix.cmp_bytes(self.id_bytes(p)) == std::cmp::Ordering::Greater
         });
         let upper = partition(lower..range.end, |p| {
-            prefix.cmp_oid(&self.id_at(p)) != std::cmp::Ordering::Less
+            prefix.cmp_bytes(self.id_bytes(p)) != std::cmp::Ordering::Less
         });
         lower..upper
     }

@@ -512,47 +512,40 @@ fn chunk<'a>(data: &'a [u8], magic: &[u8; 4], id: &[u8; 4]) -> Option<&'a [u8]> 
     None
 }
 
-/// The commits listed by the commit-graph (single file and split chain).
-fn graph_commits(objects: &Path, hash: HashKind) -> HashSet<ObjectId> {
-    let info = objects.join("info");
-    let mut files = vec![info.join("commit-graph")];
-    let dir = info.join("commit-graphs");
-    if let Ok(chain) = std::fs::read_to_string(dir.join("commit-graph-chain")) {
-        for line in chain.lines().filter(|l| !l.is_empty()) {
-            files.push(dir.join(format!("graph-{line}.graph")));
-        }
-    }
-    let len = hash.byte_len();
-    let mut out = HashSet::new();
-    for f in files {
-        let Ok(data) = std::fs::read(&f) else {
-            continue;
-        };
-        if let Some(oids) = chunk(&data, b"CGPH", b"OIDL") {
-            for raw in oids.chunks_exact(len) {
-                if let Ok(id) = ObjectId::from_bytes(hash, raw) {
-                    out.insert(id);
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Commits reachable from the references (and `HEAD`) that the
-/// commit-graph does not contain; counting stops at `limit`.
+/// commit-graph does not contain; counting stops at `limit`. Like git, the
+/// walk stops at commits the graph has, and annotated tags are peeled
+/// with the value `packed-refs` records where it has one.
 fn commits_outside_graph(probe: &Probe<'_>, limit: u64) -> u64 {
     let repo = probe.repo;
-    let graph = graph_commits(probe.objects, repo.hash);
-    let Ok(roots) = super::reach::roots(probe.sources, &repo.odb) else {
+    let mut diags = Vec::new();
+    let mut opts = rgit_commitgraph::LoadOptions::new(repo.hash);
+    opts.changed_paths_version = 0;
+    let graph = rgit_commitgraph::Graph::load(&[probe.objects.to_path_buf()], opts, &mut diags);
+    let in_graph = |id: &ObjectId| graph.as_ref().is_some_and(|g| g.lookup(id).is_some());
+    let Ok(tips) = super::reach::ref_tips(probe.sources) else {
         return 0;
     };
+    let paranoia = probe.sources.paranoia;
     let mut seen: HashSet<ObjectId> = HashSet::new();
     let mut stack: Vec<ObjectId> = Vec::new();
-    for (_, id) in roots.refs {
-        let mut id = id;
+    for (id, peeled) in tips {
+        if in_graph(&id) {
+            continue;
+        }
+        let mut id = match peeled {
+            rgit_refs::Peeled::NotTag => {
+                stack.push(id);
+                continue;
+            }
+            rgit_refs::Peeled::Tag(target) => target,
+            rgit_refs::Peeled::Unknown => id,
+        };
         // Peel tags.
         loop {
+            if in_graph(&id) {
+                break;
+            }
             match repo.odb.read(&id) {
                 Ok(Some(o)) if o.kind == rgit_object::ObjectKind::Tag => {
                     match rgit_object::Tag::parse(repo.hash, &o.data).and_then(|t| t.object()) {
@@ -564,13 +557,15 @@ fn commits_outside_graph(probe: &Probe<'_>, limit: u64) -> u64 {
                     stack.push(id);
                     break;
                 }
+                // A reference to a missing object: nothing is counted.
+                Ok(None) if paranoia => return 0,
                 _ => break,
             }
         }
     }
     let mut n = 0;
     while let Some(id) = stack.pop() {
-        if !seen.insert(id) || graph.contains(&id) {
+        if !seen.insert(id) || in_graph(&id) {
             continue;
         }
         let Ok(Some(o)) = repo.odb.read(&id) else {

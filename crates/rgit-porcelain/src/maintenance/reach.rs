@@ -113,9 +113,66 @@ pub struct Roots {
 
 /// Collect the starting points of the repository.
 pub fn roots(sources: &Sources<'_>, odb: &ObjectDatabase) -> Result<Roots, BadRef> {
+    let mut refs = Vec::new();
+    let mut weak = Vec::new();
+    collect_refs(
+        sources,
+        &mut |name, id, _| refs.push((name, id)),
+        &mut |wt| {
+            reflog_objects(
+                &wt.git_dir,
+                &sources.common,
+                sources.kind,
+                wt.linked,
+                &mut weak,
+            );
+            // A rebase in progress keeps its original HEAD and autostash.
+            for dir in ["rebase-merge", "rebase-apply"] {
+                for file in ["orig-head", "autostash"] {
+                    if let Ok(text) = std::fs::read_to_string(wt.git_dir.join(dir).join(file)) {
+                        if let Ok(id) = ObjectId::from_hex(sources.kind, text.trim().as_bytes()) {
+                            weak.push(id);
+                        }
+                    }
+                }
+            }
+            index_objects(sources, &wt.index, Some(odb), &mut weak);
+        },
+    )?;
+    let mut out = Roots { refs, weak };
+    if sources.paranoia {
+        if let Some((name, _)) = out.refs.iter().find(|(_, id)| !odb.contains(id)) {
+            return Err(BadRef::Missing(name.clone()));
+        }
+    } else {
+        out.refs.retain(|(_, id)| odb.contains(id));
+    }
+    Ok(out)
+}
+
+/// The values of the references and `HEAD`s of every worktree (as in
+/// [`roots`], without reflogs and index entries), each with what the
+/// store knows about its peeled value. Whether the objects exist is not
+/// checked.
+pub fn ref_tips(sources: &Sources<'_>) -> Result<Vec<(ObjectId, rgit_refs::Peeled)>, BadRef> {
+    let mut out = Vec::new();
+    collect_refs(
+        sources,
+        &mut |_, id, peeled| out.push((id, peeled)),
+        &mut |_| {},
+    )?;
+    Ok(out)
+}
+
+/// Calls `each_ref` for the `HEAD` and the references of every worktree
+/// (each shared reference once), then `each_worktree` for the worktree.
+fn collect_refs(
+    sources: &Sources<'_>,
+    each_ref: &mut dyn FnMut(String, ObjectId, rgit_refs::Peeled),
+    each_worktree: &mut dyn FnMut(&WorktreeDir),
+) -> Result<(), BadRef> {
     let kind = sources.kind;
     let common = &sources.common;
-    let mut out = Roots::default();
     let mut seen_refs: HashSet<String> = HashSet::new();
     let paranoia = sources.paranoia;
     for wt in &sources.worktrees {
@@ -125,7 +182,7 @@ pub fn roots(sources: &Sources<'_>, odb: &ObjectDatabase) -> Result<Roots, BadRe
         match store.read_raw("HEAD") {
             Ok(Some(_)) => {
                 if let Ok(Some(id)) = store.resolve_oid("HEAD") {
-                    out.refs.push(("HEAD".to_string(), id));
+                    each_ref("HEAD".to_string(), id, rgit_refs::Peeled::Unknown);
                 }
             }
             Ok(None) => {}
@@ -149,7 +206,7 @@ pub fn roots(sources: &Sources<'_>, odb: &ObjectDatabase) -> Result<Roots, BadRe
             match item {
                 IterItem::Ref(r) => {
                     if let Some(id) = r.oid {
-                        out.refs.push((name, id));
+                        each_ref(name, id, r.peeled);
                     }
                 }
                 // A broken file or a name git would not create: stop,
@@ -160,27 +217,9 @@ pub fn roots(sources: &Sources<'_>, odb: &ObjectDatabase) -> Result<Roots, BadRe
                 IterItem::Broken(_) | IterItem::BadName(_) => {}
             }
         }
-        reflog_objects(&wt.git_dir, common, kind, linked, &mut out.weak);
-        // A rebase in progress keeps its original HEAD and autostash.
-        for dir in ["rebase-merge", "rebase-apply"] {
-            for file in ["orig-head", "autostash"] {
-                if let Ok(text) = std::fs::read_to_string(wt.git_dir.join(dir).join(file)) {
-                    if let Ok(id) = ObjectId::from_hex(kind, text.trim().as_bytes()) {
-                        out.weak.push(id);
-                    }
-                }
-            }
-        }
-        index_objects(sources, &wt.index, Some(odb), &mut out.weak);
+        each_worktree(wt);
     }
-    if paranoia {
-        if let Some((name, _)) = out.refs.iter().find(|(_, id)| !odb.contains(id)) {
-            return Err(BadRef::Missing(name.clone()));
-        }
-    } else {
-        out.refs.retain(|(_, id)| odb.contains(id));
-    }
-    Ok(out)
+    Ok(())
 }
 
 /// The objects of every reflog entry of every worktree, without null

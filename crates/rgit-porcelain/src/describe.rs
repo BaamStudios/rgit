@@ -60,7 +60,12 @@ pub fn collect_names<S: RefStore + ?Sized>(
 ) -> Result<HashMap<ObjectId, Name>, String> {
     let listed = store
         .iter(&IterOptions {
-            prefix: String::new(),
+            // Without `--all` only tags are candidates.
+            prefix: if opts.all {
+                String::new()
+            } else {
+                "refs/tags/".to_owned()
+            },
             include_root_refs: false,
         })
         .map_err(|e| e.to_string())?;
@@ -91,7 +96,12 @@ pub fn collect_names<S: RefStore + ?Sized>(
             None if filtered => continue,
             None => {}
         }
-        let peeled = peel(objects, &oid).unwrap_or(oid);
+        // The store's peeled value (packed-refs) spares reading the tag.
+        let peeled = match r.peeled {
+            rgit_refs::Peeled::Tag(p) => p,
+            rgit_refs::Peeled::NotTag => oid,
+            rgit_refs::Peeled::Unknown => peel(objects, &oid).unwrap_or(oid),
+        };
         let annotated = peeled != oid;
         let prio = match (is_tag, annotated) {
             (true, true) => 2,

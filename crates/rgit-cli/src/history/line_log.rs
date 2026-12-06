@@ -79,6 +79,9 @@ struct Node {
 /// The computed line log.
 pub struct LineLog {
     nodes: HashMap<ObjectId, Node>,
+    /// Parents and committer time of the commits walked here, so that the
+    /// walk that shows them does not read them again.
+    walked: HashMap<ObjectId, (Vec<ObjectId>, i64)>,
 }
 
 /// The function-name patterns of a path.
@@ -324,17 +327,22 @@ fn gone_files(
     Ok(())
 }
 
-/// The root tree and the parents of commit `id`, from the commit-graph
-/// when it has the commit (it is not used with grafts, replacements or a
-/// shallow repository), else from the commit itself.
-fn links(repo: &Repo<'_>, id: &ObjectId) -> Result<(ObjectId, Vec<ObjectId>), Die> {
+/// The root tree, the parents and the committer time of commit `id`,
+/// from the commit-graph when it has the commit (it is not used with
+/// grafts, replacements or a shallow repository), else from the commit
+/// itself.
+fn links(repo: &Repo<'_>, id: &ObjectId) -> Result<(ObjectId, Vec<ObjectId>, i64), Die> {
     let bad = || Die::Fatal(msg::bad_object(&id.to_hex()));
     if let Ok(Some(c)) = repo.objects.graph_commit(id) {
-        return Ok((c.tree, c.parents));
+        return Ok((c.tree, c.parents, c.time));
     }
     let (c, _) = repo.read_commit(id).ok_or_else(bad)?;
     let tree = c.tree().map_err(|_| bad())?;
-    Ok((tree, repo.parents(id, &c)))
+    let time = c
+        .committer()
+        .and_then(|c| c.time())
+        .map_or(0, |t| t.seconds);
+    Ok((tree, repo.parents(id, &c), time))
 }
 
 fn blob(repo: &Repo<'_>, id: &ObjectId) -> Result<Vec<u8>, Die> {
@@ -502,6 +510,7 @@ impl LineLog {
             }
         }
         let mut parents_of: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
+        let mut walked = HashMap::new();
         // The root tree of each commit, so that no commit is read twice.
         let mut trees: HashMap<ObjectId, ObjectId> = HashMap::new();
         let mut pending: HashMap<ObjectId, usize> = HashMap::new();
@@ -510,8 +519,9 @@ impl LineLog {
             if hidden.contains(&id) || parents_of.contains_key(&id) {
                 continue;
             }
-            let (tree, mut ps) = links(repo, &id)?;
+            let (tree, mut ps, time) = links(repo, &id)?;
             trees.insert(id, tree);
+            walked.insert(id, (ps.clone(), time));
             if settings.first_parent {
                 ps.truncate(1);
             }
@@ -562,7 +572,7 @@ impl LineLog {
                 }
             }
         }
-        Ok(LineLog { nodes })
+        Ok(LineLog { nodes, walked })
     }
 
     /// One commit: its patches and touched flags; passes the ranges on.
@@ -797,6 +807,12 @@ impl LineLog {
             new,
             hunks,
         }
+    }
+
+    /// The parents and the committer time of commit `id`, if the line
+    /// log walked it.
+    pub fn walked(&self, id: &ObjectId) -> Option<(Vec<ObjectId>, i64)> {
+        self.walked.get(id).cloned()
     }
 
     /// History simplification: whether `id` leaves the ranges alone

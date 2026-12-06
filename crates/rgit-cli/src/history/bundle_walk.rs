@@ -128,6 +128,7 @@ pub fn bundle_walk(
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);

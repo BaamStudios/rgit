@@ -231,16 +231,8 @@ impl PackData {
     /// Inflate at most `limit` bytes of the data of entry `h` (for reading
     /// the sizes at the start of a delta without inflating all of it).
     pub fn inflate_prefix(&self, h: &EntryHeader, limit: usize) -> Result<Vec<u8>, Error> {
-        thread_local! {
-            // Setting up a zlib stream costs more than inflating the few
-            // bytes wanted here: one per thread is reset and reused.
-            static PREFIX: std::cell::RefCell<Decompress> =
-                std::cell::RefCell::new(Decompress::new(true));
-        }
         let input = self.entry_bytes(h.data_offset)?;
-        PREFIX.with(|d| {
-            let mut d = d.borrow_mut();
-            d.reset(true);
+        with_inflater(|d| {
             let mut out = Vec::with_capacity(limit);
             loop {
                 let consumed = d.total_in() as usize;
@@ -272,9 +264,13 @@ pub(crate) fn inflate_exact(
     size: usize,
     offset: u64,
 ) -> Result<(Vec<u8>, u64), Error> {
+    with_inflater(|d| inflate_with(d, input, size, offset))
+}
+
+/// Run `f` with this thread's inflater, reset to the start of a zlib
+/// stream: setting one up costs about as much as inflating a small object.
+fn with_inflater<T>(f: impl FnOnce(&mut Decompress) -> T) -> T {
     thread_local! {
-        /// One inflater per thread, reset for every entry: setting one up
-        /// costs about as much as inflating a small object.
         static INFLATER: std::cell::RefCell<Option<Decompress>> = const { std::cell::RefCell::new(None) };
     }
     let mut d = match INFLATER.with_borrow_mut(Option::take) {
@@ -284,7 +280,7 @@ pub(crate) fn inflate_exact(
         }
         None => Decompress::new(true),
     };
-    let r = inflate_with(&mut d, input, size, offset);
+    let r = f(&mut d);
     INFLATER.with_borrow_mut(|slot| *slot = Some(d));
     r
 }

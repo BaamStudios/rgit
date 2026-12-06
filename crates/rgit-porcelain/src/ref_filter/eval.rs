@@ -469,6 +469,12 @@ impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
                 return Ok(Value::empty());
             }
             Kind::Objectname(a) if !deref => return Ok(Value::text(self.abbrev(&it.oid, *a))),
+            // The type alone needs no contents (the default format).
+            Kind::Objecttype if !deref && cache.object.get().is_none() => {
+                if let Some(kind) = self.objects.kind(&it.oid) {
+                    return Ok(Value::text(kind.name()));
+                }
+            }
             _ => {}
         }
         let numeric = matches!(

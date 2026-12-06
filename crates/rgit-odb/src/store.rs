@@ -89,6 +89,38 @@ pub trait ObjectStore: Send + Sync + fmt::Debug {
         f: &mut dyn FnMut(ObjectId),
     ) -> Result<(), Error>;
 
+    /// [`for_each_prefix_match`](ObjectStore::for_each_prefix_match) for
+    /// abbreviating ids: may answer from what the store has cached (a
+    /// listing of loose objects, the packs known so far) without looking
+    /// for objects other processes added meanwhile, as git does there.
+    fn for_each_prefix_match_quick(
+        &self,
+        prefix: &Prefix,
+        f: &mut dyn FnMut(ObjectId),
+    ) -> Result<(), Error> {
+        self.for_each_prefix_match(prefix, f)
+    }
+
+    /// A lookup of `oid` missed in every store: drop what the store has
+    /// cached about where `oid` would be (another process may have added
+    /// it) and say whether it may have the object now. The default caches
+    /// nothing and returns `false`.
+    fn refresh(&self, oid: &ObjectId) -> bool {
+        let _ = oid;
+        false
+    }
+
+    /// [`for_each_object`](ObjectStore::for_each_object) in the order that
+    /// is cheapest to read (packs: entry order), with the header when it
+    /// is known without a lookup. The default is `for_each_object`
+    /// without headers.
+    fn for_each_object_unordered(
+        &self,
+        f: &mut dyn FnMut(ObjectId, Option<ObjectHeader>),
+    ) -> Result<(), Error> {
+        self.for_each_object(&mut |oid| f(oid, None))
+    }
+
     /// Call `f` for every object id in the store.
     fn for_each_object(&self, f: &mut dyn FnMut(ObjectId)) -> Result<(), Error>;
 

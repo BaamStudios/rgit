@@ -36,12 +36,58 @@ impl Stats {
     /// Counts `data`.
     #[must_use]
     pub fn new(data: &[u8]) -> Stats {
-        let mut s = Stats::default();
         let end = if data.last() == Some(&0x1a) {
             data.len() - 1
         } else {
             data.len()
         };
+        // A byte histogram first: without carriage returns every count
+        // follows from it, and building it is much faster than looking at
+        // each byte in turn.
+        let mut hist = [[0u64; 256]; 4];
+        let body = &data[..end];
+        let (quads, rest) = body.as_chunks::<4>();
+        for q in quads {
+            hist[0][usize::from(q[0])] += 1;
+            hist[1][usize::from(q[1])] += 1;
+            hist[2][usize::from(q[2])] += 1;
+            hist[3][usize::from(q[3])] += 1;
+        }
+        for &b in rest {
+            hist[0][usize::from(b)] += 1;
+        }
+        let count = |b: u8| -> usize {
+            let n: u64 = hist.iter().map(|h| h[usize::from(b)]).sum();
+            usize::try_from(n).unwrap_or(usize::MAX)
+        };
+        if count(b'\r') > 0 {
+            return Stats::scan(data, end);
+        }
+        let mut s = Stats {
+            lone_lf: count(b'\n'),
+            nul: count(0),
+            ..Stats::default()
+        };
+        for b in 0..=255u8 {
+            let n = count(b);
+            if n == 0 {
+                continue;
+            }
+            match b {
+                b'\n' | b'\r' => {}
+                0 | 0x7f => s.nonprintable += n,
+                0x08 | b'\t' | 0x0c | 0x1b => s.printable += n,
+                c if c < 0x20 => s.nonprintable += n,
+                _ => s.printable += n,
+            }
+        }
+        s
+    }
+
+    /// [`Stats::new`] byte by byte, for content with carriage returns;
+    /// `end` leaves out a final Ctrl-Z.
+    fn scan(data: &[u8], end: usize) -> Stats {
+        let mut s = Stats::default();
         let mut i = 0;
         while i < end {
             match data[i] {
@@ -100,6 +146,35 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn histogram_matches_scan() {
+        let mut seed = 0x1234_5678_u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for len in 0..300 {
+            for alphabet in [
+                &b"ab\n"[..],
+                b"a\n\0\x01\x7f\t",
+                b"x\n\x1a\x1b\x08\x0c",
+                b"\r\n a",
+            ] {
+                let d: Vec<u8> = (0..len)
+                    .map(|_| alphabet[next() as usize % alphabet.len()])
+                    .collect();
+                let end = if d.last() == Some(&0x1a) {
+                    d.len() - 1
+                } else {
+                    d.len()
+                };
+                assert_eq!(Stats::new(&d), Stats::scan(&d, end), "{d:?}");
+            }
+        }
+    }
 
     #[test]
     fn counts() {

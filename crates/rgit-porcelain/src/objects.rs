@@ -100,7 +100,7 @@ impl Objects {
 }
 
 /// An object kept by [`Recent`].
-type Kept = (ObjectKind, Rc<[u8]>);
+pub type Kept = (ObjectKind, Rc<[u8]>);
 
 /// The objects read last, by id: `log -p` reads every commit several
 /// times (walk, entry, parent tree) and most trees twice (as the new side

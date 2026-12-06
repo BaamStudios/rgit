@@ -1413,11 +1413,26 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         crate::sparse_index::expand_unless_same(&repo, &mut index, Some(base_tree))?;
     }
-    let mut base = match parents.first() {
-        Some(p) => tree_of(p, Some(&index))?,
-        None => Flat::new(),
-    };
+    // The parent's tree as a flat list, read only when needed (the
+    // status, an empty commit, the summary): with a sparse index at once,
+    // as its sparse directories stand then.
     let base_sparse = index.is_sparse();
+    let mut base: Option<Flat> = match parents.first() {
+        Some(p) if base_sparse => Some(tree_of(p, Some(&index))?),
+        Some(_) => None,
+        None => Some(Flat::new()),
+    };
+    macro_rules! base {
+        () => {{
+            if base.is_none() {
+                base = Some(match parents.first() {
+                    Some(p) => tree_of(p, None)?,
+                    None => Flat::new(),
+                });
+            }
+            base.as_ref().expect("loaded")
+        }};
+    }
     let head_flat = match head {
         Some(h) if !args.paths.is_empty() || args.only => tree_of(&h, None)?,
         _ => Flat::new(),
@@ -1560,20 +1575,29 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let renames = !matches!(config_bool(&repo, renames_key), Some(false));
     let hints = advisor.enabled(Advice::StatusHints).map_err(Die::Fatal)?;
-    let mut header = wt_status::header(&repo, head);
-    header.merging = merging;
-    header.amend = args.amend;
-    // Amending a root commit compares with nothing, like a first commit.
-    header.initial |= args.amend && parents.is_empty();
+    // The status header (branch, tracking, detached-at name) is only
+    // worked out when something shows it.
+    let header_cell = std::cell::OnceCell::new();
+    let header = || -> &wt_status::Header {
+        header_cell.get_or_init(|| {
+            let mut header = wt_status::header(&repo, head);
+            header.merging = merging;
+            header.amend = args.amend;
+            // Amending a root commit compares with nothing, like a first commit.
+            header.initial |= args.amend && parents.is_empty();
+            header
+        })
+    };
     let prefix = repo.prefix();
     let quote_high = repo.quote_path();
 
     if args.dry_run {
         let commit_index = commit_index.as_ref().unwrap_or(&index);
-        let staged = tree_changes::diff(&repo, &base, &wt_status::index_flat(commit_index), renames);
+        let base = base!();
+        let staged = tree_changes::diff(&repo, base, &wt_status::index_flat(commit_index), renames);
         let committable = !staged.is_empty() || parents.len() > 1;
         let collected =
-            wt_status::collect(&repo, &base, commit_index, index_mtime, untracked, renames)?;
+            wt_status::collect(&repo, base, commit_index, index_mtime, untracked, renames)?;
         let mut out = Vec::new();
         if args.format == FORMAT_SHORT || args.format == FORMAT_PORCELAIN {
             let relative = args.format == FORMAT_SHORT
@@ -1588,11 +1612,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             );
         } else {
             let last = (!committable).then(|| {
-                wt_status::nothing_line(&collected, &header, untracked, args.amend, hints)
+                wt_status::nothing_line(&collected, header(), untracked, args.amend, hints)
             });
             out.extend_from_slice(&wt_status::render(
                 &collected,
-                &header,
+                header(),
                 &Render {
                     hints,
                     branch_hints: hints,
@@ -1652,7 +1676,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
             // The index the hook left is compared file by file.
             if let Some(p) = parents.first().filter(|_| base_sparse && !index.is_sparse()) {
-                base = tree_of(p, None)?;
+                base = Some(tree_of(p, None)?);
             }
         }
     }
@@ -1790,10 +1814,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // a differing one (observed with the git binary).
     let show_author_date = author_from_commit || args.date.is_some();
 
-    let staged = tree_changes::diff(&repo, &base, &wt_status::index_flat(commit_index), renames);
-    // A merge (new or amended) is made even when its tree equals the first
+    // Something is staged when the tree differs from the parent's (the
+    // tree leaves intent-to-add entries out, as the comparison does). A
+    // merge (new or amended) is made even when its tree equals the first
     // parent's.
-    let committable = !staged.is_empty() || parents.len() > 1;
+    let committable = tree != base_tree || parents.len() > 1;
 
 
     let mode = cleanup.resolve(use_editor);
@@ -1886,10 +1911,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 file.push(b'\n');
             }
             let collected =
-                wt_status::collect(&repo, &base, commit_index, index_mtime, untracked, renames)?;
+                wt_status::collect(&repo, base!(), commit_index, index_mtime, untracked, renames)?;
             file.extend_from_slice(&wt_status::render(
                 &collected,
-                &header,
+                header(),
                 &Render {
                     hints: false,
                     branch_hints: hints,
@@ -1898,7 +1923,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     quote_high,
                     // Amending to an empty commit says so.
                     last: (args.amend && !committable).then(|| {
-                        wt_status::nothing_line(&collected, &header, untracked, true, false)
+                        wt_status::nothing_line(&collected, header(), untracked, true, false)
                     }),
                     untracked_not_listed: untracked == Untracked::No,
                 },
@@ -1966,7 +1991,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     // Nothing to commit: git has written COMMIT_EDITMSG by now.
     if !committable && !args.allow_empty {
-        let collected = wt_status::collect(&repo, &base, commit_index, index_mtime, untracked, renames)?;
+        let collected =
+            wt_status::collect(&repo, base!(), commit_index, index_mtime, untracked, renames)?;
         if args.amend {
             eprintln!("{}", msg::AMEND_EMPTY);
         }
@@ -1981,10 +2007,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             };
             eprintln!("{}\n{}", msg::EMPTY_CHERRY_PICK, skip);
         }
-        let last = wt_status::nothing_line(&collected, &header, untracked, args.amend, hints);
+        let last = wt_status::nothing_line(&collected, header(), untracked, args.amend, hints);
         let text = wt_status::render(
             &collected,
-            &header,
+            header(),
             &Render {
                 hints,
                 branch_hints: hints,
@@ -2170,9 +2196,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return Ok(0);
     }
     let mut out = Vec::new();
-    let branch = match &header.head {
-        wt_status::HeadState::Branch(b) => b.clone(),
-        wt_status::HeadState::Detached(_) => msg::DETACHED_HEAD.to_owned(),
+    let branch = match repo.refs.head_target() {
+        Some(target) => target.strip_prefix("refs/heads/").unwrap_or(&target).to_string(),
+        None => msg::DETACHED_HEAD.to_owned(),
     };
     out.push(b'[');
     out.extend_from_slice(branch.as_bytes());
@@ -2199,10 +2225,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             out.extend_from_slice(msg::IMPLICIT_IDENT_ADVICE.as_bytes());
         }
     }
-    let new_flat = wt_status::index_flat(commit_index);
-    // The summary detects renames even with diff.renames=false.
-    let pairs = tree_changes::diff(&repo, &base, &new_flat, true);
     if parents.len() < 2 {
+        // The summary detects renames even with diff.renames=false. Without
+        // a sparse index only the parts of the trees that differ are read.
+        let pairs = if base_sparse {
+            tree_changes::diff(&repo, base!(), &wt_status::index_flat(commit_index), true)
+        } else {
+            let (old, new) = tree_changes::changed_flats(&repo, &base_tree, &tree)?;
+            tree_changes::diff(&repo, &old, &new, true)
+        };
         out.extend_from_slice(&diff_summary(&repo, &pairs, quote_high));
     }
     let mut o = std::io::stdout().lock();
