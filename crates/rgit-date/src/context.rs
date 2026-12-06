@@ -268,7 +268,7 @@ const DEFAULT_RULES: &str = ",M3.2.0,M11.1.0";
 
 /// The local time zone from `TZ` of the process / the system
 /// configuration, like the C library git uses: a POSIX `TZ` value with a
-/// summer time name but no rules gets [`DEFAULT_RULES`] instead of being
+/// summer time name but no rules gets `DEFAULT_RULES` instead of being
 /// ignored. For the command line; see [`zone_from_tz`].
 pub fn local_zone() -> TimeZone {
     if let Some(z) = std::env::var("TZ").ok().as_deref().and_then(ruleless_posix) {
@@ -498,7 +498,7 @@ mod windows_zone {
     }
 }
 
-/// `TZ=CET-1CEST`-style values with [`DEFAULT_RULES`] added; `None` for
+/// `TZ=CET-1CEST`-style values with `DEFAULT_RULES` added; `None` for
 /// anything else (zone names, complete POSIX strings).
 fn ruleless_posix(tz: &str) -> Option<TimeZone> {
     let spec = tz.strip_prefix(':').unwrap_or(tz);
