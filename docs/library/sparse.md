@@ -119,7 +119,71 @@ additionally keeps sparse directory entries in memory on its hot paths
 (`read_index_sparse`); the facade does not do that yet, so its work is
 O(files in HEAD) rather than O(files checked out).
 
-## Not yet
+## Changing the patterns
 
-- Changing the patterns (`git sparse-checkout set/add/reapply`) is not
-  part of the facade.
+`git sparse-checkout set`, `add`, `reapply`, `disable` and `list` are
+methods of `Repository`:
+
+| git | Library |
+|---|---|
+| `git sparse-checkout set [--[no-]cone] [--[no-]sparse-index] [--skip-checks] <patterns>` | `sparse_checkout_set(patterns, SparseCheckoutOptions)` |
+| `git sparse-checkout add [--skip-checks] <patterns>` | `sparse_checkout_add(patterns, SparseCheckoutOptions)` |
+| `git sparse-checkout reapply [--[no-]cone] [--[no-]sparse-index]` | `sparse_checkout_reapply(SparseCheckoutOptions)` |
+| `git sparse-checkout disable` | `sparse_checkout_disable()` |
+| `git sparse-checkout list` | `sparse_checkout_list()` → `SparsePatterns` |
+
+```rust,no_run
+use rgit::{SparseCheckoutOptions, SparsePatterns};
+
+# fn main() -> rgit::Result<()> {
+// Cone mode: only `src/` and `docs/` (and the files at the top).
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.sparse_checkout_set(["src", "docs"], SparseCheckoutOptions::new().sparse_index(true))?;
+for d in repo.take_diagnostics() {
+    // Files left behind because of local changes, directories outside
+    // the cone with untracked files.
+    eprintln!("{d}");
+}
+
+// A handle keeps the configuration it was opened with: open the
+// repository again to work with the new settings.
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.sparse_checkout_add(["tests"], SparseCheckoutOptions::new())?;
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+if let SparsePatterns::Cone(dirs) = repo.sparse_checkout_list()? {
+    assert!(dirs.iter().any(|d| d == "tests"));
+}
+# Ok(())
+# }
+```
+
+The work tree is updated first, the pattern file
+(`$GIT_DIR/info/sparse-checkout`, through its lock) afterwards, so a
+failed update leaves the old patterns. The settings
+(`core.sparseCheckout`, `core.sparseCheckoutCone`, `index.sparse`) go to
+the worktree's `config.worktree`; `extensions.worktreeConfig` is turned
+on first, as git does. A file with local changes or a conflict is not
+removed: it stays, with a warning in the diagnostics, until a later
+`sparse_checkout_reapply`. In cone mode a directory outside the cone that
+holds only ignored files is removed; one with other untracked files
+stays, with git's warning.
+
+Non-cone patterns are lines of a gitignore-style file (no patterns at
+all is `/*` and `!/*/`, the files at the top). A pattern without a
+leading `/` that names tracked paths gets git's warning about a leading
+slash (`skip_checks(true)` turns that off, and in cone mode allows a
+directory that is a file in the index).
+
+| Situation | Error |
+|---|---|
+| `add`, `reapply` or `list` without a sparse checkout | `Refused` (git's message) |
+| `add` in cone mode to patterns that are not in cone form | `Refused` |
+| A cone directory that is a file in the index | `InvalidArgument` |
+| The configuration cannot be written | `Config` |
+| The index or the pattern file is locked | `Locked` |
+| Bare repository | `BareRepository` |
+
+The building blocks (the new pattern file, the listing, the settings, the
+cone-mode cleanup) are `rgit_porcelain::sparse_checkout`, which
+`rgit sparse-checkout` uses too.

@@ -19,12 +19,11 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rgit_config::{SetRequest, ValuePattern};
 use rgit_fs::{LockFile, LockOptions};
-use rgit_index::{Index, Stage};
+use rgit_index::Index;
 use rgit_unpack::Worktree;
 use rgit_worktree::ignore::Excludes;
-use rgit_worktree::sparse::{self, DirMatch, Sparse};
+use rgit_worktree::sparse::Sparse;
 use rgit_worktree::stat::smudge_racy_entries;
 
 use crate::messages::sparse_checkout as msg;
@@ -32,6 +31,7 @@ use crate::prelude::*;
 use crate::repo::Mode;
 use crate::repository::Repo;
 use crate::sparse as shared;
+use rgit_porcelain::sparse_checkout::{self as porcelain, os_path, sparse_dirs};
 
 const SUBCOMMANDS: &[&str] = &[
     "init",
@@ -100,48 +100,19 @@ fn quoted(repo: &Repo, path: &[u8]) -> Vec<u8> {
 
 // ----- configuration -------------------------------------------------
 
-/// The configuration file of the current worktree, after turning on
-/// `extensions.worktreeConfig` when needed.
-fn worktree_config(repo: &Repo) -> Result<PathBuf, Die> {
-    let common = repo.setup.cwd.join(&repo.setup.common_dir).join("config");
-    let on = repo
-        .config
-        .bool("extensions.worktreeconfig")
-        .ok()
-        .flatten()
-        .unwrap_or(false);
-    if !on {
-        config_set(&common, "extensions.worktreeConfig", Some("true"))?;
-    }
-    Ok(repo.setup.cwd.join(&repo.setup.git_dir).join("config.worktree"))
-}
-
-fn config_set(path: &Path, key: &str, value: Option<&str>) -> Result<(), Die> {
-    let req = SetRequest {
-        key: key.as_bytes(),
-        value: value.map(str::as_bytes),
-        pattern: &ValuePattern::Any,
-        all: false,
-        comment: None,
-    };
-    match rgit_config::write::set_in_file(path, &LockOptions::default(), &req) {
-        Ok(()) => Ok(()),
-        Err(e) if matches!(e.edit_error(), Some(rgit_config::EditError::NothingToUnset)) => Ok(()),
-        Err(e) => Err(Die::Fatal(e.to_string())),
-    }
-}
-
 /// Writes `core.sparseCheckout`, `core.sparseCheckoutCone` and (when given)
 /// `index.sparse` to the worktree configuration.
 fn write_config(repo: &Repo, enabled: bool, cone: bool, sparse_index: Option<bool>) -> Result<(), Die> {
-    let path = worktree_config(repo)?;
-    let b = |v: bool| if v { "true" } else { "false" };
-    config_set(&path, "core.sparseCheckout", Some(b(enabled)))?;
-    config_set(&path, "core.sparseCheckoutCone", Some(b(cone)))?;
-    if let Some(si) = sparse_index {
-        config_set(&path, "index.sparse", Some(b(si)))?;
-    }
-    Ok(())
+    let cwd = &repo.setup.cwd;
+    porcelain::write_config(
+        &cwd.join(&repo.setup.common_dir),
+        &cwd.join(&repo.setup.git_dir),
+        &repo.config,
+        enabled,
+        cone,
+        sparse_index,
+    )
+    .map_err(Die::Fatal)
 }
 
 /// The `--[no-]sparse-index` value (`-1` when not given).
@@ -206,98 +177,17 @@ fn update_worktree(repo: &Repo, sparse: &Sparse, sparse_index: Option<bool>) -> 
     Ok(())
 }
 
-/// The topmost directories outside the cone that hold index entries, all
-/// of them skip-worktree (and none conflicted), in index order.
-fn sparse_dirs(index: &Index, sparse: &Sparse) -> Vec<Vec<u8>> {
-    let mut out: Vec<Vec<u8>> = Vec::new();
-    let mut blocked: Vec<Vec<u8>> = Vec::new();
-    for e in index.entries() {
-        let path = e.path();
-        let mut dir = None;
-        for (i, &b) in path.iter().enumerate() {
-            if b == b'/' && sparse.dir_match(&path[..i]) == Some(DirMatch::Excluded) {
-                dir = Some(&path[..i]);
-                break;
-            }
-        }
-        let Some(dir) = dir else {
-            continue;
-        };
-        let visible = !e.flags.skip_worktree || e.stage() != Stage::MERGED;
-        if visible {
-            if !blocked.iter().any(|b| b == dir) {
-                blocked.push(dir.to_vec());
-            }
-        } else if out.last().map(Vec::as_slice) != Some(dir) {
-            out.push(dir.to_vec());
-        }
-    }
-    out.dedup();
-    out.retain(|d| !blocked.contains(d));
-    out
-}
-
 fn excludes(repo: &Repo, root: &Path) -> Excludes {
     crate::commands::add::build_excludes(repo, root)
-}
-
-/// Whether `dir` (relative to `root`) holds a file that is not ignored.
-fn has_untracked(root: &Path, dir: &[u8], ex: &mut Excludes) -> bool {
-    let Ok(rd) = std::fs::read_dir(os_path(root, dir)) else {
-        return false;
-    };
-    let mut names: Vec<(Vec<u8>, bool)> = rd
-        .flatten()
-        .map(|e| {
-            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-            (e.file_name().as_encoded_bytes().to_vec(), is_dir)
-        })
-        .collect();
-    names.sort();
-    for (name, is_dir) in names {
-        let mut rel = dir.to_vec();
-        rel.push(b'/');
-        rel.extend_from_slice(&name);
-        if ex.match_with_leading_dirs(&rel, is_dir).is_some_and(|m| m.is_excluded()) {
-            continue;
-        }
-        if !is_dir || has_untracked(root, &rel, ex) {
-            return true;
-        }
-    }
-    false
 }
 
 /// Cone mode: removes the directories outside the cone that only hold
 /// ignored files, and warns about those with other untracked files.
 fn remove_ignored_dirs(repo: &Repo, root: &Path, index: &Index, sparse: &Sparse) {
     let mut ex = excludes(repo, root);
-    for dir in sparse_dirs(index, sparse) {
-        let full = os_path(root, &dir);
-        if !std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
-            continue;
-        }
-        if has_untracked(root, &dir, &mut ex) {
-            let mut shown = dir.clone();
-            shown.push(b'/');
-            eprintln!("warning: {}", msg::untracked_outside_cone(&lossy(&shown)));
-            continue;
-        }
-        let _ = std::fs::remove_dir_all(&full);
-        rgit_unpack::remove_empty_parents(root, &dir);
-    }
-}
-
-fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        root.join(std::ffi::OsStr::from_bytes(rel))
-    }
-    #[cfg(not(unix))]
-    {
-        root.join(String::from_utf8_lossy(rel).as_ref())
-    }
+    porcelain::remove_ignored_dirs(root, index, sparse, &mut ex, &mut |w| {
+        eprintln!("warning: {w}");
+    });
 }
 
 /// Takes the lock on the sparse-checkout file (creating `info/`).
@@ -329,7 +219,7 @@ fn write_patterns(
 /// level files before the initial checkout and returns its patterns.
 pub fn init_for_clone(repo: &Repo) -> Result<Sparse, Die> {
     write_config(repo, true, true, None)?;
-    let data = b"/*\n!/*/\n";
+    let data = porcelain::DEFAULT_PATTERNS;
     let mut lock = lock_file(repo)?;
     lock.write_all(data).map_err(|e| Die::Fatal(e.to_string()))?;
     lock.commit().map_err(|e| Die::Fatal(e.to_string()))?;
@@ -359,7 +249,7 @@ fn init(ctx: &mut Context, argv: &[String]) -> CmdResult {
     write_config(&repo, true, cone, tri(sparse_index.get()))?;
     let data = match read_file(&repo) {
         Some(d) => d,
-        None => b"/*\n!/*/\n".to_vec(),
+        None => porcelain::DEFAULT_PATTERNS.to_vec(),
     };
     write_patterns(&repo, &data, cone, tri(sparse_index.get()))?;
     Ok(0)
@@ -368,17 +258,7 @@ fn init(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// The mode of `set`/`init`/`reapply`: the flag, else the current setting
 /// while sparse, else cone mode.
 fn decide_cone(repo: &Repo, flag: i32) -> bool {
-    match flag {
-        0 => false,
-        1 => true,
-        _ => {
-            if shared::enabled(&repo.config) {
-                shared::cone_config(&repo.config).unwrap_or(true)
-            } else {
-                true
-            }
-        }
-    }
+    porcelain::decide_cone(&repo.config, tri(flag))
 }
 
 fn list(ctx: &mut Context, argv: &[String]) -> CmdResult {
@@ -397,28 +277,18 @@ fn list(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let cone = shared::cone_config(&repo.config).unwrap_or(false);
     let sparse = shared::parse(&data, cone, false);
+    drop(sparse);
     let mut out = Vec::new();
-    match sparse.cone_dirs() {
-        Some(dirs) => {
+    match porcelain::listed(&data, cone) {
+        porcelain::Listed::Dirs(dirs) => {
             for d in dirs {
                 out.extend_from_slice(&quoted(&repo, &d));
                 out.push(b'\n');
             }
         }
-        None => {
-            // Every pattern line as written (no comments or blank lines,
-            // trailing spaces dropped).
-            for line in data.split(|&b| b == b'\n') {
-                let line = line.strip_suffix(b"\r").unwrap_or(line);
-                let mut end = line.len();
-                while end > 0 && line[end - 1] == b' ' && !(end > 1 && line[end - 2] == b'\\') {
-                    end -= 1;
-                }
-                let line = &line[..end];
-                if line.is_empty() || line[0] == b'#' {
-                    continue;
-                }
-                out.extend_from_slice(line);
+        porcelain::Listed::Patterns(lines) => {
+            for line in lines {
+                out.extend_from_slice(&line);
                 out.push(b'\n');
             }
         }
@@ -449,49 +319,13 @@ fn stdin_lines(unquote: bool) -> Vec<Vec<u8>> {
     out
 }
 
-/// A cone-mode argument as a directory relative to the top of the work
-/// tree (`prefix` applied, `.`/`..` resolved, slashes trimmed).
-fn cone_dir(prefix: &[u8], arg: &[u8]) -> Vec<u8> {
-    let arg = if arg.first() == Some(&b'"') {
+/// A cone-mode argument unquoted (when it starts with `"`).
+fn unquoted(arg: &[u8]) -> Vec<u8> {
+    if arg.first() == Some(&b'"') {
         crate::quote::c_unquote(arg).unwrap_or_else(|| arg.to_vec())
     } else {
         arg.to_vec()
-    };
-    // Where `\` separates directories, a cone names its directories with `/`.
-    let arg = if cfg!(windows) {
-        arg.iter().map(|&b| if b == b'\\' { b'/' } else { b }).collect()
-    } else {
-        arg
-    };
-    let mut full = Vec::new();
-    if arg.first() != Some(&b'/') {
-        full.extend_from_slice(prefix);
     }
-    full.extend_from_slice(&arg);
-    let mut parts: Vec<&[u8]> = Vec::new();
-    for c in full.split(|&b| b == b'/') {
-        match c {
-            b"" | b"." => {}
-            b".." => {
-                parts.pop();
-            }
-            c => parts.push(c),
-        }
-    }
-    parts.join(&b'/')
-}
-
-/// With `core.ignoreCase`, the spelling of `dir` the index uses.
-fn index_case(index: &Index, dir: &[u8]) -> Vec<u8> {
-    let mut below = dir.to_ascii_lowercase();
-    below.push(b'/');
-    for e in index.entries() {
-        let p = e.path();
-        if p.len() > below.len() && p[..below.len()].eq_ignore_ascii_case(&below) {
-            return p[..dir.len()].to_vec();
-        }
-    }
-    dir.to_vec()
 }
 
 fn set_or_add(ctx: &mut Context, argv: &[String], add: bool) -> CmdResult {
@@ -543,60 +377,23 @@ fn set_or_add(ctx: &mut Context, argv: &[String], add: bool) -> CmdResult {
     };
     let prefix = repo.prefix();
     let (index, _) = repo.read_index()?;
-    let data = if cone {
-        let mut dirs: Vec<Vec<u8>> = Vec::new();
-        for a in &raw {
-            let mut d = cone_dir(&prefix, a);
-            if !skip_checks.get() {
-                if index.get(&d, Stage::MERGED).is_some() || !index.entries_for_path(&d).is_empty() {
-                    return Err(Die::Fatal(msg::not_a_directory(&lossy(a))));
-                }
-                if icase {
-                    d = index_case(&index, &d);
-                }
-            }
-            dirs.push(d);
-        }
-        if add {
-            let existing = read_file(&repo).unwrap_or_default();
-            let (current, warnings) = Sparse::parse(&existing, true, false);
-            for w in &warnings {
-                eprintln!("warning: {w}");
-            }
-            match current.cone_dirs() {
-                Some(d) if warnings.is_empty() => dirs.extend(d),
-                _ => return Err(Die::Fatal(msg::NOT_CONE_PATTERNS.into())),
-            }
-        }
-        sparse::cone_file(&dirs)
+    let raw: Vec<Vec<u8>> = if cone {
+        raw.iter().map(|a| unquoted(a)).collect()
     } else {
-        if !prefix.is_empty() {
-            return Err(Die::Fatal(msg::TOPLEVEL_IN_NON_CONE.into()));
-        }
-        let mut data = if add {
-            let mut d = read_file(&repo).unwrap_or_default();
-            if !d.is_empty() && !d.ends_with(b"\n") {
-                d.push(b'\n');
-            }
-            d
-        } else if raw.is_empty() {
-            b"/*\n!/*/\n".to_vec()
-        } else {
-            Vec::new()
-        };
-        for a in &raw {
-            if !skip_checks.get()
-                && !a.starts_with(b"/")
-                && !a.starts_with(b"!")
-                && !index.entries_for_path(a).is_empty()
-            {
-                eprintln!("warning: {}", msg::pass_leading_slash(&lossy(a)));
-            }
-            data.extend_from_slice(a);
-            data.push(b'\n');
-        }
-        data
+        raw
     };
+    let change = porcelain::Change {
+        add,
+        cone,
+        skip_checks: skip_checks.get(),
+        ignore_case: icase,
+        prefix: &prefix,
+    };
+    let existing = if add { read_file(&repo) } else { None };
+    let data = porcelain::new_patterns(&change, &index, existing.as_deref(), &raw, &mut |w| {
+        eprintln!("warning: {w}");
+    })
+    .map_err(|e| Die::Fatal(e.to_string()))?;
     drop(index);
     if !add {
         write_config(&repo, true, cone, tri(sparse_index.get()))?;
@@ -685,7 +482,7 @@ fn check_rules(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     .split(|&b| b == b'\n')
                     .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
                     .filter(|l| !l.is_empty())
-                    .map(|l| cone_dir(b"", l))
+                    .map(|l| porcelain::cone_dir(b"", &unquoted(l)))
                     .collect();
                 Sparse::from_cone_dirs(&dirs, icase)
             }

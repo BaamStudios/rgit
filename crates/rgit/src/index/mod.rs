@@ -13,6 +13,7 @@ mod recurse;
 mod rename;
 mod rerere;
 mod reset;
+mod sparse_checkout;
 mod spec;
 mod stash;
 
@@ -34,6 +35,7 @@ use rgit_worktree::stat::{
 pub use commit::{CommitOptions, MessageCleanup};
 pub use rename::MoveOptions;
 pub use reset::{ResetMode, ResetOptions, RestoreOptions};
+pub use sparse_checkout::{SparseCheckoutOptions, SparsePatterns};
 pub use stash::{
     Stash, StashApplyOptions, StashHunk, StashOptions, StashOutcome, StashShow, StashShowSettings,
 };

@@ -45,10 +45,10 @@ line and the facade call the same `rgit-porcelain` code for it.
 | Work tree content | `attributes`, `attribute_checker`, `convert_to_git`, `convert_to_worktree`, `content_converter` | done | #725 | [worktree_content](worktree_content.md) |
 | Diff | `diff(DiffOptions) -> Diff` (tree/tree, tree/index, tree/work tree, index/work tree): entries, lazy hunks, patch, stat, numstat, raw, name-status, summary, word diff, combined diff of conflicts, diff drivers and textconv | done | #727 | [diff](diff.md) |
 | Search | `grep(GrepOptions) -> GrepMatches` (work tree, index, a tree; patterns, context, counts) | done | #728 | [grep](grep.md) |
-| Index and commit | `index`, `index_editor`, `add`, `remove`, `rename`, `reset`, `restore`, `commit(CommitOptions)` (amend, signing callback, hooks, notes rewrite on amend) | done | #729 | [index-and-commit](index-and-commit.md) |
-| Stash | `stash_push`, `stashes`, `stash_apply`, `stash_pop`, `stash_drop`, `stash_show`, `stash_branch`, `stash_clear`, `stash_create`, `stash_store` | done | #729 | [stash](stash.md) |
-| Sparse checkout | honoured by status, diff, add, reset, restore, switch, merge and every index write | done (changing the patterns is left) | #729 | [sparse](sparse.md) |
-| Branches and tags | `branches`, `create_branch`, `create_branch_with`, `delete_branch`, `rename_branch`, `set_upstream`, `tags`, `create_tag`, `delete_tag` | done | #730 | [branches](branches.md) |
+| Index and commit | `index`, `index_editor`, `add`, `remove`, `rename`, `reset`, `restore`, `commit(CommitOptions)` (amend, signing by callback or the configured program, hooks, rerere, `gc --auto`, notes rewrite on amend) | done | #729 | [index-and-commit](index-and-commit.md) |
+| Stash | `stash_push`, `stashes`, `stash_apply`, `stash_pop`, `stash_drop`, `stash_show`, `stash_branch`, `stash_clear`, `stash_create`, `stash_store`; `--patch` through a hunk callback, `write_stash_show` | done | #729 | [stash](stash.md) |
+| Sparse checkout | honoured by status, diff, add, reset, restore, switch, merge and every index write; `sparse_checkout_set`, `add`, `reapply`, `disable`, `list` | done | #729 | [sparse](sparse.md) |
+| Branches and tags | `branches`, `create_branch`, `create_branch_with`, `delete_branch(_with)`, `rename_branch(_with)`, `set_upstream`, `tags`, `create_tag` (signed too), `delete_tag(_with)` | done | #730 | [branches](branches.md) |
 | Switch, worktrees, transactions | `switch(SwitchOptions)`, `worktrees`, `add_worktree`, `remove_worktree`, `transaction() -> ReferenceTransaction` | done | #730 | [branches](branches.md) |
 | Merge | `merge(rev, MergeOptions) -> MergeOutcome`, `merge_heads` (several heads, strategies `ort`, `recursive`, `resolve`, `octopus`, `ours`, `subtree`), `merge_trees` (in memory) | done | #731 | [merge](merge.md) |
 | Cherry-pick, revert, rebase | `cherry_pick`, `revert` (`PickOptions`), `rebase(RebaseOptions)` with every todo command, `RebaseCallbacks`, rebase-merges, autosquash; `rebase_todo`, `operation`, `continue_operation(_with)`, `skip_operation(_with)`, `abort_operation` | done | #731 | [merge](merge.md) |
@@ -103,12 +103,6 @@ facilities of the process (see
 - `--untracked`, `--no-index`, `--recurse-submodules`, `--textconv`,
   function context (`-p`, `-W`), `--max-depth`, `-O` and the `grep.*`
   settings (the search code is shared already).
-
-**Index, commit, stash, sparse** ([index-and-commit](index-and-commit.md),
-[stash](stash.md), [sparse](sparse.md))
-
-- Sparse checkout: changing the patterns (`sparse-checkout set/add/
-  reapply`).
 
 **Merge, sequencer, apply, bisect** ([merge](merge.md), [apply](apply.md),
 [bisect](bisect.md))

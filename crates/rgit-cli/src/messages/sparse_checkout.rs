@@ -33,18 +33,13 @@ pub const HELP_DRY_RUN: &str = "dry run";
 pub const HELP_FORCE: &str = "force";
 pub const HELP_VERBOSE: &str = "report each affected file, not just directories";
 
-pub const NOT_SPARSE: &str = "this worktree is not sparse";
-pub const NOT_SPARSE_NO_FILE: &str =
-    "this worktree is not sparse (sparse-checkout file may not exist)";
-pub const NO_SPARSE_TO_ADD: &str = "no sparse-checkout to add to";
-pub const MUST_BE_SPARSE_REAPPLY: &str =
-    "must be in a sparse-checkout to reapply sparsity patterns";
+pub use rgit_porcelain::messages::sparse_checkout::{
+    MUST_BE_SPARSE_REAPPLY, NO_SPARSE_TO_ADD, NOT_SPARSE, NOT_SPARSE_NO_FILE,
+};
 pub const MUST_BE_SPARSE_CLEAN: &str = "must be in a sparse-checkout to clean directories";
 pub const MUST_BE_CONE_CLEAN: &str = "must be in a cone-mode sparse-checkout to clean directories";
 pub const REFUSING_TO_CLEAN: &str =
     "for safety, refusing to clean without one of --force or --dry-run";
-pub const NOT_CONE_PATTERNS: &str = "existing sparse-checkout patterns do not use cone mode";
-pub const TOPLEVEL_IN_NON_CONE: &str = "please run from the toplevel directory in non-cone mode";
 pub const SPARSE_INDEX_CONFLICTS: &str =
     "failed to convert index to a sparse index; resolve merge conflicts and try again";
 
@@ -58,22 +53,6 @@ pub const UPDATE_SPARSE_PATH_HINT: &str = "If you intend to update such entries,
 /// Advice `sparseIndexExpanded`: a sparse index read with directories
 /// present in the work tree that its sparse directory entries stand for.
 pub const SPARSE_INDEX_EXPANDED_HINT: &str = "The sparse index is expanding to a full index, a slow operation.\nYour working directory likely has contents that are outside of\nyour sparse-checkout patterns. Use 'git sparse-checkout list' to\nsee your sparse-checkout definition and compare it to your working\ndirectory contents. Cleaning up any merge conflicts or staged\nchanges before running 'git sparse-checkout clean' or 'git\nsparse-checkout reapply' may assist in this cleanup.";
-
-pub fn not_a_directory(arg: &str) -> String {
-    format!(
-        "'{arg}' is not a directory; to treat it as a directory anyway, rerun with --skip-checks"
-    )
-}
-
-pub fn pass_leading_slash(arg: &str) -> String {
-    format!(
-        "pass a leading slash before paths such as '{arg}' if you want a single file (see NON-CONE PROBLEMS in the git-sparse-checkout manual)."
-    )
-}
-
-pub fn untracked_outside_cone(dir: &str) -> String {
-    format!("directory '{dir}' contains untracked files, but is not in the sparse-checkout cone")
-}
 
 pub fn would_remove(path: &str) -> String {
     format!("Would remove {path}")

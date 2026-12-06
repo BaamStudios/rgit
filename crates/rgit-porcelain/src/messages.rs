@@ -1885,3 +1885,38 @@ pub mod add {
         format!("{path}: failed to insert into database")
     }
 }
+
+/// The words of `git sparse-checkout` shared by the command line and the
+/// library.
+pub mod sparse_checkout {
+    pub const NOT_SPARSE: &str = "this worktree is not sparse";
+    pub const NOT_SPARSE_NO_FILE: &str =
+        "this worktree is not sparse (sparse-checkout file may not exist)";
+    pub const NO_SPARSE_TO_ADD: &str = "no sparse-checkout to add to";
+    pub const MUST_BE_SPARSE_REAPPLY: &str =
+        "must be in a sparse-checkout to reapply sparsity patterns";
+    pub const NOT_CONE_PATTERNS: &str = "existing sparse-checkout patterns do not use cone mode";
+    pub const TOPLEVEL_IN_NON_CONE: &str =
+        "please run from the toplevel directory in non-cone mode";
+
+    #[must_use]
+    pub fn not_a_directory(arg: &str) -> String {
+        format!(
+            "'{arg}' is not a directory; to treat it as a directory anyway, rerun with --skip-checks"
+        )
+    }
+
+    #[must_use]
+    pub fn pass_leading_slash(arg: &str) -> String {
+        format!(
+            "pass a leading slash before paths such as '{arg}' if you want a single file (see NON-CONE PROBLEMS in the git-sparse-checkout manual)."
+        )
+    }
+
+    #[must_use]
+    pub fn untracked_outside_cone(dir: &str) -> String {
+        format!(
+            "directory '{dir}' contains untracked files, but is not in the sparse-checkout cone"
+        )
+    }
+}

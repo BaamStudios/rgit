@@ -135,6 +135,7 @@ pub mod shortlog;
 pub mod signature;
 pub mod signing;
 pub mod sparse;
+pub mod sparse_checkout;
 pub mod stash;
 pub mod status;
 pub mod store;
