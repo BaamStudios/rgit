@@ -96,6 +96,9 @@ pub struct Settings {
     pub reverse: bool,
     /// `--reject`.
     pub reject: bool,
+    /// Write the rejected hunks to `<path>.rej` (`--reject` of `git
+    /// apply`).
+    pub write_rej: bool,
     /// `--verbose` (implied by `--reject`).
     pub verbose: bool,
     /// `--quiet`.
@@ -162,6 +165,10 @@ pub trait Host {
 /// Why applying stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    /// The input cannot be used (it does not parse, has no patches, or
+    /// names an invalid path); reported as `error: <message>`, exit code
+    /// 128.
+    Input(String),
     /// `fatal: <message>`.
     Fatal(String),
     /// `error: <message>`, exit code 128.
@@ -527,7 +534,7 @@ impl<'a, H: Host> Session<'a, H> {
     /// Checks all patches of one input and computes their results.
     fn check(&mut self, patches: &mut [FilePatch]) -> Result<Vec<Plan>, Error> {
         if let Some(m) = patches.iter().find_map(|p| p.garbage.clone()) {
-            return Err(Error::Error(m));
+            return Err(Error::Input(m));
         }
         // Paths this input deletes or renames away.
         let mut going: HashSet<Vec<u8>> = HashSet::new();
@@ -545,7 +552,7 @@ impl<'a, H: Host> Session<'a, H> {
                 for name in [&p.old_name, &p.new_name].into_iter().flatten() {
                     // An empty name fails later, as a missing file.
                     if !name.is_empty() && !rgit_index::verify_path(name, &self.s.paths) {
-                        return Err(Error::Error(msg::invalid_path(&lossy(name))));
+                        return Err(Error::Input(msg::invalid_path(&lossy(name))));
                     }
                 }
             }
@@ -1086,6 +1093,9 @@ impl<'a, H: Host> Session<'a, H> {
                     self.err(&msg::hunk_applied(k + 1));
                 }
             }
+            if !self.s.write_rej {
+                continue;
+            }
             let mut rej_name = name.to_vec();
             rej_name.extend_from_slice(b".rej");
             let full = os_path(&self.root, &rej_name);
@@ -1359,9 +1369,9 @@ impl<'a, H: Host> Session<'a, H> {
         for w in &parsed.warnings {
             self.err(&format!("warning: {w}"));
         }
-        let all = parsed.patches.map_err(|e| Error::Error(e.0))?;
+        let all = parsed.patches.map_err(|e| Error::Input(e.0))?;
         if all.is_empty() && !self.s.allow_empty {
-            return Err(Error::Error(msg::NO_VALID_PATCHES.into()));
+            return Err(Error::Input(msg::NO_VALID_PATCHES.into()));
         }
         let mut patches = Vec::new();
         for mut p in all {

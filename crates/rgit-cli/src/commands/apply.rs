@@ -324,6 +324,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         no_add: no_add.get(),
         reverse: reverse.get(),
         reject: reject.get(),
+        write_rej: reject.get(),
         verbose: !quiet_v && (verbose.get() > 0 || reject.get()),
         quiet: quiet_v,
         allow_empty: allow_empty.get(),
@@ -466,7 +467,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         match state.input(&data, &source) {
             Ok(c) => code |= c,
             Err(session::Error::Exit(c)) => return Ok(c),
-            Err(session::Error::Error(m)) => return Err(Die::Error(m, 128)),
+            Err(session::Error::Error(m) | session::Error::Input(m)) => {
+                return Err(Die::Error(m, 128));
+            }
             Err(session::Error::Fatal(m)) => return Err(Die::Fatal(m)),
         }
         if code != 0 {
