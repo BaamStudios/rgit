@@ -51,22 +51,44 @@
 //!
 //! # The API at a glance
 //!
-//! | Task | API |
+//! | Area | API |
 //! |---|---|
 //! | Open a repository | [`Repository::open`], [`Repository::discover`], [`OpenOptions`] ([`OpenOptions::isolated`], [`OpenOptions::environment`], [`OpenOptions::config_override`], [`OpenOptions::ceiling_dir`]) |
 //! | Facts | [`Repository::git_dir`], [`Repository::common_dir`], [`Repository::work_dir`], [`Repository::is_bare`], [`Repository::object_format`] |
-//! | `HEAD` and references | [`Repository::head`] ([`Head`]), [`Repository::find_reference`], [`Repository::references`] ([`Reference`], [`Target`]) |
-//! | Revisions | [`Repository::rev_parse`] |
-//! | History | [`Repository::log`] with [`LogOptions`] and [`Order`]; an iterator ([`Log`]) of [`Commit`] |
-//! | Status | [`Repository::status`] with [`StatusOptions`] and [`UntrackedFiles`]; a [`Status`] of [`StatusEntry`] ([`State`], [`Change`], [`Conflict`]) |
-//! | Create a repository | [`Repository::init`] with [`InitOptions`] ([`RefFormat`]) |
+//! | Create a repository | [`Repository::init`] with [`InitOptions`] ([`RefFormat`]); [`Repository::clone`] with [`CloneOptions`] |
 //! | Configuration | [`Repository::config`] ([`Config`], [`ConfigEntry`]), [`Repository::config_mut`] ([`ConfigEditor`], [`ConfigScope`]) |
-//! | Objects | [`Repository::find_object`], [`Repository::find_commit`], [`Repository::find_tree`], [`Repository::find_blob`], [`Repository::find_tag`], [`Repository::blob_reader`], [`Repository::exists`], [`Repository::write_blob`], [`Repository::write_blob_from`] |
-//! | Cancelling | [`Cancel`], passed in the options of [`Repository::status`] and [`Repository::log`] |
+//! | Objects | [`Repository::find_object`], [`Repository::find_commit`], [`Repository::find_tree`], [`Repository::find_blob`], [`Repository::find_tag`], [`Repository::blob_reader`], [`Repository::exists`], [`Repository::write_blob`], [`Repository::write_blob_from`] ([`Object`], [`Tree`], [`Blob`], [`Tag`]) |
+//! | `HEAD` and references | [`Repository::head`] ([`Head`]), [`Repository::find_reference`], [`Repository::references`] ([`References`] of [`Reference`], [`Target`]); names are bytes |
+//! | References as text | [`Repository::for_each_ref`] with [`RefFilterOptions`] ([`FormattedRefs`], [`RefQuoting`]), [`Repository::format_reference`] |
+//! | Revisions | [`Repository::rev_parse`] |
+//! | History | [`Repository::log`] with [`LogOptions`] ([`Order`], paths, `--grep`/`--author`, mailmap; changed-path Bloom filters); an iterator ([`Log`]) of [`Commit`] |
+//! | Commits as text | [`Repository::commit_format`] ([`CommitFormat`]), [`Repository::format_commit`] |
+//! | Merge bases, describe, blame | [`Repository::merge_base`], [`Repository::merge_bases`], [`Repository::is_ancestor`], [`Repository::describe`] ([`DescribeOptions`], [`Description`]), [`Repository::blame`] ([`BlameOptions`], [`Blame`]) |
+//! | Naming and summarising history | [`Repository::name_rev`], [`Repository::name_revs`] ([`NameRevOptions`]), [`Repository::shortlog`] ([`ShortlogOptions`], [`ShortlogEntry`]) |
+//! | Notes | [`Repository::notes`], [`Repository::note`], [`Repository::note_in`], [`Repository::add_note`], [`Repository::copy_note`], [`Repository::remove_note`] ([`Note`], [`NoteOptions`]) |
+//! | Reflogs | [`Repository::reflog`] ([`Reflog`], [`ReflogEntry`]), [`Repository::expire_reflogs`] ([`ReflogExpireOptions`]), [`Repository::delete_reflog_entry`] |
+//! | Signatures | [`Repository::verify_commit`], [`Repository::verify_tag`] ([`SignatureCheck`], [`SignatureStatus`]) |
+//! | Status | [`Repository::status`] with [`StatusOptions`]; a [`Status`] of [`StatusEntry`] ([`State`], [`Change`], [`Conflict`]), renames, upstream ([`UpstreamStatus`]), operation in progress ([`InProgress`]), submodules |
+//! | Work tree content | [`Repository::attributes`], [`Repository::attribute_checker`] ([`AttributeChecker`]), [`Repository::convert_to_git`], [`Repository::convert_to_worktree`], [`Repository::content_converter`] ([`ContentConverter`]) |
+//! | Diff | [`Repository::diff`] with [`DiffOptions`]: a [`Diff`] of [`DiffEntry`]; patches ([`Patch`], [`Hunk`]), stat and numstat ([`DiffStats`], [`StatOptions`]), raw, name-status, words ([`WordDiff`]), combined diffs of conflicts, diff drivers and textconv |
+//! | Search | [`Repository::grep`] with [`GrepOptions`] ([`GrepSource`]); an iterator ([`GrepMatches`]) of [`GrepFile`] |
+//! | Index and commit | [`Repository::index`] ([`Index`]), [`Repository::index_editor`] ([`IndexEditor`]), [`Repository::add`], [`Repository::remove`], [`Repository::rename`], [`Repository::reset`] ([`ResetMode`]), [`Repository::restore`], [`Repository::commit`] with [`CommitOptions`] (amend, signing callback, hooks, notes rewrite) |
+//! | Stash | [`Repository::stash_push`] ([`StashOptions`]), [`Repository::stashes`] ([`Stash`]), [`Repository::stash_apply`], [`Repository::stash_pop`] ([`StashApplyOptions`]), [`Repository::stash_drop`], [`Repository::stash_show`], [`Repository::stash_branch`], [`Repository::stash_clear`], [`Repository::stash_create`], [`Repository::stash_store`] |
+//! | Branches and tags | [`Repository::branches`] ([`Branch`]), [`Repository::create_branch`] ([`BranchOptions`], [`Tracking`]), [`Repository::delete_branch`], [`Repository::rename_branch`], [`Repository::set_upstream`], [`Repository::tags`], [`Repository::create_tag`] ([`TagOptions`]), [`Repository::delete_tag`] |
+//! | Switch, worktrees, transactions | [`Repository::switch`] ([`SwitchOptions`]), [`Repository::worktrees`], [`Repository::add_worktree`] ([`WorktreeAddOptions`]), [`Repository::remove_worktree`], [`Repository::transaction`] ([`ReferenceTransaction`]) |
+//! | Merge | [`Repository::merge`] and [`Repository::merge_heads`] with [`MergeOptions`] ([`MergeStrategy`], [`FastForward`]) giving a [`MergeOutcome`]; [`Repository::merge_trees`] ([`TreeMerge`]) |
+//! | Cherry-pick, revert, rebase | [`Repository::cherry_pick`], [`Repository::revert`] ([`PickOptions`]), [`Repository::rebase`] ([`RebaseOptions`], [`RebaseTodo`], [`RebaseCommand`], [`RebaseCallbacks`]), [`Repository::continue_operation`], [`Repository::skip_operation`], [`Repository::abort_operation`] ([`SequenceOutcome`]) |
+//! | Patches | [`Repository::apply`] with [`ApplyOptions`] ([`ApplyTarget`]) giving an [`ApplyOutcome`] |
+//! | Bisect | [`Repository::bisect_start`] ([`BisectOptions`]), [`Repository::bisect_mark`] ([`BisectMark`]), [`Repository::bisect_next`] ([`BisectStep`]), [`Repository::bisect_reset`], [`Repository::bisect_terms`] |
+//! | Remotes and transfer | [`Repository::remotes`] ([`Remote`]), [`Repository::add_remote`], [`Repository::fetch`] ([`FetchOptions`], [`FetchOutcome`]), [`Repository::push`] ([`PushOptions`], [`PushOutcome`]), [`Repository::pull`] ([`PullOptions`]), [`Repository::ls_remote`] ([`LsRemoteOptions`]), [`Repository::submodules`], [`Repository::submodule_update`] |
+//! | Credentials | [`Credentials`] (callback), [`HelperCredentials`], [`Repository::fill_credential`], [`Repository::approve_credential`], [`Repository::reject_credential`] |
+//! | Maintenance | [`Repository::gc`] ([`GcOptions`]), [`Repository::repack`], [`Repository::prune`], [`Repository::pack_refs`], [`Repository::commit_graph_write`], [`Repository::multi_pack_index_write`], [`Repository::maintenance_run`] ([`MaintenanceTask`]), [`Repository::fsck`] ([`FsckOptions`], [`FsckReport`]), [`Repository::count_objects`] |
+//! | Progress and cancelling | [`Cancel`] in the options of long operations; [`Progress`], [`Messages`] and [`Meters`] for transfer and maintenance |
 //! | Errors and warnings | [`Error`], [`Result`], [`Diagnostic`] ([`Level`]), [`Repository::take_diagnostics`] |
 //!
-//! Further areas (diff, commit, branches, merge, fetch and push) are added step by step; the
-//! [API roadmap] lists each with its status and issue.
+//! Sparse checkouts and the sparse index are honoured by every operation
+//! that reads or writes the index. Each area has a guide in
+//! `docs/library`; the [API roadmap] lists what is done and what is left.
 //!
 //! # What a library call does not do
 //!
@@ -80,18 +102,19 @@
 //!   read once to resolve a relative path and never changed, and
 //!   `GIT_DIR` and its relatives play no part. Environment variables are
 //!   read through the [`Environment`] of [`OpenOptions`], which
-//!   [`OpenOptions::isolated`] leaves empty. (A few plumbing crates still
-//!   read `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_ALLOC_LIMIT` and `TZ`
-//!   from the process; issue #724 removes that.)
-//! - **It does not write unless asked to.** Only [`Repository::init`],
-//!   [`Repository::write_blob`], the [`ConfigEditor`], the
-//!   [`IndexEditor`] and the operations of the index and commit area
-//!   ([`Repository::add`], [`Repository::remove`],
-//!   [`Repository::commit`], [`Repository::reset`],
-//!   [`Repository::restore`]) write; [`Repository::status`] does not
-//!   refresh the index file. Hooks run only when asked
-//!   ([`CommitOptions::run_hooks`]).
+//!   [`OpenOptions::isolated`] leaves empty. (Programs the library runs,
+//!   such as hooks, filter drivers and credential helpers, still inherit
+//!   the environment of the process, and the local time zone comes from
+//!   the process when the [`Environment`] sets no `TZ`; #724.)
+//! - **It does not write unless asked to.** Reading operations
+//!   ([`Repository::status`], [`Repository::diff`], [`Repository::log`],
+//!   ...) never write; [`Repository::status`] does not refresh the index
+//!   file. Writing is what the writing operations of the table above do,
+//!   under git's lock files ([`Error::Locked`] when another writer holds
+//!   one). Hooks run only when the options ask for them (for example
+//!   [`CommitOptions::run_hooks`]).
 //!
+
 //! The exact state of each guarantee, and what is planned, is in the
 //! [library overview].
 //!
@@ -111,8 +134,9 @@
 //!
 //! # Stability
 //!
-//! The crate is at step 1 of ADR 0005 and is not published yet (the name
-//! on crates.io is open, #735). Until version 1.0, minor versions (`0.x`)
+//! The crate covers the areas of ADR 0005 (status of 6 December 2026 in
+//! the [API roadmap]) and is not published yet (the name on crates.io is
+//! open, #735). Until version 1.0, minor versions (`0.x`)
 //! may change the API; enums and structs that will grow are
 //! `#[non_exhaustive]` already, options are builders. Only this crate and
 //! its re-exports ([`ObjectId`], [`HashKind`], [`Environment`],
@@ -123,11 +147,12 @@
 //!
 //! - [Library overview][library overview]: purpose, tiers, stability,
 //!   guarantees.
-//! - [Getting started]: the dependency, opening, environments, every
-//!   operation with examples, cancellation, errors.
+//! - [Getting started]: the dependency, opening, environments, the
+//!   reading operations with examples, cancellation, errors; links to
+//!   the guide of every area.
 //! - [Architecture]: the crates and how a call flows through them.
 //! - [Performance]: the rules for the library layer.
-//! - [API roadmap]: what is done, in progress and planned.
+//! - [API roadmap]: what is done and what is left.
 //! - [ADR 0005]: the decision and the plan.
 //!
 //! [library overview]: https://github.com/BaamStudios/rgit/blob/main/docs/library/README.md
