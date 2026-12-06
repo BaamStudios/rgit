@@ -18,7 +18,6 @@ use std::process::Stdio;
 use rgit_config::ConfigSet;
 use rgit_hash::ObjectId;
 
-use super::driver::TempFile;
 use crate::Die;
 use crate::messages::userdiff as msg;
 
@@ -117,7 +116,7 @@ pub fn run(
                     if s.in_worktree {
                         args.push(os(&s.file));
                     } else {
-                        let t = TempFile::new(&s.data, s.path).map_err(|_| died())?;
+                        let t = super::driver::temp_file(&s.data, s.path).map_err(|_| died())?;
                         args.push(t.path.clone().into_os_string());
                         temps.push(t);
                     }

@@ -89,12 +89,6 @@ pub const UNMERGED_PATH: &str = "* Unmerged path ";
 /// The last line of `--stat` and `--shortstat`.
 pub use rgit_porcelain::diff::messages::stat_summary;
 
-pub fn binary_stat(old: usize, new: usize) -> String {
-    format!("Bin {old} -> {new} bytes")
-}
-
-pub const UNMERGED_STAT: &str = "Unmerged";
-
 pub const NO_INDEX_USAGE: &str =
     "usage: git diff --no-index [<options>] <path> <path> [<pathspec>...]\n";
 /// The hidden option `diff --help-all` lists outside a repository.
@@ -220,10 +214,6 @@ pub fn tab_width_out_of_range(value: &str) -> String {
 
 pub fn bad_word_diff(value: &str) -> String {
     format!("error: bad --word-diff argument: {value}\n")
-}
-
-pub fn invalid_word_regex(pattern: &str) -> String {
-    format!("invalid regular expression: {pattern}")
 }
 
 pub const COLOR_MOVED_MUST_BE: &str = "color moved setting must be one of 'no', 'default', 'blocks', 'zebra', 'dimmed-zebra', 'plain'";

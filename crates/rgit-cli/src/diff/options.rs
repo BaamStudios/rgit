@@ -259,15 +259,7 @@ fn dirstat_check(value: &str) -> Result<(), Die> {
 
 /// A word regex (POSIX extended syntax); an invalid one is fatal.
 pub fn word_regex(pattern: &str) -> Result<regex::bytes::Regex, Die> {
-    rgit_revwalk::walk::grep::translate(pattern, true)
-        .ok()
-        .and_then(|t| {
-            regex::bytes::RegexBuilder::new(&t)
-                .unicode(false)
-                .build()
-                .ok()
-        })
-        .ok_or_else(|| Die::Fatal(msg::invalid_word_regex(pattern)))
+    rgit_porcelain::diff::driver::word_regex(pattern).map_err(|e| Die::Fatal(e.to_string()))
 }
 
 /// An `-I` expression (POSIX extended syntax).

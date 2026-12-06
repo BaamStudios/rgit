@@ -175,6 +175,28 @@ pub struct PairOptions {
     pub patch: PatchOptions,
     /// `-D`: leave out the old contents of deletions.
     pub irreversible_delete: bool,
+    /// `diff.suppressBlankEmpty`: empty context lines without the space.
+    pub suppress_blank_empty: bool,
+}
+
+/// A patch with its empty context lines (`" \n"` in a hunk) written as
+/// empty lines (`diff.suppressBlankEmpty`).
+pub fn suppress_blank_empty(patch: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(patch.len());
+    let mut in_hunk = false;
+    for line in patch.split_inclusive(|&b| b == b'\n') {
+        if line.starts_with(b"@@") {
+            in_hunk = true;
+        } else if line.starts_with(b"diff ") {
+            in_hunk = false;
+        }
+        if in_hunk && line == b" \n" {
+            out.push(b'\n');
+        } else {
+            out.extend_from_slice(line);
+        }
+    }
+    out
 }
 
 /// Inserted and deleted lines of a pair (0 for binary pairs), and whether

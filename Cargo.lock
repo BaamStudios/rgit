@@ -1051,6 +1051,7 @@ dependencies = [
  "rgit-transport",
  "rgit-unpack",
  "rgit-worktree",
+ "unicode-width",
 ]
 
 [[package]]

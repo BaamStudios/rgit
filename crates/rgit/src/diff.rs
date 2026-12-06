@@ -26,6 +26,7 @@ use rgit_object::ObjectKind;
 use rgit_pathspec::{ImplicitBase, ParseOptions, Pathspec};
 use rgit_porcelain::diff::collect::{self, Pair, TreeDiff, WorkTree};
 use rgit_porcelain::diff::patch::{self, BlobSource, Contents, PairOptions};
+use rgit_porcelain::diff::settings::Settings;
 use rgit_porcelain::diff::{DiffError, HeadOnly, TreeSource};
 use rgit_worktree::stat::{Checker, ContentFilter, index_mtime};
 
@@ -919,39 +920,19 @@ impl<'p> Iterator for HunkLines<'p> {
     }
 }
 
+/// A `diff.*` setting that is not valid, as [`Error::Config`].
+fn settings_error(e: rgit_porcelain::Error) -> Error {
+    Error::Config {
+        message: e.to_string(),
+    }
+}
+
 /// The settings of the patch and of rename detection: the repository's
-/// configuration, then `options`.
+/// configuration ([`Settings::read`], as the command line reads it), then
+/// `options`.
 fn settings(repo: &Repository, options: &DiffOptions) -> Result<(PairOptions, diffcore::Options)> {
-    let config = &repo.config;
-    let int = |key: &str| -> Result<Option<usize>> {
-        match config.int(key).map_err(Error::config)? {
-            Some(n) => usize::try_from(n).map(Some).map_err(|_| Error::Config {
-                message: format!("bad config variable '{key}'"),
-            }),
-            None => Ok(None),
-        }
-    };
-    let bool_ = |key: &str| config.bool(key).ok().flatten();
-    let mut diff = rgit_diff::DiffOptions::default();
-    if let Some(c) = int("diff.context")? {
-        diff.context = c;
-    }
-    if let Some(c) = int("diff.interhunkcontext")? {
-        diff.interhunk_context = c;
-    }
-    if let Some(h) = bool_("diff.indentheuristic") {
-        diff.indent_heuristic = h;
-    }
-    if let Some(v) = config.string("diff.algorithm").map_err(Error::config)? {
-        let v = v.to_string();
-        let Some((algorithm, minimal)) = rgit_diff::Algorithm::parse(&v) else {
-            return Err(Error::Config {
-                message: format!("unknown value for config 'diff.algorithm': {v}"),
-            });
-        };
-        diff.algorithm = algorithm;
-        diff.minimal = minimal;
-    }
+    let settings = Settings::read(Some(&repo.config), true).map_err(settings_error)?;
+    let mut diff = settings.diff.clone();
     if let Some(c) = options.context {
         diff.context = c;
     }
@@ -972,18 +953,7 @@ fn settings(repo: &Repository, options: &DiffOptions) -> Result<(PairOptions, di
     diff.whitespace = options.whitespace;
     diff.ignore_blank_lines = options.ignore_blank_lines;
 
-    let (mut src, mut dst) = (b"a/".to_vec(), b"b/".to_vec());
-    if bool_("diff.noprefix") == Some(true) {
-        src.clear();
-        dst.clear();
-    } else {
-        if let Ok(Some(p)) = config.string("diff.srcprefix") {
-            src = p.to_vec();
-        }
-        if let Ok(Some(p)) = config.string("diff.dstprefix") {
-            dst = p.to_vec();
-        }
-    }
+    let (mut src, mut dst) = settings.prefixes();
     // diff.mnemonicPrefix: the sides' letters (not for two trees).
     let mnemonic = match options.sides {
         Sides::IndexToWorkTree => Some((b"i/", b"w/")),
@@ -991,9 +961,7 @@ fn settings(repo: &Repository, options: &DiffOptions) -> Result<(PairOptions, di
         Sides::TreeToWorkTree(_) => Some((b"c/", b"w/")),
         Sides::TreeToTree(..) => None,
     };
-    if let (Some((s, d)), Some(true), false) =
-        (mnemonic, bool_("diff.mnemonicprefix"), src.is_empty())
-    {
+    if let (Some((s, d)), true, false) = (mnemonic, settings.mnemonic_prefix, src.is_empty()) {
         src = s.to_vec();
         dst = d.to_vec();
     }
@@ -1001,7 +969,7 @@ fn settings(repo: &Repository, options: &DiffOptions) -> Result<(PairOptions, di
         src = s.to_vec();
         dst = d.to_vec();
     }
-    let quote_path = bool_("core.quotepath").unwrap_or(true);
+    let quote_path = settings.quote_path;
     let pair_options = PairOptions {
         patch: PatchOptions {
             diff,
@@ -1013,23 +981,10 @@ fn settings(repo: &Repository, options: &DiffOptions) -> Result<(PairOptions, di
             binary: options.binary,
         },
         irreversible_delete: false,
+        suppress_blank_empty: settings.suppress_blank_empty,
     };
 
-    let mut core = diffcore::Options {
-        detect: Detect::Renames,
-        ..diffcore::Options::default()
-    };
-    if let Some(e) = config.get("diff.renames") {
-        let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
-        core.detect = match v.to_ascii_lowercase().as_str() {
-            "copies" | "copy" => Detect::Copies,
-            _ if e.bool().map_err(Error::config)? => Detect::Renames,
-            _ => Detect::Off,
-        };
-    }
-    if let Some(n) = int("diff.renamelimit")? {
-        core.rename_limit = n;
-    }
+    let mut core = settings.core;
     match options.renames {
         Some(false) => core.detect = Detect::Off,
         Some(true) if core.detect == Detect::Off => core.detect = Detect::Renames,

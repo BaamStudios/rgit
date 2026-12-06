@@ -47,3 +47,4 @@ rgit-transport = { path = "../rgit-transport" }
 regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode"] }
 fancy-regex = { version = "0.20", default-features = false, features = ["std", "perf", "unicode", "variable-lookbehinds", "leftmost_longest"] }
 regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "hybrid", "unicode"] }
+unicode-width = { version = "0.2", default-features = false }

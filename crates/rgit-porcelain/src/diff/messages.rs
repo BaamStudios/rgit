@@ -46,3 +46,52 @@ pub fn stat_summary(files: usize, insertions: usize, deletions: usize) -> String
     }
     s
 }
+
+/// A setting with a value git does not know (`error:` before the fatal
+/// [`unable_to_parse`]).
+pub fn unknown_config_value(key: &str, value: &str) -> String {
+    format!("unknown value for config '{key}': {value}")
+}
+
+/// A setting whose value cannot be used, naming where it was set.
+pub fn unable_to_parse(key: &str, e: &rgit_config::Entry) -> String {
+    match &e.source.origin {
+        rgit_config::Origin::File(p) => format!(
+            "bad config variable '{key}' in file '{}' at line {}",
+            p.display(),
+            e.line
+        ),
+        rgit_config::Origin::CommandLine => {
+            format!("unable to parse '{key}' from command-line config")
+        }
+        o => format!("unable to parse '{key}' from {}", o.describe()),
+    }
+}
+
+/// A hunk-header pattern (`diff.<driver>.xfuncname`) that does not
+/// compile.
+pub fn invalid_funcname_regex(pattern: &str) -> String {
+    format!("Invalid regexp to look for hunk header: {pattern}")
+}
+
+/// The last line of a hunk-header pattern is negated.
+pub fn last_negated(pattern: &str) -> String {
+    format!("Last expression must not be negated: {pattern}")
+}
+
+/// A word regex (`diff.wordRegex`, `--word-diff-regex`) that does not
+/// compile.
+pub fn invalid_word_regex(pattern: &str) -> String {
+    format!("invalid regular expression: {pattern}")
+}
+
+/// A textconv program failed.
+pub const UNABLE_TO_READ_FILES: &str = "unable to read files to diff";
+
+/// The `--stat` count of a binary file: `Bin <old> -> <new> bytes`.
+pub fn binary_stat(old: usize, new: usize) -> String {
+    format!("Bin {old} -> {new} bytes")
+}
+
+/// The `--stat` count of an unmerged path.
+pub const UNMERGED_STAT: &str = "Unmerged";

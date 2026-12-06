@@ -18,9 +18,15 @@
 //! submodule, the library looks at the checked-out commit only.
 
 pub mod collect;
+pub mod combined;
 pub mod core;
+pub mod driver;
+pub mod format;
 pub mod messages;
 pub mod patch;
+pub mod settings;
+pub mod stat;
+pub mod words;
 
 use std::fmt;
 use std::path::Path;
