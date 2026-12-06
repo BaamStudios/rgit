@@ -40,9 +40,7 @@ pub const HELP_RECOUNT: &str = "do not trust the line counts in the hunk headers
 pub const HELP_DIRECTORY: &str = "prepend <root> to all filenames";
 pub const HELP_ALLOW_EMPTY: &str = "don't return error for empty patches";
 
-pub const NO_VALID_PATCHES: &str = "No valid patches in input (allow with \"--allow-empty\")";
 pub const OURS_NEEDS_3WAY: &str = "--ours, --theirs, and --union require --3way";
-pub const REJECT_AND_3WAY: &str = "options '--reject' and '--3way' cannot be used together";
 pub const WHILE_SEARCHING: &str = "while searching for:";
 
 pub const PERFORMING_3WAY: &str = "Performing three-way merge...";
@@ -89,10 +87,6 @@ pub fn context_reduced(leading: usize, trailing: usize, line: usize) -> String {
     format!("Context reduced to ({leading}/{trailing}) to apply fragment at {line}")
 }
 
-pub fn wrong_mode(name: &str, actual: u32, expected: u32) -> String {
-    format!("{name} has type {actual:o}, expected {expected:o}")
-}
-
 pub fn applying_with_rejects(name: &str, n: usize) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("Applying patch {name} with {n} reject{s}...")
@@ -119,10 +113,6 @@ pub fn rej_header(name: &str) -> String {
     format!("diff a/{name} b/{name}\t(rejected hunks)\n")
 }
 
-pub fn unable_to_add(name: &str) -> String {
-    format!("unable to add cache entry for {name}")
-}
-
 pub fn bad_ignore_whitespace(arg: &str) -> String {
     format!("unrecognized whitespace ignore option '{arg}'")
 }
@@ -138,13 +128,9 @@ pub fn unable_to_rmdir(path: &str, err: &str) -> String {
     format!("unable to rmdir '{path}': {err}")
 }
 
-pub fn bad_gitlink(path: &str) -> String {
-    format!("invalid submodule commit in the patch for '{path}'")
-}
-
 pub use rgit_porcelain::messages::apply::{
-    LACKS_BLOB, REMOVAL_LEAVES_CONTENTS, applied_3way_cleanly, applied_3way_conflicts,
-    beyond_symlink, does_not_apply, does_not_match_index, exists_in_index, exists_in_worktree,
-    invalid_path, not_in_index, patch_failed, path_error, renamed_or_deleted, ws_lines_add,
-    ws_lines_fixed,
+    LACKS_BLOB, NO_VALID_PATCHES, REJECT_AND_3WAY, REMOVAL_LEAVES_CONTENTS, applied_3way_cleanly,
+    applied_3way_conflicts, bad_gitlink, beyond_symlink, does_not_apply, does_not_match_index,
+    exists_in_index, exists_in_worktree, invalid_path, not_in_index, patch_failed, path_error,
+    renamed_or_deleted, unable_to_add, wrong_mode, ws_lines_add, ws_lines_fixed,
 };

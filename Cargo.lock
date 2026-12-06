@@ -571,6 +571,7 @@ name = "rgit"
 version = "0.1.0"
 dependencies = [
  "bstr",
+ "rgit-apply",
  "rgit-attr",
  "rgit-bstr",
  "rgit-commit",

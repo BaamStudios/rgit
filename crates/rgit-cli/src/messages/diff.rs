@@ -201,12 +201,10 @@ pub fn leftover_conflict_marker(path: &str, line: usize) -> String {
     format!("{path}:{line}: leftover conflict marker\n")
 }
 
-pub const WS_TRAILING: &str = "trailing whitespace";
-pub const WS_SPACE_BEFORE_TAB: &str = "space before tab in indent";
-pub const WS_INDENT_WITH_SPACES: &str = "indent with spaces";
-pub const WS_TAB_IN_INDENT: &str = "tab in indent";
-pub const WS_BLANK_AT_EOF: &str = "new blank line at EOF";
-pub const WS_INCOMPLETE: &str = "no newline at the end of file";
+pub use rgit_porcelain::messages::apply::{
+    WS_BLANK_AT_EOF, WS_INCOMPLETE, WS_INDENT_WITH_SPACES, WS_SPACE_BEFORE_TAB, WS_TAB_IN_INDENT,
+    WS_TRAILING,
+};
 
 pub fn tab_width_out_of_range(value: &str) -> String {
     format!("tabwidth {value} out of range")

@@ -927,13 +927,6 @@ impl State<'_> {
         if action == WsAction::NoWarn {
             return (0, 0);
         }
-        let kinds = [
-            (ws_rule::BLANK_AT_EOL, crate::messages::diff::WS_TRAILING),
-            (ws_rule::SPACE_BEFORE_TAB, crate::messages::diff::WS_SPACE_BEFORE_TAB),
-            (ws_rule::INDENT_WITH_NON_TAB, crate::messages::diff::WS_INDENT_WITH_SPACES),
-            (ws_rule::TAB_IN_INDENT, crate::messages::diff::WS_TAB_IN_INDENT),
-            (ws_rule::INCOMPLETE_LINE, crate::messages::diff::WS_INCOMPLETE),
-        ];
         let mut found = 0;
         let mut fixed = 0;
         // `--whitespace=fix` also fixes (and reports) context lines.
@@ -944,16 +937,12 @@ impl State<'_> {
             let errors =
                 rgit_porcelain::apply::check_whitespace(p, &rule, action == WsAction::Fix, context);
             for e in errors {
-                let names: Vec<&str> = kinds
-                    .iter()
-                    .filter(|(bit, _)| e.errors & bit != 0)
-                    .map(|(_, n)| *n)
-                    .collect();
                 found += 1;
                 if e.added {
                     fixed += 1;
                 }
-                self.ws_report(source, e.line, &names.join(", "), &e.text);
+                let names = rgit_porcelain::apply::ws_error_names(e.errors);
+                self.ws_report(source, e.line, &names, &e.text);
             }
         }
         // New blank lines at the end of a file, found when the patches

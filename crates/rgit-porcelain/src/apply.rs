@@ -362,3 +362,23 @@ pub fn blank_at_eof(p: &mut FilePatch, fix: bool, unidiff_zero: bool) -> Option<
     }
     Some(line)
 }
+
+/// The names of the whitespace errors in `errors`, as git lists them
+/// (`trailing whitespace, space before tab in indent`).
+#[must_use]
+pub fn ws_error_names(errors: u32) -> String {
+    let names = [
+        msg::WS_TRAILING,
+        msg::WS_SPACE_BEFORE_TAB,
+        msg::WS_INDENT_WITH_SPACES,
+        msg::WS_TAB_IN_INDENT,
+        msg::WS_INCOMPLETE,
+    ];
+    WS_KINDS
+        .iter()
+        .zip(names)
+        .filter(|(bit, _)| errors & **bit != 0)
+        .map(|(_, n)| n)
+        .collect::<Vec<_>>()
+        .join(", ")
+}

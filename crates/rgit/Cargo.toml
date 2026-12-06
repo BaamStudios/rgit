@@ -16,6 +16,7 @@ workspace = true
 [dependencies]
 rgit-fs = { path = "../rgit-fs" }
 bstr = { version = "1.13", default-features = false, features = ["std"] }
+rgit-apply = { path = "../rgit-apply" }
 rgit-attr = { path = "../rgit-attr" }
 rgit-bstr = { path = "../rgit-bstr" }
 rgit-commit = { path = "../rgit-commit" }

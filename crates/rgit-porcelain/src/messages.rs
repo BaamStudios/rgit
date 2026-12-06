@@ -1224,4 +1224,38 @@ pub mod apply {
 
     /// Our own message: `--3way` is not implemented yet.
     pub const LACKS_BLOB: &str = "repository lacks the necessary blob to perform 3-way merge.";
+
+    /// Whitespace error: trailing whitespace.
+    pub const WS_TRAILING: &str = "trailing whitespace";
+    /// Whitespace error: a space before a tab in the indent.
+    pub const WS_SPACE_BEFORE_TAB: &str = "space before tab in indent";
+    /// Whitespace error: indent with spaces.
+    pub const WS_INDENT_WITH_SPACES: &str = "indent with spaces";
+    /// Whitespace error: a tab in the indent.
+    pub const WS_TAB_IN_INDENT: &str = "tab in indent";
+    /// Whitespace error: new blank line at the end of the file.
+    pub const WS_BLANK_AT_EOF: &str = "new blank line at EOF";
+    /// Whitespace error: no final line feed.
+    pub const WS_INCOMPLETE: &str = "no newline at the end of file";
+
+    /// No patches in the input.
+    pub const NO_VALID_PATCHES: &str = "No valid patches in input (allow with \"--allow-empty\")";
+
+    /// `apply`: reject and 3way.
+    pub const REJECT_AND_3WAY: &str = "options '--reject' and '--3way' cannot be used together";
+
+    /// `apply`: wrong mode.
+    pub fn wrong_mode(name: &str, actual: u32, expected: u32) -> String {
+        format!("{name} has type {actual:o}, expected {expected:o}")
+    }
+
+    /// `apply`: unable to add.
+    pub fn unable_to_add(name: &str) -> String {
+        format!("unable to add cache entry for {name}")
+    }
+
+    /// `apply`: bad gitlink.
+    pub fn bad_gitlink(path: &str) -> String {
+        format!("invalid submodule commit in the patch for '{path}'")
+    }
 }
