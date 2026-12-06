@@ -1015,9 +1015,10 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
 /// pointing at it, then the remaining tags, trees and blobs; the relative
 /// order inside each group is kept. Duplicates are dropped.
 pub fn pack_order(objects: &[ListedObject]) -> Vec<ListedObject> {
-    let mut seen = HashSet::new();
+    let mut seen = rgit_hash::OidSet::with_capacity_and_hasher(objects.len(), Default::default());
     let unique: Vec<&ListedObject> = objects.iter().filter(|o| seen.insert(o.id)).collect();
-    let commits: HashSet<ObjectId> = unique
+    drop(seen);
+    let commits: rgit_hash::OidSet = unique
         .iter()
         .filter(|o| o.kind == ObjectKind::Commit)
         .map(|o| o.id)

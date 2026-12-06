@@ -1062,20 +1062,21 @@ pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
         by_offset.push((off, p));
     }
     by_offset.sort_unstable();
-    let mut objects = Vec::with_capacity(by_offset.len());
+    let mut objects: Vec<(ObjectId, ObjectKind)> = Vec::with_capacity(by_offset.len());
     let mut index_pos = Vec::with_capacity(by_offset.len());
     let mut commits: Vec<ObjectId> = Vec::new();
     // The type of an `OFS_DELTA` is that of its base, which comes earlier
-    // in the pack: known already when going by offset.
-    let mut kind_at: HashMap<u64, ObjectKind> = HashMap::with_capacity(by_offset.len());
+    // in the pack: known already when going by offset (`objects` is in
+    // offset order).
     for &(off, p) in &by_offset {
         let id = idx.id_at(p);
         let header = pack.data().and_then(|d| d.entry_header(off)).ok();
         let known = match header.map(|h| h.kind) {
             Some(crate::data::EntryKind::Base(k)) => Some(k),
-            Some(crate::data::EntryKind::OfsDelta { base_offset }) => {
-                kind_at.get(&base_offset).copied()
-            }
+            Some(crate::data::EntryKind::OfsDelta { base_offset }) => by_offset[..objects.len()]
+                .binary_search_by_key(&base_offset, |&(o, _)| o)
+                .ok()
+                .map(|i| objects[i].1),
             _ => None,
         };
         let kind = match known {
@@ -1086,7 +1087,6 @@ pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
                     .0
             }
         };
-        kind_at.insert(off, kind);
         if kind == ObjectKind::Commit {
             commits.push(id);
         }

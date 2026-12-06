@@ -724,6 +724,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         show_enumerated_reused(&listed, &bases, pack_reused);
     }
     let mut ordered = pw::pack_order(&listed);
+    // The ordered copy is all the writing needs.
+    drop(listed);
     island_core_first(&mut ordered, opts.islands.as_deref());
     // `--uri-protocol`: blobs of `uploadpack.blobPackfileUri` with a URI
     // of these protocols are left out; the client fetches their packs.

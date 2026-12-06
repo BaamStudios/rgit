@@ -2,13 +2,12 @@
 
 //! Writing a pack from a list of objects, reusing packed data.
 
-use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use rgit_hash::{HashKind, ObjectId};
+use rgit_hash::{HashKind, ObjectId, OidMap};
 use rgit_progress::{Meters, Progress};
 
 use super::entry::{TYPE_OFS_DELTA, TYPE_REF_DELTA, push_base_distance, push_entry_header};
@@ -292,6 +291,23 @@ fn fix_header(
     Ok(id)
 }
 
+/// The ids of the listed objects, by position (without a copy).
+struct Ids<'a>(&'a [ListedObject]);
+
+impl Ids<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl std::ops::Index<usize> for Ids<'_> {
+    type Output = ObjectId;
+
+    fn index(&self, i: usize) -> &ObjectId {
+        &self.0[i].id
+    }
+}
+
 /// Where the next pack goes when the current one is full, and the size
 /// limit.
 type Split<'a, W> = Option<(&'a mut dyn FnMut() -> std::io::Result<W>, u64)>;
@@ -307,21 +323,37 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     packs: &[Arc<Pack>],
     opts: &WriteOptions,
 ) -> Result<Vec<(PackSummary, W)>, WriteError> {
-    let mut index: HashMap<ObjectId, usize> = HashMap::with_capacity(objects.len());
-    let mut listed: Vec<ListedObject> = Vec::with_capacity(objects.len());
+    // Positions by id; duplicates are dropped (the list is copied only
+    // when there are any).
+    let mut index: OidMap<usize> =
+        OidMap::with_capacity_and_hasher(objects.len(), Default::default());
+    let mut duplicates = false;
     for o in objects {
-        if let std::collections::hash_map::Entry::Vacant(e) = index.entry(o.id) {
-            e.insert(listed.len());
-            listed.push(*o);
-        }
+        let next = index.len();
+        duplicates |= *index.entry(o.id).or_insert(next) != next;
     }
+    let listed: std::borrow::Cow<'_, [ListedObject]> = if duplicates {
+        let mut next = 0;
+        objects
+            .iter()
+            .filter(|o| {
+                let first = index[&o.id] == next;
+                next += usize::from(first);
+                first
+            })
+            .copied()
+            .collect::<Vec<_>>()
+            .into()
+    } else {
+        objects.into()
+    };
     let count = u32::try_from(listed.len()).map_err(|_| WriteError::TooManyObjects)?;
-    let ids: Vec<ObjectId> = listed.iter().map(|o| o.id).collect();
+    let ids = Ids(&listed);
     let max_depth = opts.max_depth.min(MAX_DEPTH);
 
     // Thin bases get positions after the pack's own objects.
     let mut thin: Vec<ListedObject> = Vec::new();
-    let mut thin_index: HashMap<ObjectId, usize> = HashMap::new();
+    let mut thin_index: OidMap<usize> = OidMap::default();
     for b in bases {
         if !index.contains_key(&b.id) && !thin_index.contains_key(&b.id) {
             thin_index.insert(b.id, ids.len() + thin.len());
@@ -329,7 +361,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         }
     }
 
-    let mut reps = choose_representations(&ids, &index, &thin_index, packs, opts);
+    let mut reps = choose_representations(&listed, &index, &thin_index, packs, opts);
     // A stored delta against a thin base starts its chain.
     let fixed: Vec<Option<usize>> = reps
         .iter()
@@ -775,14 +807,16 @@ fn effective_threads(requested: usize) -> usize {
 
 /// Pick a stored representation for every object.
 fn choose_representations(
-    ids: &[ObjectId],
-    index: &HashMap<ObjectId, usize>,
-    thin: &HashMap<ObjectId, usize>,
+    listed: &[ListedObject],
+    index: &OidMap<usize>,
+    thin: &OidMap<usize>,
     packs: &[Arc<Pack>],
     opts: &WriteOptions,
 ) -> Vec<Rep> {
-    ids.iter()
-        .map(|id| {
+    listed
+        .iter()
+        .map(|o| {
+            let id = &o.id;
             if !opts.reuse_object {
                 return Rep::Whole;
             }

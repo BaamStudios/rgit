@@ -1392,7 +1392,7 @@ impl Repository {
         self.push_diagnostics(collected.take());
         let selection = selection.map_err(porcelain_error)?;
         check(cancel)?;
-        let mut ordered = rgit_pack::write::pack_order(&selection.chosen);
+        let mut ordered = rgit_pack::write::pack_order(selection.chosen());
         if !options.filter.is_empty() {
             let keep = self.filter_keep(odb, &options.filter)?;
             ordered.retain(|o| keep.contains(&o.id));

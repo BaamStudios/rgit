@@ -55,13 +55,19 @@ pub struct Selection<'a> {
     pub loose_ids: HashSet<ObjectId>,
     /// The walk of what is reachable.
     pub walk: Walk<'a>,
-    /// The objects of the new pack, in walk order.
-    pub chosen: Vec<ListedObject>,
+    /// The objects of the new pack, in walk order; `None`: all of
+    /// `walk.listed` (not copied).
+    chosen: Option<Vec<ListedObject>>,
     /// The promisor pack written (`pack-<hash>.pack`).
     pub promisor_pack: Option<String>,
 }
 
 impl Selection<'_> {
+    /// The objects of the new pack, in walk order.
+    pub fn chosen(&self) -> &[ListedObject] {
+        self.chosen.as_deref().unwrap_or(&self.walk.listed)
+    }
+
     /// Whether a kept pack holds `id`.
     pub fn in_kept(&self, id: &ObjectId) -> bool {
         self.packs.iter().any(|p| p.keep && p.pack.contains(id))
@@ -132,15 +138,18 @@ pub fn select<'a>(
         walk.walk(&roots.weak, true)?;
     }
 
-    // What goes into the new pack.
-    let mut chosen: Vec<ListedObject> = walk
-        .listed
-        .iter()
-        .filter(|o| options.pack_kept || !in_kept(&o.id))
-        .filter(|o| !options.local || is_local(&o.id))
-        .filter(|o| pack_everything || (loose_ids.contains(&o.id) && !in_local_pack(&o.id)))
-        .copied()
-        .collect();
+    // What goes into the new pack: a copy of the walk's list only when
+    // objects are left out or added.
+    let take = |o: &ListedObject| {
+        (options.pack_kept || !in_kept(&o.id))
+            && (!options.local || is_local(&o.id))
+            && (pack_everything || (loose_ids.contains(&o.id) && !in_local_pack(&o.id)))
+    };
+    let mut chosen: Option<Vec<ListedObject>> = if walk.listed.iter().all(take) {
+        None
+    } else {
+        Some(walk.listed.iter().filter(|o| take(o)).copied().collect())
+    };
     if pack_everything && options.keep_unreachable {
         let mut extra: Vec<ObjectId> = Vec::new();
         for p in packs.iter().filter(|p| !p.keep) {
@@ -151,11 +160,13 @@ pub fn select<'a>(
         extra.dedup();
         let described = rgit_pack::write::describe(odb, kind, &extra)
             .map_err(|e| Error::fatal(e.to_string()))?;
-        chosen.extend(
-            described
-                .into_iter()
-                .filter(|o| options.pack_kept || !in_kept(&o.id)),
-        );
+        if !described.is_empty() {
+            chosen.get_or_insert_with(|| walk.listed.clone()).extend(
+                described
+                    .into_iter()
+                    .filter(|o| options.pack_kept || !in_kept(&o.id)),
+            );
+        }
     }
     // The objects of the promisor packs go into one promisor pack.
     let mut promisor_pack = None;
@@ -184,7 +195,7 @@ pub fn select<'a>(
         }
     }
     if options.check_closure {
-        check_closure(odb, &chosen, sink)?;
+        check_closure(odb, chosen.as_deref().unwrap_or(&walk.listed), sink)?;
     }
     Ok(Selection {
         packs,
