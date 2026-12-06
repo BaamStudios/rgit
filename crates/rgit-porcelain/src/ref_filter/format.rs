@@ -5,58 +5,87 @@
 
 use rgit_date::DateMode;
 
-use crate::messages::ref_filter as msg;
+use super::messages as msg;
+use crate::Diagnostic;
 
 /// How a reference name is shortened (`:short`, `:lstrip=<n>`,
 /// `:rstrip=<n>`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NameMod {
+pub enum NameMod {
+    /// The whole name.
     Full,
+    /// `:short`: the shortest unambiguous name.
     Short,
+    /// `:lstrip=<n>` (`:strip=<n>`): without `n` leading components
+    /// (negative: keep `-n` trailing ones).
     Lstrip(i64),
+    /// `:rstrip=<n>`: without `n` trailing components (negative: keep
+    /// `-n` leading ones).
     Rstrip(i64),
 }
 
 /// The variants of `%(upstream)` and `%(push)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RemoteMod {
+pub enum RemoteMod {
+    /// The name of the other reference, shortened as given.
     Name(NameMod),
-    Track { brackets: bool },
+    /// `:track` (`[ahead 1, behind 2]`; `nobracket` drops the brackets).
+    Track {
+        /// Inside `[...]`.
+        brackets: bool,
+    },
+    /// `:trackshort` (`<`, `>`, `<>`, `=`).
     TrackShort,
+    /// `:remotename`.
     RemoteName,
+    /// `:remoteref`.
     RemoteRef,
 }
 
 /// Length of an object name: full, the default abbreviation, or at least
 /// `n` digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Abbrev {
+pub enum Abbrev {
+    /// All digits.
     Full,
+    /// `:short`: `core.abbrev`, else from the number of objects.
     Default,
+    /// `:short=<n>`.
     Len(usize),
 }
 
+/// Whose identity a person atom shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Who {
+pub enum Who {
+    /// `author*`.
     Author,
+    /// `committer*`.
     Committer,
+    /// `tagger*`.
     Tagger,
     /// Committer of a commit, tagger of a tag.
     Creator,
 }
 
+/// Which part of an identity a person atom shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PersonPart {
+pub enum PersonPart {
     /// `Name <email> <time> <tz>`.
     Whole,
     /// `%(author:<anything>)`: git prints nothing.
     Nothing,
+    /// `<who>name`.
     Name {
+        /// `:mailmap`.
         mailmap: bool,
     },
+    /// `<who>email`.
     Email {
+        /// `:mailmap`.
         mailmap: bool,
+        /// `:trim`: without the angle brackets.
         trim: bool,
+        /// `:localpart`: up to the `@`.
         localpart: bool,
     },
     /// The date, in the given format (`None`: the default format, sorting
@@ -66,45 +95,71 @@ pub(crate) enum PersonPart {
 
 /// Options of `%(trailers)` (Documentation/pretty-formats.adoc).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct TrailerOpts {
+pub struct TrailerOpts {
     /// Any option was given (otherwise the block is shown as written).
-    pub(crate) formatted: bool,
-    pub(crate) keys: Vec<Vec<u8>>,
-    pub(crate) only: Option<bool>,
-    pub(crate) unfold: bool,
-    pub(crate) keyonly: bool,
-    pub(crate) valueonly: bool,
-    pub(crate) separator: Option<Vec<u8>>,
-    pub(crate) kv_separator: Option<Vec<u8>>,
+    pub formatted: bool,
+    /// `key=<key>`: only these trailers (any case).
+    pub keys: Vec<Vec<u8>>,
+    /// `only[=<bool>]`: no non-trailer lines.
+    pub only: Option<bool>,
+    /// `unfold`: continuation lines joined.
+    pub unfold: bool,
+    /// `keyonly`.
+    pub keyonly: bool,
+    /// `valueonly`.
+    pub valueonly: bool,
+    /// `separator=<sep>` between trailers.
+    pub separator: Option<Vec<u8>>,
+    /// `key_value_separator=<sep>`.
+    pub kv_separator: Option<Vec<u8>>,
 }
 
+/// `%(contents[:<part>])`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Contents {
+pub enum Contents {
+    /// The whole message.
     All,
+    /// `:subject`.
     Subject,
+    /// `:body` (without a signature).
     Body,
+    /// `:signature` (of a signed tag).
     Signature,
+    /// `:size` in bytes.
     Size,
+    /// `:lines=<n>`.
     Lines(usize),
+    /// `:trailers` (also `%(trailers)`).
     Trailers(TrailerOpts),
 }
 
+/// The condition of `%(if[:...])`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum IfCond {
+pub enum IfCond {
+    /// `%(if)`: the condition text has a non-space character.
     NotEmpty,
+    /// `%(if:equals=<s>)`.
     Equals(Vec<u8>),
+    /// `%(if:notequals=<s>)`.
     NotEquals(Vec<u8>),
 }
 
+/// Where `%(align)` puts the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Position {
+pub enum Position {
+    /// Padding on the right.
     Left,
+    /// Padding on both sides.
     Middle,
+    /// Padding on the left.
     Right,
 }
 
+/// What an atom shows (Documentation/git-for-each-ref.adoc, "FIELD
+/// NAMES"); the variants are named after the atoms.
+#[allow(missing_docs)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Refname(NameMod),
     Symref(NameMod),
     Upstream(RemoteMod),
@@ -153,7 +208,8 @@ pub(crate) enum Kind {
 
 /// What `%(signature:<part>)` shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SigPart {
+#[allow(missing_docs)]
+pub enum SigPart {
     /// The text of the verification.
     Output,
     Grade,
@@ -166,39 +222,78 @@ pub(crate) enum SigPart {
 
 /// One `%(...)` placeholder.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Atom {
-    pub(crate) kind: Kind,
+pub struct Atom {
+    /// What it shows.
+    pub kind: Kind,
     /// `%(*...)`: of the object an annotated tag points to.
-    pub(crate) deref: bool,
+    pub deref: bool,
 }
 
 /// A piece of a format string.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Piece {
+pub enum Piece {
+    /// Literal text (`%%` and `%xx` decoded).
     Lit(Vec<u8>),
+    /// A placeholder.
     Atom(Atom),
 }
 
-/// Errors while parsing a format.
-#[derive(Debug)]
-pub(crate) enum FormatError {
-    /// `malformed format string <rest>` (a usage error in git).
+/// Errors while parsing a format or a sort key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FormatError {
+    /// `malformed format string <rest>` (a usage error in git): an
+    /// unterminated `%(`; the text is the rest of the format from there.
     Malformed(String),
-    /// Other errors (`fatal:`).
+    /// `%(color:<value>)` with a value that is not a colour: git reports
+    /// `error: invalid color value: <value>`, then dies with
+    /// `unrecognized color: %(color:<value>)`.
+    Color(String),
+    /// Any other error; the text is what git prints after `fatal: `.
     Fatal(String),
 }
 
 impl FormatError {
-    pub(crate) fn message(self) -> String {
+    /// The text git prints after `fatal: ` (or after `error: ` in the
+    /// usage message of a [`FormatError::Malformed`] format).
+    #[must_use]
+    pub fn message(self) -> String {
         match self {
             FormatError::Malformed(rest) => msg::malformed_format(&rest),
+            FormatError::Color(c) => msg::unrecognized_color(&c),
             FormatError::Fatal(m) => m,
+        }
+    }
+
+    /// What git prints with `error: ` before the fatal message.
+    #[must_use]
+    pub fn diagnostics(&self) -> Vec<Diagnostic> {
+        match self {
+            FormatError::Color(c) => vec![Diagnostic::error(msg::invalid_color(c))],
+            _ => Vec::new(),
         }
     }
 }
 
+impl std::fmt::Display for FormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.clone().message())
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+/// The error of the crate for a format error: its diagnostics, then the
+/// fatal message.
+impl From<FormatError> for crate::Error {
+    fn from(e: FormatError) -> crate::Error {
+        let d = e.diagnostics();
+        crate::Error::fatal(e.message()).with_diagnostics(d)
+    }
+}
+
 /// Decodes `%%` and `%xx` in literal text.
-pub(crate) fn unescape(text: &[u8]) -> Vec<u8> {
+pub fn unescape(text: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     let mut i = 0;
     while i < text.len() {
@@ -265,7 +360,8 @@ fn pretty_unescape(text: &[u8]) -> Vec<u8> {
 }
 
 /// Splits a format string into literal text and atoms.
-pub(crate) fn parse_format(fmt: &str) -> Result<Vec<Piece>, FormatError> {
+/// `stdout_is_tty` decides the date formats `auto:<mode>`.
+pub fn parse_format(fmt: &str, stdout_is_tty: bool) -> Result<Vec<Piece>, FormatError> {
     let b = fmt.as_bytes();
     let mut pieces = Vec::new();
     let mut lit_start = 0;
@@ -282,7 +378,10 @@ pub(crate) fn parse_format(fmt: &str) -> Result<Vec<Piece>, FormatError> {
             if lit_start < i {
                 pieces.push(Piece::Lit(unescape(&b[lit_start..i])));
             }
-            pieces.push(Piece::Atom(parse_atom(&fmt[i + 2..i + end])?));
+            pieces.push(Piece::Atom(parse_atom(
+                &fmt[i + 2..i + end],
+                stdout_is_tty,
+            )?));
             i += end + 1;
             lit_start = i;
             continue;
@@ -393,7 +492,7 @@ fn parse_person_opts(
     }
 }
 
-fn parse_person(name: &str, arg: Option<&str>) -> Result<Option<Kind>, FormatError> {
+fn parse_person(name: &str, arg: Option<&str>, tty: bool) -> Result<Option<Kind>, FormatError> {
     let (who, part) = [
         ("author", Who::Author),
         ("committer", Who::Committer),
@@ -405,7 +504,7 @@ fn parse_person(name: &str, arg: Option<&str>) -> Result<Option<Kind>, FormatErr
     .unwrap_or((Who::Author, "?"));
     let part = match (who, part) {
         (Who::Creator, "") => PersonPart::Whole,
-        (Who::Creator, "date") => PersonPart::Date(parse_date_arg(arg)?),
+        (Who::Creator, "date") => PersonPart::Date(parse_date_arg(arg, tty)?),
         (Who::Creator, _) => return Ok(None),
         (_, "") if arg.is_some() => PersonPart::Nothing,
         (_, "") => PersonPart::Whole,
@@ -428,20 +527,18 @@ fn parse_person(name: &str, arg: Option<&str>) -> Result<Option<Kind>, FormatErr
                 localpart: opts.contains(&"localpart"),
             }
         }
-        (_, "date") => PersonPart::Date(parse_date_arg(arg)?),
+        (_, "date") => PersonPart::Date(parse_date_arg(arg, tty)?),
         _ => return Ok(None),
     };
     Ok(Some(Kind::Person(who, part)))
 }
 
-fn parse_date_arg(arg: Option<&str>) -> Result<Option<DateMode>, FormatError> {
+fn parse_date_arg(arg: Option<&str>, tty: bool) -> Result<Option<DateMode>, FormatError> {
     match arg {
         None => Ok(None),
-        Some(a) => {
-            rgit_date::parse_date_mode(a, std::io::IsTerminal::is_terminal(&std::io::stdout()))
-                .map(Some)
-                .map_err(|e| fatal(e.to_string()))
-        }
+        Some(a) => rgit_date::parse_date_mode(a, tty)
+            .map(Some)
+            .map_err(|e| fatal(e.to_string())),
     }
 }
 
@@ -621,7 +718,8 @@ fn parse_describe(arg: Option<&str>) -> Result<Vec<String>, FormatError> {
 }
 
 /// Parses the text between `%(` and `)`.
-pub(crate) fn parse_atom(spec: &str) -> Result<Atom, FormatError> {
+/// `stdout_is_tty` decides the date formats `auto:<mode>`.
+pub fn parse_atom(spec: &str, stdout_is_tty: bool) -> Result<Atom, FormatError> {
     let (deref, body) = match spec.strip_prefix('*') {
         Some(s) => (true, s),
         None => (false, spec),
@@ -674,10 +772,7 @@ pub(crate) fn parse_atom(spec: &str) -> Result<Atom, FormatError> {
             None | Some("") => return Err(fatal(msg::COLOR_EXPECTED.to_owned())),
             Some(c) => match rgit_config::color::parse_color(c) {
                 Some(seq) => Kind::Color(seq),
-                None => {
-                    eprintln!("error: {}", crate::messages::config::invalid_color(c));
-                    return Err(fatal(msg::unrecognized_color(c)));
-                }
+                None => return Err(FormatError::Color(c.to_owned())),
             },
         },
         "align" => parse_align(arg)?,
@@ -706,7 +801,7 @@ pub(crate) fn parse_atom(spec: &str) -> Result<Atom, FormatError> {
             Some("trustlevel") => SigPart::TrustLevel,
             Some(a) => return Err(fatal(msg::unrecognized_arg(name, a))),
         }),
-        _ => match parse_person(name, arg)? {
+        _ => match parse_person(name, arg, stdout_is_tty)? {
             Some(k) => k,
             None => return Err(fatal(msg::unknown_field(body))),
         },
@@ -719,7 +814,7 @@ mod tests {
     use super::*;
 
     fn err(spec: &str) -> String {
-        match parse_atom(spec) {
+        match parse_atom(spec, false) {
             Ok(a) => panic!("{spec} parsed as {a:?}"),
             Err(e) => e.message(),
         }
@@ -744,7 +839,7 @@ mod tests {
             "unrecognized %(taggeremail) argument:  foo "
         );
         assert_eq!(
-            parse_atom("authoremail:trim,mailmap").unwrap().kind,
+            parse_atom("authoremail:trim,mailmap", false).unwrap().kind,
             Kind::Person(
                 Who::Author,
                 PersonPart::Email {
@@ -760,7 +855,7 @@ mod tests {
     #[test]
     fn remote_options() {
         assert_eq!(
-            parse_atom("upstream:nobracket,track").unwrap().kind,
+            parse_atom("upstream:nobracket,track", false).unwrap().kind,
             Kind::Upstream(RemoteMod::Track { brackets: false })
         );
         assert_eq!(
@@ -776,7 +871,9 @@ mod tests {
     #[test]
     fn align_and_literals() {
         assert_eq!(
-            parse_atom("align:width=42,position=middle").unwrap().kind,
+            parse_atom("align:width=42,position=middle", false)
+                .unwrap()
+                .kind,
             Kind::Align {
                 width: 42,
                 position: Position::Middle
@@ -785,7 +882,7 @@ mod tests {
         assert_eq!(err("align:left,right"), msg::ALIGN_WIDTH);
         assert_eq!(unescape(b"a%%b%41%zz%"), b"a%bA%zz%");
         assert!(matches!(
-            parse_format("x%(refname"),
+            parse_format("x%(refname", false),
             Err(FormatError::Malformed(r)) if r == "%(refname"
         ));
     }

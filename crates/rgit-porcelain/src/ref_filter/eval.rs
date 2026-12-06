@@ -2,8 +2,7 @@
 //! The values of atoms for one reference, and expanding a parsed format
 //! (opening atoms `%(if)` and `%(align)`, quoting, colours).
 
-use crate::argv::CommandArgs as _;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -12,50 +11,63 @@ use rgit_config::ConfigSet;
 use rgit_date::{DateContext, DateMode};
 use rgit_hash::ObjectId;
 use rgit_object::{Commit, ObjectKind, SignatureRef, Tag};
+use rgit_progress::callback::Sink;
 use rgit_refs::files::FilesStore;
 use rgit_refs::{RefStore, Target};
 use rgit_remote::{BranchConfig, PushDefault, Remotes};
 use rgit_repo::Setup;
 use rgit_revwalk::walk::{CommitInfo, CommitSource, Walk, WalkOptions};
 
+use super::RefObjects;
 use super::format::{
     Abbrev, Atom, Contents, IfCond, Kind, NameMod, PersonPart, Piece, Position, RemoteMod, SigPart,
     TrailerOpts, Who,
 };
-use crate::Die;
-use crate::history::mailmap::Mailmap;
-use crate::messages::ref_filter as msg;
-use crate::refs_support::{Objects, Revs};
+use super::messages as msg;
+use crate::pretty::Mailmap;
+use crate::signature::Check;
+use crate::{Error, Result};
 
 /// Quoting of atom values (`--shell`, `--perl`, `--python`, `--tcl`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Quote {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quote {
+    /// As they are.
+    #[default]
     None,
+    /// `--shell`: in single quotes.
     Shell,
+    /// `--perl`: a Perl string.
     Perl,
+    /// `--python`: a Python string.
     Python,
+    /// `--tcl`: a Tcl string.
     Tcl,
 }
 
 /// A listed reference.
 #[derive(Clone, Debug)]
-pub(crate) struct RefItem {
-    pub(crate) name: String,
-    pub(crate) oid: ObjectId,
+pub struct RefItem {
+    /// The full name (`refs/heads/main`).
+    pub name: String,
+    /// The object it points to (resolved for a symbolic reference).
+    pub oid: ObjectId,
     /// The target of a symbolic reference.
-    pub(crate) symref: Option<String>,
+    pub symref: Option<String>,
 }
 
 /// The value of an atom: bytes, and a number for atoms that sort
 /// numerically.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Value {
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) num: Option<u64>,
+pub struct Value {
+    /// The text the atom expands to.
+    pub bytes: Vec<u8>,
+    /// The number it sorts by (sizes, dates), if it sorts numerically.
+    pub num: Option<u64>,
 }
 
 impl Value {
-    pub(crate) fn text(b: impl Into<Vec<u8>>) -> Value {
+    /// A value that sorts by its bytes.
+    pub fn text(b: impl Into<Vec<u8>>) -> Value {
         Value {
             bytes: b.into(),
             num: None,
@@ -74,7 +86,7 @@ impl Value {
     }
 
     /// Compares for sorting: numbers as numbers, everything else by bytes.
-    pub(crate) fn compare(&self, other: &Value, icase: bool) -> Ordering {
+    pub fn compare(&self, other: &Value, icase: bool) -> Ordering {
         match (self.num, other.num) {
             (Some(a), Some(b)) => a.cmp(&b),
             _ if icase => self
@@ -86,13 +98,54 @@ impl Value {
     }
 }
 
+/// What the engine asks its caller: revisions, `%(describe)` and
+/// `%(signature)`. Called rarely (once per `<committish>`, per described
+/// or signed object), so a trait object.
+pub trait RefHooks {
+    /// The object revision `name` stands for, quietly (`<committish>` of
+    /// `%(ahead-behind:...)` and `%(is-base:...)`, `mailmap.blob`).
+    fn resolve(&self, name: &str) -> Option<ObjectId>;
+
+    /// `git describe` of `id` with the options of the atom (`--tags`,
+    /// `--abbrev=<n>`, `--match=<glob>`, `--exclude=<glob>`), without the
+    /// line feed; empty when it cannot be described (the default).
+    fn describe(&self, id: &ObjectId, args: &[String]) -> Vec<u8> {
+        let _ = (id, args);
+        Vec::new()
+    }
+
+    /// The signature check of the raw `commit` object (of hash algorithm
+    /// `hash`) for `%(signature)` with the settings of `config` (an unsigned commit gives
+    /// [`Check::default`]); `None` (the default) leaves the atom empty.
+    ///
+    /// # Errors
+    /// What ends the listing: an invalid `gpg.format`, ...
+    /// `$HOME`, for `~/` in `mailmap.file` (default: none).
+    fn home_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    fn verify_signature(
+        &self,
+        config: &ConfigSet,
+        hash: rgit_hash::HashKind,
+        commit: &[u8],
+    ) -> Option<Result<Check>> {
+        let _ = (config, hash, commit);
+        None
+    }
+}
+
 /// Repository parts that `upstream`, `push`, `ahead-behind`,
-/// `worktreepath` and `:mailmap` need.
+/// `worktreepath`, `HEAD` and `:mailmap` need.
 #[derive(Clone, Copy)]
-pub(crate) struct RepoParts<'a> {
-    pub(crate) setup: &'a Setup,
-    pub(crate) config: &'a ConfigSet,
-    pub(crate) revs: &'a Revs,
+pub struct RepoParts<'a> {
+    /// Where the repository is.
+    pub setup: &'a Setup,
+    /// Its configuration.
+    pub config: &'a ConfigSet,
+    /// Revisions, `%(describe)`, `%(signature)`.
+    pub hooks: &'a dyn RefHooks,
 }
 
 /// An object as read from the database.
@@ -104,22 +157,34 @@ struct Loaded {
 
 /// What one reference's atoms read, loaded at most once.
 #[derive(Default)]
-pub(crate) struct ItemCache {
+pub struct ItemCache {
     object: OnceCell<Option<std::rc::Rc<Loaded>>>,
     peeled: OnceCell<Option<std::rc::Rc<Loaded>>>,
     /// The signature checks of the item's commits (`%(signature)`).
-    signatures: std::cell::RefCell<Vec<(ObjectId, std::rc::Rc<crate::signing::verify::Check>)>>,
+    signatures: RefCell<Vec<(ObjectId, std::rc::Rc<Check>)>>,
 }
 
 /// Evaluates atoms over the references of one repository.
-pub(crate) struct Env<'a> {
-    pub(crate) objects: &'a Objects,
-    pub(crate) store: &'a FilesStore,
-    pub(crate) repo: Option<RepoParts<'a>>,
-    pub(crate) color: bool,
-    pub(crate) quote: Quote,
+///
+/// Messages git prints while it goes on (`error: object ... is a tree,
+/// not a commit`) go to [`Env::sink`]; what ends the listing is an
+/// [`Error`].
+pub struct Env<'a, O: RefObjects + ?Sized> {
+    /// The objects.
+    pub objects: &'a O,
+    /// The references.
+    pub store: &'a FilesStore,
+    /// What repository-dependent atoms need; without it they are empty.
+    pub repo: Option<RepoParts<'a>>,
+    /// Whether `%(color:...)` prints colours.
+    pub color: bool,
+    /// How values at the top level are quoted.
+    pub quote: Quote,
+    /// Where diagnostics go.
+    pub sink: Sink,
+    /// Dates of `%(<who>date)` (the time zone, "now" for relative dates).
+    pub date_ctx: DateContext,
     head: OnceCell<Option<Target>>,
-    date_ctx: DateContext,
     abbrev: OnceCell<usize>,
     mailmap: OnceCell<Mailmap>,
     worktrees: OnceCell<HashMap<String, String>>,
@@ -134,19 +199,25 @@ pub(crate) struct Env<'a> {
     /// The type each object was first known as while peeling tags (the
     /// `type` a tag claims for its target): a later tag that claims
     /// another type for the same object is broken.
-    claimed: std::cell::RefCell<HashMap<ObjectId, ObjectKind>>,
+    claimed: RefCell<HashMap<ObjectId, ObjectKind>>,
+    /// Missing commits reported already while counting.
+    missing_reported: RefCell<Vec<ObjectId>>,
 }
 
-impl<'a> Env<'a> {
-    pub(crate) fn new(objects: &'a Objects, store: &'a FilesStore) -> Env<'a> {
+impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
+    /// An evaluator over `objects` and `store` without the repository
+    /// parts, colours, quoting, `describe` or signature checks; dates in
+    /// UTC as of `now` = 0 (set [`Env::date_ctx`] for local dates).
+    pub fn new(objects: &'a O, store: &'a FilesStore) -> Env<'a, O> {
         Env {
             objects,
             store,
             repo: None,
             color: false,
             quote: Quote::None,
+            sink: Sink::discard(),
+            date_ctx: DateContext::utc(0),
             head: OnceCell::new(),
-            date_ctx: DateContext::from_env(),
             abbrev: OnceCell::new(),
             mailmap: OnceCell::new(),
             worktrees: OnceCell::new(),
@@ -156,15 +227,13 @@ impl<'a> Env<'a> {
             is_base_of: HashMap::new(),
             reported: Default::default(),
             claimed: Default::default(),
+            missing_reported: RefCell::default(),
         }
     }
 
     /// Resolves what the atoms refer to (the `<committish>` of
     /// `%(ahead-behind:...)`), and rejects atoms rgit does not support.
-    pub(crate) fn prepare<'p>(
-        &mut self,
-        atoms: impl IntoIterator<Item = &'p Atom>,
-    ) -> Result<(), Die> {
+    pub fn prepare<'p>(&mut self, atoms: impl IntoIterator<Item = &'p Atom>) -> Result<()> {
         for atom in atoms {
             match &atom.kind {
                 Kind::AheadBehind(name) if !self.bases.contains_key(name) => {
@@ -183,19 +252,19 @@ impl<'a> Env<'a> {
 
     /// The commit `name` (of `%(ahead-behind:<name>)`, `%(is-base:<name>)`)
     /// stands for; anything else is fatal.
-    fn base_commit(&self, name: &str) -> Result<ObjectId, Die> {
+    fn base_commit(&self, name: &str) -> Result<ObjectId> {
         let id = self
             .repo
-            .and_then(|r| r.revs.resolve(name))
+            .and_then(|r| r.hooks.resolve(name))
             .and_then(|id| self.objects.peel(&id))
-            .ok_or_else(|| Die::Fatal(msg::failed_to_find(name)))?;
+            .ok_or_else(|| Error::fatal(msg::failed_to_find(name)))?;
         match self.objects.kind(&id) {
             Some(ObjectKind::Commit) => Ok(id),
             Some(k) => {
-                eprintln!("error: {}", msg::not_a_commit(&id.to_hex(), k.name()));
-                Err(Die::Fatal(msg::failed_to_find(name)))
+                self.sink.error(&msg::not_a_commit(&id.to_hex(), k.name()));
+                Err(Error::fatal(msg::failed_to_find(name)))
             }
-            None => Err(Die::Fatal(msg::failed_to_find(name))),
+            None => Err(Error::fatal(msg::failed_to_find(name))),
         }
     }
 
@@ -218,8 +287,8 @@ impl<'a> Env<'a> {
             .as_ref()
     }
 
-    fn missing(&self, it: &RefItem) -> Die {
-        Die::Fatal(msg::missing_object(&it.oid.to_hex(), &it.name))
+    fn missing(&self, it: &RefItem) -> Error {
+        Error::fatal(msg::missing_object(&it.oid.to_hex(), &it.name))
     }
 
     fn load(&self, id: &ObjectId) -> Option<std::rc::Rc<Loaded>> {
@@ -238,7 +307,7 @@ impl<'a> Env<'a> {
         it: &RefItem,
         cache: &ItemCache,
         deref: bool,
-    ) -> Result<Option<std::rc::Rc<Loaded>>, Die> {
+    ) -> Result<Option<std::rc::Rc<Loaded>>> {
         let main = cache
             .object
             .get_or_init(|| self.load(&it.oid))
@@ -265,24 +334,25 @@ impl<'a> Env<'a> {
             let known = *self.claimed.borrow_mut().entry(next).or_insert(claimed);
             if known != claimed {
                 let hex = next.to_hex();
-                eprintln!(
-                    "error: {}",
-                    msg::object_type_mismatch(&hex, known.name(), claimed.name())
-                );
-                eprintln!("error: {}", msg::bad_tag_pointer(&hex, &cur.id.to_hex()));
-                return Err(Die::Fatal(msg::parse_object_buffer_failed(
+                self.sink.error(&msg::object_type_mismatch(
+                    &hex,
+                    known.name(),
+                    claimed.name(),
+                ));
+                self.sink
+                    .error(&msg::bad_tag_pointer(&hex, &cur.id.to_hex()));
+                return Err(Error::fatal(msg::parse_object_buffer_failed(
                     &cur.id.to_hex(),
                     &it.name,
                 )));
             }
             let loaded = self.load(&next).ok_or_else(|| self.missing(it))?;
             if loaded.kind != claimed {
-                eprintln!(
-                    "error: {}",
-                    msg::not_a_commit(&next.to_hex(), claimed.name())
-                        .replace(", not a commit", &format!(", not a {}", loaded.kind.name()))
+                self.sink.error(
+                    &msg::not_a_commit(&next.to_hex(), claimed.name())
+                        .replace(", not a commit", &format!(", not a {}", loaded.kind.name())),
                 );
-                return Err(Die::Fatal(msg::BAD_TAG.to_owned()));
+                return Err(Error::fatal(msg::BAD_TAG.to_owned()));
             }
             cur = loaded;
         }
@@ -321,7 +391,7 @@ impl<'a> Env<'a> {
     }
 
     /// The value of `atom` for `it`.
-    pub(crate) fn value(&self, atom: &Atom, it: &RefItem, cache: &ItemCache) -> Result<Value, Die> {
+    pub fn value(&self, atom: &Atom, it: &RefItem, cache: &ItemCache) -> Result<Value> {
         let deref = atom.deref;
         let name_value = |name: &str, m: NameMod| {
             let mut v = rgit_bstr::to_bytes(&self.shorten(name, m)).into_owned();
@@ -369,14 +439,15 @@ impl<'a> Env<'a> {
                     Some(ObjectKind::Commit) => {}
                     Some(k) => {
                         if self.reported.borrow_mut().insert(it.name.clone()) {
-                            eprintln!("error: {}", msg::not_a_commit(&it.oid.to_hex(), k.name()));
+                            self.sink
+                                .error(&msg::not_a_commit(&it.oid.to_hex(), k.name()));
                         }
                         return Ok(Value::empty());
                     }
                     None => return Ok(Value::empty()),
                 }
-                let ahead = count_only(self.objects, &tip, base);
-                let behind = count_only(self.objects, base, &tip);
+                let ahead = self.count_only(&tip, base);
+                let behind = self.count_only(base, &tip);
                 return Ok(Value::text(format!("{ahead} {behind}")));
             }
             Kind::IsBase(name) => {
@@ -445,14 +516,10 @@ impl<'a> Env<'a> {
                 let c = match cached {
                     Some(c) => c,
                     None => {
-                        let settings = crate::signing::Settings::from_config(r.config)?;
-                        let signed = crate::signing::verify::commit_signature(hash, &obj.data);
-                        let c = std::rc::Rc::new(match signed {
-                            Some((payload, sig)) => {
-                                crate::signing::verify::check(&settings, &payload, &sig)
-                            }
-                            None => crate::signing::verify::Check::default(),
-                        });
+                        let Some(c) = r.hooks.verify_signature(r.config, hash, &obj.data) else {
+                            return none();
+                        };
+                        let c = std::rc::Rc::new(c?);
                         cache.signatures.borrow_mut().push((obj.id, c.clone()));
                         c
                     }
@@ -493,7 +560,10 @@ impl<'a> Env<'a> {
                     _ => Value::number(c.parents().map_or(0, |p| p.len() as u64)),
                 }
             }
-            Kind::Describe(args) => Value::text(describe(&obj.id, args)),
+            Kind::Describe(args) => match self.repo {
+                Some(r) => Value::text(r.hooks.describe(&obj.id, args)),
+                None => Value::empty(),
+            },
             Kind::Object | Kind::Type | Kind::Tag => {
                 if obj.kind != ObjectKind::Tag {
                     return none();
@@ -556,7 +626,7 @@ impl<'a> Env<'a> {
         Ok(v)
     }
 
-    fn person(&self, obj: &Loaded, who: Who, part: &PersonPart) -> Result<Option<Value>, Die> {
+    fn person(&self, obj: &Loaded, who: Who, part: &PersonPart) -> Result<Option<Value>> {
         let hash = self.objects.hash();
         let (raw, sig): (Option<Vec<u8>>, Option<OwnedSig>) = match (obj.kind, who) {
             (ObjectKind::Commit, Who::Author | Who::Committer | Who::Creator) => {
@@ -669,7 +739,7 @@ impl<'a> Env<'a> {
             _ => None,
         };
         if let Some(spec) = blob
-            && let Some(id) = r.revs.resolve(&spec)
+            && let Some(id) = r.hooks.resolve(&spec)
             && let Some((ObjectKind::Blob, data)) = self.objects.read(&id)
         {
             mm.add(&data);
@@ -677,8 +747,10 @@ impl<'a> Env<'a> {
         if let Ok(Some(file)) = r.config.string("mailmap.file") {
             let file = file.to_string();
             let path = match file.strip_prefix("~/") {
-                Some(rest) => std::env::var_os("HOME")
-                    .map(|h| std::path::PathBuf::from(h).join(rest))
+                Some(rest) => r
+                    .hooks
+                    .home_dir()
+                    .map(|h| h.join(rest))
                     .unwrap_or_else(|| file.clone().into()),
                 None => file.into(),
             };
@@ -882,8 +954,8 @@ impl<'a> Env<'a> {
             Ok(Some(Target::Symbolic(_))) => self.store.resolve_oid(upstream).ok().flatten()?,
             _ => return None,
         };
-        let ahead = count_only(self.objects, &it.oid, &up);
-        let behind = count_only(self.objects, &up, &it.oid);
+        let ahead = self.count_only(&it.oid, &up);
+        let behind = self.count_only(&up, &it.oid);
         Some((ahead, behind))
     }
 
@@ -895,9 +967,14 @@ impl<'a> Env<'a> {
                 return map;
             };
             let common = &r.setup.common_dir;
+            // Absolute, without `.` components and doubled separators.
             let abs = |p: &std::path::Path| {
                 rgit_fs::path::to_slash(
-                    std::path::absolute(r.setup.cwd.join(p)).unwrap_or_else(|_| p.to_path_buf()),
+                    r.setup
+                        .cwd
+                        .join(p)
+                        .components()
+                        .collect::<std::path::PathBuf>(),
                 )
                 .to_string_lossy()
                 .into_owned()
@@ -995,13 +1072,13 @@ impl<'a> Env<'a> {
     }
 
     /// Expands `pieces` for one reference.
-    pub(crate) fn render(
+    pub fn render(
         &self,
         pieces: &[Piece],
         it: &RefItem,
         cache: &ItemCache,
         reset_at_eol: bool,
-    ) -> Result<Vec<u8>, Die> {
+    ) -> Result<Vec<u8>> {
         let mut stack: Vec<Frame> = vec![Frame {
             kind: FrameKind::Base,
             buf: Vec::new(),
@@ -1100,7 +1177,7 @@ impl<'a> Env<'a> {
             return Err(fatal(msg::END_MISSING));
         }
         if reset_at_eol && self.color {
-            self.append(&mut stack, crate::color::RESET.as_bytes());
+            self.append(&mut stack, crate::pretty::RESET.as_bytes());
         }
         Ok(stack.pop().expect("base").buf)
     }
@@ -1117,8 +1194,8 @@ impl<'a> Env<'a> {
     }
 }
 
-fn fatal(m: &str) -> Die {
-    Die::Fatal(m.to_owned())
+fn fatal(m: &str) -> Error {
+    Error::fatal(m)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1185,7 +1262,7 @@ fn align(content: Vec<u8>, width: usize, position: Position) -> Vec<u8> {
 }
 
 /// Appends `v` quoted for `q`.
-pub(crate) fn quote_into(out: &mut Vec<u8>, v: &[u8], q: Quote) {
+pub fn quote_into(out: &mut Vec<u8>, v: &[u8], q: Quote) {
     match q {
         Quote::None => out.extend_from_slice(v),
         Quote::Shell => {
@@ -1281,31 +1358,6 @@ fn message(obj: &Loaded, hash: rgit_hash::HashKind) -> Option<Vec<u8>> {
             .ok()
             .map(|t| t.message().to_vec()),
         _ => None,
-    }
-}
-
-/// `git describe <args> <id>` (by running this program), empty when the
-/// object cannot be described.
-fn describe(id: &ObjectId, args: &[String]) -> Vec<u8> {
-    let Ok(exe) = rgit_fs::spawn::self_exe() else {
-        return Vec::new();
-    };
-    let out = std::process::Command::new(exe)
-        .raw_arg("describe")
-        .raw_args(args)
-        .raw_arg(id.to_hex())
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            let mut v = o.stdout;
-            while v.last() == Some(&b'\n') {
-                v.pop();
-            }
-            v
-        }
-        _ => Vec::new(),
     }
 }
 
@@ -1431,7 +1483,7 @@ fn sanitize_subject(s: &[u8]) -> Vec<u8> {
 
 /// `:lstrip=<n>`: drop `n` leading components (negative: keep `-n`
 /// trailing ones).
-pub(crate) fn lstrip(name: &str, n: i64) -> String {
+pub fn lstrip(name: &str, n: i64) -> String {
     let parts: Vec<&str> = name.split('/').collect();
     let drop = if n >= 0 {
         n as usize
@@ -1446,7 +1498,7 @@ pub(crate) fn lstrip(name: &str, n: i64) -> String {
 
 /// `:rstrip=<n>`: drop `n` trailing components (negative: keep `-n`
 /// leading ones).
-pub(crate) fn rstrip(name: &str, n: i64) -> String {
+pub fn rstrip(name: &str, n: i64) -> String {
     let parts: Vec<&str> = name.split('/').collect();
     let keep = if n >= 0 {
         parts.len().saturating_sub(n as usize)
@@ -1459,9 +1511,9 @@ pub(crate) fn rstrip(name: &str, n: i64) -> String {
 /// A walk source over the object database.
 /// Commits for counting: an unreadable commit counts as one without
 /// parents and is remembered in `.1`.
-struct Commits<'a, 'm>(&'a Objects, &'m mut Vec<ObjectId>);
+struct Commits<'a, 'm, O: RefObjects + ?Sized>(&'a O, &'m mut Vec<ObjectId>);
 
-impl CommitSource for Commits<'_, '_> {
+impl<O: RefObjects + ?Sized> CommitSource for Commits<'_, '_, O> {
     type Error = ();
     fn load(&mut self, id: &ObjectId) -> Result<CommitInfo, ()> {
         let Some((kind, data)) = self.0.read(id) else {
@@ -1489,7 +1541,7 @@ impl CommitSource for Commits<'_, '_> {
 
 /// The first parent of commit `id`, `None` for a root or an unreadable
 /// commit.
-fn first_parent(objects: &Objects, id: &ObjectId) -> Option<ObjectId> {
+fn first_parent<O: RefObjects + ?Sized>(objects: &O, id: &ObjectId) -> Option<ObjectId> {
     let (kind, data) = objects.read(id)?;
     if kind != ObjectKind::Commit {
         return None;
@@ -1498,7 +1550,7 @@ fn first_parent(objects: &Objects, id: &ObjectId) -> Option<ObjectId> {
     commit.parents().ok()?.first().copied()
 }
 
-impl Env<'_> {
+impl<O: RefObjects + ?Sized> Env<'_, O> {
     /// The commit `oid` peels to; a tag whose target is not of the type it
     /// claims is reported (and gives `None`).
     fn peel_reporting(&self, oid: ObjectId) -> Option<ObjectId> {
@@ -1512,14 +1564,13 @@ impl Env<'_> {
             let (next, claimed) = (tag.object().ok()?, tag.target_kind().ok()?);
             let (next_kind, next_data) = self.objects.read(&next)?;
             if next_kind != claimed {
-                eprintln!(
-                    "error: {}",
-                    msg::object_type_mismatch(&next.to_hex(), next_kind.name(), claimed.name())
-                );
-                eprintln!(
-                    "error: {}",
-                    msg::bad_tag_pointer(&next.to_hex(), &cur.to_hex())
-                );
+                self.sink.error(&msg::object_type_mismatch(
+                    &next.to_hex(),
+                    next_kind.name(),
+                    claimed.name(),
+                ));
+                self.sink
+                    .error(&msg::bad_tag_pointer(&next.to_hex(), &cur.to_hex()));
                 return None;
             }
             (cur, kind, data) = (next, next_kind, next_data);
@@ -1532,7 +1583,7 @@ impl Env<'_> {
     /// `<name>` earliest (fewest commits of `<name>` not in it); ties go
     /// to the earlier reference of `refs` (in listing order, before
     /// sorting). References that are not commits take no part.
-    pub(crate) fn choose_bases<'r>(&mut self, refs: impl IntoIterator<Item = (&'r str, ObjectId)>) {
+    pub fn choose_bases<'r>(&mut self, refs: impl IntoIterator<Item = (&'r str, ObjectId)>) {
         if self.is_bases.is_empty() {
             return;
         }
@@ -1593,32 +1644,33 @@ impl Env<'_> {
     }
 }
 
-/// Commits reachable from `a` but not from `b`. A missing commit counts
-/// and ends its line of history; it is reported like git does (three
-/// times, as git's reachability code tries to read it).
-pub(crate) fn count_only(objects: &Objects, a: &ObjectId, b: &ObjectId) -> usize {
-    let mut missing = Vec::new();
-    let count = {
-        let mut walk = Walk::new(Commits(objects, &mut missing), WalkOptions::default());
-        if walk.push(a, false).is_err() || walk.push(b, true).is_err() {
-            0
-        } else {
-            walk.collect_all().map(|v| v.len()).unwrap_or(0)
+impl<O: RefObjects + ?Sized> Env<'_, O> {
+    /// Commits reachable from `a` but not from `b`. A missing commit
+    /// counts and ends its line of history; it is reported like git does
+    /// (three times, as git's reachability code tries to read it), once
+    /// per evaluator.
+    pub fn count_only(&self, a: &ObjectId, b: &ObjectId) -> usize {
+        let mut missing = Vec::new();
+        let count = {
+            let mut walk = Walk::new(Commits(self.objects, &mut missing), WalkOptions::default());
+            if walk.push(a, false).is_err() || walk.push(b, true).is_err() {
+                0
+            } else {
+                walk.collect_all().map(|v| v.len()).unwrap_or(0)
+            }
+        };
+        let mut reported = self.missing_reported.borrow_mut();
+        for id in missing {
+            if reported.contains(&id) {
+                continue;
+            }
+            reported.push(id);
+            for _ in 0..3 {
+                self.sink.error(&msg::could_not_read(&id.to_hex()));
+            }
         }
-    };
-    // Each missing commit is reported once per command.
-    static REPORTED: std::sync::Mutex<Vec<ObjectId>> = std::sync::Mutex::new(Vec::new());
-    let mut reported = REPORTED.lock().unwrap_or_else(|e| e.into_inner());
-    for id in missing {
-        if reported.contains(&id) {
-            continue;
-        }
-        reported.push(id);
-        for _ in 0..3 {
-            eprintln!("error: {}", msg::could_not_read(&id.to_hex()));
-        }
+        count
     }
-    count
 }
 
 #[cfg(test)]

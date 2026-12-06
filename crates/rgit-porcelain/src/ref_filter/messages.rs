@@ -152,3 +152,9 @@ pub const REACHABILITY_FAILED: &str = "failed to check reachability";
 pub fn cannot_parse_describe(option: &str) -> String {
     format!("cannot fully parse describe:{option}")
 }
+
+/// `%(color:<value>)` with a value that is not a colour (reported before
+/// [`unrecognized_color`]).
+pub fn invalid_color(value: &str) -> String {
+    format!("invalid color value: {value}")
+}

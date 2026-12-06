@@ -87,7 +87,7 @@ pub mod range_diff;
 pub mod read_tree;
 pub mod rebase;
 pub mod recurse_submodules;
-pub mod ref_filter;
+pub use rgit_porcelain::ref_filter::messages as ref_filter;
 pub mod reflog;
 pub mod refs;
 pub mod remote;

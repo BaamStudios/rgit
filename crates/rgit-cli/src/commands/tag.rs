@@ -295,7 +295,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             });
             let format = format.borrow().clone();
             if let Some(f) = &format {
-                values.prepare(RefFormat::parse(f)?.atoms())?;
+                values.prepare(crate::ref_filter::parse_format(f)?.atoms())?;
             }
             verify(&values, &objects, &config, &store, &args, format)
         }
@@ -467,7 +467,7 @@ fn contains_replaced(
 impl List<'_> {
     fn run(&self) -> CmdResult {
         let format = match &self.format {
-            Some(f) => Some(RefFormat::parse(f)?),
+            Some(f) => Some(crate::ref_filter::parse_format(f)?),
             None => None,
         };
         if format.as_ref().is_some_and(RefFormat::has_rest) {
@@ -716,7 +716,7 @@ fn delete(
 fn verify(values: &RefValues<'_>, objects: &Objects, config: &rgit_config::ConfigSet, store: &FilesStore, names: &[String], format: Option<String>) -> CmdResult {
     let mut settings = None;
     let format = match format {
-        Some(f) => Some(RefFormat::parse(&f)?),
+        Some(f) => Some(crate::ref_filter::parse_format(&f)?),
         None => None,
     };
     let flags = crate::commands::verify_tag::Flags {

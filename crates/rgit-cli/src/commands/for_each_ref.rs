@@ -7,51 +7,17 @@
 //! `--color`, quoting styles and the format language of
 //! [`crate::ref_filter`].
 
-use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 use rgit_config::color::ColorBool;
-use rgit_hash::ObjectId;
-use rgit_object::ObjectKind;
-use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
-use rgit_refs::{IterItem, IterOptions, Target};
+use rgit_porcelain::ref_filter::{Filters, ItemCache, Listed, Select, Selection, Which};
 
 use crate::messages::for_each_ref as msg;
 use crate::messages::ref_filter as rmsg;
 use crate::prelude::*;
-use crate::ref_filter::{
-    self, Env, FormatError, ItemCache, Quote, RefFormat, RefItem, RepoParts, SortKey,
-};
+use crate::ref_filter::{self, FormatError, Quote, RepoParts, SortKey};
 use crate::refs_support::{self, Objects, Revs};
 use crate::repo::{self, Mode};
-
-/// Which reachability filter an option sets.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Which {
-    Merged,
-    NoMerged,
-    Contains,
-    NoContains,
-}
-
-/// The reachability filters, resolved to commits.
-#[derive(Default)]
-struct Filters {
-    points_at: Vec<ObjectId>,
-    merged: Vec<ObjectId>,
-    no_merged: Vec<ObjectId>,
-    contains: Vec<ObjectId>,
-    no_contains: Vec<ObjectId>,
-}
-
-impl Filters {
-    fn by_commit(&self) -> bool {
-        !(self.merged.is_empty()
-            && self.no_merged.is_empty()
-            && self.contains.is_empty()
-            && self.no_contains.is_empty())
-    }
-}
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     run_with_usage(ctx, argv, msg::USAGE)
@@ -155,14 +121,14 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
         .borrow()
         .clone()
         .unwrap_or_else(|| msg::DEFAULT_FORMAT.to_owned());
-    let fmt = match RefFormat::try_parse(&fmt) {
+    let fmt = match crate::ref_filter::parse_format(&fmt) {
         Ok(f) => f,
         Err(FormatError::Malformed(rest)) => {
             return Err(parser
                 .error_with_usage(&rmsg::malformed_format(&rest))
                 .into());
         }
-        Err(FormatError::Fatal(m)) => return Err(Die::Fatal(m)),
+        Err(e) => return Err(e.into()),
     };
     drop(parser);
     let quote = quote.get();
@@ -209,12 +175,15 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
 
     let filters = resolve_filters(&points_at.borrow(), &reach.borrow(), &objects, &revs)?;
 
-    let mut env = Env::new(&objects, &store);
-    env.repo = Some(RepoParts {
-        setup: &setup,
-        config: &config,
-        revs: &revs,
-    });
+    let mut env = ref_filter::env(
+        &objects,
+        &store,
+        Some(RepoParts {
+            setup: &setup,
+            config: &config,
+            revs: &revs,
+        }),
+    );
     env.quote = quote;
     env.color = match color.get() {
         Some(ColorBool::Always) => true,
@@ -223,106 +192,73 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
     };
     env.prepare(fmt.atoms().chain(keys.iter().map(|k| &k.atom)))?;
 
-    let iter_opts = IterOptions {
-        prefix: String::new(),
+    let icase = ignore_case.get();
+    let excludes = excludes.borrow();
+    let selection = Selection {
+        patterns: &patterns,
+        excludes: &excludes,
+        ignore_case: icase,
+        start_after: start_after.as_deref(),
         include_root_refs: root_refs.get(),
     };
     // Read as it goes (loose references merged with packed-refs).
-    let listed = store
-        .refs(&iter_opts)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
-    let icase = ignore_case.get();
-    let excludes = excludes.borrow();
-    let mut reach = Reach::new(&objects, &filters);
-    let mut items = Vec::new();
-    for entry in listed {
-        let entry = entry.map_err(|e| Die::Fatal(e.to_string()))?;
-        let r = match entry {
-            IterItem::Ref(r) => r,
-            IterItem::Broken(n) => {
-                if patterns.is_empty() || matches_any(&patterns, &n, icase) {
-                    crate::argv::errln(&format!("warning: {}", msg::ignoring_broken_ref(&n)));
-                }
-                continue;
-            }
-            IterItem::BadName(n) => {
-                if patterns.is_empty() || matches_any(&patterns, &n, icase) {
-                    let w = rgit_refs::messages::ignoring_broken_name(&n);
-                    crate::argv::errln(&format!("warning: {w}"));
-                }
-                continue;
-            }
-        };
-        let Some(oid) = r.oid else { continue };
-        // Special refs are not root refs (gitglossary(7), "special ref").
-        if matches!(r.name.as_str(), "FETCH_HEAD" | "MERGE_HEAD") {
-            continue;
-        }
-        if oid.is_null() {
-            if patterns.is_empty() || matches_any(&patterns, &r.name, icase) {
-                crate::argv::errln(&format!("warning: {}", msg::ignoring_broken_ref(&r.name)));
-            }
-            continue;
-        }
-        if !patterns.is_empty() && !matches_any(&patterns, &r.name, icase) {
-            continue;
-        }
-        if matches_any(&excludes, &r.name, icase) {
-            continue;
-        }
-        if let Some(marker) = start_after.as_deref() {
-            if r.name.as_bytes() <= marker.as_bytes() {
-                continue;
-            }
-        }
-        if !filters.points_at.is_empty() && !points_at_any(&objects, &oid, &filters.points_at) {
-            continue;
-        }
-        if filters.by_commit() && !reach.passes(&oid)? {
-            continue;
-        }
-        let symref = match &r.target {
-            Target::Symbolic(t) => Some(t.clone()),
-            Target::Object(_) => None,
-        };
-        items.push(RefItem {
-            name: r.name,
-            oid,
-            symref,
-        });
-    }
-
-    env.choose_bases(items.iter().map(|it| (it.name.as_str(), it.oid)));
-    let mut keyed = Vec::with_capacity(items.len());
-    for it in items {
-        let cache = ItemCache::default();
-        let mut vals = Vec::with_capacity(keys.len());
-        for k in &keys {
-            vals.push(env.value(&k.atom, &it, &cache)?);
-        }
-        keyed.push((vals, (it, cache)));
-    }
-    let suffixes = if keys.iter().any(|k| k.version) {
-        ref_filter::version_suffixes(&config)
-    } else {
-        Vec::new()
-    };
-    let items = ref_filter::sort_items(keyed, &keys, icase, &suffixes, |(it, _)| it.name.as_str());
-
+    let listed = Select::new(&store, &objects, selection, filters)?;
     let mut out = std::io::stdout().lock();
-    for (n, (it, cache)) in items.iter().enumerate() {
-        if max.is_some_and(|m| n >= m) {
-            break;
-        }
-        let mut line = env.render(&fmt.pieces, it, cache, fmt.reset_at_eol)?;
+    let mut shown = 0;
+    let mut show = |line: Option<Vec<u8>>| {
+        let Some(mut line) = line else { return };
         if omit_empty.get() && line.is_empty() {
-            continue;
+            return;
         }
         line.push(b'\n');
         let _ = out.write_all(&line);
+    };
+    if ref_filter::in_store_order(&keys, icase, fmt.atoms()) {
+        // Already in order: each reference is formatted as it is read.
+        for entry in listed {
+            if max.is_some_and(|m| shown >= m) {
+                break;
+            }
+            let Some(it) = report(entry?) else { continue };
+            shown += 1;
+            show(Some(env.render(&fmt.pieces, &it, &ItemCache::default(), fmt.reset_at_eol)?));
+        }
+    } else {
+        let mut items = Vec::new();
+        for entry in listed {
+            if let Some(it) = report(entry?) {
+                items.push(it);
+            }
+        }
+        env.choose_bases(items.iter().map(|it| (it.name.as_str(), it.oid)));
+        let suffixes = if keys.iter().any(|k| k.version) {
+            ref_filter::version_suffixes(&config)
+        } else {
+            Vec::new()
+        };
+        let items = env.sort(items, &keys, icase, &suffixes)?;
+        for (it, cache) in items.iter().take(max.unwrap_or(usize::MAX)) {
+            show(Some(env.render(&fmt.pieces, it, cache, fmt.reset_at_eol)?));
+        }
     }
     let _ = out.flush();
     Ok(0)
+}
+
+/// Warns about a broken reference; the listed reference otherwise.
+fn report(entry: Listed) -> Option<ref_filter::RefItem> {
+    match entry {
+        Listed::Ref(it) => Some(it),
+        Listed::Broken(n) => {
+            crate::argv::errln(&format!("warning: {}", msg::ignoring_broken_ref(&n)));
+            None
+        }
+        Listed::BadName(n) => {
+            let w = rgit_refs::messages::ignoring_broken_name(&n);
+            crate::argv::errln(&format!("warning: {w}"));
+            None
+        }
+    }
 }
 
 /// Resolves `--points-at` (any object) and the reachability filters (a
@@ -347,9 +283,7 @@ fn resolve_filters(
                 _ => Die::Error(rmsg::malformed_object_name(name), 129),
             });
         };
-        let peeled = objects.peel(&id).unwrap_or(id);
-        let kind = objects.kind(&peeled);
-        if kind != Some(ObjectKind::Commit) {
+        if let Err(kind) = f.add(objects, *which, id) {
             if let Some(k) = kind {
                 crate::argv::errln(&format!("error: {}", rmsg::not_a_commit(&id.to_hex(), k.name())));
             }
@@ -362,185 +296,6 @@ fn resolve_filters(
                 129,
             ));
         }
-        match which {
-            Which::Merged => f.merged.push(peeled),
-            Which::NoMerged => f.no_merged.push(peeled),
-            Which::Contains => f.contains.push(peeled),
-            Which::NoContains => f.no_contains.push(peeled),
-        }
     }
     Ok(f)
-}
-
-/// The reference or one of the tags it points to (in a chain of tags)
-/// names one of `points`, or the object at the end of the chain does.
-fn points_at_any(objects: &Objects, oid: &ObjectId, points: &[ObjectId]) -> bool {
-    let mut cur = *oid;
-    for _ in 0..64 {
-        if points.contains(&cur) {
-            return true;
-        }
-        match objects.read(&cur) {
-            Some((ObjectKind::Tag, data)) => {
-                match rgit_object::Tag::parse(objects.hash(), &data)
-                    .ok()
-                    .and_then(|t| t.object().ok())
-                {
-                    Some(next) => cur = next,
-                    None => return false,
-                }
-            }
-            _ => return false,
-        }
-    }
-    false
-}
-
-/// Reachability for `--[no-]contains` and `--[no-]merged`, with the
-/// answers for every commit seen kept across references.
-struct Reach<'a> {
-    objects: &'a Objects,
-    contains: Memo,
-    no_contains: Memo,
-    /// Commits reachable from the `--merged` commits.
-    merged: Option<HashSet<ObjectId>>,
-    no_merged: Option<HashSet<ObjectId>>,
-}
-
-/// Whether commits reach one of `targets`.
-struct Memo {
-    targets: Vec<ObjectId>,
-    known: HashMap<ObjectId, bool>,
-}
-
-fn parents(objects: &Objects, id: &ObjectId) -> Option<Vec<ObjectId>> {
-    match objects.read(id)? {
-        (ObjectKind::Commit, data) => rgit_object::Commit::parse(objects.hash(), &data)
-            .ok()?
-            .parents()
-            .ok(),
-        _ => None,
-    }
-}
-
-impl Memo {
-    fn new(targets: &[ObjectId]) -> Memo {
-        Memo {
-            targets: targets.to_vec(),
-            known: HashMap::new(),
-        }
-    }
-
-    /// Whether `tip` reaches a target; `Err` names a commit that cannot be
-    /// read.
-    fn reaches(&mut self, objects: &Objects, tip: ObjectId) -> Result<bool, ObjectId> {
-        let mut stack: Vec<(ObjectId, Option<Vec<ObjectId>>)> = vec![(tip, None)];
-        while let Some((id, ps)) = stack.pop() {
-            if self.known.contains_key(&id) {
-                continue;
-            }
-            if self.targets.contains(&id) {
-                self.known.insert(id, true);
-                continue;
-            }
-            match ps {
-                None => {
-                    let ps = parents(objects, &id).ok_or(id)?;
-                    let pending: Vec<ObjectId> = ps
-                        .iter()
-                        .filter(|p| !self.known.contains_key(p))
-                        .copied()
-                        .collect();
-                    stack.push((id, Some(ps)));
-                    stack.extend(pending.into_iter().map(|p| (p, None)));
-                }
-                Some(ps) => {
-                    let v = ps.iter().any(|p| self.known.get(p) == Some(&true));
-                    self.known.insert(id, v);
-                }
-            }
-        }
-        Ok(self.known.get(&tip) == Some(&true))
-    }
-}
-
-/// Every commit reachable from `tips` (unreadable commits end the walk).
-fn ancestors(objects: &Objects, tips: &[ObjectId]) -> HashSet<ObjectId> {
-    let mut seen = HashSet::new();
-    let mut todo = tips.to_vec();
-    while let Some(id) = todo.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        todo.extend(parents(objects, &id).unwrap_or_default());
-    }
-    seen
-}
-
-impl<'a> Reach<'a> {
-    fn new(objects: &'a Objects, f: &Filters) -> Reach<'a> {
-        Reach {
-            objects,
-            contains: Memo::new(&f.contains),
-            no_contains: Memo::new(&f.no_contains),
-            merged: (!f.merged.is_empty()).then(|| ancestors(objects, &f.merged)),
-            no_merged: (!f.no_merged.is_empty()).then(|| ancestors(objects, &f.no_merged)),
-        }
-    }
-
-    /// Whether the ref at `oid` passes; only refs to commits (after
-    /// peeling tags) do.
-    fn passes(&mut self, oid: &ObjectId) -> Result<bool, Die> {
-        let Some(commit) = self.objects.peel(oid) else {
-            return Ok(false);
-        };
-        if self.objects.kind(&commit) != Some(ObjectKind::Commit) {
-            return Ok(false);
-        }
-        let objects = self.objects;
-        let failed = |id: ObjectId| {
-            crate::argv::errln(&format!("error: {}", rmsg::could_not_read(&id.to_hex())));
-            crate::argv::errln(&format!("error: {}", rmsg::could_not_parse_commit(&id.to_hex())));
-            Die::Fatal(rmsg::REACHABILITY_FAILED.to_owned())
-        };
-        if !self.contains.targets.is_empty()
-            && !self.contains.reaches(objects, commit).map_err(failed)?
-        {
-            return Ok(false);
-        }
-        if !self.no_contains.targets.is_empty()
-            && self.no_contains.reaches(objects, commit).map_err(failed)?
-        {
-            return Ok(false);
-        }
-        if self.merged.as_ref().is_some_and(|m| !m.contains(&commit)) {
-            return Ok(false);
-        }
-        if self.no_merged.as_ref().is_some_and(|m| m.contains(&commit)) {
-            return Ok(false);
-        }
-        Ok(true)
-    }
-}
-
-/// Literal prefix match up to a `/`, or a glob with `*` not crossing `/`.
-fn matches_any(patterns: &[String], name: &str, icase: bool) -> bool {
-    patterns.iter().any(|p| {
-        let (p, n) = if icase {
-            (p.to_ascii_lowercase(), name.to_ascii_lowercase())
-        } else {
-            (p.clone(), name.to_owned())
-        };
-        if let Some(rest) = n.strip_prefix(p.as_str()) {
-            if rest.is_empty() || p.ends_with('/') || rest.starts_with('/') {
-                return true;
-            }
-        }
-        p.contains(['*', '?', '[', '\\'])
-            && wildmatch(
-                &rgit_bstr::to_bytes(&p),
-                &rgit_bstr::to_bytes(&n),
-                WildmatchFlags::PATHNAME,
-            )
-    })
 }

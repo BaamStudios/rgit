@@ -477,7 +477,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         forked: upstream_patterns(&c, &forked)?,
         keys: crate::ref_filter::parse_sort_keys(&sort_specs)?,
         format: match format.borrow().as_deref() {
-            Some(f) => Some(crate::ref_filter::RefFormat::parse(f)?),
+            Some(f) => Some(crate::ref_filter::parse_format(f)?),
             None => None,
         },
         omit_empty: omit_empty.get(),

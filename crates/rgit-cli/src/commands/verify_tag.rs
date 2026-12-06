@@ -12,7 +12,7 @@ use rgit_object::ObjectKind;
 
 use crate::messages::signing as msg;
 use crate::prelude::*;
-use crate::ref_filter::{RefFormat, RefValues, RepoParts};
+use crate::ref_filter::{RefValues, RepoParts};
 use crate::refs_support::{self, Objects, Revs};
 use crate::repo::Mode;
 use crate::signing::{Settings, Trust, verify};
@@ -42,7 +42,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let store = refs_support::ref_store(&setup, &config);
     let format = match format.into_inner() {
         Some(f) => {
-            let f = RefFormat::parse(&f)?;
+            let f = crate::ref_filter::parse_format(&f)?;
             if f.has_rest() {
                 return Err(Die::Fatal(crate::messages::tag::rejected_atom("rest")));
             }

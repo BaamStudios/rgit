@@ -109,6 +109,7 @@ pub mod patch_id;
 pub mod pretty;
 pub mod pull;
 pub mod push;
+pub mod ref_filter;
 pub mod ref_update;
 pub mod reflog;
 pub mod refs;
