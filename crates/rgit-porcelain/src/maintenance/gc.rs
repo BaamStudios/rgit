@@ -6,7 +6,7 @@
 //! runs apart ([`PidLock`]).
 //!
 //! The command line runs the steps as child processes, like git; the
-//! facade `rgit` runs them in its own process.
+//! facade `rgit-lib` runs them in its own process.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};

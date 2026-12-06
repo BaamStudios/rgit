@@ -10,6 +10,8 @@
 //! output of a command. It is a small facade over the internal `rgit-*`
 //! crates, which stay free to change.
 //!
+//! Package `rgit-lib`, imported as `rgit`; project website: <https://rgit-scm.org>.
+//!
 //! # Quick start
 //!
 //! ```no_run
@@ -47,7 +49,7 @@
 //! ```
 //!
 //! More complete programs are in the `examples/` directory of this crate
-//! (`cargo run -p rgit --example status -- <dir>`).
+//! (`cargo run -p rgit-lib --example status -- <dir>`).
 //!
 //! # The API at a glance
 //!

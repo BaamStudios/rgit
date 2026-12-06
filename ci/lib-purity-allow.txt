@@ -104,9 +104,9 @@ crates/rgit-transport/src/sigpipe.rs:static STATE  #734 IgnoreSigpipe guard coun
 crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #734 IgnoreSigpipe guard: ignores SIGPIPE while writing to a child, restores it on drop
 crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #734 IgnoreSigpipe guard: ignores SIGPIPE while writing to a child, restores it on drop
 crates/rgit-version/src/lib.rs:static AGENT  #724 GIT_USER_AGENT set once by the host (rgit_version::set_user_agent)
-crates/rgit/src/init.rs:std::path::absolute  #734 resolves the path argument once (ADR 0005 section 5)
-crates/rgit/src/remote/clone.rs:std::path::absolute  #732 resolves the clone reference path argument once (ADR 0005 section 5)
-crates/rgit/src/remote/clone.rs:std::path::absolute  #732 resolves the clone destination path argument once (ADR 0005 section 5)
-crates/rgit/src/remote/clone.rs:std::path::absolute  #732 resolves the --separate-git-dir path argument once (ADR 0005 section 5)
-crates/rgit/src/remote/clone.rs:std::env::current_dir  #732 resolves the clone source path argument once, kept as given like git (ADR 0005 section 5)
-crates/rgit/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)
+crates/rgit-lib/src/init.rs:std::path::absolute  #734 resolves the path argument once (ADR 0005 section 5)
+crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the clone reference path argument once (ADR 0005 section 5)
+crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the clone destination path argument once (ADR 0005 section 5)
+crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the --separate-git-dir path argument once (ADR 0005 section 5)
+crates/rgit-lib/src/remote/clone.rs:std::env::current_dir  #732 resolves the clone source path argument once, kept as given like git (ADR 0005 section 5)
+crates/rgit-lib/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)

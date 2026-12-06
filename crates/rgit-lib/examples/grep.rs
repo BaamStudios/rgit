@@ -5,8 +5,8 @@
 //! function headers, `path-line-text` for context).
 //!
 //! ```text
-//! cargo run -p rgit --example grep -- [--untracked] [--recurse-submodules] [-W] <repository> <pattern> [<path>...]
-//! cargo run -p rgit --example grep -- -W . 'fn (grep|search)' crates
+//! cargo run -p rgit-lib --example grep -- [--untracked] [--recurse-submodules] [-W] <repository> <pattern> [<path>...]
+//! cargo run -p rgit-lib --example grep -- -W . 'fn (grep|search)' crates
 //! ```
 
 use std::process::ExitCode;

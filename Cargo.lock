@@ -567,51 +567,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
-name = "rgit"
-version = "0.1.0"
-dependencies = [
- "bstr",
- "rgit-apply",
- "rgit-attr",
- "rgit-bstr",
- "rgit-commit",
- "rgit-commitgraph",
- "rgit-config",
- "rgit-convert",
- "rgit-date",
- "rgit-diff",
- "rgit-difftest",
- "rgit-fetch",
- "rgit-fs",
- "rgit-hash",
- "rgit-hook",
- "rgit-ident",
- "rgit-index",
- "rgit-merge",
- "rgit-messages",
- "rgit-notes",
- "rgit-object",
- "rgit-odb",
- "rgit-pack",
- "rgit-pathspec",
- "rgit-porcelain",
- "rgit-progress",
- "rgit-protocol",
- "rgit-refs",
- "rgit-remote",
- "rgit-repo",
- "rgit-rerere",
- "rgit-revwalk",
- "rgit-submodule",
- "rgit-trailer",
- "rgit-transport",
- "rgit-unpack",
- "rgit-worktree",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
 name = "rgit-apply"
 version = "0.1.0"
 dependencies = [
@@ -664,7 +619,6 @@ dependencies = [
  "mimalloc",
  "regex",
  "regex-automata",
- "rgit",
  "rgit-apply",
  "rgit-archive",
  "rgit-attr",
@@ -684,6 +638,7 @@ dependencies = [
  "rgit-http",
  "rgit-ident",
  "rgit-index",
+ "rgit-lib",
  "rgit-mail",
  "rgit-mailinfo",
  "rgit-mailnet",
@@ -901,6 +856,51 @@ dependencies = [
  "rgit-fs",
  "rgit-hash",
  "rgit-trace",
+ "thiserror",
+]
+
+[[package]]
+name = "rgit-lib"
+version = "0.1.0"
+dependencies = [
+ "bstr",
+ "rgit-apply",
+ "rgit-attr",
+ "rgit-bstr",
+ "rgit-commit",
+ "rgit-commitgraph",
+ "rgit-config",
+ "rgit-convert",
+ "rgit-date",
+ "rgit-diff",
+ "rgit-difftest",
+ "rgit-fetch",
+ "rgit-fs",
+ "rgit-hash",
+ "rgit-hook",
+ "rgit-ident",
+ "rgit-index",
+ "rgit-merge",
+ "rgit-messages",
+ "rgit-notes",
+ "rgit-object",
+ "rgit-odb",
+ "rgit-pack",
+ "rgit-pathspec",
+ "rgit-porcelain",
+ "rgit-progress",
+ "rgit-protocol",
+ "rgit-refs",
+ "rgit-remote",
+ "rgit-repo",
+ "rgit-rerere",
+ "rgit-revwalk",
+ "rgit-submodule",
+ "rgit-trailer",
+ "rgit-transport",
+ "rgit-unpack",
+ "rgit-worktree",
+ "tempfile",
  "thiserror",
 ]
 

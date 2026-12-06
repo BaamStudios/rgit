@@ -2,7 +2,7 @@
 //! Clone a repository, then fetch from it with the server's messages
 //! printed as `remote:` lines.
 //!
-//! `cargo run -p rgit --example transfer -- <url> <directory>`
+//! `cargo run -p rgit-lib --example transfer -- <url> <directory>`
 
 use std::sync::Arc;
 

@@ -4,7 +4,7 @@
 //! `GIT_INDEX_FILE=<file> git add <path>... && GIT_INDEX_FILE=<file> git ls-files --stage`.
 //!
 //! ```text
-//! cargo run -p rgit --example staging_index -- <dir> <index-file> <path>...
+//! cargo run -p rgit-lib --example staging_index -- <dir> <index-file> <path>...
 //! ```
 //!
 //! The handle gets the user's environment plus `RGIT_EXAMPLE=1` for the

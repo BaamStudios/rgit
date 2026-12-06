@@ -4,8 +4,8 @@
 //! their notes, and the newest entries of the reflog of `HEAD`.
 //!
 //! ```text
-//! cargo run -p rgit --example pretty -- <repository>
-//! cargo run -p rgit --example pretty -- .
+//! cargo run -p rgit-lib --example pretty -- <repository>
+//! cargo run -p rgit-lib --example pretty -- .
 //! ```
 
 use std::process::ExitCode;

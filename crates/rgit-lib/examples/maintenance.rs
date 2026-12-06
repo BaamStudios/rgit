@@ -4,8 +4,8 @@
 //! `git gc --auto`).
 //!
 //! ```text
-//! cargo run -p rgit --example maintenance -- <repository>
-//! cargo run -p rgit --example maintenance -- . --gc
+//! cargo run -p rgit-lib --example maintenance -- <repository>
+//! cargo run -p rgit-lib --example maintenance -- . --gc
 //! ```
 
 use std::process::ExitCode;

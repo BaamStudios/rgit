@@ -4,8 +4,8 @@
 //! progress, like `git <operation> --continue`.
 //!
 //! ```text
-//! cargo run -p rgit --example rebase -- [--signoff] [--autostash] <upstream> [<dir>]
-//! cargo run -p rgit --example rebase -- --continue [<dir>]
+//! cargo run -p rgit-lib --example rebase -- [--signoff] [--autostash] <upstream> [<dir>]
+//! cargo run -p rgit-lib --example rebase -- --continue [<dir>]
 //! ```
 //!
 //! The notes of the rewritten commits are copied as `notes.rewriteRef`

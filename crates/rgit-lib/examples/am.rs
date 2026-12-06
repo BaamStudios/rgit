@@ -4,8 +4,8 @@
 //! `--abort`.
 //!
 //! ```text
-//! cargo run -p rgit --example am -- <mbox>
-//! cargo run -p rgit --example am -- --continue | --skip | --abort
+//! cargo run -p rgit-lib --example am -- <mbox>
+//! cargo run -p rgit-lib --example am -- --continue | --skip | --abort
 //! ```
 //!
 //! Run it in the work tree of a repository. A stop prints the patch and

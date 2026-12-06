@@ -4,7 +4,7 @@
 //! renames, the upstream and the operation in progress.
 //!
 //! ```text
-//! cargo run -p rgit --example status -- [<dir>]
+//! cargo run -p rgit-lib --example status -- [<dir>]
 //! ```
 //!
 //! The repository is found from `<dir>` (default: the current directory)

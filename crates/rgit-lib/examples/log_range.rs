@@ -3,8 +3,8 @@
 //! `git log --oneline --first-parent <range>`.
 //!
 //! ```text
-//! cargo run -p rgit --example log_range -- <repository> [<range>] [<max-count>]
-//! cargo run -p rgit --example log_range -- . v1.0..main 20
+//! cargo run -p rgit-lib --example log_range -- <repository> [<range>] [<max-count>]
+//! cargo run -p rgit-lib --example log_range -- . v1.0..main 20
 //! ```
 //!
 //! `<range>` is any revision argument `git log` takes (`main`, `^v1.0`,

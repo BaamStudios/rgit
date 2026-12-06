@@ -3,7 +3,7 @@
 //! `git merge --no-edit <branch>`.
 //!
 //! ```text
-//! cargo run -p rgit --example merge -- <branch> [<dir>]
+//! cargo run -p rgit-lib --example merge -- <branch> [<dir>]
 //! ```
 //!
 //! On conflicts the merge stops with the conflicted paths listed; resolve

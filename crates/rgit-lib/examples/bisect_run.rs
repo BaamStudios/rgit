@@ -5,7 +5,7 @@
 //! done.
 //!
 //! ```text
-//! cargo run -p rgit --example bisect_run -- <bad> <good> <cmd> [<arg>...]
+//! cargo run -p rgit-lib --example bisect_run -- <bad> <good> <cmd> [<arg>...]
 //! ```
 //!
 //! The command runs in the top of the work tree; its exit code is read as

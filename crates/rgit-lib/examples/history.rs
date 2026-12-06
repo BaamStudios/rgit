@@ -4,8 +4,8 @@
 //! `git describe --tags --always`) and a blame of it.
 //!
 //! ```text
-//! cargo run -p rgit --example history -- <repository> <path>
-//! cargo run -p rgit --example history -- . crates/rgit/src/lib.rs
+//! cargo run -p rgit-lib --example history -- <repository> <path>
+//! cargo run -p rgit-lib --example history -- . crates/rgit-lib/src/lib.rs
 //! ```
 
 use std::process::ExitCode;

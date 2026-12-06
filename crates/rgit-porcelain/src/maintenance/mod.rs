@@ -10,7 +10,7 @@
 //!
 //! The functions take the parts of a repository they need (the objects
 //! directory, the configuration, the reference store) so that the command
-//! line and the facade `rgit` call them with what they have. They print
+//! line and the facade `rgit-lib` call them with what they have. They print
 //! nothing: warnings go to a [`rgit_progress::callback::Sink`], results
 //! are returned.
 

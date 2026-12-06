@@ -2,7 +2,7 @@
 //! Stop a long history walk from another thread.
 //!
 //! ```text
-//! cargo run -p rgit --example cancel_log -- <repository> [<milliseconds>]
+//! cargo run -p rgit-lib --example cancel_log -- <repository> [<milliseconds>]
 //! ```
 //!
 //! The walk counts every commit reachable from all branches and tags. A

@@ -6,7 +6,7 @@
 //! hash-object --path`).
 //!
 //! ```text
-//! cargo run -p rgit --example worktree_content -- <dir> <path>...
+//! cargo run -p rgit-lib --example worktree_content -- <dir> <path>...
 //! ```
 //!
 //! Paths are relative to the top of the work tree of the repository

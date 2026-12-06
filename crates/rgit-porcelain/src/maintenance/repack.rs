@@ -8,7 +8,7 @@
 //!
 //! The command line runs these steps with the features that are its own
 //! around them (`--geometric`, `--filter`, cruft packs, bitmaps); the
-//! facade `rgit` runs them for its `repack` and `gc`.
+//! facade `rgit-lib` runs them for its `repack` and `gc`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

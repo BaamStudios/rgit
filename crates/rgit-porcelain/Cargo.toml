@@ -1,6 +1,6 @@
 [package]
 name = "rgit-porcelain"
-description = "The git operations of rgit as a library (repository handle first; ADR 0005, tier between the plumbing crates and the facade `rgit`)"
+description = "The git operations of rgit as a library (repository handle first; ADR 0005, tier between the plumbing crates and the facade `rgit-lib`)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

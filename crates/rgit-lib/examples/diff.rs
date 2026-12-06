@@ -2,7 +2,7 @@
 //! Print what `git diff` prints, or a summary of the changes.
 //!
 //! ```text
-//! cargo run -p rgit --example diff -- [--cached | <rev> | <rev> <rev>] [--stat | --dirstat]
+//! cargo run -p rgit-lib --example diff -- [--cached | <rev> | <rev> <rev>] [--stat | --dirstat]
 //!     [--color] [--color-moved] [--ext-diff] [--reverse] [--pickaxe=<string>]
 //! ```
 //!

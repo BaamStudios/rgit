@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! `git branch -a -vv`, `git tag -l` and `git worktree list` in a few
-//! lines: `cargo run -p rgit --example branches -- <dir>`.
+//! lines: `cargo run -p rgit-lib --example branches -- <dir>`.
 
 use std::process::ExitCode;
 

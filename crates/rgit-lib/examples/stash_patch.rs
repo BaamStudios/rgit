@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! `git stash -p` with the terminal question done by the caller: every
 //! hunk is shown and stashed when the answer is `y`.
-//! `cargo run -p rgit --example stash_patch -- <dir>`.
+//! `cargo run -p rgit-lib --example stash_patch -- <dir>`.
 
 use std::io::{BufRead, Write};
 use std::process::ExitCode;

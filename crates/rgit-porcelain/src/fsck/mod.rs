@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! `git fsck` (Documentation/git-fsck.adoc, fsck-msgids, config/fsck):
 //! verify the objects of a repository and their connectivity (#733). The
-//! command line and the facade `rgit` run this same checker.
+//! command line and the facade `rgit-lib` run this same checker.
 //!
 //! The checker prints nothing: everything it finds is handed to a
 //! callback as an [`Event`], in the order git prints it, and the caller

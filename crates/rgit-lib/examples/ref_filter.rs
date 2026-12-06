@@ -3,7 +3,7 @@
 //! optional patterns; tags sort by version, newest first.
 //!
 //! ```text
-//! cargo run -p rgit --example ref_filter -- '%(refname:short) %(objectname:short)' refs/tags
+//! cargo run -p rgit-lib --example ref_filter -- '%(refname:short) %(objectname:short)' refs/tags
 //! ```
 
 use rgit::{RefFilterOptions, Repository};

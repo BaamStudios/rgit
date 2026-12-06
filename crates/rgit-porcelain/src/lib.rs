@@ -19,7 +19,7 @@
 //! ```
 //!
 //! Dependencies point downwards only. Programs that embed rgit use the
-//! facade `rgit`. A command parses its options, calls this crate and
+//! facade `rgit-lib`. A command parses its options, calls this crate and
 //! renders the result in git's format; a facade method converts its
 //! options, calls the same function and returns API types. The command
 //! line uses the facade only to turn an `rgit::Error` into its message and

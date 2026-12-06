@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! `git sparse-checkout set <dirs>` followed by `git sparse-checkout list`:
-//! `cargo run -p rgit --example sparse_checkout -- <dir> <cone-dir>...`.
+//! `cargo run -p rgit-lib --example sparse_checkout -- <dir> <cone-dir>...`.
 //! Without directories it prints the current patterns.
 
 use std::process::ExitCode;

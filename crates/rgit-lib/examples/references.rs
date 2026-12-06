@@ -3,8 +3,8 @@
 //! `git for-each-ref --format='%(objectname) %(refname)' <prefix>`.
 //!
 //! ```text
-//! cargo run -p rgit --example references -- <repository> [<prefix>]
-//! cargo run -p rgit --example references -- /srv/git/project.git refs/tags/
+//! cargo run -p rgit-lib --example references -- <repository> [<prefix>]
+//! cargo run -p rgit-lib --example references -- /srv/git/project.git refs/tags/
 //! ```
 //!
 //! The repository is opened isolated, the way a server would: no

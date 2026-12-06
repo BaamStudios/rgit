@@ -4,7 +4,7 @@
 //! git prints (`[main 1a2b3c4] <message>`).
 //!
 //! ```text
-//! cargo run -p rgit --example commit -- <dir> <message> [--hooks]
+//! cargo run -p rgit-lib --example commit -- <dir> <message> [--hooks]
 //! ```
 //!
 //! The repository is found from `<dir>` upwards. The user's identity and
