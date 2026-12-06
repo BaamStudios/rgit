@@ -868,10 +868,9 @@ impl RepackOptions {
     /// Leave the objects that `spec` filters out (`blob:none`,
     /// `blob:limit=<n>`, `tree:<depth>`, `object:type=<type>`; several
     /// combine) out of the new pack and put them into a pack of their
-    /// own (`--filter`, `gc.repackFilter`); the objects of the index are
-    /// always kept. When the filter leaves nothing out, no second pack is
-    /// written (git writes an empty one). The `sparse:oid=` filter is
-    /// refused.
+    /// own (`--filter`, `gc.repackFilter`); the blobs of the index are
+    /// always kept. When the filter leaves nothing out, that pack is
+    /// empty, as with git. The `sparse:oid=` filter is refused.
     ///
     /// ```
     /// // Like `git repack -a -d --filter=blob:limit=1m --filter-to=/srv/blobs/pack`.

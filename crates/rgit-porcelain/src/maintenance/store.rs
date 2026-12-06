@@ -412,6 +412,47 @@ pub fn write_packs_named(
     if objects.is_empty() {
         return Ok(Vec::new());
     }
+    write_packs_any(odb, pack_dir, prefix_name, objects, opts, max_size)
+}
+
+/// Write an empty pack (with its `.idx`, and `.rev`) named
+/// `<prefix_name>-<checksum>.pack` into `pack_dir`, as `git pack-objects
+/// --stdin-packs` does when no object is left: what `repack --filter`
+/// writes when the filter leaves nothing out. Returns its checksum.
+///
+/// ```no_run
+/// # fn demo(odb: &rgit_odb::ObjectDatabase, opts: &rgit_porcelain::maintenance::store::PackOptions)
+/// #     -> Result<(), rgit_porcelain::Error> {
+/// let pack_dir = std::path::Path::new("/srv/repo/.git/objects/pack");
+/// let id = rgit_porcelain::maintenance::store::write_empty_pack_named(odb, pack_dir, "pack", opts)?;
+/// println!("pack-{id}.pack");
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+/// The pack or one of its files cannot be written.
+pub fn write_empty_pack_named(
+    odb: &ObjectDatabase,
+    pack_dir: &Path,
+    prefix_name: &str,
+    opts: &PackOptions,
+) -> Result<ObjectId, Error> {
+    let names = write_packs_any(odb, pack_dir, prefix_name, &[], opts, None)?;
+    names
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::fatal("no pack written".to_owned()))
+}
+
+fn write_packs_any(
+    odb: &ObjectDatabase,
+    pack_dir: &Path,
+    prefix_name: &str,
+    objects: &[ListedObject],
+    opts: &PackOptions,
+    max_size: Option<u64>,
+) -> Result<Vec<ObjectId>, Error> {
     let hash = odb.hash_kind();
     std::fs::create_dir_all(pack_dir).map_err(|e| io_fatal(pack_dir, e))?;
     let prefix = format!(".tmp-{}-pack-", std::process::id());

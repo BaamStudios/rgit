@@ -142,9 +142,6 @@ impl Repository {
                 ids.push(id);
             }
         }
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
         let described = rgit_pack::write::describe(odb, self.object_format(), &ids)
             .map_err(|e| maintenance(e.to_string()))?;
         let ordered = rgit_pack::write::pack_order(&described);
@@ -160,6 +157,12 @@ impl Repository {
         };
         if prefix.is_some() {
             std::fs::create_dir_all(&dir).map_err(|e| Error::io(dir.clone(), e))?;
+        }
+        if ordered.is_empty() {
+            // Nothing left out: an empty pack, as git writes.
+            return pm::store::write_empty_pack_named(odb, &dir, &name, opts)
+                .map(|id| vec![id])
+                .map_err(porcelain_error);
         }
         pm::store::write_packs_named(odb, &dir, &name, &ordered, opts, size_limit)
             .map_err(porcelain_error)

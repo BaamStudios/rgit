@@ -175,9 +175,9 @@ More of `git repack`:
   the replaced packs, into a pack of their own; `filter_to(prefix)`
   (`--filter-to`) puts that pack elsewhere (the objects are then gone
   from the repository unless that directory is made an alternate). The
-  blobs of the index are always kept, as in git. When nothing is left
-  out no second pack is written (git writes an empty one); `sparse:oid=`
-  filters are refused.
+  blobs of the index are always kept, and when nothing is left out the
+  second pack is empty, both as in git; `sparse:oid=` filters are
+  refused.
 - `run_hooks` runs `gc.recentObjectsHook` for an expiring cruft repack.
 
 ```rust,no_run

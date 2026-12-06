@@ -1033,4 +1033,25 @@ fn filtered_repack_like_git() {
         pack_counts(&twin2.join(".git/objects/pack"))
     );
     assert_fsck(&fx2);
+    // A filter that leaves nothing out: git writes an empty pack.
+    let fx3 = many_packs();
+    let twin3 = twin_named(&fx3, "filtered-nothing");
+    git_in(
+        &fx3,
+        &twin3,
+        &["repack", "-q", "-a", "-d", "--filter=blob:limit=1m"],
+    );
+    let repo3 = open(&fx3);
+    repo3
+        .repack(
+            &RepackOptions::new()
+                .all(true)
+                .delete(true)
+                .filter("blob:limit=1m"),
+        )
+        .unwrap();
+    let ours3 = pack_counts(&fx3.work_dir().join(".git/objects/pack"));
+    assert_eq!(ours3, pack_counts(&twin3.join(".git/objects/pack")));
+    assert_eq!(ours3[0], (false, 0), "{ours3:?}");
+    assert_fsck(&fx3);
 }
