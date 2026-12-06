@@ -1416,6 +1416,7 @@ impl Repository {
                         .textconv
                 },
                 self.temp_dir(),
+                self.repo.child_env.clone(),
             ));
         }
         let not_found = |message: String| Error::PathNotFound {

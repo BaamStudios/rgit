@@ -832,6 +832,7 @@ impl Repository {
         let args = rgit_porcelain::grep::open_files_args(&pager, &names, pattern);
         let refs: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsString::as_os_str).collect();
         let mut cmd = rgit_ident::editor::shell_command(&pager, &refs);
+        self.repo.child_env.apply(&mut cmd);
         if let Some(top) = self.work_dir() {
             cmd.current_dir(top);
         }
@@ -1093,13 +1094,17 @@ impl GrepMatches<'_> {
         });
         let (data, binary_attr) = match textconv_cmd {
             Some(cmd) => {
-                let converted =
-                    rgit_porcelain::grep::run_textconv(&cmd, &data, &self.repo.temp_dir())
-                        .map_err(|message| Error::Conversion {
-                            path: path.clone().into(),
-                            message,
-                            diagnostics: Vec::new(),
-                        })?;
+                let converted = rgit_porcelain::grep::run_textconv(
+                    &cmd,
+                    &data,
+                    &self.repo.temp_dir(),
+                    &self.repo.repo.child_env,
+                )
+                .map_err(|message| Error::Conversion {
+                    path: path.clone().into(),
+                    message,
+                    diagnostics: Vec::new(),
+                })?;
                 (converted, Some(false))
             }
             None => (data, binary_attr),

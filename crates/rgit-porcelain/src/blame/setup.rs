@@ -260,12 +260,14 @@ pub fn read_ignore_revs(
 
 /// The textconv filter of a blame: every version of a file goes through
 /// the textconv program `lookup` gives for its path (each path looked up
-/// once; `None`: no filter), run with its temporary file in `tmp_dir`. A
+/// once; `None`: no filter), run with its temporary file in `tmp_dir` and
+/// the environment `env` (a library passes [`crate::Repo::child_env`]). A
 /// failing program leaves the content as it is.
 #[must_use]
 pub fn textconv_filter<'r>(
     lookup: impl Fn(&[u8]) -> Option<String> + 'r,
     tmp_dir: PathBuf,
+    env: rgit_config::ChildEnv,
 ) -> TextConv<'r> {
     let commands: std::cell::RefCell<HashMap<Vec<u8>, Option<String>>> =
         std::cell::RefCell::new(HashMap::new());
@@ -276,7 +278,9 @@ pub fn textconv_filter<'r>(
             .or_insert_with(|| lookup(p))
             .clone();
         match cmd {
-            Some(cmd) => crate::diff::driver::run_textconv(&cmd, &data, &tmp_dir).unwrap_or(data),
+            Some(cmd) => {
+                crate::diff::driver::run_textconv_with(&cmd, &data, &tmp_dir, &env).unwrap_or(data)
+            }
             None => data,
         }
     })

@@ -31,6 +31,14 @@ pub fn run(
         (false, Some(f)) => Output::File(f),
         (false, None) => Output::Inherit,
     };
-    rgit_porcelain::diff::external::run(prog, call, cwd, prefix, output, &std::env::temp_dir())
-        .map_err(|d| Die::Fatal(d.to_string()))
+    rgit_porcelain::diff::external::run(
+        prog,
+        call,
+        cwd,
+        prefix,
+        output,
+        &std::env::temp_dir(),
+        &rgit_config::ChildEnv::inherit(),
+    )
+    .map_err(|d| Die::Fatal(d.to_string()))
 }

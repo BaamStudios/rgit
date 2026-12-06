@@ -400,6 +400,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
         sb.textconv = Some(score::textconv_filter(
             move |p: &[u8]| textconv_command(repo_ref, p),
             std::env::temp_dir(),
+            rgit_config::ChildEnv::inherit(),
         ));
     }
     let mut fake: Option<(usize, Info)> = None;

@@ -493,7 +493,12 @@ impl Attrs<'_> {
 }
 
 fn run_textconv(cmd: &str, data: &[u8]) -> Result<Vec<u8>, Die> {
-    rgit_porcelain::grep::run_textconv(cmd, data, &std::env::temp_dir()).map_err(Die::Fatal)
+    rgit_porcelain::grep::run_textconv(
+        cmd,
+        data,
+        &std::env::temp_dir(),
+        &rgit_config::ChildEnv::inherit(),
+    ).map_err(Die::Fatal)
 }
 
 struct Grepper<'a> {

@@ -166,8 +166,9 @@ pub fn os(b: &[u8]) -> std::ffi::OsString {
 }
 
 /// Run `prog` for one pair in `cwd`, with `GIT_PREFIX` set to `prefix`
-/// when given and temporary files below `tmp_dir`; returns whether the
-/// files differ.
+/// when given and temporary files below `tmp_dir`, started from the
+/// environment `env` (a library passes [`crate::Repo::child_env`]);
+/// returns whether the files differ.
 ///
 /// # Errors
 /// [`Died`] when the program cannot run, is killed or fails.
@@ -178,6 +179,7 @@ pub fn run(
     prefix: Option<std::ffi::OsString>,
     output: Output<'_>,
     tmp_dir: &Path,
+    env: &rgit_config::ChildEnv,
 ) -> Result<bool, Died> {
     let died = || Died {
         path: call.path.to_vec(),
@@ -215,6 +217,7 @@ pub fn run(
     }
     let arg_refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
     let mut cmd = rgit_ident::editor::shell_command(&prog.cmd, &arg_refs);
+    env.apply(&mut cmd);
     cmd.env("GIT_DIFF_PATH_COUNTER", call.counter.to_string())
         .env("GIT_DIFF_PATH_TOTAL", call.total.to_string());
     if let Some(p) = prefix {

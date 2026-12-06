@@ -1139,3 +1139,48 @@ fn external_diff_programs_run_like_git() {
     let err = diff.write_patch(&mut Vec::new()).unwrap_err();
     assert!(err.to_string().contains("external diff died"), "{err}");
 }
+
+#[test]
+fn spawned_programs_get_the_handles_environment() {
+    let fx = two_commits()
+        .write(".gitattributes", "*.txt diff=mark\n")
+        .git([
+            "config",
+            "diff.mark.textconv",
+            "f() { cat \"$1\"; printf '%s\\n' \"$RGIT_TEST_MARK\"; }; f",
+        ])
+        .git([
+            "config",
+            "diff.external",
+            "printf 'ext %s\\n' \"$RGIT_TEST_MARK\" #",
+        ]);
+    if fx.is_skipped() {
+        return;
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let env = rgit::MapEnv::new([
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("PATH", path.as_str()),
+        ("RGIT_TEST_MARK", "from-the-handle"),
+    ]);
+    let repo = rgit::OpenOptions::new()
+        .environment(env)
+        .open(fx.work_dir())
+        .unwrap();
+    let (one, two) = (id(&repo, "HEAD~1"), id(&repo, "HEAD"));
+    let o = || DiffOptions::tree_to_tree(Some(one), Some(two));
+    let ext = patch(&repo, o().external_diff(true));
+    assert!(ext.contains("ext from-the-handle"), "{ext}");
+    let conv = patch(&repo, o().pathspec(["a.txt"]));
+    assert!(conv.contains("from-the-handle"), "{conv}");
+    let found: Vec<_> = repo
+        .grep(
+            rgit::GrepOptions::new()
+                .pattern("from-the-handle")
+                .textconv(true),
+        )
+        .unwrap()
+        .map(|f| f.unwrap().path().to_owned())
+        .collect();
+    assert!(found.iter().any(|p| p == "a.txt"), "{found:?}");
+}

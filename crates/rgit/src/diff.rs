@@ -1892,6 +1892,7 @@ impl<'r> Diff<'r> {
             None,
             external::Output::Capture(out),
             &self.tmp_dir(),
+            &repo.repo.child_env,
         )
         .map(|_| ())
         .map_err(|died| Error::Conversion {

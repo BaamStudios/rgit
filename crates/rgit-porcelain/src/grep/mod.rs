@@ -68,11 +68,18 @@ pub fn diff_attribute<'s>(
 }
 
 /// Runs the textconv command `cmd` of a diff driver on `data` (handed
-/// over as a temporary file below `tmp_dir`) for `--textconv`.
+/// over as a temporary file below `tmp_dir`) for `--textconv`, started
+/// from the environment `env` (a library passes
+/// [`crate::Repo::child_env`]).
 ///
 /// # Errors
 /// git's message when the command cannot run or fails.
-pub fn run_textconv(cmd: &str, data: &[u8], tmp_dir: &std::path::Path) -> Result<Vec<u8>, String> {
+pub fn run_textconv(
+    cmd: &str,
+    data: &[u8],
+    tmp_dir: &std::path::Path,
+    env: &rgit_config::ChildEnv,
+) -> Result<Vec<u8>, String> {
     use std::io::Write;
     let failed = || crate::messages::grep::textconv_failed(cmd);
     // A file of our own: the first free number.
@@ -96,9 +103,9 @@ pub fn run_textconv(cmd: &str, data: &[u8], tmp_dir: &std::path::Path) -> Result
         let _ = std::fs::remove_file(&tmp);
         return Err(failed());
     }
-    let out = rgit_ident::editor::shell_command(cmd, &[tmp.as_os_str()])
-        .stdin(std::process::Stdio::null())
-        .output();
+    let mut command = rgit_ident::editor::shell_command(cmd, &[tmp.as_os_str()]);
+    env.apply(&mut command);
+    let out = command.stdin(std::process::Stdio::null()).output();
     let _ = std::fs::remove_file(&tmp);
     match out {
         Ok(o) if o.status.success() => Ok(o.stdout),
