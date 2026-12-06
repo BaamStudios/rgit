@@ -114,6 +114,75 @@ fn flatten_tree_with(
     walk(repo, tree, b"", whole, out)
 }
 
+/// The blobs of the trees `old` and `new` where they differ: entries in
+/// subtrees both trees share are left out of both lists. [`diff`] of the
+/// two lists gives the same pairs as of the full lists, without reading
+/// the unchanged parts of the trees.
+pub fn changed_flats(repo: &Repo, old: &ObjectId, new: &ObjectId) -> Result<(Flat, Flat), Die> {
+    fn entries(repo: &Repo, tree: Option<&ObjectId>) -> Result<Vec<rgit_object::TreeEntry>, Die> {
+        let Some(tree) = tree else {
+            return Ok(Vec::new());
+        };
+        match repo.read_object(tree) {
+            Some(Object::Tree(t)) => Ok(t.entries),
+            _ => Err(Die::Fatal(crate::messages::ls_tree::could_not_read(
+                &tree.to_hex(),
+            ))),
+        }
+    }
+    fn walk(
+        repo: &Repo,
+        old: Option<&ObjectId>,
+        new: Option<&ObjectId>,
+        base: &[u8],
+        out: (&mut Flat, &mut Flat),
+    ) -> Result<(), Die> {
+        let (old_out, new_out) = out;
+        let a = entries(repo, old)?;
+        let b = entries(repo, new)?;
+        // Each name with its (mode, id) in the old and the new tree.
+        type Sides = [Option<(u32, ObjectId)>; 2];
+        let mut names: BTreeMap<&[u8], Sides> = BTreeMap::new();
+        for e in &a {
+            names.entry(&e.name).or_default()[0] = Some((e.mode.canonical().bits(), e.oid));
+        }
+        for e in &b {
+            names.entry(&e.name).or_default()[1] = Some((e.mode.canonical().bits(), e.oid));
+        }
+        let is_tree = |m: u32| m & 0o170000 == 0o040000;
+        for (name, [x, y]) in names {
+            if x == y {
+                continue;
+            }
+            let mut path = base.to_vec();
+            path.extend_from_slice(name);
+            let dir =
+                |s: &Option<(u32, ObjectId)>| s.filter(|(m, _)| is_tree(*m)).map(|(_, id)| id);
+            let (dx, dy) = (dir(&x), dir(&y));
+            if dx.is_some() || dy.is_some() {
+                let mut sub = path.clone();
+                sub.push(b'/');
+                walk(
+                    repo,
+                    dx.as_ref(),
+                    dy.as_ref(),
+                    &sub,
+                    (&mut *old_out, &mut *new_out),
+                )?;
+            }
+            for (side, out) in [(x, &mut *old_out), (y, &mut *new_out)] {
+                if let Some((mode, oid)) = side.filter(|(m, _)| !is_tree(*m)) {
+                    out.insert(path.clone(), Side { mode, oid });
+                }
+            }
+        }
+        Ok(())
+    }
+    let (mut a, mut b) = (Flat::new(), Flat::new());
+    walk(repo, Some(old), Some(new), b"", (&mut a, &mut b))?;
+    Ok((a, b))
+}
+
 /// The changes from `old` to `new`, sorted by (new) path. With `renames`,
 /// deleted and added paths are paired up by rename detection
 /// (`rgit_diff::diffcore`, default similarity); a rename is reported at
