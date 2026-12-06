@@ -1106,7 +1106,7 @@ fn negotiate_only(
     let Some(common) = common else {
         // The server is left waiting for wants and reports the hang-up.
         eprintln!("warning: {}", msg::NEGOTIATE_ONLY_NEEDS_V2);
-        drop(session);
+        session.hang_up();
         return Ok(255);
     };
     // Like git: no final flush, the connection is just closed.

@@ -1278,6 +1278,27 @@ impl Session {
         Ok(())
     }
 
+    /// End the session without a final flush and wait for the remote
+    /// side, however it ends: a server still waiting for a request then
+    /// reports the hang-up before this returns.
+    pub fn hang_up(self) {
+        match self.proto {
+            Proto::V2(client) => {
+                let _ = client.into_inner().close();
+            }
+            Proto::V0 {
+                client: Some(client),
+                ..
+            } => {
+                let _ = client.into_inner().close();
+            }
+            Proto::Helper(h) => {
+                let _ = h.helper.disconnect();
+            }
+            Proto::V0 { client: None, .. } | Proto::Bundle { .. } | Proto::Dumb { .. } => {}
+        }
+    }
+
     /// A session with a dumb HTTP server: its refs are read at once.
     pub fn with_dumb(
         url: &str,
