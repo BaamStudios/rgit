@@ -419,7 +419,9 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
         // few commands that run a filter need it.
         let child = ctx.clone();
         let pager_started = pager::started();
-        convert::filters().set_base_env_with(move || child.child_env_with(pager_started));
+        convert::filters()
+            .session()
+            .set_base_env_with(move || child.child_env_with(pager_started));
         promisor::install(ctx, name);
         return Some((cmd.run)(ctx, argv));
     }
@@ -682,10 +684,12 @@ fn main() {
         .stack_size(64 << 20)
         .spawn(move || {
             restore_signal_mask(&thread_mask);
-            match run(cmd_args) {
+            let code = match run(cmd_args) {
                 Ok(code) => code,
                 Err(die) => die.emit(),
-            }
+            };
+            convert::hand_over();
+            code
         })
         .map(|t| t.join().unwrap_or(101))
         .unwrap_or_else(|_| {

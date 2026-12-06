@@ -44,17 +44,18 @@
 //! # Ok(()) }
 //! ```
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use rgit_attr::{AttrId, Attributes, Order, Outcome, Source};
 use rgit_config::{ConfigSet, Environment, ValueError};
 use rgit_convert::filter::{self, Direction, Driver, FilterSession, Meta};
 use rgit_convert::{AutoCrlf, Config, Conversion, Eol, Notice, Options, SafeCrlf, Stats};
-use rgit_hash::{HashKind, ObjectId};
+use rgit_hash::ObjectId;
 use rgit_index::{Index, Stage};
 use rgit_object::ObjectKind;
 use rgit_odb::ObjectDatabase;
@@ -196,6 +197,70 @@ fn attr_warning(w: String) -> Diagnostic {
     }
 }
 
+/// A digest of work tree content, to recognise a file that is exactly
+/// what a filter driver just produced or consumed.
+fn content_digest(data: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut h);
+    h.finish()
+}
+
+/// The `process` filters of one operation and what they did, shared by
+/// the [`Converter`]s of the operation ([`Converter::share_filters`]): a
+/// checkout and the comparison after it use the same filter process, and
+/// a file a filter driver just wrote is not cleaned again when it is
+/// compared with its blob.
+///
+/// Dropping it ends the filters without reporting;
+/// [`Filters::finish`] reports.
+#[derive(Debug, Default)]
+pub struct Filters {
+    session: RefCell<FilterSession>,
+    /// Files converted with a filter driver: path, digest of the work
+    /// tree content, blob.
+    written: RefCell<HashMap<Vec<u8>, (u64, ObjectId)>>,
+    /// What `process` filters are told about the checkout.
+    meta: RefCell<Meta>,
+}
+
+impl Filters {
+    /// No filters running yet.
+    #[must_use]
+    pub fn new() -> Filters {
+        Filters::default()
+    }
+
+    /// The filter processes (to set the environment they inherit,
+    /// [`FilterSession::set_base_env_with`]).
+    pub fn session(&self) -> std::cell::RefMut<'_, FilterSession> {
+        self.session.borrow_mut()
+    }
+
+    /// Tells `process` filters which ref (`ref=`) and commit or tree
+    /// (`treeish=`) the blobs smudged from now on come from.
+    pub fn set_checkout_meta(&self, refname: Option<String>, treeish: Option<&ObjectId>) {
+        let mut m = self.meta.borrow_mut();
+        m.refname = refname;
+        m.treeish = treeish.map(ObjectId::to_hex);
+    }
+
+    /// Ends the `process` filters (closes their input and waits for
+    /// them); a filter that died of a signal is passed to `report`. Later
+    /// conversions start them again.
+    pub fn finish(&self, report: &mut dyn FnMut(Diagnostic)) {
+        self.session
+            .borrow_mut()
+            .finish(&mut |n| report(diagnostic(n)));
+    }
+
+    fn remember(&self, path: &[u8], digest: u64, id: ObjectId) {
+        self.written
+            .borrow_mut()
+            .insert(path.to_vec(), (digest, id));
+    }
+}
+
 /// The attribute stack of a [`Converter`] and the ids of the conversion
 /// attributes, with the outcome buffer reused across paths.
 struct Lookup {
@@ -204,28 +269,68 @@ struct Lookup {
     out: Outcome,
 }
 
+/// Where the index of a [`Converter`] comes from.
+enum IndexSlot<I> {
+    /// Loaded on first use.
+    Lazy(Option<Box<dyn FnOnce() -> Option<Index>>>),
+    /// Given by the caller.
+    Given(I),
+    /// Taken with [`Converter::use_index`] or loaded.
+    Owned(Box<Index>),
+    /// None.
+    None,
+}
+
+/// A blob a `process` filter delayed.
+struct Delayed {
+    path: Vec<u8>,
+    driver: Driver,
+    meta: Meta,
+    id: Option<ObjectId>,
+}
+
+/// Where the messages of a [`Converter`] go: each line as git prints it.
+pub type Report = Box<dyn Fn(&str)>;
+
 /// The conversions of one operation: attributes, configuration, filter
 /// drivers and the `process` filters started so far.
 ///
 /// `O` is how the object database is held (`&ObjectDatabase`,
 /// `Arc<ObjectDatabase>`), `I` how the index is (`&Index`, `Rc<Index>`):
 /// the converter borrows or shares them as the caller does, at no cost per
-/// path.
+/// path. Attributes are read on first use.
 ///
 /// Messages (`warning: CRLF will be replaced by LF ...`, `error: external
-/// filter 'x' failed 1`) collect in the converter: [`Converter::take_diagnostics`].
+/// filter 'x' failed 1`) collect in the converter
+/// ([`Converter::take_diagnostics`]) unless [`Converter::report_to`] sends
+/// them on at once.
 /// Not `Send`: an operation keeps its converter on its thread.
 pub struct Converter<O, I> {
     cfg: Config,
-    lookup: RefCell<Lookup>,
+    attr_options: rgit_attr::Options,
+    root: Option<PathBuf>,
+    order: Order,
+    lookup: RefCell<Option<Lookup>>,
     /// The configured filter drivers by name.
     drivers: HashMap<Vec<u8>, Driver>,
     odb: O,
-    index: Option<I>,
-    hash: HashKind,
-    session: RefCell<FilterSession>,
+    index: RefCell<IndexSlot<I>>,
+    /// The `.gitattributes` blobs of the index by path, once read.
+    snapshot: RefCell<Option<HashMap<Vec<u8>, Vec<u8>>>>,
+    /// The sparse directory entries of the index (path with trailing
+    /// `/`, tree): their `.gitattributes` files join the snapshot when a
+    /// path below them is looked up.
+    sparse_dirs: RefCell<Vec<(Vec<u8>, ObjectId)>>,
+    /// The directories below sparse directory entries whose
+    /// `.gitattributes` has been read into the snapshot.
+    sparse_read: RefCell<HashSet<Vec<u8>>>,
+    filters: Rc<Filters>,
     ctx: filter::Context,
-    meta: Meta,
+    delayed: RefCell<Vec<Delayed>>,
+    renormalize: Cell<bool>,
+    /// Paths a warning was given for (git warns once per path).
+    warned: RefCell<HashSet<Vec<u8>>>,
+    report: Option<Report>,
     diagnostics: RefCell<Vec<Diagnostic>>,
     /// The first failure met where no error can be returned
     /// ([`rgit_worktree::stat::ContentFilter`]), with its path.
@@ -239,6 +344,17 @@ impl<O, I> std::fmt::Debug for Converter<O, I> {
             .field("drivers", &self.drivers)
             .finish_non_exhaustive()
     }
+}
+
+/// The sparse directory entries of `index`: path (with trailing `/`) and
+/// tree.
+fn sparse_dirs(index: &Index) -> Vec<(Vec<u8>, ObjectId)> {
+    index
+        .entries()
+        .iter()
+        .filter(|e| e.mode.is_dir())
+        .map(|e| (e.path().to_vec(), e.id))
+        .collect()
 }
 
 impl<O, I> Converter<O, I>
@@ -255,11 +371,14 @@ where
     /// and comparing, `IndexFirst` while a checkout switches trees). The
     /// index also answers whether a file has CR LF in its blob (then
     /// `text=auto` leaves it alone). Its `.gitattributes` blobs are read
-    /// once, here.
+    /// once, on first use.
     ///
     /// Filters run in the top of the work tree with `GIT_DIR` and
     /// `GIT_WORK_TREE` set to this repository, so a filter that calls
-    /// `git` reaches it whatever the environment of the process is.
+    /// `git` reaches it whatever the environment of the process is
+    /// ([`Converter::set_filter_env`] changes that). They belong to a
+    /// [`Filters`] of this converter's own unless
+    /// [`Converter::share_filters`] is used.
     ///
     /// # Errors
     /// Invalid `core.autocrlf` or `core.safecrlf`.
@@ -273,22 +392,6 @@ where
         order: Order,
     ) -> Result<Self> {
         let cfg = conversion_config(config).map_err(|e| Error::fatal(e.to_string()))?;
-        let snapshot = index
-            .as_deref()
-            .map(|i| rgit_attr::snapshot(i, &*odb))
-            .unwrap_or_default();
-        let source = Source::Snapshot {
-            root: work_tree.clone(),
-            index: snapshot,
-            order,
-        };
-        let mut attrs = Attributes::new(attr_options, source);
-        let ids = rgit_convert::ATTRIBUTES.map(|name| attrs.id(name));
-        let diagnostics: Vec<Diagnostic> = attrs
-            .take_warnings()
-            .into_iter()
-            .map(attr_warning)
-            .collect();
         let mut drivers = HashMap::new();
         for name in config.subsections("filter") {
             if let Some(d) = filter_driver(config, &name) {
@@ -302,31 +405,109 @@ where
         }
         Ok(Converter {
             cfg,
-            lookup: RefCell::new(Lookup {
-                attrs,
-                ids,
-                out: Outcome::default(),
-            }),
+            attr_options: attr_options.clone(),
+            root: work_tree.clone(),
+            order,
+            lookup: RefCell::new(None),
             drivers,
-            hash: odb.hash_kind(),
             odb,
-            index,
-            session: RefCell::new(FilterSession::new()),
+            index: RefCell::new(index.map_or(IndexSlot::None, IndexSlot::Given)),
+            snapshot: RefCell::new(None),
+            sparse_dirs: RefCell::new(Vec::new()),
+            sparse_read: RefCell::new(HashSet::new()),
+            filters: Rc::new(Filters::new()),
             ctx: filter::Context {
                 cwd: work_tree,
                 env,
             },
-            meta: Meta::default(),
-            diagnostics: RefCell::new(diagnostics),
+            delayed: RefCell::new(Vec::new()),
+            renormalize: Cell::new(false),
+            warned: RefCell::new(HashSet::new()),
+            report: None,
+            diagnostics: RefCell::new(Vec::new()),
             failed: RefCell::new(None),
         })
     }
 
+    /// Runs the `process` filters in `filters`, shared with other
+    /// converters of the same operation.
+    #[must_use]
+    pub fn share_filters(mut self, filters: Rc<Filters>) -> Self {
+        self.filters = filters;
+        self
+    }
+
+    /// The filters this converter runs.
+    #[must_use]
+    pub fn filters(&self) -> &Rc<Filters> {
+        &self.filters
+    }
+
+    /// Sends every message to `report` the moment it happens (a whole
+    /// line as git prints it, without the line feed) instead of
+    /// collecting it for [`Converter::take_diagnostics`].
+    #[must_use]
+    pub fn report_to(mut self, report: Report) -> Self {
+        self.report = Some(report);
+        self
+    }
+
+    /// The index (for the `.gitattributes` fall-backs and the CR LF check)
+    /// is what `load` returns, called on first use.
+    #[must_use]
+    pub fn load_index_with(self, load: impl FnOnce() -> Option<Index> + 'static) -> Self {
+        *self.index.borrow_mut() = IndexSlot::Lazy(Some(Box::new(load)));
+        self
+    }
+
+    /// `.gitattributes` from `index` (with the work tree in the order of
+    /// the converter), without taking `index` for the CR LF check: for
+    /// checking out the entries of an index that is not written yet.
+    #[must_use]
+    pub fn attributes_from_index(self, index: &Index) -> Self {
+        *self.snapshot.borrow_mut() = Some(rgit_attr::snapshot(index, &*self.odb));
+        *self.sparse_dirs.borrow_mut() = sparse_dirs(index);
+        self
+    }
+
+    /// `.gitattributes` from `files` (their contents by path) instead of
+    /// an index, e.g. the files of a tree being archived; an empty map
+    /// leaves the work tree as the only source.
+    #[must_use]
+    pub fn attribute_files(self, files: HashMap<Vec<u8>, Vec<u8>>) -> Self {
+        *self.snapshot.borrow_mut() = Some(files);
+        *self.index.borrow_mut() = IndexSlot::None;
+        self
+    }
+
+    /// The environment filters get on top of the process's (replacing
+    /// `GIT_PREFIX`, `GIT_DIR` and `GIT_WORK_TREE` of
+    /// [`Converter::new`]).
+    pub fn set_filter_env(&mut self, env: Vec<(OsString, OsString)>) {
+        self.ctx.env = env;
+    }
+
+    /// Takes `index` as the index from now on (after an operation changed
+    /// the index and the work tree): `.gitattributes` and the CR LF check
+    /// are read afresh.
+    pub fn use_index(&self, index: &Index) {
+        *self.index.borrow_mut() = IndexSlot::Owned(Box::new(index.clone()));
+        *self.snapshot.borrow_mut() = None;
+        self.sparse_read.borrow_mut().clear();
+        *self.lookup.borrow_mut() = None;
+    }
+
     /// Tells `process` filters which ref (`ref=`) and commit or tree
-    /// (`treeish=`) the blobs smudged from now on come from.
-    pub fn set_checkout_meta(&mut self, refname: Option<String>, treeish: Option<&ObjectId>) {
-        self.meta.refname = refname;
-        self.meta.treeish = treeish.map(ObjectId::to_hex);
+    /// (`treeish=`) the blobs smudged from now on come from (on the
+    /// [`Filters`] of the converter).
+    pub fn set_checkout_meta(&self, refname: Option<String>, treeish: Option<&ObjectId>) {
+        self.filters.set_checkout_meta(refname, treeish);
+    }
+
+    /// Normalizes line endings even of files whose index blob has CR LF,
+    /// without `core.safecrlf` checks (`add --renormalize`).
+    pub fn set_renormalize(&self, on: bool) {
+        self.renormalize.set(on);
     }
 
     /// The configuration in use.
@@ -342,20 +523,145 @@ where
         Options::store(&self.cfg)
     }
 
+    fn emit(&self, d: Diagnostic) {
+        match &self.report {
+            Some(r) => r(&d.to_string()),
+            None => self.diagnostics.borrow_mut().push(d),
+        }
+    }
+
+    fn emit_attr(&self, w: String) {
+        match &self.report {
+            Some(r) => r(&w),
+            None => self.diagnostics.borrow_mut().push(attr_warning(w)),
+        }
+    }
+
+    /// Calls `f` with the index, loading it first if needed.
+    fn with_index<R>(&self, f: impl FnOnce(&Index) -> R) -> Option<R> {
+        {
+            let mut slot = self.index.borrow_mut();
+            if let IndexSlot::Lazy(load) = &mut *slot {
+                *slot = match load.take().and_then(|l| l()) {
+                    Some(i) => IndexSlot::Owned(Box::new(i)),
+                    None => IndexSlot::None,
+                };
+            }
+        }
+        match &*self.index.borrow() {
+            IndexSlot::Given(i) => Some(f(i)),
+            IndexSlot::Owned(i) => Some(f(i)),
+            _ => None,
+        }
+    }
+
+    /// Reads the `.gitattributes` blobs of the index unless done.
+    fn ensure_snapshot(&self) {
+        if self.snapshot.borrow().is_some() {
+            return;
+        }
+        let s = self
+            .with_index(|i| {
+                *self.sparse_dirs.borrow_mut() = sparse_dirs(i);
+                rgit_attr::snapshot(i, &*self.odb)
+            })
+            .unwrap_or_default();
+        *self.snapshot.borrow_mut() = Some(s);
+    }
+
+    /// Adds the `.gitattributes` files of the directories above `path`
+    /// inside a sparse directory entry to the snapshot, as an expanded
+    /// index would have them. True if the snapshot changed.
+    fn read_sparse_attributes(&self, path: &[u8]) -> bool {
+        use rgit_attr::ObjectReader;
+        self.ensure_snapshot();
+        let found = self
+            .sparse_dirs
+            .borrow()
+            .iter()
+            .find(|(d, _)| path.len() > d.len() && path.starts_with(d))
+            .cloned();
+        let Some((mut dir, mut tree)) = found else {
+            return false;
+        };
+        let odb: &ObjectDatabase = &self.odb;
+        let mut changed = false;
+        loop {
+            let entries = odb.tree(&tree).unwrap_or_default();
+            if self.sparse_read.borrow_mut().insert(dir.clone()) {
+                let file = entries.iter().find(|e| {
+                    e.name == b".gitattributes" && e.mode.canonical().bits() & 0o170000 == 0o100000
+                });
+                if let Some(data) = file.and_then(|e| odb.blob(&e.oid)) {
+                    let mut key = dir.clone();
+                    key.extend_from_slice(b".gitattributes");
+                    if let Some(s) = self.snapshot.borrow_mut().as_mut() {
+                        s.insert(key, data);
+                        changed = true;
+                    }
+                }
+            }
+            let rest = &path[dir.len()..];
+            let Some(slash) = rest.iter().position(|&b| b == b'/') else {
+                return changed;
+            };
+            let name = &rest[..slash];
+            let Some(sub) = entries.iter().find(|e| e.name == name && e.mode.is_tree()) else {
+                return changed;
+            };
+            tree = sub.oid;
+            dir.extend_from_slice(name);
+            dir.push(b'/');
+        }
+    }
+
+    /// Runs `f` on the attribute stack, set up first if needed, and
+    /// passes on its warnings.
+    fn with_lookup<R>(&self, path: &[u8], f: impl FnOnce(&mut Lookup) -> R) -> R {
+        if self.read_sparse_attributes(path) {
+            *self.lookup.borrow_mut() = None;
+        }
+        let mut slot = self.lookup.borrow_mut();
+        let l = slot.get_or_insert_with(|| {
+            let source = Source::Snapshot {
+                root: self.root.clone(),
+                index: self.snapshot.borrow().clone().unwrap_or_default(),
+                order: self.order,
+            };
+            let mut attrs = Attributes::new(&self.attr_options, source);
+            let ids = rgit_convert::ATTRIBUTES.map(|name| attrs.id(name));
+            Lookup {
+                attrs,
+                ids,
+                out: Outcome::default(),
+            }
+        });
+        let r = f(l);
+        let warnings = l.attrs.take_warnings();
+        drop(slot);
+        for w in warnings {
+            self.emit_attr(w);
+        }
+        r
+    }
+
     /// The conversion attributes of `path` (relative to the top, `/`
     /// separated).
     pub fn attrs(&self, path: &[u8]) -> rgit_convert::Attrs {
-        let mut l = self.lookup.borrow_mut();
-        let Lookup { attrs, ids, out } = &mut *l;
-        attrs.lookup_into(path, false, out);
-        let found = rgit_convert::Attrs::from_states(ids.map(|id| out.get(id)));
-        let warnings = attrs.take_warnings();
-        if !warnings.is_empty() {
-            self.diagnostics
-                .borrow_mut()
-                .extend(warnings.into_iter().map(attr_warning));
-        }
-        found
+        self.with_lookup(path, |l| {
+            l.attrs.lookup_into(path, false, &mut l.out);
+            rgit_convert::Attrs::from_states(l.ids.map(|id| l.out.get(id)))
+        })
+    }
+
+    /// The state of attribute `name` for `path`, from the same files as
+    /// the conversion attributes (e.g. `diff`).
+    pub fn attr(&self, path: &[u8], name: &[u8]) -> rgit_attr::State {
+        self.with_lookup(path, |l| {
+            let id = l.attrs.id(name);
+            l.attrs.lookup_into(path, false, &mut l.out);
+            l.out.get(id).clone()
+        })
     }
 
     /// The conversion of `path`.
@@ -375,19 +681,42 @@ where
         !conv.is_identity() || self.driver(&conv).is_some()
     }
 
+    /// The regular file `path` inside a sparse directory entry of `index`
+    /// (the entry an expanded index would have).
+    fn sparse_file(&self, index: &Index, path: &[u8]) -> Option<ObjectId> {
+        use rgit_attr::ObjectReader;
+        let pos = index.entries().partition_point(|e| e.path() <= path);
+        let dir = index.entries()[..pos].last()?;
+        if !dir.mode.is_dir() || !path.starts_with(dir.path()) {
+            return None;
+        }
+        let mut tree = dir.id;
+        let mut comps = path[dir.path().len()..].split(|&b| b == b'/').peekable();
+        while let Some(name) = comps.next() {
+            let e = self.odb.tree(&tree)?.into_iter().find(|e| e.name == name)?;
+            if comps.peek().is_none() {
+                let file = e.mode.canonical().bits() & 0o170000 == 0o100000;
+                return file.then_some(e.oid);
+            }
+            tree = e.oid;
+        }
+        None
+    }
+
     /// Whether the stage-0 index blob of `path` is text with CR LF.
     fn index_has_crlf(&self, path: &[u8]) -> bool {
-        let Some(entry) = self
-            .index
-            .as_deref()
-            .and_then(|i| i.get(path, Stage::MERGED))
-        else {
-            return false;
-        };
-        if !entry.mode.is_file() {
+        if self.renormalize.get() {
             return false;
         }
-        match self.odb.read(&entry.id) {
+        let id = self.with_index(|index| match index.get(path, Stage::MERGED) {
+            Some(e) if e.mode.is_file() => Some(e.id),
+            Some(_) => None,
+            None => self.sparse_file(index, path),
+        });
+        let Some(id) = id.flatten() else {
+            return false;
+        };
+        match self.odb.read(&id) {
             Ok(Some(raw)) if raw.kind == ObjectKind::Blob => {
                 Stats::new(&raw.data).is_text_with_crlf()
             }
@@ -395,7 +724,8 @@ where
         }
     }
 
-    /// Runs the driver of `conv` over `data`.
+    /// Runs `driver` over `data`; with `can_delay` a `process` filter may
+    /// delay the blob (`Ok(None)`, kept for [`Converter::finish_delayed`]).
     fn run_filter(
         &self,
         driver: &Driver,
@@ -403,29 +733,37 @@ where
         path: &[u8],
         data: Vec<u8>,
         blob: Option<&ObjectId>,
-    ) -> Result<Vec<u8>> {
-        let mut meta;
-        let meta = if dir == Direction::Smudge {
-            meta = self.meta.clone();
+        can_delay: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let mut meta = self.filters.meta.borrow().clone();
+        if dir == Direction::Smudge {
             meta.blob = blob.map(ObjectId::to_hex);
-            &meta
-        } else {
-            &self.meta
-        };
-        let out = self.session.borrow_mut().apply(
+        }
+        // Bound first: the session is not borrowed while the result is
+        // used.
+        let out = self.filters.session.borrow_mut().apply(
             driver,
             dir,
             path,
             &data,
-            meta,
+            &meta,
             &self.ctx,
-            false,
-            &mut |n| self.diagnostics.borrow_mut().push(diagnostic(n)),
+            can_delay,
+            &mut |n| self.emit(diagnostic(n)),
         );
         match out {
-            filter::Outcome::Filtered(d) => Ok(d),
+            filter::Outcome::Filtered(d) => Ok(Some(d)),
+            filter::Outcome::Delayed => {
+                self.delayed.borrow_mut().push(Delayed {
+                    path: path.to_vec(),
+                    driver: driver.clone(),
+                    meta,
+                    id: blob.copied(),
+                });
+                Ok(None)
+            }
             _ if driver.required => Err(Error::fatal(filter_failed(dir, path, &driver.name))),
-            _ => Ok(data),
+            _ => Ok(Some(data)),
         }
     }
 
@@ -441,22 +779,66 @@ where
     /// that git prints first is a diagnostic of the error.
     pub fn to_git(&self, path: &[u8], data: Vec<u8>, opts: Options) -> Result<Vec<u8>> {
         let conv = self.conversion(path);
-        let data = match self.driver(&conv) {
-            Some(driver) => self.run_filter(driver, Direction::Clean, path, data, None)?,
-            None => data,
+        self.to_git_with(&conv, path, data, opts)
+    }
+
+    /// [`Converter::to_git`] with the conversion of `path` already looked
+    /// up.
+    ///
+    /// # Errors
+    /// See [`Converter::to_git`].
+    pub fn to_git_with(
+        &self,
+        conv: &Conversion,
+        path: &[u8],
+        data: Vec<u8>,
+        opts: Options,
+    ) -> Result<Vec<u8>> {
+        let Some(driver) = self.driver(conv) else {
+            return self.convert_to_git(conv, path, data, opts);
         };
+        let digest = content_digest(&data);
+        let data = self
+            .run_filter(driver, Direction::Clean, path, data, None, false)?
+            .unwrap_or_default();
+        let out = self.convert_to_git(conv, path, data, opts)?;
+        if let Ok(id) = rgit_hash::hash_object(self.odb.hash_kind(), "blob", &out) {
+            self.filters.remember(path, digest, id);
+        }
+        Ok(out)
+    }
+
+    /// [`Converter::to_git_with`] after the filter driver.
+    fn convert_to_git(
+        &self,
+        conv: &Conversion,
+        path: &[u8],
+        data: Vec<u8>,
+        mut opts: Options,
+    ) -> Result<Vec<u8>> {
         if conv.is_identity() {
             return Ok(data);
+        }
+        if self.renormalize.get() {
+            opts.safecrlf = SafeCrlf::False;
         }
         let shown = String::from_utf8_lossy(path);
         rgit_convert::to_git(
             &shown,
             data,
-            &conv,
+            conv,
             &self.cfg,
             opts,
             || self.index_has_crlf(path),
-            &mut |n| self.diagnostics.borrow_mut().push(diagnostic(n)),
+            &mut |n| {
+                // git warns once per path.
+                if matches!(n, Notice::Warning(_))
+                    && !self.warned.borrow_mut().insert(path.to_vec())
+                {
+                    return;
+                }
+                self.emit(diagnostic(n));
+            },
         )
         .map_err(|f| {
             let hint = f.hint.map(|h| Diagnostic {
@@ -480,16 +862,33 @@ where
         data: Vec<u8>,
         id: Option<&ObjectId>,
     ) -> Result<Vec<u8>> {
+        self.to_worktree_delayable(path, data, id, false)
+            .map(Option::unwrap_or_default)
+    }
+
+    /// [`Converter::to_worktree`]; with `can_delay` a `process` filter
+    /// that supports `delay` may keep the blob for later (`Ok(None)`):
+    /// [`Converter::finish_delayed`] fetches it.
+    ///
+    /// # Errors
+    /// A `required` filter driver that failed.
+    pub fn to_worktree_delayable(
+        &self,
+        path: &[u8],
+        data: Vec<u8>,
+        id: Option<&ObjectId>,
+        can_delay: bool,
+    ) -> Result<Option<Vec<u8>>> {
         let conv = self.conversion(path);
         let driver = self.driver(&conv);
         if conv.is_identity() && driver.is_none() {
-            return Ok(data);
+            return Ok(Some(data));
         }
         let computed;
         let id = match id {
             Some(id) => Some(id),
             None if conv.attrs.ident || driver.is_some_and(|d| d.process.is_some()) => {
-                computed = rgit_hash::hash_object(self.hash, "blob", &data).ok();
+                computed = rgit_hash::hash_object(self.odb.hash_kind(), "blob", &data).ok();
                 computed.as_ref()
             }
             None => None,
@@ -500,13 +899,112 @@ where
             let shown = String::from_utf8_lossy(path);
             let hex = id.map(ObjectId::to_hex).unwrap_or_default();
             rgit_convert::to_worktree(&shown, data, &conv, &hex, &mut |n| {
-                self.diagnostics.borrow_mut().push(diagnostic(n));
+                self.emit(diagnostic(n));
             })
         };
-        match driver {
-            Some(driver) => self.run_filter(driver, Direction::Smudge, path, data, id),
-            None => Ok(data),
+        let Some(driver) = driver else {
+            return Ok(Some(data));
+        };
+        let out = self.run_filter(driver, Direction::Smudge, path, data, id, can_delay)?;
+        if let (Some(d), Some(id)) = (&out, id) {
+            self.filters.remember(path, content_digest(d), *id);
         }
+        Ok(out)
+    }
+
+    /// Fetches the blobs `process` filters delayed
+    /// ([`Converter::to_worktree_delayable`]) and hands each to `ready`
+    /// with its path; returns git's error messages for those that never
+    /// came.
+    pub fn finish_delayed(&self, ready: &mut dyn FnMut(&[u8], Vec<u8>)) -> Vec<String> {
+        let mut pending = std::mem::take(&mut *self.delayed.borrow_mut());
+        let mut errors = Vec::new();
+        // Each filter is asked until it answers with an empty list.
+        let mut active: Vec<String> = Vec::new();
+        for d in &pending {
+            let cmd = d.driver.process.clone().unwrap_or_default();
+            if !active.contains(&cmd) {
+                active.push(cmd);
+            }
+        }
+        while !active.is_empty() {
+            let mut still = Vec::new();
+            for cmd in active {
+                let of_cmd = |d: &Delayed| d.driver.process.as_deref() == Some(cmd.as_str());
+                let list = self
+                    .filters
+                    .session
+                    .borrow_mut()
+                    .list_available(&cmd, &mut |n| self.emit(diagnostic(n)));
+                let list = match list {
+                    Ok(l) if !l.is_empty() => l,
+                    _ => continue,
+                };
+                let mut fetched = false;
+                let mut bad = false;
+                for p in list {
+                    let Some(i) = pending.iter().position(|d| of_cmd(d) && d.path == p) else {
+                        errors.push(rgit_convert::messages::not_delayed_earlier(
+                            &cmd,
+                            &String::from_utf8_lossy(&p),
+                        ));
+                        bad = true;
+                        continue;
+                    };
+                    fetched = true;
+                    let d = pending.remove(i);
+                    let out = self.filters.session.borrow_mut().apply(
+                        &d.driver,
+                        Direction::Smudge,
+                        &d.path,
+                        &[],
+                        &d.meta,
+                        &self.ctx,
+                        false,
+                        &mut |n| self.emit(diagnostic(n)),
+                    );
+                    match out {
+                        filter::Outcome::Filtered(c) => {
+                            if let Some(id) = d.id {
+                                self.filters.remember(&d.path, content_digest(&c), id);
+                            }
+                            ready(&d.path, c);
+                        }
+                        _ => errors.push(rgit_convert::messages::not_filtered_properly(
+                            &String::from_utf8_lossy(&d.path),
+                        )),
+                    }
+                }
+                // A filter that names a blob it did not delay is not asked
+                // again.
+                if !bad && (fetched || pending.iter().any(of_cmd)) {
+                    still.push(cmd);
+                }
+            }
+            active = still;
+        }
+        for d in pending {
+            errors.push(rgit_convert::messages::not_filtered_properly(
+                &String::from_utf8_lossy(&d.path),
+            ));
+        }
+        errors
+    }
+
+    /// The blob just checked out to or added from `path` with a filter
+    /// driver if `data` is exactly what was converted (git does not clean
+    /// such files again).
+    fn just_written(&self, path: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+        let id = {
+            let w = self.filters.written.borrow();
+            let (digest, id) = w.get(path)?;
+            if *digest != content_digest(data) {
+                return None;
+            }
+            *id
+        };
+        let raw = self.odb.read(&id).ok().flatten()?;
+        Some(raw.data)
     }
 
     /// The messages collected so far, oldest first.
@@ -521,21 +1019,20 @@ where
         self.failed.borrow_mut().take()
     }
 
-    /// Ends the `process` filters this converter started (closes their
-    /// input and waits for them; a filter that died of a signal is
-    /// reported as a diagnostic). The converter stays usable: a later
-    /// conversion starts them again. Dropping the converter ends them
-    /// too, without the diagnostics.
+    /// Ends the `process` filters of the converter's [`Filters`] (closes
+    /// their input and waits for them; a filter that died of a signal is
+    /// reported). The converter stays usable: a later conversion starts
+    /// them again. Dropping the last owner of the [`Filters`] ends them
+    /// too, without the messages.
     pub fn finish(&self) {
-        self.session
-            .borrow_mut()
-            .finish(&mut |n| self.diagnostics.borrow_mut().push(diagnostic(n)));
+        self.filters.finish(&mut |d| self.emit(d));
     }
 }
 
 /// For comparing work tree files with the index: quietly (no
-/// `core.safecrlf` checks, problems as diagnostics); a `required` filter
-/// that fails gives empty content and is kept for
+/// `core.safecrlf` checks, problems as diagnostics); a file a filter
+/// driver of the same [`Filters`] just wrote is not filtered again. A
+/// `required` filter that fails gives empty content and is kept for
 /// [`Converter::take_failure`].
 impl<O, I> rgit_worktree::stat::ContentFilter for Converter<O, I>
 where
@@ -543,7 +1040,13 @@ where
     I: Deref<Target = Index>,
 {
     fn to_git(&self, path: &[u8], data: Vec<u8>) -> Vec<u8> {
-        match Converter::to_git(self, path, data, Options::QUIET) {
+        let conv = self.conversion(path);
+        if self.driver(&conv).is_some() {
+            if let Some(blob) = self.just_written(path, &data) {
+                return blob;
+            }
+        }
+        match self.to_git_with(&conv, path, data, Options::QUIET) {
             Ok(d) => d,
             Err(e) => {
                 self.failed

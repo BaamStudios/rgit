@@ -172,9 +172,20 @@ driver that fails ends the status with `Error::Conversion`.
 `rgit_porcelain::worktree_content` holds the work: the attribute files
 outside the work tree (`attribute_options`), the conversion configuration
 (`conversion_config`), the filter drivers (`filter_driver`) and the
-`Converter` that runs them for one operation with its own filter session.
-The command line uses the same helpers; its checkout and add paths keep a
-converter of their own for what only a command needs (delayed checkout,
-the "just written" shortcut, dying from inside a callback).
+`Converter` that runs them for one operation. The `process` filters it
+starts, the files a filter driver just wrote (they are not cleaned again
+when they are compared) and what filters are told about a checkout live
+in a `Filters` value; converters of the same operation share one
+(`Converter::share_filters`), so a checkout and the comparison after it
+talk to the same filter process. Delayed checkout (`delay` capability of
+`process` filters: `Converter::to_worktree_delayable`,
+`Converter::finish_delayed`) works the same way.
+
+The command line uses this converter as well: its own `convert` module
+only makes it the command's way (filter environment from the global
+options, messages printed the moment they happen with
+`Converter::report_to`, a failing `required` filter fatal at once) and
+keeps one `Filters` for the whole command, which it ends when the
+command exits.
 
 Example program: `cargo run -p rgit --example worktree_content -- <dir> <path>...`.
