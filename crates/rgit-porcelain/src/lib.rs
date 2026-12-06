@@ -3,28 +3,37 @@
 //!
 //! # Where this crate sits
 //!
-//! ADR 0005 (`docs/adr/0005-library-api.md`) splits rgit into three tiers:
+//! ADR 0005 (`docs/adr/0005-library-api.md`) splits rgit into tiers. The
+//! command line and the facade sit side by side on this crate:
 //!
 //! ```text
-//! rgit-cli          argv, options, help, pager, colour, rendering, exit codes
-//!    │
-//!    ▼
-//! rgit              the facade: a small, documented, semver API
-//!    │
-//!    ▼
-//! rgit-porcelain    this crate: the operations, moved out of rgit-cli
-//!    │              group by group; no stability promise
+//! rgit-cli (the rgit command)          rgit (the facade, semver API)
+//!   argv, help, pager, colour,           Repository, options, results,
+//!   rendering, exit codes                one Error
+//!              │                                   │
+//!              ▼                                   ▼
+//! rgit-porcelain    this crate: the operations, shared by both;
+//!    │              no stability promise
 //!    ▼
 //! rgit-repo, rgit-odb, rgit-refs, rgit-index, rgit-config, ...  (plumbing)
 //! ```
 //!
 //! Dependencies point downwards only. Programs that embed rgit use the
-//! facade `rgit`; the command line uses the facade where its data is
-//! enough and this crate for what only git's output formats need.
+//! facade `rgit`. A command parses its options, calls this crate and
+//! renders the result in git's format; a facade method converts its
+//! options, calls the same function and returns API types. The command
+//! line uses the facade only to turn an `rgit::Error` into its message and
+//! exit code.
 //!
-//! This crate starts with what every command takes: the repository handle
-//! [`Repo`] (ADR 0005, step 2, #723). The operations (status, diff,
-//! history, commit, merge, transfer, ...) follow in the later steps.
+//! Everything starts with the repository handle [`Repo`] (ADR 0005,
+//! step 2, #723). The operations follow one module per area: status,
+//! diff, history (log filters, Bloom filters, describe, blame, name-rev,
+//! shortlog), pretty formats, notes, reflogs, signatures, ref-filter
+//! formats, grep, index and commit (add, rm, mv, restore, commit, stash,
+//! sparse), branches, tags, switch, worktrees, reference updates, merge,
+//! the sequencer, apply, bisect, remotes, clone, ls-remote, pull, push,
+//! submodules, maintenance and fsck (#725 to #733). The module list with
+//! the facade methods that use each is in `docs/library/architecture.md`.
 //!
 //! # Rules
 //!
