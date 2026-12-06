@@ -81,6 +81,8 @@ pub fn absorb_git_dir(
     report: &mut dyn FnMut(String),
 ) -> Result<()> {
     let target = module_dir(repo, name);
+    // A relative `dir` counts from where the command runs.
+    let dir = &repo.setup.cwd.join_git(dir);
     move_dot_git(dir, &target, shown, report)?;
     if let Some(p) = shown {
         if let Some(git_dir) = rgit_submodule::gitdir::git_dir_of(dir) {
@@ -136,8 +138,7 @@ fn move_dot_git(
     if !std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_dir()) {
         return Ok(());
     }
-    let from =
-        rgit_repo::path::normalize(&std::path::absolute(&dot_git).unwrap_or(dot_git.clone()));
+    let from = rgit_repo::path::normalize(&dot_git);
     let to = rgit_repo::path::normalize(target);
     if let Some(p) = shown {
         report(migrating_message(
@@ -157,7 +158,7 @@ fn move_dot_git(
             rgit_messages::strerror(&e),
         ))
     })?;
-    let dir = rgit_repo::path::normalize(&std::path::absolute(dir).unwrap_or(dir.to_path_buf()));
+    let dir = rgit_repo::path::normalize(dir);
     let target = rgit_repo::path::normalize(target);
     let rel = rgit_fs::path::relative(&target, &dir);
     std::fs::write(&dot_git, format!("gitdir: {}\n", rel.display()))
