@@ -16,6 +16,7 @@ people who work on it.
 | [Work tree content](worktree_content.md) | Attributes of paths, converting content between work tree and repository, filter drivers |
 | [Revisions and history sources](revisions.md) | `rev_parse` and `log` with replace refs, grafts, shallow clones, the commit-graph and reftable; which variables are read |
 | [Index and commit](index-and-commit.md) | Staging, removing, committing (identity, amend, hooks), reset and restore; the index handle and its lock |
+| [Stash](stash.md) | `stash_push`, `stashes`, `stash_apply`, `stash_pop`, `stash_drop`: how entries are stored and applied |
 | [Architecture](architecture.md) | The crates, the data flow of `open`, `status` and `log`, process-wide state, how the command line uses the same code |
 | [Status](status.md) | `Repository::status`: entries, renames, upstream and ahead/behind, operations in progress, submodules, cost |
 | [Merge, cherry-pick, revert, rebase](merge.md) | `merge`, `merge_trees`, `cherry_pick`, `revert`, `rebase`, and going on with `continue_operation`, `skip_operation`, `abort_operation` (#731) |

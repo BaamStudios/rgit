@@ -12,9 +12,11 @@ library: the API of step 7 of [ADR 0005](../adr/0005-library-api.md)
 | Change single entries | `git update-index` | `Repository::index_editor()` → `IndexEditor` |
 | Stage changes | `git add` | `Repository::add(pathspecs, AddOptions)` → `AddOutcome` |
 | Remove files | `git rm` | `Repository::remove(pathspecs, RemoveOptions)` |
+| Move or rename | `git mv` | `Repository::rename(src, dst, MoveOptions)` |
 | Commit | `git commit -m` | `Repository::commit(CommitOptions)` → `ObjectId` |
 | Move `HEAD` back | `git reset` | `Repository::reset(target, ResetMode, pathspecs)` |
 | Restore files | `git restore` | `Repository::restore(RestoreOptions)` |
+| Set changes aside | `git stash` | `Repository::stash_push`, ... (see [Stash](stash.md)) |
 
 A complete program is in `crates/rgit/examples/commit.rs`
 (`cargo run -p rgit --example commit -- <dir> <message>`).
@@ -142,6 +144,39 @@ repo.remove(["secrets.env"], RemoveOptions::new().cached(true))?;
 # }
 ```
 
+The checks and the removal are `rgit_porcelain::rm`, the same code as
+`rgit rm`. A submodule whose directory holds its own `.git` directory
+is unstaged with a warning and its directory is kept (the command line
+absorbs the git directory first; the library does not yet).
+
+## Moving and renaming
+
+`rename` is `git mv <src> <dst>`: a file, a symbolic link or a whole
+directory moves in the work tree and the index; when `dst` is a
+directory, `src` moves into it. It returns the moves, `(source,
+destination)`, directories first. The checks are git's, with its texts
+(`Error::Refused`: `bad source, source=a, destination=b`,
+`destination exists`, `not under version control`, ...); `force(true)`
+overwrites, `skip_errors(true)` skips sources that fail their check
+(`-k`), `dry_run(true)` only reports.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::MoveOptions;
+
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.rename("README", "README.md", MoveOptions::new())?;
+for (from, to) in repo.rename("src/old", "src/new", MoveOptions::new().dry_run(true))? {
+    println!("would move {from} to {to}");
+}
+# Ok(())
+# }
+```
+
+The planning and the moves are `rgit_porcelain::mv`, shared with
+`rgit mv`. Moving a submodule is `Error::Unsupported` (its
+`.gitmodules` entry would have to change too).
+
 ## Committing
 
 `commit` records the index on the current branch (or a detached `HEAD`)
@@ -198,15 +233,18 @@ parents, author and (without `message`) message. A merge in progress
 (`MERGE_HEAD`) becomes a merge commit and its state is removed; a
 commit during a cherry-pick or revert concludes it (`CHERRY_PICK_HEAD`,
 `REVERT_HEAD`, a finished sequencer and `SQUASH_MSG` are removed, the
-reflog says `commit (cherry-pick)`), as `git commit` does.
+reflog says `commit (cherry-pick)`), as `git commit` does; it keeps the
+author of the picked commit unless `author` is given.
 `parents([...])` sets the parents explicitly (an empty list makes a root
 commit). `allow_empty(true)` records a commit without changes;
 otherwise that is `Error::NothingToCommit` (exit code 1, like git). An
 index with conflicts is `Error::Conflict`.
 
 **Hooks.** A library call runs no programs unless asked. With
-`run_hooks(true)`, `pre-commit`, `prepare-commit-msg`, `commit-msg` and
-`post-commit` run as in `git commit` (the message file is
+`run_hooks(true)`, `pre-commit`, `prepare-commit-msg`, `commit-msg`,
+`reference-transaction`, `post-commit` and, after `amend`,
+`post-rewrite` (input `<old> <new>`) run as in `git commit` (the
+message file is
 `.git/COMMIT_EDITMSG`, `GIT_EDITOR=:`). Their output never reaches the
 standard streams of your process: a failing hook is
 `Error::HookFailed { hook, code, output }`, the output of successful
@@ -228,6 +266,37 @@ match repo.commit(options) {
 # Ok(())
 # }
 ```
+
+**Signing.** The library starts no `gpg` or `ssh-keygen` of its own:
+`sign(callback)` gets the commit as it will be stored and returns the
+signature, which becomes the `gpgsig` header (`gpgsig-sha256` in a
+SHA-256 repository). A callback that fails is `Error::Refused`
+(`failed to write commit object`), and nothing is written.
+
+```rust,no_run
+# fn main() -> rgit::Result<()> {
+use rgit::CommitOptions;
+
+# fn my_signer(_: &[u8]) -> Result<Vec<u8>, String> { Ok(Vec::new()) }
+let repo = rgit::Repository::open("/path/to/checkout")?;
+repo.commit(
+    CommitOptions::new()
+        .message("Signed release")
+        .sign(Box::new(|payload: &[u8]| my_signer(payload))),
+)?;
+# Ok(())
+# }
+```
+
+**Notes on amend.** `amend(true)` copies the notes of the old commit to
+the new one as `git commit --amend` does (`notes.rewrite.amend`,
+`notes.rewriteRef`, `notes.rewriteMode`, `GIT_NOTES_REWRITE_REF`).
+
+The order of the steps after the commit object (sign, write, update
+`HEAD` in one transaction, conclude a merge or pick, then rerere,
+`post-commit`, notes, `post-rewrite`, `gc --auto`) is
+`rgit_porcelain::commit::{record, after_commit}`, the same code as
+`rgit commit`.
 
 ## Resetting
 
@@ -270,7 +339,9 @@ repo.restore(RestoreOptions::new(["docs/"]).source("v1.0").staged(true))?;      
 ```
 
 Restoring a conflicted path from the index is `Error::Conflict`
-(`path 'x' is unmerged`).
+(`path 'x' is unmerged`). The command line's `restore` and
+`checkout -- <paths>` use the same function,
+`rgit_porcelain::restore::checkout_paths`.
 
 ## Errors of this area
 
@@ -291,11 +362,9 @@ Restoring a conflicted path from the index is `Error::Conflict`
   write a sparse index
   (`index.sparse`) and does not follow the sparse-checkout patterns when
   it adds new entries.
-- `commit` does not sign (`commit.gpgSign` is not applied), does not
-  run `post-rewrite` and does not copy notes on `amend`; the `rerere`
-  and `gc --auto` steps of the command are left out.
-- A commit that concludes a cherry-pick takes the author of the
-  identity, not of the picked commit as `git commit` does.
+- `commit` signs only through the `sign` callback (`commit.gpgSign`
+  and `user.signingKey` are not read); the `rerere` and `gc --auto`
+  steps of the command are left out.
 - `reset` and `restore` do not recurse into submodules.
 - Hooks run with the environment of the process plus the identity of
   the commit, not with the `Environment` of the handle.
