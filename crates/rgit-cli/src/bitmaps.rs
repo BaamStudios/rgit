@@ -19,9 +19,15 @@ use rgit_pack::bitmap::{BitmapError, BitmapIndex};
 use crate::messages::bitmap as msg;
 use crate::prelude::*;
 
-/// `pack.writeBitmapHashCache` and `pack.writeBitmapLookupTable`.
+/// `pack.writeBitmapHashCache`, `pack.writeBitmapLookupTable` and
+/// `pack.threads`.
 pub fn options(config: &ConfigSet) -> Options {
     Options {
+        threads: config
+            .int("pack.threads")
+            .ok()
+            .flatten()
+            .map_or(0, |n| usize::try_from(n).unwrap_or(0)),
         hash_cache: config
             .bool("pack.writebitmaphashcache")
             .ok()
@@ -32,6 +38,7 @@ pub fn options(config: &ConfigSet) -> Options {
             .ok()
             .flatten()
             .unwrap_or(false),
+        ..Options::default()
     }
 }
 

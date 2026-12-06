@@ -206,6 +206,7 @@ fn large_history_identical() {
         Options {
             hash_cache: true,
             lookup_table: true,
+            ..Options::default()
         },
     );
     compare(
@@ -214,6 +215,7 @@ fn large_history_identical() {
         Options {
             hash_cache: false,
             lookup_table: false,
+            ..Options::default()
         },
     );
 }

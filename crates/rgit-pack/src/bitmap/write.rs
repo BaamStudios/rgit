@@ -47,6 +47,31 @@ pub struct Options {
     pub hash_cache: bool,
     /// `pack.writeBitmapLookupTable` (default false).
     pub lookup_table: bool,
+    /// Threads that read the objects (`pack.threads`); 0: one per CPU.
+    pub threads: usize,
+    /// Bytes the objects read up front may take, for all threads
+    /// together: what they refer to, and the delta base caches of the
+    /// threads. Objects beyond it are read again whenever the walks
+    /// reach them.
+    pub memory: usize,
+}
+
+impl Options {
+    /// Default for [`Options::memory`].
+    pub const DEFAULT_MEMORY: usize = 1 << 30;
+
+    fn threads(&self) -> usize {
+        match self.threads {
+            0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+            n => n,
+        }
+    }
+
+    /// The delta base cache of each of `threads` reading threads: an
+    /// eighth of the budget between them.
+    fn cache_per_thread(&self, threads: usize) -> usize {
+        (self.memory / 8 / threads.max(1)).clamp(1 << 20, 32 << 20)
+    }
 }
 
 impl Default for Options {
@@ -54,6 +79,8 @@ impl Default for Options {
         Options {
             hash_cache: true,
             lookup_table: false,
+            threads: 0,
+            memory: Options::DEFAULT_MEMORY,
         }
     }
 }
@@ -417,20 +444,47 @@ impl<S: ObjectSource + ?Sized> Graph<'_, S> {
 
 /// Reads the objects of the pack a bitmap is written for from that pack
 /// directly (every object the walks reach is in it), else from `source`.
-/// The two walks of [`write_bitmap`] run at the same time: each gets a
-/// delta base cache of its own.
+/// Several threads read at the same time ([`write_bitmap`] resolves the
+/// objects in parallel): each thread prefers a delta base cache of its
+/// own (neighbouring objects share bases).
 struct PackFirst<'a, S: ?Sized> {
     pack: &'a crate::Pack,
     source: &'a S,
-    caches: [std::sync::Mutex<crate::DeltaBaseCache>; 2],
+    caches: Vec<std::sync::Mutex<crate::DeltaBaseCache>>,
+}
+
+impl<'a, S: ?Sized> PackFirst<'a, S> {
+    fn new(pack: &'a crate::Pack, source: &'a S, opts: &Options) -> PackFirst<'a, S> {
+        let threads = opts.threads();
+        let size = opts.cache_per_thread(threads + 1);
+        PackFirst {
+            pack,
+            source,
+            caches: (0..=threads)
+                .map(|_| std::sync::Mutex::new(crate::DeltaBaseCache::new(size)))
+                .collect(),
+        }
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, crate::DeltaBaseCache> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        thread_local! {
+            static SLOT: usize = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let n = self.caches.len();
+        let start = SLOT.with(|s| *s) % n;
+        for i in 0..n {
+            if let Ok(c) = self.caches[(start + i) % n].try_lock() {
+                return c;
+            }
+        }
+        self.caches[start].lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl<S: ObjectSource + ?Sized> ObjectSource for PackFirst<'_, S> {
     fn read(&self, id: &ObjectId) -> Result<Option<crate::Object>, crate::write::SourceError> {
-        let mut cache = match self.caches[0].try_lock() {
-            Ok(c) => c,
-            Err(_) => self.caches[1].lock().unwrap_or_else(|e| e.into_inner()),
-        };
+        let mut cache = self.cache();
         if let Ok(Some(o)) = self.pack.read(id, &mut cache) {
             return Ok(Some(o));
         }
@@ -536,97 +590,341 @@ impl<'o> BitTable<'o> {
     }
 }
 
-/// The objects a commit, tree or tag refers to, as bits, for the walks of
-/// [`build`]: each is read and looked up once, not once per bitmap, as
-/// long as the lists fit into [`Children::BUDGET`].
+/// The objects every commit, tree and tag of a bitmap refers to, as bits:
+/// read, parsed and looked up once, by several threads, before the
+/// bitmaps are built (the walks of [`build`] then only follow bits).
 struct Children {
-    /// Per bit: where its list starts in `lists`; [`Children::NEW`]: not
-    /// walked yet, [`Children::ONCE`]: walked once (a list is kept from
-    /// the second time on: most trees are walked once only).
+    /// Per chunk of [`Children::CHUNK`] bits: per object its list, as
+    /// varints, in the order the walk takes them: twice the count (plus
+    /// one for a commit), then a commit's bits, or a tree's bits sorted,
+    /// each as the distance from the one before (a walk sets the same
+    /// bits in any order; this takes about half the room of plain
+    /// numbers).
+    chunks: Vec<Vec<u8>>,
+    /// Per bit: where its list starts in its chunk; [`Children::NONE`]
+    /// for blobs, [`Children::FAILED`] when it could not be resolved,
+    /// [`Children::LATER`] when it is read whenever it is walked (beyond
+    /// the memory budget).
     at: Vec<u32>,
-    /// Per list its length, then the bits.
-    lists: Vec<u32>,
+    /// Why objects could not be resolved (an error once walked).
+    errors: HashMap<u32, BuildError>,
+}
+
+/// What one thread resolved of one chunk.
+struct ResolvedChunk {
+    chunk: usize,
+    lists: Vec<u8>,
+    at: Vec<u32>,
+    errors: Vec<(u32, BuildError)>,
+    commits: Vec<(ObjectId, Node)>,
 }
 
 impl Children {
-    /// At most this many `u32`s are kept (128 MiB; git.git needs about
-    /// 80 MiB).
-    const BUDGET: usize = 32 << 20;
-    const NEW: u32 = u32::MAX;
-    const ONCE: u32 = u32::MAX - 1;
+    const CHUNK: usize = 1 << 14;
+    const NONE: u32 = u32::MAX;
+    const FAILED: u32 = u32::MAX - 1;
+    const LATER: u32 = u32::MAX - 2;
 
-    fn new(n: usize) -> Children {
-        Children {
-            at: vec![Self::NEW; n],
+    /// Resolve every object of `table` but blobs, reading from `source`
+    /// with `threads` threads. The commits are also handed to `graph`.
+    fn resolve<S: ObjectSource + Sync + ?Sized>(
+        graph: &mut Graph<'_, S>,
+        table: &BitTable<'_>,
+        threads: usize,
+        budget: usize,
+        release: &(dyn Fn() + Sync),
+    ) -> Children {
+        use std::sync::atomic::Ordering::Relaxed;
+        let source = graph.source;
+        let hash = graph.hash;
+        let n = table.objects.len();
+        let n_chunks = n.div_ceil(Self::CHUNK);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        // Bytes kept so far, by all threads; once the budget is used up
+        // the remaining chunks are left for later.
+        let used = std::sync::atomic::AtomicUsize::new(0);
+        let full = std::sync::atomic::AtomicBool::new(false);
+        let mut done: Vec<ResolvedChunk> = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..threads.clamp(1, n_chunks.max(1)))
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut out = Vec::new();
+                        // The lists of a chunk grow here and are copied
+                        // out at their size: growing them in place would
+                        // leave the allocator with blocks of every size
+                        // on the way.
+                        let mut scratch = Vec::new();
+                        loop {
+                            let chunk = next.fetch_add(1, Relaxed);
+                            if chunk >= n_chunks {
+                                return out;
+                            }
+                            if chunk % 64 == 63 {
+                                release();
+                            }
+                            if full.load(Relaxed) {
+                                out.push(Self::later_chunk(table, chunk));
+                                continue;
+                            }
+                            let c = Self::resolve_chunk(source, hash, table, chunk, &mut scratch);
+                            let size = c.lists.len() + c.at.len() * 4;
+                            if used.fetch_add(size, Relaxed) + size > budget {
+                                full.store(true, Relaxed);
+                                out.push(Self::later_chunk(table, chunk));
+                            } else {
+                                out.push(c);
+                            }
+                        }
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|w| w.join().expect("bitmap resolve thread"))
+                .collect()
+        });
+        done.sort_unstable_by_key(|c| c.chunk);
+        let mut children = Children {
+            chunks: Vec::with_capacity(n_chunks),
+            at: Vec::with_capacity(n),
+            errors: HashMap::new(),
+        };
+        for c in done {
+            children.at.extend_from_slice(&c.at);
+            children.chunks.push(c.lists);
+            children.errors.extend(c.errors);
+            for (id, node) in c.commits {
+                graph.nodes.insert(id, std::sync::Arc::new(node));
+            }
+        }
+        children
+    }
+
+    /// A chunk left for later: its objects but blobs are read when walked.
+    fn later_chunk(table: &BitTable<'_>, chunk: usize) -> ResolvedChunk {
+        let first = chunk * Self::CHUNK;
+        let last = (first + Self::CHUNK).min(table.objects.len());
+        ResolvedChunk {
+            chunk,
             lists: Vec::new(),
+            at: table.objects[first..last]
+                .iter()
+                .map(|&(_, kind)| match kind {
+                    ObjectKind::Blob => Self::NONE,
+                    _ => Self::LATER,
+                })
+                .collect(),
+            errors: Vec::new(),
+            commits: Vec::new(),
         }
     }
 
-    /// Push the children of `bit` onto `stack`, in reverse (to be walked
-    /// in order).
-    fn push<S: ObjectSource + ?Sized>(
-        &mut self,
-        graph: &mut Graph<'_, S>,
+    fn resolve_chunk<S: ObjectSource + ?Sized>(
+        source: &S,
+        hash: HashKind,
         table: &BitTable<'_>,
-        bit: usize,
-        stack: &mut Vec<u32>,
-    ) -> Result<(), BuildError> {
-        let at = self.at[bit];
-        if at < Self::ONCE {
-            let at = at as usize;
-            let len = self.lists[at] as usize;
-            stack.extend(self.lists[at + 1..at + 1 + len].iter().rev());
-            return Ok(());
+        chunk: usize,
+        scratch: &mut Vec<u8>,
+    ) -> ResolvedChunk {
+        let first = chunk * Self::CHUNK;
+        let last = (first + Self::CHUNK).min(table.objects.len());
+        scratch.clear();
+        let mut out = ResolvedChunk {
+            chunk,
+            lists: Vec::new(),
+            at: vec![Self::NONE; last - first],
+            errors: Vec::new(),
+            commits: Vec::new(),
+        };
+        let mut pushed: Vec<u32> = Vec::new();
+        for bit in first..last {
+            let (id, kind) = table.objects[bit];
+            if kind == ObjectKind::Blob {
+                continue;
+            }
+            pushed.clear();
+            let r = Self::resolve_one(source, hash, table, &id, &mut pushed);
+            match r {
+                Ok(commit) => {
+                    out.at[bit - first] = scratch.len() as u32;
+                    let len = (pushed.len() as u32) << 1;
+                    if let Some(node) = commit {
+                        // Parents first, in order, then the tree: the
+                        // bitmap of the first parent, when it has one,
+                        // covers most of the rest.
+                        pushed.rotate_left(1);
+                        put_varint(scratch, len | 1);
+                        for &b in pushed.iter() {
+                            put_varint(scratch, b);
+                        }
+                        out.commits.push((id, node));
+                    } else {
+                        pushed.sort_unstable();
+                        put_varint(scratch, len);
+                        let mut prev = 0;
+                        for &b in pushed.iter() {
+                            put_varint(scratch, b - prev);
+                            prev = b;
+                        }
+                    }
+                }
+                Err(e) => {
+                    out.at[bit - first] = Self::FAILED;
+                    out.errors.push((bit as u32, e));
+                }
+            }
         }
-        let (id, kind) = table.objects[bit];
-        let first = stack.len();
+        out.lists = scratch.as_slice().to_vec();
+        out
+    }
+
+    /// The children of `id` (a commit's tree and parents, a tree's
+    /// entries, a tag's target) into `pushed`. A commit is returned
+    /// parsed.
+    fn resolve_one<S: ObjectSource + ?Sized>(
+        source: &S,
+        hash: HashKind,
+        table: &BitTable<'_>,
+        id: &ObjectId,
+        pushed: &mut Vec<u32>,
+    ) -> Result<Option<Node>, BuildError> {
+        let obj = source
+            .read(id)
+            .map_err(|e| BuildError::Read(*id, e.to_string()))?
+            .ok_or(BuildError::Missing(*id))?;
+        let bad = || BuildError::Read(*id, "corrupt object".into());
         let mut missing = None;
         let mut add = |oid: &ObjectId| match table.get(oid) {
-            Some(b) => stack.push(b as u32),
+            Some(b) => pushed.push(b as u32),
             None => {
                 missing.get_or_insert(*oid);
             }
         };
-        match &*graph.node(&id, kind)? {
-            Node::Commit { tree, parents, .. } => {
-                add(tree);
-                for p in parents.iter().rev() {
+        let mut commit = None;
+        match obj.kind {
+            ObjectKind::Commit => {
+                let c = Commit::parse(hash, &obj.data).map_err(|_| bad())?;
+                let tree = c.tree().map_err(|_| bad())?;
+                let parents = c.parents().map_err(|_| bad())?;
+                add(&tree);
+                for p in &parents {
                     add(p);
                 }
+                let date = c
+                    .committer()
+                    .and_then(|s| s.time())
+                    .map_or(0, |t| t.seconds);
+                commit = Some(Node::Commit {
+                    tree,
+                    parents,
+                    date,
+                });
             }
-            Node::Tree(data) => {
-                tree_entries(graph.hash, &id, data, |oid, _, _| add(&oid))?;
-                stack[first..].reverse();
+            ObjectKind::Tree => {
+                tree_entries(hash, id, &obj.data, |oid, _, _| add(&oid))?;
             }
-            Node::Tag(target) => add(target),
-            Node::Blob => {}
+            ObjectKind::Tag => {
+                let t = Tag::parse(hash, &obj.data).map_err(|_| bad())?;
+                add(&t.object().map_err(|_| bad())?);
+            }
+            ObjectKind::Blob => {}
         }
-        if let Some(id) = missing {
-            return Err(BuildError::Missing(id));
+        match missing {
+            Some(m) => Err(BuildError::Missing(m)),
+            None => Ok(commit),
         }
-        let len = stack.len() - first;
-        if at == Self::NEW {
-            self.at[bit] = Self::ONCE;
-        } else if self.lists.len() + len < Self::BUDGET {
-            self.at[bit] = self.lists.len() as u32;
-            self.lists.push(len as u32);
-            self.lists.extend(stack[first..].iter().rev());
+    }
+
+    /// Push the children of `bit` onto `stack`, to be walked in the order
+    /// of the list.
+    fn push<S: ObjectSource + ?Sized>(
+        &self,
+        bit: usize,
+        stack: &mut Vec<u32>,
+        later: &Later<'_, S>,
+    ) -> Result<(), BuildError> {
+        match self.at[bit] {
+            Self::NONE => Ok(()),
+            Self::FAILED => Err(self.errors[&(bit as u32)].clone()),
+            Self::LATER => {
+                let mut v = Vec::new();
+                let (id, kind) = later.table.objects[bit];
+                Self::resolve_one(later.source, later.hash, later.table, &id, &mut v)?;
+                if kind == ObjectKind::Commit {
+                    // Parents first, in order, then the tree.
+                    stack.push(v[0]);
+                    stack.extend(v[1..].iter().rev());
+                } else {
+                    v.sort_unstable();
+                    stack.extend(v.iter().rev());
+                }
+                Ok(())
+            }
+            at => {
+                let mut list = &self.chunks[bit / Self::CHUNK][at as usize..];
+                let head = get_varint(&mut list);
+                let start = stack.len();
+                if head & 1 == 1 {
+                    for _ in 0..head >> 1 {
+                        stack.push(get_varint(&mut list));
+                    }
+                } else {
+                    let mut b = 0;
+                    for _ in 0..head >> 1 {
+                        b += get_varint(&mut list);
+                        stack.push(b);
+                    }
+                }
+                stack[start..].reverse();
+                Ok(())
+            }
         }
-        Ok(())
+    }
+}
+
+/// What [`Children::push`] reads objects left for later with.
+struct Later<'a, S: ?Sized> {
+    source: &'a S,
+    hash: HashKind,
+    table: &'a BitTable<'a>,
+}
+
+/// Append `v` as a varint: seven bits a byte, low first, the high bit
+/// set on all but the last byte.
+fn put_varint(out: &mut Vec<u8>, mut v: u32) {
+    while v >= 0x80 {
+        out.push(v as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+/// Read a varint of [`put_varint`] off the front of `data`.
+fn get_varint(data: &mut &[u8]) -> u32 {
+    let mut v = 0u32;
+    let mut shift = 0;
+    loop {
+        let b = data[0];
+        *data = &data[1..];
+        v |= u32::from(b & 0x7f) << shift;
+        if b < 0x80 {
+            return v;
+        }
+        shift += 7;
     }
 }
 
 /// Compute the bitmaps of `selected`, in that order (the order they are
 /// written in). `table` maps the ids of the pack (MIDX) to bits. A
 /// bitmap has as many words as its last set bit needs.
-pub fn build<S: ObjectSource + ?Sized>(
-    graph: &mut Graph<'_, S>,
+fn build<S: ObjectSource + ?Sized>(
+    children: &Children,
+    later: &Later<'_, S>,
     selected: &[ObjectId],
     table: &BitTable<'_>,
 ) -> Result<Vec<Selected>, BuildError> {
     let n = table.objects.len();
     let mut done: Vec<Option<std::sync::Arc<Bitmap>>> = vec![None; n];
-    let mut children = Children::new(n);
     let mut out = Vec::with_capacity(selected.len());
     let mut stack: Vec<u32> = Vec::new();
     for c in selected {
@@ -646,9 +944,7 @@ pub fn build<S: ObjectSource + ?Sized>(
                 continue;
             }
             bm.set(bit);
-            if kind != ObjectKind::Blob {
-                children.push(graph, table, bit, &mut stack)?;
-            }
+            children.push(bit, &mut stack, later)?;
         }
         bm.trim();
         let bm = std::sync::Arc::new(bm);
@@ -937,10 +1233,42 @@ pub fn write_bitmap<S: ObjectSource + Sync + ?Sized>(
     pseudo_input: &pseudo::Input,
     opts: Options,
 ) -> Result<Written, BuildError> {
+    write_bitmap_releasing(
+        source,
+        hash,
+        objs,
+        candidates,
+        preferred,
+        names,
+        pseudo_input,
+        opts,
+        &|| {},
+    )
+}
+
+/// [`write_bitmap`], calling `release` now and then while reading all
+/// objects (to let go of the pages of mapped packs).
+#[allow(clippy::too_many_arguments)]
+fn write_bitmap_releasing<S: ObjectSource + Sync + ?Sized>(
+    source: &S,
+    hash: HashKind,
+    objs: &Objects<'_>,
+    candidates: &[ObjectId],
+    preferred: &dyn Fn(&ObjectId) -> bool,
+    names: NameHashes,
+    pseudo_input: &pseudo::Input,
+    opts: Options,
+    release: &(dyn Fn() + Sync),
+) -> Result<Written, BuildError> {
     let n = objs.objects.len();
     let table = BitTable::new(objs.objects);
     let bit_of = |id: &ObjectId| table.get(id);
     let mut graph = Graph::new(source, hash);
+    // Everything the bitmaps walk is read up front, in parallel (the
+    // commits for the selection, too).
+    let threads = opts.threads();
+    let budget = opts.memory - opts.memory / 8;
+    let children = Children::resolve(&mut graph, &table, threads, budget, release);
     let mut dated = Vec::with_capacity(candidates.len());
     for c in candidates {
         let merge = graph.parents(c)?.len() > 1;
@@ -969,7 +1297,12 @@ pub fn write_bitmap<S: ObjectSource + Sync + ?Sized>(
         let names = s.spawn(move || walk_names(names));
         let bitmaps = (|| {
             let maximal = count_maximal(&mut graph, &selected)?;
-            let entries = build(&mut graph, &selected, &table)?;
+            let later = Later {
+                source,
+                hash,
+                table: &table,
+            };
+            let entries = build(&children, &later, &selected, &table)?;
             Ok((maximal, entries))
         })();
         let hashes = names.join().expect("name hash thread");
@@ -1054,30 +1387,71 @@ pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
 ) -> Result<Written, BuildError> {
     let idx = pack.index();
     let hash = idx.hash_kind();
-    let mut by_offset: Vec<(u64, u32)> = Vec::with_capacity(idx.len() as usize);
-    for p in 0..idx.len() {
-        let off = idx
-            .offset_at(p)
-            .map_err(|e| BuildError::Read(idx.id_at(p), e.to_string()))?;
-        by_offset.push((off, p));
+    let by_offset = pack.entries_by_offset();
+    if by_offset.len() != idx.len() as usize {
+        let bad = (0..idx.len())
+            .find(|&p| idx.offset_at(p).is_err())
+            .unwrap_or(0);
+        return Err(BuildError::Read(idx.id_at(bad), "bad offset".into()));
     }
-    by_offset.sort_unstable();
+    // The entry headers, read by several threads: the type of a whole
+    // entry, or where the base of a delta is.
+    enum Head {
+        Known(ObjectKind),
+        Ofs(u64),
+        Unknown,
+    }
+    let read_heads = |part: &[(u64, u32)]| -> Vec<Head> {
+        let data = pack.data().ok();
+        part.iter()
+            .map(
+                |&(off, _)| match data.and_then(|d| d.entry_header(off).ok()) {
+                    Some(h) => match h.kind {
+                        crate::data::EntryKind::Base(k) => Head::Known(k),
+                        crate::data::EntryKind::OfsDelta { base_offset } => Head::Ofs(base_offset),
+                        _ => Head::Unknown,
+                    },
+                    None => Head::Unknown,
+                },
+            )
+            .collect()
+    };
+    let threads = opts.threads();
+    let mut heads: Vec<Head> = Vec::with_capacity(by_offset.len());
+    // A block at a time, letting go of the pages of the pack after each:
+    // the headers of all entries touch all of the pack.
+    for block in by_offset.chunks(1 << 20) {
+        if threads > 1 && block.len() > 1 << 16 {
+            let chunk = block.len().div_ceil(threads);
+            std::thread::scope(|s| {
+                let parts: Vec<_> = block
+                    .chunks(chunk)
+                    .map(|part| s.spawn(move || read_heads(part)))
+                    .collect();
+                for p in parts {
+                    heads.extend(p.join().expect("bitmap header thread"));
+                }
+            });
+        } else {
+            heads.extend(read_heads(block));
+        }
+        pack.release_pages();
+    }
     let mut objects: Vec<(ObjectId, ObjectKind)> = Vec::with_capacity(by_offset.len());
     let mut index_pos = Vec::with_capacity(by_offset.len());
     let mut commits: Vec<ObjectId> = Vec::new();
     // The type of an `OFS_DELTA` is that of its base, which comes earlier
     // in the pack: known already when going by offset (`objects` is in
     // offset order).
-    for &(off, p) in &by_offset {
+    for (&(off, p), head) in by_offset.iter().zip(&heads) {
         let id = idx.id_at(p);
-        let header = pack.data().and_then(|d| d.entry_header(off)).ok();
-        let known = match header.map(|h| h.kind) {
-            Some(crate::data::EntryKind::Base(k)) => Some(k),
-            Some(crate::data::EntryKind::OfsDelta { base_offset }) => by_offset[..objects.len()]
+        let known = match *head {
+            Head::Known(k) => Some(k),
+            Head::Ofs(base_offset) => by_offset[..objects.len()]
                 .binary_search_by_key(&base_offset, |&(o, _)| o)
                 .ok()
                 .map(|i| objects[i].1),
-            _ => None,
+            Head::Unknown => None,
         };
         let kind = match known {
             Some(k) => k,
@@ -1093,6 +1467,7 @@ pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
         objects.push((id, kind));
         index_pos.push(p);
     }
+    drop(heads);
     if let Some(order) = walk_order {
         let in_pack: HashSet<ObjectId> = commits.iter().copied().collect();
         let mut listed: HashSet<ObjectId> = HashSet::new();
@@ -1110,11 +1485,7 @@ pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
         checksum: idx.pack_checksum(),
         base: 0,
     };
-    let source = PackFirst {
-        pack,
-        source,
-        caches: [(); 2].map(|_| std::sync::Mutex::new(crate::DeltaBaseCache::new(32 << 20))),
-    };
+    let source = PackFirst::new(pack, source, &opts);
     let names = match names {
         Some(given) if opts.hash_cache => {
             let mut by_pos = vec![0u32; objects.len()];
@@ -1130,7 +1501,10 @@ pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
         Some(_) => NameHashes::Given(Vec::new()),
         None => NameHashes::Walk,
     };
-    write_bitmap(
+    // The objects are read through once: the pages of the pack are let
+    // go of now and then.
+    let release = || pack.release_pages();
+    write_bitmap_releasing(
         &source,
         hash,
         &objs,
@@ -1139,6 +1513,7 @@ pub fn write_pack_bitmap<S: ObjectSource + Sync + ?Sized>(
         names,
         pseudo_input,
         opts,
+        &release,
     )
 }
 
