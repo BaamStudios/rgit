@@ -143,6 +143,7 @@
 #[doc = include_str!("../../../docs/library/getting-started.md")]
 struct GettingStartedGuide;
 
+mod bisect;
 mod branch;
 mod cancel;
 mod config;
@@ -166,6 +167,7 @@ mod revision;
 mod status;
 mod worktree_content;
 
+pub use bisect::{BisectMark, BisectOptions, BisectStep};
 pub use branch::{
     Branch, BranchCreated, BranchFilter, BranchKind, BranchOptions, Branches, Expected,
     ReferenceTransaction, SwitchOptions, SwitchOutcome, TagOptions, TagReference, Tags, Tracking,
