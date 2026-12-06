@@ -11,6 +11,7 @@
 mod commit;
 mod rename;
 mod reset;
+mod stash;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -30,6 +31,7 @@ use rgit_worktree::stat::{
 pub use commit::{CommitOptions, MessageCleanup};
 pub use rename::MoveOptions;
 pub use reset::{ResetMode, RestoreOptions};
+pub use stash::{Stash, StashApplyOptions, StashOptions, StashOutcome};
 
 use crate::convert::Filter;
 use crate::error::{Diagnostic, Level};

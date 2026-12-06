@@ -45,13 +45,7 @@ pub const HELP_LABEL_OURS: &str = "label for the upstream side in conflict marke
 pub const HELP_LABEL_THEIRS: &str = "label for the stashed side in conflict markers";
 pub const HELP_LABEL_BASE: &str = "label for the base in diff3 conflict markers";
 
-pub const NO_INITIAL_COMMIT: &str = "You do not have the initial commit yet";
-pub const NO_LOCAL_CHANGES: &str = "No local changes to save";
-pub const NO_STAGED_CHANGES: &str = "No staged changes";
-pub const NO_ENTRIES: &str = "No stash entries found.";
 pub const NO_BRANCH_NAME: &str = "No branch name specified";
-pub const STAGED_WITH_UNTRACKED: &str =
-    "Can't use --staged and --include-untracked or --all at the same time";
 pub const COULD_NOT_WRITE_INDEX: &str = "could not write index";
 pub const CANNOT_SAVE_INDEX: &str = "Cannot save the current index state";
 pub const CANNOT_SAVE_UNTRACKED: &str = "Cannot save the untracked files";
@@ -64,14 +58,8 @@ pub const STORE_NEEDS_ONE: &str = "\"git stash store\" requires one <commit> arg
 pub const STORE_DEFAULT_MSG: &str = "Created via \"git stash store\".";
 pub const CLEAR_WITH_ARGS: &str = "git stash clear with arguments is unimplemented";
 pub const FORGET_ADD: &str = "Did you forget to 'git add'?";
-pub const IN_MIDDLE_OF_MERGE: &str = "Cannot apply a stash in the middle of a merge";
-pub const CONFLICTS_IN_INDEX: &str = "Conflicts in index. Try without --index.";
-pub const COULD_NOT_RESTORE_UNTRACKED: &str = "could not restore untracked files from stash";
 pub const ALREADY_UP_TO_DATE: &str = "Already up to date.";
 pub const ENTRY_KEPT: &str = "The stash entry is kept in case you need it again.";
-pub const LABEL_OURS: &str = "Updated upstream";
-pub const LABEL_THEIRS: &str = "Stashed changes";
-pub const LABEL_BASE: &str = "Stash base";
 
 pub fn saved(msg: &str) -> String {
     format!("Saved working directory and index state {msg}")
@@ -157,6 +145,8 @@ pub fn without_prefix(oid: &str) -> String {
 }
 
 pub use rgit_porcelain::messages::stash::{
-    FALLBACK_EMAIL, FALLBACK_NAME, NO_BRANCH, index_on, not_stash_like, on_branch, untracked_on,
-    wip_on,
+    CONFLICTS_IN_INDEX, COULD_NOT_RESTORE_UNTRACKED, FALLBACK_EMAIL, FALLBACK_NAME,
+    IN_MIDDLE_OF_MERGE, LABEL_BASE, LABEL_OURS, LABEL_THEIRS, NO_BRANCH, NO_ENTRIES,
+    NO_INITIAL_COMMIT, NO_LOCAL_CHANGES, NO_STAGED_CHANGES, STAGED_WITH_UNTRACKED, index_on,
+    not_stash_like, on_branch, untracked_on, wip_on,
 };

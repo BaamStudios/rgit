@@ -30,6 +30,7 @@ use rgit_hash::ObjectId;
 use rgit_merge::MergeResult;
 use rgit_object::ObjectKind;
 
+pub(crate) use self::work::Move;
 use self::work::conflict;
 use crate::object::EntryMode;
 use crate::{Error, Repository, Result};

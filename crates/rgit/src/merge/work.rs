@@ -23,7 +23,7 @@ use crate::{Error, Repository, Result};
 
 /// How [`Repository::move_to`] treats local changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Move {
+pub(crate) enum Move {
     /// A two-way merge from the old tree: local changes stay, or the
     /// move is refused (git-read-tree(1), "Two Tree Merge").
     Keep,
@@ -107,7 +107,7 @@ impl Repository {
     }
 
     /// The unique abbreviation of `id` (at least seven digits).
-    pub(super) fn abbrev(&self, id: &ObjectId) -> String {
+    pub(crate) fn abbrev(&self, id: &ObjectId) -> String {
         let hex = id.to_hex();
         let mut len = 7;
         while len < hex.len() {
@@ -310,7 +310,7 @@ impl Repository {
     /// `new`, then records the conflicted paths of `result`. Refuses
     /// (changing nothing) when local changes or untracked files would be
     /// lost.
-    pub(super) fn move_to(
+    pub(crate) fn move_to(
         &self,
         old: ObjectId,
         new: ObjectId,

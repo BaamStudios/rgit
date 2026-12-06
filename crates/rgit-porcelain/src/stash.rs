@@ -238,6 +238,10 @@ pub struct Created {
     pub message: String,
 }
 
+/// Writes a commit: `(tree, parents, message)` to its id.
+pub type WriteCommit<'a, E> =
+    &'a mut dyn FnMut(ObjectId, &[ObjectId], &[u8]) -> std::result::Result<ObjectId, E>;
+
 /// Writes the commits of a stash entry on top of `head` with
 /// `write(tree, parents, message)`: `I` (`index on <base>`), `U`
 /// (`untracked files on <base>`, no parents) and `W` (`WIP on <base>`,
@@ -246,7 +250,7 @@ pub struct Created {
 /// # Errors
 /// The first failure of `write`.
 pub fn write_commits<E>(
-    write: &mut dyn FnMut(ObjectId, &[ObjectId], &[u8]) -> std::result::Result<ObjectId, E>,
+    write: WriteCommit<'_, E>,
     head: ObjectId,
     base: &str,
     branch: &str,

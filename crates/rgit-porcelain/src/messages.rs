@@ -605,6 +605,18 @@ pub mod mv {
 
 /// The texts of `git stash`.
 pub mod stash {
+    pub const NO_INITIAL_COMMIT: &str = "You do not have the initial commit yet";
+    pub const NO_LOCAL_CHANGES: &str = "No local changes to save";
+    pub const NO_STAGED_CHANGES: &str = "No staged changes";
+    pub const NO_ENTRIES: &str = "No stash entries found.";
+    pub const IN_MIDDLE_OF_MERGE: &str = "Cannot apply a stash in the middle of a merge";
+    pub const CONFLICTS_IN_INDEX: &str = "Conflicts in index. Try without --index.";
+    pub const COULD_NOT_RESTORE_UNTRACKED: &str = "could not restore untracked files from stash";
+    pub const LABEL_OURS: &str = "Updated upstream";
+    pub const LABEL_THEIRS: &str = "Stashed changes";
+    pub const LABEL_BASE: &str = "Stash base";
+    pub const STAGED_WITH_UNTRACKED: &str =
+        "Can't use --staged and --include-untracked or --all at the same time";
     pub const NO_BRANCH: &str = "(no branch)";
     /// The identity of stash commits when none is configured.
     pub const FALLBACK_NAME: &str = "git stash";
