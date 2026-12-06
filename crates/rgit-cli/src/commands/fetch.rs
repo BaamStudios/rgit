@@ -842,7 +842,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         cancel: None,
         credentials: rgit_transport::credential::CredentialSource::Interactive,
     };
-    rgit_protocol::sideband::set_remote_colors(crate::color::remote_colors(&repo.config));
+    crate::color::set_remote_colors(crate::color::remote_colors(&repo.config));
     crate::color::set_sideband_controls(&repo.config, None);
     if !show_forced_updates
         && ctx

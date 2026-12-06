@@ -1010,6 +1010,7 @@ impl Repository {
             &self.setup.common_dir,
             &*self.env,
         ));
+        repo.set_child_env(self.repo.child_env.clone());
         Ok(repo)
     }
 
@@ -1435,6 +1436,11 @@ impl Repository {
                     atomic: options.atomic,
                     push_options: options.push_options.clone(),
                     push_options_requested: false,
+                    advertise_sid: config
+                        .bool("transfer.advertiseSID")
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false),
                 },
                 odb: &self.odb,
                 hash,

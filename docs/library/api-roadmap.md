@@ -76,17 +76,10 @@ Collected from the "Not yet" and "Limits" sections of the guides. Each
 item is a gap of the facade; the command line has the feature unless it
 says otherwise.
 
-**Process and environment** (#724)
-
-- `transfer.advertiseSID`, `color.remote` and
-  `sideband.allowControlCharacters` are statics the host sets (a fetch
-  session sets `transfer.advertiseSID`); the reftable defaults of the
-  command line's test switch are a static next to the per-store option
-  (see [architecture](architecture.md#process-wide-state)).
-- `core.alternateRefsCommand` and the askpass program of the command
-  line's prompts start with the process environment.
-- `reset`, `delete_branch`, `rename_branch`, `delete_tag` and the stash
-  operations take no `Cancel` (they have no options type).
+**Process and environment** (#724): nothing left for the facade. The
+statics that remain in plumbing are switches of the command line and
+facilities of the process (see
+[architecture](architecture.md#process-wide-state)).
 
 **History and text** ([history](history.md), [pretty](pretty.md))
 

@@ -144,6 +144,9 @@ pub struct Request {
     pub push_options: Vec<String>,
     /// Request `push-options` even without options.
     pub push_options_requested: bool,
+    /// `transfer.advertiseSID`: send this process's session id when the
+    /// server advertises `session-id`.
+    pub advertise_sid: bool,
 }
 
 /// The capabilities the client requests, given the server's.
@@ -174,7 +177,7 @@ pub fn request_capabilities(server: &Capabilities, req: &Request) -> Vec<String>
     if server.contains("agent") {
         caps.push(format!("agent={}", agent::agent()));
     }
-    caps.extend(crate::session_id::capability(server));
+    caps.extend(crate::session_id::capability(server, req.advertise_sid));
     caps
 }
 

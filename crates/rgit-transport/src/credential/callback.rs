@@ -139,13 +139,13 @@ impl CredentialSource {
         sink: &Sink,
     ) -> Box<dyn Credentials> {
         match self {
-            CredentialSource::Helpers => Box::new(HelperCredentials::new(
-                config.clone(),
-                base_env.to_vec(),
-                sink.clone(),
-            )),
+            CredentialSource::Helpers => Box::new(
+                HelperCredentials::new(config.clone(), base_env.to_vec(), sink.clone())
+                    .with_child_env(env.child_env()),
+            ),
             CredentialSource::Interactive => Box::new(
                 HelperCredentials::new(config.clone(), base_env.to_vec(), sink.clone())
+                    .with_child_env(env.child_env())
                     .with_prompts(env),
             ),
             CredentialSource::Callback(c) => Box::new(Arc::clone(c)),
@@ -168,6 +168,8 @@ pub struct HelperCredentials {
     sink: Sink,
     /// `Some` with the askpass variables: prompt as git does.
     prompts: Option<MapEnv>,
+    /// [`HelperCredentials::with_child_env`].
+    child_env: rgit_config::ChildEnv,
 }
 
 impl HelperCredentials {
@@ -193,7 +195,27 @@ impl HelperCredentials {
             base_env,
             sink,
             prompts: None,
+            child_env: rgit_config::ChildEnv::inherit(),
         }
+    }
+
+    /// Start helpers and askpass programs with `env` (by default they
+    /// inherit the environment of the process).
+    ///
+    /// ```
+    /// use rgit_config::{ConfigSet, Environment, MapEnv};
+    /// use rgit_transport::Sink;
+    /// use rgit_transport::credential::HelperCredentials;
+    ///
+    /// let env = MapEnv::new([("PATH", "/usr/bin:/bin")]);
+    /// let helpers = HelperCredentials::new(ConfigSet::new(), Vec::new(), Sink::discard())
+    ///     .with_child_env(env.child_env());
+    /// # let _ = helpers;
+    /// ```
+    #[must_use]
+    pub fn with_child_env(mut self, env: rgit_config::ChildEnv) -> Self {
+        self.child_env = env;
+        self
     }
 
     /// After the helpers, ask as `git` does: an askpass program, then the
@@ -210,10 +232,12 @@ impl HelperCredentials {
 
     fn run<T>(&self, op: impl FnOnce(&mut CredentialContext<'_>) -> T) -> T {
         let none = MapEnv::default();
-        let mut prompter = SystemPrompter::new(self.sink.clone());
+        let mut prompter =
+            SystemPrompter::new(self.sink.clone()).with_child_env(self.child_env.clone());
         let mut ctx = CredentialContext {
             env: self.prompts.as_ref().unwrap_or(&none),
             config: &self.config,
+            child_env: &self.child_env,
             base_env: &self.base_env,
             prompter: match self.prompts {
                 Some(_) => Some(&mut prompter),

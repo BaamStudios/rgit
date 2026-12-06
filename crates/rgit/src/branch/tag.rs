@@ -308,7 +308,37 @@ impl Repository {
     /// [`Error::ReferenceNotFound`] if there is no such tag,
     /// [`Error::Locked`].
     pub fn delete_tag(&self, name: impl AsRef<[u8]>) -> Result<ObjectId> {
-        let name_bytes = name.as_ref();
+        self.delete_tag_cancellable(name.as_ref(), None)
+    }
+
+    /// [`Repository::delete_tag`] that stops with [`Error::Cancelled`]
+    /// before it changes anything when `cancel` is cancelled.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// repo.delete_tag_with("v0.1", &rgit::Cancel::new())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::delete_tag`], and [`Error::Cancelled`].
+    pub fn delete_tag_with(
+        &self,
+        name: impl AsRef<[u8]>,
+        cancel: &crate::Cancel,
+    ) -> Result<ObjectId> {
+        self.delete_tag_cancellable(name.as_ref(), Some(cancel))
+    }
+
+    fn delete_tag_cancellable(
+        &self,
+        name: &[u8],
+        cancel: Option<&crate::Cancel>,
+    ) -> Result<ObjectId> {
+        crate::cancel::check(cancel)?;
+        let name_bytes = name;
         let short = &*backend_name(name_bytes);
         let store = self.ref_store()?;
         let names = [short.to_owned()];

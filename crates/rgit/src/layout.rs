@@ -21,6 +21,7 @@ pub(crate) struct Layout {
     alternates: Vec<PathBuf>,
     namespace: Option<String>,
     work_tree: Option<PathBuf>,
+    reftable_auto_compact: Option<bool>,
 }
 
 impl OpenOptions {
@@ -140,6 +141,31 @@ impl OpenOptions {
         self.layout.work_tree = Some(dir.into());
         self
     }
+
+    /// Whether the reference tables of a repository in the reftable
+    /// format are compacted after each write (on by default, as in git).
+    /// Off, every write adds a table; `pack_refs` and maintenance still
+    /// compact. This is the handle's form of the switch git's test suite
+    /// sets with `GIT_TEST_REFTABLE_AUTOCOMPACTION=false`, which the
+    /// library does not read. The `reftable.*` configuration applies on
+    /// top. No effect on the files format.
+    ///
+    /// ```
+    /// # fn main() -> rgit::Result<()> {
+    /// # let dir = tempfile::tempdir().unwrap();
+    /// # rgit::Repository::init(dir.path(), rgit::InitOptions::new().open_options(rgit::OpenOptions::isolated()))?;
+    /// let repo = rgit::OpenOptions::isolated()
+    ///     .reftable_auto_compaction(false)
+    ///     .open(dir.path())?;
+    /// # let _ = repo;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn reftable_auto_compaction(mut self, yes: bool) -> OpenOptions {
+        self.layout.reftable_auto_compact = Some(yes);
+        self
+    }
 }
 
 impl Layout {
@@ -159,6 +185,16 @@ impl Layout {
     /// tree, or the git directory).
     pub(crate) fn index_file(&self, base: &Path) -> Option<PathBuf> {
         self.index_file.as_ref().map(|f| base.join(f))
+    }
+
+    /// The `reftable.*` settings the handle's reference stores start
+    /// from, before the configuration.
+    pub(crate) fn reftable(&self) -> rgit_refs::reftable::stack::ReftableOptions {
+        let mut o = rgit_refs::reftable::stack::ReftableOptions::default();
+        if let Some(yes) = self.reftable_auto_compact {
+            o.auto_compact = yes;
+        }
+        o
     }
 
     pub(crate) fn namespace(&self) -> Option<&str> {

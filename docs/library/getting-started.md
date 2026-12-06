@@ -282,12 +282,26 @@ The example `staging_index` (`cargo run -p rgit --example staging_index
 -- <dir> <index-file> <path>...`) puts these together: a second index, an
 extra variable for the programs the handle starts, and a `Cancel` token.
 
-Left (#724): `transfer.advertiseSID`, `color.remote` and
-`sideband.allowControlCharacters` are still settings the host sets for
-the whole process (the library leaves the defaults; fetch sets
-`transfer.advertiseSID` from the configuration), and the reftable
-defaults of the command line's test switch are a process setting next to
-the per-store option; see [the overview](README.md#guarantees).
+Settings that the `git` command keeps for the whole process belong to
+the handle or the call here: `transfer.advertiseSID` is read from the
+repository's configuration for each fetch and push, the colours and
+control characters of remote messages are a matter of the caller's
+`Messages` receiver (the library hands over the text as the server sent
+it), and whether reference tables are compacted after each write is
+`OpenOptions::reftable_auto_compaction` (git's test suite switches it off
+with `GIT_TEST_REFTABLE_AUTOCOMPACTION=false`, which the library does not
+read).
+
+```rust,no_run
+fn main() -> rgit::Result<()> {
+    // Every write adds a table, as with GIT_TEST_REFTABLE_AUTOCOMPACTION=false.
+    let repo = rgit::OpenOptions::new()
+        .reftable_auto_compaction(false)
+        .open("/srv/checkout")?;
+    repo.create_branch("topic", "HEAD", false)?;
+    Ok(())
+}
+```
 
 ## HEAD and references
 
@@ -559,9 +573,14 @@ out.
 The writing operations take a token too: `add`, `remove`, `rename`,
 `restore`, `commit`, `create_branch_with`, `create_tag`, `switch`,
 `add_worktree`, `merge`, `cherry_pick`, `revert`, `rebase` and `apply`,
-and the listing of `for_each_ref`. They check it before they start and
-again before they write, so a cancelled one leaves the repository as it
-was. A sequence of picks and a rebase check it before each commit: they
+and the listing of `for_each_ref`, and the stash operations through
+`StashOptions::cancel` and `StashApplyOptions::cancel`. The operations
+without an options type have a `_with` form that takes the token:
+`reset_with`, `delete_branch_with`, `rename_branch_with`,
+`delete_tag_with`, `stash_drop_with`, `stash_clear_with`,
+`stash_store_with` and `stash_branch_with`. They check it before they
+start and again before they write, so a cancelled one leaves the
+repository as it was. A sequence of picks and a rebase check it before each commit: they
 stop with `Error::Cancelled` and stay in progress, to be continued with
 `continue_operation` or undone with `abort_operation`.
 
@@ -573,6 +592,10 @@ fn main() -> rgit::Result<()> {
     let cancel = Cancel::new();
     match repo.add(["."], AddOptions::new().cancel(cancel.clone())) {
         Err(Error::Cancelled) => println!("nothing was staged"),
+        other => println!("{other:?}"),
+    }
+    match repo.reset_with("HEAD~1", rgit::ResetMode::Hard, [] as [&str; 0], &cancel) {
+        Err(Error::Cancelled) => println!("HEAD, index and work tree unchanged"),
         other => println!("{other:?}"),
     }
     match repo.rebase(&RebaseOptions::new("main").cancel(cancel)) {

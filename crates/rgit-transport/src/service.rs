@@ -58,6 +58,9 @@ pub struct ConnectOptions {
     ///
     /// [`verbose`]: ConnectOptions::verbose
     pub sink: Sink,
+    /// `transfer.advertiseSID`: the protocol clients of the connection send
+    /// this process's session id to servers that advertise `session-id`.
+    pub advertise_sid: bool,
 }
 
 impl ConnectOptions {
@@ -70,6 +73,7 @@ impl ConnectOptions {
             extra_parameters: Vec::new(),
             trace_name: None,
             verbose: false,
+            advertise_sid: false,
             verbosity: 0,
             sink: Sink::discard(),
         }

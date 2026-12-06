@@ -54,6 +54,7 @@ impl Repository {
         let mut ctx = CredentialContext {
             env: &env,
             config: &self.config,
+            child_env: &self.repo.child_env,
             base_env: &[],
             prompter: None,
             sink: &sink,
@@ -98,6 +99,7 @@ impl Repository {
     #[must_use]
     pub fn credential_helpers(&self) -> HelperCredentials {
         HelperCredentials::new(self.config.clone(), Vec::new(), self.credential_sink())
+            .with_child_env(self.repo.child_env.clone())
     }
 
     /// Ask the credential helpers for the user name and password of `url`

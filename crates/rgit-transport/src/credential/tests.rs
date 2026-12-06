@@ -222,6 +222,7 @@ fn fill_prompts_via_askpass() {
     let mut ctx = CredentialContext {
         env: &env,
         config: &cfg,
+        child_env: &rgit_config::ChildEnv::inherit(),
         base_env: &[],
         prompter: Some(&mut p),
         sink: &Sink::discard(),
@@ -246,6 +247,7 @@ fn fill_without_askpass() {
     let mut ctx = CredentialContext {
         env: &env,
         config: &cfg,
+        child_env: &rgit_config::ChildEnv::inherit(),
         base_env: &[],
         prompter: Some(&mut p),
         sink: &Sink::discard(),
@@ -280,6 +282,7 @@ fn missing_fields() {
     let mut ctx = CredentialContext {
         env: &env,
         config: &cfg,
+        child_env: &rgit_config::ChildEnv::inherit(),
         base_env: &[],
         prompter: Some(&mut p),
         sink: &Sink::discard(),

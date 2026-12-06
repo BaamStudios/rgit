@@ -102,12 +102,33 @@ fn first_line(out: &[u8]) -> BString {
 /// sink (git prints it on standard error).
 pub struct SystemPrompter {
     sink: Sink,
+    child_env: rgit_config::ChildEnv,
 }
 
 impl SystemPrompter {
-    /// A prompter that reports askpass failures to `sink`.
+    /// A prompter that reports askpass failures to `sink`; askpass
+    /// programs inherit the environment of the process.
     pub fn new(sink: Sink) -> SystemPrompter {
-        SystemPrompter { sink }
+        SystemPrompter {
+            sink,
+            child_env: rgit_config::ChildEnv::inherit(),
+        }
+    }
+
+    /// Start askpass programs with `env`.
+    ///
+    /// ```
+    /// use rgit_config::{Environment, SystemEnv};
+    /// use rgit_transport::Sink;
+    /// use rgit_transport::credential::SystemPrompter;
+    ///
+    /// let p = SystemPrompter::new(Sink::discard()).with_child_env(SystemEnv::default().child_env());
+    /// # let _ = p;
+    /// ```
+    #[must_use]
+    pub fn with_child_env(mut self, env: rgit_config::ChildEnv) -> SystemPrompter {
+        self.child_env = env;
+        self
     }
 }
 
@@ -119,7 +140,9 @@ impl Prompter for SystemPrompter {
         base_env: &[(OsString, OsString)],
     ) -> Option<BString> {
         let mut cmd = Command::new(os_string(program));
-        cmd.arg(prompt).base_env(base_env);
+        cmd.arg(prompt)
+            .child_env(&self.child_env)
+            .base_env(base_env);
         cmd.trace();
         let display = program.to_str_lossy();
         let mut child = match cmd.to_std().stdout(Stdio::piped()).spawn() {

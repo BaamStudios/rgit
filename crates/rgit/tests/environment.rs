@@ -379,3 +379,116 @@ fn namespace_reaches_hooks_like_git_namespace() {
     };
     assert_eq!(refs(&lib, &[]), refs(&git, &[("GIT_NAMESPACE", "a/b")]));
 }
+
+#[test]
+fn credential_helpers_get_the_environment_of_the_handle() {
+    if cfg!(windows) {
+        return;
+    }
+    let fx = committed().git([
+        "config",
+        "credential.helper",
+        "!f() { test \"$1\" = get && { echo username=${RGIT_PROBE-none}; echo password=${CARGO_MANIFEST_DIR-unset}; }; }; f",
+    ]);
+    if fx.is_skipped() {
+        return;
+    }
+    let repo = open(&fx, &[("RGIT_PROBE", "from-handle")]);
+    let cred = repo
+        .fill_credential("https://example.com/repo.git")
+        .unwrap();
+    assert_eq!(cred.username.unwrap(), "from-handle");
+    // A variable of the process (cargo sets it) is not handed on.
+    assert_eq!(cred.password.unwrap(), "unset");
+}
+
+#[test]
+fn reftable_auto_compaction_is_a_handle_option() {
+    let make = || {
+        Fixture::new()
+            .git(["init", "-q", "--ref-format=reftable"])
+            .write("a.txt", "a\n")
+            .git(["add", "a.txt"])
+            .git(["commit", "-q", "-m", "a"])
+    };
+    let (git, lib) = (make(), make());
+    if git.is_skipped() {
+        return;
+    }
+    let tables = |fx: &Fixture| {
+        std::fs::read_to_string(fx.work_dir().join(".git/reftable/tables.list"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    for b in ["b1", "b2", "b3"] {
+        git_with(
+            &git,
+            &git.work_dir(),
+            &[("GIT_TEST_REFTABLE_AUTOCOMPACTION", "false")],
+            &["branch", b],
+        );
+    }
+    let repo = OpenOptions::new()
+        .environment(vars(&lib, &[]))
+        .reftable_auto_compaction(false)
+        .open(lib.work_dir())
+        .unwrap();
+    for b in ["b1", "b2", "b3"] {
+        repo.create_branch(b, "HEAD", false).unwrap();
+    }
+    assert_eq!(tables(&lib), tables(&git));
+    assert!(tables(&lib) > 1);
+}
+
+#[test]
+fn alternate_refs_command_gets_the_environment_of_the_handle() {
+    if cfg!(windows) {
+        return;
+    }
+    let fx = committed();
+    if fx.is_skipped() {
+        return;
+    }
+    let top = fx.work_dir();
+    let probe = top.join("probe.out");
+    // `up` is the remote; `alt` lends its objects to the repository.
+    for dir in ["up", "alt"] {
+        git_with(&fx, &top, &[], &["clone", "-q", ".", dir]);
+    }
+    std::fs::write(
+        top.join(".git/objects/info/alternates"),
+        format!("{}\n", top.join("alt/.git/objects").display()),
+    )
+    .unwrap();
+    let up = top.join("up");
+    std::fs::write(up.join("u.txt"), "u\n").unwrap();
+    let author = [
+        ("GIT_AUTHOR_NAME", "A"),
+        ("GIT_AUTHOR_EMAIL", "a@x"),
+        ("GIT_COMMITTER_NAME", "A"),
+        ("GIT_COMMITTER_EMAIL", "a@x"),
+    ];
+    git_with(&fx, &up, &author, &["add", "u.txt"]);
+    git_with(&fx, &up, &author, &["commit", "-q", "-m", "u"]);
+    let cmd = format!(
+        "f() {{ printf '%s|%s\\n' \"${{RGIT_PROBE-none}}\" \"${{CARGO_MANIFEST_DIR-unset}}\" >{}; }}; f",
+        probe.display()
+    );
+    git_with(
+        &fx,
+        &top,
+        &[],
+        &["config", "core.alternateRefsCommand", &cmd],
+    );
+    git_with(
+        &fx,
+        &top,
+        &[],
+        &["remote", "add", "up", up.to_str().unwrap()],
+    );
+
+    let repo = open(&fx, &[("RGIT_PROBE", "handle")]);
+    repo.fetch("up", rgit::FetchOptions::new()).unwrap();
+    assert_eq!(std::fs::read_to_string(&probe).unwrap(), "handle|unset\n");
+}

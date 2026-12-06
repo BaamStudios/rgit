@@ -141,12 +141,8 @@ impl Repository {
     /// The reference store with the settings of the configuration
     /// (reflogs, locks, `core.sharedRepository`).
     pub(crate) fn ref_store(&self) -> Result<FilesStore> {
-        rgit_porcelain::ref_update::ref_store(
-            &self.setup,
-            &self.config,
-            rgit_refs::reftable::stack::ReftableOptions::default(),
-        )
-        .map_err(|message| Error::Config { message })
+        rgit_porcelain::ref_update::ref_store(&self.setup, &self.config, self.reftable)
+            .map_err(|message| Error::Config { message })
     }
 
     /// Hooks for one reference transaction: object checks and reflog
@@ -416,10 +412,45 @@ impl Repository {
         new: impl AsRef<[u8]>,
         force: bool,
     ) -> Result<()> {
+        self.rename_branch_cancellable(old.as_ref(), new.as_ref(), force, None)
+    }
+
+    /// [`Repository::rename_branch`] that stops with
+    /// [`Error::Cancelled`] before it changes anything when `cancel` is
+    /// cancelled.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// repo.rename_branch_with("topic", "feature", false, &rgit::Cancel::new())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::rename_branch`], and [`Error::Cancelled`].
+    pub fn rename_branch_with(
+        &self,
+        old: impl AsRef<[u8]>,
+        new: impl AsRef<[u8]>,
+        force: bool,
+        cancel: &crate::Cancel,
+    ) -> Result<()> {
+        self.rename_branch_cancellable(old.as_ref(), new.as_ref(), force, Some(cancel))
+    }
+
+    fn rename_branch_cancellable(
+        &self,
+        old: &[u8],
+        new: &[u8],
+        force: bool,
+        cancel: Option<&crate::Cancel>,
+    ) -> Result<()> {
         use rgit_porcelain::messages::branch as msg;
-        let old_name = old.as_ref();
+        crate::cancel::check(cancel)?;
+        let old_name = old;
         let old = &*backend_name(old_name);
-        let new_name = new.as_ref();
+        let new_name = new;
         let new = &*backend_name(new_name);
         let store = self.ref_store()?;
         let current = self.current_branch(&store);

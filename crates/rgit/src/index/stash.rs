@@ -46,6 +46,7 @@ pub struct StashOptions {
     staged: bool,
     paths: Vec<BString>,
     run_hooks: bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl StashOptions {
@@ -97,6 +98,22 @@ impl StashOptions {
         self
     }
 
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts, so a cancelled operation leaves the repository as it was.
+    ///
+    /// ```
+    /// let cancel = rgit::Cancel::new();
+    /// let options = rgit::StashOptions::new().cancel(cancel.clone());
+    /// // Any thread can stop the operation with `cancel.cancel()`.
+    /// cancel.cancel();
+    /// # let _ = options;
+    /// ```
+    pub fn cancel(mut self, cancel: crate::Cancel) -> StashOptions {
+        self.cancel = Some(cancel);
+        self
+    }
+
     /// Stash only the staged changes (`--staged`). They are taken out of
     /// the work tree by applying them in reverse, so later changes to
     /// the same files stay.
@@ -124,10 +141,11 @@ impl StashOptions {
 
 /// The options of [`Repository::stash_apply`] and
 /// [`Repository::stash_pop`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct StashApplyOptions {
     index: bool,
     run_hooks: bool,
+    cancel: Option<crate::Cancel>,
 }
 
 impl StashApplyOptions {
@@ -150,6 +168,22 @@ impl StashApplyOptions {
     #[must_use]
     pub fn run_hooks(mut self, yes: bool) -> StashApplyOptions {
         self.run_hooks = yes;
+        self
+    }
+
+    /// Stop with [`Error::Cancelled`](crate::Error::Cancelled) once
+    /// `cancel` is cancelled. The token is checked before the operation
+    /// starts, so a cancelled operation leaves the repository as it was.
+    ///
+    /// ```
+    /// let cancel = rgit::Cancel::new();
+    /// let options = rgit::StashApplyOptions::new().cancel(cancel.clone());
+    /// // Any thread can stop the operation with `cancel.cancel()`.
+    /// cancel.cancel();
+    /// # let _ = options;
+    /// ```
+    pub fn cancel(mut self, cancel: crate::Cancel) -> StashApplyOptions {
+        self.cancel = Some(cancel);
         self
     }
 }
@@ -271,6 +305,7 @@ impl Repository {
 
     /// `push` (with `store`) or `create`.
     fn stash_new(&self, options: &StashOptions, push: bool) -> Result<Option<ps::Created>> {
+        crate::cancel::check(options.cancel.as_ref())?;
         self.require_work_dir()?;
         if options.staged && (options.include_untracked || options.include_ignored) {
             return Err(Error::InvalidArgument {
@@ -316,6 +351,41 @@ impl Repository {
     /// commit with at least two parents); [`Error::Refused`] when the
     /// reference cannot be updated.
     pub fn stash_store(&self, id: ObjectId, message: Option<&str>) -> Result<()> {
+        self.stash_store_cancellable(id, message, None)
+    }
+
+    /// [`Repository::stash_store`] that stops with
+    /// [`Error::Cancelled`] before it writes when `cancel` is cancelled.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let cancel = rgit::Cancel::new();
+    /// if let Some(id) = repo.stash_create(rgit::StashOptions::new())? {
+    ///     repo.stash_store_with(id, Some("saved"), &cancel)?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::stash_store`], and [`Error::Cancelled`].
+    pub fn stash_store_with(
+        &self,
+        id: ObjectId,
+        message: Option<&str>,
+        cancel: &crate::Cancel,
+    ) -> Result<()> {
+        self.stash_store_cancellable(id, message, Some(cancel))
+    }
+
+    fn stash_store_cancellable(
+        &self,
+        id: ObjectId,
+        message: Option<&str>,
+        cancel: Option<&crate::Cancel>,
+    ) -> Result<()> {
+        crate::cancel::check(cancel)?;
         let stash_like = self
             .read_kind(&id, ObjectKind::Commit)
             .ok()
@@ -336,6 +406,28 @@ impl Repository {
     /// [`Error::Refused`] when `refs/stash` cannot be deleted;
     /// [`Error::Locked`] when another writer holds it.
     pub fn stash_clear(&self) -> Result<()> {
+        self.stash_clear_cancellable(None)
+    }
+
+    /// [`Repository::stash_clear`] that stops with [`Error::Cancelled`]
+    /// before it writes when `cancel` is cancelled.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// repo.stash_clear_with(&rgit::Cancel::new())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::stash_clear`], and [`Error::Cancelled`].
+    pub fn stash_clear_with(&self, cancel: &crate::Cancel) -> Result<()> {
+        self.stash_clear_cancellable(Some(cancel))
+    }
+
+    fn stash_clear_cancellable(&self, cancel: Option<&crate::Cancel>) -> Result<()> {
+        crate::cancel::check(cancel)?;
         let store = self.ref_store()?;
         if rgit_refs::RefStore::resolve_oid(&store, ps::STASH_REF)
             .ok()
@@ -418,10 +510,39 @@ impl Repository {
     /// As [`Repository::switch`] (an existing branch, local changes in
     /// the way) and [`Repository::stash_pop`].
     pub fn stash_branch(&self, name: impl AsRef<[u8]>, n: usize) -> Result<StashOutcome> {
+        self.stash_branch_with(name, n, StashApplyOptions::new())
+    }
+
+    /// [`Repository::stash_branch`] with `options` (hooks, a
+    /// [`Cancel`](crate::Cancel) token checked before the switch and
+    /// before the application); the index is always restored.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// let cancel = rgit::Cancel::new();
+    /// repo.stash_branch_with("rescued", 0, rgit::StashApplyOptions::new().cancel(cancel))?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::stash_branch`], and [`Error::Cancelled`].
+    pub fn stash_branch_with(
+        &self,
+        name: impl AsRef<[u8]>,
+        n: usize,
+        options: StashApplyOptions,
+    ) -> Result<StashOutcome> {
+        crate::cancel::check(options.cancel.as_ref())?;
         let p = self.stash_parts(n)?;
         let start = p.b_commit.to_hex();
-        self.switch(SwitchOptions::create(name, Some(start.as_bytes())))?;
-        self.stash_pop(n, StashApplyOptions::new().index(true))
+        let mut switch = SwitchOptions::create(name, Some(start.as_bytes()));
+        if let Some(c) = &options.cancel {
+            switch = switch.cancel(c.clone());
+        }
+        self.switch(switch)?;
+        self.stash_pop(n, options.index(true))
     }
 
     /// The stash entries, newest (`stash@{0}`) first, as `git stash list`
@@ -518,6 +639,7 @@ impl Repository {
     /// changed then. [`Error::Locked`] when another writer holds the
     /// index.
     pub fn stash_apply(&self, n: usize, options: StashApplyOptions) -> Result<StashOutcome> {
+        crate::cancel::check(options.cancel.as_ref())?;
         let p = self.stash_parts(n)?;
         let mut steps = steps::Apply::new(self)?;
         let applied = ps::apply(
@@ -545,9 +667,10 @@ impl Repository {
     /// # Errors
     /// As [`Repository::stash_apply`] and [`Repository::stash_drop`].
     pub fn stash_pop(&self, n: usize, options: StashApplyOptions) -> Result<StashOutcome> {
+        let run_hooks = options.run_hooks;
         let outcome = self.stash_apply(n, options)?;
         if outcome == StashOutcome::Applied {
-            self.stash_drop_with(n, options.run_hooks)?;
+            self.stash_drop_inner(n, run_hooks)?;
         }
         Ok(outcome)
     }
@@ -569,10 +692,28 @@ impl Repository {
     /// cannot be updated; [`Error::RevisionNotFound`] for a missing `n`;
     /// [`Error::Locked`] when another writer holds `refs/stash`.
     pub fn stash_drop(&self, n: usize) -> Result<ObjectId> {
-        self.stash_drop_with(n, false)
+        self.stash_drop_inner(n, false)
     }
 
-    fn stash_drop_with(&self, n: usize, run_hooks: bool) -> Result<ObjectId> {
+    /// [`Repository::stash_drop`] that stops with [`Error::Cancelled`]
+    /// before it writes when `cancel` is cancelled.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// repo.stash_drop_with(0, &rgit::Cancel::new())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::stash_drop`], and [`Error::Cancelled`].
+    pub fn stash_drop_with(&self, n: usize, cancel: &crate::Cancel) -> Result<ObjectId> {
+        cancel.check()?;
+        self.stash_drop_inner(n, false)
+    }
+
+    fn stash_drop_inner(&self, n: usize, run_hooks: bool) -> Result<ObjectId> {
         let logs = self.stash_reflog();
         let entries = ps::entries(&logs);
         let Some(id) = entries.get(n).map(|e| e.new) else {

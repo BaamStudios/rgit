@@ -49,7 +49,10 @@ filter drivers (`Converter::child_env`), merge drivers
 (`drivers::Host::child_env`), textconv (`run_textconv_with`), signature
 programs (`Settings::child_env`, `run_with`), credential helpers, `ssh`,
 remote helpers and local service programs take it from there or from the
-`Environment` of their settings.
+`Environment` of their settings; `core.alternateRefsCommand`
+(`LocalRepo::set_child_env`) and askpass programs
+(`HelperCredentials::with_child_env`, `SystemPrompter::with_child_env`)
+as well.
 
 ```rust
 use rgit_config::{Environment, MapEnv};

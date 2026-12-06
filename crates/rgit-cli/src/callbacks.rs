@@ -31,7 +31,10 @@ pub fn stderr_sink() -> Sink {
 /// The remote's messages (`remote: ...`) on standard error, decorated for
 /// the terminal as git does.
 pub fn remote_progress() -> rgit_protocol::Progress<std::io::Stderr> {
+    let (colors, allowed) = crate::color::remote_message_settings();
     rgit_protocol::Progress::stderr()
+        .remote_colors(colors)
+        .allowed_controls(allowed)
 }
 
 /// Progress meters on standard error when `show` (else hidden ones that

@@ -352,15 +352,149 @@ fn configured_zone() -> TimeZone {
             return z;
         }
     }
-    // Windows keeps the zone in the registry, which the system lookup
-    // reads.
+    // Windows keeps the zone in the registry; its current rules are read
+    // through `GetTimeZoneInformation` (the C library's `localtime` uses
+    // the same), not through jiff's lookup, which consults `TZ` first.
     #[cfg(windows)]
     {
-        TimeZone::system()
+        windows_zone::current().unwrap_or(TimeZone::UTC)
     }
     #[cfg(not(windows))]
     {
         TimeZone::UTC
+    }
+}
+
+/// One transition date of a Windows zone (`SYSTEMTIME` in its
+/// "day-in-month" form: `day` is the week of the month, 5 the last).
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+struct WinRule {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+}
+
+/// The POSIX `TZ` value of a Windows zone: biases in minutes (UTC =
+/// local + bias), the start of standard and of daylight time. `None` for
+/// rules in absolute form (a year set), which POSIX cannot express.
+#[cfg(any(windows, test))]
+fn posix_from_windows(
+    bias: i32,
+    standard_bias: i32,
+    daylight_bias: i32,
+    standard: WinRule,
+    daylight: WinRule,
+) -> Option<String> {
+    let offset = |minutes: i32| {
+        let sign = if minutes < 0 { "-" } else { "" };
+        let m = minutes.unsigned_abs();
+        if m % 60 == 0 {
+            format!("{sign}{}", m / 60)
+        } else {
+            format!("{sign}{}:{:02}", m / 60, m % 60)
+        }
+    };
+    let mut out = format!("STD{}", offset(bias + standard_bias));
+    if daylight.month == 0 || standard.month == 0 {
+        return Some(out);
+    }
+    if standard.year != 0 || daylight.year != 0 {
+        return None;
+    }
+    let rule = |r: WinRule| {
+        format!(
+            "M{}.{}.{}/{}:{:02}:{:02}",
+            r.month,
+            r.day.clamp(1, 5),
+            r.day_of_week,
+            r.hour,
+            r.minute,
+            r.second
+        )
+    };
+    out.push_str(&format!(
+        "DST{},{},{}",
+        offset(bias + daylight_bias),
+        rule(daylight),
+        rule(standard)
+    ));
+    Some(out)
+}
+
+/// The zone Windows is configured with, without the process environment.
+#[cfg(windows)]
+mod windows_zone {
+    use jiff::tz::TimeZone;
+
+    use super::{WinRule, posix_from_windows};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: SystemTime,
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: SystemTime,
+        daylight_bias: i32,
+    }
+
+    unsafe extern "system" {
+        fn GetTimeZoneInformation(info: *mut TimeZoneInformation) -> u32;
+    }
+
+    fn rule(t: SystemTime) -> WinRule {
+        WinRule {
+            year: t.year,
+            month: t.month,
+            day_of_week: t.day_of_week,
+            day: t.day,
+            hour: t.hour,
+            minute: t.minute,
+            second: t.second,
+        }
+    }
+
+    /// The current rules of the configured zone.
+    pub(super) fn current() -> Option<TimeZone> {
+        let mut info = std::mem::MaybeUninit::<TimeZoneInformation>::zeroed();
+        // SAFETY: `info` is a properly sized and aligned
+        // TIME_ZONE_INFORMATION that the call fills in.
+        let rc = unsafe { GetTimeZoneInformation(info.as_mut_ptr()) };
+        if rc == u32::MAX {
+            return None;
+        }
+        // SAFETY: zero-initialised plain data, filled by the call.
+        let info = unsafe { info.assume_init() };
+        let spec = match posix_from_windows(
+            info.bias,
+            info.standard_bias,
+            info.daylight_bias,
+            rule(info.standard_date),
+            rule(info.daylight_date),
+        ) {
+            Some(spec) => spec,
+            None => format!("STD{}", (info.bias + info.standard_bias) / 60),
+        };
+        TimeZone::posix(&spec).ok()
     }
 }
 
@@ -446,5 +580,42 @@ mod ruleless_tests {
         assert!(ruleless_posix("UTC").is_none());
         assert!(ruleless_posix("Europe/Berlin").is_none());
         assert!(ruleless_posix("CET-1CEST,M3.5.0,M10.5.0/3").is_none());
+    }
+}
+
+#[cfg(test)]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn windows_rules_become_posix() {
+        let r = |month, day_of_week, day, hour| WinRule {
+            year: 0,
+            month,
+            day_of_week,
+            day,
+            hour,
+            minute: 0,
+            second: 0,
+        };
+        // W. Europe Standard Time.
+        let berlin = posix_from_windows(-60, 0, -60, r(10, 0, 5, 3), r(3, 0, 5, 2)).unwrap();
+        assert_eq!(berlin, "STD-1DST-2,M3.5.0/2:00:00,M10.5.0/3:00:00");
+        let z = TimeZone::posix(&berlin).unwrap();
+        let summer = JTimestamp::from_second(1_782_907_200).unwrap(); // 2026-07-01
+        let winter = JTimestamp::from_second(1_767_268_800).unwrap(); // 2026-01-01
+        assert_eq!(z.to_offset(summer).seconds(), 7200);
+        assert_eq!(z.to_offset(winter).seconds(), 3600);
+        // India Standard Time: no daylight time, half hours.
+        let india = posix_from_windows(-330, 0, 0, r(0, 0, 0, 0), r(0, 0, 0, 0)).unwrap();
+        assert_eq!(india, "STD-5:30");
+        assert_eq!(
+            TimeZone::posix(&india).unwrap().to_offset(winter).seconds(),
+            19800
+        );
+        // Absolute dates cannot be written as POSIX rules.
+        let mut abs = r(3, 0, 5, 2);
+        abs.year = 2026;
+        assert_eq!(posix_from_windows(-60, 0, -60, r(10, 0, 5, 3), abs), None);
     }
 }

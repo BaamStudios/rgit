@@ -134,6 +134,10 @@ pub struct CredentialContext<'a> {
     pub env: &'a dyn Environment,
     /// The configuration.
     pub config: &'a ConfigSet,
+    /// The environment helpers and askpass programs start with (the
+    /// process's for the command line, the handle's in the library),
+    /// before [`CredentialContext::base_env`].
+    pub child_env: &'a rgit_config::ChildEnv,
     /// Extra environment for helpers and askpass (the global options'
     /// exports, `GIT_EXEC_PATH`, `PATH`).
     pub base_env: &'a [(OsString, OsString)],
@@ -725,7 +729,7 @@ impl Credential {
         let mut input = Vec::new();
         self.write_to(&mut input, Audience::Helper, protect_protocol)?;
         let mut cmd = Command::shell(os_string(&Self::helper_command(helper, op)));
-        cmd.child_env(&ctx.env.child_env()).base_env(ctx.base_env);
+        cmd.child_env(ctx.child_env).base_env(ctx.base_env);
         cmd.trace();
         let get = op == "get";
         let mut child = match cmd

@@ -7,8 +7,8 @@
 use rgit::{
     AddOptions, ApplyOptions, BranchOptions, Cancel, CommitOptions, Error, MapEnv, MergeOptions,
     MoveOptions, OpenOptions, PickOptions, RebaseCallbacks, RebaseCommand, RebaseOptions,
-    RebaseTodo, RefFilterOptions, RemoveOptions, Repository, RestoreOptions, SwitchOptions,
-    TagOptions,
+    RebaseTodo, RefFilterOptions, RemoveOptions, Repository, ResetMode, RestoreOptions,
+    StashApplyOptions, StashOptions, SwitchOptions, TagOptions,
 };
 use rgit_difftest::Fixture;
 use rgit_difftest::env::{AUTHOR_EMAIL, AUTHOR_NAME, COMMITTER_EMAIL, COMMITTER_NAME};
@@ -63,6 +63,7 @@ fn repo() -> Fixture {
         .git(["switch", "-q", "main"])
         .write("a.txt", "two\n")
         .git(["commit", "-q", "-am", "second"])
+        .git(["tag", "t1"])
         .tick()
         .write("new.txt", "new\n")
         .write("a.txt", "three\n")
@@ -145,6 +146,43 @@ fn cancelled_writes_change_nothing() {
         r.for_each_ref(&RefFilterOptions::new().cancel(c()))
             .map(|refs| refs.count())
     ));
+    let c = &cancelled();
+    assert!(is_cancelled(r.reset_with(
+        "HEAD~1",
+        ResetMode::Hard,
+        [] as [&str; 0],
+        c
+    )));
+    assert!(is_cancelled(r.reset_with(
+        "HEAD~1",
+        ResetMode::Mixed,
+        ["a.txt"],
+        c
+    )));
+    assert!(is_cancelled(r.delete_branch_with("side", true, c)));
+    assert!(is_cancelled(
+        r.rename_branch_with("side", "other", false, c)
+    ));
+    assert!(is_cancelled(r.delete_tag_with("t1", c)));
+    let c = cancelled;
+    assert!(is_cancelled(r.stash_push(StashOptions::new().cancel(c()))));
+    assert!(is_cancelled(
+        r.stash_create(StashOptions::new().cancel(c()))
+    ));
+    assert!(is_cancelled(
+        r.stash_apply(0, StashApplyOptions::new().cancel(c()))
+    ));
+    assert!(is_cancelled(
+        r.stash_pop(0, StashApplyOptions::new().cancel(c()))
+    ));
+    assert!(is_cancelled(r.stash_branch_with(
+        "s",
+        0,
+        StashApplyOptions::new().cancel(c())
+    )));
+    assert!(is_cancelled(r.stash_drop_with(0, &c())));
+    assert!(is_cancelled(r.stash_clear_with(&c())));
+    assert!(is_cancelled(r.stash_store_with(side, None, &c())));
     assert_eq!(state(&fx), before);
     assert_eq!(r.operation(), None);
 }

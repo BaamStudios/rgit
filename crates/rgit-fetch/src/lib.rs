@@ -57,7 +57,7 @@ pub use fetch::{
     FetchOptions, FetchResult, HeadWarning, RevList, RevListFn, connectivity_args, fetch,
     unpack_limit,
 };
-pub use repo::{LocalRepo, alternate_tips};
+pub use repo::{LocalRepo, alternate_tips, alternate_tips_with};
 pub use session::{
     ConnectSettings, FsckCheck, Negotiation, PackOptions, ReceivedPack, Session, helper_refs,
     protocol_name, protocol_version, store_pack_stream,

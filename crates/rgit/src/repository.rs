@@ -407,6 +407,13 @@ pub struct Repository {
     pub(crate) command_line: CommandLine,
     /// [`OpenOptions::namespace`].
     pub(crate) namespace: Option<String>,
+    /// The `reftable.*` settings below the configuration
+    /// ([`OpenOptions::reftable_auto_compaction`]).
+    pub(crate) reftable: rgit_refs::reftable::stack::ReftableOptions,
+    /// For a reftable repository, a store opened with [`Self::reftable`]
+    /// and the configuration: it keeps the stacks of the repository open
+    /// with these settings while the handle lives.
+    _reftable_store: Option<FilesStore>,
 }
 
 impl std::fmt::Debug for Repository {
@@ -503,6 +510,18 @@ impl Repository {
                 }
             });
         }
+        let reftable = layout.reftable();
+        // The stacks of a reftable repository start with the settings of
+        // this handle and its configuration, not with defaults a host set
+        // for the process (`set_initial_options`): opening a store with
+        // options hands them to the stacks, and keeping it keeps them
+        // open. A `reftable.*` value outside the format's limits is
+        // reported by the first write, as before.
+        let reftable_store = (repo.setup.format.ref_storage == rgit_repo::RefStorage::Reftable)
+            .then(|| {
+                rgit_porcelain::ref_update::ref_store(&repo.setup, &repo.config, reftable).ok()
+            })
+            .flatten();
         Ok(Repository {
             setup: repo.setup.clone(),
             config: repo.config.clone(),
@@ -513,6 +532,8 @@ impl Repository {
             diagnostics,
             command_line: command_line.clone(),
             namespace: layout.namespace().map(str::to_owned),
+            reftable,
+            _reftable_store: reftable_store,
         })
     }
 

@@ -306,7 +306,51 @@ impl Repository {
         I: IntoIterator<Item = S>,
         S: AsRef<[u8]>,
     {
-        let target = target.as_ref();
+        self.reset_cancellable(target.as_ref(), mode, pathspecs, None)
+    }
+
+    /// [`Repository::reset`] with a [`Cancel`](crate::Cancel) token,
+    /// checked before the reset starts and again before it writes the
+    /// index, the work tree and `HEAD`: a cancelled reset leaves the
+    /// repository as it was.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open("/path/to/checkout")?;
+    /// let cancel = rgit::Cancel::new();
+    /// repo.reset_with("HEAD~1", rgit::ResetMode::Hard, [] as [&str; 0], &cancel)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::reset`], and [`Error::Cancelled`].
+    pub fn reset_with<I, S>(
+        &self,
+        target: impl AsRef<[u8]>,
+        mode: ResetMode,
+        pathspecs: I,
+        cancel: &crate::Cancel,
+    ) -> Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<[u8]>,
+    {
+        self.reset_cancellable(target.as_ref(), mode, pathspecs, Some(cancel))
+    }
+
+    fn reset_cancellable<I, S>(
+        &self,
+        target: &[u8],
+        mode: ResetMode,
+        pathspecs: I,
+        cancel: Option<&crate::Cancel>,
+    ) -> Result<()>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<[u8]>,
+    {
+        crate::cancel::check(cancel)?;
         let refused = |message: String| Error::Refused {
             message,
             diagnostics: Vec::new(),
@@ -323,6 +367,7 @@ impl Repository {
             self.reset_index_entries(&mut index, tree.as_ref(), &|p| {
                 pathspec.match_path(p).is_some()
             })?;
+            crate::cancel::check(cancel)?;
             return self.write_locked_index(&mut index, mtime, lock);
         }
 
@@ -339,6 +384,7 @@ impl Repository {
             None => None,
         };
         let git_dir = self.git_dir();
+        crate::cancel::check(cancel)?;
         match mode {
             ResetMode::Soft => {
                 let merging =

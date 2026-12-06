@@ -182,6 +182,7 @@ pub struct Client<C> {
     format: HashKind,
     stateless: bool,
     agent: String,
+    advertise_sid: bool,
     /// Whether a request was sent (a session without one ends with a
     /// flush packet).
     requested: bool,
@@ -206,8 +207,15 @@ impl<C: Duplex> Client<C> {
             format: adv.format,
             stateless,
             agent: agent::agent().to_owned(),
+            advertise_sid: false,
             requested: false,
         }
+    }
+
+    /// `transfer.advertiseSID`: send this process's session id when the
+    /// server advertises `session-id` (off by default).
+    pub fn set_advertise_sid(&mut self, on: bool) {
+        self.advertise_sid = on;
     }
 
     /// The server's capabilities.
@@ -291,7 +299,10 @@ impl<C: Duplex> Client<C> {
         if has("agent") {
             out.push(format!("agent={}", self.agent));
         }
-        out.extend(crate::session_id::capability(&self.caps));
+        out.extend(crate::session_id::capability(
+            &self.caps,
+            self.advertise_sid,
+        ));
         if self.format != HashKind::Sha1 {
             out.push(format!("object-format={}", self.format.name()));
         }

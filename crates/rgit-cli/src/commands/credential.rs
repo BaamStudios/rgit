@@ -43,6 +43,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut cctx = CredentialContext {
         env: &env,
         config: &config,
+        child_env: &rgit_config::ChildEnv::inherit(),
         base_env: &base_env,
         prompter: Some(&mut prompter),
         sink: &sink,

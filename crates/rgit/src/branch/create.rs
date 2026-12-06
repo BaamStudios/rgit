@@ -268,7 +268,39 @@ impl Repository {
     /// [`Error::Conflict`] if a worktree has it checked out or it is not
     /// fully merged, [`Error::Locked`].
     pub fn delete_branch(&self, name: impl AsRef<[u8]>, force: bool) -> Result<ObjectId> {
-        let name = name.as_ref();
+        self.delete_branch_cancellable(name.as_ref(), force, None)
+    }
+
+    /// [`Repository::delete_branch`] that stops with
+    /// [`Error::Cancelled`] before it changes anything when `cancel` is
+    /// cancelled.
+    ///
+    /// ```no_run
+    /// # fn main() -> rgit::Result<()> {
+    /// let repo = rgit::Repository::open(".")?;
+    /// repo.delete_branch_with("old-topic", false, &rgit::Cancel::new())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// As [`Repository::delete_branch`], and [`Error::Cancelled`].
+    pub fn delete_branch_with(
+        &self,
+        name: impl AsRef<[u8]>,
+        force: bool,
+        cancel: &crate::Cancel,
+    ) -> Result<ObjectId> {
+        self.delete_branch_cancellable(name.as_ref(), force, Some(cancel))
+    }
+
+    fn delete_branch_cancellable(
+        &self,
+        name: &[u8],
+        force: bool,
+        cancel: Option<&crate::Cancel>,
+    ) -> Result<ObjectId> {
+        crate::cancel::check(cancel)?;
         let short = &*backend_name(name);
         let store = self.ref_store()?;
         let head = self.head()?.id();

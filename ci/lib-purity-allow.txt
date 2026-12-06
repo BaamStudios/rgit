@@ -71,9 +71,6 @@ crates/rgit-options/src/lib.rs:std::env::var  #724 GIT_TEST_DISALLOW_ABBREVIATED
 crates/rgit-pack/src/data.rs:thread_local! INFLATER  #734 performance cache, no observable state (per-thread inflater reuse)
 crates/rgit-pack/src/pack.rs:static NEXT_UID  #734 unique id counter for open packs, no settings
 crates/rgit-pathspec/src/global.rs:std::env::var_os  #734 GlobalFlags::from_env: command-line helper; libraries use GlobalFlags::from_vars
-crates/rgit-protocol/src/session_id.rs:static ADVERTISE  #724 transfer.advertiseSID set by the host; should be a connect option
-crates/rgit-protocol/src/sideband.rs:static REMOTE_COLORS  #724 color.remote settings set by the host; should be a sideband option
-crates/rgit-protocol/src/sideband.rs:static ALLOWED  #724 sideband.allowControlCharacters set by the host; should be a sideband option
 crates/rgit-protocol/src/sideband.rs:std::io::stderr  #734 ProgressStyle::detect / Progress::stderr: command-line helpers for the process's stderr and TERM
 crates/rgit-protocol/src/sideband.rs:std::env::var_os  #734 ProgressStyle::detect / Progress::stderr: command-line helpers for the process's stderr and TERM
 crates/rgit-protocol/src/sideband.rs:std::io::stderr  #734 ProgressStyle::detect / Progress::stderr: command-line helpers for the process's stderr and TERM
@@ -81,7 +78,7 @@ crates/rgit-protocol/src/trace.rs:static ON  #724 GIT_TRACE_REDACT read once thr
 crates/rgit-refs/src/files/mod.rs:static PROCESS_QUARANTINE  #724 host switch for a process run inside a push quarantine (GIT_QUARANTINE_PATH), set only by the command line, default off; libraries use FilesOptions::quarantine. Dropping it needs the flag at every FilesStore construction (CLI, rgit-fetch, porcelain, maintenance)
 crates/rgit-refs/src/location.rs:static DIRS  #724 registry of resolved ref directories; too many call sites to pass it
 crates/rgit-refs/src/reftable/backend.rs:thread_local! CAPTURE  #724 per-thread capture of reftable updates for the transaction hooks
-crates/rgit-refs/src/reftable/stack.rs:static INITIAL  #724 reftable defaults set by the host (set_initial_options)
+crates/rgit-refs/src/reftable/stack.rs:static INITIAL  #724 reftable defaults of the command line's test switch (set_initial_options); the facade opens its stores with per-store options (OpenOptions::reftable_auto_compaction), which override it
 crates/rgit-refs/src/reftable/stack.rs:static STACKS  #734 registry sharing one open stack per directory between stores (like the pack registry), dropped when unused
 crates/rgit-server/src/receive_pack/mod.rs:std::io::stderr  #724 receive-pack messages without sideband go to the process's stderr; needs a Sink
 crates/rgit-server/src/upload_pack/pack.rs:std::io::stderr  #724 upload-pack progress without sideband goes to the process's stderr; needs a Sink

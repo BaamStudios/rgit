@@ -278,7 +278,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = repo::config(ctx, &setup);
-    rgit_protocol::sideband::set_remote_colors(crate::color::remote_colors(&config));
+    crate::color::set_remote_colors(crate::color::remote_colors(&config));
     crate::color::set_sideband_controls(&config, None);
     let advisor = ctx.advisor(&config)?.without_color_ui();
     advisor.check_env().map_err(Die::Fatal)?;
@@ -1102,13 +1102,6 @@ impl Push<'_> {
                 };
             opts.trace_name = Some("push".into());
             opts.verbosity = f.verbosity;
-            rgit_protocol::session_id::set_advertise(
-                self.config
-                    .bool("transfer.advertiseSID")
-                    .ok()
-                    .flatten()
-                    .unwrap_or(false),
-            );
             Ok(opts)
         };
         let (mut helper, connected) =
@@ -1325,6 +1318,12 @@ impl Push<'_> {
                 atomic: f.atomic,
                 push_options: f.push_options.clone(),
                 push_options_requested: false,
+                advertise_sid: self
+                    .config
+                    .bool("transfer.advertiseSID")
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
             };
             let mut out = Outgoing {
                 commands,
@@ -1725,7 +1724,7 @@ pub fn run_send_pack(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = repo::config(ctx, &setup);
-    rgit_protocol::sideband::set_remote_colors(crate::color::remote_colors(&config));
+    crate::color::set_remote_colors(crate::color::remote_colors(&config));
     let advisor = ctx.advisor(&config)?.without_color_ui();
     let hash = setup.format.object_format;
     let odb = repo::odb_with_config(&setup, &config)?;

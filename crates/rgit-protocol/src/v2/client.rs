@@ -300,6 +300,7 @@ pub struct Client<C> {
     caps: Capabilities,
     format: HashKind,
     agent: String,
+    advertise_sid: bool,
     /// The current `fetch` response is multiplexed (`sideband-all`).
     sideband_all: bool,
     /// Progress (sideband 2) met while reading a multiplexed response, not
@@ -353,6 +354,7 @@ impl<C: Duplex> Client<C> {
             caps,
             format,
             agent: agent::agent().to_owned(),
+            advertise_sid: false,
             sideband_all: false,
             pending: Vec::new(),
             pending_error: None,
@@ -385,6 +387,12 @@ impl<C: Duplex> Client<C> {
     /// [`agent::agent`]).
     pub fn set_agent(&mut self, agent: impl Into<String>) {
         self.agent = agent.into();
+    }
+
+    /// `transfer.advertiseSID`: send this process's session id when the
+    /// server advertises `session-id` (off by default).
+    pub fn set_advertise_sid(&mut self, on: bool) {
+        self.advertise_sid = on;
     }
 
     /// Whether the server accepts `filter` in `fetch`.
@@ -444,7 +452,7 @@ impl<C: Duplex> Client<C> {
             let agent = format!("agent={}", self.agent);
             self.line(&agent)?;
         }
-        if let Some(sid) = crate::session_id::capability(&self.caps) {
+        if let Some(sid) = crate::session_id::capability(&self.caps, self.advertise_sid) {
             self.line(&sid)?;
         }
         if self.caps.contains("object-format") {

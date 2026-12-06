@@ -301,13 +301,13 @@ library user:
 |---|---|---|
 | `rgit-odb` | the lazy-fetch hook of a partial clone, handed to the object database by its owner | The facade hands none: a missing object of a partial clone is `Error::ObjectNotFound`. The facade opens with `repository_variables(false)`: `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and `GIT_INDEX_FILE` are not read, also not from the handle's `Environment`; `OpenOptions::object_dir`, `alternate` and `index_file` set them, the command line passes the variables. |
 | `rgit-object` | `GIT_ALLOC_LIMIT`, set once by the host (`alloc::set_limit`) | The library never reads the variable; without the call there is no limit. Only the command line sets it. |
-| `rgit-refs` | reftable defaults (`set_initial_options`); the registry of open reftable stacks; the registry of resolved reference directories; the quarantine switch of the command line; a per-thread capture of reftable updates for hooks | the facade sets no defaults and no switch |
-| `rgit-date` | `TZ` and `GIT_TEST_DATE_NOW` in the command line helpers (`DateContext::from_env`) | The facade builds its `DateContext` from the handle's `Environment`; when that sets no `TZ`, the zone of the system configuration applies (`/etc/localtime`, the registry on Windows), not the `TZ` of the process. |
+| `rgit-refs` | reftable defaults of the command line's test switch (`set_initial_options`); the registry of open reftable stacks; the registry of resolved reference directories; the quarantine switch of the command line; a per-thread capture of reftable updates for hooks | the facade sets no defaults and no switch; its stores carry their own reftable settings (`OpenOptions::reftable_auto_compaction` plus `reftable.*`), and a handle keeps the stacks of its repository open with them |
+| `rgit-date` | `TZ` and `GIT_TEST_DATE_NOW` in the command line helpers (`DateContext::from_env`) | The facade builds its `DateContext` from the handle's `Environment`; when that sets no `TZ`, the zone of the system configuration applies (`/etc/localtime`; on Windows the current rules of `GetTimeZoneInformation` as a POSIX rule), not the `TZ` of the process. |
 | `rgit-fetch`, `rgit-http`, `rgit-transport` | promisor remotes accepted in this process; the SIGPIPE guard while writing to a child | `GIT_SHALLOW_FILE` (`LocalRepo::set_shallow_file`), `HOME` for `.netrc` (`HttpOptions::netrc_file`), `GIT_EXEC_PATH`, `GIT_TRANSPORT_HELPER_DEBUG` (`HelperContext::with_env`) and `GIT_OVERRIDE_VIRTUAL_HOST` come from the `Environment` of the transfer settings |
 | `rgit-hook` | SIGPIPE ignored while a hook's standard input is fed, restored on drop | when the options ask for hooks |
-| `rgit-protocol`, `rgit-version` | `transfer.advertiseSID`, `color.remote`, `sideband.allowControlCharacters`, `GIT_USER_AGENT`, set by the host | not set by the facade: defaults apply, except `transfer.advertiseSID`, which a fetch session sets from the configuration it connects with |
+| `rgit-version` | `GIT_USER_AGENT`, set by the host | not set by the facade: the default agent applies. `transfer.advertiseSID` is a setting of each protocol client and push request (`ConnectOptions::advertise_sid`), the colours and control characters of remote messages one of the command line's `sideband::Progress` |
 | `rgit-messages` | the message catalogs and their charset from the process locale | translated messages follow the process locale |
-| `rgit-fs` (`spawn::ChildEnv`) | programs started by the library: hooks, filter and merge drivers, textconv, signature programs, credential helpers, `ssh`, remote helpers, local service programs | They start from the handle's environment (`Environment::child_env`, kept as `rgit_porcelain::Repo::child_env`): the process environment for `SystemEnv`, exactly the variables of a `MapEnv`, changes of an `OverlayEnv` (`OpenOptions::env_var`/`env_remove`), plus `GIT_DIR`/`GIT_WORK_TREE` where git sets them. Left: `core.alternateRefsCommand` and the askpass program of the command line's prompts. |
+| `rgit-fs` (`spawn::ChildEnv`) | programs started by the library: hooks, filter and merge drivers, textconv, signature programs, credential helpers, `ssh`, remote helpers, local service programs | They start from the handle's environment (`Environment::child_env`, kept as `rgit_porcelain::Repo::child_env`): the process environment for `SystemEnv`, exactly the variables of a `MapEnv`, changes of an `OverlayEnv` (`OpenOptions::env_var`/`env_remove`), plus `GIT_DIR`/`GIT_WORK_TREE` where git sets them. `core.alternateRefsCommand` (`LocalRepo::set_child_env`, its standard error to the sink) and askpass programs (`SystemPrompter::with_child_env`, `HelperCredentials::with_child_env`) too. |
 | `rgit-protocol`, `rgit-http`, `rgit-trace` | `GIT_TRACE*`, `GIT_CURL_VERBOSE`, `GIT_TRACE_REDACT` | tracing is a facility of the process: off unless the host turns it on |
 | `rgit-fs` | the cleanup registry of lock and temporary files with exit and signal handlers; the fsync batch directory and counters; `core.hideDotFiles` | The registry is switched on only by the command line; the library's lock and temporary files are removed by `Drop`. |
 
@@ -324,13 +324,11 @@ the `Environment` of its settings, and every program the library starts
 gets the handle's environment through one spawn helper
 (`rgit_fs::spawn::ChildEnv`, `command_with`). Left:
 
-- Statics with a setting (reftable defaults, `transfer.advertiseSID`,
-  `color.remote`, `sideband.allowControlCharacters`, `core.hideDotFiles`,
-  the fsync batch) become fields of the handle or options of the call.
-  The reftable defaults are a host switch of the command line's test
-  suite next to the per-store `FilesOptions::reftable`;
-  `transfer.advertiseSID` needs a flag on the request builders of
-  protocol v0, v2 and push.
+- Switches only the command line sets stay statics of the plumbing
+  (`core.hideDotFiles`, `core.unsetEnvVars`, the fsync batch, the
+  reftable and quarantine switches of git's test suite and of
+  `receive-pack`); the facade never sets them, and its reftable stores
+  carry their own settings.
 - Tracing stays a facility of the process: off unless the host turns it
   on, with a target set by the host.
 

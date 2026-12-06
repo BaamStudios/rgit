@@ -46,6 +46,8 @@ pub struct LocalRepo {
     pub sink: Sink,
     /// The `shallow` file ([`LocalRepo::set_shallow_file`]).
     shallow_file: PathBuf,
+    /// [`LocalRepo::set_child_env`].
+    child_env: Option<rgit_fs::spawn::ChildEnv>,
 }
 
 /// The `reference-transaction` hook: called with the state and the
@@ -107,6 +109,7 @@ impl LocalRepo {
             transaction_hook: None,
             sink,
             shallow_file: abs(&setup.common_dir).join("shallow"),
+            child_env: None,
         })
     }
 
@@ -175,6 +178,14 @@ impl LocalRepo {
         self.shallow_file = path;
     }
 
+    /// Start the programs of this repository (`core.alternateRefsCommand`)
+    /// with `env`, and hand their standard error to [`LocalRepo::sink`]
+    /// instead of the process's. Without it they inherit the environment
+    /// and standard error of the process, as for the command line.
+    pub fn set_child_env(&mut self, env: rgit_fs::spawn::ChildEnv) {
+        self.child_env = Some(env);
+    }
+
     /// The shallow commits (see `Documentation/technical/shallow.adoc`), in
     /// file order.
     pub fn shallow(&self) -> Vec<ObjectId> {
@@ -193,12 +204,22 @@ impl LocalRepo {
     /// `core.alternateRefsPrefixes` in git-config), which a fetch may
     /// announce as `have`s.
     pub fn alternate_tips(&self) -> Vec<ObjectId> {
-        alternate_tips(
-            &self.config,
-            self.hash,
-            &self.objects_dir(),
-            self.odb.object_dirs(),
-        )
+        match &self.child_env {
+            None => alternate_tips(
+                &self.config,
+                self.hash,
+                &self.objects_dir(),
+                self.odb.object_dirs(),
+            ),
+            Some(env) => alternate_tips_with(
+                &self.config,
+                self.hash,
+                &self.objects_dir(),
+                self.odb.object_dirs(),
+                env,
+                Some(&self.sink),
+            ),
+        }
     }
 
     /// See packs written since the database was opened.
@@ -287,6 +308,42 @@ pub fn alternate_tips(
     objects: &Path,
     dirs: &ObjectDirs,
 ) -> Vec<ObjectId> {
+    alternate_tips_with(
+        config,
+        hash,
+        objects,
+        dirs,
+        &rgit_fs::spawn::ChildEnv::inherit(),
+        None,
+    )
+}
+
+/// [`alternate_tips`], with `core.alternateRefsCommand` started with
+/// `env`; its standard error goes to `stderr` as partial messages, or to
+/// the process's standard error when that is `None`.
+///
+/// ```no_run
+/// use rgit_config::{ConfigSet, Environment, MapEnv};
+/// use rgit_fs::spawn::ChildEnv;
+/// let env = MapEnv::new([("PATH", "/usr/bin:/bin")]).child_env();
+/// let tips = rgit_fetch::alternate_tips_with(
+///     &ConfigSet::default(),
+///     rgit_hash::HashKind::Sha1,
+///     std::path::Path::new("/srv/repo.git/objects"),
+///     &rgit_odb::ObjectDirs::default(),
+///     &env,
+///     Some(&rgit_progress::callback::Sink::discard()),
+/// );
+/// # let _ = (tips, ChildEnv::inherit());
+/// ```
+pub fn alternate_tips_with(
+    config: &ConfigSet,
+    hash: HashKind,
+    objects: &Path,
+    dirs: &ObjectDirs,
+    env: &rgit_fs::spawn::ChildEnv,
+    stderr: Option<&rgit_progress::callback::Sink>,
+) -> Vec<ObjectId> {
     let mut out = Vec::new();
     let command = config
         .string("core.alternaterefscommand")
@@ -308,15 +365,23 @@ pub fn alternate_tips(
     for repo in alternate_repositories(objects, dirs) {
         match &command {
             Some(cmd) => {
-                let output = std::process::Command::new(rgit_fs::spawn::shell_path())
+                let output = rgit_fs::spawn::command_with(rgit_fs::spawn::shell_path(), None, env)
                     .arg("-c")
                     .arg(format!("{cmd} \"$@\""))
                     .arg(cmd)
                     .arg(&repo)
                     .stdin(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::inherit())
+                    .stderr(match stderr {
+                        Some(_) => std::process::Stdio::piped(),
+                        None => std::process::Stdio::inherit(),
+                    })
                     .output();
                 let Ok(output) = output else { continue };
+                if let Some(sink) = stderr {
+                    if !output.stderr.is_empty() {
+                        sink.partial(&String::from_utf8_lossy(&output.stderr));
+                    }
+                }
                 for line in output.stdout.split(|&b| b == b'\n') {
                     let line = String::from_utf8_lossy(line);
                     if let Ok(id) = ObjectId::from_hex(hash, line.trim().as_bytes()) {

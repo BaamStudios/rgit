@@ -293,7 +293,8 @@ fn reconnect(
     }
     let adv = v0::read_advertisement(&mut reader, version)?;
     after_advertisement(&mut reader, program, true);
-    let client = v0::Client::new(reader, &adv);
+    let mut client = v0::Client::new(reader, &adv);
+    client.set_advertise_sid(options.advertise_sid);
     Ok((adv, client))
 }
 
@@ -370,14 +371,12 @@ impl Session {
         options.trace_name = Some(program.to_owned());
         options.verbose = settings.verbose;
         options.sink = settings.sink.clone();
-        rgit_protocol::session_id::set_advertise(
-            settings
-                .config
-                .bool("transfer.advertiseSID")
-                .ok()
-                .flatten()
-                .unwrap_or(false),
-        );
+        options.advertise_sid = settings
+            .config
+            .bool("transfer.advertiseSID")
+            .ok()
+            .flatten()
+            .unwrap_or(false);
         // A clone over HTTP traces the advertisement as `git` (the remote
         // helper reads it, observed in t5702), the rest as `clone`.
         let http = url.starts_with("http://") || url.starts_with("https://");
@@ -405,13 +404,16 @@ impl Session {
                 rgit_protocol::session_id::note_server(&caps);
                 retrace_v2_capabilities(reader.get_ref().is_stateless(), program, &caps);
                 after_advertisement(&mut reader, program, false);
-                Proto::V2(Client::with_capabilities(reader, caps)?)
+                let mut client = Client::with_capabilities(reader, caps)?;
+                client.set_advertise_sid(options.advertise_sid);
+                Proto::V2(client)
             }
             v => {
                 let adv = v0::read_advertisement(&mut reader, v)?;
                 rgit_protocol::session_id::note_server(&adv.caps);
                 after_advertisement(&mut reader, program, true);
-                let client = v0::Client::new(reader, &adv);
+                let mut client = v0::Client::new(reader, &adv);
+                client.set_advertise_sid(options.advertise_sid);
                 Proto::V0 {
                     adv,
                     client: Some(client),
