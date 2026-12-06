@@ -283,6 +283,21 @@ impl Repository {
     /// The hooks of the repository (`core.hooksPath` or `hooks/`), run
     /// at the top of the work tree.
     fn hooks<'o>(&self, output: &'o mut Option<HookOutput>) -> Result<Hooks<'o>> {
+        let collected = Collected::default();
+        let hooks = self
+            .hook_set()?
+            .with_output(rgit_hook::Output::writer(collected.clone()));
+        Ok(Hooks {
+            hooks,
+            collected,
+            output,
+        })
+    }
+
+    /// The hooks of the repository (`core.hooksPath` or `hooks/`), run
+    /// at the top of the work tree; their output goes where the caller
+    /// says ([`rgit_hook::Hooks::with_output`]).
+    pub(crate) fn hook_set(&self) -> Result<rgit_hook::Hooks> {
         let env: &dyn Environment = &*self.env;
         let run_dir: PathBuf = self
             .work_dir()
@@ -309,21 +324,14 @@ impl Repository {
                 }
             }
         };
-        let hooks = rgit_hook::Hooks::new(
+        Ok(rgit_hook::Hooks::new(
             &self.config,
             Some(dir),
             run_dir,
             Vec::new(),
             rgit_messages::Advisor::default(),
             None,
-        );
-        let collected = Collected::default();
-        let hooks = hooks.with_output(rgit_hook::Output::writer(collected.clone()));
-        Ok(Hooks {
-            hooks,
-            collected,
-            output,
-        })
+        ))
     }
 
     /// Record the index as a new commit on the current branch (or the

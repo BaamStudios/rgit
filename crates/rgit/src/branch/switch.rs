@@ -40,6 +40,7 @@ pub struct SwitchOptions {
     target: Target,
     force: bool,
     ignore_other_worktrees: bool,
+    run_hooks: bool,
 }
 
 impl SwitchOptions {
@@ -48,7 +49,17 @@ impl SwitchOptions {
             target,
             force: false,
             ignore_other_worktrees: false,
+            run_hooks: false,
         }
+    }
+
+    /// Runs the hooks `git switch` runs: `reference-transaction` for each
+    /// reference update and `post-checkout` at the end (default: no
+    /// hooks). What they write goes to [`Repository::take_diagnostics`];
+    /// a failing `post-checkout` is a warning there (the switch is done).
+    pub fn run_hooks(mut self, yes: bool) -> SwitchOptions {
+        self.run_hooks = yes;
+        self
     }
 
     /// Switch to the existing local branch `name` (short, `main`):
@@ -322,6 +333,7 @@ impl Repository {
         use rgit_porcelain::messages::{branch as bmsg, worktree as wmsg};
         let top = self.require_work_dir()?.to_path_buf();
         let store = self.ref_store()?;
+        let hooks = self.ref_hooks(options.run_hooks)?;
         if let Some(warning) =
             rgit_porcelain::switch::check_in_progress(self.git_dir(), &store).map_err(conflict)?
         {
@@ -422,7 +434,7 @@ impl Repository {
         // The new branch, then `HEAD`.
         let created = create.as_ref().is_some_and(|c| c.1);
         if let Some((update, _, _)) = create {
-            self.run_updates(&store, vec![update], &[])?;
+            self.run_updates_with(&store, vec![update], &[], hooks.as_ref())?;
         }
         let from = match &old_branch {
             Some(r) => r.strip_prefix("refs/heads/").unwrap_or(r).to_owned(),
@@ -430,7 +442,7 @@ impl Repository {
         };
         let reason = rgit_porcelain::messages::switch::reflog_moving(&from, &shown);
         match &branch {
-            None => self.run_updates(
+            None => self.run_updates_with(
                 &store,
                 vec![
                     RefUpdate::update("HEAD", new_oid, None)
@@ -438,10 +450,11 @@ impl Repository {
                         .message(reason.as_str()),
                 ],
                 &[],
+                hooks.as_ref(),
             )?,
             Some(short) => {
                 let full = format!("refs/heads/{short}");
-                self.run_updates(
+                self.run_updates_with(
                     &store,
                     vec![
                         RefUpdate::symref_update("HEAD", full.as_str(), None)
@@ -449,8 +462,14 @@ impl Repository {
                             .message(reason.as_str()),
                     ],
                     &["HEAD"],
+                    hooks.as_ref(),
                 )?;
             }
+        }
+        if let Some(hooks) = &hooks {
+            let null = ObjectId::null(self.object_format());
+            let old = old_oid.unwrap_or(null).to_hex();
+            hooks.run_after("post-checkout", &[&old, &new_oid.to_hex(), "1"]);
         }
         let head = self.head()?;
         Ok(SwitchOutcome {

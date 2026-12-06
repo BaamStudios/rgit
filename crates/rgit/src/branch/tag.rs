@@ -4,9 +4,12 @@
 use bstr::{BStr, BString, ByteSlice};
 use rgit_hash::ObjectId;
 use rgit_porcelain::ref_update::ObjectInfo;
-use rgit_refs::{IterItem, Peeled, RefStore, RefUpdate};
+use rgit_refs::{IterItem, Peeled};
 
-use super::Kinds;
+use rgit_commit::message::Cleanup;
+
+use super::{Kinds, transaction_error};
+use crate::MessageCleanup;
 use crate::refs::{api_name_owned, backend_name};
 use crate::{Error, Repository, Result};
 
@@ -89,7 +92,10 @@ impl std::iter::FusedIterator for Tags<'_> {}
 #[must_use]
 pub struct TagOptions {
     message: Option<BString>,
+    cleanup: Option<MessageCleanup>,
     force: bool,
+    create_reflog: bool,
+    run_hooks: bool,
 }
 
 impl TagOptions {
@@ -101,16 +107,36 @@ impl TagOptions {
 
     /// Makes an annotated tag with this message (`git tag -a -m`): a tag
     /// object with the committer of the configuration and environment as
-    /// tagger. A line feed is added at the end if missing; otherwise the
-    /// message is stored as given.
+    /// tagger. The message is cleaned up as [`TagOptions::cleanup`] says.
     pub fn message(mut self, message: impl Into<BString>) -> TagOptions {
         self.message = Some(message.into());
+        self
+    }
+
+    /// How the message is cleaned up (`git tag --cleanup`); by default
+    /// [`MessageCleanup::Strip`], as `git tag` does.
+    pub fn cleanup(mut self, cleanup: MessageCleanup) -> TagOptions {
+        self.cleanup = Some(cleanup);
         self
     }
 
     /// Replaces a tag of the same name (`git tag -f`).
     pub fn force(mut self, force: bool) -> TagOptions {
         self.force = force;
+        self
+    }
+
+    /// Creates the tag's reflog whatever `core.logAllRefUpdates` says
+    /// (`--create-reflog`).
+    pub fn create_reflog(mut self, yes: bool) -> TagOptions {
+        self.create_reflog = yes;
+        self
+    }
+
+    /// Runs the `reference-transaction` hook, as `git tag` does (default:
+    /// no hooks). What it writes goes to [`Repository::take_diagnostics`].
+    pub fn run_hooks(mut self, yes: bool) -> TagOptions {
+        self.run_hooks = yes;
         self
     }
 }
@@ -141,8 +167,9 @@ impl Repository {
 
     /// Creates tag `name` (short, `v1.0`) for the object `target` names
     /// (any revision expression), lightweight or annotated as `options`
-    /// say. Returns what the new reference holds (the tag object of an
-    /// annotated tag).
+    /// say, with git's reflog message (`tag: tagging <id> (<subject>,
+    /// <date>)`). Returns what the new reference holds (the tag object of
+    /// an annotated tag).
     ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
@@ -159,75 +186,99 @@ impl Repository {
     /// [`Error::InvalidRefName`] for a name that is not valid,
     /// [`Error::RevisionNotFound`] for a target that names nothing,
     /// [`Error::Conflict`] if the tag exists (without
-    /// [`TagOptions::force`]), [`Error::Config`] if an annotated tag needs
-    /// a tagger and no identity is configured, [`Error::Locked`].
+    /// [`TagOptions::force`]), the message is empty after the cleanup, or
+    /// a hook refused; [`Error::Config`] if an annotated tag needs a tagger
+    /// and no identity is configured; [`Error::Locked`].
     pub fn create_tag(
         &self,
         name: impl AsRef<[u8]>,
         target: impl AsRef<[u8]>,
         options: TagOptions,
     ) -> Result<ObjectId> {
+        use rgit_porcelain::messages::tag as msg;
         let name_bytes = name.as_ref();
         let short = &*backend_name(name_bytes);
-        let full = format!("refs/tags/{short}");
-        if !rgit_refs::name::is_valid_refname(
-            [&b"refs/tags/"[..], name_bytes].concat().as_slice(),
-            rgit_refs::name::RefNameFlags::STRICT,
-        ) {
-            return Err(Error::InvalidRefName {
-                name: name_bytes.into(),
-            });
-        }
+        let full = rgit_porcelain::tag::refname(short).map_err(|_| Error::InvalidRefName {
+            name: name_bytes.into(),
+        })?;
         let object = self.rev_parse(target.as_ref())?;
         let store = self.ref_store()?;
-        let old = store.resolve_oid(&full).ok().flatten();
+        let old = rgit_porcelain::tag::existing(&store, &full);
+        let refuse = |message: String| Error::Conflict {
+            message,
+            paths: Vec::new(),
+            diagnostics: Vec::new(),
+        };
         if old.is_some() && !options.force {
-            return Err(Error::Conflict {
-                message: rgit_porcelain::messages::tag::already_exists(&name_bytes.to_str_lossy()),
-                paths: Vec::new(),
-                diagnostics: Vec::new(),
-            });
+            return Err(refuse(msg::already_exists(&rgit_bstr::lossy(short))));
         }
+        let kind = Kinds(&self.odb)
+            .kind(&object)
+            .ok_or(Error::ObjectNotFound { id: object })?;
         let id = match &options.message {
             None => object,
-            Some(message) => self.write_tag_object(name_bytes, &object, message.as_bstr())?,
+            Some(message) => {
+                let mode = match options.cleanup.unwrap_or(MessageCleanup::Strip) {
+                    MessageCleanup::Whitespace => Cleanup::Whitespace,
+                    MessageCleanup::Verbatim => Cleanup::Verbatim,
+                    _ => Cleanup::Strip,
+                };
+                let comment = rgit_porcelain::tag::comment_string(&self.config);
+                let cleaned = rgit_porcelain::tag::cleanup(message, mode, &comment);
+                if cleaned.is_empty() && mode != Cleanup::Verbatim {
+                    return Err(refuse(msg::NO_TAG_MESSAGE.to_owned()));
+                }
+                let tagger = self.tagger()?;
+                let tag = rgit_porcelain::tag::NewTag {
+                    name: short,
+                    target: object,
+                    kind,
+                    tagger: &tagger,
+                    message: &cleaned,
+                };
+                rgit_porcelain::tag::write_object::<std::convert::Infallible>(
+                    &self.repo, &tag, None,
+                )
+                .map_err(|e| match e {
+                    rgit_porcelain::tag::ObjectError::Fatal(e) => {
+                        Error::corrupt_message(e.to_string())
+                    }
+                    _ => Error::corrupt_message("tag object".to_owned()),
+                })?
+            }
         };
-        let expected = old.unwrap_or_else(|| ObjectId::null(self.object_format()));
-        self.run_updates(
+        let abbrev = rgit_porcelain::default_abbrev(&self.config, self.object_format(), || {
+            self.repo.approximate_object_count()
+        });
+        let reflog = rgit_porcelain::tag::reflog_message(&self.repo, &object, kind, abbrev);
+        let hooks = self.ref_hooks(options.run_hooks)?;
+        let kinds = Kinds(&self.odb);
+        let mut update_hooks = self.update_hooks(&kinds, hooks.as_ref())?;
+        rgit_porcelain::tag::update(
             &store,
-            vec![RefUpdate::update(full.as_str(), id, Some(expected))],
-            &[],
-        )?;
+            &mut update_hooks,
+            &full,
+            id,
+            old,
+            &reflog,
+            options.create_reflog,
+        )
+        .map_err(transaction_error)?;
         Ok(id)
     }
 
-    /// Writes an annotated tag object `name` for `object`.
-    fn write_tag_object(&self, name: &[u8], object: &ObjectId, message: &BStr) -> Result<ObjectId> {
-        let kind = Kinds(&self.odb)
-            .kind(object)
-            .ok_or(Error::ObjectNotFound { id: *object })?;
+    /// The tagger of a new annotated tag: the committer of the
+    /// configuration and environment.
+    fn tagger(&self) -> Result<rgit_object::Signature> {
         let ident = rgit_ident::IdentConfig::from_config(&self.config)
             .map_err(|e| Error::config(e.to_string()))?;
         let tagger = rgit_ident::Resolver::new(&ident, &*self.env)
             .ident(rgit_ident::Role::Committer, rgit_ident::Strictness::Strict)
             .map_err(|e| Error::config(e.to_string()))?;
-        let mut data = Vec::with_capacity(160 + message.len());
-        data.extend_from_slice(b"object ");
-        data.extend_from_slice(object.to_hex().as_bytes());
-        data.extend_from_slice(b"\ntype ");
-        data.extend_from_slice(kind.name().as_bytes());
-        data.extend_from_slice(b"\ntag ");
-        data.extend_from_slice(name);
-        data.extend_from_slice(b"\ntagger ");
-        data.extend_from_slice(&tagger.to_bstring());
-        data.extend_from_slice(b"\n\n");
-        data.extend_from_slice(message);
-        if !message.is_empty() && !message.ends_with(b"\n") {
-            data.push(b'\n');
-        }
-        self.odb
-            .write(rgit_object::ObjectKind::Tag, &data)
-            .map_err(|e| Error::io(self.common_dir().join("objects"), std::io::Error::other(e)))
+        let raw = tagger.to_bstring();
+        rgit_object::SignatureRef::parse(&raw)
+            .and_then(|s| s.to_owned())
+            .ok_or_else(|| Error::config(raw.to_str_lossy()))
     }
 
     /// Deletes tag `name` (short) like `git tag -d` and returns what it
@@ -238,18 +289,24 @@ impl Repository {
     /// [`Error::Locked`].
     pub fn delete_tag(&self, name: impl AsRef<[u8]>) -> Result<ObjectId> {
         let name_bytes = name.as_ref();
-        let full = format!("refs/tags/{}", backend_name(name_bytes));
+        let short = &*backend_name(name_bytes);
         let store = self.ref_store()?;
-        let Ok(Some(rgit_refs::Target::Object(id))) = store.read_raw(&full) else {
+        let names = [short.to_owned()];
+        let (found, _) = rgit_porcelain::tag::find(&store, &names);
+        let Some(&(_, id)) = found.first() else {
             return Err(Error::ReferenceNotFound {
                 name: name_bytes.into(),
                 message: rgit_porcelain::messages::tag::not_found(&name_bytes.to_str_lossy()),
             });
         };
-        self.run_updates(
-            &store,
-            vec![RefUpdate::delete(full.as_str(), self.object_format(), Some(id)).no_deref(true)],
-            &[],
+        let kinds = Kinds(&self.odb);
+        let mut hooks = self.update_hooks(&kinds, None)?;
+        rgit_porcelain::tag::delete(&store, &mut hooks, self.object_format(), &found).map_err(
+            |e| match e {
+                rgit_porcelain::tag::DeleteError::Name(e)
+                | rgit_porcelain::tag::DeleteError::Failed(e) => transaction_error(e),
+                _ => Error::corrupt_message("tag deletion".to_owned()),
+            },
         )?;
         Ok(id)
     }

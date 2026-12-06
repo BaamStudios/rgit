@@ -25,6 +25,9 @@ pub enum Level {
     Warning,
     /// A problem that led to the error it is attached to.
     Error,
+    /// A line a hook wrote (asked for with `run_hooks`); shown as it is,
+    /// without a prefix.
+    HookOutput,
 }
 
 impl Level {
@@ -35,6 +38,7 @@ impl Level {
             Level::Hint => "hint: ",
             Level::Warning => "warning: ",
             Level::Error => "error: ",
+            Level::HookOutput => "",
         }
     }
 }

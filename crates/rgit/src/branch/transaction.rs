@@ -64,6 +64,7 @@ pub struct ReferenceTransaction<'r> {
     repo: &'r Repository,
     updates: Vec<Update>,
     message: Option<String>,
+    run_hooks: bool,
 }
 
 #[derive(Debug)]
@@ -90,6 +91,7 @@ impl Repository {
             repo: self,
             updates: Vec::new(),
             message: None,
+            run_hooks: false,
         }
     }
 }
@@ -139,6 +141,15 @@ impl ReferenceTransaction<'_> {
         self
     }
 
+    /// Runs the `reference-transaction` hook as `git update-ref --stdin`
+    /// does (default: no hooks): once per phase, and a hook that fails
+    /// while the transaction is prepared aborts it. What it writes goes to
+    /// [`Repository::take_diagnostics`](crate::Repository::take_diagnostics).
+    pub fn run_hooks(mut self, yes: bool) -> Self {
+        self.run_hooks = yes;
+        self
+    }
+
     /// Makes all updates, or none.
     ///
     /// # Errors
@@ -177,6 +188,7 @@ impl ReferenceTransaction<'_> {
         }
         let store = repo.ref_store()?;
         let symbolic: Vec<&str> = symbolic.iter().map(|n| &**n).collect();
-        repo.run_updates(&store, updates, &symbolic)
+        let hooks = repo.ref_hooks(self.run_hooks)?;
+        repo.run_updates_with(&store, updates, &symbolic, hooks.as_ref())
     }
 }

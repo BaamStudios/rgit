@@ -12,11 +12,14 @@
 #[doc = include_str!("../../../docs/library/branches.md")]
 struct BranchesGuide;
 
+mod create;
+mod hooks;
 mod switch;
 mod tag;
 mod transaction;
 mod worktree;
 
+pub use create::{BranchCreated, BranchOptions, Tracking};
 pub use switch::{SwitchOptions, SwitchOutcome};
 pub use tag::{TagOptions, TagReference, Tags};
 pub use transaction::{Expected, ReferenceTransaction};
@@ -27,6 +30,8 @@ use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
 use rgit_odb::ObjectDatabase;
 use rgit_porcelain::ref_update::{ObjectInfo, UpdateHooks};
+
+pub(crate) use hooks::RefHooks;
 use rgit_refs::files::FilesStore;
 use rgit_refs::{IterItem, RefStore, RefUpdate, Transaction, TransactionError};
 use rgit_remote::{BranchConfig, Remotes};
@@ -147,26 +152,41 @@ impl Repository {
     }
 
     /// Hooks for one reference transaction: object checks and reflog
-    /// entries by the committer of the configuration and environment.
-    /// The `reference-transaction` hook is not run by the library.
+    /// entries by the committer of the configuration and environment,
+    /// and the `reference-transaction` hook when `hooks` are given (the
+    /// caller asked for `run_hooks`).
     pub(crate) fn update_hooks<'a>(
         &self,
         kinds: &'a Kinds<'a>,
+        hooks: Option<&'a RefHooks<'_>>,
     ) -> Result<UpdateHooks<'a, Kinds<'a>>> {
         let writer =
             rgit_porcelain::ref_update::reflog_writer(&self.setup, &self.config, &*self.env);
-        Ok(UpdateHooks::new(kinds, self.ref_store()?, writer))
+        Ok(UpdateHooks::new(kinds, self.ref_store()?, writer)
+            .with_transaction_hook(hooks.map(RefHooks::transaction_hook)))
     }
 
-    /// Runs `updates` in one transaction of `store`.
+    /// Runs `updates` in one transaction of `store` (no hooks).
     pub(crate) fn run_updates(
         &self,
         store: &FilesStore,
         updates: Vec<RefUpdate>,
         symbolic: &[&str],
     ) -> Result<()> {
+        self.run_updates_with(store, updates, symbolic, None)
+    }
+
+    /// Runs `updates` in one transaction of `store` (with the
+    /// `reference-transaction` hook of `hooks`, if any).
+    pub(crate) fn run_updates_with(
+        &self,
+        store: &FilesStore,
+        updates: Vec<RefUpdate>,
+        symbolic: &[&str],
+        ref_hooks: Option<&RefHooks<'_>>,
+    ) -> Result<()> {
         let kinds = Kinds(&self.odb);
-        let mut hooks = self.update_hooks(&kinds)?;
+        let mut hooks = self.update_hooks(&kinds, ref_hooks)?;
         for name in symbolic {
             hooks.mark_symbolic(name);
         }
@@ -372,162 +392,6 @@ impl Repository {
             head,
             remotes,
         })
-    }
-
-    /// Creates branch `name` (short, `topic`) at the commit `start` names
-    /// (any revision expression; a tag is peeled), like
-    /// `git branch <name> <start>`. With `force` an existing branch is
-    /// moved (`git branch -f`), unless a worktree has it checked out.
-    /// The reflog says `branch: Created from <start>` (or `Reset to`).
-    /// No upstream is configured; see [`Repository::set_upstream`].
-    ///
-    /// ```no_run
-    /// # fn main() -> rgit::Result<()> {
-    /// let repo = rgit::Repository::open(".")?;
-    /// let id = repo.create_branch("topic", "HEAD~2", false)?;
-    /// println!("topic is at {id}");
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Errors
-    /// [`Error::InvalidRefName`] for a name that is not a valid branch
-    /// name, [`Error::RevisionNotFound`] and [`Error::Revision`] for a
-    /// start point that names no commit, [`Error::Conflict`] if the branch
-    /// exists (without `force`) or is checked out, [`Error::Locked`].
-    pub fn create_branch(
-        &self,
-        name: impl AsRef<[u8]>,
-        start: impl AsRef<[u8]>,
-        force: bool,
-    ) -> Result<ObjectId> {
-        use rgit_porcelain::messages::branch as msg;
-        let (short, full) = branch_ref(name.as_ref())?;
-        let start = start.as_ref();
-        let store = self.ref_store()?;
-        let existing = match store.read_raw(&full) {
-            Ok(Some(_)) if !force => {
-                return Err(Error::Conflict {
-                    message: msg::already_exists(&rgit_bstr::lossy(&short)),
-                    paths: Vec::new(),
-                    diagnostics: Vec::new(),
-                });
-            }
-            Ok(Some(_)) => store.resolve_oid(&full).ok().flatten(),
-            _ => None,
-        };
-        if existing.is_some() {
-            let here = self.current_branch(&store).as_deref() == Some(short.as_str())
-                && self.work_dir().is_some();
-            let used = if here {
-                self.work_dir().map(|p| p.display().to_string())
-            } else {
-                rgit_porcelain::worktrees::checked_out_elsewhere(&self.setup, &self.config, &full)
-                    .map(|p| p.display().to_string())
-            };
-            if let Some(path) = used {
-                return Err(Error::Conflict {
-                    message: msg::cannot_force_update_checked_out(&rgit_bstr::lossy(&short), &path),
-                    paths: Vec::new(),
-                    diagnostics: Vec::new(),
-                });
-            }
-        }
-        let id = self.resolve_commit(start)?;
-        // Reflog messages carry raw bytes the escaped way.
-        let shown = backend_name(start);
-        let update = match existing {
-            Some(old) => {
-                RefUpdate::update(full.as_str(), id, Some(old)).message(msg::reset_to(&shown))
-            }
-            None => RefUpdate::create(full.as_str(), id).message(msg::created_from(&shown)),
-        };
-        self.run_updates(&store, vec![update], &[])?;
-        Ok(id)
-    }
-
-    /// Deletes branch `name` (short) and its `branch.<name>`
-    /// configuration, like `git branch -d`; with `force` also when it is
-    /// not merged (`-D`). Returns the commit it pointed to.
-    ///
-    /// Without `force` the branch must be merged into its upstream, or
-    /// into `HEAD` when it has none.
-    ///
-    /// # Errors
-    /// [`Error::ReferenceNotFound`] if there is no such branch,
-    /// [`Error::Conflict`] if a worktree has it checked out or it is not
-    /// fully merged, [`Error::Locked`].
-    pub fn delete_branch(&self, name: impl AsRef<[u8]>, force: bool) -> Result<ObjectId> {
-        use rgit_porcelain::messages::branch as msg;
-        let name = name.as_ref();
-        let short = &*backend_name(name);
-        let full = format!("refs/heads/{short}");
-        let shown = &*name.to_str_lossy();
-        let store = self.ref_store()?;
-        let refuse = |message: String| Error::Conflict {
-            message,
-            paths: Vec::new(),
-            diagnostics: Vec::new(),
-        };
-        let here = self.work_dir().map(|p| p.display().to_string());
-        if self.current_branch(&store).as_deref() == Some(short) && !self.is_bare() {
-            return Err(refuse(msg::cannot_delete_checked_out(
-                shown,
-                here.as_deref().unwrap_or_default(),
-            )));
-        }
-        if let Some(busy) = rgit_porcelain::worktrees::busy_here(&self.setup, &full) {
-            let path = here.as_deref().unwrap_or_default();
-            return Err(refuse(match busy {
-                rgit_porcelain::worktrees::Busy::Bisect => {
-                    msg::cannot_delete_for_bisect(shown, path)
-                }
-                _ => msg::cannot_delete_checked_out(shown, path),
-            }));
-        }
-        let Ok(Some(rgit_refs::Target::Object(id))) = store.read_raw(&full) else {
-            return Err(Error::ReferenceNotFound {
-                name: name.into(),
-                message: msg::not_found(shown),
-            });
-        };
-        if let Some(path) =
-            rgit_porcelain::worktrees::checked_out_elsewhere(&self.setup, &self.config, &full)
-        {
-            return Err(refuse(msg::cannot_delete_checked_out(
-                shown,
-                &path.display().to_string(),
-            )));
-        }
-        if !force && !self.merged(short, &id)? {
-            return Err(refuse(msg::not_fully_merged(shown)));
-        }
-        let update =
-            RefUpdate::delete(full.as_str(), self.object_format(), Some(id)).no_deref(true);
-        self.run_updates(&store, vec![update], &[])?;
-        rgit_porcelain::branch::remove_config(&self.setup.common_dir.join("config"), short);
-        Ok(id)
-    }
-
-    /// Whether branch `short` at `id` is merged into its upstream (or
-    /// `HEAD` without one), as `git branch -d` requires.
-    fn merged(&self, short: &str, id: &ObjectId) -> Result<bool> {
-        let upstream = Remotes::from_config(&self.config).ok().and_then(|remotes| {
-            let b = BranchConfig::from_config(&self.config, &rgit_bstr::to_bytes(short)).ok()?;
-            let up =
-                rgit_remote::upstream_ref(&remotes, Some(&self.setup.git_dir), Some(&b)).ok()?;
-            self.refs.resolve_oid(&backend_name(&up)).ok().flatten()
-        });
-        let into = match upstream {
-            Some(up) => Some(up),
-            None => self.head()?.id(),
-        };
-        let Some(into) = into else {
-            return Ok(false);
-        };
-        Ok(self
-            .with_resolver(|r| r.is_ancestor(id, &into))
-            .unwrap_or(false))
     }
 
     /// Renames branch `old` to `new` (short names) like `git branch -m`:

@@ -28,7 +28,7 @@ pub fn refname(name: &str) -> Result<String> {
     let refname = format!("{PREFIX}{name}");
     if name.starts_with('-')
         || name == "HEAD"
-        || check_refname_format(refname.as_bytes(), RefNameFlags::STRICT).is_err()
+        || check_refname_format(&rgit_bstr::to_bytes(&refname), RefNameFlags::STRICT).is_err()
     {
         return Err(Error::fatal(msg::invalid_name(name)));
     }
