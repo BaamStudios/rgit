@@ -165,7 +165,7 @@ pub fn run(
     opts: &RunOptions,
 ) -> Result<i32, Die> {
     let config = &repo.config;
-    let mut tasks = select(config, explicit, schedule)?;
+    let tasks = select(config, explicit, schedule)?;
     let objects = crate::repo_objects::objects_dir(&repo.setup);
     let pid_file = config_bool(config, "core.lockfilepid")?.unwrap_or(false);
     let lock = match rgit_fs::LockFile::acquire(
@@ -185,25 +185,38 @@ pub fn run(
             return Ok(0);
         }
     };
-    if opts.auto {
-        let mut needed = Vec::new();
-        for t in tasks {
-            if available(t) && auto_condition(repo, t)? {
-                needed.push(t);
-            }
+    // With --auto each task's condition is checked when its turn comes:
+    // those of the foreground parts first, those of the rest only after
+    // detaching (as git does, so the caller does not wait for them). The
+    // `pre-auto-gc` hook runs once, before the first task that is needed,
+    // and its answer holds for the whole run.
+    let mut hook_ok: Option<bool> = None;
+    let mut decided: Vec<(Task, bool)> = Vec::new();
+    let mut needed = |t: Task| -> Result<bool, Die> {
+        if !opts.auto {
+            return Ok(true);
         }
-        tasks = needed;
-        if !tasks.is_empty() {
-            let hooks = crate::hooks::for_repo(ctx, &repo.setup, config)?;
-            let outcome = crate::hooks::run(&hooks, "pre-auto-gc", &Default::default())?;
-            if outcome.code != 0 {
-                return Ok(0);
-            }
+        if let Some(&(_, d)) = decided.iter().find(|(task, _)| *task == t) {
+            return Ok(d);
         }
-    }
+        let mut d = available(t) && auto_condition(repo, t)?;
+        if d {
+            if hook_ok.is_none() {
+                let hooks = crate::hooks::for_repo(ctx, &repo.setup, config)?;
+                let outcome = crate::hooks::run(&hooks, "pre-auto-gc", &Default::default())?;
+                hook_ok = Some(outcome.code == 0);
+            }
+            d = hook_ok == Some(true);
+        }
+        decided.push((t, d));
+        Ok(d)
+    };
     let children = Children::new(ctx, &repo.setup)?;
     let mut code = 0;
     for &t in tasks.iter().filter(|t| t.has_foreground()) {
+        if !needed(t)? {
+            continue;
+        }
         rgit_trace::trace2::region_enter("maintenance foreground", t.name(), None, true);
         let ok = foreground(repo, &children, t, opts);
         rgit_trace::trace2::region_leave();
@@ -212,13 +225,16 @@ pub fn run(
             code = 1;
         }
     }
-    let background: Vec<Task> = tasks.into_iter().filter(|t| t.has_background()).collect();
-    if opts.detach && !background.is_empty() {
+    // git detaches whenever asked to, even with nothing left to do.
+    if opts.detach {
         rgit_trace::trace2::region_enter("maintenance", "detach", None, true);
         rgit_trace::trace2::region_leave();
         daemonize();
     }
-    for t in background {
+    for t in tasks.into_iter().filter(|t| t.has_background()) {
+        if !needed(t)? {
+            continue;
+        }
         rgit_trace::trace2::region_enter("maintenance", t.name(), None, true);
         let ok = background_task(repo, &children, t, opts);
         rgit_trace::trace2::region_leave();
