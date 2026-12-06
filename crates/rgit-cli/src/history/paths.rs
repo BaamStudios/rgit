@@ -20,6 +20,8 @@ pub struct PathFilter {
     /// `--simplify-by-decoration`: decorated commits are never TREESAME.
     pub decorations: Option<Decorations>,
     trees: HashMap<ObjectId, Option<ObjectId>>,
+    /// The trees compared last (the parent's are the next commit's).
+    cache: rgit_porcelain::history::TreeCache,
     /// Changed-path Bloom filters of the commit-graph; set up on first use.
     bloom: Option<Option<crate::commit_graph::BloomFilter>>,
     /// Off for `--walk-reflogs`.
@@ -60,9 +62,16 @@ impl PathFilter {
             pathspec,
             decorations,
             trees: HashMap::new(),
+            cache: rgit_porcelain::history::TreeCache::new(),
             bloom: None,
             use_bloom: true,
         }
+    }
+
+    /// The walk read commit `id`, whose root tree is `tree`: it is not
+    /// read again.
+    pub fn note_tree(&mut self, id: &ObjectId, tree: Option<ObjectId>) {
+        self.trees.entry(*id).or_insert(tree);
     }
 
     fn tree(&mut self, repo: &Repo<'_>, commit: &ObjectId) -> Option<ObjectId> {
@@ -140,7 +149,7 @@ impl PathFilter {
             return Ok(true);
         }
         let mut base = Vec::new();
-        Ok(!rgit_porcelain::history::trees_differ(
+        Ok(!self.cache.differ(
             repo.objects,
             &self.pathspec,
             Some(&a),
@@ -164,11 +173,8 @@ impl PathFilter {
     fn is_empty(&mut self, repo: &Repo<'_>, id: &ObjectId) -> Result<bool, ObjectId> {
         let tree = self.tree(repo, id).ok_or(*id)?;
         let mut base = Vec::new();
-        Ok(!rgit_porcelain::history::tree_has_match(
-            repo.objects,
-            &self.pathspec,
-            &tree,
-            &mut base,
-        )?)
+        Ok(!self
+            .cache
+            .has_match(repo.objects, &self.pathspec, &tree, &mut base)?)
     }
 }

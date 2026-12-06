@@ -322,6 +322,9 @@ impl CommitSource for Commits<'_, '_> {
             }
         }
         let (commit, _) = self.repo.read_commit(id).ok_or(*id)?;
+        if let Some(p) = &mut self.paths {
+            p.note_tree(id, commit.tree().ok());
+        }
         let time = commit
             .committer()
             .and_then(|c| c.time())
