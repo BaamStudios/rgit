@@ -13,6 +13,7 @@ publish = false
 workspace = true
 
 [dependencies]
+rgit-apply = { path = "../rgit-apply" }
 rgit-attr = { path = "../rgit-attr" }
 rgit-submodule = { path = "../rgit-submodule" }
 bstr = { version = "1.13", default-features = false, features = ["std"] }

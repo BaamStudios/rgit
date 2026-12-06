@@ -60,9 +60,10 @@ use crate::messages::apply as msg;
 use crate::prelude::*;
 use crate::repository::Repo;
 
-const S_IFMT: u32 = 0o170000;
-const S_IFLNK: u32 = 0o120000;
-const S_IFGITLINK: u32 = 0o160000;
+use rgit_porcelain::apply::{
+    GITLINK, S_IFLNK, ThreeWay, ThreeWayOptions, WsAction, canonical_mode, gitlink_id,
+    gitlink_text, inaccurate_eof,
+};
 
 fn lossy(p: &[u8]) -> String {
     String::from_utf8_lossy(p).into_owned()
@@ -80,40 +81,6 @@ fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
     }
 }
 
-/// The mode git records for a patch mode: symbolic link, gitlink, or a
-/// regular file that is executable when any owner execute bit is set.
-/// `--inaccurate-eof` (behaviour of the `git` binary): the last lines of
-/// the last hunk, on both sides, are taken to have no final line feed,
-/// whatever the patch says.
-fn inaccurate_eof(hunks: &[rgit_apply::Hunk]) -> Vec<rgit_apply::Hunk> {
-    let mut hunks = hunks.to_vec();
-    if let Some(h) = hunks.last_mut() {
-        let pre = h.lines.iter().rposition(|l| l.kind != LineKind::Add);
-        let post = h.lines.iter().rposition(|l| l.kind != LineKind::Remove);
-        for k in [pre, post].into_iter().flatten() {
-            if h.lines[k].text.ends_with(b"\n") {
-                h.lines[k].text.pop();
-            }
-        }
-    }
-    hunks
-}
-
-/// Mode of a submodule (gitlink).
-const GITLINK: u32 = 0o160000;
-
-/// The contents of a gitlink in a patch.
-fn gitlink_text(id: &rgit_hash::ObjectId) -> Vec<u8> {
-    format!("Subproject commit {}\n", id.to_hex()).into_bytes()
-}
-
-/// The commit named by gitlink contents.
-fn gitlink_id(hash: rgit_hash::HashKind, data: &[u8]) -> Option<rgit_hash::ObjectId> {
-    let hex = data.strip_prefix(b"Subproject commit ")?;
-    let hex = hex.strip_suffix(b"\n").unwrap_or(hex);
-    rgit_hash::ObjectId::from_hex(hash, hex).ok()
-}
-
 /// Removes a submodule directory if it is empty (git leaves a populated
 /// one in place with a warning).
 fn rmdir_submodule(full: &Path, shown: &str) {
@@ -121,15 +88,6 @@ fn rmdir_submodule(full: &Path, shown: &str) {
         if e.kind() != std::io::ErrorKind::NotFound {
             eprintln!("warning: {}", msg::unable_to_rmdir(shown, &crate::global::strerror(&e)));
         }
-    }
-}
-
-fn canonical_mode(m: u32) -> u32 {
-    match m & S_IFMT {
-        S_IFLNK => S_IFLNK,
-        S_IFGITLINK => S_IFGITLINK,
-        _ if m & 0o100 != 0 => 0o100755,
-        _ => 0o100644,
     }
 }
 
@@ -151,30 +109,6 @@ fn normalize_directory(d: &str) -> Option<Vec<u8>> {
         out.push(b'/');
     }
     Some(out)
-}
-
-/// `--whitespace=<action>` / `apply.whitespace`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum WsAction {
-    #[default]
-    NoWarn,
-    Warn,
-    Fix,
-    Error,
-    ErrorAll,
-}
-
-impl WsAction {
-    fn parse(v: &str) -> Option<WsAction> {
-        Some(match v {
-            "nowarn" => WsAction::NoWarn,
-            "warn" => WsAction::Warn,
-            "fix" | "strip" => WsAction::Fix,
-            "error" => WsAction::Error,
-            "error-all" => WsAction::ErrorAll,
-            _ => return None,
-        })
-    }
 }
 
 /// Errors shown before the rest are only counted.
@@ -1005,99 +939,37 @@ impl State<'_> {
         // `--whitespace=fix` also fixes (and reports) context lines.
         let context = action == WsAction::Fix && !self.s.reverse;
         for p in patches.iter_mut() {
-            if p.binary {
-                continue;
-            }
             let path = p.new_name.clone().or_else(|| p.old_name.clone()).unwrap_or_default();
             let rule = self.ws_rule_for(&path);
-            // A symbolic link has no final line feed.
-            let link = [p.old_mode, p.new_mode].contains(&Some(S_IFLNK));
-            let incomplete_rule = rule.has(ws_rule::INCOMPLETE_LINE) && !link;
-            let mut reports = Vec::new();
-            for h in &mut p.hunks {
-                for l in &mut h.lines {
-                    if l.kind == LineKind::Remove || (l.kind == LineKind::Context && !context) {
-                        continue;
-                    }
-                    let body = l.text.strip_suffix(b"\n").unwrap_or(&l.text).to_vec();
-                    let mut errors = ws_rule::check_line(&body, &rule).errors;
-                    let incomplete = l.kind == LineKind::Add
-                        && incomplete_rule
-                        && !l.text.ends_with(b"\n");
-                    if incomplete {
-                        errors |= ws_rule::INCOMPLETE_LINE;
-                    }
-                    if action == WsAction::Fix && l.kind == LineKind::Add {
-                        l.text = ws_rule::fix_line(&l.text, &rule);
-                        if incomplete {
-                            l.text.push(b'\n');
-                        }
-                    }
-                    let names: Vec<&str> = kinds
-                        .iter()
-                        .filter(|(bit, _)| errors & bit != 0)
-                        .map(|(_, n)| *n)
-                        .collect();
-                    if names.is_empty() {
-                        continue;
-                    }
-                    found += 1;
-                    if l.kind == LineKind::Add {
-                        fixed += 1;
-                    }
-                    reports.push((l.line, names.join(", "), body));
+            let errors =
+                rgit_porcelain::apply::check_whitespace(p, &rule, action == WsAction::Fix, context);
+            for e in errors {
+                let names: Vec<&str> = kinds
+                    .iter()
+                    .filter(|(bit, _)| e.errors & bit != 0)
+                    .map(|(_, n)| *n)
+                    .collect();
+                found += 1;
+                if e.added {
+                    fixed += 1;
                 }
-            }
-            for (line, names, text) in reports {
-                self.ws_report(source, line, &names, &text);
+                self.ws_report(source, e.line, &names.join(", "), &e.text);
             }
         }
         // New blank lines at the end of a file, found when the patches
         // are applied: not when other errors already stop them.
-        let fatal = matches!(action, WsAction::Error | WsAction::ErrorAll);
-        if !(fatal && found > 0) && (self.s.apply || self.s.check) {
+        if !(action.is_fatal() && found > 0) && (self.s.apply || self.s.check) {
             for p in patches.iter_mut() {
                 let path = p.new_name.clone().or_else(|| p.old_name.clone()).unwrap_or_default();
-                if p.binary || !self.ws_rule_for(&path).has(ws_rule::BLANK_AT_EOF) {
+                if !self.ws_rule_for(&path).has(ws_rule::BLANK_AT_EOF) {
                     continue;
                 }
-                let Some(h) = p.hunks.last_mut() else { continue };
-                // The hunk ends the file when it has less than the usual
-                // trailing context; its end of blank lines, added or
-                // not, holds the new blank lines.
-                if h.trailing >= 3 || self.s.match_opts.unidiff_zero {
-                    continue;
+                let fix = action == WsAction::Fix;
+                let unidiff_zero = self.s.match_opts.unidiff_zero;
+                if let Some(line) = rgit_porcelain::apply::blank_at_eof(p, fix, unidiff_zero) {
+                    found += 1;
+                    self.ws_report(source, line, crate::messages::diff::WS_BLANK_AT_EOF, b"+");
                 }
-                let run = h
-                    .lines
-                    .iter()
-                    .rev()
-                    .take_while(|l| l.kind != LineKind::Remove && ws_rule::is_blank(&l.text))
-                    .count();
-                let tail = h.lines.len() - run;
-                let blank = h.lines[tail..]
-                    .iter()
-                    .filter(|l| l.kind == LineKind::Add)
-                    .count();
-                if blank == 0 {
-                    continue;
-                }
-                let line = h.lines[tail..]
-                    .iter()
-                    .find(|l| l.kind == LineKind::Add)
-                    .map_or(0, |l| l.line);
-                if action == WsAction::Fix {
-                    let mut k = 0;
-                    h.lines.retain(|l| {
-                        k += 1;
-                        k <= tail || l.kind != LineKind::Add
-                    });
-                    h.new_count -= blank;
-                    p.added = p.added.saturating_sub(blank);
-                    h.finish();
-                }
-                found += 1;
-                self.ws_report(source, line, crate::messages::diff::WS_BLANK_AT_EOF, b"+");
             }
         }
         self.ws.lines += found;
@@ -1176,34 +1048,21 @@ impl State<'_> {
             };
             (Some(base_id), base.data, ours)
         };
-        let applied = rgit_apply::apply_hunks(&base, &p.hunks, &self.s.match_opts);
-        if applied
-            .hunks
-            .iter()
-            .any(|h| matches!(h, HunkResult::Failed { .. }))
-        {
-            return fallback(false);
-        }
-        let theirs = applied.content;
-        let opts = rgit_diff::merge::MergeOptions {
+        let options = ThreeWayOptions {
             style: self.s.conflict_style,
             favor: self.s.favor,
-            marker_size: 0,
-            ours_label: b"ours",
-            base_label: b"base",
-            theirs_label: b"theirs",
-            diff: rgit_diff::merge::merge_diff_options(),
         };
         let name = lossy(p.new_name.as_deref().or(p.old_name.as_deref()).unwrap_or_default());
-        let Ok(result) = rgit_diff::merge::merge(&base, ours, &theirs, &opts) else {
-            return fallback(false);
-        };
-        if result.is_clean() {
-            eprintln!("{}", msg::applied_3way_cleanly(&name));
-            Some((result.content, None))
-        } else {
-            eprintln!("{}", msg::applied_3way_conflicts(&name));
-            Some((result.content, Some((base_id, ours.to_vec(), theirs))))
+        match rgit_porcelain::apply::three_way(&base, ours, p, &self.s.match_opts, options) {
+            ThreeWay::NotApplicable => fallback(false),
+            ThreeWay::Clean(content) => {
+                eprintln!("{}", msg::applied_3way_cleanly(&name));
+                Some((content, None))
+            }
+            ThreeWay::Conflicted { content, theirs } => {
+                eprintln!("{}", msg::applied_3way_conflicts(&name));
+                Some((content, Some((base_id, ours.to_vec(), theirs))))
+            }
         }
     }
 
@@ -1211,53 +1070,15 @@ impl State<'_> {
     /// id of the `index` line, the result the new one. Without data the
     /// new blob has to be in the repository.
     fn binary_content(&self, p: &FilePatch, image: &[u8], name: &str) -> Result<Vec<u8>, Failure> {
-        let hash = self.hash();
-        let full = |o: &Option<String>| {
-            o.as_deref()
-                .filter(|h| h.len() == hash.hex_len())
-                .and_then(|h| rgit_hash::ObjectId::from_hex(hash, h.as_bytes()).ok())
+        let read = |id: &rgit_hash::ObjectId| match self.repo.and_then(|r| r.read_object(id)) {
+            Some(rgit_object::Object::Blob(b)) => Some(b.data),
+            _ => None,
         };
-        let fail = |m: String| {
+        rgit_porcelain::apply::binary_result(self.hash(), p, image, name, read).map_err(|m| {
             eprintln!("error: {m}");
             eprintln!("error: {}", msg::does_not_apply(name));
             Failure
-        };
-        let (old_id, new_id) = (full(&p.old_oid), full(&p.new_oid));
-        let blob_id = |data: &[u8]| rgit_hash::hash_object(hash, "blob", data).expect("hashable");
-        if p.binary_data.is_none() && (old_id.is_none() || new_id.is_none()) {
-            return Err(fail(msg::binary_without_index(name)));
-        }
-        if let Some(old) = old_id {
-            let have = blob_id(image);
-            let expected = if old.is_null() { blob_id(b"") } else { old };
-            if have != expected {
-                return Err(fail(msg::binary_preimage_mismatch(name, &have.to_hex())));
-            }
-        }
-        let result = match &p.binary_data {
-            Some((hunk, _)) if hunk.delta => rgit_pack::apply_delta(image, &hunk.data)
-                .map_err(|_| fail(msg::binary_delta_failed(name)))?,
-            Some((hunk, _)) => hunk.data.clone(),
-            None => {
-                let id = new_id.expect("checked");
-                if id.is_null() {
-                    Vec::new()
-                } else {
-                    match self.repo.and_then(|r| r.read_object(&id)) {
-                        Some(rgit_object::Object::Blob(b)) => b.data,
-                        _ => return Err(fail(msg::binary_without_index(name))),
-                    }
-                }
-            }
-        };
-        if let Some(new) = new_id {
-            let got = blob_id(&result);
-            let expected = if new.is_null() { blob_id(b"") } else { new };
-            if got != expected {
-                return Err(fail(msg::binary_wrong_result(name, &new.to_hex(), &got.to_hex())));
-            }
-        }
-        Ok(result)
+        })
     }
 
     fn hash(&self) -> rgit_hash::HashKind {
@@ -1547,33 +1368,7 @@ impl State<'_> {
 
 /// An object name (possibly abbreviated) of an existing blob.
 fn resolve_blob(repo: &Repo, hex: &str) -> Option<rgit_hash::ObjectId> {
-    let id = if hex.len() == repo.hash.hex_len() {
-        rgit_hash::ObjectId::from_hex(repo.hash, hex.as_bytes()).ok()?
-    } else {
-        let prefix = rgit_hash::Prefix::from_hex(repo.hash, hex.as_bytes()).ok()?;
-        match repo.odb().resolve_prefix(&prefix).ok()? {
-            rgit_odb::PrefixMatch::Unique(id) => id,
-            // An ambiguous prefix names the one blob among the candidates.
-            rgit_odb::PrefixMatch::Ambiguous(ids) => {
-                let mut blobs = ids.into_iter().filter(|id| {
-                    matches!(repo.odb().header(id), Ok(Some(h)) if h.kind == ObjectKind::Blob)
-                });
-                let one = blobs.next()?;
-                if blobs.next().is_some() {
-                    return None;
-                }
-                one
-            }
-            rgit_odb::PrefixMatch::None => return None,
-        }
-    };
-    if id.is_null() {
-        return None;
-    }
-    match repo.odb().header(&id) {
-        Ok(Some(h)) if h.kind == ObjectKind::Blob => Some(id),
-        _ => None,
-    }
+    rgit_porcelain::apply::resolve_blob(repo.odb(), repo.hash, hex)
 }
 
 /// A stat name cut to `width` columns: `...` and the tail of the name

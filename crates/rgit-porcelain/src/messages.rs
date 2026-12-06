@@ -1113,3 +1113,115 @@ pub mod bisect {
     /// `bisect`: no terms.
     pub const NO_TERMS: &str = "no terms defined";
 }
+
+/// Messages of applying patches (`git apply`), shared by the command
+/// and the library.
+pub mod apply {
+    /// `apply`: removal leaves contents.
+    pub const REMOVAL_LEAVES_CONTENTS: &str = "removal patch leaves file contents";
+
+    /// `apply`: patch failed.
+    pub fn patch_failed(name: &str, line: usize) -> String {
+        format!("patch failed: {name}:{line}")
+    }
+
+    /// `apply`: does not apply.
+    pub fn does_not_apply(name: &str) -> String {
+        format!("{name}: patch does not apply")
+    }
+
+    /// `apply`: exists in worktree.
+    pub fn exists_in_worktree(name: &str) -> String {
+        format!("{name}: already exists in working directory")
+    }
+
+    /// `apply`: exists in index.
+    pub fn exists_in_index(name: &str) -> String {
+        format!("{name}: already exists in index")
+    }
+
+    /// `apply`: not in index.
+    pub fn not_in_index(name: &str) -> String {
+        format!("{name}: does not exist in index")
+    }
+
+    /// `apply`: does not match index.
+    pub fn does_not_match_index(name: &str) -> String {
+        format!("{name}: does not match index")
+    }
+
+    /// `apply`: renamed or deleted.
+    pub fn renamed_or_deleted(name: &str) -> String {
+        format!("path {name} has been renamed/deleted")
+    }
+
+    /// `apply`: path error.
+    pub fn path_error(name: &str, err: &str) -> String {
+        format!("{name}: {err}")
+    }
+
+    /// `apply`: beyond symlink.
+    pub fn beyond_symlink(name: &str) -> String {
+        format!("affected file '{name}' is beyond a symbolic link")
+    }
+
+    /// `apply`: invalid path.
+    pub fn invalid_path(name: &str) -> String {
+        format!("invalid path '{name}'")
+    }
+
+    /// `apply`: binary without index.
+    pub fn binary_without_index(name: &str) -> String {
+        format!("cannot apply binary patch to '{name}' without full index line")
+    }
+
+    /// `apply`: binary preimage mismatch.
+    pub fn binary_preimage_mismatch(name: &str, have: &str) -> String {
+        format!(
+            "the patch applies to '{name}' ({have}), which does not match the current contents."
+        )
+    }
+
+    /// `apply`: binary wrong result.
+    pub fn binary_wrong_result(name: &str, expected: &str, got: &str) -> String {
+        format!(
+            "binary patch to '{name}' creates incorrect result (expecting {expected}, got {got})"
+        )
+    }
+
+    /// `apply`: binary delta failed.
+    pub fn binary_delta_failed(name: &str) -> String {
+        format!("binary patch does not apply to '{name}'")
+    }
+
+    /// `apply`: ws lines add.
+    pub fn ws_lines_add(n: usize) -> String {
+        if n == 1 {
+            "1 line adds whitespace errors.".to_string()
+        } else {
+            format!("{n} lines add whitespace errors.")
+        }
+    }
+
+    /// `apply`: ws lines fixed.
+    pub fn ws_lines_fixed(n: usize) -> String {
+        if n == 1 {
+            "1 line applied after fixing whitespace errors.".to_string()
+        } else {
+            format!("{n} lines applied after fixing whitespace errors.")
+        }
+    }
+
+    /// `apply`: applied 3way cleanly.
+    pub fn applied_3way_cleanly(name: &str) -> String {
+        format!("Applied patch to '{name}' cleanly.")
+    }
+
+    /// `apply`: applied 3way conflicts.
+    pub fn applied_3way_conflicts(name: &str) -> String {
+        format!("Applied patch to '{name}' with conflicts.")
+    }
+
+    /// Our own message: `--3way` is not implemented yet.
+    pub const LACKS_BLOB: &str = "repository lacks the necessary blob to perform 3-way merge.";
+}
