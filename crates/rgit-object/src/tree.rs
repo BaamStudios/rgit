@@ -330,6 +330,25 @@ impl<'a> TreeIter<'a> {
     fn split_entry(&self) -> Result<(usize, u32, usize), Error> {
         let data = self.data;
         let hash_len = self.hash.byte_len();
+        // The modes git writes, without scanning and converting the digits.
+        let known = match data {
+            [b'1', b'0', b'0', b'6', b'4', b'4', b' ', ..] => Some((6, 0o100644)),
+            [b'1', b'0', b'0', b'7', b'5', b'5', b' ', ..] => Some((6, 0o100755)),
+            [b'1', b'2', b'0', b'0', b'0', b'0', b' ', ..] => Some((6, 0o120000)),
+            [b'4', b'0', b'0', b'0', b'0', b' ', ..] => Some((5, 0o40000)),
+            [b'1', b'6', b'0', b'0', b'0', b'0', b' ', ..] => Some((6, 0o160000)),
+            _ => None,
+        };
+        if let Some((sp, bits)) = known {
+            let nul = sp + 1 + memchr::memchr(0, &data[sp + 1..]).ok_or(Error::TreeTooShort)?;
+            if data.len() - nul - 1 < hash_len {
+                return Err(Error::TreeTooShort);
+            }
+            if sp + 1 == nul {
+                return Err(Error::TreeEmptyFilename);
+            }
+            return Ok((sp, bits, nul));
+        }
         let nul = memchr::memchr(0, data).ok_or(Error::TreeTooShort)?;
         if data.len() - nul - 1 < hash_len {
             return Err(Error::TreeTooShort);

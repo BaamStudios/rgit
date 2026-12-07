@@ -388,6 +388,10 @@ const USED: u8 = 2;
 const REACHABLE: u8 = 4;
 const SEEN: u8 = 8;
 const PROMISOR: u8 = 16;
+/// Entries of [`Checker::number`]'s cache (a power of two).
+const NUM_CACHE: usize = 16384;
+/// Where the kind starts in a flags byte.
+const KIND_BITS: u8 = 5;
 
 /// Link codes: the target's number with its type in the top two bits.
 const KIND_SHIFT: u32 = 30;
@@ -432,8 +436,11 @@ pub struct Checker {
     /// Objects only referred to, numbered after `ids`.
     extra: rgit_hash::OidMap<u32>,
     extra_ids: Vec<ObjectId>,
-    /// Per number: 0 unknown, else the kind code + 1.
-    kind: Vec<u8>,
+    /// Recently numbered ids, see [`Checker::number`].
+    num_cache: Box<[Option<(ObjectId, u32)>]>,
+    /// Per number: the flags, and in the bits from [`KIND_BITS`] up 0
+    /// (kind unknown) or the kind code + 1 (one array: both are looked at
+    /// for every link).
     flags: Vec<u8>,
     /// The numbers in the order the objects were first met.
     order: Vec<u32>,
@@ -472,7 +479,7 @@ impl Checker {
             fan: Vec::new(),
             extra: rgit_hash::OidMap::default(),
             extra_ids: Vec::new(),
-            kind: Vec::new(),
+            num_cache: vec![None; NUM_CACHE].into_boxed_slice(),
             flags: Vec::new(),
             order: Vec::new(),
             link_start: Vec::new(),
@@ -517,6 +524,7 @@ impl Checker {
     fn set_ids(&mut self, ids: Vec<ObjectId>) {
         let n = ids.len();
         assert!(n < NUM_MASK as usize, "too many objects");
+        self.num_cache.fill(None);
         let mut fan = vec![0u32; 65537];
         for id in &ids {
             let b = id.as_bytes();
@@ -527,7 +535,6 @@ impl Checker {
         }
         self.fan = fan;
         self.ids = ids;
-        self.kind = vec![0; n];
         self.flags = vec![0; n];
         self.link_start = vec![0; n];
         self.link_len = vec![0; n];
@@ -566,14 +573,25 @@ impl Checker {
 
     /// The number of `id`, given one if it has none.
     fn number(&mut self, id: &ObjectId) -> u32 {
+        // Neighbouring trees in a pack are mostly versions of one
+        // directory and name the same objects: a small cache that stays
+        // in the processor's cache saves most of the searches in `ids`.
+        let b = id.as_bytes();
+        let slot = (usize::from(b[2]) << 8 | usize::from(b[3])) & (NUM_CACHE - 1);
+        if let Some((cached, n)) = &self.num_cache[slot] {
+            if cached == id {
+                return *n;
+            }
+        }
         if let Some(n) = self.num(id) {
+            self.num_cache[slot] = Some((*id, n));
             return n;
         }
         let n = (self.ids.len() + self.extra_ids.len()) as u32;
         assert!(n < NUM_MASK, "too many objects");
         self.extra.insert(*id, n);
         self.extra_ids.push(*id);
-        self.kind.push(0);
+        self.num_cache[slot] = Some((*id, n));
         self.flags.push(0);
         self.link_start.push(0);
         self.link_len.push(0);
@@ -607,14 +625,15 @@ impl Checker {
     }
 
     fn kind_of(&self, n: u32) -> Option<ObjectKind> {
-        match self.kind[n as usize] {
+        match self.flags[n as usize] >> KIND_BITS {
             0 => None,
             k => Some(code_kind(k - 1)),
         }
     }
 
     fn set_kind(&mut self, n: u32, kind: ObjectKind) {
-        self.kind[n as usize] = kind_code(kind) + 1;
+        let f = &mut self.flags[n as usize];
+        *f = (*f & ((1 << KIND_BITS) - 1)) | (kind_code(kind) + 1) << KIND_BITS;
     }
 
     /// Whether `id` exists.
@@ -779,7 +798,7 @@ impl Checker {
                         self.names[t as usize] = child.map(String::into_boxed_str);
                     }
                 }
-                if self.kind[t as usize] == 0 {
+                if self.flags[t as usize] >> KIND_BITS == 0 {
                     self.set_kind(t, link_kind);
                 }
                 let tf = self.flags[t as usize];
