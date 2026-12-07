@@ -455,14 +455,16 @@ impl Repo {
         .unwrap_or_else(|| self.hash.null())
     }
 
-    /// Number of objects (for the default abbreviation length).
+    /// Number of objects for the default abbreviation length: the packed
+    /// ones, as git-config(1) says for `core.abbrev` (and git does: loose
+    /// objects leave the length alone). Listing the loose object
+    /// directories also cost every process that shows an id (#952).
     pub fn approximate_object_count(&self) -> usize {
         let mut n = 0usize;
         for d in &self.dirs {
             for p in d.packs.set.packs() {
                 n += p.index().len() as usize;
             }
-            let _ = d.loose.for_each_object(&mut |_| n += 1);
         }
         n
     }

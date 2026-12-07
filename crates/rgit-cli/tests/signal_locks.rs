@@ -143,8 +143,25 @@ fn ref_lock_of_prepared_transaction() {
 /// until the process died and could leave `.git/HEAD.lock` behind (#586).
 #[test]
 fn signal_from_the_editor_stops_merge() {
+    // Linux: the command runs on the main thread, which does not block
+    // SIGTERM.
+    signal_from_the_editor(20, None, &[false]);
+}
+
+/// The same under a small stack limit (`ulimit -s 128`, as in t5551),
+/// where the command runs on a thread with a stack of its own: the
+/// waiting main thread blocks SIGTERM, the command thread does not.
+#[test]
+fn signal_from_the_editor_stops_merge_on_a_command_thread() {
+    signal_from_the_editor(5, Some(128 << 10), &[true, false]);
+}
+
+/// Kills `merge --edit` from its editor `rounds` times, under the stack
+/// limit `stack` if given; on Linux the threads' masks must block SIGTERM
+/// as `blocked` says.
+fn signal_from_the_editor(rounds: usize, stack: Option<libc::rlim_t>, blocked_want: &[bool]) {
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::ExitStatusExt;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     let (dir, home, repo) = setup();
     for args in [
         &["checkout", "-q", "-b", "side"][..],
@@ -173,8 +190,24 @@ fn signal_from_the_editor_stops_merge() {
         String::from_utf8(out.stdout).unwrap()
     };
     let before = head();
-    for _ in 0..20 {
-        let st = command(&home, &repo, &["merge", "--no-ff", "--edit", "side"])
+    for _ in 0..rounds {
+        let mut merge = command(&home, &repo, &["merge", "--no-ff", "--edit", "side"]);
+        if let Some(stack) = stack {
+            // SAFETY: only getrlimit and setrlimit between fork and exec.
+            unsafe {
+                merge.pre_exec(move || {
+                    let mut limit: libc::rlimit = std::mem::zeroed();
+                    libc::getrlimit(libc::RLIMIT_STACK, &mut limit);
+                    limit.rlim_cur = stack;
+                    if libc::setrlimit(libc::RLIMIT_STACK, &limit) == 0 {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::last_os_error())
+                    }
+                });
+            }
+        }
+        let st = merge
             .env("GIT_EDITOR", &editor)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -192,7 +225,6 @@ fn signal_from_the_editor_stops_merge() {
             .unwrap();
         assert!(st.success());
     }
-    // Linux: the main thread blocks SIGTERM, the command thread does not.
     if let Ok(text) = std::fs::read_to_string(&masks) {
         let blocked: Vec<bool> = text
             .lines()
@@ -200,7 +232,7 @@ fn signal_from_the_editor_stops_merge() {
             .map(|m| m & (1 << (libc::SIGTERM - 1)) != 0)
             .collect();
         if !blocked.is_empty() {
-            assert_eq!(blocked, [true, false], "{text}");
+            assert_eq!(blocked, blocked_want, "{text}");
         }
     }
 }

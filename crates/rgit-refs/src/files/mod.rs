@@ -30,12 +30,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rgit_fs::{FsyncMethod, SharedRepository, Timeout};
-use rgit_hash::HashKind;
+use rgit_hash::{HashKind, ObjectId};
 
 use crate::error::{Error, TransactionError};
 use crate::loose;
 use crate::name::{RefNameFlags, is_root_ref, is_valid_refname};
-use crate::packed::PackedRefs;
+use crate::packed::{PackedIndex, PackedRefs};
 use crate::reftable::stack::ReftableOptions;
 use crate::store::{
     IterItem, IterOptions, LogAllRefUpdates, MAX_SYMREF_DEPTH, PreparedTransaction, RefHooks,
@@ -114,6 +114,8 @@ pub struct FilesStore {
     options: FilesOptions,
     /// The last `packed-refs` read for lookups, shared by clones.
     packed_cache: Arc<Mutex<PackedCache>>,
+    /// The last `packed-refs` read for single lookups, shared by clones.
+    packed_index: Arc<Mutex<PackedIndexCache>>,
     /// The repository keeps its references in a reftable stack
     /// ([`crate::reftable::backend`]); the methods forward to it.
     pub(crate) reftable: bool,
@@ -125,6 +127,10 @@ pub struct FilesStore {
 
 /// The parsed `packed-refs` with the stamp of the file it came from.
 type PackedCache = Option<(PackedStamp, Arc<PackedRefs>)>;
+
+/// `packed-refs` as read for single lookups, with the stamp of the file;
+/// `None` for a file only [`PackedRefs::parse`] can answer for.
+type PackedIndexCache = Option<(PackedStamp, Option<Arc<PackedIndex>>)>;
 
 /// A parsed `packed-refs` shared by the stores of the process.
 struct SharedPacked {
@@ -205,6 +211,7 @@ impl FilesStore {
             kind,
             options,
             packed_cache: Arc::default(),
+            packed_index: Arc::default(),
             rt_pins: Vec::new(),
         };
         if let Some(stack) = store.rt_apply_options(&store.git_dir) {
@@ -361,10 +368,73 @@ impl FilesStore {
         Ok(refs)
     }
 
+    /// The object of the packed reference `name`. A file read only for
+    /// such lookups is not parsed as a whole ([`PackedIndex`]); one parsed
+    /// already answers.
+    fn packed_find(&self, name: &str) -> Result<Option<ObjectId>, Error> {
+        let path = self.packed_refs_path();
+        let stamp = match std::fs::metadata(&path) {
+            Ok(meta) => PackedStamp::of(&meta),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.forget_packed();
+                return Ok(None);
+            }
+            Err(source) => return Err(Error::Io { path, source }),
+        };
+        let parsed = |store: &Self| -> Result<Option<ObjectId>, Error> {
+            Ok(store.packed_snapshot()?.find(name).map(|r| r.oid))
+        };
+        if let Ok(cache) = self.packed_cache.lock() {
+            if let Some((s, refs)) = cache.as_ref() {
+                if *s == stamp {
+                    return Ok(refs.find(name).map(|r| r.oid));
+                }
+            }
+        }
+        let cached = self.packed_index.lock().ok().and_then(|cache| {
+            cache
+                .as_ref()
+                .filter(|(s, _)| *s == stamp)
+                .map(|(_, index)| index.clone())
+        });
+        let index = match cached {
+            Some(index) => index,
+            None => {
+                // Another store of the process may have parsed it.
+                let shared = SHARED_PACKED.lock().ok().is_some_and(|list| {
+                    list.iter()
+                        .any(|e| e.path == path && e.kind == self.kind && e.stamp == stamp)
+                });
+                if shared {
+                    return parsed(self);
+                }
+                let data = match std::fs::read(&path) {
+                    Ok(data) => data,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(source) => return Err(Error::Io { path, source }),
+                };
+                // Read after the stat: a file replaced in between is kept
+                // with the older stamp and read again next time.
+                let index = PackedIndex::new(data, self.kind).map(Arc::new);
+                if let Ok(mut cache) = self.packed_index.lock() {
+                    *cache = Some((stamp, index.clone()));
+                }
+                index
+            }
+        };
+        match index {
+            Some(index) => Ok(index.find(name)),
+            None => parsed(self),
+        }
+    }
+
     /// Drops the cached `packed-refs` (after writing it), also the copy
     /// shared with the other stores of the process.
     pub(crate) fn forget_packed(&self) {
         if let Ok(mut cache) = self.packed_cache.lock() {
+            *cache = None;
+        }
+        if let Ok(mut cache) = self.packed_index.lock() {
             *cache = None;
         }
         let path = self.packed_refs_path();
@@ -577,10 +647,7 @@ impl RefStore for FilesStore {
                 if !name.starts_with("refs/") || self.outside_common(name) {
                     return Ok(None);
                 }
-                Ok(self
-                    .packed_snapshot()?
-                    .find(name)
-                    .map(|r| Target::Object(r.oid)))
+                Ok(self.packed_find(name)?.map(Target::Object))
             }
         }
     }
