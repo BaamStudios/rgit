@@ -135,7 +135,7 @@ pub(crate) fn complete(
     t.dest.write_all(&header).map_err(Error::Write)?;
     t.dest.flush().map_err(Error::Write)?;
     t.dest.seek(SeekFrom::Start(0)).map_err(Error::Write)?;
-    let mut hasher = Hasher::new(opts.hash);
+    let mut hasher = Hasher::new_checksum(opts.hash);
     let mut left = end;
     let mut buf = vec![0u8; 128 * 1024];
     while left > 0 {

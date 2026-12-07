@@ -26,6 +26,7 @@ mod hasher;
 mod kind;
 mod oid;
 mod oidmap;
+mod sha1dc;
 
 pub use error::{CollisionError, Error, messages};
 pub use hasher::{Hasher, hash, hash_object, object_hasher};

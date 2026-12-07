@@ -136,7 +136,7 @@ impl PackData {
     /// Hash everything before the trailer and compare with it.
     pub fn verify_checksum(&self) -> Result<(), Error> {
         let end = self.entries_end() as usize;
-        let mut hasher = Hasher::new(self.kind);
+        let mut hasher = Hasher::new_checksum(self.kind);
         hasher.update(&self.bytes()[..end]);
         match hasher.finalize() {
             Ok(id) if id.as_bytes() == self.checksum() => Ok(()),
