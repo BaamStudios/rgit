@@ -881,37 +881,55 @@ impl Checker {
     ) -> io::Result<Vec<bool>> {
         /// Files per thread, at least.
         const PER_THREAD: usize = 16;
+        /// The read buffer of each thread.
+        const BUF: usize = 64 * 1024;
         let kind = self.kind;
         let root = &self.root;
-        let one = |e: &Entry| -> io::Result<bool> {
-            Ok(stream_blob_id(kind, &os::join(root, e.path()))? != e.id)
+        let one = |e: &Entry, buf: &mut [u8], path: &mut PathBuf| -> io::Result<bool> {
+            os::join_into(path, root, e.path());
+            Ok(stream_blob_id_with(kind, path, buf)? != e.id)
         };
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(max_threads)
             .min(files.len() / PER_THREAD)
             .max(1);
-        let results: Vec<io::Result<bool>> = if threads == 1 {
-            files.iter().map(|(_, e, _)| one(e)).collect()
-        } else {
-            let per = files.len().div_ceil(threads);
-            std::thread::scope(|s| {
-                let workers: Vec<_> = files
-                    .chunks(per)
-                    .map(|part| {
-                        let one = &one;
-                        s.spawn(move || part.iter().map(|(_, e, _)| one(e)).collect::<Vec<_>>())
-                    })
-                    .collect();
-                workers
-                    .into_iter()
-                    .flat_map(|w| {
-                        w.join()
-                            .unwrap_or_else(|_| vec![Err(io::Error::other("hashing failed"))])
-                    })
-                    .collect()
+        // The threads get their memory from here: memory first allocated
+        // on a thread costs that thread pages of its own.
+        let mut results: Vec<Option<io::Result<bool>>> = (0..files.len()).map(|_| None).collect();
+        let mut scratch: Vec<(Vec<u8>, PathBuf)> = (0..threads)
+            .map(|_| {
+                (
+                    vec![0u8; BUF],
+                    PathBuf::with_capacity(root.as_os_str().len() + 256),
+                )
             })
-        };
+            .collect();
+        let per = files.len().div_ceil(threads).max(1);
+        if threads == 1 {
+            let (buf, path) = &mut scratch[0];
+            for ((_, e, _), slot) in files.iter().zip(&mut results) {
+                *slot = Some(one(e, buf, path));
+            }
+        } else {
+            std::thread::scope(|s| {
+                for ((part, out), (buf, path)) in files
+                    .chunks(per)
+                    .zip(results.chunks_mut(per))
+                    .zip(&mut scratch)
+                {
+                    let one = &one;
+                    s.spawn(move || {
+                        for ((_, e, _), slot) in part.iter().zip(out) {
+                            *slot = Some(one(e, buf, path));
+                        }
+                    });
+                }
+            });
+        }
+        let results = results
+            .into_iter()
+            .map(|r| r.unwrap_or_else(|| Err(io::Error::other("hashing failed"))));
         let mut out = Vec::with_capacity(files.len());
         for ((_, e, meta), r) in files.iter().zip(results) {
             let differs = r?;
@@ -1024,11 +1042,15 @@ fn beyond_symlink(path: &[u8], cache: &mut Vec<u8>, is_real_dir: impl Fn(&[u8]) 
 
 /// The blob id of the file at `path`, read in pieces.
 fn stream_blob_id(kind: HashKind, path: &Path) -> io::Result<ObjectId> {
+    stream_blob_id_with(kind, path, &mut vec![0u8; 64 * 1024])
+}
+
+/// [`stream_blob_id`] reading through `buf`.
+fn stream_blob_id_with(kind: HashKind, path: &Path, buf: &mut [u8]) -> io::Result<ObjectId> {
     use std::io::Read;
     let mut f = std::fs::File::open(path)?;
     let size = f.metadata()?.len();
     let mut h = rgit_hash::object_hasher(kind, "blob", size);
-    let mut buf = vec![0u8; 64 * 1024];
     let mut left = size;
     while left > 0 {
         let want = left.min(buf.len() as u64) as usize;

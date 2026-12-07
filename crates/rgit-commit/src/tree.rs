@@ -255,26 +255,21 @@ fn prefetch(odb: &ObjectDatabase, items: &[Item<'_>], wanted: &[usize]) -> Vec<b
         }
         return present;
     }
+    // Filled in place: memory first allocated on a thread costs that
+    // thread pages of its own.
+    let mut hits = vec![false; wanted.len()];
     let chunk = wanted.len().div_ceil(threads);
-    let found: Vec<Vec<usize>> = std::thread::scope(|s| {
-        let workers: Vec<_> = wanted
-            .chunks(chunk)
-            .map(|part| {
-                s.spawn(move || {
-                    part.iter()
-                        .copied()
-                        .filter(|&p| odb.contains(&items[p].2))
-                        .collect::<Vec<usize>>()
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .map(|w| w.join().unwrap_or_default())
-            .collect()
+    std::thread::scope(|s| {
+        for (part, out) in wanted.chunks(chunk).zip(hits.chunks_mut(chunk)) {
+            s.spawn(move || {
+                for (&p, hit) in part.iter().zip(out) {
+                    *hit = odb.contains(&items[p].2);
+                }
+            });
+        }
     });
-    for p in found.into_iter().flatten() {
-        present[p] = true;
+    for (&p, hit) in wanted.iter().zip(hits) {
+        present[p] = hit;
     }
     present
 }

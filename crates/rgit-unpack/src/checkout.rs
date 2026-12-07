@@ -369,15 +369,25 @@ pub fn stream_entry(
     rel: &[u8],
     entry: &Entry,
 ) -> Option<Result<Metadata, CheckoutError>> {
-    if !entry.mode.is_file() || !filter.passes_unchanged(entry.path()) {
-        return None;
-    }
-    let mut reader = odb.stream_big_blob(&entry.id)?;
+    let mut reader = big_blob_stream(odb, filter, entry)?;
     Some(write_file_from(root, rel, entry, &mut reader))
 }
 
-/// [`write_entry`] for a regular file whose content comes from `reader`.
-fn write_file_from(
+/// The stream [`stream_entry`] writes `entry` from, if it streams it.
+pub fn big_blob_stream(
+    odb: &dyn Objects,
+    filter: &dyn Filter,
+    entry: &Entry,
+) -> Option<Box<dyn std::io::Read + Send>> {
+    if !entry.mode.is_file() || !filter.passes_unchanged(entry.path()) {
+        return None;
+    }
+    odb.stream_big_blob(&entry.id)
+}
+
+/// [`write_entry`] for a regular file whose content comes from `reader`
+/// (a stream from [`big_blob_stream`], say).
+pub fn write_file_from(
     root: &Path,
     rel: &[u8],
     entry: &Entry,
