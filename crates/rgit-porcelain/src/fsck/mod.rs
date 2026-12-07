@@ -447,7 +447,7 @@ pub struct Checker {
     /// Per number: its links are `links[start..start + len]`.
     link_start: Vec<u32>,
     link_len: Vec<u32>,
-    links: Vec<u32>,
+    links: Links,
     /// With `name_objects`: the end of each link's path in `path_bytes`.
     link_path_end: Vec<u32>,
     path_bytes: Vec<u8>,
@@ -457,6 +457,39 @@ pub struct Checker {
     default_refs: usize,
     any_promisor: bool,
     objects: u64,
+}
+
+/// The links of all objects, one after the other, in blocks of a fixed
+/// size: a repository has tens of millions of them (every version of a
+/// tree links all of its entries), and a vector would hold the old and the
+/// grown copy at once every time it grows.
+#[derive(Default)]
+struct Links {
+    blocks: Vec<Vec<u32>>,
+    len: usize,
+}
+
+impl Links {
+    /// Links per block (4 MiB).
+    const BLOCK: usize = 1 << 20;
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn push(&mut self, code: u32) {
+        if self.len % Self::BLOCK == 0 {
+            self.blocks.push(Vec::with_capacity(Self::BLOCK));
+        }
+        if let Some(b) = self.blocks.last_mut() {
+            b.push(code);
+        }
+        self.len += 1;
+    }
+
+    fn get(&self, i: usize) -> u32 {
+        self.blocks[i / Self::BLOCK][i % Self::BLOCK]
+    }
 }
 
 impl Checker {
@@ -484,7 +517,7 @@ impl Checker {
             order: Vec::new(),
             link_start: Vec::new(),
             link_len: Vec::new(),
-            links: Vec::new(),
+            links: Links::default(),
             link_path_end: Vec::new(),
             path_bytes: Vec::new(),
             names: Vec::new(),
@@ -775,7 +808,7 @@ impl Checker {
             let end = start + self.link_len[n as usize] as usize;
             let mut parent_no = 0;
             for li in start..end {
-                let code = self.links[li];
+                let code = self.links.get(li);
                 let t = code & NUM_MASK;
                 let link_kind = code_kind((code >> KIND_SHIFT) as u8);
                 if is_shallow && kind == Some(ObjectKind::Commit) && link_kind == ObjectKind::Commit
