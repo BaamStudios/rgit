@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rgit_index::{Index, NameHash};
+use rgit_index::{Entry, Index, NameHash};
 use rgit_pathspec::{DirInterest, MatchKind, Pathspec};
 use rgit_worktree::ignore::Excludes;
 use rgit_worktree::precompose::Precompose;
@@ -120,14 +120,14 @@ impl<M: Matcher> Walk<'_, M> {
     }
 
     /// Whether the index has the file `path` (with `core.ignoreCase`: in
-    /// any case).
-    fn tracked(&self, path: &[u8]) -> bool {
-        !self.index.path_range(path).is_empty() || self.names.is_some_and(|n| n.has_file(path))
+    /// any case); `span` holds the index entries of `path`'s directory.
+    fn tracked(&self, span: &[Entry], path: &[u8]) -> bool {
+        !entries_of(span, path).is_empty() || self.names.is_some_and(|n| n.has_file(path))
     }
 
-    /// Whether the index has entries below directory `path`.
-    fn tracked_below(&self, path: &[u8]) -> bool {
-        !self.index.dir_range(path).is_empty() || self.names.is_some_and(|n| n.dir(path).is_some())
+    /// Whether the index has entries below directory `path` (in `span`).
+    fn tracked_below(&self, span: &[Entry], path: &[u8]) -> bool {
+        !below(span, path).is_empty() || self.names.is_some_and(|n| n.dir(path).is_some())
     }
 
     /// With `core.ignoreCase`, git reads the leading directory of a
@@ -188,6 +188,9 @@ impl<M: Matcher> Walk<'_, M> {
             })
             .collect();
         entries.sort_by(|a, b| a.0.cmp(&b.0));
+        // The index entries below `dir`: lookups of its names search only
+        // these.
+        let span = below(self.index.entries(), dir);
         for (name, ft) in entries {
             if name == b".git" {
                 continue;
@@ -198,12 +201,7 @@ impl<M: Matcher> Walk<'_, M> {
                 // A submodule is handled with the tracked files; a tracked
                 // file that turned into a directory is walked (adding a
                 // file below it replaces the entry).
-                if self
-                    .index
-                    .entries_for_path(&path)
-                    .iter()
-                    .any(|e| e.mode.is_gitlink())
-                {
+                if entries_of(span, &path).iter().any(|e| e.mode.is_gitlink()) {
                     continue;
                 }
                 if !self.pathspec.is_empty()
@@ -213,7 +211,7 @@ impl<M: Matcher> Walk<'_, M> {
                 }
                 let excluded = parent_excluded || self.excludes.is_excluded(&path, true);
                 let dot_git = os_path(&self.root, &path).join(".git");
-                if !self.tracked_below(&path)
+                if !self.tracked_below(span, &path)
                     && std::fs::symlink_metadata(&dot_git).is_ok()
                     && !(self.is_main_git_dir)(&dot_git)
                 {
@@ -251,7 +249,7 @@ impl<M: Matcher> Walk<'_, M> {
                 path.push(b'/');
                 self.walk(&path, excluded);
             } else {
-                if self.tracked(&path) {
+                if self.tracked(span, &path) {
                     continue;
                 }
                 let kind = if self.pathspec.is_empty() {
@@ -274,6 +272,35 @@ impl<M: Matcher> Walk<'_, M> {
             }
         }
     }
+}
+
+/// The entries (any stage) of `path` in the sorted `entries`.
+fn entries_of<'e>(entries: &'e [Entry], path: &[u8]) -> &'e [Entry] {
+    let start = entries.partition_point(|e| e.path() < path);
+    let len = entries[start..].partition_point(|e| e.path() == path);
+    &entries[start..start + len]
+}
+
+/// The entries below directory `dir` (with or without a trailing `/`;
+/// empty: all) in the sorted `entries`.
+fn below<'e>(entries: &'e [Entry], dir: &[u8]) -> &'e [Entry] {
+    let dir = dir.strip_suffix(b"/").unwrap_or(dir);
+    if dir.is_empty() {
+        return entries;
+    }
+    let n = dir.len();
+    let inside = |p: &[u8]| p.len() > n && p[n] == b'/' && p.starts_with(dir);
+    // Everything before the paths below `dir` sorts before `dir/`.
+    let start = entries.partition_point(|e| {
+        let p = e.path();
+        let m = p.len().min(n);
+        match p[..m].cmp(&dir[..m]) {
+            std::cmp::Ordering::Equal => p.len() <= n || p[n] < b'/',
+            other => other.is_lt(),
+        }
+    });
+    let len = entries[start..].partition_point(|e| inside(e.path()));
+    &entries[start..start + len]
 }
 
 /// Why [`worktree_entry`] failed.
