@@ -54,7 +54,21 @@ pub fn c_unquote_prefix(s: &[u8]) -> Option<(Vec<u8>, &[u8])> {
 pub fn write_quoted(out: &mut Vec<u8>, path: &[u8], quote_high: bool) {
     let needs =
         |c: u8| c < 0x20 || c == b'"' || c == b'\\' || c == 0x7f || (quote_high && c >= 0x80);
-    if !path.iter().any(|&c| needs(c)) {
+    // Whether a byte needs quoting, by `quote_high`: a table lookup per
+    // byte, for listings of many paths (#952).
+    const NEEDS: [[bool; 256]; 2] = {
+        let mut t = [[false; 256]; 2];
+        let mut c = 0;
+        while c < 256 {
+            let special = c < 0x20 || c == b'"' as usize || c == b'\\' as usize || c == 0x7f;
+            t[0][c] = special;
+            t[1][c] = special || c >= 0x80;
+            c += 1;
+        }
+        t
+    };
+    let table = &NEEDS[usize::from(quote_high)];
+    if !path.iter().any(|&c| table[usize::from(c)]) {
         out.extend_from_slice(path);
         return;
     }

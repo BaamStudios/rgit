@@ -157,10 +157,10 @@ impl Lister<'_> {
     }
 
     fn write_path(&mut self, path: &[u8]) {
-        let shown = if self.show.full_name {
-            path.to_vec()
+        let shown = if self.show.full_name || self.prefix.is_empty() {
+            std::borrow::Cow::Borrowed(path)
         } else {
-            relative_to(path, &self.prefix)
+            std::borrow::Cow::Owned(relative_to(path, &self.prefix))
         };
         if self.show.nul {
             self.out.extend_from_slice(&shown);
