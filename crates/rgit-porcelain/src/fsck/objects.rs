@@ -405,7 +405,11 @@ impl Checker {
                                     _ => (ObjectKind::Blob, false),
                                 };
                                 buf.push(e.oid, kind, names, e.name, slash);
-                                if e.mode_bits & 0o170000 != 0o120000 {
+                                // The special blobs are checked only with
+                                // the object checks.
+                                if !self.opts.connectivity_only
+                                    && e.mode_bits & 0o170000 != 0o120000
+                                {
                                     if let Some(
                                         s @ (SpecialFile::Gitattributes | SpecialFile::Gitmodules),
                                     ) = fsck::special_file(e.name)
@@ -422,11 +426,13 @@ impl Checker {
                     }
                 }
                 ObjectKind::Commit => {
-                    if let Ok(c) = rgit_object::Commit::parse(hash, data) {
-                        if let Ok(t) = c.tree() {
+                    // Scanned, not parsed: the same answers without
+                    // copying every header.
+                    if let Ok(c) = rgit_object::CommitScan::scan(hash, data) {
+                        if let Ok(t) = rgit_object::Commit::tree_of_data(hash, data) {
                             buf.push(t, ObjectKind::Tree, names, b"", false);
                         }
-                        let parents = c.parents();
+                        let parents = c.parents;
                         for p in parents.as_deref().unwrap_or_default() {
                             buf.push(*p, ObjectKind::Commit, names, b"", false);
                         }

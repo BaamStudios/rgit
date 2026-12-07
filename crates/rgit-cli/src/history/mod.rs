@@ -168,7 +168,11 @@ impl Repo<'_> {
 
     /// The root tree of commit `id`.
     fn tree_of(&self, id: &ObjectId) -> Option<ObjectId> {
-        self.read_commit(id)?.0.tree().ok()
+        let (kind, data) = self.objects.read_shared(id).ok()??;
+        if kind != ObjectKind::Commit {
+            return None;
+        }
+        Commit::tree_of_data(self.objects.hash_kind(), &data).ok()
     }
 }
 

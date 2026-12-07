@@ -430,7 +430,7 @@ pub struct Checker {
     /// 16-bit prefix `p - 1`.
     fan: Vec<u32>,
     /// Objects only referred to, numbered after `ids`.
-    extra: HashMap<ObjectId, u32>,
+    extra: rgit_hash::OidMap<u32>,
     extra_ids: Vec<ObjectId>,
     /// Per number: 0 unknown, else the kind code + 1.
     kind: Vec<u8>,
@@ -470,7 +470,7 @@ impl Checker {
             special: Vec::new(),
             ids: Vec::new(),
             fan: Vec::new(),
-            extra: HashMap::new(),
+            extra: rgit_hash::OidMap::default(),
             extra_ids: Vec::new(),
             kind: Vec::new(),
             flags: Vec::new(),
@@ -540,11 +540,28 @@ impl Checker {
     fn num(&self, id: &ObjectId) -> Option<u32> {
         let b = id.as_bytes();
         let p = usize::from(b[0]) << 8 | usize::from(b[1]);
-        let (lo, hi) = (self.fan[p] as usize, self.fan[p + 1] as usize);
-        match self.ids[lo..hi].binary_search(id) {
-            Ok(i) => Some((lo + i) as u32),
-            Err(_) => self.extra.get(id).copied(),
+        let (mut lo, mut hi) = (self.fan[p] as usize, self.fan[p + 1] as usize);
+        // Compare the leading eight bytes as a number first (ids are
+        // sorted, so their leading bytes are too).
+        let lead = |b: &[u8]| u64::from_be_bytes(b[..8].try_into().expect("ids are longer"));
+        let want = lead(b);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let have = self.ids[mid].as_bytes();
+            let order = match lead(have).cmp(&want) {
+                std::cmp::Ordering::Equal => have.cmp(b),
+                other => other,
+            };
+            match order {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal if self.ids[mid].kind() == id.kind() => {
+                    return Some(mid as u32);
+                }
+                std::cmp::Ordering::Equal => break,
+            }
         }
+        self.extra.get(id).copied()
     }
 
     /// The number of `id`, given one if it has none.
