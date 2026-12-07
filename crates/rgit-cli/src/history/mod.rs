@@ -1817,7 +1817,13 @@ impl Printer<'_, '_> {
                     // parents.
                     shown.push(format!("(from {})", self.name(&parent, opts.abbrev_commit)));
                 }
-                let merge: Vec<String> = if parents.len() > 1 {
+                // The `Merge:` line of the multi-line formats (abbreviating
+                // costs an index search per parent).
+                let merge_line = !matches!(
+                    self.style.pretty,
+                    Pretty::Oneline | Pretty::Raw | Pretty::Email | Pretty::Mboxrd
+                );
+                let merge: Vec<String> = if merge_line && parents.len() > 1 {
                     parents.iter().map(|p| self.name(p, true)).collect()
                 } else {
                     Vec::new()

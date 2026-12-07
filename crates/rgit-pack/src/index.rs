@@ -283,6 +283,17 @@ impl PackIndex {
             let hi = self.fanout_range(first | 0x0f).end;
             lo..hi
         };
+        if prefix.hex_len() <= 16 {
+            // The prefix fits in the leading eight bytes: compare them as
+            // masked numbers (the usual case, abbreviated ids), which
+            // costs less per step than comparing byte slices.
+            let lead = |b: &[u8]| u64::from_be_bytes(b[..8].try_into().expect("ids are longer"));
+            let mask = !0u64 << (64 - 4 * prefix.hex_len());
+            let want = lead(prefix.as_id().as_bytes());
+            let lower = partition(range.clone(), |p| lead(self.id_bytes(p)) & mask < want);
+            let upper = partition(lower..range.end, |p| lead(self.id_bytes(p)) & mask == want);
+            return lower..upper;
+        }
         // First position not before the prefix, then first one after it.
         let lower = partition(range.clone(), |p| {
             prefix.cmp_bytes(self.id_bytes(p)) == std::cmp::Ordering::Greater
