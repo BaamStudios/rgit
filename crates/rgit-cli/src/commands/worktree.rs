@@ -226,7 +226,7 @@ fn unique_remote_branch(
     path_arg: &str,
 ) -> Result<Option<String>, Die> {
     let store = crate::refs_support::ref_store(&repo.setup, &repo.config);
-    let revs = crate::refs_support::Revs::new(ctx, &repo.setup)?;
+    let revs = crate::refs_support::Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
     let trepo = crate::tracking::Repo {
         setup: &repo.setup,
         config: &repo.config,

@@ -1085,7 +1085,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let show_branch = args.branch.unwrap_or(false);
     let branch_info = if args.dry_run && show_branch && matches!(args.format, FORMAT_SHORT | FORMAT_PORCELAIN) {
-        let revs = crate::refs_support::Revs::new(ctx, &repo.setup)?;
+        let revs = crate::refs_support::Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
         let count = args.ahead_behind.unwrap_or(true);
         Some(super::status::branch_info(&mut repo, &revs, count)?)
     } else {

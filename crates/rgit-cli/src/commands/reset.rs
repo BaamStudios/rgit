@@ -400,7 +400,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
     crate::recurse_submodules::declare(recurse.get());
 
     let repo = Repo::open(ctx, Mode::Required)?;
-    let revs = Revs::new(ctx, &repo.setup)?;
+    let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
     let mut split = split_args(&repo, &revs, &args)?;
     if patch.get() {
         return reset_patch(

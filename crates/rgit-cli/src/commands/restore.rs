@@ -412,7 +412,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let repo = Repo::open(ctx, Mode::Required)?;
     let objects = Objects::open(&repo.setup);
-    let revs = Revs::new(ctx, &repo.setup)?;
+    let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
     let staged = staged.get();
     // Without -S/-W, the work tree; -S alone restores only the index.
     let worktree = worktree.get() || !staged;
