@@ -166,7 +166,7 @@ impl Context {
         } else if self.paginate == Some(false)
             || (self.paginate.is_none()
                 && !self.command.is_empty()
-                && crate::pager::disabled(self, &crate::pager::config(self)))
+                && crate::pager::disabled_for_children(self))
         {
             set("GIT_PAGER", "cat");
         }

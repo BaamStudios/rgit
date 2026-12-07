@@ -247,6 +247,40 @@ pub fn disabled(ctx: &Context, config: &ConfigSet) -> bool {
     }
 }
 
+/// [`disabled`] for the environment of child processes
+/// ([`Context::child_env`]): `pager.<cmd>` is looked up once per command
+/// and place, like git decides about the pager once when the command
+/// starts, instead of discovering the repository and reading its
+/// configuration again for every child environment (every opened
+/// repository computes one).
+pub fn disabled_for_children(ctx: &Context) -> bool {
+    type Key = (
+        String,
+        Option<bool>,
+        Vec<(String, Option<String>)>,
+        Option<String>,
+        Option<String>,
+        Option<std::path::PathBuf>,
+    );
+    static CACHE: std::sync::Mutex<Option<(Key, bool)>> = std::sync::Mutex::new(None);
+    let key: Key = (
+        ctx.command.clone(),
+        ctx.paginate,
+        ctx.config_parameters.clone(),
+        ctx.git_dir.clone(),
+        ctx.work_tree.clone(),
+        std::env::current_dir().ok(),
+    );
+    if let Some((k, v)) = &*CACHE.lock().unwrap_or_else(|e| e.into_inner()) {
+        if *k == key {
+            return *v;
+        }
+    }
+    let v = disabled(ctx, &config(ctx));
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, v));
+    v
+}
+
 /// [`setup_for`] with the configuration read by [`config`] (only when a
 /// pager is possible at all).
 pub fn setup(ctx: &Context, cmd: &str, default: bool) -> Result<(), Die> {
