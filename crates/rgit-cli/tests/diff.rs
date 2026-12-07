@@ -414,3 +414,30 @@ fn no_index_ignores_invalid_git_dir() {
     assert_eq!(null, Some(1));
     assert_eq!(missing, Some(1));
 }
+
+/// The configuration of an opened repository honours `includeIf`
+/// conditions about the repository (`onbranch:`, `gitdir:`).
+#[test]
+fn conditional_includes() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"])
+        .write("f", "one\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "base"])
+        .git(["checkout", "-q", "-b", "topic"])
+        .write(".git/noprefix.cfg", "[diff]\n\tnoprefix = true\n")
+        .write(".git/stat.cfg", "[diff]\n\tstatNameWidth = 3\n")
+        .git(["config", "includeIf.onbranch:topic.path", "noprefix.cfg"])
+        .git(["config", "includeIf.gitdir:**/.git.path", "stat.cfg"])
+        .write("f", "one\ntwo\n");
+    compare_all(
+        &mut fx,
+        &[
+            vec!["diff"],
+            vec!["diff", "--stat"],
+            vec!["log", "-p", "-1"],
+            vec!["show", "--stat"],
+        ],
+    );
+}

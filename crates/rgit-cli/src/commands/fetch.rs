@@ -911,7 +911,9 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         let _ = writeln!(err, "error: {e}");
     }
     let verbosity = if quiet_mode { -1 } else { args.verbose };
-    let cli_repo = crate::repository::Repo::open(ctx, Mode::RequiredQuiet)?;
+    // The repository set up above; its configuration is read again (the
+    // fetch may have changed it).
+    let cli_repo = crate::repository::Repo::from_setup(ctx, setup.clone())?;
     // The default abbreviation counts the objects: only when a line shows
     // an object name (not for the usual quiet or no-op fetch).
     let abbrev_len = if !args.porcelain

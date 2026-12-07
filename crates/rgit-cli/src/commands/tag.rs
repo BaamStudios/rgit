@@ -192,7 +192,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut repo = Repo::open(ctx, Mode::Required)?;
     let setup = repo.setup.clone();
     let objects = Objects::open(&setup);
-    let revs = Revs::new(ctx, &setup)?;
+    let revs = Revs::from_config(ctx, &setup, repo.config.clone())?;
     let filters = resolve_filters(&specs.into_inner(), &objects, &revs)?;
 
     let mut mode = cmdmode.get() as u8;

@@ -98,7 +98,12 @@ impl Repo {
     /// (`post-index-change`, [`crate::hooks::watch_index`]).
     pub fn open(ctx: &Context, setup: Setup) -> Result<Repo, Die> {
         let env = SystemEnv::default();
-        let mut inner = rgit_porcelain::Repo::open(setup, &open_options(ctx, &env)).map_err(die)?;
+        // With the facts `includeIf "gitdir:"` and `"onbranch:"` test.
+        let config = crate::repo::load_config_with_facts(ctx, &setup, false)
+            .map_err(|e| config_error(&e))?;
+        let mut inner =
+            rgit_porcelain::Repo::open_with_config(setup, config, &open_options(ctx, &env))
+                .map_err(die)?;
         print_diagnostics(&inner.take_diagnostics());
         if let Some(odb) = inner.odb_mut() {
             crate::odb_env::prepare(odb);
@@ -137,9 +142,15 @@ impl Repo {
 
 /// Load the configuration (system, global, local, worktree, command line).
 pub fn load_config(ctx: &Context, setup: Option<&Setup>) -> Result<ConfigSet, Die> {
-    let env = SystemEnv::default();
-    rgit_porcelain::load_config(&env, &crate::repo::command_line(ctx), setup)
-        .map_err(|e| config_error(&e))
+    match setup {
+        // With the facts `includeIf "gitdir:"` and `"onbranch:"` test.
+        Some(setup) => crate::repo::load_config_with_facts(ctx, setup, false),
+        None => {
+            let env = SystemEnv::default();
+            rgit_porcelain::load_config(&env, &crate::repo::command_line(ctx), None)
+        }
+    }
+    .map_err(|e| config_error(&e))
 }
 
 /// `true`/`yes`/`on`/`1` (git's environment boolean), with a default.

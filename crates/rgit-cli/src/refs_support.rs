@@ -348,8 +348,18 @@ pub struct Revs {
 impl Revs {
     /// The revision parser for the repository of `setup`.
     pub fn new(ctx: &Context, setup: &Setup) -> Result<Revs, crate::Die> {
+        Revs::from_config(ctx, setup, revisions::load_config(ctx, setup)?)
+    }
+
+    /// [`Revs::new`] with the configuration `config` the command loaded
+    /// already (with the repository facts, as [`Revs::new`] reads it);
+    /// invalid revision settings end the command as there.
+    pub fn from_config(
+        ctx: &Context,
+        setup: &Setup,
+        config: ConfigSet,
+    ) -> Result<Revs, crate::Die> {
         let kind = setup.format.object_format;
-        let config = revisions::load_config(ctx, setup)?;
         let opts = revisions::options(ctx, &config, kind)?;
         let shallow = std::env::var_os("GIT_SHALLOW_FILE")
             .map(std::path::PathBuf::from)

@@ -586,7 +586,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
 
     let work_tree = repo.work_tree()?;
-    let revs = Revs::new(ctx, &repo.setup)?;
+    let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
     let info = branch_info(&mut repo, &revs, count)?;
     let mut base_tree = ObjectId::empty_tree(repo.hash);
     if let Some(h) = info.head {
