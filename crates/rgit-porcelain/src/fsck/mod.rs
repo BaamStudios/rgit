@@ -389,7 +389,7 @@ const REACHABLE: u8 = 4;
 const SEEN: u8 = 8;
 const PROMISOR: u8 = 16;
 /// Entries of [`Checker::number`]'s cache (a power of two).
-const NUM_CACHE: usize = 16384;
+const NUM_CACHE: usize = 65536;
 /// Where the kind starts in a flags byte.
 const KIND_BITS: u8 = 5;
 
