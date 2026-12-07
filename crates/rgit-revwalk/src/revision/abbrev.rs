@@ -96,7 +96,7 @@ impl Resolver<'_> {
         }
         let prefix = Prefix::new(*oid, len).map_err(|e| Error::Fatal(e.to_string()))?;
         let mut need = len;
-        for other in self.repo.objects.prefix_matches(&prefix)? {
+        for other in self.repo.objects.abbrev_matches(&prefix)? {
             if &other != oid {
                 need = need.max(common_hex_len(oid, &other) + 1);
             }

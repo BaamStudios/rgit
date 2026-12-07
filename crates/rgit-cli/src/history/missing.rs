@@ -17,7 +17,7 @@ use rgit_hash::ObjectId;
 use rgit_object::{ObjectKind, TreeIter};
 use rgit_pack::write::{FilterState, SparsePatterns};
 use rgit_revwalk::revision::ObjectLookup;
-use rgit_revwalk::walk::objects::{ItemKind, TreeItem, TreeSource};
+use rgit_revwalk::walk::objects::{ItemKind, TreeEntries, TreeItem, TreeSource};
 
 use super::Repo;
 use super::options::{Missing, Options};
@@ -198,7 +198,25 @@ impl Trees<'_, '_> {
     }
 
     fn entries(&self, id: &ObjectId, data: &[u8]) -> Result<Vec<TreeItem>, Die> {
-        let mut out = Vec::new();
+        let mut out = TreeEntries::default();
+        self.parse_into(id, data, &mut out)?;
+        Ok((0..out.len())
+            .map(|i| {
+                let (kind, name, id) = out.get(i);
+                TreeItem {
+                    kind,
+                    name: name.to_vec(),
+                    id,
+                }
+            })
+            .collect())
+    }
+
+    fn parse_into(&self, id: &ObjectId, data: &[u8], out: &mut TreeEntries) -> Result<(), Die> {
+        if out.parse_canonical(self.repo.objects.hash_kind(), data) {
+            return Ok(());
+        }
+        out.clear();
         for entry in TreeIter::new(self.repo.objects.hash_kind(), data) {
             let entry = entry.map_err(|_| Self::bad(id))?;
             let kind = match entry.mode_bits & 0o170000 {
@@ -206,13 +224,9 @@ impl Trees<'_, '_> {
                 0o160000 => ItemKind::Gitlink,
                 _ => ItemKind::Blob,
             };
-            out.push(TreeItem {
-                kind,
-                name: entry.name.to_vec(),
-                id: entry.oid,
-            });
+            out.push(kind, entry.name, entry.oid);
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -231,11 +245,35 @@ impl TreeSource for Trees<'_, '_> {
         id: &ObjectId,
         path: &[u8],
     ) -> Result<Option<Vec<TreeItem>>, Die> {
+        let mut out = TreeEntries::default();
+        if !self.tree_entries(id, path, &mut out)? {
+            return Ok(None);
+        }
+        Ok(Some(
+            (0..out.len())
+                .map(|i| {
+                    let (kind, name, id) = out.get(i);
+                    TreeItem {
+                        kind,
+                        name: name.to_vec(),
+                        id,
+                    }
+                })
+                .collect(),
+        ))
+    }
+
+    fn tree_entries(
+        &mut self,
+        id: &ObjectId,
+        path: &[u8],
+        out: &mut TreeEntries,
+    ) -> Result<bool, Die> {
         match self.repo.objects.read(id) {
-            Ok(Some((ObjectKind::Tree, data))) => self.entries(id, &data).map(Some),
+            Ok(Some((ObjectKind::Tree, data))) => self.parse_into(id, &data, out).map(|()| true),
             Ok(None) => {
                 self.missing.borrow_mut().missing(id, "tree", Some(path))?;
-                Ok(None)
+                Ok(false)
             }
             Ok(Some(_)) => {
                 crate::argv::errln(&format!("error: {}", msg::object_not_a_tree(&id.to_hex())));
@@ -252,6 +290,10 @@ impl TreeSource for Trees<'_, '_> {
             Some(size) => Some(Some(size)),
             None => self.repo.objects.contains(id).then_some(None),
         }
+    }
+
+    fn has_blob(&mut self, id: &ObjectId) -> bool {
+        self.repo.objects.contains(id)
     }
 
     fn blob(

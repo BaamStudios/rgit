@@ -159,6 +159,7 @@ fn compare(repo: &Repo, config: &[&str], opts: Options) {
         &pack,
         &source,
         Some(&order),
+        None,
         &|id| prefs.contains(id),
         &Default::default(),
         opts,
@@ -205,6 +206,7 @@ fn large_history_identical() {
         Options {
             hash_cache: true,
             lookup_table: true,
+            ..Options::default()
         },
     );
     compare(
@@ -213,6 +215,7 @@ fn large_history_identical() {
         Options {
             hash_cache: false,
             lookup_table: false,
+            ..Options::default()
         },
     );
 }
@@ -259,6 +262,7 @@ fn preferred_tips_identical() {
         &pack,
         &source,
         Some(&order),
+        None,
         &|id| prefs.contains(id),
         &Default::default(),
         Options::default(),

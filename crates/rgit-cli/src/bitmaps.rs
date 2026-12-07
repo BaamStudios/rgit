@@ -19,9 +19,15 @@ use rgit_pack::bitmap::{BitmapError, BitmapIndex};
 use crate::messages::bitmap as msg;
 use crate::prelude::*;
 
-/// `pack.writeBitmapHashCache` and `pack.writeBitmapLookupTable`.
+/// `pack.writeBitmapHashCache`, `pack.writeBitmapLookupTable` and
+/// `pack.threads`.
 pub fn options(config: &ConfigSet) -> Options {
     Options {
+        threads: config
+            .int("pack.threads")
+            .ok()
+            .flatten()
+            .map_or(0, |n| usize::try_from(n).unwrap_or(0)),
         hash_cache: config
             .bool("pack.writebitmaphashcache")
             .ok()
@@ -32,6 +38,7 @@ pub fn options(config: &ConfigSet) -> Options {
             .ok()
             .flatten()
             .unwrap_or(false),
+        ..Options::default()
     }
 }
 
@@ -72,13 +79,16 @@ pub fn preferred_tips(setup: &rgit_repo::Setup, config: &ConfigSet) -> HashSet<O
 
 /// Write the `.bitmap` of the pack whose index is `idx` (just written by
 /// `pack-objects --all --write-bitmap-index`). `walk_commits` are the
-/// commits in the order the walk found them.
+/// commits in the order the walk found them; `names` the name hashes of
+/// the objects in their trees, when the walk computed them (see
+/// [`bw::write_pack_bitmap`]).
 pub fn write_for_pack(
     setup: &rgit_repo::Setup,
     config: &ConfigSet,
     odb: &ObjectDatabase,
     idx: &Path,
     walk_commits: &[ObjectId],
+    names: Option<&mut dyn Iterator<Item = (ObjectId, u32)>>,
     progress: bool,
 ) -> Result<(), Die> {
     let hash = setup.format.object_format;
@@ -94,6 +104,7 @@ pub fn write_for_pack(
         &pack,
         odb,
         Some(walk_commits),
+        names,
         &|id| preferred.contains(id),
         &pseudo,
         opts,

@@ -316,6 +316,8 @@ cargo build --release
 ```
 
 Release builds use fat LTO with one codegen unit, so they take a few minutes.
+`scripts/pgo-build.sh` makes a profile-guided build trained on the benchmark
+scenarios (see `bench/README.md`).
 The binary uses mimalloc as its allocator (needs a C compiler);
 `cargo build --release -p rgit-cli --no-default-features` builds it with the
 system allocator instead.

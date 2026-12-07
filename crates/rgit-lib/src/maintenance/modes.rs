@@ -144,7 +144,10 @@ impl Repository {
         }
         let described = rgit_pack::write::describe(odb, self.object_format(), &ids)
             .map_err(|e| maintenance(e.to_string()))?;
-        let ordered = rgit_pack::write::pack_order(&described);
+        let ordered = rgit_pack::write::pack_order(
+            &described,
+            &rgit_pack::write::tag_targets(odb, &described),
+        );
         let pack_dir = self.objects_dir().join("pack");
         let (dir, name) = match prefix {
             Some(p) => (

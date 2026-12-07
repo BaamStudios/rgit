@@ -786,6 +786,7 @@ dependencies = [
 name = "rgit-hash"
 version = "0.1.0"
 dependencies = [
+ "sha1",
  "sha1-checked",
  "sha2",
  "thiserror",
@@ -1023,6 +1024,7 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "fancy-regex",
+ "memchr",
  "regex",
  "regex-automata",
  "rgit-apply",
@@ -1143,6 +1145,7 @@ dependencies = [
 name = "rgit-revwalk"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "regex",
  "rgit-bstr",
  "rgit-date",

@@ -110,3 +110,9 @@ crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the clone
 crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the --separate-git-dir path argument once (ADR 0005 section 5)
 crates/rgit-lib/src/remote/clone.rs:std::env::current_dir  #732 resolves the clone source path argument once, kept as given like git (ADR 0005 section 5)
 crates/rgit-lib/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)
+crates/rgit-pack/src/bitmap/write.rs:static NEXT  #602 performance cache, no observable state (slot numbers of the per-thread delta caches)
+crates/rgit-pack/src/bitmap/write.rs:thread_local! SLOT  #602 performance cache, no observable state (per-thread delta cache slot)
+crates/rgit-porcelain/src/store.rs:static NEXT  #604 performance cache, no observable state (slot numbers of the per-thread delta caches)
+crates/rgit-porcelain/src/store.rs:thread_local! SLOT  #604 performance cache, no observable state (per-thread delta cache slot)
+crates/rgit-refs/src/files/mod.rs:static SHARED_PACKED  #602 performance cache of parsed packed-refs, keyed by path and checked against the file's stat stamp like each store's own cache, dropped on write; no settings
+crates/rgit-unpack/src/checkout.rs:thread_local! KNOWN_DIR  #604 performance cache, no observable state (last leading directory known to exist, rechecked on failure)

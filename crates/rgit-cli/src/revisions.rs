@@ -72,6 +72,16 @@ impl Objects {
         self.0.odb_mut().set_large_object_options(options);
     }
 
+    /// Honour `core.deltaBaseCacheLimit` for the delta base cache of the
+    /// packs.
+    pub fn use_delta_base_cache_limit(&self, config: &ConfigSet) {
+        if let Some(limit) = config.int("core.deltaBaseCacheLimit").ok().flatten() {
+            self.0
+                .odb()
+                .set_delta_base_cache_limit(usize::try_from(limit).unwrap_or(0));
+        }
+    }
+
     /// Read replaced objects through their replacements (git-replace(1)):
     /// the refs under `refs/replace/` (`$GIT_REPLACE_REF_BASE`), unless
     /// `disabled` (`--no-replace-objects`), `$GIT_NO_REPLACE_OBJECTS` or
@@ -166,6 +176,10 @@ impl ObjectLookup for Objects {
 
     fn prefix_matches(&self, prefix: &Prefix) -> Result<Vec<ObjectId>, LookupError> {
         self.0.prefix_matches(prefix)
+    }
+
+    fn abbrev_matches(&self, prefix: &Prefix) -> Result<Vec<ObjectId>, LookupError> {
+        self.0.abbrev_matches(prefix)
     }
 
     fn is_shallow(&self, oid: &ObjectId) -> bool {

@@ -3,7 +3,7 @@
 //! A pack: its index plus the lazily opened `.pack` data.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use rgit_hash::{HashKind, ObjectId, hash_object};
@@ -19,6 +19,12 @@ static NEXT_UID: AtomicU64 = AtomicU64::new(1);
 /// `None` if it is not available.
 pub type ExternalBase<'a> = &'a mut dyn FnMut(&ObjectId) -> Option<Object>;
 
+type DeltaKinds = std::collections::HashMap<
+    u64,
+    ObjectKind,
+    std::hash::BuildHasherDefault<crate::cache::KeyHasher>,
+>;
+
 /// One pack: `pack-<hash>.idx` and `pack-<hash>.pack`.
 ///
 /// The index is read when the pack is opened. The `.pack` file is opened on
@@ -33,11 +39,16 @@ pub struct Pack {
     data: OnceLock<Result<PackData, Error>>,
     /// (offset, index position), sorted by offset.
     revindex: OnceLock<Vec<(u64, u32)>>,
+    /// Object types of delta entries found by [`Pack::object_info`], by
+    /// offset: the chains of neighbouring deltas share their ends.
+    delta_kinds: std::sync::Mutex<DeltaKinds>,
     /// The `.mtimes` file, read on first use (`None`: absent or bad).
     mtimes: OnceLock<Option<crate::mtimes::Mtimes>>,
     uid: u64,
     keep: bool,
     promisor: bool,
+    /// The `.pack` file's modification time was updated by this process.
+    freshened: AtomicBool,
 }
 
 impl Pack {
@@ -89,16 +100,38 @@ impl Pack {
             pack_path,
             data: OnceLock::new(),
             revindex: OnceLock::new(),
+            delta_kinds: std::sync::Mutex::new(DeltaKinds::default()),
             mtimes: OnceLock::new(),
             uid: NEXT_UID.fetch_add(1, Ordering::Relaxed),
             keep,
             promisor,
+            freshened: AtomicBool::new(false),
         };
         if let Some(d) = data {
             let d = d.and_then(|d| pack.check(d));
             let _ = pack.data.set(d);
         }
         pack
+    }
+
+    /// Updates the `.pack` file's modification time, once per process
+    /// (that marks it recent; doing it for every object found in it only
+    /// costs system calls).
+    pub fn freshen_file(&self) {
+        if !self.freshened.swap(true, Ordering::Relaxed) {
+            let _ = rgit_fs::set_modified(&self.pack_path, std::time::SystemTime::now());
+        }
+    }
+
+    /// Let go of the pages of the mapped `.pack` file this process has
+    /// read so far; they are read again from the page cache when needed.
+    /// For long passes over a large pack: it keeps the resident size from
+    /// growing by the size of the pack. (The `.idx`, smaller and looked
+    /// up all over, stays.)
+    pub fn release_pages(&self) {
+        if let Some(Ok(d)) = self.data.get() {
+            d.release_pages();
+        }
     }
 
     /// The index.
@@ -197,12 +230,47 @@ impl Pack {
         })
     }
 
+    /// The offsets of the entries in pack order, each with its position
+    /// in the index.
+    pub fn entries_by_offset(&self) -> &[(u64, u32)] {
+        self.revindex()
+    }
+
+    /// The ids of the pack's objects and the offsets of their entries,
+    /// in the order of the entries.
+    pub fn objects_in_pack_order(&self) -> impl Iterator<Item = (ObjectId, u64)> + '_ {
+        self.revindex()
+            .iter()
+            .map(|&(off, pos)| (self.index.id_at(pos), off))
+    }
+
     /// Id of the object whose entry starts at `offset`.
     pub fn id_at_offset(&self, offset: u64) -> Option<ObjectId> {
         let r = self.revindex();
         r.binary_search_by_key(&offset, |e| e.0)
             .ok()
             .map(|i| self.index.id_at(r[i].1))
+    }
+
+    /// The position of the entry at `offset` among the entries in offset
+    /// order (for [`Pack::rev_entry`]).
+    pub fn rev_position(&self, offset: u64) -> Option<u32> {
+        self.revindex()
+            .binary_search_by_key(&offset, |e| e.0)
+            .ok()
+            .map(|i| i as u32)
+    }
+
+    /// The `rev`-th entry in offset order: its offset, where it ends (the
+    /// next entry or the trailer) and its position in the index.
+    pub fn rev_entry(&self, rev: u32) -> Option<(u64, u64, u32)> {
+        let r = self.revindex();
+        let &(offset, pos) = r.get(rev as usize)?;
+        let end = match r.get(rev as usize + 1) {
+            Some(e) => e.0,
+            None => self.data().ok()?.entries_end(),
+        };
+        Some((offset, end, pos))
     }
 
     /// Offset where the entry at `offset` ends (the next entry or the
@@ -272,6 +340,13 @@ impl Pack {
             match h.kind {
                 EntryKind::Base(k) => {
                     let (bytes, _) = data.inflate(&h).ok()?;
+                    if chain.is_empty() {
+                        // Not a delta: hand the buffer over as it is.
+                        return Some(Object {
+                            kind: k,
+                            data: bytes,
+                        });
+                    }
                     break (k, bytes.into(), false);
                 }
                 EntryKind::OfsDelta { base_offset } => {
@@ -509,11 +584,22 @@ impl Pack {
                 delta_sizes(&head).ok_or(Error::DeltaUnpackInitial)?.1
             }
         };
+        let mut kinds = self.delta_kinds.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(&k) = kinds.get(&offset) {
+            return Ok((k, size));
+        }
+        // The deltas on the way down; they all get the type of the base.
+        let mut chain = vec![offset];
         let mut h = top;
         let max_depth = self.index.len() as usize + 1;
         for _ in 0..=max_depth {
             let next = match h.kind {
-                EntryKind::Base(k) => return Ok((k, size)),
+                EntryKind::Base(k) => {
+                    for o in chain {
+                        kinds.insert(o, k);
+                    }
+                    return Ok((k, size));
+                }
                 EntryKind::OfsDelta { base_offset } => base_offset,
                 EntryKind::RefDelta { base } => match self.index.lookup(&base) {
                     Some(pos) => self.index.offset_at(pos)?,
@@ -525,7 +611,16 @@ impl Pack {
                     }
                 },
             };
+            if let Some(&k) = kinds.get(&next) {
+                for o in chain {
+                    kinds.insert(o, k);
+                }
+                return Ok((k, size));
+            }
             h = data.entry_header(next)?;
+            if !matches!(h.kind, EntryKind::Base(_)) {
+                chain.push(next);
+            }
         }
         Err(Error::DeltaLoop {
             offset,

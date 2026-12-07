@@ -88,6 +88,14 @@ pub trait ObjectLookup {
     /// allowed).
     fn prefix_matches(&self, prefix: &Prefix) -> Result<Vec<ObjectId>, LookupError>;
 
+    /// [`prefix_matches`](ObjectLookup::prefix_matches) for abbreviating an
+    /// id: may answer from cached listings without looking for objects
+    /// other processes added meanwhile (git does the same). The default is
+    /// `prefix_matches`.
+    fn abbrev_matches(&self, prefix: &Prefix) -> Result<Vec<ObjectId>, LookupError> {
+        self.prefix_matches(prefix)
+    }
+
     /// An estimate of the number of objects, used for `core.abbrev=auto`.
     fn approximate_count(&self) -> u64;
 

@@ -84,28 +84,6 @@ fn configured(config: &ConfigSet) -> Option<FetchRecurse> {
     rgit_submodule::settings::recurse(config).then_some(FetchRecurse::Yes)
 }
 
-/// Every commit the refs point to (peeled).
-pub fn ref_tips(repo: &Repo) -> Vec<ObjectId> {
-    let objects = Objects::open(&repo.setup);
-    let store = crate::refs_support::ref_store(&repo.setup, &repo.config);
-    use rgit_refs::RefStore as _;
-    let mut out = Vec::new();
-    for item in store
-        .iter(&rgit_refs::IterOptions::prefix(""))
-        .unwrap_or_default()
-    {
-        if let rgit_refs::IterItem::Ref(r) = item {
-            if let Some(c) = r
-                .oid
-                .and_then(|id| crate::switch_branch::peel_commit(&objects, &id))
-            {
-                out.push(c);
-            }
-        }
-    }
-    out
-}
-
 /// A submodule whose gitlink changed in fetched commits.
 #[derive(Debug, Default)]
 struct Changed {
@@ -119,19 +97,27 @@ struct Changed {
 }
 
 /// The submodules (by name) whose gitlinks changed in the commits
-/// reachable from `new` but not from `old`.
+/// reachable from `new` but not from `old` (both as the refs point to
+/// them, unpeeled).
 fn changed_submodules(
     repo: &Repo,
     objects: &Objects,
     new: &[ObjectId],
     old: &[ObjectId],
 ) -> Vec<(Vec<u8>, Changed)> {
+    // A tip that was a ref before brings no commit the old refs did not
+    // reach (a fetch with nothing new ends here, without reading objects).
+    let before: HashSet<&ObjectId> = old.iter().collect();
+    let fresh: Vec<&ObjectId> = new.iter().filter(|id| !before.contains(id)).collect();
+    if fresh.is_empty() {
+        return Vec::new();
+    }
     let mut walk = Walk::new(
         crate::switch_branch::CommitReader(objects),
         WalkOptions::default(),
     );
     let mut any = false;
-    for id in new {
+    for id in fresh {
         if let Some(c) = crate::switch_branch::peel_commit(objects, id) {
             any |= walk.push(&c, false).is_ok();
         }
@@ -140,7 +126,9 @@ fn changed_submodules(
         return Vec::new();
     }
     for id in old {
-        let _ = walk.push(id, true);
+        if let Some(c) = crate::switch_branch::peel_commit(objects, id) {
+            let _ = walk.push(&c, true);
+        }
     }
     let commits = walk.collect_all().unwrap_or_default();
     let mut out: Vec<(Vec<u8>, Changed)> = Vec::new();
@@ -310,7 +298,6 @@ pub fn fetch(repo: &Repo, opts: &Options, old: &[ObjectId], new: &[ObjectId]) ->
         .unwrap_or(FetchRecurse::OnDemand);
     let objects = Objects::open(&repo.setup);
     let changed = changed_submodules(repo, &objects, new, old);
-    let abbrev_len = repo.default_abbrev();
     let jobs = match opts.jobs {
         Some(n) => n,
         None => config
@@ -406,7 +393,7 @@ pub fn fetch(repo: &Repo, opts: &Options, old: &[ObjectId], new: &[ObjectId]) ->
             shown: format!("{}{}", opts.prefix, String::from_utf8_lossy(&c.path)),
             path: String::from_utf8_lossy(&c.path).into_owned(),
             git_dir,
-            at_commit: c.commit.map(|id| repo.abbrev(&id, abbrev_len)),
+            at_commit: c.commit.map(|id| repo.abbrev(&id, repo.default_abbrev())),
             mode,
             wanted: c.ids.clone(),
         });

@@ -2,19 +2,18 @@
 
 //! Writing a pack from a list of objects, reusing packed data.
 
-use std::collections::HashMap;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use rgit_hash::{HashKind, ObjectId};
+use rgit_hash::{HashKind, ObjectId, OidMap};
 use rgit_progress::{Meters, Progress};
 
 use super::entry::{TYPE_OFS_DELTA, TYPE_REF_DELTA, push_base_distance, push_entry_header};
 use super::island::Islands;
 use super::output::PackStream;
-use super::search::{Candidate, SearchOptions, search};
+use super::search::{Candidate, NO_PACK, SearchOptions, search};
 use super::{ListedObject, ObjectSource, PathGroups, WriteError, messages};
 use crate::data::EntryKind;
 use crate::index_pack::{IndexedObject, IndexedPack};
@@ -167,27 +166,27 @@ impl PackSummary {
 enum Rep {
     /// Read the object and compress it.
     Whole,
-    /// Copy the compressed data of a whole object from a pack.
-    PackedWhole { pack: Arc<Pack>, offset: u64 },
+    /// Copy the compressed data of a whole object from pack number
+    /// `pack`: its entry `rev` in offset order ([`Pack::rev_entry`]).
+    PackedWhole { pack: u32, rev: u32 },
     /// Copy a delta from a pack; its base is entry `base` of the output.
-    PackedDelta {
-        pack: Arc<Pack>,
-        offset: u64,
-        base: usize,
-    },
+    PackedDelta { pack: u32, rev: u32, base: u32 },
     /// A delta found by the search against entry `base` (an entry of the
     /// output, or a thin base after them).
     NewDelta {
-        base: usize,
+        base: u32,
         raw_len: u64,
-        compressed: Vec<u8>,
+        compressed: Box<[u8]>,
     },
 }
+
+// One per object: keep it small.
+const _: () = assert!(std::mem::size_of::<Rep>() <= 32);
 
 impl Rep {
     fn base(&self) -> Option<usize> {
         match self {
-            Rep::PackedDelta { base, .. } | Rep::NewDelta { base, .. } => Some(*base),
+            Rep::PackedDelta { base, .. } | Rep::NewDelta { base, .. } => Some(*base as usize),
             _ => None,
         }
     }
@@ -277,7 +276,7 @@ fn fix_header(
     file.seek(SeekFrom::Start(8))?;
     file.write_all(&count.to_be_bytes())?;
     file.seek(SeekFrom::Start(0))?;
-    let mut hasher = rgit_hash::Hasher::new(hash);
+    let mut hasher = rgit_hash::Hasher::new_checksum(hash);
     let mut left = body;
     let mut chunk = vec![0u8; 1 << 16];
     while left > 0 {
@@ -290,6 +289,23 @@ fn fix_header(
     file.write_all(id.as_bytes())?;
     file.flush()?;
     Ok(id)
+}
+
+/// The ids of the listed objects, by position (without a copy).
+struct Ids<'a>(&'a [ListedObject]);
+
+impl Ids<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+impl std::ops::Index<usize> for Ids<'_> {
+    type Output = ObjectId;
+
+    fn index(&self, i: usize) -> &ObjectId {
+        &self.0[i].id
+    }
 }
 
 /// Where the next pack goes when the current one is full, and the size
@@ -307,21 +323,37 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     packs: &[Arc<Pack>],
     opts: &WriteOptions,
 ) -> Result<Vec<(PackSummary, W)>, WriteError> {
-    let mut index: HashMap<ObjectId, usize> = HashMap::with_capacity(objects.len());
-    let mut listed: Vec<ListedObject> = Vec::with_capacity(objects.len());
+    // Positions by id; duplicates are dropped (the list is copied only
+    // when there are any).
+    let mut index: OidMap<usize> =
+        OidMap::with_capacity_and_hasher(objects.len(), Default::default());
+    let mut duplicates = false;
     for o in objects {
-        if let std::collections::hash_map::Entry::Vacant(e) = index.entry(o.id) {
-            e.insert(listed.len());
-            listed.push(*o);
-        }
+        let next = index.len();
+        duplicates |= *index.entry(o.id).or_insert(next) != next;
     }
+    let listed: std::borrow::Cow<'_, [ListedObject]> = if duplicates {
+        let mut next = 0;
+        objects
+            .iter()
+            .filter(|o| {
+                let first = index[&o.id] == next;
+                next += usize::from(first);
+                first
+            })
+            .copied()
+            .collect::<Vec<_>>()
+            .into()
+    } else {
+        objects.into()
+    };
     let count = u32::try_from(listed.len()).map_err(|_| WriteError::TooManyObjects)?;
-    let ids: Vec<ObjectId> = listed.iter().map(|o| o.id).collect();
+    let ids = Ids(&listed);
     let max_depth = opts.max_depth.min(MAX_DEPTH);
 
     // Thin bases get positions after the pack's own objects.
     let mut thin: Vec<ListedObject> = Vec::new();
-    let mut thin_index: HashMap<ObjectId, usize> = HashMap::new();
+    let mut thin_index: OidMap<usize> = OidMap::default();
     for b in bases {
         if !index.contains_key(&b.id) && !thin_index.contains_key(&b.id) {
             thin_index.insert(b.id, ids.len() + thin.len());
@@ -329,7 +361,11 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         }
     }
 
-    let mut reps = choose_representations(&ids, &index, &thin_index, packs, opts);
+    let mut reps = choose_representations(&listed, &index, &thin_index, packs, opts);
+    // Every entry header was read: let go of the pages of the packs.
+    for p in packs {
+        p.release_pages();
+    }
     // A stored delta against a thin base starts its chain.
     let fixed: Vec<Option<usize>> = reps
         .iter()
@@ -350,9 +386,40 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     if opts.window > 0 && max_depth > 0 {
         let mut cands = Vec::with_capacity(listed.len() + thin.len());
         for (pos, o) in listed.iter().chain(thin.iter()).enumerate() {
+            if pos % (1 << 18) == 0 {
+                for p in packs {
+                    p.release_pages();
+                }
+            }
             let base_only = pos >= listed.len();
-            let Some(size) = object_size(source, &o.id, base_only)? else {
+            // Like git, a delta copied from a pack is neither searched nor
+            // a base in the window: its chain is settled already, and
+            // reading it would mean resolving that chain.
+            if matches!(reps.get(pos), Some(Rep::PackedDelta { .. })) {
                 continue;
+            }
+            let in_pack = match reps.get(pos) {
+                Some(Rep::PackedWhole { pack, .. }) if opts.reuse_delta => *pack,
+                _ => NO_PACK,
+            };
+            let packed = match reps.get(pos) {
+                Some(&Rep::PackedWhole { pack, rev }) => {
+                    let pack = &packs[pack as usize];
+                    pack.rev_entry(rev).and_then(|(offset, _, _)| {
+                        pack.data()
+                            .and_then(|d| d.entry_header(offset))
+                            .ok()
+                            .map(|h| h.size)
+                    })
+                }
+                _ => super::source::packed_header(packs, &o.id).map(|(_, size)| size),
+            };
+            let size = match packed {
+                Some(size) => size,
+                None => match object_size(source, &o.id, base_only)? {
+                    Some(size) => size,
+                    None => continue,
+                },
             };
             cands.push(Candidate {
                 pos,
@@ -366,6 +433,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 base_only,
                 island: opts.islands.as_ref().map_or(0, |i| i.set_of(&o.id)),
                 root: pos,
+                in_pack,
             });
         }
         let search_opts = SearchOptions {
@@ -422,9 +490,9 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             let found = run(by_path, messages::PROGRESS_COMPRESSING_BY_PATH, Some(total))?;
             for (pos, found) in found {
                 reps[pos] = Rep::NewDelta {
-                    base: found.base,
+                    base: found.base as u32,
                     raw_len: found.raw_len,
-                    compressed: found.compressed,
+                    compressed: found.compressed.into_boxed_slice(),
                 };
             }
             depths = settle_chains(&mut reps, thin.len(), max_depth);
@@ -440,9 +508,9 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         let found = run(cands, messages::PROGRESS_COMPRESSING, None)?;
         for (pos, found) in found {
             reps[pos] = Rep::NewDelta {
-                base: found.base,
+                base: found.base as u32,
                 raw_len: found.raw_len,
-                compressed: found.compressed,
+                compressed: found.compressed.into_boxed_slice(),
             };
         }
         // New deltas may lengthen reused chains or, across search
@@ -485,6 +553,13 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     let mut todo: Vec<usize> = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
     for first in 0..ids.len() {
+        // The packs copied from are read through once: let go of their
+        // pages now and then.
+        if first % (1 << 18) == 0 && first > 0 {
+            for p in packs {
+                p.release_pages();
+            }
+        }
         todo.push(first);
         while let Some(&i) = todo.last() {
             if offsets[i].is_some() {
@@ -525,27 +600,26 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             match &reps[i] {
                 _ if !usable => {}
                 Rep::Whole => {}
-                Rep::PackedWhole { pack, offset: from } => {
+                &Rep::PackedWhole { pack, rev } => {
+                    let pack = &packs[pack as usize];
                     let big = pack
-                        .entry_end(*from)
-                        .is_ok_and(|end| end - *from > opts.big_file_threshold);
+                        .rev_entry(rev)
+                        .is_some_and(|(from, end, _)| end - from > opts.big_file_threshold);
                     if big {
-                        direct = direct_copy(pack, *from);
+                        direct = direct_copy(pack, rev);
                         reused = direct.is_some();
                     } else {
-                        reused = copy_whole(pack, *from, &mut buf).is_some();
+                        reused = copy_whole(pack, rev, &mut buf).is_some();
                     }
                 }
-                Rep::PackedDelta {
-                    pack,
-                    offset: from,
-                    base,
-                } => {
-                    reused = copy_delta(pack, *from, base_ref(*base), &mut buf).is_some();
+                &Rep::PackedDelta { pack, rev, base } => {
+                    let base = base as usize;
+                    reused =
+                        copy_delta(&packs[pack as usize], rev, base_ref(base), &mut buf).is_some();
                     delta = reused;
                     if reused {
                         summary.reused_deltas += 1;
-                        if *base >= ids.len() {
+                        if base >= ids.len() {
                             summary.thin_deltas += 1;
                         }
                     }
@@ -555,9 +629,10 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                     raw_len,
                     compressed,
                 } => {
-                    push_delta_header(&mut buf, base_ref(*base), *raw_len);
+                    let base = *base as usize;
+                    push_delta_header(&mut buf, base_ref(base), *raw_len);
                     buf.extend_from_slice(compressed);
-                    if *base >= ids.len() {
+                    if base >= ids.len() {
                         summary.thin_deltas += 1;
                     }
                     delta = true;
@@ -749,61 +824,113 @@ fn effective_threads(requested: usize) -> usize {
 
 /// Pick a stored representation for every object.
 fn choose_representations(
-    ids: &[ObjectId],
-    index: &HashMap<ObjectId, usize>,
-    thin: &HashMap<ObjectId, usize>,
+    listed: &[ListedObject],
+    index: &OidMap<usize>,
+    thin: &OidMap<usize>,
     packs: &[Arc<Pack>],
     opts: &WriteOptions,
 ) -> Vec<Rep> {
-    ids.iter()
-        .map(|id| {
-            if !opts.reuse_object {
-                return Rep::Whole;
-            }
-            // A delta whose base is in the output beats a whole copy, in
-            // whichever pack it is: packs completed with `--fix-thin` hold
-            // the bases of their deltas whole, while an older pack has the
-            // same object as a delta.
-            let mut whole = None;
-            for pack in packs {
-                let Some(pos) = pack.index().lookup(id) else {
-                    continue;
-                };
-                let Ok(offset) = pack.index().offset_at(pos) else {
-                    continue;
-                };
-                let Ok(header) = pack.data().and_then(|d| d.entry_header(offset)) else {
-                    continue;
-                };
-                if let EntryKind::Base(_) = header.kind {
-                    whole.get_or_insert_with(|| Rep::PackedWhole {
-                        pack: pack.clone(),
-                        offset,
-                    });
-                    continue;
-                }
-                if !opts.reuse_delta {
-                    continue;
-                }
-                if let Ok(Some(base)) = pack.delta_base(offset) {
-                    // A stored delta across islands is searched anew.
-                    if let Some(islands) = &opts.islands {
-                        if !islands.allowed(islands.set_of(id), islands.set_of(&base)) {
-                            continue;
+    if !opts.reuse_object {
+        return listed.iter().map(|_| Rep::Whole).collect();
+    }
+    // Every object is looked up on its own: by several threads for large
+    // lists.
+    const CHUNK: usize = 1 << 15;
+    let threads = effective_threads(opts.threads)
+        .min(listed.len().div_ceil(CHUNK))
+        .max(1);
+    if threads == 1 {
+        return listed
+            .iter()
+            .map(|o| choose_representation(&o.id, index, thin, packs, opts))
+            .collect();
+    }
+    let chunk = listed.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        let parts: Vec<_> = listed
+            .chunks(chunk)
+            .map(|part| {
+                s.spawn(move || {
+                    let mut out = Vec::with_capacity(part.len());
+                    // The headers touch all of the packs: let go of their
+                    // pages now and then.
+                    for block in part.chunks(1 << 18) {
+                        out.extend(
+                            block
+                                .iter()
+                                .map(|o| choose_representation(&o.id, index, thin, packs, opts)),
+                        );
+                        for p in packs {
+                            p.release_pages();
                         }
                     }
-                    if let Some(&b) = index.get(&base).or_else(|| thin.get(&base)) {
-                        return Rep::PackedDelta {
-                            pack: pack.clone(),
-                            offset,
-                            base: b,
-                        };
-                    }
+                    out
+                })
+            })
+            .collect();
+        let mut out = Vec::with_capacity(listed.len());
+        for p in parts {
+            out.extend(p.join().expect("representation thread"));
+        }
+        out
+    })
+}
+
+fn choose_representation(
+    id: &ObjectId,
+    index: &OidMap<usize>,
+    thin: &OidMap<usize>,
+    packs: &[Arc<Pack>],
+    opts: &WriteOptions,
+) -> Rep {
+    // A delta whose base is in the output beats a whole copy, in
+    // whichever pack it is: packs completed with `--fix-thin` hold
+    // the bases of their deltas whole, while an older pack has the
+    // same object as a delta.
+    let mut whole = None;
+    for (number, pack) in packs.iter().enumerate() {
+        let number = number as u32;
+        let Some(pos) = pack.index().lookup(id) else {
+            continue;
+        };
+        let Ok(offset) = pack.index().offset_at(pos) else {
+            continue;
+        };
+        let Ok(header) = pack.data().and_then(|d| d.entry_header(offset)) else {
+            continue;
+        };
+        let Some(rev) = pack.rev_position(offset) else {
+            continue;
+        };
+        if let EntryKind::Base(_) = header.kind {
+            whole.get_or_insert(Rep::PackedWhole { pack: number, rev });
+            continue;
+        }
+        if !opts.reuse_delta {
+            continue;
+        }
+        let base = match header.kind {
+            EntryKind::RefDelta { base } => Some(base),
+            EntryKind::OfsDelta { base_offset } => pack.id_at_offset(base_offset),
+            EntryKind::Base(_) => None,
+        };
+        if let Some(base) = base {
+            // A stored delta across islands is searched anew.
+            if let Some(islands) = &opts.islands {
+                if !islands.allowed(islands.set_of(id), islands.set_of(&base)) {
+                    continue;
                 }
             }
-            whole.unwrap_or(Rep::Whole)
-        })
-        .collect()
+            if let Some(&b) = index.get(&base).or_else(|| thin.get(&base)) {
+                return Rep::PackedDelta {
+                    pack: number,
+                    rev,
+                    base: b as u32,
+                };
+            }
+        }
+    }
+    whole.unwrap_or(Rep::Whole)
 }
 
 /// Find the deltas to store whole instead: one per cycle (possible when
@@ -865,11 +992,12 @@ enum BaseRef {
 
 /// The compressed bytes of the entry at `offset`, after checking them.
 /// Returns the header and the data range.
-fn checked_entry(pack: &Pack, offset: u64) -> Option<(&PackData, crate::EntryHeader, u64)> {
+/// The `rev`-th entry of `pack` in offset order, checked (CRC32, or
+/// that it inflates to its end): data, header, offset and end.
+fn checked_entry(pack: &Pack, rev: u32) -> Option<(&PackData, crate::EntryHeader, u64, u64)> {
     let data = pack.data().ok()?;
+    let (offset, end, pos) = pack.rev_entry(rev)?;
     let header = data.entry_header(offset).ok()?;
-    let end = pack.entry_end(offset).ok()?;
-    let pos = pack.index().lookup(&pack.id_at_offset(offset)?)?;
     match pack.index().crc32_at(pos) {
         Some(expected) => {
             let raw = data.bytes().get(offset as usize..end as usize)?;
@@ -884,11 +1012,11 @@ fn checked_entry(pack: &Pack, offset: u64) -> Option<(&PackData, crate::EntryHea
             }
         }
     }
-    Some((data, header, end))
+    Some((data, header, offset, end))
 }
 
-fn copy_whole(pack: &Pack, offset: u64, buf: &mut Vec<u8>) -> Option<bool> {
-    let (data, header, end) = checked_entry(pack, offset)?;
+fn copy_whole(pack: &Pack, rev: u32, buf: &mut Vec<u8>) -> Option<bool> {
+    let (data, header, _, end) = checked_entry(pack, rev)?;
     let EntryKind::Base(kind) = header.kind else {
         return None;
     };
@@ -913,8 +1041,8 @@ fn push_delta_header(buf: &mut Vec<u8>, base: BaseRef, size: u64) {
     }
 }
 
-fn copy_delta(pack: &Pack, offset: u64, base: BaseRef, buf: &mut Vec<u8>) -> Option<bool> {
-    let (data, header, end) = checked_entry(pack, offset)?;
+fn copy_delta(pack: &Pack, rev: u32, base: BaseRef, buf: &mut Vec<u8>) -> Option<bool> {
+    let (data, header, _, end) = checked_entry(pack, rev)?;
     if let EntryKind::Base(_) = header.kind {
         return None;
     }
@@ -942,9 +1070,9 @@ enum Direct<'a> {
     },
 }
 
-/// The whole entry at `offset` of `pack`, checked, for a direct copy.
-fn direct_copy(pack: &Arc<Pack>, offset: u64) -> Option<Direct<'static>> {
-    let (_, header, end) = checked_entry(pack, offset)?;
+/// The `rev`-th entry of `pack`, checked, for a direct copy.
+fn direct_copy(pack: &Arc<Pack>, rev: u32) -> Option<Direct<'static>> {
+    let (_, header, offset, end) = checked_entry(pack, rev)?;
     let EntryKind::Base(_) = header.kind else {
         return None;
     };

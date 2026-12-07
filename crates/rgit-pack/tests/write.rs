@@ -22,7 +22,7 @@ use std::sync::Arc;
 use rgit_hash::{HashKind, ObjectId};
 use rgit_pack::write::{
     ListedObject, PackSetSource, Tip, WriteOptions, enumerate, enumerate_with_edges,
-    enumerate_with_edges_aggressive, pack_order, write_pack,
+    enumerate_with_edges_aggressive, pack_order, tag_targets, write_pack,
 };
 use rgit_pack::{Pack, PackSet};
 
@@ -374,7 +374,7 @@ fn full_round_trip(kind: HashKind) {
     let expect = repo.rev_list(&["--all"]);
     let got: BTreeSet<ObjectId> = listed.iter().map(|o| o.id).collect();
     assert_same_set(&got, &expect, "enumerate --all");
-    let ordered = pack_order(&listed);
+    let ordered = pack_order(&listed, &tag_targets(&source, &listed));
     assert_eq!(ordered.len(), expect.len());
 
     let originals = cat_batch(&repo.dir, &expect);
@@ -459,7 +459,13 @@ fn check_pair(repo: &Repo, set: &PackSet, wants: &[String], haves: &[String], op
     let got: BTreeSet<ObjectId> = listed.iter().map(|o| o.id).collect();
     assert_same_set(&got, &expect, &format!("wants {wants:?} haves {haves:?}"));
 
-    let pack = write(set, kind, &pack_order(&listed), &set.packs(), opts);
+    let pack = write(
+        set,
+        kind,
+        &pack_order(&listed, &tag_targets(&source, &listed)),
+        &set.packs(),
+        opts,
+    );
     let target = tempfile::tempdir().unwrap();
     git_in(
         target.path(),
@@ -546,7 +552,8 @@ fn order_groups_types() {
         id: repo.resolve("v1-again"),
         exclude: false,
     }];
-    let ordered = pack_order(&enumerate(&source, kind, &tips).unwrap());
+    let listed = enumerate(&source, kind, &tips).unwrap();
+    let ordered = pack_order(&listed, &tag_targets(&source, &listed));
     let kinds: Vec<&str> = ordered.iter().map(|o| o.kind.name()).collect();
     let first_tree = kinds.iter().position(|k| *k == "tree").unwrap();
     let first_blob = kinds.iter().position(|k| *k == "blob").unwrap();
@@ -669,7 +676,13 @@ fn upstream_random_pairs() {
             ofs_delta: round % 2 == 0,
             ..WriteOptions::default()
         };
-        let pack = write(&set, kind, &pack_order(&listed), &set.packs(), &opts);
+        let pack = write(
+            &set,
+            kind,
+            &pack_order(&listed, &tag_targets(&source, &listed)),
+            &set.packs(),
+            &opts,
+        );
         // The target borrows the source's objects as an alternate, so
         // `--strict` can check links; `index-pack` without `--fix-thin`
         // still rejects any delta whose base is not in the pack.

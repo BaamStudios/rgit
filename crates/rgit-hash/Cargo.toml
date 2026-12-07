@@ -14,5 +14,6 @@ workspace = true
 [dependencies]
 # RustCrypto port of the SHA-1 collision detection (sha1dc) algorithm.
 sha1-checked = { version = "0.10.0", default-features = false, features = ["std"] }
+sha1 = "0.10.6"
 sha2 = "0.10.9"
 thiserror = "2.0.18"

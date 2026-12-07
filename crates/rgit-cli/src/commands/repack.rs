@@ -520,9 +520,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     )?;
     let packs = &selection.packs;
     let walk = &selection.walk;
-    let chosen = &selection.chosen;
+    let chosen = selection.chosen();
     let promisor_name = selection.promisor_pack.clone();
-    let mut ordered = rgit_pack::write::pack_order(chosen);
+    let mut ordered = rgit_pack::write::pack_order(chosen, &selection.tag_targets(&odb));
     // `--path-walk`, `pack.usePathWalk`: as pack-objects does.
     let path_walk = match path_walk.get() {
         -1 => super::pack_objects::use_path_walk(&config),
@@ -568,6 +568,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         written?
     };
+    // The pack order is not needed any more (the bitmap follows).
+    drop(ordered);
     let mut filter_names: Vec<String> = Vec::new();
     if filtered {
         let job = FilterJob {
@@ -634,12 +636,27 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .map(|o| o.id)
             .collect();
         let idx = pack_dir.join(format!("pack-{}.idx", sum.to_hex()));
+        // The walk named the objects of the trees as the bitmap does,
+        // unless objects outside the walk were added.
+        let names = walk
+            .exact_bitmap_names()
+            .filter(|_| chosen.len() == walk.listed.len());
+        let mut given = names.map(|n| {
+            walk.listed
+                .iter()
+                .zip(n)
+                .filter(|(_, h)| **h != 0)
+                .map(|(o, h)| (o.id, *h))
+        });
         crate::bitmaps::write_for_pack(
             &setup,
             &config,
             &odb,
             &idx,
             &walk_commits,
+            given
+                .as_mut()
+                .map(|g| g as &mut dyn Iterator<Item = (ObjectId, u32)>),
             !quiet.get() && crate::callbacks::stderr_is_terminal(),
         )?;
     }
@@ -697,7 +714,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             new_names.extend(hashes.iter().map(|h| format!("pack-{h}.pack")));
         }
     }
-    let new_ids: HashSet<ObjectId> = ordered.iter().map(|o| o.id).collect();
+    let new_ids: HashSet<ObjectId> = chosen.iter().map(|o| o.id).collect();
 
     // The packs to replace: all but the kept ones (and, with
     // --combine-cruft-below-size, the large cruft packs).

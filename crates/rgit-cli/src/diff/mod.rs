@@ -406,6 +406,7 @@ pub fn merge_bases(
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     let cfg = Config(&config);
     let index = IndexFile::new(&setup, kind);

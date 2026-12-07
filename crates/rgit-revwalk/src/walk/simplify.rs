@@ -80,9 +80,9 @@ impl<S: CommitSource> Walk<S> {
                 if i > 0 && self.opts.show_pulls {
                     node.flags |= PULL;
                 }
-                node.orig_parents = Some(parents.clone());
+                node.orig_parents = Some(parents.as_slice().into());
                 node.parents = vec![*p];
-                node.same = vec![true];
+                node.same = Box::new([true]);
                 return Ok(());
             }
             if !ts && self.opts.remove_empty && self.source.only_added(&id, p)? {
@@ -110,10 +110,10 @@ impl<S: CommitSource> Walk<S> {
             *node_flags |= PULL;
         }
         if keep.len() != parents.len() {
-            node.orig_parents = Some(parents);
+            node.orig_parents = Some(parents.into());
         }
         node.parents = keep;
-        node.same = same;
+        node.same = same.into();
         Ok(())
     }
 
@@ -295,7 +295,7 @@ impl<S: CommitSource> Walk<S> {
     /// Rewrite the parents of `n` and remove duplicates.
     fn rewrite(&mut self, n: u32) {
         let parents = self.nodes[n as usize].parents.clone();
-        let same = self.nodes[n as usize].same.clone();
+        let same = self.nodes[n as usize].same.to_vec();
         let mut out: Vec<ObjectId> = Vec::with_capacity(parents.len());
         let mut out_same = Vec::with_capacity(parents.len());
         for (i, p) in parents.iter().enumerate() {
@@ -315,10 +315,10 @@ impl<S: CommitSource> Walk<S> {
             self.unrewritten.insert(n, parents.clone());
             let node = &mut self.nodes[n as usize];
             if node.orig_parents.is_none() {
-                node.orig_parents = Some(parents);
+                node.orig_parents = Some(parents.into());
             }
             node.parents = out;
-            node.same = out_same;
+            node.same = out_same.into();
         }
     }
 
@@ -343,7 +343,7 @@ impl<S: CommitSource> Walk<S> {
                 continue;
             }
             let mut parents = node.parents.clone();
-            let mut same = node.same.clone();
+            let mut same = node.same.to_vec();
             if parents.len() > 1 && self.simplified_away(n) {
                 // Hidden in the rewritten graph: it stands for the parent
                 // parent rewriting would follow.
@@ -426,7 +426,7 @@ impl<S: CommitSource> Walk<S> {
             let new_parents: Vec<ObjectId> = kept.iter().map(|c| c.0).collect();
             if new_parents != node.parents {
                 if node.orig_parents.is_none() {
-                    node.orig_parents = Some(node.parents.clone());
+                    node.orig_parents = Some(node.parents.as_slice().into());
                 }
                 node.parents = new_parents;
                 node.same = kept.iter().map(|c| c.1).collect();

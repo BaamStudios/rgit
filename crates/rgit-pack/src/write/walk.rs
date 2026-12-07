@@ -16,7 +16,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
-use rgit_hash::{HashKind, ObjectId};
+use rgit_hash::{HashKind, ObjectId, OidMap};
 use rgit_object::{Commit, Tag, TreeIter};
 
 use super::filter::Compiled;
@@ -40,13 +40,14 @@ pub struct ListedObject {
     pub id: ObjectId,
     /// Its type.
     pub kind: ObjectKind,
-    /// For an annotated tag: the object it points to.
-    pub tag_target: Option<ObjectId>,
     /// [`name_hash`] of the path the object was found under (0: none).
     /// Objects with equal or similar names are compared in the delta
     /// search.
     pub name_hash: u32,
 }
+
+// Lists hold one per object: keep it at an id, a type and a hash.
+const _: () = assert!(std::mem::size_of::<ListedObject>() <= 40);
 
 impl ListedObject {
     /// An object without a path.
@@ -54,7 +55,6 @@ impl ListedObject {
         ListedObject {
             id,
             kind,
-            tag_target: None,
             name_hash: 0,
         }
     }
@@ -208,10 +208,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                     id: cur,
                     kind: ObjectKind::Tag,
                 })?;
-            tags.push(ListedObject {
-                tag_target: Some(target),
-                ..ListedObject::new(cur, ObjectKind::Tag)
-            });
+            tags.push(ListedObject::new(cur, ObjectKind::Tag));
             if tags.len() > 10_000 {
                 return Err(WriteError::Corrupt {
                     id: cur,
@@ -1011,24 +1008,44 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     Ok(out)
 }
 
+/// The objects the annotated tags among `objects` point to, read from
+/// `source` (tags that cannot be read or parsed are left out), for
+/// [`pack_order`]. Lists keep them in a map on the side: there are few
+/// tags, and a target in every [`ListedObject`] would nearly double its
+/// size.
+pub fn tag_targets<S: ObjectSource + ?Sized>(
+    source: &S,
+    objects: &[ListedObject],
+) -> OidMap<ObjectId> {
+    let mut out = OidMap::default();
+    for o in objects.iter().filter(|o| o.kind == ObjectKind::Tag) {
+        if out.contains_key(&o.id) {
+            continue;
+        }
+        if let Ok(Some(obj)) = source.read(&o.id)
+            && let Ok(target) = Tag::parse(o.id.kind(), &obj.data).and_then(|t| t.object())
+        {
+            out.insert(o.id, target);
+        }
+    }
+    out
+}
+
 /// Rearrange `objects` into pack order: commits, each followed by the tags
 /// pointing at it, then the remaining tags, trees and blobs; the relative
-/// order inside each group is kept. Duplicates are dropped.
-pub fn pack_order(objects: &[ListedObject]) -> Vec<ListedObject> {
-    let mut seen = HashSet::new();
+/// order inside each group is kept. Duplicates are dropped. `tag_targets`
+/// tells what the annotated tags point to (see [`tag_targets`]).
+pub fn pack_order(objects: &[ListedObject], tag_targets: &OidMap<ObjectId>) -> Vec<ListedObject> {
+    let mut seen = rgit_hash::OidSet::with_capacity_and_hasher(objects.len(), Default::default());
     let unique: Vec<&ListedObject> = objects.iter().filter(|o| seen.insert(o.id)).collect();
-    let commits: HashSet<ObjectId> = unique
+    drop(seen);
+    let commits: rgit_hash::OidSet = unique
         .iter()
         .filter(|o| o.kind == ObjectKind::Commit)
         .map(|o| o.id)
         .collect();
     // Tags of tags count for the commit at the end of the chain, after the
     // tags they point to.
-    let tag_targets: HashMap<ObjectId, ObjectId> = unique
-        .iter()
-        .filter(|o| o.kind == ObjectKind::Tag)
-        .filter_map(|o| o.tag_target.map(|t| (o.id, t)))
-        .collect();
     let peel = |mut id: ObjectId| {
         let mut hops = 0usize;
         while let Some(t) = tag_targets.get(&id) {
@@ -1090,11 +1107,38 @@ fn mark_excluded<S: ObjectSource + ?Sized>(
     }
 }
 
-/// Look up the type (and for tags the target) of each id, for packing a
-/// plain object list. Unknown ids are an error.
-pub fn describe<S: ObjectSource + ?Sized>(
+/// Look up the type of each id, for packing a plain object list. Unknown
+/// ids are an error. (`_hash` is not needed any more: tag targets are
+/// read by [`tag_targets`].)
+///
+/// Large lists are looked up by several threads: finding the type of a
+/// packed delta means following its chain of bases.
+pub fn describe<S: ObjectSource + Sync + ?Sized>(
     source: &S,
-    hash: HashKind,
+    _hash: HashKind,
+    ids: &[ObjectId],
+) -> Result<Vec<ListedObject>, WriteError> {
+    const CHUNK: usize = 1 << 14;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if ids.len() <= CHUNK || threads <= 1 {
+        return describe_serial(source, ids);
+    }
+    let chunk = ids.len().div_ceil(threads).max(CHUNK);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = ids
+            .chunks(chunk)
+            .map(|part| s.spawn(move || describe_serial(source, part)))
+            .collect();
+        let mut out = Vec::with_capacity(ids.len());
+        for h in handles {
+            out.extend(h.join().expect("describe thread")?);
+        }
+        Ok(out)
+    })
+}
+
+fn describe_serial<S: ObjectSource + ?Sized>(
+    source: &S,
     ids: &[ObjectId],
 ) -> Result<Vec<ListedObject>, WriteError> {
     let mut out = Vec::with_capacity(ids.len());
@@ -1104,19 +1148,7 @@ pub fn describe<S: ObjectSource + ?Sized>(
             Ok(None) => return Err(WriteError::Missing(*id)),
             Err(e) => return Err(WriteError::read(*id, e)),
         };
-        let tag_target = if kind == ObjectKind::Tag {
-            match source.read(id) {
-                Ok(Some(o)) => Tag::parse(hash, &o.data).and_then(|t| t.object()).ok(),
-                Ok(None) => return Err(WriteError::Missing(*id)),
-                Err(e) => return Err(WriteError::read(*id, e)),
-            }
-        } else {
-            None
-        };
-        out.push(ListedObject {
-            tag_target,
-            ..ListedObject::new(*id, kind)
-        });
+        out.push(ListedObject::new(*id, kind));
     }
     Ok(out)
 }

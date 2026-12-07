@@ -200,7 +200,6 @@ mod tests {
         let objects = [ListedObject {
             id,
             kind: ObjectKind::Blob,
-            tag_target: None,
             name_hash: 0,
         }];
         let (summary, bytes) = write_pack(

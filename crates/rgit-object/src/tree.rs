@@ -43,16 +43,7 @@ impl EntryMode {
     /// `git mktree`). Fails on an empty string, a non-octal digit or a value
     /// that does not fit in 32 bits.
     pub fn from_octal(digits: &[u8]) -> Option<EntryMode> {
-        if digits.is_empty() {
-            return None;
-        }
-        let mut bits: u32 = 0;
-        for &d in digits {
-            if !(b'0'..=b'7').contains(&d) {
-                return None;
-            }
-            bits = bits.checked_mul(8)?.checked_add(u32::from(d - b'0'))?;
-        }
+        let bits = octal_bits(digits)?;
         // The digits are the canonical text of `bits` unless they are
         // zero padded.
         if digits[0] != b'0' || digits.len() == 1 {
@@ -348,11 +339,11 @@ impl<'a> TreeIter<'a> {
             .iter()
             .position(|&b| b == b' ')
             .ok_or(Error::TreeMalformedMode)?;
-        let mode = EntryMode::from_octal(&head[..sp]).ok_or(Error::TreeMalformedMode)?;
+        let bits = octal_bits(&head[..sp]).ok_or(Error::TreeMalformedMode)?;
         if sp + 1 == nul {
             return Err(Error::TreeEmptyFilename);
         }
-        Ok((sp, mode.bits(), nul))
+        Ok((sp, bits, nul))
     }
 
     fn next_entry(&mut self) -> Result<TreeEntryRef<'a>, Error> {
@@ -368,6 +359,22 @@ impl<'a> TreeIter<'a> {
             oid,
         })
     }
+}
+
+/// The value of the octal digits of a mode ([`EntryMode::from_octal`]):
+/// `None` when empty, not octal or too large for 32 bits.
+fn octal_bits(digits: &[u8]) -> Option<u32> {
+    if digits.is_empty() {
+        return None;
+    }
+    let mut bits: u32 = 0;
+    for &d in digits {
+        if !(b'0'..=b'7').contains(&d) {
+            return None;
+        }
+        bits = bits.checked_mul(8)?.checked_add(u32::from(d - b'0'))?;
+    }
+    Some(bits)
 }
 
 impl<'a> Iterator for TreeIter<'a> {

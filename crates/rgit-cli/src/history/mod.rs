@@ -73,8 +73,8 @@ pub struct Repo<'a> {
 
 impl Repo<'_> {
     /// Read and parse a commit.
-    pub fn read_commit(&self, id: &ObjectId) -> Option<(Commit, Vec<u8>)> {
-        let (kind, data) = self.objects.read(id).ok()??;
+    pub fn read_commit(&self, id: &ObjectId) -> Option<(Commit, std::rc::Rc<[u8]>)> {
+        let (kind, data) = self.objects.read_shared(id).ok()??;
         if kind != ObjectKind::Commit {
             return None;
         }
@@ -84,13 +84,18 @@ impl Repo<'_> {
 
     /// The parents the walk uses (none at a shallow boundary).
     pub fn parents(&self, id: &ObjectId, commit: &Commit) -> Vec<ObjectId> {
+        self.walk_parents(id, || commit.parents().unwrap_or_default())
+    }
+
+    /// [`Repo::parents`] with the stored parents from `stored`.
+    fn walk_parents(&self, id: &ObjectId, stored: impl FnOnce() -> Vec<ObjectId>) -> Vec<ObjectId> {
         if self.objects.is_shallow(id) {
             return Vec::new();
         }
         if let Some(grafted) = self.objects.grafted_parents(id) {
             return grafted;
         }
-        commit.parents().unwrap_or_default()
+        stored()
     }
 
     /// `id` abbreviated to at least `len` digits, unique in the repository.
@@ -306,6 +311,9 @@ impl CommitSource for Commits<'_, '_> {
                 });
             }
         }
+        if let Some((parents, time)) = self.line_log.as_ref().and_then(|l| l.walked(id)) {
+            return Ok(CommitInfo { parents, time });
+        }
         match self.repo.objects.graph_commit(id) {
             Ok(Some(c)) => {
                 return Ok(CommitInfo {
@@ -321,15 +329,38 @@ impl CommitSource for Commits<'_, '_> {
                 return Err(*id);
             }
         }
-        let (commit, _) = self.repo.read_commit(id).ok_or(*id)?;
-        let time = commit
-            .committer()
-            .and_then(|c| c.time())
-            .map_or(0, |t| t.seconds);
-        Ok(CommitInfo {
-            parents: self.repo.parents(id, &commit),
-            time,
-        })
+        if self.paths.is_some() {
+            let (commit, _) = self.repo.read_commit(id).ok_or(*id)?;
+            if let Some(p) = &mut self.paths {
+                p.note_tree(id, commit.tree().ok());
+            }
+            let time = commit
+                .committer()
+                .and_then(|c| c.time())
+                .map_or(0, |t| t.seconds);
+            return Ok(CommitInfo {
+                parents: self.repo.parents(id, &commit),
+                time,
+            });
+        }
+        // Only the parents and the committer time: scanned, not parsed.
+        let (kind, data) = self
+            .repo
+            .objects
+            .read_shared(id)
+            .ok()
+            .flatten()
+            .ok_or(*id)?;
+        if kind != ObjectKind::Commit {
+            return Err(*id);
+        }
+        let scan =
+            rgit_object::CommitScan::scan(self.repo.objects.hash_kind(), &data).map_err(|_| *id)?;
+        let time = scan.committer_time().unwrap_or(0);
+        let parents = self
+            .repo
+            .walk_parents(id, move || scan.parents.unwrap_or_default());
+        Ok(CommitInfo { parents, time })
     }
 
     fn author_time(&mut self, id: &ObjectId) -> Result<Option<i64>, ObjectId> {
@@ -642,6 +673,7 @@ fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| setup.common_dir.join("shallow"));
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -826,6 +858,7 @@ pub fn walk_export(ctx: &Context, args: &[String]) -> Result<ExportWalk, Die> {
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     let cfg = Config(&config);
@@ -924,6 +957,7 @@ pub fn walk_backfill(ctx: &Context, args: &[String], edges: bool) -> Result<Back
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -1039,6 +1073,7 @@ fn walk_args(
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -1207,6 +1242,7 @@ pub fn walk_formatted(
     let rev_opts = revisions::options(ctx, &config, kind)?;
     let shallow = setup.common_dir.join("shallow");
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
     objects.use_grafts(&setup.common_dir, &config);
@@ -2550,7 +2586,7 @@ impl Printer<'_, '_> {
     }
 
     /// Read commit `id` for showing, converted to the output encoding.
-    fn read_shown(&self, id: &ObjectId) -> Option<(Commit, Vec<u8>)> {
+    fn read_shown(&self, id: &ObjectId) -> Option<(Commit, std::rc::Rc<[u8]>)> {
         let (commit, raw) = self.repo.read_commit(id)?;
         let user_format = matches!(self.style.pretty, Pretty::User { .. });
         let converted = if user_format {

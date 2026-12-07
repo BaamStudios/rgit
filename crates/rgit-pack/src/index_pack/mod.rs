@@ -228,6 +228,9 @@ pub struct IndexedPack {
     deltas: u64,
     pack_len: u64,
     trailing: Vec<u8>,
+    /// Object positions in index order (computed once, for the `.idx`
+    /// and the `.rev`).
+    order: std::sync::OnceLock<Vec<u32>>,
 }
 
 impl IndexedPack {
@@ -248,6 +251,7 @@ impl IndexedPack {
             deltas,
             pack_len,
             trailing: Vec::new(),
+            order: std::sync::OnceLock::new(),
         }
     }
 
@@ -474,6 +478,7 @@ pub fn index_pack(
         deltas,
         pack_len,
         trailing,
+        order: std::sync::OnceLock::new(),
     };
     if opts.reject_duplicates {
         out.check_duplicates()?;

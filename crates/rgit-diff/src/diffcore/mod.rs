@@ -280,8 +280,8 @@ fn basename(path: &[u8]) -> &[u8] {
 struct Files<'a, T> {
     pairs: &'a [FilePair<T>],
     contents: &'a dyn Contents<T>,
-    /// (pair, new side?) -> data, pieces, id.
-    cache: HashMap<(usize, bool), Loaded>,
+    /// Per pair and side (`2 * pair + new side?`): data, pieces, id.
+    cache: Vec<Option<Loaded>>,
 }
 
 struct Loaded {
@@ -304,7 +304,8 @@ impl<T> Files<'_, T> {
     }
 
     fn load(&mut self, key: (usize, bool)) -> &mut Loaded {
-        if !self.cache.contains_key(&key) {
+        let slot = 2 * key.0 + usize::from(key.1);
+        if self.cache[slot].is_none() {
             let side = self.side(key);
             let data = self.contents.read(side);
             let oid = if side.oid.is_null() {
@@ -318,9 +319,9 @@ impl<T> Files<'_, T> {
                 data,
                 pieces: None,
             };
-            self.cache.insert(key, loaded);
+            self.cache[slot] = Some(loaded);
         }
-        self.cache.get_mut(&key).expect("inserted")
+        self.cache[slot].as_mut().expect("inserted")
     }
 
     /// The object id, hashing work tree contents when needed.
@@ -346,7 +347,10 @@ impl<T> Files<'_, T> {
     }
 
     fn pieces(&self, key: (usize, bool)) -> &Pieces {
-        self.cache[&key].pieces.as_ref().expect("cut")
+        self.cache[2 * key.0 + usize::from(key.1)]
+            .as_ref()
+            .and_then(|l| l.pieces.as_ref())
+            .expect("cut")
     }
 
     fn similarity(&mut self, a: (usize, bool), b: (usize, bool), minimum: u32) -> u32 {
@@ -428,7 +432,7 @@ pub fn run<T: Clone>(
     let mut files = Files {
         pairs: &pairs,
         contents,
-        cache: HashMap::new(),
+        cache: std::iter::repeat_with(|| None).take(2 * n).collect(),
     };
 
     // diffcore-break

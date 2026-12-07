@@ -69,7 +69,7 @@ impl PackStore {
     }
 
     fn header_once(&self, oid: &ObjectId) -> Option<ObjectHeader> {
-        for pack in self.set.packs() {
+        for pack in self.set.packs_shared_list().iter() {
             let Some(pos) = pack.index().lookup(oid) else {
                 continue;
             };
@@ -108,11 +108,13 @@ impl ObjectStore for PackStore {
         oid: &ObjectId,
         report: &mut dyn FnMut(&Error),
     ) -> Result<Option<ObjectHeader>, Error> {
-        if !self.contains(oid) {
-            return Ok(None);
-        }
+        // A found header needs one index lookup, `contains` first would
+        // be a second.
         if let Some(h) = self.header_once(oid) {
             return Ok(Some(h));
+        }
+        if !self.contains(oid) {
+            return Ok(None);
         }
         // Fall back to reading the object, which reports what is broken.
         Ok(self.read_reporting(oid, report)?.map(|o| o.header()))
@@ -173,6 +175,35 @@ impl ObjectStore for PackStore {
         Ok(())
     }
 
+    /// Without looking for new packs, and with duplicates.
+    fn for_each_prefix_match_quick(
+        &self,
+        prefix: &Prefix,
+        f: &mut dyn FnMut(ObjectId),
+    ) -> Result<(), Error> {
+        self.set.for_each_prefix_match(prefix, f);
+        Ok(())
+    }
+
+    /// Pack by pack ([`PackSet::packs_in_read_order`]), each in entry
+    /// order.
+    fn for_each_object_unordered(
+        &self,
+        f: &mut dyn FnMut(ObjectId, Option<ObjectHeader>),
+    ) -> Result<(), Error> {
+        self.set.rescan_if_changed();
+        for pack in self.set.packs_in_read_order() {
+            for (oid, off) in pack.objects_in_pack_order() {
+                let header = pack
+                    .object_info(off)
+                    .ok()
+                    .map(|(kind, size)| ObjectHeader { kind, size });
+                f(oid, header);
+            }
+        }
+        Ok(())
+    }
+
     fn for_each_object(&self, f: &mut dyn FnMut(ObjectId)) -> Result<(), Error> {
         self.set.rescan_if_changed();
         for id in self.set.all_ids() {
@@ -186,7 +217,7 @@ impl ObjectStore for PackStore {
 /// (see [`rgit_pack::Pack::stream_at`]). `None` when no pack does: the
 /// object is a delta, missing or unreadable, and has to be read whole.
 pub fn stream_from_packs(set: &PackSet, oid: &ObjectId) -> Option<ObjectReader> {
-    for pack in set.packs() {
+    for pack in set.packs_shared_list().iter() {
         let Some(pos) = pack.index().lookup(oid) else {
             continue;
         };
@@ -213,7 +244,7 @@ pub fn check_pack_alloc(set: &PackSet, oid: &ObjectId) -> Result<(), Error> {
     if rgit_object::alloc::limit().is_none() {
         return Ok(());
     }
-    for pack in set.packs() {
+    for pack in set.packs_shared_list().iter() {
         let Some(pos) = pack.index().lookup(oid) else {
             continue;
         };

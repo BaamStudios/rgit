@@ -21,9 +21,7 @@
 //! A [`TreeSource`] decides what happens with missing trees and blobs
 //! ([`TreeSource::tree_or_missing`], [`TreeSource::blob`]).
 
-use std::collections::{HashMap, HashSet};
-
-use rgit_hash::ObjectId;
+use rgit_hash::{ObjectId, OidMap, OidSet};
 use rgit_pack::write::FilterState;
 
 /// The kind of a tree entry.
@@ -48,6 +46,81 @@ pub struct TreeItem {
     pub id: ObjectId,
 }
 
+/// The entries of one tree, in tree order, with their names stored in one
+/// buffer (no allocation per entry; the lister reuses these buffers).
+#[derive(Debug, Clone, Default)]
+pub struct TreeEntries {
+    names: Vec<u8>,
+    items: Vec<(ItemKind, u32, u32, ObjectId)>,
+}
+
+impl TreeEntries {
+    /// Remove all entries.
+    pub fn clear(&mut self) {
+        self.names.clear();
+        self.items.clear();
+    }
+
+    /// Append an entry.
+    pub fn push(&mut self, kind: ItemKind, name: &[u8], id: ObjectId) {
+        let start = self.names.len() as u32;
+        self.names.extend_from_slice(name);
+        self.items.push((kind, start, self.names.len() as u32, id));
+    }
+
+    /// Replace the entries with those of the tree `data` if it is written
+    /// the way git writes trees: every mode one of `100644`, `100755`,
+    /// `120000`, `40000` and `160000`, every name non-empty, every id
+    /// complete. `false` (entries undefined) for any other tree, which the
+    /// caller then parses in full to report what is wrong.
+    pub fn parse_canonical(&mut self, hash: rgit_hash::HashKind, data: &[u8]) -> bool {
+        self.clear();
+        let id_len = hash.byte_len();
+        let mut rest = data;
+        while !rest.is_empty() {
+            let (kind, skip) = match rest {
+                [b'1', b'0', b'0', b'6', b'4', b'4', b' ', ..]
+                | [b'1', b'0', b'0', b'7', b'5', b'5', b' ', ..]
+                | [b'1', b'2', b'0', b'0', b'0', b'0', b' ', ..] => (ItemKind::Blob, 7),
+                [b'4', b'0', b'0', b'0', b'0', b' ', ..] => (ItemKind::Tree, 6),
+                [b'1', b'6', b'0', b'0', b'0', b'0', b' ', ..] => (ItemKind::Gitlink, 7),
+                _ => return false,
+            };
+            let after = &rest[skip..];
+            let Some(nul) = memchr::memchr(0, after) else {
+                return false;
+            };
+            if nul == 0 || after.len() - nul - 1 < id_len {
+                return false;
+            }
+            let id = ObjectId::from_bytes(hash, &after[nul + 1..nul + 1 + id_len])
+                .expect("length checked");
+            self.push(kind, &after[..nul], id);
+            rest = &after[nul + 1 + id_len..];
+        }
+        true
+    }
+
+    /// The number of entries.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Entry `i`: kind, name and id.
+    ///
+    /// # Panics
+    /// If `i >= len()`.
+    pub fn get(&self, i: usize) -> (ItemKind, &[u8], ObjectId) {
+        let (kind, start, end, id) = self.items[i];
+        (kind, &self.names[start as usize..end as usize], id)
+    }
+}
+
 /// Supplies trees to the lister.
 pub trait TreeSource {
     /// Error for missing or unreadable trees.
@@ -67,12 +140,38 @@ pub trait TreeSource {
         self.tree(id).map(Some)
     }
 
+    /// [`TreeSource::tree_or_missing`] into `out` (cleared first):
+    /// `Ok(false)` for a missing tree that is to be passed over. The
+    /// default copies the entries of `tree_or_missing`; a source that
+    /// parses trees itself can fill `out` without allocating per entry.
+    fn tree_entries(
+        &mut self,
+        id: &ObjectId,
+        path: &[u8],
+        out: &mut TreeEntries,
+    ) -> Result<bool, Self::Error> {
+        out.clear();
+        let Some(items) = self.tree_or_missing(id, path)? else {
+            return Ok(false);
+        };
+        for item in items {
+            out.push(item.kind, &item.name, item.id);
+        }
+        Ok(true)
+    }
+
     /// Whether blob `id` is here, without side effects: `Some(size)`
     /// (the size if known), `None` when it is missing. The default takes
     /// every blob to be there.
     fn peek_blob(&mut self, id: &ObjectId) -> Option<Option<u64>> {
         let _ = id;
         Some(None)
+    }
+
+    /// Whether blob `id` is here, when its size is not needed (no object
+    /// filter). The default asks [`TreeSource::peek_blob`].
+    fn has_blob(&mut self, id: &ObjectId) -> bool {
+        self.peek_blob(id).is_some()
     }
 
     /// A blob [`TreeSource::peek_blob`] found missing is to be listed at
@@ -117,6 +216,14 @@ impl<S: TreeSource + ?Sized> TreeSource for &mut S {
     ) -> Result<Option<Vec<TreeItem>>, Self::Error> {
         (**self).tree_or_missing(id, path)
     }
+    fn tree_entries(
+        &mut self,
+        id: &ObjectId,
+        path: &[u8],
+        out: &mut TreeEntries,
+    ) -> Result<bool, Self::Error> {
+        (**self).tree_entries(id, path, out)
+    }
     fn blob(
         &mut self,
         id: &ObjectId,
@@ -127,6 +234,9 @@ impl<S: TreeSource + ?Sized> TreeSource for &mut S {
     }
     fn peek_blob(&mut self, id: &ObjectId) -> Option<Option<u64>> {
         (**self).peek_blob(id)
+    }
+    fn has_blob(&mut self, id: &ObjectId) -> bool {
+        (**self).has_blob(id)
     }
     fn unexpected_kind(
         &mut self,
@@ -149,19 +259,21 @@ pub type SkipHook = Box<dyn FnMut(&[u8])>;
 /// Lists objects once each, skipping excluded ones.
 pub struct ObjectLister<S: TreeSource> {
     source: S,
-    seen: HashSet<ObjectId>,
-    excluded: HashSet<ObjectId>,
+    seen: OidSet,
+    excluded: OidSet,
     filter: Option<PathFilter>,
     objects: Option<FilterState>,
-    shown: HashSet<ObjectId>,
+    shown: OidSet,
     on_skip: Option<SkipHook>,
     /// The kinds of the trees and blobs named on the command line.
-    named: HashMap<ObjectId, ItemKind>,
+    named: OidMap<ItemKind>,
     /// How deep below a root trees may be entered, and the error when one
     /// is deeper (`core.maxTreeDepth`).
     depth_limit: Option<DepthLimit<S::Error>>,
     /// How deep below its root the tree being listed is.
     nesting: i64,
+    /// Entry buffers for the trees being listed, reused.
+    buffers: Vec<TreeEntries>,
 }
 
 /// The deepest level of trees listed and the error for a deeper one.
@@ -182,15 +294,16 @@ impl<S: TreeSource> ObjectLister<S> {
     pub fn new(source: S) -> Self {
         ObjectLister {
             source,
-            seen: HashSet::new(),
-            excluded: HashSet::new(),
+            seen: OidSet::default(),
+            excluded: OidSet::default(),
             filter: None,
             objects: None,
-            shown: HashSet::new(),
+            shown: OidSet::default(),
             on_skip: None,
-            named: HashMap::new(),
+            named: OidMap::default(),
             depth_limit: None,
             nesting: 0,
+            buffers: Vec::new(),
         }
     }
 
@@ -371,14 +484,14 @@ impl<S: TreeSource> ObjectLister<S> {
         if self.excluded.contains(id) || self.seen.contains(id) {
             return Ok(());
         }
-        let peek = self.source.peek_blob(id);
         let Some(f) = self.objects.as_mut() else {
             self.seen.insert(*id);
-            if peek.is_some() || self.source.blob(id, path, true)?.is_some() {
+            if self.source.has_blob(id) || self.source.blob(id, path, true)?.is_some() {
                 out(id, path);
             }
             return Ok(());
         };
+        let peek = self.source.peek_blob(id);
         // A missing blob the filter leaves out is not missed.
         let v = f.blob(id, path, depth, peek.flatten());
         if v.mark_seen {
@@ -449,14 +562,16 @@ impl<S: TreeSource> ObjectLister<S> {
             return Err(error());
         }
         // A missing tree is not listed.
-        let Some(items) = self.source.tree_or_missing(id, name)? else {
+        let mut items = self.buffers.pop().unwrap_or_default();
+        if !self.source.tree_entries(id, name, &mut items)? {
+            self.buffers.push(items);
             if entered {
                 if let Some(f) = self.objects.as_mut() {
                     f.end_tree();
                 }
             }
             return Ok(());
-        };
+        }
         if show && (self.objects.is_none() || self.shown.insert(*id)) {
             out(id, name);
         }
@@ -467,35 +582,47 @@ impl<S: TreeSource> ObjectLister<S> {
         } else {
             depth + 1
         };
-        for item in items {
-            let path = if name.is_empty() {
-                item.name.clone()
-            } else {
-                let mut p = name.to_vec();
-                p.push(b'/');
-                p.extend_from_slice(&item.name);
-                p
-            };
-            if filtered
-                && let Some(f) = &self.filter
-                && !f(&path, item.kind == ItemKind::Tree)
+        // Without an object filter, an entry listed or excluded already
+        // needs nothing more, not even its path (unless it was named on
+        // the command line: its kind is checked).
+        let quick_skip = self.objects.is_none();
+        let mut path = Vec::new();
+        for i in 0..items.len() {
+            let (kind, item_name, item_id) = items.get(i);
+            if quick_skip
+                && kind != ItemKind::Gitlink
+                && (self.seen.contains(&item_id) || self.excluded.contains(&item_id))
+                && !self.named.contains_key(&item_id)
             {
                 continue;
             }
-            if item.kind != ItemKind::Gitlink && !self.named.is_empty() {
-                self.check_named(&item.id, item.kind, Some((id, &item.name)))?;
+            path.clear();
+            if !name.is_empty() {
+                path.extend_from_slice(name);
+                path.push(b'/');
             }
-            match item.kind {
+            path.extend_from_slice(item_name);
+            if filtered
+                && let Some(f) = &self.filter
+                && !f(&path, kind == ItemKind::Tree)
+            {
+                continue;
+            }
+            if kind != ItemKind::Gitlink && !self.named.is_empty() {
+                self.check_named(&item_id, kind, Some((id, item_name)))?;
+            }
+            match kind {
                 ItemKind::Tree => {
                     self.nesting += 1;
-                    let r = self.list(&item.id, &path, out, filtered, child_depth, false);
+                    let r = self.list(&item_id, &path, out, filtered, child_depth, false);
                     self.nesting -= 1;
                     r?;
                 }
-                ItemKind::Blob => self.list_blob(&item.id, &path, child_depth, out)?,
+                ItemKind::Blob => self.list_blob(&item_id, &path, child_depth, out)?,
                 ItemKind::Gitlink => {}
             }
         }
+        self.buffers.push(items);
         if entered {
             if let Some(f) = self.objects.as_mut() {
                 f.end_tree();

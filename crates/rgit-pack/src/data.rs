@@ -54,6 +54,12 @@ pub struct PackData {
 }
 
 impl PackData {
+    /// Let go of the pages of the mapped file read so far (see
+    /// [`crate::Pack::release_pages`]).
+    pub(crate) fn release_pages(&self) {
+        self.data.release();
+    }
+
     /// Open the pack at `path` and check its header.
     pub fn open(path: impl AsRef<Path>, kind: HashKind) -> Result<PackData, Error> {
         let path = path.as_ref();
@@ -232,21 +238,22 @@ impl PackData {
     /// the sizes at the start of a delta without inflating all of it).
     pub fn inflate_prefix(&self, h: &EntryHeader, limit: usize) -> Result<Vec<u8>, Error> {
         let input = self.entry_bytes(h.data_offset)?;
-        let mut d = Decompress::new(true);
-        let mut out = Vec::with_capacity(limit);
-        loop {
-            let consumed = d.total_in() as usize;
-            let before = out.len();
-            let status = d
-                .decompress_vec(&input[consumed..], &mut out, FlushDecompress::None)
-                .map_err(zlib_error)?;
-            if status == Status::StreamEnd || out.len() == limit {
-                return Ok(out);
+        with_inflater(|d| {
+            let mut out = Vec::with_capacity(limit);
+            loop {
+                let consumed = d.total_in() as usize;
+                let before = out.len();
+                let status = d
+                    .decompress_vec(&input[consumed..], &mut out, FlushDecompress::None)
+                    .map_err(zlib_error)?;
+                if status == Status::StreamEnd || out.len() == limit {
+                    return Ok(out);
+                }
+                if out.len() == before && d.total_in() as usize == consumed {
+                    return Err(Error::InflateTruncated);
+                }
             }
-            if out.len() == before && d.total_in() as usize == consumed {
-                return Err(Error::InflateTruncated);
-            }
-        }
+        })
     }
 }
 
@@ -263,9 +270,13 @@ pub(crate) fn inflate_exact(
     size: usize,
     offset: u64,
 ) -> Result<(Vec<u8>, u64), Error> {
+    with_inflater(|d| inflate_with(d, input, size, offset))
+}
+
+/// Run `f` with this thread's inflater, reset to the start of a zlib
+/// stream: setting one up costs about as much as inflating a small object.
+fn with_inflater<T>(f: impl FnOnce(&mut Decompress) -> T) -> T {
     thread_local! {
-        /// One inflater per thread, reset for every entry: setting one up
-        /// costs about as much as inflating a small object.
         static INFLATER: std::cell::RefCell<Option<Decompress>> = const { std::cell::RefCell::new(None) };
     }
     let mut d = match INFLATER.with_borrow_mut(Option::take) {
@@ -275,7 +286,7 @@ pub(crate) fn inflate_exact(
         }
         None => Decompress::new(true),
     };
-    let r = inflate_with(&mut d, input, size, offset);
+    let r = f(&mut d);
     INFLATER.with_borrow_mut(|slot| *slot = Some(d));
     r
 }

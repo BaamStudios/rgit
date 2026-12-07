@@ -861,9 +861,23 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         quiet: quiet_mode,
     };
     let recursing = args.recurse != Some(FetchRecurse::No);
-    let old_tips = if recursing {
-        let before = crate::repository::Repo::open(ctx, Mode::RequiredQuiet)?;
-        crate::fetch_submodules::ref_tips(&before)
+    // A store with the configured reftable settings (`reftable.blockSize`
+    // and the like), held for the whole fetch: the stack keeps them only
+    // while a store pins it, and the fetch writes its tables through it.
+    let settings_store = crate::refs_support::ref_store(&setup, &repo.config);
+    // The refs as they were (unpeeled: only peeled when a fetched tip is
+    // new, see `fetch_submodules::fetch`).
+    let old_tips: Vec<rgit_hash::ObjectId> = if recursing {
+        use rgit_refs::RefStore as _;
+        settings_store
+            .iter(&rgit_refs::IterOptions::prefix(""))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|item| match item {
+                rgit_refs::IterItem::Ref(r) => r.oid,
+                _ => None,
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -937,25 +951,18 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         code = code.max(set_upstream(&repo, &remote, &result)?);
     }
     if recursing && !args.negotiate_only {
-        // The objects just fetched must be visible.
-        let fresh = crate::repository::Repo::open(ctx, Mode::RequiredQuiet)?;
-        code = code.max(crate::fetch_submodules::fetch(&fresh, &sub_opts, &old_tips, &new_tips));
+        // `cli_repo` was opened after the fetch: the objects just fetched
+        // are visible to it.
+        code = code.max(crate::fetch_submodules::fetch(&cli_repo, &sub_opts, &old_tips, &new_tips));
     }
-    drop(cli_repo);
     if code == 0 && args.auto_maintenance {
-        maintenance(ctx, quiet_mode, args.refetch);
+        // The automatic maintenance after fetching (a `maintenance run
+        // --auto` child process), with the configuration as read after
+        // the fetch.
+        crate::maintenance::run_auto_configured(ctx, &cli_repo.config, quiet_mode, args.refetch);
     }
+    drop(settings_store);
     Ok(code)
-}
-
-/// The automatic maintenance after fetching (a `maintenance run --auto`
-/// child process).
-fn maintenance(ctx: &Context, quiet: bool, refetch: bool) {
-    if refetch {
-        crate::maintenance::run_auto_after_refetch(ctx, quiet);
-    } else {
-        crate::maintenance::run_auto_quiet(ctx, quiet);
-    }
 }
 
 /// `--all`, `--multiple`, a group: every remote in turn, `FETCH_HEAD`
@@ -1014,6 +1021,16 @@ fn fetch_multiple(
         maintenance(ctx, quiet, args.refetch);
     }
     Ok(code)
+}
+
+/// The automatic maintenance after fetching (a `maintenance run --auto`
+/// child process).
+fn maintenance(ctx: &Context, quiet: bool, refetch: bool) {
+    if refetch {
+        crate::maintenance::run_auto_after_refetch(ctx, quiet);
+    } else {
+        crate::maintenance::run_auto_quiet(ctx, quiet);
+    }
 }
 
 #[track_caller]

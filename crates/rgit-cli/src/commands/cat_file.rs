@@ -269,6 +269,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             conv: std::cell::OnceCell::new(),
             object_filter,
             all,
+            unordered: unordered.get(),
         };
         return if all {
             batch_all(&mut repo, &opts)
@@ -661,6 +662,8 @@ struct BatchOptions {
     object_filter: Option<ObjectFilter>,
     /// `--batch-all-objects`: excluded objects are not listed at all.
     all: bool,
+    /// `--unordered`: `--batch-all-objects` in pack order.
+    unordered: bool,
 }
 
 /// `filter` leaves out an object of type `kind` and `size` bytes.
@@ -1041,7 +1044,7 @@ fn one(repo: &mut Repo, opts: &BatchOptions, req: &Request<'_>, out: &mut Out) -
         }
     };
     let real = repo.replaced(&resolved.oid);
-    show_object(repo, opts, &resolved.oid, &real, resolved.mode, req, out)
+    show_object(repo, opts, &resolved.oid, &real, resolved.mode, None, req, out)
 }
 
 /// Print the formatted line (and contents) for `oid`, read as `real`.
@@ -1052,10 +1055,11 @@ fn show_object(
     oid: &ObjectId,
     real: &ObjectId,
     mode: Option<u32>,
+    known: Option<rgit_object::ObjectHeader>,
     req: &Request<'_>,
     out: &mut Out,
 ) -> Result<(), Die> {
-    let header = match repo.odb.header(real) {
+    let header = match known.map_or_else(|| repo.odb.header(real), |h| Ok(Some(h))) {
         Ok(Some(h)) => h,
         Ok(None) => {
             if mode.is_some_and(|m| m & 0o170000 == 0o160000) {
@@ -1212,25 +1216,36 @@ fn show_object(
 }
 
 /// `--batch-all-objects`: every object in the repository and its
-/// alternates, sorted by id, without replacements.
+/// alternates, sorted by id (with `--unordered` in pack order), without
+/// replacements.
 fn batch_all(repo: &mut Repo, opts: &BatchOptions) -> CmdResult {
     // Every stored object is shown as it is, replace refs play no part.
     repo.no_replace();
-    let ids = repo.odb.all_objects().map_err(|e| Die::Fatal(e.to_string()))?;
+    let ids = if opts.unordered {
+        repo.odb.all_objects_unordered()
+    } else {
+        repo.odb
+            .all_object_ids()
+            .map(|ids| ids.into_iter().map(|oid| (oid, None)).collect())
+    }
+    .map_err(|e| Die::Fatal(e.to_string()))?;
     let mut out = Out::new(if opts.output_nul { 0 } else { b'\n' }, opts.buffer);
     let contents = opts.kind == Batch::Contents;
-    for oid in ids {
+    for (oid, known) in ids {
         let hex = oid.to_hex();
         let req = Request {
             name: hex.as_bytes(),
             rest: b"",
             contents,
         };
-        if let Err(d) = show_object(repo, opts, &oid, &oid, None, &req, &mut out) {
+        if let Err(d) = show_object(repo, opts, &oid, &oid, None, known, &req, &mut out) {
             let _ = out.flush();
             return Err(d);
         }
-        out.done()?;
+        // No request is waiting for this answer: the output stays
+        // buffered (git writes it in blocks too, with or without
+        // `--buffer`).
+        out.check()?;
     }
     out.flush()?;
     Ok(0)

@@ -26,7 +26,7 @@ impl<W: Write> PackStream<W> {
     pub fn new(out: W, kind: HashKind, count: u32) -> Result<PackStream<W>, WriteError> {
         let mut s = PackStream {
             out,
-            hasher: Hasher::new(kind),
+            hasher: Hasher::new_checksum(kind),
             offset: 0,
             crc: crc32fast::Hasher::new(),
             announced: count,

@@ -408,11 +408,13 @@ impl Plan {
         let mut errors = Vec::new();
         let (gone, stay): (Vec<Move>, Vec<Move>) = moves.into_iter().partition(|m| m.new.is_none());
         let remove = std::mem::take(&mut self.remove);
+        let mut remover = checkout::Remover::new(wt.root);
         for (path, gitlink) in &remove {
-            if let Err(e) = checkout::remove_entry(wt.root, path, *gitlink, wt.sink) {
+            if let Err(e) = remover.remove(path, *gitlink, wt.sink) {
                 errors.push(msg::unable_to_unlink(&lossy(path), &checkout::strerror(&e)));
             }
         }
+        remover.finish();
         for m in &gone {
             match submodules.update(&m.path, m.old.as_ref(), None, force) {
                 // The emptied directory goes, unless a file takes its place.
@@ -471,12 +473,14 @@ impl Plan {
             }
         };
         let mut errors = Vec::new();
+        let mut remover = checkout::Remover::new(wt.root);
         for (path, gitlink) in &remove {
             tick(&mut meter);
-            if let Err(e) = checkout::remove_entry(wt.root, path, *gitlink, wt.sink) {
+            if let Err(e) = remover.remove(path, *gitlink, wt.sink) {
                 errors.push(msg::unable_to_unlink(&lossy(path), &checkout::strerror(&e)));
             }
         }
+        remover.finish();
         let symlinks = wt.checker.options().symlinks;
         // A partial clone fetches the missing blobs in one batch.
         let wanted: Vec<ObjectId> = update
@@ -508,6 +512,8 @@ impl Plan {
                     Ok(meta) => {
                         if let Some(e) = index.entry_mut(pos) {
                             e.stat = stat_at(wt.root, path, &meta);
+                            wt.checker.note_clean(e);
+                            wt.checker.note_uptodate(e);
                         }
                     }
                     Err(e) => errors.push(e.to_string()),
@@ -554,6 +560,8 @@ impl Plan {
                 Ok(Some(meta)) => {
                     if let Some(e) = index.entry_mut(pos) {
                         e.stat = stat_at(wt.root, path, &meta);
+                        wt.checker.note_clean(e);
+                        wt.checker.note_uptodate(e);
                     }
                 }
                 Ok(None) => {}
@@ -565,6 +573,8 @@ impl Plan {
                 Ok(meta) => {
                     if let Some(e) = index.entry_mut(o.key) {
                         e.stat = stat_at(wt.root, e.path(), &meta);
+                        wt.checker.note_clean(e);
+                        wt.checker.note_uptodate(e);
                     }
                 }
                 Err(e) => errors.push(e.to_string()),
@@ -607,6 +617,8 @@ impl Plan {
                     Ok(Some(meta)) => {
                         if let Some(e) = index.entry_mut(pos) {
                             e.stat = stat_at(wt.root, path, &meta);
+                            wt.checker.note_clean(e);
+                            wt.checker.note_uptodate(e);
                         }
                     }
                     Ok(None) => {}
@@ -659,7 +671,30 @@ pub fn plan(
     {
         return three_way(odb, index, bases, head, remote, wt, opts);
     }
-    let skip = |dir: &[u8]| whole.binary_search_by(|e| e.path().cmp(dir)).is_ok();
+    // Where both trees of a two-way merge have the same subtree, each
+    // index entry below it stays as it is and a path missing from the
+    // index stays missing: the subtree need not be read. (Not for a first
+    // checkout, which takes the tree's files, nor with conflicts, a reset
+    // or sparse directories, which take the other ways.)
+    let same = match merge {
+        Merge::TwoWay { old, new }
+            if !opts.initial_checkout
+                && !opts.reset
+                && !opts.discard_unmerged
+                && opts.sparse_dirs.is_empty()
+                && whole.is_empty()
+                && !index.has_conflicts() =>
+        {
+            crate::objects::equal_subtrees(odb, old, new)
+        }
+        _ => Vec::new(),
+    };
+    let skip = |dir: &[u8]| {
+        whole.binary_search_by(|e| e.path().cmp(dir)).is_ok()
+            || same
+                .binary_search_by(|(d, _)| d.as_slice().cmp(dir))
+                .is_ok()
+    };
     let (old, new) = match merge {
         Merge::OneWay(t) => (None, tree_entries_skipping(odb, t, &skip)?),
         Merge::TwoWay { old, new } => (
@@ -765,11 +800,23 @@ pub fn plan(
     // The untracked cache carries over; rebuilding entry by entry must
     // not invalidate it (the work tree tells it what changed).
     let untracked = out.take_untracked_cache();
-    for e in u.result {
-        out.add(e, add).map_err(|e| Error::Io(e.to_string()))?;
-    }
+    out.add_all(u.result, add)
+        .map_err(|e| Error::Io(e.to_string()))?;
     out.set_untracked_cache(untracked);
-    let tree = repair_cache_tree(&out, odb);
+    // A directory both trees have the same keeps its index entries, and
+    // with them its cache tree node where that was valid for the tree.
+    let reuse = |dir: &[u8], entries: &[Entry]| {
+        let mut key = dir.to_vec();
+        key.push(b'/');
+        let i = same
+            .binary_search_by(|(d, _)| d.as_slice().cmp(&key))
+            .ok()?;
+        let old = index.cache_tree()?.find(dir)?;
+        (old.id() == Some(&same[i].1))
+            .then(|| crate::cache_tree::reuse_node(old, entries, key.len()))
+            .flatten()
+    };
+    let tree = crate::cache_tree::repair_cache_tree_reusing(&out, odb, &reuse);
     out.set_cache_tree(Some(tree));
     Ok(Plan {
         index: out,
@@ -1071,9 +1118,8 @@ fn three_way(
     // The untracked cache carries over; rebuilding entry by entry must
     // not invalidate it (the work tree tells it what changed).
     let untracked = out.take_untracked_cache();
-    for e in u.result {
-        out.add(e, add).map_err(|e| Error::Io(e.to_string()))?;
-    }
+    out.add_all(u.result, add)
+        .map_err(|e| Error::Io(e.to_string()))?;
     out.set_untracked_cache(untracked);
     if !out.has_conflicts() {
         let tree = repair_cache_tree(&out, odb);

@@ -163,6 +163,24 @@ fn trim_end(line: &[u8]) -> &[u8] {
     &line[..end]
 }
 
+/// [`subject`] of [`message_lines`] of `msg`, without splitting the
+/// whole message.
+pub fn message_subject(msg: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let lines = msg
+        .split(|&b| b == b'\n')
+        .map(trim_end)
+        .skip_while(|l| l.is_empty())
+        .take_while(|l| !l.is_empty());
+    for (i, line) in lines.enumerate() {
+        if i > 0 {
+            out.push(b' ');
+        }
+        out.extend_from_slice(line);
+    }
+    out
+}
+
 /// The subject: the first paragraph joined with spaces.
 pub fn subject(lines: &[&[u8]]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -342,7 +360,6 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
         write_email(out, style, e);
         return;
     }
-    let lines = message_lines(e.commit.message());
     let color = style.commit_color.as_deref();
     if style.pretty == Pretty::Oneline {
         out.extend_from_slice(color.unwrap_or("").as_bytes());
@@ -364,12 +381,13 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
                 out.extend_from_slice(b": ");
                 out.extend_from_slice(&r.message);
             }
-            None => out.extend_from_slice(&subject(&lines)),
+            None => out.extend_from_slice(&message_subject(e.commit.message())),
         }
         out.extend_from_slice(e.notes);
         out.push(if style.zero { 0 } else { b'\n' });
         return;
     }
+    let lines = message_lines(e.commit.message());
     if !first {
         out.push(if style.zero { 0 } else { b'\n' });
     }

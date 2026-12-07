@@ -12,7 +12,7 @@ use rgit_config::ConfigSet;
 use rgit_hash::{HashKind, ObjectId};
 use rgit_odb::ObjectDatabase;
 use rgit_pack::Pack;
-use rgit_pack::index_pack::{self as ip, IndexVersion, Input};
+use rgit_pack::index_pack::{self as ip, IndexVersion};
 use rgit_pack::write::{self as pw, ListedObject, WriteOptions};
 
 use super::messages as msg;
@@ -458,6 +458,7 @@ fn write_packs_any(
     let prefix = format!(".tmp-{}-pack-", std::process::id());
     let packs: Vec<Arc<Pack>> = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
     let mut temps: Vec<rgit_fs::TempFile> = Vec::new();
+    let mut summaries: Vec<pw::PackSummary> = Vec::new();
     match max_size {
         None => {
             let mut tmp = rgit_fs::TempFile::with_mode(pack_dir, &prefix, 0o444)
@@ -465,10 +466,11 @@ fn write_packs_any(
             let tmp_path = tmp.path().to_path_buf();
             {
                 let out = std::io::BufWriter::with_capacity(1 << 16, tmp.file_mut());
-                let (_summary, mut out) =
+                let (summary, mut out) =
                     pw::write_pack(out, hash, objects, odb, &packs, &opts.write)
                         .map_err(|e| Error::fatal(e.to_string()))?;
                 out.flush().map_err(|e| io_fatal(&tmp_path, e))?;
+                summaries.push(summary);
             }
             temps.push(tmp);
         }
@@ -482,33 +484,32 @@ fn write_packs_any(
             let written =
                 pw::write_pack_files(&mut open, hash, objects, odb, &packs, &opts.write, limit)
                     .map_err(|e| Error::fatal(e.to_string()))?;
-            for (_summary, file) in written {
+            for (summary, file) in written {
                 file.sync_all().map_err(|e| io_fatal(pack_dir, e))?;
+                summaries.push(summary);
             }
         }
     }
     let mut names = Vec::new();
-    for tmp in temps {
-        names.push(install_pack(tmp, pack_dir, prefix_name, hash, opts)?);
+    for (tmp, summary) in temps.into_iter().zip(summaries) {
+        // The writer knows every entry (id, offset, CRC32), so the pack
+        // need not be indexed again, as with `pack-objects`.
+        let indexed = summary.indexed(hash);
+        names.push(install_pack(tmp, pack_dir, prefix_name, &indexed, opts)?);
     }
     Ok(names)
 }
 
-/// Index the written temporary pack `tmp` and move it into place with its
-/// `.idx` (and `.rev`).
+/// Move the written temporary pack `tmp` into place with its `.idx` (and
+/// `.rev`) made from `indexed`.
 fn install_pack(
     tmp: rgit_fs::TempFile,
     pack_dir: &Path,
     prefix_name: &str,
-    hash: HashKind,
+    indexed: &ip::IndexedPack,
     opts: &PackOptions,
 ) -> Result<ObjectId, Error> {
     let tmp_path = tmp.path().to_path_buf();
-    let mut ip_opts = ip::Options::new(hash);
-    // Large blobs are hashed while streaming, as git does (GIT_ALLOC_LIMIT).
-    ip_opts.big_file_threshold = opts.write.big_file_threshold;
-    let indexed = ip::index_pack(Input::File(&tmp_path), &ip_opts, None, None, None)
-        .map_err(|e| Error::fatal(e.to_string()))?;
     let checksum = indexed.checksum();
     let base = pack_dir.join(format!("{prefix_name}-{}", checksum.to_hex()));
     let with = |ext: &str| base.with_extension(ext);

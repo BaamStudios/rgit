@@ -4,7 +4,7 @@
 //! opens one with its multi-pack index.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rgit_hash::{HashKind, ObjectId, Prefix};
 use rgit_object::{ObjectHeader, ObjectKind};
@@ -17,7 +17,26 @@ use crate::error::{Diagnostic, Error};
 #[derive(Debug)]
 pub struct PackStore {
     pub(crate) set: Arc<PackSet>,
-    cache: Mutex<DeltaBaseCache>,
+    /// Delta base caches, one per reading thread (up to [`CACHE_SHARDS`],
+    /// then shared): a read holds its cache while it inflates, so one
+    /// cache for all would let only one thread read at a time. Made on
+    /// first use, so a single-threaded command has just one.
+    caches: [OnceLock<Mutex<DeltaBaseCache>>; CACHE_SHARDS],
+    limit: usize,
+}
+
+/// The most delta base caches of one [`PackStore`].
+const CACHE_SHARDS: usize = 8;
+
+/// The cache slot of the calling thread: threads are numbered in the
+/// order they first read from any pack store.
+fn cache_slot() -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static SLOT: usize = NEXT.fetch_add(1, Ordering::Relaxed) % CACHE_SHARDS;
+    }
+    SLOT.with(|s| *s)
 }
 
 impl PackStore {
@@ -32,16 +51,17 @@ impl PackStore {
     pub fn with_cache_limit(set: Arc<PackSet>, limit: usize) -> PackStore {
         PackStore {
             set,
-            cache: Mutex::new(DeltaBaseCache::new(limit)),
+            caches: std::array::from_fn(|_| OnceLock::new()),
+            limit,
         }
     }
 
     /// The pack holding `oid` and the offset of its entry.
     pub(crate) fn locate(&self, oid: &ObjectId) -> Option<(Arc<rgit_pack::Pack>, u64)> {
-        for pack in self.set.packs() {
+        for pack in self.set.packs_shared_list().iter() {
             if let Some(pos) = pack.index().lookup(oid) {
                 if let Ok(off) = pack.index().offset_at(pos) {
-                    return Some((pack, off));
+                    return Some((pack.clone(), off));
                 }
             }
         }
@@ -75,10 +95,13 @@ impl ObjectStore for PackStore {
     }
 
     fn header(&self, oid: &ObjectId) -> Result<Option<ObjectHeader>, rgit_odb::Error> {
-        if !self.contains(oid) {
+        // One index lookup when the object is there (`contains` would be
+        // a second one).
+        let found = self.locate(oid);
+        if found.is_none() && !self.contains(oid) {
             return Ok(None);
         }
-        if let Some((pack, off)) = self.locate(oid) {
+        if let Some((pack, off)) = found {
             if let Ok((kind, size)) = pack.object_info(off) {
                 return Ok(Some(ObjectHeader {
                     kind: kind_of(kind),
@@ -100,7 +123,10 @@ impl ObjectStore for PackStore {
         bases: &mut dyn FnMut(&ObjectId) -> Option<RawObject>,
     ) -> Result<Option<RawObject>, rgit_odb::Error> {
         rgit_odb::check_pack_alloc(&self.set, oid)?;
-        let mut cache = self.cache.lock().expect("cache lock");
+        let mut cache = self.caches[cache_slot()]
+            .get_or_init(|| Mutex::new(DeltaBaseCache::new(self.limit)))
+            .lock()
+            .expect("cache lock");
         let obj = self
             .set
             .read_with_fallback(oid, &mut cache, &mut |_| {}, bases)
@@ -128,6 +154,35 @@ impl ObjectStore for PackStore {
     ) -> Result<(), rgit_odb::Error> {
         for id in self.set.lookup_prefix(prefix, usize::MAX) {
             f(id);
+        }
+        Ok(())
+    }
+
+    /// Without duplicates removed or sorting (abbreviating ids).
+    fn for_each_prefix_match_quick(
+        &self,
+        prefix: &Prefix,
+        f: &mut dyn FnMut(ObjectId),
+    ) -> Result<(), rgit_odb::Error> {
+        self.set.for_each_prefix_match(prefix, f);
+        Ok(())
+    }
+
+    /// Pack by pack ([`PackSet::packs_in_read_order`]), each in entry
+    /// order.
+    fn for_each_object_unordered(
+        &self,
+        f: &mut dyn FnMut(ObjectId, Option<ObjectHeader>),
+    ) -> Result<(), rgit_odb::Error> {
+        self.set.rescan_if_changed();
+        for pack in self.set.packs_in_read_order() {
+            for (oid, off) in pack.objects_in_pack_order() {
+                let header = pack.object_info(off).ok().map(|(kind, size)| ObjectHeader {
+                    kind: kind_of(kind),
+                    size,
+                });
+                f(oid, header);
+            }
         }
         Ok(())
     }

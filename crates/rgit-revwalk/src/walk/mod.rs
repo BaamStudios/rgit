@@ -58,7 +58,7 @@ mod simplify;
 
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
-use rgit_hash::ObjectId;
+use rgit_hash::{ObjectId, OidMap};
 
 /// What the walk needs to know about a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,11 +294,56 @@ struct Node {
     /// rewriting change them.
     parents: Vec<ObjectId>,
     /// The parents as read, when [`Node::parents`] was changed.
-    orig_parents: Option<Vec<ObjectId>>,
+    orig_parents: Option<Box<[ObjectId]>>,
     /// Per entry of `parents`: TREESAME to it (history simplification).
-    same: Vec<bool>,
+    same: Box<[bool]>,
     time: i64,
     flags: u32,
+}
+
+/// The nodes of a walk in fixed-size chunks: growing never copies them
+/// (a `Vec` holds the old and the new buffer at once while it grows).
+#[derive(Debug, Default)]
+struct Nodes {
+    chunks: Vec<Vec<Node>>,
+    len: usize,
+}
+
+/// Nodes per chunk of [`Nodes`].
+const NODE_CHUNK: usize = 4096;
+
+impl Nodes {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn push(&mut self, node: Node) {
+        if self.len % NODE_CHUNK == 0 {
+            self.chunks.push(Vec::with_capacity(NODE_CHUNK));
+        }
+        self.chunks.last_mut().expect("a chunk").push(node);
+        self.len += 1;
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Node> {
+        self.chunks.iter().flatten()
+    }
+}
+
+impl std::ops::Index<usize> for Nodes {
+    type Output = Node;
+
+    #[inline]
+    fn index(&self, i: usize) -> &Node {
+        &self.chunks[i / NODE_CHUNK][i % NODE_CHUNK]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Nodes {
+    #[inline]
+    fn index_mut(&mut self, i: usize) -> &mut Node {
+        &mut self.chunks[i / NODE_CHUNK][i % NODE_CHUNK]
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -328,10 +373,10 @@ impl PartialOrd for Entry {
 pub struct Walk<S: CommitSource> {
     source: S,
     opts: WalkOptions,
-    nodes: Vec<Node>,
-    index: HashMap<ObjectId, u32>,
+    nodes: Nodes,
+    index: OidMap<u32>,
     /// Flags given to commits before they were read.
-    pending_flags: HashMap<ObjectId, u32>,
+    pending_flags: OidMap<u32>,
     queue: BinaryHeap<Entry>,
     /// Interesting tips in push order (`--no-walk`).
     tips: Vec<u32>,
@@ -402,9 +447,9 @@ impl<S: CommitSource> Walk<S> {
         Walk {
             source,
             opts,
-            nodes: Vec::new(),
-            index: HashMap::new(),
-            pending_flags: HashMap::new(),
+            nodes: Nodes::default(),
+            index: OidMap::default(),
+            pending_flags: OidMap::default(),
             queue: BinaryHeap::new(),
             tips: Vec::new(),
             seq: 0,
@@ -526,7 +571,7 @@ impl<S: CommitSource> Walk<S> {
     pub fn is_treesame_merge(&self, id: &ObjectId) -> bool {
         self.index.get(id).is_some_and(|&n| {
             let node = &self.nodes[n as usize];
-            let read = node.orig_parents.as_ref().unwrap_or(&node.parents);
+            let read = node.orig_parents.as_deref().unwrap_or(&node.parents);
             node.flags & TREESAME != 0 && read.len() >= 2
         })
     }
@@ -751,7 +796,7 @@ impl<S: CommitSource> Walk<S> {
             id: *id,
             parents: info.parents,
             orig_parents: None,
-            same: Vec::new(),
+            same: Box::default(),
             time: info.time,
             flags,
         });
@@ -789,7 +834,7 @@ impl<S: CommitSource> Walk<S> {
             }
             node.flags |= UNINTERESTING;
             let node = &self.nodes[n as usize];
-            let parents = node.orig_parents.as_ref().unwrap_or(&node.parents);
+            let parents = node.orig_parents.as_deref().unwrap_or(&node.parents);
             let count = if self.opts.exclude_first_parent_only {
                 parents.len().min(1)
             } else {
@@ -1143,7 +1188,9 @@ impl<S: CommitSource> Walk<S> {
             // the boundary unless parents are rewritten.
             let node = &self.nodes[n as usize];
             let parents = match &node.orig_parents {
-                Some(orig) if node.flags & ADDED != 0 && !self.opts.rewrite_parents => orig.clone(),
+                Some(orig) if node.flags & ADDED != 0 && !self.opts.rewrite_parents => {
+                    orig.to_vec()
+                }
                 _ => node.parents.clone(),
             };
             for p in parents {
