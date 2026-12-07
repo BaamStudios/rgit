@@ -170,8 +170,10 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = refs_support::load_config(ctx, &setup)?;
     let store = refs_support::ref_store(&setup, &config);
-    let objects = Objects::open(&setup);
-    let revs = Revs::new(ctx, &setup)?;
+    let mut objects = Objects::open(&setup);
+    objects.use_commit_graph(&setup, &config);
+    let mut revs = Revs::new(ctx, &setup)?;
+    revs.use_commit_graph(&setup);
 
     let filters = resolve_filters(&points_at.borrow(), &reach.borrow(), &objects, &revs)?;
 

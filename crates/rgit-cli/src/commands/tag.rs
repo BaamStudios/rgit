@@ -61,6 +61,21 @@ pub(crate) struct Filters {
 }
 
 impl Filters {
+    /// The reachability state of the commit filters.
+    pub(crate) fn reach<'o>(
+        &self,
+        objects: &'o Objects,
+    ) -> rgit_porcelain::ref_filter::Reach<'o, Objects> {
+        let f = rgit_porcelain::ref_filter::Filters {
+            points_at: Vec::new(),
+            merged: self.merged.clone(),
+            no_merged: self.no_merged.clone(),
+            contains: self.contains.clone(),
+            no_contains: self.no_contains.clone(),
+        };
+        rgit_porcelain::ref_filter::Reach::new(objects, &f)
+    }
+
     pub(crate) fn by_commit(&self) -> bool {
         !(self.contains.is_empty()
             && self.no_contains.is_empty()
@@ -191,8 +206,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let mut repo = Repo::open(ctx, Mode::Required)?;
     let setup = repo.setup.clone();
-    let objects = Objects::open(&setup);
-    let revs = Revs::new(ctx, &setup)?;
+    let mut objects = Objects::open(&setup);
+    let mut revs = Revs::new(ctx, &setup)?;
+    revs.use_commit_graph(&setup);
     let filters = resolve_filters(&specs.into_inner(), &objects, &revs)?;
 
     let mut mode = cmdmode.get() as u8;
@@ -239,6 +255,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     let config = refs_support::load_config(ctx, &setup)?;
+    objects.use_commit_graph(&setup, &config);
     let mut sort_specs = sorts.into_inner();
     if sort_specs.is_empty() && !no_sort.get() {
         sort_specs = config
@@ -269,6 +286,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let replace = repo.replacements().clone();
             let list = List {
                 replace: &replace,
+                reach: RefCell::new(None),
                 objects: &objects,
                 store: &store,
                 revs: &revs,
@@ -410,6 +428,8 @@ struct List<'a> {
     columns: Option<crate::column::Mode>,
     /// Replace refs (`original -> replacement`).
     replace: &'a HashMap<ObjectId, ObjectId>,
+    /// What the commit filters learn about the history, shared by the tags.
+    reach: RefCell<Option<rgit_porcelain::ref_filter::Reach<'a, Objects>>>,
 }
 
 /// Whether `tip` reaches `target` through parents, reading each commit
@@ -577,6 +597,11 @@ impl List<'_> {
             return Ok(false);
         }
         let f = self.filters;
+        if self.replace.is_empty() {
+            let mut reach = self.reach.borrow_mut();
+            let reach = reach.get_or_insert_with(|| f.reach(self.objects));
+            return Ok(reach.passes(oid).unwrap_or(false));
+        }
         // `--[no-]contains` follow replaced commits when there are any.
         let contains = |c: &ObjectId| -> Result<bool, Die> {
             if self.replace.is_empty() {

@@ -14,7 +14,6 @@ use rgit_porcelain::signature::Check;
 use rgit_refs::files::FilesStore;
 
 use crate::Die;
-use crate::argv::CommandArgs as _;
 use crate::refs_support::{Objects, Revs};
 
 #[cfg(test)]
@@ -56,6 +55,14 @@ impl RefObjects for Objects {
     fn abbrev(&self, id: &ObjectId, min: usize) -> String {
         Objects::abbrev(self, id, min)
     }
+
+    fn commit_parents(&self, id: &ObjectId) -> Option<Vec<ObjectId>> {
+        Objects::graph_parents(self, id)
+    }
+
+    fn commit_generation(&self, id: &ObjectId) -> Option<u64> {
+        Objects::graph_generation(self, id)
+    }
 }
 
 impl RefHooks for Revs {
@@ -63,28 +70,13 @@ impl RefHooks for Revs {
         Revs::resolve(self, name)
     }
 
-    /// `git describe <args> <id>` by running this program.
-    fn describe(&self, id: &ObjectId, args: &[String]) -> Vec<u8> {
-        let Ok(exe) = rgit_fs::spawn::self_exe() else {
-            return Vec::new();
-        };
-        let out = std::process::Command::new(exe)
-            .raw_arg("describe")
-            .raw_args(args)
-            .raw_arg(id.to_hex())
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output();
-        match out {
-            Ok(o) if o.status.success() => {
-                let mut v = o.stdout;
-                while v.last() == Some(&b'\n') {
-                    v.pop();
-                }
-                v
-            }
-            _ => Vec::new(),
-        }
+    /// `git describe <args> <id>` in this process.
+    fn describe(&self, store: &FilesStore, id: &ObjectId, args: &[String]) -> Vec<u8> {
+        crate::commands::describe::for_format(self, store, id, args)
+    }
+
+    fn ahead_behind_many(&self, base: &ObjectId, tips: &[ObjectId]) -> Option<Vec<(usize, usize)>> {
+        self.with_resolver(|r| r.ahead_behind_many(base, tips).ok())
     }
 
     fn home_dir(&self) -> Option<std::path::PathBuf> {

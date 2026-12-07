@@ -12,7 +12,7 @@ use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
 use rgit_refs::{IterItem, IterOptions, RefStore};
 use rgit_revwalk::describe::{self, NameUse, Outcome};
 use rgit_revwalk::revision::ObjectLookup;
-use rgit_revwalk::walk::{Walk, WalkOptions};
+use rgit_revwalk::walk::{CommitInfo, CommitSource, Walk, WalkOptions};
 
 use crate::history::{Commits, peel};
 
@@ -211,6 +211,22 @@ pub fn search(
     commit: &ObjectId,
     s: &Search,
 ) -> Result<Outcome, ObjectId> {
+    search_cached(objects, names, commit, s, &mut HashMap::new())
+}
+
+/// [`search`] with the commits it reads kept in `cache`, for many searches
+/// over the same history (`for-each-ref --format=%(describe)`). Parents
+/// and dates come from the commit-graph when `objects` has one.
+///
+/// # Errors
+/// The id of a commit that cannot be read.
+pub fn search_cached(
+    objects: &dyn ObjectLookup,
+    names: &HashMap<ObjectId, Name>,
+    commit: &ObjectId,
+    s: &Search,
+    cache: &mut HashMap<ObjectId, CommitInfo>,
+) -> Result<Outcome, ObjectId> {
     let use_of = |id: &ObjectId| {
         names.get(id).map(|n| {
             if s.usable(n) {
@@ -223,7 +239,7 @@ pub fn search(
         })
     };
     describe::describe(
-        &mut Commits { objects },
+        &mut CachedCommits { objects, cache },
         commit,
         use_of,
         describe::Options {
@@ -232,6 +248,34 @@ pub fn search(
             total_names: names.len(),
         },
     )
+}
+
+/// [`Commits`] that remember what they read and take it from the
+/// commit-graph when there is one.
+struct CachedCommits<'a> {
+    objects: &'a dyn ObjectLookup,
+    cache: &'a mut HashMap<ObjectId, CommitInfo>,
+}
+
+impl CommitSource for CachedCommits<'_> {
+    type Error = ObjectId;
+    fn load(&mut self, id: &ObjectId) -> Result<CommitInfo, ObjectId> {
+        if let Some(c) = self.cache.get(id) {
+            return Ok(c.clone());
+        }
+        let info = match self.objects.commit_summary(id) {
+            Ok(Some(c)) if !self.objects.is_shallow(id) => CommitInfo {
+                parents: c.parents,
+                time: i64::try_from(c.time).unwrap_or(0),
+            },
+            _ => Commits {
+                objects: self.objects,
+            }
+            .load(id)?,
+        };
+        self.cache.insert(*id, info.clone());
+        Ok(info)
+    }
 }
 
 /// Where `git describe <blob>` finds a blob: the oldest commit reachable

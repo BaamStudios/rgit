@@ -47,6 +47,9 @@ struct Ctx<'a> {
     advisor: rgit_messages::Advisor,
     store: FilesStore,
     objects: &'a Objects,
+    /// What the commit filters learn about the history, shared by the
+    /// branches.
+    reach: std::cell::RefCell<Option<rgit_porcelain::ref_filter::Reach<'a, Objects>>>,
     revs: Revs,
     /// The branch `HEAD` points to (short name), also when unborn.
     current: Option<String>,
@@ -301,8 +304,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let advisor = ctx.advisor(&config)?;
     let auto = crate::tracking::auto_setup(&config)?;
     let store = refs_support::ref_store(&setup, &config);
-    let objects = Objects::open(&setup);
-    let revs = Revs::new(ctx, &setup)?;
+    let mut objects = Objects::open(&setup);
+    objects.use_commit_graph(&setup, &config);
+    let mut revs = Revs::new(ctx, &setup)?;
+    revs.use_commit_graph(&setup);
     let head = store.read_raw("HEAD").ok().flatten();
     let current = match &head {
         Some(Target::Symbolic(t)) => t.strip_prefix("refs/heads/").map(str::to_owned),
@@ -322,6 +327,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let delete_merged = delete_merged.take();
     let filtering = !specs.is_empty() || !forked.is_empty();
     let c = Ctx {
+        reach: Default::default(),
         setup: &setup,
         config: &config,
         advisor,
@@ -1211,11 +1217,11 @@ impl List {
         if c.objects.kind(&commit) != Some(ObjectKind::Commit) {
             return false;
         }
-        let anc = |a: &ObjectId, d: &ObjectId| c.revs.is_ancestor(a, d);
-        (f.contains.is_empty() || f.contains.iter().any(|x| anc(x, &commit)))
-            && !f.no_contains.iter().any(|x| anc(x, &commit))
-            && (f.merged.is_empty() || f.merged.iter().any(|m| anc(&commit, m)))
-            && !f.no_merged.iter().any(|m| anc(&commit, m))
+        let mut reach = c.reach.borrow_mut();
+        reach
+            .get_or_insert_with(|| f.reach(c.objects))
+            .passes(oid)
+            .unwrap_or(false)
     }
 }
 

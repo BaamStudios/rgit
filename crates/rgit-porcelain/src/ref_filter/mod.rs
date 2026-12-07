@@ -83,6 +83,17 @@ pub trait RefObjects {
     /// The shortest unique abbreviation of `id` with at least `min`
     /// (at least 4) digits.
     fn abbrev(&self, id: &ObjectId, min: usize) -> String;
+    /// The parents of commit `id` when a commit-graph has it (reading it
+    /// spares inflating the commit); `None`: read the commit.
+    fn commit_parents(&self, id: &ObjectId) -> Option<Vec<ObjectId>> {
+        let _ = id;
+        None
+    }
+    /// The generation number of commit `id` when a commit-graph has it.
+    fn commit_generation(&self, id: &ObjectId) -> Option<u64> {
+        let _ = id;
+        None
+    }
 }
 
 /// The object database of a repository handle, with its replace refs.
@@ -304,7 +315,11 @@ pub fn in_store_order<'f>(
             && !k.atom.deref
             && k.atom.kind == Kind::Refname(format::NameMod::Full)
     });
-    by_name && !ignore_case && !atoms.into_iter().any(|a| matches!(a.kind, Kind::IsBase(_)))
+    by_name
+        && !ignore_case
+        && !atoms
+            .into_iter()
+            .any(|a| matches!(a.kind, Kind::IsBase(_) | Kind::AheadBehind(_)))
 }
 
 impl<O: RefObjects + ?Sized> Env<'_, O> {

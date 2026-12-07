@@ -384,7 +384,12 @@ impl RefHooks for Repository {
         self.rev_parse(name).ok()
     }
 
-    fn describe(&self, id: &ObjectId, args: &[String]) -> Vec<u8> {
+    fn describe(
+        &self,
+        _store: &rgit_refs::files::FilesStore,
+        id: &ObjectId,
+        args: &[String],
+    ) -> Vec<u8> {
         let mut o = DescribeOptions::new().rev(id.to_hex());
         for a in args {
             if a == "--tags" {

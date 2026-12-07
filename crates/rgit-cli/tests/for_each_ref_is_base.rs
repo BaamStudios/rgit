@@ -188,3 +188,41 @@ fn worktreepath_in_bare_repository() {
         &[&["for-each-ref", "--format=%(refname) [%(worktreepath)]"]],
     );
 }
+
+/// With a commit-graph the counts, `%(describe)` and the reachability
+/// filters read it, with and without commits newer than the graph.
+#[test]
+fn with_commit_graph() {
+    for newer in [false, true] {
+        let mut fx = fixture().git(["commit-graph", "write", "--reachable"]);
+        if newer {
+            fx = fx.git(["switch", "-q", "-c", "late", "early"]).git([
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "late",
+            ]);
+        }
+        if fx.is_skipped() {
+            return;
+        }
+        all_same(
+            &mut fx,
+            &[
+                &["for-each-ref", "--format=%(refname) %(ahead-behind:main)"],
+                &["for-each-ref", "--format=%(refname) %(ahead-behind:topic)"],
+                &["for-each-ref", "--format=%(refname) %(ahead-behind:v1)"],
+                &["for-each-ref", "--format=%(refname) %(describe)"],
+                &["for-each-ref", "--format=%(refname) %(describe:tags)"],
+                &["for-each-ref", "--contains", "mid"],
+                &["for-each-ref", "--merged", "topic"],
+                &["for-each-ref", "--no-merged", "main"],
+                &["branch", "--contains", "mid"],
+                &["branch", "--merged", "topic"],
+                &["tag", "-l", "--contains", "early"],
+                &["tag", "-l", "--no-merged", "main"],
+            ],
+        );
+    }
+}

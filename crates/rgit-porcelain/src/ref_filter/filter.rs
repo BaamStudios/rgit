@@ -126,9 +126,15 @@ pub struct Reach<'a, O: RefObjects + ?Sized> {
 struct Memo {
     targets: Vec<ObjectId>,
     known: HashMap<ObjectId, bool>,
+    /// The lowest generation number of the targets (`Some(None)`: some
+    /// target has none): commits below it cannot reach any of them.
+    min_gen: Option<Option<u64>>,
 }
 
 fn parents<O: RefObjects + ?Sized>(objects: &O, id: &ObjectId) -> Option<Vec<ObjectId>> {
+    if let Some(p) = objects.commit_parents(id) {
+        return Some(p);
+    }
     match objects.read(id)? {
         (ObjectKind::Commit, data) => rgit_object::Commit::parse(objects.hash(), &data)
             .ok()?
@@ -143,6 +149,7 @@ impl Memo {
         Memo {
             targets: targets.to_vec(),
             known: HashMap::new(),
+            min_gen: None,
         }
     }
 
@@ -153,6 +160,12 @@ impl Memo {
         objects: &O,
         tip: ObjectId,
     ) -> std::result::Result<bool, ObjectId> {
+        let min_gen = *self.min_gen.get_or_insert_with(|| {
+            self.targets
+                .iter()
+                .map(|t| objects.commit_generation(t))
+                .try_fold(u64::MAX, |m, g| g.map(|g| m.min(g)))
+        });
         let mut stack: Vec<(ObjectId, Option<Vec<ObjectId>>)> = vec![(tip, None)];
         while let Some((id, ps)) = stack.pop() {
             if self.known.contains_key(&id) {
@@ -164,6 +177,12 @@ impl Memo {
             }
             match ps {
                 None => {
+                    if let (Some(low), Some(g)) = (min_gen, objects.commit_generation(&id)) {
+                        if g < low {
+                            self.known.insert(id, false);
+                            continue;
+                        }
+                    }
                     let ps = parents(objects, &id).ok_or(id)?;
                     let pending: Vec<ObjectId> = ps
                         .iter()

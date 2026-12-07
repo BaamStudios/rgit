@@ -9,6 +9,7 @@ use std::io::Write;
 
 use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
+use rgit_refs::files::FilesStore;
 use rgit_porcelain::describe::{self, Name};
 use rgit_revwalk::describe::MAX_CANDIDATES;
 use rgit_revwalk::revision::{Flags, ObjectLookup, Resolver};
@@ -21,6 +22,83 @@ use crate::repo::{self, Mode};
 
 const DEFAULT_CANDIDATES: i32 = 10;
 const MIN_ABBREV: usize = 4;
+
+/// What `%(describe)` of many references shares: the names of each set of
+/// options and the commits read so far.
+#[derive(Default)]
+pub(crate) struct Shared {
+    names: HashMap<(Vec<String>, Vec<String>), HashMap<ObjectId, Name>>,
+    commits: HashMap<ObjectId, rgit_revwalk::walk::CommitInfo>,
+}
+
+/// `%(describe[:<options>])` of `id`: `git describe` with the options
+/// `--tags`, `--abbrev=<n>`, `--match=<glob>` and `--exclude=<glob>`
+/// (`args`), in this process. Empty when `git describe` would fail; no
+/// messages.
+pub(crate) fn for_format(revs: &Revs, store: &FilesStore, id: &ObjectId, args: &[String]) -> Vec<u8> {
+    let mut s = Settings {
+        all: false,
+        tags: false,
+        long: false,
+        first_parent: false,
+        debug: false,
+        always: false,
+        abbrev: None,
+        candidates: DEFAULT_CANDIDATES as usize,
+    };
+    let (mut patterns, mut excludes) = (Vec::new(), Vec::new());
+    for a in args {
+        if a == "--tags" {
+            s.tags = true;
+        } else if let Some(n) = a.strip_prefix("--abbrev=") {
+            s.abbrev = match n.parse::<usize>() {
+                Ok(0) => Some(0),
+                Ok(n) => Some(n.max(MIN_ABBREV)),
+                Err(_) => return Vec::new(),
+            };
+        } else if let Some(g) = a.strip_prefix("--match=") {
+            patterns.push(g.to_owned());
+        } else if let Some(g) = a.strip_prefix("--exclude=") {
+            excludes.push(g.to_owned());
+        }
+    }
+    let line = revs.with_resolver(|r| {
+        let objects = r.repo().objects;
+        let mut shared = revs.describe_cache.borrow_mut();
+        let key = (patterns, excludes);
+        if !shared.names.contains_key(&key) {
+            let names = describe::collect_names(
+                objects,
+                store,
+                &describe::Names {
+                    all: false,
+                    patterns: &key.0,
+                    excludes: &key.1,
+                },
+            )
+            .ok()?;
+            shared.names.insert(key.clone(), names);
+        }
+        let Shared { names, commits } = &mut *shared;
+        let names = &names[&key];
+        if names.is_empty() {
+            return None;
+        }
+        let cache = RefCell::new(std::mem::take(commits));
+        let d = Describer {
+            r,
+            objects,
+            names,
+            s: &s,
+            quiet: true,
+            cache: Some(&cache),
+        };
+        let line = d.describe_arg(&id.to_hex()).ok();
+        *commits = cache.into_inner();
+        line
+    });
+    line.map(String::into_bytes).unwrap_or_default()
+}
 
 struct Settings {
     all: bool,
@@ -151,7 +229,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = refs_support::load_config(ctx, &setup)?;
     let store = refs_support::ref_store(&setup, &config);
-    let revs = Revs::new(ctx, &setup)?;
+    let mut revs = Revs::new(ctx, &setup)?;
+    revs.use_commit_graph(&setup);
     let settings = Settings {
         all: all.get(),
         tags: tags.get(),
@@ -187,11 +266,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if names.is_empty() && !settings.always {
             return Err(Die::Fatal(msg::NO_NAMES.to_owned()));
         }
+        let commit_cache = RefCell::new(HashMap::new());
         let d = Describer {
             r,
             objects,
             names: &names,
             s: &settings,
+            quiet: false,
+            cache: Some(&commit_cache),
         };
         let mut out = crate::argv::stdout();
         for arg in &args {
@@ -247,6 +329,10 @@ struct Describer<'a, 'r> {
     objects: &'a dyn ObjectLookup,
     names: &'a HashMap<ObjectId, Name>,
     s: &'a Settings,
+    /// No warnings (`%(describe)`).
+    quiet: bool,
+    /// Commits read by earlier searches.
+    cache: Option<&'a RefCell<HashMap<ObjectId, rgit_revwalk::walk::CommitInfo>>>,
 }
 
 impl Describer<'_, '_> {
@@ -288,7 +374,7 @@ impl Describer<'_, '_> {
     /// differs from its reference (such names always get the long form).
     fn display(&self, n: &Name) -> (String, bool) {
         let (shown, own) = describe::display(self.objects, n, self.s.all);
-        if let Some(own) = &own {
+        if let Some(own) = own.as_ref().filter(|_| !self.quiet) {
             eprintln!("warning: {}", msg::externally_known(&n.path, own));
         }
         (shown, own.is_some())
@@ -328,7 +414,17 @@ impl Describer<'_, '_> {
             first_parent: s.first_parent,
             candidates: s.candidates,
         };
-        let out = describe::search(self.objects, self.names, commit, &search).map_err(bad_object)?;
+        let out = match self.cache {
+            Some(cache) => describe::search_cached(
+                self.objects,
+                self.names,
+                commit,
+                &search,
+                &mut cache.borrow_mut(),
+            ),
+            None => describe::search(self.objects, self.names, commit, &search),
+        }
+        .map_err(bad_object)?;
         if out.candidates.is_empty() {
             if s.always {
                 return Ok(self.hex(commit));
