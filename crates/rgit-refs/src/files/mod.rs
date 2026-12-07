@@ -126,6 +126,22 @@ pub struct FilesStore {
 /// The parsed `packed-refs` with the stamp of the file it came from.
 type PackedCache = Option<(PackedStamp, Arc<PackedRefs>)>;
 
+/// A parsed `packed-refs` shared by the stores of the process.
+struct SharedPacked {
+    path: PathBuf,
+    kind: HashKind,
+    stamp: PackedStamp,
+    refs: Arc<PackedRefs>,
+}
+
+/// The `packed-refs` files parsed last in this process (the stamp decides
+/// whether an entry still describes the file on disk, as for a store's own
+/// cache).
+static SHARED_PACKED: Mutex<Vec<SharedPacked>> = Mutex::new(Vec::new());
+
+/// How many repositories' `packed-refs` [`SHARED_PACKED`] keeps.
+const SHARED_PACKED_MAX: usize = 4;
+
 /// What identifies one version of `packed-refs` on disk: a rewrite renames
 /// a new file over it, which changes these (as with git's own snapshot of
 /// the file, a change that keeps all of them is not noticed).
@@ -292,6 +308,9 @@ impl FilesStore {
 
     /// `packed-refs` for lookups: parsed once and reused while the file
     /// on disk stays the same (a fetch looks up every advertised tag).
+    /// The parsed file is also shared with the other stores of the
+    /// process ([`SHARED_PACKED`]): a command opens several for the same
+    /// repository (`status` reads the replace refs three times).
     /// Transactions read the file themselves under its lock.
     fn packed_snapshot(&self) -> Result<Arc<PackedRefs>, Error> {
         let path = self.packed_refs_path();
@@ -310,19 +329,47 @@ impl FilesStore {
                 }
             }
         }
+        let shared = SHARED_PACKED.lock().ok().and_then(|list| {
+            list.iter()
+                .find(|e| e.path == path && e.kind == self.kind && e.stamp == stamp)
+                .map(|e| Arc::clone(&e.refs))
+        });
         // Read after the stat: a file replaced in between is cached with
         // the older stamp and read again next time.
-        let refs = Arc::new(self.packed_refs()?);
+        let refs = match shared {
+            Some(refs) => refs,
+            None => {
+                let refs = Arc::new(self.packed_refs()?);
+                if let Ok(mut list) = SHARED_PACKED.lock() {
+                    list.retain(|e| e.path != path);
+                    if list.len() >= SHARED_PACKED_MAX {
+                        list.remove(0);
+                    }
+                    list.push(SharedPacked {
+                        path,
+                        kind: self.kind,
+                        stamp,
+                        refs: Arc::clone(&refs),
+                    });
+                }
+                refs
+            }
+        };
         if let Ok(mut cache) = self.packed_cache.lock() {
             *cache = Some((stamp, Arc::clone(&refs)));
         }
         Ok(refs)
     }
 
-    /// Drops the cached `packed-refs` (after writing it).
+    /// Drops the cached `packed-refs` (after writing it), also the copy
+    /// shared with the other stores of the process.
     pub(crate) fn forget_packed(&self) {
         if let Ok(mut cache) = self.packed_cache.lock() {
             *cache = None;
+        }
+        let path = self.packed_refs_path();
+        if let Ok(mut list) = SHARED_PACKED.lock() {
+            list.retain(|e| e.path != path);
         }
     }
 
