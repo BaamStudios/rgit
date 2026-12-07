@@ -69,6 +69,9 @@ pub struct Repo {
     /// write changes its form, so the index wants to be written
     /// (git-update-index(1), "SPLIT INDEX").
     pub split_toggled: std::cell::Cell<bool>,
+    /// The diff settings from the configuration, read once
+    /// ([`crate::diff::output::ConfigCache`]).
+    pub diff_config: crate::diff::output::ConfigCache,
 }
 
 impl Deref for Repo {
@@ -163,6 +166,7 @@ impl Repo {
             fsmonitor_changed: std::cell::Cell::new(false),
             fsmonitor_reported: std::cell::RefCell::default(),
             split_toggled: std::cell::Cell::new(false),
+            diff_config: Default::default(),
         }
     }
 

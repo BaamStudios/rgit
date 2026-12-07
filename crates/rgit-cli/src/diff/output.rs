@@ -188,6 +188,50 @@ fn submodule_format_config(repo: Option<&Repo>) -> SubmoduleFormat {
 
 pub use rgit_porcelain::diff::core::Pickaxe;
 
+/// The settings [`Output::new`] and [`Output::set_color`] take from the
+/// configuration and the environment, kept with the repository: `log -p`
+/// and `log --stat` make an [`Output`] for every commit, and git reads
+/// these once per command. A value is kept only once it was read without
+/// an error (an error ends the command anyway).
+#[derive(Default)]
+pub struct ConfigCache {
+    /// [`rgit_porcelain::diff::settings::Settings::read`], for plumbing
+    /// (`[0]`) and porcelain (`[1]`).
+    settings: [std::cell::OnceCell<std::rc::Rc<rgit_porcelain::diff::settings::Settings>>; 2],
+    /// The context from `GIT_DIFF_OPTS`.
+    diff_opts_context: std::cell::OnceCell<Option<usize>>,
+    /// `diff.colorMoved` (porcelain).
+    color_moved: std::cell::OnceCell<Option<super::moved::Mode>>,
+    /// `core.whitespace`.
+    ws_rule: std::cell::OnceCell<WsRule>,
+    /// `diff.wsErrorHighlight`.
+    ws_highlight: std::cell::OnceCell<u8>,
+    /// `diff.relative`.
+    relative: std::cell::OnceCell<bool>,
+    /// `diff.submodule` (porcelain).
+    submodule_format: std::cell::OnceCell<SubmoduleFormat>,
+    /// `$COLUMNS` or 80.
+    terminal_width: std::cell::OnceCell<usize>,
+    /// Whether to colour, for the `--color` option it was decided for
+    /// (porcelain, plumbing).
+    color_on: [std::cell::OnceCell<(Option<rgit_config::color::ColorBool>, bool)>; 2],
+    /// The colours from `color.diff.<slot>`.
+    colors: std::cell::OnceCell<DiffColors>,
+}
+
+/// The value in `cell`, else `f()` (kept when it is not an error).
+fn cached<T: Clone>(
+    cell: &std::cell::OnceCell<T>,
+    f: impl FnOnce() -> Result<T, Die>,
+) -> Result<T, Die> {
+    if let Some(v) = cell.get() {
+        return Ok(v.clone());
+    }
+    let v = f()?;
+    let _ = cell.set(v.clone());
+    Ok(v)
+}
+
 /// The diffcore settings: those of the configuration
 /// ([`rgit_porcelain::diff::settings::Settings::core`]), then the command
 /// line.
@@ -311,6 +355,9 @@ impl<'a> Output<'a> {
         porcelain: bool,
     ) -> Result<Output<'a>, Die> {
         let config_bool = |key: &str| repo.and_then(|r| r.config.bool(key).ok().flatten());
+        // Without a repository nothing is kept.
+        let uncached = ConfigCache::default();
+        let cache = repo.map_or(&uncached, |r| &r.diff_config);
         let default_abbrev = repo.map_or(7, |r| r.default_abbrev());
         let abbrev_len = |a: Option<usize>| match a {
             None => default_abbrev,
@@ -333,9 +380,11 @@ impl<'a> Output<'a> {
         // The `diff.*` settings, shared with the library (errors in git's
         // order: diff.context, diff.interHunkContext, diff.algorithm,
         // diff.renames, diff.renameLimit).
-        let settings =
+        let settings = cached(&cache.settings[usize::from(porcelain)], || {
             rgit_porcelain::diff::settings::Settings::read(repo.map(|r| &r.config), porcelain)
-                .map_err(crate::repo_objects::die)?;
+                .map(std::rc::Rc::new)
+                .map_err(crate::repo_objects::die)
+        })?;
         let mut diff = settings.diff.clone();
         if let Some(c) = opts.context {
             diff.context = c;
@@ -345,13 +394,15 @@ impl<'a> Output<'a> {
         }
         // GIT_DIFF_OPTS=--unified=<n> or -u<n> wins over the command line
         // (Documentation/git.adoc).
-        if let Ok(v) = std::env::var("GIT_DIFF_OPTS") {
-            let n = v
-                .strip_prefix("--unified=")
-                .or_else(|| v.strip_prefix("-u"));
-            if let Some(n) = n.and_then(|n| n.parse::<usize>().ok()) {
-                diff.context = n;
-            }
+        let env_context = cached(&cache.diff_opts_context, || {
+            Ok(std::env::var("GIT_DIFF_OPTS").ok().and_then(|v| {
+                v.strip_prefix("--unified=")
+                    .or_else(|| v.strip_prefix("-u"))
+                    .and_then(|n| n.parse::<usize>().ok())
+            }))
+        })?;
+        if let Some(n) = env_context {
+            diff.context = n;
         }
         if let Some(h) = opts.indent_heuristic {
             diff.indent_heuristic = h;
@@ -402,18 +453,24 @@ impl<'a> Output<'a> {
                     )
                 })
         };
-        let configured_mode = match config_value("diff.colormoved") {
-            Some((v, e)) => match super::moved::Mode::parse(&v, true) {
-                Some(m) => Some(m),
-                None => {
-                    crate::messages::print_error(msg::COLOR_MOVED_MUST_BE);
-                    return Err(Die::Fatal(crate::revisions::unable_to_parse(
-                        "diff.colormoved",
-                        e,
-                    )));
+        let configured_mode = if porcelain {
+            cached(&cache.color_moved, || {
+                match config_value("diff.colormoved") {
+                    Some((v, e)) => match super::moved::Mode::parse(&v, true) {
+                        Some(m) => Ok(Some(m)),
+                        None => {
+                            crate::messages::print_error(msg::COLOR_MOVED_MUST_BE);
+                            Err(Die::Fatal(crate::revisions::unable_to_parse(
+                                "diff.colormoved",
+                                e,
+                            )))
+                        }
+                    },
+                    None => Ok(None),
                 }
-            },
-            None => None,
+            })?
+        } else {
+            None
         };
         let moved_mode = match opts.color_moved {
             Some(Some(m)) => m,
@@ -474,7 +531,12 @@ impl<'a> Output<'a> {
         // diff.relative applies to the porcelain and format-patch.
         let relative_on = match &opts.relative {
             Some(r) => r.is_some(),
-            None => (porcelain || opts.format_patch) && config_bool("diff.relative") == Some(true),
+            None => {
+                (porcelain || opts.format_patch)
+                    && cached(&cache.relative, || {
+                        Ok(config_bool("diff.relative") == Some(true))
+                    })?
+            }
         };
         let relative = match (&opts.relative, relative_on) {
             (_, false) => None,
@@ -511,35 +573,39 @@ impl<'a> Output<'a> {
                 Some((mode, regex))
             }
         };
-        let ws_rule = match repo.and_then(|r| r.config.get("core.whitespace")) {
-            Some(e) => {
-                let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
-                for w in ws_rule::invalid_tab_widths(&v) {
-                    eprintln!("warning: {}", msg::tab_width_out_of_range(w));
-                }
-                WsRule::parse(&v).map_err(|_| Die::Fatal(msg::WS_RULE_CONFLICT.to_string()))?
-            }
-            None => WsRule::default(),
-        };
-        let ws_highlight = match opts.ws_error_highlight {
-            Some(k) => k,
-            None => match repo.and_then(|r| r.config.get("diff.wserrorhighlight")) {
+        let ws_rule = cached(&cache.ws_rule, || {
+            Ok(match repo.and_then(|r| r.config.get("core.whitespace")) {
                 Some(e) => {
                     let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
-                    let Some(k) = super::color::parse_highlight(&v) else {
-                        crate::messages::print_error(&msg::unknown_config_value(
-                            "diff.wserrorhighlight",
-                            &v,
-                        ));
-                        return Err(Die::Fatal(crate::revisions::unable_to_parse(
-                            "diff.wserrorhighlight",
-                            e,
-                        )));
-                    };
-                    k
+                    for w in ws_rule::invalid_tab_widths(&v) {
+                        eprintln!("warning: {}", msg::tab_width_out_of_range(w));
+                    }
+                    WsRule::parse(&v).map_err(|_| Die::Fatal(msg::WS_RULE_CONFLICT.to_string()))?
                 }
-                None => super::color::HIGHLIGHT_NEW,
-            },
+                None => WsRule::default(),
+            })
+        })?;
+        let ws_highlight = match opts.ws_error_highlight {
+            Some(k) => k,
+            None => cached(&cache.ws_highlight, || {
+                match repo.and_then(|r| r.config.get("diff.wserrorhighlight")) {
+                    Some(e) => {
+                        let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
+                        let Some(k) = super::color::parse_highlight(&v) else {
+                            crate::messages::print_error(&msg::unknown_config_value(
+                                "diff.wserrorhighlight",
+                                &v,
+                            ));
+                            return Err(Die::Fatal(crate::revisions::unable_to_parse(
+                                "diff.wserrorhighlight",
+                                e,
+                            )));
+                        };
+                        Ok(k)
+                    }
+                    None => Ok(super::color::HIGHLIGHT_NEW),
+                }
+            })?,
         };
         if opts.pickaxe_both || (opts.pickaxe.is_some() && !opts.find_object.is_empty()) {
             return Err(Die::Fatal(msg::PICKAXE_EXCLUSIVE.to_string()));
@@ -580,7 +646,9 @@ impl<'a> Output<'a> {
             suppress_blank_empty: settings.suppress_blank_empty,
             submodule_format: match opts.submodule_format {
                 Some(f) => f,
-                None if porcelain => submodule_format_config(repo),
+                None if porcelain => *cache
+                    .submodule_format
+                    .get_or_init(|| submodule_format_config(repo)),
                 None => SubmoduleFormat::Short,
             },
             limit_needed: std::cell::Cell::new(None),
@@ -646,7 +714,11 @@ impl<'a> Output<'a> {
                 // The terminal width (porcelain) or 80, less the
                 // --line-prefix.
                 width: opts.stat_width.unwrap_or_else(|| {
-                    let w = if porcelain { terminal_width() } else { 80 };
+                    let w = if porcelain {
+                        *cache.terminal_width.get_or_init(terminal_width)
+                    } else {
+                        80
+                    };
                     let prefix = opts.line_prefix.as_deref().map_or(0, visible_width);
                     w.saturating_sub(prefix).max(1)
                 }),
@@ -666,22 +738,37 @@ impl<'a> Output<'a> {
     pub fn set_color(&mut self, opts: &DiffOpts) -> Result<(), Die> {
         let empty = ConfigSet::new();
         let config = self.repo.map_or(&empty, |r| &r.config);
-        let on = if self.porcelain {
-            // `diff.color` is the old name of `color.diff`.
-            let var = if config.get("color.diff").is_none() && config.get("diff.color").is_some() {
-                "diff.color"
+        let uncached = ConfigCache::default();
+        let cache = self.repo.map_or(&uncached, |r| &r.diff_config);
+        let decide = || {
+            if self.porcelain {
+                // `diff.color` is the old name of `color.diff`.
+                let var =
+                    if config.get("color.diff").is_none() && config.get("diff.color").is_some() {
+                        "diff.color"
+                    } else {
+                        "color.diff"
+                    };
+                crate::color::want(config, Some(var), opts.color)
             } else {
-                "color.diff"
-            };
-            crate::color::want(config, Some(var), opts.color)?
-        } else {
-            match opts.color {
-                Some(c) => crate::color::want(config, None, Some(c))?,
-                None => false,
+                match opts.color {
+                    Some(c) => crate::color::want(config, None, Some(c)),
+                    None => Ok(false),
+                }
+            }
+        };
+        // Kept for the `--color` it was decided for.
+        let cell = &cache.color_on[usize::from(self.porcelain)];
+        let on = match cell.get() {
+            Some((cli, on)) if *cli == opts.color => *on,
+            _ => {
+                let on = decide()?;
+                let _ = cell.set((opts.color, on));
+                on
             }
         };
         self.colors = if on {
-            Some(super::color::from_config(config)?)
+            Some(cached(&cache.colors, || super::color::from_config(config))?)
         } else {
             None
         };

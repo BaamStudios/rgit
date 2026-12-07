@@ -139,6 +139,7 @@ impl Super {
     /// Re-read the configuration after this process changed it.
     pub fn reload_config(&mut self) -> Result<(), Die> {
         self.repo.config = crate::repo_objects::load_config(&self.ctx, Some(&self.repo.setup))?;
+        self.repo.diff_config = Default::default();
         Ok(())
     }
 
