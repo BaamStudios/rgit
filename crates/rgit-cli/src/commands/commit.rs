@@ -2182,6 +2182,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     rgit_porcelain::commit::after_commit(
         &mut AfterSteps {
             ctx,
+            repo: &repo,
             hooks: &git_hooks,
             hook_opts: &hook_opts(&repo.index_path(), &[]),
             author: &author,
@@ -2249,6 +2250,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// ([`rgit_porcelain::commit::after_commit`]).
 struct AfterSteps<'a> {
     ctx: &'a Context,
+    repo: &'a Repo,
     hooks: &'a rgit_hook::Hooks,
     hook_opts: &'a RunOptions<'a>,
     author: &'a Signature,
@@ -2259,7 +2261,7 @@ impl rgit_porcelain::commit::AfterCommit for AfterSteps<'_> {
     type Error = Die;
 
     fn rerere(&mut self) -> Result<(), Die> {
-        crate::rerere::auto(self.ctx, None)
+        crate::rerere::auto_in(self.ctx, self.repo, None)
     }
 
     fn post_commit(&mut self) -> Result<(), Die> {

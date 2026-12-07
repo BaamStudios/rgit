@@ -20,6 +20,7 @@ use crate::messages as msg;
 use crate::objects::{Objects, read_blob, tree_entries, tree_entries_skipping};
 use crate::parallel::ParallelCheckout;
 use crate::path::{PathOptions, verify_checkout_path};
+use crate::readahead::ReadAhead;
 use crate::submodule::{Move, Submodules};
 
 /// The trees to merge into the index.
@@ -495,79 +496,118 @@ impl Plan {
         let mut collided = Vec::new();
         let mut parallel = ParallelCheckout::new(filter.parallel_config(), wt.root, odb)
             .detect_existing(collisions);
-        for path in &update {
-            tick(&mut meter);
-            let Ok(pos) = index.position(path, Stage::MERGED) else {
-                continue;
-            };
-            let entry = index.entries()[pos].clone();
-            let existed = collisions
-                && !entry.mode.is_gitlink()
-                && fs::symlink_metadata(join(wt.root, path)).is_ok();
-            if let Some(res) = checkout::stream_entry(odb, filter, wt.root, path, &entry) {
+        // Without parallel checkout the blobs are read ahead on another
+        // thread while the files are written in order.
+        let sync_odb = odb.as_sync().filter(|_| !parallel.enabled());
+        let ahead = sync_odb.filter(|_| ReadAhead::threads() > 0).and_then(|_| {
+            ReadAhead::new(
+                update
+                    .iter()
+                    .map(|path| {
+                        let pos = index.position(path, Stage::MERGED).ok()?;
+                        let e = &index.entries()[pos];
+                        (!e.mode.is_gitlink()).then_some(e.id)
+                    })
+                    .collect(),
+            )
+        });
+        std::thread::scope(|scope| {
+            if let (Some(ahead), Some(odb)) = (&ahead, sync_odb) {
+                for _ in 0..ReadAhead::threads() {
+                    scope.spawn(move || ahead.run(odb));
+                }
+            }
+            // The readers stop however the loop ends.
+            struct StopGuard<'r>(Option<&'r ReadAhead>);
+            impl Drop for StopGuard<'_> {
+                fn drop(&mut self) {
+                    if let Some(a) = self.0 {
+                        a.stop();
+                    }
+                }
+            }
+            let _stop = StopGuard(ahead.as_ref());
+            for (job, path) in update.iter().enumerate() {
+                tick(&mut meter);
+                let pre = ahead.as_ref().and_then(|a| a.take(job));
+                let Ok(pos) = index.position(path, Stage::MERGED) else {
+                    continue;
+                };
+                let entry = index.entries()[pos].clone();
+                let existed = collisions
+                    && !entry.mode.is_gitlink()
+                    && fs::symlink_metadata(join(wt.root, path)).is_ok();
+                // A blob read ahead is not a big one.
+                let streamed = if pre.is_some() {
+                    None
+                } else {
+                    checkout::stream_entry(odb, filter, wt.root, path, &entry)
+                };
+                if let Some(res) = streamed {
+                    if existed {
+                        collided.push(pos);
+                    }
+                    match res {
+                        Ok(meta) => {
+                            if let Some(e) = index.entry_mut(pos) {
+                                e.stat = stat_at(wt.root, path, &meta);
+                                wt.checker.note_clean(e);
+                                wt.checker.note_uptodate(e);
+                            }
+                        }
+                        Err(e) => errors.push(e.to_string()),
+                    }
+                    continue;
+                }
+                if parallel.enabled() {
+                    match parallel.enqueue(pos, path, &entry, filter) {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(e) => {
+                            errors.push(e.to_string());
+                            continue;
+                        }
+                    }
+                }
                 if existed {
                     collided.push(pos);
                 }
-                match res {
-                    Ok(meta) => {
+                let data = if entry.mode.is_gitlink() {
+                    Vec::new()
+                } else {
+                    match pre.map_or_else(|| read_blob(odb, &entry.id), Ok) {
+                        Ok(d) if entry.mode.is_file() => {
+                            match filter.to_worktree_delayable(path, &entry.id, d) {
+                                Some(d) => d,
+                                None => {
+                                    delayed += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                        Ok(d) => d,
+                        Err(_) => {
+                            errors.push(msg::unable_to_read_sha1_of(
+                                &lossy(path),
+                                &entry.id.to_hex(),
+                            ));
+                            continue;
+                        }
+                    }
+                };
+                match checkout::write_entry(wt.root, path, &entry, &data, symlinks) {
+                    Ok(Some(meta)) => {
                         if let Some(e) = index.entry_mut(pos) {
                             e.stat = stat_at(wt.root, path, &meta);
                             wt.checker.note_clean(e);
                             wt.checker.note_uptodate(e);
                         }
                     }
+                    Ok(None) => {}
                     Err(e) => errors.push(e.to_string()),
                 }
-                continue;
             }
-            if parallel.enabled() {
-                match parallel.enqueue(pos, path, &entry, filter) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(e) => {
-                        errors.push(e.to_string());
-                        continue;
-                    }
-                }
-            }
-            if existed {
-                collided.push(pos);
-            }
-            let data = if entry.mode.is_gitlink() {
-                Vec::new()
-            } else {
-                match read_blob(odb, &entry.id) {
-                    Ok(d) if entry.mode.is_file() => {
-                        match filter.to_worktree_delayable(path, &entry.id, d) {
-                            Some(d) => d,
-                            None => {
-                                delayed += 1;
-                                continue;
-                            }
-                        }
-                    }
-                    Ok(d) => d,
-                    Err(_) => {
-                        errors.push(msg::unable_to_read_sha1_of(
-                            &lossy(path),
-                            &entry.id.to_hex(),
-                        ));
-                        continue;
-                    }
-                }
-            };
-            match checkout::write_entry(wt.root, path, &entry, &data, symlinks) {
-                Ok(Some(meta)) => {
-                    if let Some(e) = index.entry_mut(pos) {
-                        e.stat = stat_at(wt.root, path, &meta);
-                        wt.checker.note_clean(e);
-                        wt.checker.note_uptodate(e);
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => errors.push(e.to_string()),
-            }
-        }
+        });
         for o in parallel.run() {
             match o.result {
                 Ok(meta) => {

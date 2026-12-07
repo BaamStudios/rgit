@@ -109,7 +109,7 @@ fn parse_one(
     } else {
         let id = ObjectId::from_bytes(kind, trailer).map_err(|_| Error::Corrupt("trailer"))?;
         if opts.verify_checksum {
-            let mut hasher = Hasher::new(kind);
+            let mut hasher = Hasher::new_checksum(kind);
             hasher.update(&data[..body_end]);
             // A collision attack on the index checksum is just a mismatch.
             let actual = hasher.finalize().unwrap_or_else(|e| e.id);
@@ -126,7 +126,13 @@ fn parse_one(
     index.version = version;
     index.checksum = checksum;
 
-    let blocks = offset_table(body, kind, count).filter(|b| b.len() > 1);
+    let blocks = offset_table(body, kind, count)
+        .filter(|b| b.len() > 1)
+        .or_else(|| {
+            (opts.threads != 1)
+                .then(|| scan_blocks(body, kind, version, count))
+                .flatten()
+        });
     let (entries, mut pos) = match blocks {
         Some(blocks) if opts.threads != 1 => {
             parse_threaded(body, kind, version, &blocks, opts.threads)?
@@ -319,7 +325,7 @@ fn offset_table(body: &[u8], kind: HashKind, count: usize) -> Option<Vec<(usize,
         return None;
     }
     // The hash covers the signature and size of every extension before it.
-    let mut hasher = Hasher::new(kind);
+    let mut hasher = Hasher::new_checksum(kind);
     let mut pos = entries_end;
     let mut ieot = None;
     while pos < eoie {
@@ -348,6 +354,60 @@ fn offset_table(body: &[u8], kind: HashKind, count: usize) -> Option<Vec<(usize,
     let total: usize = blocks.iter().map(|b| b.1).sum();
     let ordered = blocks.windows(2).all(|w| w[0].0 < w[1].0);
     (total == count && ordered && blocks.first()?.0 == HEADER_LEN).then_some(blocks)
+}
+
+/// Entries below this are parsed on one thread when the index has no
+/// offset table.
+const SCAN_MIN_ENTRIES: usize = 16384;
+/// Blocks [`scan_blocks`] makes, at most.
+const SCAN_BLOCKS: usize = 8;
+
+/// Without an offset table (`IEOT`): the blocks of a large version 2 or 3
+/// index found by stepping over its entries (their length follows from
+/// the flags), so that they can be parsed on several threads. `None` for
+/// small or version 4 indexes and anything that does not look right (the
+/// sequential parse then reports it).
+fn scan_blocks(
+    body: &[u8],
+    kind: HashKind,
+    version: u32,
+    count: usize,
+) -> Option<Vec<(usize, usize)>> {
+    if version == 4 || count < SCAN_MIN_ENTRIES {
+        return None;
+    }
+    let parts = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(SCAN_BLOCKS);
+    if parts < 2 {
+        return None;
+    }
+    let per = count.div_ceil(parts);
+    let min_entry = STAT_LEN + kind.byte_len() + 2;
+    let mut blocks = Vec::with_capacity(parts);
+    let mut pos = HEADER_LEN;
+    for i in 0..count {
+        if i % per == 0 {
+            blocks.push((pos, per.min(count - i)));
+        }
+        let flags_at = pos + min_entry - 2;
+        let raw_flags = be16(body.get(flags_at..flags_at + 2)?);
+        let mut name_at = pos + min_entry;
+        if raw_flags & bits::EXTENDED != 0 {
+            name_at += 2;
+        }
+        let name_len = usize::from(raw_flags & bits::NAME_MASK);
+        let len = if name_len < usize::from(bits::NAME_MASK) {
+            name_len
+        } else {
+            body.get(name_at..)?.iter().position(|&b| b == 0)?
+        };
+        pos += (name_at - pos + len + 8) & !7;
+        if pos > body.len() {
+            return None;
+        }
+    }
+    Some(blocks)
 }
 
 /// Parses the entries block by block on several threads.
@@ -387,7 +447,7 @@ fn parse_threaded(
             .map(|h| h.join().unwrap_or(Err(Error::Corrupt("entry block"))))
             .collect()
     });
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(blocks.iter().map(|b| b.1).sum());
     let mut end = HEADER_LEN;
     for r in results {
         let (mut part, e) = r?;
