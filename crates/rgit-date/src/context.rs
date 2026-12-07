@@ -271,8 +271,16 @@ const DEFAULT_RULES: &str = ",M3.2.0,M11.1.0";
 /// summer time name but no rules gets `DEFAULT_RULES` instead of being
 /// ignored. For the command line; see [`zone_from_tz`].
 pub fn local_zone() -> TimeZone {
-    if let Some(z) = std::env::var("TZ").ok().as_deref().and_then(ruleless_posix) {
+    let tz = std::env::var("TZ");
+    if let Some(z) = tz.as_deref().ok().and_then(ruleless_posix) {
         return z;
+    }
+    // Without `TZ` the zone file `/etc/localtime` names is read directly
+    // (as `TimeZone::system` would find it, without first listing the
+    // zone database).
+    #[cfg(unix)]
+    if matches!(tz, Err(std::env::VarError::NotPresent)) {
+        return configured_zone();
     }
     TimeZone::system()
 }
@@ -347,9 +355,23 @@ fn configured_zone() -> TimeZone {
         if let Ok(target) = std::fs::read_link(path)
             && let Some(target) = target.to_str()
             && let Some(at) = target.rfind("zoneinfo/")
-            && let Ok(z) = TimeZone::get(&target[at + "zoneinfo/".len()..])
         {
-            return z;
+            let name = &target[at + "zoneinfo/".len()..];
+            // The file the link names, read directly: a lookup by name
+            // first lists the whole zone database (some 20 directories).
+            let file = if target.starts_with('/') {
+                std::path::PathBuf::from(target)
+            } else {
+                path.parent().unwrap_or(path).join(target)
+            };
+            if let Ok(data) = std::fs::read(&file)
+                && let Ok(z) = TimeZone::tzif(name, &data)
+            {
+                return z;
+            }
+            if let Ok(z) = TimeZone::get(name) {
+                return z;
+            }
         }
         if let Ok(data) = std::fs::read(path)
             && let Ok(z) = TimeZone::tzif("Local", &data)
