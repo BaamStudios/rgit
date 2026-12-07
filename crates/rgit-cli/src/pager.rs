@@ -254,31 +254,50 @@ pub fn disabled(ctx: &Context, config: &ConfigSet) -> bool {
 /// configuration again for every child environment (every opened
 /// repository computes one).
 pub fn disabled_for_children(ctx: &Context) -> bool {
-    type Key = (
-        String,
-        Option<bool>,
-        Vec<(String, Option<String>)>,
-        Option<String>,
-        Option<String>,
-        Option<std::path::PathBuf>,
-    );
-    static CACHE: std::sync::Mutex<Option<(Key, bool)>> = std::sync::Mutex::new(None);
-    let key: Key = (
+    let key = children_key(ctx);
+    if let Some((k, v)) = &*CHILDREN.lock().unwrap_or_else(|e| e.into_inner()) {
+        if *k == key {
+            return *v;
+        }
+    }
+    let v = disabled(ctx, &config(ctx));
+    *CHILDREN.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, v));
+    v
+}
+
+/// Answer [`disabled_for_children`] from `config`, the configuration of
+/// the repository the command just opened in the current directory (it
+/// holds what [`config`] would read), unless it is answered already.
+pub fn seed_for_children(ctx: &Context, config: &ConfigSet) {
+    let key = children_key(ctx);
+    let mut cache = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.as_ref().is_none_or(|(k, _)| *k != key) {
+        *cache = Some((key, disabled(ctx, config)));
+    }
+}
+
+/// What [`disabled_for_children`] depends on: the command, the options
+/// and the directory the repository is looked for from.
+type ChildrenKey = (
+    String,
+    Option<bool>,
+    Vec<(String, Option<String>)>,
+    Option<String>,
+    Option<String>,
+    Option<std::path::PathBuf>,
+);
+
+static CHILDREN: std::sync::Mutex<Option<(ChildrenKey, bool)>> = std::sync::Mutex::new(None);
+
+fn children_key(ctx: &Context) -> ChildrenKey {
+    (
         ctx.command.clone(),
         ctx.paginate,
         ctx.config_parameters.clone(),
         ctx.git_dir.clone(),
         ctx.work_tree.clone(),
         std::env::current_dir().ok(),
-    );
-    if let Some((k, v)) = &*CACHE.lock().unwrap_or_else(|e| e.into_inner()) {
-        if *k == key {
-            return *v;
-        }
-    }
-    let v = disabled(ctx, &config(ctx));
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, v));
-    v
+    )
 }
 
 /// [`setup_for`] with the configuration read by [`config`] (only when a

@@ -101,6 +101,12 @@ impl Repo {
         // With the facts `includeIf "gitdir:"` and `"onbranch:"` test.
         let config = crate::repo::load_config_with_facts(ctx, &setup, false)
             .map_err(|e| config_error(&e))?;
+        // The child environment of the hooks (computed below) asks about
+        // `pager.<cmd>`: for the repository of the current directory it is
+        // answered from this configuration instead of reading it again.
+        if std::env::current_dir().is_ok_and(|d| d == setup.cwd) {
+            crate::pager::seed_for_children(ctx, &config);
+        }
         let mut inner =
             rgit_porcelain::Repo::open_with_config(setup, config, &open_options(ctx, &env))
                 .map_err(die)?;
