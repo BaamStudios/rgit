@@ -5,11 +5,10 @@
 //!
 //! Interim glue until the object database serves packs itself.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use rgit_hash::{HashKind, ObjectId, Prefix};
+use rgit_hash::{HashKind, ObjectId, OidMap, Prefix};
 use rgit_object::ObjectKind;
 use rgit_odb::{LooseOptions, ObjectDatabase, ObjectDirs};
 use rgit_pack::{DeltaBaseCache, PackSet};
@@ -108,8 +107,8 @@ pub type Kept = (ObjectKind, Rc<[u8]>);
 /// bound the memory: when the current one is full it becomes the old one
 /// and the previous old one is dropped.
 pub struct Recent {
-    cur: HashMap<ObjectId, Kept>,
-    old: HashMap<ObjectId, Kept>,
+    cur: OidMap<Kept>,
+    old: OidMap<Kept>,
     bytes: usize,
     max_entries: usize,
     max_bytes: usize,
@@ -120,8 +119,8 @@ impl Recent {
     /// `max_bytes` bytes of content.
     pub fn new(max_entries: usize, max_bytes: usize) -> Recent {
         Recent {
-            cur: HashMap::new(),
-            old: HashMap::new(),
+            cur: OidMap::default(),
+            old: OidMap::default(),
             bytes: 0,
             max_entries,
             max_bytes,

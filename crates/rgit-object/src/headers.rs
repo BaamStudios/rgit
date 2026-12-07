@@ -67,7 +67,9 @@ impl HeaderBlock {
     /// whose last line lacks its LF ([`Error::UnterminatedHeader`]), which
     /// cannot be represented.
     pub fn parse(data: &[u8]) -> Result<HeaderBlock, Error> {
-        let mut headers: Vec<Header> = Vec::new();
+        // A commit has five or six headers (tree, parent, author,
+        // committer, maybe more): one allocation instead of three.
+        let mut headers: Vec<Header> = Vec::with_capacity(6);
         let mut pos = 0;
         let message = loop {
             if pos == data.len() {

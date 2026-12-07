@@ -238,6 +238,12 @@ impl PackData {
     /// the sizes at the start of a delta without inflating all of it).
     pub fn inflate_prefix(&self, h: &EntryHeader, limit: usize) -> Result<Vec<u8>, Error> {
         let input = self.entry_bytes(h.data_offset)?;
+        if limit <= 64 && (h.size as usize) > limit {
+            let mut head = [0u8; 64];
+            if crate::inflate_head::inflate_head(input, &mut head[..limit]).is_some() {
+                return Ok(head[..limit].to_vec());
+            }
+        }
         with_inflater(|d| {
             let mut out = Vec::with_capacity(limit);
             loop {

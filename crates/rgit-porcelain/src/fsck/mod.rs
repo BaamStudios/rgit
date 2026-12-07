@@ -388,6 +388,10 @@ const USED: u8 = 2;
 const REACHABLE: u8 = 4;
 const SEEN: u8 = 8;
 const PROMISOR: u8 = 16;
+/// Entries of [`Checker::number`]'s cache (a power of two).
+const NUM_CACHE: usize = 65536;
+/// Where the kind starts in a flags byte.
+const KIND_BITS: u8 = 5;
 
 /// Link codes: the target's number with its type in the top two bits.
 const KIND_SHIFT: u32 = 30;
@@ -430,17 +434,20 @@ pub struct Checker {
     /// 16-bit prefix `p - 1`.
     fan: Vec<u32>,
     /// Objects only referred to, numbered after `ids`.
-    extra: HashMap<ObjectId, u32>,
+    extra: rgit_hash::OidMap<u32>,
     extra_ids: Vec<ObjectId>,
-    /// Per number: 0 unknown, else the kind code + 1.
-    kind: Vec<u8>,
+    /// Recently numbered ids, see [`Checker::number`].
+    num_cache: Box<[Option<(ObjectId, u32)>]>,
+    /// Per number: the flags, and in the bits from [`KIND_BITS`] up 0
+    /// (kind unknown) or the kind code + 1 (one array: both are looked at
+    /// for every link).
     flags: Vec<u8>,
     /// The numbers in the order the objects were first met.
     order: Vec<u32>,
     /// Per number: its links are `links[start..start + len]`.
     link_start: Vec<u32>,
     link_len: Vec<u32>,
-    links: Vec<u32>,
+    links: Links,
     /// With `name_objects`: the end of each link's path in `path_bytes`.
     link_path_end: Vec<u32>,
     path_bytes: Vec<u8>,
@@ -450,6 +457,39 @@ pub struct Checker {
     default_refs: usize,
     any_promisor: bool,
     objects: u64,
+}
+
+/// The links of all objects, one after the other, in blocks of a fixed
+/// size: a repository has tens of millions of them (every version of a
+/// tree links all of its entries), and a vector would hold the old and the
+/// grown copy at once every time it grows.
+#[derive(Default)]
+struct Links {
+    blocks: Vec<Vec<u32>>,
+    len: usize,
+}
+
+impl Links {
+    /// Links per block (4 MiB).
+    const BLOCK: usize = 1 << 20;
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn push(&mut self, code: u32) {
+        if self.len % Self::BLOCK == 0 {
+            self.blocks.push(Vec::with_capacity(Self::BLOCK));
+        }
+        if let Some(b) = self.blocks.last_mut() {
+            b.push(code);
+        }
+        self.len += 1;
+    }
+
+    fn get(&self, i: usize) -> u32 {
+        self.blocks[i / Self::BLOCK][i % Self::BLOCK]
+    }
 }
 
 impl Checker {
@@ -470,14 +510,14 @@ impl Checker {
             special: Vec::new(),
             ids: Vec::new(),
             fan: Vec::new(),
-            extra: HashMap::new(),
+            extra: rgit_hash::OidMap::default(),
             extra_ids: Vec::new(),
-            kind: Vec::new(),
+            num_cache: vec![None; NUM_CACHE].into_boxed_slice(),
             flags: Vec::new(),
             order: Vec::new(),
             link_start: Vec::new(),
             link_len: Vec::new(),
-            links: Vec::new(),
+            links: Links::default(),
             link_path_end: Vec::new(),
             path_bytes: Vec::new(),
             names: Vec::new(),
@@ -517,6 +557,7 @@ impl Checker {
     fn set_ids(&mut self, ids: Vec<ObjectId>) {
         let n = ids.len();
         assert!(n < NUM_MASK as usize, "too many objects");
+        self.num_cache.fill(None);
         let mut fan = vec![0u32; 65537];
         for id in &ids {
             let b = id.as_bytes();
@@ -527,7 +568,6 @@ impl Checker {
         }
         self.fan = fan;
         self.ids = ids;
-        self.kind = vec![0; n];
         self.flags = vec![0; n];
         self.link_start = vec![0; n];
         self.link_len = vec![0; n];
@@ -540,23 +580,51 @@ impl Checker {
     fn num(&self, id: &ObjectId) -> Option<u32> {
         let b = id.as_bytes();
         let p = usize::from(b[0]) << 8 | usize::from(b[1]);
-        let (lo, hi) = (self.fan[p] as usize, self.fan[p + 1] as usize);
-        match self.ids[lo..hi].binary_search(id) {
-            Ok(i) => Some((lo + i) as u32),
-            Err(_) => self.extra.get(id).copied(),
+        let (mut lo, mut hi) = (self.fan[p] as usize, self.fan[p + 1] as usize);
+        // Compare the leading eight bytes as a number first (ids are
+        // sorted, so their leading bytes are too).
+        let lead = |b: &[u8]| u64::from_be_bytes(b[..8].try_into().expect("ids are longer"));
+        let want = lead(b);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let have = self.ids[mid].as_bytes();
+            let order = match lead(have).cmp(&want) {
+                std::cmp::Ordering::Equal => have.cmp(b),
+                other => other,
+            };
+            match order {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal if self.ids[mid].kind() == id.kind() => {
+                    return Some(mid as u32);
+                }
+                std::cmp::Ordering::Equal => break,
+            }
         }
+        self.extra.get(id).copied()
     }
 
     /// The number of `id`, given one if it has none.
     fn number(&mut self, id: &ObjectId) -> u32 {
+        // Neighbouring trees in a pack are mostly versions of one
+        // directory and name the same objects: a small cache that stays
+        // in the processor's cache saves most of the searches in `ids`.
+        let b = id.as_bytes();
+        let slot = (usize::from(b[2]) << 8 | usize::from(b[3])) & (NUM_CACHE - 1);
+        if let Some((cached, n)) = &self.num_cache[slot] {
+            if cached == id {
+                return *n;
+            }
+        }
         if let Some(n) = self.num(id) {
+            self.num_cache[slot] = Some((*id, n));
             return n;
         }
         let n = (self.ids.len() + self.extra_ids.len()) as u32;
         assert!(n < NUM_MASK, "too many objects");
         self.extra.insert(*id, n);
         self.extra_ids.push(*id);
-        self.kind.push(0);
+        self.num_cache[slot] = Some((*id, n));
         self.flags.push(0);
         self.link_start.push(0);
         self.link_len.push(0);
@@ -590,14 +658,15 @@ impl Checker {
     }
 
     fn kind_of(&self, n: u32) -> Option<ObjectKind> {
-        match self.kind[n as usize] {
+        match self.flags[n as usize] >> KIND_BITS {
             0 => None,
             k => Some(code_kind(k - 1)),
         }
     }
 
     fn set_kind(&mut self, n: u32, kind: ObjectKind) {
-        self.kind[n as usize] = kind_code(kind) + 1;
+        let f = &mut self.flags[n as usize];
+        *f = (*f & ((1 << KIND_BITS) - 1)) | (kind_code(kind) + 1) << KIND_BITS;
     }
 
     /// Whether `id` exists.
@@ -739,7 +808,7 @@ impl Checker {
             let end = start + self.link_len[n as usize] as usize;
             let mut parent_no = 0;
             for li in start..end {
-                let code = self.links[li];
+                let code = self.links.get(li);
                 let t = code & NUM_MASK;
                 let link_kind = code_kind((code >> KIND_SHIFT) as u8);
                 if is_shallow && kind == Some(ObjectKind::Commit) && link_kind == ObjectKind::Commit
@@ -762,7 +831,7 @@ impl Checker {
                         self.names[t as usize] = child.map(String::into_boxed_str);
                     }
                 }
-                if self.kind[t as usize] == 0 {
+                if self.flags[t as usize] >> KIND_BITS == 0 {
                     self.set_kind(t, link_kind);
                 }
                 let tf = self.flags[t as usize];
