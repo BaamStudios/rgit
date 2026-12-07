@@ -126,18 +126,17 @@ fn parse_one(
     index.version = version;
     index.checksum = checksum;
 
-    let blocks = offset_table(body, kind, count)
-        .filter(|b| b.len() > 1)
-        .or_else(|| {
-            (opts.threads != 1)
-                .then(|| scan_blocks(body, kind, version, count))
-                .flatten()
-        });
+    let blocks = offset_table(body, kind, count).filter(|b| b.len() > 1);
     let (entries, mut pos) = match blocks {
         Some(blocks) if opts.threads != 1 => {
             parse_threaded(body, kind, version, &blocks, opts.threads)?
         }
-        _ => parse_entries(body, HEADER_LEN, count, kind, version, false)?,
+        _ => {
+            let min_entry = STAT_LEN + kind.byte_len() + 2;
+            let mut entries = Vec::with_capacity(count.min(body.len() / min_entry));
+            let end = parse_entries(&mut entries, body, HEADER_LEN, count, kind, version, false)?;
+            (entries, end)
+        }
     };
     index.entries = entries;
 
@@ -196,17 +195,17 @@ fn parse_one(
 /// after the last one. In version 4 the first entry of an offset table
 /// `block` strips all of a previous path that is not known here.
 fn parse_entries(
+    entries: &mut Vec<Entry>,
     body: &[u8],
     mut pos: usize,
     count: usize,
     kind: HashKind,
     version: u32,
     block: bool,
-) -> Result<(Vec<Entry>, usize), Error> {
+) -> Result<usize, Error> {
     let hash_len = kind.byte_len();
     // Every entry takes at least STAT_LEN + hash + 2 bytes (v4: + 2 more).
     let min_entry = STAT_LEN + hash_len + 2;
-    let mut entries = Vec::with_capacity(count.min(body.len() / min_entry));
     let mut prev_path: Vec<u8> = Vec::new();
     for i in 0..count {
         let start = pos;
@@ -305,7 +304,7 @@ fn parse_entries(
             read_stat: Some(stat),
         });
     }
-    Ok((entries, pos))
+    Ok(pos)
 }
 
 /// The blocks (offset, entry count) of the Index Entry Offset Table, found
@@ -356,60 +355,6 @@ fn offset_table(body: &[u8], kind: HashKind, count: usize) -> Option<Vec<(usize,
     (total == count && ordered && blocks.first()?.0 == HEADER_LEN).then_some(blocks)
 }
 
-/// Entries below this are parsed on one thread when the index has no
-/// offset table.
-const SCAN_MIN_ENTRIES: usize = 16384;
-/// Blocks [`scan_blocks`] makes, at most.
-const SCAN_BLOCKS: usize = 8;
-
-/// Without an offset table (`IEOT`): the blocks of a large version 2 or 3
-/// index found by stepping over its entries (their length follows from
-/// the flags), so that they can be parsed on several threads. `None` for
-/// small or version 4 indexes and anything that does not look right (the
-/// sequential parse then reports it).
-fn scan_blocks(
-    body: &[u8],
-    kind: HashKind,
-    version: u32,
-    count: usize,
-) -> Option<Vec<(usize, usize)>> {
-    if version == 4 || count < SCAN_MIN_ENTRIES {
-        return None;
-    }
-    let parts = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(SCAN_BLOCKS);
-    if parts < 2 {
-        return None;
-    }
-    let per = count.div_ceil(parts);
-    let min_entry = STAT_LEN + kind.byte_len() + 2;
-    let mut blocks = Vec::with_capacity(parts);
-    let mut pos = HEADER_LEN;
-    for i in 0..count {
-        if i % per == 0 {
-            blocks.push((pos, per.min(count - i)));
-        }
-        let flags_at = pos + min_entry - 2;
-        let raw_flags = be16(body.get(flags_at..flags_at + 2)?);
-        let mut name_at = pos + min_entry;
-        if raw_flags & bits::EXTENDED != 0 {
-            name_at += 2;
-        }
-        let name_len = usize::from(raw_flags & bits::NAME_MASK);
-        let len = if name_len < usize::from(bits::NAME_MASK) {
-            name_len
-        } else {
-            body.get(name_at..)?.iter().position(|&b| b == 0)?
-        };
-        pos += (name_at - pos + len + 8) & !7;
-        if pos > body.len() {
-            return None;
-        }
-    }
-    Some(blocks)
-}
-
 /// Parses the entries block by block on several threads.
 fn parse_threaded(
     body: &[u8],
@@ -425,18 +370,24 @@ fn parse_threaded(
     .clamp(1, blocks.len());
     let per_thread = blocks.len().div_ceil(threads);
     type Part = Result<(Vec<Entry>, usize), Error>;
+    let total: usize = blocks.iter().map(|b| b.1).sum();
     let results: Vec<Part> = std::thread::scope(|s| {
         let handles: Vec<_> = blocks
             .chunks(per_thread)
-            .map(|chunk| {
+            .enumerate()
+            .map(|(n, chunk)| {
+                // The first part has room for all entries: the others are
+                // appended to it.
+                let room = if n == 0 {
+                    total
+                } else {
+                    chunk.iter().map(|b| b.1).sum()
+                };
                 s.spawn(move || -> Part {
-                    let mut out = Vec::new();
+                    let mut out = Vec::with_capacity(room);
                     let mut end = 0;
                     for &(offset, count) in chunk {
-                        let (mut entries, e) =
-                            parse_entries(body, offset, count, kind, version, true)?;
-                        out.append(&mut entries);
-                        end = e;
+                        end = parse_entries(&mut out, body, offset, count, kind, version, true)?;
                     }
                     Ok((out, end))
                 })
@@ -447,8 +398,8 @@ fn parse_threaded(
             .map(|h| h.join().unwrap_or(Err(Error::Corrupt("entry block"))))
             .collect()
     });
-    let mut entries = Vec::with_capacity(blocks.iter().map(|b| b.1).sum());
-    let mut end = HEADER_LEN;
+    let mut results = results.into_iter();
+    let (mut entries, mut end) = results.next().unwrap_or(Ok((Vec::new(), HEADER_LEN)))?;
     for r in results {
         let (mut part, e) = r?;
         entries.append(&mut part);

@@ -39,6 +39,22 @@ pub(crate) fn join(root: &Path, rel: &[u8]) -> PathBuf {
     }
 }
 
+/// [`join`] into `buf`, whose memory is reused.
+pub(crate) fn join_into(buf: &mut PathBuf, root: &Path, rel: &[u8]) {
+    buf.as_mut_os_string().clear();
+    buf.push(root);
+    if rel.is_empty() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        buf.push(std::ffi::OsStr::from_bytes(rel));
+    }
+    #[cfg(not(unix))]
+    buf.push(path_from_bytes(rel));
+}
+
 /// Opens `path` for reading; with `nofollow` a symbolic link as the last
 /// component is an error (`ELOOP`) instead of being followed.
 pub(crate) fn open_read(path: &Path, nofollow: bool) -> io::Result<std::fs::File> {
