@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 # Plain SHA-1 compression (SHA extensions at runtime) for src/sha1dc/.
 sha1 = { version = "0.10.6", features = ["compress"] }
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 thiserror = "2.0.18"
 
 [dev-dependencies]
