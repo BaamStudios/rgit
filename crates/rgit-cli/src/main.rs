@@ -718,6 +718,44 @@ fn tune_huge_pages<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) {
     }
 }
 
+/// Index files from this size on make a [`SMALL_COMMANDS`] process a large
+/// one: parsing them allocates several times their size, which costs
+/// more in small pages than the zeroing of huge ones (a 10 MiB index made
+/// `status` and `rev-parse :path` 10 ms slower with huge pages off).
+#[cfg(target_os = "linux")]
+const LARGE_INDEX: u64 = 2 << 20;
+
+/// Turns transparent huge pages back on before an index file of `len`
+/// bytes is read, if it is large ([`LARGE_INDEX`]) and [`tune_huge_pages`]
+/// turned them off. Later page faults get huge pages again.
+#[cfg(target_os = "linux")]
+pub(crate) fn reading_index(len: u64) {
+    if len < LARGE_INDEX || !INDEX_HUGE_PAGES.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: prctl with integer arguments only.
+    unsafe {
+        if libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) == 1 {
+            libc::prctl(libc::PR_SET_THP_DISABLE, 0, 0, 0, 0);
+        }
+    }
+}
+
+/// [`reading_index`] elsewhere: nothing to tune.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn reading_index(_len: u64) {}
+
+/// Whether [`reading_index`] may switch huge pages back on.
+static INDEX_HUGE_PAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Keeps huge pages off for this process even with a large index: for
+/// `status`, whose many stat threads each touch their own heap pages (on
+/// linux.git huge pages left its time unchanged and tripled its peak
+/// memory, 46 -> 129 MB).
+pub(crate) fn keep_small_pages() {
+    INDEX_HUGE_PAGES.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// With glibc, [`tune_huge_pages`] runs before mimalloc sets up its first
 /// arena (its constructor has priority 101): glibc passes `argc` and
 /// `argv` to the functions of `.init_array`. Nothing is allocated here,

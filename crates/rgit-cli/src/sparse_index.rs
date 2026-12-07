@@ -153,6 +153,9 @@ pub fn read_file_in(
     opts: &rgit_index::ReadOptions,
     git_dir: Option<&Path>,
 ) -> Result<Index, rgit_index::Error> {
+    if let Ok(meta) = std::fs::metadata(path.as_ref()) {
+        crate::reading_index(meta.len());
+    }
     with_io(|io| io.read(path, kind, opts, git_dir))
 }
 

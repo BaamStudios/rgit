@@ -412,6 +412,7 @@ fn config_bool(repo: &Repo, key: &str) -> Result<Option<bool>, Die> {
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
+    crate::keep_small_pages();
     let branch = Cell::new(-1);
     let nul = Cell::new(false);
     let format = Cell::new(F_UNSET);
