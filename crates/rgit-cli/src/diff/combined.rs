@@ -149,6 +149,9 @@ pub fn worktree_output(
     dense: bool,
     out_bytes: &mut Vec<u8>,
 ) {
+    if files.is_empty() {
+        return;
+    }
     let mut bytes = Vec::new();
     let bytes = &mut bytes;
     let f = out.formats;
@@ -158,7 +161,8 @@ pub fn worktree_output(
         all_paths: false,
     };
     if f.raw {
-        let abbrev = (out.raw_abbrev != 0).then_some(out.raw_abbrev);
+        let len = out.abbrev_len(out.raw_abbrev);
+        let abbrev = (len != 0).then_some(len);
         raw(repo, files, abbrev, style, bytes);
     } else if f.name_only || f.name_status {
         names(files, f.name_status, style, bytes);
@@ -166,7 +170,7 @@ pub fn worktree_output(
         let opts = PatchOptions {
             dense,
             all_paths: false,
-            abbrev: match out.index_abbrev {
+            abbrev: match out.abbrev_len(out.index_abbrev) {
                 0 => ObjectId::null(repo.hash).to_hex().len(),
                 n => n,
             },

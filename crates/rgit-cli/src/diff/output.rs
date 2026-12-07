@@ -30,6 +30,12 @@ use rgit_porcelain::diff::format::PathStyle;
 
 use rgit_porcelain::diff::patch::suppress_blank_empty;
 
+/// An abbreviation length of [`Output`]: the repository's default
+/// (`core.abbrev` or derived from the number of objects), looked up when
+/// the first id is written. Counting the objects lists every loose object
+/// directory, which a diff without output does not need (#952).
+pub const AUTO_ABBREV: usize = usize::MAX;
+
 /// An abbreviated object id of a raw line, followed by "..." when
 /// `GIT_PRINT_SHA1_ELLIPSIS` is `yes` (git(1), ENVIRONMENT).
 pub fn raw_ellipsis(mut id: String, hash: HashKind) -> String {
@@ -58,9 +64,11 @@ pub struct Output<'a> {
     pub nul: bool,
     pub reverse: bool,
     pub quote_high: bool,
-    /// Digits of object ids in raw output; 0 for full ids.
+    /// Digits of object ids in raw output; 0 for full ids,
+    /// [`AUTO_ABBREV`] for the repository's default length.
     pub raw_abbrev: usize,
-    /// Digits of object ids on `index` lines; 0 for full ids.
+    /// Digits of object ids on `index` lines; 0 for full ids,
+    /// [`AUTO_ABBREV`] for the repository's default length.
     pub index_abbrev: usize,
     pub patch: PatchOptions,
     pub stat: StatLayout,
@@ -358,7 +366,7 @@ impl<'a> Output<'a> {
         // Without a repository nothing is kept.
         let uncached = ConfigCache::default();
         let cache = repo.map_or(&uncached, |r| &r.diff_config);
-        let default_abbrev = repo.map_or(7, |r| r.default_abbrev());
+        let default_abbrev = AUTO_ABBREV;
         let abbrev_len = |a: Option<usize>| match a {
             None => default_abbrev,
             Some(0) => 0,
@@ -703,7 +711,12 @@ impl<'a> Output<'a> {
             index_abbrev,
             patch: PatchOptions {
                 diff,
-                abbrev: index_abbrev,
+                // Not consulted: the `index` lines go through `abbrev`.
+                abbrev: if index_abbrev == AUTO_ABBREV {
+                    7
+                } else {
+                    index_abbrev
+                },
                 quote_path: quote_high,
                 src_prefix: src,
                 dst_prefix: dst,
@@ -803,7 +816,17 @@ impl<'a> Output<'a> {
         self.patch.dst_prefix = d;
     }
 
+    /// `len` with [`AUTO_ABBREV`] resolved.
+    pub fn abbrev_len(&self, len: usize) -> usize {
+        match (len, self.repo) {
+            (AUTO_ABBREV, Some(r)) => r.default_abbrev(),
+            (AUTO_ABBREV, None) => 7,
+            _ => len,
+        }
+    }
+
     fn abbrev(&self, id: &ObjectId, len: usize) -> String {
+        let len = self.abbrev_len(len);
         if len == 0 {
             return id.to_hex();
         }
