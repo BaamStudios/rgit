@@ -861,10 +861,23 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         quiet: quiet_mode,
     };
     let recursing = args.recurse != Some(FetchRecurse::No);
+    // A store with the configured reftable settings (`reftable.blockSize`
+    // and the like), held for the whole fetch: the stack keeps them only
+    // while a store pins it, and the fetch writes its tables through it.
+    let settings_store = crate::refs_support::ref_store(&setup, &repo.config);
     // The refs as they were (unpeeled: only peeled when a fetched tip is
     // new, see `fetch_submodules::fetch`).
     let old_tips: Vec<rgit_hash::ObjectId> = if recursing {
-        repo.list_refs("").into_iter().map(|(_, id)| id).collect()
+        use rgit_refs::RefStore as _;
+        settings_store
+            .iter(&rgit_refs::IterOptions::prefix(""))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|item| match item {
+                rgit_refs::IterItem::Ref(r) => r.oid,
+                _ => None,
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -948,6 +961,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         // the fetch.
         crate::maintenance::run_auto_configured(ctx, &cli_repo.config, quiet_mode, args.refetch);
     }
+    drop(settings_store);
     Ok(code)
 }
 
