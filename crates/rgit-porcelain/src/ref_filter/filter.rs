@@ -3,8 +3,6 @@
 //! ref-reachability-filters.adoc): name patterns, `--points-at` and the
 //! reachability filters `--[no-]merged` and `--[no-]contains`.
 
-use std::collections::{HashMap, HashSet};
-
 use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
 use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
@@ -118,17 +116,23 @@ pub struct Reach<'a, O: RefObjects + ?Sized> {
     contains: Memo,
     no_contains: Memo,
     /// Commits reachable from the `--merged` commits.
-    merged: Option<HashSet<ObjectId>>,
-    no_merged: Option<HashSet<ObjectId>>,
+    merged: Option<rgit_hash::OidSet>,
+    no_merged: Option<rgit_hash::OidSet>,
 }
 
 /// Whether commits reach one of `targets`.
 struct Memo {
     targets: Vec<ObjectId>,
-    known: HashMap<ObjectId, bool>,
+    known: rgit_hash::OidMap<bool>,
+    /// The lowest generation number of the targets (`Some(None)`: some
+    /// target has none): commits below it cannot reach any of them.
+    min_gen: Option<Option<u64>>,
 }
 
 fn parents<O: RefObjects + ?Sized>(objects: &O, id: &ObjectId) -> Option<Vec<ObjectId>> {
+    if let Some(p) = objects.commit_parents(id) {
+        return Some(p);
+    }
     match objects.read(id)? {
         (ObjectKind::Commit, data) => rgit_object::Commit::parse(objects.hash(), &data)
             .ok()?
@@ -142,7 +146,8 @@ impl Memo {
     fn new(targets: &[ObjectId]) -> Memo {
         Memo {
             targets: targets.to_vec(),
-            known: HashMap::new(),
+            known: Default::default(),
+            min_gen: None,
         }
     }
 
@@ -153,6 +158,12 @@ impl Memo {
         objects: &O,
         tip: ObjectId,
     ) -> std::result::Result<bool, ObjectId> {
+        let min_gen = *self.min_gen.get_or_insert_with(|| {
+            self.targets
+                .iter()
+                .map(|t| objects.commit_generation(t))
+                .try_fold(u64::MAX, |m, g| g.map(|g| m.min(g)))
+        });
         let mut stack: Vec<(ObjectId, Option<Vec<ObjectId>>)> = vec![(tip, None)];
         while let Some((id, ps)) = stack.pop() {
             if self.known.contains_key(&id) {
@@ -164,6 +175,12 @@ impl Memo {
             }
             match ps {
                 None => {
+                    if let (Some(low), Some(g)) = (min_gen, objects.commit_generation(&id)) {
+                        if g < low {
+                            self.known.insert(id, false);
+                            continue;
+                        }
+                    }
                     let ps = parents(objects, &id).ok_or(id)?;
                     let pending: Vec<ObjectId> = ps
                         .iter()
@@ -184,8 +201,8 @@ impl Memo {
 }
 
 /// Every commit reachable from `tips` (unreadable commits end the walk).
-fn ancestors<O: RefObjects + ?Sized>(objects: &O, tips: &[ObjectId]) -> HashSet<ObjectId> {
-    let mut seen = HashSet::new();
+fn ancestors<O: RefObjects + ?Sized>(objects: &O, tips: &[ObjectId]) -> rgit_hash::OidSet {
+    let mut seen = rgit_hash::OidSet::default();
     let mut todo = tips.to_vec();
     while let Some(id) = todo.pop() {
         if !seen.insert(id) {
@@ -416,6 +433,11 @@ impl<O: RefObjects + ?Sized> Iterator for Select<'_, O> {
                 name: r.name,
                 oid,
                 symref,
+                peeled: match r.peeled {
+                    rgit_refs::Peeled::Tag(p) => Some(p),
+                    rgit_refs::Peeled::NotTag => Some(oid),
+                    rgit_refs::Peeled::Unknown => None,
+                },
             })));
         }
     }

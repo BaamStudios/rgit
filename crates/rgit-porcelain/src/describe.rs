@@ -4,15 +4,15 @@
 //! named ancestor. The walk itself is [`rgit_revwalk::describe`]; the
 //! command line formats the result and prints `--debug` output.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use rgit_hash::ObjectId;
+use rgit_hash::{ObjectId, OidMap};
 use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
 use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
 use rgit_refs::{IterItem, IterOptions, RefStore};
 use rgit_revwalk::describe::{self, NameUse, Outcome};
 use rgit_revwalk::revision::ObjectLookup;
-use rgit_revwalk::walk::{Walk, WalkOptions};
+use rgit_revwalk::walk::{CommitInfo, CommitSource, Walk, WalkOptions};
 
 use crate::history::{Commits, peel};
 
@@ -57,7 +57,7 @@ pub fn collect_names<S: RefStore + ?Sized>(
     objects: &dyn ObjectLookup,
     store: &S,
     opts: &Names<'_>,
-) -> Result<HashMap<ObjectId, Name>, String> {
+) -> Result<OidMap<Name>, String> {
     let listed = store
         .iter(&IterOptions {
             // Without `--all` only tags are candidates.
@@ -70,7 +70,7 @@ pub fn collect_names<S: RefStore + ?Sized>(
         })
         .map_err(|e| e.to_string())?;
     let filtered = !opts.patterns.is_empty() || !opts.excludes.is_empty();
-    let mut names: HashMap<ObjectId, Name> = HashMap::new();
+    let mut names: OidMap<Name> = OidMap::default();
     for item in listed {
         let IterItem::Ref(r) = item else { continue };
         let Some(oid) = r.oid else { continue };
@@ -207,9 +207,25 @@ impl Search {
 /// The id of a commit that cannot be read.
 pub fn search(
     objects: &dyn ObjectLookup,
-    names: &HashMap<ObjectId, Name>,
+    names: &OidMap<Name>,
     commit: &ObjectId,
     s: &Search,
+) -> Result<Outcome, ObjectId> {
+    search_cached(objects, names, commit, s, &mut OidMap::default())
+}
+
+/// [`search`] with the commits it reads kept in `cache`, for many searches
+/// over the same history (`for-each-ref --format=%(describe)`). Parents
+/// and dates come from the commit-graph when `objects` has one.
+///
+/// # Errors
+/// The id of a commit that cannot be read.
+pub fn search_cached(
+    objects: &dyn ObjectLookup,
+    names: &OidMap<Name>,
+    commit: &ObjectId,
+    s: &Search,
+    cache: &mut OidMap<CommitInfo>,
 ) -> Result<Outcome, ObjectId> {
     let use_of = |id: &ObjectId| {
         names.get(id).map(|n| {
@@ -223,7 +239,7 @@ pub fn search(
         })
     };
     describe::describe(
-        &mut Commits { objects },
+        &mut CachedCommits { objects, cache },
         commit,
         use_of,
         describe::Options {
@@ -232,6 +248,34 @@ pub fn search(
             total_names: names.len(),
         },
     )
+}
+
+/// [`Commits`] that remember what they read and take it from the
+/// commit-graph when there is one.
+struct CachedCommits<'a> {
+    objects: &'a dyn ObjectLookup,
+    cache: &'a mut OidMap<CommitInfo>,
+}
+
+impl CommitSource for CachedCommits<'_> {
+    type Error = ObjectId;
+    fn load(&mut self, id: &ObjectId) -> Result<CommitInfo, ObjectId> {
+        if let Some(c) = self.cache.get(id) {
+            return Ok(c.clone());
+        }
+        let info = match self.objects.commit_summary(id) {
+            Ok(Some(c)) if !self.objects.is_shallow(id) => CommitInfo {
+                parents: c.parents,
+                time: i64::try_from(c.time).unwrap_or(0),
+            },
+            _ => Commits {
+                objects: self.objects,
+            }
+            .load(id)?,
+        };
+        self.cache.insert(*id, info.clone());
+        Ok(info)
+    }
 }
 
 /// Where `git describe <blob>` finds a blob: the oldest commit reachable

@@ -30,9 +30,9 @@
 //! first one's depth is completed by walking on until every queued commit
 //! is reachable from it; the others keep the depth found so far.
 
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 
-use rgit_hash::ObjectId;
+use rgit_hash::{ObjectId, OidMap};
 
 use crate::walk::{CommitInfo, CommitSource};
 
@@ -120,7 +120,7 @@ struct Node {
 struct Graph<'s, S: CommitSource> {
     source: &'s mut S,
     nodes: Vec<Node>,
-    index: HashMap<ObjectId, u32>,
+    index: OidMap<u32>,
     queue: BinaryHeap<Entry>,
     seq: u64,
     first_parent: bool,
@@ -161,16 +161,22 @@ impl<S: CommitSource> Graph<'_, S> {
     /// candidate bits of `n`.
     fn push_parents(&mut self, n: u32) -> Result<(), S::Error> {
         let within = self.nodes[n as usize].within;
-        let mut parents = self.nodes[n as usize]
+        let count = self.nodes[n as usize]
             .info
             .as_ref()
-            .map(|i| i.parents.clone())
-            .unwrap_or_default();
-        if self.first_parent {
-            parents.truncate(1);
-        }
-        for p in &parents {
-            let pn = self.node(p)?;
+            .map_or(0, |i| i.parents.len());
+        let count = if self.first_parent {
+            count.min(1)
+        } else {
+            count
+        };
+        for k in 0..count {
+            let p = self.nodes[n as usize]
+                .info
+                .as_ref()
+                .map(|i| i.parents[k])
+                .expect("counted parents");
+            let pn = self.node(&p)?;
             let node = &mut self.nodes[pn as usize];
             if !node.seen {
                 node.seen = true;
@@ -194,7 +200,7 @@ pub fn describe<S: CommitSource>(
     let mut g = Graph {
         source,
         nodes: Vec::new(),
-        index: HashMap::new(),
+        index: OidMap::default(),
         queue: BinaryHeap::new(),
         seq: 0,
         first_parent: opts.first_parent,
@@ -288,6 +294,7 @@ pub fn describe<S: CommitSource>(
 mod tests {
     use super::*;
     use rgit_hash::HashKind;
+    use std::collections::HashMap;
 
     fn id(n: u8) -> ObjectId {
         let mut b = [0u8; 20];

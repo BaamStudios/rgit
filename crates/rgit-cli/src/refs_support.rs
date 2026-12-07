@@ -86,6 +86,15 @@ pub struct Objects {
     /// Replace refs followed by [`Objects::read`], see
     /// [`Objects::use_replace_refs`].
     replace: std::collections::HashMap<ObjectId, ObjectId>,
+    /// The commit-graph, see [`Objects::use_commit_graph`].
+    graph: Option<GraphSource>,
+}
+
+/// Where the commit-graph is read from, loaded on first use.
+struct GraphSource {
+    dirs: Vec<std::path::PathBuf>,
+    options: rgit_commitgraph::LoadOptions,
+    graph: std::sync::OnceLock<Option<rgit_commitgraph::Graph>>,
 }
 
 impl Objects {
@@ -111,7 +120,53 @@ impl Objects {
             layers,
             hash,
             replace: Default::default(),
+            graph: None,
         }
+    }
+
+    /// Read commits through the commit-graph when it is enabled and
+    /// nothing changes the history it describes (replace refs in use,
+    /// grafts, a shallow repository). Call after
+    /// [`Objects::use_replace_refs`].
+    pub fn use_commit_graph(&mut self, setup: &Setup, config: &ConfigSet) {
+        if !crate::commit_graph::enabled(config) || !self.replace.is_empty() {
+            return;
+        }
+        let shallow = std::env::var_os("GIT_SHALLOW_FILE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| setup.common_dir.join("shallow"));
+        if !crate::commit_graph::history_unchanged(&setup.common_dir, &shallow) {
+            return;
+        }
+        let dir = crate::odb_env::objects_dir(&setup.common_dir);
+        self.graph = Some(GraphSource {
+            dirs: crate::commit_graph::object_dirs(&dir),
+            options: crate::commit_graph::load_options(config, self.hash),
+            graph: std::sync::OnceLock::new(),
+        });
+    }
+
+    /// The position of `id` in the commit-graph, with the graph.
+    fn in_graph(&self, id: &ObjectId) -> Option<(&rgit_commitgraph::Graph, u32)> {
+        let src = self.graph.as_ref()?;
+        let g = src
+            .graph
+            .get_or_init(|| rgit_porcelain::commit_graph::load(&src.dirs, src.options).0)
+            .as_ref()?;
+        Some((g, g.lookup(id)?))
+    }
+
+    /// The parents of commit `id` as the commit-graph has them; `None`
+    /// when it does not know the commit.
+    pub fn graph_parents(&self, id: &ObjectId) -> Option<Vec<ObjectId>> {
+        let (g, pos) = self.in_graph(id)?;
+        g.parent_ids(pos).ok()
+    }
+
+    /// The generation number of commit `id` in the commit-graph.
+    pub fn graph_generation(&self, id: &ObjectId) -> Option<u64> {
+        let (g, pos) = self.in_graph(id)?;
+        g.generation(pos).ok()
     }
 
     /// Read replaced objects through their replacements (unless replacing
@@ -343,6 +398,8 @@ pub struct Revs {
     work_tree: Option<revisions::WorkTree>,
     info: Option<WorkTreeInfo>,
     opts: RevOptions,
+    /// What `%(describe)` of many references shares.
+    pub(crate) describe_cache: std::cell::RefCell<crate::commands::describe::Shared>,
 }
 
 impl Revs {
@@ -376,6 +433,7 @@ impl Revs {
             work_tree: setup.work_tree.clone().map(revisions::WorkTree),
             info: revisions::work_tree_info(setup),
             opts,
+            describe_cache: Default::default(),
         })
     }
 
@@ -400,6 +458,7 @@ impl Revs {
             work_tree: setup.work_tree.clone().map(revisions::WorkTree),
             info: revisions::work_tree_info(setup),
             opts,
+            describe_cache: Default::default(),
         }
     }
 

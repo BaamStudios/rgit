@@ -433,6 +433,258 @@ impl Resolver<'_> {
         Ok((ahead, behind))
     }
 
+    /// [`Resolver::ahead_behind`] of every `tips` entry against `base`,
+    /// from one combined walk.
+    ///
+    /// Each commit carries a bit set naming the tips (and the base) that
+    /// reach it. Commits are taken highest generation first, so every
+    /// child has passed its bits on before a commit is taken. The walk
+    /// ends when only commits that everything reaches are queued: they
+    /// and their ancestors count for nobody. Generation numbers come from
+    /// the commit-graph; a commit outside it gets one more than its
+    /// highest parent, so the order is exact without a graph, too.
+    ///
+    /// # Errors
+    /// A commit is missing or damaged; callers fall back to
+    /// [`Resolver::ahead_behind`] per tip then.
+    pub fn ahead_behind_many(
+        &self,
+        base: &ObjectId,
+        tips: &[ObjectId],
+    ) -> Result<Vec<(usize, usize)>, Error> {
+        struct Node {
+            parents: Vec<u32>,
+            key: u64,
+            loaded: bool,
+            queued: bool,
+            count: u32,
+            /// Block of `Walk::bits` holding the bit set while the commit
+            /// is queued ([`NO_SLOT`] otherwise).
+            slot: u32,
+        }
+        const NO_SLOT: u32 = u32::MAX;
+        struct Walk<'r, 'a> {
+            r: &'r Resolver<'a>,
+            ids: Vec<ObjectId>,
+            index: rgit_hash::OidMap<u32>,
+            nodes: Vec<Node>,
+            /// Bit sets of the queued commits, `words` per block.
+            bits: Vec<u64>,
+            /// Blocks of `bits` free for reuse (zeroed).
+            free: Vec<u32>,
+            words: usize,
+        }
+        impl Walk<'_, '_> {
+            /// The offset in `bits` of the bit set of `i`, given one first.
+            fn at(&mut self, i: u32) -> usize {
+                let n = &mut self.nodes[i as usize];
+                if n.slot == NO_SLOT {
+                    n.slot = match self.free.pop() {
+                        Some(s) => s,
+                        None => {
+                            let s = (self.bits.len() / self.words) as u32;
+                            self.bits.resize(self.bits.len() + self.words, 0);
+                            s
+                        }
+                    };
+                }
+                n.slot as usize * self.words
+            }
+
+            fn intern(&mut self, id: ObjectId) -> u32 {
+                if let Some(&i) = self.index.get(&id) {
+                    return i;
+                }
+                let i = self.nodes.len() as u32;
+                self.index.insert(id, i);
+                self.ids.push(id);
+                self.nodes.push(Node {
+                    parents: Vec::new(),
+                    key: 0,
+                    loaded: false,
+                    queued: false,
+                    count: 0,
+                    slot: NO_SLOT,
+                });
+                i
+            }
+
+            fn load(&mut self, i: u32) -> Result<(), Error> {
+                if self.nodes[i as usize].loaded {
+                    return Ok(());
+                }
+                let id = self.ids[i as usize];
+                let (parents, key) = 'info: {
+                    if !self.r.repo.objects.is_shallow(&id) {
+                        if let Some(c) = self.r.repo.objects.commit_summary(&id)? {
+                            break 'info (c.parents, c.generation);
+                        }
+                    }
+                    match self.r.commit_info(&id)? {
+                        Some(c) => (c.parents, 0),
+                        None => return Err(Error::NotFound),
+                    }
+                };
+                let parents: Vec<u32> = parents.into_iter().map(|p| self.intern(p)).collect();
+                let n = &mut self.nodes[i as usize];
+                n.parents = parents;
+                n.key = key;
+                n.loaded = true;
+                Ok(())
+            }
+
+            /// The order key of `i`: the graph's generation, else one
+            /// more than the highest parent.
+            fn key(&mut self, i: u32) -> Result<u64, Error> {
+                let mut stack = vec![i];
+                while let Some(&top) = stack.last() {
+                    self.load(top)?;
+                    if self.nodes[top as usize].key != 0 {
+                        stack.pop();
+                        continue;
+                    }
+                    let mut max = 0;
+                    let mut pending = false;
+                    for k in 0..self.nodes[top as usize].parents.len() {
+                        let p = self.nodes[top as usize].parents[k];
+                        self.load(p)?;
+                        let pk = self.nodes[p as usize].key;
+                        if pk == 0 {
+                            stack.push(p);
+                            pending = true;
+                        } else {
+                            max = max.max(pk);
+                        }
+                    }
+                    if !pending {
+                        self.nodes[top as usize].key = max + 1;
+                        stack.pop();
+                    }
+                }
+                Ok(self.nodes[i as usize].key)
+            }
+        }
+
+        let mut unique: Vec<ObjectId> = Vec::new();
+        let mut slot: HashMap<ObjectId, usize> = HashMap::new();
+        for t in tips {
+            slot.entry(*t).or_insert_with(|| {
+                unique.push(*t);
+                unique.len() - 1
+            });
+        }
+        // Bit 0 is the base, bit `1 + k` the unique tip `k`.
+        let nbits = unique.len() + 1;
+        let words = nbits.div_ceil(64);
+        let mut w = Walk {
+            r: self,
+            ids: Vec::new(),
+            index: Default::default(),
+            nodes: Vec::new(),
+            bits: Vec::new(),
+            free: Vec::new(),
+            words,
+        };
+        let mut heap: BinaryHeap<(u64, u32)> = BinaryHeap::new();
+        let mut nonfull = 0usize;
+        let seeds = std::iter::once((*base, 0usize))
+            .chain(unique.iter().enumerate().map(|(k, t)| (*t, k + 1)));
+        for (id, bit) in seeds {
+            let i = w.intern(id);
+            let key = w.key(i)?;
+            let at = w.at(i) + bit / 64;
+            if w.bits[at] >> (bit % 64) & 1 == 0 {
+                w.bits[at] |= 1 << (bit % 64);
+                w.nodes[i as usize].count += 1;
+            }
+            let n = &mut w.nodes[i as usize];
+            if !n.queued {
+                n.queued = true;
+                heap.push((key, i));
+            }
+        }
+        for &(_, i) in &heap {
+            if w.nodes[i as usize].count as usize != nbits {
+                nonfull += 1;
+            }
+        }
+        let mut ahead = vec![0usize; unique.len()];
+        let mut both = vec![0usize; unique.len()];
+        let mut base_total = 0usize;
+        let mut mine = vec![0u64; words];
+        while nonfull > 0 {
+            let Some((_, i)) = heap.pop() else { break };
+            let iu = i as usize;
+            w.nodes[iu].queued = false;
+            let at = w.at(i);
+            mine.copy_from_slice(&w.bits[at..at + words]);
+            // The bit set is no longer needed once it is taken.
+            w.bits[at..at + words].fill(0);
+            w.free.push(w.nodes[iu].slot);
+            w.nodes[iu].slot = NO_SLOT;
+            if w.nodes[iu].count as usize != nbits {
+                nonfull -= 1;
+                let has_base = mine[0] & 1 == 1;
+                if has_base {
+                    base_total += 1;
+                }
+                for (wi, &word) in mine.iter().enumerate() {
+                    let mut word = if wi == 0 { word & !1 } else { word };
+                    while word != 0 {
+                        let b = word.trailing_zeros() as usize;
+                        word &= word - 1;
+                        let k = wi * 64 + b - 1;
+                        if has_base {
+                            both[k] += 1;
+                        } else {
+                            ahead[k] += 1;
+                        }
+                    }
+                }
+            }
+            w.load(i)?;
+            for pi in 0..w.nodes[iu].parents.len() {
+                let p = w.nodes[iu].parents[pi];
+                let key = w.key(p)?;
+                let pu = p as usize;
+                let mut added = 0u32;
+                let at = w.at(p);
+                for (k, m) in mine.iter().enumerate() {
+                    let cell = &mut w.bits[at + k];
+                    let new = *cell | m;
+                    added += (new ^ *cell).count_ones();
+                    *cell = new;
+                }
+                if added == 0 {
+                    continue;
+                }
+                let n = &mut w.nodes[pu];
+                let was_full = n.count as usize == nbits;
+                n.count += added;
+                let now_full = n.count as usize == nbits;
+                if n.queued {
+                    if !was_full && now_full {
+                        nonfull -= 1;
+                    }
+                } else {
+                    n.queued = true;
+                    heap.push((key, p));
+                    if !now_full {
+                        nonfull += 1;
+                    }
+                }
+            }
+            w.nodes[iu].parents = Vec::new();
+        }
+        Ok(tips
+            .iter()
+            .map(|t| {
+                let k = slot[t];
+                (ahead[k], base_total - both[k])
+            })
+            .collect())
+    }
+
     /// Order commits newest first (by committer date; ties keep their
     /// order).
     fn sort_newest_first(&self, commits: Vec<ObjectId>) -> Result<Vec<ObjectId>, Error> {
