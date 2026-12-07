@@ -226,6 +226,82 @@ impl PackedRefs {
     }
 }
 
+/// A `packed-refs` file as read, for looking up single names without
+/// building all entries (#952): `rev-parse HEAD` checks five names
+/// against a file of a thousand. Holds only files that
+/// [`PackedRefs::parse`] accepts and keeps in file order; lookups give
+/// the entry [`PackedRefs::find`] gives.
+#[derive(Debug)]
+pub struct PackedIndex {
+    data: Vec<u8>,
+    kind: HashKind,
+    /// Start of each reference line (not header or `^` lines).
+    lines: Vec<u32>,
+}
+
+impl PackedIndex {
+    /// Indexes `data`; `None` when [`PackedRefs::parse`] would reject the
+    /// file or reorder its entries (then only it gives the answer).
+    pub fn new(data: Vec<u8>, kind: HashKind) -> Option<Self> {
+        let hex_len = kind.hex_len();
+        let is_hex = |h: &[u8]| h.len() == hex_len && h.iter().all(u8::is_ascii_hexdigit);
+        let mut lines: Vec<u32> = Vec::new();
+        let mut sorted = false;
+        // Whether the last line was a reference without a `^` line yet.
+        let mut peelable = false;
+        let mut pos = 0usize;
+        while pos < data.len() {
+            let nl = pos + data[pos..].iter().position(|&b| b == b'\n')?;
+            let line = &data[pos..nl];
+            if pos == 0 {
+                if let Some(t) = line.strip_prefix(b"# pack-refs with:") {
+                    sorted = t.split(|&b| b == b' ').any(|w| w == b"sorted");
+                    pos = nl + 1;
+                    continue;
+                }
+            }
+            if let Some(hex) = line.strip_prefix(b"^") {
+                if !(is_hex(hex) && peelable) {
+                    return None;
+                }
+                peelable = false;
+            } else {
+                if !(line.len() > hex_len + 1 && line[hex_len] == b' ' && is_hex(&line[..hex_len]))
+                {
+                    return None;
+                }
+                lines.push(u32::try_from(pos).ok()?);
+                peelable = true;
+            }
+            pos = nl + 1;
+        }
+        let index = Self { data, kind, lines };
+        let in_order = sorted
+            || index
+                .lines
+                .windows(2)
+                .all(|w| rgit_bstr::cmp(&index.name_at(w[0]), &index.name_at(w[1])).is_le());
+        in_order.then_some(index)
+    }
+
+    /// The name of the reference on the line starting at `start`.
+    fn name_at(&self, start: u32) -> std::borrow::Cow<'_, str> {
+        let line = &self.data[start as usize + self.kind.hex_len() + 1..];
+        let end = line.iter().position(|&b| b == b'\n').unwrap_or(line.len());
+        rgit_bstr::from_bytes(&line[..end])
+    }
+
+    /// The object of the reference `name`, as [`PackedRefs::find`] has it.
+    pub fn find(&self, name: &str) -> Option<ObjectId> {
+        let i = self
+            .lines
+            .binary_search_by(|&l| rgit_bstr::cmp(&self.name_at(l), name))
+            .ok()?;
+        let start = self.lines[i] as usize;
+        ObjectId::from_hex(self.kind, &self.data[start..start + self.kind.hex_len()]).ok()
+    }
+}
+
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
@@ -250,6 +326,44 @@ mod tests {
         assert_eq!(p.peeled(p.find("refs/tags/lw").unwrap()), Peeled::NotTag);
         assert_eq!(p.serialize(), text.as_bytes());
         assert_eq!(p.with_prefix("refs/tags/").count(), 2);
+    }
+
+    #[test]
+    fn index_finds_as_parse() {
+        let file = format!(
+            "# pack-refs with: peeled fully-peeled sorted \n{A} refs/heads/a\n{T} refs/tags/t\n^{A}\n{A} refs/tags/u\n"
+        );
+        let parsed = PackedRefs::parse(file.as_bytes(), HashKind::Sha1).unwrap();
+        let index = PackedIndex::new(file.into_bytes(), HashKind::Sha1).unwrap();
+        for name in [
+            "refs/heads/a",
+            "refs/tags/t",
+            "refs/tags/u",
+            "refs/heads/b",
+            "refs",
+            "",
+        ] {
+            assert_eq!(index.find(name), parsed.find(name).map(|r| r.oid), "{name}");
+        }
+        // Unsorted without the trait, or broken: left to `parse`.
+        let unsorted = format!("{A} refs/heads/b\n{A} refs/heads/a\n");
+        assert!(PackedIndex::new(unsorted.into_bytes(), HashKind::Sha1).is_none());
+        let in_order = format!("{A} refs/heads/a\n{A} refs/heads/b\n");
+        assert!(PackedIndex::new(in_order.into_bytes(), HashKind::Sha1).is_some());
+        for broken in [
+            format!("{A} refs/heads/a"),
+            format!("{A} refs/heads/a\ngarbage\n"),
+            format!("^{A}\n"),
+            format!("{A} refs/heads/a\n^{A}\n^{A}\n"),
+            format!("{A}refs/heads/a\n"),
+            "# pack-refs with: sorted\n# again\n".to_string(),
+        ] {
+            assert!(
+                PackedRefs::parse(broken.as_bytes(), HashKind::Sha1).is_err(),
+                "{broken}"
+            );
+            assert!(PackedIndex::new(broken.into_bytes(), HashKind::Sha1).is_none());
+        }
     }
 
     #[test]
