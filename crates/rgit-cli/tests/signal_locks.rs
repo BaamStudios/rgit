@@ -151,6 +151,10 @@ fn signal_from_the_editor_stops_merge() {
 /// The same under a small stack limit (`ulimit -s 128`, as in t5551),
 /// where the command runs on a thread with a stack of its own: the
 /// waiting main thread blocks SIGTERM, the command thread does not.
+/// Linux only: macOS refuses to lower the stack limit of a new process
+/// (`setrlimit` fails with EINVAL), and its main thread stack does not
+/// follow the limit anyway.
+#[cfg(target_os = "linux")]
 #[test]
 fn signal_from_the_editor_stops_merge_on_a_command_thread() {
     signal_from_the_editor(5, Some(128 << 10), &[true, false]);
