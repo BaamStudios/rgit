@@ -752,3 +752,13 @@ fn verbose_abbreviation_follows_core_abbrev() {
         ],
     );
 }
+
+/// A subject that starts with blanks keeps them in `branch -v`.
+#[test]
+fn verbose_subject_keeps_leading_blanks() {
+    let mut fx = fixture().git(["commit", "-q", "--allow-empty", "-m", "  spaced  out  "]);
+    if fx.is_skipped() {
+        return;
+    }
+    all_same(&mut fx, &[&["branch", "-v"]]);
+}

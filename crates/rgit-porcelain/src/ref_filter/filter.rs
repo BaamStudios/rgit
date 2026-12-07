@@ -3,8 +3,6 @@
 //! ref-reachability-filters.adoc): name patterns, `--points-at` and the
 //! reachability filters `--[no-]merged` and `--[no-]contains`.
 
-use std::collections::{HashMap, HashSet};
-
 use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
 use rgit_pathspec::wildmatch::{WildmatchFlags, wildmatch};
@@ -118,14 +116,14 @@ pub struct Reach<'a, O: RefObjects + ?Sized> {
     contains: Memo,
     no_contains: Memo,
     /// Commits reachable from the `--merged` commits.
-    merged: Option<HashSet<ObjectId>>,
-    no_merged: Option<HashSet<ObjectId>>,
+    merged: Option<rgit_hash::OidSet>,
+    no_merged: Option<rgit_hash::OidSet>,
 }
 
 /// Whether commits reach one of `targets`.
 struct Memo {
     targets: Vec<ObjectId>,
-    known: HashMap<ObjectId, bool>,
+    known: rgit_hash::OidMap<bool>,
     /// The lowest generation number of the targets (`Some(None)`: some
     /// target has none): commits below it cannot reach any of them.
     min_gen: Option<Option<u64>>,
@@ -148,7 +146,7 @@ impl Memo {
     fn new(targets: &[ObjectId]) -> Memo {
         Memo {
             targets: targets.to_vec(),
-            known: HashMap::new(),
+            known: Default::default(),
             min_gen: None,
         }
     }
@@ -203,8 +201,8 @@ impl Memo {
 }
 
 /// Every commit reachable from `tips` (unreadable commits end the walk).
-fn ancestors<O: RefObjects + ?Sized>(objects: &O, tips: &[ObjectId]) -> HashSet<ObjectId> {
-    let mut seen = HashSet::new();
+fn ancestors<O: RefObjects + ?Sized>(objects: &O, tips: &[ObjectId]) -> rgit_hash::OidSet {
+    let mut seen = rgit_hash::OidSet::default();
     let mut todo = tips.to_vec();
     while let Some(id) = todo.pop() {
         if !seen.insert(id) {

@@ -1060,7 +1060,8 @@ fn count_only(objects: &Objects, a: &ObjectId, b: &ObjectId) -> usize {
     walk.collect_all().map(|v| v.len()).unwrap_or(0)
 }
 
-/// The subject of a commit: its first paragraph on one line.
+/// The subject of a commit: its first paragraph on one line (leading
+/// blanks of a line stay, trailing ones go).
 fn subject(objects: &Objects, id: &ObjectId) -> String {
     let Some((_, data)) = objects.read(id) else {
         return String::new();
@@ -1070,7 +1071,7 @@ fn subject(objects: &Objects, id: &ObjectId) -> String {
     body.lines()
         .skip_while(|l| l.trim().is_empty())
         .take_while(|l| !l.trim().is_empty())
-        .map(str::trim)
+        .map(str::trim_end)
         .collect::<Vec<_>>()
         .join(" ")
 }
