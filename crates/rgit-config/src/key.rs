@@ -95,6 +95,28 @@ pub fn canonicalize(input: impl AsRef<[u8]>) -> Result<BString, KeyError> {
     Key::parse(input).map(|k| k.canonical())
 }
 
+/// [`canonicalize`] without a copy for the usual lookup: a valid name
+/// whose section and variable are already lower case is its own
+/// canonical form. Other names (upper case letters to fold, invalid
+/// names) go through [`canonicalize`].
+pub(crate) fn canonical_lookup(input: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, KeyError> {
+    if let (Some(first), Some(last)) = (input.find_byte(b'.'), input.rfind_byte(b'.')) {
+        let section = &input[..first];
+        let name = &input[last + 1..];
+        let plain = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-';
+        if first > 0
+            && !name.is_empty()
+            && name[0].is_ascii_lowercase()
+            && section.iter().all(plain)
+            && name.iter().all(plain)
+            && !input[first..last].contains(&b'\n')
+        {
+            return Ok(std::borrow::Cow::Borrowed(input));
+        }
+    }
+    canonicalize(input).map(|c| std::borrow::Cow::Owned(c.into()))
+}
+
 /// Split a canonical name into (section, subsection, variable) without
 /// validation: section up to the first dot, variable after the last dot.
 pub fn split_canonical(name: &BStr) -> (&BStr, Option<&BStr>, &BStr) {
@@ -112,6 +134,38 @@ pub fn split_canonical(name: &BStr) -> (&BStr, Option<&BStr>, &BStr) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookup_form() {
+        for name in [
+            "s.k",
+            "s.Ab.k",
+            "S.Ab.K",
+            "s.a b.K",
+            "1s.k",
+            "core.fileMode",
+            "a.b.c.d",
+            "remote.my remote.url",
+            "x-y.z-1",
+        ] {
+            assert_eq!(
+                canonical_lookup(name.as_bytes()).unwrap().as_ref(),
+                canonicalize(name).unwrap().as_slice(),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            canonical_lookup(b"core.filemode").unwrap(),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        for bad in ["s", ".k", "s.", "s.1k", "s_x.k", "s.a\nb.k", "s.k_"] {
+            assert_eq!(
+                canonical_lookup(bad.as_bytes()).unwrap_err(),
+                canonicalize(bad).unwrap_err(),
+                "{bad}"
+            );
+        }
+    }
 
     #[test]
     fn valid() {
