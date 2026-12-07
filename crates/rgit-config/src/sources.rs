@@ -219,6 +219,15 @@ fn worktree_config_enabled(local: &Path) -> bool {
     let Ok(data) = std::fs::read(local) else {
         return false;
     };
+    // The variable name cannot be spelled other than literally: most
+    // files lack it and are not parsed here (#952).
+    const NAME: &[u8] = b"worktreeconfig";
+    if !data
+        .windows(NAME.len())
+        .any(|w| w.eq_ignore_ascii_case(NAME))
+    {
+        return false;
+    }
     crate::set::parse_bytes(&data, crate::Origin::File(local.into()), Scope::Local)
         .ok()
         .and_then(|set| set.bool("extensions.worktreeConfig").ok().flatten())
