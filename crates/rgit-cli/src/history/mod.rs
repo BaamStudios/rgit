@@ -295,7 +295,7 @@ impl CommitSource for Commits<'_, '_> {
             let mut m = m.borrow_mut();
             let pass_over = if m.excludes(id) {
                 true
-            } else if !self.repo.objects.contains(id) && m.tolerates_commits(id) {
+            } else if m.tolerates_commits(id) && !self.repo.objects.contains(id) {
                 if m.missing(id, "commit", None).is_err() {
                     return Err(*id);
                 }
@@ -4109,9 +4109,18 @@ fn list_objects(
 ) -> Result<i32, Die> {
     let repo = p.repo;
     let walk_error = |id: ObjectId| Die::Fatal(msg::bad_object(&id.to_hex()));
+    // The root tree of each commit is taken as the commit comes out of
+    // the walk, while its content is still in the cache of recent
+    // objects: looked up after the walk, every commit would be read
+    // (inflated) a second time.
     let mut shown = Vec::new();
     while let Some(s) = walk.next_shown().map_err(|id| walk_die(walk, id))? {
-        shown.push(s);
+        let tree = if s.boundary {
+            None
+        } else {
+            repo.tree_of(&s.id)
+        };
+        shown.push((s, tree));
     }
     let filter = missing::object_filter(repo, p.opts)?;
     let filtered = filter.is_some();
@@ -4201,8 +4210,8 @@ fn list_objects(
     let roots: std::collections::HashSet<ObjectId> = if filtered {
         shown
             .iter()
-            .filter(|s| !s.boundary)
-            .filter_map(|s| repo.tree_of(&s.id))
+            .filter(|(s, _)| !s.boundary)
+            .filter_map(|(_, tree)| *tree)
             .collect()
     } else {
         Default::default()
@@ -4248,7 +4257,7 @@ fn list_objects(
         Ok(())
     };
     let mut trees = Vec::new();
-    for s in &shown {
+    for (s, tree) in &shown {
         let show_commit = !filtered
             || (tips.contains(&s.id) && !filter_provided)
             || lister
@@ -4266,7 +4275,7 @@ fn list_objects(
         if lister.object_filter().is_some_and(|f| !f.walks_trees()) {
             continue;
         }
-        let tree = repo.tree_of(&s.id).ok_or_else(|| walk_error(s.id))?;
+        let tree = tree.ok_or_else(|| walk_error(s.id))?;
         if mode.in_commit_order {
             if !pending_done {
                 list_pending(p, &mut lister, &mut count)?;
