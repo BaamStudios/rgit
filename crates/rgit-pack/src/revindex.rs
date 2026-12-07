@@ -27,7 +27,7 @@ pub fn trailer_ok(data: &[u8], kind: HashKind) -> bool {
         return false;
     }
     let (body, sum) = data.split_at(data.len() - h);
-    let mut hasher = Hasher::new(kind);
+    let mut hasher = Hasher::new_checksum(kind);
     hasher.update(body);
     hasher.finalize().is_ok_and(|s| s.as_bytes() == sum)
 }

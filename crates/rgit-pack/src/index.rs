@@ -316,7 +316,7 @@ impl PackIndex {
     pub fn verify_checksum(&self) -> Result<(), Error> {
         let b = self.bytes();
         let h = self.kind.byte_len();
-        let mut hasher = Hasher::new(self.kind);
+        let mut hasher = Hasher::new_checksum(self.kind);
         hasher.update(&b[..b.len() - h]);
         match hasher.finalize() {
             Ok(id) if id.as_bytes() == self.index_checksum() => Ok(()),
