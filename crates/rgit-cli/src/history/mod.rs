@@ -195,6 +195,49 @@ struct Commits<'r, 'a> {
     line_log: Option<std::rc::Rc<line_log::LineLog>>,
     /// `--missing`, `--exclude-promisor-objects`: commits passed over.
     missing: Option<missing::Shared>,
+    /// Sorted walks shown `--oneline`: what the output needs of each
+    /// commit read (see [`compact`]).
+    compact: Option<Compact>,
+}
+
+/// Commits a sorted walk read, cut to what a `--oneline` entry uses of
+/// them (the parents and the subject). A sorted walk reads every commit
+/// before it shows the first one; without these it would read each commit
+/// again to show it. An entry is taken out when its commit is shown.
+type Compact = std::rc::Rc<std::cell::RefCell<rgit_hash::OidMap<std::rc::Rc<[u8]>>>>;
+
+/// Commit `data` cut as [`Compact`] keeps it: the first header line
+/// (`tree`) and the `parent` lines after it, the empty line, and the message through its first paragraph. `None`
+/// for commits whose message is in another encoding (kept whole).
+fn compact(data: &[u8]) -> Option<Vec<u8>> {
+    let body = data.windows(2).position(|w| w == b"\n\n")? + 1;
+    let header = &data[..body];
+    if header.starts_with(b"encoding ") || header.windows(10).any(|w| w == b"\nencoding ") {
+        return None;
+    }
+    let mut out = Vec::with_capacity(160);
+    for (i, line) in header.split_inclusive(|&b| b == b'\n').enumerate() {
+        if i > 0 && !line.starts_with(b"parent ") {
+            break;
+        }
+        out.extend_from_slice(line);
+    }
+    out.push(b'\n');
+    // The subject: blank lines, then the lines up to the next blank one
+    // (lines of white space count as blank, as for the subject).
+    let msg = &data[body + 1..];
+    let mut end = 0;
+    let mut started = false;
+    for line in msg.split_inclusive(|&b| b == b'\n') {
+        let blank = line.iter().all(u8::is_ascii_whitespace);
+        if blank && started {
+            break;
+        }
+        started |= !blank;
+        end += line.len();
+    }
+    out.extend_from_slice(&msg[..end]);
+    Some(out)
 }
 
 /// `log -S/-G/--find-object/--diff-filter`: only commits whose diff keeps
@@ -360,6 +403,13 @@ impl CommitSource for Commits<'_, '_> {
         }
         let scan =
             rgit_object::CommitScan::scan(self.repo.objects.hash_kind(), &data).map_err(|_| *id)?;
+        if let Some(c) = &self.compact {
+            let kept: std::rc::Rc<[u8]> = match compact(&data) {
+                Some(cut) => cut.into(),
+                None => data.clone(),
+            };
+            c.borrow_mut().insert(*id, kept);
+        }
         let time = scan.committer_time().unwrap_or(0);
         let parents = self
             .repo
@@ -909,6 +959,7 @@ pub fn walk_export(ctx: &Context, args: &[String]) -> Result<ExportWalk, Die> {
             diff_limit: None,
             line_log: None,
             missing: None,
+            compact: None,
         },
         walk_opts,
     );
@@ -1011,6 +1062,7 @@ pub fn walk_backfill(ctx: &Context, args: &[String], edges: bool) -> Result<Back
             diff_limit: None,
             line_log: None,
             missing: None,
+            compact: None,
         },
         walk_opts,
     );
@@ -1173,6 +1225,7 @@ fn walk_args(
             diff_limit: None,
             line_log: None,
             missing: None,
+            compact: None,
         },
         walk_opts,
     );
@@ -1297,6 +1350,7 @@ pub fn walk_formatted(
             diff_limit: None,
             line_log: None,
             missing: None,
+            compact: None,
         },
         opts.walk.clone(),
     );
@@ -1372,6 +1426,7 @@ pub fn walk_formatted(
         show_signature: false,
         signature_colors: None,
         signature_cache: std::cell::RefCell::new(None),
+        compact: None,
     };
     let mut items = Vec::new();
     while let Some(s) = walk.next_shown().map_err(|id| walk_die(&walk, id))? {
@@ -1475,6 +1530,8 @@ struct Printer<'r, 'a> {
     signature_colors: Option<(String, String)>,
     /// The last signature check (`%G?` and friends ask repeatedly).
     signature_cache: std::cell::RefCell<Option<(ObjectId, std::rc::Rc<Check>)>>,
+    /// The commits the walk kept for showing ([`Compact`]).
+    compact: Option<Compact>,
     /// `-g`: the reflog entry of the commit being shown.
     reflog: Option<userformat::ReflogInfo>,
     /// `--line-prefix`: the output written so far ends a line.
@@ -2597,7 +2654,17 @@ impl Printer<'_, '_> {
 
     /// Read commit `id` for showing, converted to the output encoding.
     fn read_shown(&self, id: &ObjectId) -> Option<(Commit, std::rc::Rc<[u8]>)> {
-        let (commit, raw) = self.repo.read_commit(id)?;
+        let kept = self
+            .compact
+            .as_ref()
+            .and_then(|c| c.borrow_mut().remove(id));
+        let (commit, raw) = match kept {
+            Some(raw) if !self.show_signature && self.reflog.is_none() => (
+                Commit::parse(self.repo.objects.hash_kind(), &raw).ok()?,
+                raw,
+            ),
+            _ => self.repo.read_commit(id)?,
+        };
         let user_format = matches!(self.style.pretty, Pretty::User { .. });
         let converted = if user_format {
             recode::reencode_for_format(&raw, commit.encoding(), &self.encoding)
@@ -3015,6 +3082,7 @@ fn show_commit(
         diff_limit: None,
         line_log: None,
         missing: None,
+        compact: None,
     };
     let mut walk = Walk::new(commits, opts);
     walk.push(id, false).map_err(walk_error)?;
@@ -3487,6 +3555,12 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     for (id, kind) in &resolved.missing {
         tracker.borrow_mut().missing(id, kind, None)?;
     }
+    // A sorted walk reads every commit before it shows one: for
+    // `--oneline` the walk keeps what the entries need.
+    let compact = (opts.pretty == Some(Pretty::Oneline)
+        && line_log.is_none()
+        && (walk_opts.order != rgit_revwalk::walk::Order::Default || walk_opts.reverse))
+        .then(Compact::default);
     let mut walk = Walk::new(
         Commits {
             repo,
@@ -3498,6 +3572,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
             diff_limit,
             line_log: line_log.clone(),
             missing: Some(tracker.clone()),
+            compact: compact.clone(),
         },
         walk_opts,
     );
@@ -3663,6 +3738,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         show_signature,
         signature_colors,
         signature_cache: std::cell::RefCell::new(None),
+        compact,
     };
     if let (Command::Log, Some(path)) = (cmd, opts.diff.output.as_ref()) {
         let full = rgit_fs::path::current_dir().unwrap_or_default().join(path);
@@ -4387,7 +4463,31 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::write_header;
+    use super::{compact, write_header};
+
+    #[test]
+    fn compact_keeps_parents_and_subject() {
+        let data = b"tree 1111111111111111111111111111111111111111\n\
+parent 2222222222222222222222222222222222222222\n\
+author A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\n\
+gpgsig -----BEGIN-----\n parent 3333\n -----END-----\n\n\
+\n  \nFirst line\nsecond line \n \t\nbody\n";
+        let cut = compact(data).unwrap();
+        assert_eq!(
+            cut,
+            b"tree 1111111111111111111111111111111111111111\n\
+parent 2222222222222222222222222222222222222222\n\n\n  \nFirst line\nsecond line \n"
+        );
+        let full = rgit_object::Commit::parse(rgit_hash::HashKind::Sha1, data).unwrap();
+        let kept = rgit_object::Commit::parse(rgit_hash::HashKind::Sha1, &cut).unwrap();
+        assert_eq!(
+            rgit_porcelain::pretty::message_subject(full.message()),
+            rgit_porcelain::pretty::message_subject(kept.message())
+        );
+        assert_eq!(full.parents().unwrap(), kept.parents().unwrap());
+        assert!(compact(b"tree 1\nencoding latin1\n\nx\n").is_none());
+        assert!(compact(b"tree 1\n").is_none());
+    }
 
     #[test]
     fn header_indents_every_message_line() {
