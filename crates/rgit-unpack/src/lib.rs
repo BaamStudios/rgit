@@ -146,6 +146,7 @@ pub mod messages;
 mod objects;
 mod parallel;
 mod path;
+mod readahead;
 mod submodule;
 mod unpack;
 
