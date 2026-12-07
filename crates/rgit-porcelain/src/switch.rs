@@ -59,7 +59,11 @@ pub fn refresh_stat(index: &mut Index, checker: &Checker) {
 /// first (git's `core.preloadIndex`).
 pub fn refresh_stat_threads(index: &mut Index, checker: &Checker, threads: usize) {
     let preloaded = if threads > 1 {
-        checker.preload(index.entries(), threads)
+        let pre = checker.preload(index.entries(), threads);
+        // The files whose content must be compared (racily clean ones)
+        // are hashed together.
+        checker.verify_ahead(index.entries(), &pre, threads);
+        pre
     } else {
         Vec::new()
     };
