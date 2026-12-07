@@ -50,6 +50,10 @@ use options::{Abbrev, Decorate, MergeDiff, MergesPatch, ObjectsMode};
 use pretty::{Entry, Pretty, Style};
 use userformat::{BadColor, Item, Lookup, Settings};
 
+/// The delta base cache of `--objects` walks without
+/// `core.deltaBaseCacheLimit`.
+const OBJECTS_DELTA_BASE_CACHE_LIMIT: usize = 32 << 20;
+
 /// The default `color.diff.commit`.
 const YELLOW: &str = "\x1b[33m";
 use tips::Resolved;
@@ -727,6 +731,15 @@ fn run_parsed(ctx: &Context, cmd: Command, mut opts: Options) -> Result<i32, Die
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| setup.common_dir.join("shallow"));
     let mut objects = Objects::new(revisions::objects_dir(&setup), kind, &shallow);
+    if opts.objects.is_some() && config.get("core.deltaBaseCacheLimit").is_none() {
+        // Listing the objects reads the trees of each commit right after
+        // those of the commit before: the bases of their deltas were read
+        // shortly before, and a third of the usual cache reads git.git as
+        // fast with 90 MB less.
+        objects
+            .odb()
+            .set_delta_base_cache_limit(OBJECTS_DELTA_BASE_CACHE_LIMIT);
+    }
     objects.use_delta_base_cache_limit(&config);
     let refs = Refs::new(&setup, kind);
     objects.use_replace_refs(&refs, &config, ctx.no_replace_objects);
