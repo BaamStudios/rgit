@@ -646,6 +646,7 @@ fn adjust_msys_environment() {
 /// pages only cost them time (each 2 MiB page is zeroed on first touch)
 /// and memory, while the commands that walk history or packs gain from
 /// them (#952).
+#[cfg(target_os = "linux")]
 const SMALL_COMMANDS: &[&str] = &[
     "add",
     "check-attr",
@@ -673,6 +674,7 @@ const SMALL_COMMANDS: &[&str] = &[
 /// The command `argv` runs: its first word after the global options (the
 /// value of `-C`, `-c` and the like skipped), or the command of a dashed
 /// `git-<cmd>` name. Only a guess, for process tuning.
+#[cfg(target_os = "linux")]
 fn command_name<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> Option<&'a str> {
     let mut it = argv.into_iter();
     let base = it.next()?.to_str()?;
