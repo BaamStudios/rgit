@@ -219,7 +219,7 @@ pub(crate) fn write(index: &Index, opts: &WriteOptions, content: Content<'_>) ->
         push_extension(&mut out, &mut written, b"sdir", &[]);
     }
     if opts.end_of_entries {
-        let mut hasher = Hasher::new(kind);
+        let mut hasher = Hasher::new_checksum(kind);
         for (sig, size) in &written {
             hasher.update(sig);
             hasher.update(&size.to_be_bytes());
@@ -248,7 +248,7 @@ pub(crate) fn trailer(out: &mut Vec<u8>, kind: HashKind, skip_hash: bool) {
     if skip_hash {
         out.resize(out.len() + kind.byte_len(), 0);
     } else {
-        let mut hasher = Hasher::new(kind);
+        let mut hasher = Hasher::new_checksum(kind);
         hasher.update(out);
         let id = finish(hasher);
         out.extend_from_slice(id.as_bytes());

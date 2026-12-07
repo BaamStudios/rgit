@@ -109,7 +109,7 @@ fn parse_one(
     } else {
         let id = ObjectId::from_bytes(kind, trailer).map_err(|_| Error::Corrupt("trailer"))?;
         if opts.verify_checksum {
-            let mut hasher = Hasher::new(kind);
+            let mut hasher = Hasher::new_checksum(kind);
             hasher.update(&data[..body_end]);
             // A collision attack on the index checksum is just a mismatch.
             let actual = hasher.finalize().unwrap_or_else(|e| e.id);
@@ -319,7 +319,7 @@ fn offset_table(body: &[u8], kind: HashKind, count: usize) -> Option<Vec<(usize,
         return None;
     }
     // The hash covers the signature and size of every extension before it.
-    let mut hasher = Hasher::new(kind);
+    let mut hasher = Hasher::new_checksum(kind);
     let mut pos = entries_end;
     let mut ieot = None;
     while pos < eoie {
