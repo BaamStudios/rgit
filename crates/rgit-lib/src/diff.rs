@@ -2209,7 +2209,8 @@ impl<'r> Diff<'r> {
         let mut in_worktree = side.file.is_some() && regular;
         // git hands over the work tree file when its index entry (only
         // diffs that read the index) has the side's contents and the file
-        // is unchanged by its stat data (not racily clean).
+        // is unchanged by its stat data; a racily clean file only when its
+        // contents still match.
         if let (false, true, false, Some(index), Some(top)) =
             (in_worktree, regular, symlink, &self.index, repo.work_dir())
             && let Some(e) = index.get(&file, rgit_index::Stage::MERGED)
@@ -2219,8 +2220,14 @@ impl<'r> Diff<'r> {
         {
             let opts = crate::status::stat_options(repo);
             let mtime = index_mtime(&repo.repo.index_path()).ok().flatten();
-            in_worktree = rgit_worktree::stat::compare(e, &meta, &opts).is_empty()
-                && !mtime.is_some_and(|m| rgit_worktree::stat::is_racy(e, m, &opts));
+            let mut checker = Checker::new(top, repo.object_format(), opts, mtime);
+            if let Some(f) = &self.source.filter {
+                checker = checker.with_filter(Rc::clone(f) as Rc<dyn ContentFilter>);
+            }
+            in_worktree = matches!(
+                checker.check_with(e, &meta),
+                Ok(rgit_worktree::stat::Status::Unchanged)
+            );
         }
         let data = match (&self.source.filter, in_worktree || symlink || !regular) {
             (Some(f), false) => {

@@ -4,7 +4,7 @@
 //! `GIT_WORK_TREE`, `--ref-format`, `-c`, `--revision`, guessing the
 //! branch of a detached remote `HEAD`, and `branch.autoSetupRebase`.
 
-use rgit_difftest::{Check, Fixture};
+use rgit_difftest::{Check, Fixture, Normalizer};
 
 mod common;
 use common::servers::server_path;
@@ -317,7 +317,13 @@ fn clone_config_options_same_as_git() {
         (&["clone", "-c", "bad key=1", "src", "e5"], "e5"),
     ];
     for (args, dir) in cases {
-        fx.compare(*args).repo(*dir).run();
+        // The checkout's progress meter appears when the clone takes longer
+        // than the progress delay (a loaded runner), on either side: its
+        // lines are not compared.
+        fx.compare(*args)
+            .repo(*dir)
+            .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
+            .run();
     }
 }
 

@@ -683,7 +683,16 @@ fn maintenance_tasks_like_git() {
             &["maintenance", "run", "--quiet", &format!("--task={task}")],
         );
     }
-    let repo = open(&fx);
+    // The prefetch runs `git-upload-pack` from `PATH`: a POSIX shell finds
+    // it in its default search path when the handle has none, the shell of
+    // Git for Windows does not.
+    let mut options = OpenOptions::isolated();
+    for name in ["PATH", "SYSTEMROOT"] {
+        if let Some(value) = std::env::var_os(name) {
+            options = options.env_var(name, value);
+        }
+    }
+    let repo = options.open(fx.work_dir()).unwrap();
     repo.maintenance_run(&[MaintenanceTask::LooseObjects, MaintenanceTask::Prefetch])
         .unwrap();
     let ours = fx.work_dir();
@@ -943,7 +952,7 @@ fn recent_objects_hook_keeps_what_it_names() {
             .join(&id[..2])
             .join(&id[2..]);
         let status = std::process::Command::new("touch")
-            .args(["-d", "2000-01-01"])
+            .args(["-t", "200001010000"])
             .arg(path)
             .status()
             .unwrap();
@@ -1107,6 +1116,11 @@ fn due_for_maintenance() -> Fixture {
     many_packs()
         .git(["config", "--unset", "maintenance.auto"])
         .git(["config", "--unset", "gc.auto"])
+        // git runs the automatic maintenance of a commit in the
+        // background; in the foreground the state can be compared as soon
+        // as the commit returns.
+        .git(["config", "maintenance.autoDetach", "false"])
+        .git(["config", "gc.autoDetach", "false"])
         .git(["config", "user.name", "A U Thor"])
         .git(["config", "user.email", "author@example.com"])
         .write("a.txt", "changed\n")
@@ -1160,7 +1174,7 @@ fn commit_maintenance_runs_the_recent_objects_hook_with_the_commit_hooks() {
             .join(&id[..2])
             .join(&id[2..]);
         let status = std::process::Command::new("touch")
-            .args(["-d", "2000-01-01"])
+            .args(["-t", "200001010000"])
             .arg(path)
             .status()
             .unwrap();

@@ -9,12 +9,27 @@ use std::sync::Arc;
 use rgit::{Error, OpenOptions, PushOptions, PushStatus, Repository, SubmodulePush};
 use rgit_difftest::Fixture;
 
+/// [`OpenOptions::isolated`] with the `PATH` of the process (and
+/// `SYSTEMROOT` on Windows): the local transport runs `git-upload-pack` and
+/// `git-receive-pack` from it. A POSIX shell finds them in its default
+/// search path when there is no `PATH`; the shell of Git for Windows does
+/// not.
+fn isolated() -> OpenOptions {
+    let mut options = OpenOptions::isolated();
+    for name in ["PATH", "SYSTEMROOT"] {
+        if let Some(value) = std::env::var_os(name) {
+            options = options.env_var(name, value);
+        }
+    }
+    options
+}
+
 fn text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).expect("git output is UTF-8 in these tests")
 }
 
 fn open(path: &Path) -> Repository {
-    OpenOptions::isolated()
+    isolated()
         .config_override("user.name", Some("A U Thor"))
         .config_override("user.email", Some("author@example.com"))
         .config_override("protocol.file.allow", Some("always"))
@@ -629,8 +644,7 @@ fn clone_mirror_revision_separate_git_dir_like_git() {
     }
     let root = fx.work_dir();
     let up = root.join("upstream").display().to_string();
-    let open_options =
-        || OpenOptions::isolated().config_override("protocol.file.allow", Some("always"));
+    let open_options = || isolated().config_override("protocol.file.allow", Some("always"));
     let clone_options = || rgit::CloneOptions::new().open_options(open_options());
 
     // --mirror
@@ -687,9 +701,11 @@ fn clone_mirror_revision_separate_git_dir_like_git() {
     )
     .unwrap();
     assert_eq!(repo.work_dir(), Some(root.join("sep-ours").as_path()));
+    // The `.git` file names the real path as git writes it (no `\\?\`
+    // prefix, slashes on Windows).
     let gitfile = std::fs::read_to_string(root.join("sep-ours/.git")).unwrap();
-    let real = std::fs::canonicalize(root.join("sep-ours.git")).unwrap();
-    assert_eq!(gitfile, format!("gitdir: {}\n", real.display()));
+    let twin = std::fs::read_to_string(root.join("sep-twin/.git")).unwrap();
+    assert_eq!(gitfile.replace("sep-ours", "sep-twin"), twin);
     assert_eq!(refs(&fx, "sep-ours"), refs(&fx, "sep-twin"));
     assert_eq!(
         text(fx.git_stdout(["-C", "sep-ours", "status", "--porcelain"])),
@@ -724,7 +740,7 @@ fn clone_cleanup_local_copy_and_sparse_like_git() {
     }
     let root = fx.work_dir();
     let up = root.join("upstream").display().to_string();
-    let clone_options = || rgit::CloneOptions::new().open_options(OpenOptions::isolated());
+    let clone_options = || rgit::CloneOptions::new().open_options(isolated());
 
     // A failure removes the new directory again.
     let err = Repository::clone(
@@ -821,9 +837,7 @@ fn clone_bundle_uri_like_git() {
         &up,
         root.join("bundle-ours"),
         rgit::CloneOptions::new()
-            .open_options(
-                OpenOptions::isolated().config_override("protocol.file.allow", Some("always")),
-            )
+            .open_options(isolated().config_override("protocol.file.allow", Some("always")))
             .bundle_uri(&bundle),
     )
     .unwrap();
@@ -899,7 +913,7 @@ fn clone_recurse_submodules_and_foreach_like_git() {
         &top,
         root.join("rec-ours"),
         rgit::CloneOptions::new()
-            .open_options(OpenOptions::isolated())
+            .open_options(isolated())
             .recurse_submodules(true),
     )
     .unwrap();
@@ -989,7 +1003,7 @@ fn submodule_update_modes_like_git() {
             "--rebase",
         ]);
     let repo = open(&root.join("ours"));
-    let ident = OpenOptions::isolated()
+    let ident = isolated()
         .config_override("user.name", Some("A U Thor"))
         .config_override("user.email", Some("author@example.com"));
     repo.submodule_update(
@@ -1006,14 +1020,14 @@ fn submodule_update_modes_like_git() {
         .git(["-C", "ours", "config", "submodule.mid.update", "!true"])
         .git(["-C", "ours/mid", "checkout", "-q", "--detach", "HEAD~2"]);
     let err = repo
-        .submodule_update(rgit::SubmoduleUpdateOptions::new().open_options(OpenOptions::isolated()))
+        .submodule_update(rgit::SubmoduleUpdateOptions::new().open_options(isolated()))
         .unwrap_err();
     assert!(matches!(err, Error::Unsupported { .. }), "{err:?}");
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen2 = Arc::clone(&seen);
     repo.submodule_update(
         rgit::SubmoduleUpdateOptions::new()
-            .open_options(OpenOptions::isolated())
+            .open_options(isolated())
             .command(Arc::new(move |dir, command, commit| {
                 seen2
                     .lock()
@@ -1066,7 +1080,7 @@ fn submodule_remote_sync_deinit_like_git() {
         rgit::SubmoduleUpdateOptions::new()
             .remote(true)
             .path("mid")
-            .open_options(OpenOptions::isolated()),
+            .open_options(isolated()),
     )
     .unwrap();
     assert_eq!(rev(&fx, "ours/mid", "HEAD"), rev(&fx, "mid", "main"));
@@ -1187,7 +1201,7 @@ fn submodule_path_config_like_git() {
         .submodule_update(
             rgit::SubmoduleUpdateOptions::new()
                 .init(true)
-                .open_options(OpenOptions::isolated()),
+                .open_options(isolated()),
         )
         .unwrap();
     assert_eq!(

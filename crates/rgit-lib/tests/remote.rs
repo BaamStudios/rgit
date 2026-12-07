@@ -12,12 +12,27 @@ use rgit::{
 };
 use rgit_difftest::Fixture;
 
+/// [`OpenOptions::isolated`] with the `PATH` of the process (and
+/// `SYSTEMROOT` on Windows): the local transport runs `git-upload-pack` and
+/// `git-receive-pack` from it. A POSIX shell finds them in its default
+/// search path when there is no `PATH`; the shell of Git for Windows does
+/// not.
+fn isolated() -> OpenOptions {
+    let mut options = OpenOptions::isolated();
+    for name in ["PATH", "SYSTEMROOT"] {
+        if let Some(value) = std::env::var_os(name) {
+            options = options.env_var(name, value);
+        }
+    }
+    options
+}
+
 fn text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).expect("git output is UTF-8 in these tests")
 }
 
 fn open(path: &Path) -> Repository {
-    OpenOptions::isolated().open(path).expect("open")
+    isolated().open(path).expect("open")
 }
 
 /// `upstream` (main with two commits, a tag, a side branch), and two
@@ -335,7 +350,7 @@ fn clone_like_git() {
     let repo = Repository::clone(
         &up,
         root.join("our-clone"),
-        CloneOptions::new().open_options(OpenOptions::isolated()),
+        CloneOptions::new().open_options(isolated()),
     )
     .unwrap();
     assert_eq!(refs(&fx, "our-clone"), refs(&fx, "twin-clone"));
@@ -369,9 +384,7 @@ fn clone_like_git() {
     Repository::clone(
         &up,
         root.join("our-bare.git"),
-        CloneOptions::new()
-            .bare(true)
-            .open_options(OpenOptions::isolated()),
+        CloneOptions::new().bare(true).open_options(isolated()),
     )
     .unwrap();
     assert_eq!(refs(&fx, "our-bare.git"), refs(&fx, "twin-bare.git"));
@@ -401,7 +414,7 @@ fn clone_like_git() {
             .depth(1)
             .branch("side")
             .no_checkout(true)
-            .open_options(OpenOptions::isolated()),
+            .open_options(isolated()),
     )
     .unwrap();
     assert_eq!(refs(&fx, "our-shallow"), refs(&fx, "twin-shallow"));
@@ -415,16 +428,14 @@ fn clone_like_git() {
     let err = Repository::clone(
         &up,
         root.join("our-clone"),
-        CloneOptions::new().open_options(OpenOptions::isolated()),
+        CloneOptions::new().open_options(isolated()),
     )
     .unwrap_err();
     assert!(matches!(err, Error::Create { .. }));
     let err = Repository::clone(
         &up,
         root.join("no-branch"),
-        CloneOptions::new()
-            .branch("nope")
-            .open_options(OpenOptions::isolated()),
+        CloneOptions::new().branch("nope").open_options(isolated()),
     )
     .unwrap_err();
     assert!(matches!(err, Error::ReferenceNotFound { .. }));
@@ -452,7 +463,7 @@ fn clone_options_like_git() {
             &url,
             "twin-filter",
         ]);
-    let iso = OpenOptions::isolated;
+    let iso = isolated;
 
     // A shallow clone without a branch: only the remote HEAD's branch.
     Repository::clone(
@@ -713,7 +724,7 @@ fn pull_like_git() {
         .write("upstream/u.txt", "upstream\n")
         .git(["-C", "upstream", "add", "."])
         .git(["-C", "upstream", "commit", "-q", "-m", "upstream change"]);
-    let repo = OpenOptions::isolated()
+    let repo = isolated()
         .config_override("user.name", Some("A U Thor"))
         .config_override("user.email", Some("author@example.com"))
         .open(root.join("ours3"))

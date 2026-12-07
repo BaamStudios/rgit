@@ -282,7 +282,9 @@ pub fn local_zone() -> TimeZone {
 /// also with a leading `:` or as a path below a `zoneinfo/` directory), a
 /// POSIX rule (`CET-1CEST,M3.5.0,M10.5.0/3`, also without rules as in
 /// [`local_zone`]), a path to a TZif file; empty is UTC, a value that
-/// names no zone is UTC as well. Without `TZ` the zone of the system
+/// names no zone is UTC as well. On Windows only POSIX values count, as
+/// in the C library of Git for Windows: zone names and files are UTC
+/// there. Without `TZ` the zone of the system
 /// configuration applies (`/etc/localtime`; UTC on systems without it,
 /// where the process zone cannot be found without the process
 /// environment).
@@ -320,6 +322,9 @@ pub fn zone_from_tz(tz: Option<&OsStr>) -> TimeZone {
             Err(_) => tz,
         },
     };
+    if cfg!(windows) {
+        return TimeZone::UTC;
+    }
     if let Some(at) = name.rfind("zoneinfo/")
         && let Ok(z) = TimeZone::get(&name[at + "zoneinfo/".len()..])
     {
@@ -505,7 +510,9 @@ fn ruleless_posix(tz: &str) -> Option<TimeZone> {
     if spec.is_empty() || spec.contains(',') || spec.contains('/') {
         return None;
     }
-    if TimeZone::get(spec).is_ok() || TimeZone::posix(spec).is_ok() {
+    // The Windows C library knows no zone names (`EST5EDT` is a POSIX
+    // value there).
+    if (!cfg!(windows) && TimeZone::get(spec).is_ok()) || TimeZone::posix(spec).is_ok() {
         return None;
     }
     let us = TimeZone::posix(&format!("{spec}{DEFAULT_RULES}")).ok()?;

@@ -5,6 +5,21 @@
 use rgit::{OpenOptions, SubmoduleState, SubmoduleUpdateOptions};
 use rgit_difftest::Fixture;
 
+/// [`OpenOptions::isolated`] with the `PATH` of the process (and
+/// `SYSTEMROOT` on Windows): the local transport runs `git-upload-pack` and
+/// `git-receive-pack` from it. A POSIX shell finds them in its default
+/// search path when there is no `PATH`; the shell of Git for Windows does
+/// not.
+fn isolated() -> OpenOptions {
+    let mut options = OpenOptions::isolated();
+    for name in ["PATH", "SYSTEMROOT"] {
+        if let Some(value) = std::env::var_os(name) {
+            options = options.env_var(name, value);
+        }
+    }
+    options
+}
+
 fn text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).expect("git output is UTF-8 in these tests")
 }
@@ -63,7 +78,7 @@ fn submodules_like_git() {
         .git(["clone", "-q", "super", "twin"])
         .git(["clone", "-q", "super", "ours"]);
 
-    let repo = OpenOptions::isolated().open(root.join("ours")).unwrap();
+    let repo = isolated().open(root.join("ours")).unwrap();
     let before = repo.submodules().unwrap();
     assert_eq!(before.len(), 1);
     assert_eq!(before[0].path, "lib/sub");
@@ -89,7 +104,7 @@ fn submodules_like_git() {
         "-q",
     ]);
     let after = repo
-        .submodule_update(SubmoduleUpdateOptions::new().open_options(OpenOptions::isolated()))
+        .submodule_update(SubmoduleUpdateOptions::new().open_options(isolated()))
         .unwrap();
     assert_eq!(after[0].state, SubmoduleState::Current);
     assert_eq!(after[0].checked_out, after[0].recorded);
@@ -117,7 +132,7 @@ fn submodules_like_git() {
     let moved = repo.submodules().unwrap();
     assert_eq!(moved[0].state, SubmoduleState::Modified);
     let back = repo
-        .submodule_update(SubmoduleUpdateOptions::new().open_options(OpenOptions::isolated()))
+        .submodule_update(SubmoduleUpdateOptions::new().open_options(isolated()))
         .unwrap();
     assert_eq!(back[0].state, SubmoduleState::Current);
     assert_eq!(status(&fx, "ours"), status(&fx, "twin"));
@@ -152,7 +167,7 @@ fn update_with_init_clones() {
         .git(["clone", "-q", "super", "ours"]);
     // The new repository's initial branch is the remote's: HEAD is set
     // apart from the branch.
-    let open = OpenOptions::isolated().config_override("init.defaultbranch", Some("main"));
+    let open = isolated().config_override("init.defaultbranch", Some("main"));
     let repo = open.open(root.join("ours")).unwrap();
     let after = repo
         .submodule_update(SubmoduleUpdateOptions::new().init(true).open_options(open))

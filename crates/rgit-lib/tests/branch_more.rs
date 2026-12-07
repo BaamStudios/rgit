@@ -288,7 +288,10 @@ fn worktree_state(fx: &Fixture) -> String {
     files.sort();
     let admin = fx.work_dir().join(".git/worktrees/wt");
     let read = |name: &str| std::fs::read_to_string(admin.join(name)).unwrap_or_default();
+    // Git for Windows writes the paths with slashes; the fixture's may mix
+    // in backslashes.
     let root = fx.work_dir().parent().unwrap().display().to_string();
+    let slashed = root.replace('\\', "/");
     format!(
         "files {files:?}\nstatus {}\nls {}\nhead {}\nreflog {}\ngitdir {}\ndotgit {}\nconfig.worktree {}\nsparse {}\nconfig {}",
         run(&["-C", wt, "status", "--porcelain"]),
@@ -302,6 +305,7 @@ fn worktree_state(fx: &Fixture) -> String {
         std::fs::read_to_string(fx.work_dir().join(".git/config")).unwrap(),
     )
     .replace(&root, "<root>")
+    .replace(&slashed, "<root>")
 }
 
 /// The files below `dir` (not `.git`), relative.
