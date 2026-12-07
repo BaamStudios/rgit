@@ -432,7 +432,7 @@ fn git_proxy() {
         "proxy",
         "#!/bin/sh\necho >&2 \"proxying for $*\"\n\
          len=$(dd bs=1 count=4 2>/dev/null)\n\
-         req=$(dd bs=1 count=$((0x$len - 4)) 2>/dev/null | tr '\\0' '\\n' | head -n 1)\n\
+         req=$(dd bs=1 count=$((0x$len - 4)) 2>/dev/null | tr '\\0' '\\n' 2>/dev/null | head -n 1)\n\
          set -- $req\ncd \"$(dirname \"$0\")\" && exec \"$1\" \"${2#/}\"\n",
     );
     if fx.is_skipped() {
