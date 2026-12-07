@@ -6,7 +6,7 @@
 //! The server side (`upload-pack` and the `pack-objects` it runs) is the
 //! reference git on both sides: `PATH` starts with its directory.
 
-use rgit_difftest::{Check, Fixture};
+use rgit_difftest::{Check, Fixture, Normalizer};
 
 mod common;
 use common::servers::{server_path, start_daemon, start_http};
@@ -32,7 +32,14 @@ fn source() -> Fixture {
 /// repository (its templates are rgit's own).
 fn compare(fx: &mut Fixture, args: &[&str], dir: &str) {
     let path = server_path(fx);
-    let c = fx.compare(args).repo(dir).env("PATH", path);
+    // The checkout's progress meter appears when the clone takes longer
+    // than the progress delay (a loaded runner), on either side: its lines
+    // are not compared.
+    let c = fx
+        .compare(args)
+        .repo(dir)
+        .env("PATH", path)
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""));
     if dir.ends_with(".git") || dir == "c15" {
         c.skip(Check::Worktree).run();
     } else {
