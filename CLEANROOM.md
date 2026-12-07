@@ -13,6 +13,7 @@ free of GPL-derived code, every contributor (human or AI agent) follows these ru
 | Public specs and papers (RFCs, zlib/DEFLATE, SHA-1/SHA-256, diff algorithm papers) | Read freely. |
 | Permissively licensed crates (MIT/Apache/BSD/Zlib) | Use as dependencies. |
 | **gitoxide** (`gix-*`, MIT OR Apache-2.0, <https://github.com/GitoxideLabs/gitoxide>) | Read, port and adapt freely. Ported code keeps a header naming the gitoxide source file, and gitoxide's copyright notice is listed in `THIRD-PARTY-NOTICES.md`. |
+| Other permissively licensed code that is not derived from git (MIT, Apache-2.0, BSD, Zlib, EDL; e.g. RustCrypto `sha1-checked`, Marc Stevens' `sha1collisiondetection`, JGit's `SimilarityIndex`) | Read, port and adapt freely (owner decision 2026-12-07). Ported code keeps a header naming the source project and file, and the licence notice is listed in `THIRD-PARTY-NOTICES.md`. Code derived from git itself stays forbidden. |
 | Permissively licensed C libraries (BSD/MIT, e.g. FreeBSD/Apple libc) | Read to reproduce **platform behaviour** git inherits from the system library (sort order, regex, iconv). Ported code keeps a header naming the source file, and the notice is listed in `THIRD-PARTY-NOTICES.md`. |
 
 ## Forbidden
