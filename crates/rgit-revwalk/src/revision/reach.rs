@@ -458,16 +458,39 @@ impl Resolver<'_> {
             loaded: bool,
             queued: bool,
             count: u32,
+            /// Block of `Walk::bits` holding the bit set while the commit
+            /// is queued ([`NO_SLOT`] otherwise).
+            slot: u32,
         }
+        const NO_SLOT: u32 = u32::MAX;
         struct Walk<'r, 'a> {
             r: &'r Resolver<'a>,
             ids: Vec<ObjectId>,
-            index: HashMap<ObjectId, u32>,
+            index: rgit_hash::OidMap<u32>,
             nodes: Vec<Node>,
+            /// Bit sets of the queued commits, `words` per block.
             bits: Vec<u64>,
+            /// Blocks of `bits` free for reuse (zeroed).
+            free: Vec<u32>,
             words: usize,
         }
         impl Walk<'_, '_> {
+            /// The offset in `bits` of the bit set of `i`, given one first.
+            fn at(&mut self, i: u32) -> usize {
+                let n = &mut self.nodes[i as usize];
+                if n.slot == NO_SLOT {
+                    n.slot = match self.free.pop() {
+                        Some(s) => s,
+                        None => {
+                            let s = (self.bits.len() / self.words) as u32;
+                            self.bits.resize(self.bits.len() + self.words, 0);
+                            s
+                        }
+                    };
+                }
+                n.slot as usize * self.words
+            }
+
             fn intern(&mut self, id: ObjectId) -> u32 {
                 if let Some(&i) = self.index.get(&id) {
                     return i;
@@ -481,8 +504,8 @@ impl Resolver<'_> {
                     loaded: false,
                     queued: false,
                     count: 0,
+                    slot: NO_SLOT,
                 });
-                self.bits.resize(self.bits.len() + self.words, 0);
                 i
             }
 
@@ -556,9 +579,10 @@ impl Resolver<'_> {
         let mut w = Walk {
             r: self,
             ids: Vec::new(),
-            index: HashMap::new(),
+            index: Default::default(),
             nodes: Vec::new(),
             bits: Vec::new(),
+            free: Vec::new(),
             words,
         };
         let mut heap: BinaryHeap<(u64, u32)> = BinaryHeap::new();
@@ -568,7 +592,7 @@ impl Resolver<'_> {
         for (id, bit) in seeds {
             let i = w.intern(id);
             let key = w.key(i)?;
-            let at = i as usize * words + bit / 64;
+            let at = w.at(i) + bit / 64;
             if w.bits[at] >> (bit % 64) & 1 == 0 {
                 w.bits[at] |= 1 << (bit % 64);
                 w.nodes[i as usize].count += 1;
@@ -592,7 +616,12 @@ impl Resolver<'_> {
             let Some((_, i)) = heap.pop() else { break };
             let iu = i as usize;
             w.nodes[iu].queued = false;
-            mine.copy_from_slice(&w.bits[iu * words..(iu + 1) * words]);
+            let at = w.at(i);
+            mine.copy_from_slice(&w.bits[at..at + words]);
+            // The bit set is no longer needed once it is taken.
+            w.bits[at..at + words].fill(0);
+            w.free.push(w.nodes[iu].slot);
+            w.nodes[iu].slot = NO_SLOT;
             if w.nodes[iu].count as usize != nbits {
                 nonfull -= 1;
                 let has_base = mine[0] & 1 == 1;
@@ -619,8 +648,9 @@ impl Resolver<'_> {
                 let key = w.key(p)?;
                 let pu = p as usize;
                 let mut added = 0u32;
+                let at = w.at(p);
                 for (k, m) in mine.iter().enumerate() {
-                    let cell = &mut w.bits[pu * words + k];
+                    let cell = &mut w.bits[at + k];
                     let new = *cell | m;
                     added += (new ^ *cell).count_ones();
                     *cell = new;
@@ -644,6 +674,7 @@ impl Resolver<'_> {
                     }
                 }
             }
+            w.nodes[iu].parents = Vec::new();
         }
         Ok(tips
             .iter()

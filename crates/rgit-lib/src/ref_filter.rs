@@ -290,8 +290,7 @@ impl<'r> FormattedRefs<'r> {
                 items.push(it);
             }
         }
-        self.env
-            .choose_bases(items.iter().map(|it| (it.name.as_str(), it.oid)));
+        self.env.choose_bases_of(&items);
         let suffixes = if self.keys.iter().any(|k| k.version) {
             engine::version_suffixes(&self.repo.config, &self.env.sink)
         } else {
@@ -631,6 +630,7 @@ impl Repository {
         let item = RefItem {
             name: backend_name(name).into_owned(),
             oid,
+            peeled: None,
             symref: match reference.target {
                 crate::Target::Symbolic(t) => Some(backend_name(&t).into_owned()),
                 _ => None,

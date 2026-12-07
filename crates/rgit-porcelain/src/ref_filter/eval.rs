@@ -53,6 +53,9 @@ pub struct RefItem {
     pub oid: ObjectId,
     /// The target of a symbolic reference.
     pub symref: Option<String>,
+    /// What the object peels to, when the reference store knows it
+    /// (`packed-refs`): spares reading a tag.
+    pub peeled: Option<ObjectId>,
 }
 
 /// The value of an atom: bytes, and a number for atoms that sort
@@ -445,6 +448,11 @@ impl<'a, O: RefObjects + ?Sized> Env<'a, O> {
                 let Some(base) = self.bases.get(name) else {
                     return Ok(Value::empty());
                 };
+                if let Some(&(ahead, behind)) =
+                    self.ahead_behind.get(name).and_then(|m| m.get(&it.oid))
+                {
+                    return Ok(Value::text(format!("{ahead} {behind}")));
+                }
                 let Some(tip) = self.objects.peel(&it.oid) else {
                     return Ok(Value::empty());
                 };
@@ -1602,6 +1610,14 @@ impl<O: RefObjects + ?Sized> Env<'_, O> {
         (kind == ObjectKind::Commit).then_some(cur)
     }
 
+    /// Counts each `%(ahead-behind:<name>)` for `items` in one walk and
+    /// chooses the reference of each `%(is-base:<name>)`, see
+    /// [`Env::choose_bases`].
+    pub fn choose_bases_of(&mut self, items: &[RefItem]) {
+        self.count_ahead_behind(items.iter().map(|it| (it.oid, it.peeled)));
+        self.choose_is_bases(items.iter().map(|it| (it.name.as_str(), it.oid)));
+    }
+
     /// Chooses the reference shown by each `%(is-base:<name>)`: the one
     /// whose first-parent history meets the first-parent history of
     /// `<name>` earliest (fewest commits of `<name>` not in it); ties go
@@ -1611,7 +1627,12 @@ impl<O: RefObjects + ?Sized> Env<'_, O> {
     /// Also counts `%(ahead-behind:<name>)` for all of `refs` in one walk.
     pub fn choose_bases<'r>(&mut self, refs: impl IntoIterator<Item = (&'r str, ObjectId)>) {
         let refs: Vec<(&str, ObjectId)> = refs.into_iter().collect();
-        self.count_ahead_behind(&refs);
+        self.count_ahead_behind(refs.iter().map(|(_, oid)| (*oid, None)));
+        self.choose_is_bases(refs);
+    }
+
+    fn choose_is_bases<'r>(&mut self, refs: impl IntoIterator<Item = (&'r str, ObjectId)>) {
+        let refs: Vec<(&str, ObjectId)> = refs.into_iter().collect();
         if self.is_bases.is_empty() {
             return;
         }
@@ -1676,7 +1697,7 @@ impl<O: RefObjects + ?Sized> Env<'_, O> {
     /// Counts each `%(ahead-behind:<name>)` for the commits `refs` point
     /// to (peeled quietly; what is no commit is left to the per-reference
     /// path, which reports it).
-    fn count_ahead_behind(&mut self, refs: &[(&str, ObjectId)]) {
+    fn count_ahead_behind(&mut self, refs: impl Iterator<Item = (ObjectId, Option<ObjectId>)>) {
         let Some(repo) = self.repo else {
             return;
         };
@@ -1684,12 +1705,30 @@ impl<O: RefObjects + ?Sized> Env<'_, O> {
             return;
         }
         let mut tips: Vec<ObjectId> = Vec::new();
+        let mut peeled: Vec<(ObjectId, ObjectId)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for (_, oid) in refs {
-            let Some(tip) = self.objects.peel(oid) else {
-                continue;
+        for (oid, peeled_hint) in refs {
+            let oid = &oid;
+            // A commit of the commit-graph needs no reading to know it is one.
+            let tip = if self.objects.commit_generation(oid).is_some() {
+                *oid
+            } else if let Some(p) =
+                peeled_hint.filter(|p| self.objects.commit_generation(p).is_some())
+            {
+                p
+            } else {
+                let Some(tip) = self.objects.peel(oid) else {
+                    continue;
+                };
+                if self.objects.kind(&tip) != Some(ObjectKind::Commit) {
+                    continue;
+                }
+                tip
             };
-            if self.objects.kind(&tip) == Some(ObjectKind::Commit) && seen.insert(tip) {
+            if tip != *oid {
+                peeled.push((*oid, tip));
+            }
+            if seen.insert(tip) {
                 tips.push(tip);
             }
         }
@@ -1703,7 +1742,12 @@ impl<O: RefObjects + ?Sized> Env<'_, O> {
             }
             if let Some(counts) = repo.hooks.ahead_behind_many(base, &tips) {
                 if counts.len() == tips.len() {
-                    counted.insert(name.clone(), tips.iter().copied().zip(counts).collect());
+                    let mut by_tip: HashMap<ObjectId, (usize, usize)> =
+                        tips.iter().copied().zip(counts).collect();
+                    for (oid, tip) in &peeled {
+                        by_tip.insert(*oid, by_tip[tip]);
+                    }
+                    counted.insert(name.clone(), by_tip);
                 }
             }
         }

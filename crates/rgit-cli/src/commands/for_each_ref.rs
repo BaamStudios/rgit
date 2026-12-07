@@ -234,7 +234,7 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
                     items.push(it);
                 }
             }
-            env.choose_bases(items.iter().map(|it| (it.name.as_str(), it.oid)));
+            env.choose_bases_of(&items);
             let suffixes = if keys.iter().any(|k| k.version) {
                 ref_filter::version_suffixes(&config)
             } else {

@@ -207,6 +207,7 @@ impl<'a> RefValues<'a> {
             name: name.to_owned(),
             oid,
             symref: None,
+            peeled: None,
         }
     }
 

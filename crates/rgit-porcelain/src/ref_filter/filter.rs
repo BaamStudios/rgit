@@ -435,6 +435,11 @@ impl<O: RefObjects + ?Sized> Iterator for Select<'_, O> {
                 name: r.name,
                 oid,
                 symref,
+                peeled: match r.peeled {
+                    rgit_refs::Peeled::Tag(p) => Some(p),
+                    rgit_refs::Peeled::NotTag => Some(oid),
+                    rgit_refs::Peeled::Unknown => None,
+                },
             })));
         }
     }

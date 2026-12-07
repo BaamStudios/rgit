@@ -114,7 +114,8 @@ impl Ctx<'_> {
     }
 
     fn abbrev(&self, oid: &ObjectId) -> String {
-        self.objects.abbrev(oid, 7)
+        let len = self.revs.with_resolver(|r| r.default_abbrev());
+        self.objects.abbrev(oid, len)
     }
 
     /// Runs `f` with the library's view of the command's repository.
@@ -290,11 +291,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let args = parser.parse(argv)?.args;
     let abbrev_given = abbrev.borrow().is_some();
     let abbrev_len = match abbrev.borrow().as_deref() {
-        None | Some("") => 7,
+        None | Some("") => usize::MAX,
         Some(v) => match v.parse::<usize>() {
             Ok(0) => 0,
             Ok(n) => n.clamp(4, 64),
-            Err(_) => 7,
+            Err(_) => usize::MAX,
         },
     };
     let no_abbrev = argv.iter().any(|a| a == "--no-abbrev");
@@ -442,7 +443,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .get("core.abbrev")
             .and_then(|e| e.value.as_ref())
             .is_some_and(|v| matches!(v.to_string().to_ascii_lowercase().as_str(), "no" | "false" | "off"));
-    let abbrev_len = if no_abbrev || config_full { 0 } else { abbrev_len };
+    let abbrev_len = if no_abbrev || config_full {
+        0
+    } else if abbrev_len == usize::MAX {
+        // `core.abbrev`, else scaled to the number of objects.
+        c.revs.with_resolver(|r| r.default_abbrev())
+    } else {
+        abbrev_len
+    };
     crate::pager::setup_for(ctx, &config, "branch", true)?;
     let colors = if crate::color::want(&config, Some("color.branch"), color.get())? {
         Some(Colors::from_config(&config)?)

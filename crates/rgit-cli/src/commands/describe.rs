@@ -27,8 +27,8 @@ const MIN_ABBREV: usize = 4;
 /// options and the commits read so far.
 #[derive(Default)]
 pub(crate) struct Shared {
-    names: HashMap<(Vec<String>, Vec<String>), HashMap<ObjectId, Name>>,
-    commits: HashMap<ObjectId, rgit_revwalk::walk::CommitInfo>,
+    names: HashMap<(Vec<String>, Vec<String>), rgit_hash::OidMap<Name>>,
+    commits: rgit_hash::OidMap<rgit_revwalk::walk::CommitInfo>,
 }
 
 /// `%(describe[:<options>])` of `id`: `git describe` with the options
@@ -266,7 +266,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if names.is_empty() && !settings.always {
             return Err(Die::Fatal(msg::NO_NAMES.to_owned()));
         }
-        let commit_cache = RefCell::new(HashMap::new());
+        let commit_cache = RefCell::new(Default::default());
         let d = Describer {
             r,
             objects,
@@ -327,12 +327,12 @@ fn work_tree_suffix(
 struct Describer<'a, 'r> {
     r: &'a Resolver<'r>,
     objects: &'a dyn ObjectLookup,
-    names: &'a HashMap<ObjectId, Name>,
+    names: &'a rgit_hash::OidMap<Name>,
     s: &'a Settings,
     /// No warnings (`%(describe)`).
     quiet: bool,
     /// Commits read by earlier searches.
-    cache: Option<&'a RefCell<HashMap<ObjectId, rgit_revwalk::walk::CommitInfo>>>,
+    cache: Option<&'a RefCell<rgit_hash::OidMap<rgit_revwalk::walk::CommitInfo>>>,
 }
 
 impl Describer<'_, '_> {

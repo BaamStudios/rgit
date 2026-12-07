@@ -732,3 +732,23 @@ fn rename_refused_for_bisect_and_symlinked_reflog() {
         &[&["branch", "-m", "u", "v"], &["branch", "-c", "u", "w"]],
     );
 }
+
+/// `branch -v` abbreviates like the rest of git: `core.abbrev` when set,
+/// an explicit `--abbrev` over it.
+#[test]
+fn verbose_abbreviation_follows_core_abbrev() {
+    let mut fx = fixture().git(["config", "core.abbrev", "12"]);
+    if fx.is_skipped() {
+        return;
+    }
+    all_same(
+        &mut fx,
+        &[
+            &["branch", "-v"],
+            &["branch", "-vv"],
+            &["branch", "-v", "--abbrev=9"],
+            &["branch", "-v", "--abbrev"],
+            &["branch", "-v", "--no-abbrev"],
+        ],
+    );
+}
