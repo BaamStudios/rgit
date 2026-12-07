@@ -192,7 +192,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
             eprintln!("{}", msg::recreated_conflicts(out.recreated));
         }
         match how.source {
-            Some(t) => eprintln!("{}", smsg::updated_paths_from(out.count, &objects.abbrev(&t, 7))),
+            Some(t) => eprintln!("{}", smsg::updated_paths_from(out.count, &objects.abbrev(&t, repo.default_abbrev()))),
             None if out.recreated == 0 || out.count > 0 => {
                 eprintln!("{}", smsg::updated_paths_from_index(out.count));
             }

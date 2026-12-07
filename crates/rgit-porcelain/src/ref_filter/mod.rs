@@ -89,6 +89,26 @@ pub trait RefObjects {
         let _ = id;
         None
     }
+    /// The number of commits in the commit-graph (positions are below it).
+    fn graph_len(&self) -> u32 {
+        0
+    }
+    /// The position of commit `id` in the commit-graph.
+    fn graph_position(&self, id: &ObjectId) -> Option<u32> {
+        let _ = id;
+        None
+    }
+    /// The generation number of the commit at `pos` of the commit-graph.
+    fn graph_generation_at(&self, pos: u32) -> Option<u64> {
+        let _ = pos;
+        None
+    }
+    /// Appends the parent positions of the commit at `pos` to `out`;
+    /// `false` when they cannot be read.
+    fn graph_parents_at(&self, pos: u32, out: &mut Vec<u32>) -> bool {
+        let _ = (pos, out);
+        false
+    }
     /// The generation number of commit `id` when a commit-graph has it.
     fn commit_generation(&self, id: &ObjectId) -> Option<u64> {
         let _ = id;

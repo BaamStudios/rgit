@@ -156,6 +156,42 @@ impl Objects {
         Some((g, g.lookup(id)?))
     }
 
+    fn graph_ref(&self) -> Option<&rgit_commitgraph::Graph> {
+        let src = self.graph.as_ref()?;
+        src.graph
+            .get_or_init(|| rgit_porcelain::commit_graph::load(&src.dirs, src.options).0)
+            .as_ref()
+    }
+
+    /// The number of commits in the commit-graph.
+    pub fn graph_len(&self) -> u32 {
+        self.graph_ref().map_or(0, |g| g.num_commits())
+    }
+
+    /// The position of commit `id` in the commit-graph.
+    pub fn graph_position(&self, id: &ObjectId) -> Option<u32> {
+        self.graph_ref()?.lookup(id)
+    }
+
+    /// The generation number of the commit at `pos`.
+    pub fn graph_generation_at(&self, pos: u32) -> Option<u64> {
+        self.graph_ref()?.generation(pos).ok()
+    }
+
+    /// Appends the parent positions of the commit at `pos` to `out`.
+    pub fn graph_parents_at(&self, pos: u32, out: &mut Vec<u32>) -> bool {
+        let Some(g) = self.graph_ref() else {
+            return false;
+        };
+        match g.commit_at(pos) {
+            Ok(c) => {
+                out.extend(c.parents);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     /// The parents of commit `id` as the commit-graph has them; `None`
     /// when it does not know the commit.
     pub fn graph_parents(&self, id: &ObjectId) -> Option<Vec<ObjectId>> {

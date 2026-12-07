@@ -56,6 +56,22 @@ impl RefObjects for Objects {
         Objects::abbrev(self, id, min)
     }
 
+    fn graph_len(&self) -> u32 {
+        Objects::graph_len(self)
+    }
+
+    fn graph_position(&self, id: &ObjectId) -> Option<u32> {
+        Objects::graph_position(self, id)
+    }
+
+    fn graph_generation_at(&self, pos: u32) -> Option<u64> {
+        Objects::graph_generation_at(self, pos)
+    }
+
+    fn graph_parents_at(&self, pos: u32, out: &mut Vec<u32>) -> bool {
+        Objects::graph_parents_at(self, pos, out)
+    }
+
     fn commit_parents(&self, id: &ObjectId) -> Option<Vec<ObjectId>> {
         Objects::graph_parents(self, id)
     }

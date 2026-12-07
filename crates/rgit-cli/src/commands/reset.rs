@@ -627,7 +627,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
         use std::io::Write as _;
         let encoding = crate::history::recode::output_encoding(&config);
         let mut line =
-            crate::messages::switch::head_now_at(&objects.abbrev(&commit, 7), "").into_bytes();
+            crate::messages::switch::head_now_at(&objects.abbrev(&commit, repo.default_abbrev()), "").into_bytes();
         line.extend(crate::switch_branch::subject_in(&objects, &commit, &encoding));
         line.push(b'\n');
         let mut o = std::io::stdout().lock();

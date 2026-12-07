@@ -381,3 +381,13 @@ fn hard_with_conflicts() {
         ],
     );
 }
+
+/// "HEAD is now at" abbreviates like the rest of git (`core.abbrev`).
+#[test]
+fn hard_reports_with_configured_abbreviation() {
+    let mut fx = fixture().git(["config", "core.abbrev", "12"]);
+    if fx.is_skipped() {
+        return;
+    }
+    fx.compare(["reset", "--hard", "HEAD~1"]).run();
+}
