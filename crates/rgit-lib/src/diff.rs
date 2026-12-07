@@ -2803,6 +2803,7 @@ impl Repository {
                 hash,
                 submodules: &submodules,
                 dirty: Default::default(),
+                preload: 1,
             }),
             _ => None,
         };
