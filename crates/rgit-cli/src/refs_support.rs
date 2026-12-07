@@ -277,19 +277,19 @@ impl Objects {
         self.hash.null()
     }
 
-    /// Number of objects (for the default abbreviation length).
+    /// Number of objects for the default abbreviation length: the packed
+    /// ones, as `rgit_porcelain::Repo::approximate_object_count` counts.
     pub fn approximate_count(&self) -> usize {
-        let mut n = 0usize;
-        for l in &self.layers {
-            n += l
-                .packs
-                .packs()
-                .iter()
-                .map(|p| p.index().len() as usize)
-                .sum::<usize>();
-            let _ = l.loose.for_each_object(&mut |_| n += 1);
-        }
-        n
+        self.layers
+            .iter()
+            .map(|l| {
+                l.packs
+                    .packs()
+                    .iter()
+                    .map(|p| p.index().len() as usize)
+                    .sum::<usize>()
+            })
+            .sum()
     }
 
     /// Ids starting with `prefix`, at most `limit`.

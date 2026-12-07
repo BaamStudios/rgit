@@ -557,8 +557,10 @@ impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> ObjectLookup for Objects<D, 
     }
 
     fn approximate_count(&self) -> u64 {
-        *self.count.get_or_init(|| {
-            let mut n: u64 = match (self.odb().packs(), &self.history().packed_count) {
+        // The packed objects only, see
+        // `Repo::approximate_object_count`.
+        *self.count.get_or_init(
+            || match (self.odb().packs(), &self.history().packed_count) {
                 (None, Some(count)) => count(),
                 (packs, _) => packs
                     .map(|p| p.set().packs())
@@ -566,14 +568,8 @@ impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> ObjectLookup for Objects<D, 
                     .iter()
                     .map(|p| u64::from(p.index().len()))
                     .sum(),
-            };
-            for i in 0..256 {
-                if let Ok(d) = std::fs::read_dir(self.dir.join(format!("{i:02x}"))) {
-                    n += d.count() as u64;
-                }
-            }
-            n
-        })
+            },
+        )
     }
 }
 
