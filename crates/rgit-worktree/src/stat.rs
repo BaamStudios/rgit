@@ -808,14 +808,76 @@ impl Checker {
         Ok(differs)
     }
 
-    fn content_differs_read(&self, entry: &Entry, meta: &FileStat) -> io::Result<bool> {
-        let path = os::join(&self.root, entry.path());
+    /// Whether the file of `entry`, with stat data `meta`, was found to
+    /// match its blob before.
+    fn is_verified(&self, entry: &Entry, meta: &FileStat) -> bool {
+        self.verified.borrow().get(entry.path()) == Some(&(entry.id, entry.mode.0, meta.stat))
+    }
+
+    /// Whether the content of `entry`'s file (stat data `meta`) is compared
+    /// as it is: not a symbolic link, and no conversion applies.
+    fn reads_plain(&self, entry: &Entry, meta: &FileStat) -> bool {
         let converts = entry.mode.is_file()
             && self
                 .filter
                 .as_ref()
                 .is_some_and(|f| f.converts(entry.path()));
-        if !meta.is_symlink() && !converts {
+        !meta.is_symlink() && !converts
+    }
+
+    /// For files that [`Checker::reads_plain`]: whether each differs from
+    /// its blob, hashed on several threads when there are many.
+    fn plain_differs(&self, files: &[(usize, &Entry, FileStat)]) -> io::Result<Vec<bool>> {
+        /// Files per thread, at least.
+        const PER_THREAD: usize = 16;
+        let kind = self.kind;
+        let root = &self.root;
+        let one = |e: &Entry| -> io::Result<bool> {
+            Ok(stream_blob_id(kind, &os::join(root, e.path()))? != e.id)
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8)
+            .min(files.len() / PER_THREAD)
+            .max(1);
+        let results: Vec<io::Result<bool>> = if threads == 1 {
+            files.iter().map(|(_, e, _)| one(e)).collect()
+        } else {
+            let per = files.len().div_ceil(threads);
+            std::thread::scope(|s| {
+                let workers: Vec<_> = files
+                    .chunks(per)
+                    .map(|part| {
+                        let one = &one;
+                        s.spawn(move || part.iter().map(|(_, e, _)| one(e)).collect::<Vec<_>>())
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .flat_map(|w| {
+                        w.join()
+                            .unwrap_or_else(|_| vec![Err(io::Error::other("hashing failed"))])
+                    })
+                    .collect()
+            })
+        };
+        let mut out = Vec::with_capacity(files.len());
+        for ((_, e, meta), r) in files.iter().zip(results) {
+            let differs = r?;
+            self.hashed.set(self.hashed.get() + 1);
+            if !differs {
+                self.verified
+                    .borrow_mut()
+                    .insert(e.path().to_vec(), (e.id, e.mode.0, meta.stat));
+            }
+            out.push(differs);
+        }
+        Ok(out)
+    }
+
+    fn content_differs_read(&self, entry: &Entry, meta: &FileStat) -> io::Result<bool> {
+        let path = os::join(&self.root, entry.path());
+        if self.reads_plain(entry, meta) {
             // Hashed as a stream: the file may be large.
             self.hashed.set(self.hashed.get() + 1);
             return Ok(stream_blob_id(self.kind, &path)? != entry.id);
@@ -971,6 +1033,9 @@ pub fn smudge_racy_entries_with(
     mut before: impl FnMut(&Entry),
 ) -> io::Result<usize> {
     let mut smudge = Vec::new();
+    // Files read without conversion are hashed after the loop, together
+    // and on several threads: (position, entry, stat data).
+    let mut plain: Vec<(usize, &Entry, FileStat)> = Vec::new();
     for (pos, e) in index.entries().iter().enumerate() {
         if e.stage().get() != 0
             || e.flags.skip_worktree
@@ -984,13 +1049,26 @@ pub fn smudge_racy_entries_with(
         before(e);
         let differs = match checker.lstat(e.path())? {
             Some(meta) if compare(e, &meta, checker.options()).is_empty() => {
-                checker.content_differs(e, &meta)?
+                let meta = FileStat::from_metadata(&meta);
+                if checker.is_verified(e, &meta) {
+                    false
+                } else if checker.reads_plain(e, &meta) {
+                    plain.push((pos, e, meta));
+                    false
+                } else {
+                    checker.content_differs_stat(e, &meta)?
+                }
             }
             // Missing or with changed stat data: not racily clean.
             _ => false,
         };
         if differs {
             smudge.push(pos);
+        }
+    }
+    for (i, differs) in checker.plain_differs(&plain)?.into_iter().enumerate() {
+        if differs {
+            smudge.push(plain[i].0);
         }
     }
     for &pos in &smudge {
