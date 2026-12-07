@@ -19,11 +19,53 @@ static NEXT_UID: AtomicU64 = AtomicU64::new(1);
 /// `None` if it is not available.
 pub type ExternalBase<'a> = &'a mut dyn FnMut(&ObjectId) -> Option<Object>;
 
-type DeltaKinds = std::collections::HashMap<
-    u64,
-    ObjectKind,
-    std::hash::BuildHasherDefault<crate::cache::KeyHasher>,
->;
+/// The object types of delta entries [`Pack::object_info`] found, by
+/// offset: one slot per entry of the pack (rounded up to a power of two),
+/// chosen by a hash of the offset. A slot holds `offset << 3 | type`
+/// (0: empty); an entry whose slot another entry took is looked up again.
+struct DeltaKinds {
+    slots: Box<[AtomicU64]>,
+    shift: u32,
+}
+
+impl DeltaKinds {
+    fn new(entries: u32) -> DeltaKinds {
+        let len = (entries as usize).max(1024).next_power_of_two();
+        DeltaKinds {
+            slots: (0..len).map(|_| AtomicU64::new(0)).collect(),
+            shift: 64 - len.trailing_zeros(),
+        }
+    }
+
+    fn slot(&self, offset: u64) -> &AtomicU64 {
+        &self.slots[(offset.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> self.shift) as usize]
+    }
+
+    fn get(&self, offset: u64) -> Option<ObjectKind> {
+        let v = self.slot(offset).load(Ordering::Relaxed);
+        if v >> 3 != offset {
+            return None;
+        }
+        match v & 7 {
+            1 => Some(ObjectKind::Blob),
+            2 => Some(ObjectKind::Tree),
+            3 => Some(ObjectKind::Commit),
+            4 => Some(ObjectKind::Tag),
+            _ => None,
+        }
+    }
+
+    fn insert(&self, offset: u64, kind: ObjectKind) {
+        let code = match kind {
+            ObjectKind::Blob => 1,
+            ObjectKind::Tree => 2,
+            ObjectKind::Commit => 3,
+            ObjectKind::Tag => 4,
+        };
+        self.slot(offset)
+            .store(offset << 3 | code, Ordering::Relaxed);
+    }
+}
 
 /// One pack: `pack-<hash>.idx` and `pack-<hash>.pack`.
 ///
@@ -41,7 +83,7 @@ pub struct Pack {
     revindex: OnceLock<Vec<(u64, u32)>>,
     /// Object types of delta entries found by [`Pack::object_info`], by
     /// offset: the chains of neighbouring deltas share their ends.
-    delta_kinds: std::sync::Mutex<DeltaKinds>,
+    delta_kinds: OnceLock<DeltaKinds>,
     /// The `.mtimes` file, read on first use (`None`: absent or bad).
     mtimes: OnceLock<Option<crate::mtimes::Mtimes>>,
     uid: u64,
@@ -100,7 +142,7 @@ impl Pack {
             pack_path,
             data: OnceLock::new(),
             revindex: OnceLock::new(),
-            delta_kinds: std::sync::Mutex::new(DeltaKinds::default()),
+            delta_kinds: OnceLock::new(),
             mtimes: OnceLock::new(),
             uid: NEXT_UID.fetch_add(1, Ordering::Relaxed),
             keep,
@@ -584,8 +626,10 @@ impl Pack {
                 delta_sizes(&head).ok_or(Error::DeltaUnpackInitial)?.1
             }
         };
-        let mut kinds = self.delta_kinds.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(&k) = kinds.get(&offset) {
+        let kinds = self
+            .delta_kinds
+            .get_or_init(|| DeltaKinds::new(self.index.len()));
+        if let Some(k) = kinds.get(offset) {
             return Ok((k, size));
         }
         // The deltas on the way down; they all get the type of the base.
@@ -611,7 +655,7 @@ impl Pack {
                     }
                 },
             };
-            if let Some(&k) = kinds.get(&next) {
+            if let Some(k) = kinds.get(next) {
                 for o in chain {
                     kinds.insert(o, k);
                 }
