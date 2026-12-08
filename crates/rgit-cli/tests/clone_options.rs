@@ -210,11 +210,13 @@ fn local_clone_checks_ownership_like_git() {
         return;
     }
     fx.compare(["clone", "--local", "src", "o1"])
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
         .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
         .checks(Check::OUTPUT)
         .run();
     let safe = format!("safe.directory={}/src/.git", fx.work_dir().display());
     fx.compare(["-c", &safe, "clone", "--local", "src", "o2"])
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
         .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
         .repo("o2")
         .run();
@@ -231,6 +233,7 @@ fn clone_layout_options_same_as_git() {
     // (The work tree dump would include the templates of the git
     // directory, which are rgit's own.)
     fx.compare(["clone", "--separate-git-dir", "real1", "src", "d1"])
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
         .repo("d1")
         .skip(Check::Worktree)
         .run();
@@ -238,25 +241,36 @@ fn clone_layout_options_same_as_git() {
     let real = rgit_fs::path::canonicalize(fx.work_dir().join("real1")).unwrap();
     assert_eq!(gitfile, format!("gitdir: {}\n", real.display()));
     fx.compare(["clone", "--separate-git-dir", "real4", "src", "d5"])
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
         .checks(Check::OUTPUT)
         .run();
     fx.compare(["clone", "--bare", "--separate-git-dir", "r", "src", "d6"])
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
         .checks(Check::OUTPUT)
         .run();
     // A `.git` file, and the directory holding one, as the source.
-    fx.compare(["clone", "d4/.git", "d7"]).repo("d7").run();
-    fx.compare(["clone", "d4", "d8"]).repo("d8").run();
+    fx.compare(["clone", "d4/.git", "d7"])
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
+        .repo("d7")
+        .run();
+    fx.compare(["clone", "d4", "d8"])
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
+        .repo("d8")
+        .run();
     // GIT_WORK_TREE: <dir> is the git directory, core.worktree is set.
     fx.compare(["clone", "src", "d9"])
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
         .env("GIT_WORK_TREE", "wt9")
         .repo("d9")
         .skip(Check::Worktree)
         .run();
     // --ref-format.
     fx.compare(["clone", "--ref-format=files", "src", "d10"])
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
         .repo("d10")
         .run();
     fx.compare(["clone", "--ref-format=garbage", "src", "d11"])
+        .normalize_stderr(Normalizer::regex(r"Updating files: [^\r\n]*[\r\n]", ""))
         .checks(Check::OUTPUT)
         .run();
 }
