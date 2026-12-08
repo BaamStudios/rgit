@@ -12,6 +12,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -29,6 +30,11 @@ const MAX_LOOSE_HEADER: usize = 32;
 
 /// Never preallocate more than this for an object, whatever its header claims.
 const MAX_PREALLOC: u64 = 64 << 20;
+
+/// How much of an object's content is read, and how much of its
+/// compressed form is collected, before it is passed on when a loose
+/// object is written.
+const WRITE_BUFFER: usize = 64 * 1024;
 
 /// The loose objects of one `objects` directory.
 ///
@@ -48,6 +54,10 @@ pub struct LooseStore {
     options: LooseOptions,
     /// Sorted listing of each fan-out directory, `None` until read.
     listing: Box<[RwLock<Option<Vec<ObjectId>>>]>,
+    /// The fan-out directories a write of this store has made or found:
+    /// the next object for one of them is renamed into it without asking
+    /// for the directory again.
+    fan_made: Box<[AtomicBool]>,
 }
 
 /// Whether a listing says an object may be stored loose.
@@ -73,6 +83,7 @@ impl LooseStore {
             hash,
             options,
             listing: (0..256).map(|_| RwLock::new(None)).collect(),
+            fan_made: (0..256).map(|_| AtomicBool::new(false)).collect(),
         }
     }
 
@@ -474,11 +485,14 @@ impl LooseStore {
         let mut tmp = TempFile::with_mode(&self.dir, OBJECT_PREFIX, 0o444).map_err(dir_err)?;
         let tmp_err = |e: io::Error| Error::io(tmp_display(&self.dir), e);
         {
-            let mut z =
-                ZlibEncoder::new(tmp.file_mut(), Compression::new(self.options.compression));
+            // Buffered: the encoder hands on the two bytes of the zlib
+            // header on their own, and a small object (most trees and
+            // commits, many blobs) is then one `write` instead of two.
+            let file = io::BufWriter::with_capacity(WRITE_BUFFER, tmp.file_mut());
+            let mut z = ZlibEncoder::new(file, Compression::new(self.options.compression));
             let header = ObjectHeader { kind, size }.to_bytes();
             z.write_all(&header).map_err(tmp_err)?;
-            let mut buf = vec![0u8; 64 * 1024];
+            let mut buf = vec![0u8; size.min(WRITE_BUFFER as u64) as usize];
             let mut left = size;
             while left > 0 {
                 let want = left.min(buf.len() as u64) as usize;
@@ -495,7 +509,9 @@ impl LooseStore {
                 z.write_all(&buf[..n]).map_err(tmp_err)?;
                 left -= n as u64;
             }
-            z.finish().map_err(tmp_err)?;
+            z.finish()
+                .and_then(|mut file| file.flush())
+                .map_err(tmp_err)?;
         }
         let oid = match hasher {
             Some(h) => {
@@ -518,6 +534,23 @@ impl LooseStore {
             set_shared_file_mode(tmp.path(), self.options.shared).map_err(tmp_err)?;
         }
         let dest = self.path_of(&oid);
+        let fan_made = &self.fan_made[usize::from(oid.as_bytes()[0])];
+        // Into a fan-out directory this store wrote to before, without
+        // another `mkdir`. Should it be gone (`prune` removes the empty
+        // ones) the rename says so, and the directory is made again.
+        #[cfg(unix)]
+        if fan_made.load(Ordering::Relaxed) {
+            match fs::rename(tmp.path(), &dest) {
+                Ok(()) => {
+                    // Renamed while open: only the handle is left to close.
+                    drop(tmp.keep());
+                    self.note_written(&oid);
+                    return Ok(oid);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::io(dest.display().to_string(), e)),
+            }
+        }
         let fan = dest.parent().expect("object path has a fan-out directory");
         create_fanout_dir(fan, self.options.shared).map_err(|e| {
             if e.kind() == io::ErrorKind::PermissionDenied {
@@ -528,6 +561,7 @@ impl LooseStore {
                 Error::io(fan.display().to_string(), e)
             }
         })?;
+        fan_made.store(true, Ordering::Relaxed);
         tmp.persist(&dest)
             .map_err(|e| Error::io(dest.display().to_string(), e))?;
         self.note_written(&oid);

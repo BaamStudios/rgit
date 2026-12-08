@@ -310,6 +310,61 @@ fn sha256_repository() {
     same_graph(&mut fx, &["commit-graph", "verify"]);
 }
 
+/// The graph file is as private as the umask asks, and as open as
+/// `core.sharedRepository` says.
+#[cfg(unix)]
+#[test]
+fn file_mode_follows_the_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = fixture()
+        .git(["init", "-q"])
+        .write("a", "a\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "one"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let graph = fx.work_dir().join(".git").join(GRAPH);
+    let mode_with = |binary: &std::path::Path, umask: &str, shared: &str| {
+        let _ = std::fs::remove_file(&graph);
+        let status = std::process::Command::new("sh")
+            .args(["-c", "umask \"$1\" && shift && exec \"$@\"", "sh", umask])
+            .arg(binary)
+            .args(["-c", &format!("core.sharedRepository={shared}")])
+            .args(["commit-graph", "write", "--reachable"])
+            .current_dir(fx.work_dir())
+            .env("HOME", fx.home_dir())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_DIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::metadata(&graph).unwrap().permissions().mode() & 0o7777
+    };
+    let rgit = std::path::Path::new(env!("CARGO_BIN_EXE_rgit"));
+    for (umask, shared, expected) in [
+        ("077", "umask", 0o400),
+        ("027", "umask", 0o440),
+        ("022", "umask", 0o444),
+        ("077", "group", 0o440),
+        ("077", "all", 0o444),
+        ("022", "0640", 0o440),
+        ("022", "0600", 0o400),
+    ] {
+        assert_eq!(
+            mode_with(fx.reference_git(), umask, shared),
+            expected,
+            "git with umask {umask} and {shared}"
+        );
+        assert_eq!(
+            mode_with(rgit, umask, shared),
+            expected,
+            "rgit with umask {umask} and {shared}"
+        );
+    }
+}
+
 /// The graph file is written read-only; the test overwrites it.
 fn make_writable(path: &std::path::Path) {
     #[cfg(unix)]

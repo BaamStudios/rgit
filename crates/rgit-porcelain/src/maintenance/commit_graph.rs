@@ -22,8 +22,12 @@ pub use crate::commit_graph::{
 pub const COLLECTING_REFS: &str = "Collecting referenced commits";
 
 /// Write options from the configuration (`commitGraph.*`), with the file
-/// permissions `shared_mode` ([`file_mode`]).
-pub fn write_options(config: &ConfigSet, hash: HashKind, shared_mode: u32) -> WriteOptions {
+/// permissions of `shared` ([`shared_repository`]).
+pub fn write_options(
+    config: &ConfigSet,
+    hash: HashKind,
+    shared: rgit_fs::SharedRepository,
+) -> WriteOptions {
     let mut o = WriteOptions::new(hash);
     if let Ok(Some(v)) = config.int("commitgraph.generationversion") {
         o.generation_version = v as u32;
@@ -37,21 +41,18 @@ pub fn write_options(config: &ConfigSet, hash: HashKind, shared_mode: u32) -> Wr
     if let Ok(Some(v)) = config.int("commitgraph.maxnewfilters") {
         o.max_new_filters = u32::try_from(v).ok();
     }
-    o.file_mode = shared_mode;
+    o.shared = shared;
     o
 }
 
-/// Permission bits for commit-graph files (`core.sharedRepository`).
-pub fn file_mode(config: &ConfigSet) -> u32 {
-    let shared = config
+/// Who may read commit-graph files (`core.sharedRepository`).
+pub fn shared_repository(config: &ConfigSet) -> rgit_fs::SharedRepository {
+    config
         .string("core.sharedrepository")
         .ok()
         .flatten()
-        .and_then(|v| rgit_fs::SharedRepository::parse(&v.to_string()).ok());
-    match shared {
-        Some(s) => s.adjust_file_mode(0o444) & 0o444,
-        None => 0o444,
-    }
+        .and_then(|v| rgit_fs::SharedRepository::parse(&v.to_string()).ok())
+        .unwrap_or(rgit_fs::SharedRepository::Umask)
 }
 
 /// Objects for writing and verifying: straight from the object database

@@ -2,8 +2,8 @@
 //! The `receive.*` configuration (Documentation/config/receive.adoc) and
 //! the `transfer.*` settings it falls back to.
 
-use rgit_config::value::{parse_bool, parse_int};
-use rgit_config::{ConfigSet, IntWidth};
+use rgit_config::value::IntWidth;
+use rgit_config::{ConfigSet, ValueError};
 
 /// `receive.denyCurrentBranch` / `receive.denyDeleteCurrent`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,19 +18,26 @@ pub enum Deny {
 }
 
 impl Deny {
-    fn parse(value: Option<&str>) -> Deny {
-        match value {
-            None => Deny::Refuse,
-            Some(v) if v.eq_ignore_ascii_case("ignore") => Deny::Ignore,
-            Some(v) if v.eq_ignore_ascii_case("warn") => Deny::Warn,
-            Some(v) if v.eq_ignore_ascii_case("refuse") => Deny::Refuse,
-            Some(v) if v.eq_ignore_ascii_case("updateinstead") => Deny::UpdateInstead,
-            Some(v) => match parse_bool(Some(v.as_bytes())) {
-                Some(true) => Deny::Refuse,
-                Some(false) => Deny::Ignore,
-                None => Deny::Ignore,
-            },
-        }
+    /// The action of an entry: one of the four words or a boolean.
+    /// Anything else is an error, as in git: a misspelt `refuse` must not
+    /// allow what it was meant to refuse.
+    fn of(e: &rgit_config::Entry) -> Result<Deny, ValueError> {
+        let Some(v) = value_str(e) else {
+            return Ok(Deny::Refuse);
+        };
+        Ok(if v.eq_ignore_ascii_case("ignore") {
+            Deny::Ignore
+        } else if v.eq_ignore_ascii_case("warn") {
+            Deny::Warn
+        } else if v.eq_ignore_ascii_case("refuse") {
+            Deny::Refuse
+        } else if v.eq_ignore_ascii_case("updateinstead") {
+            Deny::UpdateInstead
+        } else if e.bool()? {
+            Deny::Refuse
+        } else {
+            Deny::Ignore
+        })
     }
 }
 
@@ -59,6 +66,10 @@ pub struct Settings {
     /// `<msg-id>=<severity>`, `skiplist=<path>` for the skip list.
     pub fsck_msgs: Vec<(String, String)>,
     pub unpack_limit: u64,
+    /// `receive.unpackLimit` or `transfer.unpackLimit` is no number: git's
+    /// message. git reads the two when a pack arrives, so this ends the
+    /// push only then, after the advertisement.
+    pub unpack_limit_error: Option<String>,
     pub max_input_size: u64,
     pub advertise_atomic: bool,
     pub advertise_push_options: bool,
@@ -84,6 +95,7 @@ impl Default for Settings {
             fsck_objects: false,
             fsck_msgs: Vec::new(),
             unpack_limit: 100,
+            unpack_limit_error: None,
             max_input_size: 0,
             advertise_atomic: true,
             advertise_push_options: false,
@@ -104,55 +116,45 @@ fn value_str(e: &rgit_config::Entry) -> Option<String> {
     e.value.as_ref().map(|v| v.to_string())
 }
 
-fn bool_of(e: &rgit_config::Entry) -> bool {
-    parse_bool(e.value.as_ref().map(|v| v.as_slice())).unwrap_or(false)
-}
-
-fn int_of(e: &rgit_config::Entry) -> Option<i64> {
-    e.value
-        .as_ref()
-        .and_then(|v| parse_int(v, IntWidth::I64).ok())
+/// A size or count: a negative number is none.
+fn count_of(e: &rgit_config::Entry) -> Result<u64, ValueError> {
+    Ok(e.int(IntWidth::I64)?.max(0) as u64)
 }
 
 impl Settings {
     /// Reads the settings from the configuration (last value wins).
-    pub fn from_config(config: &ConfigSet) -> Settings {
+    ///
+    /// # Errors
+    /// A value that is no boolean or no number where one is expected, with
+    /// git's message (`bad boolean config value 'yess' for
+    /// 'receive.denynonfastforwards'`). Such a value does not stand for
+    /// the default: it would switch off the protection it was written
+    /// for.
+    pub fn from_config(config: &ConfigSet) -> Result<Settings, ValueError> {
         let mut s = Settings::default();
         let mut receive_fsck: Option<bool> = None;
         let mut transfer_fsck: Option<bool> = None;
-        let mut receive_unpack: Option<u64> = None;
-        let mut transfer_unpack: Option<u64> = None;
+        let mut receive_unpack: Option<Result<u64, ValueError>> = None;
+        let mut transfer_unpack: Option<Result<u64, ValueError>> = None;
         for e in config.entries() {
             let name = e.name.to_string();
             match name.as_str() {
-                "receive.denycurrentbranch" => {
-                    s.deny_current_branch = match &e.value {
-                        None => Deny::Refuse,
-                        Some(v) => Deny::parse(Some(&v.to_string())),
-                    }
-                }
-                "receive.denydeletecurrent" => {
-                    s.deny_delete_current = match &e.value {
-                        None => Deny::Refuse,
-                        Some(v) => Deny::parse(Some(&v.to_string())),
-                    }
-                }
-                "receive.denydeletes" => s.deny_deletes = bool_of(e),
-                "receive.denynonfastforwards" => s.deny_non_fast_forwards = bool_of(e),
-                "receive.fsckobjects" => receive_fsck = Some(bool_of(e)),
-                "transfer.fsckobjects" => transfer_fsck = Some(bool_of(e)),
-                "receive.unpacklimit" => receive_unpack = int_of(e).map(|v| v.max(0) as u64),
-                "transfer.unpacklimit" => transfer_unpack = int_of(e).map(|v| v.max(0) as u64),
-                "receive.maxinputsize" => {
-                    s.max_input_size = int_of(e).map(|v| v.max(0) as u64).unwrap_or(0)
-                }
-                "receive.advertiseatomic" => s.advertise_atomic = bool_of(e),
-                "receive.advertisepushoptions" => s.advertise_push_options = bool_of(e),
-                "transfer.advertisesid" => s.advertise_sid = bool_of(e),
-                "receive.autogc" => s.auto_gc = bool_of(e),
-                "receive.updateserverinfo" => s.update_server_info = bool_of(e),
-                "receive.shallowupdate" => s.shallow_update = bool_of(e),
-                "receive.keepalive" => s.keep_alive = int_of(e).unwrap_or(5),
+                "receive.denycurrentbranch" => s.deny_current_branch = Deny::of(e)?,
+                "receive.denydeletecurrent" => s.deny_delete_current = Deny::of(e)?,
+                "receive.denydeletes" => s.deny_deletes = e.bool()?,
+                "receive.denynonfastforwards" => s.deny_non_fast_forwards = e.bool()?,
+                "receive.fsckobjects" => receive_fsck = Some(e.bool()?),
+                "transfer.fsckobjects" => transfer_fsck = Some(e.bool()?),
+                "receive.unpacklimit" => receive_unpack = Some(count_of(e)),
+                "transfer.unpacklimit" => transfer_unpack = Some(count_of(e)),
+                "receive.maxinputsize" => s.max_input_size = count_of(e)?,
+                "receive.advertiseatomic" => s.advertise_atomic = e.bool()?,
+                "receive.advertisepushoptions" => s.advertise_push_options = e.bool()?,
+                "transfer.advertisesid" => s.advertise_sid = e.bool()?,
+                "receive.autogc" => s.auto_gc = e.bool()?,
+                "receive.updateserverinfo" => s.update_server_info = e.bool()?,
+                "receive.shallowupdate" => s.shallow_update = e.bool()?,
+                "receive.keepalive" => s.keep_alive = e.int(IntWidth::I64)?,
                 "transfer.hiderefs" | "receive.hiderefs" => {
                     if let Some(v) = value_str(e) {
                         s.hide_refs.push(v);
@@ -166,7 +168,7 @@ impl Settings {
                     }
                 }
                 "receive.certnonceseed" => s.cert_nonce_seed = value_str(e),
-                "receive.certnonceslop" => s.cert_nonce_slop = int_of(e).unwrap_or(0),
+                "receive.certnonceslop" => s.cert_nonce_slop = e.int(IntWidth::I64)?,
                 _ => {
                     // Only `receive.fsck.*`: there is no fallback to
                     // `fsck.*`.
@@ -179,8 +181,16 @@ impl Settings {
             }
         }
         s.fsck_objects = receive_fsck.or(transfer_fsck).unwrap_or(false);
-        s.unpack_limit = receive_unpack.or(transfer_unpack).unwrap_or(100);
-        s
+        s.unpack_limit = 100;
+        for limit in [transfer_unpack, receive_unpack].into_iter().flatten() {
+            match limit {
+                Ok(limit) => s.unpack_limit = limit,
+                Err(e) => {
+                    s.unpack_limit_error.get_or_insert(e.to_string());
+                }
+            }
+        }
+        Ok(s)
     }
 }
 

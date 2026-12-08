@@ -565,7 +565,8 @@ pub fn check_tree(hash: HashKind, data: &[u8], options: &Options, report: &mut R
     for (i, e) in entries.iter().enumerate() {
         let name = e.name;
         let is_link = e.mode_bits & 0o170000 == 0o120000;
-        if let Some(special) = special_file(name).filter(|_| is_link) {
+        // One name can stand for several of them (`~1000000`).
+        for special in special_files(name).filter(|_| is_link) {
             let f = match special {
                 SpecialFile::Gitmodules => {
                     Finding::new(MsgId::GitmodulesSymlink, msg::GITMODULES_SYMLINK)
@@ -657,16 +658,36 @@ pub enum SpecialFile {
 /// file system git protects against: exact or ASCII-case-insensitive match,
 /// with HFS+ ignorable code points removed, or in NTFS spellings (trailing
 /// dots and spaces, alternate data streams, 8.3 short names).
+///
+/// A name that stands for several of them (see [`special_files`]) is
+/// `.gitmodules` first.
 pub fn special_file(name: &[u8]) -> Option<SpecialFile> {
+    special_files(name).next()
+}
+
+/// Every [`SpecialFile`] the tree entry name refers to. The hashed short
+/// names of NTFS share their start, and the more digits the number has,
+/// the less of it is left: `gi7~1000` is `.gitmodules` and
+/// `.gitattributes`, `~1000000` is each of the four.
+pub fn special_files(name: &[u8]) -> impl Iterator<Item = SpecialFile> + '_ {
     const TABLE: [(SpecialFile, &str, &str); 4] = [
         (SpecialFile::Gitmodules, "gitmodules", "gi7eba"),
         (SpecialFile::Gitattributes, "gitattributes", "gi7d29"),
         (SpecialFile::Gitignore, "gitignore", "gi250a"),
         (SpecialFile::Mailmap, "mailmap", "maba30"),
     ];
-    TABLE.iter().find_map(|&(f, base, short_hash)| {
-        (is_hfs_dot(name, base) || is_ntfs_dot(name, base, short_hash)).then_some(f)
-    })
+    TABLE
+        .iter()
+        .filter(move |&&(f, base, short_hash)| {
+            is_hfs_dot(name, base)
+                || is_ntfs_dot(name, base, short_hash)
+                // `.gitmodules` also in a directory of Windows (`x\.gitmodules`).
+                || (f == SpecialFile::Gitmodules
+                    && name.iter().enumerate().any(|(i, &b)| {
+                        b == b'\\' && is_ntfs_dot(&name[i + 1..], base, short_hash)
+                    }))
+        })
+        .map(|&(f, ..)| f)
 }
 
 /// Whether a tree entry name would be `.git` on some file system.
@@ -739,18 +760,32 @@ fn is_ntfs_dot(name: &[u8], base: &str, short_hash: &str) -> bool {
     {
         return ntfs_tail_is_empty(&name[base.len() + 1..]);
     }
-    if name.len() >= 8 && name[6] == b'~' {
-        let digit = name[7];
-        let tail = &name[8..];
-        let six = &name[..6];
-        if six.eq_ignore_ascii_case(&base[..6]) && (b'1'..=b'4').contains(&digit) {
-            return ntfs_tail_is_empty(tail);
-        }
-        if six.eq_ignore_ascii_case(short_hash.as_bytes()) && (b'1'..=b'9').contains(&digit) {
-            return ntfs_tail_is_empty(tail);
-        }
+    if name.len() < 8 {
+        return false;
     }
-    false
+    let (short, tail) = name.split_at(8);
+    if short[6] == b'~'
+        && short[..6].eq_ignore_ascii_case(&base[..6])
+        && (b'1'..=b'4').contains(&short[7])
+    {
+        return ntfs_tail_is_empty(tail);
+    }
+    is_hashed_short_name(short, short_hash.as_bytes()) && ntfs_tail_is_empty(tail)
+}
+
+/// Whether the eight bytes `short` are a hashed 8.3 name of the file whose
+/// hash is the six bytes `hash`: as much of the hash as the number leaves
+/// room for, `~`, and a number without a leading zero (`gi7eba~1`,
+/// `gi7eb~10`, `gi7e~100`, ... `~1000000`).
+fn is_hashed_short_name(short: &[u8], hash: &[u8]) -> bool {
+    let Some(tilde) = short.iter().position(|&b| b == b'~') else {
+        return false;
+    };
+    let (start, number) = (&short[..tilde], &short[tilde + 1..]);
+    tilde <= hash.len()
+        && start.eq_ignore_ascii_case(&hash[..tilde])
+        && number.first().is_some_and(|&d| d != b'0')
+        && number.iter().all(u8::is_ascii_digit)
 }
 
 // ----------------------------------------------------------------------
@@ -1007,6 +1042,60 @@ mod tests {
         assert_eq!(special_file(b".gitmodules."), Some(SpecialFile::Gitmodules));
         assert_eq!(special_file(b".mailmap"), Some(SpecialFile::Mailmap));
         assert_eq!(special_file(b"gitmodules"), None);
+        // git's t0060 "match .gitmodules": the hashed short names with
+        // numbers of more than one digit.
+        for name in [
+            "GI7EBA~1",
+            "gi7eba~9",
+            "GI7EB~10",
+            "GI7EB~11",
+            "GI7EB~99",
+            "GI7E~100",
+            "GI7E~101",
+            "GI7E~999",
+            "~1000000",
+            "~9999999",
+            "gi7eb~10 . :$DATA",
+            "gitmod~4 . :$DATA",
+            "x\\.gitmodules",
+            "x\\gi7eba~1",
+            "x\\.gitmodules:a\\y",
+        ] {
+            assert_eq!(
+                special_file(name.as_bytes()),
+                Some(SpecialFile::Gitmodules),
+                "{name}"
+            );
+        }
+        for name in [
+            "GI7EBA~",
+            "GI7EBA~0",
+            "GI7EBA~~1",
+            "GI7EBA~X",
+            "Gx7EBA~1",
+            "GI7EBX~1",
+            "GI7EB~1",
+            "GI7EB~01",
+            "GI7EB~1X",
+            "gi7eba~10",
+            "gitmo~10",
+            "gitmod~5",
+            "~10000000",
+            "~0100000",
+            "x\\.gitmodules\\y",
+            "x\\.gitignore",
+            ".gitmodules,:$DATA",
+        ] {
+            assert_eq!(special_file(name.as_bytes()), None, "{name}");
+        }
+        let all = |name: &str| special_files(name.as_bytes()).collect::<Vec<_>>();
+        assert_eq!(
+            all("gi7~1000"),
+            [SpecialFile::Gitmodules, SpecialFile::Gitattributes]
+        );
+        assert_eq!(all("~1000000").len(), 4);
+        assert_eq!(all("MABA3~10"), [SpecialFile::Mailmap]);
+        assert_eq!(all("gi250~99"), [SpecialFile::Gitignore]);
         assert!(is_valid_tag_name(b"v1.0"));
         assert!(!is_valid_tag_name(b"v 1"));
         assert!(!is_valid_tag_name(b""));

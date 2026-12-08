@@ -219,7 +219,7 @@ fn run_write(ctx: &mut Context, argv: &[String], object_dir: Option<String>) -> 
     let dir = resolve_object_dir(&local, object_dir.take())?;
     let show = progress_wanted(progress.get());
 
-    let mut opts = cg::write_options(&config, hash, cg::file_mode(&config));
+    let mut opts = cg::write_options(&config, hash, cg::shared_repository(&config));
     let cpv = cg::changed_paths_version(&config);
     if !(-1..=2).contains(&cpv) {
         let _ = writeln!(

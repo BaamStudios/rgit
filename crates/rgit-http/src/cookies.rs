@@ -144,6 +144,13 @@ impl CookieJar {
         });
     }
 
+    /// Whether a `Secure` cookie of this name is kept for the domain.
+    fn has_secure(&self, c: &Cookie) -> bool {
+        self.cookies
+            .iter()
+            .any(|o| o.secure && o.name == c.name && o.domain.eq_ignore_ascii_case(&c.domain))
+    }
+
     fn insert(&mut self, c: Cookie) {
         self.cookies.retain(|o| {
             !(o.name == c.name && o.path == c.path && o.domain.eq_ignore_ascii_case(&c.domain))
@@ -174,8 +181,19 @@ impl CookieJar {
         )
     }
 
-    /// Take the `Set-Cookie` headers of a response to `host` / `path`.
-    pub(crate) fn store(&mut self, host: &str, path: &str, headers: &[(String, String)]) {
+    /// Take the `Set-Cookie` headers of a response to `host` / `path`
+    /// (`https`: over TLS).
+    ///
+    /// A response that did not come over TLS neither sets a `Secure`
+    /// cookie nor replaces one: whoever can answer for `http://host` is
+    /// not thereby the host.
+    pub(crate) fn store(
+        &mut self,
+        host: &str,
+        path: &str,
+        https: bool,
+        headers: &[(String, String)],
+    ) {
         let mut changed = false;
         let default = default_path(path);
         for (k, v) in headers {
@@ -185,6 +203,9 @@ impl CookieJar {
             if let Some(mut c) = parse_set_cookie(v, host, &default) {
                 if c.domain.is_empty() {
                     c.domain = host.to_string();
+                }
+                if !https && (c.secure || self.has_secure(&c)) {
+                    continue;
                 }
                 self.insert(c);
                 changed = true;
@@ -258,10 +279,15 @@ fn parse_set_cookie(value: &str, host: &str, default_path: &str) -> Option<Cooki
         };
         if k.eq_ignore_ascii_case("domain") && !v.is_empty() {
             let d = v.trim_start_matches('.').to_ascii_lowercase();
-            // A response may only set cookies for its own domain.
+            // A response may only set cookies for its own domain, and not
+            // for all of a top-level domain (`Domain=com`) or, by the
+            // digits of an address, for other addresses.
             if !host.is_empty() {
                 let h = host.to_ascii_lowercase();
-                if h != d && !h.ends_with(&format!(".{d}")) {
+                let above = h.ends_with(&format!(".{d}"))
+                    && d.trim_end_matches('.').contains('.')
+                    && h.parse::<std::net::IpAddr>().is_err();
+                if h != d && !above {
                     return None;
                 }
             }
@@ -283,6 +309,13 @@ fn parse_set_cookie(value: &str, host: &str, default_path: &str) -> Option<Cooki
     }
     if let Some(age) = max_age {
         c.expires = if age <= 0 { 1 } else { now() + age as u64 };
+    }
+    // The cookie file has one cookie in a line, its fields between tabs,
+    // and the `Cookie` field is one line: no control character in any
+    // part.
+    let plain = |s: &str| !s.bytes().any(|b| b.is_ascii_control());
+    if !(plain(&c.name) && plain(&c.value) && plain(&c.domain) && plain(&c.path)) {
+        return None;
     }
     Some(c)
 }
@@ -390,9 +423,15 @@ mod tests {
         jar.store(
             "127.0.0.1",
             "/smart_cookies/repo.git/info/refs?service=x",
+            false,
             &h,
         );
-        jar.store("127.0.0.1", "/smart_cookies/repo.git/git-upload-pack", &h);
+        jar.store(
+            "127.0.0.1",
+            "/smart_cookies/repo.git/git-upload-pack",
+            false,
+            &h,
+        );
         let paths: Vec<&str> = jar.cookies.iter().map(|c| c.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -406,8 +445,51 @@ mod tests {
             "set-cookie".to_string(),
             "a=b; Domain=evil.example".to_string(),
         )];
-        jar.store("127.0.0.1", "/", &h);
+        jar.store("127.0.0.1", "/", false, &h);
         assert_eq!(jar.cookies.len(), 2);
+    }
+
+    #[test]
+    fn cookies_a_response_may_not_set() {
+        let set = |host: &str, https: bool, value: &str| {
+            let mut jar = CookieJar::default();
+            let h = vec![("Set-Cookie".to_string(), value.to_string())];
+            jar.store(host, "/", https, &h);
+            jar.cookies.len()
+        };
+        // Its own domain and the domains above it, but no top-level one.
+        assert_eq!(set("git.example.com", true, "a=b; Domain=example.com"), 1);
+        assert_eq!(
+            set("git.example.com", true, "a=b; Domain=.git.example.com"),
+            1
+        );
+        assert_eq!(set("git.example.com", true, "a=b; Domain=com"), 0);
+        assert_eq!(set("git.example.com", true, "a=b; Domain=com."), 0);
+        assert_eq!(set("git.example.com", true, "a=b; Domain=ample.com"), 0);
+        assert_eq!(set("localhost", true, "a=b; Domain=localhost"), 1);
+        // The digits of an address are not a domain.
+        assert_eq!(set("10.0.0.1", true, "a=b; Domain=0.0.1"), 0);
+        assert_eq!(set("10.0.0.1", true, "a=b; Domain=10.0.0.1"), 1);
+        // `Secure` only over TLS.
+        assert_eq!(set("example.com", false, "a=b; Secure"), 0);
+        assert_eq!(set("example.com", true, "a=b; Secure"), 1);
+        // Nothing that would be another field or line of the cookie file.
+        assert_eq!(set("example.com", true, "a\tx=b"), 0);
+        assert_eq!(set("example.com", true, "a=b\tFALSE\t/"), 0);
+        assert_eq!(set("example.com", true, "a=b; Path=/x\ty"), 0);
+        assert_eq!(set("example.com", true, "a=b\u{1b}[31m"), 0);
+        assert_eq!(set("example.com", true, "a=b c; Path=/x y"), 1);
+
+        // A plain response does not replace the cookie of a secure one.
+        let mut jar = CookieJar::default();
+        let secure = vec![("Set-Cookie".to_string(), "sid=real; Secure".to_string())];
+        jar.store("example.com", "/", true, &secure);
+        let plain = vec![("Set-Cookie".to_string(), "sid=planted".to_string())];
+        jar.store("example.com", "/", false, &plain);
+        jar.store("example.com", "/other/x", false, &plain);
+        assert_eq!(jar.cookies.len(), 1);
+        assert_eq!(jar.header("example.com", "/", true).unwrap(), "sid=real");
+        assert!(jar.header("example.com", "/", false).is_none());
     }
 
     #[test]

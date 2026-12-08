@@ -204,19 +204,161 @@ struct Commits<'r, 'a> {
     compact: Option<Compact>,
 }
 
-/// Commits a sorted walk read, cut to what a `--oneline` entry uses of
-/// them (the parents and the subject). A sorted walk reads every commit
-/// before it shows the first one; without these it would read each commit
-/// again to show it. An entry is taken out when its commit is shown.
-type Compact = std::rc::Rc<std::cell::RefCell<rgit_hash::OidMap<std::rc::Rc<[u8]>>>>;
+/// Commits the walk read, cut to what a `--oneline` entry uses of them
+/// (the parents and the subject), for the output. A sorted walk reads
+/// every commit before it shows the first one; without these it would
+/// read each commit again to show it. An entry is taken out when its
+/// commit is shown.
+type Compact = std::rc::Rc<std::cell::RefCell<CompactStore>>;
+
+/// See [`Compact`].
+#[derive(Default)]
+struct CompactStore {
+    cur: rgit_hash::OidMap<std::rc::Rc<[u8]>>,
+    /// The generation before `cur` (bounded stores only).
+    old: rgit_hash::OidMap<std::rc::Rc<[u8]>>,
+    /// Entries per generation; 0: unbounded. A streamed walk never shows
+    /// some of the commits it reads (those `-n` cuts off or a filter
+    /// hides): when a generation is full, the one before it is dropped,
+    /// and a commit not found here is read again.
+    max: usize,
+    /// Nothing but the walk and the entries reads the commits: the walk
+    /// reads only their heads ([`Commits::load_head`]).
+    heads: bool,
+    /// A path-limited walk, which shows few of the commits it reads: it
+    /// reads only their headers ([`Commits::load_header`]) and keeps
+    /// nothing here; the commits shown are read again.
+    headers: bool,
+    /// Commits read by their headers so far.
+    loaded: u64,
+    /// What reading commits again for the output has cost so far, in
+    /// whole commits: `shown_cost` per entry.
+    shown: u64,
+    /// One for an entry, two for an entry with a diff (which reads the
+    /// parent as well).
+    shown_cost: u64,
+    /// Whether the first bytes of a commit may be decoded alone
+    /// (`rgit.performance.partialCommits`, off by default): the end of
+    /// the commit's zlib stream and its checksum are not looked at then.
+    /// Without it every commit is inflated whole, as git does.
+    partial: bool,
+    /// How often the first bytes of a commit were enough lately: a
+    /// moving average, [`FIRST_ALWAYS`] when they always were.
+    first_enough: u32,
+    /// Commits read since the first bytes were tried last.
+    first_skipped: u32,
+}
+
+/// The bytes of a commit that usually hold its headers and its subject
+/// with the line after it (for 99.6 % of the commits of git's own
+/// history and 91.6 % of Linux's; a signed commit has longer headers).
+/// More bytes cost every commit, fewer make more commits be read twice.
+const HEAD_BYTES: usize = 352;
+
+/// The bytes of a commit that usually hold its headers (99.6 % and 93 %
+/// of the same histories).
+const HEADER_BYTES: usize = 288;
+
+/// [`CompactStore::first_enough`] when the first bytes always were enough.
+const FIRST_ALWAYS: u32 = 1 << 10;
+
+/// Entries per generation of the [`CompactStore`] of a streamed walk.
+/// Commits stay in it while they wait in the walk's queue.
+const COMPACT_GENERATION: usize = 16384;
+
+impl CompactStore {
+    /// A store for a streamed walk.
+    fn bounded() -> CompactStore {
+        CompactStore {
+            max: COMPACT_GENERATION,
+            ..Default::default()
+        }
+    }
+
+    /// The walk reads the commits for what it and the entries need of
+    /// them, see [`CompactStore::heads`] and (`headers`)
+    /// [`CompactStore::headers`]; `partial`: by their first bytes alone
+    /// where those are enough ([`CompactStore::partial`]).
+    fn read_heads(&mut self, headers: bool, partial: bool) {
+        self.heads = !headers;
+        self.headers = headers;
+        self.partial = partial;
+        self.first_enough = FIRST_ALWAYS;
+    }
+
+    fn insert(&mut self, id: ObjectId, data: std::rc::Rc<[u8]>) {
+        if self.max != 0 && self.cur.len() >= self.max {
+            let fresh = rgit_hash::OidMap::with_capacity_and_hasher(self.max, Default::default());
+            self.old = std::mem::replace(&mut self.cur, fresh);
+        }
+        self.cur.insert(id, data);
+    }
+
+    /// How many bytes of the next commit to try first (`bytes` or 0:
+    /// none, the whole commit is read right away, which is all there is
+    /// without [`CompactStore::partial`]). Decoding them is for nothing
+    /// when they are not enough, as for the long headers of signed
+    /// commits, and costs more than it saves on a commit where they are:
+    /// where they were enough for less than three of four commits
+    /// lately, only every sixteenth one is tried.
+    fn first(&self, bytes: usize) -> usize {
+        if self.partial && (self.first_enough * 4 >= FIRST_ALWAYS * 3 || self.first_skipped >= 15) {
+            bytes
+        } else {
+            0
+        }
+    }
+
+    /// The first bytes of a commit were tried (`first` is not 0) and
+    /// were `enough`, or were not tried.
+    fn note_first(&mut self, first: usize, enough: bool) {
+        if first == 0 {
+            self.first_skipped += 1;
+            return;
+        }
+        self.first_skipped = 0;
+        self.first_enough -= self.first_enough / 16;
+        if enough {
+            self.first_enough += FIRST_ALWAYS / 16;
+        }
+    }
+
+    /// Whether the next commit is read by its headers alone: not when a
+    /// quarter of the commits read so far were read again for the output
+    /// (then reading each whole commit once costs less).
+    fn header_only(&mut self) -> bool {
+        if !self.headers || (self.loaded >= 64 && self.shown * 4 > self.loaded) {
+            return false;
+        }
+        self.loaded += 1;
+        true
+    }
+
+    fn take(&mut self, id: &ObjectId) -> Option<std::rc::Rc<[u8]>> {
+        self.shown += self.shown_cost;
+        match self.cur.remove(id) {
+            Some(data) => Some(data),
+            None if self.old.is_empty() => None,
+            None => self.old.remove(id),
+        }
+    }
+}
 
 /// Commit `data` cut as [`Compact`] keeps it: the first header line
 /// (`tree`) and the `parent` lines after it, the empty line, and the message through its first paragraph. `None`
 /// for commits whose message is in another encoding (kept whole).
 fn compact(data: &[u8]) -> Option<Vec<u8>> {
-    let body = data.windows(2).position(|w| w == b"\n\n")? + 1;
+    compact_head(data).map(|(cut, _)| cut)
+}
+
+/// [`compact`] for `data` that may be only the start of a commit: also
+/// whether the cut is certain to be that of the whole commit, because the
+/// line that ends the first paragraph is in `data`.
+fn compact_head(data: &[u8]) -> Option<(Vec<u8>, bool)> {
+    use bstr::ByteSlice;
+    let body = data.find(b"\n\n")? + 1;
     let header = &data[..body];
-    if header.starts_with(b"encoding ") || header.windows(10).any(|w| w == b"\nencoding ") {
+    if header.starts_with(b"encoding ") || header.find(b"\nencoding ").is_some() {
         return None;
     }
     let mut out = Vec::with_capacity(160);
@@ -232,16 +374,19 @@ fn compact(data: &[u8]) -> Option<Vec<u8>> {
     let msg = &data[body + 1..];
     let mut end = 0;
     let mut started = false;
+    let mut ended = false;
     for line in msg.split_inclusive(|&b| b == b'\n') {
         let blank = line.iter().all(u8::is_ascii_whitespace);
         if blank && started {
+            // A line cut off in white space may go on with text.
+            ended = line.ends_with(b"\n");
             break;
         }
         started |= !blank;
         end += line.len();
     }
     out.extend_from_slice(&msg[..end]);
-    Some(out)
+    Some((out, ended))
 }
 
 /// `log -S/-G/--find-object/--diff-filter`: only commits whose diff keeps
@@ -339,6 +484,86 @@ impl DiffLimit {
     }
 }
 
+impl Commits<'_, '_> {
+    /// [`CommitSource::load`] from the start of commit `id` alone, for a
+    /// walk whose entries show nothing but the subject
+    /// ([`CompactStore::heads`]): what the entry needs of the commit is
+    /// kept for it, and with [`CompactStore::partial`] the commit is
+    /// inflated only as far as its headers and its first paragraph go.
+    /// `None`: read the commit the usual way (it is not stored whole in
+    /// a pack, has an `encoding` header or is damaged).
+    fn load_head(&mut self, id: &ObjectId) -> Option<CommitInfo> {
+        let store = self.compact.as_ref().filter(|c| c.borrow().heads)?;
+        let first = store.borrow().first(HEAD_BYTES);
+        let hash = self.repo.objects.hash_kind();
+        let mut found = None;
+        // Whether the first bytes were enough.
+        let mut partial = false;
+        self.repo
+            .objects
+            .with_packed_head(id, ObjectKind::Commit, first, &mut |data, whole| {
+                let Some((cut, ended)) = compact_head(data) else {
+                    return false;
+                };
+                if !ended && !whole {
+                    return false;
+                }
+                let Ok(scan) = rgit_object::CommitScan::scan(hash, data) else {
+                    return false;
+                };
+                partial = data.len() <= first;
+                let time = scan.committer_time().unwrap_or(0);
+                found = Some((scan.parents.unwrap_or_default(), time, cut));
+                true
+            });
+        store.borrow_mut().note_first(first, partial);
+        let (parents, time, cut) = found?;
+        store.borrow_mut().insert(*id, cut.into());
+        let parents = self.repo.walk_parents(id, move || parents);
+        Some(CommitInfo { parents, time })
+    }
+
+    /// [`CommitSource::load`] of a path-limited walk from the headers of
+    /// commit `id` alone ([`CompactStore::headers`]); its tree is noted
+    /// for the path filter. `None`: read the whole commit.
+    fn load_header(&mut self, id: &ObjectId) -> Option<CommitInfo> {
+        let store = self.compact.as_ref()?;
+        if !store.borrow_mut().header_only() {
+            return None;
+        }
+        let first = store.borrow().first(HEADER_BYTES);
+        let hash = self.repo.objects.hash_kind();
+        let mut found = None;
+        let mut partial = false;
+        self.repo
+            .objects
+            .with_packed_head(id, ObjectKind::Commit, first, &mut |data, _| {
+                use bstr::ByteSlice;
+                // The headers end at the empty line.
+                let Some(end) = data.find(b"\n\n") else {
+                    return false;
+                };
+                let Ok(tree) = Commit::tree_of_data(hash, &data[..end + 2]) else {
+                    return false;
+                };
+                let Ok(scan) = rgit_object::CommitScan::scan(hash, data) else {
+                    return false;
+                };
+                partial = data.len() <= first;
+                let time = scan.committer_time().unwrap_or(0);
+                found = Some((tree, scan.parents.unwrap_or_default(), time));
+                true
+            });
+        store.borrow_mut().note_first(first, partial);
+        let (tree, parents, time) = found?;
+        if let Some(p) = &mut self.paths {
+            p.note_tree(id, Some(tree));
+        }
+        let parents = self.repo.walk_parents(id, move || parents);
+        Some(CommitInfo { parents, time })
+    }
+}
+
 impl CommitSource for Commits<'_, '_> {
     type Error = ObjectId;
     fn load(&mut self, id: &ObjectId) -> Result<CommitInfo, ObjectId> {
@@ -381,6 +606,9 @@ impl CommitSource for Commits<'_, '_> {
             }
         }
         if self.paths.is_some() {
+            if let Some(info) = self.load_header(id) {
+                return Ok(info);
+            }
             let (commit, _) = self.repo.read_commit(id).ok_or(*id)?;
             if let Some(p) = &mut self.paths {
                 p.note_tree(id, commit.tree().ok());
@@ -393,6 +621,9 @@ impl CommitSource for Commits<'_, '_> {
                 parents: self.repo.parents(id, &commit),
                 time,
             });
+        }
+        if let Some(info) = self.load_head(id) {
+            return Ok(info);
         }
         // Only the parents and the committer time: scanned, not parsed.
         let (kind, data) = self
@@ -1881,7 +2112,18 @@ impl Printer<'_, '_> {
             }
             Some(_) => {
                 let (commit, raw) = self.read_shown(&id).ok_or_else(|| walk_error(id))?;
-                let parents = self.repo.parents(&id, &commit);
+                // The `Merge:` line of the multi-line formats (abbreviating
+                // costs an index search per parent).
+                let merge_line = !matches!(
+                    self.style.pretty,
+                    Pretty::Oneline | Pretty::Raw | Pretty::Email | Pretty::Mboxrd
+                );
+                // The parents: for the `Merge:` line and `--source`.
+                let parents = if merge_line || opts.source {
+                    self.repo.parents(&id, &commit)
+                } else {
+                    Vec::new()
+                };
                 let mut shown: Vec<String> = related
                     .iter()
                     .map(|p| self.name(p, opts.abbrev_commit))
@@ -1891,12 +2133,6 @@ impl Printer<'_, '_> {
                     // parents.
                     shown.push(format!("(from {})", self.name(&parent, opts.abbrev_commit)));
                 }
-                // The `Merge:` line of the multi-line formats (abbreviating
-                // costs an index search per parent).
-                let merge_line = !matches!(
-                    self.style.pretty,
-                    Pretty::Oneline | Pretty::Raw | Pretty::Email | Pretty::Mboxrd
-                );
                 let merge: Vec<String> = if merge_line && parents.len() > 1 {
                     parents.iter().map(|p| self.name(p, true)).collect()
                 } else {
@@ -1914,11 +2150,18 @@ impl Printer<'_, '_> {
                     (Command::Log, m) => format!("{m} {base}"),
                     (Command::RevList, m) => format!("{m}{base}"),
                 };
-                let ts = String::from_utf8(line).unwrap_or_default();
-                let commit_name = format!("{ts}{commit_name}");
+                let commit_name = if line.is_empty() {
+                    commit_name
+                } else {
+                    let ts = String::from_utf8(line).unwrap_or_default();
+                    format!("{ts}{commit_name}")
+                };
                 let decoration = match (&self.decorations, self.decorate) {
                     _ if self.dist.is_some() => self.dist_decoration(&id).unwrap_or_default(),
-                    (Some(d), true) => d.format(&id, &Parts::default(), self.deco_colors.as_ref()),
+                    // Few commits have one: the parts are set up for those.
+                    (Some(d), true) if d.contains(&id) => {
+                        d.format(&id, &Parts::default(), self.deco_colors.as_ref())
+                    }
                     _ => Vec::new(),
                 };
                 let signature = self.signature_block(&id, &commit, &raw);
@@ -1949,7 +2192,11 @@ impl Printer<'_, '_> {
                     signature: &signature,
                     reflog: self.reflog.as_ref(),
                     as_mail: self.cmd == Command::Log,
-                    full_id: id.to_hex(),
+                    // Only the mail formats show it.
+                    full_id: match self.style.pretty {
+                        Pretty::Email | Pretty::Mboxrd => id.to_hex(),
+                        _ => String::new(),
+                    },
                 };
                 if self.cmd == Command::RevList {
                     // rev-list ends every multi-line entry with an empty line
@@ -2674,10 +2921,7 @@ impl Printer<'_, '_> {
 
     /// Read commit `id` for showing, converted to the output encoding.
     fn read_shown(&self, id: &ObjectId) -> Option<(Commit, std::rc::Rc<[u8]>)> {
-        let kept = self
-            .compact
-            .as_ref()
-            .and_then(|c| c.borrow_mut().remove(id));
+        let kept = self.compact.as_ref().and_then(|c| c.borrow_mut().take(id));
         let (commit, raw) = match kept {
             Some(raw) if !self.show_signature && self.reflog.is_none() => (
                 Commit::parse(self.repo.objects.hash_kind(), &raw).ok()?,
@@ -3596,10 +3840,25 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     }
     // A sorted walk reads every commit before it shows one: for
     // `--oneline` the walk keeps what the entries need.
-    let compact = (opts.pretty == Some(Pretty::Oneline)
-        && line_log.is_none()
-        && (walk_opts.order != rgit_revwalk::walk::Order::Default || walk_opts.reverse))
-        .then(Compact::default);
+    let oneline = opts.pretty == Some(Pretty::Oneline) && line_log.is_none();
+    let sorted = walk_opts.order != rgit_revwalk::walk::Order::Default || walk_opts.reverse;
+    let compact = (oneline && sorted).then(Compact::default);
+    // Whether the walk and the entries are all that read the commits:
+    // then the walk reads only the start of each one, for `--oneline` as
+    // far as the subject, with path limiting the headers (decided below,
+    // once the output is set up).
+    let limited_by_path = paths.is_some();
+    let heads = (oneline || limited_by_path)
+        && grep.is_none()
+        && follow.is_none()
+        && diff_limit.is_none()
+        && graph_limit.is_none()
+        && patch_ids.is_none()
+        && walk_opts.order != rgit_revwalk::walk::Order::AuthorDate
+        && !opts.walk_reflogs
+        && opts.objects.is_none()
+        && opts.linear_break.is_none()
+        && !bisecting;
     let mut walk = Walk::new(
         Commits {
             repo,
@@ -3790,6 +4049,27 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         p.sink = Some(f);
     }
     p.line_log = line_log;
+    // Only `rgit.performance.partialCommits` stops inflating a commit
+    // before its end; by default each one is inflated whole.
+    let partial = heads && crate::modes::get(repo.config).performance.partial_commits;
+    if heads && limited_by_path {
+        let store = p.compact.get_or_insert_with(Compact::default).clone();
+        {
+            let mut s = store.borrow_mut();
+            s.read_heads(true, partial);
+            s.shown_cost = if p.diff.is_some() { 2 } else { 1 };
+        }
+        walk.source_mut().compact = Some(store);
+    } else if heads && p.diff.is_none() && !p.show_signature {
+        // A streamed walk keeps the heads only while it may still show
+        // them.
+        let store = p
+            .compact
+            .get_or_insert_with(|| std::rc::Rc::new(CompactStore::bounded().into()))
+            .clone();
+        store.borrow_mut().read_heads(false, partial);
+        walk.source_mut().compact = Some(store);
+    }
     if opts.graph {
         let palette = p
             .style
@@ -4502,7 +4782,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact, write_header};
+    use super::{CompactStore, HEAD_BYTES, compact, compact_head, write_header};
 
     #[test]
     fn compact_keeps_parents_and_subject() {
@@ -4526,6 +4806,66 @@ parent 2222222222222222222222222222222222222222\n\n\n  \nFirst line\nsecond line
         assert_eq!(full.parents().unwrap(), kept.parents().unwrap());
         assert!(compact(b"tree 1\nencoding latin1\n\nx\n").is_none());
         assert!(compact(b"tree 1\n").is_none());
+    }
+
+    #[test]
+    fn first_bytes_are_tried_while_they_are_mostly_enough() {
+        let mut store = CompactStore::default();
+        // Not without the knob.
+        store.read_heads(false, false);
+        assert_eq!(store.first(HEAD_BYTES), 0);
+        store.read_heads(false, true);
+        // Enough for nine of ten commits: every commit is tried.
+        for i in 0..1000 {
+            let first = store.first(HEAD_BYTES);
+            assert_eq!(first, HEAD_BYTES, "commit {i}");
+            store.note_first(first, i % 10 != 0);
+        }
+        // Never enough: soon only every sixteenth commit is tried.
+        let mut tried = 0;
+        for _ in 0..1600 {
+            let first = store.first(HEAD_BYTES);
+            tried += usize::from(first != 0);
+            store.note_first(first, false);
+        }
+        assert!((100..=120).contains(&tried), "{tried}");
+        // Enough again: every commit is tried again after a while.
+        let mut tried = 0;
+        for _ in 0..1600 {
+            let first = store.first(HEAD_BYTES);
+            tried += usize::from(first != 0);
+            store.note_first(first, true);
+        }
+        assert!(tried > 1000, "{tried}");
+        assert_eq!(store.first(HEAD_BYTES), HEAD_BYTES);
+    }
+
+    #[test]
+    fn compact_head_is_certain_from_the_end_of_the_first_paragraph() {
+        let data: &[u8] = b"tree 1111111111111111111111111111111111111111\n\
+parent 2222222222222222222222222222222222222222\n\
+author A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\n\n\
+\nFirst line\nsecond line\n \t\nbody\n\nmore\n";
+        let whole = compact(data).unwrap();
+        let end = super::find(data, b" \t\n").unwrap() + 3;
+        for cut_at in 0..=data.len() {
+            match compact_head(&data[..cut_at]) {
+                // Certain: the cut of the whole commit.
+                Some((cut, true)) => {
+                    assert!(cut_at >= end, "{cut_at}");
+                    assert_eq!(cut, whole, "{cut_at}");
+                }
+                Some((_, false)) => assert!(cut_at < end, "{cut_at}"),
+                // The headers are not complete.
+                None => assert!(cut_at < super::find(data, b"\n\n").unwrap() + 2),
+            }
+        }
+        // A message of one paragraph ends with the commit.
+        let single = b"tree 1\n\nsubject\ngoes on\n";
+        assert_eq!(compact_head(single), Some((single.to_vec(), false)));
+        // The headers decide about the encoding: all of them are needed.
+        assert!(compact_head(b"tree 1\nencoding latin1\n\nx\n\ny\n").is_none());
+        assert!(compact_head(b"tree 1\nauthor A <a@b> 1 +0000\n").is_none());
     }
 
     #[test]

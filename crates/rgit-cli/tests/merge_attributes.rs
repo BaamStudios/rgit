@@ -194,3 +194,24 @@ fn symlinks_with_favor() {
         ],
     );
 }
+
+/// The files a driver is given are for the user only, as git creates
+/// them: they hold the versions of the file that are not in the work
+/// tree, next to files others may read.
+#[cfg(unix)]
+#[test]
+fn driver_files_are_private() {
+    let mut fx = fixture("cust merge=custom\n").git([
+        "config",
+        "merge.custom.driver",
+        "ls -l %O %A %B | cut -c1-10 >&2; exit 1",
+    ]);
+    if fx.is_skipped() {
+        return;
+    }
+    let Some(out) = fx.compare(["merge", "main"]).run() else {
+        return;
+    };
+    let modes = String::from_utf8_lossy(&out.rgit.stderr);
+    assert_eq!(modes.matches("-rw-------").count(), 3, "{modes}");
+}

@@ -18,7 +18,7 @@ pub use rgit_porcelain::commit_graph::{
     changed_paths_version, enabled, load_options, load_options_for_write,
 };
 use rgit_porcelain::maintenance::commit_graph;
-pub use rgit_porcelain::maintenance::commit_graph::{DbObjects, file_mode, peel_to_commit};
+pub use rgit_porcelain::maintenance::commit_graph::{DbObjects, peel_to_commit, shared_repository};
 
 /// The object directory and its alternates.
 pub fn object_dirs(objects_dir: &Path) -> Vec<PathBuf> {
@@ -74,8 +74,12 @@ fn env_u32(name: &str) -> Option<u32> {
 
 /// Write options from the configuration and environment (the
 /// `GIT_TEST_BLOOM_SETTINGS_*` switches of git's test suite).
-pub fn write_options(config: &ConfigSet, hash: HashKind, shared_mode: u32) -> WriteOptions {
-    let mut o = rgit_porcelain::maintenance::commit_graph::write_options(config, hash, shared_mode);
+pub fn write_options(
+    config: &ConfigSet,
+    hash: HashKind,
+    shared: rgit_fs::SharedRepository,
+) -> WriteOptions {
+    let mut o = rgit_porcelain::maintenance::commit_graph::write_options(config, hash, shared);
     o.bloom_num_hashes = env_u32("GIT_TEST_BLOOM_SETTINGS_NUM_HASHES");
     o.bloom_bits_per_entry = env_u32("GIT_TEST_BLOOM_SETTINGS_BITS_PER_ENTRY");
     o.bloom_max_changed_paths = env_u32("GIT_TEST_BLOOM_SETTINGS_MAX_CHANGED_PATHS");
@@ -125,7 +129,7 @@ pub fn write_reachable(
     let _ = rgit_revwalk::revision::RefLookup::for_each_ref(&refs, "refs/", &mut |_, id| {
         tips.push(*id);
     });
-    let mut opts = write_options(config, hash, file_mode(config));
+    let mut opts = write_options(config, hash, shared_repository(config));
     opts.split = split;
     opts.progress = crate::callbacks::meters(progress);
     let written = commit_graph::write_reachable(

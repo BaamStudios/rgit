@@ -214,3 +214,57 @@ fn new_branch_shortcut_only_for_three_words() {
         fx.compare(*args).run();
     }
 }
+
+/// Two commits that differ in several hundred files (changed, added,
+/// removed, empty, a symbolic link, an executable): from 64 files on the
+/// blobs are read on further threads, ahead of the thread that writes
+/// the files.
+#[test]
+fn many_files() {
+    let fixture = || {
+        let mut fx = Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q", "-b", "main"]);
+        for i in 0..300 {
+            fx = fx.write(
+                format!("d{}/f{i}", i % 7),
+                format!("one {i}\n").repeat(i % 40),
+            );
+        }
+        fx = fx
+            .symlink("d0/f0", "link")
+            .write_executable("run", "#!/bin/sh\n")
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", "one"])
+            .git(["tag", "v1"])
+            .tick();
+        for i in (0..300).filter(|i| i % 3 != 0) {
+            fx = fx.write(
+                format!("d{}/f{i}", i % 7),
+                format!("two {i}\n").repeat(1 + i % 50),
+            );
+        }
+        for i in 300..400 {
+            fx = fx.write(format!("e/{}/n{i}", i % 3), format!("new {i}\n"));
+        }
+        fx.remove("link")
+            .remove("run")
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "two"])
+            .tick()
+    };
+    for args in [
+        &["checkout", "-q", "v1"][..],
+        &["switch", "--detach", "v1"],
+        &["checkout", "v1", "--", "."],
+        &["reset", "--hard", "v1"],
+        &["read-tree", "-m", "-u", "HEAD", "v1"],
+    ] {
+        let fx = fixture();
+        if fx.is_skipped() {
+            return;
+        }
+        let mut fx = fx;
+        fx.compare(args).run();
+    }
+}

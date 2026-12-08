@@ -370,7 +370,11 @@ impl Prehashed {
             let data = std::fs::read(&full).ok()?;
             let id = rgit_hash::hash_object(odb.hash_kind(), "blob", &data).ok()?;
             let stats = rgit_convert::Stats::new(&data);
-            let keep = !odb.contains(&id)
+            // Kept for the write unless the object is known to be there
+            // (the write itself checks for certain): a new object does
+            // not cost a look at the pack directory and its fan-out
+            // directory here and again there.
+            let keep = !odb.contains_cached(&id)
                 && kept.fetch_add(data.len(), Ordering::Relaxed) + data.len() <= PREHASH_KEEP;
             Some(Prehash {
                 stat: rgit_worktree::stat::stat_at(root, path, &meta),

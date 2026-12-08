@@ -701,13 +701,28 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 (lists, started.elapsed().as_secs_f64(), cache)
             })
         });
-        let metas = checker.preload(index.entries(), preload_threads(&repo));
-        let statuses = compare_worktree(index, &checker, &metas);
-        let heads = if unborn {
-            Ok(Vec::new())
+        let threads = preload_threads(&repo);
+        let (metas, heads) = if !unborn && reads_many_trees(index, &base_tree) {
+            // The comparison with `HEAD` has trees to read: it runs while
+            // the files are examined, not after.
+            let preloader = checker.preloader();
+            let stats = s.spawn(move || preloader.run(index.entries(), threads));
+            let heads = head_changes(&repo, &base_tree, index);
+            let metas = match stats.join() {
+                Ok(metas) => metas,
+                Err(panic) => std::panic::resume_unwind(panic),
+            };
+            (metas, heads)
         } else {
-            head_changes(&repo, &base_tree, index)
+            let metas = checker.preload(index.entries(), threads);
+            let heads = if unborn {
+                Ok(Vec::new())
+            } else {
+                head_changes(&repo, &base_tree, index)
+            };
+            (metas, heads)
         };
+        let statuses = compare_worktree(index, &checker, &metas);
         let walked = walker.map(|h| match h.join() {
             Ok(r) => r,
             Err(panic) => std::panic::resume_unwind(panic),
@@ -1059,6 +1074,40 @@ fn compare_worktree(
 
 /// The paths whose `HEAD` entry and index entry differ (see
 /// [`rgit_porcelain::status::head_changes`]).
+/// Whether [`head_changes`] has many trees of `HEAD` (`tree`) to read: the
+/// cache tree of the index does not vouch for that many directories
+/// (staged changes all over the tree), or it knows nothing about a large
+/// index. A few trees are read faster than a thread starts.
+fn reads_many_trees(index: &rgit_index::Index, tree: &ObjectId) -> bool {
+    /// Directories to read from which on a thread of its own pays off.
+    const MANY: usize = 64;
+    /// Without a cache tree: index entries that stand for that many.
+    const MANY_ENTRIES: usize = 2048;
+    fn invalid(node: &rgit_index::TreeNode, left: &mut usize) {
+        if *left == 0 {
+            return;
+        }
+        if !node.is_valid() {
+            *left -= 1;
+        }
+        for child in &node.children {
+            invalid(child, left);
+        }
+    }
+    let unknown = || index.entries().len() >= MANY_ENTRIES;
+    match index.cache_tree().map(|cache| &cache.root) {
+        Some(root) if root.id() == Some(tree) => false,
+        // Nothing is recorded below a root that was never written.
+        Some(root) if !root.is_valid() && root.children.is_empty() => unknown(),
+        Some(root) => {
+            let mut left = MANY;
+            invalid(root, &mut left);
+            left == 0
+        }
+        None => unknown(),
+    }
+}
+
 fn head_changes(
     repo: &Repo,
     tree: &ObjectId,

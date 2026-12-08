@@ -41,6 +41,7 @@ fn with_setting<'a>(setting: Option<&'a str>, args: &[&'a str]) -> Vec<&'a str> 
 fn update_index_refuses_what_git_refuses() {
     let hfs_dir = format!("{HFS_DOT_GIT}/x");
     let hfs_modules = ".g\u{200c}itmodules".to_string();
+    let hfs_modules_dir = ".g\u{200c}itmodules/f".to_string();
     let paths = [
         ".git/x",
         ".GIT/x",
@@ -93,6 +94,21 @@ fn update_index_refuses_what_git_refuses() {
         "gitmod~1. .",
         "gitmod~1:x",
         "sub\\.gitmodules",
+        // The hashed short name with a longer number.
+        "gi7eb~10",
+        "GI7E~100",
+        "sub/~1000000",
+        "gi7eb~1",
+        "gi7eb~01",
+        "gi7eba~10",
+        // A link below a directory of that name.
+        ".gitmodules/f",
+        "sub/.GITMODULES/f",
+        ".gitmodules:$DATA/f",
+        "GI7EBA~1:x/f",
+        ".gitmodules /f",
+        "gi7eba~1/f",
+        &hfs_modules_dir,
         &hfs_modules,
         ".gitmodulesx",
         ".gitignore",
