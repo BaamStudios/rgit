@@ -44,14 +44,19 @@ crates/rgit-fs/src/registry.rs:libc::sigaction  #734 cleanup handlers of the loc
 crates/rgit-fs/src/registry.rs:libc::sigaction  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
 crates/rgit-fs/src/registry.rs:libc::sigaction  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
 crates/rgit-fs/src/registry.rs:libc::atexit  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
+crates/rgit-fs/src/registry.rs:SetConsoleCtrlHandler  #734 Windows counterpart of the signal handlers: console control handler of the lock/temporary file registry, installed only when the host enables it
+crates/rgit-fs/src/registry.rs:atexit  #734 Windows counterpart of libc::atexit: exit hook of the lock/temporary file registry, installed only when the host enables it
 crates/rgit-fs/src/spawn.rs:static UNSET_ENV_VARS  #724 core.unsetenvvars (Windows) set by the host; should come with the spawn options
 crates/rgit-fs/src/spawn.rs:std::env::current_exe  #734 self_exe: the rgit binary to start for sub-commands
 crates/rgit-fs/src/spawn.rs:static SH  #734 performance cache, no observable state (the shell found on PATH, Windows)
+crates/rgit-fs/src/spawn.rs:static ROOT  #734 performance cache, no observable state (installation directory of Git for Windows, Windows)
 crates/rgit-fs/src/spawn.rs:std::env::current_exe  #734 self_exe: the rgit binary to start for sub-commands
 crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
 crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
 crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
 crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the Git for Windows installation (Windows); the child inherits that PATH
+crates/rgit-fs/src/spawn.rs:std::env::current_exe  #734 install_root: the Git for Windows installation the running program belongs to
 crates/rgit-hook/src/lib.rs:libc::signal  #724 ignores SIGPIPE (process-wide) while feeding a hook's stdin, restored on drop; a host-owned guard would replace it
 crates/rgit-hook/src/lib.rs:libc::signal  #724 ignores SIGPIPE (process-wide) while feeding a hook's stdin, restored on drop; a host-owned guard would replace it
 crates/rgit-http/src/gss.rs:static LIB  #734 lazily loaded GSS-API library handle, no settings

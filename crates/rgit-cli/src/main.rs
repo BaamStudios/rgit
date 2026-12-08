@@ -231,7 +231,32 @@ fn die_by_sigpipe_on_broken_stdout() {
     }));
 }
 
-#[cfg(not(unix))]
+/// Windows has no SIGPIPE: a write to a pipe whose reader is gone fails
+/// (`print!` panics). Git for Windows ends quietly with status 141 (128 +
+/// SIGPIPE, observed with `git log | head -1`); so do we.
+#[cfg(windows)]
+fn die_by_sigpipe_on_broken_stdout() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied());
+        if payload.is_some_and(|m| {
+            m.starts_with("failed printing to stdout") && {
+                let m = m.to_ascii_lowercase();
+                m.contains("pipe")
+            }
+        }) {
+            rgit_fs::remove_registered_files();
+            std::process::exit(141);
+        }
+        previous(info);
+    }));
+}
+
+#[cfg(not(any(unix, windows)))]
 fn die_by_sigpipe_on_broken_stdout() {}
 
 /// Signals that end the process and that the lock/temp file cleanup
@@ -599,6 +624,30 @@ fn take_dashed_argv0(args: &mut [String]) {
     }
 }
 
+/// Git for Windows sets `HOME` when it is unset or empty: to
+/// `%HOMEDRIVE%%HOMEPATH%` when that directory exists, else to
+/// `%USERPROFILE%` (observed with Git for Windows 2.56).
+#[cfg(windows)]
+fn set_home_if_unset() {
+    if std::env::var_os("HOME").is_some_and(|h| !h.is_empty()) {
+        return;
+    }
+    let drive_path = match (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH")) {
+        (Some(mut d), Some(p)) if !d.is_empty() && !p.is_empty() => {
+            d.push(&p);
+            Some(d)
+        }
+        _ => None,
+    };
+    let home = drive_path
+        .filter(|d| std::path::Path::new(d).is_dir())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|p| !p.is_empty()));
+    if let Some(home) = home {
+        // SAFETY: called first thing in `main`, before any thread starts.
+        unsafe { std::env::set_var("HOME", home) };
+    }
+}
+
 /// Git for Windows started outside an MSYS shell (`MSYSTEM` unset or empty)
 /// from `<root>/<mingw64>/bin` or `<root>/<mingw64>/libexec/git-core` sets
 /// `MSYSTEM` after the directory (`mingw64` gives `MINGW64`) and puts
@@ -914,6 +963,8 @@ fn main() {
     let mut args: Vec<String> = std::env::args_os().map(argv::to_string).collect();
     #[cfg(windows)]
     take_dashed_argv0(&mut args);
+    #[cfg(windows)]
+    set_home_if_unset();
     #[cfg(windows)]
     adjust_msys_environment();
     // Process settings the library leaves to the host.
