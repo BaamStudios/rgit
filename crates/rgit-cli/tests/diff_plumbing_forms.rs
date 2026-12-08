@@ -201,6 +201,108 @@ fn submodule_pathspec_with_trailing_slash() {
     );
 }
 
+/// `--quiet` stops at the first change: the programs of the pairs after
+/// it do not run (each one tells its path and its place on stderr).
+#[test]
+fn quiet_stops_at_the_first_change() {
+    let fx = rgit_fixture()
+        .write(".gitattributes", "*.ext diff=prog\n*.up diff=up\n")
+        .write("a.txt", "one\n")
+        .write("b.ext", "one\n")
+        .write("c.ext", "one\n")
+        .write("u.up", "abc\n")
+        .write("y/g.txt", "one\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "one"])
+        .git(["config", "diff.prog.trustExitCode", "true"])
+        .git(["config", "diff.up.textconv", "tr a-z A-Z <"])
+        .write("a.txt", "two\n")
+        .write("b.ext", "two\n")
+        .write("c.ext", "two\n")
+        .write("u.up", "ABC\n")
+        .write("y/g.txt", "two\n")
+        .git(["add", "."]);
+    if fx.is_skipped() {
+        return;
+    }
+    let tell = |code: u8| {
+        format!(
+            "diff.prog.command=sh -c 'echo \"$1 $GIT_DIFF_PATH_COUNTER/$GIT_DIFF_PATH_TOTAL\" >&2; \
+             exit {code}' -"
+        )
+    };
+    let (differs, same) = (tell(1), tell(0));
+    let staged: &[&[&str]] = &[
+        &["diff", "--cached", "--quiet"],
+        &["diff", "--cached", "--quiet", "--", "b.ext", "c.ext", "y"],
+        &["diff", "--cached", "--quiet", "--", "b.ext", "c.ext"],
+        &["diff", "--cached", "--quiet", "--", "u.up", "c.ext", "y"],
+        &["diff", "--cached", "--quiet", "--", "u.up"],
+        &["diff", "--cached", "--quiet", "-R"],
+        &["diff", "--cached", "--quiet", "--stat"],
+        &[
+            "diff",
+            "--cached",
+            "--quiet",
+            "--no-ext-diff",
+            "--",
+            "b.ext",
+        ],
+        &["diff", "--quiet", "HEAD", "--", "b.ext", "c.ext", "y"],
+        &["diff", "--quiet", "HEAD"],
+        &["diff", "--quiet", "-w", "HEAD", "--", "b.ext", "c.ext", "y"],
+        &[
+            "diff-index",
+            "--cached",
+            "--quiet",
+            "--ext-diff",
+            "HEAD",
+            "--",
+            "b.ext",
+            "c.ext",
+            "y",
+        ],
+        &["diff-index", "--cached", "--quiet", "HEAD"],
+    ];
+    let committed: &[&[&str]] = &[
+        &["diff", "--quiet", "HEAD^", "HEAD"],
+        &["diff", "--quiet", "HEAD^", "HEAD", "--", "c.ext", "y"],
+        &[
+            "diff", "--quiet", "-R", "HEAD^", "HEAD", "--", "b.ext", "c.ext",
+        ],
+        &[
+            "diff-tree",
+            "--quiet",
+            "--ext-diff",
+            "HEAD^",
+            "HEAD",
+            "--",
+            "b.ext",
+            "c.ext",
+        ],
+        &["diff-tree", "-r", "--quiet", "HEAD^", "HEAD"],
+    ];
+    let mut fx = fx;
+    let mut failures = Vec::new();
+    let mut run = |fx: &mut Fixture, cases: &[&[&str]]| {
+        for command in [&differs, &same] {
+            for case in cases {
+                let argv: Vec<&str> = ["-c", command.as_str()]
+                    .into_iter()
+                    .chain(case.iter().copied())
+                    .collect();
+                if let Err(m) = fx.compare(argv.as_slice()).try_run() {
+                    failures.push(format!("{argv:?}\n{}", m.report()));
+                }
+            }
+        }
+    };
+    run(&mut fx, staged);
+    let mut fx = fx.git(["commit", "-q", "-m", "two"]);
+    run(&mut fx, committed);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 fn compare_fully(fx: &mut Fixture, cases: &[&[&str]]) {
     let mut failures = Vec::new();
     for argv in cases {

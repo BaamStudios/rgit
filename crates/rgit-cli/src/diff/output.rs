@@ -1182,6 +1182,9 @@ impl<'a> Output<'a> {
         // then a textconv filter may make the two sides equal, too.
         let external = self.quiet && self.external.is_some();
         let textconv = self.textconv && (f.patch || external);
+        if self.quiet && !shown && !f.any() && self.relative.is_none() && pairs.iter().all(stored) {
+            return Ok((Vec::new(), self.quiet_stored(&pairs, textconv, whole)?));
+        }
         let mut loaded: Vec<(Option<Loaded>, Option<Loaded>)> = Vec::with_capacity(pairs.len());
         let mut keep = Vec::with_capacity(pairs.len());
         for p in &pairs {
@@ -1861,6 +1864,15 @@ impl<'a> Output<'a> {
     }
 }
 
+/// Whether both sides of `p` are stored objects with their ids (no work
+/// tree file, no standard input).
+fn stored(p: &Pair) -> bool {
+    p.old
+        .iter()
+        .chain(p.new.iter())
+        .all(|s| s.file.is_none() && !s.oid.is_null())
+}
+
 /// Both sides went through textconv (or one did) and show the same text:
 /// no patch and no change.
 fn textconv_equal(p: &Pair, o: &Option<Loaded>, n: &Option<Loaded>) -> bool {
@@ -2243,8 +2255,63 @@ impl Output<'_> {
         }))
     }
 
+    /// `--quiet` over pairs of stored objects, with nothing to show:
+    /// whether any of them is a change. As git does, the pairs are
+    /// examined in order and the first change ends it: the pairs after it
+    /// are not read, their attributes are not looked up and their filters
+    /// and programs do not run.
+    fn quiet_stored(&self, pairs: &[Pair], textconv: bool, whole: bool) -> Result<bool, Die> {
+        let external = self.external.is_some();
+        // The pairs that stay are known by their ids, unread.
+        let kept: Vec<&Pair> = pairs
+            .iter()
+            .filter(|p| {
+                let same = !p.unmerged
+                    && matches!((&p.old, &p.new), (Some(o), Some(n)) if o.mode == n.mode
+                        && o.oid == n.oid);
+                !(self.porcelain && same && !p.is_rename() && p.dirty_submodule == 0)
+            })
+            .collect();
+        for (idx, p) in kept.iter().enumerate() {
+            let (mut o, mut n) = (None, None);
+            if external && !p.unmerged && self.driver_wants_contents(p, textconv)? {
+                o = p
+                    .old
+                    .as_ref()
+                    .map(|s| self.load_shown(s, &p.old_path, whole))
+                    .transpose()?;
+                n = p
+                    .new
+                    .as_ref()
+                    .map(|s| self.load_shown(s, &p.path, whole))
+                    .transpose()?;
+                if textconv {
+                    if let Some(l) = o.as_mut() {
+                        self.apply_textconv(&p.old_path, l)?;
+                    }
+                    if let Some(l) = n.as_mut() {
+                        self.apply_textconv(&p.path, l)?;
+                    }
+                }
+            }
+            let mut changed = !textconv_equal(p, &o, &n);
+            if external {
+                let attr = self.diff_attr(&p.old_path)?;
+                if let Some(prog) = self.external_program(&attr) {
+                    changed = !prog.trust_exit_code
+                        || self.run_external(&prog, p, &o, &n, idx, kept.len(), true, None)?;
+                }
+            }
+            if changed {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// `--quiet` with external programs: only programs that tell about
-    /// differences by their exit code are run.
+    /// differences by their exit code are run, and none after the first
+    /// change (as in git).
     fn external_quiet(
         &self,
         items: &[(Pair, Option<Loaded>, Option<Loaded>)],
@@ -2258,6 +2325,9 @@ impl Output<'_> {
             if let Some(prog) = self.external_program(&attr) {
                 changed[idx] = !prog.trust_exit_code
                     || self.run_external(&prog, p, o, n, idx, items.len(), true, None)?;
+            }
+            if changed[idx] {
+                break;
             }
         }
         Ok(())
