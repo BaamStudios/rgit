@@ -271,8 +271,16 @@ const DEFAULT_RULES: &str = ",M3.2.0,M11.1.0";
 /// summer time name but no rules gets `DEFAULT_RULES` instead of being
 /// ignored. For the command line; see [`zone_from_tz`].
 pub fn local_zone() -> TimeZone {
-    if let Some(z) = std::env::var("TZ").ok().as_deref().and_then(ruleless_posix) {
+    let tz = std::env::var("TZ");
+    if let Some(z) = tz.as_deref().ok().and_then(ruleless_posix) {
         return z;
+    }
+    // Without `TZ` the zone file `/etc/localtime` names is read directly
+    // (as `TimeZone::system` would find it, without first listing the
+    // zone database).
+    #[cfg(unix)]
+    if matches!(tz, Err(std::env::VarError::NotPresent)) {
+        return configured_zone();
     }
     TimeZone::system()
 }
@@ -326,17 +334,42 @@ pub fn zone_from_tz(tz: Option<&OsStr>) -> TimeZone {
         return TimeZone::UTC;
     }
     if let Some(at) = name.rfind("zoneinfo/")
-        && let Ok(z) = TimeZone::get(&name[at + "zoneinfo/".len()..])
+        && let Some(z) = zone_named(&name[at + "zoneinfo/".len()..])
     {
         return z;
     }
-    if let Ok(z) = TimeZone::get(name) {
+    if let Some(z) = zone_named(name) {
         return z;
     }
     std::fs::read(name)
         .ok()
         .and_then(|data| TimeZone::tzif(name, &data).ok())
         .unwrap_or(TimeZone::UTC)
+}
+
+/// The zone named `name` (`Europe/Berlin`). The file of that name in the
+/// system's zoneinfo directory (`/usr/share/zoneinfo`) is read directly,
+/// as the C library does: jiff's database lists the whole directory (a
+/// thousand files) on its first use. Other names (another case, another
+/// zoneinfo directory) are left to the database.
+fn zone_named(name: &str) -> Option<TimeZone> {
+    #[cfg(unix)]
+    {
+        let plain = !name.is_empty()
+            && !name.starts_with('/')
+            && name
+                .split('/')
+                .all(|c| !c.is_empty() && c != "." && c != "..");
+        if plain {
+            let file = std::path::Path::new("/usr/share/zoneinfo").join(name);
+            if let Ok(data) = std::fs::read(file)
+                && let Ok(z) = TimeZone::tzif(name, &data)
+            {
+                return Some(z);
+            }
+        }
+    }
+    TimeZone::get(name).ok()
 }
 
 /// The zone of the system configuration, without `TZ`.
@@ -347,9 +380,23 @@ fn configured_zone() -> TimeZone {
         if let Ok(target) = std::fs::read_link(path)
             && let Some(target) = target.to_str()
             && let Some(at) = target.rfind("zoneinfo/")
-            && let Ok(z) = TimeZone::get(&target[at + "zoneinfo/".len()..])
         {
-            return z;
+            let name = &target[at + "zoneinfo/".len()..];
+            // The file the link names, read directly: a lookup by name
+            // first lists the whole zone database (some 20 directories).
+            let file = if target.starts_with('/') {
+                std::path::PathBuf::from(target)
+            } else {
+                path.parent().unwrap_or(path).join(target)
+            };
+            if let Ok(data) = std::fs::read(&file)
+                && let Ok(z) = TimeZone::tzif(name, &data)
+            {
+                return z;
+            }
+            if let Some(z) = zone_named(name) {
+                return z;
+            }
         }
         if let Ok(data) = std::fs::read(path)
             && let Ok(z) = TimeZone::tzif("Local", &data)
@@ -512,7 +559,7 @@ fn ruleless_posix(tz: &str) -> Option<TimeZone> {
     }
     // The Windows C library knows no zone names (`EST5EDT` is a POSIX
     // value there).
-    if (!cfg!(windows) && TimeZone::get(spec).is_ok()) || TimeZone::posix(spec).is_ok() {
+    if (!cfg!(windows) && zone_named(spec).is_some()) || TimeZone::posix(spec).is_ok() {
         return None;
     }
     let us = TimeZone::posix(&format!("{spec}{DEFAULT_RULES}")).ok()?;

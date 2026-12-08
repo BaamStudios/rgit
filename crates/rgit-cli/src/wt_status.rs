@@ -73,6 +73,7 @@ pub fn collect(
     let checker = repo.checker(index_mtime)?;
     let mut unstaged = Vec::new();
     let mut tracked: BTreeMap<Vec<u8>, Change> = BTreeMap::new();
+    let file_mode = crate::commands::status::trust_file_mode(repo);
     for e in index.entries() {
         let c = tracked.entry(e.path().to_vec()).or_default();
         if e.stage().get() != 0 {
@@ -84,7 +85,7 @@ pub fn collect(
         if e.flags.skip_worktree {
             continue;
         }
-        check_worktree(repo, &checker, &work_tree, e, c, None)?;
+        check_worktree(repo, &checker, &work_tree, e, c, None, file_mode)?;
         let kind = match c.wt {
             b'M' => WtChange::Modified,
             b'D' => WtChange::Deleted,

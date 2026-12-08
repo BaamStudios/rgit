@@ -84,6 +84,26 @@ impl Commit {
         &self.block.headers
     }
 
+    /// The `tree` id of the commit content `data`, exactly as
+    /// [`Commit::parse`] followed by [`Commit::tree`] gives it, but without
+    /// copying the headers when the first line is a plain `tree` line.
+    pub fn tree_of_data(hash: HashKind, data: &[u8]) -> Result<ObjectId, Error> {
+        let end = 5 + hash.hex_len();
+        // `parse` fails only on a last header line without its newline;
+        // after an empty line (the message follows) all are complete.
+        if data.len() > end
+            && data.starts_with(b"tree ")
+            && data[end] == b'\n'
+            && data.get(end + 1) != Some(&b' ')
+            && (data.ends_with(b"\n") || memchr::memmem::find(data, b"\n\n").is_some())
+        {
+            if let Ok(id) = ObjectId::from_hex(hash, &data[5..end]) {
+                return Ok(id);
+            }
+        }
+        Commit::parse(hash, data)?.tree()
+    }
+
     /// The `tree` id: the first header must be a well-formed `tree` line.
     pub fn tree(&self) -> Result<ObjectId, Error> {
         match self.block.headers.first() {
@@ -291,6 +311,30 @@ pub(crate) fn parse_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_of_data_agrees_with_parse() {
+        let t = "a".repeat(40);
+        let cases: Vec<Vec<u8>> = vec![
+            format!("tree {t}\nauthor A <a> 1 +0000\n\nmsg\n").into_bytes(),
+            format!("tree {t}\nauthor A <a> 1 +0000\n").into_bytes(),
+            format!("tree {t}\nauthor A <a> 1 +0000").into_bytes(),
+            format!("tree {t}\n cont\n\nmsg").into_bytes(),
+            format!("tree {t}\n").into_bytes(),
+            format!("tree {t}").into_bytes(),
+            format!("tree {}\n\n", "A".repeat(40)).into_bytes(),
+            format!("tree {}\n\n", "g".repeat(40)).into_bytes(),
+            format!("tree  {t}\n\n").into_bytes(),
+            format!("parent {t}\n\n").into_bytes(),
+            format!("\ntree {t}\n").into_bytes(),
+            Vec::new(),
+        ];
+        for data in cases {
+            let parsed = Commit::parse(HashKind::Sha1, &data).and_then(|c| c.tree());
+            let fast = Commit::tree_of_data(HashKind::Sha1, &data);
+            assert_eq!(fast.ok(), parsed.ok(), "{}", String::from_utf8_lossy(&data));
+        }
+    }
 
     #[test]
     fn scan_agrees_with_parse() {

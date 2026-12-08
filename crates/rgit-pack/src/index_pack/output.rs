@@ -155,7 +155,7 @@ impl IndexedPack {
             out.extend_from_slice(&large);
         }
         out.extend_from_slice(self.checksum.as_bytes());
-        let mut hasher = Hasher::new(self.hash);
+        let mut hasher = Hasher::new_checksum(self.hash);
         hasher.update(&out);
         let sum = hasher.finalize().map_err(|_| Error::ChecksumMismatch)?;
         out.extend_from_slice(sum.as_bytes());
@@ -180,7 +180,7 @@ impl IndexedPack {
             out.extend_from_slice(&pos_of[i as usize].to_be_bytes());
         }
         out.extend_from_slice(self.checksum.as_bytes());
-        let mut hasher = Hasher::new(self.hash);
+        let mut hasher = Hasher::new_checksum(self.hash);
         hasher.update(&out);
         let sum = hasher.finalize().map_err(|_| Error::ChecksumMismatch)?;
         out.extend_from_slice(sum.as_bytes());

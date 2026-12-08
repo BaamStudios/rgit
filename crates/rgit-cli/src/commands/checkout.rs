@@ -279,7 +279,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let auto = crate::tracking::auto_setup(&repo.config)?;
     let guess = sw::guess_enabled(&repo, guess.get());
     let objects = Objects::open(&repo.setup);
-    let revs = Revs::new(ctx, &repo.setup)?;
+    let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
     if patch.get() {
         // `checkout -p [<tree-ish>] [--] [<pathspec>...]`.
         let (rev, mut paths) = match &paths {
@@ -644,7 +644,7 @@ fn orphan_from(
     reflog: bool,
 ) -> CmdResult {
     let objects = Objects::open(&repo.setup);
-    let revs = Revs::new(ctx, &repo.setup)?;
+    let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
     let id = revs
         .resolve(start)
         .and_then(|id| sb::peel_commit(&objects, &id))

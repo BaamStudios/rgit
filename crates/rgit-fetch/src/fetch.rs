@@ -574,10 +574,20 @@ pub fn fetch(
     if wants.is_empty() && !entries.is_empty() {
         let tips: Vec<ObjectId> = entries.iter().map(|e| e.oid).collect();
         // git asks a quiet `rev-list` child whether everything reachable
-        // from the tips is here, trees and blobs included (t5502).
+        // from the tips is here, trees and blobs included (t5502). When
+        // every tip is already the value of its destination ref (the usual
+        // no-op fetch), `--not --all` excludes all of them and the child
+        // can only succeed: it is run only where it shows, in the traces
+        // (and when hidden refs may take tips out of `--all`).
+        let child_needed = !up_to_date
+            || rgit_trace::TRACE.enabled()
+            || rgit_trace::trace2::enabled()
+            || repo.config.get("transfer.hiderefs").is_some()
+            || repo.config.get("fetch.hiderefs").is_some();
         let complete = opts
             .rev_list
             .as_ref()
+            .filter(|_| child_needed)
             .and_then(|r| r.run(&connectivity_args(repo), &tips, true))
             .unwrap_or_else(|| {
                 let mut complete: HashSet<ObjectId> =

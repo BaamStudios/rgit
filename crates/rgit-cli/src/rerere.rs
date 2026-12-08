@@ -243,6 +243,27 @@ impl Rerere {
     }
 }
 
+/// [`auto`] for a command that has `repo` open already: when rerere is
+/// plainly off (`rerere.enabled` false, or unset without an `rr-cache`
+/// directory), nothing is opened again.
+pub(crate) fn auto_in(ctx: &Context, repo: &Repo, autoupdate: Option<bool>) -> Result<(), Die> {
+    let off = match repo.config.bool("rerere.enabled") {
+        Ok(Some(b)) => !b,
+        Ok(None) => !repo
+            .setup
+            .cwd
+            .join(&repo.setup.common_dir)
+            .join("rr-cache")
+            .is_dir(),
+        // Reported by the full check.
+        Err(_) => false,
+    };
+    if off {
+        return Ok(());
+    }
+    auto(ctx, autoupdate)
+}
+
 /// `rerere clear` (rebase and am when they skip or abort).
 pub(crate) fn clear(ctx: &Context) -> Result<(), Die> {
     match Rerere::open(ctx)? {

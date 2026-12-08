@@ -1085,7 +1085,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     let show_branch = args.branch.unwrap_or(false);
     let branch_info = if args.dry_run && show_branch && matches!(args.format, FORMAT_SHORT | FORMAT_PORCELAIN) {
-        let revs = crate::refs_support::Revs::new(ctx, &repo.setup)?;
+        let revs = crate::refs_support::Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
         let count = args.ahead_behind.unwrap_or(true);
         Some(super::status::branch_info(&mut repo, &revs, count)?)
     } else {
@@ -2182,6 +2182,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     rgit_porcelain::commit::after_commit(
         &mut AfterSteps {
             ctx,
+            repo: &repo,
             hooks: &git_hooks,
             hook_opts: &hook_opts(&repo.index_path(), &[]),
             author: &author,
@@ -2249,6 +2250,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// ([`rgit_porcelain::commit::after_commit`]).
 struct AfterSteps<'a> {
     ctx: &'a Context,
+    repo: &'a Repo,
     hooks: &'a rgit_hook::Hooks,
     hook_opts: &'a RunOptions<'a>,
     author: &'a Signature,
@@ -2259,7 +2261,7 @@ impl rgit_porcelain::commit::AfterCommit for AfterSteps<'_> {
     type Error = Die;
 
     fn rerere(&mut self) -> Result<(), Die> {
-        crate::rerere::auto(self.ctx, None)
+        crate::rerere::auto_in(self.ctx, self.repo, None)
     }
 
     fn post_commit(&mut self) -> Result<(), Die> {

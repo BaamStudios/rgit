@@ -136,7 +136,7 @@ impl PackData {
     /// Hash everything before the trailer and compare with it.
     pub fn verify_checksum(&self) -> Result<(), Error> {
         let end = self.entries_end() as usize;
-        let mut hasher = Hasher::new(self.kind);
+        let mut hasher = Hasher::new_checksum(self.kind);
         hasher.update(&self.bytes()[..end]);
         match hasher.finalize() {
             Ok(id) if id.as_bytes() == self.checksum() => Ok(()),
@@ -238,6 +238,12 @@ impl PackData {
     /// the sizes at the start of a delta without inflating all of it).
     pub fn inflate_prefix(&self, h: &EntryHeader, limit: usize) -> Result<Vec<u8>, Error> {
         let input = self.entry_bytes(h.data_offset)?;
+        if limit <= 64 && (h.size as usize) > limit {
+            let mut head = [0u8; 64];
+            if crate::inflate_head::inflate_head(input, &mut head[..limit]).is_some() {
+                return Ok(head[..limit].to_vec());
+            }
+        }
         with_inflater(|d| {
             let mut out = Vec::with_capacity(limit);
             loop {

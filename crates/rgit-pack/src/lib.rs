@@ -39,6 +39,7 @@ mod delta;
 mod error;
 mod index;
 pub mod index_pack;
+mod inflate_head;
 pub mod messages;
 pub mod midx;
 mod mmap;

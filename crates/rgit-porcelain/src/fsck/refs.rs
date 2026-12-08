@@ -10,7 +10,9 @@ use rgit_hash::ObjectId;
 use rgit_object::ObjectKind;
 use rgit_object::fsck::{MsgId, Severity};
 
-use super::{Checker, ERROR_REACHABLE, ERROR_REFS, Emit, Event, Step, USED, messages as msg};
+use super::{
+    Checker, ERROR_REACHABLE, ERROR_REFS, Emit, Event, KIND_BITS, Step, USED, messages as msg,
+};
 use crate::Repo;
 
 /// How the caller reads an index file (the command line with its sparse
@@ -451,7 +453,7 @@ impl Checker {
                 }
                 let n = self.touch(&e.id);
                 self.flags[n as usize] |= USED;
-                if self.kind[n as usize] == 0 {
+                if self.flags[n as usize] >> KIND_BITS == 0 {
                     self.set_kind(n, ObjectKind::Blob);
                 }
                 self.push_head(n, || {
@@ -487,7 +489,7 @@ impl Checker {
                     }
                     let n = self.touch(id);
                     self.flags[n as usize] |= USED;
-                    if self.kind[n as usize] == 0 {
+                    if self.flags[n as usize] >> KIND_BITS == 0 {
                         self.set_kind(n, ObjectKind::Blob);
                     }
                     self.push_head(n, || {

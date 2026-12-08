@@ -266,6 +266,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     opts.resolve_objects(&mut repo)?;
     let repo = repo;
     let mut unmerged = Vec::new();
+    // The index needs no refresh: all files matched their stat data.
+    let mut stat_fresh = false;
     if trees.len() > 2 && !cached {
         // `<merge> <parent>...`: the combined diff.
         page(ctx, Some(&repo), &opts)?;
@@ -290,8 +292,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 hash: repo.hash,
                 submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
                 dirty: Default::default(),
+                preload: crate::commands::status::preload_threads(&repo),
             };
-            let mut pairs = collect::files(&index, &pathspec, &wt, false)?;
+            let (mut pairs, fresh) = collect::files_with_freshness(&index, &pathspec, &wt, false)?;
+            stat_fresh = fresh;
             unmerged = collect::unmerged(&index, &pathspec, &wt)?;
             // --ita-visible-in-index: intent-to-add entries are empty files
             // in the index, so the work tree file is a modification.
@@ -352,6 +356,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     hash: repo.hash,
                     submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
                     dirty: Default::default(),
+                    preload: 1,
                 };
                 (
                     collect::index(&repo, &tree, &index, &pathspec, Some(&wt), true)?,
@@ -381,7 +386,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     crate::submodules::IgnoreRules::drop_ignored(&repo, &mut pairs, opts.ignore_submodules()?, true)?;
     diff::attr_retain(&repo, &mut pairs, attr_filter)?;
-    if !cached && trees.is_empty() {
+    if !cached && trees.is_empty() && !stat_fresh {
         auto_refresh_index(&repo);
     }
     let index_read = trees.len() != 2;
@@ -433,7 +438,13 @@ fn auto_refresh_index(repo: &Repo) {
         return;
     };
     let mut changed = false;
-    for pos in 0..index.len() {
+    // The `lstat` data of all files, gathered on several threads
+    // (`core.preloadIndex`); files not examined there are looked at here.
+    let metas = checker.preload(
+        index.entries(),
+        crate::commands::status::preload_threads(repo),
+    );
+    for (pos, meta) in metas.iter().enumerate() {
         let e = &index.entries()[pos];
         if e.stage().is_conflict()
             || e.flags.skip_worktree
@@ -443,7 +454,11 @@ fn auto_refresh_index(repo: &Repo) {
         {
             continue;
         }
-        match checker.check(e) {
+        let status = match meta {
+            Some(meta) => checker.check_stat(e, meta),
+            None => checker.check(e),
+        };
+        match status {
             Ok(Status::StatOnly) => {
                 if let (Ok(Some(meta)), Some(entry)) = (checker.lstat(e.path()), index.entry_mut(pos)) {
                     checker.refresh(entry, &meta);

@@ -718,6 +718,44 @@ fn tune_huge_pages<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) {
     }
 }
 
+/// Index files from this size on make a [`SMALL_COMMANDS`] process a large
+/// one: parsing them allocates several times their size, which costs
+/// more in small pages than the zeroing of huge ones (a 10 MiB index made
+/// `status` and `rev-parse :path` 10 ms slower with huge pages off).
+#[cfg(target_os = "linux")]
+const LARGE_INDEX: u64 = 2 << 20;
+
+/// Turns transparent huge pages back on before an index file of `len`
+/// bytes is read, if it is large ([`LARGE_INDEX`]) and [`tune_huge_pages`]
+/// turned them off. Later page faults get huge pages again.
+#[cfg(target_os = "linux")]
+pub(crate) fn reading_index(len: u64) {
+    if len < LARGE_INDEX || !INDEX_HUGE_PAGES.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: prctl with integer arguments only.
+    unsafe {
+        if libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) == 1 {
+            libc::prctl(libc::PR_SET_THP_DISABLE, 0, 0, 0, 0);
+        }
+    }
+}
+
+/// [`reading_index`] elsewhere: nothing to tune.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn reading_index(_len: u64) {}
+
+/// Whether [`reading_index`] may switch huge pages back on.
+static INDEX_HUGE_PAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Keeps huge pages off for this process even with a large index: for
+/// `status`, whose many stat threads each touch their own heap pages (on
+/// linux.git huge pages left its time unchanged and tripled its peak
+/// memory, 46 -> 129 MB).
+pub(crate) fn keep_small_pages() {
+    INDEX_HUGE_PAGES.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// With glibc, [`tune_huge_pages`] runs before mimalloc sets up its first
 /// arena (its constructor has priority 101): glibc passes `argc` and
 /// `argv` to the functions of `.init_array`. Nothing is allocated here,
@@ -745,7 +783,102 @@ static TUNE_HUGE_PAGES: extern "C" fn(libc::c_int, *const *const libc::c_char) =
     tune
 };
 
+/// mimalloc reads its options (`MIMALLOC_*`) from the environment when the
+/// process starts, comparing every option name with every variable without
+/// regard to case: with a few hundred variables a tenth of a millisecond
+/// per process (#952). rgit sets no mimalloc options, so the environment
+/// looks empty while mimalloc's constructor (which has no priority, or a
+/// later one, and runs after this one) reads it; [`restore`] puts it back
+/// first thing in `main`.
+#[cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    feature = "mimalloc",
+    not(test)
+))]
+mod mimalloc_environment {
+    use std::sync::atomic::{AtomicPtr, Ordering};
+
+    unsafe extern "C" {
+        static mut environ: *mut *mut libc::c_char;
+    }
+
+    /// The environment the process started with, while hidden.
+    static HIDDEN: AtomicPtr<*mut libc::c_char> = AtomicPtr::new(std::ptr::null_mut());
+
+    #[used]
+    #[unsafe(link_section = ".init_array.00100")]
+    static HIDE: extern "C" fn() = {
+        extern "C" fn hide() {
+            static EMPTY: [usize; 1] = [0];
+            // SAFETY: constructors run on the only thread, before anything
+            // reads the environment; `EMPTY` is a NULL-terminated, empty
+            // array that nothing writes through (`setenv` copies it first).
+            unsafe {
+                HIDDEN.store(environ, Ordering::Relaxed);
+                environ = EMPTY.as_ptr() as *mut *mut libc::c_char;
+            }
+        }
+        hide
+    };
+
+    /// Gives the process its environment back.
+    pub fn restore() {
+        let env = HIDDEN.swap(std::ptr::null_mut(), Ordering::Relaxed);
+        if !env.is_null() {
+            // SAFETY: still the only thread; `env` is the `environ` the
+            // process started with.
+            unsafe { environ = env };
+        }
+    }
+}
+
+/// The stack of the thread a command runs on when the main thread's is
+/// too small.
+const COMMAND_STACK: usize = 64 << 20;
+
+/// The smallest stack limit (`ulimit -s`) the command runs on the main
+/// thread with: the usual default. Starting a thread with a stack of its
+/// own costs a fifth of a millisecond (#952).
+#[cfg(unix)]
+const MAIN_STACK: libc::rlim_t = 8 << 20;
+
+/// Whether the main thread's stack may grow large enough for a command.
+#[cfg(unix)]
+fn main_stack_suffices() -> bool {
+    // SAFETY: getrlimit writes the limits into `limit`.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        libc::getrlimit(libc::RLIMIT_STACK, &mut limit) == 0
+            && (limit.rlim_cur == libc::RLIM_INFINITY || limit.rlim_cur >= MAIN_STACK)
+    }
+}
+
+/// Windows gives the main thread a fixed, small stack.
+#[cfg(not(unix))]
+fn main_stack_suffices() -> bool {
+    false
+}
+
+/// Runs the command line `args` and returns the exit code; the filter
+/// processes it started are handed to [`convert::finish_filters`].
+fn run_command_line(args: Vec<String>) -> i32 {
+    let code = match run(args) {
+        Ok(code) => code,
+        Err(die) => die.emit(),
+    };
+    convert::hand_over();
+    code
+}
+
 fn main() {
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "gnu",
+        feature = "mimalloc",
+        not(test)
+    ))]
+    mimalloc_environment::restore();
     let start = std::time::Instant::now();
     #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
     {
@@ -779,35 +912,37 @@ fn main() {
             .as_deref(),
     ));
     telemetry::init(&args);
-    // The command runs on a thread with a stack of its own: scripts start
-    // git under a small stack limit (t5551/t5559 clone under
-    // `ulimit -s 128`), which the main thread inherits.
-    let cmd_args = args.clone();
-    // The main thread blocks the terminating signals while the command
-    // runs, so they are handled on the command thread (which inherits the
-    // blocked mask and restores the old one first thing).
-    let mask = block_terminating_signals();
-    let thread_mask = mask;
-    let code = std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(move || {
-            restore_signal_mask(&thread_mask);
-            let code = match run(cmd_args) {
-                Ok(code) => code,
-                Err(die) => die.emit(),
-            };
-            convert::hand_over();
-            code
-        })
-        .map(|t| t.join().unwrap_or(101))
-        .unwrap_or_else(|_| {
-            restore_signal_mask(&mask);
-            match run(args.clone()) {
-                Ok(code) => code,
-                Err(die) => die.emit(),
-            }
-        });
-    restore_signal_mask(&mask);
+    let code = if main_stack_suffices() {
+        // A panic ends the command with 101, as on a thread, and the
+        // process still finishes below.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_command_line(args.clone())
+        }))
+        .unwrap_or(101)
+    } else {
+        // Scripts start git under a small stack limit (t5551/t5559 clone
+        // under `ulimit -s 128`), which the main thread inherits: the
+        // command runs on a thread with a stack of its own. The main
+        // thread blocks the terminating signals meanwhile, so they are
+        // handled on the command thread (which inherits the blocked mask
+        // and restores the old one first thing).
+        let mask = block_terminating_signals();
+        let cmd_args = args.clone();
+        let thread_mask = mask;
+        let code = std::thread::Builder::new()
+            .stack_size(COMMAND_STACK)
+            .spawn(move || {
+                restore_signal_mask(&thread_mask);
+                run_command_line(cmd_args)
+            })
+            .map(|t| t.join().unwrap_or(101))
+            .unwrap_or_else(|_| {
+                restore_signal_mask(&mask);
+                run_command_line(args.clone())
+            });
+        restore_signal_mask(&mask);
+        code
+    };
     // `core.fsyncMethod=batch`: the one full flush for the loose objects.
     let _ = rgit_fs::finish_batch();
     rgit_trace::trace2::exit(code);

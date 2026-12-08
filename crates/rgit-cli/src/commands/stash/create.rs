@@ -580,6 +580,7 @@ impl ps::PushSteps for Steps<'_> {
             hash: self.repo.hash,
             submodules: &crate::diff::Submodules::new(rules.as_ref(), self.repo.hash),
             dirty: Default::default(),
+            preload: 1,
         };
         let mut unstaged = collect::files(&index, &spec, &wt, false).map_err(die)?;
         crate::submodules::IgnoreRules::drop_ignored(self.repo, &mut unstaged, None, false).map_err(report)?;

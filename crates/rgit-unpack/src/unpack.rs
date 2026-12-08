@@ -6,9 +6,10 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
 
 use rgit_hash::ObjectId;
-use rgit_index::{AddOptions, Entry, Index, NameHash, Stage};
+use rgit_index::{AddOptions, Entry, Index, NameHash, Stage, Stat};
 use rgit_worktree::ignore::Excludes;
 use rgit_worktree::sparse::Sparse;
 use rgit_worktree::stat::{Checker, Status, stat_at};
@@ -495,79 +496,146 @@ impl Plan {
         let mut collided = Vec::new();
         let mut parallel = ParallelCheckout::new(filter.parallel_config(), wt.root, odb)
             .detect_existing(collisions);
-        for path in &update {
-            tick(&mut meter);
-            let Ok(pos) = index.position(path, Stage::MERGED) else {
-                continue;
-            };
-            let entry = index.entries()[pos].clone();
-            let existed = collisions
-                && !entry.mode.is_gitlink()
-                && fs::symlink_metadata(join(wt.root, path)).is_ok();
-            if let Some(res) = checkout::stream_entry(odb, filter, wt.root, path, &entry) {
+        // Without parallel checkout the files are written in order on
+        // another thread while the next blobs are read and converted.
+        let writer_jobs = update.len() >= WRITER_MIN_JOBS
+            && !parallel.enabled()
+            && !collisions
+            && std::thread::available_parallelism().map_or(1, |n| n.get()) > 1;
+        // Errors of the loop by job number, merged with the writer's below.
+        let mut loop_errors: Vec<(usize, String)> = Vec::new();
+        // The stat data of the files the writer wrote, by index position,
+        // and its errors by job. Allocated here: memory first allocated
+        // on another thread costs that thread pages of its own.
+        let written: Mutex<WriterOutput> = Mutex::new((
+            Vec::with_capacity(if writer_jobs { update.len() } else { 0 }),
+            Vec::new(),
+        ));
+        let writer = Writer::default();
+        std::thread::scope(|scope| {
+            let tx = writer_jobs.then(|| {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<WriteJob<'_>>(WRITER_QUEUE);
+                let (written, writer) = (&written, &writer);
+                let root = wt.root;
+                scope.spawn(move || {
+                    for job in rx {
+                        let result =
+                            checkout::write_entry(root, job.path, &job.entry, &job.data, symlinks);
+                        drop(job.data);
+                        let mut w = written.lock().unwrap_or_else(|p| p.into_inner());
+                        match result {
+                            Ok(Some(meta)) => w.0.push((job.pos, stat_at(root, job.path, &meta))),
+                            Ok(None) => {}
+                            Err(e) => w.1.push((job.job, e.to_string())),
+                        }
+                        drop(w);
+                        writer.done();
+                    }
+                });
+                tx
+            });
+            for (job, path) in update.iter().enumerate() {
+                tick(&mut meter);
+                let Ok(pos) = index.position(path, Stage::MERGED) else {
+                    continue;
+                };
+                let entry = index.entries()[pos].clone();
+                let existed = collisions
+                    && !entry.mode.is_gitlink()
+                    && fs::symlink_metadata(join(wt.root, path)).is_ok();
+                if let Some(mut reader) = checkout::big_blob_stream(odb, filter, &entry) {
+                    // A streamed file goes after the ones queued before it.
+                    writer.wait_idle();
+                    let res = checkout::write_file_from(wt.root, path, &entry, &mut reader);
+                    if existed {
+                        collided.push(pos);
+                    }
+                    match res {
+                        Ok(meta) => {
+                            if let Some(e) = index.entry_mut(pos) {
+                                e.stat = stat_at(wt.root, path, &meta);
+                                wt.checker.note_clean(e);
+                                wt.checker.note_uptodate(e);
+                            }
+                        }
+                        Err(e) => loop_errors.push((job, e.to_string())),
+                    }
+                    continue;
+                }
+                if parallel.enabled() {
+                    match parallel.enqueue(pos, path, &entry, filter) {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(e) => {
+                            loop_errors.push((job, e.to_string()));
+                            continue;
+                        }
+                    }
+                }
                 if existed {
                     collided.push(pos);
                 }
-                match res {
-                    Ok(meta) => {
+                let data = if entry.mode.is_gitlink() {
+                    Vec::new()
+                } else {
+                    match read_blob(odb, &entry.id) {
+                        Ok(d) if entry.mode.is_file() => {
+                            match filter.to_worktree_delayable(path, &entry.id, d) {
+                                Some(d) => d,
+                                None => {
+                                    delayed += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                        Ok(d) => d,
+                        Err(_) => {
+                            loop_errors.push((
+                                job,
+                                msg::unable_to_read_sha1_of(&lossy(path), &entry.id.to_hex()),
+                            ));
+                            continue;
+                        }
+                    }
+                };
+                if let Some(tx) = &tx {
+                    writer.queued();
+                    let sent = tx.send(WriteJob {
+                        job,
+                        pos,
+                        path,
+                        entry,
+                        data,
+                    });
+                    if sent.is_err() {
+                        writer.done();
+                    }
+                    continue;
+                }
+                match checkout::write_entry(wt.root, path, &entry, &data, symlinks) {
+                    Ok(Some(meta)) => {
                         if let Some(e) = index.entry_mut(pos) {
                             e.stat = stat_at(wt.root, path, &meta);
                             wt.checker.note_clean(e);
                             wt.checker.note_uptodate(e);
                         }
                     }
-                    Err(e) => errors.push(e.to_string()),
-                }
-                continue;
-            }
-            if parallel.enabled() {
-                match parallel.enqueue(pos, path, &entry, filter) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(e) => {
-                        errors.push(e.to_string());
-                        continue;
-                    }
+                    Ok(None) => {}
+                    Err(e) => loop_errors.push((job, e.to_string())),
                 }
             }
-            if existed {
-                collided.push(pos);
-            }
-            let data = if entry.mode.is_gitlink() {
-                Vec::new()
-            } else {
-                match read_blob(odb, &entry.id) {
-                    Ok(d) if entry.mode.is_file() => {
-                        match filter.to_worktree_delayable(path, &entry.id, d) {
-                            Some(d) => d,
-                            None => {
-                                delayed += 1;
-                                continue;
-                            }
-                        }
-                    }
-                    Ok(d) => d,
-                    Err(_) => {
-                        errors.push(msg::unable_to_read_sha1_of(
-                            &lossy(path),
-                            &entry.id.to_hex(),
-                        ));
-                        continue;
-                    }
-                }
-            };
-            match checkout::write_entry(wt.root, path, &entry, &data, symlinks) {
-                Ok(Some(meta)) => {
-                    if let Some(e) = index.entry_mut(pos) {
-                        e.stat = stat_at(wt.root, path, &meta);
-                        wt.checker.note_clean(e);
-                        wt.checker.note_uptodate(e);
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => errors.push(e.to_string()),
+        });
+        let (written, written_errors) = written.into_inner().unwrap_or_else(|p| p.into_inner());
+        for (pos, stat) in written {
+            if let Some(e) = index.entry_mut(pos) {
+                e.stat = stat;
+                wt.checker.note_clean(e);
+                wt.checker.note_uptodate(e);
             }
         }
+        loop_errors.extend(written_errors);
+        loop_errors.sort_by_key(|(job, _)| *job);
+        errors.extend(loop_errors.into_iter().map(|(_, e)| e));
         for o in parallel.run() {
             match o.result {
                 Ok(meta) => {
@@ -1922,5 +1990,53 @@ mod tests {
                 "Entry 'top/sub' not uptodate. Cannot merge.",
             ]
         );
+    }
+}
+
+/// Updates from this many files on, the files are written on a thread of
+/// their own ([`Plan::apply_with_progress`]).
+const WRITER_MIN_JOBS: usize = 64;
+/// Files read and converted ahead of the writer, at most.
+const WRITER_QUEUE: usize = 32;
+
+/// The stat data of the files the writer thread wrote, by index position,
+/// and its errors, by job.
+type WriterOutput = (Vec<(usize, Stat)>, Vec<(usize, String)>);
+
+/// A file for the writer thread.
+struct WriteJob<'p> {
+    job: usize,
+    pos: usize,
+    path: &'p [u8],
+    entry: Entry,
+    data: Vec<u8>,
+}
+
+/// Counts the files handed to the writer thread and not yet written.
+#[derive(Default)]
+struct Writer {
+    pending: Mutex<usize>,
+    idle: std::sync::Condvar,
+}
+
+impl Writer {
+    fn queued(&self) {
+        *self.pending.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+    }
+
+    fn done(&self) {
+        let mut n = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            self.idle.notify_all();
+        }
+    }
+
+    /// Waits until every queued file is written.
+    fn wait_idle(&self) {
+        let mut n = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        while *n > 0 {
+            n = self.idle.wait(n).unwrap_or_else(|p| p.into_inner());
+        }
     }
 }

@@ -223,7 +223,10 @@ pub(crate) fn read_pack(
         pos: 0,
         len: 0,
         offset: 0,
-        hasher: Hasher::new(opts.hash),
+        // The trailer protects against corruption only: object ids are
+        // hashed with collision detection on their own (see
+        // `Hasher::new_checksum`).
+        hasher: Hasher::new_checksum(opts.hash),
         crc: crc32fast::Hasher::new(),
         copy: copy.map(|f| BufWriter::with_capacity(BUF_LEN, f)),
         max: opts.max_input_size,
@@ -407,7 +410,7 @@ pub(crate) fn read_pack(
         }
     }
     let entries_end = input.offset;
-    let computed = std::mem::replace(&mut input.hasher, Hasher::new(opts.hash))
+    let computed = std::mem::replace(&mut input.hasher, Hasher::new_checksum(opts.hash))
         .finalize()
         .map_err(|_| Error::ChecksumMismatch)?;
     let mut trailer = [0u8; 32];

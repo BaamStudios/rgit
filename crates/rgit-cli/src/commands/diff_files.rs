@@ -70,6 +70,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         hash: repo.hash,
         submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
         dirty: Default::default(),
+        preload: crate::commands::status::preload_threads(&repo),
     };
     let mut pairs = collect::files(&index, &pathspec, &wt, false)?;
     if opts.copies_harder {

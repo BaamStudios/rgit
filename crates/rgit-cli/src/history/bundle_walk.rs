@@ -219,6 +219,7 @@ pub fn bundle_walk(
             diff_limit: None,
             line_log: None,
             missing: None,
+            compact: None,
         },
         walk_opts,
     );

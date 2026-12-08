@@ -136,9 +136,9 @@ impl ConfigSet {
     /// All entries of a variable, oldest first. `name` is canonicalized; an
     /// invalid name has no entries.
     pub fn get_all(&self, name: impl AsRef<[u8]>) -> impl Iterator<Item = &Entry> {
-        let idx = crate::key::canonicalize(name)
+        let idx = crate::key::canonical_lookup(name.as_ref())
             .ok()
-            .and_then(|n| self.index.get(&n));
+            .and_then(|n| self.index.get(n.as_ref()));
         idx.into_iter().flatten().map(|&i| &self.entries[i])
     }
 

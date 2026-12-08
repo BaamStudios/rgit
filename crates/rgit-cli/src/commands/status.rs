@@ -412,6 +412,7 @@ fn config_bool(repo: &Repo, key: &str) -> Result<Option<bool>, Die> {
 }
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
+    crate::keep_small_pages();
     let branch = Cell::new(-1);
     let nul = Cell::new(false);
     let format = Cell::new(F_UNSET);
@@ -585,7 +586,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
 
     let work_tree = repo.work_tree()?;
-    let revs = Revs::new(ctx, &repo.setup)?;
+    let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
     let info = branch_info(&mut repo, &revs, count)?;
     let mut base_tree = ObjectId::empty_tree(repo.hash);
     if let Some(h) = info.head {
@@ -811,11 +812,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // Only paths with something to show get a `Change`: those that differ
     // from HEAD, conflicts, intent-to-add entries, submodules and files
     // changed in the work tree.
+    let file_mode = trust_file_mode(&repo);
     let mut changes = rgit_porcelain::status::assemble(
         &index,
         &heads,
         unborn,
-        |pos, e| metas[pos].as_ref().map(|meta| wt_mode(&repo, meta, e.mode.0)),
+        |pos, e| metas[pos].as_ref().map(|meta| wt_mode_with(file_mode, meta, e.mode.0)),
         |pos, e, wt| {
             let meta = metas[pos].as_ref();
             let status = statuses.status[pos].unwrap_or(Status::Modified);
@@ -824,7 +826,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 wt.wt_mode = Some(e.mode.0);
                 Ok(())
             } else {
-                check_worktree_with(&repo, &work_tree, e, wt, sub_ctx.as_ref(), meta, || Ok(status))
+                check_worktree_with(&repo, &work_tree, e, wt, sub_ctx.as_ref(), meta, file_mode, || {
+                    Ok(status)
+                })
             }
         },
     )?;
@@ -1774,7 +1778,7 @@ fn tracking(p: &mut Printer, up: &str, state: Tracking, hints: bool, push_shown:
 
 /// The work tree side of the stage-0 entry `e`. Submodules are inspected
 /// with `subs` (their `ignore` setting, untracked files); without it only
-/// a different `HEAD` counts.
+/// a different `HEAD` counts. `file_mode` is [`trust_file_mode`].
 pub(crate) fn check_worktree(
     repo: &Repo,
     checker: &Checker,
@@ -1782,14 +1786,17 @@ pub(crate) fn check_worktree(
     e: &Entry,
     c: &mut Change,
     subs: Option<&SubContext<'_>>,
+    file_mode: bool,
 ) -> Result<(), Die> {
     let meta = checker.lstat(e.path()).ok().flatten();
     let meta = meta.as_ref().map(FileStat::from_metadata);
-    check_worktree_with(repo, work_tree, e, c, subs, meta.as_ref(), || checker.check(e))
+    check_worktree_with(repo, work_tree, e, c, subs, meta.as_ref(), file_mode, || checker.check(e))
 }
 
 /// [`check_worktree`] with the `lstat` data `meta` of the file and its
-/// state (`status`, asked for regular files only).
+/// state (`status`, asked for regular files only); `file_mode` is
+/// `core.fileMode` ([`trust_file_mode`], looked up once per command).
+#[allow(clippy::too_many_arguments)]
 fn check_worktree_with(
     repo: &Repo,
     work_tree: &Path,
@@ -1797,6 +1804,7 @@ fn check_worktree_with(
     c: &mut Change,
     subs: Option<&SubContext<'_>>,
     meta: Option<&FileStat>,
+    file_mode: bool,
     status: impl FnOnce() -> std::io::Result<Status>,
 ) -> Result<(), Die> {
     // Outside a sparse checkout the file is missing on purpose: it counts
@@ -1810,7 +1818,7 @@ fn check_worktree_with(
         c.wt_mode = None;
         return Ok(());
     };
-    c.wt_mode = Some(wt_mode(repo, meta, e.mode.0));
+    c.wt_mode = Some(wt_mode_with(file_mode, meta, e.mode.0));
     if e.flags.intent_to_add {
         c.wt = b'A';
         return Ok(());
@@ -1846,13 +1854,18 @@ fn check_worktree_with(
     Ok(())
 }
 
-fn wt_mode(repo: &Repo, meta: &FileStat, index_mode: u32) -> u32 {
+/// `core.fileMode` (default true).
+pub(crate) fn trust_file_mode(repo: &Repo) -> bool {
+    repo.config.bool("core.filemode").ok().flatten().unwrap_or(true)
+}
+
+/// The mode of the work tree file `meta` for an index entry of mode
+/// `index_mode`; `file_mode` is `core.fileMode`, looked up once by the
+/// caller (this is asked for every index entry).
+fn wt_mode_with(file_mode: bool, meta: &FileStat, index_mode: u32) -> u32 {
     // Without `core.fileMode` a regular file keeps the index mode (git's
     // `ce_mode_from_stat`); the executable bit of the file is not looked at.
-    if meta.is_file()
-        && type_bits(index_mode) == 0o100000
-        && !repo.config.bool("core.filemode").ok().flatten().unwrap_or(true)
-    {
+    if !file_mode && meta.is_file() && type_bits(index_mode) == 0o100000 {
         return index_mode;
     }
     if meta.is_symlink() {

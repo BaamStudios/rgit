@@ -252,8 +252,34 @@ fn setup_inner(
 /// The configuration of the repository set up by [`setup`] (system,
 /// global, local, worktree and command line). Errors are fatal like in git.
 pub fn load_config(ctx: &Context, setup: &Setup) -> Result<rgit_config::ConfigSet, Die> {
+    load_config_with_facts(ctx, setup, true).map_err(|e| Die::Fatal(e.to_string()))
+}
+
+/// [`load_config`] with the error of the configuration reader: the
+/// standard scopes with the facts about the repository that `includeIf`
+/// conditions (`gitdir:`, `onbranch:`) test. The repository's files are
+/// named by absolute paths (in messages) when `absolute`, else as the
+/// setup has them.
+pub fn load_config_with_facts(
+    ctx: &Context,
+    setup: &Setup,
+    absolute: bool,
+) -> Result<rgit_config::ConfigSet, rgit_config::Error> {
+    let mut set = rgit_config::ConfigSet::new();
+    load_config_into(ctx, setup, absolute, &mut set)?;
+    Ok(set)
+}
+
+/// [`load_config_with_facts`] into `set`, which keeps what was read
+/// before an error.
+fn load_config_into(
+    ctx: &Context,
+    setup: &Setup,
+    absolute: bool,
+    set: &mut rgit_config::ConfigSet,
+) -> Result<(), rgit_config::Error> {
     use rgit_config::sources::{self, RepoConfig, ScopeFilter};
-    use rgit_config::{ConfigSet, LoadOptions, StaticRepoFacts};
+    use rgit_config::{LoadOptions, StaticRepoFacts};
 
     let env = SystemEnv::default();
     let git_dir = setup.absolute_git_dir();
@@ -271,21 +297,26 @@ pub fn load_config(ctx: &Context, setup: &Setup) -> Result<rgit_config::ConfigSe
         repo: Some(&facts),
         includes: true,
     };
-    let repo = RepoConfig {
-        common_dir: setup.absolute_common_dir(),
-        git_dir,
-        worktree_config: None,
+    let repo = if absolute {
+        RepoConfig {
+            common_dir: setup.absolute_common_dir(),
+            git_dir,
+            worktree_config: None,
+        }
+    } else {
+        RepoConfig {
+            common_dir: setup.common_dir.clone(),
+            git_dir: setup.git_dir.clone(),
+            worktree_config: None,
+        }
     };
-    let mut set = ConfigSet::new();
     sources::load_standard(
         opts,
         Some(&repo),
         &command_line(ctx),
         ScopeFilter::default(),
-        &mut set,
+        set,
     )
-    .map_err(|e| Die::Fatal(e.to_string()))?;
-    Ok(set)
 }
 
 /// Print a setup error like git (all lines, last one `fatal:`) and exit 128.
@@ -303,25 +334,8 @@ pub fn die(e: Error) -> Die {
 /// The configuration of the repository (all scopes plus `-c`), or as much
 /// of it as can be read.
 pub fn config(ctx: &Context, setup: &Setup) -> rgit_config::ConfigSet {
-    let env = SystemEnv::default();
-    let opts = rgit_config::LoadOptions {
-        env: &env,
-        repo: None,
-        includes: true,
-    };
-    let repo_cfg = rgit_config::sources::RepoConfig {
-        common_dir: setup.common_dir.clone(),
-        git_dir: setup.git_dir.clone(),
-        worktree_config: None,
-    };
     let mut set = rgit_config::ConfigSet::new();
-    let _ = rgit_config::sources::load_standard(
-        opts,
-        Some(&repo_cfg),
-        &command_line(ctx),
-        rgit_config::sources::ScopeFilter::default(),
-        &mut set,
-    );
+    let _ = load_config_into(ctx, setup, false, &mut set);
     set
 }
 

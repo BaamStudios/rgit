@@ -109,7 +109,7 @@ fn parse_one(
     } else {
         let id = ObjectId::from_bytes(kind, trailer).map_err(|_| Error::Corrupt("trailer"))?;
         if opts.verify_checksum {
-            let mut hasher = Hasher::new(kind);
+            let mut hasher = Hasher::new_checksum(kind);
             hasher.update(&data[..body_end]);
             // A collision attack on the index checksum is just a mismatch.
             let actual = hasher.finalize().unwrap_or_else(|e| e.id);
@@ -131,7 +131,12 @@ fn parse_one(
         Some(blocks) if opts.threads != 1 => {
             parse_threaded(body, kind, version, &blocks, opts.threads)?
         }
-        _ => parse_entries(body, HEADER_LEN, count, kind, version, false)?,
+        _ => {
+            let min_entry = STAT_LEN + kind.byte_len() + 2;
+            let mut entries = Vec::with_capacity(count.min(body.len() / min_entry));
+            let end = parse_entries(&mut entries, body, HEADER_LEN, count, kind, version, false)?;
+            (entries, end)
+        }
     };
     index.entries = entries;
 
@@ -190,17 +195,17 @@ fn parse_one(
 /// after the last one. In version 4 the first entry of an offset table
 /// `block` strips all of a previous path that is not known here.
 fn parse_entries(
+    entries: &mut Vec<Entry>,
     body: &[u8],
     mut pos: usize,
     count: usize,
     kind: HashKind,
     version: u32,
     block: bool,
-) -> Result<(Vec<Entry>, usize), Error> {
+) -> Result<usize, Error> {
     let hash_len = kind.byte_len();
     // Every entry takes at least STAT_LEN + hash + 2 bytes (v4: + 2 more).
     let min_entry = STAT_LEN + hash_len + 2;
-    let mut entries = Vec::with_capacity(count.min(body.len() / min_entry));
     let mut prev_path: Vec<u8> = Vec::new();
     for i in 0..count {
         let start = pos;
@@ -299,7 +304,7 @@ fn parse_entries(
             read_stat: Some(stat),
         });
     }
-    Ok((entries, pos))
+    Ok(pos)
 }
 
 /// The blocks (offset, entry count) of the Index Entry Offset Table, found
@@ -319,7 +324,7 @@ fn offset_table(body: &[u8], kind: HashKind, count: usize) -> Option<Vec<(usize,
         return None;
     }
     // The hash covers the signature and size of every extension before it.
-    let mut hasher = Hasher::new(kind);
+    let mut hasher = Hasher::new_checksum(kind);
     let mut pos = entries_end;
     let mut ieot = None;
     while pos < eoie {
@@ -365,18 +370,24 @@ fn parse_threaded(
     .clamp(1, blocks.len());
     let per_thread = blocks.len().div_ceil(threads);
     type Part = Result<(Vec<Entry>, usize), Error>;
+    let total: usize = blocks.iter().map(|b| b.1).sum();
     let results: Vec<Part> = std::thread::scope(|s| {
         let handles: Vec<_> = blocks
             .chunks(per_thread)
-            .map(|chunk| {
+            .enumerate()
+            .map(|(n, chunk)| {
+                // The first part has room for all entries: the others are
+                // appended to it.
+                let room = if n == 0 {
+                    total
+                } else {
+                    chunk.iter().map(|b| b.1).sum()
+                };
                 s.spawn(move || -> Part {
-                    let mut out = Vec::new();
+                    let mut out = Vec::with_capacity(room);
                     let mut end = 0;
                     for &(offset, count) in chunk {
-                        let (mut entries, e) =
-                            parse_entries(body, offset, count, kind, version, true)?;
-                        out.append(&mut entries);
-                        end = e;
+                        end = parse_entries(&mut out, body, offset, count, kind, version, true)?;
                     }
                     Ok((out, end))
                 })
@@ -387,8 +398,8 @@ fn parse_threaded(
             .map(|h| h.join().unwrap_or(Err(Error::Corrupt("entry block"))))
             .collect()
     });
-    let mut entries = Vec::new();
-    let mut end = HEADER_LEN;
+    let mut results = results.into_iter();
+    let (mut entries, mut end) = results.next().unwrap_or(Ok((Vec::new(), HEADER_LEN)))?;
     for r in results {
         let (mut part, e) = r?;
         entries.append(&mut part);

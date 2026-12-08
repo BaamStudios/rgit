@@ -13,6 +13,10 @@ use crate::Context;
 /// Start trace2 for this process.
 pub fn init(args: &[String]) {
     let env = SystemEnv::default();
+    if !may_set_trace2(&env) {
+        trace2::init(args, &rgit_version::version(), &|_| None);
+        return;
+    }
     let mut config = ConfigSet::new();
     let filter = ScopeFilter {
         local: false,
@@ -38,6 +42,40 @@ pub fn init(args: &[String]) {
             .map(|e| e.value.as_ref().map_or_else(String::new, |v| v.to_string()))
     };
     trace2::init(args, &rgit_version::version(), &lookup);
+}
+
+/// Whether the system or global configuration may hold trace2 settings:
+/// a file without a `trace2` section and without includes is not parsed,
+/// which every process would otherwise do (#952). Files that cannot be
+/// read are left to the full load.
+fn may_set_trace2(env: &SystemEnv) -> bool {
+    sources::system_config_path(env)
+        .into_iter()
+        .chain(sources::global_config_paths(env))
+        .any(|path| match std::fs::read(&path) {
+            Ok(data) => names_trace2_or_include(&data),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        })
+}
+
+/// Whether a section header of the configuration file `data` (a line
+/// starting with `[`, which every header does) mentions `trace2` or
+/// `include` (also `includeIf`), in any case. Comments and values do not
+/// count; a continued value line that looks like a header does, which
+/// only costs the full parse.
+fn names_trace2_or_include(data: &[u8]) -> bool {
+    let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    let mentions = |text: &[u8], word: &[u8]| {
+        text.windows(word.len())
+            .any(|w| w.eq_ignore_ascii_case(word))
+    };
+    data.split(|&c| c == b'\n').any(|line| {
+        let Some(header) = line.trim_ascii_start().strip_prefix(b"[") else {
+            return false;
+        };
+        let header = header.split(|&c| c == b']').next().unwrap_or(header);
+        mentions(header, b"trace2") || mentions(header, b"include")
+    })
 }
 
 /// Built-ins that git runs without looking for a repository first (the
@@ -90,4 +128,32 @@ fn list_params(early: Option<&crate::alias::EarlyConfig>) {
         }
     }
     trace2::def_params(&params);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_trace2_or_include;
+
+    #[test]
+    fn trace2_or_include_headers() {
+        assert!(!names_trace2_or_include(b""));
+        assert!(!names_trace2_or_include(
+            b"[core]\n\tverbose = true # Include the diff\n; [trace2]\n"
+        ));
+        assert!(names_trace2_or_include(
+            b"[Trace2]\n\tnormalTarget = /tmp/x\n"
+        ));
+        assert!(names_trace2_or_include(
+            b"  [trace2 \"x\"] eventTarget = y\n"
+        ));
+        assert!(names_trace2_or_include(
+            b"\xef\xbb\xbf[include]\npath = a\n"
+        ));
+        assert!(names_trace2_or_include(
+            b"[core]\n[includeIf \"gitdir:/x/\"]\n"
+        ));
+        assert!(!names_trace2_or_include(
+            b"[core]\n\teditor = include-trace2\n"
+        ));
+    }
 }

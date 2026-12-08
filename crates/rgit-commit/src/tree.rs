@@ -135,9 +135,10 @@ pub fn write_tree_cached(
                 odb,
                 check: None,
                 exists: &exists,
+                present: Vec::new(),
             };
             return b
-                .build(&sub, want.len(), b"", None)
+                .build(&sub, want.len(), b"", None, 0)
                 .map(|(id, _)| (id, None));
         }
     }
@@ -149,12 +150,20 @@ pub fn write_tree_cached(
         index.cache_tree().map(|c| &c.root)
     };
     let check = (!opts.missing_ok && opts.prefix.is_none()).then_some(&missing as MissingCheck<'_>);
+    let present = if check.is_some() {
+        let mut wanted = Vec::new();
+        plan(&items, 0, cached, 0, &mut wanted);
+        prefetch(odb, &items, &wanted)
+    } else {
+        Vec::new()
+    };
     let b = Builder {
         odb,
         check,
         exists: &exists,
+        present,
     };
-    let (id, root) = b.build(&items, 0, b"", cached)?;
+    let (id, root) = b.build(&items, 0, b"", cached, 0)?;
     Ok((id, (!has_ita).then_some(CacheTree { root })))
 }
 
@@ -165,6 +174,14 @@ fn directory_file_conflicts(index: &Index) -> Vec<(Vec<u8>, Vec<u8>)> {
     let entries = index.entries();
     let mut out = Vec::new();
     for (i, e) in entries.iter().enumerate() {
+        // Every path sorting between `e` and `e/...` starts with `e`: when
+        // the next entry does not, nothing lies below `e`.
+        if !entries
+            .get(i + 1)
+            .is_some_and(|n| n.path().starts_with(e.path()))
+        {
+            continue;
+        }
         let mut dir = e.path().to_vec();
         dir.push(b'/');
         let rest = &entries[i + 1..];
@@ -178,12 +195,94 @@ fn directory_file_conflicts(index: &Index) -> Vec<(Vec<u8>, Vec<u8>)> {
     out
 }
 
+/// Positions (in `items`) of the entries [`Builder::build`] checks for
+/// existence: those outside the valid parts of the cache tree `cached`.
+/// A valid node counts as reusable here; should its tree be missing, the
+/// build checks the entries below it one by one.
+fn plan(
+    items: &[Item<'_>],
+    strip: usize,
+    cached: Option<&TreeNode>,
+    at: usize,
+    out: &mut Vec<usize>,
+) {
+    if let Some(node) = cached {
+        if node.id().is_some() && node.entry_count().map(|c| c as usize) == Some(items.len()) {
+            return;
+        }
+    }
+    let mut i = 0;
+    while i < items.len() {
+        let rest = &items[i].0[strip..];
+        match rest.iter().position(|&c| c == b'/') {
+            Some(slash) if !(slash + 1 == rest.len() && items[i].1 & 0o170000 == 0o040000) => {
+                let name = &rest[..=slash];
+                let mut j = i + 1;
+                while j < items.len() && items[j].0[strip..].starts_with(name) {
+                    j += 1;
+                }
+                let sub = cached.and_then(|n| n.child(&rest[..slash]));
+                plan(&items[i..j], strip + slash + 1, sub, at + i, out);
+                i = j;
+            }
+            _ => {
+                if items[i].1 & 0o170000 != 0o160000 {
+                    out.push(at + i);
+                }
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Which of the `wanted` items (positions in `items`) are known to exist:
+/// the pack indexes and loose objects are asked ahead of the build, on
+/// several threads for a large index. Only presence is recorded; an
+/// object not found is left to the build's own check (which reports it,
+/// or fetches it from a promisor remote).
+fn prefetch(odb: &ObjectDatabase, items: &[Item<'_>], wanted: &[usize]) -> Vec<bool> {
+    // Below this many lookups threads do not pay off.
+    const PER_THREAD: usize = 1024;
+    let mut present = vec![false; items.len()];
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(wanted.len() / PER_THREAD)
+        .max(1);
+    if threads == 1 {
+        for &p in wanted {
+            present[p] = odb.contains(&items[p].2);
+        }
+        return present;
+    }
+    // Filled in place: memory first allocated on a thread costs that
+    // thread pages of its own.
+    let mut hits = vec![false; wanted.len()];
+    let chunk = wanted.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        for (part, out) in wanted.chunks(chunk).zip(hits.chunks_mut(chunk)) {
+            s.spawn(move || {
+                for (&p, hit) in part.iter().zip(out) {
+                    *hit = odb.contains(&items[p].2);
+                }
+            });
+        }
+    });
+    for (&p, hit) in wanted.iter().zip(hits) {
+        present[p] = hit;
+    }
+    present
+}
+
 /// Writes trees for [`write_tree_cached`].
 struct Builder<'a> {
     odb: &'a ObjectDatabase,
     /// Reports a blob (or sparse directory tree) that does not exist.
     check: Option<MissingCheck<'a>>,
     exists: &'a dyn Fn(&ObjectId) -> bool,
+    /// Per position in the items of the whole build: known to exist
+    /// ([`prefetch`]); empty when nothing was looked up ahead.
+    present: Vec<bool>,
 }
 
 impl Builder<'_> {
@@ -195,15 +294,21 @@ impl Builder<'_> {
         (node.entry_count()? as usize == items && (self.exists)(id)).then_some(node)
     }
 
+    /// Whether the object of the item at position `at` must be checked.
+    fn unverified(&self, at: usize) -> bool {
+        !self.present.get(at).copied().unwrap_or(false)
+    }
+
     /// Build the tree for `items` (in index order), whose paths all share
     /// the first `strip` bytes; `cached` is the cache tree node of this
-    /// directory, if any.
+    /// directory, if any; `at` the position of `items[0]` in the whole build.
     fn build(
         &self,
         items: &[Item<'_>],
         strip: usize,
         name: &[u8],
         cached: Option<&TreeNode>,
+        at: usize,
     ) -> Result<(ObjectId, TreeNode), WriteTreeError> {
         if let Some(node) = self.reusable(cached, items.len()) {
             let mut node = node.clone();
@@ -217,22 +322,29 @@ impl Builder<'_> {
             let rest = &items[i].0[strip..];
             match rest.iter().position(|&c| c == b'/') {
                 None => {
-                    if let Some(e) = self.check.and_then(|c| c(&items[i])) {
+                    if let Some(e) = self
+                        .check
+                        .filter(|_| self.unverified(at + i))
+                        .and_then(|c| c(&items[i]))
+                    {
                         return Err(e);
                     }
-                    let mode = EntryMode::from_octal(format!("{:o}", items[i].1).as_bytes())
-                        .ok_or(WriteTreeError::BadMode)?;
+                    let mode = EntryMode::from_bits(items[i].1);
                     tree.entries.push(TreeEntry::new(mode, rest, items[i].2));
                     i += 1;
                 }
                 // A sparse directory entry (gitformat-index(5)): the tree as
                 // it is, a cache tree leaf covering this one entry.
                 Some(slash) if slash + 1 == rest.len() && items[i].1 & 0o170000 == 0o040000 => {
-                    if let Some(e) = self.check.and_then(|c| c(&items[i])) {
+                    if let Some(e) = self
+                        .check
+                        .filter(|_| self.unverified(at + i))
+                        .and_then(|c| c(&items[i]))
+                    {
                         return Err(e);
                     }
                     let dir = &rest[..slash];
-                    let mode = EntryMode::from_octal(b"40000").ok_or(WriteTreeError::BadMode)?;
+                    let mode = EntryMode::from_bits(0o40000);
                     tree.entries.push(TreeEntry::new(mode, dir, items[i].2));
                     children.push(TreeNode::new_valid(dir.to_vec(), 1, items[i].2));
                     i += 1;
@@ -245,9 +357,10 @@ impl Builder<'_> {
                     }
                     let dir = &rest[..slash];
                     let sub = cached.and_then(|n| n.child(dir));
-                    let (oid, node) = self.build(&items[i..j], strip + slash + 1, dir, sub)?;
+                    let (oid, node) =
+                        self.build(&items[i..j], strip + slash + 1, dir, sub, at + i)?;
                     children.push(node);
-                    let mode = EntryMode::from_octal(b"40000").ok_or(WriteTreeError::BadMode)?;
+                    let mode = EntryMode::from_bits(0o40000);
                     tree.entries.push(TreeEntry::new(mode, dir, oid));
                     i = j;
                 }

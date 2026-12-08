@@ -82,7 +82,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let setup = repo::setup(ctx, Mode::Required)?;
     let mut repo = Repo::open(ctx, setup)?;
     let config = repo.config.clone();
-    let revs = Revs::new(ctx, &repo.setup)?;
+    let revs = Revs::from_config(ctx, &repo.setup, config.clone())?;
     let objects = Objects::open(&repo.setup);
     let store = refs_support::ref_store(&repo.setup, &config);
     let mut cmd = Replace {

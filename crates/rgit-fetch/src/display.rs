@@ -85,7 +85,8 @@ fn kind_word(remote: &BStr) -> &'static str {
     }
 }
 
-fn shown(line: &RefLine, verbosity: i32) -> bool {
+/// Whether [`render`] shows `line` at `verbosity` (-1 for `--quiet`).
+pub fn shown(line: &RefLine, verbosity: i32) -> bool {
     match line.status {
         _ if verbosity < 0 => false,
         Status::UpToDate => verbosity > 0,

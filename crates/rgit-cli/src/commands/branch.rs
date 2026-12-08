@@ -47,6 +47,9 @@ struct Ctx<'a> {
     advisor: rgit_messages::Advisor,
     store: FilesStore,
     objects: &'a Objects,
+    /// What the commit filters learn about the history, shared by the
+    /// branches.
+    reach: std::cell::RefCell<Option<rgit_porcelain::ref_filter::Reach<'a, Objects>>>,
     revs: Revs,
     /// The branch `HEAD` points to (short name), also when unborn.
     current: Option<String>,
@@ -111,7 +114,8 @@ impl Ctx<'_> {
     }
 
     fn abbrev(&self, oid: &ObjectId) -> String {
-        self.objects.abbrev(oid, 7)
+        let len = self.revs.with_resolver(|r| r.default_abbrev());
+        self.objects.abbrev(oid, len)
     }
 
     /// Runs `f` with the library's view of the command's repository.
@@ -287,11 +291,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let args = parser.parse(argv)?.args;
     let abbrev_given = abbrev.borrow().is_some();
     let abbrev_len = match abbrev.borrow().as_deref() {
-        None | Some("") => 7,
+        None | Some("") => usize::MAX,
         Some(v) => match v.parse::<usize>() {
             Ok(0) => 0,
             Ok(n) => n.clamp(4, 64),
-            Err(_) => 7,
+            Err(_) => usize::MAX,
         },
     };
     let no_abbrev = argv.iter().any(|a| a == "--no-abbrev");
@@ -301,8 +305,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let advisor = ctx.advisor(&config)?;
     let auto = crate::tracking::auto_setup(&config)?;
     let store = refs_support::ref_store(&setup, &config);
-    let objects = Objects::open(&setup);
-    let revs = Revs::new(ctx, &setup)?;
+    let mut objects = Objects::open(&setup);
+    objects.use_commit_graph(&setup, &config);
+    let mut revs = Revs::new(ctx, &setup)?;
+    revs.use_commit_graph(&setup);
     let head = store.read_raw("HEAD").ok().flatten();
     let current = match &head {
         Some(Target::Symbolic(t)) => t.strip_prefix("refs/heads/").map(str::to_owned),
@@ -322,6 +328,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let delete_merged = delete_merged.take();
     let filtering = !specs.is_empty() || !forked.is_empty();
     let c = Ctx {
+        reach: Default::default(),
         setup: &setup,
         config: &config,
         advisor,
@@ -436,7 +443,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .get("core.abbrev")
             .and_then(|e| e.value.as_ref())
             .is_some_and(|v| matches!(v.to_string().to_ascii_lowercase().as_str(), "no" | "false" | "off"));
-    let abbrev_len = if no_abbrev || config_full { 0 } else { abbrev_len };
+    let abbrev_len = if no_abbrev || config_full {
+        0
+    } else if abbrev_len == usize::MAX {
+        // `core.abbrev`, else scaled to the number of objects.
+        c.revs.with_resolver(|r| r.default_abbrev())
+    } else {
+        abbrev_len
+    };
     crate::pager::setup_for(ctx, &config, "branch", true)?;
     let colors = if crate::color::want(&config, Some("color.branch"), color.get())? {
         Some(Colors::from_config(&config)?)
@@ -1046,7 +1060,8 @@ fn count_only(objects: &Objects, a: &ObjectId, b: &ObjectId) -> usize {
     walk.collect_all().map(|v| v.len()).unwrap_or(0)
 }
 
-/// The subject of a commit: its first paragraph on one line.
+/// The subject of a commit: its first paragraph on one line (leading
+/// blanks of a line stay, trailing ones go).
 fn subject(objects: &Objects, id: &ObjectId) -> String {
     let Some((_, data)) = objects.read(id) else {
         return String::new();
@@ -1056,7 +1071,7 @@ fn subject(objects: &Objects, id: &ObjectId) -> String {
     body.lines()
         .skip_while(|l| l.trim().is_empty())
         .take_while(|l| !l.trim().is_empty())
-        .map(str::trim)
+        .map(str::trim_end)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -1211,11 +1226,11 @@ impl List {
         if c.objects.kind(&commit) != Some(ObjectKind::Commit) {
             return false;
         }
-        let anc = |a: &ObjectId, d: &ObjectId| c.revs.is_ancestor(a, d);
-        (f.contains.is_empty() || f.contains.iter().any(|x| anc(x, &commit)))
-            && !f.no_contains.iter().any(|x| anc(x, &commit))
-            && (f.merged.is_empty() || f.merged.iter().any(|m| anc(&commit, m)))
-            && !f.no_merged.iter().any(|m| anc(&commit, m))
+        let mut reach = c.reach.borrow_mut();
+        reach
+            .get_or_insert_with(|| f.reach(c.objects))
+            .passes(oid)
+            .unwrap_or(false)
     }
 }
 

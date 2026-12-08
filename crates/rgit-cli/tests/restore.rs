@@ -338,3 +338,13 @@ fn merge_recreates_conflicts() {
         ],
     );
 }
+
+/// "Updated N paths from <id>" abbreviates like the rest of git.
+#[test]
+fn source_message_uses_configured_abbreviation() {
+    let mut fx = fixture().git(["config", "core.abbrev", "12"]);
+    if fx.is_skipped() {
+        return;
+    }
+    fx.compare(["restore", "--source=v1", "--", "b"]).run();
+}

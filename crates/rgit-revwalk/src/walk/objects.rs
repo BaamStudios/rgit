@@ -481,16 +481,22 @@ impl<S: TreeSource> ObjectLister<S> {
         depth: u64,
         out: &mut dyn FnMut(&ObjectId, &[u8]),
     ) -> Result<(), S::Error> {
-        if self.excluded.contains(id) || self.seen.contains(id) {
+        if self.excluded.contains(id) {
             return Ok(());
         }
         let Some(f) = self.objects.as_mut() else {
-            self.seen.insert(*id);
+            // One lookup: listed now unless listed before.
+            if !self.seen.insert(*id) {
+                return Ok(());
+            }
             if self.source.has_blob(id) || self.source.blob(id, path, true)?.is_some() {
                 out(id, path);
             }
             return Ok(());
         };
+        if self.seen.contains(id) {
+            return Ok(());
+        }
         let peek = self.source.peek_blob(id);
         // A missing blob the filter leaves out is not missed.
         let v = f.blob(id, path, depth, peek.flatten());

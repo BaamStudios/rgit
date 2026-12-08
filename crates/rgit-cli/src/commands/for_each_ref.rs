@@ -170,8 +170,10 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = refs_support::load_config(ctx, &setup)?;
     let store = refs_support::ref_store(&setup, &config);
-    let objects = Objects::open(&setup);
-    let revs = Revs::new(ctx, &setup)?;
+    let mut objects = Objects::open(&setup);
+    objects.use_commit_graph(&setup, &config);
+    let mut revs = Revs::new(ctx, &setup)?;
+    revs.use_commit_graph(&setup);
 
     let filters = resolve_filters(&points_at.borrow(), &reach.borrow(), &objects, &revs)?;
 
@@ -232,7 +234,7 @@ pub fn run_with_usage(ctx: &mut Context, argv: &[String], usage: &[&str]) -> Cmd
                     items.push(it);
                 }
             }
-            env.choose_bases(items.iter().map(|it| (it.name.as_str(), it.oid)));
+            env.choose_bases_of(&items);
             let suffixes = if keys.iter().any(|k| k.version) {
                 ref_filter::version_suffixes(&config)
             } else {
