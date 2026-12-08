@@ -954,5 +954,29 @@ fn main() {
     rgit_trace::trace_command_performance(start, &args);
     pager::finish();
     rgit_trace::trace2::atexit();
-    std::process::exit(code);
+    leave(code)
+}
+
+/// Ends the process with `code` after a command ran to its end. Not
+/// through `exit`: there the allocator hands its memory back to the system
+/// piece by piece (dozens of `madvise` calls of a few megabytes each),
+/// which the system takes back in one go when the process is gone. What
+/// `exit` would do besides is done here: the lock and temp files still
+/// registered are removed and the output streams flushed.
+#[cfg(all(unix, feature = "mimalloc"))]
+fn leave(code: i32) -> ! {
+    rgit_fs::remove_registered_files();
+    let _ = std::io::stdout().flush();
+    // SAFETY: flushes the C streams (libraries may have written to
+    // them), then ends the process without running exit handlers.
+    unsafe {
+        libc::fflush(std::ptr::null_mut());
+        libc::_exit(code)
+    }
+}
+
+/// [`leave`] with the system's allocator, which has no work at exit.
+#[cfg(not(all(unix, feature = "mimalloc")))]
+fn leave(code: i32) -> ! {
+    std::process::exit(code)
 }
