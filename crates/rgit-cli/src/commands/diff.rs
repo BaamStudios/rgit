@@ -361,7 +361,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     hash: repo.hash,
                     submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
                     dirty: Default::default(),
-                    preload: 1,
+                    preload: crate::commands::status::preload_threads(&repo),
                 };
                 (
                     collect::index(&repo, &tree, &index, &pathspec, Some(&wt), true)?,

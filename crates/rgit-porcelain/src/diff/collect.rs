@@ -730,6 +730,86 @@ fn entry_side(e: &Entry) -> Side {
     Side::object(e.mode.0, e.id)
 }
 
+/// The stages of `path` in the index, if it has the path.
+fn index_path_at<'a>(index: &'a Index, path: &[u8]) -> Option<IndexPath<'a>> {
+    let range = index.path_range(path);
+    let entries = &index.entries()[range.clone()];
+    let mut out = IndexPath {
+        path: entries.first()?.path(),
+        stage0: None,
+        pos0: 0,
+        stages: [None; 3],
+    };
+    for (pos, e) in range.zip(entries) {
+        match e.stage().get() {
+            0 => {
+                out.stage0 = Some(e);
+                out.pos0 = pos;
+            }
+            s => out.stages[usize::from(s) - 1] = Some(e),
+        }
+    }
+    Some(out)
+}
+
+/// The two sides [`index`] compares, the files of `tree` and the paths
+/// of `index`, found without reading the trees that the cache tree of the
+/// index records as `tree` has them (see
+/// [`head_changes`](crate::status::head_changes)): the paths that differ
+/// come from the trees that had to be read, and the others are the same
+/// on both sides. With `all` every path of both sides is listed (the
+/// unchanged files of `tree` as the index has them), else only those
+/// that differ.
+///
+/// `None` when a tree has a name twice; `index` must not be sparse and
+/// `ps` must be empty.
+#[allow(clippy::type_complexity)]
+fn sides_by_cache_tree<'a, R: TreeSource + ?Sized>(
+    repo: &R,
+    tree: &ObjectId,
+    index: &'a Index,
+    ps: &Pathspec,
+    all: bool,
+) -> Result<Option<(Vec<(Vec<u8>, u32, ObjectId)>, Vec<IndexPath<'a>>)>, Die> {
+    let mut read = |id: &ObjectId| read_tree_data(repo, id).ok();
+    let changes = crate::status::head_changes(tree.kind(), &mut read, tree, index).map_err(
+        |crate::status::UnreadableTree(id)| Die::Fatal(msg::could_not_read(&id.to_hex())),
+    )?;
+    let Some(changes) = changes else {
+        return Ok(None);
+    };
+    if !all {
+        let paths = changes
+            .iter()
+            .filter_map(|(path, _)| index_path_at(index, path))
+            .collect();
+        let files = changes
+            .into_iter()
+            .filter_map(|(path, head)| head.map(|(mode, id)| (path, mode, id)))
+            .collect();
+        return Ok(Some((files, paths)));
+    }
+    // The files of `tree` in path order: a path that differs as `tree`
+    // has it, any other as its (only) index entry has it.
+    let mut files = Vec::with_capacity(index.entries().len());
+    let mut changes = changes.into_iter().peekable();
+    for e in index.entries() {
+        while let Some((path, head)) = changes.next_if(|(path, _)| path.as_slice() < e.path()) {
+            if let Some((mode, id)) = head {
+                files.push((path, mode, id));
+            }
+        }
+        if changes
+            .peek()
+            .is_none_or(|(path, _)| path.as_slice() != e.path())
+        {
+            files.push((e.path().to_vec(), e.mode.0, e.id));
+        }
+    }
+    files.extend(changes.filter_map(|(path, head)| head.map(|(mode, id)| (path, mode, id))));
+    Ok(Some((files, index_paths(index, ps))))
+}
+
 /// Index against work tree (`diff-files`, `diff`).
 pub fn files(
     index: &Index,
@@ -873,18 +953,36 @@ pub fn index<R: TreeSource + ?Sized>(
             .get(dir, rgit_index::Stage::MERGED)
             .is_some_and(|e| e.mode.is_dir())
     };
-    let files = if index.is_sparse() {
-        tree_files_skipping(repo, tree, ps, &sparse_dir)?
+    // Without a pathspec the cache tree of the index says which
+    // directories hold what `tree` has there: their trees are not read.
+    let known = if ps.is_empty() && !index.is_sparse() {
+        sides_by_cache_tree(repo, tree, index, ps, wt.is_some())?
     } else {
-        tree_files(repo, tree, ps)?
+        None
     };
-    // A tree with duplicate entries cannot match the index (observed:
-    // t4058 "git diff HEAD does not segfault").
-    if wt.is_some() && files.windows(2).any(|w| w[0].0 == w[1].0) {
-        return Err(Die::Error(msg::CORRUPTED_CACHE_TREE.into(), 128));
-    }
-    let mut paths = index_paths(index, ps);
-    paths.retain(|p| p.stage0.is_none_or(|e| !e.mode.is_dir()));
+    let (files, paths) = match known {
+        Some(sides) => sides,
+        None => {
+            let files = if index.is_sparse() {
+                tree_files_skipping(repo, tree, ps, &sparse_dir)?
+            } else {
+                tree_files(repo, tree, ps)?
+            };
+            // A tree with duplicate entries cannot match the index
+            // (observed: t4058 "git diff HEAD does not segfault").
+            if wt.is_some() && files.windows(2).any(|w| w[0].0 == w[1].0) {
+                return Err(Die::Error(msg::CORRUPTED_CACHE_TREE.into(), 128));
+            }
+            let mut paths = index_paths(index, ps);
+            paths.retain(|p| p.stage0.is_none_or(|e| !e.mode.is_dir()));
+            (files, paths)
+        }
+    };
+    // Without a pathspec every file is looked at: their `lstat` data is
+    // gathered up front on several threads, as for [`files`].
+    let preloaded = wt
+        .filter(|wt| wt.preload > 1 && ps.is_empty())
+        .map(|wt| wt.checker.preload(index.entries(), wt.preload));
     let mut pairs = Vec::new();
     let (mut i, mut j) = (0, 0);
     while i < files.len() || j < paths.len() {
@@ -950,6 +1048,13 @@ pub fn index<R: TreeSource + ?Sized>(
         }
         let new = match wt {
             None => Some(entry_side(e)),
+            Some(wt)
+                if preloaded
+                    .as_ref()
+                    .is_some_and(|pre| wt.stat_unchanged(e, pre[ip.pos0].as_ref())) =>
+            {
+                Some(entry_side(e))
+            }
             Some(wt) => match wt.changed(e)? {
                 None => Some(entry_side(e)),
                 Some(None) => None,
