@@ -85,6 +85,10 @@ pub(crate) type Field = (Vec<u8>, Vec<u8>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HpackError(pub &'static str);
 
+/// The largest header list a block may decode to (the sizes of names and
+/// values plus 32 for each field, as RFC 9113 counts).
+const MAX_HEADER_LIST: usize = 256 * 1024;
+
 /// Append `value` as an HPACK integer with an `n`-bit prefix; `first`
 /// carries the bits above the prefix.
 fn put_int(out: &mut Vec<u8>, first: u8, n: u32, mut value: usize) {
@@ -195,9 +199,17 @@ impl Decoder {
 
     /// Decode one complete header block.
     pub(crate) fn decode(&mut self, mut buf: &[u8]) -> Result<Vec<Field>, HpackError> {
-        let mut out = Vec::new();
+        let mut out: Vec<Field> = Vec::new();
         let mut fields_seen = false;
+        // What the block may decode to: a few bytes can name an entry of
+        // the dynamic table again and again.
+        let mut budget = MAX_HEADER_LIST;
         while let Some(&b) = buf.first() {
+            if let Some((name, value)) = out.last() {
+                budget = budget
+                    .checked_sub(name.len() + value.len() + 32)
+                    .ok_or(HpackError("header list too large"))?;
+            }
             if b & 0x80 != 0 {
                 let i = get_int(&mut buf, 7)?;
                 out.push(self.get(i)?);
@@ -462,5 +474,24 @@ mod tests {
         // A whole byte of padding is too long.
         assert!(huffman_decode(&hex("ff")).is_err());
         assert_eq!(huffman_decode(&[]).unwrap(), b"");
+    }
+
+    // A few bytes can name an entry of the dynamic table again and again:
+    // what a block decodes to has a limit.
+    #[test]
+    fn header_list_has_a_limit() {
+        let mut block = Vec::new();
+        // A literal with incremental indexing: new name, 4000 byte value.
+        block.push(0x40);
+        put_str(&mut block, b"x");
+        put_str(&mut block, &[b'v'; 4000]);
+        // Then the entry (index 62, the first of the dynamic table).
+        let mut some = block.clone();
+        some.extend(std::iter::repeat_n(0xbe, 20));
+        assert_eq!(Decoder::new(4096).decode(&some).unwrap().len(), 21);
+        let mut bomb = block;
+        bomb.extend(std::iter::repeat_n(0xbe, 100_000));
+        let err = Decoder::new(4096).decode(&bomb).unwrap_err();
+        assert_eq!(err.0, "header list too large");
     }
 }
