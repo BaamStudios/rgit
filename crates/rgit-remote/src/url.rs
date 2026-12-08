@@ -388,6 +388,17 @@ pub struct NoDirectoryName;
 /// bare clone. Control characters and runs of whitespace become one
 /// space, and leading and trailing whitespace is removed.
 pub fn humanish_dir(url: &[u8], bare: bool, is_bundle: bool) -> Result<BString, NoDirectoryName> {
+    // Git for Windows treats `\` as a directory separator here.
+    let slashed: Vec<u8>;
+    let url = if cfg!(windows) && url.contains(&b'\\') {
+        slashed = url
+            .iter()
+            .map(|&c| if c == b'\\' { b'/' } else { c })
+            .collect();
+        &slashed[..]
+    } else {
+        url
+    };
     let mut start = url_scheme(url).map_or(0, |s| s.len() + 3);
     let mut end = url.len();
     let trim_slashes = |end: &mut usize| {

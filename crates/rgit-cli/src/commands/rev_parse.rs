@@ -1132,6 +1132,12 @@ fn git_path(setup: &Setup, path: &str) -> String {
     };
     let full = if base.as_os_str() == "." {
         std::path::PathBuf::from(&path)
+    } else if rgit_fs::path::drive_prefix_len(path.as_bytes()) > 0 || path.starts_with('\\') {
+        // Git for Windows appends what is given, `C:\x` and `\x` included.
+        let mut full = base.as_os_str().to_os_string();
+        full.push("/");
+        full.push(&path);
+        std::path::PathBuf::from(full)
     } else {
         rgit_fs::path::join(base, &path)
     };

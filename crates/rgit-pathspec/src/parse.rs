@@ -330,6 +330,40 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
     if cfg!(windows) && path.len() >= 2 && path.iter().all(|&b| b == b'/') {
         return Err(PathspecError::EmptyPath);
     }
+    let device_stripped;
+    let path = match device_prefix(path) {
+        Some(DevicePrefix::Drive(rest)) => {
+            device_stripped = rest.to_vec();
+            &device_stripped[..]
+        }
+        Some(DevicePrefix::Unc(host)) => {
+            return Err(PathspecError::InvalidPath {
+                path: [&b"//?/UNC/"[..], host].concat(),
+                reason: "No such file or directory".to_owned(),
+            });
+        }
+        None => path,
+    };
+    if let Some(unc) = network_path(path) {
+        // Only a repository on a drive is handled here (a network path
+        // to a work tree on a share takes the generic route).
+        let on_drive = opts
+            .root
+            .as_deref()
+            .is_some_and(|r| rgit_fs::path::drive_prefix_len(r) == 2);
+        if on_drive {
+            // Git for Windows cannot resolve the directories below a share
+            // and names the first of them; the share itself, or one name
+            // below it, is outside the repository.
+            return Err(match unc {
+                Some(dir) => PathspecError::InvalidPath {
+                    path: dir,
+                    reason: "No such file or directory".to_owned(),
+                },
+                None => outside(),
+            });
+        }
+    }
     let drive = rgit_fs::path::drive_prefix_len(path);
     if path.first() == Some(&b'/') || drive == 2 {
         let (elt_drive, rest) = path.split_at(drive);
@@ -373,6 +407,46 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
         };
     }
     normalize(&opts.prefix, path).ok_or_else(outside)
+}
+
+/// What follows a `\\?\` or `\\.\` prefix (the pattern has `/` already).
+enum DevicePrefix<'a> {
+    /// A path with a drive letter: `//?/C:/x` is `C:/x`.
+    Drive(&'a [u8]),
+    /// `//?/UNC/host/...`; the host.
+    Unc(&'a [u8]),
+}
+
+fn device_prefix(path: &[u8]) -> Option<DevicePrefix<'_>> {
+    if !cfg!(windows) || !(path.starts_with(b"//?/") || path.starts_with(b"//./")) {
+        return None;
+    }
+    let rest = &path[4..];
+    if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"unc/") {
+        let host = rest[4..].split(|&b| b == b'/').next().unwrap_or_default();
+        return Some(DevicePrefix::Unc(host));
+    }
+    (rgit_fs::path::drive_prefix_len(rest) == 2).then_some(DevicePrefix::Drive(rest))
+}
+
+/// For a network path `//host/share/a/b`: `Some(Some("//host/share/a"))`
+/// when a name below `a` follows (the directory Git for Windows fails to
+/// resolve), `Some(None)` for the share or one name below it, `None` when
+/// `path` is not a network path.
+fn network_path(path: &[u8]) -> Option<Option<Vec<u8>>> {
+    if !cfg!(windows) || !path.starts_with(b"//") || path.get(2) == Some(&b'/') {
+        return None;
+    }
+    let comps: Vec<&[u8]> = path[2..]
+        .split(|&b| b == b'/')
+        .filter(|c| !c.is_empty())
+        .collect();
+    if comps.len() < 4 {
+        return Some(None);
+    }
+    Some(Some(
+        [&b"//"[..], comps[0], b"/", comps[1], b"/", comps[2]].concat(),
+    ))
 }
 
 /// Resolves the directory part of the absolute path `abs` component by
