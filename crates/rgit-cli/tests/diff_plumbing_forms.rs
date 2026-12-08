@@ -248,3 +248,166 @@ fn diff_index_intent_to_add() {
         ],
     );
 }
+
+/// `--quiet` decides by the ids; the contents count only where external
+/// programs are allowed and a textconv filter may make the two sides
+/// equal or such a program tells.
+#[test]
+fn quiet_reads_contents_only_for_drivers() {
+    let fx = rgit_fixture()
+        .write(".gitattributes", "*.bin diff=up\n*.ext diff=prog\n")
+        .write("e.ext", "e\n")
+        .write("x.bin", "abc\n")
+        .write("a.txt", "one\n")
+        .write("same.txt", "one\n")
+        .write("keep.txt", "keep\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "one"])
+        .git(["config", "diff.up.textconv", "tr a-z A-Z <"])
+        .write("x.bin", "ABC\n")
+        .git(["add", "x.bin"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let mut fx = fx;
+    // Only the file the filter makes equal is staged.
+    compare_fully(
+        &mut fx,
+        &[
+            &["diff", "--cached", "--quiet"],
+            &["diff", "--cached", "--quiet", "--no-textconv"],
+            &[
+                "diff",
+                "--cached",
+                "--exit-code",
+                "--name-only",
+                "--no-textconv",
+            ],
+            &["diff", "--quiet", "HEAD"],
+            &["diff-index", "--quiet", "--cached", "HEAD"],
+            &["diff-index", "--quiet", "HEAD"],
+            // Drivers are asked only where external programs are allowed.
+            &["diff", "--cached", "--quiet", "--no-ext-diff"],
+            &["diff", "--quiet", "--no-ext-diff", "HEAD"],
+            &["diff-index", "--quiet", "--cached", "--textconv", "HEAD"],
+            &["diff-index", "--quiet", "--cached", "--ext-diff", "HEAD"],
+            &[
+                "diff-index",
+                "--quiet",
+                "--cached",
+                "--ext-diff",
+                "--textconv",
+                "HEAD",
+            ],
+            // Two blobs, the same one and another one.
+            &[
+                "diff",
+                "--quiet",
+                "--no-ext-diff",
+                "HEAD:a.txt",
+                "HEAD:same.txt",
+            ],
+            &["diff", "--quiet", "HEAD:a.txt", "HEAD:same.txt"],
+            &["diff", "--quiet", "HEAD:a.txt", "HEAD:keep.txt"],
+            &["diff", "--quiet", "HEAD:a.txt", "same.txt"],
+            &["diff", "--quiet", "HEAD", "HEAD"],
+        ],
+    );
+    let mut fx =
+        fx.write("a.txt", "two\n")
+            .git(["add", "a.txt"])
+            .git(["mv", "keep.txt", "moved.txt"]);
+    compare_fully(
+        &mut fx,
+        &[
+            &["diff", "--cached", "--quiet"],
+            &["diff", "--cached", "--quiet", "--", "x.bin"],
+            &["diff", "--cached", "--quiet", "--", "a.txt"],
+            &["diff", "--cached", "--quiet", "-M"],
+            &["diff", "--cached", "--quiet", "-M", "--", "moved.txt"],
+            &["diff", "--cached", "--quiet", "-w"],
+            &["diff", "--quiet", "HEAD", "--", "keep.txt"],
+            &["diff", "--quiet", "HEAD", "--", "x.bin"],
+            &["diff", "--quiet"],
+            &["diff", "--cached", "--stat"],
+            &["diff", "--cached"],
+        ],
+    );
+    // External programs: of a driver and for every path, trusted or not.
+    let mut fx = fx
+        .git(["reset", "-q", "--hard"])
+        .write("e.ext", "E2\n")
+        .git(["add", "e.ext"]);
+    let mut failures = Vec::new();
+    for program in ["true", "false"] {
+        for trust in ["true", "false"] {
+            let command = format!("diff.prog.command={program}");
+            let trusted = format!("diff.prog.trustExitCode={trust}");
+            let global = format!("diff.external={program}");
+            let global_trusted = format!("diff.trustExitCode={trust}");
+            let cases: &[&[&str]] = &[
+                &[
+                    "-c", &command, "-c", &trusted, "diff", "--cached", "--quiet",
+                ],
+                &[
+                    "-c",
+                    &command,
+                    "-c",
+                    &trusted,
+                    "diff",
+                    "--cached",
+                    "--quiet",
+                    "--no-ext-diff",
+                ],
+                &["-c", &command, "-c", &trusted, "diff", "--quiet", "HEAD"],
+                &[
+                    "-c",
+                    &command,
+                    "-c",
+                    &trusted,
+                    "diff-index",
+                    "--quiet",
+                    "--cached",
+                    "HEAD",
+                ],
+                &[
+                    "-c",
+                    &command,
+                    "-c",
+                    &trusted,
+                    "diff-index",
+                    "--quiet",
+                    "--ext-diff",
+                    "--cached",
+                    "HEAD",
+                ],
+                &[
+                    "-c",
+                    &global,
+                    "-c",
+                    &global_trusted,
+                    "diff",
+                    "--cached",
+                    "--quiet",
+                ],
+                &[
+                    "-c",
+                    &global,
+                    "-c",
+                    &global_trusted,
+                    "diff",
+                    "--cached",
+                    "--quiet",
+                    "--",
+                    "keep.txt",
+                ],
+            ];
+            for argv in cases {
+                if let Err(m) = fx.compare(*argv).try_run() {
+                    failures.push(format!("{argv:?}\n{}", m.report()));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

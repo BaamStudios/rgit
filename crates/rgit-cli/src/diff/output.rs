@@ -1176,17 +1176,22 @@ impl<'a> Output<'a> {
         // ignored, from every format (not `--ignore-blank-lines` alone).
         let d = &self.patch.diff;
         let check = d.whitespace.any() || !d.ignore_regex.0.is_empty();
-        let textconv = self.textconv && (f.patch || self.quiet);
-        let need = f.needs_content()
-            || f.summary
-            || check
-            || textconv
-            || (self.quiet && self.external.is_some());
+        let shown = f.needs_content() || f.summary || check;
+        // `--quiet` asks the drivers only where external programs are
+        // allowed (`--ext-diff`, the default of `git diff`), as git does:
+        // then a textconv filter may make the two sides equal, too.
+        let external = self.quiet && self.external.is_some();
+        let textconv = self.textconv && (f.patch || external);
         let mut loaded: Vec<(Option<Loaded>, Option<Loaded>)> = Vec::with_capacity(pairs.len());
         let mut keep = Vec::with_capacity(pairs.len());
         for p in &pairs {
             let has_file = p.old.iter().chain(p.new.iter()).any(|s| s.file.is_some());
-            let load = !p.unmerged && (need || (self.porcelain && has_file));
+            // `--quiet` alone asks for the contents only where a textconv
+            // filter may make the two sides equal or an external program
+            // tells: any other pair is a change by its ids, unread.
+            let wanted =
+                shown || (external && !p.unmerged && self.driver_wants_contents(p, textconv)?);
+            let load = !p.unmerged && (wanted || (self.porcelain && has_file));
             let (mut o, mut n) = if load {
                 (
                     p.old
@@ -1215,8 +1220,18 @@ impl<'a> Output<'a> {
                 }
             }
             // (Standard input has no id: its contents decide.)
-            let same = matches!((&o, &n), (Some(o), Some(n)) if o.mode == n.mode
-                && same_contents(o, n));
+            let same = match (&o, &n) {
+                (Some(o), Some(n)) => o.mode == n.mode && same_contents(o, n),
+                // Sides left unread for `--quiet` are the same by their ids.
+                _ => {
+                    self.quiet
+                        && !load
+                        && !p.unmerged
+                        && matches!((&p.old, &p.new), (Some(o), Some(n)) if o.mode == n.mode
+                            && !o.oid.is_null()
+                            && o.oid == n.oid)
+                }
+            };
             let ignored = check
                 && !p.is_rename()
                 && matches!((&o, &n), (Some(o), Some(n)) if o.mode == n.mode
@@ -1928,6 +1943,27 @@ impl Output<'_> {
             let n = e.name.as_slice();
             n.starts_with(b"diff.") && n.ends_with(b".textconv")
         })
+    }
+
+    /// For `--quiet` with external programs allowed: whether the contents
+    /// of `p` are needed, for the program of its driver (or the one for
+    /// every path) or, with `textconv`, for a textconv filter. The
+    /// attributes are asked for no more paths than when every pair was
+    /// read: the old path, and the new one for a regular file.
+    fn driver_wants_contents(&self, p: &Pair, textconv: bool) -> Result<bool, Die> {
+        let attr = self.diff_attr(&p.old_path)?;
+        if self.external_program(&attr).is_some() {
+            return Ok(true);
+        }
+        if !textconv {
+            return Ok(false);
+        }
+        let regular = |side: &Option<Side>| {
+            side.as_ref()
+                .is_some_and(|s| is_file_mode(s.mode) && type_bits(s.mode) != 0o120000)
+        };
+        Ok((regular(&p.old) && attr.textconv().is_some())
+            || (regular(&p.new) && self.diff_attr(&p.path)?.textconv().is_some()))
     }
 
     /// Run the textconv filter of `path`'s driver on `l`.
