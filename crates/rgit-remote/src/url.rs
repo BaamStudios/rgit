@@ -388,6 +388,17 @@ pub struct NoDirectoryName;
 /// bare clone. Control characters and runs of whitespace become one
 /// space, and leading and trailing whitespace is removed.
 pub fn humanish_dir(url: &[u8], bare: bool, is_bundle: bool) -> Result<BString, NoDirectoryName> {
+    // Git for Windows treats `\` as a directory separator here.
+    let slashed: Vec<u8>;
+    let url = if cfg!(windows) && url.contains(&b'\\') {
+        slashed = url
+            .iter()
+            .map(|&c| if c == b'\\' { b'/' } else { c })
+            .collect();
+        &slashed[..]
+    } else {
+        url
+    };
     let mut start = url_scheme(url).map_or(0, |s| s.len() + 3);
     let mut end = url.len();
     let trim_slashes = |end: &mut usize| {
@@ -634,5 +645,16 @@ mod tests {
         assert_eq!(h("ssh://host/a .git", false), "a");
         assert_eq!(h("ssh://host/a .git", true), "a .git");
         assert_eq!(humanish_dir(b"/tmp/x.bundle", false, true).unwrap(), "x");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn humanish_with_backslashes() {
+        let h = |u: &str, bare: bool| humanish_dir(u.as_bytes(), bare, false).unwrap();
+        assert_eq!(h(r"C:\work\repo", false), "repo");
+        assert_eq!(h(r"C:\work\repo\.git", false), "repo");
+        assert_eq!(h(r"C:\work\repo.git\", true), "repo.git");
+        assert_eq!(h(r"\\server\share\repo", false), "repo");
+        assert_eq!(h("C:repo", false), "repo");
     }
 }
