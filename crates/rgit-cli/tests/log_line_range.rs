@@ -117,6 +117,9 @@ fn line_log_functions_renames_and_merges() {
             "--format=",
         ],
         &["log", "-L", ":f:b.c", "--color-words", "--color=always"],
+        &["log", "-L", ":f:b.c", "--color-words"],
+        &["log", "-L", ":f:b.c", "--color-words=[a-z]+"],
+        &["log", "--color-words", "-p"],
         &["log", "-L", ":f:b.c", "--color=always", "--format="],
         &[
             "log",

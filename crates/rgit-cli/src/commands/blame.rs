@@ -516,10 +516,16 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
     let mut batches: Vec<Vec<Entry>> = Vec::new();
     if cli.incremental.get() {
         let mut starts = std::mem::take(&mut sb.batches);
+        let detect = cli.moves.get() || cli.copies.get() > 0;
         starts.push(done.len());
         for w in starts.windows(2) {
             let mut batch = done[w[0]..w[1]].to_vec();
-            batch.sort_by_key(|e| e.lno);
+            // With -M/-C the lines come in the order of the suspect.
+            if detect {
+                batch.sort_by_key(|e| e.s_lno);
+            } else {
+                batch.sort_by_key(|e| e.lno);
+            }
             batches.push(batch);
         }
     }
@@ -584,6 +590,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
             v => v == 1,
         },
         raw_time: cli.raw_time.get(),
+        score_debug: cli.score_debug.get(),
         blank_boundary: cli.blank_boundary.get() || cfg_bool("blame.blankboundary").unwrap_or(false),
         mark_ignored: cfg_bool("blame.markignoredlines").unwrap_or(false),
         mark_unblamable: cfg_bool("blame.markunblamablelines").unwrap_or(false),
@@ -607,6 +614,12 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
     } else {
         printer.print(&entries, &mut out)
     };
+    if cli.show_stats.get() {
+        let [reads, patches, commits] = sb.stats.each_ref().map(|c| c.get());
+        let _ = writeln!(out, "num read blob: {reads}");
+        let _ = writeln!(out, "num get patch: {patches}");
+        let _ = writeln!(out, "num commits: {commits}");
+    }
     let _ = out.flush();
     Ok(0)
 }
