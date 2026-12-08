@@ -46,13 +46,29 @@ interleaved runs, 2026-12-08. The machine had other load at the time (load
 average 10-15 from other builds), so differences below about 10 % are noise.
 Outputs were compared by SHA-256 of stdout: identical in every profile.
 
-Kept:
+Kept (final build, median of 9 runs per profile, 2 warm-up runs; the
+profiles of one scenario ran one after the other):
 
 | Scenario | Repository | default | fast | max | git 2.56 |
 |---|---|---:|---:|---:|---:|
-| `checkout -q B` from A (checkout-switch) | gitea.git | 384 ms | 348 ms | 368 ms | 608 ms |
-| `checkout -q B` from A (checkout-switch) | git.git | 309 ms | 271 ms | 265 ms | 425 ms |
-| `status` | gitea.git | 11.6 ms | 11.7 ms | 11.6 ms | |
+| `checkout -q B` from A (checkout-switch) | gitea.git | 435 ms | 351 ms | 367 ms | 608 ms |
+| `checkout -q B` from A (checkout-switch) | git.git | 280 ms | 260 ms | 265 ms | 425 ms |
+
+The same run for scenarios no knob touches, as a check that the profiles
+change neither the output (same SHA-256) nor the time beyond noise:
+
+| Scenario | Repository | default | fast | max |
+|---|---|---:|---:|---:|
+| `status` | gitea.git | 14.8 ms | 14.9 ms | 15.2 ms |
+| `status` | git.git | 9.8 ms | 10.0 ms | 9.6 ms |
+| `log --oneline` | gitea.git | 177 ms | 196 ms | 215 ms |
+| `log --oneline` | git.git | 652 ms | 662 ms | 678 ms |
+| `grep -e <pattern>` | gitea.git | 32.4 ms | 33.2 ms | 32.8 ms |
+| `grep -e <pattern>` | git.git | 31.8 ms | 36.5 ms | 35.3 ms |
+
+(`log --oneline` reads no knob; its spread is the rising load of the machine
+during the sequential run.) The git column comes from an interleaved run
+before.
 
 Tried and **not** kept (no gain or slower; the code was removed again):
 

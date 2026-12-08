@@ -270,3 +270,26 @@ fn performance_profiles_keep_output() {
             .run();
     }
 }
+
+#[test]
+fn log_z_tformat_with_stat() {
+    let mut fx = fixture()
+        .write("a", "a\n")
+        .git(["add", "a"])
+        .git(["commit", "-q", "-m", "one"])
+        .tick()
+        .write("b", "b\n")
+        .git(["add", "b"])
+        .git(["commit", "-q", "-m", "two"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let args = ["log", "-z", "--stat", "--pretty=tformat:%s"];
+    fx.compare(args).checks(Check::OUTPUT).read_only().run();
+    let o = rgit(&fx, STRICT, &args);
+    let stat = |f: &str| format!(" {f} | 1 +\n 1 file changed, 1 insertion(+)\n");
+    assert_eq!(
+        o.stdout,
+        format!("two\n{}\0one\n{}\0", stat("b"), stat("a")).into_bytes()
+    );
+}

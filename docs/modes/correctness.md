@@ -36,6 +36,7 @@ for the cases marked `fixed` below.
 | `diff`, `diff-files`, `diff-index` with `--max-depth` against the index or the work tree | `fatal: max-depth is not supported for index diffs` / `... worktree diffs` | the changed files at most that many directories below the shortest matching pathspec item (no entries for directories, the index has none) | t4072 48-60, 62-74 |
 | `branch -m` / `-c` from a branch whose name is not a valid reference name | `fatal: invalid branch name: '<name>'` | renames / copies it | t1430 12 |
 | `shortlog --glob <pattern>` (detached value) | ``error: unknown option `--glob'`` + usage | same as `--glob=<pattern>` | t6018 94 |
+| `log -z --pretty=tformat:...` with a diff (`--stat`, `-p`) | the NUL that ends an entry comes before the diff | the NUL comes after the diff | t4205 16 |
 | `merge-one-file --help-all` | outside a repository `fatal: not a git repository ...`; inside the usage and exit 1 | the usage, exit 0 | t1517 207, 209 |
 | `mergetool --help-all` | the usage on standard error, exit 1 | the usage, exit 0 | t1517 227, 229 |
 | `submodule --help-all` | outside a repository `fatal: not a git repository ...`; inside the usage on standard error, exit 1 | the usage, exit 0 | t1517 351, 355 |
@@ -68,10 +69,10 @@ States: `fixed` (strict only), `fixed (also default)` (see above), `open`
 
 | State | Cases |
 |---|---:|
-| fixed | 34 |
+| fixed | 35 |
 | fixed (also default) | 10 |
 | not run | 27 |
-| open | 250 |
+| open | 249 |
 
 | Script | Case | Title | State | Note |
 |---|---:|---|---|---|
@@ -322,7 +323,7 @@ States: `fixed` (strict only), `fixed (also default)` (see above), `open`
 | t4072-diff-max-depth.sh | 74 | diff-files , path=one/two/three, depth=1 | fixed | as case 65 |
 | t4135-apply-weird-filenames.sh | 15 | with quote, traditional patch | open |  |
 | t4204-patch-id.sh | 25 | patch-id computes same ID with different object hashes | open |  |
-| t4205-log-pretty-formats.sh | 16 | NUL termination with --stat | open |  |
+| t4205-log-pretty-formats.sh | 16 | NUL termination with --stat | fixed | git: the NUL that ends a tformat entry comes before the diff; strict: after it |
 | t4205-log-pretty-formats.sh | 125 | wide and decomposed characters column counting | open |  |
 | t5505-remote.sh | 26 | show stale with negative refspecs | open |  |
 | t5528-push-default.sh | 12 | push from/to new branch fails with matching  | open |  |
@@ -330,7 +331,7 @@ States: `fixed` (strict only), `fixed (also default)` (see above), `open`
 | t5801-remote-helpers.sh | 21 | pushing without marks | open |  |
 | t6018-rev-list-glob.sh | 7 | rev-parse accepts --glob as detached option | open |  |
 | t6018-rev-list-glob.sh | 8 | rev-parse is not confused by option-like glob | open |  |
-| t6018-rev-list-glob.sh | 94 | shortlog accepts --glob as detached option | fixed | git: error unknown option `--glob'; strict: accepts `--glob <pattern>` |
+| t6018-rev-list-glob.sh | 94 | shortlog accepts --glob as detached option | fixed | git: error "unknown option --glob"; strict: accepts `--glob <pattern>` |
 | t6018-rev-list-glob.sh | 95 | shortlog --glob is not confused by option-like argument | open |  |
 | t6120-describe.sh | 102 | describe --candidates=2 HEAD | open |  |
 | t6120-describe.sh | 105 | describe --candidates=2 HEAD | open |  |

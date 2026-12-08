@@ -1991,6 +1991,13 @@ impl Printer<'_, '_> {
                 _ => (true, false),
             };
             self.emit_graph(&text, separated && !was_first, terminated, &diff);
+        } else if self.nul_after_diff(&diff) {
+            // `log -z --pretty=tformat:...` with a diff: git terminates
+            // the entry with the NUL before the diff (t4205, a known
+            // breakage); rgit.correctness=strict terminates it after.
+            self.out.pop();
+            self.out.extend_from_slice(&diff);
+            self.out.push(0);
         } else {
             self.out.extend_from_slice(&diff);
         }
@@ -2800,6 +2807,23 @@ impl Printer<'_, '_> {
         }
         self.first = false;
         Ok(())
+    }
+
+    /// Whether the NUL that terminates a `tformat:` entry of `log -z`
+    /// moves behind `diff` (see the caller).
+    fn nul_after_diff(&self, diff: &[u8]) -> bool {
+        self.cmd == Command::Log
+            && self.opts.zero
+            && !diff.is_empty()
+            && matches!(
+                self.style.pretty,
+                Pretty::User {
+                    terminator: true,
+                    ..
+                }
+            )
+            && self.out.last() == Some(&0)
+            && crate::modes::get(self.repo.config).correctness.is_strict()
     }
 
     fn object(&mut self, id: &ObjectId, name: &[u8]) {
