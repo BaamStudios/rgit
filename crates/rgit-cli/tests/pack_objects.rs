@@ -350,6 +350,53 @@ fn delta_search() {
     assert!(chains.iter().all(|c| c.0 <= 1), "{chains:?}");
 }
 
+/// The `delta` attribute (`-delta`) keeps the blobs of a path out of the
+/// delta search of a `--revs` walk.
+#[test]
+fn delta_attribute() {
+    let fx = history();
+    if fx.is_skipped() {
+        return;
+    }
+    let delta_objects = |fx: &Fixture, idx: &str| -> usize {
+        chain_lengths(fx, idx).iter().map(|c| c.1 as usize).sum()
+    };
+    let argv = [
+        "pack-objects",
+        "--revs",
+        "--stdout",
+        "--no-reuse-delta",
+        "--window=10",
+    ];
+    let mut fx = fx;
+    let mut counts = Vec::new();
+    for attr in ["", "big.txt -delta\n", "*.txt -delta\n", "*.txt delta\n"] {
+        fx = fx.write(".git/info/attributes", attr);
+        let Some(outcome) = fx
+            .compare(argv)
+            .stdin("HEAD\n")
+            .checks([Check::ExitCode])
+            .run()
+        else {
+            return;
+        };
+        let (next, _) = check_pack(fx, &outcome.rgit.stdout, "ours");
+        let (next, _) = check_pack(next, &outcome.git.stdout, "theirs");
+        fx = next;
+        let ours = delta_objects(&fx, "ours.idx");
+        let theirs = delta_objects(&fx, "theirs.idx");
+        if attr.starts_with('*') && attr.contains("-delta") {
+            assert_eq!((ours, theirs), (0, 0), "{attr}");
+        }
+        if attr.starts_with("big") {
+            // Only `sub/copy.txt` has deltas left.
+            assert!(ours > 0 && theirs > 0, "{attr}: {ours} vs {theirs}");
+        }
+        counts.push(ours);
+    }
+    assert!(counts[1] < counts[0], "{counts:?}");
+}
+
 /// `pack-objects <base-name>` writes `.pack`, `.idx` and `.rev` named
 /// after the checksum, and prints it; the index is the one git builds.
 #[test]

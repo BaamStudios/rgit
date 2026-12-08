@@ -34,7 +34,8 @@
 //! (`Compressing objects by path`), then over the rest; a reachability
 //! bitmap used for `--stdout` takes precedence, as in git.
 //!
-//! Not yet: the `delta` attribute.
+//! The `delta` attribute (`-delta`) keeps the objects of a path out of the
+//! delta search (`housekeeping::delta_attr`).
 
 use std::io::{BufRead, BufWriter, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -460,6 +461,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // The objects come from a walk of revisions (where `--path-walk`
     // applies).
     let mut from_revs = false;
+    // The `delta` attribute matters when deltas are searched; git applies
+    // it to the objects of a walk of revisions only, not to an object list.
+    let search_wanted = opts.window > 0 && opts.max_depth > 0;
     // The excluded tips of the walk (what the reader has).
     let mut haves: Vec<ObjectId> = Vec::new();
     let (listed, mut bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
@@ -588,7 +592,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         (listed, if thin.get() { bases } else { Vec::new() })
     } else {
         let (list, edges) = read_object_list(&mut input, hash)?;
-        let ids: Vec<ObjectId> = list.iter().map(|(id, _)| *id).collect();
+        let ids: Vec<ObjectId> = list.iter().map(|(id, _, _)| *id).collect();
         let packs = repo
             .source
             .packs()
@@ -600,7 +604,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         };
         let mut listed =
             pw::describe(&source, hash, &ids).map_err(|e| Die::Fatal(e.to_string()))?;
-        for (o, (_, name_hash)) in listed.iter_mut().zip(&list) {
+        for (o, (_, name_hash, _)) in listed.iter_mut().zip(&list) {
             o.name_hash = *name_hash;
         }
         // Like git, edge objects serve as bases of a pack written to
@@ -674,6 +678,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     if include_tag.get() {
         add_tags(&repo, &mut listed);
+    }
+    if search_wanted && from_revs && !cruft.get() {
+        crate::housekeeping::delta_attr::mark(ctx, &setup, &odb, hash, &mut listed)?;
     }
     // Objects a reachability bitmap lets git send verbatim from the
     // bitmapped pack ("pack-reused"); only counted, the pack is written
@@ -1343,7 +1350,7 @@ fn read_line(input: &mut dyn BufRead) -> Result<Option<String>, Die> {
 fn read_object_list(
     input: &mut dyn BufRead,
     hash: HashKind,
-) -> Result<(Vec<(ObjectId, u32)>, Vec<ObjectId>), Die> {
+) -> Result<(Vec<(ObjectId, u32, Vec<u8>)>, Vec<ObjectId>), Die> {
     let mut list = Vec::new();
     let mut edges = Vec::new();
     let hex_len = hash.hex_len();
@@ -1366,7 +1373,7 @@ fn read_object_list(
             Some(id) if rest.is_empty() || rest[0] == b' ' || rest[0] == b'\n' => {
                 let path = rest.strip_prefix(b" ").unwrap_or(b"");
                 let path = path.strip_suffix(b"\n").unwrap_or(path);
-                list.push((id, pw::name_hash(path)));
+                list.push((id, pw::name_hash(path), path.to_vec()));
             }
             _ => return Err(Die::Fatal(msg::expected_object_id(&line))),
         }

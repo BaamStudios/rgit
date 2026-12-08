@@ -44,6 +44,9 @@ pub struct ListedObject {
     /// Objects with equal or similar names are compared in the delta
     /// search.
     pub name_hash: u32,
+    /// The `delta` attribute of the path is unset: the object takes no part
+    /// in the delta search.
+    pub no_delta: bool,
 }
 
 // Lists hold one per object: keep it at an id, a type and a hash.
@@ -56,6 +59,7 @@ impl ListedObject {
             id,
             kind,
             name_hash: 0,
+            no_delta: false,
         }
     }
 }

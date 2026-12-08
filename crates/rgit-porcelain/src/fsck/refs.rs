@@ -66,26 +66,49 @@ fn worktrees(repo: &Repo) -> Vec<Wt> {
 }
 
 /// Loose ref files below `dir/refs`, sorted by name.
-fn loose_refs(dir: &Path) -> Vec<(String, PathBuf)> {
+fn loose_refs(dir: &Path, sorted: bool) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
-    let mut stack = vec![(String::from("refs"), dir.join("refs"))];
-    while let Some((name, path)) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&path) else {
-            continue;
-        };
-        for e in rd.filter_map(Result::ok) {
-            let n = e.file_name().to_string_lossy().into_owned();
-            let child = format!("{name}/{n}");
-            let p = e.path();
-            if p.is_dir() {
-                stack.push((child, p));
-            } else if !n.ends_with(".lock") {
-                out.push((child, p));
+    if sorted {
+        let mut stack = vec![(String::from("refs"), dir.join("refs"))];
+        while let Some((name, path)) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for e in rd.filter_map(Result::ok) {
+                let n = e.file_name().to_string_lossy().into_owned();
+                let child = format!("{name}/{n}");
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push((child, p));
+                } else if !n.ends_with(".lock") {
+                    out.push((child, p));
+                }
             }
         }
+        out.sort();
+    } else {
+        directory_order(String::from("refs"), &dir.join("refs"), &mut out);
     }
-    out.sort();
     out
+}
+
+/// The files below `path` in the order the file system lists them, a
+/// directory's entries before the next entry of its parent (git checks
+/// the references in that order).
+fn directory_order(name: String, path: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(rd) = std::fs::read_dir(path) else {
+        return;
+    };
+    for e in rd.filter_map(Result::ok) {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let child = format!("{name}/{n}");
+        let p = e.path();
+        if p.is_dir() {
+            directory_order(child, &p, out);
+        } else if !n.ends_with(".lock") {
+            out.push((child, p));
+        }
+    }
 }
 
 /// The value of a ref file (following symbolic refs through `repo`).
@@ -253,7 +276,7 @@ impl Checker {
         if self.opts.verbose {
             emit(Event::Step(Step::RefsConsistency));
         }
-        for (name, path) in loose_refs(&repo.setup.common_dir) {
+        for (name, path) in loose_refs(&repo.setup.common_dir, false) {
             if self.opts.verbose {
                 emit(Event::Step(Step::Ref(&name)));
             }
@@ -295,6 +318,28 @@ impl Checker {
             self.errors |= ERROR_REFS;
         }
         self.push_head(n, || name.to_owned());
+    }
+
+    /// The ids the refs and the `HEAD`s of the other work trees point at, in
+    /// the order git looks them up: before it reads the objects.
+    pub fn ref_tips(repo: &Repo) -> Vec<ObjectId> {
+        use rgit_refs::RefStore;
+        let mut tips = Vec::new();
+        let store = rgit_refs::files::FilesStore::new(&repo.setup.common_dir, repo.hash);
+        let items = store
+            .iter(&rgit_refs::IterOptions::prefix(""))
+            .unwrap_or_default();
+        for item in items {
+            if let Some(oid) = repo.refs.resolve(item.name()) {
+                tips.push(oid);
+            }
+        }
+        for wt in worktrees(repo) {
+            if wt.prefix != "main-worktree/" {
+                tips.extend(read_head(repo, &wt.git_dir));
+            }
+        }
+        tips
     }
 
     /// The default heads: all refs, `HEAD` of every worktree and (with
@@ -374,7 +419,7 @@ impl Checker {
                     }
                 }
             } else {
-                for (name, path) in loose_refs(&repo.setup.common_dir.join("logs")) {
+                for (name, path) in loose_refs(&repo.setup.common_dir.join("logs"), true) {
                     if let Ok(data) = std::fs::read(&path) {
                         self.reflog_heads(repo, &data, &name, emit);
                     }
@@ -444,9 +489,6 @@ impl Checker {
             } else {
                 wt.index_name.as_str()
             };
-            if self.opts.verbose {
-                emit(Event::Step(Step::CacheTree(&wt.index_name)));
-            }
             for e in index.entries() {
                 if e.mode.is_gitlink() {
                     continue;
@@ -463,6 +505,10 @@ impl Checker {
             if let Some(tree) = index.cache_tree() {
                 let mut stack = vec![(&tree.root, String::new())];
                 while let Some((node, dir)) = stack.pop() {
+                    // One line per node of the cache tree, valid or not.
+                    if self.opts.verbose {
+                        emit(Event::Step(Step::CacheTree(&wt.index_name)));
+                    }
                     if let Some(id) = node.id() {
                         if !self.exists(id) {
                             emit(Event::InvalidCacheTree {
