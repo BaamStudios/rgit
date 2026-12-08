@@ -227,6 +227,7 @@ fn cgi_equals_git() {
         v
     };
 
+    let absolute_info = format!("{repo}/git-upload-pack");
     type Case = (Vec<(&'static str, String)>, Vec<u8>, bool);
     let mut cases: Vec<Case> = vec![
         // dumb files
@@ -396,6 +397,44 @@ fn cgi_equals_git() {
         (post("receive-pack"), b"0000".to_vec(), true),
         (
             with(post("receive-pack"), &[("REMOTE_USER", "me")]),
+            b"0000".to_vec(),
+            true,
+        ),
+        // An empty REMOTE_USER names no user (a web server may pass the
+        // variable for every request): no push for it.
+        (
+            with(post("receive-pack"), &[("REMOTE_USER", "")]),
+            b"0000".to_vec(),
+            true,
+        ),
+        (
+            with(
+                get("info/refs"),
+                &[
+                    ("QUERY_STRING", "service=git-receive-pack"),
+                    ("REMOTE_USER", ""),
+                ],
+            ),
+            vec![],
+            true,
+        ),
+        (
+            with(
+                post("receive-pack"),
+                &[("REMOTE_USER", "me"), ("REMOTE_ADDR", "")],
+            ),
+            b"0000".to_vec(),
+            true,
+        ),
+        // Nor is an empty GIT_PROJECT_ROOT the root directory.
+        (
+            with(
+                post("upload-pack"),
+                &[
+                    ("GIT_PROJECT_ROOT", ""),
+                    ("PATH_INFO", absolute_info.as_str()),
+                ],
+            ),
             b"0000".to_vec(),
             true,
         ),

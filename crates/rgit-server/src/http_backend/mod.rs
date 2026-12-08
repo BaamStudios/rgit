@@ -222,6 +222,14 @@ impl Request<'_> {
         (self.var)(name)
     }
 
+    /// A variable that is set to something: a web server that passes
+    /// `REMOTE_USER=` for a request without a login (nginx's
+    /// `fastcgi_param REMOTE_USER $remote_user;`) names no user, and an
+    /// empty `GIT_PROJECT_ROOT` is not the root directory.
+    fn var_nonempty(&self, name: &str) -> Option<String> {
+        self.var(name).filter(|v| !v.is_empty())
+    }
+
     fn headers(&mut self) -> Headers<'_> {
         Headers::new(self.out)
     }
@@ -293,7 +301,11 @@ impl Request<'_> {
         {
             return self.not_found(&msg::not_exported(dir));
         }
-        let config = Config::load(&repo.config, self.var("REMOTE_USER").is_some(), max_env)?;
+        let config = Config::load(
+            &repo.config,
+            self.var_nonempty("REMOTE_USER").is_some(),
+            max_env,
+        )?;
         match route {
             Route::UploadPack => self.service_rpc(&repo, &config, Service::UploadPack, input),
             Route::ReceivePack => self.service_rpc(&repo, &config, Service::ReceivePack, input),
@@ -325,7 +337,7 @@ impl Request<'_> {
 
     /// `GIT_PROJECT_ROOT` + `PATH_INFO`, or `PATH_TRANSLATED`.
     fn request_path(&self) -> Result<String> {
-        if let Some(root) = self.var("GIT_PROJECT_ROOT") {
+        if let Some(root) = self.var_nonempty("GIT_PROJECT_ROOT") {
             let Some(info) = self.var("PATH_INFO") else {
                 return Err(Stop::Fatal(msg::NO_PATH_INFO.into()));
             };
@@ -543,10 +555,10 @@ impl Request<'_> {
         if svc == Service::ReceivePack {
             // Reflog entries name the user who pushed.
             let user = self
-                .var("REMOTE_USER")
+                .var_nonempty("REMOTE_USER")
                 .unwrap_or_else(|| "anonymous".to_owned());
             let addr = self
-                .var("REMOTE_ADDR")
+                .var_nonempty("REMOTE_ADDR")
                 .unwrap_or_else(|| "(none)".to_owned());
             if self.var("GIT_COMMITTER_NAME").is_none() {
                 env.push(("GIT_COMMITTER_NAME".into(), user.clone().into()));
