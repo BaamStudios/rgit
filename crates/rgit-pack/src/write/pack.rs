@@ -426,6 +426,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 id: o.id,
                 kind: o.kind,
                 name_hash: o.name_hash,
+                no_delta: o.no_delta,
                 group: 0,
                 size,
                 fixed_depth: None,

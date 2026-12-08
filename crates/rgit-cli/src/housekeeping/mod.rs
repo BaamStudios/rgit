@@ -6,6 +6,7 @@
 //! and the catalog files of `update-server-info` ([`server_info`]).
 
 use crate::argv::CommandArgs as _;
+pub mod delta_attr;
 pub mod stdin_packs;
 
 pub use rgit_porcelain::maintenance::{cruft, reach, secs, server_info, store};
