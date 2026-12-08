@@ -559,6 +559,17 @@ impl ObjectDatabase {
             || (self.refresh(oid) && self.stores.iter().any(|s| s.contains(oid)))
     }
 
+    /// Whether some store is known to have the object, by what the stores
+    /// have read already ([`ObjectStore::contains_cached`]): the listings
+    /// are not read again and the pack directory is not looked at, so an
+    /// object another process added meanwhile is missed. For callers that
+    /// only save work when the object is there and find out for certain
+    /// otherwise (as [`ObjectDatabase::write`] does).
+    pub fn contains_cached(&self, oid: &ObjectId) -> bool {
+        self.settle(oid);
+        self.stores.iter().any(|s| s.contains_cached(oid)) || is_empty_tree(oid)
+    }
+
     /// A lookup of `oid` missed everywhere: let the stores drop cached
     /// listings that may be out of date; whether looking again may help.
     fn refresh(&self, oid: &ObjectId) -> bool {
