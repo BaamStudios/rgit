@@ -299,6 +299,19 @@ impl DirDiff<'_> {
         if changes.is_empty() {
             return Ok(0);
         }
+        // The paths become files below the temporary directory: one with
+        // `..` would be written outside of it (anywhere the user may
+        // write), one with `.git` is not a path of a work tree either.
+        // git puts both sides into an index first, which refuses them.
+        let opts = crate::index_config::path_options();
+        for c in &changes {
+            for path in [&c.old_path, &c.new_path] {
+                if !rgit_index::verify_path(path.as_bytes(), &opts) {
+                    eprintln!("error: {}", rgit_porcelain::messages::invalid_path(path));
+                    return Err(Die::Exit(128));
+                }
+            }
+        }
         let io = |e: std::io::Error| Die::Fatal(e.to_string());
         let tmp = tools::make_temp_dir("git-difftool.").map_err(io)?;
         let left = tmp.join("left");
