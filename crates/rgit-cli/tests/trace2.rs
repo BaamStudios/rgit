@@ -111,5 +111,7 @@ fn alias_child_processes() {
             ],
         );
         same(&mut fx, env, &["no-such-command"]);
+        // A shell alias found in a repository reports it first.
+        same(&mut fx, env, &["-c", "alias.sa=!true", "sa"]);
     }
 }

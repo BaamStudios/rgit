@@ -459,6 +459,15 @@ fn expand_alias(
                 Some(cmd) => {
                     let mut words = vec![cmd.to_string()];
                     words.extend(argv[1..].iter().cloned());
+                    // The repository, if the alias was found in one, is
+                    // reported before the alias itself.
+                    if let Some(wt) = early
+                        .setup
+                        .as_ref()
+                        .and_then(|s| s.work_tree.as_ref().map(|wt| s.cwd.join(wt)))
+                    {
+                        rgit_trace::trace2::def_repo(&wt.to_string_lossy());
+                    }
                     rgit_trace::trace2::alias(&name, &words);
                     telemetry::cmd_name(ctx, "_run_shell_alias_", false);
                 }
