@@ -190,12 +190,44 @@ pub fn create_leading_dirs(root: &Path, rel: &[u8], force: bool) -> Result<(), C
         return Ok(());
     };
     let parent = join(root, &rel[..last]);
-    if KNOWN_DIR.with_borrow(|k| k.as_ref() == Some(&parent)) {
+    // How much of the directory is known already: all of it for a
+    // further file of the same directory, its first components for a
+    // file of a directory next to it or below it.
+    let known = KNOWN_DIR.with_borrow(|k| match &k.dir {
+        Some(dir) if *dir == parent => last,
+        Some(dir) => dir.strip_prefix(root).map_or(0, |dir| {
+            shared_dirs(dir.as_os_str().as_encoded_bytes(), &rel[..last])
+        }),
+        None => 0,
+    });
+    if known == last {
         return Ok(());
     }
-    create_leading_dirs_uncached(root, rel, force)?;
-    KNOWN_DIR.set(Some(parent));
+    create_leading_dirs_from(root, rel, force, known)?;
+    KNOWN_DIR.with_borrow_mut(|k| k.dir = Some(parent));
     Ok(())
+}
+
+/// The length of the longest path that is `a` or leads to it and is `b`
+/// or leads to it (both are directories, without a trailing slash); 0
+/// when they share no leading directory.
+fn shared_dirs(a: &[u8], b: &[u8]) -> usize {
+    let n = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let ends = |p: &[u8]| n == p.len() || p[n] == b'/';
+    if ends(a) && ends(b) {
+        n
+    } else {
+        a[..n].iter().rposition(|&c| c == b'/').unwrap_or(0)
+    }
+}
+
+/// What a thread remembers between the files it writes.
+struct Known {
+    /// The directory [`create_leading_dirs`] last found (or made) to be
+    /// a real directory with real leading directories.
+    dir: Option<PathBuf>,
+    /// Whether the file [`write_entry`] last looked for was there.
+    replacing: bool,
 }
 
 thread_local! {
@@ -206,12 +238,19 @@ thread_local! {
     /// whenever this module removes a directory or a file in the way; a
     /// file that cannot be created for a missing or non-directory leading
     /// component is tried once more after the directories are checked.
-    static KNOWN_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    ///
+    /// With it, whether the last file written replaced one: the files of
+    /// a new directory (or of a fresh work tree) are created without a
+    /// look at what is there first, which only a failure to create one
+    /// brings back.
+    static KNOWN_DIR: std::cell::RefCell<Known> = const {
+        std::cell::RefCell::new(Known { dir: None, replacing: false })
+    };
 }
 
 /// Forgets the directory [`create_leading_dirs`] knows to be there.
 fn forget_known_dir() {
-    KNOWN_DIR.set(None);
+    KNOWN_DIR.with_borrow_mut(|k| k.dir = None);
 }
 
 /// Opens `full` (the file of `rel` below `root`) with `opts`; when that
@@ -233,8 +272,20 @@ fn open_new(root: &Path, rel: &[u8], full: &Path, opts: &fs::OpenOptions) -> io:
 }
 
 fn create_leading_dirs_uncached(root: &Path, rel: &[u8], force: bool) -> Result<(), CheckoutError> {
+    create_leading_dirs_from(root, rel, force, 0)
+}
+
+/// [`create_leading_dirs_uncached`] without a look at the directories
+/// within the first `known` bytes of `rel` (a path of whole components,
+/// known to be real directories).
+fn create_leading_dirs_from(
+    root: &Path,
+    rel: &[u8],
+    force: bool,
+    known: usize,
+) -> Result<(), CheckoutError> {
     for (i, &b) in rel.iter().enumerate() {
-        if b != b'/' {
+        if b != b'/' || (known > 0 && i <= known) {
             continue;
         }
         let dir = &rel[..i];
@@ -264,26 +315,31 @@ fn create_leading_dirs_uncached(root: &Path, rel: &[u8], force: bool) -> Result<
 
 /// Removes whatever is at `full` (a file, symbolic link or directory tree).
 pub(crate) fn remove_any(full: &Path) -> io::Result<()> {
+    remove_found(full).map(|_| ())
+}
+
+/// [`remove_any`]; whether something was there.
+fn remove_found(full: &Path) -> io::Result<bool> {
     // Mostly a file is there, or nothing: unlink it right away, as git
     // does, and look closer only when that fails.
     let unlinked = match rgit_fs::remove_file(full) {
-        Ok(()) => return Ok(()),
+        Ok(()) => return Ok(true),
         // Nothing there; a leading directory that is not one is dealt
         // with when the file is created.
         Err(e)
             if e.kind() == io::ErrorKind::NotFound || e.kind() == io::ErrorKind::NotADirectory =>
         {
-            return Ok(());
+            return Ok(false);
         }
         Err(e) => e,
     };
     match fs::symlink_metadata(full) {
         Ok(m) if m.is_dir() => {
             forget_known_dir();
-            fs::remove_dir_all(full)
+            fs::remove_dir_all(full).map(|()| true)
         }
         Ok(_) => Err(unlinked),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -323,8 +379,8 @@ pub fn write_entry(
         }
         return Ok(None);
     }
-    remove_any(&full).map_err(|e| unlink_old_err(rel, &e))?;
     if entry.mode.is_symlink() && symlinks {
+        remove_any(&full).map_err(|e| unlink_old_err(rel, &e))?;
         let target = path_from_bytes(data);
         let res = make_symlink(&target, &full);
         res.map_err(|e| CheckoutError::CreateSymlink {
@@ -340,7 +396,25 @@ pub fn write_entry(
             let exec = entry.mode.0 & 0o111 != 0 && entry.mode.is_file();
             opts.mode(if exec { 0o777 } else { 0o666 });
         }
-        let mut f = open_new(root, rel, &full, &opts).map_err(|e| create_err(&e))?;
+        // Whatever is at the path is removed first. When the file before
+        // this one was not there (a fresh work tree, a new directory),
+        // this one is created right away instead, which fails when
+        // something is there after all (`O_EXCL`, a symbolic link
+        // included): one system call for a new file, as before for one
+        // that replaces another.
+        let created = if KNOWN_DIR.with_borrow(|k| k.replacing) {
+            None
+        } else {
+            opts.open(&full).ok()
+        };
+        let mut f = match created {
+            Some(f) => f,
+            None => {
+                let found = remove_found(&full).map_err(|e| unlink_old_err(rel, &e))?;
+                KNOWN_DIR.with_borrow_mut(|k| k.replacing = found);
+                open_new(root, rel, &full, &opts).map_err(|e| create_err(&e))?
+            }
+        };
         f.write_all(data).map_err(|e| create_err(&e))?;
         // The new file's data, as git takes it: from the descriptor.
         let meta = f.metadata();

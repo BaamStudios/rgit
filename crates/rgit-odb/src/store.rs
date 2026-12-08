@@ -30,6 +30,14 @@ pub trait ObjectStore: Send + Sync + fmt::Debug {
     /// Whether the store has the object (cheap; does not check integrity).
     fn contains(&self, oid: &ObjectId) -> bool;
 
+    /// [`contains`](ObjectStore::contains) by what the store has read
+    /// already, without looking whether another process added `oid`
+    /// since: `false` is no proof that the object is missing. The default
+    /// is `contains`.
+    fn contains_cached(&self, oid: &ObjectId) -> bool {
+        self.contains(oid)
+    }
+
     /// Type and size of an object, if possible without reading it all.
     fn header(&self, oid: &ObjectId) -> Result<Option<ObjectHeader>, Error> {
         Ok(self.read(oid)?.map(|o| o.header()))

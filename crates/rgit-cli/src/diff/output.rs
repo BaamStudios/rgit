@@ -1176,17 +1176,25 @@ impl<'a> Output<'a> {
         // ignored, from every format (not `--ignore-blank-lines` alone).
         let d = &self.patch.diff;
         let check = d.whitespace.any() || !d.ignore_regex.0.is_empty();
-        let textconv = self.textconv && (f.patch || self.quiet);
-        let need = f.needs_content()
-            || f.summary
-            || check
-            || textconv
-            || (self.quiet && self.external.is_some());
+        let shown = f.needs_content() || f.summary || check;
+        // `--quiet` asks the drivers only where external programs are
+        // allowed (`--ext-diff`, the default of `git diff`), as git does:
+        // then a textconv filter may make the two sides equal, too.
+        let external = self.quiet && self.external.is_some();
+        let textconv = self.textconv && (f.patch || external);
+        if self.quiet && !shown && !f.any() && self.relative.is_none() && pairs.iter().all(stored) {
+            return Ok((Vec::new(), self.quiet_stored(&pairs, textconv, whole)?));
+        }
         let mut loaded: Vec<(Option<Loaded>, Option<Loaded>)> = Vec::with_capacity(pairs.len());
         let mut keep = Vec::with_capacity(pairs.len());
         for p in &pairs {
             let has_file = p.old.iter().chain(p.new.iter()).any(|s| s.file.is_some());
-            let load = !p.unmerged && (need || (self.porcelain && has_file));
+            // `--quiet` alone asks for the contents only where a textconv
+            // filter may make the two sides equal or an external program
+            // tells: any other pair is a change by its ids, unread.
+            let wanted =
+                shown || (external && !p.unmerged && self.driver_wants_contents(p, textconv)?);
+            let load = !p.unmerged && (wanted || (self.porcelain && has_file));
             let (mut o, mut n) = if load {
                 (
                     p.old
@@ -1215,8 +1223,18 @@ impl<'a> Output<'a> {
                 }
             }
             // (Standard input has no id: its contents decide.)
-            let same = matches!((&o, &n), (Some(o), Some(n)) if o.mode == n.mode
-                && same_contents(o, n));
+            let same = match (&o, &n) {
+                (Some(o), Some(n)) => o.mode == n.mode && same_contents(o, n),
+                // Sides left unread for `--quiet` are the same by their ids.
+                _ => {
+                    self.quiet
+                        && !load
+                        && !p.unmerged
+                        && matches!((&p.old, &p.new), (Some(o), Some(n)) if o.mode == n.mode
+                            && !o.oid.is_null()
+                            && o.oid == n.oid)
+                }
+            };
             let ignored = check
                 && !p.is_rename()
                 && matches!((&o, &n), (Some(o), Some(n)) if o.mode == n.mode
@@ -1846,6 +1864,15 @@ impl<'a> Output<'a> {
     }
 }
 
+/// Whether both sides of `p` are stored objects with their ids (no work
+/// tree file, no standard input).
+fn stored(p: &Pair) -> bool {
+    p.old
+        .iter()
+        .chain(p.new.iter())
+        .all(|s| s.file.is_none() && !s.oid.is_null())
+}
+
 /// Both sides went through textconv (or one did) and show the same text:
 /// no patch and no change.
 fn textconv_equal(p: &Pair, o: &Option<Loaded>, n: &Option<Loaded>) -> bool {
@@ -1928,6 +1955,27 @@ impl Output<'_> {
             let n = e.name.as_slice();
             n.starts_with(b"diff.") && n.ends_with(b".textconv")
         })
+    }
+
+    /// For `--quiet` with external programs allowed: whether the contents
+    /// of `p` are needed, for the program of its driver (or the one for
+    /// every path) or, with `textconv`, for a textconv filter. The
+    /// attributes are asked for no more paths than when every pair was
+    /// read: the old path, and the new one for a regular file.
+    fn driver_wants_contents(&self, p: &Pair, textconv: bool) -> Result<bool, Die> {
+        let attr = self.diff_attr(&p.old_path)?;
+        if self.external_program(&attr).is_some() {
+            return Ok(true);
+        }
+        if !textconv {
+            return Ok(false);
+        }
+        let regular = |side: &Option<Side>| {
+            side.as_ref()
+                .is_some_and(|s| is_file_mode(s.mode) && type_bits(s.mode) != 0o120000)
+        };
+        Ok((regular(&p.old) && attr.textconv().is_some())
+            || (regular(&p.new) && self.diff_attr(&p.path)?.textconv().is_some()))
     }
 
     /// Run the textconv filter of `path`'s driver on `l`.
@@ -2207,8 +2255,63 @@ impl Output<'_> {
         }))
     }
 
+    /// `--quiet` over pairs of stored objects, with nothing to show:
+    /// whether any of them is a change. As git does, the pairs are
+    /// examined in order and the first change ends it: the pairs after it
+    /// are not read, their attributes are not looked up and their filters
+    /// and programs do not run.
+    fn quiet_stored(&self, pairs: &[Pair], textconv: bool, whole: bool) -> Result<bool, Die> {
+        let external = self.external.is_some();
+        // The pairs that stay are known by their ids, unread.
+        let kept: Vec<&Pair> = pairs
+            .iter()
+            .filter(|p| {
+                let same = !p.unmerged
+                    && matches!((&p.old, &p.new), (Some(o), Some(n)) if o.mode == n.mode
+                        && o.oid == n.oid);
+                !(self.porcelain && same && !p.is_rename() && p.dirty_submodule == 0)
+            })
+            .collect();
+        for (idx, p) in kept.iter().enumerate() {
+            let (mut o, mut n) = (None, None);
+            if external && !p.unmerged && self.driver_wants_contents(p, textconv)? {
+                o = p
+                    .old
+                    .as_ref()
+                    .map(|s| self.load_shown(s, &p.old_path, whole))
+                    .transpose()?;
+                n = p
+                    .new
+                    .as_ref()
+                    .map(|s| self.load_shown(s, &p.path, whole))
+                    .transpose()?;
+                if textconv {
+                    if let Some(l) = o.as_mut() {
+                        self.apply_textconv(&p.old_path, l)?;
+                    }
+                    if let Some(l) = n.as_mut() {
+                        self.apply_textconv(&p.path, l)?;
+                    }
+                }
+            }
+            let mut changed = !textconv_equal(p, &o, &n);
+            if external {
+                let attr = self.diff_attr(&p.old_path)?;
+                if let Some(prog) = self.external_program(&attr) {
+                    changed = !prog.trust_exit_code
+                        || self.run_external(&prog, p, &o, &n, idx, kept.len(), true, None)?;
+                }
+            }
+            if changed {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// `--quiet` with external programs: only programs that tell about
-    /// differences by their exit code are run.
+    /// differences by their exit code are run, and none after the first
+    /// change (as in git).
     fn external_quiet(
         &self,
         items: &[(Pair, Option<Loaded>, Option<Loaded>)],
@@ -2222,6 +2325,9 @@ impl Output<'_> {
             if let Some(prog) = self.external_program(&attr) {
                 changed[idx] = !prog.trust_exit_code
                     || self.run_external(&prog, p, o, n, idx, items.len(), true, None)?;
+            }
+            if changed[idx] {
+                break;
             }
         }
         Ok(())

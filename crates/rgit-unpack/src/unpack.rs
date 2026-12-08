@@ -786,6 +786,8 @@ pub fn plan(
         present: HashSet::new(),
         warnings: SparseWarnings::default(),
         names: None,
+        real_dir: Vec::new(),
+        absent_dir: Vec::new(),
     };
     let groups: Vec<&[Entry]> = index
         .entries()
@@ -982,6 +984,8 @@ pub fn reapply_sparse(
         present: HashSet::new(),
         warnings: SparseWarnings::default(),
         names: None,
+        real_dir: Vec::new(),
+        absent_dir: Vec::new(),
     };
     u.apply_sparse()?;
     // Only skip-worktree bits change; the entries stay in place.
@@ -1059,6 +1063,8 @@ fn three_way(
         present: HashSet::new(),
         warnings: SparseWarnings::default(),
         names: None,
+        real_dir: Vec::new(),
+        absent_dir: Vec::new(),
     };
     let groups: Vec<&[Entry]> = index
         .entries()
@@ -1257,6 +1263,12 @@ struct Unpacker<'u, 'o, 'w> {
     warnings: SparseWarnings,
     /// The index paths by folded name (`core.ignoreCase`), built on first use.
     names: Option<NameHash>,
+    /// The directory [`Unpacker::verify_absent`] last found to be one,
+    /// with all its leading directories (no trailing `/`; empty: none yet).
+    real_dir: Vec<u8>,
+    /// The leading directory [`Unpacker::verify_absent`] last found
+    /// missing, below directories that are there (empty: none yet).
+    absent_dir: Vec<u8>,
 }
 
 impl<'o> Unpacker<'_, 'o, '_> {
@@ -1742,14 +1754,33 @@ impl<'o> Unpacker<'_, 'o, '_> {
             return Ok(true);
         };
         let root = wt.root;
+        // What the leading directories were found to be for an earlier
+        // path holds for this one (the plan changes nothing in the work
+        // tree): below a directory that is not there, nothing is.
+        if !self.absent_dir.is_empty()
+            && path.len() > self.absent_dir.len()
+            && leads_to(&self.absent_dir, path)
+        {
+            return Ok(true);
+        }
         for (pos, &b) in path.iter().enumerate() {
             if b != b'/' {
                 continue;
             }
             let dir = &path[..pos];
+            if leads_to(dir, &self.real_dir) {
+                continue;
+            }
             match fs::symlink_metadata(join(root, dir)) {
-                Err(_) => return Ok(true),
-                Ok(m) if m.is_dir() => continue,
+                Err(_) => {
+                    self.absent_dir.clear();
+                    self.absent_dir.extend_from_slice(dir);
+                    return Ok(true);
+                }
+                Ok(m) if m.is_dir() => {
+                    self.real_dir.clear();
+                    self.real_dir.extend_from_slice(dir);
+                }
                 Ok(m) => {
                     if self.removed.contains(dir)
                         || self.same_file_icase(dir, &m)
@@ -1925,6 +1956,12 @@ impl<'o> Unpacker<'_, 'o, '_> {
         }
         false
     }
+}
+
+/// Whether `dir` is `known` or one of its leading directories (neither
+/// with a trailing `/`).
+fn leads_to(dir: &[u8], known: &[u8]) -> bool {
+    known.starts_with(dir) && (known.len() == dir.len() || known[dir.len()] == b'/')
 }
 
 /// Whether a leading directory of `path` below `root` is a file.

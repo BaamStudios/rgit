@@ -76,7 +76,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let repo = repo;
     let (index, mtime) = repo.read_index()?;
     let pairs = if cached {
-        collect::index(&repo, &tree, &index, &pathspec, None, false)?
+        // Intent-to-add entries are empty files here unless
+        // `--ita-invisible-in-index` hides them.
+        let ita_invisible = opts.ita_invisible == Some(true);
+        collect::index(&repo, &tree, &index, &pathspec, None, ita_invisible)?
     } else {
         let root = repo.work_tree()?;
         let checker = repo.checker(mtime)?;

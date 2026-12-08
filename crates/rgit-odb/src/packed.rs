@@ -94,6 +94,11 @@ impl ObjectStore for PackStore {
         self.set.contains(oid) || (self.set.rescan_if_changed() && self.set.contains(oid))
     }
 
+    /// The packs found at the last scan of the directory.
+    fn contains_cached(&self, oid: &ObjectId) -> bool {
+        self.set.contains(oid)
+    }
+
     /// A copy in a cruft pack does not count (see [`PackSet::freshen`]).
     fn freshen(&self, oid: &ObjectId) -> bool {
         self.set.freshen(oid)
