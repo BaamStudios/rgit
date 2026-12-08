@@ -253,16 +253,42 @@ impl PackIndex {
         // `memcmp` per step costs more than the step itself.
         let lead = |b: &[u8]| u64::from_be_bytes(b[..8].try_into().expect("ids are longer"));
         let want_lead = lead(want);
+        // Ids are evenly spread, so where `want` lies between the leads at
+        // the ends of the range says where it is in the range: the first
+        // guesses land close to it, and each one reads a cache line of an
+        // index that is far larger than the cache. Bisecting from the
+        // start would read about ten more. `low..=high` are bounds of the
+        // leads in `start..end`; after `GUESSES` guesses (ids that are
+        // not evenly spread) and for the last few ids the range is halved.
+        const GUESSES: u32 = 6;
+        let mut low = want_lead & !(u64::MAX >> 8);
+        let mut high = want_lead | (u64::MAX >> 8);
+        let mut guesses = 0;
         while start < end {
-            let mid = start + (end - start) / 2;
+            let len = end - start;
+            let mid = if len > 8 && guesses < GUESSES {
+                guesses += 1;
+                let part =
+                    want_lead.saturating_sub(low) as f64 / (high.saturating_sub(low) as f64 + 1.0);
+                start + ((part * f64::from(len)) as u32).min(len - 1)
+            } else {
+                start + len / 2
+            };
             let have = self.id_bytes(mid);
-            let order = match lead(have).cmp(&want_lead) {
+            let have_lead = lead(have);
+            let order = match have_lead.cmp(&want_lead) {
                 std::cmp::Ordering::Equal => have.cmp(want),
                 other => other,
             };
             match order {
-                std::cmp::Ordering::Less => start = mid + 1,
-                std::cmp::Ordering::Greater => end = mid,
+                std::cmp::Ordering::Less => {
+                    start = mid + 1;
+                    low = have_lead;
+                }
+                std::cmp::Ordering::Greater => {
+                    end = mid;
+                    high = have_lead;
+                }
                 std::cmp::Ordering::Equal => return Some(mid),
             }
         }
@@ -365,5 +391,100 @@ impl std::fmt::Debug for PackIndex {
             .field("version", &self.version)
             .field("objects", &self.num)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A version 2 index of `ids` (sorted here), every offset its position.
+    fn index_of(ids: &mut Vec<[u8; 20]>) -> PackIndex {
+        ids.sort_unstable();
+        ids.dedup();
+        let mut bytes = V2_MAGIC.to_vec();
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        for first in 0..=255u8 {
+            let upto = ids.partition_point(|id| id[0] <= first) as u32;
+            bytes.extend_from_slice(&upto.to_be_bytes());
+        }
+        for id in ids.iter() {
+            bytes.extend_from_slice(id);
+        }
+        bytes.extend_from_slice(&vec![0u8; 4 * ids.len()]);
+        for pos in 0..ids.len() as u32 {
+            bytes.extend_from_slice(&pos.to_be_bytes());
+        }
+        bytes.extend_from_slice(&[0u8; 40]);
+        PackIndex::from_bytes(bytes, "test.idx", HashKind::Sha1).unwrap()
+    }
+
+    fn check(mut ids: Vec<[u8; 20]>, absent: &[[u8; 20]]) {
+        let idx = index_of(&mut ids);
+        for (pos, id) in ids.iter().enumerate() {
+            let id = ObjectId::from_bytes(HashKind::Sha1, id).unwrap();
+            assert_eq!(idx.lookup(&id), Some(pos as u32), "{id}");
+        }
+        for id in absent {
+            if ids.binary_search(id).is_err() {
+                let id = ObjectId::from_bytes(HashKind::Sha1, id).unwrap();
+                assert_eq!(idx.lookup(&id), None, "{id}");
+            }
+        }
+    }
+
+    /// Bytes from a counter (splitmix64 steps).
+    fn spread(n: u64) -> [u8; 20] {
+        let mut out = [0u8; 20];
+        let mut x = n;
+        for chunk in out.chunks_mut(8) {
+            x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = x;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            chunk.copy_from_slice(&z.to_be_bytes()[..chunk.len()]);
+        }
+        out
+    }
+
+    #[test]
+    fn lookup_finds_evenly_spread_ids() {
+        let ids: Vec<[u8; 20]> = (0..40_000).map(spread).collect();
+        let absent: Vec<[u8; 20]> = (40_000..42_000).map(spread).collect();
+        check(ids, &absent);
+    }
+
+    #[test]
+    fn lookup_finds_ids_that_are_not_evenly_spread() {
+        // Everything in one bucket, crowded at both ends of it and in a
+        // run of ids that differ only in their last byte or only behind
+        // the leading eight bytes.
+        let mut ids = Vec::new();
+        let mut absent = Vec::new();
+        for n in 0..3000u32 {
+            let mut low = [0u8; 20];
+            low[0] = 0x42;
+            low[16..].copy_from_slice(&n.to_be_bytes());
+            let mut high = [0xffu8; 20];
+            high[0] = 0x42;
+            high[12..16].copy_from_slice(&n.to_be_bytes());
+            let mut mid = [0x42u8; 20];
+            mid[4..8].copy_from_slice(&(n * n).to_be_bytes());
+            for id in [low, high, mid] {
+                if n % 3 == 0 {
+                    absent.push(id);
+                } else {
+                    ids.push(id);
+                }
+            }
+        }
+        absent.push([0x41; 20]);
+        absent.push([0x43; 20]);
+        absent.push([0u8; 20]);
+        absent.push([0xff; 20]);
+        check(ids, &absent);
+        check(vec![[0u8; 20], [0xff; 20]], &absent);
+        check(Vec::new(), &absent);
     }
 }
