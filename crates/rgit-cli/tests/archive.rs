@@ -189,3 +189,57 @@ fn invalid_paths_are_refused() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// `--add-file` and `--add-virtual-file` name files of the machine that
+/// makes the archive. In a request to `upload-archive` that is the
+/// server: the options are refused, or a client could fetch any file the
+/// server process can read.
+#[test]
+fn upload_archive_refuses_add_file() {
+    fn request(args: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for a in args {
+            let line = format!("argument {a}\n");
+            out.extend_from_slice(format!("{:04x}{line}", line.len() + 4).as_bytes());
+        }
+        out.extend_from_slice(b"0000");
+        out
+    }
+    // The server works in the git directory: `config` is its file.
+    for (args, refusal) in [
+        (
+            &["--add-file=config", "HEAD"][..],
+            "cannot be used together",
+        ),
+        (
+            &["--add-file=/etc/hostname", "HEAD"],
+            "cannot be used together",
+        ),
+        (&["--add-fil=config", "HEAD"], "cannot be used together"),
+        (
+            &["--add-virtual-file=x:y", "HEAD"],
+            "cannot be used together",
+        ),
+        (
+            &["--prefix=p/", "--add-file=HEAD", "--format=zip", "HEAD"],
+            "cannot be used together",
+        ),
+        (&["--add-file=a", "HEAD"], "File not found: a"),
+        (&["--add-virtual-file=nocolon", "HEAD"], "nocolon"),
+    ] {
+        let mut fx = fixture();
+        let out = fx
+            .compare(["upload-archive", "."])
+            .stdin(request(args))
+            .checks([Check::ExitCode, Check::Stdout, Check::Stderr])
+            .run();
+        let Some(out) = out else { return };
+        let reply = String::from_utf8_lossy(&out.rgit.stdout);
+        assert!(reply.contains(refusal), "{args:?}: {reply}");
+        // No archive: nothing on the data band.
+        assert!(
+            !reply.contains("[core]") && !reply.contains("ustar"),
+            "{args:?}: {reply}"
+        );
+    }
+}

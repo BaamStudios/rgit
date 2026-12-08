@@ -266,6 +266,30 @@ pub fn archive(ctx: &Context, argv: &[String], output: Option<String>, origin: O
         if remote.borrow().is_some() {
             return Err(Die::Fatal(msg::unexpected_option("--remote")));
         }
+        // `--add-file` names a file of the machine that makes the archive,
+        // and here that is the server: the client would get any file the
+        // server process can read. git names `--add-file` for
+        // `--add-virtual-file` too.
+        // (An option git cannot take dies of that first, as there.)
+        let mut extra = false;
+        for (kind, value) in &events {
+            match kind {
+                b'f' => {
+                    if std::fs::metadata(value).is_err() {
+                        return Err(Die::Fatal(msg::file_not_found(value)));
+                    }
+                    extra = true;
+                }
+                b'v' => {
+                    parse_virtual(value)?;
+                    extra = true;
+                }
+                _ => {}
+            }
+        }
+        if extra {
+            return Err(Die::Fatal(msg::ADD_FILE_WITH_REMOTE.into()));
+        }
     }
     if exec.borrow().is_some() && remote.borrow().is_none() {
         return Err(Die::Fatal(msg::EXEC_REQUIRES_REMOTE.into()));
