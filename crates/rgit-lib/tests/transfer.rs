@@ -913,7 +913,7 @@ fn clone_recurse_submodules_and_foreach_like_git() {
         &top,
         root.join("rec-ours"),
         rgit::CloneOptions::new()
-            .open_options(isolated())
+            .open_options(isolated().config_override("protocol.file.allow", Some("always")))
             .recurse_submodules(true),
     )
     .unwrap();
@@ -1004,6 +1004,7 @@ fn submodule_update_modes_like_git() {
         ]);
     let repo = open(&root.join("ours"));
     let ident = isolated()
+        .config_override("protocol.file.allow", Some("always"))
         .config_override("user.name", Some("A U Thor"))
         .config_override("user.email", Some("author@example.com"));
     repo.submodule_update(
@@ -1080,7 +1081,7 @@ fn submodule_remote_sync_deinit_like_git() {
         rgit::SubmoduleUpdateOptions::new()
             .remote(true)
             .path("mid")
-            .open_options(isolated()),
+            .open_options(isolated().config_override("protocol.file.allow", Some("always"))),
     )
     .unwrap();
     assert_eq!(rev(&fx, "ours/mid", "HEAD"), rev(&fx, "mid", "main"));
@@ -1201,7 +1202,7 @@ fn submodule_path_config_like_git() {
         .submodule_update(
             rgit::SubmoduleUpdateOptions::new()
                 .init(true)
-                .open_options(isolated()),
+                .open_options(isolated().config_override("protocol.file.allow", Some("always"))),
         )
         .unwrap();
     assert_eq!(
