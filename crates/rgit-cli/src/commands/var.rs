@@ -201,7 +201,7 @@ impl<'a> Vars<'a> {
                 }
                 Ok(Some(match self.env.var_bytes("GIT_CONFIG_SYSTEM") {
                     Some(v) => v,
-                    None => sources::DEFAULT_SYSTEM_CONFIG.into(),
+                    None => path_bytes(&sources::default_system_config()),
                 }))
             }
             "GIT_CONFIG_GLOBAL" => {

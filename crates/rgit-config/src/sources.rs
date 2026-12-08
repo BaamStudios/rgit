@@ -15,6 +15,17 @@ use crate::value::{bytes_to_path, parse_bool};
 /// `/usr` prefix mapped to `/etc`, as distributions build git).
 pub const DEFAULT_SYSTEM_CONFIG: &str = "/etc/gitconfig";
 
+/// The system configuration file when `GIT_CONFIG_SYSTEM` is not set:
+/// [`DEFAULT_SYSTEM_CONFIG`], and on Windows `<install>/etc/gitconfig` of
+/// Git for Windows (with `/` separators, as it reports the file), when an
+/// installation is found.
+pub fn default_system_config() -> PathBuf {
+    match rgit_fs::spawn::git_install_root() {
+        Some(root) => rgit_fs::path::to_slash(root.join("etc").join("gitconfig")),
+        None => PathBuf::from(DEFAULT_SYSTEM_CONFIG),
+    }
+}
+
 /// The system file to read, honouring `GIT_CONFIG_NOSYSTEM` and
 /// `GIT_CONFIG_SYSTEM`. `None` means "do not read".
 pub fn system_config_path(env: &dyn Environment) -> Option<PathBuf> {
@@ -25,7 +36,7 @@ pub fn system_config_path(env: &dyn Environment) -> Option<PathBuf> {
     // spells it.
     match env.var("GIT_CONFIG_SYSTEM") {
         Some(p) => Some(rgit_fs::path::to_slash(PathBuf::from(p))),
-        None => Some(PathBuf::from(DEFAULT_SYSTEM_CONFIG)),
+        None => Some(default_system_config()),
     }
 }
 
@@ -60,7 +71,7 @@ pub fn global_config_paths(env: &dyn Environment) -> Vec<PathBuf> {
 pub fn system_config_file(env: &dyn Environment) -> PathBuf {
     env.var("GIT_CONFIG_SYSTEM")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_SYSTEM_CONFIG))
+        .unwrap_or_else(default_system_config)
 }
 
 /// The one global file `git config --global` writes (and reads):

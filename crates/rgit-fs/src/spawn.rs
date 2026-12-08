@@ -41,6 +41,22 @@ pub fn shell_path() -> &'static OsStr {
     imp::shell_path()
 }
 
+/// The installation directory of Git for Windows (the one with `etc`, `usr`
+/// and `cmd`): the ancestor of the running program, else of a `git.exe` on
+/// `PATH`, that has `usr` and `etc`. Always `None` elsewhere.
+///
+/// `<root>/etc/gitconfig` is the system configuration file there.
+pub fn git_install_root() -> Option<&'static std::path::Path> {
+    #[cfg(windows)]
+    {
+        imp::install_root()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// The sentence for an error when a program that needs a POSIX shell could
 /// not be started: `Some` on Windows when no `sh.exe` was found.
 pub fn no_shell_hint() -> Option<&'static str> {
@@ -335,6 +351,31 @@ mod imp {
                 (Some(a), Some(b)) => !a.as_os_str().is_empty() && a == b,
                 _ => false,
             }
+    }
+
+    /// See [`super::git_install_root`].
+    pub fn install_root() -> Option<&'static Path> {
+        static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+        ROOT.get_or_init(|| {
+            let is_root = |d: &Path| d.join("usr").is_dir() && d.join("etc").is_dir();
+            let up = |start: &Path| {
+                start
+                    .ancestors()
+                    .take(3)
+                    .find(|d| is_root(d))
+                    .map(lexical_normalize)
+            };
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(r) = exe.parent().and_then(up)
+            {
+                return Some(r);
+            }
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path)
+                .filter(|d| d.join("git.exe").is_file())
+                .find_map(|d| up(&d))
+        })
+        .as_deref()
     }
 
     pub fn shell_found() -> bool {

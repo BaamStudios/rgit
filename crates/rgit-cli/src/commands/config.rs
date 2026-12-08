@@ -954,7 +954,7 @@ impl<'o> Cmd<'o> {
                     self.env
                         .var("GIT_CONFIG_SYSTEM")
                         .map(PathBuf::from)
-                        .unwrap_or_else(|| PathBuf::from(sources::DEFAULT_SYSTEM_CONFIG)),
+                        .unwrap_or_else(sources::default_system_config),
                 ],
                 Scope::System,
             ),
@@ -996,7 +996,7 @@ impl<'o> Cmd<'o> {
                 .env
                 .var("GIT_CONFIG_SYSTEM")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(sources::DEFAULT_SYSTEM_CONFIG)),
+                .unwrap_or_else(sources::default_system_config),
             Location::Global => {
                 if let Some(g) = self.env.var("GIT_CONFIG_GLOBAL") {
                     return Ok(PathBuf::from(g));
