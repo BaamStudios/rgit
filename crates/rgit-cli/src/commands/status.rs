@@ -1190,8 +1190,8 @@ fn worktree_renames(
         let (conv, opts) = conv.as_ref().expect("set above");
         let file = crate::diff::collect::os_path(work_tree, path);
         let data = if type_bits(mode) == 0o120000 {
-            match std::fs::read_link(&file) {
-                Ok(t) => t.into_os_string().into_encoded_bytes(),
+            match rgit_fs::read_link_bytes(&file) {
+                Ok(t) => t,
                 Err(_) => return Ok(None),
             }
         } else {

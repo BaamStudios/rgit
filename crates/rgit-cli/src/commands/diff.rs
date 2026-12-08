@@ -871,7 +871,7 @@ impl NoIndexWalk<'_> {
         };
         let path = s.file.as_ref().expect("file");
         let data = if s.mode == 0o120000 {
-            std::fs::read_link(path).map(|t| t.into_os_string().into_encoded_bytes())
+            rgit_fs::read_link_bytes(path)
         } else {
             std::fs::read(path)
         };

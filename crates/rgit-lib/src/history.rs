@@ -1522,8 +1522,7 @@ impl Repository {
         let full = top.join(&*path.to_os_str_lossy());
         let meta = full.symlink_metadata().map_err(|e| Error::io(&full, e))?;
         if meta.file_type().is_symlink() {
-            return std::fs::read_link(&full)
-                .map(|t| t.into_os_string().into_encoded_bytes())
+            return rgit_fs::read_link_bytes(&full)
                 .map_err(|e| Error::io(&full, e));
         }
         let data = std::fs::read(&full).map_err(|e| Error::io(&full, e))?;

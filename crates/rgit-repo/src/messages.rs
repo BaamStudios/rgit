@@ -47,9 +47,13 @@ pub(crate) fn error_reading(path: impl Display) -> String {
     format!("error reading {path}")
 }
 
-pub(crate) fn dubious_ownership(path: impl Display) -> String {
+pub(crate) fn dubious_ownership(path: impl Display, owners: Option<&(String, String)>) -> String {
+    let who = owners.map_or_else(String::new, |(owner, user)| {
+        format!("'{path}' is owned by:\n\t{owner}\nbut the current user is:\n\t{user}\n")
+    });
     format!(
         "detected dubious ownership in repository at '{path}'\n\
+         {who}\
          To add an exception for this directory, call:\n\
          \n\
          \tgit config --global --add safe.directory {path}"

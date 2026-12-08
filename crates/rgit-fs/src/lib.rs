@@ -40,6 +40,9 @@
 pub mod cwd;
 mod fsync;
 mod hidden;
+mod link;
+#[cfg(windows)]
+pub mod owner;
 mod lock;
 pub mod messages;
 #[cfg(target_os = "macos")]
@@ -60,6 +63,7 @@ pub use fsync::{
     FsyncComponents, FsyncMethod, finish_batch, flush_counts, harden, harden_batched, skip_flushes,
 };
 pub use hidden::{HideDotFiles, hide_if_dot_file, hides_dot_git, set_hidden, set_hide_dot_files};
+pub use link::{probe_symlinks, read_link_bytes, symlink};
 pub use lock::{
     LOCK_SUFFIX, LockError, LockFile, LockHolder, LockOptions, PID_LOCK_SUFFIX, Timeout,
     process_alive,

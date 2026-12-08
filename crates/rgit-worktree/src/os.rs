@@ -18,18 +18,6 @@ pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
-/// The bytes of `path`.
-#[cfg(unix)]
-pub(crate) fn path_bytes(path: &Path) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt;
-    path.as_os_str().as_bytes().to_vec()
-}
-
-#[cfg(not(unix))]
-pub(crate) fn path_bytes(path: &Path) -> Vec<u8> {
-    path.to_string_lossy().replace('\\', "/").into_bytes()
-}
-
 /// `root` joined with the work tree relative `rel` (empty `rel` is `root`).
 pub(crate) fn join(root: &Path, rel: &[u8]) -> PathBuf {
     if rel.is_empty() {

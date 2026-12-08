@@ -182,14 +182,8 @@ fn is_executable(_: &fs::Metadata) -> bool {
     false
 }
 
-#[cfg(unix)]
 fn symlink(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(not(unix))]
-fn symlink(_: &Path, _: &Path) -> io::Result<()> {
-    Err(io::Error::from(io::ErrorKind::Unsupported))
+    rgit_fs::symlink(target, link)
 }
 
 /// Create the directory `path` unless it exists; a new directory gets the

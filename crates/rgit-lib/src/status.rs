@@ -1102,8 +1102,8 @@ impl Repository {
         let worktree = |path: &[u8], mode: u32| -> Result<Option<(ObjectId, Vec<u8>)>> {
             let file = os_path(top, path);
             let data = if core::type_bits(mode) == 0o120_000 {
-                match std::fs::read_link(&file) {
-                    Ok(t) => t.into_os_string().into_encoded_bytes(),
+                match rgit_fs::read_link_bytes(&file) {
+                    Ok(t) => t,
                     Err(_) => return Ok(None),
                 }
             } else {

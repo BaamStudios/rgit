@@ -365,8 +365,7 @@ impl State<'_> {
                 (mode, id)
             } else {
             let data = if meta.file_type().is_symlink() {
-                std::fs::read_link(&full)
-                    .map(|t| t.as_os_str().as_encoded_bytes().to_vec())
+                rgit_fs::read_link_bytes(&full)
                     .map_err(|e| Some(format!("readlink(\"{shown}\"): {e}")))?
             } else {
                 let raw =

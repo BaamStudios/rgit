@@ -628,6 +628,7 @@ fn check_ownership(
         Ok(warnings)
     } else {
         Err(Error::DubiousOwnership {
+            owners: safe::owners_report(&report),
             path: report,
             warnings,
         })

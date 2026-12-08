@@ -744,8 +744,7 @@ fn read_work_tree(repo: &Repo, path: &[u8], shown: &str) -> Result<Vec<u8>, Die>
         Die::Fatal(msg::cannot_lstat(shown, &rgit_messages::strerror(&e)))
     })?;
     let data = if meta.file_type().is_symlink() {
-        std::fs::read_link(&full)
-            .map(|t| t.into_os_string().into_encoded_bytes())
+        rgit_fs::read_link_bytes(&full)
             .map_err(|_| Die::Fatal(msg::cannot_read(shown)))?
     } else {
         std::fs::read(&full).map_err(|_| Die::Fatal(msg::cannot_read(shown)))?
