@@ -16,7 +16,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, T
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rgit_server::daemon::messages as msg;
@@ -124,13 +124,28 @@ struct Daemon {
     env: Vec<(OsString, OsString)>,
     max_connections: usize,
     children: Mutex<Vec<Child>>,
+    /// A connection has ended (with `children`).
+    ended: Condvar,
     /// One connection is taken in at a time.
     turn: Mutex<()>,
 }
 
 impl Daemon {
+    /// The connections that are being served. A thread that panicked with
+    /// the list in its hands has left it as it was: the daemon goes on
+    /// with it, it does not lose count of its children.
+    fn children(&self) -> MutexGuard<'_, Vec<Child>> {
+        self.children.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn live(&self) -> usize {
-        self.children.lock().map_or(0, |c| c.len())
+        self.children().len()
+    }
+
+    /// The connection served by `pid` has ended.
+    fn child_ended(&self, pid: u32) {
+        self.children().retain(|c| c.pid != pid);
+        self.ended.notify_all();
     }
 
     /// End one connection of a client that has more than one: the
@@ -138,9 +153,7 @@ impl Daemon {
     /// [`Daemon::add_child`]), which is the newest connection of the
     /// client that came first.
     fn kill_some_child(&self) {
-        let Ok(children) = self.children.lock() else {
-            return;
-        };
+        let children = self.children();
         if let Some(pair) = children.windows(2).find(|w| w[0].addr == w[1].addr) {
             sys::terminate(pair[0].pid);
         }
@@ -151,21 +164,32 @@ impl Daemon {
     /// (observed with git 2.56: with clients A, B, A, A, B connected in
     /// that order, the limit ends the last connection of A).
     fn add_child(&self, child: Child) {
-        if let Ok(mut children) = self.children.lock() {
-            let at = children
-                .iter()
-                .position(|c| c.addr == child.addr)
-                .unwrap_or(children.len());
-            children.insert(at, child);
-        }
+        let mut children = self.children();
+        let at = children
+            .iter()
+            .position(|c| c.addr == child.addr)
+            .unwrap_or(children.len());
+        children.insert(at, child);
     }
 
     fn handle(self: &Arc<Self>, stream: TcpStream, peer: SocketAddr) {
-        let Ok(_turn) = self.turn.lock() else { return };
+        let _turn = self.turn.lock().unwrap_or_else(|p| p.into_inner());
         if self.max_connections > 0 && self.live() >= self.max_connections {
             self.kill_some_child();
-            std::thread::sleep(Duration::from_secs(1));
-            if self.live() >= self.max_connections {
+            // Up to a second for a connection to end (git sleeps a second
+            // here, and the end of a child wakes it): connections beyond
+            // the limit do not hold up each other for a second each
+            // while there is room again.
+            let max = self.max_connections;
+            let full = |children: &mut Vec<Child>| children.len() >= max;
+            let waited =
+                self.ended
+                    .wait_timeout_while(self.children(), Duration::from_secs(1), full);
+            let live = match waited {
+                Ok((children, _)) => children.len(),
+                Err(poisoned) => poisoned.into_inner().0.len(),
+            };
+            if live >= max {
                 drop(stream);
                 self.log.error(msg::TOO_MANY_CHILDREN);
                 return;
@@ -174,6 +198,27 @@ impl Daemon {
         let Ok(output) = stream.try_clone() else {
             return;
         };
+        // The thread that waits for the child, before there is a child:
+        // without one (no more threads for this user) the connection is
+        // not served, and no child is left that nobody waits for.
+        let (hand_over, handed) = std::sync::mpsc::channel::<std::process::Child>();
+        let daemon = Arc::clone(self);
+        let waiter = std::thread::Builder::new().spawn(move || {
+            let Ok(mut child) = handed.recv() else {
+                return;
+            };
+            let pid = child.id();
+            let failed = !child.wait().is_ok_and(|status| status.success());
+            daemon.child_ended(pid);
+            daemon.log.info(&msg::disconnected(pid, failed));
+        });
+        if let Err(e) = waiter {
+            self.log.error(&format!(
+                "unable to create thread: {}",
+                rgit_messages::strerror(&e)
+            ));
+            return;
+        }
         let mut command = Command::new(&self.exe);
         command
             .arg("daemon")
@@ -184,7 +229,7 @@ impl Daemon {
             .env("REMOTE_PORT", peer.port().to_string())
             .stdin(Stdio::from(OwnedFd::from(stream)))
             .stdout(Stdio::from(OwnedFd::from(output)));
-        let mut child = match command.spawn() {
+        let child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
                 self.log
@@ -199,14 +244,8 @@ impl Daemon {
             pid,
             addr: peer.ip(),
         });
-        let daemon = Arc::clone(self);
-        std::thread::spawn(move || {
-            let failed = !child.wait().is_ok_and(|status| status.success());
-            if let Ok(mut children) = daemon.children.lock() {
-                children.retain(|c| c.pid != pid);
-            }
-            daemon.log.info(&msg::disconnected(pid, failed));
-        });
+        // The waiter is there (it ends only when this end is dropped).
+        let _ = hand_over.send(child);
     }
 }
 
@@ -226,13 +265,15 @@ pub fn accept(
         env,
         max_connections: opts.max_connections as usize,
         children: Mutex::new(Vec::new()),
+        ended: Condvar::new(),
         turn: Mutex::new(()),
     });
     let threads: Vec<_> = listeners
         .into_iter()
-        .map(|listener| {
+        .filter_map(|listener| {
             let daemon = Arc::clone(&daemon);
-            std::thread::spawn(move || {
+            let log = Arc::clone(&daemon);
+            let thread = std::thread::Builder::new().spawn(move || {
                 loop {
                     match listener.accept() {
                         Ok((stream, peer)) => daemon.handle(stream, peer),
@@ -247,9 +288,20 @@ pub fn accept(
                         }
                     }
                 }
-            })
+            });
+            thread
+                .inspect_err(|e| {
+                    log.log.error(&format!(
+                        "unable to create thread: {}",
+                        rgit_messages::strerror(e)
+                    ));
+                })
+                .ok()
         })
         .collect();
+    if threads.is_empty() {
+        return Ok(1);
+    }
     for thread in threads {
         let _ = thread.join();
     }
