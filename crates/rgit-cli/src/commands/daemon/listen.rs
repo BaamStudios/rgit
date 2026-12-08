@@ -20,6 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rgit_server::daemon::messages as msg;
+use crate::argv::CommandArgs as _;
 use socket2::{Domain, Protocol, Socket, Type};
 
 use super::imp::Options;
@@ -221,9 +222,9 @@ impl Daemon {
         }
         let mut command = Command::new(&self.exe);
         command
-            .arg("daemon")
-            .arg("--serve")
-            .args(&self.args)
+            .raw_arg("daemon")
+            .raw_arg("--serve")
+            .raw_args(&self.args)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .env("REMOTE_ADDR", remote_addr(&peer.ip()))
             .env("REMOTE_PORT", peer.port().to_string())

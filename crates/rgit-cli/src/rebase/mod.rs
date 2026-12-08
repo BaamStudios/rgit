@@ -3029,6 +3029,16 @@ pub fn abort(ctx: &mut Context) -> CmdResult {
     let head_name = rb.state.head_name.clone();
     if head_name.starts_with("refs/") {
         let what = msg::reflog(&rb.action, "abort", &msg::returning_to(&head_name));
+        // The branch goes back to where the rebase started, also when it
+        // was moved meanwhile.
+        let old = repo.refs.resolve(&head_name);
+        if old != Some(orig) {
+            let update = match old {
+                Some(o) => RefUpdate::update(head_name.as_str(), orig, Some(o)),
+                None => RefUpdate::create(head_name.as_str(), orig),
+            };
+            ref_tx(rb.ctx, &repo, update.message(what.clone()), false)?;
+        }
         attach_head(rb.ctx, &repo, &head_name, &what)?;
     } else {
         let what = msg::reflog(&rb.action, "abort", &msg::returning_to(&orig.to_hex()));
