@@ -656,9 +656,66 @@ fn attributes<'r>(job: &Job<'r>, index: Option<&'r rgit_index::Index>, tree_sour
     Attributes::new(&crate::attributes::options(repo), source)
 }
 
+/// The first path of `tree` (in tree order) that the index refuses: an
+/// empty, `.`, `..` or `.git` component, what NTFS or HFS+ take for
+/// `.git` (`core.protectNTFS`, `core.protectHFS`), a symbolic link named
+/// `.gitmodules`. Trees that cannot be read, or lie deeper than
+/// `max_depth`, are left to the walk that writes the archive.
+fn invalid_path(repo: &Repo, tree: &ObjectId, dir: &[u8], depth: i64, max_depth: i64) -> Option<Vec<u8>> {
+    if depth > max_depth {
+        return None;
+    }
+    let opts = crate::index_config::path_options();
+    let data = repo.read_tree_data(tree)?;
+    for e in TreeIter::new(repo.hash, &data) {
+        let e = e.ok()?;
+        let mut full = dir.to_vec();
+        full.extend_from_slice(e.name);
+        if e.is_tree() {
+            // git names the first file below a directory it refuses; an
+            // empty one has none, and is refused by its own name.
+            let valid = rgit_index::verify_path(&full, &opts);
+            let mut below = full.clone();
+            below.push(b'/');
+            if let Some(bad) = invalid_path(repo, &e.oid, &below, depth + 1, max_depth) {
+                return Some(bad);
+            }
+            if !valid {
+                return Some(full);
+            }
+            continue;
+        }
+        let mode = if EntryMode::from_bits(e.mode_bits).canonical() == EntryMode::LINK {
+            rgit_index::Mode::SYMLINK
+        } else {
+            rgit_index::Mode::FILE
+        };
+        if !rgit_index::verify_path_mode(&full, mode, &opts) {
+            return Some(full);
+        }
+    }
+    None
+}
+
 /// Write the archive.
 pub fn run(job: &Job<'_>, index: Option<&rgit_index::Index>, tree_source: Option<Option<ObjectId>>) -> Result<(), Die> {
     let repo = job.repo;
+    // No archive of a tree with a path that no checkout would take: its
+    // members would be `../x` or `.git/hooks/x` for whoever unpacks it.
+    // git refuses such a tree when it reads it into an index for the
+    // attributes (not with --worktree-attributes; rgit refuses it there
+    // too), whatever the pathspec selects.
+    if let Some(bad) = invalid_path(repo, &job.tree, b"", 0, repo.max_tree_depth()?) {
+        // git has created the output file by now; it stays empty.
+        drop(Dest::open(job.output.as_deref())?);
+        crate::argv::errln(&format!(
+            "error: {}",
+            rgit_porcelain::messages::invalid_path(&String::from_utf8_lossy(&bad))
+        ));
+        return Err(Die::Fatal(crate::messages::objects::failed_to_unpack_tree(
+            &job.tree.to_hex(),
+        )));
+    }
     let mut attrs = attributes(job, index, tree_source);
     let root = subtree(repo, &job.tree, &job.base);
     check_pathspec(job, &mut attrs, root.as_ref())?;

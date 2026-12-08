@@ -140,3 +140,52 @@ fn get_tar_commit_id() {
         .checks(Check::OUTPUT)
         .run();
 }
+
+/// A tree with a path that no checkout takes (`..`, `.git`, a symbolic
+/// link `.gitmodules`) is not archived: the members would be `sub/../x`
+/// or `.git/x` for whoever unpacks the archive. git refuses the tree when
+/// it reads it into an index, whatever the pathspec selects.
+#[cfg(unix)]
+#[test]
+fn invalid_paths_are_refused() {
+    // `evil`: a, sub/../x and .git/x; `link`: a and the link .gitmodules.
+    const TREES: &str = "!b=$(git hash-object -w a) && \
+        x=$(printf '100644 blob %s\\tx\\n' $b | git mktree) && \
+        d=$(printf '040000 tree %s\\t..\\n' $x | git mktree) && \
+        t=$(printf '100644 blob %s\\ta\\n040000 tree %s\\tsub\\n040000 tree %s\\t.git\\n' $b $d $x | git mktree) && \
+        git update-ref refs/heads/evil $(git commit-tree -m evil $t) && \
+        l=$(printf '100644 blob %s\\ta\\n120000 blob %s\\t.gitmodules\\n' $b $b | git mktree) && \
+        git update-ref refs/heads/link $(git commit-tree -m link $l)";
+    let mut fx = fixture().git(["-c", &format!("alias.trees={TREES}"), "trees"]);
+    if fx.is_skipped() {
+        return;
+    }
+    for args in [
+        &["evil"][..],
+        &["evil", "a"],
+        &["evil:sub"],
+        &["--format=zip", "evil"],
+        &["--prefix=p/", "evil"],
+        &["link"],
+        // Not what git refuses with: the entry is fine there.
+        &["-0", "--format=zip", "HEAD"],
+    ] {
+        check(&mut fx, args);
+    }
+    // git archives such a tree with --worktree-attributes (it reads no
+    // index then); rgit refuses it all the same.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rgit"))
+        .args(["archive", "--worktree-attributes", "evil"])
+        .current_dir(fx.work_dir())
+        .env("HOME", fx.home_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(128));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("error: invalid path '.git/x'"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
