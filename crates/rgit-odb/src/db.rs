@@ -604,6 +604,37 @@ impl ObjectDatabase {
         }
     }
 
+    /// The leading bytes of object `oid` of type `kind` when a pack of
+    /// this database's own object directory stores it whole: `enough` is
+    /// called as by [`rgit_pack::PackData::with_head`] (first with the
+    /// first `first` bytes, unchecked; then, if those are not enough, with
+    /// the whole object), and its last answer is returned.
+    ///
+    /// `false` without a call whenever [`ObjectDatabase::read`] could
+    /// give something else or would report something: with replace refs,
+    /// an allocation limit, a loose copy of the object (those are read
+    /// first) or an object that is not packed here in this form. The
+    /// caller then reads the object with [`ObjectDatabase::read`].
+    pub fn with_packed_head(
+        &self,
+        oid: &ObjectId,
+        kind: ObjectKind,
+        first: usize,
+        enough: &mut dyn FnMut(&[u8], bool) -> bool,
+    ) -> bool {
+        let Some(packs) = &self.packs else {
+            return false;
+        };
+        if self.has_replacements()
+            || self.bulk_pending.load(Ordering::Acquire)
+            || rgit_object::alloc::limit().is_some()
+            || ObjectStore::contains(self.loose.as_ref(), oid)
+        {
+            return false;
+        }
+        packs.set().with_object_head(oid, kind, first, enough)
+    }
+
     /// An object's type and content; follows replace refs
     /// ([`ObjectDatabase::replaced`]).
     pub fn read(&self, oid: &ObjectId) -> Result<Option<RawObject>, Error> {

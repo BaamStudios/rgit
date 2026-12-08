@@ -71,6 +71,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .ok_or_else(|| Die::Fatal(msg::bad_tree_object(&spec)))?;
     opts.resolve_objects(&mut repo)?;
     let pathspec = diff::pathspec(ctx, &repo, &args)?;
+    let depth = diff::index_max_depth(&repo, &opts, diff::DepthSide::Index)?;
     let (pathspec, attr_filter) = diff::attr_split(ctx, &mut repo, pathspec)?;
     let repo = repo;
     let (index, mtime) = repo.read_index()?;
@@ -87,7 +88,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             hash: repo.hash,
             submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
             dirty: Default::default(),
-            preload: 1,
+            preload: crate::commands::status::preload_threads(&repo),
         };
         let mut pairs = collect::index(&repo, &tree, &index, &pathspec, Some(&wt), false)?;
         if missing_unchanged {
@@ -125,6 +126,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     crate::submodules::IgnoreRules::drop_ignored(&repo, &mut pairs, opts.ignore_submodules()?, false)?;
     diff::attr_retain(&repo, &mut pairs, attr_filter)?;
+    diff::retain_max_depth(&mut pairs, &pathspec, depth);
     let mut out = Output::new(Some(&repo), repo.hash, &opts, formats, false)?;
     out.set_color(&opts)?;
     let (bytes, changed) = out.render(pairs)?;

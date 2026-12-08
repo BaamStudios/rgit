@@ -43,6 +43,13 @@ pub struct Repo {
     pub config: ConfigSet,
     /// The object format.
     pub hash: HashKind,
+    /// rgit's own modes (`rgit.correctness`, `rgit.performance`),
+    /// resolved once from the options, the environment and the
+    /// configuration when the repository was opened.
+    pub modes: rgit_config::Modes,
+    /// Invalid values met while [`Repo::modes`] was resolved (see
+    /// [`Repo::take_mode_warnings`]).
+    mode_warnings: Vec<String>,
     /// The object database (shared: the facade hands it to readers
     /// that outlive a call).
     pub odb: Arc<ObjectDatabase>,
@@ -224,6 +231,8 @@ impl Repo {
             .ok()
             .flatten()
             .unwrap_or(true);
+        let mut mode_warnings = Vec::new();
+        let modes = rgit_config::Modes::resolve(&config, env, options.modes, &mut mode_warnings);
         let cache_limit = config
             .int("core.deltaBaseCacheLimit")
             .ok()
@@ -287,6 +296,8 @@ impl Repo {
             setup,
             config,
             hash,
+            modes,
+            mode_warnings,
             odb: Arc::new(odb),
             dirs,
             object_dir_env: object_dirs,
@@ -301,6 +312,16 @@ impl Repo {
     /// opened (and since), oldest first; the list is empty afterwards.
     pub fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
         std::mem::take(&mut self.diagnostics)
+    }
+
+    /// The warnings about invalid `rgit.correctness`/`rgit.performance`
+    /// values (and their environment variables) met when the repository
+    /// was opened, without the `warning: ` prefix; the list is empty
+    /// afterwards. Not part of [`Repo::take_diagnostics`]: the command
+    /// line reports them once per process, the library with its
+    /// diagnostics.
+    pub fn take_mode_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.mode_warnings)
     }
 
     /// The packs of the repository's own object directory.

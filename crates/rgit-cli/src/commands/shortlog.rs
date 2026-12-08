@@ -87,6 +87,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ..Default::default()
     });
     let rest = parser.parse(argv)?.args;
+    // git's shortlog takes `--glob` only as `--glob=<pattern>`: the
+    // detached form is an unknown option there (t6018, a known breakage);
+    // rgit.correctness=strict accepts it (docs/modes/correctness.md).
+    if rest.iter().take_while(|a| *a != "--").any(|a| a == "--glob")
+        && !crate::modes::strict_outside(ctx)
+    {
+        return Err(Die::Output(parser.error_with_usage("unknown option `--glob'")));
+    }
     let mut groups = groups.take();
     if committer.get() {
         groups.push(Group::Committer);

@@ -401,3 +401,72 @@ fn hand_made() -> Vec<(&'static str, Vec<u8>)> {
         ("empty", pack(&[])),
     ]
 }
+
+/// With `--strict` or `--fsck-objects` (what `receive.fsckObjects` and
+/// `fetch.fsckObjects` come down to) the findings `fsck` only warns about
+/// are errors: a tree with `.git`, `..` or `.` does not get in. A setting
+/// for the message itself stands.
+#[test]
+fn strict_refuses_what_fsck_warns_about() {
+    // dotgit.pack, dotdot.pack, dot.pack: a commit, its tree with one
+    // entry of that name, the blob.
+    const PACKS: &str = "!b=$(echo hi | git hash-object -w --stdin) && \
+        for n in dotgit:.git dotdot:.. dot:. plain:file; do \
+            t=$(printf '100644 blob %s\\t%s\\n' $b ${n#*:} | git mktree) && \
+            c=$(git commit-tree -m $n $t) && \
+            printf '%s\\n%s\\n%s\\n' $c $t $b | git pack-objects -q --stdout >../${n%%:*}.pack || exit 1; \
+        done";
+    let mut fx = fixture()
+        .git(["init", "-q", "src"])
+        .git(["-C", "src", "-c", &format!("alias.packs={PACKS}"), "packs"])
+        .git(["init", "-q", "--bare", "dst.git"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let mut failures = Vec::new();
+    for name in ["dotgit", "dotdot", "dot", "plain"] {
+        let pack = std::fs::read(fx.work_dir().join(format!("{name}.pack"))).unwrap();
+        for args in [
+            &["index-pack", "--strict", "--stdin"][..],
+            &["index-pack", "--fsck-objects", "--stdin"],
+            &[
+                "index-pack",
+                "--strict=hasdotgit=warn,hasdotdot=ignore",
+                "--stdin",
+            ],
+            &["index-pack", "--stdin"],
+            &["unpack-objects", "--strict"],
+            &["unpack-objects", "--strict=hasdot=warn"],
+            &["unpack-objects"],
+        ] {
+            let mut argv = vec!["-C", "dst.git"];
+            argv.extend_from_slice(args);
+            let run = fx
+                .compare(&argv)
+                .stdin(pack.clone())
+                .checks([Check::ExitCode, Check::Stderr])
+                .try_run();
+            let out = match run {
+                Ok(Some(out)) => out,
+                Ok(None) => return,
+                Err(m) => {
+                    failures.push(m.to_string());
+                    continue;
+                }
+            };
+            // The plain rule, whatever git does: refused when strict.
+            let strict = args
+                .iter()
+                .any(|a| *a == "--strict" || *a == "--fsck-objects");
+            if strict && name != "plain" {
+                assert_eq!(out.rgit.code, Some(128), "{name} {args:?}");
+                let stderr = String::from_utf8_lossy(&out.rgit.stderr);
+                assert!(
+                    stderr.contains("error: object "),
+                    "{name} {args:?}: {stderr}"
+                );
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

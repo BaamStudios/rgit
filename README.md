@@ -308,6 +308,16 @@ git, `GIT_TEST_LONG`, the legacy tools installed and JGit available. The default
 reftable and SHA-256 configurations each ran about 34,500 valid cases; only
 t5504 cases 6-9 differ, as described above.
 
+## rgit-only modes
+
+By default rgit behaves exactly like git. Two settings git does not have
+switch on modes of rgit's own (details in [docs/modes/](docs/modes/README.md)):
+
+| Setting (environment) | Values | What it does |
+|---|---|---|
+| `rgit.correctness` (`RGIT_CORRECTNESS`) | `git` (default), `strict` | `strict` behaves as git's test suite says git *should* where git has known breakages (`test_expect_failure`); the cases and their state are tracked in [docs/modes/correctness.md](docs/modes/correctness.md). |
+| `rgit.performance` (`RGIT_PERFORMANCE`) | `default`, `fast`, `max` | more threads and memory (`fast`), plus no flushes to disk (`max`, unsafe); never a different result. Knobs and measurements: [docs/modes/performance.md](docs/modes/performance.md). |
+
 ## Building
 
 ```sh

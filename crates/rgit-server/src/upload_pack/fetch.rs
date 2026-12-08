@@ -58,6 +58,12 @@ pub(crate) fn oid(repo: &Repository<'_>, hex: &str) -> Option<ObjectId> {
 /// branch of that name. As in git, this looks at the repository's
 /// references as they are: neither a namespace nor `hideRefs` applies.
 pub(crate) fn resolve_ref(repo: &Repository<'_>, name: &str) -> Option<ObjectId> {
+    // The client's text: only what can be the name of a reference is
+    // looked up (not `/dev/zero`, not `../other.git/refs/heads/main`).
+    if !rgit_refs::name::is_valid_refname(name.as_bytes(), rgit_refs::name::RefNameFlags::ONELEVEL)
+    {
+        return None;
+    }
     let candidates = [
         name.to_owned(),
         format!("refs/{name}"),

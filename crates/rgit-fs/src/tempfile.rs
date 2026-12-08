@@ -19,6 +19,27 @@ const SUFFIX_LEN: usize = 6;
 const ATTEMPTS: usize = 100;
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
+/// Creates the directory `path` for the current user only (mode 0700, like
+/// mkdtemp(3)); fails when something is already there, also a symbolic
+/// link. For directories below a temporary directory shared with other
+/// users: what is put there (blobs, work tree copies, a program that goes
+/// in front of `PATH`) is not theirs to read or replace, whatever the
+/// umask is.
+///
+/// # Errors
+/// As [`std::fs::create_dir`].
+pub fn create_private_dir(path: impl AsRef<Path>) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::DirBuilder::new().create(path)
+    }
+}
+
 /// A file named `<prefix>XXXXXX` (six random characters), deleted when
 /// dropped, on `exit` and on fatal signals, unless it was persisted.
 #[derive(Debug)]
@@ -142,4 +163,26 @@ fn seed() -> u64 {
         h.write_u128(t.as_nanos());
     }
     h.finish()
+}
+
+#[cfg(all(test, unix))]
+mod private_dir_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::create_private_dir;
+
+    #[test]
+    fn only_the_user_gets_in() {
+        let base = std::env::temp_dir().join(format!("rgit-fs-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        create_private_dir(&base).unwrap();
+        let mode = std::fs::metadata(&base).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // Something there already, also a symbolic link, is not taken over.
+        assert!(create_private_dir(&base).is_err());
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&base, &link).unwrap();
+        assert!(create_private_dir(&link).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

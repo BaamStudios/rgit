@@ -348,3 +348,54 @@ fn source_message_uses_configured_abbreviation() {
     }
     fx.compare(["restore", "--source=v1", "--", "b"]).run();
 }
+
+/// A tree with entries no index accepts (`..`, `.git`, `GIT~1`) is never
+/// written to the work tree, also not by a restore that leaves the index
+/// alone: git reports each entry and restores the others. The repository
+/// is one level below the work directory, so a file written through `..`
+/// would show up in the compared work tree.
+#[cfg(unix)]
+#[test]
+fn restore_from_tree_refuses_invalid_paths() {
+    // Builds `refs/heads/evil` with the reference git: the same blob at
+    // `../hooks/post-checkout`, `.git/hooks/post-checkout`,
+    // `GIT~1/hooks/post-checkout` and `zz`.
+    const EVIL: &str = "!b=$(git hash-object -w a) && \
+        h=$(printf '100755 blob %s\\tpost-checkout\\n' $b | git mktree) && \
+        g=$(printf '040000 tree %s\\thooks\\n' $h | git mktree) && \
+        t=$(printf '040000 tree %s\\t..\\n040000 tree %s\\t.git\\n040000 tree %s\\tGIT~1\\n100644 blob %s\\tzz\\n' $g $g $g $b | git mktree) && \
+        git update-ref refs/heads/evil $(git commit-tree -m evil $t)";
+    let fixture = || {
+        Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q", "-b", "main", "repo"])
+            .write("repo/a", "a\n")
+            .git(["-C", "repo", "add", "a"])
+            .git(["-C", "repo", "commit", "-q", "-m", "one"])
+            .git(["-C", "repo", "-c", &format!("alias.evil={EVIL}"), "evil"])
+    };
+    for args in [
+        &["restore", "--source", "evil", "--", "."][..],
+        &["restore", "--source", "evil", "--overlay", "--", "."],
+        &["restore", "-s", "evil", "--", "*"],
+        &["restore", "-s", "evil", "-W", "--", ":/"],
+    ] {
+        let mut fx = fixture();
+        if fx.is_skipped() {
+            return;
+        }
+        let out = fx.compare(args).in_dir("repo").repo("repo").run();
+        let Some(out) = out else { return };
+        let stderr = String::from_utf8_lossy(&out.rgit.stderr);
+        for path in ["../hooks", ".git/hooks", "GIT~1/hooks"] {
+            assert!(
+                stderr.contains(&format!("error: invalid path '{path}/post-checkout'")),
+                "{args:?}: {stderr}"
+            );
+        }
+        // The reference result stays in the fixture; rgit matched it.
+        assert!(!fx.work_dir().join("hooks").exists());
+        assert!(!fx.work_dir().join("repo/.git/hooks/post-checkout").exists());
+        assert!(fx.work_dir().join("repo/zz").exists());
+    }
+}

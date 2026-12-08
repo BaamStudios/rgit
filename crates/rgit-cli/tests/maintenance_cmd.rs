@@ -490,3 +490,27 @@ fn for_each_repo() {
         ],
     );
 }
+
+/// The new crontab is handed to `crontab` in a temporary file that only
+/// the user can read and write (mkstemp(3)), not in one with a name that
+/// can be guessed and default permissions: `$TMPDIR` is shared with other
+/// users, and what the file holds becomes the user's crontab.
+#[cfg(unix)]
+#[test]
+fn crontab_file_is_private() {
+    const RECORD: &str = "#!/bin/sh\n\
+        if test \"$1\" = -l; then exit 0; fi\n\
+        ls -l \"$1\" | cut -c1-10 >mode.txt\n";
+    let mut fx = fixture().write_executable("crontab", RECORD);
+    if fx.is_skipped() {
+        return;
+    }
+    fx.compare(["maintenance", "start", "--scheduler=crontab"])
+        .env("GIT_TEST_MAINT_SCHEDULER", "crontab:./crontab")
+        .normalize(schedule_normalizers())
+        .normalize_state(schedule_normalizers())
+        .normalize(Normalizer::regex(r"/[^ ']*/state/work", "WORK"))
+        .run();
+    let mode = std::fs::read_to_string(fx.work_dir().join("mode.txt")).unwrap();
+    assert_eq!(mode, "-rw-------\n");
+}

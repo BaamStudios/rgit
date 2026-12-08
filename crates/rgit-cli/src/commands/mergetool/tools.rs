@@ -666,7 +666,7 @@ pub(crate) fn make_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
             name.push(CHARS[(seed % CHARS.len() as u64) as usize] as char);
         }
         let dir = rgit_fs::path::join(&base, &name);
-        match std::fs::create_dir(&dir) {
+        match rgit_fs::create_private_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),

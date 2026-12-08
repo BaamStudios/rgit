@@ -936,6 +936,24 @@ fn rename_or_copy(c: &Ctx<'_>, args: &[String], is_copy: bool, force: bool) -> C
         _ if is_copy => return Err(Die::Fatal(msg::TOO_MANY_COPY.to_owned())),
         _ => return Err(Die::Fatal(msg::TOO_MANY_RENAME.to_owned())),
     };
+    // git refuses to rename or copy a branch whose name is invalid, so a
+    // badly named branch cannot be renamed away (t1430, a known
+    // breakage); rgit.correctness=strict allows it
+    // (docs/modes/correctness.md).
+    // (The name as a reference: `HEAD` and `-dash` are fine there;
+    // `@{-N}` is resolved later.)
+    let bad_ref = !old.contains("@{")
+        && !rgit_refs::name::is_valid_refname(
+            format!("refs/heads/{old}").as_bytes(),
+            rgit_refs::name::RefNameFlags::default(),
+        );
+    if bad_ref && !crate::modes::get(c.config).correctness.is_strict() {
+        crate::argv::errln(&format!("fatal: {}", msg::invalid_branch_name(&old)));
+        return Err(match c.advisor.advise(Advice::RefSyntax, msg::HINT_REF_SYNTAX) {
+            Ok(()) => Die::Exit(128),
+            Err(e) => Die::Fatal(e),
+        });
+    }
     c.with_porcelain(|pc| {
         rgit_porcelain::branch::rename_or_copy(pc, &old, &new, is_copy, force, |n| {
             PorcelainOrDie(not_valid_name(c, n))

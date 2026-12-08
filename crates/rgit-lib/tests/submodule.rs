@@ -20,6 +20,13 @@ fn isolated() -> OpenOptions {
     options
 }
 
+/// [`isolated`] with `protocol.file.allow=always`: the submodules of
+/// these tests are cloned from local repositories, which a URL from
+/// `.gitmodules` may not name otherwise (git's tests set the same).
+fn file_allowed() -> OpenOptions {
+    isolated().config_override("protocol.file.allow", Some("always"))
+}
+
 fn text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).expect("git output is UTF-8 in these tests")
 }
@@ -104,7 +111,7 @@ fn submodules_like_git() {
         "-q",
     ]);
     let after = repo
-        .submodule_update(SubmoduleUpdateOptions::new().open_options(isolated()))
+        .submodule_update(SubmoduleUpdateOptions::new().open_options(file_allowed()))
         .unwrap();
     assert_eq!(after[0].state, SubmoduleState::Current);
     assert_eq!(after[0].checked_out, after[0].recorded);
@@ -132,7 +139,7 @@ fn submodules_like_git() {
     let moved = repo.submodules().unwrap();
     assert_eq!(moved[0].state, SubmoduleState::Modified);
     let back = repo
-        .submodule_update(SubmoduleUpdateOptions::new().open_options(isolated()))
+        .submodule_update(SubmoduleUpdateOptions::new().open_options(file_allowed()))
         .unwrap();
     assert_eq!(back[0].state, SubmoduleState::Current);
     assert_eq!(status(&fx, "ours"), status(&fx, "twin"));
@@ -169,6 +176,23 @@ fn update_with_init_clones() {
     // apart from the branch.
     let open = isolated().config_override("init.defaultbranch", Some("main"));
     let repo = open.open(root.join("ours")).unwrap();
+    // A URL from `.gitmodules` is not the user's: like `git submodule`,
+    // the update refuses a protocol with the policy `user` (the default
+    // of `file`) and clones nothing.
+    let refused = repo
+        .submodule_update(
+            SubmoduleUpdateOptions::new()
+                .init(true)
+                .open_options(open.clone()),
+        )
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("transport 'file' not allowed"),
+        "{refused}"
+    );
+    assert!(!root.join("ours/.git/modules/s/HEAD").exists());
+    assert!(!root.join("ours/s/s.txt").exists());
+    let open = open.config_override("protocol.file.allow", Some("always"));
     let after = repo
         .submodule_update(SubmoduleUpdateOptions::new().init(true).open_options(open))
         .unwrap();

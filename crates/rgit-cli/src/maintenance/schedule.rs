@@ -337,18 +337,25 @@ fn crontab_update(programs: &Programs, region: Option<(&Invocation, u32)>) -> Re
         out.push_str(CRON_END);
         out.push('\n');
     }
-    let tmp = std::env::temp_dir().join(format!(
-        ".git_cron_edit_tmp{}{}",
-        std::process::id(),
-        random_minute()
-    ));
-    let written = std::fs::write(&tmp, out.as_bytes());
-    let tmp_arg = tmp.to_string_lossy().into_owned();
-    let ok = written.is_ok()
-        && programs
+    // Like mkstemp(3): a new file that only this user can read and write.
+    // With a name others can guess (process id, minute), another user of
+    // a shared temporary directory could put a file or a symbolic link
+    // there first, and so choose the file that is written or change what
+    // `crontab` installs. Removed when dropped.
+    let written = rgit_fs::TempFile::new_in(std::env::temp_dir(), ".git_cron_edit_tmp").and_then(
+        |mut tmp| {
+            use std::io::Write as _;
+            tmp.write_all(out.as_bytes())?;
+            tmp.flush()?;
+            Ok(tmp)
+        },
+    );
+    let ok = written.is_ok_and(|tmp| {
+        let tmp_arg = tmp.path().to_string_lossy().into_owned();
+        programs
             .run(Scheduler::Crontab, &[&tmp_arg])
-            .is_some_and(|mut c| c.stdin(Stdio::null()).status().is_ok_and(|s| s.success()));
-    let _ = std::fs::remove_file(&tmp);
+            .is_some_and(|mut c| c.stdin(Stdio::null()).status().is_ok_and(|s| s.success()))
+    });
     if ok {
         Ok(())
     } else {

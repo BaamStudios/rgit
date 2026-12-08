@@ -24,7 +24,7 @@ macro_rules! eprintln {
     ($($arg:tt)*) => {{
         let mut line = ::std::format!($($arg)*);
         line.push('\n');
-        $crate::write_stderr(&line)
+        $crate::write_stderr(&$crate::argv::message_line(&line))
     }};
 }
 
@@ -78,6 +78,7 @@ mod large;
 mod library;
 mod maintenance;
 mod messages;
+mod modes;
 mod notes;
 use rgit_porcelain::objects;
 mod odb_env;
@@ -162,12 +163,12 @@ impl Die {
         match self {
             Die::Fatal(m) => {
                 rgit_trace::trace2::error(&m);
-                argv::errln(&prefixed(Level::Fatal, &m));
+                argv::errln(&prefixed(Level::Fatal, &argv::without_controls(&m)));
                 rgit_messages::EXIT_FATAL
             }
             Die::Error(m, code) => {
                 rgit_trace::trace2::error(&m);
-                argv::errln(&prefixed(Level::Error, &m));
+                argv::errln(&prefixed(Level::Error, &argv::without_controls(&m)));
                 code
             }
             Die::Output(e) => e.emit(),

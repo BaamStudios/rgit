@@ -246,6 +246,10 @@ pub fn could_not_open_output(path: &str) -> String {
 
 pub const MAX_DEPTH_WILDCARD: &str = "--max-depth cannot be used with wildcard pathspecs";
 
+pub const MAX_DEPTH_WORKTREE: &str = "max-depth is not supported for worktree diffs";
+
+pub const MAX_DEPTH_INDEX: &str = "max-depth is not supported for index diffs";
+
 pub const NO_INDEX_PATHSPEC_NEEDS_DIRS: &str = "warning: Limiting comparison with pathspecs is only supported if both paths are directories.\n";
 
 /// The diff options as the parse-options based commands list them in

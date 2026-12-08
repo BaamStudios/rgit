@@ -10,6 +10,12 @@
 //! by bit, which costs nothing to set up and is fast enough for a few
 //! symbols.
 //!
+//! The same holds on a larger scale for the start of a commit (its
+//! headers and subject, some hundred bytes): zlib's tables for a dynamic
+//! block cost more to build than those bytes cost to decode. From
+//! [`TABLE_MIN`] bytes on the literal/length code goes through a small
+//! lookup table of its own (512 entries, cheap to fill).
+//!
 //! The decoder is deliberately strict: whatever it does not plainly
 //! understand (a preset dictionary, a code zlib rejects or might reject,
 //! the end of the stream before `limit` bytes, input running out) gives
@@ -152,6 +158,22 @@ impl Bits<'_> {
         None
     }
 
+    /// One symbol of the literal/length code `h` through its lookup
+    /// `table` ([`lit_table`]); codes longer than the table's index and
+    /// the last bits of the input go bit by bit.
+    #[inline]
+    fn decode_lit(&mut self, table: &LitTable, h: &Huffman<288>) -> Option<u16> {
+        let _ = self.need(MAX_BITS as u32);
+        let e = table[(self.buf & (LIT_TABLE_LEN as u64 - 1)) as usize];
+        let len = u32::from(e & 15);
+        if len == 0 || len > self.count {
+            return self.decode(h);
+        }
+        self.buf >>= len;
+        self.count -= len;
+        Some(e >> 4)
+    }
+
     /// One symbol of the code length code through its lookup table.
     #[inline]
     fn decode_cl(&mut self, table: &[u8; 128]) -> Option<u8> {
@@ -181,6 +203,40 @@ fn cl_table(h: &Huffman<19>) -> [u8; 128] {
             let mut i = rev as usize;
             while i < 128 {
                 table[i] = sym << 3 | len as u8;
+                i += 1 << len;
+            }
+            code += 1;
+        }
+        code <<= 1;
+    }
+    table
+}
+
+/// Bits of input that index a [`LitTable`].
+const LIT_TABLE_BITS: u32 = 9;
+const LIT_TABLE_LEN: usize = 1 << LIT_TABLE_BITS;
+
+/// A literal/length code as a table indexed by the next
+/// [`LIT_TABLE_BITS`] input bits: symbol << 4 | code length (0: the code
+/// that starts that way is longer).
+type LitTable = [u16; LIT_TABLE_LEN];
+
+/// Output sizes from which the literal/length code is decoded through a
+/// [`LitTable`]: below, filling the table costs more than it saves.
+const TABLE_MIN: usize = 96;
+
+fn lit_table(h: &Huffman<288>) -> LitTable {
+    let mut table = [0u16; LIT_TABLE_LEN];
+    let mut code = 0u32;
+    let mut index = 0usize;
+    for len in 1..=LIT_TABLE_BITS {
+        for _ in 0..h.counts[len as usize] {
+            let entry = h.symbols[index] << 4 | len as u16;
+            index += 1;
+            let rev = code.reverse_bits() >> (32 - len);
+            let mut i = rev as usize;
+            while i < LIT_TABLE_LEN {
+                table[i] = entry;
                 i += 1 << len;
             }
             code += 1;
@@ -278,10 +334,14 @@ pub(crate) fn inflate_head(input: &[u8], out: &mut [u8]) -> Option<()> {
                     n += 1;
                 }
             }
-            1 => n = codes(&mut bits, &FIXED_LIT, &FIXED_DIST, out, n)?,
+            1 => {
+                let table = (limit >= TABLE_MIN).then(|| lit_table(&FIXED_LIT));
+                n = codes(&mut bits, &FIXED_LIT, table.as_ref(), &FIXED_DIST, out, n)?;
+            }
             2 => {
                 let (lit, dist) = dynamic_codes(&mut bits)?;
-                n = codes(&mut bits, &lit, &dist, out, n)?;
+                let table = (limit >= TABLE_MIN).then(|| lit_table(&lit));
+                n = codes(&mut bits, &lit, table.as_ref(), &dist, out, n)?;
             }
             _ => return None,
         }
@@ -351,16 +411,21 @@ fn dynamic_codes(bits: &mut Bits<'_>) -> Option<(Huffman<288>, Huffman<30>)> {
 }
 
 /// Decode one block's symbols into `out` from position `n` until the end
-/// of the block or until `out` is full; returns the new position.
+/// of the block or until `out` is full; returns the new position. `table`
+/// is the [`lit_table`] of `lit`, when the block is decoded through one.
 fn codes(
     bits: &mut Bits<'_>,
     lit: &Huffman<288>,
+    table: Option<&LitTable>,
     dist: &Huffman<30>,
     out: &mut [u8],
     mut n: usize,
 ) -> Option<usize> {
     while n < out.len() {
-        let sym = bits.decode(lit)? as usize;
+        let sym = match table {
+            Some(table) => bits.decode_lit(table, lit)?,
+            None => bits.decode(lit)?,
+        } as usize;
         if sym < 256 {
             out[n] = sym as u8;
             n += 1;
@@ -408,8 +473,19 @@ mod tests {
     fn check(data: &[u8]) {
         for level in [0, 1, 6, 9] {
             let z = zlib(data, level);
-            for limit in [1, 2, 5, 20, data.len().saturating_sub(1)] {
-                if limit == 0 || limit >= data.len() {
+            for limit in [
+                1,
+                2,
+                5,
+                20,
+                TABLE_MIN - 1,
+                TABLE_MIN,
+                300,
+                1000,
+                data.len().saturating_sub(1),
+                data.len(),
+            ] {
+                if limit == 0 || limit > data.len() {
                     continue;
                 }
                 let mut out = vec![0u8; limit];
@@ -442,6 +518,50 @@ mod tests {
         let mut delta = vec![0x90, 0x4e, 0xa1, 0x4e, 0x91, 0x00, 0x10];
         delta.extend_from_slice(&text[..300]);
         check(&delta);
+    }
+
+    /// Texts like commits (hex ids, names, prose), each in every length:
+    /// through the table and bit by bit the same bytes come out.
+    #[test]
+    fn table_and_bits_decode_the_same() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..40 {
+            let mut text = format!("tree {:040x}\n", u128::from(next()) * u128::from(next()));
+            for _ in 0..round % 3 {
+                text.push_str(&format!("parent {:040x}\n", u128::from(next()) << 60));
+            }
+            text.push_str("author A U Thor <author@example.com> 1700000000 +0100\n");
+            text.push_str("committer C O Mitter <committer@example.com> 1700000001 +0100\n\n");
+            for word in 0..round * 9 {
+                let w = next();
+                text.push_str(
+                    ["fix ", "the ", "walk: ", "\n\n", "Signed-off-by: "][w as usize % 5],
+                );
+                if word % 7 == 0 {
+                    text.push_str(&format!("{w:x}\n"));
+                }
+            }
+            let data = text.as_bytes();
+            for level in [1, 6, 9] {
+                let z = zlib(data, level);
+                for limit in (1..=data.len()).step_by(7).chain([data.len()]) {
+                    let mut out = vec![0u8; limit];
+                    let done = inflate_head(&z, &mut out);
+                    assert!(done.is_some(), "round {round} level {level} limit {limit}");
+                    assert_eq!(
+                        out,
+                        &data[..limit],
+                        "round {round} level {level} limit {limit}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

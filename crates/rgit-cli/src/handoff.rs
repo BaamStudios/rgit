@@ -110,7 +110,7 @@ impl GitShim {
                 .unwrap_or(0);
             let dir =
                 std::env::temp_dir().join(format!("rgit-handoff-{}-{nanos}", std::process::id()));
-            std::fs::create_dir(&dir).ok()?;
+            rgit_fs::create_private_dir(&dir).ok()?;
             let shim = GitShim { dir };
             std::os::unix::fs::symlink(me, shim.dir.join("git")).ok()?;
             Some(shim)

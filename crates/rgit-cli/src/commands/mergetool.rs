@@ -46,6 +46,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let a = argv[i].as_str();
         i += 1;
         match a {
+            // `--help-all` is a usage error for git's script (t1517, a
+            // known breakage); answered only with rgit.correctness=strict.
+            "--help-all" if argv.len() == 2 && !crate::modes::strict_outside(ctx) => {
+                return usage();
+            }
             "-h" | "--help-all" if argv.len() == 2 => {
                 println!("{}", msg::MERGETOOL_USAGE);
                 return Ok(0);

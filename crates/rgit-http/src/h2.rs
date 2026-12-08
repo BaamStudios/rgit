@@ -433,6 +433,17 @@ impl<T: Read + Write> H2Conn<T> {
 
     fn decode(&mut self, block: &[u8]) -> Result<Vec<(String, String)>, H2Error> {
         match self.dec.decode(block) {
+            // A field value with a line break or a NUL is malformed
+            // (RFC 9113, 8.2.1): as a `location` it would become header
+            // lines of the next request.
+            Ok(fields)
+                if fields
+                    .iter()
+                    .any(|(_, v)| v.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))) =>
+            {
+                self.broken = true;
+                Err(H2Error::Protocol("malformed header field".into()))
+            }
             Ok(fields) => Ok(fields
                 .into_iter()
                 .map(|(n, v)| {

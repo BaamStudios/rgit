@@ -25,7 +25,7 @@ crates/rgit-fs/src/cwd.rs:std::env::var_os  #724 start-up directory handed down 
 crates/rgit-fs/src/cwd.rs:std::env::current_dir  #724 records the start-up directory of the command line
 crates/rgit-fs/src/fsync.rs:static HARDWARE_FLUSHES  #734 flush counters for trace2 statistics, no settings
 crates/rgit-fs/src/fsync.rs:static WRITEOUTS  #734 flush counters for trace2 statistics, no settings
-crates/rgit-fs/src/fsync.rs:static DISABLED  #724 GIT_TEST_FSYNC switch of the test suite, read once
+crates/rgit-fs/src/fsync.rs:static DISABLED  #724 GIT_TEST_FSYNC switch of the test suite, read once; rgit.performance.fsync=false (skip_flushes) set only by the command line (#590)
 crates/rgit-fs/src/fsync.rs:std::env::var  #724 GIT_TEST_FSYNC switch of the test suite, read once
 crates/rgit-fs/src/fsync.rs:static BATCH_DIR  #724 pending core.fsyncMethod=batch flush; belongs into the object database's write session
 crates/rgit-fs/src/hidden.rs:static MODE  #724 core.hideDotFiles (Windows) set by the host; should come with the write options

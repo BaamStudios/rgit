@@ -116,6 +116,11 @@ pub fn too_slow(limit: u64, secs: u64) -> String {
 /// libcurl: the connection closed before a response.
 pub const EMPTY_REPLY: &str = "Empty reply from server";
 
+/// libcurl: a line of the response is longer than any is read.
+pub const TOO_LARGE: &str = "A value or data field grew larger than allowed";
+/// libcurl: a response with more header lines than are read.
+pub const TOO_MANY_HEADERS: &str = "Too many response headers, 5000 is max";
+
 /// libcurl: a redirect to a protocol that is not allowed.
 pub fn protocol_disabled(scheme: &str) -> String {
     format!("Protocol \"{scheme}\" not supported or disabled in libcurl")

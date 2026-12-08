@@ -77,6 +77,9 @@ fn valid_head(head: &Path) -> bool {
     hex >= rgit_hash::HashKind::Sha1.hex_len()
 }
 
+/// The largest file that is read as a `.git` file (as in git).
+const MAX_GITFILE_SIZE: u64 = 1 << 20;
+
 /// Read a `.git` file and return the absolute, resolved repository path it
 /// points to. `base` resolves a relative `gitfile`.
 pub fn read_gitfile(
@@ -88,6 +91,12 @@ pub fn read_gitfile(
     let meta = std::fs::metadata(&abs).map_err(|_| GitfileError::Read)?;
     if !meta.is_file() {
         return Err(GitfileError::NotRegular);
+    }
+    // A server is handed this path by its client: a pack file of some
+    // exported repository must not be read into memory to find out that
+    // it is no `.git` file.
+    if meta.len() > MAX_GITFILE_SIZE {
+        return Err(GitfileError::TooLarge);
     }
     let data = std::fs::read(&abs).map_err(|_| GitfileError::Read)?;
     let Some(rest) = data.strip_prefix(b"gitdir: ") else {

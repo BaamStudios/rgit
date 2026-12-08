@@ -444,6 +444,14 @@ impl FilesStore {
     }
 
     fn read_loose(&self, name: &str) -> Result<LooseRead, Error> {
+        // The name becomes a path below the git directory. One that
+        // would leave it (`/dev/zero`, `../other.git/refs/heads/main`),
+        // or that names a reference's file in a second way
+        // (`refs/./heads/main`), is no reference: a server gets such
+        // names from its clients.
+        if !is_plain_name(name) {
+            return Ok(LooseRead::Missing);
+        }
         read_loose_path(&self.ref_path(name), self.kind)
     }
 
@@ -594,6 +602,30 @@ fn is_ref_symlink(path: &Path) -> bool {
     std::fs::read_link(path).is_ok_and(|t| t.to_str().is_some_and(|s| s.starts_with("refs/")))
 }
 
+/// Whether `name` is a relative path of plain components: not empty, no
+/// empty, `.` or `..` component, nothing a file system takes for a
+/// separator or a drive.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name
+            .bytes()
+            .any(|b| b == 0 || b == b'\\' || (cfg!(windows) && b == b':'))
+        && name.split('/').all(|c| !matches!(c, "" | "." | ".."))
+}
+
+/// More than a loose reference file holds (an object id, or `ref: ` and
+/// a name). Whatever else the path names is not read past this.
+const MAX_LOOSE_SIZE: u64 = 64 * 1024;
+
+/// The first [`MAX_LOOSE_SIZE`] bytes of the file at `path`.
+fn read_start(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let mut data = Vec::with_capacity(128);
+    file.take(MAX_LOOSE_SIZE).read_to_end(&mut data)?;
+    Ok(data)
+}
+
 fn read_loose_path(path: &Path, kind: HashKind) -> Result<LooseRead, Error> {
     if let Ok(target) = std::fs::read_link(path) {
         if let Some(s) = target.to_str() {
@@ -606,7 +638,7 @@ fn read_loose_path(path: &Path, kind: HashKind) -> Result<LooseRead, Error> {
             }
         }
     }
-    match std::fs::read(path) {
+    match read_start(path) {
         Ok(data) => Ok(match loose::parse(&data, kind) {
             Some(t) => LooseRead::Value(t),
             None => LooseRead::Broken,

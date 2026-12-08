@@ -312,11 +312,17 @@ impl StrictSettings {
         Ok(())
     }
 
-    /// The severity of `id` after the settings.
+    /// The severity of `id` after the settings. What `fsck` only warns
+    /// about is an error here: `receive.fsckObjects` is there to keep a
+    /// tree with `.git` or `..` out of the repository, not to mention it.
+    /// A setting for the message itself stands (`hasDotgit=warn`).
     pub(crate) fn severity(&self, id: MsgId) -> Severity {
-        self.severities
-            .get(&id)
-            .copied()
-            .unwrap_or_else(|| id.default_severity())
+        match self.severities.get(&id) {
+            Some(severity) => *severity,
+            None => match id.default_severity() {
+                Severity::Warn => Severity::Error,
+                severity => severity,
+            },
+        }
     }
 }

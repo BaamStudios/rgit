@@ -56,7 +56,9 @@ pub mod spawn;
 mod tempfile;
 mod touch;
 
-pub use fsync::{FsyncComponents, FsyncMethod, finish_batch, flush_counts, harden, harden_batched};
+pub use fsync::{
+    FsyncComponents, FsyncMethod, finish_batch, flush_counts, harden, harden_batched, skip_flushes,
+};
 pub use hidden::{HideDotFiles, hide_if_dot_file, hides_dot_git, set_hidden, set_hide_dot_files};
 pub use lock::{
     LOCK_SUFFIX, LockError, LockFile, LockHolder, LockOptions, PID_LOCK_SUFFIX, Timeout,
@@ -70,5 +72,5 @@ pub use registry::{
 };
 pub use remove::remove_file;
 pub use rename::rename;
-pub use tempfile::{OBJECT_PREFIX, PACK_PREFIX, TempFile};
+pub use tempfile::{OBJECT_PREFIX, PACK_PREFIX, TempFile, create_private_dir};
 pub use touch::{set_modified, touch_now};

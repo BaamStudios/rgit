@@ -195,6 +195,72 @@ pub fn check_max_depth(opts: &options::DiffOpts, ps: &Pathspec) -> Result<(), Di
     Ok(())
 }
 
+/// What a diff that is not between two trees compares, for
+/// [`index_max_depth`].
+#[derive(Clone, Copy)]
+pub enum DepthSide {
+    /// The index or a tree with the work tree.
+    Worktree,
+    /// A tree with the index (`--cached`), or a tree with the work tree
+    /// through the index (`diff <tree>`).
+    Index,
+}
+
+/// `--max-depth` of a diff with the index or the work tree. git supports
+/// it only between trees and dies here (t4072 marks that as a known
+/// breakage); with `rgit.correctness=strict` the depth is returned for
+/// [`retain_max_depth`] (docs/modes/correctness.md).
+pub fn index_max_depth(
+    repo: &rgit_porcelain::Repo,
+    opts: &options::DiffOpts,
+    side: DepthSide,
+) -> Result<Option<usize>, Die> {
+    let Some(depth) = opts.max_depth else {
+        return Ok(None);
+    };
+    if repo.modes.correctness.is_strict() {
+        return Ok(Some(depth));
+    }
+    Err(Die::Fatal(
+        match side {
+            DepthSide::Worktree => crate::messages::diff::MAX_DEPTH_WORKTREE,
+            DepthSide::Index => crate::messages::diff::MAX_DEPTH_INDEX,
+        }
+        .to_string(),
+    ))
+}
+
+/// Keeps the changed files at most `depth` directories below the shortest
+/// pathspec item they match (the top for no pathspec): as
+/// `diff-tree --max-depth` without the entries for the trees at the
+/// boundary, which an index does not have.
+pub fn retain_max_depth(pairs: &mut Vec<collect::Pair>, ps: &Pathspec, depth: Option<usize>) {
+    let Some(depth) = depth else {
+        return;
+    };
+    let below = |path: &[u8]| -> Option<usize> {
+        let slashes = |b: &[u8]| b.iter().filter(|&&c| c == b'/').count();
+        let items: Vec<_> = ps.items().iter().filter(|i| !i.is_exclude()).collect();
+        if items.is_empty() {
+            return Some(slashes(path));
+        }
+        items
+            .iter()
+            .filter(|i| i.match_path(path).is_some())
+            .map(|i| {
+                let pat = i.pattern();
+                let pat = pat.strip_suffix(b"/").unwrap_or(pat);
+                if pat.is_empty() {
+                    slashes(path)
+                } else {
+                    slashes(path.get(pat.len()..).unwrap_or_default())
+                }
+            })
+            .min()
+    };
+    pairs.retain(|p| below(&p.path).is_some_and(|d| d <= depth));
+}
+
 /// `attr:` pathspec magic in the diff family: the changes are collected
 /// without a pathspec, and [`attr_retain`] keeps those the pathspec with
 /// its attribute requirements selects.

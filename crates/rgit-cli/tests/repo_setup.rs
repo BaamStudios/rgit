@@ -220,3 +220,38 @@ fn setup_errors() {
         &["rev-parse", "--git-dir"],
     );
 }
+
+/// A `.git` file of more than 1 MiB is not read (a server is told the
+/// path by its client: it could be any large file).
+#[test]
+fn gitfile_too_large() {
+    let mut fx = fixture()
+        .write("limit/.git", vec![b'x'; 1 << 20])
+        .write("large/.git", vec![b'x'; (1 << 20) + 1]);
+    if fx.is_skipped() {
+        return;
+    }
+    for dir in ["limit", "large"] {
+        same(&mut fx, dir, &[], &["rev-parse", "--git-dir"]);
+        same(&mut fx, dir, &[], &["upload-pack", "."]);
+        same(&mut fx, dir, &[], &["upload-pack", ".git"]);
+        same(
+            &mut fx,
+            "",
+            &[],
+            &["--git-dir", &format!("{dir}/.git"), "status"],
+        );
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rgit"))
+        .args(["rev-parse", "--git-dir"])
+        .current_dir(fx.work_dir().join("large"))
+        .env("HOME", fx.home_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("too large to be a .git file"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -316,7 +316,9 @@ fn load_config_into(
         &command_line(ctx),
         ScopeFilter::default(),
         set,
-    )
+    )?;
+    crate::modes::get(set);
+    Ok(())
 }
 
 /// Print a setup error like git (all lines, last one `fatal:`) and exit 128.

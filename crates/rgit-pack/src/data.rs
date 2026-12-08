@@ -234,6 +234,56 @@ impl PackData {
         inflate_exact(input, size, h.offset)
     }
 
+    /// The leading bytes of the object stored whole in entry `h`, without
+    /// inflating the rest when they are enough (a history walk shown
+    /// `--oneline` uses the headers and the subject of a commit, less
+    /// than half of an average one).
+    ///
+    /// `enough` is called with the first `first` bytes of the object
+    /// (all of a smaller object) and whether those are all of it; when it
+    /// returns `false` (or `first` is 0), it is called with the whole
+    /// object and `true`. Returns what the last call returned. `false`
+    /// also for an entry this does not handle: too large, or one that
+    /// does not inflate cleanly to its size. The caller then reads the
+    /// object the usual way, which reports the problem.
+    ///
+    /// The first bytes are decoded without zlib ([`crate::inflate_head`]:
+    /// for some hundred bytes zlib's set-up costs more than the
+    /// decoding), and neither the end of the stream nor its checksum is
+    /// looked at then.
+    pub fn with_head(
+        &self,
+        h: &EntryHeader,
+        first: usize,
+        enough: &mut dyn FnMut(&[u8], bool) -> bool,
+    ) -> bool {
+        let Ok(input) = self.entry_bytes(h.data_offset) else {
+            return false;
+        };
+        let size = match usize::try_from(h.size) {
+            Ok(size) if size <= SCRATCH_MAX => size,
+            _ => return false,
+        };
+        with_inflater(|d, scratch| {
+            let limit = first.min(size);
+            if limit > 0 {
+                scratch.clear();
+                scratch.resize(limit, 0);
+                if crate::inflate_head::inflate_head(input, scratch).is_some() {
+                    if enough(scratch, limit == size) {
+                        return true;
+                    }
+                    if limit == size {
+                        // That was all of it.
+                        return false;
+                    }
+                }
+            }
+            scratch.clear();
+            inflate_with(d, input, size, h.offset, scratch).is_ok() && enough(scratch, true)
+        })
+    }
+
     /// Inflate at most `limit` bytes of the data of entry `h` (for reading
     /// the sizes at the start of a delta without inflating all of it).
     pub fn inflate_prefix(&self, h: &EntryHeader, limit: usize) -> Result<Vec<u8>, Error> {
@@ -244,7 +294,7 @@ impl PackData {
                 return Ok(head[..limit].to_vec());
             }
         }
-        with_inflater(|d| {
+        with_inflater(|d, _| {
             let mut out = Vec::with_capacity(limit);
             loop {
                 let consumed = d.total_in() as usize;
@@ -276,55 +326,87 @@ pub(crate) fn inflate_exact(
     size: usize,
     offset: u64,
 ) -> Result<(Vec<u8>, u64), Error> {
-    with_inflater(|d| inflate_with(d, input, size, offset))
+    with_inflater(|d, scratch| {
+        if size > SCRATCH_MAX {
+            let mut out = Vec::new();
+            let consumed = inflate_with(d, input, size, offset, &mut out)?;
+            return Ok((out, consumed));
+        }
+        // A small object: inflate it into the scratch buffer, which has
+        // the spare room, and hand out a copy of exactly its size.
+        scratch.clear();
+        let consumed = inflate_with(d, input, size, offset, scratch)?;
+        Ok((scratch.as_slice().to_vec(), consumed))
+    })
 }
 
+/// Output room beyond the expected size. zlib decodes through its fast
+/// loop only while this much output space is left (zlib-rs: 260 bytes);
+/// below that every symbol goes through the general state machine. With a
+/// buffer of exactly the object's size that was the last 260 bytes of
+/// every object: about a third of an average commit and all of a small
+/// tree or delta.
+const INFLATE_SLACK: usize = 288;
+
+/// Objects up to this size are inflated into the thread's scratch buffer
+/// and copied out, so that the spare room is not allocated (and kept) per
+/// object. Larger ones get it in their own buffer, where it is small
+/// against the size.
+const SCRATCH_MAX: usize = 32 * 1024;
+
 /// Run `f` with this thread's inflater, reset to the start of a zlib
-/// stream: setting one up costs about as much as inflating a small object.
-fn with_inflater<T>(f: impl FnOnce(&mut Decompress) -> T) -> T {
+/// stream (setting one up costs about as much as inflating a small
+/// object), and its scratch buffer.
+fn with_inflater<T>(f: impl FnOnce(&mut Decompress, &mut Vec<u8>) -> T) -> T {
     thread_local! {
-        static INFLATER: std::cell::RefCell<Option<Decompress>> = const { std::cell::RefCell::new(None) };
+        static INFLATER: std::cell::RefCell<Option<(Decompress, Vec<u8>)>> = const { std::cell::RefCell::new(None) };
     }
-    let mut d = match INFLATER.with_borrow_mut(Option::take) {
-        Some(mut d) => {
+    let (mut d, mut scratch) = match INFLATER.with_borrow_mut(Option::take) {
+        Some((mut d, scratch)) => {
             d.reset(true);
-            d
+            (d, scratch)
         }
-        None => Decompress::new(true),
+        None => (Decompress::new(true), Vec::new()),
     };
-    let r = f(&mut d);
-    INFLATER.with_borrow_mut(|slot| *slot = Some(d));
+    let r = f(&mut d, &mut scratch);
+    INFLATER.with_borrow_mut(|slot| *slot = Some((d, scratch)));
     r
 }
 
+/// Inflate the zlib stream at the start of `input` into the empty `out`,
+/// which must come to exactly `size` bytes. Returns the number of
+/// compressed bytes consumed.
 fn inflate_with(
     d: &mut Decompress,
     input: &[u8],
     size: usize,
     offset: u64,
-) -> Result<(Vec<u8>, u64), Error> {
-    // zlib cannot expand by more than about 1032:1; do not trust a huge
-    // size from a corrupt header for the initial allocation.
-    let first = size
-        .saturating_add(1)
-        .min(input.len().saturating_mul(1032).saturating_add(64))
-        .max(1);
-    let mut out: Vec<u8> = Vec::with_capacity(first);
+    out: &mut Vec<u8>,
+) -> Result<u64, Error> {
+    // The expected size plus the spare room (see [`INFLATE_SLACK`]; a
+    // stream that runs into it is too long). zlib cannot expand by more
+    // than about 1032:1; do not trust a huge size from a corrupt header
+    // for the initial allocation.
+    let room = size.saturating_add(INFLATE_SLACK);
+    let first = room.min(input.len().saturating_mul(1032).saturating_add(64));
+    out.reserve_exact(first);
     loop {
         if out.len() == out.capacity() {
             if out.len() > size {
                 break;
             }
-            // Room for the expected size plus one byte to detect overlong
-            // streams.
-            let want = (size + 1 - out.len()).min(out.len().max(64 * 1024));
+            let want = (room - out.len()).min(out.len().max(64 * 1024));
             out.reserve_exact(want);
         }
         let consumed = d.total_in() as usize;
         let before = out.len();
-        let status = d
-            .decompress_vec(&input[consumed..], &mut out, FlushDecompress::None)
-            .map_err(zlib_error)?;
+        let status = match d.decompress_vec(&input[consumed..], out, FlushDecompress::None) {
+            Ok(s) => s,
+            // Past the expected size it is the size that is wrong (a
+            // buffer without spare room never got as far as the error).
+            Err(_) if out.len() > size => break,
+            Err(e) => return Err(zlib_error(e)),
+        };
         if status == Status::StreamEnd {
             break;
         }
@@ -338,10 +420,11 @@ fn inflate_with(
         return Err(Error::InflateSize {
             offset,
             expected: size as u64,
-            actual: out.len() as u64,
+            // As counted with a single byte of spare room.
+            actual: out.len().min(size.saturating_add(1)) as u64,
         });
     }
-    Ok((out, d.total_in()))
+    Ok(d.total_in())
 }
 
 impl std::fmt::Debug for PackData {

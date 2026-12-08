@@ -38,7 +38,12 @@ const MODE_GITLINK: &str = "160000";
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let args = &argv[1..];
-    if matches!(args.first().map(String::as_str), Some("-h" | "--help-all")) {
+    // git's script answers only `-h` before it looks for a repository;
+    // `--help-all` (t1517, a known breakage) only with
+    // rgit.correctness=strict (docs/modes/correctness.md).
+    let help_all = args.first().is_some_and(|a| a == "--help-all")
+        && crate::modes::strict_outside(ctx);
+    if help_all || args.first().is_some_and(|a| a == "-h") {
         println!("{}", msg::MERGE_ONE_FILE_USAGE);
         return Ok(0);
     }

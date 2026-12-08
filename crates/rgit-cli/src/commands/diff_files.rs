@@ -58,6 +58,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut repo = Repo::open(ctx, Mode::RequiredQuiet)?;
     opts.resolve_objects(&mut repo)?;
     let pathspec = diff::pathspec(ctx, &repo, &parsed.args)?;
+    let depth = diff::index_max_depth(&repo, &opts, diff::DepthSide::Worktree)?;
     let (pathspec, attr_filter) = diff::attr_split(ctx, &mut repo, pathspec)?;
     let repo = repo;
     let root = repo.work_tree()?;
@@ -78,6 +79,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     crate::submodules::IgnoreRules::drop_ignored(&repo, &mut pairs, opts.ignore_submodules()?, false)?;
     diff::attr_retain(&repo, &mut pairs, attr_filter)?;
+    diff::retain_max_depth(&mut pairs, &pathspec, depth);
     let mut out = Output::new(Some(&repo), repo.hash, &opts, formats, false)?;
     out.set_color(&opts)?;
     let unmerged = collect::unmerged(&index, &pathspec, &wt)?;

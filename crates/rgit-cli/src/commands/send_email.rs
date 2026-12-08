@@ -189,7 +189,7 @@ impl TempDir {
             .map_or(0, |d| d.subsec_nanos());
         for i in 0..100u32 {
             let p = base.join(format!("{prefix}{}-{nanos:x}{i}", std::process::id()));
-            if std::fs::create_dir(&p).is_ok() {
+            if rgit_fs::create_private_dir(&p).is_ok() {
                 return Ok(TempDir(p));
             }
         }

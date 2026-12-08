@@ -29,8 +29,10 @@ pub struct TreeCache {
 /// A tree as stored, with where its entries start.
 struct RawTree {
     data: Vec<u8>,
-    /// The offsets of the entries, then the length of `data`.
-    starts: Vec<u32>,
+    /// The offsets of the entries, then the length of `data`. Shared
+    /// with the trees that differ from this one only in the ids of
+    /// entries ([`RawTree::like`]).
+    starts: Rc<[u32]>,
 }
 
 impl RawTree {
@@ -50,7 +52,38 @@ impl RawTree {
             }
         }
         starts.push(data.len() as u32);
-        Some(RawTree { data, starts })
+        Some(RawTree {
+            data,
+            starts: starts.into(),
+        })
+    }
+
+    /// The tree `data` when it has the entries of `other` with other ids
+    /// at most (the tree of a commit next to that of its parent, mostly):
+    /// its entries start where those of `other` do, and `data` is not
+    /// split again. `Err` gives `data` back: it has to be split.
+    fn like(other: &RawTree, data: Vec<u8>, hash_len: usize) -> Result<RawTree, Vec<u8>> {
+        if data.len() != other.data.len() {
+            return Err(data);
+        }
+        let mut at = 0;
+        loop {
+            at += common_prefix(&other.data[at..], &data[at..]);
+            if at == data.len() {
+                break;
+            }
+            // The entry with the first byte that differs: only its id,
+            // the end of the entry, may.
+            let end = other.starts[other.entry_from(at + 1)] as usize;
+            if at + hash_len < end {
+                return Err(data);
+            }
+            at = end;
+        }
+        Ok(RawTree {
+            data,
+            starts: other.starts.clone(),
+        })
     }
 
     /// The number of entries.
@@ -116,7 +149,15 @@ impl TreeCache {
         TreeCache::default()
     }
 
-    /// The raw contents of tree `tree` (empty for `None`).
+    /// Tree `tree` if it is among those read last.
+    fn cached(&self, tree: &ObjectId) -> Option<Rc<RawTree>> {
+        let (_, data) = self.slots.iter().find(|(id, _)| id == tree)?;
+        Some(data.clone())
+    }
+
+    /// The raw contents of tree `tree` (empty for `None`). `like` is a
+    /// tree it is compared with: one that is read now mostly has the same
+    /// entries with other ids ([`RawTree::like`]).
     ///
     /// # Errors
     /// The id of a tree that cannot be read.
@@ -124,16 +165,28 @@ impl TreeCache {
         &mut self,
         objects: &O,
         tree: Option<&ObjectId>,
+        like: Option<&RawTree>,
     ) -> Result<Rc<RawTree>, ObjectId> {
         let hash = objects.hash_kind();
         let Some(tree) = tree else {
             return Ok(Rc::new(RawTree::new(hash, Vec::new()).expect("empty")));
         };
-        if let Some((_, data)) = self.slots.iter().find(|(id, _)| id == tree) {
-            return Ok(data.clone());
+        if let Some(data) = self.cached(tree) {
+            return Ok(data);
         }
         let data = match objects.read(tree).ok().flatten() {
-            Some((ObjectKind::Tree, data)) => Rc::new(RawTree::new(hash, data).ok_or(*tree)?),
+            Some((ObjectKind::Tree, data)) => {
+                let split = match like {
+                    Some(other) if !other.data.is_empty() => {
+                        RawTree::like(other, data, hash.byte_len())
+                    }
+                    _ => Err(data),
+                };
+                match split {
+                    Ok(raw) => Rc::new(raw),
+                    Err(data) => Rc::new(RawTree::new(hash, data).ok_or(*tree)?),
+                }
+            }
             _ => return Err(*tree),
         };
         if self.slots.len() < CACHED_TREES {
@@ -157,7 +210,10 @@ impl TreeCache {
         b: Option<&ObjectId>,
         base: &mut Vec<u8>,
     ) -> Result<bool, ObjectId> {
-        let (left, right) = (self.raw(objects, a)?, self.raw(objects, b)?);
+        // The side read before says how the other one splits.
+        let known = b.and_then(|b| self.cached(b));
+        let left = self.raw(objects, a, known.as_deref())?;
+        let right = self.raw(objects, b, Some(&left))?;
         let len = base.len();
         let result = self.merge_walk(objects, pathspec, (&left, a), (&right, b), base);
         base.truncate(len);
@@ -176,7 +232,7 @@ impl TreeCache {
         base: &mut Vec<u8>,
     ) -> Result<bool, ObjectId> {
         let len = base.len();
-        let data = self.raw(objects, Some(tree))?;
+        let data = self.raw(objects, Some(tree), None)?;
         for item in parse_entries(objects.hash_kind(), &data.data, Some(tree))? {
             base.truncate(len);
             base.extend_from_slice(item.name);
@@ -513,4 +569,165 @@ pub fn fork_point<E>(
         }
     }
     Ok(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use rgit_hash::{HashKind, Prefix};
+    use rgit_revwalk::revision::LookupError;
+
+    use super::*;
+
+    fn id(n: u32) -> ObjectId {
+        let mut bytes = [0u8; 20];
+        bytes[..4].copy_from_slice(&n.to_be_bytes());
+        bytes[19] = 1;
+        ObjectId::from_bytes(HashKind::Sha1, &bytes).expect("an id")
+    }
+
+    /// A raw tree of `entries` (mode, name, id), which must be sorted.
+    fn tree(entries: &[(&str, &str, u32)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (mode, name, n) in entries {
+            out.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+            out.extend_from_slice(id(*n).as_bytes());
+        }
+        out
+    }
+
+    #[derive(Default)]
+    struct Trees(HashMap<ObjectId, Vec<u8>>);
+
+    impl ObjectLookup for Trees {
+        fn hash_kind(&self) -> HashKind {
+            HashKind::Sha1
+        }
+        fn read(&self, oid: &ObjectId) -> Result<Option<(ObjectKind, Vec<u8>)>, LookupError> {
+            Ok(self.0.get(oid).map(|d| (ObjectKind::Tree, d.clone())))
+        }
+        fn prefix_matches(&self, _: &Prefix) -> Result<Vec<ObjectId>, LookupError> {
+            Ok(Vec::new())
+        }
+        fn approximate_count(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn a_tree_like_another_shares_its_split() {
+        let base = [
+            ("100644", "Makefile", 1),
+            ("100644", "README", 2),
+            ("40000", "src", 3),
+            ("100755", "tool", 4),
+        ];
+        let split = |data: Vec<u8>| RawTree::new(HashKind::Sha1, data).expect("a tree");
+        let other = split(tree(&base));
+        // Other ids, at the start, next to each other and at the end.
+        for changed in [vec![0], vec![1, 2], vec![3], vec![0, 1, 2, 3], vec![]] {
+            let mut entries = base;
+            for &i in &changed {
+                entries[i].2 += 100;
+            }
+            let data = tree(&entries);
+            let like = RawTree::like(&other, data.clone(), 20).expect("the same entries");
+            assert_eq!(like.starts, split(data).starts, "{changed:?}");
+            assert!(Rc::ptr_eq(&like.starts, &other.starts));
+        }
+        // Another name or mode of the same length, another length.
+        let mut renamed = base;
+        renamed[1].1 = "README".trim_end_matches('E');
+        assert!(RawTree::like(&other, tree(&renamed), 20).is_err());
+        renamed[1].1 = "READMF";
+        assert!(RawTree::like(&other, tree(&renamed), 20).is_err());
+        let mut mode = base;
+        mode[0].0 = "100755";
+        assert!(RawTree::like(&other, tree(&mode), 20).is_err());
+        // A name that differs in its last byte, right before the id.
+        let mut last = base;
+        last[3].1 = "tooL";
+        assert!(RawTree::like(&other, tree(&last), 20).is_err());
+        assert!(RawTree::like(&other, tree(&base[..3]), 20).is_err());
+    }
+
+    /// A walk compares each tree with the next one through one cache;
+    /// the answers are those of comparing each pair on its own.
+    #[test]
+    fn cached_trees_differ_like_fresh_ones() {
+        let mut trees = Trees::default();
+        let sub = [
+            tree(&[("100644", "a.c", 50), ("100644", "b.c", 51)]),
+            tree(&[("100644", "a.c", 52), ("100644", "b.c", 51)]),
+            tree(&[
+                ("100644", "a.c", 52),
+                ("100644", "b.c", 53),
+                ("100644", "c.c", 54),
+            ]),
+        ];
+        for (n, data) in sub.iter().enumerate() {
+            trees.0.insert(id(10 + n as u32), data.clone());
+        }
+        let roots = [
+            tree(&[
+                ("100644", "Makefile", 1),
+                ("100644", "README", 2),
+                ("40000", "src", 10),
+            ]),
+            tree(&[
+                ("100644", "Makefile", 1),
+                ("100644", "README", 3),
+                ("40000", "src", 10),
+            ]),
+            tree(&[
+                ("100644", "Makefile", 4),
+                ("100644", "README", 3),
+                ("40000", "src", 11),
+            ]),
+            tree(&[
+                ("100644", "Makefile", 4),
+                ("100644", "README", 3),
+                ("40000", "src", 12),
+            ]),
+            tree(&[
+                ("100644", "Makefile", 4),
+                ("100644", "NEWS", 5),
+                ("40000", "src", 12),
+            ]),
+            tree(&[
+                ("100755", "Makefile", 4),
+                ("100644", "NEWS", 5),
+                ("40000", "src", 12),
+            ]),
+            tree(&[
+                ("100755", "Makefile", 4),
+                ("100644", "NEWS", 5),
+                ("160000", "src", 12),
+            ]),
+            tree(&[("100644", "README", 3)]),
+        ];
+        let ids: Vec<ObjectId> = (0..roots.len() as u32).map(|n| id(100 + n)).collect();
+        for (id, data) in ids.iter().zip(&roots) {
+            trees.0.insert(*id, data.clone());
+        }
+        for spec in [
+            "Makefile", "README", "src", "src/a.c", "src/c.c", "NEWS", "none",
+        ] {
+            let pathspec = Pathspec::parse([spec], &Default::default()).expect("a pathspec");
+            let mut cache = TreeCache::new();
+            for order in [[0usize, 1], [1, 0]] {
+                for pair in ids.windows(2).chain([[ids[0], ids[7]].as_slice()]) {
+                    let (a, b) = (Some(&pair[order[0]]), Some(&pair[order[1]]));
+                    let fresh = trees_differ(&trees, &pathspec, a, b, &mut Vec::new());
+                    let cached = cache.differ(&trees, &pathspec, a, b, &mut Vec::new());
+                    assert_eq!(cached, fresh, "{spec}: {a:?} {b:?}");
+                }
+            }
+            // Against the empty tree.
+            let fresh = trees_differ(&trees, &pathspec, Some(&ids[2]), None, &mut Vec::new());
+            let cached = cache.differ(&trees, &pathspec, Some(&ids[2]), None, &mut Vec::new());
+            assert_eq!(cached, fresh, "{spec}");
+        }
+    }
 }

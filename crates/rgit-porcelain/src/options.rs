@@ -64,6 +64,7 @@ pub struct OpenOptions<'a> {
     pub(crate) hook_context: HookContext,
     pub(crate) index_file: Option<std::path::PathBuf>,
     pub(crate) object_dirs: Option<rgit_odb::ObjectDirs>,
+    pub(crate) modes: rgit_config::ModeOverrides,
 }
 
 impl std::fmt::Debug for OpenOptions<'_> {
@@ -92,6 +93,7 @@ impl<'a> OpenOptions<'a> {
             hook_context: HookContext::default(),
             index_file: None,
             object_dirs: None,
+            modes: rgit_config::ModeOverrides::default(),
         }
     }
 
@@ -160,6 +162,15 @@ impl<'a> OpenOptions<'a> {
     #[must_use]
     pub fn object_dirs(mut self, dirs: rgit_odb::ObjectDirs) -> Self {
         self.object_dirs = Some(dirs);
+        self
+    }
+
+    /// rgit's own modes (`rgit.correctness`, `rgit.performance`) chosen
+    /// by the caller; they win over `RGIT_CORRECTNESS`/`RGIT_PERFORMANCE`
+    /// and the configuration (docs/modes/).
+    #[must_use]
+    pub fn modes(mut self, modes: rgit_config::ModeOverrides) -> Self {
+        self.modes = modes;
         self
     }
 

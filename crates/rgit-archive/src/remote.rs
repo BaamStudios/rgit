@@ -122,7 +122,7 @@ enum Chunk {
 /// whole block before it sends it); a pipe may deliver it in smaller pieces.
 const BLOCK: usize = 10240;
 
-fn pump(mut r: impl Read, tx: mpsc::Sender<Chunk>, out: bool) {
+fn pump(mut r: impl Read, tx: mpsc::SyncSender<Chunk>, out: bool) {
     let mut buf = vec![0u8; 65536];
     loop {
         let want = if out { BLOCK } else { buf.len() };
@@ -169,7 +169,9 @@ pub fn multiplex<W: Write>(
     stdout: impl Read + Send + 'static,
     stderr: impl Read + Send + 'static,
 ) -> rgit_protocol::Result<()> {
-    let (tx, rx) = mpsc::channel();
+    // Bounded: a client that does not read must stop the archiver, not
+    // have the whole archive wait for it in memory.
+    let (tx, rx) = mpsc::sync_channel(2);
     let tx2 = tx.clone();
     let a = std::thread::spawn(move || pump(stdout, tx, true));
     let b = std::thread::spawn(move || pump(stderr, tx2, false));
