@@ -8,8 +8,9 @@
 //!   should (docs/modes/correctness.md lists the cases).
 //! - `rgit.performance = default | fast | max` ([`Profile`]) plus one
 //!   variable per knob, `rgit.performance.<knob>` ([`Performance`]): how
-//!   much memory, how many threads and (only `max`) how much durability
-//!   rgit trades for speed. The output never changes
+//!   much memory, how many threads, how much re-checking of what it
+//!   reads and (only `max`) how much durability rgit trades for speed.
+//!   The output for an intact repository never changes
 //!   (docs/modes/performance.md).
 //!
 //! The environment variables `RGIT_CORRECTNESS` and `RGIT_PERFORMANCE`
@@ -72,7 +73,9 @@ pub enum Profile {
     /// What git does (the default): git's limits for memory and threads.
     #[default]
     Default,
-    /// More memory and threads; the result and durability are unchanged.
+    /// More memory and threads, and commits read only as far as a
+    /// command needs them ([`Performance::partial_commits`]); the result
+    /// and durability are unchanged.
     Fast,
     /// [`Profile::Fast`] with larger budgets, and no `fsync` (unsafe: a
     /// crash or power loss can lose or damage recent writes).
@@ -121,6 +124,14 @@ pub struct Performance {
     /// `max`: false, unsafe: a crash or power loss can lose or damage
     /// what was written last).
     pub fsync: bool,
+    /// `rgit.performance.partialCommits`: whether a history walk that
+    /// needs only the start of a commit (`log --oneline`, a walk limited
+    /// to paths) decodes only that start of a packed commit (default
+    /// false: the whole commit is inflated, which checks the end of its
+    /// zlib stream and the stream's checksum, as git does; `fast`, `max`:
+    /// true, so damage behind the first bytes of a commit goes unnoticed
+    /// by these commands, `fsck` still finds it).
+    pub partial_commits: bool,
 }
 
 impl Performance {
@@ -132,16 +143,19 @@ impl Performance {
                 profile,
                 checkout_workers: 1,
                 fsync: true,
+                partial_commits: false,
             },
             Profile::Fast => Performance {
                 profile,
                 checkout_workers: 0,
                 fsync: true,
+                partial_commits: true,
             },
             Profile::Max => Performance {
                 profile,
                 checkout_workers: 0,
                 fsync: false,
+                partial_commits: true,
             },
         }
     }
@@ -239,6 +253,11 @@ impl Modes {
             Ok(None) => {}
             Err(e) => warnings.push(e.to_string()),
         }
+        match config.bool("rgit.performance.partialCommits") {
+            Ok(Some(v)) => performance.partial_commits = v,
+            Ok(None) => {}
+            Err(e) => warnings.push(e.to_string()),
+        }
         Modes {
             correctness,
             performance,
@@ -328,6 +347,7 @@ mod tests {
         assert_eq!(m.correctness, Correctness::Git);
         assert_eq!(m.performance.profile, Profile::Max);
         assert!(!m.performance.fsync);
+        assert!(m.performance.partial_commits);
     }
 
     #[test]
@@ -360,12 +380,22 @@ mod tests {
     #[test]
     fn knobs_override_the_profile() {
         let (m, w) = resolve(
-            "[rgit \"performance\"]\nfsync = false\ncheckoutWorkers = 0\n",
+            "[rgit \"performance\"]\nfsync = false\ncheckoutWorkers = 0\npartialCommits = true\n",
             &[],
         );
         assert_eq!(m.performance.profile, Profile::Default);
         assert_eq!(m.performance.checkout_workers, 0);
         assert!(!m.performance.fsync);
+        assert!(m.performance.partial_commits);
+        assert!(w.is_empty());
+        // The whole commit is read by default, and where the knob says so.
+        assert!(!Performance::default().partial_commits);
+        let (m, w) = resolve(
+            "[rgit]\nperformance = fast\n[rgit \"performance\"]\npartialCommits = false\n",
+            &[],
+        );
+        assert_eq!(m.performance.profile, Profile::Fast);
+        assert!(!m.performance.partial_commits);
         assert!(w.is_empty());
     }
 
