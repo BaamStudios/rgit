@@ -50,14 +50,26 @@ impl<const N: usize> Huffman<N> {
             counts: [0; MAX_BITS + 1],
             symbols: [0; N],
         };
+        // Unused symbols come in long runs (a text uses a part of the
+        // bytes): those are skipped eight at a time. The other lengths
+        // are counted without a branch on them, zeros included.
         let mut i = 0;
         while i < lengths.len() {
-            h.counts[lengths[i] as usize] += 1;
-            i += 1;
+            if no_codes(lengths, i) {
+                i += 8;
+                continue;
+            }
+            let end = if i + 8 < lengths.len() {
+                i + 8
+            } else {
+                lengths.len()
+            };
+            while i < end {
+                h.counts[lengths[i] as usize] += 1;
+                i += 1;
+            }
         }
-        if h.counts[0] as usize == lengths.len() {
-            return None;
-        }
+        h.counts[0] = 0;
         let mut left: i32 = 1;
         let mut len = 1;
         while len <= MAX_BITS {
@@ -73,14 +85,30 @@ impl<const N: usize> Huffman<N> {
             offs[len + 1] = offs[len] + h.counts[len];
             len += 1;
         }
+        let used = offs[MAX_BITS] + h.counts[MAX_BITS];
+        if used == 0 {
+            return None;
+        }
+        // The unused symbols that are not skipped go behind the used
+        // ones, where no code leads: no branch on the length here either.
+        offs[0] = used;
         let mut sym = 0;
         while sym < lengths.len() {
-            let l = lengths[sym] as usize;
-            if l != 0 {
+            if no_codes(lengths, sym) {
+                sym += 8;
+                continue;
+            }
+            let end = if sym + 8 < lengths.len() {
+                sym + 8
+            } else {
+                lengths.len()
+            };
+            while sym < end {
+                let l = lengths[sym] as usize;
                 h.symbols[offs[l] as usize] = sym as u16;
                 offs[l] += 1;
+                sym += 1;
             }
-            sym += 1;
         }
         let fill = if left == 0 {
             Fill::Complete
@@ -89,6 +117,21 @@ impl<const N: usize> Huffman<N> {
         };
         Some((h, fill))
     }
+}
+
+/// Whether the eight symbols from `at` on all have no code (length 0);
+/// `false` when fewer are left.
+const fn no_codes(lengths: &[u8], at: usize) -> bool {
+    at + 8 <= lengths.len()
+        && (lengths[at]
+            | lengths[at + 1]
+            | lengths[at + 2]
+            | lengths[at + 3]
+            | lengths[at + 4]
+            | lengths[at + 5]
+            | lengths[at + 6]
+            | lengths[at + 7])
+            == 0
 }
 
 /// The input, read least significant bit first.
@@ -122,6 +165,24 @@ impl Bits<'_> {
             self.count += 8;
         }
         Some(())
+    }
+
+    /// Have as many bits in the buffer as fit (at least 56, while eight
+    /// bytes of input are left; then all there are). Without a branch on
+    /// the number of bits, which no predictor guesses.
+    #[inline]
+    fn refill(&mut self) {
+        if let Some(chunk) = self.data.get(self.pos..self.pos + 8) {
+            let word = u64::from_le_bytes(chunk.try_into().expect("8 bytes"));
+            // Bits above `count` that are in the buffer already are the
+            // same ones.
+            self.buf |= word << self.count;
+            let take = (63 - self.count) / 8;
+            self.pos += take as usize;
+            self.count += take * 8;
+        } else {
+            let _ = self.need(56);
+        }
     }
 
     #[inline]
@@ -174,10 +235,26 @@ impl Bits<'_> {
         Some(e >> 4)
     }
 
+    /// The next symbol if it is a literal that `table` knows and the
+    /// buffer holds; nothing is read otherwise. Several of these follow
+    /// one [`Bits::refill`]: reading new input for every symbol makes
+    /// each one wait for the one before for longer.
+    #[inline]
+    fn literal(&mut self, table: &LitTable) -> Option<u8> {
+        let e = table[(self.buf & (LIT_TABLE_LEN as u64 - 1)) as usize];
+        let len = u32::from(e & 15);
+        if len == 0 || len > self.count || e >> 12 != 0 {
+            return None;
+        }
+        self.buf >>= len;
+        self.count -= len;
+        Some((e >> 4) as u8)
+    }
+
     /// One symbol of the code length code through its lookup table.
     #[inline]
     fn decode_cl(&mut self, table: &[u8; 128]) -> Option<u8> {
-        self.need(7).or_else(|| (self.count > 0).then_some(()))?;
+        self.refill();
         let e = table[(self.buf & 127) as usize];
         let len = u32::from(e & 7);
         if len == 0 || len > self.count {
@@ -224,6 +301,10 @@ type LitTable = [u16; LIT_TABLE_LEN];
 /// Output sizes from which the literal/length code is decoded through a
 /// [`LitTable`]: below, filling the table costs more than it saves.
 const TABLE_MIN: usize = 96;
+
+/// Literals decoded from the bits of one refill, before a symbol of any
+/// kind: 3 * 9 bits, which leaves the 15 a code may take of the 56.
+const LITERAL_RUN: usize = 3;
 
 fn lit_table(h: &Huffman<288>) -> LitTable {
     let mut table = [0u16; LIT_TABLE_LEN];
@@ -423,7 +504,22 @@ fn codes(
 ) -> Option<usize> {
     while n < out.len() {
         let sym = match table {
-            Some(table) => bits.decode_lit(table, lit)?,
+            Some(table) => {
+                // A refill gives bits for three literals (of at most
+                // `LIT_TABLE_BITS` each) and a symbol of any kind.
+                bits.refill();
+                for _ in 0..LITERAL_RUN {
+                    if n + 1 >= out.len() {
+                        break;
+                    }
+                    let Some(byte) = bits.literal(table) else {
+                        break;
+                    };
+                    out[n] = byte;
+                    n += 1;
+                }
+                bits.decode_lit(table, lit)?
+            }
             None => bits.decode(lit)?,
         } as usize;
         if sym < 256 {
@@ -562,6 +658,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The symbols come out by code length, then by value, as from
+    /// looking at each one on its own, whatever runs of unused ones are
+    /// skipped.
+    #[test]
+    fn build_orders_the_used_symbols() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (mut built_some, mut refused) = (0, 0);
+        for round in 0..3000 {
+            let n = 1 + (next() % 288) as usize;
+            let mut lengths = vec![0u8; n];
+            // From nearly no symbol used to nearly all.
+            let density = next() % 9;
+            for l in &mut lengths {
+                let r = next();
+                if r % 8 >= density {
+                    continue;
+                }
+                *l = if (r >> 8) % 40 == 0 {
+                    2 + ((r >> 16) % 7) as u8
+                } else {
+                    9 + ((r >> 16) % 7) as u8
+                };
+            }
+            let mut counts = [0u16; MAX_BITS + 1];
+            for &l in &lengths {
+                counts[l as usize] += 1;
+            }
+            counts[0] = 0;
+            let mut left = 1i32;
+            for &count in &counts[1..] {
+                left = (left << 1) - i32::from(count);
+                if left < 0 {
+                    break;
+                }
+            }
+            let mut used: Vec<(u8, u16)> = lengths
+                .iter()
+                .enumerate()
+                .filter(|&(_, &l)| l != 0)
+                .map(|(sym, &l)| (l, sym as u16))
+                .collect();
+            used.sort_unstable();
+            let built = Huffman::<288>::build(&lengths);
+            if left < 0 || used.is_empty() {
+                assert!(built.is_none(), "round {round}");
+                refused += 1;
+                continue;
+            }
+            let (h, fill) = built.expect("a code");
+            built_some += 1;
+            assert_eq!(h.counts, counts, "round {round}");
+            let symbols: Vec<u16> = used.iter().map(|&(_, sym)| sym).collect();
+            assert_eq!(&h.symbols[..symbols.len()], &symbols[..], "round {round}");
+            assert_eq!(fill == Fill::Complete, left == 0, "round {round}");
+        }
+        assert!(built_some > 500 && refused > 100, "{built_some} {refused}");
     }
 
     #[test]
