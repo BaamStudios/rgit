@@ -801,8 +801,10 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     } else if local_mode {
         // A local clone copies the source's object store (hard links
         // where possible) and borrows what the source borrows.
-        let src_git_dir = repository_git_dir(Path::new(&source.url));
-        check_source_ownership(ctx, &src_git_dir, &cwd)?;
+        let source_path = Path::new(&source.url);
+        let src_git_dir = repository_git_dir(source_path);
+        let named_by_file = src_git_dir != source_path && src_git_dir != source_path.join(".git");
+        check_source_ownership(ctx, &src_git_dir, named_by_file, &cwd)?;
         let src = common_dir_of(&src_git_dir).join("objects");
         let mut copy = steps::LocalCopy {
             hardlink: !opts.no_hardlinks,
@@ -1828,11 +1830,24 @@ fn write_packed_refs(setup: &Setup, config: &ConfigSet, refs: &[PackedRef]) -> R
 
 
 /// A local clone reads the source directly: like opening a repository, a
-/// source owned by someone else must be listed in `safe.directory`.
-fn check_source_ownership(ctx: &Context, git_dir: &Path, cwd: &Path) -> Result<(), Die> {
+/// source owned by someone else must be listed in `safe.directory`. A
+/// symbolic link somebody else made is no way to the user's repository,
+/// unless a `.git` file names it (`named_by_file`), as in git.
+fn check_source_ownership(
+    ctx: &Context,
+    git_dir: &Path,
+    named_by_file: bool,
+    cwd: &Path,
+) -> Result<(), Die> {
     use rgit_repo::ProtectedConfig;
     let env = SystemEnv::default();
-    if rgit_repo::safe::Owner::current(&env).owns(git_dir) {
+    let owner = rgit_repo::safe::Owner::current(&env);
+    let owned = if named_by_file {
+        owner.owns_target(git_dir)
+    } else {
+        owner.owns(git_dir)
+    };
+    if owned {
         return Ok(());
     }
     let real = rgit_repo::path::real_path_lossy(git_dir, cwd);
