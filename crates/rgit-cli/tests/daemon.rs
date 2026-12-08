@@ -499,6 +499,14 @@ fn inetd_requests_equal_git() {
         assert_eq!(answer, format!("ERR no such repository: {dir}\n"), "{log}");
     }
     same_inetd(&fx, &with(&["--user-path"]), &up("~root/x", &["host=h"]));
+    // `~` without a user is the home directory of the daemon's own
+    // account, which --user-path does not offer.
+    for dir in ["~/x", "~./x", "~../x", "~/", "~root/../x"] {
+        for option in ["--user-path", "--user-path=sub"] {
+            let (_, log, _) = same_inetd(&fx, &with(&[option]), &up(dir, &["host=h"]));
+            assert!(log.contains("aliased"), "{dir}: {log}");
+        }
+    }
     same_inetd(
         &fx,
         &with(&["--user-path=sub"]),
@@ -783,6 +791,24 @@ fn inetd_interpolation_and_hook_equal_git() {
     for host in ["a:1:2", "h:port", "[::1]:55", "[::1]", "::1"] {
         let (_, log, _) = same_inetd(&fx, &ports, &up("/r.git", &[&format!("host={host}")]));
         assert!(log.contains("Interpolated dir 'WORK/vhost/<"), "{log}");
+    }
+    // The port is the client's text like the name: it does not lead out
+    // of the directory of the template either.
+    let by_port = args("--interpolated-path={WORK}/vhost/%P%D");
+    for host in [
+        "h:..",
+        "h:../vhost/myhost.example",
+        "h:myhost.example",
+        "h:./myhost.example",
+        "h:MyHost.Example",
+        "[::1]:../vhost/myhost.example",
+    ] {
+        let (_, log, _) = same_inetd(&fx, &by_port, &up("/r.git", &[&format!("host={host}")]));
+        let dir = log
+            .lines()
+            .find(|l| l.contains("Interpolated dir"))
+            .unwrap_or_else(|| panic!("{host}: {log}"));
+        assert!(!dir.contains(".."), "{host}: {log}");
     }
     let all = args("--interpolated-path={WORK}/vhost/<%H|%P|%CH|%IP>%D");
     for host in ["[::1]:55", "127.0.0.1:1", "localhost:9"] {

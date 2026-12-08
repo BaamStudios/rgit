@@ -236,20 +236,25 @@ impl Host {
             value.rsplit_once(':').unwrap_or((value, ""))
         };
         Host {
-            name: sanitize_host(name),
-            port: port.to_owned(),
+            name: sanitize_host(name, true),
+            // `%P` of --interpolated-path is the client's text too:
+            // `host=h:../secret` must not leave the template's directory.
+            port: sanitize_host(port, false),
         }
     }
 }
 
-/// A client-supplied host name that is safe as a path component.
-fn sanitize_host(name: &str) -> String {
+/// A client-supplied host name (or port, or what a name server said the
+/// host is called) that is safe as a path component: no slash, no dot
+/// at either end, no two dots in a row.
+pub fn sanitize_host(name: &str, lowercase: bool) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
         match c {
             '/' => {}
             '.' if out.is_empty() || out.ends_with('.') => {}
-            c => out.push(c.to_ascii_lowercase()),
+            c if lowercase => out.push(c.to_ascii_lowercase()),
+            c => out.push(c),
         }
     }
     while out.ends_with('.') {
@@ -268,12 +273,10 @@ pub fn is_aliased(dir: &str) -> bool {
         return false;
     }
     let rest = rest.strip_suffix('/').unwrap_or(rest);
-    let mut components = rest.split('/');
-    // What follows `~` is a user name, not a directory.
-    if dir.starts_with('~') {
-        components.next();
-    }
-    components.any(|c| matches!(c, "" | "." | ".."))
+    // What follows `~` is a user name, and has to be one: `~/x` is the
+    // home directory of the daemon's own account, which --user-path does
+    // not offer.
+    rest.split('/').any(|c| matches!(c, "" | "." | ".."))
 }
 
 /// `--user-path=<path>`: `~user/rest` names `<path>/rest` in the home
@@ -437,6 +440,11 @@ mod tests {
         assert_eq!(host("a:1:2"), pair("a:1", "2"));
         assert_eq!(host("[::1]:55"), pair("::1", "55"));
         assert_eq!(host("h:port"), pair("h", "port"));
+        // The port is as much the client's text as the name.
+        assert_eq!(host("h:.."), pair("h", ""));
+        assert_eq!(host("h:../Secret"), pair("h", "Secret"));
+        assert_eq!(host("h:9418/../../x"), pair("h", "9418.x"));
+        assert_eq!(host("[::1]:../x"), pair("::1", "x"));
     }
 
     // As git 2.56 logs "aliased" (or not).
@@ -453,6 +461,11 @@ mod tests {
             "/srv/..",
             "/srv/../srv",
             "/srv/a/../..",
+            // No user: the home directory of the daemon's account.
+            "~/x",
+            "~./x",
+            "~../x",
+            "~root/../x",
         ] {
             assert!(is_aliased(dir), "{dir:?}");
         }
