@@ -1488,11 +1488,23 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         deferred = true;
         if !args.include {
+            let trust_exec = repo.stat_options().file_mode;
             let mut temp = index_from_flat(repo.hash, &head_flat)?;
             for p in &matched {
                 temp.remove_path(p);
                 for e in index.entries_for_path(p) {
-                    temp.add(e.clone(), crate::index_config::add_options())
+                    let mut e = e.clone();
+                    // The path is added to the temporary index afresh, as
+                    // from the work tree: without `core.fileMode` the
+                    // executable bit is that of the entry in HEAD, not of
+                    // the real index.
+                    if !trust_exec && e.mode.is_file() {
+                        e.mode = match head_flat.get(p) {
+                            Some(h) if IndexMode(h.mode).is_file() => IndexMode(h.mode),
+                            _ => IndexMode::FILE,
+                        };
+                    }
+                    temp.add(e, crate::index_config::add_options())
                         .map_err(|err| fatal(err.to_string()))?;
                 }
             }
