@@ -333,6 +333,18 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_file_urls() {
+        let path = |url: &str| match parse_remote(url, &|_| false).unwrap() {
+            Remote::Local { path } => path.to_string(),
+            other => panic!("{url}: {other:?}"),
+        };
+        assert_eq!(path("file://C:/work/repo"), "C:/work/repo");
+        assert_eq!(path("file://server/share/repo"), "//server/share/repo");
+        assert_eq!(path("file://server/share/a%20b"), "//server/share/a b");
+    }
+
     #[test]
     fn ssh_urls() {
         assert_eq!(

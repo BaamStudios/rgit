@@ -646,4 +646,15 @@ mod tests {
         assert_eq!(h("ssh://host/a .git", true), "a .git");
         assert_eq!(humanish_dir(b"/tmp/x.bundle", false, true).unwrap(), "x");
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn humanish_with_backslashes() {
+        let h = |u: &str, bare: bool| humanish_dir(u.as_bytes(), bare, false).unwrap();
+        assert_eq!(h(r"C:\work\repo", false), "repo");
+        assert_eq!(h(r"C:\work\repo\.git", false), "repo");
+        assert_eq!(h(r"C:\work\repo.git\", true), "repo.git");
+        assert_eq!(h(r"\\server\share\repo", false), "repo");
+        assert_eq!(h("C:repo", false), "repo");
+    }
 }
