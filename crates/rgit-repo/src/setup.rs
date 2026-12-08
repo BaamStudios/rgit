@@ -523,12 +523,14 @@ fn search(
             gitdir,
             gitfile,
         } => {
-            let mut paths: Vec<&Path> = vec![&dir];
-            if let Some(f) = &gitfile {
-                paths.push(f);
-            }
-            paths.push(&gitdir);
-            let own_warnings = check_ownership(opts, protected, &paths, &dir)?;
+            // The directory a `.git` file names may be reached through a
+            // link of somebody else; `.git` itself may not be one.
+            let owned = opts.owner.owns(&dir)
+                && match &gitfile {
+                    Some(f) => opts.owner.owns(f) && opts.owner.owns_target(&gitdir),
+                    None => opts.owner.owns(&gitdir),
+                };
+            let own_warnings = check_ownership(opts, protected, owned, &dir)?;
             let cand = match &gitfile {
                 Some(_) => Candidate {
                     display: gitdir.clone(),
@@ -587,7 +589,8 @@ fn search(
             if setting == BareRepository::Explicit && !safe::is_embedded_git_dir(&dir) {
                 return Err(Error::BareNotAllowed(dir));
             }
-            let own_warnings = check_ownership(opts, protected, &[&dir], &dir)?;
+            let owned = opts.owner.owns(&dir);
+            let own_warnings = check_ownership(opts, protected, owned, &dir)?;
             let cand = Candidate {
                 display: if dir == *cwd {
                     PathBuf::from(".")
@@ -612,10 +615,10 @@ fn search(
 fn check_ownership(
     opts: &SetupOptions,
     protected: &mut dyn ProtectedConfig,
-    paths: &[&Path],
+    owned: bool,
     report: &Path,
 ) -> Result<Vec<String>, Error> {
-    if paths.iter().all(|p| opts.owner.owns(p)) {
+    if owned {
         return Ok(Vec::new());
     }
     let report = path::real_path_lossy(report, &opts.cwd);

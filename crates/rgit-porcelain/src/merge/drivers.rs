@@ -256,7 +256,9 @@ fn seed() -> u64 {
     (t ^ (u64::from(std::process::id()) << 32)) | 1
 }
 
-/// A new temporary file `.merge_file_XXXXXX` in `dir` holding `data`.
+/// A new temporary file `.merge_file_XXXXXX` in `dir` holding `data`, for
+/// its owner only (as git creates it): it holds a version of a file that
+/// may not be in the work tree, whose files others may read.
 fn temp_file(dir: &std::path::Path, data: &[u8], seed: &mut u64) -> std::io::Result<String> {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     loop {
@@ -267,11 +269,14 @@ fn temp_file(dir: &std::path::Path, data: &[u8], seed: &mut u64) -> std::io::Res
             *seed ^= *seed << 17;
             name.push(CHARS[(*seed % CHARS.len() as u64) as usize] as char);
         }
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(dir.join(&name))
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(dir.join(&name)) {
             Ok(mut f) => {
                 f.write_all(data)?;
                 return Ok(name);

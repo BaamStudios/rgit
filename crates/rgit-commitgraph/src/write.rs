@@ -69,8 +69,9 @@ pub struct WriteOptions {
     pub bloom_max_changed_paths: Option<u32>,
     /// Where progress is shown (hidden: none).
     pub progress: Meters,
-    /// Permission bits of the written files.
-    pub file_mode: u32,
+    /// Who may read the written files (`core.sharedRepository`); they
+    /// are read-only, and without the setting the umask decides.
+    pub shared: rgit_fs::SharedRepository,
 }
 
 impl WriteOptions {
@@ -92,7 +93,7 @@ impl WriteOptions {
             bloom_bits_per_entry: None,
             bloom_max_changed_paths: None,
             progress: Meters::hidden(),
-            file_mode: 0o444,
+            shared: rgit_fs::SharedRepository::Umask,
         }
     }
 }
@@ -654,7 +655,7 @@ pub fn write(
                 &single_path(object_dir),
                 &content,
                 &checksum,
-                opts.file_mode,
+                opts.shared,
             )?;
             remove_chain(object_dir);
         }
@@ -665,7 +666,7 @@ pub fn write(
                 &layer_path(object_dir, &checksum),
                 &content,
                 &checksum,
-                opts.file_mode,
+                opts.shared,
             )?;
             let mut chain: Vec<ObjectId> = base_hashes.clone();
             chain.push(checksum);
@@ -676,7 +677,7 @@ pub fn write(
                     let to = layer_path(object_dir, &g.layers()[0].checksum());
                     if !to.exists() {
                         std::fs::copy(&from, &to)?;
-                        set_mode(&to, opts.file_mode);
+                        set_read_only(&to, opts.shared);
                     }
                 }
             }
@@ -690,7 +691,7 @@ pub fn write(
                 &chain_path(object_dir),
                 text.as_bytes(),
                 &checksum,
-                opts.file_mode,
+                opts.shared,
             )?;
             let _ = std::fs::remove_file(single_path(object_dir));
             let old: Vec<ObjectId> = match existing.map(Graph::source) {
@@ -922,16 +923,27 @@ fn assemble(
     out
 }
 
-fn set_mode(path: &Path, mode: u32) {
+/// Make the new file `path` read-only: for those the umask let read it
+/// when it was created, and for those `core.sharedRepository` adds.
+fn set_read_only(path: &Path, shared: rgit_fs::SharedRepository) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+        if let Ok(meta) = std::fs::metadata(path) {
+            let created = meta.permissions().mode() & 0o444;
+            set_mode(path, shared.adjust_file_mode(created) & 0o444);
+        }
     }
     #[cfg(not(unix))]
     {
-        let _ = (path, mode);
+        let _ = (path, shared);
     }
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
 }
 
 /// Write `content` (plus `checksum` unless it is the chain file) to a
@@ -941,7 +953,7 @@ fn write_file(
     dest: &Path,
     content: &[u8],
     checksum: &ObjectId,
-    mode: u32,
+    shared: rgit_fs::SharedRepository,
 ) -> io::Result<()> {
     let is_chain = dest.file_name().is_some_and(|n| n == "commit-graph-chain");
     let mut tmp = tempfile_in(dir)?;
@@ -951,7 +963,7 @@ fn write_file(
     }
     tmp.1.sync_all().ok();
     drop(tmp.1);
-    set_mode(&tmp.0, mode);
+    set_read_only(&tmp.0, shared);
     if let Err(e) = rgit_fs::rename(&tmp.0, dest) {
         let _ = std::fs::remove_file(&tmp.0);
         return Err(e);

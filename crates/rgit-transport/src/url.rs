@@ -216,13 +216,17 @@ fn valid_port(s: &[u8]) -> bool {
     v <= 65535
 }
 
-/// Decode `%XX` escapes; invalid escapes are kept.
+/// Decode `%XX` escapes; invalid escapes and `%00` are kept (as git does:
+/// no user name, host or path has a NUL in it, and a credential helper
+/// reading a value up to the NUL would see another one).
 pub fn percent_decode(s: &[u8]) -> BString {
     let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
         if s[i] == b'%' && i + 2 < s.len() {
-            if let (Some(h), Some(l)) = (hex(s[i + 1]), hex(s[i + 2])) {
+            if let (Some(h), Some(l)) = (hex(s[i + 1]), hex(s[i + 2]))
+                && h << 4 | l != 0
+            {
                 out.push(h << 4 | l);
                 i += 3;
                 continue;

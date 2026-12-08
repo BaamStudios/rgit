@@ -41,15 +41,28 @@ impl Owner {
         }
     }
 
-    /// Whether `p` belongs to this user.
+    /// Whether `p` belongs to this user. For a symbolic link both the
+    /// link and what it leads to must: git looks at the link alone, so
+    /// that a link somebody else made opens no repository (the directory
+    /// it names may be the user's and still hold what others chose, like
+    /// a repository inside a checkout); rgit refuses an own link to a
+    /// directory of somebody else as well.
     pub fn owns(&self, p: &Path) -> bool {
-        if self.assume_different {
-            return false;
-        }
-        match owner_of(p) {
-            Some(u) => u == self.uid || Some(u) == self.sudo_uid,
+        match owners_of(p) {
+            Some((link, target)) => self.is(link) && self.is(target),
             None => false,
         }
+    }
+
+    /// Whether what `p` leads to belongs to this user, whoever made a
+    /// symbolic link on the way: for the directory a `.git` file names
+    /// (the file itself is checked with [`Self::owns`]), as git does.
+    pub fn owns_target(&self, p: &Path) -> bool {
+        owners_of(p).is_some_and(|(_, target)| self.is(target))
+    }
+
+    fn is(&self, uid: u32) -> bool {
+        !self.assume_different && (uid == self.uid || Some(uid) == self.sudo_uid)
     }
 }
 
@@ -86,15 +99,23 @@ fn effective_uid() -> u32 {
     0
 }
 
+/// The owners of `p` itself and of what it leads to (the same unless `p`
+/// is a symbolic link).
 #[cfg(unix)]
-fn owner_of(p: &Path) -> Option<u32> {
+fn owners_of(p: &Path) -> Option<(u32, u32)> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(p).ok().map(|m| m.uid())
+    let link = std::fs::symlink_metadata(p).ok()?;
+    let target = if link.file_type().is_symlink() {
+        std::fs::metadata(p).ok()?.uid()
+    } else {
+        link.uid()
+    };
+    Some((link.uid(), target))
 }
 
 #[cfg(not(unix))]
-fn owner_of(_p: &Path) -> Option<u32> {
-    Some(0)
+fn owners_of(_p: &Path) -> Option<(u32, u32)> {
+    Some((0, 0))
 }
 
 pub(crate) fn env_bool(env: &dyn Environment, name: &str) -> bool {
@@ -213,7 +234,7 @@ pub fn check_server_ownership(
     git_dir: &Path,
     cwd: &Path,
 ) -> Result<Vec<String>, Error> {
-    if owner.owns(found) && owner.owns(git_dir) {
+    if owner.owns(found) && (found == git_dir || owner.owns_target(git_dir)) {
         return Ok(Vec::new());
     }
     let checked = path::real_path_lossy(found, cwd);
@@ -244,5 +265,42 @@ mod tests {
         for bad in ["", "-", "1000 ", "0x3e8", "1000.0", "18446744073709552616"] {
             assert_eq!(parse_sudo_uid(bad), None, "{bad:?}");
         }
+    }
+
+    /// A symbolic link of one user to a directory of another: nobody owns
+    /// it. Made here as an own link to `/`; seen by the owner of `/` it is
+    /// the link somebody else put in the way.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_needs_the_owner_of_both_ends() {
+        use std::os::unix::fs::MetadataExt;
+        use std::path::Path;
+
+        use super::Owner;
+
+        let dir = std::env::temp_dir().join(format!("rgit-safe-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink("/", &link).unwrap();
+        let me = std::fs::symlink_metadata(&link).unwrap().uid();
+        let other = std::fs::metadata("/").unwrap().uid();
+        let owner = |uid| Owner {
+            uid,
+            sudo_uid: None,
+            assume_different: false,
+        };
+        assert!(owner(me).owns(&dir));
+        assert!(owner(other).owns(Path::new("/")));
+        assert!(!owner(me).owns(&dir.join("missing")));
+        // (When the tests run as the owner of `/`, there is no second
+        // user at hand.)
+        if me != other {
+            assert!(!owner(me).owns(&link));
+            assert!(!owner(me).owns_target(&link));
+            assert!(!owner(other).owns(&link));
+            assert!(owner(other).owns_target(&link));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

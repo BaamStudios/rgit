@@ -493,3 +493,29 @@ fn pager_cwd() {
         )],
     );
 }
+
+/// The restricted login shell starts no pager: git's `git-shell` is a
+/// program of its own that reads no configuration, and `pager.shell`
+/// would run a command for an account that may run none.
+#[test]
+fn the_login_shell_is_never_paged() {
+    let Some(lab) = Lab::new() else { return };
+    let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
+    let config = lab.root.join("home/.gitconfig");
+    std::fs::write(&config, "[pager]\n\tshell = cat >../paginated.out\n").unwrap();
+    for args in [
+        &["shell"][..],
+        &["--paginate", "shell"],
+        &["-p", "shell", "-c", "help"],
+    ] {
+        let out = lab.outcome(rgit, &[PAGER], args, OUT);
+        assert!(
+            out.contains("--- ../paginated.out (missing)"),
+            "{args:?}: {out}"
+        );
+    }
+    // The control: the same setting for another command is used.
+    std::fs::write(&config, "[pager]\n\tstatus = cat >../paginated.out\n").unwrap();
+    let out = lab.outcome(rgit, &[], &["status"], OUT);
+    assert!(!out.contains("(missing)"), "{out}");
+}

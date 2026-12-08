@@ -424,11 +424,11 @@ impl HttpOptions {
                     {
                         FollowRedirects::Initial
                     } else {
-                        match e.bool() {
-                            Ok(true) => FollowRedirects::Always,
-                            Ok(false) => FollowRedirects::Never,
-                            // git warns and keeps the default; stay quiet.
-                            Err(_) => FollowRedirects::Initial,
+                        // Anything else is an error, as in git: a
+                        // misspelt `false` must not follow redirects.
+                        match e.bool().map_err(cerr)? {
+                            true => FollowRedirects::Always,
+                            false => FollowRedirects::Never,
                         }
                     };
                 }
@@ -672,7 +672,11 @@ fn parse_proxy_spec(spec: &str, strict: bool) -> Result<Proxy, Error> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, ""),
     };
-    let unsupported = || Error::Config(messages::invalid_proxy_url(spec, "bad host or port"));
+    // As libcurl, which names the host and port only: no password.
+    let unsupported = || {
+        let shown = crate::url::without_userinfo(spec);
+        Error::Config(messages::invalid_proxy_url(&shown, "bad host or port"))
+    };
     let (userinfo, hostport) = match authority.rfind('@') {
         Some(i) => (Some(&authority[..i]), &authority[i + 1..]),
         None => (None, authority),
@@ -786,9 +790,9 @@ fn url_match(pattern: &str, url: &Url) -> Option<Rank> {
     if pport.unwrap_or(url.scheme.default_port()) != url.port_or_default() {
         return None;
     }
-    let ppath = percent_decode(ppath.split(['?', '#']).next().unwrap_or(""));
+    let ppath = crate::url::match_path(ppath.split(['?', '#']).next().unwrap_or(""));
     let ppath = ppath.trim_end_matches('/');
-    let upath = percent_decode(url.path.split('?').next().unwrap_or(""));
+    let upath = url.match_path();
     let upath = upath.trim_end_matches('/');
     let path_len = if ppath.is_empty() {
         0
@@ -953,6 +957,74 @@ mod tests {
         );
         let url = Url::parse("http://example.com/foo").unwrap();
         assert!(!HttpOptions::load(&c, &url, &env).unwrap().ssl_verify);
+    }
+
+    // A section for a directory of a host is not for another directory
+    // that is named through it (observed from git 2.56: which of these
+    // URLs get the header of `http.http://h/trusted/.extraHeader`).
+    #[test]
+    fn url_matching_normalizes_the_path() {
+        let c = cfg("[http \"http://h/trusted/\"]\n\tuserAgent = scoped\n");
+        let env = MapEnv::new::<&str, &str>([]);
+        for (path, scoped) in [
+            ("/trusted/x", true),
+            ("/trusted", true),
+            ("/trusted/../evil/repo", false),
+            ("/trusted/%2e%2e/evil/repo", false),
+            ("/trusted/%2E./evil/repo", false),
+            ("/trusted%2Fx", false),
+            ("/tru%73ted%2f../x", false),
+            ("/trustedx", false),
+            ("/Trusted/x", false),
+            ("/evil/../trusted/x", true),
+            ("/trusted/./x", true),
+            ("/trusted/x%2Fy", true),
+            ("/trusted/..%2Fevil", true),
+            ("/trusted/%2e%2e%2Fevil", true),
+            ("/%74rusted/x", true),
+            ("/trusted/x?y=/../z", true),
+            ("/a/b/..", false),
+        ] {
+            let url = Url::parse(&format!("http://h{path}")).unwrap();
+            let agent = HttpOptions::load(&c, &url, &env).unwrap().user_agent;
+            assert_eq!(agent == "scoped", scoped, "{path}");
+        }
+        // The section's own URL is normalized the same way.
+        let c = cfg("[http \"http://h/a/../%74rusted\"]\n\tuserAgent = scoped\n");
+        let url = Url::parse("http://h/trusted/x").unwrap();
+        assert_eq!(
+            HttpOptions::load(&c, &url, &env).unwrap().user_agent,
+            "scoped"
+        );
+    }
+
+    #[test]
+    fn follow_redirects_is_a_boolean_or_initial() {
+        let env = MapEnv::new::<&str, &str>([]);
+        let url = Url::parse("http://h/x").unwrap();
+        let load = |v: &str| {
+            let c = cfg(&format!("[http]\n\tfollowRedirects = {v}\n"));
+            HttpOptions::load(&c, &url, &env).map(|o| o.follow_redirects)
+        };
+        assert!(matches!(load("INITIAL"), Ok(FollowRedirects::Initial)));
+        assert!(matches!(load("yes"), Ok(FollowRedirects::Always)));
+        assert!(matches!(load("0"), Ok(FollowRedirects::Never)));
+        assert_eq!(
+            load("flase").unwrap_err().to_string(),
+            "bad boolean config value 'flase' for 'http.followredirects'"
+        );
+    }
+
+    #[test]
+    fn proxy_errors_do_not_show_the_password() {
+        for spec in [
+            "http://pu:PROXYPASS@127.0.0.1:x1",
+            "pu:PROXYPASS@127.0.0.1:99999",
+            "http://pu:PROXYPASS@:1",
+        ] {
+            let message = parse_proxy(spec).unwrap_err().to_string();
+            assert!(!message.contains("PROXYPASS"), "{message}");
+        }
     }
 
     #[test]

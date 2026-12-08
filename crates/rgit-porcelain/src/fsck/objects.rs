@@ -545,8 +545,12 @@ impl Checker {
         };
         // In a tag, the check of the header after `tagger` runs after an
         // error too, and its verdict replaces the earlier ones (as in git).
+        // A tree is checked to its end as well: every entry that is a
+        // link named like `.gitmodules` is reported, and what the tree
+        // has besides (`hasDotgit`, ...).
         let mut extra_header: Option<bool> = None;
         let is_tag = kind == ObjectKind::Tag;
+        let is_tree = kind == ObjectKind::Tree;
         let severities = &self.severities;
         let strict = self.opts.strict;
         fsck::check_object(kind, self.hash, data, &options, &mut |finding| {
@@ -567,7 +571,7 @@ impl Checker {
             });
             if level == Severity::Error {
                 failed = true;
-                if !is_tag {
+                if !is_tag && !is_tree {
                     return Control::Stop;
                 }
             }

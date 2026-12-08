@@ -391,6 +391,8 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, opts: &PathOptions) -> 
         return false;
     }
     let mut comps = path.split(|&b| b == b'/').peekable();
+    // Where the component starts in `path`.
+    let mut start = 0;
     while let Some(c) = comps.next() {
         if c.is_empty() || c == b"." || c == b".." || c.eq_ignore_ascii_case(b".git") {
             return false;
@@ -417,6 +419,21 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, opts: &PathOptions) -> 
             return false;
         }
         let last = comps.peek().is_none();
+        if !last && mode.is_some_and(Mode::is_symlink) {
+            // git refuses a symbolic link below a directory of that name
+            // as well. Its NTFS check reads on from where a name starts
+            // (also behind a backslash), so a stream name hides the `/`
+            // that follows.
+            let rest = &path[start..];
+            let ntfs_name = |at: usize| ntfs_dot_gitmodules(&rest[at..]);
+            if c.eq_ignore_ascii_case(b".gitmodules")
+                || (ntfs
+                    && (ntfs_name(0) || (0..c.len()).any(|i| c[i] == b'\\' && ntfs_name(i + 1))))
+                || (hfs && hfs_equivalent(c, b".gitmodules"))
+            {
+                return false;
+            }
+        }
         if last && mode.is_some_and(Mode::is_symlink) {
             // NTFS also separates directories with backslashes.
             let file = c.rsplit(|&b| b == b'\\').next().unwrap_or(c);
@@ -430,6 +447,7 @@ pub fn verify_path_with(path: &[u8], mode: Option<Mode>, opts: &PathOptions) -> 
                 return false;
             }
         }
+        start += c.len() + 1;
     }
     true
 }
@@ -488,22 +506,30 @@ fn ntfs_dot_git(c: &[u8]) -> bool {
 }
 
 /// `.gitmodules` on NTFS: the name itself or one of its 8.3 short names
-/// (`gitmod~1` to `gitmod~4`, or the hashed form `gi7eba~1` to `gi7eba~9`
-/// NTFS uses once four names with that prefix exist).
+/// (`gitmod~1` to `gitmod~4`, or the hashed form NTFS uses once four
+/// names with that prefix exist: as much of `gi7eba` as the number leaves
+/// room for in eight characters, `gi7eba~1`, `gi7eb~10`, ... `~1000000`).
 fn ntfs_dot_gitmodules(c: &[u8]) -> bool {
     const NAME: &[u8] = b"gitmodules";
+    const HASH: &[u8] = b"gi7eba";
     if c.len() > NAME.len() && c[0] == b'.' && c[1..=NAME.len()].eq_ignore_ascii_case(NAME) {
         return ntfs_tail_is_empty(&c[NAME.len() + 1..]);
     }
-    if c.len() >= 8 && c[6] == b'~' {
-        let (six, digit) = (&c[..6], c[7]);
-        let short = six.eq_ignore_ascii_case(b"gitmod") && (b'1'..=b'4').contains(&digit);
-        let hashed = six.eq_ignore_ascii_case(b"gi7eba") && (b'1'..=b'9').contains(&digit);
-        if short || hashed {
-            return ntfs_tail_is_empty(&c[8..]);
-        }
+    if c.len() < 8 {
+        return false;
     }
-    false
+    let (short, tail) = c.split_at(8);
+    let plain = short[6] == b'~'
+        && short[..6].eq_ignore_ascii_case(b"gitmod")
+        && (b'1'..=b'4').contains(&short[7]);
+    let hashed = short.iter().position(|&b| b == b'~').is_some_and(|tilde| {
+        let (start, number) = (&short[..tilde], &short[tilde + 1..]);
+        tilde <= HASH.len()
+            && start.eq_ignore_ascii_case(&HASH[..tilde])
+            && number.first().is_some_and(|&d| d != b'0')
+            && number.iter().all(u8::is_ascii_digit)
+    });
+    (plain || hashed) && ntfs_tail_is_empty(tail)
 }
 
 /// Code points HFS+ ignores when comparing names.

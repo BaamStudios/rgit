@@ -659,3 +659,214 @@ fn push_option_ends_at_nul() {
         "{stderr}"
     );
 }
+
+/// A value of `receive.*` (or its `transfer.*` fallback) that is no
+/// boolean or no number is an error, as in git. It used to stand for the
+/// default: `receive.denyNonFastForwards = yess` allowed what it was
+/// written to refuse, `receive.fsckObjects = yess` checked nothing.
+#[test]
+fn invalid_settings_are_fatal() {
+    let mut fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let (c1, c3) = (rev(&fx, "HEAD~2"), rev(&fx, "HEAD"));
+    let input = request(
+        "report-status",
+        &[format!("{c1} {c3} refs/heads/main")],
+        &[],
+        &pack(&fx, &format!("{c3}\n^{c1}")),
+    );
+    for setting in [
+        "receive.denyNonFastForwards=yess",
+        "receive.denyDeletes=maybe",
+        "receive.denyCurrentBranch=refuze",
+        "receive.denyDeleteCurrent=nope",
+        "receive.fsckObjects=yess",
+        "transfer.fsckObjects=2x",
+        "receive.maxInputSize=lots",
+        "receive.unpackLimit=x",
+        "transfer.unpackLimit=1q",
+        "receive.keepAlive=soon",
+        "receive.advertiseAtomic=si",
+        "receive.advertisePushOptions=si",
+        "receive.shallowUpdate=ok?",
+        "receive.autogc=-",
+        "receive.updateServerInfo=y e s",
+        "receive.certNonceSlop=x",
+        "transfer.advertiseSID=nein",
+    ] {
+        let out = fx
+            .compare(["-c", setting, "receive-pack", "srv.git"])
+            .stdin(input.clone())
+            .env("GIT_USER_AGENT", "test-agent")
+            .repo("srv.git")
+            .checks(CHECKS)
+            .run();
+        let Some(out) = out else { return };
+        assert_eq!(out.rgit.code, Some(128), "{setting}");
+        // The limits are read when the pack arrives, the others before
+        // anything is advertised.
+        let advertised = !out.rgit.stdout.is_empty();
+        assert_eq!(advertised, setting.contains("unpackLimit"), "{setting}");
+    }
+    // Both limits are read, whichever applies.
+    for settings in [
+        ["receive.unpackLimit=5", "transfer.unpackLimit=x"],
+        ["receive.unpackLimit=x", "transfer.unpackLimit=5"],
+        ["receive.unpackLimit=x", "transfer.unpackLimit=y"],
+        ["transfer.unpackLimit=y", "receive.unpackLimit=x"],
+    ] {
+        fx.compare([
+            "-c",
+            settings[0],
+            "-c",
+            settings[1],
+            "receive-pack",
+            "srv.git",
+        ])
+        .stdin(input.clone())
+        .env("GIT_USER_AGENT", "test-agent")
+        .repo("srv.git")
+        .checks(CHECKS)
+        .run();
+    }
+    // Without a pack they are not read.
+    let c3 = rev(&fx, "HEAD");
+    let delete = request(
+        "report-status",
+        &[format!("{c3} {} refs/heads/other", "0".repeat(40))],
+        &[],
+        &[],
+    );
+    fx.compare(["-c", "receive.unpackLimit=x", "receive-pack", "srv.git"])
+        .stdin(delete)
+        .env("GIT_USER_AGENT", "test-agent")
+        .repo("srv.git")
+        .checks(CHECKS)
+        .run();
+    // What is a value still is one.
+    for setting in [
+        "receive.denyNonFastForwards=on",
+        "receive.denyCurrentBranch=updateInstead",
+        "receive.denyCurrentBranch=1",
+        "receive.denyDeleteCurrent=WARN",
+        "receive.unpackLimit=1k",
+        "receive.maxInputSize=0",
+        "receive.keepAlive=-1",
+    ] {
+        fx.compare(["-c", setting, "receive-pack", "srv.git"])
+            .stdin(input.clone())
+            .env("GIT_USER_AGENT", "test-agent")
+            .repo("srv.git")
+            .checks(CHECKS)
+            .run();
+    }
+}
+
+/// A push certificate as `send-pack` writes it, with `body` between the
+/// header and the signature; `end`: with its `push-cert-end`.
+fn certificate(body: &[String], end: bool) -> Vec<u8> {
+    let mut out = pkt(b"push-cert\0report-status\n");
+    for line in [
+        "certificate version 0.1\n",
+        "pusher A <a@example.com> 1 +0000\n",
+        "pushee x\n",
+        "\n",
+    ] {
+        out.extend(pkt(line.as_bytes()));
+    }
+    for line in body {
+        out.extend(pkt(format!("{line}\n").as_bytes()));
+    }
+    for line in [
+        "-----BEGIN PGP SIGNATURE-----\n",
+        "junk\n",
+        "-----END PGP SIGNATURE-----\n",
+    ] {
+        out.extend(pkt(line.as_bytes()));
+    }
+    if end {
+        out.extend(pkt(b"push-cert-end\n"));
+    }
+    out
+}
+
+/// What a push certificate signs is the list of commands that is carried
+/// out, as in git: a line in it that is no command, or a second
+/// certificate, ends the push with a protocol error. Such lines used to
+/// be skipped, and the commands of every certificate were run; the hooks
+/// were handed the last one.
+#[test]
+fn push_certificate_is_all_commands() {
+    let mut fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let zero = "0".repeat(40);
+    let c3 = rev(&fx, "HEAD");
+    let pack = pack(&fx, &c3);
+    let create = |name: &str| format!("{zero} {c3} refs/heads/{name}");
+    let junk = "x".repeat(300);
+    let cases: Vec<(&str, Vec<u8>, bool)> = vec![
+        ("one", certificate(&[create("c")], true), true),
+        (
+            "two commands",
+            certificate(&[create("c"), create("d")], true),
+            true,
+        ),
+        (
+            "second certificate",
+            [
+                certificate(&[create("c")], true),
+                certificate(&[create("d")], true),
+            ]
+            .concat(),
+            false,
+        ),
+        (
+            "no command",
+            certificate(&[create("c"), junk.clone()], true),
+            false,
+        ),
+        ("only junk", certificate(&[junk], true), false),
+        (
+            "half a command",
+            certificate(&[format!("{zero} {c3}")], true),
+            false,
+        ),
+        // The flush packet ends a certificate that has no end line.
+        ("no end line", certificate(&[create("c")], false), true),
+    ];
+    for (name, cert, accepted) in cases {
+        let mut input = cert;
+        input.extend_from_slice(b"0000");
+        input.extend_from_slice(&pack);
+        let out = fx
+            .compare(["receive-pack", "srv.git"])
+            .stdin(input)
+            .env("GIT_USER_AGENT", "test-agent")
+            .repo("srv.git")
+            // Without a hook to hand it to, git does not store the
+            // certificate; rgit does (a blob nothing refers to).
+            .checks(CHECKS)
+            .skip(Check::Objects)
+            .run();
+        let Some(out) = out else { return };
+        assert_eq!(out.rgit.code == Some(0), accepted, "{name}");
+        if !accepted {
+            let stderr = String::from_utf8_lossy(&out.rgit.stderr);
+            assert!(stderr.contains("expected old/new/ref"), "{name}: {stderr}");
+        }
+        // The next case starts without the branches of this one.
+        for branch in ["c", "d"] {
+            fx = fx.git([
+                "-C",
+                "srv.git",
+                "update-ref",
+                "-d",
+                &format!("refs/heads/{branch}"),
+            ]);
+        }
+    }
+}

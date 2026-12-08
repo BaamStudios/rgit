@@ -408,8 +408,11 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
         name.as_str(),
         "log" | "diff" | "branch" | "config" | "reflog" | "tag"
     ) && ctx.paginate != Some(true);
-    // `pager.version` is ignored.
-    if !own_pager && (name != "version" || ctx.paginate == Some(true)) {
+    // `pager.version` is ignored. The restricted login shell is a program
+    // of its own in git that reads no configuration: `pager.shell` must
+    // not be a way to run a command for an account that may run none.
+    let never_paged = name == "shell" || (name == "version" && ctx.paginate != Some(true));
+    if !own_pager && !never_paged {
         if let Err(e) = start_pager(ctx, name) {
             return Some(Err(e));
         }

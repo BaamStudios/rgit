@@ -10,6 +10,7 @@
 use std::fmt;
 
 use crate::error::Error;
+use crate::messages;
 
 /// `http` or `https`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,7 +61,8 @@ pub struct Url {
 impl Url {
     /// Parse an absolute `http://` or `https://` URL.
     pub fn parse(input: &str) -> Result<Url, Error> {
-        let bad = || Error::InvalidUrl(input.to_string());
+        // The message does not repeat a password of the URL.
+        let bad = || Error::InvalidUrl(without_userinfo(input));
         let (scheme, rest) = input.split_once("://").ok_or_else(bad)?;
         let scheme = if scheme.eq_ignore_ascii_case("http") {
             Scheme::Http
@@ -86,6 +88,21 @@ impl Url {
             Some(i) => (Some(&authority[..i]), &authority[i + 1..]),
             None => (None, authority),
         };
+        // No user name has a NUL in it: git (libcurl) refuses the URL. A
+        // credential helper reading `username=` up to the NUL would look
+        // up another user's password.
+        if userinfo.is_some_and(|ui| has_escaped_nul(ui.split(':').next().unwrap_or(""))) {
+            let mut url = without_userinfo(input);
+            if !url.ends_with('/') {
+                url.push('/');
+            }
+            return Err(Error::Access {
+                url,
+                status: None,
+                reason: messages::BAD_URL_CREDENTIALS.to_string(),
+                remote: Vec::new(),
+            });
+        }
         let (user, password) = match userinfo {
             Some(ui) => match ui.split_once(':') {
                 Some((u, p)) => (Some(percent_decode(u)), Some(percent_decode(p))),
@@ -248,6 +265,21 @@ impl Url {
         Ok(out)
     }
 
+    /// The request target: the path and query as libcurl sends them,
+    /// without `.` and `..` segments (see [`wire_path`]). The server
+    /// resolves those segments anyway; what is sent, and what the
+    /// settings of `http.<url>.*` are chosen by, must be the directory
+    /// that is meant.
+    pub fn target(&self) -> String {
+        wire_path(&self.path)
+    }
+
+    /// The path as git compares it with the URL of a `http.<url>.*`
+    /// section (see [`match_path`]).
+    pub(crate) fn match_path(&self) -> String {
+        match_path(self.path.split('?').next().unwrap_or(""))
+    }
+
     /// The path without the leading `/` and without the query, as used in
     /// credential requests.
     pub fn credential_path(&self) -> String {
@@ -269,6 +301,113 @@ impl fmt::Display for Url {
             write!(f, "@")?;
         }
         write!(f, "{}{}", self.authority(), self.path)
+    }
+}
+
+/// How many dots the segment is, if it is a dot segment: `.` or `..`,
+/// each dot also written `%2e`.
+fn dot_segment(segment: &str) -> Option<usize> {
+    let b = segment.as_bytes();
+    let (mut i, mut dots) = (0, 0);
+    while i < b.len() {
+        if b[i] == b'.' {
+            i += 1;
+        } else if b[i] == b'%'
+            && b.get(i + 1) == Some(&b'2')
+            && matches!(b.get(i + 2), Some(b'e' | b'E'))
+        {
+            i += 3;
+        } else {
+            return None;
+        }
+        dots += 1;
+        if dots > 2 {
+            return None;
+        }
+    }
+    (dots > 0).then_some(dots)
+}
+
+/// `path` (absolute, without a query) without its `.` and `..` segments
+/// (RFC 3986, 5.2.4).
+fn remove_dot_segments(path: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut slash_at_end = false;
+    let mut segments = path.strip_prefix('/').unwrap_or(path).split('/').peekable();
+    while let Some(segment) = segments.next() {
+        let last = segments.peek().is_none();
+        match dot_segment(segment) {
+            Some(dots) => {
+                if dots == 2 {
+                    kept.pop();
+                }
+                slash_at_end = last;
+            }
+            None => kept.push(segment),
+        }
+    }
+    let mut out = String::with_capacity(path.len());
+    for segment in &kept {
+        out.push('/');
+        out.push_str(segment);
+    }
+    if slash_at_end || kept.is_empty() {
+        out.push('/');
+    }
+    out
+}
+
+/// `text` with the hexadecimal digits of its `%XX` escapes in capitals;
+/// with `unreserved`, escapes of letters, digits, `-`, `.`, `_` and `~`
+/// are replaced by the character.
+fn normalize_escapes(text: &str, unreserved: bool) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match escape_at(&b[i..]) {
+            Some(v) if unreserved && (v.is_ascii_alphanumeric() || b"-._~".contains(&v)) => {
+                out.push(v);
+                i += 3;
+            }
+            Some(_) => {
+                out.push(b'%');
+                out.push(b[i + 1].to_ascii_uppercase());
+                out.push(b[i + 2].to_ascii_uppercase());
+                i += 3;
+            }
+            None => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    // Only ASCII bytes were changed, at ASCII positions.
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A path with its query as libcurl sends it: the path without `.` and
+/// `..` segments and with the escapes in capitals, the query as it is.
+pub(crate) fn wire_path(path: &str) -> String {
+    let (path, query) = match path.find('?') {
+        Some(i) => path.split_at(i),
+        None => (path, ""),
+    };
+    let mut out = remove_dot_segments(&normalize_escapes(path, false));
+    out.push_str(query);
+    out
+}
+
+/// A path (without query) as git compares it with the URL of a
+/// configuration section: escapes of unreserved characters resolved, the
+/// others in capitals (`%2F` is not a slash), no `.` and `..` segments.
+/// `https://host/trusted/../other` is not below `https://host/trusted/`.
+pub(crate) fn match_path(path: &str) -> String {
+    let path = normalize_escapes(path, true);
+    if path.starts_with('/') {
+        remove_dot_segments(&path)
+    } else {
+        path
     }
 }
 
@@ -298,22 +437,56 @@ fn request_safe(path: &str) -> String {
     out
 }
 
-/// Decode `%XX` escapes; invalid escapes are kept as written.
+/// The value of the escape `%XX` that `b` starts with.
+fn escape_at(b: &[u8]) -> Option<u8> {
+    let digit = |c: u8| (c as char).to_digit(16);
+    match b {
+        [b'%', h, l, ..] => Some((digit(*h)? * 16 + digit(*l)?) as u8),
+        _ => None,
+    }
+}
+
+/// Whether `s` has the escape of a NUL (`%00`) in it.
+fn has_escaped_nul(s: &str) -> bool {
+    let b = s.as_bytes();
+    (0..b.len()).any(|i| escape_at(&b[i..]) == Some(0))
+}
+
+/// `url` without the user information of its authority: what a message
+/// about a URL that cannot be used may show.
+pub(crate) fn without_userinfo(url: &str) -> String {
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None => (None, url),
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host = authority
+        .rfind('@')
+        .map_or(authority, |i| &authority[i + 1..]);
+    match scheme {
+        Some(scheme) => format!("{scheme}://{host}{tail}"),
+        None => format!("{host}{tail}"),
+    }
+}
+
+/// Decode `%XX` escapes; invalid escapes and `%00` are kept as written
+/// (as git does: no component of a URL has a NUL in it).
 pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok();
-            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+        match escape_at(&b[i..]) {
+            Some(v) if v != 0 => {
                 out.push(v);
                 i += 3;
-                continue;
+            }
+            _ => {
+                out.push(b[i]);
+                i += 1;
             }
         }
-        out.push(b[i]);
-        i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
 }
@@ -438,5 +611,81 @@ mod tests {
             assert_eq!(base.resolve(location).unwrap().path, path, "{location:?}");
         }
         assert!(base.resolve("http://o\rther/p").is_err());
+    }
+    // What git 2.56 with libcurl sends for these paths (observed).
+    #[test]
+    fn request_targets_have_no_dot_segments() {
+        for (path, target) in [
+            ("/trusted/../evil/repo/info/refs", "/evil/repo/info/refs"),
+            ("/trusted/%2e%2e/evil/repo", "/evil/repo"),
+            ("/trusted/%2E./evil/repo", "/evil/repo"),
+            ("/trusted/./x", "/trusted/x"),
+            ("/trusted/%2e/x", "/trusted/x"),
+            ("/a/b/../info/refs", "/a/info/refs"),
+            ("/a/b/..", "/a/"),
+            ("/a/b/.", "/a/b/"),
+            ("/../../x", "/x"),
+            ("/a//b", "/a//b"),
+            ("/a/.../b", "/a/.../b"),
+            ("/a/..b/c", "/a/..b/c"),
+            ("/a/b/..%2e/c", "/a/b/..%2E/c"),
+            ("/a/b/%2e%2e%2e/c", "/a/b/%2E%2E%2E/c"),
+            ("/a/b/..;p/c", "/a/b/..;p/c"),
+            (
+                "/a/b/..?q=../x/info/refs&s=%2f",
+                "/a/?q=../x/info/refs&s=%2f",
+            ),
+            ("/trusted/..%2Fevil", "/trusted/..%2Fevil"),
+            ("/trusted/%2e%2e%2fevil", "/trusted/%2E%2E%2Fevil"),
+            ("/x%2fy/z%3a%c3%a9", "/x%2Fy/z%3A%C3%A9"),
+            ("/a%zzb/%2", "/a%zzb/%2"),
+            ("/~user/%7euser/a%5fb", "/~user/%7Euser/a%5Fb"),
+            ("/", "/"),
+            ("/a/", "/a/"),
+        ] {
+            let url = Url::parse(&format!("http://h{path}")).unwrap();
+            assert_eq!(url.target(), target, "{path}");
+            // What the user wrote is what is shown.
+            assert_eq!(url.to_string(), format!("http://h{path}"));
+        }
+        assert_eq!(match_path("/%74rusted/%2e%2e/a%2Fb%2f/%7e"), "/a%2Fb%2F/~");
+        assert_eq!(match_path(""), "");
+    }
+    #[test]
+    fn errors_do_not_show_the_password() {
+        for bad in [
+            "http://uu:URLPASS@127.0.0.1:39499:bad/x",
+            "http://uu:URLPASS@[::1/x",
+            "http://uu:URLPASS@h:99999/x",
+            "http://uu:URL PASS@h/x",
+        ] {
+            let message = Url::parse(bad).unwrap_err().to_string();
+            assert!(!message.contains("PASS"), "{message}");
+            assert!(!message.contains("uu"), "{message}");
+        }
+        assert_eq!(
+            Url::parse("http://uu:URLPASS@127.0.0.1:39499:bad/x")
+                .unwrap_err()
+                .to_string(),
+            "invalid URL 'http://127.0.0.1:39499:bad/x'"
+        );
+        assert_eq!(without_userinfo("a:b@h:1/p@q"), "h:1/p@q");
+        assert_eq!(without_userinfo("socks5://h/p"), "socks5://h/p");
+    }
+
+    // git 2.56: `%00` is never a NUL; in the user name the URL is refused
+    // ("error extracting credentials from URL").
+    #[test]
+    fn no_nul_from_an_escape() {
+        assert_eq!(percent_decode("a%00b%41%2"), "a%00bA%2");
+        assert_eq!(percent_decode("%+1%-1%4g%41"), "%+1%-1%4gA");
+        let error = Url::parse("http://us%00er:pw@h/auth").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "unable to access 'http://h/auth/': error extracting credentials from URL"
+        );
+        let url = Url::parse("http://user:pa%00ss@h/au%00th").unwrap();
+        assert_eq!(url.password.as_deref(), Some("pa%00ss"));
+        assert_eq!(url.path, "/au%00th");
     }
 }
