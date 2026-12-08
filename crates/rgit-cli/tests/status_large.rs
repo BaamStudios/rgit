@@ -139,3 +139,51 @@ fn cache_tree_differs_from_head() {
         .git(["add", "-N", "a/b/c/ita"]);
     check_all(&mut fx);
 }
+
+/// Staged changes in most directories: the cache tree of the index vouches
+/// for few of them, so the comparison with `HEAD` reads many trees (it
+/// then runs while the files are examined). The same without any cache
+/// tree, and with deletions and type changes among the staged changes.
+#[test]
+fn staged_changes_all_over() {
+    let fx = tree(
+        Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q", "-b", "main"]),
+    )
+    .git(["add", "."])
+    .git(["commit", "-q", "-m", "one"])
+    .tick();
+    if fx.is_skipped() {
+        return;
+    }
+    let mut fx = fx;
+    for d in 0..24 {
+        for s in 0..4 {
+            fx = fx
+                .write(format!("d{d:02}/s{s}/f03.txt"), "changed\n")
+                .write(format!("d{d:02}/s{s}/new.txt"), "new\n");
+        }
+        fx = fx.remove(format!("d{d:02}/s4/f00.txt"));
+    }
+    let mut fx = fx
+        .remove("d07/s2")
+        .write("d07/s2", "now a file\n")
+        .git(["add", "-A"])
+        // Unstaged and untracked on top.
+        .write("d01/s0/f05.txt", "work tree\n")
+        .write("d02/untracked.txt", "u\n");
+    check_all(&mut fx);
+    // A cache tree for `HEAD` next to 2000 entries and more, then an
+    // index built anew, whose cache tree knows nothing.
+    let mut big = fx;
+    for d in 24..40 {
+        for f in 0..60 {
+            big = big.write(format!("d{d:02}/f{f:02}.txt"), format!("{d} {f}\n"));
+        }
+    }
+    let mut fx = big.git(["add", "-A"]).git(["read-tree", "HEAD"]);
+    check_all(&mut fx);
+    let mut fx = fx.git(["read-tree", "--empty"]).git(["add", "-A"]);
+    check_all(&mut fx);
+}

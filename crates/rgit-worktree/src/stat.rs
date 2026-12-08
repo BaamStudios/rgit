@@ -650,35 +650,17 @@ impl Checker {
     /// for (it is not examined).
     #[must_use]
     pub fn preload(&self, entries: &[Entry], threads: usize) -> Vec<Option<FileStat>> {
-        let root = os::Root::open(&self.root);
-        let root = &root;
-        let fsmonitor = self.opts.fsmonitor;
-        let run = move |chunk: &[Entry], out: &mut [Option<FileStat>]| {
-            let mut cache = Vec::new();
-            let is_real_dir =
-                |rel: &[u8]| root.lstat(rel).is_ok_and(|m| m.is_some_and(|m| m.is_dir()));
-            for (e, slot) in chunk.iter().zip(out) {
-                if fsmonitor && !e.mode.is_gitlink() && e.fsmonitor_valid() {
-                    continue;
-                }
-                if !beyond_symlink(e.path(), &mut cache, is_real_dir) {
-                    *slot = root.lstat(e.path()).ok().flatten();
-                }
-            }
-        };
-        let mut out = vec![None; entries.len()];
-        let threads = preload_threads(entries.len(), threads);
-        if threads <= 1 {
-            run(entries, &mut out);
-            return out;
+        self.preloader().run(entries, threads)
+    }
+
+    /// What [`Checker::preload`] needs, to run it on another thread
+    /// while this one goes on with the checker's repository.
+    #[must_use]
+    pub fn preloader(&self) -> Preloader<'_> {
+        Preloader {
+            root: &self.root,
+            fsmonitor: self.opts.fsmonitor,
         }
-        let per = entries.len().div_ceil(threads);
-        std::thread::scope(|s| {
-            for (chunk, slots) in entries.chunks(per).zip(out.chunks_mut(per)) {
-                s.spawn(move || run(chunk, slots));
-            }
-        });
-        out
     }
 
     /// The state of the work tree file of `entry`. Entries marked
@@ -1151,4 +1133,47 @@ pub fn smudge_racy_entries_with(
         }
     }
     Ok(smudge.len())
+}
+
+/// [`Checker::preload`] apart from its checker ([`Checker::preloader`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Preloader<'a> {
+    root: &'a Path,
+    fsmonitor: bool,
+}
+
+impl Preloader<'_> {
+    /// [`Checker::preload`].
+    #[must_use]
+    pub fn run(&self, entries: &[Entry], threads: usize) -> Vec<Option<FileStat>> {
+        let root = os::Root::open(self.root);
+        let root = &root;
+        let fsmonitor = self.fsmonitor;
+        let run = move |chunk: &[Entry], out: &mut [Option<FileStat>]| {
+            let mut cache = Vec::new();
+            let is_real_dir =
+                |rel: &[u8]| root.lstat(rel).is_ok_and(|m| m.is_some_and(|m| m.is_dir()));
+            for (e, slot) in chunk.iter().zip(out) {
+                if fsmonitor && !e.mode.is_gitlink() && e.fsmonitor_valid() {
+                    continue;
+                }
+                if !beyond_symlink(e.path(), &mut cache, is_real_dir) {
+                    *slot = root.lstat(e.path()).ok().flatten();
+                }
+            }
+        };
+        let mut out = vec![None; entries.len()];
+        let threads = preload_threads(entries.len(), threads);
+        if threads <= 1 {
+            run(entries, &mut out);
+            return out;
+        }
+        let per = entries.len().div_ceil(threads);
+        std::thread::scope(|s| {
+            for (chunk, slots) in entries.chunks(per).zip(out.chunks_mut(per)) {
+                s.spawn(move || run(chunk, slots));
+            }
+        });
+        out
+    }
 }
