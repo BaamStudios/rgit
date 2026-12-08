@@ -250,12 +250,14 @@ struct CompactStore {
 }
 
 /// The bytes of a commit that usually hold its headers and its subject
-/// with the line after it (on git's own history for 99.6 % of the
-/// commits; a signed commit has longer headers).
-const HEAD_BYTES: usize = 400;
+/// with the line after it (for 99.6 % of the commits of git's own
+/// history and 91.6 % of Linux's; a signed commit has longer headers).
+/// More bytes cost every commit, fewer make more commits be read twice.
+const HEAD_BYTES: usize = 352;
 
-/// The bytes of a commit that usually hold its headers.
-const HEADER_BYTES: usize = 320;
+/// The bytes of a commit that usually hold its headers (99.6 % and 93 %
+/// of the same histories).
+const HEADER_BYTES: usize = 288;
 
 /// [`CompactStore::first_enough`] when the first bytes always were enough.
 const FIRST_ALWAYS: u32 = 1 << 10;
@@ -296,10 +298,11 @@ impl CompactStore {
     /// none, the whole commit is read right away, which is all there is
     /// without [`CompactStore::partial`]). Decoding them is for nothing
     /// when they are not enough, as for the long headers of signed
-    /// commits: where that happens for most commits, only every
-    /// sixteenth one is tried.
+    /// commits, and costs more than it saves on a commit where they are:
+    /// where they were enough for less than three of four commits
+    /// lately, only every sixteenth one is tried.
     fn first(&self, bytes: usize) -> usize {
-        if self.partial && (self.first_enough * 3 >= FIRST_ALWAYS || self.first_skipped >= 15) {
+        if self.partial && (self.first_enough * 4 >= FIRST_ALWAYS * 3 || self.first_skipped >= 15) {
             bytes
         } else {
             0
@@ -4779,7 +4782,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact, compact_head, write_header};
+    use super::{CompactStore, HEAD_BYTES, compact, compact_head, write_header};
 
     #[test]
     fn compact_keeps_parents_and_subject() {
@@ -4803,6 +4806,38 @@ parent 2222222222222222222222222222222222222222\n\n\n  \nFirst line\nsecond line
         assert_eq!(full.parents().unwrap(), kept.parents().unwrap());
         assert!(compact(b"tree 1\nencoding latin1\n\nx\n").is_none());
         assert!(compact(b"tree 1\n").is_none());
+    }
+
+    #[test]
+    fn first_bytes_are_tried_while_they_are_mostly_enough() {
+        let mut store = CompactStore::default();
+        // Not without the knob.
+        store.read_heads(false, false);
+        assert_eq!(store.first(HEAD_BYTES), 0);
+        store.read_heads(false, true);
+        // Enough for nine of ten commits: every commit is tried.
+        for i in 0..1000 {
+            let first = store.first(HEAD_BYTES);
+            assert_eq!(first, HEAD_BYTES, "commit {i}");
+            store.note_first(first, i % 10 != 0);
+        }
+        // Never enough: soon only every sixteenth commit is tried.
+        let mut tried = 0;
+        for _ in 0..1600 {
+            let first = store.first(HEAD_BYTES);
+            tried += usize::from(first != 0);
+            store.note_first(first, false);
+        }
+        assert!((100..=120).contains(&tried), "{tried}");
+        // Enough again: every commit is tried again after a while.
+        let mut tried = 0;
+        for _ in 0..1600 {
+            let first = store.first(HEAD_BYTES);
+            tried += usize::from(first != 0);
+            store.note_first(first, true);
+        }
+        assert!(tried > 1000, "{tried}");
+        assert_eq!(store.first(HEAD_BYTES), HEAD_BYTES);
     }
 
     #[test]
