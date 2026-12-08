@@ -16,6 +16,7 @@
 //! exists); without an argument the work tree containing the current
 //! directory, or its parent when the work tree is called `src`.
 
+use crate::argv::CommandArgs as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -113,7 +114,7 @@ fn git(ctx: &Context, args: &[&str]) -> Command {
         use std::os::unix::process::CommandExt;
         cmd.arg0("git");
     }
-    cmd.args(args);
+    cmd.raw_args(args);
     for (k, v) in ctx.child_env() {
         cmd.env(k, v);
     }

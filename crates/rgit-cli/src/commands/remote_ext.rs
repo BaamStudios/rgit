@@ -16,6 +16,7 @@
 //! line too) prints `Bad command` (no newline) and
 //! exits with 1.
 
+use crate::argv::CommandArgs as _;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::process::Stdio;
@@ -201,7 +202,7 @@ fn connect_ext(url: &str, service: &str) -> CmdResult {
     }
     let short = service.strip_prefix("git-").unwrap_or(service);
     let mut cmd = rgit_fs::spawn::command(&parsed.argv[0]);
-    cmd.args(&parsed.argv[1..])
+    cmd.raw_args(&parsed.argv[1..])
         .env("GIT_EXT_SERVICE", service)
         .env("GIT_EXT_SERVICE_NOPREFIX", short);
     let Some(path) = parsed.git_path else {

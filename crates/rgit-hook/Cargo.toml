@@ -12,6 +12,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+rgit-bstr = { path = "../rgit-bstr" }
 rgit-fs = { path = "../rgit-fs" }
 bstr = { version = "1.13", default-features = false, features = ["std"] }
 rgit-config = { path = "../rgit-config" }

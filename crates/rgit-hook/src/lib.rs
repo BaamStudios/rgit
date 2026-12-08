@@ -296,7 +296,17 @@ impl<'a> RunOptions<'a> {
         S: Into<OsString>,
     {
         RunOptions {
-            args: args.into_iter().map(Into::into).collect(),
+            // Names that are not UTF-8 go to the hook as their raw bytes.
+            args: args
+                .into_iter()
+                .map(|a| {
+                    let a: OsString = a.into();
+                    match a.to_str() {
+                        Some(s) if rgit_bstr::has_escapes(s) => rgit_bstr::to_os(s).into_owned(),
+                        _ => a,
+                    }
+                })
+                .collect(),
             ..Default::default()
         }
     }
