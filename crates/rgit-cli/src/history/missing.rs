@@ -197,7 +197,7 @@ impl Trees<'_, '_> {
         Die::Fatal(msg::bad_object(&id.to_hex()))
     }
 
-    fn entries(&self, id: &ObjectId, data: &[u8]) -> Result<Vec<TreeItem>, Die> {
+    fn entries(&self, id: &ObjectId, data: Vec<u8>) -> Result<Vec<TreeItem>, Die> {
         let mut out = TreeEntries::default();
         self.parse_into(id, data, &mut out)?;
         Ok((0..out.len())
@@ -212,12 +212,16 @@ impl Trees<'_, '_> {
             .collect())
     }
 
-    fn parse_into(&self, id: &ObjectId, data: &[u8], out: &mut TreeEntries) -> Result<(), Die> {
-        if out.parse_canonical(self.repo.objects.hash_kind(), data) {
-            return Ok(());
-        }
+    /// The entries of tree `id` with the content `data`, which `out`
+    /// keeps when the tree is written git's way (no copy).
+    fn parse_into(&self, id: &ObjectId, data: Vec<u8>, out: &mut TreeEntries) -> Result<(), Die> {
+        let hash = self.repo.objects.hash_kind();
+        let data = match out.set_canonical(hash, data) {
+            Ok(()) => return Ok(()),
+            Err(data) => data,
+        };
         out.clear();
-        for entry in TreeIter::new(self.repo.objects.hash_kind(), data) {
+        for entry in TreeIter::new(hash, &data) {
             let entry = entry.map_err(|_| Self::bad(id))?;
             let kind = match entry.mode_bits & 0o170000 {
                 0o040000 => ItemKind::Tree,
@@ -235,7 +239,7 @@ impl TreeSource for Trees<'_, '_> {
 
     fn tree(&mut self, id: &ObjectId) -> Result<Vec<TreeItem>, Die> {
         match self.repo.objects.read(id).ok().flatten() {
-            Some((ObjectKind::Tree, data)) => self.entries(id, &data),
+            Some((ObjectKind::Tree, data)) => self.entries(id, data),
             _ => Err(Self::bad(id)),
         }
     }
@@ -270,7 +274,7 @@ impl TreeSource for Trees<'_, '_> {
         out: &mut TreeEntries,
     ) -> Result<bool, Die> {
         match self.repo.objects.read(id) {
-            Ok(Some((ObjectKind::Tree, data))) => self.parse_into(id, &data, out).map(|()| true),
+            Ok(Some((ObjectKind::Tree, data))) => self.parse_into(id, data, out).map(|()| true),
             Ok(None) => {
                 self.missing.borrow_mut().missing(id, "tree", Some(path))?;
                 Ok(false)
