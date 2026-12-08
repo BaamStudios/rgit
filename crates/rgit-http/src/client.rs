@@ -330,8 +330,23 @@ pub(crate) fn io_to_transport(e: &io::Error, code: u32, what: &str) -> Transport
     if let Some(f) = e.get_ref().and_then(|i| i.downcast_ref::<H2Failure>()) {
         return Transport::new(f.0, f.1.clone());
     }
+    if e.get_ref().is_some_and(|i| i.is::<LineTooLong>()) {
+        return Transport::new(100, messages::TOO_LARGE);
+    }
     Transport::new(code, format!("{what}: {e}"))
 }
+
+/// A line of a response that is longer than any is read.
+#[derive(Debug)]
+struct LineTooLong;
+
+impl std::fmt::Display for LineTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(messages::TOO_LARGE)
+    }
+}
+
+impl std::error::Error for LineTooLong {}
 
 impl Client {
     pub(crate) fn new(opts: HttpOptions) -> Client {
@@ -455,7 +470,12 @@ impl Client {
             url.path.clone()
         };
         let mut h: Vec<(String, String)> = Vec::new();
-        let mut add = |k: &str, v: String| h.push((k.to_string(), v));
+        // No value ends its line, wherever it comes from (a cookie of an
+        // HTTP/2 response, a configured header).
+        let mut add = |k: &str, mut v: String| {
+            v.retain(|c| !matches!(c, '\r' | '\n' | '\0'));
+            h.push((k.to_string(), v));
+        };
         add("Host", url.authority());
         if via_http_proxy {
             if let Some(auth) = proxy.and_then(proxy_authorization) {
@@ -726,7 +746,12 @@ impl Client {
             };
             let _reason = parts.next();
             let mut headers: Vec<(String, String)> = Vec::new();
+            let mut lines = 0;
             loop {
+                lines += 1;
+                if lines > MAX_HEAD_LINES {
+                    return Err((false, Transport::new(56, messages::TOO_MANY_HEADERS)));
+                }
                 let raw = match read_head_line(&mut conn.io) {
                     Ok(Some(l)) => l,
                     Ok(None) => {
@@ -940,10 +965,17 @@ impl Client {
         w.write_all(h.as_bytes())
             .map_err(|e| io_to_transport(&e, 55, "Send failure"))?;
         // Read byte by byte so no TLS bytes are swallowed by a buffer.
-        let mut r = ByteReader(tcp);
+        let mut r = ByteReader {
+            tcp,
+            byte: [0],
+            full: false,
+        };
         let mut status = 0;
         let mut first = true;
-        loop {
+        for seen in 0.. {
+            if seen > MAX_HEAD_LINES {
+                return Err(Transport::new(56, messages::proxy_connect_failed(status)));
+            }
             let line = read_head_line(&mut r)
                 .map_err(|e| io_to_transport(&e, 56, "Recv failure"))?
                 .ok_or_else(|| Transport::new(56, messages::EMPTY_REPLY))?;
@@ -967,36 +999,44 @@ impl Client {
     }
 }
 
-struct ByteReader<'a>(&'a TcpStream);
+/// The proxy's answer byte by byte (see `tunnel`).
+struct ByteReader<'a> {
+    tcp: &'a TcpStream,
+    /// The byte `fill_buf` has read and `consume` has not taken yet.
+    byte: [u8; 1],
+    full: bool,
+}
 
 impl BufRead for ByteReader<'_> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        unreachable!("read_head_line uses read_until on BufReader only")
-    }
-    fn consume(&mut self, _amt: usize) {}
-    fn read_until(&mut self, byte: u8, buf: &mut Vec<u8>) -> io::Result<usize> {
-        let mut n = 0;
-        let mut one = [0u8; 1];
-        loop {
-            let mut s = self.0;
-            match s.read(&mut one)? {
-                0 => return Ok(n),
-                _ => {
-                    buf.push(one[0]);
-                    n += 1;
-                    if one[0] == byte {
-                        return Ok(n);
-                    }
-                }
+        if !self.full {
+            let mut s = self.tcp;
+            if s.read(&mut self.byte)? == 0 {
+                return Ok(&[]);
             }
+            self.full = true;
+        }
+        Ok(&self.byte)
+    }
+    fn consume(&mut self, amt: usize) {
+        if amt > 0 {
+            self.full = false;
         }
     }
 }
 
 impl Read for ByteReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut s = self.0;
-        s.read(buf)
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.full {
+            self.full = false;
+            buf[0] = self.byte[0];
+            return Ok(1);
+        }
+        let mut s = self.tcp;
+        s.read(&mut buf[..1])
     }
 }
 
@@ -1079,18 +1119,32 @@ fn tcp_connect(
     Err(start.elapsed().as_millis())
 }
 
+/// The longest line of a response head that is read.
+const MAX_HEAD_LINE: usize = 64 * 1024;
+/// The most header lines of one response (libcurl's limit), and of the
+/// trailers of a chunked body.
+const MAX_HEAD_LINES: usize = 5000;
+/// The longest line with the size of a chunk.
+const MAX_CHUNK_LINE: usize = 4096;
+
+/// Read up to and including the next line feed into `buf`, but no more
+/// than `max` bytes: a line the server does not end must not be collected
+/// until the memory is used up.
+fn read_line(r: &mut impl BufRead, max: usize, buf: &mut Vec<u8>) -> io::Result<usize> {
+    let n = Read::by_ref(r)
+        .take(max as u64 + 1)
+        .read_until(b'\n', buf)?;
+    if n > max {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, LineTooLong));
+    }
+    Ok(n)
+}
+
 /// Read one header line including its line ending; `None` at EOF.
 fn read_head_line(r: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut buf = Vec::new();
-    let n = r.read_until(b'\n', &mut buf)?;
-    if n == 0 {
+    if read_line(r, MAX_HEAD_LINE, &mut buf)? == 0 {
         return Ok(None);
-    }
-    if buf.len() > 64 * 1024 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "header line too long",
-        ));
     }
     Ok(Some(buf))
 }
@@ -1173,11 +1227,11 @@ impl BodyReader {
                     if !*first {
                         // CRLF after the previous chunk.
                         let mut crlf = Vec::new();
-                        conn.io.read_until(b'\n', &mut crlf)?;
+                        read_line(&mut conn.io, MAX_CHUNK_LINE, &mut crlf)?;
                     }
                     *first = false;
                     let mut line = Vec::new();
-                    conn.io.read_until(b'\n', &mut line)?;
+                    read_line(&mut conn.io, MAX_CHUNK_LINE, &mut line)?;
                     if line.is_empty() {
                         return Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
@@ -1197,11 +1251,17 @@ impl BodyReader {
                     })?;
                     if size == 0 {
                         // Trailers up to the empty line.
-                        loop {
+                        for seen in 0.. {
                             let mut t = Vec::new();
-                            let n = conn.io.read_until(b'\n', &mut t)?;
+                            let n = read_line(&mut conn.io, MAX_HEAD_LINE, &mut t)?;
                             if n == 0 || t == b"\r\n" || t == b"\n" {
                                 break;
+                            }
+                            if seen >= MAX_HEAD_LINES {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "too many trailer lines",
+                                ));
                             }
                         }
                         *done = true;
@@ -1375,5 +1435,32 @@ impl Drop for H2Body {
             h.conn.abandon();
         }
         self.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A line the server does not end is not collected without end.
+    #[test]
+    fn lines_have_a_limit() {
+        let mut r = io::Cursor::new(b"short\r\nnext\n".to_vec());
+        let mut buf = Vec::new();
+        assert_eq!(read_line(&mut r, 16, &mut buf).unwrap(), 7);
+        assert_eq!(buf, b"short\r\n");
+        assert_eq!(read_head_line(&mut r).unwrap().unwrap(), b"next\n");
+        assert_eq!(read_head_line(&mut r).unwrap(), None);
+        // Exactly at the limit, one beyond, and endless.
+        let mut r = io::Cursor::new(b"0123456\n".to_vec());
+        assert_eq!(read_line(&mut r, 8, &mut Vec::new()).unwrap(), 8);
+        let mut r = io::Cursor::new(b"01234567\n".to_vec());
+        let e = read_line(&mut r, 8, &mut Vec::new()).unwrap_err();
+        assert_eq!(io_to_transport(&e, 56, "Recv failure").code, 100);
+        let mut endless = io::BufReader::new(io::repeat(b'x'));
+        let mut buf = Vec::new();
+        assert!(read_head_line(&mut endless).is_err());
+        assert!(read_line(&mut endless, MAX_CHUNK_LINE, &mut buf).is_err());
+        assert!(buf.len() <= MAX_CHUNK_LINE + 1);
     }
 }

@@ -71,11 +71,16 @@ impl Url {
         };
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let (authority, tail) = rest.split_at(end);
+        // The authority becomes the `Host` field and, with a proxy, part
+        // of the request line: nothing in it may end either.
+        if authority.bytes().any(unsafe_in_request) {
+            return Err(bad());
+        }
         let tail = tail.split('#').next().unwrap_or("");
         let path = if tail.starts_with('/') {
-            tail.to_string()
+            request_safe(tail)
         } else {
-            format!("/{tail}")
+            request_safe(&format!("/{tail}"))
         };
         let (userinfo, hostport) = match authority.rfind('@') {
             Some(i) => (Some(&authority[..i]), &authority[i + 1..]),
@@ -238,6 +243,8 @@ impl Url {
             let dir = &p[..p.rfind('/').map(|i| i + 1).unwrap_or(0)];
             out.path = format!("{dir}{location}");
         }
+        // The server's text: see `request_safe`.
+        out.path = request_safe(out.path.split('#').next().unwrap_or("/"));
         Ok(out)
     }
 
@@ -263,6 +270,32 @@ impl fmt::Display for Url {
         }
         write!(f, "{}{}", self.authority(), self.path)
     }
+}
+
+/// A byte that would end the request target or a header line it is
+/// written into: a control character or a space.
+fn unsafe_in_request(b: u8) -> bool {
+    b <= 0x20 || b == 0x7f
+}
+
+/// `path` as it can stand in a request line: control characters and
+/// spaces as `%XX` escapes (libcurl sends them so as well). A URL from a
+/// command line, a `.gitmodules` file or a `Location` field with a line
+/// break in it must not add header lines, or a second request, to what is
+/// sent.
+fn request_safe(path: &str) -> String {
+    if !path.bytes().any(unsafe_in_request) {
+        return path.to_string();
+    }
+    let mut out = String::with_capacity(path.len() + 8);
+    for c in path.chars() {
+        if c.is_ascii() && unsafe_in_request(c as u8) {
+            out.push_str(&format!("%{:02X}", c as u8));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Decode `%XX` escapes; invalid escapes are kept as written.
@@ -365,5 +398,45 @@ mod tests {
     fn percent() {
         assert_eq!(percent_decode("a%2fb%zz%"), "a/b%zz%");
         assert_eq!(percent_encode("a@b c"), "a%40b%20c");
+    }
+
+    // A URL (of a command line, of `.gitmodules`) or a `Location` field
+    // with a line break must not add lines to the request it is written
+    // into.
+    #[test]
+    fn nothing_ends_the_request_line() {
+        let u = Url::parse("http://h/a HTTP/1.1\r\nX-Injected: yes\r\nX-Foo: /").unwrap();
+        assert_eq!(
+            u.path,
+            "/a%20HTTP/1.1%0D%0AX-Injected:%20yes%0D%0AX-Foo:%20/"
+        );
+        assert_eq!(
+            Url::parse("http://h/a\tb\x7f\0c").unwrap().path,
+            "/a%09b%7F%00c"
+        );
+        // What needs no escape is kept, escapes are not escaped again.
+        let plain = "http://h/a%20b/c%2Fd?x=1&y=\u{e9}";
+        assert_eq!(Url::parse(plain).unwrap().to_string(), plain);
+        for bad in [
+            "http://h\r\nX: y/p",
+            "http://h x/p",
+            "http://u\n@h/p",
+            "http://h:80\r/p",
+            "http://[::1\n]/p",
+            "http://h\0/p",
+        ] {
+            assert!(Url::parse(bad).is_err(), "{bad:?}");
+        }
+        let base = Url::parse("http://h/dir/info/refs?service=x").unwrap();
+        for (location, path) in [
+            ("/t\rX-Injected: yes", "/t%0DX-Injected:%20yes"),
+            ("t HTTP/1.1\tX: 1", "/dir/info/t%20HTTP/1.1%09X:%201"),
+            ("?a b", "/dir/info/refs?a%20b"),
+            ("http://other/p q", "/p%20q"),
+            ("//other/p\rq", "/p%0Dq"),
+        ] {
+            assert_eq!(base.resolve(location).unwrap().path, path, "{location:?}");
+        }
+        assert!(base.resolve("http://o\rther/p").is_err());
     }
 }
