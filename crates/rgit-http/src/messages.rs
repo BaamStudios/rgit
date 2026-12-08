@@ -181,6 +181,10 @@ pub fn invalid_url(url: &str) -> String {
     format!("invalid URL '{url}'")
 }
 
+/// Reason of "unable to access": a user name with a NUL in it (libcurl's
+/// wording).
+pub const BAD_URL_CREDENTIALS: &str = "error extracting credentials from URL";
+
 /// Unsupported URL scheme.
 pub fn unsupported_scheme(scheme: &str) -> String {
     format!("Unsupported protocol '{scheme}'")

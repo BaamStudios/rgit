@@ -465,9 +465,11 @@ impl Client {
         let via_http_proxy =
             proxy.is_some_and(|p| p.kind == ProxyKind::Http) && url.scheme == Scheme::Http;
         let target = if via_http_proxy {
-            url.without_credentials().to_string()
+            let mut absolute = url.without_credentials();
+            absolute.path = url.target();
+            absolute.to_string()
         } else {
-            url.path.clone()
+            url.target()
         };
         let mut h: Vec<(String, String)> = Vec::new();
         // No value ends its line, wherever it comes from (a cookie of an
@@ -508,7 +510,7 @@ impl Client {
         }
         if let Some(jar) = &self.cookies {
             let jar = jar.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(c) = jar.header(&url.host, &url.path, url.scheme == Scheme::Https) {
+            if let Some(c) = jar.header(&url.host, &url.target(), url.scheme == Scheme::Https) {
                 add("Cookie", c);
             }
         }
@@ -562,7 +564,7 @@ impl Client {
             (":method".into(), req.method.into()),
             (":scheme".into(), url.scheme.as_str().into()),
             (":authority".into(), url.authority()),
-            (":path".into(), url.path.clone()),
+            (":path".into(), url.target()),
         ];
         for (k, v) in &fields.1 {
             if h2_allowed(k) {
@@ -637,7 +639,8 @@ impl Client {
         trace_h2_head(&self.tracer, head.status, &head.headers);
         if let Some(jar) = &self.cookies {
             let mut jar = jar.lock().unwrap_or_else(|p| p.into_inner());
-            jar.store(&url.host, &url.path, &head.headers);
+            let https = url.scheme == Scheme::Https;
+            jar.store(&url.host, &url.target(), https, &head.headers);
         }
         let raw = H2Body {
             conn: Some(h),
@@ -809,7 +812,8 @@ impl Client {
         }
         if let Some(jar) = &self.cookies {
             let mut jar = jar.lock().unwrap_or_else(|p| p.into_inner());
-            jar.store(&req.url.host, &req.url.path, &headers);
+            let https = req.url.scheme == Scheme::Https;
+            jar.store(&req.url.host, &req.url.target(), https, &headers);
         }
         let get = |n: &str| {
             headers
