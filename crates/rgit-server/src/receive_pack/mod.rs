@@ -432,6 +432,11 @@ pub fn serve<B: Backend, R: Read, W: Write + Send>(
                 Packet::Flush => break,
                 p => {
                     if let Some(d) = p.data() {
+                        // An option ends at a NUL, as in git. With one
+                        // inside, the hooks (which get the options in
+                        // their environment) could not be started: the
+                        // push went through without its post-receive.
+                        let d = d.split(|&b| b == 0).next().unwrap_or(d);
                         options.push(String::from_utf8_lossy(d).into_owned());
                     }
                 }
