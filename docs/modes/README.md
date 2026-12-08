@@ -24,10 +24,12 @@ rgit.correctness::
 	docs/modes/correctness.md. The value is not case sensitive.
 
 rgit.performance::
-	The performance profile: `default` (git's limits), `fast` (more
-	threads and memory, same result and durability) or `max` (`fast` plus
-	no flushes to disk: unsafe). It sets the defaults of the
-	`rgit.performance.<knob>` settings. Not case sensitive.
+	The performance profile: `default` (git's limits and checks), `fast`
+	(more threads and memory, commits read only as far as a command
+	needs them; same result for an intact repository, same durability)
+	or `max` (`fast` plus no flushes to disk: unsafe). It sets the
+	defaults of the `rgit.performance.<knob>` settings. Not case
+	sensitive.
 
 rgit.performance.<knob>::
 	One knob of the profile, overriding the profile's value; see

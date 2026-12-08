@@ -81,14 +81,37 @@ change neither the output (same SHA-256) nor the time beyond noise:
 |---|---|---:|---:|---:|
 | `status` | gitea.git | 14.8 ms | 14.9 ms | 15.2 ms |
 | `status` | git.git | 9.8 ms | 10.0 ms | 9.6 ms |
-| `log --oneline` | gitea.git | 177 ms | 196 ms | 215 ms |
-| `log --oneline` | git.git | 652 ms | 662 ms | 678 ms |
 | `grep -e <pattern>` | gitea.git | 32.4 ms | 33.2 ms | 32.8 ms |
 | `grep -e <pattern>` | git.git | 31.8 ms | 36.5 ms | 35.3 ms |
 
-(`log --oneline` reads no knob; its spread is the rising load of the machine
-during the sequential run.) The git column comes from an interleaved run
-before.
+The git column comes from an interleaved run before.
+
+`partialCommits` (same machine and day, load average about 5, minimum of 7
+interleaved runs, linux.git: of 3; output compared by SHA-256 with git's in
+both profiles for 19 variants of `log` and `rev-list` per repository, all
+equal but `log --graph --all --oneline` on linux.git, which draws four
+merges that name a parent twice differently from git in every profile and
+did so before):
+
+| Scenario | Repository | default | fast | git 2.56 |
+|---|---|---:|---:|---:|
+| `log --oneline` | git.git | 416 ms | 342 ms | 495 ms |
+| `log --oneline -- Makefile` | git.git | 392 ms | 364 ms | 421 ms |
+| `rev-list --count HEAD -- builtin` | git.git | 634 ms | 596 ms | 765 ms |
+| `log --graph --all --oneline` | git.git | 978 ms | 879 ms | 1101 ms |
+| `log --oneline` | gitea.git | 118 ms | 121 ms | 141 ms |
+| `log --oneline -- go.mod` | gitea.git | 160 ms | 156 ms | 201 ms |
+| `log --oneline` | linux.git | 9.23 s | 8.67 s | 11.03 s |
+| `log --oneline -- Makefile` | linux.git | 974 ms | 941 ms | 1229 ms |
+| `rev-list --count HEAD -- fs/ext4` | linux.git | 1147 ms | 1080 ms | 1425 ms |
+| `log --graph --all --oneline` | linux.git | 20.6 s | 19.6 s | 24.2 s |
+
+gitea.git gains nothing: more than half of its commits are signed, their
+headers are longer than what is decoded first, and where the first bytes
+were enough for less than three of four commits lately only every
+sixteenth commit is tried (a head that is not enough costs more than one
+that is saves). Walks that show the whole message or a diff (`log`, `log
+-p`, `log -L`) read no knob and take the same time in every profile.
 
 Tried and **not** kept (no gain or slower; the code was removed again):
 
