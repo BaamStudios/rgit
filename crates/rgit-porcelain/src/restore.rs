@@ -269,6 +269,16 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
                 {
                     continue;
                 }
+                // A path the index would refuse (`..`, `.git` and what a
+                // file system takes for it) never reaches the work tree
+                // either. With `--staged` the index refuses it below;
+                // without, nothing else looks at the path. git reports
+                // the entry and goes on with the others.
+                if !how.index && !rgit_index::verify_path_mode(e.path(), e.mode, &cx.paths) {
+                    cx.sink
+                        .error(&crate::messages::invalid_path(&lossy(e.path())));
+                    continue;
+                }
                 in_tree.insert(e.path().to_vec());
                 let cur = index.entries_for_path(e.path());
                 let same = cur.len() == 1
