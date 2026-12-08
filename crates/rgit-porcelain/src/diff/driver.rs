@@ -278,7 +278,7 @@ impl BlobFile {
         let mut n = 0usize;
         let dir = loop {
             let dir = tmp_dir.join(format!("rgit-blob-{pid}-{n}"));
-            match std::fs::create_dir(&dir) {
+            match rgit_fs::create_private_dir(&dir) {
                 Ok(()) => break dir,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
                 Err(e) => return Err(e),
@@ -299,5 +299,28 @@ impl Drop for BlobFile {
         if let Some(d) = self.path.parent() {
             let _ = std::fs::remove_dir(d);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod blob_file_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::BlobFile;
+
+    /// The blob handed to a textconv or external diff program lies in a
+    /// directory of the shared temporary directory that other users
+    /// cannot enter.
+    #[test]
+    fn the_directory_is_private() {
+        let tmp = std::env::temp_dir();
+        let file = BlobFile::new(b"secret\n", b"dir/name.txt", &tmp).unwrap();
+        assert_eq!(file.path.file_name().unwrap(), "name.txt");
+        let dir = file.path.parent().unwrap().to_path_buf();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(std::fs::read(&file.path).unwrap(), b"secret\n");
+        drop(file);
+        assert!(!dir.exists());
     }
 }

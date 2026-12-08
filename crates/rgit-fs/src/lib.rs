@@ -70,5 +70,5 @@ pub use registry::{
 };
 pub use remove::remove_file;
 pub use rename::rename;
-pub use tempfile::{OBJECT_PREFIX, PACK_PREFIX, TempFile};
+pub use tempfile::{OBJECT_PREFIX, PACK_PREFIX, TempFile, create_private_dir};
 pub use touch::{set_modified, touch_now};
