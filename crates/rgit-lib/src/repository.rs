@@ -552,6 +552,11 @@ impl Repository {
         let work_tree = repo.setup.work_tree.clone();
         layout.export(&base, work_tree.as_deref(), &mut repo.child_env);
         diagnostics.extend(repo.take_diagnostics().into_iter().map(diagnostic));
+        diagnostics.extend(
+            repo.take_mode_warnings()
+                .into_iter()
+                .map(|w| diagnostic(rgit_porcelain::Diagnostic::warning(w))),
+        );
         let diagnostics = Arc::new(Mutex::new(diagnostics));
         let sink = Arc::clone(&diagnostics);
         // Copies of an object that are skipped because they are damaged:
@@ -660,6 +665,11 @@ impl Repository {
     ///     .open(dir.path())?;
     /// assert!(!repo.modes().performance.fsync);
     /// assert_eq!(repo.modes().correctness, rgit::Correctness::Git);
+    /// // An invalid value is a warning; the default stays.
+    /// let repo = rgit::OpenOptions::isolated()
+    ///     .env_var("RGIT_CORRECTNESS", "sloppy")
+    ///     .open(dir.path())?;
+    /// assert!(repo.take_diagnostics().iter().any(|d| d.text.contains("'sloppy'")));
     /// # Ok(())
     /// # }
     /// ```

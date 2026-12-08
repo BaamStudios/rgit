@@ -220,8 +220,10 @@ fn invalid_mode_values_warn() {
     );
     assert_eq!(o.status.code(), Some(0));
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(
-        err.contains("warning: ignoring invalid value 'sloppy' of RGIT_CORRECTNESS"),
+    assert_eq!(
+        err.matches("warning: ignoring invalid value 'sloppy' of RGIT_CORRECTNESS")
+            .count(),
+        1,
         "{err}"
     );
     let o = rgit(
