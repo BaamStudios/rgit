@@ -296,3 +296,141 @@ fn helper_get_default_remote() {
         .checks(Check::OUTPUT)
         .run();
 }
+
+/// `up`, `super` with `up` as its submodule `sub`, and `clone`, a clone of
+/// `super` without the submodule; `protocol.file.allow` is not set, as on
+/// a user's machine. `helper` holds a remote helper `git-remote-foo` that
+/// leaves a mark when it runs.
+fn untrusted_urls() -> Fixture {
+    Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "up"])
+        .write("up/a", "a\n")
+        .git(["-C", "up", "add", "a"])
+        .git(["-C", "up", "commit", "-q", "-m", "first"])
+        .git(["init", "-q", "super"])
+        .git([
+            "-C",
+            "super",
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            "../up",
+            "sub",
+        ])
+        .git(["-C", "super", "commit", "-q", "-m", "submodule"])
+        .git(["clone", "-q", "super", "clone"])
+}
+
+/// The URLs of `.gitmodules` are not the user's: every child of
+/// `git submodule` runs with `GIT_PROTOCOL_FROM_USER=0`, so a protocol
+/// with the policy `user` (the default of `file` and of every remote
+/// helper) is refused for a submodule unless the configuration allows it
+/// always (CVE-2022-39253).
+#[test]
+fn urls_of_gitmodules_are_not_from_the_user() {
+    let run = |fx: Fixture, dir: &str, args: &[&str]| {
+        let mut fx = fx;
+        fx.compare(args).in_dir(dir).checks(checks()).run();
+    };
+    for args in [
+        &["submodule", "update", "--init"][..],
+        &["submodule", "add", "../up", "other"],
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+        ],
+        &[
+            "-c",
+            "protocol.file.allow=user",
+            "submodule",
+            "update",
+            "--init",
+        ],
+    ] {
+        run(untrusted_urls(), "clone", args);
+    }
+    run(
+        untrusted_urls(),
+        "",
+        &["clone", "-q", "--recurse-submodules", "super", "c2"],
+    );
+    // Also what `foreach` starts sees the variable, whatever it was.
+    let populated = || {
+        untrusted_urls().git([
+            "-C",
+            "clone",
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ])
+    };
+    let foreach = [
+        "submodule",
+        "foreach",
+        "-q",
+        "echo \"$GIT_PROTOCOL_FROM_USER\"",
+    ];
+    run(populated(), "clone", &foreach);
+    let mut fx = populated();
+    let out = fx
+        .compare(foreach)
+        .in_dir("clone")
+        .env("GIT_PROTOCOL_FROM_USER", "1")
+        .checks(checks())
+        .run();
+    if let Some(out) = out {
+        assert_eq!(out.rgit.stdout, b"0\n");
+    }
+}
+
+/// A remote helper named by a URL in `.gitmodules` is not started.
+#[cfg(unix)]
+#[test]
+fn remote_helper_of_gitmodules_is_not_started() {
+    let mut fx = untrusted_urls()
+        .write_executable(
+            "helper/git-remote-foo",
+            "#!/bin/sh\ntouch \"$MARK\"\nexit 1\n",
+        )
+        .git([
+            "-C",
+            "clone",
+            "config",
+            "-f",
+            ".gitmodules",
+            "submodule.sub.url",
+            "foo::bar",
+        ]);
+    if fx.is_skipped() {
+        return;
+    }
+    let work = fx.work_dir();
+    let mark = work.join("mark");
+    let path = std::env::join_paths(std::iter::once(work.join("helper")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("PATH");
+    let out = fx
+        .compare(["submodule", "update", "--init"])
+        .in_dir("clone")
+        .env("PATH", path)
+        .env("MARK", &mark)
+        .checks(checks())
+        .run()
+        .expect("not skipped");
+    assert!(
+        String::from_utf8_lossy(&out.rgit.stderr).contains("transport 'foo' not allowed"),
+        "{}",
+        String::from_utf8_lossy(&out.rgit.stderr)
+    );
+    assert!(!mark.exists(), "the helper of a .gitmodules URL ran");
+}
