@@ -217,6 +217,85 @@ fn deltas_in(repo: &Repo) -> (usize, usize) {
     (deltas, depth)
 }
 
+/// The head of an object is the start of the object git shows, a second
+/// call gets all of it, and only whole objects of the asked type have one.
+#[test]
+fn object_heads_are_the_start_of_the_objects() {
+    if !have_git() {
+        return;
+    }
+    let repo = Repo::new(HashKind::Sha1);
+    repo.populate(12);
+    // Commits that take more compressed bytes than the first step
+    // inflates, and one that is all headers.
+    for c in 0..6 {
+        let body: String = (0..40 + c)
+            .map(|i| (i as u64 + 1 + 1000 * c as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+            .map(|n| format!("line {n:x}\n"))
+            .collect();
+        let message = format!("subject {c}\n\n{body}");
+        repo.git(&["commit", "-q", "--allow-empty", "-m", &message]);
+    }
+    repo.git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "--allow-empty-message",
+        "-m",
+        "",
+    ]);
+    repo.git(&["gc", "-q"]);
+    repo.remove_loose();
+    let set = PackSet::open(repo.pack_dir(), HashKind::Sha1);
+    let expect = repo.git_objects();
+    let (mut commits, mut partial) = (0, 0);
+    for (id, obj) in &expect {
+        // The first answer decides.
+        let mut calls = Vec::new();
+        let done = set.with_object_head(id, ObjectKind::Commit, 300, &mut |data, whole| {
+            calls.push((data.to_vec(), whole));
+            true
+        });
+        if obj.kind != ObjectKind::Commit {
+            assert!(!done && calls.is_empty(), "{id} is no commit");
+            continue;
+        }
+        if !done {
+            // Stored as a delta.
+            assert!(calls.is_empty(), "{id}");
+            continue;
+        }
+        commits += 1;
+        let [(head, whole)] = calls.as_slice() else {
+            panic!("{id}: {} calls", calls.len());
+        };
+        assert!(obj.data.starts_with(head), "{id}");
+        assert_eq!(*whole, head.len() == obj.data.len(), "{id}");
+        partial += usize::from(!whole);
+        // Not enough: the whole object follows, and its answer counts.
+        for answer in [true, false] {
+            let mut calls = Vec::new();
+            let done = set.with_object_head(id, ObjectKind::Commit, 300, &mut |data, whole| {
+                calls.push((data.to_vec(), whole));
+                whole && answer
+            });
+            assert_eq!(done, answer, "{id}");
+            let (last, whole) = calls.last().expect("a call");
+            assert!(*whole && last == &obj.data, "{id}");
+            assert!(calls.len() <= 2, "{id}");
+        }
+        // Another type than the stored one has no head.
+        assert!(!set.with_object_head(id, ObjectKind::Tree, 300, &mut |_, _| panic!("{id}")));
+    }
+    assert!(
+        commits >= 10 && partial >= 6,
+        "{commits} commits, {partial} partial"
+    );
+    // An object no pack has.
+    let missing = ObjectId::from_hex(HashKind::Sha1, &[b'1'; 40]).unwrap();
+    assert!(!set.with_object_head(&missing, ObjectKind::Commit, 300, &mut |_, _| panic!()));
+}
+
 #[test]
 fn gc_packs_match_git_sha1() {
     if !have_git() {

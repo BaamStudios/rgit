@@ -483,6 +483,23 @@ impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> Objects<D, H> {
     }
 }
 
+impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> Objects<D, H> {
+    /// The leading bytes of object `oid` of type `kind`, without reading
+    /// the rest when they are enough: see
+    /// [`ObjectDatabase::with_packed_head`]. `false` without a call of
+    /// `enough` also when replace refs are in use; the caller then reads
+    /// the object with [`Objects::read_shared`].
+    pub fn with_packed_head(
+        &self,
+        oid: &ObjectId,
+        kind: ObjectKind,
+        first: usize,
+        enough: &mut dyn FnMut(&[u8], bool) -> bool,
+    ) -> bool {
+        self.replace.is_empty() && self.odb().with_packed_head(oid, kind, first, enough)
+    }
+}
+
 impl<D: Borrow<ObjectDatabase>, H: Borrow<History>> ObjectLookup for Objects<D, H> {
     fn hash_kind(&self) -> HashKind {
         self.odb().hash_kind()

@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use rgit_hash::{HashKind, ObjectId, Prefix};
 
 use crate::midx::{MidxChain, OpenError};
-use crate::{DeltaBaseCache, Error, ExternalBase, Object, Pack};
+use crate::{DeltaBaseCache, EntryKind, Error, ExternalBase, Object, ObjectKind, Pack};
 
 /// The packs in one `objects/pack` directory.
 ///
@@ -469,6 +469,34 @@ impl PackSet {
                 f(idx.id_at(pos));
             }
         }
+    }
+
+    /// [`PackData::with_head`] for object `id` of type `kind` in the first
+    /// pack that has it. `false` without calling `enough` when no pack
+    /// has the object or that pack stores it as a delta or as another
+    /// type.
+    ///
+    /// [`PackData::with_head`]: crate::PackData::with_head
+    pub fn with_object_head(
+        &self,
+        id: &ObjectId,
+        kind: ObjectKind,
+        first: usize,
+        enough: &mut dyn FnMut(&[u8], bool) -> bool,
+    ) -> bool {
+        for pack in self.packs_shared_list().iter() {
+            let Some(pos) = pack.index().lookup(id) else {
+                continue;
+            };
+            let (Ok(data), Ok(offset)) = (pack.data(), pack.index().offset_at(pos)) else {
+                return false;
+            };
+            return match data.entry_header(offset) {
+                Ok(h) if h.kind == EntryKind::Base(kind) => data.with_head(&h, first, enough),
+                _ => false,
+            };
+        }
+        false
     }
 
     /// Every id in every pack, sorted, without duplicates.
