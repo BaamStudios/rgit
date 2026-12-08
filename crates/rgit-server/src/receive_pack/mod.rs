@@ -144,6 +144,13 @@ pub trait Backend {
     fn hash_kind(&self) -> HashKind;
     /// All references (full names, sorted by name) with their values.
     fn refs(&mut self) -> Vec<(String, ObjectId)>;
+    /// Whether [`Self::refs`] has the reference `full`. A backend should
+    /// look the one name up: this is asked once for each deletion of a
+    /// push, and a list of all references for each of them makes a push
+    /// of a few kilobytes cost minutes.
+    fn ref_exists(&mut self, full: &str) -> bool {
+        self.refs().iter().any(|(n, _)| n.as_str() == full)
+    }
     /// Tips of alternate object stores, advertised as `.have`.
     fn alternate_tips(&mut self) -> Vec<ObjectId> {
         Vec::new()
@@ -1190,11 +1197,7 @@ impl<B: Backend, W: Write + Send> Push<'_, B, W> {
             let mut old = Some(cmd.old);
             if cmd.old.is_null() || !self.backend.has_object(&cmd.old) {
                 old = None;
-                let exists = self
-                    .backend
-                    .refs()
-                    .iter()
-                    .any(|(n, _)| n.as_str() == full.as_str());
+                let exists = self.backend.ref_exists(&full);
                 if exists {
                     self.out.warning(m::DELETING_CORRUPT);
                 } else {
