@@ -79,8 +79,17 @@ pub fn read_link_bytes(path: &Path) -> io::Result<Vec<u8>> {
 
 /// Whether symbolic links can be created in `dir` (the probe of
 /// `git init`).
+///
+/// On Windows Git for Windows 2.56 (observed, also with the privilege to
+/// make links) finds links usable only when `MSYS` asks for native links
+/// (`winsymlinks:native` or `winsymlinks:nativestrict`); `core.symlinks`
+/// stays `false` otherwise.
 #[must_use]
 pub fn probe_symlinks(dir: &Path) -> bool {
+    #[cfg(windows)]
+    if !std::env::var("MSYS").is_ok_and(|v| v.contains("winsymlinks:native")) {
+        return false;
+    }
     let probe = dir.join(format!("tmp-symlink-probe-{}", std::process::id()));
     let ok = symlink(Path::new("testing"), &probe).is_ok();
     let _ = crate::remove_file(&probe);
