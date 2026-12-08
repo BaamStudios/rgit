@@ -625,7 +625,7 @@ impl Repository {
         let mut write_options = pm::commit_graph::write_options(
             &self.config,
             hash,
-            pm::commit_graph::file_mode(&self.config),
+            pm::commit_graph::shared_repository(&self.config),
         );
         if options.split {
             write_options.split = Some(rgit_commitgraph::write::Split::Merge);
