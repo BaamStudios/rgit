@@ -92,9 +92,29 @@ done have their own issues:
 |---|---|
 | #679 | the test targets that fail on the Windows runner (`ci/platform/windows.txt`) |
 | #681 | path handling: drive letters, UNC paths, backslashes on the command line, `\\?\` prefixes, reserved device names |
-| #682 | process handling: pager, hooks and aliases through a POSIX shell, signals, the credential cache daemon, the system configuration of Git for Windows |
+| #682 | process handling: the credential cache daemon and the daemon on named pipes (the rest is done, see below) |
 | #683 | file modes, symbolic links without the privilege to create them, stat data and time stamp resolution |
 | #684 | the conformance suite on macOS and Windows runners |
+
+Process handling on Windows follows Git for Windows:
+
+- The pager (`core.pager`, `pager.<cmd>`, `GIT_PAGER`) is started when stdout
+  is a console, through the `sh.exe` of Git for Windows when the command has
+  shell syntax; stdout (and a console stderr) go into its input, and rgit
+  waits for it at exit and when the console sends Ctrl+C or Ctrl+Break.
+- Hooks, `!alias`, `core.editor`, `GIT_SSH_COMMAND`, filters, credential
+  helpers and external drivers run through that `sh.exe` (`rgit_fs::spawn`),
+  with the quoting rules of the MSYS runtime; hook scripts are run by the
+  interpreter of their `#!` line.
+- There are no signals: a child's exit status is its exit code. Lock, PID and
+  temporary files (and a clone in progress) are removed by a console control
+  handler on Ctrl+C, Ctrl+Break, closing the console, logoff and shutdown
+  (`rgit-fs/src/registry.rs`); the process then ends with 0xC000013A as usual.
+  `print!` to a closed pipe ends rgit quietly with status 141.
+- `HOME` defaults to `%HOMEDRIVE%%HOMEPATH%` (else `%USERPROFILE%`), and the
+  system configuration file is `<Git for Windows>/etc/gitconfig`
+  (`core.autocrlf=true`, `core.symlinks=false`, ...), found from the running
+  program or a `git.exe` on `PATH`.
 
 `git fsmonitor--daemon` runs on Linux (inotify, Unix socket) and on Windows
 (`ReadDirectoryChangesW`, named pipe). Both share the token, the cookie files
