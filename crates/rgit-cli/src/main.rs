@@ -231,7 +231,32 @@ fn die_by_sigpipe_on_broken_stdout() {
     }));
 }
 
-#[cfg(not(unix))]
+/// Windows has no SIGPIPE: a write to a pipe whose reader is gone fails
+/// (`print!` panics). Git for Windows ends quietly with status 141 (128 +
+/// SIGPIPE, observed with `git log | head -1`); so do we.
+#[cfg(windows)]
+fn die_by_sigpipe_on_broken_stdout() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied());
+        if payload.is_some_and(|m| {
+            m.starts_with("failed printing to stdout") && {
+                let m = m.to_ascii_lowercase();
+                m.contains("pipe")
+            }
+        }) {
+            rgit_fs::remove_registered_files();
+            std::process::exit(141);
+        }
+        previous(info);
+    }));
+}
+
+#[cfg(not(any(unix, windows)))]
 fn die_by_sigpipe_on_broken_stdout() {}
 
 /// Signals that end the process and that the lock/temp file cleanup
