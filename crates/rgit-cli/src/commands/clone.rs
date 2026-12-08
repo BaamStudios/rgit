@@ -1858,7 +1858,7 @@ fn check_source_ownership(
         return Ok(());
     }
     Err(crate::repo::die(rgit_repo::Error::DubiousOwnership {
-        owners: rgit_repo::safe::owners_report(&real),
+        owners: rgit_repo::safe::owners_report(&real, owner.assume_different),
         path: real,
         warnings,
     }))

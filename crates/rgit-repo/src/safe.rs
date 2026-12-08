@@ -130,17 +130,21 @@ fn owners_of(_p: &Path) -> Option<(u32, u32)> {
 /// ownership check shows them (`DOMAIN/name (S-1-...)`).
 #[cfg(windows)]
 #[must_use]
-pub fn owners_report(p: &Path) -> Option<(String, String)> {
+pub fn owners_report(p: &Path, assume_different: bool) -> Option<(String, String)> {
+    if assume_different {
+        return None;
+    }
     let owner = rgit_fs::owner::owner_of(p)?;
     let user = rgit_fs::owner::current_user()?;
     Some((owner.describe(), user.describe()))
 }
 
 /// Windows: the owner of `p` and the current user as the message of the
-/// ownership check shows them. None elsewhere.
+/// ownership check shows them. None elsewhere, and with
+/// `GIT_TEST_ASSUME_DIFFERENT_OWNER`, where git shows no names.
 #[cfg(not(windows))]
 #[must_use]
-pub fn owners_report(_p: &Path) -> Option<(String, String)> {
+pub fn owners_report(_p: &Path, _assume_different: bool) -> Option<(String, String)> {
     None
 }
 
@@ -270,7 +274,7 @@ pub fn check_server_ownership(
         Ok(warnings)
     } else {
         Err(Error::DubiousOwnership {
-            owners: owners_report(git_dir),
+            owners: owners_report(git_dir, owner.assume_different),
             path: git_dir.to_path_buf(),
             warnings,
         })
