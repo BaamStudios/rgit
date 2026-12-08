@@ -205,16 +205,15 @@ fn upload_archive_refuses_add_file() {
         out.extend_from_slice(b"0000");
         out
     }
+    // An absolute path that exists on every platform the tests run on.
+    let absolute = format!("--add-file={}/Cargo.toml", env!("CARGO_MANIFEST_DIR"));
     // The server works in the git directory: `config` is its file.
     for (args, refusal) in [
         (
             &["--add-file=config", "HEAD"][..],
             "cannot be used together",
         ),
-        (
-            &["--add-file=/etc/hostname", "HEAD"],
-            "cannot be used together",
-        ),
+        (&[absolute.as_str(), "HEAD"], "cannot be used together"),
         (&["--add-fil=config", "HEAD"], "cannot be used together"),
         (
             &["--add-virtual-file=x:y", "HEAD"],
