@@ -146,6 +146,15 @@ impl<M: Matcher> Walk<'_, M> {
                 continue;
             };
             let dir = &literal[..=slash];
+            // The git directory is never added, in whatever case it is typed.
+            if cfg!(windows)
+                && dir
+                    .split(|&b| b == b'/')
+                    .next()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(b".git"))
+            {
+                continue;
+            }
             if !dirs.iter().any(|d| d == dir) && !self.spelled_as_on_disk(dir) {
                 dirs.push(dir.to_vec());
             }
