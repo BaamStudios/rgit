@@ -299,8 +299,15 @@ impl<W: Write> Progress<W> {
     /// Write a channel 3 message.
     pub fn remote_error(&mut self, msg: &[u8]) -> io::Result<()> {
         self.finish()?;
+        // The server's text, like that of channel 2: what moves the
+        // cursor or names the window is shown, not done.
         let mut out = REMOTE_PREFIX.to_vec();
-        out.extend_from_slice(msg);
+        for (i, line) in msg.split(|&b| b == b'\n').enumerate() {
+            if i > 0 {
+                out.push(b'\n');
+            }
+            out.extend_from_slice(&mask_controls(line, self.allowed));
+        }
         out.push(b'\n');
         self.write(&out)
     }
@@ -705,5 +712,22 @@ mod tests {
         assert!(colorize(b"prefixerror: no", &c).is_none());
         assert!(colorize(b"Err", &c).is_none());
         assert!(colorize(b"    ", &c).is_none());
+    }
+
+    // A channel 3 message is the server's text like channel 2: control
+    // characters are shown, not sent to the terminal (bytes as git 2.56
+    // prints them).
+    #[test]
+    fn remote_error_masks_controls() {
+        let mut p = Progress::new(Vec::new(), ProgressStyle::Spaces);
+        p.remote_error(b"\x1b[31mRED\x1b[0m \x1b]0;TITLE\x07 \x1b[2J\x08 cr\rOVER\n")
+            .unwrap();
+        assert_eq!(
+            p.into_inner(),
+            b"remote: \x1b[31mRED\x1b[0m ^[]0;TITLE^G ^[[2J^H cr^MOVER\n\n"
+        );
+        let mut p = Progress::new(Vec::new(), ProgressStyle::Spaces);
+        p.remote_error(b"plain\ttext").unwrap();
+        assert_eq!(p.into_inner(), b"remote: plain\ttext\n");
     }
 }
