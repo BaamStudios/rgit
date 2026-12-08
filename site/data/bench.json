@@ -1,991 +1,2670 @@
 {
- "placeholder": true,
- "placeholder_note": "PLACEHOLDER DATA, NOT MEASURED. The rgit numbers in this file are invented for layout work on the website (owner decision 2026-12-03); the git numbers are copied from bench/results/main-4b31a34.json. Replace this file with a real result of bench/run.sh before the site is published. site/build.py --release refuses to build while \"placeholder\" is true.",
- "label": "placeholder (not measured)",
- "rgit_commit": "",
- "started": "",
- "finished": "",
- "machine": {
-  "host": "",
-  "kernel": "",
-  "cpu": "",
-  "cpus": 0,
-  "mem_kb": 0,
-  "governor": ""
- },
- "tools": {
-  "git": "git version 2.56.1",
-  "rgit": "",
-  "hyperfine": ""
- },
- "settings": {
-  "runs": 10,
-  "warmup": 2,
-  "slow_threshold_s": 60,
-  "slow_runs": 3,
-  "dirty_files": 1000,
-  "cache": "warm"
- },
- "scenarios": [
-  {
-   "scenario": "status-clean",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.009746,
-    "runs": 10,
-    "max_rss_kb": 5984
-   },
-   "rgit": {
-    "median_s": 0.005605,
-    "runs": 10,
-    "max_rss_kb": 5304
-   },
-   "ratio": 0.5751
+  "label": "git version 2.56.1.rgit.0.1.0",
+  "rgit_commit": "d755ff47",
+  "started": "2026-12-07T20:44:29Z",
+  "finished": "2026-12-07T23:28:24Z",
+  "machine": {
+    "host": "titan",
+    "kernel": "6.12.116+deb13-amd64",
+    "cpu": "Intel(R) Xeon(R) CPU E5-2698 v4 @ 2.20GHz",
+    "cpus": 80,
+    "mem_kb": 131876624,
+    "governor": "schedutil"
   },
-  {
-   "scenario": "status-dirty",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.02137,
-    "runs": 10,
-    "max_rss_kb": 5940
-   },
-   "rgit": {
-    "median_s": 0.01191,
-    "runs": 10,
-    "max_rss_kb": 5423
-   },
-   "ratio": 0.5573
+  "tools": {
+    "git": "git version 2.56.1",
+    "rgit": "git version 2.56.1.rgit.0.1.0",
+    "hyperfine": "hyperfine 1.19.0"
   },
-  {
-   "scenario": "log-oneline",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.7931,
-    "runs": 10,
-    "max_rss_kb": 68356
-   },
-   "rgit": {
-    "median_s": 0.5275,
-    "runs": 10,
-    "max_rss_kb": 62059
-   },
-   "ratio": 0.6651
+  "settings": {
+    "runs": 5,
+    "warmup": 1,
+    "slow_threshold_s": 60,
+    "slow_runs": 3,
+    "dirty_files": 1000,
+    "cache": "warm",
+    "tool": "both"
   },
-  {
-   "scenario": "log-p-200",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.1051,
-    "runs": 10,
-    "max_rss_kb": 41660
-   },
-   "rgit": {
-    "median_s": 0.06833,
-    "runs": 10,
-    "max_rss_kb": 36274
-   },
-   "ratio": 0.6501
-  },
-  {
-   "scenario": "log-L",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 1.268,
-    "runs": 10,
-    "max_rss_kb": 369640
-   },
-   "rgit": {
-    "median_s": 1.019,
-    "runs": 10,
-    "max_rss_kb": 324448
-   },
-   "ratio": 0.8036
-  },
-  {
-   "scenario": "rev-list-objects",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 4.975,
-    "runs": 10,
-    "max_rss_kb": 411568
-   },
-   "rgit": {
-    "median_s": 3.765,
-    "runs": 10,
-    "max_rss_kb": 396646
-   },
-   "ratio": 0.7568
-  },
-  {
-   "scenario": "cat-file-batch-check",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.7292,
-    "runs": 10,
-    "max_rss_kb": 332712
-   },
-   "rgit": {
-    "median_s": 0.4957,
-    "runs": 10,
-    "max_rss_kb": 317748
-   },
-   "ratio": 0.6798
-  },
-  {
-   "scenario": "diff-stat",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.717,
-    "runs": 10,
-    "max_rss_kb": 110012
-   },
-   "rgit": {
-    "median_s": 0.6065,
-    "runs": 10,
-    "max_rss_kb": 100608
-   },
-   "ratio": 0.8459
-  },
-  {
-   "scenario": "blame",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 1.266,
-    "runs": 10,
-    "max_rss_kb": 296520
-   },
-   "rgit": {
-    "median_s": 0.9904,
-    "runs": 10,
-    "max_rss_kb": 266885
-   },
-   "ratio": 0.7823
-  },
-  {
-   "scenario": "grep",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.1,
-    "runs": 10,
-    "max_rss_kb": 20984
-   },
-   "rgit": {
-    "median_s": 0.03968,
-    "runs": 10,
-    "max_rss_kb": 12856
-   },
-   "ratio": 0.3968
-  },
-  {
-   "scenario": "fetch-noop",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.02522,
-    "runs": 10,
-    "max_rss_kb": 36776
-   },
-   "rgit": {
-    "median_s": 0.00703,
-    "runs": 10,
-    "max_rss_kb": 13378
-   },
-   "ratio": 0.2787
-  },
-  {
-   "scenario": "index-pack",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 40.12,
-    "runs": 10,
-    "max_rss_kb": 694608
-   },
-   "rgit": {
-    "median_s": 17.35,
-    "runs": 10,
-    "max_rss_kb": 672729
-   },
-   "ratio": 0.4325
-  },
-  {
-   "scenario": "pack-objects",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 2.293,
-    "runs": 10,
-    "max_rss_kb": 386364
-   },
-   "rgit": {
-    "median_s": 1.844,
-    "runs": 10,
-    "max_rss_kb": 364914
-   },
-   "ratio": 0.8042
-  },
-  {
-   "scenario": "repack-ad",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 13.46,
-    "runs": 10,
-    "max_rss_kb": 580572
-   },
-   "rgit": {
-    "median_s": 11.99,
-    "runs": 10,
-    "max_rss_kb": 540583
-   },
-   "ratio": 0.8908
-  },
-  {
-   "scenario": "clone-local",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.483,
-    "runs": 10,
-    "max_rss_kb": 104252
-   },
-   "rgit": {
-    "median_s": 0.3984,
-    "runs": 10,
-    "max_rss_kb": 96941
-   },
-   "ratio": 0.8248
-  },
-  {
-   "scenario": "checkout-full",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.4323,
-    "runs": 10,
-    "max_rss_kb": 95572
-   },
-   "rgit": {
-    "median_s": 0.3552,
-    "runs": 10,
-    "max_rss_kb": 86184
-   },
-   "ratio": 0.8217
-  },
-  {
-   "scenario": "checkout-switch",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.5463,
-    "runs": 10,
-    "max_rss_kb": 87728
-   },
-   "rgit": {
-    "median_s": 0.4117,
-    "runs": 10,
-    "max_rss_kb": 74791
-   },
-   "ratio": 0.7536
-  },
-  {
-   "scenario": "add-A",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.09634,
-    "runs": 10,
-    "max_rss_kb": 16328
-   },
-   "rgit": {
-    "median_s": 0.06487,
-    "runs": 10,
-    "max_rss_kb": 11372
-   },
-   "ratio": 0.6733
-  },
-  {
-   "scenario": "commit",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 0.07712,
-    "runs": 10,
-    "max_rss_kb": 15668
-   },
-   "rgit": {
-    "median_s": 0.05512,
-    "runs": 10,
-    "max_rss_kb": 13109
-   },
-   "ratio": 0.7147
-  },
-  {
-   "scenario": "gc",
-   "repo": "git",
-   "status": "ok",
-   "git": {
-    "median_s": 14.71,
-    "runs": 10,
-    "max_rss_kb": 581260
-   },
-   "rgit": {
-    "median_s": 13.15,
-    "runs": 10,
-    "max_rss_kb": 570061
-   },
-   "ratio": 0.8939
-  },
-  {
-   "scenario": "status-clean",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.02014,
-    "runs": 10,
-    "max_rss_kb": 5868
-   },
-   "rgit": {
-    "median_s": 0.01103,
-    "runs": 10,
-    "max_rss_kb": 5568
-   },
-   "ratio": 0.5477
-  },
-  {
-   "scenario": "status-dirty",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.03,
-    "runs": 10,
-    "max_rss_kb": 7256
-   },
-   "rgit": {
-    "median_s": 0.01651,
-    "runs": 10,
-    "max_rss_kb": 6918
-   },
-   "ratio": 0.5503
-  },
-  {
-   "scenario": "log-oneline",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.2113,
-    "runs": 10,
-    "max_rss_kb": 32896
-   },
-   "rgit": {
-    "median_s": 0.1394,
-    "runs": 10,
-    "max_rss_kb": 28758
-   },
-   "ratio": 0.6597
-  },
-  {
-   "scenario": "log-p-200",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.6735,
-    "runs": 10,
-    "max_rss_kb": 114260
-   },
-   "rgit": {
-    "median_s": 0.435,
-    "runs": 10,
-    "max_rss_kb": 98749
-   },
-   "ratio": 0.6459
-  },
-  {
-   "scenario": "log-L",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.4354,
-    "runs": 10,
-    "max_rss_kb": 197368
-   },
-   "rgit": {
-    "median_s": 0.3522,
-    "runs": 10,
-    "max_rss_kb": 167672
-   },
-   "ratio": 0.8089
-  },
-  {
-   "scenario": "rev-list-objects",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 1.093,
-    "runs": 10,
-    "max_rss_kb": 351132
-   },
-   "rgit": {
-    "median_s": 0.7733,
-    "runs": 10,
-    "max_rss_kb": 331207
-   },
-   "ratio": 0.7075
-  },
-  {
-   "scenario": "cat-file-batch-check",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.575,
-    "runs": 10,
-    "max_rss_kb": 309296
-   },
-   "rgit": {
-    "median_s": 0.3849,
-    "runs": 10,
-    "max_rss_kb": 306203
-   },
-   "ratio": 0.6694
-  },
-  {
-   "scenario": "diff-stat",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.5249,
-    "runs": 10,
-    "max_rss_kb": 178848
-   },
-   "rgit": {
-    "median_s": 0.4655,
-    "runs": 10,
-    "max_rss_kb": 165331
-   },
-   "ratio": 0.8868
-  },
-  {
-   "scenario": "blame",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.33,
-    "runs": 10,
-    "max_rss_kb": 138384
-   },
-   "rgit": {
-    "median_s": 0.2511,
-    "runs": 10,
-    "max_rss_kb": 123408
-   },
-   "ratio": 0.7609
-  },
-  {
-   "scenario": "grep",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.1135,
-    "runs": 10,
-    "max_rss_kb": 10424
-   },
-   "rgit": {
-    "median_s": 0.04526,
-    "runs": 10,
-    "max_rss_kb": 6023
-   },
-   "ratio": 0.3988
-  },
-  {
-   "scenario": "fetch-noop",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.01908,
-    "runs": 10,
-    "max_rss_kb": 23952
-   },
-   "rgit": {
-    "median_s": 0.005105,
-    "runs": 10,
-    "max_rss_kb": 8504
-   },
-   "ratio": 0.2676
-  },
-  {
-   "scenario": "index-pack",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 36.37,
-    "runs": 10,
-    "max_rss_kb": 964544
-   },
-   "rgit": {
-    "median_s": 17.18,
-    "runs": 10,
-    "max_rss_kb": 885478
-   },
-   "ratio": 0.4724
-  },
-  {
-   "scenario": "pack-objects",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 2.178,
-    "runs": 10,
-    "max_rss_kb": 428728
-   },
-   "rgit": {
-    "median_s": 1.832,
-    "runs": 10,
-    "max_rss_kb": 401370
-   },
-   "ratio": 0.8411
-  },
-  {
-   "scenario": "repack-ad",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 5.434,
-    "runs": 10,
-    "max_rss_kb": 592628
-   },
-   "rgit": {
-    "median_s": 4.821,
-    "runs": 10,
-    "max_rss_kb": 566665
-   },
-   "ratio": 0.8872
-  },
-  {
-   "scenario": "clone-local",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.4485,
-    "runs": 10,
-    "max_rss_kb": 68716
-   },
-   "rgit": {
-    "median_s": 0.341,
-    "runs": 10,
-    "max_rss_kb": 62236
-   },
-   "ratio": 0.7603
-  },
-  {
-   "scenario": "checkout-full",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.3791,
-    "runs": 10,
-    "max_rss_kb": 82536
-   },
-   "rgit": {
-    "median_s": 0.3006,
-    "runs": 10,
-    "max_rss_kb": 78790
-   },
-   "ratio": 0.7929
-  },
-  {
-   "scenario": "checkout-switch",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.4877,
-    "runs": 10,
-    "max_rss_kb": 165116
-   },
-   "rgit": {
-    "median_s": 0.3631,
-    "runs": 10,
-    "max_rss_kb": 146561
-   },
-   "ratio": 0.7445
-  },
-  {
-   "scenario": "add-A",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.1141,
-    "runs": 10,
-    "max_rss_kb": 56052
-   },
-   "rgit": {
-    "median_s": 0.08216,
-    "runs": 10,
-    "max_rss_kb": 40009
-   },
-   "ratio": 0.7201
-  },
-  {
-   "scenario": "commit",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 0.1104,
-    "runs": 10,
-    "max_rss_kb": 15060
-   },
-   "rgit": {
-    "median_s": 0.08393,
-    "runs": 10,
-    "max_rss_kb": 13368
-   },
-   "ratio": 0.7602
-  },
-  {
-   "scenario": "gc",
-   "repo": "gitea",
-   "status": "ok",
-   "git": {
-    "median_s": 6.196,
-    "runs": 10,
-    "max_rss_kb": 590892
-   },
-   "rgit": {
-    "median_s": 5.385,
-    "runs": 10,
-    "max_rss_kb": 552755
-   },
-   "ratio": 0.8691
-  },
-  {
-   "scenario": "status-clean",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 0.1424,
-    "runs": 10,
-    "max_rss_kb": 30592
-   },
-   "rgit": {
-    "median_s": 0.07693,
-    "runs": 10,
-    "max_rss_kb": 27569
-   },
-   "ratio": 0.5402
-  },
-  {
-   "scenario": "status-dirty",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 0.1589,
-    "runs": 10,
-    "max_rss_kb": 30216
-   },
-   "rgit": {
-    "median_s": 0.09692,
-    "runs": 10,
-    "max_rss_kb": 28344
-   },
-   "ratio": 0.6099
-  },
-  {
-   "scenario": "log-oneline",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 16.77,
-    "runs": 3,
-    "max_rss_kb": 1398724
-   },
-   "rgit": {
-    "median_s": 11.14,
-    "runs": 3,
-    "max_rss_kb": 1241368
-   },
-   "ratio": 0.6643
-  },
-  {
-   "scenario": "log-p-200",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 0.228,
-    "runs": 10,
-    "max_rss_kb": 293280
-   },
-   "rgit": {
-    "median_s": 0.1547,
-    "runs": 10,
-    "max_rss_kb": 273985
-   },
-   "ratio": 0.6785
-  },
-  {
-   "scenario": "log-L",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 16.88,
-    "runs": 3,
-    "max_rss_kb": 3508956
-   },
-   "rgit": {
-    "median_s": 14.04,
-    "runs": 3,
-    "max_rss_kb": 2899000
-   },
-   "ratio": 0.8318
-  },
-  {
-   "scenario": "rev-list-objects",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 87.56,
-    "runs": 1,
-    "max_rss_kb": 4147120
-   },
-   "rgit": {
-    "median_s": 63.59,
-    "runs": 1,
-    "max_rss_kb": 3803047
-   },
-   "ratio": 0.7262
-  },
-  {
-   "scenario": "cat-file-batch-check",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 24.46,
-    "runs": 3,
-    "max_rss_kb": 4180512
-   },
-   "rgit": {
-    "median_s": 16.08,
-    "runs": 3,
-    "max_rss_kb": 4138706
-   },
-   "ratio": 0.6574
-  },
-  {
-   "scenario": "diff-stat",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 10.75,
-    "runs": 10,
-    "max_rss_kb": 1381592
-   },
-   "rgit": {
-    "median_s": 8.635,
-    "runs": 10,
-    "max_rss_kb": 1212672
-   },
-   "ratio": 0.8033
-  },
-  {
-   "scenario": "blame",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 2.079,
-    "runs": 10,
-    "max_rss_kb": 1448416
-   },
-   "rgit": {
-    "median_s": 1.584,
-    "runs": 10,
-    "max_rss_kb": 1281101
-   },
-   "ratio": 0.7619
-  },
-  {
-   "scenario": "grep",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 1.193,
-    "runs": 10,
-    "max_rss_kb": 318028
-   },
-   "rgit": {
-    "median_s": 0.5269,
-    "runs": 10,
-    "max_rss_kb": 191356
-   },
-   "ratio": 0.4417
-  },
-  {
-   "scenario": "fetch-noop",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 0.06645,
-    "runs": 10,
-    "max_rss_kb": 343852
-   },
-   "rgit": {
-    "median_s": 0.01786,
-    "runs": 10,
-    "max_rss_kb": 120570
-   },
-   "ratio": 0.2688
-  },
-  {
-   "scenario": "index-pack",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 705.9,
-    "runs": 1,
-    "max_rss_kb": 5538776
-   },
-   "rgit": {
-    "median_s": 306.2,
-    "runs": 1,
-    "max_rss_kb": 5058664
-   },
-   "ratio": 0.4338
-  },
-  {
-   "scenario": "pack-objects",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 56.75,
-    "runs": 3,
-    "max_rss_kb": 5060920
-   },
-   "rgit": {
-    "median_s": 44.99,
-    "runs": 3,
-    "max_rss_kb": 4852476
-   },
-   "ratio": 0.7928
-  },
-  {
-   "scenario": "repack-ad",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 251.9,
-    "runs": 1,
-    "max_rss_kb": 6963532
-   },
-   "rgit": {
-    "median_s": 218.8,
-    "runs": 1,
-    "max_rss_kb": 6673603
-   },
-   "ratio": 0.8686
-  },
-  {
-   "scenario": "clone-local",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 12.14,
-    "runs": 10,
-    "max_rss_kb": 1123780
-   },
-   "rgit": {
-    "median_s": 9.961,
-    "runs": 10,
-    "max_rss_kb": 1015299
-   },
-   "ratio": 0.8205
-  },
-  {
-   "scenario": "checkout-full",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 12.29,
-    "runs": 10,
-    "max_rss_kb": 1353528
-   },
-   "rgit": {
-    "median_s": 10.58,
-    "runs": 10,
-    "max_rss_kb": 1269073
-   },
-   "ratio": 0.8609
-  },
-  {
-   "scenario": "checkout-switch",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 8.953,
-    "runs": 10,
-    "max_rss_kb": 1277752
-   },
-   "rgit": {
-    "median_s": 6.953,
-    "runs": 10,
-    "max_rss_kb": 1093489
-   },
-   "ratio": 0.7766
-  },
-  {
-   "scenario": "add-A",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 0.3376,
-    "runs": 10,
-    "max_rss_kb": 316824
-   },
-   "rgit": {
-    "median_s": 0.2203,
-    "runs": 10,
-    "max_rss_kb": 227929
-   },
-   "ratio": 0.6525
-  },
-  {
-   "scenario": "commit",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 0.2908,
-    "runs": 10,
-    "max_rss_kb": 351100
-   },
-   "rgit": {
-    "median_s": 0.2127,
-    "runs": 10,
-    "max_rss_kb": 291401
-   },
-   "ratio": 0.7314
-  },
-  {
-   "scenario": "gc",
-   "repo": "linux",
-   "status": "ok",
-   "git": {
-    "median_s": 294.1,
-    "runs": 1,
-    "max_rss_kb": 6958672
-   },
-   "rgit": {
-    "median_s": 249.3,
-    "runs": 1,
-    "max_rss_kb": 6783735
-   },
-   "ratio": 0.8477
-  }
- ]
+  "scenarios": [
+    {
+      "scenario": "status-clean",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'status'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.010837349000000001,
+        "mean_s": 0.010793309000000001,
+        "stddev_s": 0.001027247944372244,
+        "min_s": 0.009566134,
+        "max_s": 0.012139084000000001,
+        "user_s": 0.0045524,
+        "system_s": 0.015443400000000001,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.020,
+        "max_rss_kb": 5964,
+        "stdout_sha256": "0ed9f693c1b891e4",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.009308338000000001,
+        "mean_s": 0.0098611736,
+        "stddev_s": 0.0014383357349646506,
+        "min_s": 0.008970047,
+        "max_s": 0.012420984000000001,
+        "user_s": 0.0071124,
+        "system_s": 0.0211302,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.017,
+        "max_rss_kb": 14232,
+        "stdout_sha256": "0ed9f693c1b891e4",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8589128208383803
+    },
+    {
+      "scenario": "status-dirty",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/dirty/git' 'status'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.021406559000000002,
+        "mean_s": 0.0214581394,
+        "stddev_s": 0.00033844016390094763,
+        "min_s": 0.021014864,
+        "max_s": 0.021958718000000002,
+        "user_s": 0.020468599999999997,
+        "system_s": 0.0088922,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.026,
+        "max_rss_kb": 6008,
+        "stdout_sha256": "fdc926a0f8d02bfc",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.015242798,
+        "mean_s": 0.015020242,
+        "stddev_s": 0.0005929965164197844,
+        "min_s": 0.014244674,
+        "max_s": 0.015734452,
+        "user_s": 0.015104999999999999,
+        "system_s": 0.018615600000000003,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.019,
+        "max_rss_kb": 18276,
+        "stdout_sha256": "fdc926a0f8d02bfc",
+        "stderr_tail": ""
+      },
+      "ratio": 0.7120620366869799
+    },
+    {
+      "scenario": "log-oneline",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'log' '--oneline'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.81300461,
+        "mean_s": 0.8029498160000001,
+        "stddev_s": 0.02295129886239235,
+        "min_s": 0.776242686,
+        "max_s": 0.8301095580000001,
+        "user_s": 0.7737458,
+        "system_s": 0.0279686,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.895,
+        "max_rss_kb": 68012,
+        "stdout_sha256": "70670696e29203c2",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.7858180370000001,
+        "mean_s": 0.7892054004,
+        "stddev_s": 0.011528984631984342,
+        "min_s": 0.774971959,
+        "max_s": 0.80426207,
+        "user_s": 0.7662526,
+        "system_s": 0.022367599999999998,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.820,
+        "max_rss_kb": 113504,
+        "stdout_sha256": "70670696e29203c2",
+        "stderr_tail": ""
+      },
+      "ratio": 0.9665603704264359
+    },
+    {
+      "scenario": "log-p-200",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'log' '-p' '-n' '200'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.107340316,
+        "mean_s": 0.10915095059999999,
+        "stddev_s": 0.007613725272373428,
+        "min_s": 0.103883057,
+        "max_s": 0.12247692,
+        "user_s": 0.09530960000000001,
+        "system_s": 0.013594400000000001,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.120,
+        "max_rss_kb": 40948,
+        "stdout_sha256": "14180235b4f77ae5",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.076202428,
+        "mean_s": 0.0760486956,
+        "stddev_s": 0.0018011501241951753,
+        "min_s": 0.074330452,
+        "max_s": 0.078622519,
+        "user_s": 0.05971739999999999,
+        "system_s": 0.0160844,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.086,
+        "max_rss_kb": 91884,
+        "stdout_sha256": "14180235b4f77ae5",
+        "stderr_tail": ""
+      },
+      "ratio": 0.7099143252009804
+    },
+    {
+      "scenario": "log-L",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'log' '-L1,40:Makefile'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 1.3205706670000001,
+        "mean_s": 1.3108048314,
+        "stddev_s": 0.019883367715803665,
+        "min_s": 1.288412285,
+        "max_s": 1.332380566,
+        "user_s": 1.1947075999999999,
+        "system_s": 0.1151608,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.280,
+        "max_rss_kb": 364520,
+        "stdout_sha256": "a1561ae6b370833b",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 1.280738697,
+        "mean_s": 1.2793701332000003,
+        "stddev_s": 0.026151553332914183,
+        "min_s": 1.23678119,
+        "max_s": 1.30620562,
+        "user_s": 1.1895327999999998,
+        "system_s": 0.0887216,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.274,
+        "max_rss_kb": 407124,
+        "stdout_sha256": "a1561ae6b370833b",
+        "stderr_tail": ""
+      },
+      "ratio": 0.9698373051928466
+    },
+    {
+      "scenario": "rev-list-objects",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'rev-list' '--all' '--objects'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 5.213668314,
+        "mean_s": 5.1901572146,
+        "stddev_s": 0.08567576288464815,
+        "min_s": 5.098867054,
+        "max_s": 5.304010451,
+        "user_s": 5.045360199999999,
+        "system_s": 0.1349828,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 5.727,
+        "max_rss_kb": 403264,
+        "stdout_sha256": "b42748c36be5a9f5",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 5.635834992,
+        "mean_s": 5.643616347,
+        "stddev_s": 0.04743148671716639,
+        "min_s": 5.57514782,
+        "max_s": 5.699251188,
+        "user_s": 5.5552718,
+        "system_s": 0.0831392,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 5.679,
+        "max_rss_kb": 425012,
+        "stdout_sha256": "b42748c36be5a9f5",
+        "stderr_tail": ""
+      },
+      "ratio": 1.0809730601515974
+    },
+    {
+      "scenario": "cat-file-batch-check",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'cat-file' '--batch-all-objects' '--batch-check'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.722749168,
+        "mean_s": 0.7215157454000001,
+        "stddev_s": 0.015247182980189733,
+        "min_s": 0.7051749230000001,
+        "max_s": 0.739378533,
+        "user_s": 0.6720175999999999,
+        "system_s": 0.048770799999999996,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.020,
+        "max_rss_kb": 327948,
+        "stdout_sha256": "0ad9d9a624bd6cc4",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.6160975390000001,
+        "mean_s": 0.6139508862000002,
+        "stddev_s": 0.013117250676812133,
+        "min_s": 0.592862047,
+        "max_s": 0.626526655,
+        "user_s": 0.5527584,
+        "system_s": 0.060714000000000004,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.632,
+        "max_rss_kb": 389524,
+        "stdout_sha256": "0ad9d9a624bd6cc4",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8524361787988943
+    },
+    {
+      "scenario": "diff-stat",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'diff' '--stat' 'v2.40.0' 'v2.50.0'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.7316029110000001,
+        "mean_s": 0.7308821736000001,
+        "stddev_s": 0.006593485806677781,
+        "min_s": 0.7241476960000001,
+        "max_s": 0.7403566300000001,
+        "user_s": 0.6786414,
+        "system_s": 0.0503742,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.741,
+        "max_rss_kb": 109620,
+        "stdout_sha256": "d0349ba4b2d87344",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.5745552540000001,
+        "mean_s": 0.5761639842,
+        "stddev_s": 0.0031512198408227762,
+        "min_s": 0.573278287,
+        "max_s": 0.5806846960000001,
+        "user_s": 0.5197776,
+        "system_s": 0.055022400000000006,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.569,
+        "max_rss_kb": 241532,
+        "stdout_sha256": "d0349ba4b2d87344",
+        "stderr_tail": ""
+      },
+      "ratio": 0.7853375722831152
+    },
+    {
+      "scenario": "blame",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'blame' '--' 'Makefile'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 1.238965432,
+        "mean_s": 1.2369810368000003,
+        "stddev_s": 0.020442029045415207,
+        "min_s": 1.206199103,
+        "max_s": 1.263590287,
+        "user_s": 1.1595878,
+        "system_s": 0.0743694,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.226,
+        "max_rss_kb": 295696,
+        "stdout_sha256": "bbd308f89ec3e9a2",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 1.019456908,
+        "mean_s": 1.013766245,
+        "stddev_s": 0.01696206566133598,
+        "min_s": 0.9840166950000001,
+        "max_s": 1.026648763,
+        "user_s": 0.8995862000000001,
+        "system_s": 0.11345939999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.035,
+        "max_rss_kb": 524104,
+        "stdout_sha256": "bbd308f89ec3e9a2",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8228291780137413
+    },
+    {
+      "scenario": "log-path",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'log' '--oneline' '--' 'Makefile'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.7617860390000001,
+        "mean_s": 0.7652614768000001,
+        "stddev_s": 0.023075291496360707,
+        "min_s": 0.7384046870000001,
+        "max_s": 0.792935417,
+        "user_s": 0.6525601999999999,
+        "system_s": 0.1108938,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.741,
+        "max_rss_kb": 299672,
+        "stdout_sha256": "b2a66563a5c94823",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.8087277850000001,
+        "mean_s": 0.8062639284000002,
+        "stddev_s": 0.005517798728952748,
+        "min_s": 0.799609746,
+        "max_s": 0.8121884880000001,
+        "user_s": 0.7278004,
+        "system_s": 0.0776674,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.787,
+        "max_rss_kb": 361576,
+        "stdout_sha256": "b2a66563a5c94823",
+        "stderr_tail": ""
+      },
+      "ratio": 1.0616206435886126
+    },
+    {
+      "scenario": "rev-list-count-dir",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'rev-list' '--count' 'HEAD' '--' 'builtin'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 1.398835526,
+        "mean_s": 1.390234706,
+        "stddev_s": 0.019578533542283946,
+        "min_s": 1.357298633,
+        "max_s": 1.407231253,
+        "user_s": 1.3015577999999999,
+        "system_s": 0.08545159999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.391,
+        "max_rss_kb": 315020,
+        "stdout_sha256": "aae5788093b72fda",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 1.247344936,
+        "mean_s": 1.2542497278,
+        "stddev_s": 0.013771361328149077,
+        "min_s": 1.2429058130000001,
+        "max_s": 1.277223206,
+        "user_s": 1.1606486,
+        "system_s": 0.0918632,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.301,
+        "max_rss_kb": 379852,
+        "stdout_sha256": "aae5788093b72fda",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8917023572934335
+    },
+    {
+      "scenario": "grep",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'grep' '-e' 'strbuf_addf'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.086102841,
+        "mean_s": 0.08709034339999999,
+        "stddev_s": 0.010898674016832104,
+        "min_s": 0.07188589100000001,
+        "max_s": 0.100903034,
+        "user_s": 0.36175179999999996,
+        "system_s": 0.1433528,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.189,
+        "max_rss_kb": 19356,
+        "stdout_sha256": "60342dbd4f19d035",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.053638229,
+        "mean_s": 0.054311818,
+        "stddev_s": 0.0016149354586431626,
+        "min_s": 0.052887378000000006,
+        "max_s": 0.057039989000000006,
+        "user_s": 0.08324119999999999,
+        "system_s": 0.1020842,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.058,
+        "max_rss_kb": 106072,
+        "stdout_sha256": "60342dbd4f19d035",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6229553912164176
+    },
+    {
+      "scenario": "fetch-noop",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'fetch' '-q' 'origin'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.038099306,
+        "mean_s": 0.03664134000000001,
+        "stddev_s": 0.0033248623967626835,
+        "min_s": 0.030829040000000002,
+        "max_s": 0.039042621,
+        "user_s": 0.0308168,
+        "system_s": 0.006710999999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.053,
+        "max_rss_kb": 36856,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.014192323000000001,
+        "mean_s": 0.016427892399999998,
+        "stddev_s": 0.003753156865139772,
+        "min_s": 0.013308366,
+        "max_s": 0.021045503,
+        "user_s": 0.0100704,
+        "system_s": 0.007048799999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.027,
+        "max_rss_kb": 29984,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.37250870133959924
+    },
+    {
+      "scenario": "index-pack",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'index-pack' '-o' '/home/hefti/bench/work/tmp/git/ip.idx' '/home/hefti/bench/repos/git.git/objects/pack/pack-0144695f40d1e9265eba9a93807377b64f2cea39.pack'",
+      "prepare": "rmrf /home/hefti/bench/work/tmp/git/ip.idx /home/hefti/bench/work/tmp/git/ip.rev",
+      "status": "ok",
+      "git": {
+        "median_s": 40.40544136,
+        "mean_s": 40.3187782008,
+        "stddev_s": 0.3202813396454341,
+        "min_s": 39.82971812,
+        "max_s": 40.667083553,
+        "user_s": 130.65409,
+        "system_s": 9.3084016,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 40.226,
+        "max_rss_kb": 697576,
+        "stdout_sha256": "cc7176b5db293a0b",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 16.72346973,
+        "mean_s": 16.673001748,
+        "stddev_s": 0.16571435380606386,
+        "min_s": 16.453389316,
+        "max_s": 16.825412086,
+        "user_s": 35.4807102,
+        "system_s": 1.1993296,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 16.626,
+        "max_rss_kb": 1066596,
+        "stdout_sha256": "cc7176b5db293a0b",
+        "stderr_tail": ""
+      },
+      "ratio": 0.4138915246834963
+    },
+    {
+      "scenario": "pack-objects",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/wt/git' 'pack-objects' '-q' '--stdout'",
+      "prepare": "",
+      "status": "ok, output differs",
+      "git": {
+        "median_s": 2.2991136880000003,
+        "mean_s": 2.3018816812000003,
+        "stddev_s": 0.01749691262365218,
+        "min_s": 2.281676294,
+        "max_s": 2.328876175,
+        "user_s": 2.2468534,
+        "system_s": 3.7018192,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 2.425,
+        "max_rss_kb": 386384,
+        "stdout_sha256": "5756bb9185c24aab",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 1.278131003,
+        "mean_s": 1.2696138512000001,
+        "stddev_s": 0.025841637995428414,
+        "min_s": 1.226854449,
+        "max_s": 1.294694939,
+        "user_s": 1.9616471999999998,
+        "system_s": 0.3408598,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.443,
+        "max_rss_kb": 467708,
+        "stdout_sha256": "12330ac1c7fd46aa",
+        "stderr_tail": ""
+      },
+      "ratio": 0.5559233584972679
+    },
+    {
+      "scenario": "repack-ad",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/tmp/git/repack' 'repack' '-a' '-d' '-q'",
+      "prepare": "copy /home/hefti/bench/repos/git.git /home/hefti/bench/work/tmp/git/repack",
+      "status": "ok",
+      "git": {
+        "median_s": 13.525870111,
+        "mean_s": 13.5378371624,
+        "stddev_s": 0.14477739806478884,
+        "min_s": 13.389743596,
+        "max_s": 13.743137664,
+        "user_s": 12.399802,
+        "system_s": 3.5081298,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 13.601,
+        "max_rss_kb": 581884,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 8.380911373,
+        "mean_s": 8.3720582014,
+        "stddev_s": 0.09232988615690434,
+        "min_s": 8.282795225,
+        "max_s": 8.50456336,
+        "user_s": 13.6974906,
+        "system_s": 0.697131,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 8.204,
+        "max_rss_kb": 1054692,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6196208675835332
+    },
+    {
+      "scenario": "clone-local",
+      "repo": "git",
+      "command": "'clone' '-q' '/home/hefti/bench/repos/git.git' '/home/hefti/bench/work/tmp/git/clone'",
+      "prepare": "rmrf /home/hefti/bench/work/tmp/git/clone",
+      "status": "ok",
+      "git": {
+        "median_s": 0.47955289900000003,
+        "mean_s": 0.47612356820000007,
+        "stddev_s": 0.006684478068765255,
+        "min_s": 0.46616232900000004,
+        "max_s": 0.48221609400000004,
+        "user_s": 0.3101292,
+        "system_s": 0.16364739999999997,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.494,
+        "max_rss_kb": 103500,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.425464863,
+        "mean_s": 0.42658927220000004,
+        "stddev_s": 0.008333551662534027,
+        "min_s": 0.415886305,
+        "max_s": 0.43725079,
+        "user_s": 0.2334542,
+        "system_s": 0.190571,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.424,
+        "max_rss_kb": 130048,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8872115336748282
+    },
+    {
+      "scenario": "checkout-full",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/tmp/git/noco' 'checkout' '-q' '-f' 'v2.50.0'",
+      "prepare": "noco /home/hefti/bench/repos/git.git /home/hefti/bench/work/tmp/git/noco",
+      "status": "ok",
+      "git": {
+        "median_s": 0.42927416500000004,
+        "mean_s": 0.4334723138,
+        "stddev_s": 0.010630198531668102,
+        "min_s": 0.421646208,
+        "max_s": 0.448220388,
+        "user_s": 0.2812138,
+        "system_s": 0.1506116,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.436,
+        "max_rss_kb": 94956,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.225871867,
+        "mean_s": 0.2285180528,
+        "stddev_s": 0.007662032331012592,
+        "min_s": 0.219299181,
+        "max_s": 0.23967718100000002,
+        "user_s": 0.1972412,
+        "system_s": 0.15394919999999998,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.234,
+        "max_rss_kb": 145932,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.5261715831419763
+    },
+    {
+      "scenario": "checkout-switch",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/mut/git' 'checkout' '-q' 'v2.50.0'",
+      "prepare": "reset /home/hefti/bench/work/mut/git v2.40.0",
+      "status": "ok",
+      "git": {
+        "median_s": 0.544098327,
+        "mean_s": 0.5186027006,
+        "stddev_s": 0.045302956746447576,
+        "min_s": 0.442737264,
+        "max_s": 0.548783766,
+        "user_s": 0.3665682,
+        "system_s": 0.1626886,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.566,
+        "max_rss_kb": 87944,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.309539277,
+        "mean_s": 0.3013683694,
+        "stddev_s": 0.03889453969477548,
+        "min_s": 0.24905320600000003,
+        "max_s": 0.34878558000000004,
+        "user_s": 0.2912154,
+        "system_s": 0.17806919999999998,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.308,
+        "max_rss_kb": 145916,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.5689031956902157
+    },
+    {
+      "scenario": "add-A",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/mut/git' 'add' '-A'",
+      "prepare": "dirty /home/hefti/bench/work/mut/git f7de81456940dd6f3274e461149bba12965de609 1000",
+      "status": "ok",
+      "git": {
+        "median_s": 0.09936721500000001,
+        "mean_s": 0.10030290060000002,
+        "stddev_s": 0.00459296200309172,
+        "min_s": 0.095884357,
+        "max_s": 0.10775082400000001,
+        "user_s": 0.0796606,
+        "system_s": 0.030318799999999996,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.111,
+        "max_rss_kb": 14968,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": "warning: in the working copy of 'compat/vcbuild/vcpkg_install.bat', LF will be replaced by CRLF the next time Git touches it"
+      },
+      "rgit": {
+        "median_s": 0.073789199,
+        "mean_s": 0.07014910020000001,
+        "stddev_s": 0.007259010751033137,
+        "min_s": 0.061836003,
+        "max_s": 0.077370018,
+        "user_s": 0.10404359999999999,
+        "system_s": 0.0576848,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.073,
+        "max_rss_kb": 25256,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": "warning: in the working copy of 'compat/vcbuild/vcpkg_install.bat', LF will be replaced by CRLF the next time Git touches it"
+      },
+      "ratio": 0.7425909944240663
+    },
+    {
+      "scenario": "commit",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/mut/git' 'commit' '-q' '-m' 'bench'",
+      "prepare": "staged /home/hefti/bench/work/mut/git f7de81456940dd6f3274e461149bba12965de609 1000",
+      "status": "ok",
+      "git": {
+        "median_s": 0.07706726900000001,
+        "mean_s": 0.0653685254,
+        "stddev_s": 0.027043725928167287,
+        "min_s": 0.016997236000000002,
+        "max_s": 0.07790445900000001,
+        "user_s": 0.0577708,
+        "system_s": 0.024506599999999996,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.084,
+        "max_rss_kb": 15608,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.059872381,
+        "mean_s": 0.06378323999999999,
+        "stddev_s": 0.009071455880491786,
+        "min_s": 0.058677063,
+        "max_s": 0.079940355,
+        "user_s": 0.070876,
+        "system_s": 0.026730999999999998,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.069,
+        "max_rss_kb": 27780,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.7768846849886428
+    },
+    {
+      "scenario": "gc",
+      "repo": "git",
+      "command": "'-C' '/home/hefti/bench/work/tmp/git/gc' 'gc' '-q'",
+      "prepare": "copy /home/hefti/bench/repos/git.git /home/hefti/bench/work/tmp/git/gc",
+      "status": "ok",
+      "git": {
+        "median_s": 14.442440618,
+        "mean_s": 14.448037119,
+        "stddev_s": 0.19978276680754165,
+        "min_s": 14.22369237,
+        "max_s": 14.767175527,
+        "user_s": 13.310369599999998,
+        "system_s": 2.3997851999999997,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 15.007,
+        "max_rss_kb": 579500,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 9.417159877,
+        "mean_s": 9.4239593662,
+        "stddev_s": 0.1271267798015929,
+        "min_s": 9.258744353,
+        "max_s": 9.595391466,
+        "user_s": 14.530985999999999,
+        "system_s": 0.7877089999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 9.379,
+        "max_rss_kb": 1039344,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6520476785110089
+    },
+    {
+      "scenario": "status-clean",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'status'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.020321985,
+        "mean_s": 0.0209027164,
+        "stddev_s": 0.0014649355957724896,
+        "min_s": 0.020035646,
+        "max_s": 0.023507316,
+        "user_s": 0.014951999999999998,
+        "system_s": 0.020866600000000003,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.026,
+        "max_rss_kb": 6020,
+        "stdout_sha256": "062fa7ed8c5d1966",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.014128058,
+        "mean_s": 0.0142650398,
+        "stddev_s": 0.00032926724374692987,
+        "min_s": 0.013979201,
+        "max_s": 0.014825001,
+        "user_s": 0.029862800000000002,
+        "system_s": 0.0391628,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.019,
+        "max_rss_kb": 13740,
+        "stdout_sha256": "062fa7ed8c5d1966",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6952105318451913
+    },
+    {
+      "scenario": "status-dirty",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/dirty/gitea' 'status'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.031069018,
+        "mean_s": 0.030632801400000003,
+        "stddev_s": 0.0010218882998795902,
+        "min_s": 0.028904048,
+        "max_s": 0.031442494,
+        "user_s": 0.020544200000000002,
+        "system_s": 0.023405,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.038,
+        "max_rss_kb": 6680,
+        "stdout_sha256": "67f20b9313182dd6",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.019050104,
+        "mean_s": 0.019032516,
+        "stddev_s": 0.00026038342697164965,
+        "min_s": 0.018614242,
+        "max_s": 0.019269585000000002,
+        "user_s": 0.0325286,
+        "system_s": 0.043227,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.023,
+        "max_rss_kb": 18216,
+        "stdout_sha256": "67f20b9313182dd6",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6131543649046134
+    },
+    {
+      "scenario": "log-oneline",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'log' '--oneline'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.21076053500000003,
+        "mean_s": 0.2112879038,
+        "stddev_s": 0.0013413124200622288,
+        "min_s": 0.209897679,
+        "max_s": 0.212894617,
+        "user_s": 0.20150320000000002,
+        "system_s": 0.0095804,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.257,
+        "max_rss_kb": 33216,
+        "stdout_sha256": "ba97232e997aca0c",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.21112682600000002,
+        "mean_s": 0.213257973,
+        "stddev_s": 0.004241652064387538,
+        "min_s": 0.210679794,
+        "max_s": 0.22066532000000003,
+        "user_s": 0.20195339999999998,
+        "system_s": 0.0102944,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.225,
+        "max_rss_kb": 64752,
+        "stdout_sha256": "ba97232e997aca0c",
+        "stderr_tail": ""
+      },
+      "ratio": 1.0017379487103693
+    },
+    {
+      "scenario": "log-p-200",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'log' '-p' '-n' '200'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.658750107,
+        "mean_s": 0.6637719980000001,
+        "stddev_s": 0.012914651600543094,
+        "min_s": 0.6532084260000001,
+        "max_s": 0.685095781,
+        "user_s": 0.567139,
+        "system_s": 0.0960128,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.720,
+        "max_rss_kb": 114088,
+        "stdout_sha256": "d48f4d2a76834118",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.46046507200000003,
+        "mean_s": 0.46023215219999997,
+        "stddev_s": 0.012966244476483669,
+        "min_s": 0.44254910500000005,
+        "max_s": 0.478745466,
+        "user_s": 0.4060824,
+        "system_s": 0.0535292,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.477,
+        "max_rss_kb": 212528,
+        "stdout_sha256": "d48f4d2a76834118",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6989980982272539
+    },
+    {
+      "scenario": "log-L",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'log' '-L1,20:go.mod'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.42300295800000004,
+        "mean_s": 0.42207071,
+        "stddev_s": 0.0016074057113381484,
+        "min_s": 0.41992257000000005,
+        "max_s": 0.42344014900000004,
+        "user_s": 0.372926,
+        "system_s": 0.0487136,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.805,
+        "max_rss_kb": 191392,
+        "stdout_sha256": "33aa7bc3469548c9",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.359857036,
+        "mean_s": 0.36238731020000003,
+        "stddev_s": 0.0066842032459080445,
+        "min_s": 0.355695653,
+        "max_s": 0.371296589,
+        "user_s": 0.31550500000000004,
+        "system_s": 0.04642299999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.360,
+        "max_rss_kb": 211124,
+        "stdout_sha256": "33aa7bc3469548c9",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8507199044220395
+    },
+    {
+      "scenario": "rev-list-objects",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'rev-list' '--all' '--objects'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 1.059706525,
+        "mean_s": 1.0585037884,
+        "stddev_s": 0.008341858500172817,
+        "min_s": 1.046685812,
+        "max_s": 1.06951065,
+        "user_s": 0.9659813999999999,
+        "system_s": 0.0910812,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.450,
+        "max_rss_kb": 340928,
+        "stdout_sha256": "f13f3e94b21b80ba",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.9761099580000001,
+        "mean_s": 0.9711132024000001,
+        "stddev_s": 0.018830028681365716,
+        "min_s": 0.9495960360000001,
+        "max_s": 0.995953324,
+        "user_s": 0.9199839999999998,
+        "system_s": 0.05035019999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.025,
+        "max_rss_kb": 342124,
+        "stdout_sha256": "f13f3e94b21b80ba",
+        "stderr_tail": ""
+      },
+      "ratio": 0.9211134733741496
+    },
+    {
+      "scenario": "cat-file-batch-check",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'cat-file' '--batch-all-objects' '--batch-check'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.568199184,
+        "mean_s": 0.5721090738,
+        "stddev_s": 0.029583968942462843,
+        "min_s": 0.5475887,
+        "max_s": 0.622255345,
+        "user_s": 0.5421621999999999,
+        "system_s": 0.029571399999999998,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.851,
+        "max_rss_kb": 303304,
+        "stdout_sha256": "200b1f10cf0b0d11",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.49016281400000006,
+        "mean_s": 0.4838859266,
+        "stddev_s": 0.014555063633432416,
+        "min_s": 0.461611384,
+        "max_s": 0.499000347,
+        "user_s": 0.4401426,
+        "system_s": 0.0432458,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.511,
+        "max_rss_kb": 376484,
+        "stdout_sha256": "200b1f10cf0b0d11",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8626601864320876
+    },
+    {
+      "scenario": "diff-stat",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'diff' '--stat' 'v1.20.0' 'v1.24.0'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.518787848,
+        "mean_s": 0.5191464838,
+        "stddev_s": 0.008428242077782862,
+        "min_s": 0.5065756290000001,
+        "max_s": 0.5281371490000001,
+        "user_s": 0.45576779999999995,
+        "system_s": 0.06222380000000001,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.537,
+        "max_rss_kb": 178244,
+        "stdout_sha256": "28eb08b7ac802c4a",
+        "stderr_tail": "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least 1632 and retry the command."
+      },
+      "rgit": {
+        "median_s": 0.452126852,
+        "mean_s": 0.454024154,
+        "stddev_s": 0.009524252990593897,
+        "min_s": 0.444089377,
+        "max_s": 0.46932167100000005,
+        "user_s": 0.3761158,
+        "system_s": 0.0774212,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.451,
+        "max_rss_kb": 313904,
+        "stdout_sha256": "28eb08b7ac802c4a",
+        "stderr_tail": "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least 1632 and retry the command."
+      },
+      "ratio": 0.8715062500847167
+    },
+    {
+      "scenario": "blame",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'blame' '--' 'go.mod'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.32833678,
+        "mean_s": 0.3276421102,
+        "stddev_s": 0.00560304024651506,
+        "min_s": 0.31889715300000004,
+        "max_s": 0.333042349,
+        "user_s": 0.2911372,
+        "system_s": 0.03538020000000001,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.342,
+        "max_rss_kb": 137812,
+        "stdout_sha256": "c2fb557446510957",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.29241147100000003,
+        "mean_s": 0.29227624280000003,
+        "stddev_s": 0.010010336322085187,
+        "min_s": 0.27634194,
+        "max_s": 0.30178849300000005,
+        "user_s": 0.2590998,
+        "system_s": 0.032789399999999996,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.311,
+        "max_rss_kb": 197316,
+        "stdout_sha256": "c2fb557446510957",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8905839638191008
+    },
+    {
+      "scenario": "log-path",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'log' '--oneline' '--' 'go.mod'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.313529225,
+        "mean_s": 0.3145490968000001,
+        "stddev_s": 0.004427292620755412,
+        "min_s": 0.309564049,
+        "max_s": 0.32171164300000005,
+        "user_s": 0.285353,
+        "system_s": 0.028776199999999995,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.314,
+        "max_rss_kb": 136564,
+        "stdout_sha256": "8411835f574e6bf2",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.277321815,
+        "mean_s": 0.2761062272,
+        "stddev_s": 0.0024199000794917487,
+        "min_s": 0.27208101900000004,
+        "max_s": 0.278089615,
+        "user_s": 0.2541288,
+        "system_s": 0.0216016,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.289,
+        "max_rss_kb": 150668,
+        "stdout_sha256": "8411835f574e6bf2",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8845166347730423
+    },
+    {
+      "scenario": "rev-list-count-dir",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'rev-list' '--count' 'HEAD' '--' 'routers'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.384298523,
+        "mean_s": 0.3876827822,
+        "stddev_s": 0.007859917370724815,
+        "min_s": 0.383327901,
+        "max_s": 0.401684466,
+        "user_s": 0.3576738,
+        "system_s": 0.02961459999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.399,
+        "max_rss_kb": 167632,
+        "stdout_sha256": "87275be059c63f4c",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.333991871,
+        "mean_s": 0.3320935532,
+        "stddev_s": 0.0060062094656870004,
+        "min_s": 0.32362593500000003,
+        "max_s": 0.33827635300000003,
+        "user_s": 0.2997198,
+        "system_s": 0.0319604,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.347,
+        "max_rss_kb": 206316,
+        "stdout_sha256": "87275be059c63f4c",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8690948598831851
+    },
+    {
+      "scenario": "grep",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'grep' '-e' 'context.Context'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.10931979300000001,
+        "mean_s": 0.11511582720000002,
+        "stddev_s": 0.017102956248491057,
+        "min_s": 0.09773454300000001,
+        "max_s": 0.14008800200000002,
+        "user_s": 0.2935212,
+        "system_s": 0.183349,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.150,
+        "max_rss_kb": 10460,
+        "stdout_sha256": "977a70127f8082d7",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.053642998000000004,
+        "mean_s": 0.053578260600000004,
+        "stddev_s": 0.0015503070159617733,
+        "min_s": 0.051350805000000006,
+        "max_s": 0.055688653000000005,
+        "user_s": 0.10938379999999999,
+        "system_s": 0.08871219999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.054,
+        "max_rss_kb": 85472,
+        "stdout_sha256": "977a70127f8082d7",
+        "stderr_tail": ""
+      },
+      "ratio": 0.4906979470771592
+    },
+    {
+      "scenario": "fetch-noop",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'fetch' '-q' 'origin'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.027690869000000003,
+        "mean_s": 0.0270910272,
+        "stddev_s": 0.0012362600736239525,
+        "min_s": 0.02543818,
+        "max_s": 0.02840983,
+        "user_s": 0.0188032,
+        "system_s": 0.0085232,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.039,
+        "max_rss_kb": 23984,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.013136036,
+        "mean_s": 0.0132555434,
+        "stddev_s": 0.00047974133910139567,
+        "min_s": 0.012932372000000001,
+        "max_s": 0.014097522000000001,
+        "user_s": 0.005472599999999999,
+        "system_s": 0.007866399999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.020,
+        "max_rss_kb": 25096,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.47438150099225845
+    },
+    {
+      "scenario": "index-pack",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'index-pack' '-o' '/home/hefti/bench/work/tmp/gitea/ip.idx' '/home/hefti/bench/repos/gitea.git/objects/pack/pack-1fb708acfbe7efdefc438cd3fb4b5ac44d4819e5.pack'",
+      "prepare": "rmrf /home/hefti/bench/work/tmp/gitea/ip.idx /home/hefti/bench/work/tmp/gitea/ip.rev",
+      "status": "ok",
+      "git": {
+        "median_s": 36.585010816,
+        "mean_s": 36.542280723000005,
+        "stddev_s": 0.08713083118287022,
+        "min_s": 36.404360638,
+        "max_s": 36.617185935,
+        "user_s": 95.6887792,
+        "system_s": 7.5465919999999995,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 36.103,
+        "max_rss_kb": 948664,
+        "stdout_sha256": "e31b77b0f0ce6558",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 14.720483562,
+        "mean_s": 14.7214104368,
+        "stddev_s": 0.021521666168462066,
+        "min_s": 14.688192274,
+        "max_s": 14.745182352,
+        "user_s": 27.9238856,
+        "system_s": 0.8844474,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 14.761,
+        "max_rss_kb": 1120952,
+        "stdout_sha256": "e31b77b0f0ce6558",
+        "stderr_tail": ""
+      },
+      "ratio": 0.4023637887121296
+    },
+    {
+      "scenario": "pack-objects",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/wt/gitea' 'pack-objects' '-q' '--stdout'",
+      "prepare": "",
+      "status": "ok, output differs",
+      "git": {
+        "median_s": 2.181941717,
+        "mean_s": 2.1863969332,
+        "stddev_s": 0.020034140824049012,
+        "min_s": 2.157555234,
+        "max_s": 2.2077792560000002,
+        "user_s": 2.0637149999999997,
+        "system_s": 3.1410799999999997,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 2.346,
+        "max_rss_kb": 430420,
+        "stdout_sha256": "4058187f67631e99",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 1.264485788,
+        "mean_s": 1.2650871073999999,
+        "stddev_s": 0.021235297442081563,
+        "min_s": 1.232759615,
+        "max_s": 1.2854820660000001,
+        "user_s": 1.8951456,
+        "system_s": 0.209509,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.683,
+        "max_rss_kb": 460860,
+        "stdout_sha256": "eaa63375c7354502",
+        "stderr_tail": ""
+      },
+      "ratio": 0.5795231733955615
+    },
+    {
+      "scenario": "repack-ad",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/tmp/gitea/repack' 'repack' '-a' '-d' '-q'",
+      "prepare": "copy /home/hefti/bench/repos/gitea.git /home/hefti/bench/work/tmp/gitea/repack",
+      "status": "ok",
+      "git": {
+        "median_s": 5.375483072,
+        "mean_s": 5.389865431,
+        "stddev_s": 0.08339061330445481,
+        "min_s": 5.268844056,
+        "max_s": 5.475985477,
+        "user_s": 4.255266199999999,
+        "system_s": 3.3659396,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 5.729,
+        "max_rss_kb": 589112,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 2.798800323,
+        "mean_s": 2.7944309595999997,
+        "stddev_s": 0.029864093073279422,
+        "min_s": 2.758617637,
+        "max_s": 2.836639677,
+        "user_s": 3.4730765999999997,
+        "system_s": 0.5632444,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 2.809,
+        "max_rss_kb": 786988,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.520660243091172
+    },
+    {
+      "scenario": "clone-local",
+      "repo": "gitea",
+      "command": "'clone' '-q' '/home/hefti/bench/repos/gitea.git' '/home/hefti/bench/work/tmp/gitea/clone'",
+      "prepare": "rmrf /home/hefti/bench/work/tmp/gitea/clone",
+      "status": "ok",
+      "git": {
+        "median_s": 0.45259773700000006,
+        "mean_s": 0.4490337642,
+        "stddev_s": 0.008975498844616866,
+        "min_s": 0.437809231,
+        "max_s": 0.459201846,
+        "user_s": 0.24281959999999997,
+        "system_s": 0.2012302,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.456,
+        "max_rss_kb": 68760,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.420241589,
+        "mean_s": 0.42076099879999995,
+        "stddev_s": 0.0052726740225103675,
+        "min_s": 0.41365291600000004,
+        "max_s": 0.428499779,
+        "user_s": 0.1929774,
+        "system_s": 0.22482660000000002,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.426,
+        "max_rss_kb": 112320,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.9285101418878724
+    },
+    {
+      "scenario": "checkout-full",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/tmp/gitea/noco' 'checkout' '-q' '-f' 'v1.24.0'",
+      "prepare": "noco /home/hefti/bench/repos/gitea.git /home/hefti/bench/work/tmp/gitea/noco",
+      "status": "ok",
+      "git": {
+        "median_s": 0.36624314,
+        "mean_s": 0.3712786704,
+        "stddev_s": 0.008801965490392602,
+        "min_s": 0.364079884,
+        "max_s": 0.38341859300000003,
+        "user_s": 0.2057906,
+        "system_s": 0.16516340000000002,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.375,
+        "max_rss_kb": 82556,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.222813961,
+        "mean_s": 0.22762193079999998,
+        "stddev_s": 0.0128596010857046,
+        "min_s": 0.212849581,
+        "max_s": 0.24604291800000003,
+        "user_s": 0.16789779999999999,
+        "system_s": 0.170342,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.214,
+        "max_rss_kb": 133716,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6083771589551138
+    },
+    {
+      "scenario": "checkout-switch",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/mut/gitea' 'checkout' '-q' 'v1.24.0'",
+      "prepare": "reset /home/hefti/bench/work/mut/gitea v1.20.0",
+      "status": "ok",
+      "git": {
+        "median_s": 0.746005758,
+        "mean_s": 0.6356014918000001,
+        "stddev_s": 0.15743296478773308,
+        "min_s": 0.435300407,
+        "max_s": 0.751472914,
+        "user_s": 0.41583119999999996,
+        "system_s": 0.23763579999999998,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.693,
+        "max_rss_kb": 168260,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.367248179,
+        "mean_s": 0.34214833679999995,
+        "stddev_s": 0.04486660601831913,
+        "min_s": 0.26554391,
+        "max_s": 0.372086629,
+        "user_s": 0.25831480000000007,
+        "system_s": 0.20501719999999998,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.374,
+        "max_rss_kb": 153844,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.4922859844735944
+    },
+    {
+      "scenario": "add-A",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/mut/gitea' 'add' '-A'",
+      "prepare": "dirty /home/hefti/bench/work/mut/gitea c04f64824b145ec4b7ac5e77b5a3d0212f4cdfa0 1000",
+      "status": "ok",
+      "git": {
+        "median_s": 0.115046143,
+        "mean_s": 0.11518788960000001,
+        "stddev_s": 0.0014736804010250318,
+        "min_s": 0.11333678500000001,
+        "max_s": 0.11746786000000001,
+        "user_s": 0.0807856,
+        "system_s": 0.051352600000000005,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.134,
+        "max_rss_kb": 29752,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.063411323,
+        "mean_s": 0.06318847740000001,
+        "stddev_s": 0.0007076000071977798,
+        "min_s": 0.062414544,
+        "max_s": 0.064074112,
+        "user_s": 0.057389,
+        "system_s": 0.07649139999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.075,
+        "max_rss_kb": 20088,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.5511816506529906
+    },
+    {
+      "scenario": "commit",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/mut/gitea' 'commit' '-q' '-m' 'bench'",
+      "prepare": "staged /home/hefti/bench/work/mut/gitea c04f64824b145ec4b7ac5e77b5a3d0212f4cdfa0 1000",
+      "status": "ok",
+      "git": {
+        "median_s": 0.11050343700000001,
+        "mean_s": 0.10783962919999998,
+        "stddev_s": 0.037305652702339646,
+        "min_s": 0.048469472,
+        "max_s": 0.150690043,
+        "user_s": 0.08139699999999998,
+        "system_s": 0.0528164,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.173,
+        "max_rss_kb": 13612,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.060568882000000004,
+        "mean_s": 0.05283315540000001,
+        "stddev_s": 0.01810235043345747,
+        "min_s": 0.020474512,
+        "max_s": 0.061704884,
+        "user_s": 0.0360454,
+        "system_s": 0.026999600000000002,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.066,
+        "max_rss_kb": 27040,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.5481176300425841
+    },
+    {
+      "scenario": "gc",
+      "repo": "gitea",
+      "command": "'-C' '/home/hefti/bench/work/tmp/gitea/gc' 'gc' '-q'",
+      "prepare": "copy /home/hefti/bench/repos/gitea.git /home/hefti/bench/work/tmp/gitea/gc",
+      "status": "ok",
+      "git": {
+        "median_s": 6.318337659,
+        "mean_s": 6.3829654092,
+        "stddev_s": 0.19350157202980284,
+        "min_s": 6.251591683,
+        "max_s": 6.719212571,
+        "user_s": 5.1033114,
+        "system_s": 3.5294744000000002,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 6.605,
+        "max_rss_kb": 591680,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 3.534914294,
+        "mean_s": 3.5214236592,
+        "stddev_s": 0.039024436584874214,
+        "min_s": 3.461921357,
+        "max_s": 3.5658951070000002,
+        "user_s": 4.150616,
+        "system_s": 0.5952767999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 3.502,
+        "max_rss_kb": 789956,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.5594690383418776
+    },
+    {
+      "scenario": "status-clean",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'status'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.140006353,
+        "mean_s": 0.1412157878,
+        "stddev_s": 0.0021864304344167257,
+        "min_s": 0.13929607400000002,
+        "max_s": 0.14389343300000002,
+        "user_s": 0.12389019999999999,
+        "system_s": 0.2248926,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.188,
+        "max_rss_kb": 30252,
+        "stdout_sha256": "314ff46c04cd22e0",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.082638658,
+        "mean_s": 0.0826931874,
+        "stddev_s": 0.0008155326345078393,
+        "min_s": 0.08159951500000001,
+        "max_s": 0.08378136800000001,
+        "user_s": 0.1772446,
+        "system_s": 0.4656508,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.088,
+        "max_rss_kb": 41932,
+        "stdout_sha256": "314ff46c04cd22e0",
+        "stderr_tail": ""
+      },
+      "ratio": 0.5902493438994157
+    },
+    {
+      "scenario": "status-dirty",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/dirty/linux' 'status'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.15378334400000002,
+        "mean_s": 0.1555426592,
+        "stddev_s": 0.004318350871027237,
+        "min_s": 0.1525844,
+        "max_s": 0.163167045,
+        "user_s": 0.1291108,
+        "system_s": 0.22955899999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.161,
+        "max_rss_kb": 30184,
+        "stdout_sha256": "213a6c8abddda6e9",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.09265896900000001,
+        "mean_s": 0.09275469760000002,
+        "stddev_s": 0.00033115941103839855,
+        "min_s": 0.09237540000000001,
+        "max_s": 0.09313777000000001,
+        "user_s": 0.16982899999999998,
+        "system_s": 0.566087,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.101,
+        "max_rss_kb": 42048,
+        "stdout_sha256": "213a6c8abddda6e9",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6025292895178557
+    },
+    {
+      "scenario": "log-oneline",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'log' '--oneline'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 16.625333087,
+        "mean_s": 16.595890409200003,
+        "stddev_s": 0.18264001882353617,
+        "min_s": 16.355088016,
+        "max_s": 16.803256512,
+        "user_s": 16.0055332,
+        "system_s": 0.5681480000000001,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 21.631,
+        "max_rss_kb": 1396688,
+        "stdout_sha256": "10e273eee2c4f50d",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 15.421324927,
+        "mean_s": 15.455362188399999,
+        "stddev_s": 0.16157961580110233,
+        "min_s": 15.30044268,
+        "max_s": 15.729757053,
+        "user_s": 15.1848074,
+        "system_s": 0.25578519999999993,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 15.412,
+        "max_rss_kb": 1627148,
+        "stdout_sha256": "10e273eee2c4f50d",
+        "stderr_tail": ""
+      },
+      "ratio": 0.9275799075002316
+    },
+    {
+      "scenario": "log-p-200",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'log' '-p' '-n' '200'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.231217363,
+        "mean_s": 0.237563002,
+        "stddev_s": 0.013447315957347708,
+        "min_s": 0.228896064,
+        "max_s": 0.261218652,
+        "user_s": 0.17176779999999997,
+        "system_s": 0.0655072,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.331,
+        "max_rss_kb": 291176,
+        "stdout_sha256": "a3328e275bb86ccf",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.16788408600000002,
+        "mean_s": 0.16744730140000003,
+        "stddev_s": 0.001856911149925134,
+        "min_s": 0.16489999100000002,
+        "max_s": 0.16943634300000002,
+        "user_s": 0.1103902,
+        "system_s": 0.05674699999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.203,
+        "max_rss_kb": 417660,
+        "stdout_sha256": "a3328e275bb86ccf",
+        "stderr_tail": ""
+      },
+      "ratio": 0.7260877116741445
+    },
+    {
+      "scenario": "log-L",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'log' '-L1,40:Makefile'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 16.711218524,
+        "mean_s": 16.7145837684,
+        "stddev_s": 0.08830181462325191,
+        "min_s": 16.622065813,
+        "max_s": 16.85005526,
+        "user_s": 15.6665008,
+        "system_s": 1.0243024,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 20.003,
+        "max_rss_kb": 3468076,
+        "stdout_sha256": "bae1ad435e80995c",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 15.015236283,
+        "mean_s": 15.0361758154,
+        "stddev_s": 0.05986160224954863,
+        "min_s": 14.982236237,
+        "max_s": 15.120551443,
+        "user_s": 14.545052799999999,
+        "system_s": 0.4779824,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 15.079,
+        "max_rss_kb": 2492604,
+        "stdout_sha256": "bae1ad435e80995c",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8985123533293341
+    },
+    {
+      "scenario": "rev-list-objects",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'rev-list' '--all' '--objects'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 88.987732207,
+        "mean_s": 89.12132876166667,
+        "stddev_s": 0.5367005317533347,
+        "min_s": 88.664045527,
+        "max_s": 89.712208551,
+        "user_s": 87.627574,
+        "system_s": 1.3542236666666667,
+        "runs": 3,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 98.363,
+        "max_rss_kb": 4093824,
+        "stdout_sha256": "c80438ef137ae8e9",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 94.216374748,
+        "mean_s": 94.10977592100001,
+        "stddev_s": 0.23693980816775795,
+        "min_s": 93.83826104,
+        "max_s": 94.274691975,
+        "user_s": 92.73485999999998,
+        "system_s": 1.2801583333333333,
+        "runs": 3,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 97.119,
+        "max_rss_kb": 4225412,
+        "stdout_sha256": "c80438ef137ae8e9",
+        "stderr_tail": ""
+      },
+      "ratio": 1.0587568916672394
+    },
+    {
+      "scenario": "cat-file-batch-check",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'cat-file' '--batch-all-objects' '--batch-check'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 19.91816135,
+        "mean_s": 20.0909601212,
+        "stddev_s": 0.46708750823154155,
+        "min_s": 19.778435328,
+        "max_s": 20.917803423,
+        "user_s": 19.631588,
+        "system_s": 0.4412142,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 22.725,
+        "max_rss_kb": 4150784,
+        "stdout_sha256": "f6aaf4ce12353e2b",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 12.899399831,
+        "mean_s": 12.9440758248,
+        "stddev_s": 0.07743120570998605,
+        "min_s": 12.89062384,
+        "max_s": 13.070401541,
+        "user_s": 12.2852774,
+        "system_s": 0.6449921999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 13.079,
+        "max_rss_kb": 4360188,
+        "stdout_sha256": "f6aaf4ce12353e2b",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6476200089121178
+    },
+    {
+      "scenario": "diff-stat",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'diff' '--stat' 'v6.1' 'v6.6'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 10.721044352,
+        "mean_s": 10.747964651999999,
+        "stddev_s": 0.05176778836719644,
+        "min_s": 10.701034361,
+        "max_s": 10.816906414,
+        "user_s": 10.379116999999999,
+        "system_s": 0.3482624,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 11.124,
+        "max_rss_kb": 1377748,
+        "stdout_sha256": "e8ce7cd7896ecd02",
+        "stderr_tail": "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least 5432 and retry the command."
+      },
+      "rgit": {
+        "median_s": 10.121353087,
+        "mean_s": 10.123111695599999,
+        "stddev_s": 0.03593511972526375,
+        "min_s": 10.067979122,
+        "max_s": 10.165603046,
+        "user_s": 9.3532252,
+        "system_s": 0.7591854,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 10.190,
+        "max_rss_kb": 3051616,
+        "stdout_sha256": "e8ce7cd7896ecd02",
+        "stderr_tail": "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least 5432 and retry the command."
+      },
+      "ratio": 0.944064099978457
+    },
+    {
+      "scenario": "blame",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'blame' '--' 'Makefile'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 2.057454209,
+        "mean_s": 2.0416455862,
+        "stddev_s": 0.03891601006465361,
+        "min_s": 1.992648154,
+        "max_s": 2.075632581,
+        "user_s": 1.9018953999999997,
+        "system_s": 0.137491,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 2.032,
+        "max_rss_kb": 1446676,
+        "stdout_sha256": "2756de5fa690574c",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 1.863670485,
+        "mean_s": 1.8512995206000002,
+        "stddev_s": 0.03603020535603598,
+        "min_s": 1.788523893,
+        "max_s": 1.880587946,
+        "user_s": 1.6711950000000002,
+        "system_s": 0.1781374,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.870,
+        "max_rss_kb": 1532944,
+        "stdout_sha256": "2756de5fa690574c",
+        "stderr_tail": ""
+      },
+      "ratio": 0.9058138338377961
+    },
+    {
+      "scenario": "log-path",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'log' '--oneline' '--' 'Makefile'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 1.8226427,
+        "mean_s": 1.8217197902000002,
+        "stddev_s": 0.02423180563886101,
+        "min_s": 1.782706523,
+        "max_s": 1.848385122,
+        "user_s": 1.6204598000000001,
+        "system_s": 0.19816699999999998,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.889,
+        "max_rss_kb": 1536332,
+        "stdout_sha256": "6e88c1c391928fa1",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 1.624336177,
+        "mean_s": 1.60754742,
+        "stddev_s": 0.040762360332439046,
+        "min_s": 1.53535552,
+        "max_s": 1.630988714,
+        "user_s": 1.4680627999999998,
+        "system_s": 0.138259,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.566,
+        "max_rss_kb": 1450012,
+        "stdout_sha256": "6e88c1c391928fa1",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8911983555526269
+    },
+    {
+      "scenario": "rev-list-count-dir",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'rev-list' '--count' 'HEAD' '--' 'fs/ext4'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 2.300578799,
+        "mean_s": 2.2853300266,
+        "stddev_s": 0.050513718213391595,
+        "min_s": 2.196168851,
+        "max_s": 2.317458073,
+        "user_s": 2.0966744,
+        "system_s": 0.18544639999999996,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 2.171,
+        "max_rss_kb": 1501848,
+        "stdout_sha256": "01ef3d64be616627",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 1.890253488,
+        "mean_s": 1.9146688378,
+        "stddev_s": 0.06612589687946863,
+        "min_s": 1.875828581,
+        "max_s": 2.032296872,
+        "user_s": 1.7561146,
+        "system_s": 0.1566848,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 1.886,
+        "max_rss_kb": 1569968,
+        "stdout_sha256": "01ef3d64be616627",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8216425748257971
+    },
+    {
+      "scenario": "grep",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'grep' '-e' 'EXPORT_SYMBOL_GPL'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 1.190289251,
+        "mean_s": 1.1839429468,
+        "stddev_s": 0.04706037098195896,
+        "min_s": 1.110285149,
+        "max_s": 1.234398821,
+        "user_s": 8.539003000000001,
+        "system_s": 4.8413132,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 3.782,
+        "max_rss_kb": 244316,
+        "stdout_sha256": "1a0b8316a5d02476",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.6876568350000001,
+        "mean_s": 0.6617571832000001,
+        "stddev_s": 0.08518517643818369,
+        "min_s": 0.5709371670000001,
+        "max_s": 0.7479917300000001,
+        "user_s": 1.2031853999999997,
+        "system_s": 1.320813,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.757,
+        "max_rss_kb": 290388,
+        "stdout_sha256": "1a0b8316a5d02476",
+        "stderr_tail": ""
+      },
+      "ratio": 0.5777224606727126
+    },
+    {
+      "scenario": "fetch-noop",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'fetch' '-q' 'origin'",
+      "prepare": "",
+      "status": "ok",
+      "git": {
+        "median_s": 0.06680103500000001,
+        "mean_s": 0.0682437968,
+        "stddev_s": 0.003449460442561733,
+        "min_s": 0.065250501,
+        "max_s": 0.073005156,
+        "user_s": 0.0385904,
+        "system_s": 0.0302456,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.092,
+        "max_rss_kb": 343876,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.027004720000000003,
+        "mean_s": 0.0268247746,
+        "stddev_s": 0.0006577168394398911,
+        "min_s": 0.025727556000000002,
+        "max_s": 0.027418766,
+        "user_s": 0.016990799999999997,
+        "system_s": 0.0101914,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.029,
+        "max_rss_kb": 51280,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.404256011901612
+    },
+    {
+      "scenario": "index-pack",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'index-pack' '-o' '/home/hefti/bench/work/tmp/linux/ip.idx' '/home/hefti/bench/repos/linux.git/objects/pack/pack-2e0713265fba6674bdf8cd38a8d9874b3918e033.pack'",
+      "prepare": "rmrf /home/hefti/bench/work/tmp/linux/ip.idx /home/hefti/bench/work/tmp/linux/ip.rev",
+      "status": "ok",
+      "git": {
+        "median_s": 709.364819341,
+        "mean_s": 709.364819341,
+        "stddev_s": null,
+        "min_s": 709.364819341,
+        "max_s": 709.364819341,
+        "user_s": 2390.3268009999997,
+        "system_s": 243.188381,
+        "runs": 1,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 714.069,
+        "max_rss_kb": 5554732,
+        "stdout_sha256": "ccdc7a53f3f5a678",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 302.371005304,
+        "mean_s": 302.371005304,
+        "stddev_s": null,
+        "min_s": 302.371005304,
+        "max_s": 302.371005304,
+        "user_s": 652.037837,
+        "system_s": 23.499316,
+        "runs": 1,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 302.309,
+        "max_rss_kb": 9536400,
+        "stdout_sha256": "ccdc7a53f3f5a678",
+        "stderr_tail": ""
+      },
+      "ratio": 0.42625599276956344
+    },
+    {
+      "scenario": "pack-objects",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/wt/linux' 'pack-objects' '-q' '--stdout'",
+      "prepare": "",
+      "status": "ok, output differs",
+      "git": {
+        "median_s": 56.813972739,
+        "mean_s": 56.93792426666667,
+        "stddev_s": 0.47444873197821774,
+        "min_s": 56.537754368,
+        "max_s": 57.462045693,
+        "user_s": 54.608686999999996,
+        "system_s": 63.79041999999999,
+        "runs": 3,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 63.270,
+        "max_rss_kb": 5064400,
+        "stdout_sha256": "90bdbbe15f94e570",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 23.732296589,
+        "mean_s": 23.33607537266667,
+        "stddev_s": 0.6975950976744455,
+        "min_s": 22.530597099,
+        "max_s": 23.74533243,
+        "user_s": 71.19942733333333,
+        "system_s": 9.404050333333332,
+        "runs": 3,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 24.632,
+        "max_rss_kb": 5736912,
+        "stdout_sha256": "fece09134113fbb8",
+        "stderr_tail": ""
+      },
+      "ratio": 0.4177193645307072
+    },
+    {
+      "scenario": "repack-ad",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/tmp/linux/repack' 'repack' '-a' '-d' '-q'",
+      "prepare": "copy /home/hefti/bench/repos/linux.git /home/hefti/bench/work/tmp/linux/repack",
+      "status": "ok",
+      "git": {
+        "median_s": 249.541137984,
+        "mean_s": 249.52213148,
+        "stddev_s": 0.04536578882173723,
+        "min_s": 249.470353893,
+        "max_s": 249.554902563,
+        "user_s": 241.15748433333331,
+        "system_s": 62.02922366666667,
+        "runs": 3,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 251.878,
+        "max_rss_kb": 6963524,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 157.310488983,
+        "mean_s": 157.04510592433334,
+        "stddev_s": 0.6421004252741099,
+        "min_s": 156.312854698,
+        "max_s": 157.511974092,
+        "user_s": 266.0911186666667,
+        "system_s": 13.904499666666666,
+        "runs": 3,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 157.973,
+        "max_rss_kb": 6430532,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6303990205938966
+    },
+    {
+      "scenario": "clone-local",
+      "repo": "linux",
+      "command": "'clone' '-q' '/home/hefti/bench/repos/linux.git' '/home/hefti/bench/work/tmp/linux/clone'",
+      "prepare": "rmrf /home/hefti/bench/work/tmp/linux/clone",
+      "status": "ok",
+      "git": {
+        "median_s": 12.174542952,
+        "mean_s": 12.155746391,
+        "stddev_s": 0.060971201087916455,
+        "min_s": 12.078735837,
+        "max_s": 12.217256634,
+        "user_s": 8.752143399999998,
+        "system_s": 3.335686,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 12.479,
+        "max_rss_kb": 1123328,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 11.171246149,
+        "mean_s": 11.2386004618,
+        "stddev_s": 0.21950552660019357,
+        "min_s": 11.059099829,
+        "max_s": 11.621551996,
+        "user_s": 7.285091199999999,
+        "system_s": 3.8890558,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 11.467,
+        "max_rss_kb": 1247688,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.9175905981065859
+    },
+    {
+      "scenario": "checkout-full",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/tmp/linux/noco' 'checkout' '-q' '-f' 'v6.6'",
+      "prepare": "noco /home/hefti/bench/repos/linux.git /home/hefti/bench/work/tmp/linux/noco",
+      "status": "ok",
+      "git": {
+        "median_s": 12.32288352,
+        "mean_s": 12.3828658988,
+        "stddev_s": 0.1464018486545534,
+        "min_s": 12.262295249,
+        "max_s": 12.635417194,
+        "user_s": 9.4264646,
+        "system_s": 2.9092838,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 12.281,
+        "max_rss_kb": 1353512,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 9.021969554,
+        "mean_s": 9.036819371,
+        "stddev_s": 0.16090638100790441,
+        "min_s": 8.88137921,
+        "max_s": 9.269079172,
+        "user_s": 8.6193376,
+        "system_s": 5.0267016,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 8.961,
+        "max_rss_kb": 1455036,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.7321313667663395
+    },
+    {
+      "scenario": "checkout-switch",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/mut/linux' 'checkout' '-q' 'v6.6'",
+      "prepare": "reset /home/hefti/bench/work/mut/linux v6.1",
+      "status": "ok",
+      "git": {
+        "median_s": 9.002465242,
+        "mean_s": 8.9930908862,
+        "stddev_s": 0.06699971225255015,
+        "min_s": 8.911080575,
+        "max_s": 9.081311618,
+        "user_s": 6.7239016,
+        "system_s": 2.3768559999999996,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 9.144,
+        "max_rss_kb": 1279468,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 6.795096551,
+        "mean_s": 6.7656282808,
+        "stddev_s": 0.08093811732047479,
+        "min_s": 6.654440052,
+        "max_s": 6.857891124,
+        "user_s": 6.435968,
+        "system_s": 3.5919397999999996,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 6.901,
+        "max_rss_kb": 1461284,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.7548039751709602
+    },
+    {
+      "scenario": "add-A",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/mut/linux' 'add' '-A'",
+      "prepare": "dirty /home/hefti/bench/work/mut/linux b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f 1000",
+      "status": "ok",
+      "git": {
+        "median_s": 0.325463751,
+        "mean_s": 0.32863925800000005,
+        "stddev_s": 0.01620939773572757,
+        "min_s": 0.315297608,
+        "max_s": 0.35610196600000005,
+        "user_s": 0.26107,
+        "system_s": 0.2709755999999999,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.732,
+        "max_rss_kb": 322960,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.31573019900000004,
+        "mean_s": 0.3206097424,
+        "stddev_s": 0.013215570408488758,
+        "min_s": 0.31058118300000004,
+        "max_s": 0.34378627700000003,
+        "user_s": 0.2625882,
+        "system_s": 0.350892,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.351,
+        "max_rss_kb": 133016,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.9700932839061392
+    },
+    {
+      "scenario": "commit",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/mut/linux' 'commit' '-q' '-m' 'bench'",
+      "prepare": "staged /home/hefti/bench/work/mut/linux b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f 1000",
+      "status": "ok",
+      "git": {
+        "median_s": 0.229529326,
+        "mean_s": 0.252340511,
+        "stddev_s": 0.03516497966805564,
+        "min_s": 0.22356299100000002,
+        "max_s": 0.29755336600000004,
+        "user_s": 0.213523,
+        "system_s": 0.2431002,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.307,
+        "max_rss_kb": 351648,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 0.198697704,
+        "mean_s": 0.1979830956,
+        "stddev_s": 0.031060771700900762,
+        "min_s": 0.150664824,
+        "max_s": 0.23720940100000001,
+        "user_s": 0.235207,
+        "system_s": 0.100033,
+        "runs": 5,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 0.170,
+        "max_rss_kb": 329900,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.8656745848676435
+    },
+    {
+      "scenario": "gc",
+      "repo": "linux",
+      "command": "'-C' '/home/hefti/bench/work/tmp/linux/gc' 'gc' '-q'",
+      "prepare": "copy /home/hefti/bench/repos/linux.git /home/hefti/bench/work/tmp/linux/gc",
+      "status": "ok",
+      "git": {
+        "median_s": 295.11792392,
+        "mean_s": 295.6911082936667,
+        "stddev_s": 1.7596722525426913,
+        "min_s": 294.289493979,
+        "max_s": 297.665906982,
+        "user_s": 286.00892266666665,
+        "system_s": 68.80884866666666,
+        "runs": 3,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 295.072,
+        "max_rss_kb": 6963960,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "rgit": {
+        "median_s": 188.795704356,
+        "mean_s": 188.48990986233332,
+        "stddev_s": 2.0158689194705732,
+        "min_s": 186.338614558,
+        "max_s": 190.335410673,
+        "user_s": 296.9200476666667,
+        "system_s": 14.895584666666666,
+        "runs": 3,
+        "exit": 0,
+        "timed_out": false,
+        "wall_s": 186.507,
+        "max_rss_kb": 6280880,
+        "stdout_sha256": "e3b0c44298fc1c14",
+        "stderr_tail": ""
+      },
+      "ratio": 0.6397297115954853
+    }
+  ]
 }
