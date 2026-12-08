@@ -135,6 +135,8 @@ pub enum Step<'a> {
         /// Its type.
         kind: ObjectKind,
     },
+    /// `Checking <id>`: an object of the table, after `Connectivity`.
+    Id(&'a ObjectId),
     /// `Checking reflog <old>-><new>`.
     Reflog {
         /// The old value.
@@ -456,6 +458,9 @@ pub struct Checker {
     heads: Vec<u32>,
     default_refs: usize,
     any_promisor: bool,
+    /// The objects the refs name: entered into git's object table before
+    /// the objects are read.
+    ref_tips: Vec<ObjectId>,
     objects: u64,
 }
 
@@ -524,6 +529,7 @@ impl Checker {
             heads: Vec::new(),
             default_refs: 0,
             any_promisor: false,
+            ref_tips: Vec::new(),
             objects: 0,
             opts,
         })
@@ -859,6 +865,49 @@ impl Checker {
         }
     }
 
+    /// The order git enters the objects into its object table, as far as
+    /// it was observed: with `--connectivity-only` last to first as they
+    /// are found; otherwise what the refs reach, level by level, then the
+    /// other objects as they were read.
+    fn insertion_order(&self) -> Vec<u32> {
+        if self.opts.connectivity_only {
+            return self.order.clone();
+        }
+        let mut seen = vec![false; self.flags.len()];
+        let mut out: Vec<u32> = Vec::with_capacity(self.order.len());
+        let mut work: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
+        for id in &self.ref_tips {
+            if let Some(n) = self.num(id) {
+                if !seen[n as usize] {
+                    seen[n as usize] = true;
+                    out.push(n);
+                    work.push_back(n);
+                }
+            }
+        }
+        while let Some(n) = work.pop_front() {
+            if !self.has(n) {
+                continue;
+            }
+            let start = self.link_start[n as usize] as usize;
+            let end = start + self.link_len[n as usize] as usize;
+            for li in start..end {
+                let t = self.links.get(li) & NUM_MASK;
+                if !seen[t as usize] {
+                    seen[t as usize] = true;
+                    out.push(t);
+                    work.push_back(t);
+                }
+            }
+        }
+        for &n in &self.order {
+            if !seen[n as usize] {
+                out.push(n);
+            }
+        }
+        out
+    }
+
     /// Report missing objects and unreachable ones in hash table order.
     fn report(&mut self, repo: &Repo, emit: &mut Emit<'_>) -> Result<(), Error> {
         if self.opts.verbose {
@@ -866,11 +915,15 @@ impl Checker {
                 objects: table_size(self.order.len()),
             }));
         }
-        let order = table_order(&self.order, |n| self.id(n));
+        let insertion = self.insertion_order();
+        let order = table_order(&insertion, |n| self.id(n));
         let mut lost: Vec<(u32, ObjectKind)> = Vec::new();
         for n in order {
             let f = self.flags[n as usize];
             let id = self.id(n);
+            if self.opts.verbose {
+                emit(Event::Step(Step::Id(id)));
+            }
             if f & REACHABLE != 0 {
                 if f & HAS == 0 && f & PROMISOR == 0 {
                     emit(Event::Missing {

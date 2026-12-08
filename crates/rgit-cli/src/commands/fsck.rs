@@ -153,6 +153,7 @@ fn print_event(ev: Event<'_>) {
                 Step::ObjectDirectories { several: true } => msg::CHECKING_OBJECT_DIRECTORIES.to_owned(),
                 Step::ObjectDirectories { several: false } => msg::CHECKING_OBJECT_DIRECTORY.to_owned(),
                 Step::Object { id, kind } => msg::checking(&format!("{} {id}", kind.name())),
+                Step::Id(id) => msg::checking(&id.to_string()),
                 Step::Reflog { old, new } => msg::checking(&format!("reflog {old}->{new}")),
                 Step::CacheTree(index) => msg::checking(&format!("cache tree of {index}")),
                 Step::Connectivity { objects } => msg::checking_connectivity(objects),
