@@ -117,6 +117,15 @@ impl<'a> RefView<'a> {
     /// What the reference the client calls `name` points at; `None` when
     /// it does not exist or is hidden.
     pub fn resolve(&self, name: &str) -> Option<ObjectId> {
+        // The hidden references are told by their names: a second
+        // spelling of one (`refs/./hidden/x`, `refs//hidden/x`) must not
+        // reach the reference, nor a path out of the repository.
+        if !rgit_refs::name::is_valid_refname(
+            name.as_bytes(),
+            rgit_refs::name::RefNameFlags::ONELEVEL,
+        ) {
+            return None;
+        }
         if self.hidden(name) {
             return None;
         }
