@@ -588,4 +588,36 @@ mod tests {
         assert_eq!(norm("", ""), Some((String::new(), 0)));
         assert_eq!(norm("sub/", ""), Some(("sub/".into(), 4)));
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn device_prefixes() {
+        let drive = |p: &str| match device_prefix(p.as_bytes()) {
+            Some(DevicePrefix::Drive(rest)) => Some(String::from_utf8(rest.to_vec()).unwrap()),
+            _ => None,
+        };
+        assert_eq!(drive("//?/C:/a/b").as_deref(), Some("C:/a/b"));
+        assert_eq!(drive("//./c:/a").as_deref(), Some("c:/a"));
+        assert_eq!(drive("//?/"), None);
+        assert_eq!(drive("//?/Volume{1}/a"), None);
+        assert_eq!(drive("C:/a"), None);
+        assert!(matches!(
+            device_prefix(b"//?/UNC/host/share/a"),
+            Some(DevicePrefix::Unc(b"host"))
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn network_paths() {
+        assert_eq!(network_path(b"C:/a"), None);
+        assert_eq!(network_path(b"/a/b"), None);
+        assert_eq!(network_path(b"///a/b"), None);
+        assert_eq!(network_path(b"//host"), Some(None));
+        assert_eq!(network_path(b"//host/share/a"), Some(None));
+        assert_eq!(
+            network_path(b"//host/share/a/b"),
+            Some(Some(b"//host/share/a".to_vec()))
+        );
+    }
 }
