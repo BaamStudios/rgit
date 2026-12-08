@@ -200,3 +200,51 @@ fn submodule_pathspec_with_trailing_slash() {
         ],
     );
 }
+
+fn compare_fully(fx: &mut Fixture, cases: &[&[&str]]) {
+    let mut failures = Vec::new();
+    for argv in cases {
+        if let Err(m) = fx.compare(*argv).try_run() {
+            failures.push(format!("{argv:?}\n{}", m.report()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Intent-to-add entries are empty files in the index for `diff-index`,
+/// unless `--ita-invisible-in-index` hides them (also with `--cached`).
+#[test]
+fn diff_index_intent_to_add() {
+    let mut fx = rgit_fixture()
+        .write("a", "a\n")
+        .git(["add", "a"])
+        .git(["commit", "-q", "-m", "one"])
+        .write("new", "new\n")
+        .write("empty", "")
+        .git(["add", "-N", "new", "empty"]);
+    if fx.is_skipped() {
+        return;
+    }
+    compare_fully(
+        &mut fx,
+        &[
+            &["diff-index", "--cached", "HEAD"],
+            &["diff-index", "--cached", "--ita-invisible-in-index", "HEAD"],
+            &["diff-index", "--cached", "--ita-visible-in-index", "HEAD"],
+            &["diff-index", "--ita-invisible-in-index", "HEAD"],
+            &["diff-index", "--ita-visible-in-index", "HEAD"],
+            &["diff-index", "HEAD"],
+            &[
+                "diff-index",
+                "--cached",
+                "--quiet",
+                "--ita-invisible-in-index",
+                "HEAD",
+            ],
+            &["diff-index", "--cached", "--quiet", "HEAD"],
+            &["diff", "--cached", "--raw"],
+            &["diff", "--cached", "--ita-visible-in-index", "--raw"],
+            &["diff", "HEAD", "--raw"],
+        ],
+    );
+}
