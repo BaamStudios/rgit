@@ -12,6 +12,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -53,6 +54,10 @@ pub struct LooseStore {
     options: LooseOptions,
     /// Sorted listing of each fan-out directory, `None` until read.
     listing: Box<[RwLock<Option<Vec<ObjectId>>>]>,
+    /// The fan-out directories a write of this store has made or found:
+    /// the next object for one of them is renamed into it without asking
+    /// for the directory again.
+    fan_made: Box<[AtomicBool]>,
 }
 
 /// Whether a listing says an object may be stored loose.
@@ -78,6 +83,7 @@ impl LooseStore {
             hash,
             options,
             listing: (0..256).map(|_| RwLock::new(None)).collect(),
+            fan_made: (0..256).map(|_| AtomicBool::new(false)).collect(),
         }
     }
 
@@ -528,6 +534,23 @@ impl LooseStore {
             set_shared_file_mode(tmp.path(), self.options.shared).map_err(tmp_err)?;
         }
         let dest = self.path_of(&oid);
+        let fan_made = &self.fan_made[usize::from(oid.as_bytes()[0])];
+        // Into a fan-out directory this store wrote to before, without
+        // another `mkdir`. Should it be gone (`prune` removes the empty
+        // ones) the rename says so, and the directory is made again.
+        #[cfg(unix)]
+        if fan_made.load(Ordering::Relaxed) {
+            match fs::rename(tmp.path(), &dest) {
+                Ok(()) => {
+                    // Renamed while open: only the handle is left to close.
+                    drop(tmp.keep());
+                    self.note_written(&oid);
+                    return Ok(oid);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::io(dest.display().to_string(), e)),
+            }
+        }
         let fan = dest.parent().expect("object path has a fan-out directory");
         create_fanout_dir(fan, self.options.shared).map_err(|e| {
             if e.kind() == io::ErrorKind::PermissionDenied {
@@ -538,6 +561,7 @@ impl LooseStore {
                 Error::io(fan.display().to_string(), e)
             }
         })?;
+        fan_made.store(true, Ordering::Relaxed);
         tmp.persist(&dest)
             .map_err(|e| Error::io(dest.display().to_string(), e))?;
         self.note_written(&oid);
