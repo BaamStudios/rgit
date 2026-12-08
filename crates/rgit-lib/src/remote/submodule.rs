@@ -392,6 +392,12 @@ impl Repository {
     /// `HEAD` at the recorded commit. Returns the submodules afterwards
     /// ([`Repository::submodules`]).
     ///
+    /// The URLs come from `.gitmodules`, not from the user: like
+    /// `git submodule`, the update runs with `GIT_PROTOCOL_FROM_USER=0`,
+    /// so a protocol with the policy `user` (`protocol.<name>.allow`; the
+    /// default of `file` and of remote helpers) is refused. Allow it with
+    /// `protocol.file.allow=always` when local submodules are trusted.
+    ///
     /// ```no_run
     /// # fn main() -> rgit::Result<()> {
     /// let repo = rgit::Repository::open("/srv/checkout")?;
@@ -415,7 +421,15 @@ impl Repository {
         }
         let (top, list, gm) = self.modules(&options.paths)?;
         let config = self.fresh_config()?;
-        let open = options.open.clone().unwrap_or_default();
+        // Like `git submodule`, which runs all its work with
+        // `GIT_PROTOCOL_FROM_USER=0`: the URLs come from `.gitmodules`,
+        // so a protocol with the policy `user` (`file`, remote helpers)
+        // is refused unless `protocol.<name>.allow` is `always`.
+        let open = options
+            .open
+            .clone()
+            .unwrap_or_default()
+            .env_var("GIT_PROTOCOL_FROM_USER", "0");
         for m in list.iter().filter(|m| !m.unmerged) {
             let Some(name) = gm
                 .name_for_path(&m.path)

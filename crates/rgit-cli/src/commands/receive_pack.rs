@@ -648,6 +648,11 @@ impl Backend for CliBackend {
         crate::refs::Refs::new(&self.setup).list("refs/")
     }
 
+    fn ref_exists(&mut self, full: &str) -> bool {
+        // What `list` gives for one name, without the list.
+        full.starts_with("refs/") && crate::refs::Refs::new(&self.setup).resolve(full).is_some()
+    }
+
     fn alternate_tips(&mut self) -> Vec<ObjectId> {
         // Refs of the repositories our alternates belong to.
         // `core.alternateRefsCommand` replaces `for-each-ref`;

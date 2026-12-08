@@ -282,3 +282,52 @@ fn dies_quietly_on_epipe_without_signal() {
     assert_eq!(o.status.signal(), Some(libc::SIGPIPE), "{:?}", o.status);
     assert_eq!(text(&o.stderr), "");
 }
+
+/// Messages (`error:`, `warning:`, `fatal:`) name what the user, a tree
+/// or a server gave. As in git, control characters in them are shown as
+/// `?` and not sent to the terminal, where they could move the cursor,
+/// clear the screen or name the window.
+#[cfg(unix)]
+#[test]
+fn messages_show_control_characters() {
+    use rgit_difftest::{Check, Fixture};
+    let mut fx = Fixture::new()
+        .rgit(RGIT)
+        .git(["init", "-q"])
+        .write("a", "a\n")
+        .git(["add", "a"])
+        .git(["commit", "-q", "-m", "a"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let odd = "x\x1b[31my\rz\x07";
+    for args in [
+        &["checkout", odd][..],
+        &["cat-file", "-p", odd],
+        &["branch", "-d", odd],
+        &["tag", "-d", odd],
+        &["restore", odd],
+        &["rm", odd],
+        &["switch", odd],
+        &["notes", "show", odd],
+        &["show-ref", "--verify", odd],
+        &["fetch", odd],
+        &["ls-remote", odd],
+    ] {
+        let out = fx.compare(args).checks(Check::OUTPUT).run();
+        let Some(out) = out else { return };
+        assert!(
+            !out.rgit
+                .stderr
+                .iter()
+                .any(|b| matches!(b, 0x1b | b'\r' | 0x07)),
+            "{args:?}: {}",
+            text(&out.rgit.stderr)
+        );
+        assert!(
+            text(&out.rgit.stderr).contains("x?[31my?z?"),
+            "{args:?}: {}",
+            text(&out.rgit.stderr)
+        );
+    }
+}

@@ -618,3 +618,44 @@ fn ref_updates_are_refused_in_quarantine() {
         }
     }
 }
+
+/// A push option ends at a NUL, as in git. With the NUL in the
+/// environment of the hooks none of them could be started: a push with
+/// such an option went through without its `post-receive`.
+#[test]
+fn push_option_ends_at_nul() {
+    let hook = "#!/bin/sh\ncat >/dev/null\n\
+        echo \"post-receive ran: $GIT_PUSH_OPTION_COUNT [$GIT_PUSH_OPTION_0] [$GIT_PUSH_OPTION_1]\" >&2\n";
+    let mut fx = fixture()
+        .git([
+            "-C",
+            "srv.git",
+            "config",
+            "receive.advertisePushOptions",
+            "true",
+        ])
+        .write_executable("srv.git/hooks/post-receive", hook);
+    if fx.is_skipped() {
+        return;
+    }
+    let (c1, c3) = (rev(&fx, "HEAD~2"), rev(&fx, "HEAD"));
+    let input = request(
+        "report-status push-options",
+        &[format!("{c1} {c3} refs/heads/main")],
+        &["nul\0hidden", "second"],
+        &pack(&fx, &format!("{c3}\n^{c1}")),
+    );
+    let out = fx
+        .compare(["receive-pack", "srv.git"])
+        .stdin(input)
+        .env("GIT_USER_AGENT", "test-agent")
+        .repo("srv.git")
+        .checks(CHECKS)
+        .run();
+    let Some(out) = out else { return };
+    let stderr = String::from_utf8_lossy(&out.rgit.stderr);
+    assert!(
+        stderr.contains("post-receive ran: 2 [nul] [second]"),
+        "{stderr}"
+    );
+}

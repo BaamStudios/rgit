@@ -39,6 +39,10 @@ pub(crate) fn not_regular_file(path: impl Display) -> String {
     format!("not a regular file: '{path}'")
 }
 
+pub(crate) fn gitfile_too_large(path: impl Display) -> String {
+    format!("too large to be a .git file: '{path}'")
+}
+
 pub(crate) fn error_reading(path: impl Display) -> String {
     format!("error reading {path}")
 }

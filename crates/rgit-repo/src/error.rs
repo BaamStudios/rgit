@@ -23,6 +23,8 @@ pub enum GitfileError {
     NotRegular,
     /// Could not be read.
     Read,
+    /// Larger than any `.git` file is (1 MiB): not read at all.
+    TooLarge,
     /// Does not start with `gitdir: `.
     InvalidFormat,
     /// `gitdir: ` with nothing after it.
@@ -48,6 +50,7 @@ pub enum Error {
     #[error("{}", match .kind {
         GitfileError::NotRegular => messages::not_regular_file(.path.display()),
         GitfileError::Read => messages::error_reading(.path.display()),
+        GitfileError::TooLarge => messages::gitfile_too_large(.path.display()),
         GitfileError::InvalidFormat => messages::invalid_gitfile(.path.display()),
         GitfileError::NoPath => messages::no_path_in_gitfile(.path.display()),
         GitfileError::NotARepository => messages::gitfile_not_repo(.path.display()),

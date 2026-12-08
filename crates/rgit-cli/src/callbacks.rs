@@ -18,6 +18,13 @@ impl Messages for Stderr {
         let mut err = std::io::stderr().lock();
         let _ = match level {
             Level::Partial => err.write_all(text.as_bytes()),
+            // As git prints them: see `without_controls`.
+            Level::Fatal | Level::Error | Level::Warning => writeln!(
+                err,
+                "{}{}",
+                level.prefix(),
+                crate::argv::without_controls(text)
+            ),
             _ => writeln!(err, "{}{text}", level.prefix()),
         };
     }

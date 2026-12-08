@@ -183,3 +183,61 @@ fn difftool_dir_diff() {
         fx.compare(["-c", alias.as_str(), "t"]).run();
     }
 }
+
+/// `difftool --dir-diff` writes both sides below a temporary directory. A
+/// commit with a `..` entry in its tree must not get a file out of it
+/// (git refuses the path when it fills its temporary index; the git this
+/// was written against then crashes, so only rgit runs here).
+#[cfg(unix)]
+#[test]
+fn difftool_dir_diff_refuses_paths_outside() {
+    // `evil`: the tree of HEAD plus ../../../ESCAPED (executable).
+    const EVIL: &str = "!b=$(printf 'echo escaped\\n' | git hash-object -w --stdin) && \
+        t=$(printf '100755 blob %s\\tESCAPED\\n' $b | git mktree) && \
+        t=$(printf '040000 tree %s\\t..\\n' $t | git mktree) && \
+        t=$(printf '040000 tree %s\\t..\\n' $t | git mktree) && \
+        t=$( { git ls-tree HEAD; printf '040000 tree %s\\t..\\n' $t; } | git mktree) && \
+        git update-ref refs/heads/evil $(git commit-tree -p HEAD -m evil $t)";
+    let fx = diffs().git(["-c", &format!("alias.evil={EVIL}"), "evil"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let work = fx.work_dir();
+    // `<tmp>/git-difftool.XXXXXX/right/../../../ESCAPED` is `c/ESCAPED`.
+    let tmp = work.join("t/a/b/c/d");
+    std::fs::create_dir_all(&tmp).unwrap();
+    for args in [
+        &["difftool", "-d", "-y", "-x", "true", "HEAD", "evil"][..],
+        &[
+            "difftool",
+            "-d",
+            "--no-symlinks",
+            "-y",
+            "-x",
+            "true",
+            "evil",
+            "HEAD",
+        ],
+        &["difftool", "-d", "-y", "-x", "true", "evil"],
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_rgit"))
+            .args(args)
+            .current_dir(&work)
+            .env("HOME", fx.home_dir())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("TMPDIR", &tmp)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(128), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("error: invalid path '../../../ESCAPED'"),
+            "{args:?}: {stderr}"
+        );
+        for dir in ["t/a/b/c", "t/a/b", "t/a", "t", ""] {
+            assert!(!work.join(dir).join("ESCAPED").exists(), "{args:?}: {dir}");
+        }
+        // Nothing is left behind in the temporary directory either.
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "{args:?}");
+    }
+}

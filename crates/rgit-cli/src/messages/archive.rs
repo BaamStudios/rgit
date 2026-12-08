@@ -98,6 +98,9 @@ pub fn could_not_create(path: &str, err: &str) -> String {
 }
 
 pub const EXEC_REQUIRES_REMOTE: &str = "the option '--exec' requires '--remote'";
+/// `--add-file` or `--add-virtual-file` in a request to `upload-archive`.
+pub const ADD_FILE_WITH_REMOTE: &str =
+    "options '--add-file' and '--remote' cannot be used together";
 pub const NOT_A_REPOSITORY: &str = "not a git repository (or any of the parent directories): .git";
 
 pub fn unexpected_option(opt: &str) -> String {

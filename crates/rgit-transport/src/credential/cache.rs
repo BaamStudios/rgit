@@ -169,7 +169,10 @@ impl Cache {
                     || want.credential.is_some();
                 if usable && !want.ephemeral {
                     self.entries.retain(|e| !want.matches(&e.credential, false));
-                    let secs = u64::try_from(req.timeout).unwrap_or(0);
+                    // No more than a century: the sum must be a time.
+                    let secs = u64::try_from(req.timeout)
+                        .unwrap_or(0)
+                        .min(100 * 365 * 86400);
                     self.entries.push(Entry {
                         credential: stored_copy(want),
                         expires: now + Duration::from_secs(secs),
@@ -337,5 +340,28 @@ mod tests {
             encode_request("get", 900, b"x=y\n"),
             b"action=get\ntimeout=900\nx=y\n"
         );
+    }
+
+    // A timeout beyond what a point in time can be does not end the
+    // daemon: the credential is kept "for ever".
+    #[test]
+    fn huge_timeout() {
+        let mut c = Cache::new();
+        let t = Instant::now();
+        for timeout in [
+            "99999999999999999999",
+            "18446744073709551615",
+            "9223372036854775807",
+        ] {
+            run(
+                &mut c,
+                t,
+                &format!(
+                    "action=store\ntimeout={timeout}\nprotocol=https\nhost=h\nusername=u\npassword=p\n"
+                ),
+            );
+        }
+        let got = run(&mut c, t, "action=get\ntimeout=0\nprotocol=https\nhost=h\n");
+        assert!(got.contains("password=p"), "{got}");
     }
 }

@@ -454,6 +454,7 @@ impl Super {
         cmd.envs(env.iter().map(|(k, v)| (k, v)));
         cmd.env("GIT_DIR", &self.git_dir);
         cmd.env("GIT_WORK_TREE", &self.work_tree);
+        cmd.env(PROTOCOL_FROM_USER, "0");
         cmd.raw_args(args).current_dir(&self.work_tree);
         Ok(cmd)
     }
@@ -479,8 +480,17 @@ impl Super {
         for k in LOCAL_ENV {
             cmd.env_remove(k);
         }
+        cmd.env(PROTOCOL_FROM_USER, "0");
     }
 }
+
+/// Every child of `git submodule` runs with `GIT_PROTOCOL_FROM_USER=0`,
+/// whatever the variable was (observed with git 2.56, also in the
+/// commands of `foreach` and `update = !command`): the URLs come from
+/// `.gitmodules`, which the repository's author wrote, not the user. A
+/// protocol with the policy `user` (`protocol.<name>.allow`; the default
+/// of `file` and of every remote helper) is refused for them.
+const PROTOCOL_FROM_USER: &str = "GIT_PROTOCOL_FROM_USER";
 
 /// A path argument relative to the top of the work tree, without a
 /// trailing slash.

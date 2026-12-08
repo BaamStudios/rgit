@@ -335,7 +335,7 @@ pub(crate) fn http_date(s: &str) -> Option<u64> {
                 b'-' => (-1, &z[1..]),
                 _ => return None,
             };
-            if digits.len() != 4 {
+            if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let hh: i64 = digits[..2].parse().ok()?;
@@ -343,6 +343,10 @@ pub(crate) fn http_date(s: &str) -> Option<u64> {
             sign * (hh * 3600 + mm * 60)
         }
     };
+    // A date, not numbers to compute with (and to overflow).
+    if !(1601..=9999).contains(&year) || !(1..=31).contains(&day) || h > 24 || m > 59 || sec > 60 {
+        return None;
+    }
     let days = days_from_civil(year, month, day as i64);
     let t = days * 86400 + (h * 3600 + m * 60 + sec) as i64 - offset;
     u64::try_from(t).ok()
@@ -415,5 +419,29 @@ mod tests {
         );
         assert_eq!(http_date("Sunday, 06-Nov-94 08:49:37 GMT"), Some(784111777));
         assert_eq!(http_date("invalid-format-123abc"), None);
+    }
+
+    // Dates of `Set-Cookie` and `Retry-After` are the server's text: a
+    // zone that is no number, or numbers that are no date, are no date
+    // (they used to end the program).
+    #[test]
+    fn dates_that_are_none() {
+        for bad in [
+            "Wed, 01 Jan 2030 00:00:00 +1\u{e9}",
+            "Wed, 01 Jan 2030 00:00:00 +\u{e9}\u{e9}",
+            "Wed, 01 Jan 2030 00:00:00 -1+00",
+            "Wed, 01 Jan 99999999999999999 00:00:00 GMT",
+            "Wed, 01 Jan 9223372036854775807 00:00:00 GMT",
+            "Wed, 18446744073709551615 Jan 2030 00:00:00 GMT",
+            "Wed, 01 Jan 2030 18446744073709551615:00:00 GMT",
+            "Wed, 01 Jan 2030 00:00:18446744073709551615 GMT",
+            "Wed, 00 Jan 2030 00:00:00 GMT",
+        ] {
+            assert_eq!(http_date(bad), None, "{bad:?}");
+        }
+        assert_eq!(
+            http_date("Wed, 01 Jan 2030 00:00:00 +0100"),
+            Some(1_893_452_400)
+        );
     }
 }

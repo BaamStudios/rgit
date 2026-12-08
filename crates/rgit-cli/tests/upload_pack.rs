@@ -2570,3 +2570,95 @@ fn over_http() {
     }
     assert_eq!(results[0], results[1]);
 }
+
+/// The names of `deepen-not` and `want-ref` are the client's text. A path
+/// out of the repository is no reference (it used to be read: any file,
+/// whole, into memory), and a second spelling of a hidden reference does
+/// not reach it.
+#[test]
+fn names_that_are_no_references() {
+    let fx = fixture()
+        .git(["-C", "srv", "update-ref", "refs/hidden/secret", "side"])
+        .git(["clone", "-q", "--bare", "srv", "other.git"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let head = rev(&fx, "srv", "HEAD");
+    let side = rev(&fx, "srv", "side");
+    // A file with an object id, as a loose reference has it.
+    std::fs::write(fx.work_dir().join("probe"), format!("{side}\n")).unwrap();
+    let probe = fx.work_dir().join("probe").display().to_string();
+    let other = fx.work_dir().join("other.git/refs/heads/side");
+    std::fs::write(&other, format!("{side}\n")).unwrap();
+    let names = [
+        "../../probe".to_owned(),
+        probe,
+        "../../other.git/refs/heads/side".to_owned(),
+        other.display().to_string(),
+        "refs/heads/../heads/side".to_owned(),
+        "refs/./heads/side".to_owned(),
+        "refs//heads/side".to_owned(),
+        "refs/heads/side/".to_owned(),
+        "/refs/heads/side".to_owned(),
+        "refs\\heads\\side".to_owned(),
+    ];
+    for name in &names {
+        let reply = same_fetch(
+            &fx,
+            &[],
+            "srv",
+            &[
+                format!("want {head}"),
+                format!("deepen-not {name}"),
+                "done".into(),
+            ],
+        );
+        assert_eq!(reply.code, Some(128), "deepen-not {name}");
+        assert!(
+            reply.stderr.contains("not a ref"),
+            "{name}: {}",
+            reply.stderr
+        );
+    }
+    let config = [
+        "uploadpack.allowRefInWant=true",
+        "transfer.hideRefs=refs/hidden",
+    ];
+    let hidden = [
+        "refs/hidden/secret",
+        "refs/./hidden/secret",
+        "refs//hidden/secret",
+        "refs/heads/../hidden/secret",
+        "refs/hidden/secret/",
+        "/refs/hidden/secret",
+    ];
+    for name in names.iter().map(String::as_str).chain(hidden) {
+        let reply = same_fetch(
+            &fx,
+            &config,
+            "srv",
+            &[format!("want-ref {name}"), "done".into()],
+        );
+        assert_eq!(reply.code, Some(128), "want-ref {name}");
+        assert!(reply.packs.is_empty(), "want-ref {name}");
+        assert!(
+            reply.stderr.contains("unknown ref"),
+            "{name}: {}",
+            reply.stderr
+        );
+    }
+    // What is a reference is still found.
+    for name in ["side", "refs/heads/side", "v1", "tags/v1"] {
+        let reply = same_fetch(
+            &fx,
+            &[],
+            "srv",
+            &[
+                format!("want {head}"),
+                format!("deepen-not {name}"),
+                "done".into(),
+            ],
+        );
+        assert_eq!(reply.code, Some(0), "deepen-not {name}: {}", reply.stderr);
+    }
+}

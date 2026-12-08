@@ -83,7 +83,12 @@ fn lookup(host: &str) -> (String, String) {
         .and_then(|mut addrs| addrs.next())
         .map(|a| a.ip().to_string());
     match ip {
-        Some(ip) => (sys::canonical_name(host).unwrap_or_default(), ip),
+        // The canonical name is the answer of a name server the client
+        // chose with its host name: no more to be trusted in a path.
+        Some(ip) => (
+            daemon::sanitize_host(&sys::canonical_name(host).unwrap_or_default(), false),
+            ip,
+        ),
         None => (String::new(), String::new()),
     }
 }
