@@ -1032,6 +1032,10 @@ impl Options {
             i += 1;
         }
         o.check(cmd)?;
+        // `--color-words` turns colour on for the whole output, headers too.
+        if o.color.is_none() && o.diff.color.is_some() {
+            o.color = o.diff.color;
+        }
         Ok(o)
     }
 

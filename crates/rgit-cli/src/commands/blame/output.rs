@@ -43,6 +43,8 @@ pub struct Format {
     /// `-t`.
     pub raw_time: bool,
     pub blank_boundary: bool,
+    /// `--score-debug`.
+    pub score_debug: bool,
     /// `blame.markIgnoredLines`, `blame.markUnblamableLines`.
     pub mark_ignored: bool,
     pub mark_unblamable: bool,
@@ -369,10 +371,44 @@ impl Printer<'_, '_> {
         let abbrev = abbrev.min(if fmt.abbrev > hex_len { hex_len + 1 } else { hex_len });
         let show_name = fmt.show_name.unwrap_or(other_path);
         let lno_w = digits(max_lno);
+        // `--score-debug`: the score of each entry (letters and digits of
+        // its lines, plus one) and how many entries and children hold on
+        // to its suspect.
+        let mut scores: Vec<usize> = Vec::new();
+        let mut holders: HashMap<usize, usize> = HashMap::new();
+        let mut score_w = 0;
+        if fmt.score_debug && !fmt.annotate {
+            for e in entries {
+                let alnum: usize = (e.lno..e.lno + e.num)
+                    .map(|l| {
+                        self.final_lines
+                            .line(l)
+                            .iter()
+                            .filter(|b| b.is_ascii_alphanumeric())
+                            .count()
+                    })
+                    .sum();
+                scores.push(alnum + 1);
+                *holders.entry(e.suspect).or_default() += 1;
+            }
+            // An origin that still has lines keeps its previous one alive,
+            // and so on along the chain.
+            let mut live: Vec<usize> = holders.keys().copied().collect();
+            let mut seen_live: std::collections::HashSet<usize> = live.iter().copied().collect();
+            while let Some(o) = live.pop() {
+                if let Some(p) = self.sb.origins[o].previous {
+                    *holders.entry(p).or_default() += 1;
+                    if seen_live.insert(p) {
+                        live.push(p);
+                    }
+                }
+            }
+            score_w = digits(scores.iter().copied().max().unwrap_or(0));
+        }
         let slno_w = digits(max_slno);
 
         let mut prev: Option<usize> = None;
-        for e in entries {
+        for (ei, e) in entries.iter().enumerate() {
             let n = self.commit_of(e);
             let node = &self.sb.nodes[n];
             let hex = node.id.to_hex();
@@ -422,6 +458,13 @@ impl Printer<'_, '_> {
                     s.push_str(&hex[..(abbrev - mark.len() - 1).min(hex_len)]);
                 } else {
                     s.push_str(&hex[..digits]);
+                }
+                if fmt.score_debug {
+                    s.push_str(&format!(
+                        " {:>score_w$} {:02}",
+                        scores[ei],
+                        holders.get(&e.suspect).copied().unwrap_or(0)
+                    ));
                 }
                 if show_name {
                     let p = String::from_utf8_lossy(&origin.path);

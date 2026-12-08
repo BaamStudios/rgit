@@ -24,7 +24,7 @@
 //! with parent lines by similarity (`fuzzy`): matched lines pass
 //! to the parent marked as ignored, the others stay marked as unblamable.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::ops::Range;
@@ -234,6 +234,8 @@ pub struct Scoreboard<'r> {
     /// Where each batch of entries finished together starts in `done`
     /// (the order of `--incremental`).
     pub batches: Vec<usize>,
+    /// `--show-stats`: blobs read, diffs made, commits examined.
+    pub stats: [Cell<usize>; 3],
     settings: Settings,
     shallow: std::collections::HashSet<ObjectId>,
     /// `info/grafts`: commits with replaced parents.
@@ -301,6 +303,7 @@ impl<'r> Scoreboard<'r> {
             seq: 0,
             done: Vec::new(),
             batches: Vec::new(),
+            stats: Default::default(),
             settings,
             shallow,
             grafts: read_grafts(hash, common_dir),
@@ -441,6 +444,7 @@ impl<'r> Scoreboard<'r> {
         if let Some(c) = origin.content.get() {
             return Ok(c.clone());
         }
+        self.stats[0].set(self.stats[0].get() + 1);
         let (_, data) = self.read(&origin.blob)?;
         let data = match &self.textconv {
             Some(conv) => conv(&origin.path, data),
@@ -489,6 +493,7 @@ impl<'r> Scoreboard<'r> {
             .collect();
         let total = entries.iter().map(|e| e.num).sum();
         self.final_blob = Some(final_blob);
+        self.stats[0].set(self.stats[0].get() + 1);
         self.add(o, entries);
         total
     }
@@ -610,6 +615,7 @@ impl<'r> Scoreboard<'r> {
             porigins.push(po);
             pnodes.push(pn);
         }
+        self.stats[2].set(self.stats[2].get() + 1);
         let mut rest = entries;
         for &po in porigins.iter().flatten() {
             if self.origins[o].previous.is_none() {
@@ -906,6 +912,7 @@ impl<'r> Scoreboard<'r> {
     fn pass_to_parent(&mut self, o: usize, po: usize, entries: Vec<Entry>) -> Res<Vec<Entry>> {
         let target = self.content(o)?;
         let parent = self.content(po)?;
+        self.stats[1].set(self.stats[1].get() + 1);
         let blocks = self.common_blocks(&parent, 0..parent.len(), &target, 0..target.len());
         let mut passed = Vec::new();
         let mut rest = Vec::new();
