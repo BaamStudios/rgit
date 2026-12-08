@@ -412,7 +412,18 @@ pub fn parallel_config(cfg: &ConfigSet) -> rgit_unpack::ParallelConfig {
     {
         return rgit_unpack::ParallelConfig::new(n, 0);
     }
-    let workers = cfg.int("checkout.workers").ok().flatten().unwrap_or(1);
+    // Without `checkout.workers`: 1 (git), or
+    // `rgit.performance.checkoutWorkers` (0: one per CPU).
+    let workers = cfg
+        .int("checkout.workers")
+        .ok()
+        .flatten()
+        .unwrap_or_else(
+            || match crate::modes::get(cfg).performance.checkout_workers {
+                1 => 1,
+                n => i64::try_from(rgit_config::Performance::threads(n)).unwrap_or(1),
+            },
+        );
     let threshold = cfg
         .int("checkout.thresholdForParallelism")
         .ok()

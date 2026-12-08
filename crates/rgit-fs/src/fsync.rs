@@ -139,10 +139,19 @@ pub fn flush_counts() -> (u64, u64) {
     )
 }
 
+/// Whether the flushes are skipped: [`skip_flushes`] or `GIT_TEST_FSYNC`.
+static DISABLED: OnceLock<bool> = OnceLock::new();
+
+/// Skip all flushes of this process from now on, as `GIT_TEST_FSYNC=0`
+/// does: rgit's `rgit.performance.fsync=false` (profile `max`, unsafe),
+/// switched on only by the command line, which owns the process.
+pub fn skip_flushes() {
+    let _ = DISABLED.set(true);
+}
+
 /// `GIT_TEST_FSYNC` set to a false value skips the flushes (the test suite
 /// does this for speed).
 fn flushes_disabled() -> bool {
-    static DISABLED: OnceLock<bool> = OnceLock::new();
     *DISABLED.get_or_init(|| {
         std::env::var("GIT_TEST_FSYNC").is_ok_and(|v| {
             matches!(

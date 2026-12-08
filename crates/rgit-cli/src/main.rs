@@ -78,6 +78,7 @@ mod large;
 mod library;
 mod maintenance;
 mod messages;
+mod modes;
 mod notes;
 use rgit_porcelain::objects;
 mod odb_env;

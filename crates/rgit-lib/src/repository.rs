@@ -52,6 +52,7 @@ pub struct OpenOptions {
     overrides: Vec<(BString, Option<BString>)>,
     ceiling_dirs: Vec<PathBuf>,
     pub(crate) layout: crate::layout::Layout,
+    modes: rgit_config::ModeOverrides,
 }
 
 impl std::fmt::Debug for OpenOptions {
@@ -85,6 +86,7 @@ impl OpenOptions {
             overrides: Vec::new(),
             ceiling_dirs: Vec::new(),
             layout: crate::layout::Layout::default(),
+            modes: rgit_config::ModeOverrides::default(),
         }
     }
 
@@ -177,6 +179,39 @@ impl OpenOptions {
             key.as_ref().into(),
             value.as_ref().map(|v| v.as_ref().into()),
         ));
+        self
+    }
+
+    /// rgit's correctness mode for this handle (docs/modes/correctness.md):
+    /// [`Correctness::Git`](crate::Correctness::Git) behaves exactly like
+    /// git, [`Correctness::Strict`](crate::Correctness::Strict) as git's
+    /// test suite says git should where git does not. Wins over
+    /// `RGIT_CORRECTNESS` and `rgit.correctness`.
+    ///
+    /// ```
+    /// let opts = rgit::OpenOptions::isolated().correctness(rgit::Correctness::Strict);
+    /// # let _ = opts;
+    /// ```
+    #[must_use]
+    pub fn correctness(mut self, mode: crate::Correctness) -> OpenOptions {
+        self.modes.correctness = Some(mode);
+        self
+    }
+
+    /// rgit's performance profile for this handle
+    /// (docs/modes/performance.md): more memory and threads, never a
+    /// different result ([`Profile::Max`](crate::Profile::Max) also skips
+    /// flushes to disk configured in the repository). Wins over
+    /// `RGIT_PERFORMANCE` and `rgit.performance`; the individual knobs
+    /// `rgit.performance.<knob>` of the configuration still apply.
+    ///
+    /// ```
+    /// let opts = rgit::OpenOptions::isolated().performance(rgit::Profile::Fast);
+    /// # let _ = opts;
+    /// ```
+    #[must_use]
+    pub fn performance(mut self, profile: crate::Profile) -> OpenOptions {
+        self.modes.profile = Some(profile);
         self
     }
 
@@ -277,6 +312,7 @@ impl OpenOptions {
             Arc::clone(&self.env),
             &self.command_line(),
             &self.layout,
+            self.modes,
         )
     }
 }
@@ -437,6 +473,10 @@ impl Repository {
             overrides: Vec::new(),
             ceiling_dirs: Vec::new(),
             layout: Default::default(),
+            modes: rgit_config::ModeOverrides {
+                correctness: Some(self.repo.modes.correctness),
+                profile: Some(self.repo.modes.performance.profile),
+            },
         }
     }
 
@@ -469,6 +509,7 @@ impl Repository {
         env: Arc<Env>,
         command_line: &CommandLine,
         layout: &crate::layout::Layout,
+        modes: rgit_config::ModeOverrides,
     ) -> Result<Self> {
         // The library never changes the current directory, so every path
         // it keeps is absolute.
@@ -498,7 +539,8 @@ impl Repository {
         let base = setup.cwd.clone();
         let mut options = rgit_porcelain::OpenOptions::new(&*env)
             .config_overrides(command_line.clone())
-            .repository_variables(false);
+            .repository_variables(false)
+            .modes(modes);
         if let Some(f) = layout.index_file(&base) {
             options = options.index_file(f);
         }
@@ -561,6 +603,10 @@ impl Repository {
             Arc::clone(&self.env),
             &self.command_line,
             &layout,
+            rgit_config::ModeOverrides {
+                correctness: Some(self.repo.modes.correctness),
+                profile: Some(self.repo.modes.performance.profile),
+            },
         )
     }
 
@@ -589,6 +635,37 @@ impl Repository {
     #[must_use]
     pub fn is_bare(&self) -> bool {
         self.setup.is_bare()
+    }
+
+    /// rgit's modes of this handle (`rgit.correctness`, `rgit.performance`
+    /// and its knobs), resolved when it was opened: the open options win
+    /// over `RGIT_CORRECTNESS`/`RGIT_PERFORMANCE` of the handle's
+    /// environment, which win over the configuration.
+    ///
+    /// ```
+    /// # fn main() -> rgit::Result<()> {
+    /// let dir = tempfile::tempdir().unwrap();
+    /// rgit::Repository::init(
+    ///     dir.path(),
+    ///     rgit::InitOptions::new().open_options(rgit::OpenOptions::isolated()),
+    /// )?;
+    /// let repo = rgit::OpenOptions::isolated()
+    ///     .config_override("rgit.performance", Some("fast"))
+    ///     .correctness(rgit::Correctness::Strict)
+    ///     .open(dir.path())?;
+    /// assert!(repo.modes().correctness.is_strict());
+    /// assert_eq!(repo.modes().performance.profile, rgit::Profile::Fast);
+    /// let repo = rgit::OpenOptions::isolated()
+    ///     .env_var("RGIT_PERFORMANCE", "max")
+    ///     .open(dir.path())?;
+    /// assert!(!repo.modes().performance.fsync);
+    /// assert_eq!(repo.modes().correctness, rgit::Correctness::Git);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn modes(&self) -> crate::Modes {
+        self.repo.modes
     }
 
     /// The hash algorithm of the repository's object names.

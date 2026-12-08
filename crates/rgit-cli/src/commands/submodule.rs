@@ -61,6 +61,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         match argv[i].as_str() {
             "-q" | "--quiet" => quiet = true,
             "--cached" => cached = true,
+            // git's script answers `--help-all` like an unknown option,
+            // after it found the repository (t1517, a known breakage);
+            // rgit.correctness=strict answers it like `-h`.
+            "--help-all" if !crate::modes::strict_outside(ctx) => {
+                crate::repo::setup(ctx, crate::repo::Mode::Required)?;
+                return Err(usage_error());
+            }
             "-h" | "--help-all" => {
                 return Err(Die::Output(rgit_options::Exit {
                     code: 0,

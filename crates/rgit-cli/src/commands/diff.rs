@@ -278,6 +278,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         crate::diff::combined::worktree_output(&repo, &out, &files, combined != Some(false), &mut bytes);
         return Ok(out.finish(&bytes, !files.is_empty(), &opts));
     }
+    let depth = match (trees.len(), cached) {
+        (0, false) => diff::index_max_depth(&repo, &opts, diff::DepthSide::Worktree)?,
+        (0 | 1, true) | (1, false) => diff::index_max_depth(&repo, &opts, diff::DepthSide::Index)?,
+        _ => None,
+    };
     let (mut pairs, mnemonic) = match (trees.len(), cached) {
         (0, false) => {
             let root = repo.work_tree()?;
@@ -386,6 +391,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     crate::submodules::IgnoreRules::drop_ignored(&repo, &mut pairs, opts.ignore_submodules()?, true)?;
     diff::attr_retain(&repo, &mut pairs, attr_filter)?;
+    diff::retain_max_depth(&mut pairs, &pathspec, depth);
     if !cached && trees.is_empty() && !stat_fresh {
         auto_refresh_index(&repo);
     }

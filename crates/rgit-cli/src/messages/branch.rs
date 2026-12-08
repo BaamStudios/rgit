@@ -41,6 +41,11 @@ pub const HELP_FORCE_DELETE: &str = "delete branch (even if not merged)";
 pub const HINT_REF_SYNTAX: &str = "See 'git help check-ref-format'";
 pub const BRANCH_NAME_REQUIRED: &str = "branch name required";
 
+/// `branch -m`/`-c` from a badly named branch.
+pub fn invalid_branch_name(name: &str) -> String {
+    format!("invalid branch name: '{name}'")
+}
+
 pub fn detached_at(name: &str) -> String {
     format!("(HEAD detached at {name})")
 }

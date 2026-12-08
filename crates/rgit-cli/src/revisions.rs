@@ -282,6 +282,7 @@ pub fn load_config(ctx: &crate::Context, setup: &Setup) -> Result<ConfigSet, Die
         }
         Die::Exit(rgit_options::EXIT_FATAL)
     })?;
+    crate::modes::get(&set);
     Ok(set)
 }
 

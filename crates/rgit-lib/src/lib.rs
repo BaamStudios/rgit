@@ -307,6 +307,7 @@ pub use remote::{
     UpdateCommand,
 };
 pub use repository::{OpenOptions, Repository};
+pub use rgit_config::{Correctness, Modes, Performance, Profile};
 pub use shortlog::{ShortlogEntry, ShortlogGroup, ShortlogOptions};
 pub use signature::{SignatureCheck, SignatureStatus, TrustLevel};
 pub use status::{
