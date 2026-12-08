@@ -54,6 +54,7 @@
 pub mod grep;
 pub mod messages;
 pub mod objects;
+mod seen;
 mod simplify;
 
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};

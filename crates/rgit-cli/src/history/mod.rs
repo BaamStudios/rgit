@@ -2806,7 +2806,9 @@ impl Printer<'_, '_> {
         if self.diverted(id) {
             return;
         }
-        self.out.extend_from_slice(id.to_hex().as_bytes());
+        let mut hex = [0u8; rgit_hash::HashKind::MAX_HEX_LEN];
+        self.out
+            .extend_from_slice(id.hex_to_buf(&mut hex).as_bytes());
         if self.cmd == Command::RevList && self.opts.zero {
             self.out.push(0);
             if self.opts.object_names && !name.is_empty() {
