@@ -130,13 +130,13 @@ fn owners_of(_p: &Path) -> Option<(u32, u32)> {
 /// ownership check shows them (`DOMAIN/name (S-1-...)`).
 #[cfg(windows)]
 #[must_use]
-pub fn owners_report(p: &Path, assume_different: bool) -> Option<(String, String)> {
+pub fn owners_report(p: &Path, assume_different: bool) -> Option<Box<(String, String)>> {
     if assume_different {
         return None;
     }
     let owner = rgit_fs::owner::owner_of(p)?;
     let user = rgit_fs::owner::current_user()?;
-    Some((owner.describe(), user.describe()))
+    Some(Box::new((owner.describe(), user.describe())))
 }
 
 /// Windows: the owner of `p` and the current user as the message of the
@@ -144,7 +144,7 @@ pub fn owners_report(p: &Path, assume_different: bool) -> Option<(String, String
 /// `GIT_TEST_ASSUME_DIFFERENT_OWNER`, where git shows no names.
 #[cfg(not(windows))]
 #[must_use]
-pub fn owners_report(_p: &Path, _assume_different: bool) -> Option<(String, String)> {
+pub fn owners_report(_p: &Path, _assume_different: bool) -> Option<Box<(String, String)>> {
     None
 }
 

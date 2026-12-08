@@ -77,9 +77,19 @@ fn links_are_plain_files() {
     let fx = fixture().write("t", "target");
     let blob = String::from_utf8(fx.git_stdout(["hash-object", "-w", "t"])).unwrap();
     let blob = blob.trim().to_string();
-    let mut fx = fx.git(["update-index", "--add", "--cacheinfo", &format!("120000,{blob},ln")]);
+    let mut fx = fx.git([
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{blob},ln"),
+    ]);
     fx.compare(["checkout-index", "-f", "ln"])
-        .checks([Check::ExitCode, Check::Stderr, Check::Index, Check::Worktree])
+        .checks([
+            Check::ExitCode,
+            Check::Stderr,
+            Check::Index,
+            Check::Worktree,
+        ])
         .run();
     for args in [
         &["status", "--short"][..],

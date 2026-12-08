@@ -41,10 +41,10 @@ pub mod cwd;
 mod fsync;
 mod hidden;
 mod link;
-#[cfg(windows)]
-pub mod owner;
 mod lock;
 pub mod messages;
+#[cfg(windows)]
+pub mod owner;
 #[cfg(target_os = "macos")]
 pub mod passwd;
 pub mod path;

@@ -847,8 +847,7 @@ impl<'a> Output<'a> {
         let res = if type_bits(side.mode) == 0o120000 {
             // Without symlink support the work tree holds a plain file that
             // carries the link target (the mode comes from the index).
-            rgit_fs::read_link_bytes(path)
-                .or_else(|e| std::fs::read(path).map_err(|_| e))
+            rgit_fs::read_link_bytes(path).or_else(|e| std::fs::read(path).map_err(|_| e))
         } else {
             std::fs::read(path)
         };

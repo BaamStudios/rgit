@@ -29,7 +29,13 @@ pub fn symlink(target: &Path, link: &Path) -> io::Result<()> {
         let wide: Vec<u16> = target
             .as_os_str()
             .encode_wide()
-            .map(|c| if c == u16::from(b'/') { u16::from(b'\\') } else { c })
+            .map(|c| {
+                if c == u16::from(b'/') {
+                    u16::from(b'\\')
+                } else {
+                    c
+                }
+            })
             .collect();
         let target = std::path::PathBuf::from(std::ffi::OsString::from_wide(&wide));
         let resolved = match link.parent() {

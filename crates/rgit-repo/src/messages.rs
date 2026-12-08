@@ -48,7 +48,8 @@ pub(crate) fn error_reading(path: impl Display) -> String {
 }
 
 pub(crate) fn dubious_ownership(path: impl Display, owners: Option<&(String, String)>) -> String {
-    let who = owners.map_or_else(String::new, |(owner, user)| {
+    let who = owners.map_or_else(String::new, |b| {
+        let (owner, user) = b;
         format!("'{path}' is owned by:\n\t{owner}\nbut the current user is:\n\t{user}\n")
     });
     format!(

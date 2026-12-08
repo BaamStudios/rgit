@@ -63,13 +63,13 @@ pub enum Error {
     },
     /// The repository is owned by someone else and not listed in
     /// `safe.directory`.
-    #[error("{}", messages::dubious_ownership(.path.display(), .owners.as_ref()))]
+    #[error("{}", messages::dubious_ownership(.path.display(), .owners.as_deref()))]
     DubiousOwnership {
         /// The repository (work tree, or git directory when bare).
         path: PathBuf,
         /// Windows: the owner of the path and the current user, as git
         /// names them in the message.
-        owners: Option<(String, String)>,
+        owners: Option<Box<(String, String)>>,
         /// Warnings printed before the error (without `warning: `).
         warnings: Vec<String>,
     },
