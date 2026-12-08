@@ -278,6 +278,26 @@ impl NonceStatus {
     }
 }
 
+/// Where the signature of a signed text starts: at the last line that
+/// opens one (the length of the text if there is none).
+fn signature_start(text: &[u8]) -> usize {
+    let mut start = text.len();
+    let mut at = 0;
+    while at < text.len() {
+        if rgit_object::SIGNATURE_BEGIN_MARKERS
+            .iter()
+            .any(|o| text[at..].starts_with(o))
+        {
+            start = at;
+        }
+        at = text[at..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(text.len(), |i| at + i + 1);
+    }
+    start
+}
+
 /// What the backend reports about a stored push certificate.
 #[derive(Clone, Debug, Default)]
 pub struct PushCertInfo {
@@ -487,6 +507,9 @@ pub fn serve<B: Backend, R: Read, W: Write + Send>(
         }
     }
     let unpack_status = if push.commands.iter().any(|c| !c.is_delete()) {
+        if let Some(e) = &push.settings.unpack_limit_error {
+            return Err(Fatal(e.clone()));
+        }
         push.unpack(reader.get_mut())
     } else {
         Ok(())
@@ -689,7 +712,13 @@ impl<B: Backend, W: Write + Send> Push<'_, B, W> {
                 first = false;
             }
             if body == b"push-cert" {
-                cert = Some(self.read_cert(reader)?);
+                // A second certificate continues the first one, as in
+                // git: what was signed is then not a list of commands,
+                // and the push is refused.
+                let ended = self.read_cert(reader, cert.get_or_insert_with(Vec::new))?;
+                if ended {
+                    break;
+                }
                 continue;
             }
             match parse_command(self.hash, body) {
@@ -704,42 +733,60 @@ impl<B: Backend, W: Write + Send> Push<'_, B, W> {
         Ok(cert)
     }
 
-    /// Reads a push certificate up to `push-cert-end`; its commands are
-    /// the push's commands.
-    fn read_cert<R: Read>(&mut self, reader: &mut Reader<R>) -> Result<Vec<u8>, Fatal> {
+    /// Reads a push certificate up to `push-cert-end` and adds it to
+    /// `cert`; its commands are the push's commands. `true`: the flush
+    /// packet that ends the commands ended the certificate.
+    ///
+    /// Every line between the header and the signature is a command. A
+    /// line that is none ends the push with a protocol error (as in git):
+    /// what is signed and handed to the hooks as the certificate is
+    /// exactly what is carried out.
+    fn read_cert<R: Read>(
+        &mut self,
+        reader: &mut Reader<R>,
+        cert: &mut Vec<u8>,
+    ) -> Result<bool, Fatal> {
         reader.chomp_newline(false);
-        let mut cert = Vec::new();
-        let result = (|| -> Result<(), Fatal> {
+        let result = (|| -> Result<bool, Fatal> {
             loop {
                 let pkt = reader.read()?;
+                if matches!(pkt, Packet::Flush) {
+                    return Ok(true);
+                }
                 let Some(d) = pkt.data() else {
                     continue;
                 };
                 if d == b"push-cert-end\n" {
-                    return Ok(());
+                    return Ok(false);
                 }
                 cert.extend_from_slice(d);
             }
         })();
         reader.chomp_newline(true);
-        result?;
+        let ended = result?;
         // The commands follow the header block, up to the signature.
-        let mut in_body = false;
-        for line in cert.split(|&b| b == b'\n') {
-            if !in_body {
-                if line.is_empty() {
-                    in_body = true;
+        let body = cert
+            .windows(2)
+            .position(|w| w == b"\n\n")
+            .map_or(cert.len(), |i| i + 2);
+        let end = signature_start(cert).max(body);
+        let mut at = body;
+        while at < end {
+            let eol = cert[at..end]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(end, |i| at + i);
+            match parse_command(self.hash, &cert[at..eol]) {
+                Some(c) => self.commands.push(c),
+                None => {
+                    return Err(Fatal(m::expected_old_new_ref(&String::from_utf8_lossy(
+                        &cert[at..],
+                    ))));
                 }
-                continue;
             }
-            if line.starts_with(b"-----BEGIN") {
-                break;
-            }
-            if let Some(c) = parse_command(self.hash, line) {
-                self.commands.push(c);
-            }
+            at = eol + 1;
         }
-        Ok(cert)
+        Ok(ended)
     }
 
     /// The nonce the hooks see as `GIT_PUSH_CERT_NONCE` and its status,
