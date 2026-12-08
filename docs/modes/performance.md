@@ -3,16 +3,18 @@
 Issue: [#590](https://github.com/BaamStudios/rgit/issues/590). Overview and
 precedence rules: [README.md](README.md).
 
-A profile changes only *how* rgit works: more threads, more memory, fewer
-flushes to disk. It never changes output, exit codes or what is written
-(the conformance suite and `crates/rgit-cli/tests/modes.rs` check that the
-output is the same in every profile). The one exception is durability in
-`max`, described below.
+A profile changes only *how* rgit works: more threads, more memory, less
+re-checking of what it reads, fewer flushes to disk. For an intact
+repository it never changes output, exit codes or what is written (the
+conformance suite and `crates/rgit-cli/tests/modes.rs` check that the
+output is the same in every profile). There are two exceptions, both
+described below: `fast` and `max` do not notice some damage in a commit
+object that `default` (and git) report, and `max` gives up durability.
 
 | Profile | Meaning |
 |---|---|
-| `default` | git's behaviour and limits (the default). |
-| `fast` | More threads where that measurably helps. Same durability as git. |
+| `default` | git's behaviour and limits (the default). Everything read is checked as git checks it. |
+| `fast` | More threads where that measurably helps, and commits decoded only as far as a command needs them (`partialCommits`). Same durability as git. |
 | `max` | `fast` plus no `fsync`: **unsafe**. A crash or power loss shortly after a command can lose or damage what it wrote (objects, packs, the index, references), as with `GIT_TEST_FSYNC=0`. Meant for scratch clones, CI checkouts and benchmarks. |
 
 Select it with `rgit config rgit.performance fast`, `rgit -c
@@ -28,11 +30,29 @@ git setting for the same thing always wins over the knob.
 |---|---|---|---|---|---|
 | `checkoutWorkers` | count, 0 = one per CPU | 1 (no parallel checkout, as git) | 0 | 0 | `checkout.workers` (and `GIT_TEST_CHECKOUT_WORKERS`) |
 | `fsync` | boolean | true | true | false | none: `false` skips every flush of the process, also those `core.fsync` asks for |
+| `partialCommits` | boolean | false | true | true | none |
 
 `checkoutWorkers` is git's parallel checkout (`checkout.workers`,
 `checkout.thresholdForParallelism` still applies): the files of `checkout`,
 `switch`, `reset --hard`, `restore`, `clone` and friends are written by
 several workers. The result on disk is the same.
+
+`partialCommits` trades a check for speed. `log --oneline` (and the other
+one-line entries without a diff) needs the headers and the subject of a
+commit, a walk limited to paths (`log -- <path>`, `rev-list -- <path>`)
+its tree, parents and committer time: the first few hundred bytes. With
+the knob these walks decode only those bytes of a commit that is stored
+whole in a pack and stop. Without it (the default) the commit is inflated
+to its end, which is what checks that its zlib stream is complete and that
+the stream's checksum (Adler-32) matches, as git does. So with
+`partialCommits` a commit whose stored data is damaged *behind* its first
+bytes is shown by these walks as if it were intact, where `default` and
+git stop with an error. Nothing else is skipped: damage in the bytes that
+are decoded is still reported, every command that uses more of the commit
+(`log` with the full message, `-p`, `--grep`, `show`, `cat-file`) reads
+and checks all of it, and `fsck` finds the damage in every profile
+(`crates/rgit-cli/tests/modes.rs` has both cases). The knob is honoured by
+the command line; the library's walks read whole commits.
 
 `fsync = false` is honoured by the command line (the process skips all
 flushes, like `GIT_TEST_FSYNC=0`). The library reads the knob into

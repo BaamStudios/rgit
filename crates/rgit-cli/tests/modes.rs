@@ -252,6 +252,11 @@ fn performance_profiles_keep_output() {
     for profile in ["default", "fast", "max"] {
         for args in [
             &["log", "--oneline", "--stat"][..],
+            &["log", "--oneline"],
+            &["log", "--oneline", "--graph", "--all"],
+            &["log", "--oneline", "--", "one"],
+            &["log", "--", "one/two/file"],
+            &["rev-list", "--count", "HEAD", "--", "file"],
             &["grep", "-n", "c"],
             &["status", "--porcelain"],
             &["rev-list", "--all", "--objects"],
@@ -268,6 +273,156 @@ fn performance_profiles_keep_output() {
         fx.compare(["checkout", "-q", "main"])
             .env("RGIT_PERFORMANCE", profile)
             .run();
+    }
+}
+
+/// A history of packed commits, none stored as a delta, each with a
+/// message longer than what `rgit.performance.partialCommits` decodes.
+/// The last byte of the zlib stream (of its checksum) of the commit
+/// before the newest one is flipped when `damaged`.
+fn packed_history(damaged: bool) -> Fixture {
+    let mut fx = fixture();
+    if fx.is_skipped() {
+        return fx;
+    }
+    for n in 0..4u32 {
+        let mut message = format!("subject {n}\n\n");
+        for line in 0..40u32 {
+            let word = (n * 97 + line).wrapping_mul(2_654_435_761);
+            message.push_str(&format!(
+                "line {line} of commit {n}: {word:08x} {:x}\n",
+                !word
+            ));
+        }
+        fx = fx
+            .write("file", format!("{n}\n"))
+            .write(format!("dir/f{n}"), "x\n")
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", &message])
+            .tick();
+    }
+    fx = fx.git(["repack", "-a", "-d", "-q", "--window=0", "--depth=0"]);
+    if !damaged {
+        return fx;
+    }
+    let head = String::from_utf8(fx.git_stdout(["rev-parse", "HEAD~1"])).expect("an id");
+    let packs = fx.work_dir().join(".git/objects/pack");
+    let idx = std::fs::read_dir(&packs)
+        .expect("the pack directory")
+        .filter_map(|e| Some(e.ok()?.path()))
+        .find(|p| p.extension().is_some_and(|e| e == "idx"))
+        .expect("an idx");
+    let listing = fx.git_stdout(["verify-pack".as_ref(), "-v".as_ref(), idx.as_os_str()]);
+    let listing = String::from_utf8(listing).expect("a listing");
+    // `<id> commit <size> <size in pack> <offset>`
+    let fields: Vec<&str> = listing
+        .lines()
+        .find(|l| l.starts_with(head.trim()))
+        .expect("the commit")
+        .split_whitespace()
+        .collect();
+    assert_eq!(fields[1], "commit");
+    let (in_pack, offset): (usize, usize) = (
+        fields[3].parse().expect("a size"),
+        fields[4].parse().expect("an offset"),
+    );
+    let pack = idx.with_extension("pack");
+    let mut data = std::fs::read(&pack).expect("the pack");
+    data[offset + in_pack - 1] ^= 0xff;
+    let mut perms = std::fs::metadata(&pack).expect("the pack").permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&pack, perms).expect("a writable pack");
+    std::fs::write(&pack, data).expect("the damaged pack");
+    fx
+}
+
+/// Walks that need only the start of the damaged commit of
+/// [`packed_history`]: it is not shown by the ones limited to paths.
+const HEAD_WALKS: &[&[&str]] = &[
+    &["log", "--oneline"],
+    &["log", "--oneline", "--", "dir/f1"],
+    &["rev-list", "--count", "HEAD", "--", "dir"],
+];
+
+/// Walks that read all of the damaged commit (to show it, when limited
+/// to a path it touches).
+const WHOLE_WALKS: &[&[&str]] = &[
+    &["log", "--oneline", "--", "file"],
+    &["log", "--format=%h %s"],
+    &["log"],
+];
+
+/// By default a commit is inflated to its end in every walk, so one whose
+/// zlib stream is damaged behind the part a walk uses stops the walk as
+/// it stops git's (the wording of the messages after zlib's differs from
+/// git's, with or without this knob).
+#[test]
+fn damaged_commit_end_is_reported_by_default() {
+    let mut fx = packed_history(true);
+    if fx.is_skipped() {
+        return;
+    }
+    let whole = &[
+        ("RGIT_PERFORMANCE", "fast"),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "rgit.performance.partialCommits"),
+        ("GIT_CONFIG_VALUE_0", "false"),
+    ];
+    for args in HEAD_WALKS.iter().chain(WHOLE_WALKS) {
+        fx.compare(*args)
+            .checks([Check::ExitCode, Check::Stdout])
+            .read_only()
+            .run();
+        for env in [&[][..], whole] {
+            let o = rgit(&fx, env, args);
+            assert_ne!(o.status.code(), Some(0), "{args:?} {env:?}");
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(
+                err.starts_with("error: inflate: data stream error (incorrect data check)\n"),
+                "{args:?} {env:?}: {err}"
+            );
+        }
+    }
+}
+
+/// `rgit.performance.partialCommits` (profiles `fast` and `max`) is the
+/// documented trade: a walk that needs only the start of a commit does
+/// not look at the rest, so it shows the history where git stops at the
+/// damaged commit. Every other walk still reports it, and so does fsck.
+#[test]
+fn partial_commits_do_not_read_the_end_of_a_commit() {
+    let fx = packed_history(true);
+    if fx.is_skipped() {
+        return;
+    }
+    let intact = packed_history(false);
+    for env in [
+        &[("RGIT_PERFORMANCE", "fast")][..],
+        &[("RGIT_PERFORMANCE", "max")],
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "rgit.performance.partialCommits"),
+            ("GIT_CONFIG_VALUE_0", "true"),
+        ],
+    ] {
+        for args in HEAD_WALKS {
+            let o = rgit(&fx, env, args);
+            assert_eq!(o.status.code(), Some(0), "{args:?} {env:?}");
+            assert!(o.stderr.is_empty(), "{args:?}: {:?}", stdout(&o));
+            assert_eq!(stdout(&o), stdout(&rgit(&intact, &[], args)), "{args:?}");
+        }
+        for args in WHOLE_WALKS {
+            let o = rgit(&fx, env, args);
+            assert_ne!(o.status.code(), Some(0), "{args:?} {env:?}");
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(
+                err.starts_with("error: inflate: data stream error (incorrect data check)\n"),
+                "{args:?} {env:?}: {err}"
+            );
+        }
+        let o = rgit(&fx, env, &["fsck"]);
+        assert_ne!(o.status.code(), Some(0), "fsck {env:?}");
     }
 }
 
