@@ -43,9 +43,40 @@ pub fn outln(line: &str) {
 /// in pieces.
 pub fn errln(line: &str) {
     use std::io::Write as _;
+    let line = &*message_line(line);
     let mut bytes = rgit_bstr::to_bytes(line).into_owned();
     bytes.push(b'\n');
     let _ = std::io::stderr().lock().write_all(&bytes);
+}
+
+/// A line for standard error: a message (`error: `, `warning: `,
+/// `fatal: `) goes out [`without_controls`], anything else as it is.
+/// Messages name paths of trees, references of remotes and what a server
+/// said.
+pub fn message_line(line: &str) -> Cow<'_, str> {
+    if ["error: ", "warning: ", "fatal: "]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+    {
+        without_controls(line)
+    } else {
+        Cow::Borrowed(line)
+    }
+}
+
+/// A message with its control characters (but tab and line feed) as `?`,
+/// as git prints what it dies of: the text may be a server's (`remote
+/// error: ...`), and a terminal must not act on it.
+pub fn without_controls(message: &str) -> std::borrow::Cow<'_, str> {
+    let is_control = |c: char| c.is_ascii_control() && c != '\t' && c != '\n';
+    if !message.contains(is_control) {
+        return std::borrow::Cow::Borrowed(message);
+    }
+    message
+        .chars()
+        .map(|c| if is_control(c) { '?' } else { c })
+        .collect::<String>()
+        .into()
 }
 
 /// An argument for a child process. Strings may hold escaped bytes and
