@@ -1,0 +1,67 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="robots" content="{{robots}}">
+<title>{{doc_title}} · rgit docs</title>
+<meta name="description" content="{{doc_description}}">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0e0b0a">
+<link rel="canonical" href="{{site_url}}{{doc_path}}">
+<link rel="icon" href="{{base}}assets/favicon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="{{base}}assets/favicon.ico" sizes="32x32">
+<link rel="stylesheet" href="{{base}}styles.css">
+<script src="{{base}}app.js" defer></script>
+</head>
+<body class="docs-body">
+<a class="skip" href="#main">Skip to content</a>
+{{draft_banner}}
+
+<header class="nav">
+  <div class="wrap wide nav-inner">
+    <a class="brand" href="{{base}}" aria-label="rgit home">
+      <img src="{{base}}assets/logo-mark.svg" alt="" width="27" height="28">
+      <span class="brand-name"><span class="r">r</span>git</span>
+      <span class="brand-ver">v{{version}}</span>
+    </a>
+    <nav class="nav-links" aria-label="Main">
+      <a href="{{base}}">Home</a>
+      <a href="{{base}}docs/" aria-current="{{docs_current}}">Docs</a>
+      <a href="{{base}}docs/library/getting-started.html">Library</a>
+      <a href="{{base}}#benchmarks">Benchmarks</a>
+      <a href="{{base}}#faq">FAQ</a>
+    </nav>
+    <div class="nav-cta">
+      <a class="btn btn-ghost" href="{{repo_url}}" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </div>
+</header>
+
+<div class="wrap wide docs-layout{{layout_class}}">
+  <aside class="docs-side" aria-label="Documentation">
+    <details class="docs-menu" data-docs-menu open>
+      <summary>Documentation <span class="dim">· {{doc_short}}</span></summary>
+      {{sidebar}}
+    </details>
+  </aside>
+
+  <main id="main" class="docs-main">
+    {{content}}
+    {{pager}}
+  </main>
+
+  {{toc}}
+</div>
+
+<footer class="footer docs-footer">
+  <div class="wrap wide footer-legal">
+    <p>{{source_note}}</p>
+    <p>© {{year}} BaamStudios and rgit contributors. rgit is released under the MIT license and comes without warranty. rgit is not the official Git and is not affiliated with the Git project. <a href="{{base}}legal.html">Legal notice</a> · <a href="{{base}}legal.html#privacy">Privacy</a></p>
+  </div>
+</footer>
+</body>
+</html>

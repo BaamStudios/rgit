@@ -13,6 +13,7 @@ Every number on the page comes from the repository at build time:
     site/data/site.json       links, operator details, claims to confirm
     crates/                   source statistics (files, lines, unsafe)
     Cargo.toml                rgit's version
+    docs/**/*.md              the documentation pages under docs/ (site/docs.py)
 
 --release refuses to build while something on the page is not backed by
 facts yet: placeholder benchmark numbers, an empty legal notice, or a claim
@@ -33,6 +34,9 @@ import shutil
 import sys
 from datetime import date
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import docs  # noqa: E402  (site/docs.py)
 
 SITE = Path(__file__).resolve().parent
 ROOT = SITE.parent
@@ -590,6 +594,133 @@ def imprint_html(site: dict, release: bool) -> tuple[str, bool]:
     return f'<address>{body}</address><p>E-mail: <a href="mailto:{mail}">{mail}</a></p>{extra}', True
 
 
+# ------------------------------------------------------------------ documentation
+
+
+def render_sidebar(pages: list, current: str) -> str:
+    parts = []
+    for key, name, _ in docs.GROUPS:
+        items = [d for d in pages if d.group == key]
+        if not items:
+            continue
+        links = "".join(
+            f'<li><a href="{esc(docs.page_url(current, d.out))}"'
+            f'{" aria-current=\"page\"" if d.out == current else ""}>{esc(d.short)}</a></li>'
+            for d in items
+        )
+        parts.append(f'<div class="side-group"><h2>{esc(name)}</h2><ul>{links}</ul></div>')
+    home = "docs/index.html"
+    top = (
+        f'<a class="side-home" href="{esc(docs.page_url(current, home))}"'
+        f'{" aria-current=\"page\"" if current == home else ""}>All documentation</a>'
+    )
+    return f'<nav class="side-nav">{top}{"".join(parts)}</nav>'
+
+
+def render_toc(doc) -> str:
+    items = [(lvl, hid, text) for lvl, hid, text in doc.toc]
+    if len(items) < 2:
+        return ""
+    lis = "".join(f'<li class="toc-{lvl}"><a href="#{hid}">{text}</a></li>' for lvl, hid, text in items)
+    return f'<nav class="docs-toc" aria-label="On this page"><h2>On this page</h2><ul>{lis}</ul></nav>'
+
+
+def render_pager(pages: list, i: int) -> str:
+    cur = pages[i]
+    cells = []
+    if i > 0:
+        p = pages[i - 1]
+        cells.append(f'<a class="pager-prev" href="{esc(docs.page_url(cur.out, p.out))}"><span>Previous</span>{esc(p.short)}</a>')
+    else:
+        cells.append("<span></span>")
+    if i + 1 < len(pages):
+        n = pages[i + 1]
+        cells.append(f'<a class="pager-next" href="{esc(docs.page_url(cur.out, n.out))}"><span>Next</span>{esc(n.short)}</a>')
+    return f'<nav class="pager" aria-label="Pages">{"".join(cells)}</nav>'
+
+
+GROUP_ICONS = {
+    "use": '<svg viewBox="0 0 24 24"><path d="M4 6h10M4 12h16M4 18h7"/><circle cx="17" cy="6" r="2.2"/><circle cx="14" cy="18" r="2.2"/></svg>',
+    "library": '<svg viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg>',
+    "design": '<svg viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>',
+}
+
+
+def render_docs_landing(pages: list, site: dict, n_examples: int) -> str:
+    current = "docs/index.html"
+    groups = []
+    for key, name, intro in docs.GROUPS:
+        items = [d for d in pages if d.group == key]
+        lis = "".join(
+            f'<li><a href="{esc(docs.page_url(current, d.out))}"><b>{esc(d.short)}</b>'
+            f'<span>{esc(d.description)}</span></a></li>'
+            for d in items
+        )
+        groups.append(
+            f'<section class="docs-group" id="{key}"><div class="docs-group-head"><span class="ico">{GROUP_ICONS[key]}</span>'
+            f'<div><h2>{esc(name)}</h2><p>{esc(intro)}</p></div></div><ul class="doc-list">{lis}</ul></section>'
+        )
+    n_guides = sum(1 for d in pages if d.group == "library")
+    return f"""<div class="docs-landing">
+  <p class="eyebrow">Documentation</p>
+  <h1>The rgit docs</h1>
+  <p class="lead">rgit behaves like git, so git's own manual is the manual for the <code>rgit</code> command. These pages document what is rgit's own: the settings git does not have, the platforms and protocols, the Rust library, and the decisions behind the design.</p>
+  <div class="docs-quick">
+    <a class="card docs-quick-card" href="library/getting-started.html"><span class="eyebrow">Start here</span><b>Getting started with the library</b><span>Open a repository, walk history, read the status, cancel from another thread. {n_guides} pages, {n_examples} example programs.</span></a>
+    <a class="card docs-quick-card" href="modes/"><span class="eyebrow">Only in rgit</span><b>Correctness and performance modes</b><span><code>rgit.correctness=strict</code> and the <code>fast</code> and <code>max</code> profiles. Off by default.</span></a>
+    <a class="card docs-quick-card" href="adr/0005-library-api.html"><span class="eyebrow">Why</span><b>Design decisions</b><span>Conformance through Git's test suite, no gitoxide, one crate per subsystem, the server and the library.</span></a>
+  </div>
+  {"".join(groups)}
+  <p class="docs-note">The pages are generated from <a href="{esc(site['repo_url'])}/tree/main/docs" rel="noopener"><code>docs/</code> in the repository</a> each time the site is built. The API reference is the rustdoc of the library: <code>cargo doc -p rgit-lib --open</code>.</p>
+</div>"""
+
+
+def build_docs(out: Path, values: dict, site: dict, release: bool) -> list[str]:
+    pages, _ = docs.load(ROOT, site["repo_url"])
+    examples = ROOT / "crates" / "rgit-lib" / "examples"
+    n_examples = len(list(examples.glob("*.rs"))) if examples.is_dir() else 0
+    group_name = {k: n for k, n, _ in docs.GROUPS}
+    written = ["docs/"]
+
+    def page(doc_out: str, title: str, short: str, description: str, content: str, toc: str, pager: str, source: str, wide: bool):
+        v = dict(values)
+        v.update({
+            "base": docs.depth_prefix(doc_out),
+            "doc_title": esc(title),
+            "doc_short": esc(short),
+            "doc_description": esc(description),
+            "doc_path": esc(doc_out[: -len("index.html")] if doc_out.endswith("index.html") else doc_out),
+            "docs_current": "page" if doc_out == "docs/index.html" else "true",
+            "sidebar": render_sidebar(pages, doc_out),
+            "content": content,
+            "toc": toc,
+            "pager": pager,
+            "layout_class": "" if toc else " no-toc",
+            "source_note": source,
+        })
+        target = out / doc_out
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(render_template("doc.html", v), encoding="utf-8")
+
+    page(
+        "docs/index.html", "Documentation", "Overview",
+        "Documentation of rgit: rgit-only settings, platforms, hooks, HTTP, the Rust library and the design decisions.",
+        render_docs_landing(pages, site, n_examples), "", "",
+        "rgit's documentation is generated from the repository. For the commands themselves, git's own manual applies.",
+        True,
+    )
+    for i, d in enumerate(pages):
+        src_url = f"{site['repo_url']}/blob/main/{d.src}"
+        content = f'<article class="prose"><p class="eyebrow">{esc(group_name[d.group])}</p>{d.body}</article>'
+        source = (
+            f'This page is <a href="{esc(src_url)}" rel="noopener"><code>{esc(d.src)}</code></a> of the repository, '
+            f"rendered when the site was built ({values['build_date']}). Corrections go there."
+        )
+        page(d.out, d.title, d.short, d.description, content, render_toc(d), render_pager(pages, i), source, False)
+        written.append(d.out[: -len("index.html")] if d.out.endswith("index.html") else d.out)
+    return written
+
+
 def build(out: Path, release: bool, bench_path: Path) -> int:
     site = load_json(SITE / "data" / "site.json")
     compat = load_json(ROOT / "docs" / "compat" / "compat.json")
@@ -694,6 +825,7 @@ def build(out: Path, release: bool, bench_path: Path) -> int:
         else '<div class="draft-banner" role="note"><strong>Draft build.</strong> Places marked with a dashed tag '
         "are not final. <code>site/build.py --release</code> refuses to build until they are.</div>",
         "robots": "index,follow" if release else "noindex,nofollow",
+        "docs_example": docs.code_block(ROOT, "docs/library/getting-started.md", "History"),
     }
     values.update(bench_texts(bench, site, reference))
 
@@ -705,6 +837,7 @@ def build(out: Path, release: bool, bench_path: Path) -> int:
     for name in ("styles.css", "app.js"):
         shutil.copy2(SRC / name, out / name)
     shutil.copytree(SRC / "assets", out / "assets")
+    doc_pages = build_docs(out, values, site, release)
     (out / ".nojekyll").write_text("")
     (out / "robots.txt").write_text(
         f"User-agent: *\nAllow: /\nSitemap: {site['site_url']}sitemap.xml\n" if release else "User-agent: *\nDisallow: /\n"
@@ -713,7 +846,7 @@ def build(out: Path, release: bool, bench_path: Path) -> int:
         '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
         + "".join(
             f"  <url><loc>{esc(site['site_url'])}{p}</loc><lastmod>{date.today().isoformat()}</lastmod></url>\n"
-            for p in ("", "legal.html")
+            for p in ("", "legal.html", *doc_pages)
         )
         + "</urlset>\n"
     )

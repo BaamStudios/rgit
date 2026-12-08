@@ -42,11 +42,14 @@
     var btn = document.createElement("button");
     btn.type = "button";
     btn.className = "copy";
-    btn.setAttribute("aria-label", "Copy commands");
+    var raw = pre.getAttribute("data-copy") === "raw";
+    var label = raw ? "Copy code" : "Copy commands";
+    btn.setAttribute("aria-label", label);
     btn.innerHTML = ICON_COPY;
     btn.addEventListener("click", function () {
-      // Copy the commands without the prompt signs and without trailing comments.
-      var text = pre.querySelector("code").innerText.split("\n").map(function (line) {
+      // Commands are copied without the prompt signs and without trailing comments, code as it is.
+      var code = pre.querySelector("code").innerText;
+      var text = raw ? code.replace(/\n$/, "") : code.split("\n").map(function (line) {
         return line.replace(/^\$\s+/, "").replace(/\s+#\s.*$/, "");
       }).join("\n").trim();
       navigator.clipboard.writeText(text).then(function () {
@@ -56,12 +59,31 @@
         setTimeout(function () {
           btn.classList.remove("done");
           btn.innerHTML = ICON_COPY;
-          btn.setAttribute("aria-label", "Copy commands");
+          btn.setAttribute("aria-label", label);
         }, 1600);
       });
     });
-    pre.appendChild(btn);
+    (pre.closest(".code") || pre).appendChild(btn);
   });
+
+  // ---- docs: the menu starts closed on small screens, the table of contents follows the reading position
+  var menu = document.querySelector("[data-docs-menu]");
+  if (menu && window.matchMedia && window.matchMedia("(max-width: 900px)").matches) menu.open = false;
+  var tocLinks = Array.prototype.slice.call(document.querySelectorAll(".docs-toc a"));
+  if (tocLinks.length && "IntersectionObserver" in window) {
+    var heads = tocLinks.map(function (a) { return document.getElementById(decodeURIComponent(a.hash.slice(1))); });
+    var visible = new Set();
+    var spy = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { if (e.isIntersecting) visible.add(e.target); else visible.delete(e.target); });
+      var current = null;
+      for (var k = 0; k < heads.length; k++) {
+        if (!heads[k]) continue;
+        if (heads[k].getBoundingClientRect().top < window.innerHeight * 0.3) current = k;
+      }
+      tocLinks.forEach(function (a, k) { a.classList.toggle("on", k === current); });
+    }, { rootMargin: "-80px 0px -60% 0px" });
+    heads.forEach(function (h) { if (h) spy.observe(h); });
+  }
 
   // ---- wall time / peak memory switch
   document.querySelectorAll(".bench").forEach(function (bench) {

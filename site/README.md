@@ -13,7 +13,8 @@ rgit-scm.org (marked as a draft, `noindex`). The sources live on the
 | Path | Contents |
 |---|---|
 | `build.py` | Generator, Python standard library only: reads the data, fills the templates in `src/`, writes `dist/` |
-| `src/index.html`, `src/legal.html`, `src/404.html` | Page templates with `{{placeholders}}` |
+| `docs.py` | Renders the Markdown in `docs/` as the pages under `/docs/` (sidebar, table of contents, Rust highlighting; links between documents stay relative, other repository links go to GitHub) |
+| `src/index.html`, `src/legal.html`, `src/404.html`, `src/doc.html` | Page templates with `{{placeholders}}`; `doc.html` is the frame of every documentation page |
 | `src/styles.css`, `src/app.js` | Styles, and the script for tabs, copy buttons and the bar animation (no dependencies) |
 | `src/assets/` | Logo, favicons, social card |
 | `art/og-card.svg` | Source of the social card `src/assets/og.png` |

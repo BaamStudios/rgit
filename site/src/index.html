@@ -46,6 +46,7 @@
       <a href="#clean-room">Clean room</a>
       <a href="#decisions">Decisions</a>
       <a href="#built">How it's built</a>
+      <a href="docs/">Docs</a>
       <a href="#faq">FAQ</a>
     </nav>
     <div class="nav-cta">
@@ -432,8 +433,42 @@ rgit is an independent reimplementation, not the official git.</span>
   </div>
 </section>
 
+<!-- ============================================================ docs -->
+<section class="section" id="docs">
+  <div class="wrap">
+    <p class="eyebrow">Documentation</p>
+    <h2>A command line. And a library.</h2>
+    <p class="section-lead">For the <code>rgit</code> command, git's own manual applies. What rgit adds is documented here: settings git does not have, the platforms, and <code>rgit-lib</code>, the same code as a Rust library that reads and changes repositories in your process, without starting <code>git</code> and parsing its output.</p>
+
+    <div class="split docs-split">
+      <figure class="card term">
+        <div class="term-bar"><i></i><i></i><i></i><span>history.rs · from the getting-started guide</span></div>
+        <pre class="code-sample"><code>{{docs_example}}</code></pre>
+      </figure>
+      <div class="docs-links">
+        <a class="card doc-link" href="docs/library/getting-started.html">
+          <b>Getting started</b>
+          <span>Open a repository, references, revisions, log, status, cancelling, threads and errors.</span>
+        </a>
+        <a class="card doc-link" href="docs/library/">
+          <b>Library guides</b>
+          <span>Diff, commit, branches, merge and rebase, fetch and push, stash, bisect, maintenance: one guide per area.</span>
+        </a>
+        <a class="card doc-link" href="docs/modes/">
+          <b>rgit-only modes</b>
+          <span><code>rgit.correctness=strict</code> fixes what Git's tests call known breakages; <code>rgit.performance</code> trades checks for speed.</span>
+        </a>
+        <a class="card doc-link" href="docs/">
+          <b>All documentation</b>
+          <span>Platforms, hooks, HTTP, Gitea on rgit and the design decisions.</span>
+        </a>
+      </div>
+    </div>
+  </div>
+</section>
+
 <!-- ============================================================ faq -->
-<section class="section" id="faq">
+<section class="section section-alt" id="faq">
   <div class="wrap narrow">
     <p class="eyebrow">FAQ</p>
     <h2>Questions people ask first.</h2>
@@ -542,6 +577,7 @@ rgit is an independent reimplementation, not the official git.</span>
     <nav aria-label="Project">
       <h3>Project</h3>
       <a href="{{repo_url}}" rel="noopener">Source code</a>
+      <a href="docs/">Documentation</a>
       <a href="{{repo_url}}/issues" rel="noopener">Issues</a>
       <a href="{{repo_url}}/milestones" rel="noopener">Roadmap</a>
       <a href="{{repo_url}}/blob/main/CONTRIBUTING.md" rel="noopener">Contributing</a>
