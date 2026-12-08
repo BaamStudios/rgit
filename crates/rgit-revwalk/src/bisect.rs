@@ -112,7 +112,10 @@ pub fn from_walk<S: crate::walk::CommitSource>(
         first_parent,
     );
     for c in &mut cands {
-        c.treesame = !simplify_merges && (!listed.contains(&c.id) || walk.is_treesame_merge(&c.id));
+        c.treesame = !simplify_merges
+            && (!listed.contains(&c.id)
+                || walk.is_treesame_merge(&c.id)
+                || walk.is_treesame_root(&c.id));
     }
     cands
 }

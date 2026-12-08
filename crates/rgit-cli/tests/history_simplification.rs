@@ -365,3 +365,79 @@ fn bisect_and_remove_empty_edge_cases() {
         same(&mut fx, args);
     }
 }
+
+/// Random merge histories (fixed seeds), compared on the combinations the
+/// fuzzer found to differ: `--sparse --bisect-*` (a TREESAME root is not
+/// counted), `--remove-empty --boundary [--parents]` (the cut parents and
+/// excluded parents), and merges whose parents are all excluded.
+#[test]
+fn random_histories_bisect_and_remove_empty() {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..6 {
+        let mut fx = Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q", "-b", "main"]);
+        let count = 9 + next(5);
+        for i in 0..count {
+            if i > 0 {
+                let p = i - 1 - next(i.min(4));
+                fx = fx.git(["checkout", "-q", "-f", "--detach", &format!("c{p}")]);
+                if next(3) == 0 {
+                    let q = next(i);
+                    if q != p {
+                        fx = fx.git([
+                            "merge",
+                            "-q",
+                            "--no-ff",
+                            "--no-commit",
+                            "-s",
+                            "ours",
+                            &format!("c{q}"),
+                        ]);
+                    }
+                }
+            }
+            for file in ["a", "b", "c"] {
+                match next(8) {
+                    0..=2 => fx = fx.write(file, format!("{}\n", next(3))),
+                    3 => fx = fx.git(["rm", "-q", "-f", "--ignore-unmatch", file]),
+                    _ => {}
+                }
+            }
+            fx = fx
+                .git(["add", "-A"])
+                .git(["commit", "-q", "--allow-empty", "-m", &format!("c{i}")])
+                .git(["tag", &format!("c{i}")])
+                .tick();
+        }
+        let tip = format!("c{}", count - 1);
+        let side = format!("c{}", 1 + next(count / 2));
+        for path in ["a", "b", "c", "zz"] {
+            for flags in [
+                &["--sparse", "--bisect-all"][..],
+                &["--sparse", "--bisect-vars"],
+                &["--bisect-vars"],
+                &["--remove-empty", "--boundary"],
+                &["--remove-empty", "--boundary", "--parents"],
+            ] {
+                for exclude in [None, Some(&side)] {
+                    let mut args: Vec<String> = vec!["rev-list".into()];
+                    args.extend(flags.iter().map(|f| (*f).to_string()));
+                    args.push(tip.clone());
+                    if let Some(e) = exclude {
+                        args.push(format!("^{e}"));
+                    }
+                    args.push("--".into());
+                    args.push(path.into());
+                    fx.compare(args).run();
+                }
+            }
+        }
+    }
+}
