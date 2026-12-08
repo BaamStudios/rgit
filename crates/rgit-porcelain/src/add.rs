@@ -576,9 +576,7 @@ where
         id
     } else {
         let data = if meta.file_type().is_symlink() {
-            std::fs::read_link(&full)
-                .map(|t| t.as_os_str().as_encoded_bytes().to_vec())
-                .map_err(|e| read_err("readlink", e))?
+            rgit_fs::read_link_bytes(&full).map_err(|e| read_err("readlink", e))?
         } else {
             let raw = std::fs::read(&full).map_err(|e| read_err("open", e))?;
             if mode.is_file() {

@@ -505,14 +505,8 @@ pub fn write_file_from(
     fs::symlink_metadata(&full).map_err(|e| create_err(&e))
 }
 
-#[cfg(unix)]
 fn make_symlink(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
-}
-
-#[cfg(not(unix))]
-fn make_symlink(_target: &Path, _link: &Path) -> io::Result<()> {
-    Err(io::Error::from(io::ErrorKind::Unsupported))
+    rgit_fs::symlink(target, link)
 }
 
 /// Removes the work tree file of a deleted index entry at `rel` and then

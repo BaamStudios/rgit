@@ -868,18 +868,7 @@ fn probe_filemode(_: &Path) -> bool {
 
 /// Whether symbolic links can be created in `dir`.
 fn probe_symlinks(dir: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        let probe = rgit_fs::path::join(dir, format!("tmp-symlink-probe-{}", std::process::id()));
-        let ok = std::os::unix::fs::symlink("testing", &probe).is_ok();
-        let _ = fs::remove_file(&probe);
-        ok
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = dir;
-        false
-    }
+    rgit_fs::probe_symlinks(dir)
 }
 
 /// Whether `core.precomposeUnicode` exists on this platform (macOS; the

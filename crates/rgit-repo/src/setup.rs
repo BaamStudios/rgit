@@ -628,6 +628,10 @@ fn check_ownership(
         Ok(warnings)
     } else {
         Err(Error::DubiousOwnership {
+            owners: safe::owners_report(
+                &report,
+                safe::env_bool(protected.env(), "GIT_TEST_ASSUME_DIFFERENT_OWNER"),
+            ),
             path: report,
             warnings,
         })

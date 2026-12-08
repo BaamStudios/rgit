@@ -345,8 +345,7 @@ impl DirDiff<'_> {
                     std::fs::create_dir_all(p).map_err(io)?;
                 }
                 if meta.file_type().is_symlink() {
-                    let link = std::fs::read_link(&wt).map_err(io)?;
-                    let mut t = link.as_os_str().as_encoded_bytes().to_vec();
+                    let mut t = rgit_fs::read_link_bytes(&wt).map_err(io)?;
                     t.push(b'\n');
                     std::fs::write(&target, t).map_err(io)?;
                 } else if meta.is_file() {
