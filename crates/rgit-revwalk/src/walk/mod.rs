@@ -287,6 +287,8 @@ const EXPANDED: u32 = 1 << 15;
 const ADDED: u32 = 1 << 16;
 /// `--cherry-mark`: the other side has an equivalent change.
 const PATCHSAME: u32 = 1 << 17;
+/// Excluded, and its parents were excluded too.
+const PARENTS_EXCLUDED: u32 = 1 << 18;
 
 #[derive(Debug)]
 struct Node {
@@ -577,6 +579,16 @@ impl<S: CommitSource> Walk<S> {
         })
     }
 
+    /// A root commit (as read) that history simplification found TREESAME,
+    /// that is, whose limited tree equals the empty tree.
+    pub fn is_treesame_root(&self, id: &ObjectId) -> bool {
+        self.index.get(id).is_some_and(|&n| {
+            let node = &self.nodes[n as usize];
+            let read = node.orig_parents.as_deref().unwrap_or(&node.parents);
+            node.flags & TREESAME != 0 && read.is_empty()
+        })
+    }
+
     /// Committer time of a commit the walk has read.
     pub fn time(&self, id: &ObjectId) -> Option<i64> {
         self.index.get(id).map(|&n| self.nodes[n as usize].time)
@@ -830,10 +842,10 @@ impl<S: CommitSource> Walk<S> {
         let mut stack = vec![n];
         while let Some(n) = stack.pop() {
             let node = &mut self.nodes[n as usize];
-            if node.flags & UNINTERESTING != 0 {
+            if node.flags & PARENTS_EXCLUDED != 0 {
                 continue;
             }
-            node.flags |= UNINTERESTING;
+            node.flags |= UNINTERESTING | PARENTS_EXCLUDED;
             let node = &self.nodes[n as usize];
             let parents = node.orig_parents.as_deref().unwrap_or(&node.parents);
             let count = if self.opts.exclude_first_parent_only {
@@ -841,9 +853,12 @@ impl<S: CommitSource> Walk<S> {
             } else {
                 parents.len()
             };
-            for p in &parents[..count] {
-                if let Some(&pn) = self.index.get(p) {
-                    stack.push(pn);
+            let parents: Vec<ObjectId> = parents[..count].to_vec();
+            for p in parents {
+                match self.index.get(&p) {
+                    Some(&pn) => stack.push(pn),
+                    // Not read yet: it is excluded when it is.
+                    None => *self.pending_flags.entry(p).or_default() |= UNINTERESTING,
                 }
             }
         }
@@ -1197,7 +1212,11 @@ impl<S: CommitSource> Walk<S> {
             for p in parents {
                 let known = self.index.contains_key(&p);
                 let pn = self.node(&p)?;
-                if !known {
+                // A parent that `--remove-empty` cut was never walked either.
+                let cut = self.opts.remove_empty
+                    && self.nodes[n as usize].flags & ADDED != 0
+                    && self.nodes[pn as usize].flags & (SIMPLIFIED | UNINTERESTING) == 0;
+                if !known || cut {
                     self.nodes[pn as usize].flags |= UNREACHED;
                 }
                 let flags = &mut self.nodes[pn as usize].flags;
@@ -1205,6 +1224,19 @@ impl<S: CommitSource> Walk<S> {
                     continue;
                 }
                 *flags |= BOUNDARY;
+                // `--remove-empty`: a boundary commit without any of the
+                // paths has no parents either (observed with
+                // `rev-list --remove-empty --boundary --parents`).
+                if self.opts.remove_empty
+                    && self.nodes[pn as usize].flags & SIMPLIFIED == 0
+                    && !self.nodes[pn as usize].parents.is_empty()
+                {
+                    let pid = self.nodes[pn as usize].id;
+                    if self.source.treesame(&pid, None)? {
+                        let node = &mut self.nodes[pn as usize];
+                        node.orig_parents = Some(std::mem::take(&mut node.parents).into());
+                    }
+                }
                 out.push_front(pn);
             }
         }

@@ -318,6 +318,12 @@ fn decode_euc_jp(data: &[u8]) -> Option<Vec<u8>> {
     let mut i = 0;
     while i < data.len() {
         let len = match data[i] {
+            // The C1 controls stand for themselves (as in iconv).
+            b @ (0x80..=0x8D | 0x90..=0x9F) => {
+                out.push(char::from(b));
+                i += 1;
+                continue;
+            }
             0x8E => 2,
             0x8F => 3,
             0xA9..=0xAF | 0xF5..=0xFE => return None,
@@ -350,6 +356,10 @@ fn encode_euc_jp(s: &str) -> Option<Vec<u8>> {
         // encoding_rs has their full-width forms.
         if let Some((bytes, _)) = EUC_JP_CLASSIC.iter().find(|(_, x)| *x == c) {
             out.extend_from_slice(bytes);
+            continue;
+        }
+        if matches!(c, '\u{80}'..='\u{8D}' | '\u{90}'..='\u{9F}') {
+            out.push(c as u8);
             continue;
         }
         let (bytes, _, had_errors) = encoding_rs::EUC_JP.encode(c.encode_utf8(&mut buf));
@@ -547,5 +557,16 @@ mod tests {
         );
         assert!(ej.from_utf8("\u{ffe0}".as_bytes()).is_none());
         assert!(ej.to_utf8(b"\xad\xa1").is_none());
+        // The last JIS X 0212 rows and the C1 controls (as iconv does).
+        assert_eq!(
+            ej.from_utf8("\u{4e02}".as_bytes()).unwrap(),
+            b"\x8f\xb0\xa1"
+        );
+        assert_eq!(
+            ej.from_utf8("\u{80}\u{9f}".as_bytes()).unwrap(),
+            b"\x80\x9f"
+        );
+        assert!(ej.from_utf8("\u{8e}".as_bytes()).is_none());
+        assert_eq!(ej.to_utf8(b"\x80\x9f").unwrap(), "\u{80}\u{9f}".as_bytes());
     }
 }
