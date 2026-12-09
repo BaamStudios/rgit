@@ -139,6 +139,12 @@ fn label(id: &ObjectId, name: Option<&str>) -> String {
     }
 }
 
+/// A path as git prints it: with `/` separators on every platform.
+fn slash_path(p: &std::path::Path) -> String {
+    let s = p.display().to_string();
+    if cfg!(windows) { s.replace('\\', "/") } else { s }
+}
+
 /// Print one event of the checker as git does.
 fn print_event(ev: Event<'_>) {
     let mut err = std::io::stderr().lock();
@@ -149,7 +155,7 @@ fn print_event(ev: Event<'_>) {
                 Step::RefDatabase => msg::CHECKING_REF_DATABASE.to_owned(),
                 Step::RefsConsistency => msg::CHECKING_REFS_CONSISTENCY.to_owned(),
                 Step::Ref(name) => msg::checking(name),
-                Step::PackedRefs(p) => msg::checking(&format!("packed-refs file {}", p.display())),
+                Step::PackedRefs(p) => msg::checking(&format!("packed-refs file {}", slash_path(p))),
                 Step::ObjectDirectories { several: true } => msg::CHECKING_OBJECT_DIRECTORIES.to_owned(),
                 Step::ObjectDirectories { several: false } => msg::CHECKING_OBJECT_DIRECTORY.to_owned(),
                 Step::Object { id, kind } => msg::checking(&format!("{} {id}", kind.name())),
