@@ -162,7 +162,7 @@ pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+        rgit_fs::path::path_from_bytes(bytes)
     }
 }
 
@@ -177,6 +177,17 @@ pub(crate) fn lossy(p: &[u8]) -> String {
 /// The text of an I/O error as `strerror` prints it.
 pub(crate) fn strerror(e: &io::Error) -> String {
     rgit_fs::messages::strerror(e)
+}
+
+/// How the program ends at once with `fatal: <message>` (see
+/// [`set_fatal_handler`]).
+static FATAL: std::sync::OnceLock<fn(&str) -> !> = std::sync::OnceLock::new();
+
+/// Sets what ends the program with `fatal: <message>` where git dies in the
+/// middle of a checkout (a directory that is too long to create on
+/// Windows). Without it the failure is an ordinary [`CheckoutError`].
+pub fn set_fatal_handler(die: fn(&str) -> !) {
+    let _ = FATAL.set(die);
 }
 
 /// Makes every leading directory of `rel` (relative to `root`) a real
@@ -308,6 +319,14 @@ fn create_leading_dirs_from(
             }
             Err(_) => {}
         }
+        if let Err(e) = rgit_fs::longpath::check(rgit_fs::longpath::Call::Mkdir, &full) {
+            // Git for Windows dies here instead of going on with the
+            // other files.
+            if let Some(die) = FATAL.get() {
+                die(&msg::cannot_create_directory(&lossy(dir), &strerror(&e)));
+            }
+            return Err(fail(&e));
+        }
         fs::create_dir(&full).map_err(|e| fail(&e))?;
     }
     Ok(())
@@ -368,6 +387,8 @@ pub fn write_entry(
         path: lossy(rel),
         error: strerror(e),
     };
+    // Windows without `core.longpaths`: the file cannot be created.
+    rgit_fs::longpath::check(rgit_fs::longpath::Call::Open, &full).map_err(|e| create_err(&e))?;
     if entry.mode.is_gitlink() {
         match fs::symlink_metadata(&full) {
             Ok(m) if m.is_dir() => {}

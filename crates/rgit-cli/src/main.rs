@@ -961,6 +961,9 @@ fn run_command_line(args: Vec<String>) -> i32 {
         Err(die) => die.emit(),
     };
     convert::hand_over();
+    if code == 0 && global::failure_at_end() {
+        return 1;
+    }
     code
 }
 
@@ -983,6 +986,7 @@ fn main() {
     // Lock and temp files go away on exit and on a terminating signal
     // (the hooks are installed with the first lock, see `rgit_fs`).
     rgit_fs::enable_cleanup_on_exit();
+    rgit_odb::set_alternates_error_hook(odb_env::alternates_error);
     // `GIT_TRACE*` and trace2 settings come from the environment.
     rgit_trace::configure_from_env();
     #[cfg(windows)]

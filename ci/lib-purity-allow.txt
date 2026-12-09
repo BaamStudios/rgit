@@ -29,6 +29,7 @@ crates/rgit-fs/src/fsync.rs:static DISABLED  #724 GIT_TEST_FSYNC switch of the t
 crates/rgit-fs/src/fsync.rs:std::env::var  #724 GIT_TEST_FSYNC switch of the test suite, read once
 crates/rgit-fs/src/fsync.rs:static BATCH_DIR  #724 pending core.fsyncMethod=batch flush; belongs into the object database's write session
 crates/rgit-fs/src/hidden.rs:static MODE  #724 core.hideDotFiles (Windows) set by the host; should come with the write options
+crates/rgit-fs/src/longpath.rs:static ENABLED  #681 core.longpaths (Windows) set by the host; should come with the write options
 crates/rgit-fs/src/path.rs:std::env::current_dir  #734 rgit_fs::path::current_dir: git's form of the current directory for the command line
 crates/rgit-fs/src/redirect.rs:std::env::var_os  #734 GIT_REDIRECT_STD* (Windows): process start-up helper called only by the command line
 crates/rgit-fs/src/redirect.rs:std::io::stderr  #734 GIT_REDIRECT_STD* (Windows): process start-up helper called only by the command line
@@ -69,6 +70,7 @@ crates/rgit-messages/src/gettext/locale.rs:std::env::var  #724 LC_ALL/LC_CTYPE/L
 crates/rgit-messages/src/gettext/mod.rs:static STATE  #724 message catalogs loaded once from the process locale
 crates/rgit-messages/src/gettext/mod.rs:std::env::var  #724 message catalogs loaded once from the process locale
 crates/rgit-object/src/alloc.rs:static LIMIT  #724 GIT_ALLOC_LIMIT set once by the host (rgit_object::alloc::set_limit); default no limit
+crates/rgit-odb/src/alternates.rs:static HOOK  #681 error sink for alternates the command line sets once (rgit_odb::set_alternates_error_hook); should come with the open options
 crates/rgit-odb/src/lazy.rs:thread_local! ACTIVE  #734 per-thread recursion guard of the lazy fetcher, no settings
 crates/rgit-options/src/lib.rs:std::io::stdout  #724 ParseOutput::emit prints usage/help for the command line
 crates/rgit-options/src/lib.rs:std::io::stderr  #724 ParseOutput::emit prints usage/help for the command line
@@ -120,6 +122,7 @@ crates/rgit-pack/src/bitmap/write.rs:thread_local! SLOT  #602 performance cache,
 crates/rgit-porcelain/src/store.rs:static NEXT  #604 performance cache, no observable state (slot numbers of the per-thread delta caches)
 crates/rgit-porcelain/src/store.rs:thread_local! SLOT  #604 performance cache, no observable state (per-thread delta cache slot)
 crates/rgit-refs/src/files/mod.rs:static SHARED_PACKED  #602 performance cache of parsed packed-refs, keyed by path and checked against the file's stat stamp like each store's own cache, dropped on write; no settings
+crates/rgit-unpack/src/checkout.rs:static FATAL  #681 how git dies in the middle of a checkout, set once by the command line (rgit_unpack::set_fatal_handler)
 crates/rgit-unpack/src/checkout.rs:thread_local! KNOWN_DIR  #604 performance cache, no observable state (last leading directory known to exist, rechecked on failure)
 crates/rgit-fs/src/link.rs:std::env::var  #724 MSYS winsymlinks setting read by the symlink probe of init (Windows only), as Git for Windows does
 crates/rgit-fs/src/registry.rs:std::process::exit  #682 rgit_fs::exit: ends the process after the lock files are removed (command line only)

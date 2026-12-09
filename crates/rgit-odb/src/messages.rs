@@ -104,6 +104,25 @@ pub fn alternates_too_deep(dir: &Path) -> String {
     )
 }
 
+/// What git says (after `error: `) about an alternate object directory
+/// that is not there: `object directory <dir> does not exist; check
+/// .git/objects/info/alternates`, or when even its parent is missing
+/// `unable to normalize alternate object path: <raw>` (`raw` is the
+/// absolute path as it was written, `dir` is it normalized).
+pub fn alternate_missing(raw: &Path, dir: &Path) -> String {
+    if dir.parent().is_some_and(Path::is_dir) {
+        format!(
+            "object directory {} does not exist; check .git/objects/info/alternates",
+            dir.display()
+        )
+    } else {
+        format!(
+            "unable to normalize alternate object path: {}",
+            raw.display()
+        )
+    }
+}
+
 /// `insufficient permission for adding an object to repository database
 /// <dir>` (a new object cannot be created).
 pub fn insufficient_permission(dir: &Path) -> String {

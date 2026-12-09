@@ -591,6 +591,7 @@ impl Push<'_> {
             is_main_git_dir: &|dot_git: &std::path::Path| {
                 std::fs::canonicalize(dot_git).is_ok_and(|real| Some(real) == git_dir)
             },
+            unreadable: Vec::new(),
         };
         if walk.names.is_some() {
             walk.walk_typed_directories();

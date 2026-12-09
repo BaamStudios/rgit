@@ -369,7 +369,7 @@ pub fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        root.join(String::from_utf8_lossy(rel).as_ref())
+        root.join(rgit_fs::path::path_from_bytes(rel))
     }
 }
 
@@ -382,7 +382,10 @@ pub fn has_untracked(root: &Path, dir: &[u8], ex: &mut Excludes) -> bool {
         .flatten()
         .map(|e| {
             let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-            (e.file_name().as_encoded_bytes().to_vec(), is_dir)
+            (
+                rgit_fs::path::bytes_of_os(&e.file_name()).into_owned(),
+                is_dir,
+            )
         })
         .collect();
     names.sort();

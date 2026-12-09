@@ -67,6 +67,7 @@ mod zlib;
 
 pub use alternates::{
     resolve as resolve_alternates, resolve_reporting as resolve_alternates_reporting,
+    set_error_hook as set_alternates_error_hook,
 };
 pub use db::{
     LargeObjectOptions, MAX_REPLACE_DEPTH, ObjectDatabase, PrefixMatch, ReadObjectError,
