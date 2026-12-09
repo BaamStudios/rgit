@@ -1346,8 +1346,6 @@ do 'git commit --amend && git rebase --continue'.";
 pub mod grep {
     /// No pattern was given.
     pub const NO_PATTERN: &str = "no pattern given";
-    /// PCRE2's reason for an unknown `(*VERB)` at the start of a `-P` pattern.
-    pub const PCRE_BAD_VERB: &str = "(*VERB) not recognized or malformed";
     /// `--and` at the start of an expression.
     pub const AND_NOT_PRECEDED: &str = "--and not preceded by pattern expression";
     /// `--and` at the end of an expression.
@@ -1366,9 +1364,21 @@ pub mod grep {
         format!("incomplete pattern expression group: {token}")
     }
 
-    /// The pattern that did not compile, as git reports it.
-    pub fn bad_pattern(pattern: &str, reason: &str) -> String {
-        format!("command line, '{pattern}': {reason}")
+    /// A `-P` pattern the JIT cannot compile. Starts with U+0001: the
+    /// message stands as it is, without the pattern prefix.
+    pub fn pcre_jit_failed(pattern: &str, code: i32) -> String {
+        format!(
+            "\u{1}Couldn't JIT the PCRE2 pattern '{pattern}', got '{code}'\nPerhaps prefix (*NO_JIT) to your pattern?"
+        )
+    }
+
+    /// The pattern that did not compile, as git reports it (`origin`:
+    /// `command line`, `-e option` or `In '<file>' at <n>`).
+    pub fn bad_pattern(origin: &str, pattern: &str, reason: &str) -> String {
+        if let Some(raw) = reason.strip_prefix('\u{1}') {
+            return raw.to_string();
+        }
+        format!("{origin}, '{pattern}': {reason}")
     }
 
     /// `--untracked` (or `--no-index`) with revisions.

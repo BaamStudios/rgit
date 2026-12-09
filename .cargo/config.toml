@@ -1,0 +1,3 @@
+# Link the PCRE2 that rgit-pcre2 bundles, so rgit does not depend on a system library.
+[env]
+PCRE2_SYS_STATIC = "1"

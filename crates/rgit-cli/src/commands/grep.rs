@@ -94,6 +94,8 @@ fn pattern_file(file: &str) -> Result<Vec<String>, CallbackError> {
 /// The command line, parsed.
 struct Args {
     tokens: Vec<Token>,
+    /// Where each pattern token came from (for the error message).
+    origins: Vec<String>,
     rest: Vec<String>,
     dashdash: Option<usize>,
     cached: bool,
@@ -121,6 +123,7 @@ struct Args {
 
 fn parse_args(argv: &[String]) -> Result<Args, Die> {
     let tokens: RefCell<Vec<Token>> = RefCell::new(Vec::new());
+    let origins: RefCell<Vec<String>> = RefCell::new(Vec::new());
     let cached = Cell::new(false);
     let no_index = Cell::new(0);
     let untracked = Cell::new(false);
@@ -260,13 +263,16 @@ fn parse_args(argv: &[String]) -> Result<Args, Die> {
             ),
             Opt::group(""),
             Opt::callback('f', None, Some("file"), msg::HELP_FILE, |v, _| {
-                for p in pattern_file(v.unwrap_or_default())? {
+                let file = v.unwrap_or_default();
+                for (n, p) in pattern_file(file)?.into_iter().enumerate() {
+                    origins.borrow_mut().push(format!("In '{file}' at {}", n + 1));
                     tokens.borrow_mut().push(Token::Pattern(p));
                 }
                 Ok(())
             })
             .noneg(),
             Opt::callback('e', None, Some("pattern"), msg::HELP_PATTERN, |v, _| {
+                origins.borrow_mut().push("-e option".into());
                 push(Token::Pattern(v.unwrap_or_default().to_string()))
             })
             .noneg(),
@@ -323,6 +329,7 @@ fn parse_args(argv: &[String]) -> Result<Args, Die> {
     let threads = threads.get();
     Ok(Args {
         tokens: tokens.into_inner(),
+        origins: origins.into_inner(),
         rest,
         dashdash: None,
         cached: cached.get(),
@@ -546,6 +553,17 @@ impl Grepper<'_> {
 
     /// Search `data` of `path` shown as `name`.
     fn search(&mut self, name: &[u8], path: Option<&[u8]>, data: &[u8]) -> Result<(), Die> {
+        self.search_found(name, path, data, None)
+    }
+
+    /// [`Grepper::search`] with what a thread already found out.
+    fn search_found(
+        &mut self,
+        name: &[u8],
+        path: Option<&[u8]>,
+        data: &[u8],
+        found: Option<rgit_porcelain::grep::Found>,
+    ) -> Result<(), Die> {
         if path.is_some() && self.attrs.no_repo_source {
             return Err(Die::Fatal(msg::ATTR_SOURCE_WITHOUT_REPO.into()));
         }
@@ -568,7 +586,11 @@ impl Grepper<'_> {
             binary,
             funcname,
         };
-        self.printer.grep(self.matcher, &src);
+        self.printer.grep(self.matcher, &src, found);
+        if let Some(e) = self.printer.error.take() {
+            self.flush();
+            return Err(Die::Fatal(e));
+        }
         if self.printer.out.len() >= 64 * 1024 {
             self.flush();
         }
@@ -616,6 +638,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return Err(Die::Fatal(msg::NO_PATTERN.into()));
         }
         let p = args.rest.remove(0);
+        args.origins.push("command line".into());
         args.tokens.push(Token::Pattern(p));
     }
     args.dashdash = args.rest.iter().position(|a| a == "--");
@@ -674,13 +697,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let syn = syntax(&args, &config);
     let utf8 = crate::grep::pattern::utf8_locale();
     let mut atoms = Vec::new();
-    for p in &patterns {
+    for (i, p) in patterns.iter().enumerate() {
         // Only `-P` takes a NUL byte (which can only come from `-f`).
         if syn != Syntax::Perl && p.contains('\0') {
             return Err(Die::Fatal(msg::NUL_IN_PATTERN.into()));
         }
         let atom = Atom::new(p, syn, args.icase, args.word, utf8)
-            .map_err(|reason| Die::Fatal(msg::bad_pattern(p, &reason)))?;
+            .map_err(|reason| {
+                let line = Atom::failing_line(p, syn, args.icase, args.word, utf8);
+                let origin = args.origins.get(i).map_or("command line", String::as_str);
+                Die::Fatal(msg::bad_pattern(origin, line, &reason))
+            })?;
         atoms.push(atom);
     }
     let matcher = Matcher::new(expr, atoms, args.all_match, args.invert);
@@ -879,6 +906,23 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         submodules: recurse_submodules.then_some(&*ctx),
     };
 
+    let threads = match args.threads.or_else(|| {
+        config.int("grep.threads").ok().flatten().map(|n| n as i32)
+    }) {
+        Some(n) if n > 0 => n as usize,
+        _ => std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(if matches!(syn, Syntax::Perl) { MAX_PCRE_THREADS } else { MAX_GREP_THREADS }),
+    };
+    let make_parallel = |g: &Grepper<'_>| {
+        (threads > 1 && !recurse_submodules && !args.textconv && !g.printer.opts.files_without_match)
+            .then_some(Parallel {
+                threads,
+                max_count: g.printer.opts.search_limit(),
+                after: g.printer.opts.after,
+            })
+    };
+
     match target {
         Target::WorkTree { untracked } => {
             let root = work_tree.clone().expect("work tree");
@@ -908,28 +952,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 queue.extend(files);
             }
             let mut queue = untracked.then_some(&mut queue);
-            // Threads read the files and rule out those without a match;
-            // what is printed is decided in order as before. Only when
-            // nothing else needs the files without a match (`-L`, textconv)
-            // and no untracked files or submodules are interleaved.
-            let threads = match args.threads.or_else(|| {
-                config.int("grep.threads").ok().flatten().map(|n| n as i32)
-            }) {
-                Some(n) if n > 0 => n as usize,
-                _ => std::thread::available_parallelism()
-                    .map_or(1, |n| n.get())
-                    .min(MAX_GREP_THREADS),
-            };
-            let parallel = (threads > 1
-                && queue.is_none()
-                && !recurse_submodules
-                && !args.textconv
-                && !g.printer.opts.files_without_match)
-                .then_some(Parallel {
-                    threads,
-                    max_count: g.printer.opts.max_count,
-                    after: g.printer.opts.after,
-                });
+            // Threads search the files; what is printed is decided in order
+            // as before. Only when nothing else needs the files without a
+            // match (`-L`, textconv) and no untracked files or submodules
+            // are interleaved.
+            let parallel = make_parallel(&g).filter(|_| queue.is_none());
             match parallel {
                 Some(p) => grep_worktree_parallel(&mut g, &repo, &replace, &index, &root, &p)?,
                 None => grep_index(&mut g, &repo, &replace, &index, Some(&root), b"", &mut queue)?,
@@ -959,7 +986,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 let mut ids = Vec::new();
                 tree_blobs(&g, &repo, &replace, &id, b"", &mut ids);
                 repo.odb().prefetch(&ids);
-                grep_tree(&mut g, &repo, &replace, &id, b"", 0, &label)?;
+                match make_parallel(&g) {
+                    Some(p) => grep_tree_parallel(&mut g, &repo, &replace, &id, &label, &p)?,
+                    None => grep_tree(&mut g, &repo, &replace, &id, b"", 0, &label)?,
+                }
             }
         }
     }
@@ -1004,17 +1034,138 @@ fn grep_untracked(
 /// memory (its own regex caches and buffers).
 const MAX_GREP_THREADS: usize = 4;
 
-/// What the threads of [`grep_worktree_parallel`] need.
+/// The same for `-P` patterns, whose matching costs enough to use more
+/// (git uses up to 8).
+const MAX_PCRE_THREADS: usize = 8;
+
+/// What the threads of [`grep_parallel`] need.
 struct Parallel {
     threads: usize,
     max_count: Option<usize>,
     after: usize,
 }
 
+/// How many files a search needs before threads are worth starting.
+const PARALLEL_MIN_FILES: usize = 32;
+
+/// Search `n` files with threads and print them in order as before.
+/// `by_worker(i)`: a thread loads file `i` (`load`); the others are
+/// loaded by the thread that prints. `target(i)`: the label and path of
+/// file `i`. The threads search the files and hand over the result with
+/// the file, those without a selected line are dropped (they print
+/// nothing); a failed search is handed over too (the printing thread
+/// dies with it).
+fn grep_parallel(
+    g: &mut Grepper<'_>,
+    n: usize,
+    p: &Parallel,
+    by_worker: &(dyn Fn(usize) -> bool + Sync),
+    load: &(dyn Fn(usize) -> Option<Vec<u8>> + Sync),
+    target: &dyn Fn(usize) -> (Vec<u8>, Vec<u8>),
+) -> Result<(), Die> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex};
+    /// How far the workers may run ahead of the output (bounds the
+    /// matching file contents held at once).
+    const AHEAD: usize = 1024;
+    // Per item, once a worker is done with it: the contents and what the
+    // search decided, if there is a selected line.
+    type Done = Option<(Vec<u8>, rgit_porcelain::grep::Found)>;
+    let found: Vec<Mutex<Option<Done>>> = (0..n).map(|_| Mutex::new(None)).collect();
+    let next = AtomicUsize::new(0);
+    let consumed = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    // Signals a finished item (to the output) and output progress (to
+    // the workers); conditions are changed before and checked under it.
+    let gate = (Mutex::new(()), Condvar::new());
+    fn lock(m: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    let threads = p.threads.min(n.div_ceil(PARALLEL_MIN_FILES)).max(1);
+    std::thread::scope(|s| -> Result<(), Die> {
+        for _ in 0..threads {
+            // Each worker has its own matcher (sharing the compiled
+            // patterns).
+            let m = g.matcher.clone();
+            let (found, next, consumed, stop, gate) = (&found, &next, &consumed, &stop, &gate);
+            s.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= n {
+                        break;
+                    }
+                    {
+                        let mut guard = lock(&gate.0);
+                        while i >= consumed.load(Ordering::Acquire) + AHEAD && !stop.load(Ordering::Acquire) {
+                            guard = gate.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                    }
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if !by_worker(i) {
+                        continue;
+                    }
+                    // A failed search is left to the printing thread
+                    // (it dies there).
+                    let done: Done = load(i).and_then(|data| {
+                        let r = rgit_porcelain::grep::search(&m, &data, p.max_count, p.after);
+                        let wanted = r.count > 0 || r.error.is_some();
+                        let found = r.into_found();
+                        wanted.then_some((data, found))
+                    });
+                    *found[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(done);
+                    let _guard = lock(&gate.0);
+                    gate.1.notify_all();
+                }
+            });
+        }
+        let finish = || {
+            stop.store(true, Ordering::Release);
+            let _guard = lock(&gate.0);
+            gate.1.notify_all();
+        };
+        #[allow(clippy::needless_range_loop)] // `i` also indexes the callbacks
+        for i in 0..n {
+            if g.done() {
+                break;
+            }
+            let (data, pre) = if by_worker(i) {
+                let mut guard = lock(&gate.0);
+                let done = loop {
+                    if let Some(d) = found[i].lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        break d;
+                    }
+                    guard = gate.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                };
+                consumed.store(i + 1, Ordering::Release);
+                gate.1.notify_all();
+                drop(guard);
+                match done {
+                    Some((d, f)) => (d, Some(f)),
+                    None => continue,
+                }
+            } else {
+                consumed.store(i + 1, Ordering::Release);
+                match load(i) {
+                    Some(d) => (d, None),
+                    None => continue,
+                }
+            };
+            let (label, path) = target(i);
+            let name = g.shown(&label, &path);
+            if let Err(err) = g.search_found(&name, Some(&path), &data, pre) {
+                finish();
+                return Err(err);
+            }
+        }
+        finish();
+        Ok(())
+    })
+}
+
 /// [`grep_index`] of the work tree files, without untracked files and
-/// submodules, with threads reading the files and dropping those without
-/// a selected line (they print nothing); the rest is searched and printed
-/// in index order as before.
+/// submodules, with threads (see [`grep_parallel`]).
 fn grep_worktree_parallel(
     g: &mut Grepper<'_>,
     repo: &Repo,
@@ -1023,11 +1174,6 @@ fn grep_worktree_parallel(
     root: &Path,
     p: &Parallel,
 ) -> Result<(), Die> {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Condvar, Mutex};
-    /// How far the workers may run ahead of the output (bounds the
-    /// matching file contents held at once).
-    const AHEAD: usize = 1024;
     let mut items = Vec::new();
     let mut walk = IndexWalk::new(true);
     while let Some(item) = walk.next(index.entries(), |p| g.wanted(p)) {
@@ -1039,94 +1185,61 @@ fn grep_worktree_parallel(
             items.push((entry, from_worktree));
         }
     }
-    // Per item, once a worker is done with it: the contents if they have
-    // a selected line.
-    let found: Vec<Mutex<Option<Option<Vec<u8>>>>> = items.iter().map(|_| Mutex::new(None)).collect();
-    let next = AtomicUsize::new(0);
-    let consumed = AtomicUsize::new(0);
-    let stop = AtomicBool::new(false);
-    // Signals a finished item (to the output) and output progress (to
-    // the workers); conditions are changed before and checked under it.
-    let gate = (Mutex::new(()), Condvar::new());
-    fn lock(m: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
-        m.lock().unwrap_or_else(|e| e.into_inner())
+    let odb = repo.odb();
+    let load = |i: usize| {
+        let (e, from_worktree) = &items[i];
+        if *from_worktree {
+            read_worktree_file(root, e.path())
+        } else {
+            odb.read(&replace.get(&e.id)).ok().flatten().map(|o| o.data)
+        }
+    };
+    grep_parallel(
+        g,
+        items.len(),
+        p,
+        &|i| items[i].1,
+        &load,
+        &|i| (Vec::new(), items[i].0.path().to_vec()),
+    )
+}
+
+/// [`grep_tree`] of the blobs of `tree`, without submodules, with threads
+/// (see [`grep_parallel`]).
+fn grep_tree_parallel(
+    g: &mut Grepper<'_>,
+    repo: &Repo,
+    replace: &Replacements,
+    tree: &rgit_hash::ObjectId,
+    label: &[u8],
+    p: &Parallel,
+) -> Result<(), Die> {
+    let mut items: Vec<(Vec<u8>, rgit_hash::ObjectId)> = Vec::new();
+    let mut walk = TreeWalk::new(*tree, b"");
+    let read = |id: &rgit_hash::ObjectId| match repo.read_object(&replace.get(id)) {
+        Some(Object::Tree(t)) => Some(t.entries),
+        _ => None,
+    };
+    let dirs = |p: &[u8]| g.pathspec.dir_interest(p) != DirInterest::None;
+    while let Some(item) = walk.next(read, dirs) {
+        match item {
+            Err(id) => return Err(Die::Fatal(msg::unable_to_read(&id.to_hex()))),
+            Ok(item) if !item.submodule && g.wanted(item.path) => {
+                items.push((item.path.to_vec(), replace.get(&item.id)));
+            }
+            Ok(_) => {}
+        }
     }
-    let threads = p.threads.min(items.len().div_ceil(32)).max(1);
-    std::thread::scope(|s| -> Result<(), Die> {
-        for _ in 0..threads {
-            // Each worker has its own matcher (sharing the compiled
-            // patterns).
-            let m = g.matcher.clone();
-            let (items, found, next, consumed, stop, gate) =
-                (&items, &found, &next, &consumed, &stop, &gate);
-            s.spawn(move || {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((e, from_worktree)) = items.get(i) else {
-                        break;
-                    };
-                    {
-                        let mut guard = lock(&gate.0);
-                        while i >= consumed.load(Ordering::Acquire) + AHEAD && !stop.load(Ordering::Acquire) {
-                            guard = gate.1.wait(guard).unwrap_or_else(|e| e.into_inner());
-                        }
-                    }
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if !from_worktree {
-                        continue;
-                    }
-                    let data = read_worktree_file(root, e.path()).filter(|d| {
-                        rgit_porcelain::grep::search(&m, d, p.max_count, p.after).count > 0
-                    });
-                    *found[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(data);
-                    let _guard = lock(&gate.0);
-                    gate.1.notify_all();
-                }
-            });
-        }
-        let finish = || {
-            stop.store(true, Ordering::Release);
-            let _guard = lock(&gate.0);
-            gate.1.notify_all();
-        };
-        for (i, (e, from_worktree)) in items.iter().enumerate() {
-            if g.done() {
-                break;
-            }
-            let data = if *from_worktree {
-                let mut guard = lock(&gate.0);
-                let data = loop {
-                    if let Some(d) = found[i].lock().unwrap_or_else(|e| e.into_inner()).take() {
-                        break d;
-                    }
-                    guard = gate.1.wait(guard).unwrap_or_else(|e| e.into_inner());
-                };
-                consumed.store(i + 1, Ordering::Release);
-                gate.1.notify_all();
-                drop(guard);
-                match data {
-                    Some(d) => d,
-                    None => continue,
-                }
-            } else {
-                consumed.store(i + 1, Ordering::Release);
-                match repo.odb().read(&replace.get(&e.id)).ok().flatten() {
-                    Some(o) => o.data,
-                    None => continue,
-                }
-            };
-            let path = e.path().to_vec();
-            let name = g.shown(b"", &path);
-            if let Err(err) = g.search(&name, Some(&path), &data) {
-                finish();
-                return Err(err);
-            }
-        }
-        finish();
-        Ok(())
-    })
+    let odb = repo.odb();
+    let load = |i: usize| odb.read(&items[i].1).ok().flatten().map(|o| o.data);
+    grep_parallel(
+        g,
+        items.len(),
+        p,
+        &|_| true,
+        &load,
+        &|i| (label.to_vec(), items[i].0.clone()),
+    )
 }
 
 /// Search the index entries: the work tree files when `root` is given
