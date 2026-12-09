@@ -42,6 +42,7 @@ mod fsync;
 mod hidden;
 mod link;
 mod lock;
+pub mod longpath;
 pub mod messages;
 #[cfg(windows)]
 pub mod owner;

@@ -116,6 +116,18 @@ pub fn apply_hide_dot_files(config: &ConfigSet) {
     rgit_fs::set_hide_dot_files(mode);
 }
 
+/// Applies `core.longpaths` (Windows: without it a path of 260 characters
+/// or more cannot be created or opened).
+pub fn apply_long_paths(config: &ConfigSet) {
+    rgit_fs::longpath::set_long_paths(
+        config
+            .bool("core.longpaths")
+            .ok()
+            .flatten()
+            .unwrap_or(false),
+    );
+}
+
 /// The largest `index.maxPathLen`.
 const MAX_PATH_LEN_LIMIT: i64 = 2_147_483_647;
 

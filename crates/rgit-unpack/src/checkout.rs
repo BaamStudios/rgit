@@ -308,6 +308,7 @@ fn create_leading_dirs_from(
             }
             Err(_) => {}
         }
+        rgit_fs::longpath::check(rgit_fs::longpath::Call::Mkdir, &full).map_err(|e| fail(&e))?;
         fs::create_dir(&full).map_err(|e| fail(&e))?;
     }
     Ok(())
@@ -368,6 +369,8 @@ pub fn write_entry(
         path: lossy(rel),
         error: strerror(e),
     };
+    // Windows without `core.longpaths`: the file cannot be created.
+    rgit_fs::longpath::check(rgit_fs::longpath::Call::Open, &full).map_err(|e| create_err(&e))?;
     if entry.mode.is_gitlink() {
         match fs::symlink_metadata(&full) {
             Ok(m) if m.is_dir() => {}

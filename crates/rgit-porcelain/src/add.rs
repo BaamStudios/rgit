@@ -516,6 +516,10 @@ where
     let read_err = |what: &str, e: std::io::Error| {
         EntryError::Read(format!("{what}(\"{shown}\"): {}", strerror(&e)), Some(e))
     };
+    let full = os_path(root, path);
+    // Windows without `core.longpaths`: the file cannot be opened.
+    rgit_fs::longpath::check(rgit_fs::longpath::Call::Open, &full)
+        .map_err(|e| read_err("open", e))?;
     let Some(meta) = checker.lstat(path).map_err(|e| read_err("lstat", e))? else {
         return Ok(None);
     };
@@ -523,7 +527,6 @@ where
     else {
         return Ok(None);
     };
-    let full = os_path(root, path);
     let big = if mode.is_file() && large::streams_file(odb, &meta) {
         let conv = converter().map_err(EntryError::Converter)?;
         if conv.converts(path) {

@@ -193,6 +193,7 @@ impl Listing {
 /// The entries of the directory `dir`.
 fn read_sorted(dir: &Path) -> std::io::Result<Listing> {
     let mut out = Listing::default();
+    rgit_fs::longpath::check(rgit_fs::longpath::Call::ReadDir, dir)?;
     for e in std::fs::read_dir(dir)?.flatten() {
         let name = crate::index_config::precompose().file_name(&e.file_name());
         let name = name.as_slice();
