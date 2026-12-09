@@ -43,7 +43,7 @@ pub fn run(_ctx: &mut Context, argv: &[String]) -> CmdResult {
         },
         None => None,
     };
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     for url in &urls {
         let parts = match parse(url.as_bytes()) {
             Ok(p) => p,

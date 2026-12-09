@@ -294,7 +294,7 @@ fn rgit_unpack_path(rel: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        PathBuf::from(String::from_utf8_lossy(rel).into_owned())
+        rgit_fs::path::path_from_bytes(rel)
     }
 }
 
@@ -465,7 +465,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     if !state.out.is_empty() {
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&state.out);
         let _ = o.flush();
     }

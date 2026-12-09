@@ -83,8 +83,10 @@ pub struct Names {
     pub objects: HashMap<ObjectId, RevName>,
     /// Tips in processing order.
     pub tips: Vec<Tip>,
-    /// Objects as git would have loaded them, for the `--all` order.
-    pub loaded: Vec<ObjectId>,
+    /// Objects as git would have loaded them, for the `--all` order. The
+    /// flag is false for an object only looked up (the target of a tag
+    /// that the filters left out), true when its commit is read as well.
+    pub loaded: Vec<(ObjectId, bool)>,
 }
 
 /// The tips (and the names of non-commit objects) the references of
@@ -111,20 +113,21 @@ pub fn collect_tips(
     for item in listed {
         let IterItem::Ref(r) = item else { continue };
         let Some(oid) = r.oid else { continue };
-        names.loaded.push(oid);
+        names.loaded.push((oid, true));
         let refname = r.name.as_str();
-        if opts.tags && !refname.starts_with("refs/tags/") {
-            continue;
-        }
-        if opts
-            .exclude
-            .iter()
-            .any(|p| subpath_match(refname, p).is_some())
+        // A reference that the filters leave out still has its tag peeled
+        // (each hop looks its target up in git's object table).
+        let mut skip = opts.tags && !refname.starts_with("refs/tags/");
+        if !skip
+            && opts
+                .exclude
+                .iter()
+                .any(|p| subpath_match(refname, p).is_some())
         {
-            continue;
+            skip = true;
         }
         let mut abbreviate = false;
-        if !opts.refs.is_empty() {
+        if !skip && !opts.refs.is_empty() {
             let mut matched = false;
             for p in &opts.refs {
                 match subpath_match(refname, p) {
@@ -136,9 +139,23 @@ pub fn collect_tips(
                     }
                 }
             }
-            if !matched {
-                continue;
+            skip = !matched;
+        }
+        if skip {
+            let mut cur = oid;
+            for _ in 0..64 {
+                let Some((ObjectKind::Tag, data)) = read(objects, &cur) else {
+                    break;
+                };
+                let Ok(tag) = Tag::parse(objects.hash_kind(), &data) else {
+                    break;
+                };
+                let Ok(next) = tag.object() else { break };
+                cur = next;
+                names.loaded.push((cur, false));
+                names.loaded.push((cur, false));
             }
+            continue;
         }
         let from_tag = refname.starts_with("refs/tags/");
         let shown = if abbreviate {
@@ -178,8 +195,8 @@ pub fn collect_tips(
                     deref = true;
                     // Reading the tag and peeling it each look the target
                     // up (twice in git's object table).
-                    names.loaded.push(cur);
-                    names.loaded.push(cur);
+                    names.loaded.push((cur, true));
+                    names.loaded.push((cur, true));
                 }
                 ObjectKind::Commit => {
                     names.tips.push(Tip {
@@ -323,8 +340,8 @@ pub fn name_tips<S: CommitSource<Error = ObjectId>>(
     names: &Names,
     namer: &mut Namer<'_, S>,
 ) -> Result<(), ObjectId> {
-    for id in &names.loaded {
-        if objects.kind(id).ok().flatten() == Some(ObjectKind::Commit) {
+    for (id, read) in &names.loaded {
+        if *read && objects.kind(id).ok().flatten() == Some(ObjectKind::Commit) {
             namer.load(id)?;
         }
     }
@@ -398,7 +415,7 @@ pub fn annotate_line(
 /// parents.
 #[must_use]
 pub fn all_order(
-    refs: &[ObjectId],
+    refs: &[(ObjectId, bool)],
     read: &[ObjectId],
     objects: &dyn ObjectLookup,
     with_trees: bool,
@@ -418,10 +435,11 @@ pub fn all_order(
     };
     let mut parsed = std::collections::HashSet::new();
     // Each reference's commit is read right after its lookups.
-    for (i, id) in refs.iter().enumerate() {
+    for (i, (id, read_it)) in refs.iter().enumerate() {
         let is_commit = matches!(objects.kind(id).ok().flatten(), Some(ObjectKind::Commit));
         table.lookup(*id, is_commit);
-        if is_commit && refs.get(i + 1) != Some(id) && parsed.insert(*id) {
+        if is_commit && *read_it && refs.get(i + 1).map(|r| &r.0) != Some(id) && parsed.insert(*id)
+        {
             parse(&mut table, id);
         }
     }

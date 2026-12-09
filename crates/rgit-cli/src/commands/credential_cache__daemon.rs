@@ -158,7 +158,7 @@ mod imp {
         install_signal_handlers(socket);
 
         {
-            let mut out = io::stdout().lock();
+            let mut out = rgit_fs::stdio::stdout().lock();
             let _ = out.write_all(b"ok\n");
             let _ = out.flush();
         }
@@ -233,7 +233,146 @@ mod imp {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+mod imp {
+    use std::ffi::c_void;
+    use std::io::{self, Read, Write};
+    use std::os::windows::fs::MetadataExt;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use rgit_transport::credential::cache::{After, Cache, parse_request};
+    use rgit_transport::messages as msg;
+
+    use crate::commands::credential_cache::afunix::{self, Listener};
+    use crate::global::strerror;
+    use crate::prelude::*;
+
+    /// How long one client may take to send its request.
+    const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
+    /// How often an idle daemon checks that its socket is still there.
+    const SOCKET_CHECK: Duration = Duration::from_secs(60);
+
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetStdHandle(which: u32, handle: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    /// Closes a standard handle, so that the client that waits for the end
+    /// of our output (a pipe) does not wait for us.
+    fn close_std(which: u32) {
+        // SAFETY: the process owns its standard handles; they are replaced
+        // by none before they are closed.
+        unsafe {
+            let h = GetStdHandle(which);
+            SetStdHandle(which, std::ptr::null_mut());
+            if !h.is_null() {
+                CloseHandle(h);
+            }
+        }
+    }
+
+    /// Our socket is still the one at `socket`.
+    fn socket_is_ours(socket: &Path, created: u64) -> bool {
+        std::fs::symlink_metadata(socket).is_ok_and(|m| m.creation_time() == created)
+    }
+
+    pub fn serve(socket: &Path, debug: bool) -> CmdResult {
+        if !rgit_fs::path::is_absolute(socket) {
+            return Err(Die::Fatal(msg::CACHE_SOCKET_NOT_ABSOLUTE.into()));
+        }
+        if let Some(dir) = socket.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| {
+                Die::Fatal(msg::cache_unable_to_mkdir(
+                    &dir.display().to_string(),
+                    &strerror(&e),
+                ))
+            })?;
+        }
+        let _ = std::fs::remove_file(socket);
+        let listener = afunix::with_short_path(socket, Listener::bind).map_err(|e| {
+            Die::Fatal(msg::cache_unable_to_bind(
+                &socket.display().to_string(),
+                &strerror(&e),
+            ))
+        })?;
+        let created = std::fs::symlink_metadata(socket)
+            .map(|m| m.creation_time())
+            .unwrap_or(0);
+
+        {
+            let mut out = io::stdout().lock();
+            let _ = out.write_all(b"ok\n");
+            let _ = out.flush();
+        }
+        close_std(STD_OUTPUT_HANDLE);
+        if !debug {
+            close_std(STD_ERROR_HANDLE);
+        }
+
+        let mut cache = Cache::new();
+        loop {
+            let now = Instant::now();
+            let wait = cache
+                .next_expiry()
+                .map(|t| t.saturating_duration_since(now))
+                .unwrap_or(SOCKET_CHECK)
+                .min(SOCKET_CHECK);
+            let mut stream = match listener.accept_within(wait) {
+                Ok(Some(s)) => s,
+                Ok(None) => {
+                    if cache.prune(Instant::now()) > 0 && cache.is_empty() {
+                        break;
+                    }
+                    if !socket_is_ours(socket, created) {
+                        return Ok(0);
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+            };
+            let _ = stream.set_read_timeout(Some(CLIENT_TIMEOUT));
+            let mut data = Vec::new();
+            if stream.read_to_end(&mut data).is_err() {
+                continue;
+            }
+            let request = match parse_request(&data, &crate::callbacks::stderr_sink()) {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = writeln!(io::stderr(), "error: {e}");
+                    continue;
+                }
+            };
+            let mut answer = Vec::new();
+            let after = match cache.handle(&request, Instant::now(), &mut answer) {
+                Ok(a) => a,
+                Err(e) => {
+                    let _ = writeln!(io::stderr(), "error: {e}");
+                    After::Continue
+                }
+            };
+            let _ = stream.write_all(&answer);
+            drop(stream);
+            if after == After::Exit {
+                break;
+            }
+        }
+        drop(listener);
+        if socket_is_ours(socket, created) {
+            let _ = std::fs::remove_file(socket);
+        }
+        Ok(0)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 mod imp {
     use std::path::Path;
 

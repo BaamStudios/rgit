@@ -18,7 +18,7 @@ fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
 
 #[cfg(not(unix))]
 fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
-    root.join(String::from_utf8_lossy(rel).as_ref())
+    root.join(rgit_fs::path::path_from_bytes(rel))
 }
 
 /// Matches a path against the pathspec, marking the items that matched
@@ -68,6 +68,7 @@ impl<F: FnMut(&[u8], Option<&mut [bool]>) -> Option<MatchKind>> Matcher for F {
 ///     names: None,
 ///     precompose: Default::default(),
 ///     is_main_git_dir: &|_| false,
+///     unreadable: Vec::new(),
 /// };
 /// walk.walk(b"", false);
 /// for (path, _is_repository) in &walk.found {
@@ -104,6 +105,9 @@ pub struct Walk<'a, M> {
     /// (a work tree inside its own git directory's parent is not an
     /// embedded repository).
     pub is_main_git_dir: &'a dyn Fn(&Path) -> bool,
+    /// The directories that could not be read (git warns `could not open
+    /// directory '<dir>'`), the top directory not among them.
+    pub unreadable: Vec<(Vec<u8>, std::io::Error)>,
 }
 
 impl<M: Matcher> Walk<'_, M> {
@@ -185,8 +189,29 @@ impl<M: Matcher> Walk<'_, M> {
     /// and below; `parent_excluded` says that an ignore rule matched a
     /// directory above.
     pub fn walk(&mut self, dir: &[u8], parent_excluded: bool) {
-        let Ok(rd) = std::fs::read_dir(os_path(&self.root, dir)) else {
-            return;
+        let full = os_path(&self.root, dir);
+        let read = rgit_fs::longpath::check(rgit_fs::longpath::Call::ReadDir, &full)
+            .and_then(|()| rgit_fs::path::check_win32_name(&full))
+            .and_then(|()| std::fs::read_dir(&full));
+        let rd = match read {
+            Ok(rd) => rd,
+            Err(e) => {
+                if !dir.is_empty() {
+                    // Git tells of a directory it cannot read only when the
+                    // pathspec stops at it (or is empty).
+                    let mut named = self.pathspec.is_empty();
+                    if !named {
+                        let bare = dir.strip_suffix(b"/").unwrap_or(dir);
+                        let a = self.matcher.matches(bare, Some(&mut self.seen)).is_some();
+                        let b = self.matcher.matches(dir, Some(&mut self.seen)).is_some();
+                        named = a || b;
+                    }
+                    if named {
+                        self.unreadable.push((dir.to_vec(), e));
+                    }
+                }
+                return;
+            }
         };
         let precompose = self.precompose;
         let mut entries: Vec<(Vec<u8>, std::fs::FileType)> = rd
@@ -516,6 +541,18 @@ where
     let read_err = |what: &str, e: std::io::Error| {
         EntryError::Read(format!("{what}(\"{shown}\"): {}", strerror(&e)), Some(e))
     };
+    let full = os_path(root, path);
+    // Windows without `core.longpaths`: the file cannot be opened.
+    rgit_fs::longpath::check(rgit_fs::longpath::Call::Open, &full)
+        .map_err(|e| read_err("open", e))?;
+    // A device name opens the device, not the file.
+    if path
+        .rsplit(|&b| b == b'/')
+        .next()
+        .is_some_and(rgit_fs::path::is_reserved_device_name)
+    {
+        return Err(read_err("open", std::io::Error::from_raw_os_error(2)));
+    }
     let Some(meta) = checker.lstat(path).map_err(|e| read_err("lstat", e))? else {
         return Ok(None);
     };
@@ -523,7 +560,6 @@ where
     else {
         return Ok(None);
     };
-    let full = os_path(root, path);
     let big = if mode.is_file() && large::streams_file(odb, &meta) {
         let conv = converter().map_err(EntryError::Converter)?;
         if conv.converts(path) {

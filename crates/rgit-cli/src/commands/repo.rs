@@ -141,7 +141,7 @@ fn info(ctx: &mut Context, argv: &[String]) -> CmdResult {
 }
 
 fn write_out(out: &[u8], code: i32) -> CmdResult {
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = rgit_fs::stdio::stdout().lock();
     let _ = stdout.write_all(out);
     let _ = stdout.flush();
     Ok(code)

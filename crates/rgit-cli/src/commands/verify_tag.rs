@@ -75,7 +75,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             if let Some(f) = &format {
                 let mut line = values.render(f, name, oid)?;
                 line.push(b'\n');
-                let mut out = std::io::stdout().lock();
+                let mut out = rgit_fs::stdio::stdout().lock();
                 let _ = out.write_all(&line);
                 let _ = out.flush();
             }
@@ -118,7 +118,7 @@ pub(crate) fn verify_tag(
     let signed = verify::tag_signature(&data);
     let print_payload = |payload: &[u8]| {
         if flags.verbose {
-            let mut out = std::io::stdout().lock();
+            let mut out = rgit_fs::stdio::stdout().lock();
             let _ = out.write_all(payload);
             let _ = out.flush();
         }

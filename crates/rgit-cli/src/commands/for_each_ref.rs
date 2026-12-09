@@ -276,7 +276,7 @@ impl Output {
     fn new() -> Output {
         Output {
             buf: Vec::new(),
-            tty: std::io::IsTerminal::is_terminal(&std::io::stdout()),
+            tty: rgit_fs::stdio::is_terminal(),
         }
     }
 
@@ -288,7 +288,7 @@ impl Output {
         }
         if self.buf.len() >= Self::BLOCK {
             let whole = self.buf.len() / Self::BLOCK * Self::BLOCK;
-            let mut out = std::io::stdout().lock();
+            let mut out = rgit_fs::stdio::stdout().lock();
             let _ = out.write_all(&self.buf[..whole]);
             let _ = out.flush();
             self.buf.drain(..whole);
@@ -296,7 +296,7 @@ impl Output {
     }
 
     fn finish(&mut self) {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = out.write_all(&self.buf);
         let _ = out.flush();
         self.buf.clear();

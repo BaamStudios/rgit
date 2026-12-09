@@ -481,7 +481,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     // Input read past the pack belongs to the caller.
-    let mut out = io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = out.write_all(indexed.trailing_data());
     let _ = out.flush();
     Ok(0)

@@ -576,7 +576,7 @@ impl Grepper<'_> {
     }
 
     fn flush(&mut self) {
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&self.printer.out);
         let _ = o.flush();
         self.printer.out.clear();
@@ -1477,7 +1477,7 @@ fn open_files(
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     cmd.status()
         .map_err(|e| Die::Fatal(crate::messages::pager::cannot_run(pager, &rgit_messages::strerror(&e))))?;
     Ok(())

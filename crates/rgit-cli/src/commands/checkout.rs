@@ -618,7 +618,7 @@ fn stay(repo: &Repo, force: bool, quiet: bool) -> CmdResult {
     let cancelled = crate::commands::reset::remove_branch_state(&repo.setup.git_dir, repo.hash);
     if !quiet {
         use std::io::Write;
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&moved.changes);
         let _ = o.flush();
         if let Ok(Some(rgit_refs::Target::Symbolic(r))) = store.read_raw("HEAD") {

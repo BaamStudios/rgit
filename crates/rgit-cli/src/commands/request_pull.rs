@@ -178,7 +178,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         out.push_str(msg::RULE);
         out.push('\n');
     }
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = rgit_fs::stdio::stdout().lock();
     let _ = stdout.write_all(out.as_bytes());
     let range = format!("{merge_base}..{head}");
     let shortlog = output(ctx, &["shortlog", &format!("^{merge_base}"), &head]).unwrap_or_default();

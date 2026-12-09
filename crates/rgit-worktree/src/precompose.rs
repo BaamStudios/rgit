@@ -68,7 +68,7 @@ impl Precompose {
     /// [`enabled`](Precompose::enabled).
     #[must_use]
     pub fn file_name(self, name: &OsStr) -> Vec<u8> {
-        let bytes = name.as_encoded_bytes();
+        let bytes = &*rgit_fs::path::bytes_of_os(name);
         if self.on {
             to_nfc(bytes).into_owned()
         } else {

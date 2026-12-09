@@ -74,7 +74,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let Some(found) = crate::rebase::fork_point(&repo, &full, &commit)? else {
             return Ok(1);
         };
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = writeln!(o, "{found}");
         let _ = o.flush();
         return Ok(0);
@@ -116,7 +116,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             out.push_str(&c.to_hex());
             out.push('\n');
         }
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(out.as_bytes());
         let _ = o.flush();
         Ok(0)

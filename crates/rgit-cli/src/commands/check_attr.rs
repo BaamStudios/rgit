@@ -124,7 +124,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         cached: cached.get(),
         nul: nul.get(),
         quote_high: repo.quote_path(),
-        out: std::io::stdout().lock(),
+        out: rgit_fs::stdio::stdout().lock(),
     };
     if stdin.get() {
         let term = if nul.get() { b'\0' } else { b'\n' };

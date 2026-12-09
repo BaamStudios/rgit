@@ -259,7 +259,7 @@ fn write(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
     if opts.no_chain_file
         && let Some(sum) = outcome.written
     {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = writeln!(out, "{}", sum.to_hex());
     }
     Ok(0)
@@ -464,7 +464,7 @@ fn compact(ctx: &mut Context, common: &Common, argv: &[String]) -> CmdResult {
         )?;
     }
     if chain_file.get() == 0 {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = writeln!(out, "{}", sum.to_hex());
         return Ok(0);
     }

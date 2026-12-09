@@ -250,7 +250,7 @@ fn remove_with_dirs(root: &Path, path: &str) {
 
 fn flush() {
     use std::io::Write as _;
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
 }
 
 /// Runs rgit's own plumbing in the top of the work tree.
@@ -292,7 +292,7 @@ impl Plumbing {
         S: crate::argv::ChildArg,
     {
         use std::io::Write as _;
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let mut cmd = Command::new(&self.exe);
         cmd.raw_args(args)
             .envs(self.env.iter().map(|(k, v)| (k, v)))

@@ -13,7 +13,9 @@
 //! here while they are "open". The list is removed:
 //!
 //! * by `Drop` of the owning value (normal path, including unwinding),
-//! * at `exit(3)` (covers `std::process::exit`) through an `atexit` hook,
+//! * at `exit(3)` (covers `std::process::exit` on Unix; on Windows, which
+//!   skips the `atexit` handlers there, call [`crate::exit`]) through an
+//!   `atexit` hook,
 //! * when one of SIGINT, SIGTERM, SIGHUP, SIGQUIT or SIGPIPE arrives.
 //!
 //! The hooks are installed at the first registration after enabling, not by
@@ -351,6 +353,16 @@ pub fn remove_registered_files() {
     }
     #[cfg(unix)]
     free_paths(ptrs);
+}
+
+/// Ends the process with `code`, after the registered lock and temp files
+/// are removed: `std::process::exit` on Unix, where the `atexit` hook does
+/// that. On Windows `std::process::exit` calls `ExitProcess`, which skips
+/// the C runtime's `atexit` handlers, so the files are removed first.
+pub fn exit(code: i32) -> ! {
+    #[cfg(windows)]
+    remove_registered_files();
+    std::process::exit(code)
 }
 
 fn lock_inner() -> std::sync::MutexGuard<'static, Inner> {

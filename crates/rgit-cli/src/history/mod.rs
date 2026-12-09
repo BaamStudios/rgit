@@ -25,7 +25,7 @@ pub(crate) mod tips;
 use rgit_porcelain::pretty::userformat;
 
 use std::collections::HashMap;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Read, Write};
 
 use rgit_config::ConfigSet;
 use rgit_date::DateContext;
@@ -672,7 +672,7 @@ impl CommitSource for Commits<'_, '_> {
                 Err(Die::Fatal(m)) => {
                     // A failing textconv filter is fatal like in git.
                     crate::argv::errln(&format!("fatal: {m}"));
-                    std::process::exit(128);
+                    rgit_fs::exit(128);
                 }
                 Err(_) => return Err(*id),
             }
@@ -935,7 +935,7 @@ fn run_main(ctx: &Context, cmd: Command, argv: &[String], show: bool) -> Result<
             (Command::Log, "-h") => msg::LOG_USAGE,
             (Command::Log, _) => msg::LOG_USAGE_ALL,
         };
-        let _ = std::io::stdout().write_all(text.as_bytes());
+        let _ = rgit_fs::stdio::stdout().write_all(text.as_bytes());
         return Ok(0);
     }
     let mut opts = Options::parse(cmd, argv)?;
@@ -3214,7 +3214,7 @@ impl Printer<'_, '_> {
         } else if let Some(f) = self.sink.as_mut() {
             let _ = f.write_all(&self.out);
         } else if !self.opts.quiet {
-            let mut lock = std::io::stdout().lock();
+            let mut lock = rgit_fs::stdio::stdout().lock();
             let _ = lock.write_all(&self.out);
             let _ = lock.flush();
         }
@@ -3259,7 +3259,7 @@ fn want_decorate(config: &ConfigSet, opt: Option<Decorate>) -> bool {
             Ok(Some(v)) if v != "auto" => {
                 rgit_config::value::parse_bool(Some(v.as_ref())).unwrap_or(false)
             }
-            _ => std::io::stdout().is_terminal(),
+            _ => rgit_fs::stdio::is_terminal(),
         },
     }
 }
@@ -3350,7 +3350,7 @@ fn show_objects(
                 // Large blobs go to the output as a stream.
                 p.flush();
                 if !p.opts.quiet {
-                    let mut out = std::io::stdout().lock();
+                    let mut out = rgit_fs::stdio::stdout().lock();
                     let _ = std::io::copy(&mut reader, &mut out);
                     let _ = out.flush();
                 }
@@ -4535,6 +4535,7 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
     // commit it walked, with every number at -1 (`--count` says 0).
     if all == 0
         && (opts.bisect_vars || opts.count)
+        && !(opts.walk.simplify_merges && list.is_empty() && walk.has_excluded())
         && let Some(last) = walk.collected().last()
     {
         if opts.bisect_all {
@@ -4545,6 +4546,48 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
         } else {
             p.out.extend_from_slice(b"0\n");
         }
+        p.flush();
+        return Ok(0);
+    }
+    // Plain `--bisect` names that commit too.
+    if all == 0
+        && !list.is_empty()
+        && !opts.bisect_all
+        && !opts.bisect_vars
+        && !opts.count
+        && let Some(last) = walk.collected().last().copied()
+    {
+        let s = Shown {
+            id: last,
+            boundary: false,
+            side: None,
+            same: false,
+        };
+        p.commit(walk, &s)?;
+        p.flush();
+        return Ok(0);
+    }
+    // `--bisect-all` shows it with the decorations, without a distance.
+    if all == 0
+        && !list.is_empty()
+        && opts.bisect_all
+        && opts.walk.sparse
+        && !opts.bisect_vars
+        && let Some(last) = walk.collected().last().copied()
+    {
+        let filter = decorate::Filter {
+            clear: true,
+            ..Default::default()
+        };
+        p.decorations = Some(decorate::load(p.repo, &filter));
+        p.decorate = true;
+        let s = Shown {
+            id: last,
+            boundary: false,
+            side: None,
+            same: false,
+        };
+        p.commit(walk, &s)?;
         p.flush();
         return Ok(0);
     }

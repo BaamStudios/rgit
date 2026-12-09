@@ -589,8 +589,16 @@ impl<S: CommitSource> Walk<S> {
         self.index.get(id).is_some_and(|&n| {
             let node = &self.nodes[n as usize];
             let read = node.orig_parents.as_deref().unwrap_or(&node.parents);
-            node.flags & TREESAME != 0 && read.is_empty()
+            // With `--sparse --remove-empty` a commit whose parents were
+            // cut is a root.
+            let cut = self.opts.sparse && self.opts.remove_empty && node.parents.is_empty();
+            node.flags & TREESAME != 0 && (read.is_empty() || cut)
         })
+    }
+
+    /// Some commit was excluded (`^id` or reachable from an excluded tip).
+    pub fn has_excluded(&self) -> bool {
+        self.nodes.iter().any(|n| n.flags & UNINTERESTING != 0)
     }
 
     /// Committer time of a commit the walk has read.
@@ -1241,6 +1249,7 @@ impl<S: CommitSource> Walk<S> {
                 // paths has no parents either (observed with
                 // `rev-list --remove-empty --boundary --parents`).
                 if self.opts.remove_empty
+                    && !self.opts.sparse
                     && self.nodes[pn as usize].flags & SIMPLIFIED == 0
                     && !self.nodes[pn as usize].parents.is_empty()
                 {

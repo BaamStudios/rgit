@@ -11,7 +11,10 @@ use rgit_difftest::Fixture;
 /// fixture's git runs).
 fn open(fx: &Fixture) -> Repository {
     OpenOptions::isolated()
-        .environment(MapEnv::new([("GIT_ATTR_NOSYSTEM", "1")]))
+        .environment(MapEnv::new([
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_ATTR_NOSYSTEM", "1"),
+        ]))
         .open(fx.work_dir())
         .expect("open the fixture repository")
 }

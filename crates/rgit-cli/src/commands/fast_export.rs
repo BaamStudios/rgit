@@ -144,7 +144,7 @@ impl Anonymizer {
 struct Exporter {
     repo: Repo,
     hash: HashKind,
-    out: std::io::BufWriter<std::io::Stdout>,
+    out: std::io::BufWriter<rgit_fs::stdio::Stdout>,
     marks: HashMap<ObjectId, u64>,
     /// Marked objects in the order they got their marks.
     marked: Vec<ObjectId>,
@@ -415,7 +415,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut ex = Exporter {
         repo,
         hash,
-        out: std::io::BufWriter::new(std::io::stdout()),
+        out: std::io::BufWriter::new(rgit_fs::stdio::stdout()),
         marks: HashMap::new(),
         marked: Vec::new(),
         last_mark: 0,

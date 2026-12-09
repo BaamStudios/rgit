@@ -106,27 +106,36 @@ impl Sid {
     /// account cannot be looked up.
     #[must_use]
     pub fn describe(&self) -> String {
-        let mut name = vec![0u16; 256];
-        let mut domain = vec![0u16; 256];
+        // On ERROR_INSUFFICIENT_BUFFER the lengths hold the sizes needed
+        // (with the NUL), so the second round has room.
+        let (mut name, mut domain) = (vec![0u16; 256], vec![0u16; 256]);
         let (mut name_len, mut domain_len, mut usage) = (256u32, 256u32, 0u32);
-        // SAFETY: the buffers have the sizes passed along.
-        let ok = unsafe {
-            LookupAccountSidW(
-                std::ptr::null(),
-                self.as_ptr(),
-                name.as_mut_ptr(),
-                &mut name_len,
-                domain.as_mut_ptr(),
-                &mut domain_len,
-                &mut usage,
-            )
-        };
+        let mut ok = 0;
+        for _ in 0..2 {
+            // SAFETY: the buffers have the sizes passed along.
+            ok = unsafe {
+                LookupAccountSidW(
+                    std::ptr::null(),
+                    self.as_ptr(),
+                    name.as_mut_ptr(),
+                    &mut name_len,
+                    domain.as_mut_ptr(),
+                    &mut domain_len,
+                    &mut usage,
+                )
+            };
+            if ok != 0 || (name_len as usize <= name.len() && domain_len as usize <= domain.len()) {
+                break;
+            }
+            name.resize(name_len as usize, 0);
+            domain.resize(domain_len as usize, 0);
+        }
         let sid = self.to_text();
         if ok == 0 {
             return sid;
         }
-        let name = String::from_utf16_lossy(&name[..name_len as usize]);
-        let domain = String::from_utf16_lossy(&domain[..domain_len as usize]);
+        let name = String::from_utf16_lossy(&name[..(name_len as usize).min(name.len())]);
+        let domain = String::from_utf16_lossy(&domain[..(domain_len as usize).min(domain.len())]);
         if domain.is_empty() {
             format!("{name} ({sid})")
         } else {
@@ -222,5 +231,38 @@ mod tests {
         assert!(current_user().unwrap().to_text().starts_with("S-1-"));
         assert!(!owned_by_current_user(&dir.join("missing")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `C:\Windows\Temp`, `C:\ProgramData` and `C:\Users` belong to SYSTEM
+    /// on a stock installation; the test only reads, and does nothing where
+    /// none of them does.
+    #[test]
+    fn a_path_owned_by_system_is_not_ours() {
+        let root = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let system_owned = [
+            std::path::PathBuf::from(format!("{root}\\Windows\\Temp")),
+            std::path::PathBuf::from(format!("{root}\\ProgramData")),
+            std::path::PathBuf::from(format!("{root}\\Users")),
+        ]
+        .into_iter()
+        .find(|p| owner_of(p).is_some_and(|o| o.to_text() == "S-1-5-18"));
+        let Some(path) = system_owned else {
+            return;
+        };
+        let owner = owner_of(&path).unwrap();
+        assert!(
+            owner.describe().ends_with("(S-1-5-18)"),
+            "{}",
+            owner.describe()
+        );
+        let me = current_user().unwrap();
+        assert_eq!(owned_by_current_user(&path), me == owner);
+    }
+
+    #[test]
+    fn describe_names_the_account() {
+        let me = current_user().unwrap();
+        let text = me.describe();
+        assert!(text.ends_with(&format!("({})", me.to_text())), "{text}");
     }
 }

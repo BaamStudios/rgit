@@ -17,7 +17,8 @@
 //! Every lock, PID and temp file still open is removed when the value is
 //! dropped. A program that owns its process (the `rgit` command line) can
 //! also have them removed when the process calls `exit` (also via
-//! `std::process::exit`) and, on Unix, when it receives SIGINT, SIGTERM,
+//! `std::process::exit`; on Windows via [`exit`] instead) and, on Unix, when
+//! it receives SIGINT, SIGTERM,
 //! SIGHUP, SIGQUIT or SIGPIPE, by calling [`enable_cleanup_on_exit`] at
 //! start. After cleaning up, the signal is re-raised with its previous
 //! disposition so the exit status reports it. Signals the process ignores
@@ -37,11 +38,13 @@
 //! # }
 //! ```
 
+mod ask;
 pub mod cwd;
 mod fsync;
 mod hidden;
 mod link;
 mod lock;
+pub mod longpath;
 pub mod messages;
 #[cfg(windows)]
 pub mod owner;
@@ -56,14 +59,16 @@ mod registry;
 mod remove;
 mod rename;
 pub mod spawn;
+pub mod stdio;
 mod tempfile;
 mod touch;
 
+pub use ask::{remove_dir_asking, remove_file_asking};
 pub use fsync::{
     FsyncComponents, FsyncMethod, finish_batch, flush_counts, harden, harden_batched, skip_flushes,
 };
 pub use hidden::{HideDotFiles, hide_if_dot_file, hides_dot_git, set_hidden, set_hide_dot_files};
-pub use link::{probe_symlinks, read_link_bytes, symlink};
+pub use link::{finish_symlinks, probe_symlinks, read_link_bytes, symlink};
 pub use lock::{
     LOCK_SUFFIX, LockError, LockFile, LockHolder, LockOptions, PID_LOCK_SUFFIX, Timeout,
     process_alive,
@@ -72,7 +77,7 @@ pub use perm::{SharedRepository, SharedRepositoryError};
 #[cfg(windows)]
 pub use redirect::redirect_std_handles;
 pub use registry::{
-    DirGuard, enable_cleanup_on_exit, remove_dir_on_signal, remove_registered_files,
+    DirGuard, enable_cleanup_on_exit, exit, remove_dir_on_signal, remove_registered_files,
 };
 pub use remove::remove_file;
 pub use rename::rename;

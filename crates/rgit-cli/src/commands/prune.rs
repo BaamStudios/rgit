@@ -82,7 +82,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         recent: Some(&recent),
         cancel: None,
     };
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let mut report = |p: Pruned<'_>| match p {
         Pruned::Object { id } => {
             if dry_run || verbose {

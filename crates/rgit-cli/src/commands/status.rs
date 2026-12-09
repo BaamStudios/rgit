@@ -998,7 +998,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             porcelain_v2(&mut p, &entries, &untracked_paths, &ignored_paths, zero);
         }
     }
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(&p.out);
     let _ = o.flush();
     Ok(0)

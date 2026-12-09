@@ -1520,7 +1520,7 @@ fn receive_pack_runs_auto_gc_like_git() {
              {extra}\n\
              \"$GIT\" init -q w && cd w\n\
              for i in 1 2 3; do echo $i >f$i && \"$GIT\" add . && \"$GIT\" commit -q -m c$i\n\
-               \"$GIT\" push -q --receive-pack=\"{bin} receive-pack\" ../srv.git HEAD:refs/heads/main; done\n\
+               \"$GIT\" push -q --receive-pack=\"'{bin}' receive-pack\" ../srv.git HEAD:refs/heads/main; done\n\
              \"$GIT\" -C ../srv.git count-objects -v | grep '^packs:'\n\
              \"$GIT\" -C ../srv.git fsck --strict >/dev/null && echo fsck-ok\n"
         )

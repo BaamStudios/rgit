@@ -21,8 +21,6 @@ use rgit_refs::name::{RefNameFlags, check_refname_format};
 use crate::messages::var as msg;
 use crate::prelude::*;
 
-/// Compiled-in system attributes file.
-const SYSTEM_ATTRIBUTES: &str = "/etc/gitattributes";
 /// Initial branch name when nothing is configured.
 const DEFAULT_BRANCH: &str = "master";
 
@@ -91,7 +89,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Err(e) => Err(e),
         }
     };
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = out.write_all(&buf);
     let _ = out.flush();
     result
@@ -190,7 +188,7 @@ impl<'a> Vars<'a> {
             "GIT_SHELL_PATH" => Ok(Some(shell_path().into())),
             "GIT_ATTR_SYSTEM" => {
                 let off = icfg::env_bool(self.env, "GIT_ATTR_NOSYSTEM", false).map_err(problem)?;
-                Ok((!off).then(|| SYSTEM_ATTRIBUTES.into()))
+                Ok((!off).then(|| path_bytes(&sources::default_system_attributes())))
             }
             "GIT_ATTR_GLOBAL" => Ok(self.attr_global().map(|p| path_bytes(&p))),
             "GIT_CONFIG_SYSTEM" => {

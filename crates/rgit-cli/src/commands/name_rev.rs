@@ -156,6 +156,17 @@ fn run_with(
         }
         wanted.push((a.clone(), oid));
     }
+    let mut graph = graph;
+    // A wanted commit the graph lacks has no generation number: the whole
+    // walk is cut off by commit dates then.
+    if oldest == Some(i64::MAX) {
+        graph = None;
+        oldest = wanted
+            .iter()
+            .filter(|(_, id)| objects.kind(id).ok().flatten() == Some(ObjectKind::Commit))
+            .map(|(_, id)| commit_date(objects, id))
+            .min();
+    }
     let cutoff = cutoff(oldest, graph.is_some(), opts.all || opts.annotate_stdin);
 
     let names = collect_tips(objects, store, opts).map_err(Die::Fatal)?;
@@ -192,7 +203,7 @@ fn name_and_print<S: CommitSource<Error = ObjectId>>(
             .or_else(|| names.objects.get(id).cloned())
     };
 
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     if opts.annotate_stdin {
         let hexlen = objects.hash_kind().hex_len();
         let stdin = std::io::stdin();

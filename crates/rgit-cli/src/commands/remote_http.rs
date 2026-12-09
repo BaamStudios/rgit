@@ -53,7 +53,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut listed: Vec<(String, ObjectId)> = Vec::new();
     let stdin = std::io::stdin();
     let mut lines = stdin.lock();
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let mut line = String::new();
     loop {
         line.clear();

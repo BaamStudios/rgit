@@ -26,6 +26,16 @@ pub fn default_system_config() -> PathBuf {
     }
 }
 
+/// The system attributes file (`GIT_ATTR_SYSTEM`): `/etc/gitattributes`, and
+/// on Windows `<install>/etc/gitattributes` of Git for Windows (with `/`
+/// separators) when an installation is found.
+pub fn default_system_attributes() -> PathBuf {
+    match rgit_fs::spawn::git_install_root() {
+        Some(root) => rgit_fs::path::to_slash(root.join("etc").join("gitattributes")),
+        None => PathBuf::from("/etc/gitattributes"),
+    }
+}
+
 /// The system file to read, honouring `GIT_CONFIG_NOSYSTEM` and
 /// `GIT_CONFIG_SYSTEM`. `None` means "do not read".
 pub fn system_config_path(env: &dyn Environment) -> Option<PathBuf> {

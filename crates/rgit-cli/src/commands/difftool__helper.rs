@@ -79,7 +79,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let code = match &extcmd {
         Some(x) => {
             use std::io::Write as _;
-            let _ = std::io::stdout().flush();
+            let _ = rgit_fs::stdio::stdout().flush();
             // Evaluated by the shell with the external diff's arguments
             // as positional parameters (observed: `$1` is the path).
             let status = std::process::Command::new(rgit_fs::spawn::shell_path())

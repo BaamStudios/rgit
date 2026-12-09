@@ -108,7 +108,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ignore_case: repo.ignore_case(),
         options,
     };
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let mut report = |r: Report<'_>| {
         use std::io::Write;
         match r {

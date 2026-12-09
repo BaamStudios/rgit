@@ -85,7 +85,7 @@ fn connect_fds(input: i32, output: Option<i32>) -> CmdResult {
         }
         drop(to_remote);
     });
-    let mut stdout = io::stdout().lock();
+    let mut stdout = rgit_fs::stdio::stdout().lock();
     io::copy(&mut from_remote, &mut stdout).map_err(|_| Die::Fatal(msg::COPY_FAILED.into()))?;
     let _ = stdout.flush();
     Ok(0)

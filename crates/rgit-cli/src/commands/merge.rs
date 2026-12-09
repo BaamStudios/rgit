@@ -530,7 +530,7 @@ fn use_editor(args: &Args) -> bool {
             args.messages.is_empty()
                 && args.file.is_none()
                 && std::io::stdin().is_terminal()
-                && std::io::stdout().is_terminal()
+                && rgit_fs::stdio::is_terminal()
                 && std::env::var("GIT_MERGE_AUTOEDIT").as_deref() != Ok("no")
         }
         v => v == 1,
@@ -864,13 +864,13 @@ impl session::Host for Session<'_> {
     }
 
     fn out_raw(&mut self, text: &[u8]) {
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(text);
         let _ = o.flush();
     }
 
     fn err(&mut self, line: &str) {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         eprintln!("{line}");
     }
 
@@ -1166,7 +1166,7 @@ impl session::Host for Session<'_> {
     }
 
     fn reject_resolve_option(&mut self, option: &str) -> Result<(), Die> {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let mut ctx = self.ctx.clone();
         if let Err(e) = super::read_tree::run(&mut ctx, &["read-tree".to_owned(), format!("--{option}")]) {
             e.emit();
@@ -1203,7 +1203,7 @@ impl session::Host for Session<'_> {
         for h in heads {
             cmd.env(format!("GITHEAD_{}", h.commit.to_hex()), &h.arg);
         }
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let code = match cmd.status() {
             Ok(status) => status.code().unwrap_or(2),
             Err(_) => 2,
@@ -1347,7 +1347,7 @@ impl session::Host for Session<'_> {
         index: bool,
         action: &str,
     ) -> Result<bool, Die> {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let hooks = crate::hooks::for_repo(self.ctx, &self.repo.setup, &self.repo.config)?;
         let outcome = crate::hooks::run(&hooks, name, &self.hook_opts(args, editor, index, action))?;
         Ok(outcome.ok())
@@ -1399,7 +1399,7 @@ impl session::Host for Session<'_> {
         let mut out = Output::new(Some(&self.repo), self.repo.hash, &opts, formats, true)?;
         out.compact_summary = compact;
         let (bytes, _) = out.render(w.pairs)?;
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&bytes);
         let _ = o.flush();
         Ok(())

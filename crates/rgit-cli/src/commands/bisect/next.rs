@@ -10,6 +10,7 @@ use rgit_hash::ObjectId;
 use rgit_porcelain::bisect::{History, Next, Step};
 
 use super::{Bisect, Outcome, Terms};
+use crate::refs_support;
 use crate::messages::bisect as msg;
 use crate::prelude::*;
 
@@ -184,7 +185,7 @@ impl Bisect<'_> {
     /// diffstat fails.
     fn show(&self, id: &ObjectId) -> Result<Result<String, Vec<u8>>, Die> {
         let hex = id.to_hex();
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let head = self
             .child(&["--no-pager", "log", "-1", "--no-decorate", "--format=medium", &hex])
             .output()
@@ -203,8 +204,28 @@ impl Bisect<'_> {
             Some(p) => p.to_hex(),
             None => ObjectId::empty_tree(self.setup.format.object_format).to_hex(),
         };
+        // Renames as `diff.renames` says (default on).
+        let detect = match refs_support::load_config(self.ctx, &self.setup) {
+            Ok(config) => match config.get("diff.renames") {
+                Some(e) => {
+                    let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
+                    if matches!(v.to_ascii_lowercase().as_str(), "copy" | "copies") {
+                        Some("-C")
+                    } else if e.bool().unwrap_or(true) {
+                        Some("-M")
+                    } else {
+                        None
+                    }
+                }
+                None => Some("-M"),
+            },
+            Err(_) => Some("-M"),
+        };
+        let mut args = vec!["--no-pager", "diff-tree", "--stat", "--summary"];
+        args.extend(detect);
+        args.extend([base.as_str(), hex.as_str()]);
         let stat = self
-            .child(&["--no-pager", "diff-tree", "--stat", "--summary", &base, &hex])
+            .child(&args)
             .output()
             .map_err(|e| Die::Fatal(e.to_string()))?;
         if !stat.status.success() {

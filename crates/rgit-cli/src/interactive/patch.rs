@@ -240,7 +240,7 @@ pub(crate) struct Input {
 impl Input {
     /// One line without its line feed; `None` at the end of the input.
     pub(crate) fn line(&mut self) -> Option<String> {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let mut buf = Vec::new();
         match std::io::stdin().lock().read_until(b'\n', &mut buf) {
             Ok(0) | Err(_) => None,
@@ -280,7 +280,7 @@ fn read_key() -> Option<char> {
     if !std::io::stdin().is_terminal() {
         return None;
     }
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     // SAFETY: plain termios calls on standard input with a zeroed struct
     // that tcgetattr fills in.
     unsafe {
@@ -1058,7 +1058,7 @@ impl Session<'_> {
             print_bytes(text);
             return;
         };
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let child = std::process::Command::new(rgit_fs::spawn::shell_path())
             .arg("-c")
             .arg(&cmd)
@@ -1112,7 +1112,7 @@ impl Session<'_> {
             cwd: None,
         };
         loop {
-            let _ = std::io::stdout().flush();
+            let _ = rgit_fs::stdio::stdout().flush();
             let edited = match crate::callbacks::launch_editor(editor.as_deref(), &path, &launch) {
                 Ok(()) => std::fs::read(&path).ok(),
                 Err(e) => {
@@ -1193,7 +1193,7 @@ impl Session<'_> {
 
     /// git's error after a failed `apply` child.
     fn apply_failed(&self, args: &[&str]) {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let mut cmd = String::from("git apply");
         for a in args {
             cmd.push(' ');
@@ -1239,7 +1239,7 @@ pub(crate) fn user_dir(repo: &Repo) -> Result<PathBuf, Die> {
 }
 
 fn print_bytes(b: &[u8]) {
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = out.write_all(b);
 }
 

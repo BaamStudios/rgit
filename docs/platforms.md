@@ -92,7 +92,7 @@ done have their own issues:
 |---|---|
 | #679 | the test targets that fail on the Windows runner (`ci/platform/windows.txt`) |
 | #681 | path handling: drive letters, UNC paths, backslashes on the command line, `\\?\` prefixes, reserved device names |
-| #682 | process handling: the credential cache daemon and the daemon on named pipes (the rest is done, see below) |
+| #682 | process handling (done, see below) |
 | #683 | file modes, symbolic links without the privilege to create them, stat data and time stamp resolution |
 | #684 | the conformance suite on macOS and Windows runners |
 
@@ -110,7 +110,22 @@ Process handling on Windows follows Git for Windows:
   temporary files (and a clone in progress) are removed by a console control
   handler on Ctrl+C, Ctrl+Break, closing the console, logoff and shutdown
   (`rgit-fs/src/registry.rs`); the process then ends with 0xC000013A as usual.
-  `print!` to a closed pipe ends rgit quietly with status 141.
+  A write to standard output that fails because the reader of the pipe is
+  gone (`rgit log | head`) ends rgit quietly with status 141, as Git for
+  Windows does (`rgit_fs::stdio::stdout`, and the panic of `print!`);
+  `cat-file --batch` reports `Invalid argument` and exits 128, like
+  Git for Windows. `rgit_fs::exit` replaces `std::process::exit`, which on
+  Windows skips the `atexit` hook that removes lock files.
+- `PATH` of hooks and other `sh` children starts with `<Git for Windows>/usr/bin`
+  and `$HOME/bin`, also when rgit.exe is outside the installation (the
+  installation that provides `sh.exe` is used). Programs are found by
+  `.exe` only, as in Git for Windows: a `foo.cmd` on `PATH` is not found as
+  `foo` (aliases, editors, helpers), only as `foo.cmd`.
+- `credential-cache` uses an AF_UNIX socket (`~/.cache/git/credential/socket`),
+  compatible with the client and daemon of Git for Windows in both
+  directions. `rgit daemon` listens on Windows; each connection is served by
+  a child process whose standard input and output are pipes, relayed to the
+  connection by threads (sockets are not inherited on Windows).
 - `HOME` defaults to `%HOMEDRIVE%%HOMEPATH%` (else `%USERPROFILE%`), and the
   system configuration file is `<Git for Windows>/etc/gitconfig`
   (`core.autocrlf=true`, `core.symlinks=false`, ...), found from the running
@@ -140,6 +155,9 @@ MSYS installation. rgit has these rules in one module, `rgit_fs::spawn`:
 | A program name is searched on `PATH` as `name.exe`, then as a file named exactly `name` | `command`, `command_in` (not `Command::new` for programs a user names: hooks, aliases, helpers, editors) |
 | A file that is not an executable is started through its interpreter: the `#!` line (`/bin/sh`, `/usr/bin/perl -w`, `/usr/bin/env python`) names the interpreter by its last component, searched on `PATH` and next to `sh.exe`; `sh` is `shell_path`. Without `#!` the file is a shell script, as with `execvp`'s `ENOEXEC` fallback | same |
 | A command string is run through the shell only if it contains shell syntax, as `sh -c '<cmd> "$@"'` with `$0` the command | `rgit_transport::command::Command::shell`, `rgit_ident::editor::shell_command` (all platforms) |
+| The tools of Git for Windows (`usr\bin`, first; the MinGW `bin`, last) are in `PATH`, so `cat`, `sed` in an editor or hook snippet are found even when the caller's `PATH` has none. Git for Windows does the same for everything it starts | `add_git_tools_to_path` (called at startup) |
+| A file or directory that another process holds is not retried by a timer. The command asks `Unlink of file 'PATH' failed. Should I try again?` (or `Deletion of directory 'PATH' failed. ...`), as often as the answer is yes: the program in `GIT_ASK_YESNO` is run with the question (exit 0 is yes); else a console gets `QUESTION (y/n) `; else the error stands. `PATH` is relative to the work tree. Other platforms do not ask | `remove_file_asking`, `remove_dir_asking` |
+| A symbolic link made before its target is a file link, and a directory link when the target turns out to be a directory once the checkout is done | `symlink`, `finish_symlinks` |
 
 The local transport, `ext::` remote helpers, credential helpers,
 `core.editor`/`GIT_EDITOR`, external diff, hooks, aliases with `!`,

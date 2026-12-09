@@ -303,7 +303,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         tags: Vec::new(),
         revs: None,
         closed: Vec::new(),
-        out: Box::new(std::io::stdout()),
+        out: Box::new(rgit_fs::stdio::stdout()),
         path_opts,
         cmdline,
         date_format: DateFormat::Raw,
@@ -412,7 +412,7 @@ impl<'c> Importer<'c> {
             } else if line == b"alias" {
                 self.parse_alias()?;
             } else if starts(&line, "progress ") {
-                let mut out = std::io::stdout();
+                let mut out = rgit_fs::stdio::stdout();
                 let _ = out.write_all(&line);
                 let _ = out.write_all(b"\n");
                 let _ = out.flush();
@@ -579,7 +579,7 @@ impl<'c> Importer<'c> {
     fn set_cat_blob_fd(&mut self, fd: u64) -> Result<(), Die> {
         let fd = i32::try_from(fd).map_err(|_| Die::Fatal(msg::not_non_negative("cat-blob-fd")))?;
         if fd == 1 {
-            self.out = Box::new(std::io::stdout());
+            self.out = Box::new(rgit_fs::stdio::stdout());
             return Ok(());
         }
         #[cfg(unix)]

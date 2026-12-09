@@ -34,7 +34,48 @@ fn ends_quoted_entry(b: u8) -> bool {
 /// out. The environment is not read: pass [`ObjectDirs::default`] for
 /// none.
 pub fn resolve(objects_dir: &Path, dirs: &ObjectDirs) -> Vec<PathBuf> {
-    resolve_reporting(objects_dir, dirs, &mut |_| {})
+    resolve_reporting(objects_dir, dirs, &mut |m| {
+        if let Some(hook) = HOOK.get() {
+            hook(&m);
+        }
+    })
+}
+
+static HOOK: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Sets what [`resolve`] calls with each error git prints while reading
+/// alternates (a directory that does not exist, nesting too deep); the
+/// text is without `error: `. The hook decides whether to print a
+/// message once or every time.
+pub fn set_error_hook(hook: fn(&str)) {
+    let _ = HOOK.set(hook);
+}
+
+/// `dir` made absolute, nothing else (spelled as it was written).
+fn absolute(dir: &Path) -> PathBuf {
+    if rgit_fs::path::is_absolute(dir) {
+        dir.to_path_buf()
+    } else {
+        rgit_fs::path::current_dir()
+            .map_or_else(|_| dir.to_path_buf(), |c| rgit_fs::path::join(c, dir))
+    }
+}
+
+/// `dir` made absolute with `.` and `..` resolved by the text alone, the
+/// form git shows for alternates (with `/` on Windows).
+fn normalized(dir: &Path) -> PathBuf {
+    let abs = absolute(dir);
+    let mut out = PathBuf::new();
+    for c in abs.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    rgit_fs::path::to_slash(out)
 }
 
 /// [`resolve`], passing the errors git prints while reading alternates
@@ -46,14 +87,28 @@ pub fn resolve_reporting(
 ) -> Vec<PathBuf> {
     let mut seen = vec![canonical(objects_dir)];
     let mut out = Vec::new();
-    if let Some(env) = &dirs.alternates {
-        let env = env.to_string_lossy().into_owned();
-        for entry in split_env(env.as_bytes()) {
-            add(path_of(entry), 0, &mut seen, &mut out, report);
+    // Git tells of directories that are not there after the others.
+    let mut late = Vec::new();
+    {
+        let mut report = |m: String| {
+            if m.starts_with("object directory ") {
+                late.push(m);
+            } else {
+                report(m);
+            }
+        };
+        if let Some(env) = &dirs.alternates {
+            let env = env.to_string_lossy().into_owned();
+            for entry in split_env(env.as_bytes()) {
+                add(path_of(entry), 0, &mut seen, &mut out, &mut report);
+            }
+        }
+        for entry in read_file(objects_dir) {
+            add(entry, 0, &mut seen, &mut out, &mut report);
         }
     }
-    for entry in read_file(objects_dir) {
-        add(entry, 0, &mut seen, &mut out, report);
+    for m in late {
+        report(m);
     }
     out
 }
@@ -66,6 +121,12 @@ fn add(
     report: &mut dyn FnMut(String),
 ) {
     if !dir.is_dir() {
+        if !dir.exists() {
+            report(crate::messages::alternate_missing(
+                &absolute(&dir),
+                &normalized(&dir),
+            ));
+        }
         return;
     }
     let key = canonical(&dir);
@@ -145,7 +206,7 @@ fn read_file(objects_dir: &Path) -> Vec<PathBuf> {
         out.push(if rgit_fs::path::is_absolute(&p) {
             p
         } else {
-            objects_dir.join(p)
+            rgit_fs::path::to_slash(objects_dir.join(p))
         });
     }
     out
