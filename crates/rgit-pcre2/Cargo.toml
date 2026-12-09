@@ -1,0 +1,16 @@
+[package]
+name = "rgit-pcre2"
+description = "rgit: a small safe wrapper around the PCRE2 library (BSD-3-Clause), for `git grep -P`"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+pcre2-sys = "0.2"

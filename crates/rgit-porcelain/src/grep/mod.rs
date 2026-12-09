@@ -174,9 +174,17 @@ impl FuncName {
 
 /// Split into lines without their `\n`.
 fn split_lines(data: &[u8]) -> Vec<&[u8]> {
-    let mut lines: Vec<&[u8]> = data.split(|&b| b == b'\n').collect();
-    if data.is_empty() || data.ends_with(b"\n") {
-        lines.pop();
+    let ends = memchr::memchr_iter(b'\n', data);
+    let mut lines = Vec::with_capacity(data.len() / 40 + 1);
+    let mut start = 0;
+    for end in ends {
+        lines.push(&data[start..end]);
+        start = end + 1;
+    }
+    // The text after the last newline is a line unless the file ends
+    // with a newline (or is empty).
+    if start < data.len() {
+        lines.push(&data[start..]);
     }
     lines
 }
@@ -191,6 +199,55 @@ pub struct Search<'d> {
     pub selected: Vec<bool>,
     /// The number of selected lines.
     pub count: usize,
+    /// A search that failed (`-P` hit PCRE2's match or JIT stack limit):
+    /// git ends with this message.
+    pub error: Option<String>,
+}
+
+/// What [`search`] decided about a file, without the file: for a thread
+/// that searched it while the output is made elsewhere
+/// ([`search_from`]).
+#[derive(Debug, Clone)]
+pub struct Found {
+    /// Which lines are selected (see [`Search::selected`]).
+    pub selected: Vec<bool>,
+    /// The number of selected lines.
+    pub count: usize,
+    /// See [`Search::error`].
+    pub error: Option<String>,
+}
+
+impl Search<'_> {
+    /// What was decided, without the lines.
+    #[must_use]
+    pub fn into_found(self) -> Found {
+        Found {
+            selected: self.selected,
+            count: self.count,
+            error: self.error,
+        }
+    }
+}
+
+/// The [`Search`] of `data` that was decided as `found` (by [`search`] of
+/// the same data and expression).
+#[must_use]
+pub fn search_from(data: &[u8], found: Found) -> Search<'_> {
+    let mut lines = if found.selected.is_empty() {
+        Vec::new()
+    } else {
+        split_lines(data)
+    };
+    if found.selected.len() == lines.len() + 1 {
+        // The empty "line" after the final newline.
+        lines.push(&data[data.len()..]);
+    }
+    Search {
+        lines,
+        selected: found.selected,
+        count: found.count,
+        error: found.error,
+    }
 }
 
 /// Select the lines of `data` the expression of `m` selects (after `-v`),
@@ -205,6 +262,9 @@ pub fn search<'d>(
     max_count: Option<usize>,
     after: usize,
 ) -> Search<'d> {
+    if m.looks_ahead() {
+        return search_ahead(m, data, max_count, after);
+    }
     let mut lines = if m.rules_out(data) {
         Vec::new()
     } else {
@@ -243,6 +303,70 @@ pub fn search<'d>(
         lines,
         selected,
         count,
+        error: m.take_error(),
+    }
+}
+
+/// [`search`] for `-P` patterns. git jumps from a line that is not
+/// selected (and not after-context of a selected one) to the line of the
+/// earliest match in the rest of the file, matched as one text with line
+/// ends matching `$`, and gives up when there is none. Lines in between
+/// are never looked at, so a pattern that only matches within a line (or
+/// only across lines) is selected or not as that look-ahead decides; a
+/// match at the very end of the file selects the empty "line" after the
+/// final newline.
+fn search_ahead<'d>(
+    m: &Matcher,
+    data: &'d [u8],
+    max_count: Option<usize>,
+    after: usize,
+) -> Search<'d> {
+    let mut lines = split_lines(data);
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    for l in &lines {
+        starts.push(at);
+        at += l.len() + 1;
+    }
+    let n = lines.len();
+    let max = max_count.unwrap_or(usize::MAX);
+    let mut selected = vec![false; n];
+    let mut count = 0;
+    let mut last_hit: Option<usize> = None;
+    let mut i = 0;
+    while count < max && i < n {
+        if !last_hit.is_some_and(|h| i <= h + after) {
+            let Some(off) = m.look_ahead(&data[starts[i]..]) else {
+                break;
+            };
+            let abs = starts[i] + off;
+            i = if abs >= data.len() && data.ends_with(b"\n") {
+                n
+            } else {
+                starts.partition_point(|&s| s <= abs) - 1
+            };
+        }
+        if i >= n {
+            // The empty "line" after the final newline.
+            if i == n && data.ends_with(b"\n") && m.matches(b"") {
+                lines.push(&data[data.len()..]);
+                selected.push(true);
+                count += 1;
+            }
+            break;
+        }
+        if m.matches(lines[i]) {
+            selected[i] = true;
+            count += 1;
+            last_hit = Some(i);
+        }
+        i += 1;
+    }
+    Search {
+        lines,
+        selected,
+        count,
+        error: m.take_error(),
     }
 }
 
@@ -386,6 +510,39 @@ mod tests {
             true
         });
         out
+    }
+
+    fn perl(pat: &str) -> Matcher {
+        let atom = Atom::new(pat, Syntax::Perl, false, false, false).unwrap();
+        Matcher::new(
+            parse(&[Token::Pattern(pat.into())]).unwrap().0,
+            vec![atom],
+            false,
+            false,
+        )
+    }
+
+    #[test]
+    fn perl_search_reports_back_references_and_limits() {
+        let m = perl(r"(\w)\1");
+        assert!(m.looks_ahead());
+        let data = b"abc\nxyy\nzz\nq\n";
+        let s = search(&m, data, None, 0);
+        assert_eq!(s.count, 2);
+        assert_eq!(s.selected, [false, true, true, false]);
+        assert_eq!(search(&m, data, Some(1), 0).count, 1);
+        // The same decision is reachable through the hand-over type.
+        let found = search(&m, data, None, 0).into_found();
+        let again = search_from(data, found);
+        assert_eq!((again.count, again.lines.len()), (2, 4));
+    }
+
+    #[test]
+    fn perl_match_limit_is_an_error() {
+        let m = perl(r"(*LIMIT_MATCH=10)(a*)*b");
+        let data = format!("{}c b\n", "a".repeat(24));
+        let s = search(&m, data.as_bytes(), None, 0);
+        assert!(s.error.is_some_and(|e| e.contains("match limit exceeded")));
     }
 
     const FILE: &[u8] = b"a1\n\n# c1\n# c2\nfunc one\n x\n\n\ncode\n# c3\nfunc two\n y\n\n";

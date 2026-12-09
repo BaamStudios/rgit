@@ -42,7 +42,7 @@ pub mod pattern {
 use crate::color::RESET;
 use crate::messages::grep as msg;
 use pattern::Matcher;
-use rgit_porcelain::grep::Context;
+use rgit_porcelain::grep::{Context, Found};
 pub use rgit_porcelain::grep::{FuncName, looks_binary};
 
 /// Output options.
@@ -69,6 +69,20 @@ pub struct Options {
     pub text: bool,
     /// `-I`.
     pub skip_binary: bool,
+}
+
+impl Options {
+    /// How many selected lines a search of a file looks for: one is
+    /// enough to name the file (`-l`, `-L`, `-q`), as in git, which then
+    /// does not look at the rest of the file.
+    #[must_use]
+    pub fn search_limit(&self) -> Option<usize> {
+        if self.files_with_matches || self.files_without_match || self.quiet {
+            Some(1)
+        } else {
+            self.max_count
+        }
+    }
 }
 
 /// The escape sequences of the colour slots; `None` without colour.
@@ -109,6 +123,8 @@ pub struct Printer {
     /// `-O`: the names of matching files are collected here instead of
     /// being printed.
     pub collect: Option<Vec<Vec<u8>>>,
+    /// A search failed (`-P`, PCRE2 limits): git ends with this message.
+    pub error: Option<String>,
 }
 
 /// The state of the file being printed in line mode.
@@ -140,6 +156,7 @@ impl Printer {
             shown_any: false,
             hit: false,
             collect: None,
+            error: None,
         }
     }
 
@@ -167,13 +184,24 @@ impl Printer {
     }
 
     /// Search one file.
-    pub fn grep(&mut self, m: &Matcher, src: &Source<'_>) {
+    /// `found`: the result of the search when a thread made it already
+    /// (with the same patterns, `max_count` and `after`).
+    pub fn grep(&mut self, m: &Matcher, src: &Source<'_>, found: Option<Found>) {
         let binary = !self.opts.text && src.binary.unwrap_or_else(|| looks_binary(src.data));
         if binary && self.opts.skip_binary {
             return;
         }
-        let found = rgit_porcelain::grep::search(m, src.data, self.opts.max_count, self.opts.after);
+        let found = match found {
+            Some(f) => rgit_porcelain::grep::search_from(src.data, f),
+            None => {
+                rgit_porcelain::grep::search(m, src.data, self.opts.search_limit(), self.opts.after)
+            }
+        };
         let count = found.count;
+        if found.error.is_some() {
+            self.error = found.error;
+            return;
+        }
         let without = self.opts.files_without_match;
         if self.opts.quiet {
             self.hit |= if without { count == 0 } else { count > 0 };
@@ -203,7 +231,9 @@ impl Printer {
             return;
         }
         if binary {
-            if !self.context_mode() {
+            // With context lines the first file shown gets no message
+            // (git's quirk); later ones do.
+            if !self.context_mode() || self.shown_any {
                 self.out.extend_from_slice(msg::BINARY_BEFORE.as_bytes());
                 self.name(src.name);
                 self.out.extend_from_slice(msg::BINARY_AFTER.as_bytes());
@@ -220,6 +250,7 @@ impl Printer {
             last: None,
         };
         f.run(&found.selected);
+        self.error = m.take_error();
     }
 
     /// `-l`, `-L`: the name alone.
@@ -370,6 +401,7 @@ mod tests {
                 binary: None,
                 funcname: &f,
             },
+            None,
         );
         String::from_utf8(p.out).unwrap()
     }
