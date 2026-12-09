@@ -410,3 +410,36 @@ fn ties_with_a_broken_pair_and_exact_renames() {
         }
     }
 }
+
+/// A new file that is a half copy of several unchanged files with the same
+/// score (issue #624, the `Cargo.toml` files of a workspace): the source
+/// with `--find-copies-harder` is the same as git's.
+#[test]
+fn copies_harder_picks_the_same_source_among_equals() {
+    for n in [2usize, 3, 5, 8, 12] {
+        let mut fx = Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q"]);
+        for i in 0..n {
+            fx = fx.write(format!("crates/c{i:02}/Cargo.toml"), lines("[package]", 20));
+        }
+        fx = fx
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "a"])
+            .tick()
+            .write(
+                "crates/new/Cargo.toml",
+                format!("{}{}", lines("[package]", 10), lines("[extra]", 10)),
+            )
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "b"]);
+        for argv in [
+            &["diff-tree", "-r", "-C", "-C", "HEAD"][..],
+            &["diff-tree", "-r", "-C", "--find-copies-harder", "HEAD"],
+            &["diff-tree", "-r", "-C", "-C", "-M30%", "HEAD"],
+            &["diff-tree", "-r", "-B", "-C", "-C", "HEAD"],
+        ] {
+            fx.compare(argv).output_only().run();
+        }
+    }
+}
