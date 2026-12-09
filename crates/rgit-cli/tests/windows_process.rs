@@ -438,3 +438,60 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
             p.is_file().then_some(p)
         })
 }
+
+// ------------------------------------------------------ credential-cache
+
+/// `credential-cache` keeps credentials in a daemon behind a Unix domain
+/// socket, as Git for Windows does (the socket is a file below
+/// `~/.cache/git/credential`).
+#[test]
+fn credential_cache_stores_and_forgets() {
+    use std::io::Write;
+    let env = Env::new();
+    std::fs::create_dir(env.repo()).unwrap();
+    let cache = |action: &str, input: &str| -> String {
+        let mut child = env
+            .rgit()
+            .args(["credential-cache", "--timeout", "60", action])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{action}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let query = "protocol=https\nhost=example.com\n\n";
+    // Nothing is stored, and asking starts no daemon.
+    assert_eq!(cache("get", query), "");
+    assert!(!env.home().join(".cache").exists());
+    cache(
+        "store",
+        "protocol=https\nhost=example.com\nusername=u\npassword=p\n\n",
+    );
+    assert!(env.home().join(".cache/git/credential/socket").exists());
+    let answer = cache("get", query);
+    assert!(answer.contains("username=u\n"), "{answer}");
+    assert!(answer.contains("password=p\n"), "{answer}");
+    cache("exit", "");
+    // The daemon removes its socket when it ends.
+    let socket = env.home().join(".cache/git/credential/socket");
+    for _ in 0..100 {
+        if !socket.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!socket.exists());
+}
