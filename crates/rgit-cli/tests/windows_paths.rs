@@ -207,11 +207,9 @@ fn names_windows_maps_to_other_files() {
     }
     let work = fx.work_dir();
     let verbatim = |rel: &str| {
-        let mut s = std::ffi::OsString::from(r"\\?\");
-        s.push(work.as_os_str());
-        s.push(r"\");
-        s.push(rel);
-        std::path::PathBuf::from(s)
+        let plain = work.to_string_lossy().replace('/', r"\");
+        let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain).to_owned();
+        std::path::PathBuf::from(format!(r"\\?\{plain}\{rel}"))
     };
     for dir in ["sub ", "dot.", "d"] {
         std::fs::create_dir(verbatim(dir)).expect("mkdir");
