@@ -205,7 +205,7 @@ fn read_file(objects_dir: &Path) -> Vec<PathBuf> {
         out.push(if rgit_fs::path::is_absolute(&p) {
             p
         } else {
-            objects_dir.join(p)
+            rgit_fs::path::to_slash(objects_dir.join(p))
         });
     }
     out
