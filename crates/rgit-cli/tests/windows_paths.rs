@@ -201,7 +201,9 @@ fn run_in(fx: &Fixture, bin: &std::path::Path, dir: &std::path::Path, args: &[&s
 /// the spellings of `.git` it also resolves, as Git for Windows sees them.
 #[test]
 fn names_windows_maps_to_other_files() {
-    let fx = fixture();
+    let fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"]);
     if fx.is_skipped() {
         return;
     }
