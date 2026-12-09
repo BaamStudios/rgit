@@ -68,7 +68,7 @@ pub fn daemon_command(git: &Path) -> Command {
     let candidates = exec_path
         .into_iter()
         .chain(git.parent().map(Path::to_path_buf))
-        .map(|d| d.join("git-daemon"));
+        .flat_map(|d| [d.join("git-daemon"), d.join("git-daemon.exe")]);
     for c in candidates {
         if c.is_file() {
             return Command::new(c);
