@@ -104,7 +104,7 @@ pub struct Output<'a> {
     ws_errors: std::cell::Cell<bool>,
     /// `--word-diff` and the word regex (`--word-diff-regex`,
     /// `diff.wordRegex`).
-    word_diff: Option<(super::words::Mode, Option<regex::bytes::Regex>)>,
+    word_diff: Option<(super::words::Mode, Option<rgit_diff::WordRegex>)>,
     /// The word regex came from the command line (it beats the diff
     /// driver's `wordRegex`).
     word_regex_cli: bool,
@@ -1485,7 +1485,7 @@ impl<'a> Output<'a> {
             let marker_id = attrs.as_mut().map(|a| a.id(b"conflict-marker-size"));
             let diff_id = attrs.as_mut().map(|a| a.id(b"diff"));
             // `diff.<driver>.wordRegex` of the path's `diff` attribute.
-            let mut driver_regex = |path: &[u8]| -> Result<Option<regex::bytes::Regex>, Die> {
+            let mut driver_regex = |path: &[u8]| -> Result<Option<rgit_diff::WordRegex>, Die> {
                 let (Some(a), Some(id), Some(repo)) = (attrs.as_mut(), diff_id, self.repo) else {
                     return Ok(None);
                 };

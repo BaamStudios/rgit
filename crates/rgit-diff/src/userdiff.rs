@@ -13,9 +13,10 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use regex::bytes::{Regex, RegexBuilder};
+use regex::bytes::RegexBuilder;
 
 use crate::funcname::{FuncName, FuncPattern};
+use crate::wordre::WordRegex;
 
 /// A built-in driver.
 #[derive(Debug, Clone, Copy)]
@@ -24,16 +25,21 @@ pub struct Builtin {
     pub name: &'static str,
     /// Function-name patterns, one per entry; `!` in front rejects lines.
     pub funcname: &'static [&'static str],
-    /// Whether the patterns ignore case.
+    /// Whether the function-name patterns ignore case (the word pattern
+    /// never does).
     pub ignore_case: bool,
     /// The word pattern for `--word-diff` (without the implicit
     /// "any non-space character" fallback).
     pub word_regex: &'static str,
 }
 
-/// Identifier-like runs, numbers with their suffixes and operators made of
-/// several characters, shared by C-like languages.
-const C_WORDS: &str = r"[A-Za-z_][A-Za-z0-9_]*|0[xXbB][0-9a-fA-F_]+[uUlL]*|[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?[fFlLuU]*|\.[0-9]+(?:[eE][-+]?[0-9]+)?[fFlL]*|->\*?|\.\*|<=>|<<=?|>>=?|[-+*/%&|^!=<>]=|--|\+\+|&&|\|\||::";
+/// Words of `cpp`: identifiers, numbers (runs of digits and dots with an
+/// exponent and suffixes) and operators of up to three characters.
+const CPP_WORDS: &str = r"[A-Za-z_][A-Za-z0-9_]*|0[xXbB][0-9a-fA-F]+[uUlL]*|[0-9][0-9.]*([eE][-+]?[0-9]+)?[fFlLuU]*|\.[0-9]+([eE][-+]?[0-9]+)?[fFlL]?|->\*?|\.\*|<=>|<<=?|>>=?|[-+*/%&|^!=<>]=|--|\+\+|&&|\|\||::";
+
+/// Words of `csharp` and `objc`, as for `java`: a number is a run of
+/// `[-+.0-9e]`, so `a+-b` has the word `+-`.
+const CSHARP_WORDS: &str = r"[A-Za-z_][A-Za-z0-9_]*|0[xX]?[0-9a-fA-F]+[lL]?|[-+.0-9e]+[fFlL]?|[-+*/%&|^!=<>]=|&&|\|\||<<=?|>>=?|->|::";
 
 /// PHP words as git splits them (observed): identifiers without the `$`,
 /// runs of `[-+0-9.e]` as numbers, `0`, an optional `x`/`b` and hex
@@ -56,7 +62,7 @@ pub const BUILTINS: &[Builtin] = &[
             r"^[ \t]*((?:procedure|function|package|task|protected)[ \t].*)$",
         ],
         ignore_case: true,
-        word_regex: r"[A-Za-z][A-Za-z0-9_]*|[0-9][-+0-9#_.eE]*|=>|\.\.|\*\*|:=|/=|>=|<=|<<|>>|<>",
+        word_regex: r"[A-Za-z][A-Za-z0-9_]*|[-+]?[0-9][0-9a-fA-F#_.]*|[-+]?[0-9][0-9a-fA-F#_.]*[eE][-+][0-9_]+|=>|\.\.|\*\*|:=|/=|>=|<=|<<|>>|<>",
     },
     Builtin {
         name: "bash",
@@ -64,7 +70,7 @@ pub const BUILTINS: &[Builtin] = &[
             r"^[ \t]*((?:function[ \t]+[A-Za-z_][A-Za-z0-9_]*(?:[ \t]*\([ \t]*\)|[ \t]+)|[A-Za-z_][A-Za-z0-9_]*[ \t]*\([ \t]*\)).*)$",
         ],
         ignore_case: false,
-        word_regex: r"\$?[A-Za-z_][A-Za-z0-9_]*|\$[0-9#?*@!$-]|[0-9]+|--?[A-Za-z0-9][-A-Za-z0-9_]*|[-+*/%|^=!<>&]=|<<|>>|&&|\|\||:[-=+?]|##|%%|\^\^|,,",
+        word_regex: r"[-A-Za-z0-9_]+|\$[A-Za-z0-9_]+|\$\{|[-+*/%^&|!=<>]=|&&|\|\||<<|>>|:[-+=?]|##|%%|\^\^|,,",
     },
     Builtin {
         name: "bibtex",
@@ -79,7 +85,7 @@ pub const BUILTINS: &[Builtin] = &[
             r"^((?:::[ \t]*)?[A-Za-z_].*)$",
         ],
         ignore_case: false,
-        word_regex: C_WORDS,
+        word_regex: CPP_WORDS,
     },
     Builtin {
         name: "csharp",
@@ -92,31 +98,29 @@ pub const BUILTINS: &[Builtin] = &[
             r"^[ \t]*((?:(?:abstract|async|extern|internal|new|override|partial|private|protected|public|readonly|sealed|static|unsafe|virtual|required)[ \t]+)+[@A-Za-z_][@A-Za-z0-9_.<>,\[\]? \t]*[ \t]+[@A-Za-z_][@A-Za-z0-9_]*(?:[ \t]*\{)?)[ \t]*$",
         ],
         ignore_case: false,
-        word_regex: C_WORDS,
+        word_regex: CSHARP_WORDS,
     },
     Builtin {
         name: "css",
         funcname: &[r"![:;][ \t]*$", r"^[:\[@.#]?[A-Za-z0-9_].*$"],
         ignore_case: true,
-        word_regex: r"-?[_A-Za-z][-_A-Za-z0-9]*|-?[0-9]+(?:\.[0-9]+)?|#[0-9A-Fa-f]+|![A-Za-z]+",
+        word_regex: r"-?[_A-Za-z][-_A-Za-z0-9]*|-?[0-9]+|#[0-9A-Fa-f]+",
     },
     Builtin {
         name: "dts",
         funcname: &[
             r"!;",
             r"!=",
-            r"^[ \t]*((?:/[ \t]*\{|&[A-Za-z_][A-Za-z0-9_,.+-]*[ \t]*\{|(?:[A-Za-z_][A-Za-z0-9_]*:[ \t]*)*[A-Za-z_][A-Za-z0-9_,.+-]*(?:@[0-9A-Za-z,._+-]+)?(?:[ \t]*/\*.*\*/)?[ \t]*\{).*)$",
+            r"^[ \t]*((?:[A-Za-z_]|&[A-Za-z_]|/[ \t]*\{).*)$",
         ],
         ignore_case: false,
-        word_regex: r"#?[A-Za-z_][-A-Za-z0-9_,.+!?]*|[0-9][-+0-9a-fA-FxX?]*|<<|>>|&&|\|\||[=!<>]=",
+        word_regex: r"[-A-Za-z0-9_,.+?#]+|<<|>>|&&|\|\|",
     },
     Builtin {
         name: "elixir",
-        funcname: &[
-            r"^[ \t]*((?:(?:def|defp|defmacro|defmacrop|defguard|defguardp|defdelegate|defn|defnp)[ \t]+[^ \t].*|(?:defmodule|defprotocol|defimpl)[ \t]+.*|(?:test|describe)[ \t]+\x22.*)[ \t]+do\b.*)$",
-        ],
+        funcname: &[r"^[ \t]*((?:def|defp|defmacro|defmodule|defprotocol|defimpl|test)[ \t].*)$"],
         ignore_case: false,
-        word_regex: r"[@:]?[A-Za-z_][A-Za-z0-9_]*[?!]?|[0-9][0-9_.]*|\|>|<>|<-|->|=>|==|!=|<=|>=|&&|\|\||::|\.\.",
+        word_regex: r":?[@?!A-Za-z0-9_]+|[-+]?[0-9][0-9._]*([eE][-+]?[0-9_]+)?|[-+]?0[box][0-9a-fA-F]+|%[A-Za-z0-9_.]\{|!==|===|&&&|<<<|<<~|<\|>|<~>|>>>|\^\^\^|\|\|\||~>>|~~~|!=|&&|\+\+|--|->|\.\.|<-|<<|<=|<>|<~|==|=>|=~|>=|>>|\\\\|\|>|\|\||~>|:(!==|===|&&&|<<<|<<~|<\|>|<~>|>>>|\^\^\^|\|\|\||~>>|~~~)|:(!=|&&|\+\+|--|->|\.\.|<-|<<|<=|<>|<~|==|=>|=~|>=|>>|\\\\|\|>|\|\||~>)",
     },
     Builtin {
         name: "fortran",
@@ -126,13 +130,13 @@ pub const BUILTINS: &[Builtin] = &[
             r"^[ \t]*((?:(?:pure|elemental|recursive|impure|module|non_recursive)[ \t]+)*(?:end[ \t]+)?(?:program|module|subroutine|block[ \t]+data|(?:[a-z0-9_*()=, \t]*[ \t])?function)[ \t]+.*)$",
         ],
         ignore_case: true,
-        word_regex: r"[A-Za-z][A-Za-z0-9_]*|\.[A-Za-z]+\.|[0-9.]+(?:[eEdD][-+]?[0-9]+)?(?:_[A-Za-z0-9]+)?|//|\*\*|::|[/=<>]=|=>",
+        word_regex: r"[A-Za-z][A-Za-z0-9_]*|[-+]?[0-9.]+([adefiltxADEFILTX][sS]?[-+]?[0-9.]*)?(_[A-Za-z0-9][A-Za-z0-9_]*)?|\.(?i:le|lt|gt|ge|eq|ne|and|or|not|eqv|neqv|true|false)\.|//|\*\*|::|[/=<>]=",
     },
     Builtin {
         name: "fountain",
         funcname: &[r"^((?:\.[^.]|(?:int|ext|est|int\.?/ext|i/e)[. ]).*)$"],
         ignore_case: true,
-        word_regex: r"[^\[\] \t]+|\[\[|\]\]",
+        word_regex: r"[^-\s]+",
     },
     Builtin {
         name: "golang",
@@ -141,7 +145,7 @@ pub const BUILTINS: &[Builtin] = &[
             r"^[ \t]*(type[ \t].*(?:struct|interface)[ \t]*(?:\{[ \t]*)?)",
         ],
         ignore_case: false,
-        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|0[xXbBoO][0-9a-fA-F_]+i?|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?i?|[-+*/%&|^=!<>]=|<-|--|\+\+|&&|\|\||<<=?|>>=?|&\^=?|:=|\.\.\.",
+        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|0[xX]?[0-9a-fA-F]+i?|[-+.0-9eE]+i?|[-+*/%&|^!=<>]=|&&|\|\||<<=?|>>=?|<-|&\^=?|:=",
     },
     Builtin {
         name: "html",
@@ -153,17 +157,17 @@ pub const BUILTINS: &[Builtin] = &[
         name: "ini",
         funcname: &[r"^([ \t]*\[[^\]]+\])"],
         ignore_case: false,
-        word_regex: r"[^\[\]= \t]+|[\[\]=]",
+        word_regex: r"\S+",
     },
     Builtin {
         name: "java",
         funcname: &[
-            r"!^[ \t]*(?:catch|do|for|if|instanceof|new|return|switch|throw|while)\b",
-            r"^[ \t]*((?:(?:public|protected|private|static|abstract|final|sealed|non-sealed|strictfp|default)[ \t]+)*(?:class|enum|interface|record|@interface)[ \t]+.*)$",
-            r"^[ \t]*((?:[A-Za-z_$<&,?][-A-Za-z0-9_$<>&,.?\[\]]*[ \t]+)+[A-Za-z_$][A-Za-z0-9_$]*[ \t]*\([^;]*)$",
+            r"!^[ \t]*(?:catch|do|for|if|instanceof|new|return|switch|throw|while)",
+            r"^[ \t]*((?:[A-Za-z_][-A-Za-z0-9_]*[ \t]+)*(?:class|enum|interface|record)[ \t]+.*)$",
+            r"^[ \t]*((?:[A-Za-z_<>&][A-Za-z0-9_<>&,.?\[\]]*[ \t]+)+[A-Za-z_][A-Za-z0-9_]*[ \t]*\([^;]*)$",
         ],
         ignore_case: false,
-        word_regex: r"[A-Za-z_$][A-Za-z0-9_$]*|0[xXbB][0-9a-fA-F_]+[lL]?|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?[fFlLdD]?|[-+*/%&|^!=<>]=|--|\+\+|&&|\|\||<<=?|>>>?=?|->|::",
+        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|0[xX]?[0-9a-fA-F]+[lL]?|[-+.0-9e]+[fFlL]?|[-+*/%&|^!=<>]=|&&|\|\||<<=?|>>>?=?",
     },
     Builtin {
         name: "kotlin",
@@ -171,7 +175,7 @@ pub const BUILTINS: &[Builtin] = &[
             r"^[ \t]*((?:(?:public|private|protected|internal|open|abstract|final|sealed|data|enum|value|inline|annotation|inner|override|suspend|tailrec|operator|infix|external|expect|actual)[ \t]+)*(?:class|interface|fun)\b.*)$",
         ],
         ignore_case: false,
-        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|0[xXbB][0-9a-fA-F_]+L?|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?[fFL]?|\.[0-9][0-9_]*(?:[eE][-+]?[0-9]+)?[fF]?|===|!==|<<=|>>=|[-+*/%!=<>&^|]=|--|\+\+|&&|\|\||->|::|\.\.|\?:|\?\.|!!",
+        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|0[xXbB][0-9a-fA-F_]+[fFlLuU]*|[0-9][0-9_]*(\.[0-9_]*)?([eE][-+]?[0-9]+)?[fFlLuU]*|\.[0-9][0-9_]*([eE][-+]?[0-9]+)?[fFlLuU]?|[-+*/%!=<>&^|]==?|<<=|>>=|--|\+\+|&&|\|\||->|::|\.\.|\.\*|\.:|:\.|\?:|\?\.|!!",
     },
     Builtin {
         name: "markdown",
@@ -186,7 +190,7 @@ pub const BUILTINS: &[Builtin] = &[
             r"^[ \t]*((?:%%|##).*)$",
         ],
         ignore_case: false,
-        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|[-+]?[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?|[=~<>]=|\.[*/\\^\x27]|\|\||&&",
+        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|[-+.0-9e]+|[=~<>]=|\.['*/\\^]|&&|\|\|",
     },
     Builtin {
         name: "objc",
@@ -197,7 +201,7 @@ pub const BUILTINS: &[Builtin] = &[
             r"^((?:[A-Za-z_][A-Za-z0-9_]*[ \t*]+)+[A-Za-z_][A-Za-z0-9_]*[ \t]*\(.*)$",
         ],
         ignore_case: false,
-        word_regex: C_WORDS,
+        word_regex: CSHARP_WORDS,
     },
     Builtin {
         name: "pascal",
@@ -206,18 +210,18 @@ pub const BUILTINS: &[Builtin] = &[
             r"^(.*=[ \t]*(?:class|record).*)$",
         ],
         ignore_case: true,
-        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|\$[0-9a-fA-F]+|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?|<>|<=|>=|:=|\.\.",
+        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|0[xX]?[0-9a-fA-F]+|[-+.0-9e]+|:=|<>|<=|>=",
     },
     Builtin {
         name: "perl",
         funcname: &[
             r"^package .*$",
-            r"^sub[ \t]+[A-Za-z_][A-Za-z0-9_:']*[ \t]*(\([^)]*\))?[ \t]*(?::[^;#]*)?(?:\{[ \t]*)?(?:#.*)?$",
+            r"^sub [A-Za-z0-9_:']+[ \t]*(\([^)]*\))?[ \t]*(?::[^;#]*)?(?:\{[ \t]*)?(?:#.*)?$",
             r"^(BEGIN|END|INIT|CHECK|UNITCHECK|AUTOLOAD|DESTROY)[ \t]*(?:\{[ \t]*)?(?:#.*)?$",
-            r"^=head[0-9].*$",
+            r"^=head[0-9] .*$",
         ],
         ignore_case: false,
-        word_regex: r"[$@%&*]?[A-Za-z_][A-Za-z0-9_:]*|0[xXbB][0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?|=>|->|::|\.\.\.?|<=>|[-+*/%.&|^!=<>~]=|\*\*|&&|\|\||//|<<|>>|=~|!~",
+        word_regex: r"[A-Za-z_'][A-Za-z0-9_']*|[0-9a-fA-F_]+(\.[0-9a-fA-F_]+)?|[0-9a-fA-F_]+(\.[0-9a-fA-F_]+)?[eE][-+][0-9_]+|0x[0-9a-fA-F_]*|-[rwxoRWXOezsfdlpSbctugkTBMAC]|!=|!~|%=|&&|&=|\*\*|\*=|\+\+|\+=|--|-=|->|\.\.|\.=|//|/=|::|<<|<=|<>|==|=>|=~|>=|>>|\^=|\|=|\|\||~~|&&=|\*\*=|\.\.\.|//=|<=>|\|\|=",
     },
     Builtin {
         name: "php",
@@ -232,39 +236,39 @@ pub const BUILTINS: &[Builtin] = &[
         name: "python",
         funcname: &[r"^[ \t]*((?:class|(?:async[ \t]+)?def)[ \t].*)$"],
         ignore_case: false,
-        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|0[xXoObB][0-9a-fA-F_]+[lL]?|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?[jJlL]?|//=?|\*\*=?|<<=?|>>=?|[-+*/%&|^=!<>]=|->|:=",
+        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|0[xX]?[0-9a-fA-F]+[lL]?|[-+.0-9e]+[lLjJ]?|[-+*/%&|^!=<>]=|\*\*=?|//=?|<<=?|>>=?",
     },
     Builtin {
         name: "r",
-        funcname: &[r"^[ \t]*([A-Za-z_.][A-Za-z0-9_.]*[ \t]*(?:<-|=)[ \t]*function.*)$"],
+        funcname: &[r"^[ \t]*([A-Za-z_][A-Za-z0-9_.]*[ \t]*(?:<-|=)[ \t]*function.*)$"],
         ignore_case: false,
-        word_regex: r"[A-Za-z_.][A-Za-z0-9_.]*|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?[iL]?|<<-|->>|<-|->|[=!<>]=|&&|\|\||%[^% ]*%",
+        word_regex: r"\S+",
     },
     Builtin {
         name: "ruby",
         funcname: &[r"^[ \t]*((?:class|module|def)[ \t].*)$"],
         ignore_case: false,
-        word_regex: r"[@$]{0,2}[A-Za-z_][A-Za-z0-9_]*\??|:[A-Za-z_][A-Za-z0-9_]*|0[xXbB][0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?|===|<=>|<<=?|>>=?|[-+*/%&|^!=<>]=|=~|!~|\*\*|&&|\|\||<<|>>|::|\.\.\.?",
+        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|[@$][A-Za-z_][A-Za-z0-9_]*|@@[A-Za-z_][A-Za-z0-9_]*|0[xX]?[0-9a-fA-F]+|\?.|[-+.0-9e]+|[-+*/%&|^!=<>]=|===|//=?|<<=?|>>=?|::|[=!]~",
     },
     Builtin {
         name: "rust",
         funcname: &[
             r"!;",
-            r"^[ \t]*((?:pub(?:[ \t]*\([^)]+\))?[ \t]+)?(?:(?:async|const|unsafe|extern(?:[ \t]+\x22[^\x22]+\x22)?|default)[ \t]+)*(?:fn|struct|enum|union|mod|trait|impl|macro_rules!)[< \t].*)$",
+            r"^[ \t]*((?:pub(?:\([^)]+\))?[ \t]+)?(?:(?:async|const|unsafe|extern[ \t]+\x22[^\x22]+\x22)[ \t]+)?(?:fn|struct|enum|union|mod|trait|impl|macro_rules!)[< \t].*)$",
         ],
         ignore_case: false,
-        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|[0-9][0-9_a-fA-Fiosuxz]*(?:\.[0-9_]+)?(?:[eE][-+]?[0-9_]+)?|[-+*/%&|^!=<>]=|<<=?|>>=?|&&|\|\||->|=>|::|\.\.=?|'[A-Za-z_][A-Za-z0-9_]*",
+        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|[0-9][0-9_a-fA-Fiosuxz]*(\.[0-9]*([eE][-+]?[0-9_]*)?[0-9_]*[fF]*[0-9_]*)?|!=|%=|&&|&=|\*=|\+=|-=|->|/=|::|:=|<<=|>>=|<<|<=|==|=>|>=|>>|\\=|\^=|\|=|\|\||\.\.\.|\.\.=|<<=|>>=",
     },
     Builtin {
         name: "scheme",
         funcname: &[
             r"^(\(.*)$",
-            r"^ {1,2}(\(def.*)$",
+            r"^ {1,2}(\((?i:def).*)$",
             r"^[ \t]*(\((?:def|define|defmethod|defclass|defstruct|defsyntax|defrecord)[-/*\t ].*)$",
-            r"^[ \t]*(\((?:module|library|class|struct)\*?[ \t].*)$",
+            r"^[ \t]*(\((?:module|library|class|struct)[*\t ].*)$",
         ],
         ignore_case: false,
-        word_regex: r"\|(?:[^\\|]|\\.)*\||[^()\[\]{}'`,; \t]+|[()\[\]{}'`,]|,@",
+        word_regex: r"\|(?:[^\\|]|\\.)*\||[^\]\[(){}\s]+",
     },
     Builtin {
         name: "swift",
@@ -272,7 +276,7 @@ pub const BUILTINS: &[Builtin] = &[
             r"^[ \t]*((?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?[ \t]+)*(?:(?:public|private|fileprivate|internal|open|static|class|final|override|mutating|nonmutating|convenience|required|dynamic|lazy|weak|unowned|indirect|nonisolated|async)[ \t]+)*(?:func|init[?!]?|deinit|subscript|class|struct|enum|protocol|extension|actor)\b.*)$",
         ],
         ignore_case: false,
-        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|0[xXbBoO][0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][-+]?[0-9_]+)?|===|!==|[-+*/%&|^!=<>]=|->|\.\.\.|\.\.<|&&|\|\||\?\?",
+        word_regex: r"[A-Za-z_][A-Za-z0-9_]*|[-+*/%&|^!=<>?~]=|&&|\|\||->|\?\?|<<=?|>>=?|\.\.\.|\.\.<|0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*(\.[0-9_]+)?([eE][-+]?[0-9]+)?",
     },
     Builtin {
         name: "tex",
@@ -293,19 +297,19 @@ pub fn builtin(name: &str) -> Option<&'static Builtin> {
 impl Builtin {
     /// The compiled word pattern: the driver's words, else any multibyte
     /// UTF-8 character or other non-space byte.
-    pub fn word_regex(&self) -> Regex {
-        static CACHE: Compiled<Regex> = OnceLock::new();
+    pub fn word_regex(&self) -> WordRegex {
+        static CACHE: Compiled<WordRegex> = OnceLock::new();
         compiled(&CACHE, self.name, || self.compile_word_regex())
     }
 
-    fn compile_word_regex(&self) -> Regex {
-        RegexBuilder::new(&format!(
-            "{}|[\\xc0-\\xff][\\x80-\\xbf]+|[^ \\t\\n\\r\\x0b\\x0c]",
-            self.word_regex
-        ))
-        .unicode(false)
-        .case_insensitive(self.ignore_case)
-        .build()
+    fn compile_word_regex(&self) -> WordRegex {
+        WordRegex::new(
+            &format!(
+                "{}|[\\xc0-\\xff][\\x80-\\xbf]+|[^ \\t\\n\\r\\x0b\\x0c]",
+                self.word_regex
+            ),
+            false,
+        )
         .expect("built-in word pattern compiles")
     }
 
@@ -377,9 +381,14 @@ mod tests {
         let php = BUILTINS.iter().find(|b| b.name == "php").unwrap();
         let re = php.word_regex();
         let words = |s: &str| -> Vec<String> {
-            re.find_iter(s.as_bytes())
-                .map(|m| String::from_utf8_lossy(m.as_bytes()).into_owned())
-                .collect()
+            let text = s.as_bytes();
+            let mut out = Vec::new();
+            let mut at = 0;
+            while let Some(m) = re.find_at(text, at) {
+                out.push(String::from_utf8_lossy(&text[m.clone()]).into_owned());
+                at = m.end.max(m.start + 1);
+            }
+            out
         };
         assert_eq!(words("($var) $ var"), ["(", "$", "var", ")", "$", "var"]);
         assert_eq!(

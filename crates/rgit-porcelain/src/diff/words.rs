@@ -79,7 +79,7 @@ pub struct Words<'a> {
     pub mode: Mode,
     /// What a word is (`--word-diff-regex`, `diff.wordRegex`, the
     /// driver's `wordRegex`); `None`: runs of non-whitespace.
-    pub regex: Option<&'a regex::bytes::Regex>,
+    pub regex: Option<&'a rgit_diff::WordRegex>,
     /// The colours, when colouring.
     pub colors: Option<WordColors<'a>>,
     /// The line diff (for the word diff of a run of lines).
@@ -98,7 +98,7 @@ fn is_space(c: u8) -> bool {
 }
 
 /// The word ranges of `text`.
-fn split(text: &[u8], regex: Option<&regex::bytes::Regex>) -> Vec<std::ops::Range<usize>> {
+fn split(text: &[u8], regex: Option<&rgit_diff::WordRegex>) -> Vec<std::ops::Range<usize>> {
     let mut words = Vec::new();
     match regex {
         None => {
@@ -121,15 +121,15 @@ fn split(text: &[u8], regex: Option<&regex::bytes::Regex>) -> Vec<std::ops::Rang
                 let Some(m) = re.find_at(text, at) else {
                     break;
                 };
-                let mut end = m.end();
-                if let Some(nl) = text[m.start()..end].iter().position(|&c| c == b'\n') {
-                    end = m.start() + nl;
+                let mut end = m.end;
+                if let Some(nl) = text[m.start..end].iter().position(|&c| c == b'\n') {
+                    end = m.start + nl;
                 }
-                if end > m.start() {
-                    words.push(m.start()..end);
+                if end > m.start {
+                    words.push(m.start..end);
                     at = end;
                 } else {
-                    at = m.start() + 1;
+                    at = m.start + 1;
                 }
             }
         }

@@ -1000,7 +1000,7 @@ pub struct Diff<'r> {
     /// work tree files read.
     hashed: bool,
     /// `--word-diff`, with the word regex given or configured.
-    word_diff: Option<(WordDiff, Option<driver::Regex>)>,
+    word_diff: Option<(WordDiff, Option<rgit_diff::WordRegex>)>,
     /// The index the diff was made with, for `.gitattributes` copies.
     index: Option<Rc<Index>>,
     /// The `diff` attribute of paths, read when first asked.
