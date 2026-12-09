@@ -92,7 +92,7 @@ pub fn attribute_options(
             .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".config/git/attributes"))),
     };
     rgit_attr::Options {
-        system: (!nosystem).then(|| shown(PathBuf::from(SYSTEM_ATTRIBUTES))),
+        system: (!nosystem).then(|| shown(rgit_config::sources::default_system_attributes())),
         global: global.map(shown),
         info: common_dir.map(|d| shown(rgit_fs::path::join(d, "info/attributes"))),
         ignore_case: config

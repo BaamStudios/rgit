@@ -89,7 +89,9 @@ impl Lab {
         lab.sysconfdir = attr
             .trim_end()
             .strip_suffix("/gitattributes")
-            .filter(|d| *d != "/etc")
+            // Git for Windows reports `<install>/etc` and so does rgit: both
+            // sides read the same file, nothing to map.
+            .filter(|d| *d != "/etc" && !cfg!(windows))
             .map(|d| format!("{d}/"));
         let out = lab
             .cmd(&lab.git, &[], &["init", "-q", "repo"], &lab.root)
