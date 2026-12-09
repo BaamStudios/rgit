@@ -699,6 +699,8 @@ impl Plan {
             }
             errors.extend(missing);
         }
+        // Links made before their targets become the right kind now.
+        rgit_fs::finish_symlinks();
         Applied {
             index,
             errors,

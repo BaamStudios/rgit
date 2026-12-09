@@ -1041,5 +1041,6 @@ fn leave(code: i32) -> ! {
 /// [`leave`] with the system's allocator, which has no work at exit.
 #[cfg(not(all(unix, feature = "mimalloc")))]
 fn leave(code: i32) -> ! {
+    rgit_fs::finish_symlinks();
     std::process::exit(code)
 }
