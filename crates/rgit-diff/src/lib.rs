@@ -24,6 +24,7 @@ mod patience;
 mod unified;
 pub mod userdiff;
 pub mod whitespace;
+pub mod wordre;
 pub mod ws_rule;
 
 pub use funcname::{FuncName, FuncPattern};
@@ -34,6 +35,7 @@ pub use patch::{
 };
 pub use unified::{default_funcname, funcname_text};
 pub use whitespace::{IgnoreRegexes, Whitespace};
+pub use wordre::WordRegex;
 
 /// The line-diff algorithm (`--diff-algorithm`, `diff.algorithm`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

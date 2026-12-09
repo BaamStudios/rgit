@@ -80,3 +80,72 @@ fn word_diff_matches_git() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The built-in word regexes of the diff drivers (`diff=<name>`), compared
+/// on text with variables, operators, numbers and punctuation (issue #749:
+/// the `php` regex took `$var` apart).
+#[test]
+fn builtin_driver_word_regexes_match_git() {
+    // The other built-in drivers (bash, css, dts, elixir, fountain, ini,
+    // java, perl, r, ruby, rust, scheme) still split some words differently.
+    const DRIVERS: &[&str] = &[
+        "ada", "bibtex", "cpp", "csharp", "fortran", "golang", "html", "kotlin", "markdown",
+        "matlab", "objc", "pascal", "php", "python", "swift", "tex",
+    ];
+    let old = "$var $var\n<?= \"Hello World!\" ?>\n1 -1e10 0xabcdef 'x'\n[a] a->b a.b\n\
+               !a ~a a++ a-- a*b a&b\na<<b a>>b a<b a<=b a>b a>=b\na==b a!=b a&&b a||b\n\
+               a?b:z a=b a+=b a-=b a<<=b a>>=b a::b a<=>b\nf(x, y) {z}\n\\section{Name}\n";
+    let new = "($var) $ var\n<?=\"Hello World?\"?>\n(1) (-1e10) (0xabcdef) 'y'\n[x] x->y x.y\n\
+               !x ~x x++ x-- x*y x&y\nx<<y x>>y x<y x<=y x>y x>=y\nx==y x!=y x&&y x||y\n\
+               x?y:z x=y x+=y x-=y x<<=y x>>=y x::y x<=>y\nf(x,y) {zz}\n\\section{Names}\n";
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"]);
+    let mut attrs = String::new();
+    for d in DRIVERS {
+        attrs.push_str(&format!("{d}.txt diff={d}\n"));
+        fx = fx.write(format!("{d}.txt"), old);
+    }
+    fx = fx.write(".gitattributes", attrs);
+    fx = fx.git(["add", "."]).git(["commit", "-q", "-m", "first"]);
+    for d in DRIVERS {
+        fx = fx.write(format!("{d}.txt"), new);
+    }
+    let mut failures = Vec::new();
+    for argv in [
+        &["diff", "--color-words"][..],
+        &["diff", "--word-diff=plain"],
+        &["diff", "--word-diff=porcelain"],
+    ] {
+        if let Err(m) = fx.compare(argv).checks(Check::OUTPUT).try_run() {
+            failures.push(format!("{argv:?}\n{}", m.report()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A word pattern matches like POSIX `regexec`: of the matches at the
+/// leftmost position the longest one, not the first alternative.
+#[test]
+fn word_regex_takes_the_longest_alternative() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"])
+        .write("f", "ab x\nfoobar 12\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "first"])
+        .write("f", "ac x\nfoobaz 13\n");
+    for re in [
+        "a|ab|c",
+        "foo|foobar|[a-z]|[0-9]|[0-9][0-9]",
+        "(a|ab)(c|bcd)?",
+    ] {
+        fx.compare([
+            "diff",
+            "--word-diff=plain",
+            &format!("--word-diff-regex={re}"),
+        ])
+        .checks(Check::OUTPUT)
+        .run();
+    }
+}

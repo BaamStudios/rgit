@@ -95,7 +95,7 @@ pub struct DiffOpts {
     /// `--word-diff[=<mode>]`, `--color-words`.
     pub word_diff: Option<super::words::Mode>,
     /// `--word-diff-regex`, `--color-words=<regex>`.
-    pub word_regex: Option<regex::bytes::Regex>,
+    pub word_regex: Option<rgit_diff::WordRegex>,
     /// `--color-moved[=<mode>]`: `Some(None)` without a mode.
     pub color_moved: Option<Option<super::moved::Mode>>,
     /// `--color-moved-ws=<modes>`.
@@ -263,7 +263,7 @@ fn dirstat_check(value: &str) -> Result<(), Die> {
 }
 
 /// A word regex (POSIX extended syntax); an invalid one is fatal.
-pub fn word_regex(pattern: &str) -> Result<regex::bytes::Regex, Die> {
+pub fn word_regex(pattern: &str) -> Result<rgit_diff::WordRegex, Die> {
     rgit_porcelain::diff::driver::word_regex(pattern).map_err(|e| Die::Fatal(e.to_string()))
 }
 

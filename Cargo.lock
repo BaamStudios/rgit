@@ -785,6 +785,7 @@ dependencies = [
  "flate2",
  "memchr",
  "regex",
+ "regex-automata",
  "rgit-hash",
 ]
 

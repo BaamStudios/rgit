@@ -13,9 +13,10 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use regex::bytes::{Regex, RegexBuilder};
+use regex::bytes::RegexBuilder;
 
 use crate::funcname::{FuncName, FuncPattern};
+use crate::wordre::WordRegex;
 
 /// A built-in driver.
 #[derive(Debug, Clone, Copy)]
@@ -293,19 +294,19 @@ pub fn builtin(name: &str) -> Option<&'static Builtin> {
 impl Builtin {
     /// The compiled word pattern: the driver's words, else any multibyte
     /// UTF-8 character or other non-space byte.
-    pub fn word_regex(&self) -> Regex {
-        static CACHE: Compiled<Regex> = OnceLock::new();
+    pub fn word_regex(&self) -> WordRegex {
+        static CACHE: Compiled<WordRegex> = OnceLock::new();
         compiled(&CACHE, self.name, || self.compile_word_regex())
     }
 
-    fn compile_word_regex(&self) -> Regex {
-        RegexBuilder::new(&format!(
-            "{}|[\\xc0-\\xff][\\x80-\\xbf]+|[^ \\t\\n\\r\\x0b\\x0c]",
-            self.word_regex
-        ))
-        .unicode(false)
-        .case_insensitive(self.ignore_case)
-        .build()
+    fn compile_word_regex(&self) -> WordRegex {
+        WordRegex::new(
+            &format!(
+                "{}|[\\xc0-\\xff][\\x80-\\xbf]+|[^ \\t\\n\\r\\x0b\\x0c]",
+                self.word_regex
+            ),
+            self.ignore_case,
+        )
         .expect("built-in word pattern compiles")
     }
 
@@ -377,9 +378,14 @@ mod tests {
         let php = BUILTINS.iter().find(|b| b.name == "php").unwrap();
         let re = php.word_regex();
         let words = |s: &str| -> Vec<String> {
-            re.find_iter(s.as_bytes())
-                .map(|m| String::from_utf8_lossy(m.as_bytes()).into_owned())
-                .collect()
+            let text = s.as_bytes();
+            let mut out = Vec::new();
+            let mut at = 0;
+            while let Some(m) = re.find_at(text, at) {
+                out.push(String::from_utf8_lossy(&text[m.clone()]).into_owned());
+                at = m.end.max(m.start + 1);
+            }
+            out
         };
         assert_eq!(words("($var) $ var"), ["(", "$", "var", ")", "$", "var"]);
         assert_eq!(
