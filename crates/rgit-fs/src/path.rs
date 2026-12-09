@@ -360,6 +360,21 @@ pub fn windows_units(bytes: &[u8]) -> Vec<u16> {
     out
 }
 
+/// The name the system reports (`name`) as the bytes git keeps. On Windows
+/// a lone surrogate is U+FFFD (Git for Windows converts that way); elsewhere
+/// the bytes of the name.
+#[must_use]
+pub fn bytes_of_os(name: &std::ffi::OsStr) -> std::borrow::Cow<'_, [u8]> {
+    if cfg!(windows) {
+        match name.to_string_lossy() {
+            std::borrow::Cow::Borrowed(s) => std::borrow::Cow::Borrowed(s.as_bytes()),
+            std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(s.into_bytes()),
+        }
+    } else {
+        std::borrow::Cow::Borrowed(name.as_encoded_bytes())
+    }
+}
+
 /// `bytes` (a path as git keeps it) as the system's name for it. On Unix
 /// the bytes themselves; elsewhere what Git for Windows makes of them
 /// ([`windows_units`]).

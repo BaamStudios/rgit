@@ -642,7 +642,10 @@ impl UntrackedWalk<'_> {
             // The type of the entry itself: a symbolic link to a directory
             // is a file here.
             let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            names.push((entry.file_name().as_encoded_bytes().to_vec(), is_dir));
+            names.push((
+                rgit_fs::path::bytes_of_os(&entry.file_name()).into_owned(),
+                is_dir,
+            ));
         }
         names.sort();
         let mut found = false;
