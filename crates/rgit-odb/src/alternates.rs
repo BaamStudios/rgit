@@ -56,7 +56,8 @@ fn absolute(dir: &Path) -> PathBuf {
     if rgit_fs::path::is_absolute(dir) {
         dir.to_path_buf()
     } else {
-        rgit_fs::path::current_dir().map_or_else(|_| dir.to_path_buf(), |c| c.join(dir))
+        rgit_fs::path::current_dir()
+            .map_or_else(|_| dir.to_path_buf(), |c| rgit_fs::path::join(c, dir))
     }
 }
 
