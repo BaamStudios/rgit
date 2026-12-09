@@ -284,6 +284,9 @@ pub struct Entry<'a> {
     /// The notes shown after the message (each block starts with an
     /// empty line), may be empty.
     pub notes: &'a [u8],
+    /// `--source`: the revision the commit was reached from, shown after
+    /// the coloured name (empty: none).
+    pub source: &'a str,
 }
 
 /// `log --color` with `--grep`, `--author` or `--committer`: the
@@ -350,6 +353,14 @@ pub struct Style {
     pub highlight: Option<Highlight>,
 }
 
+/// `--source`: a tab and the revision name after the commit name.
+fn write_source(out: &mut Vec<u8>, e: &Entry<'_>) {
+    if !e.source.is_empty() {
+        out.push(b'\t');
+        out.extend_from_slice(e.source.as_bytes());
+    }
+}
+
 /// Append one entry. `first` is false for every entry after the first,
 /// which then gets the separator line of the multi-line formats.
 pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool) {
@@ -371,6 +382,7 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
         if color.is_some() {
             out.extend_from_slice(RESET.as_bytes());
         }
+        write_source(out, e);
         out.extend_from_slice(e.decoration);
         out.push(b' ');
         out.extend_from_slice(e.signature);
@@ -401,6 +413,7 @@ pub fn write_entry(out: &mut Vec<u8>, style: &Style, e: &Entry<'_>, first: bool)
     if color.is_some() {
         out.extend_from_slice(RESET.as_bytes());
     }
+    write_source(out, e);
     out.extend_from_slice(e.decoration);
     out.push(b'\n');
     out.extend_from_slice(e.signature);

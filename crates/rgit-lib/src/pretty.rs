@@ -354,6 +354,7 @@ impl CommitFormat<'_> {
             reflog: None,
             as_mail: true,
             full_id: id.to_hex(),
+            source: "",
             notes: &notes,
         };
         pretty::write_entry(out, &self.style, &entry, true);
