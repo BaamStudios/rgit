@@ -169,7 +169,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if stdin_paths.get() {
         let stdin = std::io::stdin();
         for line in stdin.lock().split(b'\n') {
-            let line = line.map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
+            let mut line = line.map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
+            // A line ends with LF or CRLF (git strips both everywhere).
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
             let name = if line.first() == Some(&b'"') {
                 crate::quote::c_unquote(&line)
                     .ok_or_else(|| Die::Fatal(msg::LINE_BADLY_QUOTED.into()))?
