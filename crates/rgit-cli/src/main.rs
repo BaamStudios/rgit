@@ -955,7 +955,11 @@ fn main() {
     // `GIT_TRACE*` and trace2 settings come from the environment.
     rgit_trace::configure_from_env();
     #[cfg(windows)]
-    rgit_fs::redirect_std_handles();
+    {
+        rgit_fs::redirect_std_handles();
+        // As Git for Windows does: its tools first in `PATH`.
+        rgit_fs::spawn::add_git_tools_to_path();
+    }
     // Before `-C`: the directory changes made later must not remove.
     rgit_fs::cwd::record();
     refs_support::init_reftable_defaults();
