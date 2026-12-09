@@ -96,6 +96,18 @@ pub fn absolute_len(path: &Path) -> usize {
     }
 }
 
+/// Whether git sees the file at `path` as missing, not as a file it cannot
+/// examine: its directory is too long to be read (observed: such a file
+/// shows as deleted, one in a readable directory as modified).
+#[must_use]
+pub fn directory_unreadable(path: &Path) -> bool {
+    cfg!(windows)
+        && !long_paths()
+        && path
+            .parent()
+            .is_some_and(|d| absolute_len(d) >= Call::ReadDir.limit())
+}
+
 /// `Err` with `ENAMETOOLONG` when `path` is too long for `call` and
 /// `core.longpaths` is off (Windows only).
 ///

@@ -123,8 +123,12 @@ impl Root<'_> {
             return Ok(Some(crate::stat::FileStat::from_stat(&st)));
         }
         let full = join(self.path, rel);
-        if rgit_fs::longpath::check(rgit_fs::longpath::Call::Stat, &full).is_err() {
-            return Ok(None);
+        if let Err(e) = rgit_fs::longpath::check(rgit_fs::longpath::Call::Stat, &full) {
+            return if rgit_fs::longpath::directory_unreadable(&full) {
+                Ok(None)
+            } else {
+                Err(e)
+            };
         }
         match std::fs::symlink_metadata(full) {
             Ok(m) => {
