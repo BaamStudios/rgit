@@ -119,6 +119,7 @@ pub fn apply_hide_dot_files(config: &ConfigSet) {
 /// Applies `core.longpaths` (Windows: without it a path of 260 characters
 /// or more cannot be created or opened).
 pub fn apply_long_paths(config: &ConfigSet) {
+    rgit_unpack::set_fatal_handler(crate::convert::die_now);
     rgit_fs::longpath::set_long_paths(
         config
             .bool("core.longpaths")

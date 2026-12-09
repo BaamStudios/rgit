@@ -56,12 +56,22 @@ fn add_of_a_path_of_260_characters_fails_without_longpaths() {
     let dir = chain(work_len(&fx) + 1, 235);
     let name = "f".repeat(40);
     fx = fx.write(format!("{dir}/{name}"), "x\n");
-    fx.compare(["add", "-A"])
+    // The system configuration of Git for Windows turns `core.fscache` on,
+    // the tests have no system configuration; without it `add` stops with
+    // `unable to stat` for such a file.
+    fx.compare(["-c", "core.fscache=true", "add", "-A"])
         .checks([Check::ExitCode, Check::Stdout, Check::Stderr, Check::Index])
         .run();
-    fx.compare(["-c", "core.longpaths=true", "add", "-A"])
-        .checks([Check::ExitCode, Check::Stdout, Check::Stderr, Check::Index])
-        .run();
+    fx.compare([
+        "-c",
+        "core.fscache=true",
+        "-c",
+        "core.longpaths=true",
+        "add",
+        "-A",
+    ])
+    .checks([Check::ExitCode, Check::Stdout, Check::Stderr, Check::Index])
+    .run();
 }
 
 #[test]
