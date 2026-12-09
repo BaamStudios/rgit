@@ -36,6 +36,12 @@ pub fn remove_file_asking(path: impl AsRef<Path>, shown: impl Fn() -> Vec<u8>) -
             },
             || crate::remove_file(path),
         )
+        // Git for Windows words a file in use (sharing violation) as
+        // "Invalid argument" when it cannot be unlinked.
+        .map_err(|e| match e.raw_os_error() {
+            Some(32) => io::Error::from_raw_os_error(87),
+            _ => e,
+        })
     }
     #[cfg(not(windows))]
     {
