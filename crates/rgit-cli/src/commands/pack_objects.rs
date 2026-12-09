@@ -1429,7 +1429,7 @@ fn shallow_file_commits(ctx: &Context, setup: &rgit_repo::Setup) -> Vec<ObjectId
 
 /// The patterns of the `sparse:oid=<blob-ish>` filters in `filter`, in
 /// order.
-fn sparse_patterns(
+pub(crate) fn sparse_patterns(
     ctx: &crate::Context,
     filter: &pw::ObjectFilter,
 ) -> Result<Vec<crate::history::SparseBlob>, Die> {
@@ -1495,7 +1495,11 @@ fn read_revs(
             Some(rest) => (!not, rest),
             None => (not, line),
         };
-        let id = resolve(repo, name)?;
+        // A failure names the line as given, with its `^`.
+        let id = resolve(repo, name).map_err(|e| match e {
+            Die::Fatal(m) if m == msg::bad_revision(name) => Die::Fatal(msg::bad_revision(line)),
+            e => e,
+        })?;
         if !exclude {
             names
                 .entry(id)

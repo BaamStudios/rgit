@@ -198,7 +198,13 @@ impl Resolved {
                 return Ok(());
             }
             let Ok(Some((kind, data))) = found else {
-                return Err(Die::Fatal(msg::bad_object(&id.to_hex())));
+                // The object as given is named the way it was given.
+                let shown = if claimed.is_none() && !source.is_empty() {
+                    source.to_owned()
+                } else {
+                    id.to_hex()
+                };
+                return Err(Die::Fatal(msg::bad_object(&shown)));
             };
             self.check_tag_target(claimed, &id, kind)?;
             match kind {

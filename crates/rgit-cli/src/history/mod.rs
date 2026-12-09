@@ -3836,7 +3836,12 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     }
     let tracker = missing::Tracker::new(repo, opts);
     for (id, kind) in &resolved.missing {
-        tracker.borrow_mut().missing(id, kind, None)?;
+        // A missing start of the walk is let go by
+        // `--missing=allow-promisor`.
+        if tracker.borrow().is_allow_promisor() {
+            continue;
+        }
+        tracker.borrow_mut().missing_tip(id, kind)?;
     }
     // A sorted walk reads every commit before it shows one: for
     // `--oneline` the walk keeps what the entries need.
@@ -4546,6 +4551,8 @@ fn list_objects(
     let mut lister = ObjectLister::new(missing::Trees {
         repo,
         missing: tracker.clone(),
+        unlisted: false,
+        tip: false,
     });
     lister.set_depth_limit(
         crate::repo_objects::max_tree_depth(repo.config)?,
@@ -4610,17 +4617,16 @@ fn list_objects(
         .filter(|(_, negative, _)| !negative)
         .map(|(id, _, _)| *id)
         .collect();
-    // A tree named on the command line that is also the root tree of a
-    // listed commit is filtered like that root tree (as observed).
-    let roots: std::collections::HashSet<ObjectId> = if filtered {
-        shown
-            .iter()
-            .filter(|(s, _)| !s.boundary)
-            .filter_map(|(_, tree)| *tree)
-            .collect()
-    } else {
-        Default::default()
-    };
+    // The root trees of the listed commits are filtered even when they are
+    // named on the command line too (all of them before the objects named
+    // there, unless trees are listed commit by commit).
+    if filtered && !mode.in_commit_order {
+        for (s, tree) in &shown {
+            if let (false, Some(tree)) = (s.boundary, tree) {
+                lister.mark_not_given(tree);
+            }
+        }
+    }
     let mut pending_done = false;
     let list_pending = |p: &mut Printer<'_, '_>,
                         lister: &mut ObjectLister<missing::Trees<'_, '_>>,
@@ -4641,7 +4647,7 @@ fn list_objects(
             };
             match obj.kind {
                 ObjectKind::Tree => {
-                    let as_given = !filter_provided && !roots.contains(&obj.id);
+                    let as_given = !filter_provided;
                     lister.list_provided_tree(&obj.id, &obj.name, &mut emit, as_given)?;
                 }
                 ObjectKind::Blob => {
@@ -4682,6 +4688,7 @@ fn list_objects(
         }
         let tree = tree.ok_or_else(|| walk_error(s.id))?;
         if mode.in_commit_order {
+            lister.mark_not_given(&tree);
             if !pending_done {
                 list_pending(p, &mut lister, &mut count)?;
                 pending_done = true;
