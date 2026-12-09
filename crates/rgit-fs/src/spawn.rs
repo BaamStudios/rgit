@@ -513,8 +513,19 @@ mod imp {
     /// `name` in the `PATH` directories: `name.exe` first, then a file
     /// with exactly that name.
     fn search_path(name: &str) -> Option<PathBuf> {
-        let path = std::env::var_os("PATH")?;
-        for dir in std::env::split_paths(&path) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        // Git for Windows puts its tool directories on the `PATH` of
+        // everything it starts; a program that is on none of the `PATH`
+        // directories is looked up there last (a library user's process
+        // has not been through `add_git_tools_to_path`).
+        let tools = install_root().into_iter().flat_map(|root| {
+            std::iter::once(root.join("usr").join("bin")).chain(
+                ["ucrt64", "mingw64", "mingw32", "clangarm64"]
+                    .iter()
+                    .map(|m| root.join(m).join("bin")),
+            )
+        });
+        for dir in std::env::split_paths(&path).chain(tools) {
             let exe = dir.join(format!("{name}.exe"));
             if exe.is_file() {
                 return Some(exe);
