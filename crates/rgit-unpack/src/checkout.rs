@@ -314,15 +314,15 @@ fn create_leading_dirs_from(
 }
 
 /// Removes whatever is at `full` (a file, symbolic link or directory tree).
-pub(crate) fn remove_any(full: &Path) -> io::Result<()> {
-    remove_found(full).map(|_| ())
+pub(crate) fn remove_any(full: &Path, rel: &[u8]) -> io::Result<()> {
+    remove_found(full, rel).map(|_| ())
 }
 
 /// [`remove_any`]; whether something was there.
-fn remove_found(full: &Path) -> io::Result<bool> {
+fn remove_found(full: &Path, rel: &[u8]) -> io::Result<bool> {
     // Mostly a file is there, or nothing: unlink it right away, as git
     // does, and look closer only when that fails.
-    let unlinked = match rgit_fs::remove_file(full) {
+    let unlinked = match rgit_fs::remove_file_asking(full, || rel.to_vec()) {
         Ok(()) => return Ok(true),
         // Nothing there; a leading directory that is not one is dealt
         // with when the file is created.
@@ -380,7 +380,7 @@ pub fn write_entry(
         return Ok(None);
     }
     if entry.mode.is_symlink() && symlinks {
-        remove_any(&full).map_err(|e| unlink_old_err(rel, &e))?;
+        remove_any(&full, rel).map_err(|e| unlink_old_err(rel, &e))?;
         let target = path_from_bytes(data);
         let res = make_symlink(&target, &full);
         res.map_err(|e| CheckoutError::CreateSymlink {
@@ -410,7 +410,7 @@ pub fn write_entry(
         let mut f = match created {
             Some(f) => f,
             None => {
-                let found = remove_found(&full).map_err(|e| unlink_old_err(rel, &e))?;
+                let found = remove_found(&full, rel).map_err(|e| unlink_old_err(rel, &e))?;
                 KNOWN_DIR.with_borrow_mut(|k| k.replacing = found);
                 open_new(root, rel, &full, &opts).map_err(|e| create_err(&e))?
             }
@@ -473,7 +473,7 @@ pub fn write_file_from(
         path: lossy(rel),
         error: strerror(e),
     };
-    remove_any(&full).map_err(|e| unlink_old_err(rel, &e))?;
+    remove_any(&full, rel).map_err(|e| unlink_old_err(rel, &e))?;
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -545,13 +545,13 @@ fn remove_file_only(
             // A populated submodule stays; git warns about it.
             if gitlink {
                 forget_known_dir();
-                if let Err(e) = fs::remove_dir(&full) {
+                if let Err(e) = rgit_fs::remove_dir_asking(&full, || rel.to_vec()) {
                     sink.warning(&crate::messages::unable_to_rmdir(
                         &String::from_utf8_lossy(rel),
                         &strerror(&e),
                     ));
                 }
-            } else if let Err(e) = rgit_fs::remove_file(&full) {
+            } else if let Err(e) = rgit_fs::remove_file_asking(&full, || rel.to_vec()) {
                 // A directory where a file was stays (and keeps whatever is
                 // in it); git only warns.
                 sink.warning(&crate::messages::unable_to_unlink(
@@ -560,7 +560,7 @@ fn remove_file_only(
                 ));
             }
         }
-        Ok(_) => fs::remove_file(&full)?,
+        Ok(_) => rgit_fs::remove_file_asking(&full, || rel.to_vec())?,
         Err(_) => {}
     }
     Ok(())
@@ -630,7 +630,9 @@ impl<'a> Remover<'a> {
             return;
         };
         let first = join(self.root, &dir);
-        if rgit_fs::cwd::is_startup_dir(&first) || fs::remove_dir(&first).is_err() {
+        if rgit_fs::cwd::is_startup_dir(&first)
+            || rgit_fs::remove_dir_asking(&first, || dir.clone()).is_err()
+        {
             return;
         }
         // Directories went: nothing is known about them any more.
@@ -647,7 +649,9 @@ pub fn remove_empty_parents(root: &Path, rel: &[u8]) {
     let mut end = rel.len();
     while let Some(slash) = rel[..end].iter().rposition(|&b| b == b'/') {
         let dir = join(root, &rel[..slash]);
-        if rgit_fs::cwd::is_startup_dir(&dir) || fs::remove_dir(dir).is_err() {
+        if rgit_fs::cwd::is_startup_dir(&dir)
+            || rgit_fs::remove_dir_asking(&dir, || rel[..slash].to_vec()).is_err()
+        {
             break;
         }
         end = slash;

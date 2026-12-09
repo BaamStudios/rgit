@@ -37,6 +37,7 @@
 //! # }
 //! ```
 
+mod ask;
 pub mod cwd;
 mod fsync;
 mod hidden;
@@ -59,6 +60,7 @@ pub mod spawn;
 mod tempfile;
 mod touch;
 
+pub use ask::{remove_dir_asking, remove_file_asking};
 pub use fsync::{
     FsyncComponents, FsyncMethod, finish_batch, flush_counts, harden, harden_batched, skip_flushes,
 };
