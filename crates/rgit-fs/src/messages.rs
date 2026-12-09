@@ -132,6 +132,18 @@ fn windows_text(code: i32, kind: io::ErrorKind) -> Option<&'static str> {
     })
 }
 
+/// The question Git for Windows asks when a file in use cannot be unlinked
+/// (observed with Git for Windows 2.56.1); `path` relative to the work tree.
+pub fn ask_unlink_again(path: &str) -> String {
+    format!("Unlink of file '{path}' failed. Should I try again?")
+}
+
+/// The question Git for Windows asks when a directory in use cannot be
+/// removed (observed with Git for Windows 2.56.1).
+pub fn ask_rmdir_again(path: &str) -> String {
+    format!("Deletion of directory '{path}' failed. Should I try again?")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

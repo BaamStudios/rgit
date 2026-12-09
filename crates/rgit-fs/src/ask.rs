@@ -28,12 +28,7 @@ pub fn remove_file_asking(path: impl AsRef<Path>, shown: impl Fn() -> Vec<u8>) -
     {
         retry_asking(
             yes,
-            || {
-                format!(
-                    "Unlink of file '{}' failed. Should I try again?",
-                    String::from_utf8_lossy(&shown())
-                )
-            },
+            || crate::messages::ask_unlink_again(&String::from_utf8_lossy(&shown())),
             || crate::remove_file(path),
         )
         // Git for Windows words a file in use (sharing violation) as
@@ -61,12 +56,7 @@ pub fn remove_dir_asking(path: impl AsRef<Path>, shown: impl Fn() -> Vec<u8>) ->
     {
         retry_asking(
             yes,
-            || {
-                format!(
-                    "Deletion of directory '{}' failed. Should I try again?",
-                    String::from_utf8_lossy(&shown())
-                )
-            },
+            || crate::messages::ask_rmdir_again(&String::from_utf8_lossy(&shown())),
             || std::fs::remove_dir(path),
         )
     }
