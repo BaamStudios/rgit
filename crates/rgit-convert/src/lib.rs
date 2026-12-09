@@ -33,6 +33,8 @@ pub mod encoding;
 pub mod eol;
 pub mod filter;
 pub mod ident;
+mod jis;
+mod jis_tables;
 pub mod messages;
 pub mod stats;
 

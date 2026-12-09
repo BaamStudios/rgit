@@ -133,3 +133,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## WHATWG Encoding Standard index data (Shift_JIS, ISO-2022-JP)
+
+Source: https://encoding.spec.whatwg.org/ via the `encoding_rs` crate
+(`(Apache-2.0 OR MIT) AND BSD-3-Clause`; the WHATWG data is dedicated to the
+public domain under CC0).
+Use: `crates/rgit-convert/src/jis.rs` converts Shift_JIS and ISO-2022-JP with this
+data and applies the differences listed in `crates/rgit-convert/src/jis_tables.rs`
+(no NEC/IBM extension characters, classic JIS X 0208 forms of a few characters), which
+were found by observing the system `iconv` that git calls, not copied from any
+implementation.
