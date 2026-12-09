@@ -1460,6 +1460,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             ..Default::default()
         };
         let pathspec = Pathspec::parse(&args.paths, &opts).map_err(|e| fatal(e.to_string()))?;
+        let pathspec = pathspec.strip_gitlink_slashes(|p| {
+            index
+                .entries()
+                .iter()
+                .any(|e| e.mode.is_gitlink() && e.path() == p)
+        });
         let mut candidates: BTreeSet<Vec<u8>> = index
             .entries()
             .iter()

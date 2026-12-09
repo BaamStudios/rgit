@@ -192,6 +192,15 @@ impl<W: Write> Check<'_, W> {
             ..ParseOptions::default()
         };
         let spec = Pathspec::parse([arg], &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        let spec = match self.index {
+            Some(index) => spec.strip_gitlink_slashes(|p| {
+                index
+                    .entries()
+                    .iter()
+                    .any(|e| e.mode.is_gitlink() && e.path() == p)
+            }),
+            None => spec,
+        };
         let path = spec
             .items()
             .first()

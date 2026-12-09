@@ -137,7 +137,12 @@ impl Lister<'_> {
                         self.show(&e.oid, &mode, &path)?;
                     }
                 }
-            } else if self.matches(&path) && (!self.only_trees || mode == EntryMode::COMMIT) {
+            } else if (self.matches(&path)
+                || (mode == EntryMode::COMMIT && self.patterns.iter().any(|p| {
+                    p.len() == path.len() + 1 && p.starts_with(&path) && p.ends_with(b"/")
+                })))
+                && (!self.only_trees || mode == EntryMode::COMMIT)
+            {
                 self.show(&e.oid, &mode, &path)?;
             }
         }

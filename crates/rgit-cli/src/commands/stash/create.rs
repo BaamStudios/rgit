@@ -301,10 +301,11 @@ fn parse_pathspec(repo: &Repo, opts: &CreateOptions) -> Result<Pathspec, Failed>
         implicit_base: rgit_pathspec::ImplicitBase::Top,
         ..Default::default()
     };
-    Pathspec::parse(&opts.pathspec, &parse).map_err(|e| {
+    let ps = Pathspec::parse(&opts.pathspec, &parse).map_err(|e| {
         eprintln!("fatal: {e}");
         Failed
-    })
+    })?;
+    Ok(crate::diff::without_index_gitlink_slashes(repo, ps))
 }
 
 /// Without `-u`/`-a`, every pathspec must match a tracked file.
@@ -601,9 +602,17 @@ impl ps::PushSteps for Steps<'_> {
             Untracked::None => Vec::new(),
             u => untracked_files(self.repo, self.opts, &index, &root, u == Untracked::All)?,
         };
+        // Whether there is anything to save leaves a changed submodule
+        // out (`diff-index`/`diff-files --ignore-submodules`).
+        let real = |p: &collect::Pair| {
+            let link = |s: &Option<collect::Side>| {
+                s.as_ref().is_some_and(|s| s.mode & 0o170000 == 0o160000)
+            };
+            !(link(&p.old) && link(&p.new))
+        };
         Ok(ps::Changes {
-            staged: !staged.is_empty(),
-            unstaged: !unstaged.is_empty(),
+            staged: staged.iter().any(&real),
+            unstaged: unstaged.iter().any(&real),
             untracked,
         })
     }

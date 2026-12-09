@@ -245,6 +245,8 @@ impl TreeCache {
                         self.has_match(objects, pathspec, &item.id, base)?
                     }
                 }
+            } else if item.is_gitlink() {
+                pathspec.matches_gitlink(base)
             } else {
                 pathspec.matches(base)
             };
@@ -351,7 +353,13 @@ impl TreeCache {
         {
             // Only files of the same name can matter.
             let file = x.filter(|i| !i.is_tree()).or(y.filter(|i| !i.is_tree()));
-            let hit = file.is_some() && pathspec.matches(base);
+            let hit = file.is_some_and(|f| {
+                if f.is_gitlink() {
+                    pathspec.matches_gitlink(base)
+                } else {
+                    pathspec.matches(base)
+                }
+            });
             base.truncate(len);
             return Ok(hit);
         }
@@ -366,6 +374,8 @@ impl TreeCache {
             let hit = if side.is_tree() {
                 base.push(b'/');
                 self.has_match(objects, pathspec, &side.id, base)?
+            } else if side.is_gitlink() {
+                pathspec.matches_gitlink(base)
             } else {
                 pathspec.matches(base)
             };
@@ -406,6 +416,10 @@ struct Entry<'d> {
 }
 
 impl Entry<'_> {
+    fn is_gitlink(&self) -> bool {
+        self.mode & 0o170000 == 0o160000
+    }
+
     fn is_tree(&self) -> bool {
         self.mode & 0o170000 == 0o040000
     }

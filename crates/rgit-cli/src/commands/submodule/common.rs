@@ -250,7 +250,8 @@ impl Super {
             globals: repository::pathspec_globals(&self.ctx),
             ..Default::default()
         };
-        Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))
+        let ps = Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        Ok(crate::diff::without_index_gitlink_slashes(&self.repo, ps))
     }
 
     /// The paths of all index entries (any mode) matching `args`.

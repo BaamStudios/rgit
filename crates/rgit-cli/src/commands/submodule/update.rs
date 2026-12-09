@@ -145,7 +145,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let reference = RefCell::new(Vec::<String>::new());
     let ref_format = RefCell::new(None::<String>);
     let dissociate = Cell::new(false);
-    let depth = RefCell::new(None::<String>);
+    let depth = Cell::new(0i32);
     let jobs = Cell::new(-1i32);
     let recommend_shallow = Cell::new(-1);
     let quiet = Cell::new(false);
@@ -169,7 +169,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Opt::string_list(None, "reference", &reference, "repo", msg::HELP_REFERENCE),
             Opt::string(None, "ref-format", &ref_format, "format", msg::HELP_REF_FORMAT),
             Opt::flag(None, "dissociate", &dissociate, msg::HELP_UPDATE_DISSOCIATE),
-            Opt::string(None, "depth", &depth, "n", msg::HELP_UPDATE_DEPTH),
+            Opt::integer(None, "depth", &depth, msg::HELP_UPDATE_DEPTH),
             Opt::integer('j', "jobs", &jobs, msg::HELP_JOBS),
             Opt::bool(None, "recommend-shallow", &recommend_shallow, msg::HELP_RECOMMEND_SHALLOW),
             Opt::flag('q', "quiet", &quiet, msg::HELP_UPDATE_QUIET),
@@ -199,7 +199,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             3 => Some(Strategy::Rebase),
             _ => None,
         },
-        depth: depth.into_inner(),
+        // A depth of 0 or less is no depth at all.
+        depth: (depth.get() > 0).then(|| depth.get().to_string()),
         recommend_shallow: tri(&recommend_shallow),
         single_branch: tri(&single_branch),
         progress: tri(&progress),
@@ -370,9 +371,10 @@ fn clone_module(sup: &Super, gm: &Gitmodules, t: &Todo, opts: &Opts) -> Result<(
             None => return Err(Die::Fatal(msg::cannot_clone_without_url(name))),
         },
     };
-    let shallow = opts
-        .recommend_shallow
-        .unwrap_or_else(|| gm.get(name, "shallow").as_deref() == Some("true"));
+    // `--recommend-shallow` is the default; `--no-recommend-shallow` ignores
+    // the suggestion of `.gitmodules`.
+    let shallow = opts.recommend_shallow != Some(false)
+        && gm.get(name, "shallow").as_deref() == Some("true");
     let depth = opts
         .depth
         .clone()
