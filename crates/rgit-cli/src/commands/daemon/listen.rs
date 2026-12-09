@@ -15,8 +15,6 @@ use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
-#[cfg(windows)]
-use std::os::windows::io::{FromRawHandle as _, IntoRawSocket as _, OwnedHandle, RawHandle};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -44,13 +42,24 @@ fn as_stdio(stream: TcpStream) -> Stdio {
     Stdio::from(OwnedFd::from(stream))
 }
 
-/// A connection as the standard stream of a child: a socket handle,
-/// which the child reads and writes like a file.
+/// Windows sockets are not inherited by a child (nor duplicated into one),
+/// so the child gets pipes, and two threads copy between them and the
+/// connection: what the client sends goes to the child's standard input,
+/// what the child writes goes to the client. When the child's output ends,
+/// the connection is closed.
 #[cfg(windows)]
-fn as_stdio(stream: TcpStream) -> Stdio {
-    // SAFETY: the socket is a kernel handle that `stream` owned.
-    let handle = unsafe { OwnedHandle::from_raw_handle(stream.into_raw_socket() as RawHandle) };
-    Stdio::from(handle)
+fn relay(child: &mut std::process::Child, mut from: TcpStream, mut to: TcpStream) {
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut from, &mut stdin);
+        });
+    }
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut stdout, &mut to);
+            let _ = to.shutdown(std::net::Shutdown::Both);
+        });
+    }
 }
 
 fn listener(addr: SocketAddr, reuseaddr: bool) -> std::io::Result<TcpListener> {
@@ -251,9 +260,13 @@ impl Daemon {
             .raw_args(&self.args)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .env("REMOTE_ADDR", remote_addr(&peer.ip()))
-            .env("REMOTE_PORT", peer.port().to_string())
-            .stdin(as_stdio(stream))
-            .stdout(as_stdio(output));
+            .env("REMOTE_PORT", peer.port().to_string());
+        #[cfg(unix)]
+        command.stdin(as_stdio(stream)).stdout(as_stdio(output));
+        #[cfg(windows)]
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        #[cfg(windows)]
+        let (client_in, client_out) = (stream, output);
         let child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -261,6 +274,12 @@ impl Daemon {
                     .error(&format!("unable to fork: {}", rgit_messages::strerror(&e)));
                 return;
             }
+        };
+        #[cfg(windows)]
+        let child = {
+            let mut child = child;
+            relay(&mut child, client_in, client_out);
+            child
         };
         // Our copies of the connection go with the command.
         drop(command);
