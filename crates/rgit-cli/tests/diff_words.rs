@@ -81,16 +81,16 @@ fn word_diff_matches_git() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The built-in word regexes of the diff drivers (`diff=<name>`), compared
+/// The built-in word regexes of all diff drivers (`diff=<name>`), compared
 /// on text with variables, operators, numbers and punctuation (issue #749:
-/// the `php` regex took `$var` apart).
+/// the `php` regex took `$var` apart). Generated inputs for every driver
+/// are in `diff_userdiff_generated.rs`.
 #[test]
 fn builtin_driver_word_regexes_match_git() {
-    // The other built-in drivers (bash, css, dts, elixir, fountain, ini,
-    // java, perl, r, ruby, rust, scheme) still split some words differently.
     const DRIVERS: &[&str] = &[
-        "ada", "bibtex", "cpp", "csharp", "fortran", "golang", "html", "kotlin", "markdown",
-        "matlab", "objc", "pascal", "php", "python", "swift", "tex",
+        "ada", "bash", "bibtex", "cpp", "csharp", "css", "dts", "elixir", "fortran", "fountain",
+        "golang", "html", "ini", "java", "kotlin", "markdown", "matlab", "objc", "pascal", "perl",
+        "php", "python", "r", "ruby", "rust", "scheme", "swift", "tex",
     ];
     let old = "$var $var\n<?= \"Hello World!\" ?>\n1 -1e10 0xabcdef 'x'\n[a] a->b a.b\n\
                !a ~a a++ a-- a*b a&b\na<<b a>>b a<b a<=b a>b a>=b\na==b a!=b a&&b a||b\n\
