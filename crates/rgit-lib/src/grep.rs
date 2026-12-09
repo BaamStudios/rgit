@@ -610,8 +610,11 @@ impl Repository {
             let compiled = if syntax != Syntax::Perl && p.contains('\0') {
                 Err(msg::NUL_IN_PATTERN.to_string())
             } else {
-                Atom::new(&p, syntax, options.ignore_case, options.word, utf8)
-                    .map_err(|reason| msg::bad_pattern(&p, &reason))
+                Atom::new(&p, syntax, options.ignore_case, options.word, utf8).map_err(|reason| {
+                    let line =
+                        Atom::failing_line(&p, syntax, options.ignore_case, options.word, utf8);
+                    msg::bad_pattern("command line", line, &reason)
+                })
             };
             atoms.push(compiled.map_err(|message| invalid(p, message))?);
         }

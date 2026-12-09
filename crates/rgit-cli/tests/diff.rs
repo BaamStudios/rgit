@@ -366,6 +366,51 @@ fn diff_no_index_matches_git() {
     );
 }
 
+/// Absolute paths: the prefix is followed by one slash only (`1/tmp/x`,
+/// not `1//tmp/x`), also with `diff.mnemonicPrefix`, `--no-prefix` and a
+/// prefix given on the command line; `--stat`, `--raw` and `--name-only`
+/// keep the full path.
+#[test]
+fn diff_no_index_absolute_paths_match_git() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"])
+        .write("p", "a\nb\n")
+        .write("q", "a\nc\n")
+        .write("d1/x", "x\n")
+        .write("d2/x", "y\n");
+    let root = fx.work_dir().to_string_lossy().into_owned();
+    let (p, q) = (format!("{root}/p"), format!("{root}/q"));
+    let (d1, d2) = (format!("{root}/d1"), format!("{root}/d2"));
+    let mut cmds: Vec<Vec<&str>> = Vec::new();
+    for mnemonic in [false, true] {
+        let pre: &[&str] = if mnemonic {
+            &["-c", "diff.mnemonicPrefix=true"]
+        } else {
+            &[]
+        };
+        for tail in [
+            &["--no-index", &p, &q][..],
+            &["--no-index", "-R", &p, &q],
+            &["--no-index", "--no-prefix", &p, &q],
+            &["--no-index", "--src-prefix=S/", "--dst-prefix=D/", &p, &q],
+            &["--no-index", "--stat", &p, &q],
+            &["--no-index", "--raw", &d1, &d2],
+            &["--no-index", "--name-only", &d1, &d2],
+            &["--no-index", &d1, &d2],
+            &["--no-index", &p, "/dev/null"],
+            &["--no-index", "/dev/null", &p],
+            &["--no-index", "p", &q],
+        ] {
+            let mut v: Vec<&str> = pre.to_vec();
+            v.push("diff");
+            v.extend_from_slice(tail);
+            cmds.push(v);
+        }
+    }
+    compare_all(&mut fx, &cmds);
+}
+
 /// `--relative` also leaves out unmerged paths outside the directory.
 #[test]
 fn relative_leaves_out_unmerged_paths() {
