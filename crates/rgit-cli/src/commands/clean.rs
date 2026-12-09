@@ -90,7 +90,7 @@ impl Cleaner<'_> {
         let res = if self.too_long(&full) {
             Err(std::io::Error::from_raw_os_error(206))
         } else {
-            rgit_fs::remove_file(full)
+            rgit_fs::remove_file_asking(full, || self.shown(path).into_bytes())
         };
         match res {
             Ok(()) => true,
@@ -162,15 +162,16 @@ impl Cleaner<'_> {
             );
             all_gone = false;
         }
+        let mut dir_shown = dir.to_vec();
+        if top {
+            dir_shown.push(b'/');
+        }
         let gone = all_gone
             && (self.dry_run
-                || match std::fs::remove_dir(&full) {
+                || match rgit_fs::remove_dir_asking(&full, || self.shown(&dir_shown).into_bytes()) {
                     Ok(()) => true,
                     Err(e) => {
-                        let mut shown = dir.to_vec();
-                        if top {
-                            shown.push(b'/');
-                        }
+                        let shown = dir_shown;
                         self.warn_failed(&shown, &e);
                         false
                     }
