@@ -537,17 +537,12 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
             };
             let ps =
                 Pathspec::parse(&split.paths, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
-            Some(crate::diff::without_gitlink_slashes(
-                ps,
-                &split.paths,
-                &opts,
-                |p| {
-                    index
-                        .entries()
-                        .iter()
-                        .any(|e| e.mode.is_gitlink() && e.path() == p)
-                },
-            )?)
+            Some(ps.strip_gitlink_slashes(|p| {
+                index
+                    .entries()
+                    .iter()
+                    .any(|e| e.mode.is_gitlink() && e.path() == p)
+            }))
         } else {
             None
         };

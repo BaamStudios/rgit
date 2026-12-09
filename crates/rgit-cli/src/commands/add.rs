@@ -418,6 +418,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let attr_tree = PathspecAttrs::prepare(ctx, &mut repo, &pathspec)?;
     let repo = repo;
     let (mut index, index_mtime) = repo.read_index_sparse()?;
+    let pathspec = pathspec.strip_gitlink_slashes(|p| {
+        index
+            .entries()
+            .iter()
+            .any(|e| e.mode.is_gitlink() && e.path() == p)
+    });
     // Sparse directory entries are skip-worktree and outside the cone:
     // left alone unless a path inside one is named, or --sparse or
     // case-folding look at their files.
