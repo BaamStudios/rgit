@@ -294,7 +294,7 @@ fn rgit_unpack_path(rel: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        PathBuf::from(String::from_utf8_lossy(rel).into_owned())
+        rgit_fs::path::path_from_bytes(rel)
     }
 }
 

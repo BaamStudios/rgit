@@ -118,7 +118,7 @@ pub(crate) fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        root.join(String::from_utf8_lossy(rel).as_ref())
+        root.join(rgit_fs::path::path_from_bytes(rel))
     }
 }
 

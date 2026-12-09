@@ -300,6 +300,97 @@ pub fn computer_name() -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
+/// The UTF-16 name Git for Windows gives the system for the byte string
+/// `bytes` (observed with Git for Windows 2.56.1): valid UTF-8 is decoded,
+/// surrogates encoded in UTF-8 become lone surrogates; a byte that does not
+/// belong to a valid sequence becomes the character of the same number
+/// (`E9` is U+00E9), except bytes `80`..=`9F` (control characters), which
+/// become their two lowercase hexadecimal digits. The system's names go
+/// back the other way with lone surrogates as U+FFFD
+/// ([`std::ffi::OsStr::to_string_lossy`]).
+#[must_use]
+pub fn windows_units(bytes: &[u8]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let (need, lo, hi) = match b {
+            0x00..=0x7f => {
+                out.push(u16::from(b));
+                i += 1;
+                continue;
+            }
+            0xc2..=0xdf => (1, 0x80, 0xbf),
+            0xe0 => (2, 0xa0, 0xbf),
+            0xe1..=0xef => (2, 0x80, 0xbf),
+            0xf0 => (3, 0x90, 0xbf),
+            0xf1..=0xf3 => (3, 0x80, 0xbf),
+            0xf4 => (3, 0x80, 0x8f),
+            _ => (0, 0, 0),
+        };
+        let valid = need > 0
+            && i + need < bytes.len()
+            && bytes[i + 1] >= lo
+            && bytes[i + 1] <= hi
+            && bytes[i + 2..=i + need].iter().all(|c| c & 0xc0 == 0x80);
+        if !valid {
+            if (0x80..=0x9f).contains(&b) {
+                for d in [b >> 4, b & 15] {
+                    out.push(u16::from(b"0123456789abcdef"[usize::from(d)]));
+                }
+            } else {
+                out.push(u16::from(b));
+            }
+            i += 1;
+            continue;
+        }
+        let mut cp = u32::from(b) & (0x7f >> (need + 1));
+        for c in &bytes[i + 1..=i + need] {
+            cp = (cp << 6) | u32::from(c & 0x3f);
+        }
+        i += need + 1;
+        if let Some(c) = char::from_u32(cp) {
+            let mut buf = [0u16; 2];
+            out.extend_from_slice(c.encode_utf16(&mut buf));
+        } else {
+            // An encoded surrogate: a lone UTF-16 unit.
+            out.push(u16::try_from(cp).unwrap_or(0xfffd));
+        }
+    }
+    out
+}
+
+/// `bytes` (a path as git keeps it) as the system's name for it. On Unix
+/// the bytes themselves; elsewhere what Git for Windows makes of them
+/// ([`windows_units`]).
+#[must_use]
+pub fn os_string_from_bytes(bytes: &[u8]) -> std::ffi::OsString {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(bytes).to_owned()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        if bytes.is_ascii() {
+            // ASCII is the same in every encoding.
+            return std::ffi::OsString::from(String::from_utf8_lossy(bytes).into_owned());
+        }
+        std::ffi::OsString::from_wide(&windows_units(bytes))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::ffi::OsString::from(String::from_utf16_lossy(&windows_units(bytes)))
+    }
+}
+
+/// [`os_string_from_bytes`] as a path.
+#[must_use]
+pub fn path_from_bytes(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(os_string_from_bytes(bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,5 +481,52 @@ mod tests {
         }
         let real = canonicalize(&dir).unwrap();
         assert!(!real.as_os_str().as_encoded_bytes().starts_with(br"\\?\"));
+    }
+
+    fn units(b: &[u8]) -> String {
+        windows_units(b)
+            .iter()
+            .map(|u| format!("{u:04X}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn invalid_bytes_map_as_git_for_windows_does() {
+        // Observed on disk with Git for Windows 2.56.1.
+        assert_eq!(units(b"a\xe9b"), "0061 00E9 0062");
+        assert_eq!(units(b"a\xc3"), "0061 00C3");
+        assert_eq!(units(b"a\xc3\xa9b"), "0061 00E9 0062");
+        assert_eq!(units(b"a\xe2\x82b"), "0061 00E2 0038 0032 0062");
+        assert_eq!(units(b"a\x80b"), "0061 0038 0030 0062");
+        assert_eq!(units(b"a\x9fb"), "0061 0039 0066 0062");
+        assert_eq!(units(b"a\xa9b"), "0061 00A9 0062");
+        assert_eq!(units(b"a\xff\xfeb"), "0061 00FF 00FE 0062");
+        assert_eq!(units(b"a\xc0\x80b"), "0061 00C0 0038 0030 0062");
+        assert_eq!(units(b"a\xc1\xbfb"), "0061 00C1 00BF 0062");
+        assert_eq!(
+            units(b"a\xe0\x80\x80b"),
+            "0061 00E0 0038 0030 0038 0030 0062"
+        );
+        assert_eq!(
+            units(b"a\xf0\x9f\x98b"),
+            "0061 00F0 0039 0066 0039 0038 0062"
+        );
+        assert_eq!(
+            units(b"a\xf4\x90\x80\x80b"),
+            "0061 00F4 0039 0030 0038 0030 0038 0030 0062"
+        );
+        assert_eq!(
+            units(b"a\xf5\x80\x80\x80b"),
+            "0061 00F5 0038 0030 0038 0030 0038 0030 0062"
+        );
+        assert_eq!(units(b"a\xe9\xe9b"), "0061 00E9 00E9 0062");
+        assert_eq!(units(b"a\xc3\xa9\xa9b"), "0061 00E9 00A9 0062");
+        assert_eq!(units(b"a\xe2\x82\xac\x80b"), "0061 20AC 0038 0030 0062");
+        // Surrogates encoded in UTF-8 stay lone surrogates.
+        assert_eq!(units(b"a\xed\xa0\x80b"), "0061 D800 0062");
+        assert_eq!(units(b"a\xed\xbf\xbfb"), "0061 DFFF 0062");
+        // Valid text, including a character outside the BMP.
+        assert_eq!(units("a\u{1f600}".as_bytes()), "0061 D83D DE00");
     }
 }

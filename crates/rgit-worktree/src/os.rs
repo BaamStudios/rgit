@@ -15,7 +15,7 @@ pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 
 #[cfg(not(unix))]
 pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    rgit_fs::path::path_from_bytes(bytes)
 }
 
 /// `root` joined with the work tree relative `rel` (empty `rel` is `root`).

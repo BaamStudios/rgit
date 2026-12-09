@@ -121,3 +121,56 @@ fn the_git_directory_is_never_added_in_any_case() {
             .run();
     }
 }
+
+/// The id of the blob `x\n`.
+const BLOB_X: &str = "587be6b4c3f93f93c489c0111bba5596147a26cb";
+
+/// Git for Windows opens a path whose bytes are not UTF-8 under the name
+/// it makes of them (`E9` is U+00E9, a continuation byte `80`..`9F` its two
+/// hexadecimal digits, encoded surrogates stay lone surrogates, which the
+/// system reports back as U+FFFD).
+#[test]
+fn names_that_are_not_utf8_are_mapped_as_git_for_windows_does() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"])
+        .write("blob", "x\n")
+        .git(["hash-object", "-w", "blob"])
+        .remove("blob");
+    if fx.is_skipped() {
+        return;
+    }
+    let names: [&[u8]; 9] = [
+        b"a\xe9b",
+        b"a\xc3b",
+        b"a\xe2\x82b",
+        b"a\x80b",
+        b"a\x9fb",
+        b"a\xff\xfeb",
+        b"a\xf0\x9f\x98b",
+        b"a\xed\xa0\x80b",
+        b"a\xc3\xa9b",
+    ];
+    let mut stdin = Vec::new();
+    for name in names {
+        stdin.extend_from_slice(format!("100644 {BLOB_X}\t").as_bytes());
+        stdin.extend_from_slice(name);
+        stdin.push(b'\n');
+    }
+    fx.compare(["update-index", "--index-info"])
+        .checks([Check::ExitCode, Check::Stdout, Check::Stderr, Check::Index])
+        .stdin(stdin)
+        .run();
+    fx.compare(["checkout-index", "-a", "-f"])
+        .checks(OUTPUT_AND_TREE)
+        .run();
+    for args in [
+        ["status", "--short"].as_slice(),
+        ["ls-files", "-o"].as_slice(),
+        ["ls-files", "-d"].as_slice(),
+    ] {
+        fx.compare(args.iter().copied())
+            .checks(OUTPUT_AND_TREE)
+            .run();
+    }
+}
