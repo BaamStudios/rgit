@@ -165,7 +165,7 @@ fn status_cannot_see_a_file_of_261_characters_without_longpaths() {
         .git(["add", "-A"])
         .git(["commit", "-q", "-m", "one"])
         .git(["config", "core.longpaths", "false"]);
-    // The file counts as modified: the directory is read but the file
+    // The file counts as deleted, as the directory is read but the file
     // cannot be examined.
     for args in [
         ["-c", "core.fscache=true", "status", "--short"].as_slice(),
