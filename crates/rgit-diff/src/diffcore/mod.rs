@@ -20,7 +20,7 @@ use std::collections::HashMap;
 
 use rgit_hash::ObjectId;
 
-use similarity::{Pieces, similarity};
+use similarity::{Pieces, similarity, similarity_exact};
 
 /// Scores are fractions of this value (`R086` is 86% of it).
 pub const MAX_SCORE: u32 = 60000;
@@ -354,6 +354,22 @@ impl<T> Files<'_, T> {
     }
 
     fn similarity(&mut self, a: (usize, bool), b: (usize, bool), minimum: u32) -> u32 {
+        self.similarity_with(a, b, minimum, false)
+    }
+
+    /// The exact score, also when it is below `minimum` (but 0 when the
+    /// sizes rule the pair out).
+    fn similarity_exact(&mut self, a: (usize, bool), b: (usize, bool), minimum: u32) -> u32 {
+        self.similarity_with(a, b, minimum, true)
+    }
+
+    fn similarity_with(
+        &mut self,
+        a: (usize, bool),
+        b: (usize, bool),
+        minimum: u32,
+        exact: bool,
+    ) -> u32 {
         // The sizes alone may rule the pair out.
         let (sa, sb) = (self.size(a), self.size(b));
         let (max, min) = (sa.max(sb), sa.min(sb));
@@ -362,7 +378,11 @@ impl<T> Files<'_, T> {
         }
         self.cut(a);
         self.cut(b);
-        similarity(self.pieces(a), self.pieces(b), minimum)
+        if exact {
+            similarity_exact(self.pieces(a), self.pieces(b), minimum)
+        } else {
+            similarity(self.pieces(a), self.pieces(b), minimum)
+        }
     }
 }
 
@@ -620,6 +640,18 @@ fn detect_renames<T>(
     // names are unique among the remaining files (renames only, without
     // break detection). The threshold is halfway between the minimum
     // score and 100%.
+    // A minimum of 100% takes only identical contents, found above by
+    // object id: two different files whose pieces fall into the same
+    // buckets (see `similarity`) do not count.
+    if opts.rename_score >= MAX_SCORE {
+        for &d in dsts {
+            if let Some((k, score)) = matched[d] {
+                srcs[k].uses.push((d, score));
+            }
+        }
+        return;
+    }
+
     if opts.detect == Detect::Renames && opts.break_rewrites.is_none() && opts.same_name {
         let rs = remaining_srcs(&used);
         let rd = remaining_dsts(matched);
@@ -687,30 +719,31 @@ fn detect_renames<T>(
                         continue;
                     }
                     let score =
-                        files.similarity((srcs[k].pair, false), (d, true), opts.rename_score);
-                    if score < opts.rename_score || score == 0 {
-                        continue;
-                    }
+                        files.similarity_exact((srcs[k].pair, false), (d, true), opts.rename_score);
                     let same = basename(&src_side(&srcs[k]).path) == name.as_slice();
-                    let pos = best
-                        .iter()
-                        .position(|b| (score, same) > (b.0, b.1))
-                        .unwrap_or(best.len());
-                    if pos < CANDIDATES_PER_DST {
-                        best.insert(pos, (score, same, di, k));
-                        best.truncate(CANDIDATES_PER_DST);
+                    // The candidates sit in fixed slots, whatever their
+                    // score (those below the minimum are dropped only
+                    // later): while there is room the new one takes the
+                    // next slot, afterwards it takes the slot of the first
+                    // weakest candidate if it beats it. The slot order
+                    // decides between equal scores.
+                    if best.len() < CANDIDATES_PER_DST {
+                        best.push((score, same, di, k));
+                    } else if let Some(worst) = (0..best.len()).min_by_key(|&w| (best[w].0, w))
+                        && best[worst].0 < score
+                    {
+                        best[worst] = (score, same, di, k);
                     }
                 }
                 all.extend(best);
             }
-            all.sort_by(|a, b| {
-                b.0.cmp(&a.0)
-                    .then(b.1.cmp(&a.1))
-                    .then(a.2.cmp(&b.2))
-                    .then(a.3.cmp(&b.3))
-            });
+            // `all` is in destination order and slot order; the sort is stable.
+            all.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
             for (score, _, di, k) in all {
                 let d = rd[di];
+                if score < opts.rename_score || score == 0 {
+                    continue;
+                }
                 if matched[d].is_some() || (!copies && used[k]) {
                     continue;
                 }
