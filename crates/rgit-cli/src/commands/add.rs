@@ -60,7 +60,7 @@ fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        root.join(String::from_utf8_lossy(rel).as_ref())
+        root.join(rgit_fs::path::path_from_bytes(rel))
     }
 }
 
@@ -571,6 +571,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             names: names.as_ref(),
             precompose: crate::index_config::precompose(),
             is_main_git_dir: &crate::repo::is_main_git_dir,
+            unreadable: Vec::new(),
         };
         if walk.names.is_some() {
             walk.walk_typed_directories();
@@ -578,6 +579,15 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         walk.walk(b"", false);
         for w in walk.excludes.take_warnings() {
             eprintln!("warning: {w}");
+        }
+        for (dir, e) in &walk.unreadable {
+            eprintln!(
+                "warning: {}",
+                crate::messages::clean::could_not_open_dir(
+                    &String::from_utf8_lossy(dir),
+                    &crate::global::strerror(e)
+                )
+            );
         }
         seen = walk.seen;
         found = walk.found;
@@ -617,14 +627,33 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     for item in pathspec.unmatched(&any_seen) {
         let pattern = item.pattern();
         let path = pattern.strip_suffix(b"/").unwrap_or(pattern);
-        let meta = std::fs::symlink_metadata(os_path(&root, pattern)).ok();
-        let exists = meta.is_some();
-        let is_dir = pattern.len() != path.len() || meta.is_some_and(|m| m.is_dir());
+        let full = os_path(&root, pattern);
+        let exists = rgit_fs::path::exists_as_named(&full);
+        let meta = std::fs::symlink_metadata(&full).ok();
+        let is_dir = pattern.len() != path.len() || meta.as_ref().is_some_and(|m| m.is_dir());
         let is_ignored = !force
             && excludes
                 .match_with_leading_dirs(path, is_dir)
                 .is_some_and(|m| m.is_excluded());
         if exists {
+            // Windows finds the file below a directory spelled `.git...`
+            // (a name it strips), git cannot open it.
+            if cfg!(windows)
+                && meta.as_ref().is_none_or(|m| m.is_file())
+                && path
+                    .split(|&b| b == b'/')
+                    .rev()
+                    .skip(1)
+                    .any(|c| matches!(c.last(), Some(b' ' | b'.')) && c != b"." && c != b"..")
+            {
+                let shown = String::from_utf8_lossy(path);
+                eprintln!(
+                    "error: open(\"{shown}\"): {}",
+                    rgit_messages::strerror(&std::io::Error::from_raw_os_error(2))
+                );
+                eprintln!("error: {}", msg::unable_to_index(&shown));
+                return Err(Die::Fatal(msg::ADDING_FAILED.to_owned()));
+            }
             continue; // ignored ones were reported by the walk
         }
         if ignore_missing.get() {

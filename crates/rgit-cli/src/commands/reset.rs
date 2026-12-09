@@ -64,7 +64,7 @@ fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
 
 #[cfg(not(unix))]
 fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
-    root.join(String::from_utf8_lossy(rel).as_ref())
+    root.join(rgit_fs::path::path_from_bytes(rel))
 }
 
 /// A path given on the command line, relative to the directory the
@@ -576,7 +576,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
                 let lines = refresh(&repo, &mut index, &checker, &work_tree)?;
                 if !quiet && !lines.is_empty() {
                     use std::io::Write;
-                    let mut o = std::io::stdout().lock();
+                    let mut o = rgit_fs::stdio::stdout().lock();
                     let _ = writeln!(o, "{}", msg::UNSTAGED_HEADER);
                     let _ = o.write_all(&lines);
                     let _ = o.flush();
@@ -625,7 +625,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
             crate::messages::switch::head_now_at(&objects.abbrev(&commit, repo.default_abbrev()), "").into_bytes();
         line.extend(crate::switch_branch::subject_in(&objects, &commit, &encoding));
         line.push(b'\n');
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&line);
         let _ = o.flush();
     }

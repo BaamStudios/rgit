@@ -10,8 +10,8 @@
 # rewrites this file from the current findings and keeps the reasons of the
 # entries that still match.
 
-crates/rgit-config/src/env.rs:std::env::var_os  #734 SystemEnv: the process Environment that OpenOptions::new() hands in (ADR 0005 section 5)
 crates/rgit-config/src/env.rs:std::env::current_exe  #734 SystemEnv: runtime prefix of a relocatable installation (Windows)
+crates/rgit-config/src/env.rs:std::env::var_os  #734 SystemEnv: the process Environment that OpenOptions::new() hands in (ADR 0005 section 5)
 crates/rgit-convert/src/encoding.rs:static MAP  #734 immutable lazy table (JIS X 0212), no settings
 crates/rgit-date/src/context.rs:std::env::var  #734 local_zone: TZ of the process, command-line helper (DateContext::from_env); libraries use zone_from_tz
 crates/rgit-date/src/context.rs:std::env::var_os  #734 now_from_env: GIT_TEST_DATE_NOW of the process, command-line helper (DateContext::from_env); libraries use now_from_vars
@@ -20,67 +20,91 @@ crates/rgit-diff/src/lines.rs:thread_local! SLOTS  #734 performance cache, no ob
 crates/rgit-fetch/src/promisor.rs:static ACCEPTED  #724 promisor remotes accepted during this process; needs a per-fetch result instead
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
 crates/rgit-fetch/src/repo.rs:std::path::absolute  #724 LocalRepo::open joins to Setup::cwd first (cwd-free); alternate_repositories may get a relative objects dir
+crates/rgit-fs/src/ask.rs:std::env::var_os  #683 GIT_ASK_YESNO names the program that answers 'Should I try again?' (Windows)
+crates/rgit-fs/src/ask.rs:std::io::stderr  #683 the terminal prompt 'Should I try again? (y/n)' of Git for Windows
+crates/rgit-fs/src/ask.rs:std::io::stderr  #683 the terminal prompt of Git for Windows (flush)
 crates/rgit-fs/src/cwd.rs:static STARTUP  #724 start-up directory recorded once by the command line (rgit_fs::cwd::record)
-crates/rgit-fs/src/cwd.rs:std::env::var_os  #724 start-up directory handed down by a parent rgit process
 crates/rgit-fs/src/cwd.rs:std::env::current_dir  #724 records the start-up directory of the command line
+crates/rgit-fs/src/cwd.rs:std::env::var_os  #724 start-up directory handed down by a parent rgit process
+crates/rgit-fs/src/fsync.rs:static BATCH_DIR  #724 pending core.fsyncMethod=batch flush; belongs into the object database's write session
+crates/rgit-fs/src/fsync.rs:static DISABLED  #724 GIT_TEST_FSYNC switch of the test suite, read once; rgit.performance.fsync=false (skip_flushes) set only by the command line (#590)
 crates/rgit-fs/src/fsync.rs:static HARDWARE_FLUSHES  #734 flush counters for trace2 statistics, no settings
 crates/rgit-fs/src/fsync.rs:static WRITEOUTS  #734 flush counters for trace2 statistics, no settings
-crates/rgit-fs/src/fsync.rs:static DISABLED  #724 GIT_TEST_FSYNC switch of the test suite, read once; rgit.performance.fsync=false (skip_flushes) set only by the command line (#590)
 crates/rgit-fs/src/fsync.rs:std::env::var  #724 GIT_TEST_FSYNC switch of the test suite, read once
-crates/rgit-fs/src/fsync.rs:static BATCH_DIR  #724 pending core.fsyncMethod=batch flush; belongs into the object database's write session
 crates/rgit-fs/src/hidden.rs:static MODE  #724 core.hideDotFiles (Windows) set by the host; should come with the write options
+crates/rgit-fs/src/link.rs:static PENDING  #683 Windows links made before their target, fixed up when the checkout is done
+crates/rgit-fs/src/link.rs:std::env::var  #724 MSYS winsymlinks setting read by the symlink probe of init (Windows only), as Git for Windows does
+crates/rgit-fs/src/longpath.rs:static ENABLED  #681 core.longpaths (Windows) set by the host; should come with the write options
 crates/rgit-fs/src/path.rs:std::env::current_dir  #734 rgit_fs::path::current_dir: git's form of the current directory for the command line
 crates/rgit-fs/src/redirect.rs:std::env::var_os  #734 GIT_REDIRECT_STD* (Windows): process start-up helper called only by the command line
 crates/rgit-fs/src/redirect.rs:std::io::stderr  #734 GIT_REDIRECT_STD* (Windows): process start-up helper called only by the command line
 crates/rgit-fs/src/redirect.rs:std::process::exit  #734 GIT_REDIRECT_STD* (Windows): process start-up helper called only by the command line
-crates/rgit-fs/src/registry.rs:static INNER  #734 registry of lock and temporary files removed on signals and exit (process-wide by nature)
-crates/rgit-fs/src/registry.rs:static CURRENT  #734 registry of lock and temporary files removed on signals and exit (process-wide by nature)
-crates/rgit-fs/src/registry.rs:static FILE_CHUNKS  #734 registry of lock and temporary files removed on signals and exit (process-wide by nature)
-crates/rgit-fs/src/registry.rs:static FILE_PID  #734 registry of lock and temporary files removed on signals and exit (process-wide by nature)
-crates/rgit-fs/src/registry.rs:static READERS  #734 registry of lock and temporary files removed on signals and exit (process-wide by nature)
-crates/rgit-fs/src/registry.rs:static ENABLED  #734 registry of lock and temporary files: switched on only by the host
-crates/rgit-fs/src/registry.rs:static PREVIOUS  #734 registry of lock and temporary files: the signal dispositions it replaced
-crates/rgit-fs/src/registry.rs:libc::sigaction  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
-crates/rgit-fs/src/registry.rs:libc::sigaction  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
-crates/rgit-fs/src/registry.rs:libc::sigaction  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
-crates/rgit-fs/src/registry.rs:libc::atexit  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
 crates/rgit-fs/src/registry.rs:SetConsoleCtrlHandler  #734 Windows counterpart of the signal handlers: console control handler of the lock/temporary file registry, installed only when the host enables it
 crates/rgit-fs/src/registry.rs:atexit  #734 Windows counterpart of libc::atexit: exit hook of the lock/temporary file registry, installed only when the host enables it
-crates/rgit-fs/src/spawn.rs:static UNSET_ENV_VARS  #724 core.unsetenvvars (Windows) set by the host; should come with the spawn options
-crates/rgit-fs/src/spawn.rs:std::env::current_exe  #734 self_exe: the rgit binary to start for sub-commands
-crates/rgit-fs/src/spawn.rs:static SH  #734 performance cache, no observable state (the shell found on PATH, Windows)
+crates/rgit-fs/src/registry.rs:libc::atexit  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
+crates/rgit-fs/src/registry.rs:libc::sigaction  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
+crates/rgit-fs/src/registry.rs:libc::sigaction  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
+crates/rgit-fs/src/registry.rs:libc::sigaction  #734 cleanup handlers of the lock/temporary file registry, installed only when the host enables it
+crates/rgit-fs/src/registry.rs:static CURRENT  #734 registry of lock and temporary files removed on signals and exit (process-wide by nature)
+crates/rgit-fs/src/registry.rs:static ENABLED  #734 registry of lock and temporary files: switched on only by the host
+crates/rgit-fs/src/registry.rs:static FILE_CHUNKS  #734 registry of lock and temporary files removed on signals and exit (process-wide by nature)
+crates/rgit-fs/src/registry.rs:static FILE_PID  #734 registry of lock and temporary files removed on signals and exit (process-wide by nature)
+crates/rgit-fs/src/registry.rs:static INNER  #734 registry of lock and temporary files removed on signals and exit (process-wide by nature)
+crates/rgit-fs/src/registry.rs:static PREVIOUS  #734 registry of lock and temporary files: the signal dispositions it replaced
+crates/rgit-fs/src/registry.rs:static READERS  #734 registry of lock and temporary files removed on signals and exit (process-wide by nature)
+crates/rgit-fs/src/registry.rs:std::process::exit  #682 rgit_fs::exit: ends the process after the lock files are removed (command line only)
 crates/rgit-fs/src/spawn.rs:static ROOT  #734 performance cache, no observable state (installation directory of Git for Windows, Windows)
-crates/rgit-fs/src/spawn.rs:std::env::current_exe  #734 self_exe: the rgit binary to start for sub-commands
-crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
-crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
-crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
-crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
-crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the Git for Windows installation (Windows); the child inherits that PATH
+crates/rgit-fs/src/spawn.rs:static SH  #734 performance cache, no observable state (the shell found on PATH, Windows)
+crates/rgit-fs/src/spawn.rs:static UNSET_ENV_VARS  #724 core.unsetenvvars (Windows) set by the host; should come with the spawn options
 crates/rgit-fs/src/spawn.rs:std::env::current_exe  #734 install_root: the Git for Windows installation the running program belongs to
+crates/rgit-fs/src/spawn.rs:std::env::current_exe  #734 self_exe: the rgit binary to start for sub-commands
+crates/rgit-fs/src/spawn.rs:std::env::current_exe  #734 self_exe: the rgit binary to start for sub-commands
+crates/rgit-fs/src/spawn.rs:std::env::set_var  #683 Git for Windows tools first in PATH, called once by the command line at start
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #683 reads PATH to put the tools of Git for Windows into it
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the Git for Windows installation (Windows); the child inherits that PATH
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
+crates/rgit-fs/src/spawn.rs:std::env::var_os  #734 PATH lookup of the shell and programs a child is started from (Windows); the child inherits that PATH
+crates/rgit-fs/src/stdio.rs:std::io::stdout  #682 the standard output of the command line, ending the process when the pipe reader is gone (Windows)
+crates/rgit-fs/src/stdio.rs:std::io::stdout  #682 the standard output of the command line, ending the process when the pipe reader is gone (Windows)
+crates/rgit-fs/src/stdio.rs:std::process::exit  #682 status 141 when the reader of a pipe is gone (Windows), as git ends by SIGPIPE
 crates/rgit-hook/src/lib.rs:libc::signal  #724 ignores SIGPIPE (process-wide) while feeding a hook's stdin, restored on drop; a host-owned guard would replace it
 crates/rgit-hook/src/lib.rs:libc::signal  #724 ignores SIGPIPE (process-wide) while feeding a hook's stdin, restored on drop; a host-owned guard would replace it
 crates/rgit-http/src/gss.rs:static LIB  #734 lazily loaded GSS-API library handle, no settings
 crates/rgit-http/src/hpack.rs:static TREE  #734 immutable lazy Huffman tree, no settings
 crates/rgit-http/src/trace.rs:static VERBOSE  #724 GIT_CURL_VERBOSE read once through rgit_trace::setting (trace settings are per process)
 crates/rgit-ident/src/editor.rs:std::path::absolute  #724 file handed to the editor made absolute against the current directory; needs a base directory argument
+crates/rgit-lib/src/init.rs:std::path::absolute  #734 resolves the path argument once (ADR 0005 section 5)
+crates/rgit-lib/src/remote/clone.rs:std::env::current_dir  #732 resolves the clone source path argument once, kept as given like git (ADR 0005 section 5)
+crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the --separate-git-dir path argument once (ADR 0005 section 5)
+crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the clone destination path argument once (ADR 0005 section 5)
+crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the clone reference path argument once (ADR 0005 section 5)
+crates/rgit-lib/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)
 crates/rgit-messages/src/advice.rs:std::io::stderr  #724 Advisor::advise writes hints to stderr and checks its terminal for color=auto (command line); libraries use Advisor::render
 crates/rgit-messages/src/advice.rs:std::io::stderr  #724 Advisor::advise writes hints to stderr and checks its terminal for color=auto (command line); libraries use Advisor::render
 crates/rgit-messages/src/gettext/locale.rs:std::env::var  #724 LC_ALL/LC_CTYPE/LANG of the process for the message catalog charset
 crates/rgit-messages/src/gettext/mod.rs:static STATE  #724 message catalogs loaded once from the process locale
 crates/rgit-messages/src/gettext/mod.rs:std::env::var  #724 message catalogs loaded once from the process locale
 crates/rgit-object/src/alloc.rs:static LIMIT  #724 GIT_ALLOC_LIMIT set once by the host (rgit_object::alloc::set_limit); default no limit
+crates/rgit-odb/src/alternates.rs:static HOOK  #681 error sink for alternates the command line sets once (rgit_odb::set_alternates_error_hook); should come with the open options
 crates/rgit-odb/src/lazy.rs:thread_local! ACTIVE  #734 per-thread recursion guard of the lazy fetcher, no settings
-crates/rgit-options/src/lib.rs:std::io::stdout  #724 ParseOutput::emit prints usage/help for the command line
-crates/rgit-options/src/lib.rs:std::io::stderr  #724 ParseOutput::emit prints usage/help for the command line
 crates/rgit-options/src/lib.rs:std::env::var  #724 GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS of the process (option parser of the command line)
+crates/rgit-options/src/lib.rs:std::io::stderr  #724 ParseOutput::emit prints usage/help for the command line
+crates/rgit-options/src/lib.rs:std::io::stdout  #724 ParseOutput::emit prints usage/help for the command line
+crates/rgit-pack/src/bitmap/write.rs:static NEXT  #602 performance cache, no observable state (slot numbers of the per-thread delta caches)
+crates/rgit-pack/src/bitmap/write.rs:thread_local! SLOT  #602 performance cache, no observable state (per-thread delta cache slot)
 crates/rgit-pack/src/data.rs:thread_local! INFLATER  #734 performance cache, no observable state (per-thread inflater reuse)
 crates/rgit-pack/src/pack.rs:static NEXT_UID  #734 unique id counter for open packs, no settings
 crates/rgit-pathspec/src/global.rs:std::env::var_os  #734 GlobalFlags::from_env: command-line helper; libraries use GlobalFlags::from_vars
-crates/rgit-protocol/src/sideband.rs:std::io::stderr  #734 ProgressStyle::detect / Progress::stderr: command-line helpers for the process's stderr and TERM
+crates/rgit-porcelain/src/store.rs:static NEXT  #604 performance cache, no observable state (slot numbers of the per-thread delta caches)
+crates/rgit-porcelain/src/store.rs:thread_local! SLOT  #604 performance cache, no observable state (per-thread delta cache slot)
 crates/rgit-protocol/src/sideband.rs:std::env::var_os  #734 ProgressStyle::detect / Progress::stderr: command-line helpers for the process's stderr and TERM
+crates/rgit-protocol/src/sideband.rs:std::io::stderr  #734 ProgressStyle::detect / Progress::stderr: command-line helpers for the process's stderr and TERM
 crates/rgit-protocol/src/sideband.rs:std::io::stderr  #734 ProgressStyle::detect / Progress::stderr: command-line helpers for the process's stderr and TERM
 crates/rgit-protocol/src/trace.rs:static ON  #724 GIT_TRACE_REDACT read once through rgit_trace::setting (trace settings are per process)
 crates/rgit-refs/src/files/mod.rs:static PROCESS_QUARANTINE  #724 host switch for a process run inside a push quarantine (GIT_QUARANTINE_PATH), set only by the command line, default off; libraries use FilesOptions::quarantine. Dropping it needs the flag at every FilesStore construction (CLI, rgit-fetch, porcelain, maintenance)
+crates/rgit-refs/src/files/mod.rs:static SHARED_PACKED  #602 performance cache of parsed packed-refs, keyed by path and checked against the file's stat stamp like each store's own cache, dropped on write; no settings
 crates/rgit-refs/src/location.rs:static DIRS  #724 registry of resolved ref directories; too many call sites to pass it
 crates/rgit-refs/src/reftable/backend.rs:thread_local! CAPTURE  #724 per-thread capture of reftable updates for the transaction hooks
 crates/rgit-refs/src/reftable/stack.rs:static INITIAL  #724 reftable defaults of the command line's test switch (set_initial_options); the facade opens its stores with per-store options (OpenOptions::reftable_auto_compaction), which override it
@@ -91,34 +115,23 @@ crates/rgit-trace/src/key.rs:std::io::stderr  #734 GIT_TRACE* output: tracing wr
 crates/rgit-trace/src/key.rs:std::io::stderr  #734 GIT_TRACE* output: tracing writes to the destination the user chose for the process
 crates/rgit-trace/src/settings.rs:static SETTINGS  #734 trace settings of the process (GIT_TRACE*), configured once by the host
 crates/rgit-trace/src/settings.rs:std::env::var_os  #734 trace settings of the process (GIT_TRACE*), configured once by the host
+crates/rgit-trace/src/trace2/dest.rs:eprint!  #734 trace2 output: tracing writes to the destination the user chose for the process
+crates/rgit-trace/src/trace2/dest.rs:eprint!  #734 trace2 output: tracing writes to the destination the user chose for the process
+crates/rgit-trace/src/trace2/dest.rs:eprint!  #734 trace2 output: tracing writes to the destination the user chose for the process
+crates/rgit-trace/src/trace2/dest.rs:eprint!  #734 trace2 output: tracing writes to the destination the user chose for the process
 crates/rgit-trace/src/trace2/dest.rs:std::io::stderr  #734 trace2 output: tracing writes to the destination the user chose for the process
-crates/rgit-trace/src/trace2/dest.rs:eprint!  #734 trace2 output: tracing writes to the destination the user chose for the process
-crates/rgit-trace/src/trace2/dest.rs:eprint!  #734 trace2 output: tracing writes to the destination the user chose for the process
-crates/rgit-trace/src/trace2/dest.rs:eprint!  #734 trace2 output: tracing writes to the destination the user chose for the process
-crates/rgit-trace/src/trace2/dest.rs:eprint!  #734 trace2 output: tracing writes to the destination the user chose for the process
 crates/rgit-trace/src/trace2/mod.rs:static ENABLED  #734 trace2 session of the process (git's model: one session per process)
-crates/rgit-trace/src/trace2/mod.rs:static STATE  #734 trace2 session of the process (git's model: one session per process)
 crates/rgit-trace/src/trace2/mod.rs:static SID  #734 trace2 session id of the process
+crates/rgit-trace/src/trace2/mod.rs:static STATE  #734 trace2 session of the process (git's model: one session per process)
 crates/rgit-trace/src/trace2/mod.rs:std::env::set_var  #734 trace2 hands its session id to children through GIT_TRACE2_PARENT_SID, at start-up only
 crates/rgit-trace/src/trace2/mod.rs:std::env::set_var  #734 trace2 hands its session id to children through GIT_TRACE2_PARENT_SID, at start-up only
 crates/rgit-trace/src/trace2/stats.rs:thread_local! LOCAL  #734 per-thread trace2 counters and timers, merged at exit
 crates/rgit-transport/src/command.rs:std::env::var_os  #734 whether a variable reaches the child, which inherits the process environment
 crates/rgit-transport/src/command.rs:std::env::var_os  #734 whether a variable reaches the child, which inherits the process environment
 crates/rgit-transport/src/helper.rs:std::env::current_dir  #734 GIT_DIR=.git for a helper started in the repository's top directory, which it inherits as its current directory
+crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #734 IgnoreSigpipe guard: ignores SIGPIPE while writing to a child, restores it on drop
+crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #734 IgnoreSigpipe guard: ignores SIGPIPE while writing to a child, restores it on drop
 crates/rgit-transport/src/sigpipe.rs:static STATE  #734 IgnoreSigpipe guard count: SIGPIPE disposition is process-wide, restored when the last guard drops
-crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #734 IgnoreSigpipe guard: ignores SIGPIPE while writing to a child, restores it on drop
-crates/rgit-transport/src/sigpipe.rs:libc::sigaction  #734 IgnoreSigpipe guard: ignores SIGPIPE while writing to a child, restores it on drop
-crates/rgit-version/src/lib.rs:static AGENT  #724 GIT_USER_AGENT set once by the host (rgit_version::set_user_agent)
-crates/rgit-lib/src/init.rs:std::path::absolute  #734 resolves the path argument once (ADR 0005 section 5)
-crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the clone reference path argument once (ADR 0005 section 5)
-crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the clone destination path argument once (ADR 0005 section 5)
-crates/rgit-lib/src/remote/clone.rs:std::path::absolute  #732 resolves the --separate-git-dir path argument once (ADR 0005 section 5)
-crates/rgit-lib/src/remote/clone.rs:std::env::current_dir  #732 resolves the clone source path argument once, kept as given like git (ADR 0005 section 5)
-crates/rgit-lib/src/repository.rs:std::path::absolute  #734 resolves the path argument once when opening (ADR 0005 section 5)
-crates/rgit-pack/src/bitmap/write.rs:static NEXT  #602 performance cache, no observable state (slot numbers of the per-thread delta caches)
-crates/rgit-pack/src/bitmap/write.rs:thread_local! SLOT  #602 performance cache, no observable state (per-thread delta cache slot)
-crates/rgit-porcelain/src/store.rs:static NEXT  #604 performance cache, no observable state (slot numbers of the per-thread delta caches)
-crates/rgit-porcelain/src/store.rs:thread_local! SLOT  #604 performance cache, no observable state (per-thread delta cache slot)
-crates/rgit-refs/src/files/mod.rs:static SHARED_PACKED  #602 performance cache of parsed packed-refs, keyed by path and checked against the file's stat stamp like each store's own cache, dropped on write; no settings
+crates/rgit-unpack/src/checkout.rs:static FATAL  #681 how git dies in the middle of a checkout, set once by the command line (rgit_unpack::set_fatal_handler)
 crates/rgit-unpack/src/checkout.rs:thread_local! KNOWN_DIR  #604 performance cache, no observable state (last leading directory known to exist, rechecked on failure)
-crates/rgit-fs/src/link.rs:std::env::var  #724 MSYS winsymlinks setting read by the symlink probe of init (Windows only), as Git for Windows does
+crates/rgit-version/src/lib.rs:static AGENT  #724 GIT_USER_AGENT set once by the host (rgit_version::set_user_agent)

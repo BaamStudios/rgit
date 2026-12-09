@@ -59,7 +59,7 @@ fn am_args(state: &State) -> Vec<String> {
 }
 
 fn run_am(ctx: &Context, args: &[String], stdin: Option<&[u8]>) -> Result<i32, Die> {
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let mut cmd = Command::new(exe()?);
     cmd.raw_arg("am")
         .raw_args(args)

@@ -757,3 +757,38 @@ fn paths_changed_only_on_a_merged_branch() {
         ],
     );
 }
+
+/// The stat of the first new commit detects renames like `diff.renames`
+/// says (default on, off, copies).
+#[test]
+fn first_new_commit_stat_detects_renames() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"]);
+    let body: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+    fx = fx
+        .write("c", body)
+        .git(["add", "c"])
+        .git(["commit", "-q", "-m", "base"])
+        .git(["tag", "base"])
+        .tick()
+        .git(["mv", "c", "a"])
+        .git(["commit", "-q", "-m", "rename"])
+        .git(["tag", "renamed"])
+        .tick();
+    if fx.is_skipped() {
+        return;
+    }
+    for cfg in [
+        None,
+        Some("diff.renames=false"),
+        Some("diff.renames=copies"),
+    ] {
+        let start: Vec<&str> = match cfg {
+            Some(c) => vec!["-c", c, "bisect", "start", "renamed", "base"],
+            None => vec!["bisect", "start", "renamed", "base"],
+        };
+        step(&mut fx, &start);
+        step(&mut fx, &["bisect", "reset"]);
+    }
+}

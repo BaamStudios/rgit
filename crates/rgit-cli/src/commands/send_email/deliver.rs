@@ -212,7 +212,7 @@ pub fn send(
                     log_header(header)
                 );
             }
-            let _ = std::io::stdout().flush();
+            let _ = rgit_fs::stdio::stdout().flush();
             Ok(None)
         }
         Delivery::Smtp(s) => {
@@ -245,7 +245,7 @@ pub fn send(
                 log.push_str(&format!("Result: {result}\n"));
                 print!("{log}");
             }
-            let _ = std::io::stdout().flush();
+            let _ = rgit_fs::stdio::stdout().flush();
             Ok(new_id)
         }
     }
@@ -274,7 +274,7 @@ fn run_sendmail(program: &str, shell: bool, args: &[String], message: &[u8]) -> 
         let s = status
             .code()
             .map_or_else(|| "killed by a signal".to_string(), |c| format!("exit code {c}"));
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         eprintln!("{}", msg::sendmail_failed(program, &s));
         return Err(Die::Exit(status.code().unwrap_or(1).max(1)));
     }
@@ -375,7 +375,7 @@ fn connect(s: &SmtpSettings, ctx: &Context) -> Result<smtp::Client, Die> {
     let mut client = match smtp::Client::connect(&config, debug) {
         Ok(c) => c,
         Err(e) => {
-            let _ = std::io::stdout().flush();
+            let _ = rgit_fs::stdio::stdout().flush();
             if s.debug {
                 eprintln!("{e}");
             }
@@ -464,7 +464,7 @@ fn connect(s: &SmtpSettings, ctx: &Context) -> Result<smtp::Client, Die> {
                 d.push('\n');
                 let _ = credential(ctx, "reject", &d);
             }
-            let _ = std::io::stdout().flush();
+            let _ = rgit_fs::stdio::stdout().flush();
             eprintln!("{}", msg::smtp_auth_failed(&e.to_string()));
             Err(Die::Exit(1))
         }
@@ -501,7 +501,7 @@ fn smtp_send(
                 smtp::Error::Rejected { reply, .. } => reply.to_string(),
                 other => other.to_string(),
             };
-            let _ = std::io::stdout().flush();
+            let _ = rgit_fs::stdio::stdout().flush();
             eprintln!("{}", msg::smtp_failed(subject, &text));
             Err(Die::Exit(1))
         }

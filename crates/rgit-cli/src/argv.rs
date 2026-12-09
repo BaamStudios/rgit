@@ -24,15 +24,15 @@ pub fn bytes(arg: &str) -> Vec<u8> {
 
 /// Locked stdout that prints escaped names as their raw bytes, for output
 /// made of names and fixed text ([`rgit_bstr::Unescape`]).
-pub fn stdout() -> rgit_bstr::Unescape<std::io::StdoutLock<'static>> {
-    rgit_bstr::Unescape::new(std::io::stdout().lock())
+pub fn stdout() -> rgit_bstr::Unescape<rgit_fs::stdio::StdoutLock<'static>> {
+    rgit_bstr::Unescape::new(rgit_fs::stdio::stdout().lock())
 }
 
 /// `println!` for a line that may hold escaped names: they are printed
 /// as their raw bytes.
 pub fn outln(line: &str) {
     use std::io::Write as _;
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = out.write_all(&rgit_bstr::to_bytes(line));
     let _ = out.write_all(b"\n");
 }

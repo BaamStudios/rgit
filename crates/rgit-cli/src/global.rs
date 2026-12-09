@@ -310,3 +310,16 @@ fn builtins() -> impl Iterator<Item = &'static str> {
         .map(|c| c.name)
         .filter(|n| !cmdlist::NOT_BUILTIN.contains(n) && !cmdlist::SCRIPTS.contains(n))
 }
+
+static FAILURE_AT_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes the command end with status 1 when it would end with 0: for an
+/// error git reports in the middle of its work and then goes on.
+pub fn exit_with_failure_at_end() {
+    FAILURE_AT_END.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`exit_with_failure_at_end`] was called.
+pub fn failure_at_end() -> bool {
+    FAILURE_AT_END.load(std::sync::atomic::Ordering::Relaxed)
+}

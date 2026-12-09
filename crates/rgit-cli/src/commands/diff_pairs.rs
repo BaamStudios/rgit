@@ -50,7 +50,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .read_to_end(&mut input)
         .map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
 
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = rgit_fs::stdio::stdout().lock();
     let mut code = 0;
     let mut pairs: Vec<Pair> = Vec::new();
     let mut fields = Fields {

@@ -57,7 +57,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let mut input = Vec::new();
     let _ = std::io::stdin().lock().read_to_end(&mut input);
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     if !m.active() {
         let _ = out.write_all(&input);
         let _ = out.flush();

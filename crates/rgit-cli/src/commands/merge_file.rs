@@ -143,7 +143,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .map_err(|_| Die::Exit(EXIT_ERROR))?;
 
     if stdout.get() {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = out.write_all(&result.content);
         let _ = out.flush();
     } else if let Some(r) = repo.as_ref() {

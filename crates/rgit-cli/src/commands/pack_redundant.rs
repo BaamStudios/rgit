@@ -232,7 +232,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if verbose {
         eprint!("{}", msg::redundant_total(redundant_size / (1024 * 1024)));
     }
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(&out);
     let _ = o.flush();
     Ok(0)

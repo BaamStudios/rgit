@@ -36,7 +36,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         dry_run.get() != 0,
         &mut |shown| {
             use std::io::Write as _;
-            let _ = writeln!(std::io::stdout().lock(), "rm -f {}", shown.display());
+            let _ = writeln!(rgit_fs::stdio::stdout().lock(), "rm -f {}", shown.display());
         },
     )?;
     Ok(0)

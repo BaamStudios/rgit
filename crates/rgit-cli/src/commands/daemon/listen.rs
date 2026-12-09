@@ -13,6 +13,7 @@
 
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -28,6 +29,38 @@ use super::log::Logger;
 use super::serve::remote_addr;
 use super::sys;
 use crate::prelude::*;
+
+/// `EAFNOSUPPORT` (`WSAEAFNOSUPPORT` on Windows).
+#[cfg(unix)]
+const EAFNOSUPPORT: i32 = libc::EAFNOSUPPORT;
+#[cfg(windows)]
+const EAFNOSUPPORT: i32 = 10047;
+
+/// A connection as the standard stream of a child.
+#[cfg(unix)]
+fn as_stdio(stream: TcpStream) -> Stdio {
+    Stdio::from(OwnedFd::from(stream))
+}
+
+/// Windows sockets are not inherited by a child (nor duplicated into one),
+/// so the child gets pipes, and two threads copy between them and the
+/// connection: what the client sends goes to the child's standard input,
+/// what the child writes goes to the client. When the child's output ends,
+/// the connection is closed.
+#[cfg(windows)]
+fn relay(child: &mut std::process::Child, mut from: TcpStream, mut to: TcpStream) {
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut from, &mut stdin);
+        });
+    }
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut stdout, &mut to);
+            let _ = to.shutdown(std::net::Shutdown::Both);
+        });
+    }
+}
 
 fn listener(addr: SocketAddr, reuseaddr: bool) -> std::io::Result<TcpListener> {
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
@@ -72,7 +105,7 @@ pub fn bind(opts: &Options, log: &Logger, port: u32) -> Result<Vec<TcpListener>,
             match listener(SocketAddr::new(ip, port), opts.reuseaddr) {
                 Ok(l) => listeners.push(l),
                 // A system without IPv6 is no error.
-                Err(e) if e.raw_os_error() == Some(libc::EAFNOSUPPORT) => {}
+                Err(e) if e.raw_os_error() == Some(EAFNOSUPPORT) => {}
                 Err(e) => log.error(&msg::could_not_bind(
                     &ip.to_string(),
                     &rgit_messages::strerror(&e),
@@ -227,9 +260,13 @@ impl Daemon {
             .raw_args(&self.args)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .env("REMOTE_ADDR", remote_addr(&peer.ip()))
-            .env("REMOTE_PORT", peer.port().to_string())
-            .stdin(Stdio::from(OwnedFd::from(stream)))
-            .stdout(Stdio::from(OwnedFd::from(output)));
+            .env("REMOTE_PORT", peer.port().to_string());
+        #[cfg(unix)]
+        command.stdin(as_stdio(stream)).stdout(as_stdio(output));
+        #[cfg(windows)]
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        #[cfg(windows)]
+        let (client_in, client_out) = (stream, output);
         let child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -237,6 +274,12 @@ impl Daemon {
                     .error(&format!("unable to fork: {}", rgit_messages::strerror(&e)));
                 return;
             }
+        };
+        #[cfg(windows)]
+        let child = {
+            let mut child = child;
+            relay(&mut child, client_in, client_out);
+            child
         };
         // Our copies of the connection go with the command.
         drop(command);

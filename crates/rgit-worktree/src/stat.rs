@@ -981,7 +981,13 @@ fn lstat_at(root: &Path, path: &[u8], cache: &mut Vec<u8>) -> io::Result<Option<
     if beyond_symlink(path, cache, is_real_dir) {
         return Ok(None);
     }
-    match std::fs::symlink_metadata(os::join(root, path)) {
+    let full = os::join(root, path);
+    // Windows without `core.longpaths`: git cannot see the file (it counts
+    // as deleted).
+    if rgit_fs::longpath::check(rgit_fs::longpath::Call::Stat, &full).is_err() {
+        return Ok(None);
+    }
+    match std::fs::symlink_metadata(full) {
         Ok(m) => Ok(Some(m)),
         Err(e) if is_missing(&e) => Ok(None),
         Err(e) => Err(e),

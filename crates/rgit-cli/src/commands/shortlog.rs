@@ -194,7 +194,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             std::fs::write(&path, &out).map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
         }
         None => {
-            let mut stdout = std::io::stdout().lock();
+            let mut stdout = rgit_fs::stdio::stdout().lock();
             let _ = stdout.write_all(&out);
             let _ = stdout.flush();
         }

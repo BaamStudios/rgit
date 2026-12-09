@@ -26,7 +26,7 @@ struct Show<'a> {
     hash_only: bool,
     abbrev: usize,
     quiet: bool,
-    out: rgit_bstr::Unescape<std::io::StdoutLock<'static>>,
+    out: rgit_bstr::Unescape<rgit_fs::stdio::StdoutLock<'static>>,
 }
 
 impl Show<'_> {

@@ -928,7 +928,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     };
     let abbrev = |id: &rgit_hash::ObjectId| cli_repo.abbrev(id, abbrev_len);
     if args.porcelain {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = out.write_all(&rgit_bstr::to_bytes(&display::porcelain(&result.lines, repo.hash)));
     } else {
         let text = display::render(
@@ -1141,7 +1141,7 @@ fn negotiate_only(
     };
     // Like git: no final flush, the connection is just closed.
     drop(session);
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     for id in common {
         let _ = writeln!(out, "{id}");
     }

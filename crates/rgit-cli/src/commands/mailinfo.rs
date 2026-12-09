@@ -144,7 +144,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     report(&info);
     let _ = msg_file.write_all(&info.msg);
     let _ = patch_file.write_all(&info.patch);
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = rgit_fs::stdio::stdout().lock();
     let _ = stdout.write_all(&info.info);
     let _ = stdout.flush();
     Ok(if info.failed { 1 } else { 0 })

@@ -752,7 +752,7 @@ fn show_branch(env: &Env<'_, '_>, opts: &Options, args: &[String]) -> CmdResult 
 }
 
 fn write_out(out: &[u8]) -> CmdResult {
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(out);
     let _ = o.flush();
     Ok(0)

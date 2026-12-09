@@ -146,7 +146,7 @@ fn parse(argv: &[String]) -> Result<Args, Die> {
 fn diag(url: &str) -> CmdResult {
     let c = rgit_remote::url::parse_connect_url(url.as_bytes())
         .map_err(|e| Die::Fatal(e.to_string()))?;
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let mut s = format!("Diag: url={url}\nDiag: protocol={}\n", c.protocol.name());
     if c.protocol == rgit_remote::Protocol::Ssh {
         s += &format!("Diag: userandhost={}\n", c.host);
@@ -401,7 +401,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         shallow::write(&repo.shallow_file(), set).map_err(fatal)?;
     }
 
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let mut text = String::new();
     if let Some(p) = &pack {
         if let Some(path) = &p.pack {

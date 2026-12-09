@@ -879,7 +879,7 @@ fn list(ctx: &mut Context, argv: &[String]) -> CmdResult {
             out.push(b'\n');
         }
     }
-    let _ = std::io::stdout().write_all(&out);
+    let _ = rgit_fs::stdio::stdout().write_all(&out);
     Ok(0)
 }
 

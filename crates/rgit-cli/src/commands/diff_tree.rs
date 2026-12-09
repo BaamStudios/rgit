@@ -612,7 +612,7 @@ impl Sink {
     /// Writes what was collected; with a pretty format runs `show` for the
     /// collected commits first.
     fn flush(&mut self, ctx: &Context) -> Result<(), Die> {
-        let mut stdout = std::io::stdout().lock();
+        let mut stdout = rgit_fs::stdio::stdout().lock();
         let _ = stdout.write_all(&self.out);
         let _ = stdout.flush();
         drop(stdout);

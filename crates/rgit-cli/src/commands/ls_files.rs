@@ -177,7 +177,7 @@ impl Lister<'_> {
     }
 
     fn flush(&mut self) {
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&self.out);
         let _ = o.flush();
         self.out.clear();
@@ -463,7 +463,7 @@ fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        root.join(String::from_utf8_lossy(rel).as_ref())
+        root.join(rgit_fs::path::path_from_bytes(rel))
     }
 }
 
@@ -1112,5 +1112,5 @@ fn checker_root(repo: &Repo) -> PathBuf {
 }
 
 fn lossy_os(p: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(p).into_owned())
+    rgit_fs::path::path_from_bytes(p)
 }

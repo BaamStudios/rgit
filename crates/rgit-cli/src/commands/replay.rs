@@ -389,7 +389,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         for (name, new, old) in &updates {
             out.extend_from_slice(format!("update {name} {new} {old}\n").as_bytes());
         }
-        let mut stdout = std::io::stdout().lock();
+        let mut stdout = rgit_fs::stdio::stdout().lock();
         let _ = stdout.write_all(&out);
         let _ = stdout.flush();
         return Ok(0);

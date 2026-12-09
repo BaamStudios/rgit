@@ -767,6 +767,7 @@ fn untracked_files(
         names: names.as_ref(),
         precompose: crate::index_config::precompose(),
         is_main_git_dir: &crate::repo::is_main_git_dir,
+        unreadable: Vec::new(),
     };
     if walk.names.is_some() {
         walk.walk_typed_directories();

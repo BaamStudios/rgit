@@ -64,6 +64,18 @@ fn mode_name(mode: i32) -> &'static str {
     }
 }
 
+/// Why a write to standard output failed. Git for Windows reports a pipe
+/// whose reader is gone as `Invalid argument` here (observed with
+/// `git cat-file --batch-check | head -1`), where other commands end with
+/// status 141.
+fn write_error(e: &std::io::Error) -> String {
+    #[cfg(windows)]
+    if matches!(e.raw_os_error(), Some(109 | 232)) {
+        return "Invalid argument".to_owned();
+    }
+    crate::global::strerror(e)
+}
+
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mode = Cell::new(0);
     let mailmap = Cell::new(false);
@@ -334,7 +346,7 @@ fn textconv(repo: &mut Repo, name: &str, path: Option<&str>) -> CmdResult {
     let mut out = std::io::stdout().lock();
     out.write_all(&data)
         .and_then(|()| out.flush())
-        .map_err(|e| Die::Fatal(msg::unable_to_write_stdout(&crate::global::strerror(&e))))?;
+        .map_err(|e| Die::Fatal(msg::unable_to_write_stdout(&write_error(&e))))?;
     Ok(0)
 }
 
@@ -354,7 +366,7 @@ fn filters(repo: &mut Repo, name: &str, path: Option<&str>) -> CmdResult {
     let mut out = std::io::stdout().lock();
     out.write_all(&data)
         .and_then(|()| out.flush())
-        .map_err(|e| Die::Fatal(msg::unable_to_write_stdout(&crate::global::strerror(&e))))?;
+        .map_err(|e| Die::Fatal(msg::unable_to_write_stdout(&write_error(&e))))?;
     Ok(0)
 }
 
@@ -727,9 +739,7 @@ impl Out {
     /// The first write error as git's fatal message.
     fn check(&self) -> Result<(), Die> {
         match &self.err {
-            Some(e) => Err(Die::Fatal(msg::unable_to_write_stdout(
-                &crate::global::strerror(e),
-            ))),
+            Some(e) => Err(Die::Fatal(msg::unable_to_write_stdout(&write_error(e)))),
             None => Ok(()),
         }
     }

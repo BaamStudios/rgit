@@ -121,7 +121,7 @@ fn merge_mode() -> Option<MergeMode> {
 /// Runs `rgit <args>` with `env`: (exit code, standard output, standard
 /// error).
 fn run_stash(mode: &MergeMode, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>), Die> {
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let mut cmd = std::process::Command::new(exe);
     if let Some(style) = &mode.style {
@@ -248,6 +248,8 @@ pub struct Moved {
     /// `<letter>\t<path>` lines of local changes carried over (diff of the
     /// new tree against the index and work tree).
     pub changes: Vec<u8>,
+    /// Files could not be written: git lists the changes after the switch.
+    pub late: bool,
 }
 
 /// Moves the index and work tree from `old` to `new` (trees); with
@@ -378,12 +380,19 @@ fn move_index_inner(
     crate::hooks::index_changes(crate::hooks::IndexChange::Workdir);
     write_index(repo, &index, lock)?;
     if !applied.errors.is_empty() {
+        // Git reports the files it could not write and goes on with the
+        // switch; only a forced one then ends with status 1.
         for e in &applied.errors {
             eprintln!("error: {e}");
         }
-        return Err(Die::Exit(128));
+        if force {
+            crate::global::exit_with_failure_at_end();
+        }
     }
-    Ok(Some(Moved { changes }))
+    Ok(Some(Moved {
+        changes,
+        late: !applied.errors.is_empty(),
+    }))
 }
 
 /// Whether the checked-out submodule at `path` differs from `recorded`
@@ -583,8 +592,8 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
     // After an autostash the local changes are listed after the switch.
     let merging = carried;
     if let Some(m) = &moved {
-        if !req.quiet && !m.changes.is_empty() && !merging {
-            let mut o = std::io::stdout().lock();
+        if !req.quiet && !m.changes.is_empty() && !merging && !m.late {
+            let mut o = rgit_fs::stdio::stdout().lock();
             let _ = o.write_all(&m.changes);
             let _ = o.flush();
         }
@@ -702,6 +711,11 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
         }
     }
     warn_cancelled(cancelled, req.quiet);
+    if let Some(m) = moved.as_ref().filter(|m| m.late && !merging && !req.quiet) {
+        let mut o = rgit_fs::stdio::stdout().lock();
+        let _ = o.write_all(&m.changes);
+        let _ = o.flush();
+    }
     if merging && !req.quiet {
         // The changes as they are after the autostash was applied.
         let (index, mtime) = repo.read_index()?;
@@ -716,7 +730,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
             at_line_start = *b == b'\n';
         }
         if !changes.is_empty() {
-            let mut o = std::io::stdout().lock();
+            let mut o = rgit_fs::stdio::stdout().lock();
             let _ = writeln!(o, "{}", msg::LOCAL_CHANGES_HEADER);
             let _ = o.write_all(&changes);
             let _ = o.flush();

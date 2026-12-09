@@ -57,6 +57,20 @@ pub fn git_install_root() -> Option<&'static std::path::Path> {
     }
 }
 
+/// Puts the directories of the tools of Git for Windows first in this
+/// process's `PATH`, as Git for Windows does for itself and everything it
+/// starts: `<root>\<mingw>\bin` (`ucrt64`, `mingw64`, ...) and `usr\bin`,
+/// so that `cat`, `sed` and the rest are found by the shell snippets of
+/// editors, hooks and aliases even when `PATH` has none of them. A
+/// directory that is in `PATH` already stays where it is. Does nothing
+/// elsewhere or without an installation.
+///
+/// Call it at startup, before other threads exist.
+pub fn add_git_tools_to_path() {
+    #[cfg(windows)]
+    imp::add_tools_to_path();
+}
+
 /// The sentence for an error when a program that needs a POSIX shell could
 /// not be started: `Some` on Windows when no `sh.exe` was found.
 pub fn no_shell_hint() -> Option<&'static str> {
@@ -378,6 +392,37 @@ mod imp {
         .as_deref()
     }
 
+    pub fn add_tools_to_path() {
+        let Some(root) = install_root() else {
+            return;
+        };
+        let norm = |d: &Path| d.to_string_lossy().to_lowercase().replace('/', "\\");
+        let old = std::env::var_os("PATH").unwrap_or_default();
+        let have: Vec<String> = std::env::split_paths(&old).map(|d| norm(&d)).collect();
+        // `usr\bin` (the MSYS tools) goes first, as in Git for Windows. The
+        // MinGW directory has a `git.exe` of its own, which must not hide
+        // the `git` a caller put first (a test's shim, say): it goes last.
+        let first = root.join("usr").join("bin");
+        let last = ["ucrt64", "mingw64", "mingw32", "clangarm64"]
+            .iter()
+            .map(|m| root.join(m).join("bin"))
+            .find(|d| d.is_dir());
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if !have.contains(&norm(&first)) {
+            dirs.push(first);
+        }
+        dirs.extend(std::env::split_paths(&old));
+        if let Some(last) = last
+            && !have.contains(&norm(&last))
+        {
+            dirs.push(last);
+        }
+        if let Ok(joined) = std::env::join_paths(dirs) {
+            // SAFETY: called at startup while the process has one thread.
+            unsafe { std::env::set_var("PATH", joined) };
+        }
+    }
+
     pub fn shell_found() -> bool {
         Path::new(shell_path()).is_absolute()
     }
@@ -468,8 +513,19 @@ mod imp {
     /// `name` in the `PATH` directories: `name.exe` first, then a file
     /// with exactly that name.
     fn search_path(name: &str) -> Option<PathBuf> {
-        let path = std::env::var_os("PATH")?;
-        for dir in std::env::split_paths(&path) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        // Git for Windows puts its tool directories on the `PATH` of
+        // everything it starts; a program that is on none of the `PATH`
+        // directories is looked up there last (a library user's process
+        // has not been through `add_git_tools_to_path`).
+        let tools = install_root().into_iter().flat_map(|root| {
+            std::iter::once(root.join("usr").join("bin")).chain(
+                ["ucrt64", "mingw64", "mingw32", "clangarm64"]
+                    .iter()
+                    .map(|m| root.join(m).join("bin")),
+            )
+        });
+        for dir in std::env::split_paths(&path).chain(tools) {
             let exe = dir.join(format!("{name}.exe"));
             if exe.is_file() {
                 return Some(exe);

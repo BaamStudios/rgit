@@ -142,7 +142,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             eprintln!("{}", msg::FETCHING_LIST);
         }
         let lines = client.list().map_err(imap_die)?;
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         for l in lines {
             let _ = writeln!(out, "{l}");
         }

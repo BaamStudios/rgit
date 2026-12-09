@@ -121,7 +121,7 @@ impl RefHooks for Revs {
 
 /// Whether standard output is a terminal (date formats `auto:<mode>`).
 fn stdout_is_tty() -> bool {
-    std::io::IsTerminal::is_terminal(&std::io::stdout())
+    rgit_fs::stdio::is_terminal()
 }
 
 /// Parses a `--format` for standard output.

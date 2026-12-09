@@ -26,7 +26,7 @@ pub fn sq_quote_mode(args: &[String]) -> CmdResult {
         line.push_str(&sq_quote(a));
     }
     line.push('\n');
-    let _ = std::io::stdout().lock().write_all(line.as_bytes());
+    let _ = rgit_fs::stdio::stdout().lock().write_all(line.as_bytes());
     Ok(0)
 }
 
@@ -224,7 +224,7 @@ pub fn parseopt_mode(args: &[String]) -> CmdResult {
             } else {
                 e.stdout
             };
-            let mut stdout = std::io::stdout().lock();
+            let mut stdout = rgit_fs::stdio::stdout().lock();
             let _ = write!(stdout, "cat <<\\EOF\n{text}EOF\nexit 0\n");
             return Ok(0);
         }
@@ -242,6 +242,6 @@ pub fn parseopt_mode(args: &[String]) -> CmdResult {
         line.push_str(&sq_quote(a));
     }
     line.push('\n');
-    let _ = std::io::stdout().lock().write_all(line.as_bytes());
+    let _ = rgit_fs::stdio::stdout().lock().write_all(line.as_bytes());
     Ok(0)
 }

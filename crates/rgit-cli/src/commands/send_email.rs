@@ -206,7 +206,7 @@ impl Drop for TempDir {
 /// Read one line from standard input after showing `prompt` on standard
 /// output; `None` at the end of input.
 fn read_answer(prompt: &str) -> Option<String> {
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = out.write_all(prompt.as_bytes());
     let _ = out.flush();
     drop(out);
@@ -300,7 +300,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             eprintln!("{}", msg::DUMP_ALIASES_ALONE);
             return Err(Die::Exit(255));
         }
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         for n in aliases.names() {
             let _ = writeln!(out, "{n}");
         }
@@ -311,7 +311,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             eprintln!("{}", msg::TRANSLATE_ALIASES_ALONE);
             return Err(Die::Exit(255));
         }
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             for entry in aliases::split_input_line(&line) {
@@ -349,7 +349,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         })?;
         let p = Patch::parse(&data);
         if p.subject().is_none() {
-            let _ = std::io::stdout().flush();
+            let _ = rgit_fs::stdio::stdout().flush();
             eprintln!("{}", msg::no_subject(&f.display));
             return Err(Die::Exit(1));
         }
@@ -361,14 +361,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             if !matches!(enc, "auto" | "base64" | "quoted-printable")
                 && let Some(n) = patch::first_long_line(&data, 998)
             {
-                let _ = std::io::stdout().flush();
+                let _ = rgit_fs::stdio::stdout().flush();
                 eprintln!("{}", msg::too_long(&f.display, n));
                 eprintln!("{}", msg::NO_PATCHES_SENT);
                 return Err(Die::Exit(1));
             }
         }
     }
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
 
     // The cover letter template must be edited first.
     if !args.force {
@@ -974,7 +974,7 @@ fn run_validate_hook(
         .status()
         .map_err(|e| Die::Fatal(e.to_string()))?;
     if !status.success() {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         eprintln!("{}", msg::hook_rejected(&f.display));
         eprintln!("{}", msg::hook_died(status.code().unwrap_or(1)));
         eprintln!("{}", msg::NO_PATCHES_SENT);

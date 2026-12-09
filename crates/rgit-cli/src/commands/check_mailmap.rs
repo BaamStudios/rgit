@@ -46,7 +46,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     {
         mailmap.add(&text);
     }
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     for c in &contacts {
         let _ = out.write_all(&check(&mailmap, c.as_bytes()));
     }

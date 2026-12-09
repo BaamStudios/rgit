@@ -19,7 +19,7 @@
 
 use crate::prelude::*;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[path = "daemon/listen.rs"]
 mod listen;
 #[cfg(any(unix, windows))]
@@ -49,27 +49,21 @@ pub fn run(_ctx: &mut Context, _argv: &[String]) -> CmdResult {
 
 #[cfg(any(unix, windows))]
 mod imp {
-    #[cfg(unix)]
     use crate::argv::CommandArgs as _;
-    #[cfg(unix)]
     use std::process::{Command, Stdio};
 
     use rgit_server::daemon::{Service, Services, messages as msg};
 
     use super::log::{Destination, Logger};
-    #[cfg(unix)]
     use super::listen;
-    #[cfg(unix)]
     use super::sys;
     use super::serve;
     use crate::prelude::*;
 
     /// The port of the `git://` transport.
-    #[cfg(unix)]
     const DEFAULT_PORT: u32 = 9418;
 
     /// Set for the process that `--detach` starts in the background.
-    #[cfg(unix)]
     const DETACHED: &str = "RGIT_DAEMON_DETACHED";
 
     /// The command line.
@@ -282,22 +276,19 @@ mod imp {
             return serve::serve(ctx, &opts, &log, serve::peer_of_stdin());
         }
 
-        #[cfg(not(unix))]
-        return Err(log.fatal(
-            "rgit daemon on Windows serves one connection on standard input and output: use --inetd",
-        ));
         #[cfg(unix)]
-        listening(ctx, &opts, log, args, credentials.as_ref())
+        return listening(ctx, &opts, log, args, credentials.as_ref());
+        #[cfg(windows)]
+        listening(ctx, &opts, log, args)
     }
 
     /// The daemon that listens: bind, drop privileges, accept.
-    #[cfg(unix)]
     fn listening(
         ctx: &mut Context,
         opts: &Options,
         log: Logger,
         args: &[String],
-        credentials: Option<&sys::Credentials>,
+        #[cfg(unix)] credentials: Option<&sys::Credentials>,
     ) -> CmdResult {
         if opts.detach && std::env::var_os(DETACHED).is_none() {
             return detach(args, &log);
@@ -313,6 +304,7 @@ mod imp {
                 log.fatal(msg::cannot_write_pid_file(file, &rgit_messages::strerror(&e)))
             })?;
         }
+        #[cfg(unix)]
         if let Some(credentials) = credentials {
             if !sys::drop_privileges(credentials) {
                 return Err(log.fatal(msg::CANNOT_DROP_PRIVILEGES));
@@ -325,7 +317,6 @@ mod imp {
 
     /// `--detach`: start the daemon again in the background, in a session
     /// of its own and away from the terminal, and leave.
-    #[cfg(unix)]
     fn detach(args: &[String], log: &Logger) -> CmdResult {
         let exe = rgit_fs::spawn::self_exe().map_err(|e| log.fatal(e.to_string()))?;
         let mut command = Command::new(exe);

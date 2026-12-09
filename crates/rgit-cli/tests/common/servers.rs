@@ -25,6 +25,14 @@ pub fn server_path(fx: &Fixture) -> std::ffi::OsString {
     if let Some(p) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&p));
     }
+    // Git for Windows keeps `sh` in `bin` next to its `cmd` directory,
+    // which an `ssh` shell script needs; a plain `PATH` does not have it
+    // (and a `PATH` that has it later still finds the reference git first).
+    if cfg!(windows) {
+        if let Some(root) = fx.reference_git().parent().and_then(Path::parent) {
+            dirs.extend([root.join("bin"), root.join("usr").join("bin")]);
+        }
+    }
     std::env::join_paths(dirs).unwrap()
 }
 
@@ -60,7 +68,7 @@ pub fn daemon_command(git: &Path) -> Command {
     let candidates = exec_path
         .into_iter()
         .chain(git.parent().map(Path::to_path_buf))
-        .map(|d| d.join("git-daemon"));
+        .flat_map(|d| [d.join("git-daemon"), d.join("git-daemon.exe")]);
     for c in candidates {
         if c.is_file() {
             return Command::new(c);

@@ -507,7 +507,7 @@ impl Children {
 
     fn run(&self, argv: &[String]) -> Result<i32, Die> {
         use std::io::Write as _;
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let status = Command::new(&self.exe)
             .raw_args(argv)
             .current_dir(&self.dir)
