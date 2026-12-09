@@ -1655,6 +1655,8 @@ pub fn walk_formatted(
         done_shown: std::collections::HashSet::new(),
         neg_tips: Vec::new(),
         neg_ancestors: std::cell::RefCell::new(None),
+        sym_tips: Vec::new(),
+        sym_ancestors: std::cell::RefCell::new(None),
         follow: None,
         line_log: None,
         line_paths: std::cell::RefCell::new(None),
@@ -1771,6 +1773,11 @@ struct Printer<'r, 'a> {
     neg_tips: Vec<ObjectId>,
     /// Everything reachable from `neg_tips`, once something asked.
     neg_ancestors: std::cell::RefCell<Option<std::collections::HashSet<ObjectId>>>,
+    /// The tips of a symmetric difference (`a...b`), whose merge bases were
+    /// looked at together with everything above them.
+    sym_tips: Vec<ObjectId>,
+    /// Everything reachable from `sym_tips`, once something asked.
+    sym_ancestors: std::cell::RefCell<Option<std::collections::HashSet<ObjectId>>>,
     /// The object store, for `--unpacked` and `--disk-usage`.
     store: Option<crate::repo_objects::Repo>,
     /// `--disk-usage`: the bytes of the objects selected so far.
@@ -1944,10 +1951,22 @@ impl Printer<'_, '_> {
 
     /// `--source` / `%S`: the revision `id` was reached from; its parents
     /// inherit it unless they already have one.
-    fn source_of(&mut self, id: &ObjectId, parents: &[ObjectId]) -> Option<String> {
+    fn source_of(
+        &mut self,
+        id: &ObjectId,
+        parents: &[ObjectId],
+        hand_down: bool,
+    ) -> Option<String> {
         let map = self.sources.as_mut()?;
         let source = map.get(id).cloned()?;
-        for p in parents {
+        let take = if !hand_down {
+            0
+        } else if self.opts.walk.first_parent {
+            1
+        } else {
+            parents.len()
+        };
+        for p in parents.iter().take(take) {
             map.entry(*p).or_insert_with(|| source.clone());
         }
         Some(source)
@@ -2149,8 +2168,9 @@ impl Printer<'_, '_> {
                     Vec::new()
                 };
                 let base = self.name(&id, opts.abbrev_commit);
-                let source = if opts.source {
-                    self.source_of(&id, &parents).unwrap_or_default()
+                let source = if opts.source && !(s.boundary && walk.is_unreached(&id)) {
+                    self.source_of(&id, &parents, !s.boundary)
+                        .unwrap_or_default()
                 } else {
                     String::new()
                 };
@@ -2281,6 +2301,13 @@ impl Printer<'_, '_> {
         // commit are excluded too; they are drawn when they are shown as
         // boundary commits.
         let excluded = is_boundary || walk.is_uninteresting(id);
+        // A first-parent walk never looks at the parents of a commit it
+        // reaches only as the second parent of a shown commit: such a
+        // boundary commit has no edges. The commits below an excluded
+        // revision were looked at.
+        let parsed = walk.is_uninteresting(id)
+            || (!self.neg_tips.is_empty() && self.reaches_excluded(id))
+            || (!self.sym_tips.is_empty() && self.reaches(&self.sym_ancestors, &self.sym_tips, id));
         let boundary = walk.options().boundary;
         let first_parent = self.opts.walk.first_parent;
         let shown = |p: &ObjectId| {
@@ -2290,7 +2317,8 @@ impl Printer<'_, '_> {
                     // first-parent walk: drawn when a shown commit leads
                     // to it, or when it is not reachable from an excluded
                     // revision (and not shown before).
-                    !self.done_shown.contains(p)
+                    parsed
+                        && !self.done_shown.contains(p)
                         && (self.child_shown.contains(p)
                             || (!self.neg_tips.is_empty() && !self.reaches_excluded(p)))
                 } else {
@@ -2315,10 +2343,21 @@ impl Printer<'_, '_> {
 
     /// `id` is reachable from an excluded revision.
     fn reaches_excluded(&self, id: &ObjectId) -> bool {
-        let mut cache = self.neg_ancestors.borrow_mut();
+        self.reaches(&self.neg_ancestors, &self.neg_tips, id)
+    }
+
+    /// `id` is reachable from one of `tips` (`cache` holds everything
+    /// reachable once it was worked out).
+    fn reaches(
+        &self,
+        cache: &std::cell::RefCell<Option<std::collections::HashSet<ObjectId>>>,
+        tips: &[ObjectId],
+        id: &ObjectId,
+    ) -> bool {
+        let mut cache = cache.borrow_mut();
         let set = cache.get_or_insert_with(|| {
             let mut seen = std::collections::HashSet::new();
-            let mut stack = self.neg_tips.clone();
+            let mut stack = tips.to_vec();
             while let Some(c) = stack.pop() {
                 if !seen.insert(c) {
                     continue;
@@ -3016,6 +3055,7 @@ impl Printer<'_, '_> {
             b'>'
         };
         let source = match &mut self.sources {
+            Some(_) if s.boundary && walk.is_unreached(&s.id) => None,
             Some(map) => {
                 let source = map.get(&s.id).cloned();
                 if let Some(src) = &source {
@@ -4059,6 +4099,8 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         done_shown: std::collections::HashSet::new(),
         neg_tips: Vec::new(),
         neg_ancestors: std::cell::RefCell::new(None),
+        sym_tips: Vec::new(),
+        sym_ancestors: std::cell::RefCell::new(None),
         follow: None,
         line_log: None,
         line_paths: std::cell::RefCell::new(None),
@@ -4170,6 +4212,17 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         .filter(|c| c.1)
         .map(|c| c.0)
         .collect();
+    if opts.walk.first_parent
+        && opts.walk.boundary
+        && resolved.commits.iter().any(|c| c.2.is_some())
+    {
+        p.sym_tips = resolved
+            .commits
+            .iter()
+            .filter(|c| !c.1)
+            .map(|c| c.0)
+            .collect();
+    }
     if opts.walk_reflogs {
         let mut scratch = opts.walk.clone();
         let paths = path_filter(ctx, repo, opts, &resolved.paths, &mut scratch)?;
@@ -4241,13 +4294,8 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
             }
             if opts.walk.boundary && !s.boundary {
                 let parents = walk.parents(&s.id).map(<[ObjectId]>::to_vec);
-                let take = if opts.walk.first_parent {
-                    1
-                } else {
-                    usize::MAX
-                };
-                p.child_shown
-                    .extend(parents.unwrap_or_default().into_iter().take(take));
+                // All parents: the boundary shows the later ones too.
+                p.child_shown.extend(parents.unwrap_or_default());
             }
             p.next = queue.front().map(|n: &Shown| graph::Next {
                 id: n.id,

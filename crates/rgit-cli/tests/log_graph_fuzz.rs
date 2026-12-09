@@ -3,15 +3,12 @@
 //! octopus merges with 3 to 8 parents (also with a parent listed twice),
 //! merges into many lanes, several tips, and every option that changes
 //! what the drawing shows (`--source`, `--color=always`, `--boundary`,
-//! `--left-right`, `--first-parent`, the walk orders, excluded revisions).
+//! `--left-right`, `--first-parent`, the walk orders, excluded revisions)
+//! and `--graph-lane-limit` from 1 to 10 lanes. `--first-parent
+//! --boundary` is generated except for a symmetric difference (`a...b`).
 //!
 //! The histories come from a fixed pseudo-random generator, so a failure
 //! names a seed that reproduces it.
-//!
-//! Known gaps, not generated here: `--graph-lane-limit` below the number of
-//! lanes of a history (tracked in #583) and `--first-parent` together with
-//! `--boundary` (git draws the parents of the boundary commits by rules
-//! that depend on which of them the walk excluded).
 
 use rgit_difftest::{Check, Fixture};
 
@@ -144,8 +141,8 @@ fn command_lines(h: &History, seed: u64) -> Vec<Vec<String>> {
             boundary |= o[0] == "--boundary";
             args.push(o[0].to_string());
         }
-        if first_parent && boundary {
-            args.retain(|a| a != "--boundary");
+        if r.chance(60) {
+            args.push(format!("--graph-lane-limit={}", 1 + r.below(10)));
         }
         match r.below(6) {
             0 => args.push(tip(&mut r)),
@@ -160,6 +157,12 @@ fn command_lines(h: &History, seed: u64) -> Vec<Vec<String>> {
             3 => args.push(format!("{}...{}", tip(&mut r), tip(&mut r))),
             _ => args.push("--all".into()),
         }
+        // Known gap: `--first-parent --boundary` on `a...b` (git read every
+        // commit above the merge bases, and draws some boundary commits'
+        // parents the walk never looked at).
+        if first_parent && boundary && args.iter().any(|a| a.contains("...")) {
+            args.retain(|a| a != "--boundary");
+        }
         out.push(args);
     }
     out
@@ -173,6 +176,24 @@ fn same_as_git(seeds: std::ops::Range<u64>) {
             // Unknown revisions (a deleted tip in `a...b`) fail the same
             // way on both sides; the output and the exit code must match.
             fx.compare(&args)
+                .read_only()
+                .checks([Check::ExitCode, Check::Stdout])
+                .run();
+        }
+    }
+}
+
+/// Every lane limit from 1 to 10 on the whole history of each seed: the
+/// limit counts lanes, not columns, and `~` replaces the first lane (or
+/// the first part of an octopus merge or a fan) that does not fit.
+#[test]
+fn every_lane_limit_matches_git() {
+    for seed in 100..130 {
+        let h = generate(seed);
+        let Some(mut fx) = build(&h) else { return };
+        for limit in 1..=10 {
+            let limit = format!("--graph-lane-limit={limit}");
+            fx.compare(["log", "--graph", "--oneline", "--all", limit.as_str()])
                 .read_only()
                 .checks([Check::ExitCode, Check::Stdout])
                 .run();
@@ -247,6 +268,70 @@ fn source_names_follow_the_date_order_walk() {
             "--oneline",
             "--source",
             "--color=always",
+            "--all",
+        ],
+    ] {
+        fx.compare(&args)
+            .read_only()
+            .checks([Check::ExitCode, Check::Stdout])
+            .run();
+    }
+}
+
+/// `--first-parent --boundary` with an excluded boundary commit: its
+/// parents are drawn only when the walk looked at it; a boundary commit
+/// the walk never reached has no parent edges and no `--source`.
+#[test]
+fn first_parent_boundary_matches_git() {
+    let h = History {
+        parents: vec![
+            vec![],
+            vec![0],
+            vec![0, 1],
+            vec![1],
+            vec![2, 0],
+            vec![4, 3],
+            vec![5, 2],
+        ],
+        tips: vec![6, 3],
+    };
+    let Some(mut fx) = build(&h) else { return };
+    for args in [
+        vec![
+            "log",
+            "--graph",
+            "--oneline",
+            "--first-parent",
+            "--boundary",
+            "c6",
+            "^c3",
+        ],
+        vec![
+            "log",
+            "--graph",
+            "--oneline",
+            "--first-parent",
+            "--boundary",
+            "--date-order",
+            "c6",
+            "^c2",
+        ],
+        vec![
+            "log",
+            "--graph",
+            "--oneline",
+            "--first-parent",
+            "--boundary",
+            "--source",
+            "c6",
+            "^c3",
+        ],
+        vec![
+            "log",
+            "--graph",
+            "--oneline",
+            "--first-parent",
+            "--boundary",
             "--all",
         ],
     ] {

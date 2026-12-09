@@ -204,6 +204,10 @@ pub struct WalkOptions {
     pub max_parents: Option<usize>,
     /// `--boundary`: end with the boundary commits.
     pub boundary: bool,
+    /// `a...b` was given: git read every commit above the merge bases to
+    /// find them, so a boundary commit the walk (`--first-parent`) did not
+    /// reach is known, with its parents and its date.
+    pub merge_bases_read: bool,
     /// `--ancestry-path`: only commits related to the targets (the
     /// excluded tips, or those given with [`Walk::ancestry_target`]).
     pub ancestry_path: bool,
@@ -599,6 +603,15 @@ impl<S: CommitSource> Walk<S> {
         self.index
             .get(id)
             .is_some_and(|&n| self.nodes[n as usize].flags & UNINTERESTING != 0)
+    }
+
+    /// The commit is a boundary commit the walk never reached (a parent
+    /// `--first-parent` left aside): nothing is known about where it was
+    /// reached from, and it has no parents of its own.
+    pub fn is_unreached(&self, id: &ObjectId) -> bool {
+        self.index
+            .get(id)
+            .is_some_and(|&n| self.nodes[n as usize].flags & UNREACHED != 0)
     }
 
     /// The next commit to show, or `None` when the walk is done.
@@ -1216,7 +1229,7 @@ impl<S: CommitSource> Walk<S> {
                 let cut = self.opts.remove_empty
                     && self.nodes[n as usize].flags & ADDED != 0
                     && self.nodes[pn as usize].flags & (SIMPLIFIED | UNINTERESTING) == 0;
-                if !known || cut {
+                if (!known && !self.opts.merge_bases_read) || cut {
                     self.nodes[pn as usize].flags |= UNREACHED;
                 }
                 let flags = &mut self.nodes[pn as usize].flags;
@@ -1306,7 +1319,12 @@ impl<S: CommitSource> Walk<S> {
                 }
             }
             Order::Date | Order::AuthorDate | Order::Default => {
+                // A boundary commit the walk never reached was not read by
+                // it: its date counts as 0 for `--date-order`.
+                let unread =
+                    |n: u32| order == Order::Date && self.nodes[n as usize].flags & UNREACHED != 0;
                 let time = |n: u32| match author_times {
+                    _ if unread(n) => 0,
                     Some(t) => t.get(&n).copied().unwrap_or(self.nodes[n as usize].time),
                     None => self.nodes[n as usize].time,
                 };
