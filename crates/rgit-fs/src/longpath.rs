@@ -79,7 +79,7 @@ pub fn absolute_len(path: &Path) -> usize {
         let n = if path.is_absolute() {
             raw
         } else {
-            match std::env::current_dir() {
+            match crate::path::current_dir() {
                 // A relative path joins the current directory with `\`.
                 Ok(cwd) => units(&cwd) + 1 + raw,
                 Err(_) => raw,
