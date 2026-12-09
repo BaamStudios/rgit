@@ -21,6 +21,13 @@
 //!   of the widest part of the row.
 //! * Every lane has a colour from `log.graphColors`; a new lane takes the
 //!   next colour, the first parent of a non-merge inherits its lane.
+//! * `--graph-lane-limit=N` counts lanes, not columns: a lane is hidden
+//!   when its index is N or more, whatever the other characters of the
+//!   line take (the blanks the indentation of a merge adds are not
+//!   lanes). Each kind of line cuts a little differently (the commit row,
+//!   the fan-out after a merge, the lines that only move lanes, padding)
+//!   and shows `~` for the hidden part; [`Line`] carries the lane limit
+//!   and the cap on the width, the line builders apply the observed rules.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -94,13 +101,14 @@ struct Line {
     beyond: bool,
     /// Columns written into `bytes`.
     shown: usize,
-    /// Write the next characters even at or after `cut` (the mark of a
-    /// commit sitting exactly on the last lane).
-    force: bool,
     /// Ignore everything drawn from now on.
     stop: bool,
-    /// Extra padding after a cut line.
-    extra: usize,
+    /// Lanes drawn at most (0: all). Lines drawn lane by lane (`lane_line`)
+    /// decide on the lane index; the others cut at column `cut`.
+    lim: usize,
+    /// The most a finished line is padded to (`usize::MAX`: the
+    /// width asked for).
+    cap: usize,
 }
 
 impl Line {
@@ -111,7 +119,7 @@ impl Line {
         if self.stop {
             return false;
         }
-        if col < self.cut || self.force {
+        if col < self.cut {
             self.shown = self.cols;
             return true;
         }
@@ -119,6 +127,31 @@ impl Line {
             self.beyond = true;
         }
         false
+    }
+
+    /// Whether lane `idx` is left out (`--graph-lane-limit`).
+    fn hides(&self, idx: usize) -> bool {
+        self.lim != 0 && idx >= self.lim
+    }
+
+    /// A lane left out: `~` and a blank, and nothing is drawn after it.
+    fn tilde(&mut self) {
+        self.tilde_with(1);
+    }
+
+    /// `~` and `blanks` blanks, and nothing is drawn after it.
+    fn tilde_with(&mut self, blanks: usize) {
+        if self.stop {
+            return;
+        }
+        self.bytes.push(b'~');
+        self.cols += 1;
+        for _ in 0..blanks {
+            self.bytes.push(b' ');
+            self.cols += 1;
+        }
+        self.shown = self.cols;
+        self.stop = true;
     }
 
     fn plain(&mut self, ch: u8) {
@@ -161,16 +194,15 @@ impl Line {
     }
 
     /// The finished line, padded to `width` columns (with a lane limit at
-    /// most two columns past the cut).
+    /// most to the column after the first lane left out; what is drawn is
+    /// never cut).
     fn finish(mut self, width: usize) -> Vec<u8> {
         let mut width = width;
-        if self.cut != usize::MAX {
-            if self.beyond {
-                self.bytes.push(b'~');
-                self.shown += 1;
-            }
-            width = width.min(self.cut + 2 + self.extra);
+        if self.cut != usize::MAX && self.beyond {
+            self.bytes.push(b'~');
+            self.shown += 1;
         }
+        width = width.min(self.cap);
         while self.shown < width {
             self.bytes.push(b' ');
             self.shown += 1;
@@ -235,6 +267,11 @@ pub struct Graph {
     side_parents: HashSet<ObjectId>,
     /// `--graph-lane-limit` (0: none).
     lane_limit: usize,
+    /// The indent of a root counts for the width of the lines drawn with a
+    /// lane limit (not when its mark is left out).
+    indent_shows: bool,
+    /// The next commit has parents that are not drawn (`--first-parent`).
+    hidden_parents: bool,
 }
 
 /// What the graph needs to know about the commit after the current one
@@ -279,7 +316,15 @@ impl Graph {
             cascade: None,
             side_parents: HashSet::new(),
             lane_limit: 0,
+            indent_shows: true,
+            hidden_parents: false,
         }
+    }
+
+    /// The next commit has parents the drawing leaves out (they only count
+    /// for telling roots from other commits).
+    pub fn set_hidden_parents(&mut self, on: bool) {
+        self.hidden_parents = on;
     }
 
     /// Indent roots (`--graph-indent`, the default).
@@ -298,21 +343,34 @@ impl Graph {
             .map_or(DEFAULT_COLORS.len(), |p| p.len())
     }
 
+    /// A line cut at the column of the lane limit (the lines of lanes
+    /// that move left, where lanes are two columns apart).
     fn line(&self) -> Line {
+        let mut line = self.lane_line();
+        if self.lane_limit != 0 {
+            line.cut = 2 * self.lane_limit;
+            line.lim = 0;
+        }
+        line
+    }
+
+    /// A line drawn lane by lane: what is left out is decided on the
+    /// index of the lane.
+    fn lane_line(&self) -> Line {
         Line {
             bytes: Vec::new(),
             cols: 0,
             palette: self.palette.clone(),
-            cut: if self.lane_limit == 0 {
-                usize::MAX
-            } else {
-                2 * self.lane_limit
-            },
+            cut: usize::MAX,
             beyond: false,
             shown: 0,
-            force: false,
             stop: false,
-            extra: 0,
+            lim: self.lane_limit,
+            cap: if self.lane_limit == 0 {
+                usize::MAX
+            } else {
+                2 * self.lane_limit + 2 + if self.indent_shows { 2 * self.shift } else { 0 }
+            },
         }
     }
 
@@ -341,6 +399,7 @@ impl Graph {
             self.side_parents.extend(self.parents[1..].iter().copied());
         }
         self.widen_row = 0;
+        self.indent_shows = true;
         self.step = if self.step != Step::Idle {
             Step::Gap
         } else {
@@ -375,7 +434,7 @@ impl Graph {
             return;
         };
         let commit = self.commit.expect("commit");
-        if !self.indent || !self.parents.is_empty() || self.mark == b"o" {
+        if !self.indent || !self.parents.is_empty() || self.hidden_parents || self.mark == b"o" {
             return;
         }
         let side = self.side_parents.contains(&commit);
@@ -575,10 +634,16 @@ impl Graph {
         if self.step != Step::Commit {
             return self.next_line();
         }
-        let mut line = self.line();
-        for lane in &self.above {
+        let mut line = self.lane_line();
+        line.cap = line.cap.saturating_sub(2 * self.shift);
+        let commit = self.commit;
+        for (i, lane) in self.above.iter().enumerate() {
+            if self.hidden_after_commit(&line, i) {
+                line.tilde();
+                break;
+            }
             line.colored(b'|', lane.color);
-            if Some(lane.id) == self.commit && self.parents.len() > 2 {
+            if Some(lane.id) == commit && self.parents.len() > 2 {
                 for _ in 0..2 * (self.parents.len() - 2) {
                     line.plain(b' ');
                 }
@@ -591,9 +656,20 @@ impl Graph {
         bytes
     }
 
+    /// Lane `i` of the lines before the commit's line is left out: the
+    /// lanes up to the commit's own lane are always drawn, the ones to its
+    /// right follow the limit.
+    fn hidden_after_commit(&self, line: &Line, i: usize) -> bool {
+        i > self.at && line.hides(i)
+    }
+
     fn idle_line(&mut self) -> Vec<u8> {
-        let mut line = self.line();
-        for lane in &self.below {
+        let mut line = self.lane_line();
+        for (i, lane) in self.below.iter().enumerate() {
+            if line.hides(i) {
+                line.tilde();
+                break;
+            }
             line.colored(b'|', lane.color);
             line.plain(b' ');
         }
@@ -611,7 +687,10 @@ impl Graph {
 
     /// The lane of an indented root steps right.
     fn nudge_line(&mut self) -> Vec<u8> {
-        let mut line = self.line();
+        // Drawn in full (observed), whatever the lane limit.
+        let mut line = self.lane_line();
+        line.lim = 0;
+        line.cap = line.cap.saturating_sub(2 * self.shift);
         for (i, lane) in self.above.iter().enumerate() {
             if i == self.at {
                 line.plain(b' ');
@@ -632,9 +711,13 @@ impl Graph {
     }
 
     fn widen_line(&mut self) -> Vec<u8> {
-        let mut line = self.line();
+        let mut line = self.lane_line();
         let mut seen = false;
         for (i, lane) in self.above.iter().enumerate() {
+            if self.hidden_after_commit(&line, i) {
+                line.tilde();
+                break;
+            }
             if Some(lane.id) == self.commit {
                 seen = true;
                 line.colored(b'|', lane.color);
@@ -673,7 +756,7 @@ impl Graph {
     }
 
     fn commit_line(&mut self) -> Vec<u8> {
-        let mut line = self.line();
+        let mut line = self.lane_line();
         let commit = self.commit.expect("commit");
         let mut seen = false;
         let n = self.above.len();
@@ -686,28 +769,58 @@ impl Graph {
             };
             if id == commit {
                 seen = true;
+                // The blanks of an indented root are no lanes.
                 for _ in 0..self.shift {
                     line.plain_str(b"  ");
                 }
-                if line.cols == line.cut {
-                    // A commit sitting exactly on the last lane shows its
-                    // mark and nothing right of it.
-                    line.force = true;
-                    line.plain_str(&self.mark);
-                    line.force = false;
-                    line.stop = true;
+                let g = i;
+                if line.hides(g) {
+                    if g == line.lim {
+                        // A commit sitting exactly on the first lane left
+                        // out shows its mark and nothing right of it.
+                        line.plain_str(&self.mark);
+                    } else {
+                        line.tilde();
+                    }
+                    break;
+                }
+                let group = self.group_chars();
+                let allowed = if line.lim == 0 {
+                    usize::MAX
+                } else {
+                    2 * (line.lim - g)
+                };
+                if group.len() > allowed {
+                    // An octopus merge cut short: the edges that fit, `~`,
+                    // and two blanks; the lanes to the right go on.
+                    for &(ch, color) in &group[..allowed] {
+                        match color {
+                            Some(c) => line.colored(ch, c),
+                            None => line.plain(ch),
+                        }
+                    }
+                    line.bytes.push(b'~');
+                    line.cols += 1;
+                    line.plain_str(b"  ");
+                    line.shown = line.cols;
                     continue;
                 }
-                let mark_col = line.cols;
-                line.plain_str(&self.mark);
-                if self.parents.len() > 2 {
-                    self.octopus(&mut line);
-                    if mark_col < line.cut && line.beyond {
-                        // An octopus cut short keeps one more blank.
-                        line.extra = 1;
+                for &(ch, color) in &group {
+                    match color {
+                        Some(c) => line.colored(ch, c),
+                        None => line.plain(ch),
                     }
                 }
             } else {
+                if line.hides(i) {
+                    // The root's indent counts when its mark is drawn.
+                    if !seen {
+                        line.cap = line.cap.saturating_sub(2 * self.shift);
+                        self.indent_shows = false;
+                    }
+                    line.tilde();
+                    break;
+                }
                 let lane = lane.expect("lane");
                 let ch = if seen && self.added > 1 {
                     b'\\'
@@ -746,31 +859,52 @@ impl Graph {
         bytes
     }
 
-    /// The `-.`, `---.` ... after the mark of an octopus merge: two
-    /// characters for every parent beyond the first two that leave
-    /// straight down or to the right, the last one a `.`.
-    fn octopus(&self, line: &mut Line) {
+    /// What the commit's lane shows on the commit's line: its mark and,
+    /// for an octopus merge, the `-.`, `---.` ... after it: two characters
+    /// for every parent beyond the first two that leave straight down or
+    /// to the right, the last one a `.`.
+    ///
+    /// The colour of a pair is that of the lane the drawing position two
+    /// columns further right per pair leads to (observed): not always the
+    /// lane of the parent itself, and none at all when no lane starts
+    /// there.
+    fn group_chars(&self) -> Vec<(u8, Option<usize>)> {
+        let mut out: Vec<(u8, Option<usize>)> = self.mark.iter().map(|&c| (c, None)).collect();
         let plain = 3 - self.layout.unwrap_or(1);
         let n = self.parents.len();
-        if n <= plain {
-            return;
+        if n <= plain || n <= 2 {
+            return out;
         }
         let dashed = n - plain;
         for k in 0..dashed {
-            let color = self.parent_color(plain + k);
-            line.colored(b'-', color);
-            line.colored(if k + 1 == dashed { b'.' } else { b'-' }, color);
+            let color = self
+                .slots
+                .get(2 * (self.at + 2 + k))
+                .copied()
+                .flatten()
+                .and_then(|t| self.below.get(t))
+                .map(|l| l.color);
+            let last = if k + 1 == dashed { b'.' } else { b'-' };
+            out.push((b'-', color));
+            out.push((last, color));
         }
+        out
     }
 
     /// A merge at or beyond the lane limit draws no fan line, unless its
     /// first parent crosses lanes to the left.
     fn fan_cut(&self) -> bool {
-        self.lane_limit != 0 && self.at >= self.lane_limit && self.left <= 1
+        self.lane_limit != 0 && self.at.saturating_sub(self.left) >= self.lane_limit
     }
 
     fn fan_line(&mut self) -> Vec<u8> {
-        let mut line = self.line();
+        // A merge beyond the lane limit is only drawn when its first parent
+        // crosses lanes to the left: then the columns decide.
+        let mut line = if self.lane_limit != 0 && self.at >= self.lane_limit {
+            self.line()
+        } else {
+            self.lane_line()
+        };
         let commit = self.commit.expect("commit");
         let layout = self.layout.unwrap_or(1);
         // The lane the first parent goes to (for `_` across the lanes in
@@ -789,22 +923,59 @@ impl Graph {
                 None if seen => break,
                 None => commit,
             };
+            if line.hides(i) {
+                line.tilde();
+                break;
+            }
             if id == commit {
                 seen = true;
                 let count = self.parents.len();
+                // The edges that fit: two for every lane left (observed), and
+                // one more on the last lane when the first parent goes left:
+                // its `/` takes the gap before the commit's lane.
+                let allowed = if line.lim == 0 || line.cut != usize::MAX {
+                    usize::MAX
+                } else {
+                    2 * (line.lim - i) + usize::from(layout == 0 && line.lim - i == 1)
+                };
                 for k in 0..count {
                     let color = self.parent_color(k);
                     let kind = (layout + k).min(2);
                     line.colored(b"/|\\"[kind], color);
                     let last = k + 1 == count;
+                    if !last && k + 1 >= allowed {
+                        // The blank after the last edge drawn gives way.
+                        line.tilde();
+                        break;
+                    }
+                    if last && kind == 2 && layout == 0 && i < n && line.hides(i + 1) {
+                        // A `/` that took the gap before has no use for the
+                        // blank after the last edge when the lane after is
+                        // left out: the `~` takes its place.
+                        line.tilde();
+                        break;
+                    }
                     if (kind == 2 && (self.added > 0 || !last)) || (kind == 1 && last) {
                         line.plain(b' ');
                     }
                 }
+                if line.stop {
+                    break;
+                }
             } else if seen {
+                // The lanes right of the commit: a blank before each, but
+                // the first (the commit's edges end with one when needed).
+                // A lane left out takes the blank's place.
                 let lane = lane.expect("lane");
+                if i > self.at + 1 {
+                    line.plain(b' ');
+                }
                 line.colored(if self.added > 0 { b'\\' } else { b'|' }, lane.color);
-                line.plain(b' ');
+                if i + 1 == n && (line.lim == 0 || i + 1 < line.lim) {
+                    // The last lane keeps its blank (unless it is the
+                    // last lane the limit lets through).
+                    line.plain(b' ');
+                }
             } else {
                 let lane = lane.expect("lane");
                 line.colored(b'|', lane.color);
