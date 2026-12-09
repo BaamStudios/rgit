@@ -715,7 +715,10 @@ pub fn resolve_with(repo: &Repo<'_>, opts: &Options, paths: bool) -> Result<Reso
                         (true, false) => Some(Side::Right),
                     };
                     let name = path_name(item.name.as_deref());
-                    let source = item.name.as_deref().unwrap_or(arg);
+                    // The merge bases of `a...b` are named by their ids.
+                    let base_name = (symmetric && item.name.is_none() && item.negated)
+                        .then(|| item.oid.to_hex());
+                    let source = item.name.as_deref().or(base_name.as_deref()).unwrap_or(arg);
                     if opts.ignore_missing && !matches!(repo.objects.read(&item.oid), Ok(Some(_))) {
                         continue;
                     }

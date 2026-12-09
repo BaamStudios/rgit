@@ -1652,6 +1652,9 @@ pub fn walk_formatted(
         graph: None,
         ended_line: true,
         child_shown: std::collections::HashSet::new(),
+        done_shown: std::collections::HashSet::new(),
+        neg_tips: Vec::new(),
+        neg_ancestors: std::cell::RefCell::new(None),
         follow: None,
         line_log: None,
         line_paths: std::cell::RefCell::new(None),
@@ -1762,6 +1765,12 @@ struct Printer<'r, 'a> {
     /// `--boundary`: parents of the commits shown so far (boundary
     /// commits are drawn with those of their parents).
     child_shown: std::collections::HashSet<ObjectId>,
+    /// `--boundary`: the commits taken from the walk so far.
+    done_shown: std::collections::HashSet<ObjectId>,
+    /// The excluded revisions (`^rev`, `a..b`).
+    neg_tips: Vec<ObjectId>,
+    /// Everything reachable from `neg_tips`, once something asked.
+    neg_ancestors: std::cell::RefCell<Option<std::collections::HashSet<ObjectId>>>,
     /// The object store, for `--unpacked` and `--disk-usage`.
     store: Option<crate::repo_objects::Repo>,
     /// `--disk-usage`: the bytes of the objects selected so far.
@@ -2044,9 +2053,10 @@ impl Printer<'_, '_> {
         let start = self.out.len();
         let again = from.is_some_and(|(_, again)| again);
         if self.graph.is_some() && !again {
-            let parents = self.graph_parents(walk, &id);
+            let (parents, any) = self.graph_parents_split(walk, &id, s.boundary);
             let mark = self.graph_mark(s);
             if let Some(g) = &mut self.graph {
+                g.set_hidden_parents(any && parents.is_empty());
                 g.update(id, parents, mark.as_bytes(), self.next);
             }
         }
@@ -2138,13 +2148,12 @@ impl Printer<'_, '_> {
                 } else {
                     Vec::new()
                 };
-                let mut base = self.name(&id, opts.abbrev_commit);
-                if opts.source {
-                    if let Some(src) = self.source_of(&id, &parents) {
-                        base.push('\t');
-                        base.push_str(&src);
-                    }
-                }
+                let base = self.name(&id, opts.abbrev_commit);
+                let source = if opts.source {
+                    self.source_of(&id, &parents).unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 let commit_name = match (self.cmd, mark) {
                     (_, "") => base,
                     (Command::Log, m) => format!("{m} {base}"),
@@ -2184,6 +2193,7 @@ impl Printer<'_, '_> {
                 let entry = Entry {
                     notes: &notes,
                     name: &commit_name,
+                    source: &source,
                     shown_parents: &shown,
                     merge_parents: &merge,
                     commit: &commit,
@@ -2254,12 +2264,14 @@ impl Printer<'_, '_> {
 
     /// The parents of `id` that the graph draws: those that are shown
     /// (all of them with `--boundary`, only the first with
-    /// `--first-parent`).
-    fn graph_parents<S: CommitSource<Error = ObjectId>>(
+    /// `--first-parent`), and whether the commit has parents at all that
+    /// the graph would draw without `--first-parent`.
+    fn graph_parents_split<S: CommitSource<Error = ObjectId>>(
         &self,
         walk: &Walk<S>,
         id: &ObjectId,
-    ) -> Vec<ObjectId> {
+        is_boundary: bool,
+    ) -> (Vec<ObjectId>, bool) {
         let all = match walk.parents(id) {
             Some(p) => p.to_vec(),
             None => Vec::new(),
@@ -2268,25 +2280,56 @@ impl Printer<'_, '_> {
         // shown as boundary commits. The parents of an excluded (boundary)
         // commit are excluded too; they are drawn when they are shown as
         // boundary commits.
-        let excluded = walk.is_uninteresting(id);
+        let excluded = is_boundary || walk.is_uninteresting(id);
         let boundary = walk.options().boundary;
+        let first_parent = self.opts.walk.first_parent;
         let shown = |p: &ObjectId| {
             if excluded {
-                boundary && self.child_shown.contains(p)
+                if first_parent {
+                    // The first parent of a boundary commit of a
+                    // first-parent walk: drawn when a shown commit leads
+                    // to it, or when it is not reachable from an excluded
+                    // revision (and not shown before).
+                    !self.done_shown.contains(p)
+                        && (self.child_shown.contains(p)
+                            || (!self.neg_tips.is_empty() && !self.reaches_excluded(p)))
+                } else {
+                    boundary && self.child_shown.contains(p)
+                }
             } else {
                 boundary || !walk.is_uninteresting(p)
             }
         };
         let mut out: Vec<ObjectId> = Vec::new();
-        for p in all {
-            if shown(&p) && !out.contains(&p) && self.graph_shows(&p) {
-                out.push(p);
-            }
-            if self.opts.walk.first_parent {
-                break;
+        let mut any = false;
+        for (i, p) in all.into_iter().enumerate() {
+            if shown(&p) && self.graph_shows(&p) {
+                any = true;
+                if i == 0 || !self.opts.walk.first_parent {
+                    out.push(p);
+                }
             }
         }
-        out
+        (out, any)
+    }
+
+    /// `id` is reachable from an excluded revision.
+    fn reaches_excluded(&self, id: &ObjectId) -> bool {
+        let mut cache = self.neg_ancestors.borrow_mut();
+        let set = cache.get_or_insert_with(|| {
+            let mut seen = std::collections::HashSet::new();
+            let mut stack = self.neg_tips.clone();
+            while let Some(c) = stack.pop() {
+                if !seen.insert(c) {
+                    continue;
+                }
+                if let Some((commit, _)) = self.repo.read_commit(&c) {
+                    stack.extend(self.repo.parents(&c, &commit));
+                }
+            }
+            seen
+        });
+        set.contains(id)
     }
 
     /// Commit `id` passes the filters of the walk (`--grep`, `--author`,
@@ -2803,9 +2846,10 @@ impl Printer<'_, '_> {
 
     /// Commit `s` takes its place in the drawing without being shown.
     fn skip_in_graph<S: CommitSource<Error = ObjectId>>(&mut self, walk: &Walk<S>, s: &Shown) {
-        let parents = self.graph_parents(walk, &s.id);
+        let (parents, any) = self.graph_parents_split(walk, &s.id, s.boundary);
         let mark = self.graph_mark(s);
         if let Some(g) = &mut self.graph {
+            g.set_hidden_parents(any && parents.is_empty());
             g.update(s.id, parents, mark.as_bytes(), self.next);
         }
     }
@@ -4012,6 +4056,9 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         graph: None,
         ended_line: true,
         child_shown: std::collections::HashSet::new(),
+        done_shown: std::collections::HashSet::new(),
+        neg_tips: Vec::new(),
+        neg_ancestors: std::cell::RefCell::new(None),
         follow: None,
         line_log: None,
         line_paths: std::cell::RefCell::new(None),
@@ -4094,11 +4141,35 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
     }
     if (is_user || opts.source) && cmd == Command::Log {
         let mut map = HashMap::new();
+        // The merge bases of `a...b` (named by their ids) come first.
+        for ((id, neg, _), name) in resolved.commits.iter().zip(&resolved.sources) {
+            if *neg && *name == id.to_hex() {
+                map.entry(*id).or_insert_with(|| name.clone());
+            }
+        }
         for ((id, _, _), name) in resolved.commits.iter().zip(&resolved.sources) {
             map.entry(*id).or_insert_with(|| name.clone());
         }
+        // A walk that reorders its output (`--graph`, `--topo-order`, an
+        // excluded tip, ...) settles the sources while it walks in date
+        // order, before anything is shown.
+        let limited = resolved.commits.iter().any(|c| c.1)
+            || opts.graph
+            || opts.walk.order != rgit_revwalk::walk::Order::Default
+            || opts.walk.boundary
+            || opts.walk.cherry_pick
+            || opts.walk.cherry_mark;
+        if limited {
+            settle_sources(repo, &resolved, opts.walk.first_parent, &mut map);
+        }
         p.sources = Some(map);
     }
+    p.neg_tips = resolved
+        .commits
+        .iter()
+        .filter(|c| c.1)
+        .map(|c| c.0)
+        .collect();
     if opts.walk_reflogs {
         let mut scratch = opts.walk.clone();
         let paths = path_filter(ctx, repo, opts, &resolved.paths, &mut scratch)?;
@@ -4165,13 +4236,22 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
             let Some(s) = queue.pop_front() else {
                 break;
             };
+            if opts.walk.boundary {
+                p.done_shown.insert(s.id);
+            }
             if opts.walk.boundary && !s.boundary {
                 let parents = walk.parents(&s.id).map(<[ObjectId]>::to_vec);
-                p.child_shown.extend(parents.unwrap_or_default());
+                let take = if opts.walk.first_parent {
+                    1
+                } else {
+                    usize::MAX
+                };
+                p.child_shown
+                    .extend(parents.unwrap_or_default().into_iter().take(take));
             }
             p.next = queue.front().map(|n: &Shown| graph::Next {
                 id: n.id,
-                root: !n.boundary && p.graph_parents(&walk, &n.id).is_empty(),
+                root: !n.boundary && !p.graph_parents_split(&walk, &n.id, n.boundary).1,
                 last: done && queue.len() == 1,
             });
             if let Some(limit) = &graph_limit {
@@ -4778,6 +4858,76 @@ fn graph_diff(out: &mut Vec<u8>, g: &mut graph::Graph, diff: &[u8]) -> Option<bo
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Hand every revision name down to the commits reached through it, in the
+/// order a date-ordered walk meets them: the first name to reach a commit
+/// stays (`--source`, `%S`).
+fn settle_sources(
+    repo: &Repo<'_>,
+    resolved: &tips::Resolved,
+    first_parent: bool,
+    map: &mut HashMap<ObjectId, String>,
+) {
+    use std::cmp::Reverse;
+    use std::collections::{BTreeMap, HashSet};
+    let mut queue: BTreeMap<(Reverse<i64>, usize), (ObjectId, Vec<ObjectId>)> = BTreeMap::new();
+    let mut seen: HashSet<ObjectId> = HashSet::new();
+    let mut seq = 0usize;
+    let mut add = |queue: &mut BTreeMap<_, _>, seen: &mut HashSet<ObjectId>, id: ObjectId| {
+        if !seen.insert(id) {
+            return;
+        }
+        let Some((commit, data)) = repo.read_commit(&id) else {
+            return;
+        };
+        let time = rgit_object::CommitScan::scan(repo.objects.hash_kind(), &data)
+            .ok()
+            .and_then(|s| s.committer_time())
+            .unwrap_or(0);
+        let parents = repo.parents(&id, &commit);
+        queue.insert((Reverse(time), seq), (id, parents));
+        seq += 1;
+    };
+    let mut unint: HashSet<ObjectId> = HashSet::new();
+    let mut tips: Vec<ObjectId> = Vec::new();
+    for (id, negative, _) in &resolved.commits {
+        if *negative {
+            unint.insert(*id);
+        }
+        tips.push(*id);
+    }
+    // The tips enter sorted by date, equal dates in the order given.
+    let mut sorted: Vec<(i64, usize, ObjectId)> = Vec::new();
+    for (i, id) in tips.iter().enumerate() {
+        let time = repo
+            .read_commit(id)
+            .and_then(|(_, data)| {
+                rgit_object::CommitScan::scan(repo.objects.hash_kind(), &data)
+                    .ok()
+                    .and_then(|s| s.committer_time())
+            })
+            .unwrap_or(0);
+        sorted.push((time, i, *id));
+    }
+    sorted.sort_by_key(|(t, i, _)| (Reverse(*t), *i));
+    for (_, _, id) in sorted {
+        add(&mut queue, &mut seen, id);
+    }
+    while let Some((_, (id, parents))) = queue.pop_first() {
+        let excluded = unint.contains(&id);
+        let source = map.get(&id).cloned();
+        let take = if first_parent { 1 } else { parents.len() };
+        for p in parents.into_iter().take(take) {
+            if excluded {
+                // Excluded commits hand down no names, only the exclusion.
+                unint.insert(p);
+            } else if let Some(source) = &source {
+                map.entry(p).or_insert_with(|| source.clone());
+            }
+            add(&mut queue, &mut seen, p);
+        }
+    }
 }
 
 #[cfg(test)]
