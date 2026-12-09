@@ -219,6 +219,7 @@ fn names_windows_maps_to_other_files() {
     }
     let git = fx.reference_git().to_path_buf();
     let rgit = std::path::PathBuf::from(env!("CARGO_BIN_EXE_rgit"));
+    let mut diffs = String::new();
     let top: [&[&str]; 9] = [
         &["status", "--short", "-uall"],
         &["add", "-n", "sub /foo"],
@@ -233,7 +234,9 @@ fn names_windows_maps_to_other_files() {
     for args in top {
         let want = run_in(&fx, &git, &work, args);
         let got = run_in(&fx, &rgit, &work, args);
-        assert_eq!(got, want, "git {args:?}");
+        if got != want {
+            diffs.push_str(&format!("git {args:?}\n--- git\n{want}--- rgit\n{got}\n"));
+        }
     }
     let sub = work.join("d");
     let below: [&[&str]; 6] = [
@@ -247,6 +250,9 @@ fn names_windows_maps_to_other_files() {
     for args in below {
         let want = run_in(&fx, &git, &sub, args);
         let got = run_in(&fx, &rgit, &sub, args);
-        assert_eq!(got, want, "git {args:?}");
+        if got != want {
+            diffs.push_str(&format!("git {args:?}\n--- git\n{want}--- rgit\n{got}\n"));
+        }
     }
+    assert!(diffs.is_empty(), "{diffs}");
 }
