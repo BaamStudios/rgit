@@ -496,3 +496,63 @@ fn credential_cache_stores_and_forgets() {
     }
     assert!(std::fs::symlink_metadata(&socket).is_err());
 }
+
+// ---------------------------------------------------------------- daemon
+
+/// `daemon` listens on Windows too: a clone over `git://` is served by a
+/// child process that has the connection as its standard input and output.
+#[test]
+fn daemon_serves_a_clone() {
+    let env = Env::new();
+    env.init("served\n");
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut daemon = env
+        .rgit()
+        .current_dir(env.dir.path())
+        .arg("daemon")
+        .args(["--export-all", "--listen=127.0.0.1", "--reuseaddr"])
+        .arg(format!("--port={port}"))
+        .arg(format!("--base-path={}", env.dir.path().display()))
+        .arg(env.dir.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let up = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
+    let result = if up {
+        env.rgit()
+            .current_dir(env.dir.path())
+            .args([
+                "clone",
+                "-q",
+                &format!("git://127.0.0.1:{port}/repo"),
+                "copy",
+            ])
+            .output()
+            .unwrap()
+    } else {
+        daemon.kill().unwrap();
+        panic!("the daemon does not listen");
+    };
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let log = env
+        .rgit()
+        .current_dir(env.dir.path().join("copy"))
+        .args(["log", "--format=%s"])
+        .output()
+        .unwrap();
+    assert_eq!(log.stdout, b"served\n");
+}

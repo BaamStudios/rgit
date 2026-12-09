@@ -13,7 +13,10 @@
 
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(windows)]
+use std::os::windows::io::{FromRawHandle as _, IntoRawSocket as _, OwnedHandle, RawHandle};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -28,6 +31,27 @@ use super::log::Logger;
 use super::serve::remote_addr;
 use super::sys;
 use crate::prelude::*;
+
+/// `EAFNOSUPPORT` (`WSAEAFNOSUPPORT` on Windows).
+#[cfg(unix)]
+const EAFNOSUPPORT: i32 = libc::EAFNOSUPPORT;
+#[cfg(windows)]
+const EAFNOSUPPORT: i32 = 10047;
+
+/// A connection as the standard stream of a child.
+#[cfg(unix)]
+fn as_stdio(stream: TcpStream) -> Stdio {
+    Stdio::from(OwnedFd::from(stream))
+}
+
+/// A connection as the standard stream of a child: a socket handle,
+/// which the child reads and writes like a file.
+#[cfg(windows)]
+fn as_stdio(stream: TcpStream) -> Stdio {
+    // SAFETY: the socket is a kernel handle that `stream` owned.
+    let handle = unsafe { OwnedHandle::from_raw_handle(stream.into_raw_socket() as RawHandle) };
+    Stdio::from(handle)
+}
 
 fn listener(addr: SocketAddr, reuseaddr: bool) -> std::io::Result<TcpListener> {
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
@@ -72,7 +96,7 @@ pub fn bind(opts: &Options, log: &Logger, port: u32) -> Result<Vec<TcpListener>,
             match listener(SocketAddr::new(ip, port), opts.reuseaddr) {
                 Ok(l) => listeners.push(l),
                 // A system without IPv6 is no error.
-                Err(e) if e.raw_os_error() == Some(libc::EAFNOSUPPORT) => {}
+                Err(e) if e.raw_os_error() == Some(EAFNOSUPPORT) => {}
                 Err(e) => log.error(&msg::could_not_bind(
                     &ip.to_string(),
                     &rgit_messages::strerror(&e),
@@ -228,8 +252,8 @@ impl Daemon {
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .env("REMOTE_ADDR", remote_addr(&peer.ip()))
             .env("REMOTE_PORT", peer.port().to_string())
-            .stdin(Stdio::from(OwnedFd::from(stream)))
-            .stdout(Stdio::from(OwnedFd::from(output)));
+            .stdin(as_stdio(stream))
+            .stdout(as_stdio(output));
         let child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {

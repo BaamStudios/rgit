@@ -91,6 +91,10 @@ libc = "0.2.186"
 # IPV6_V6ONLY) and the peer of an inherited socket (`--inetd`).
 socket2 = "0.6"
 
+[target.'cfg(windows)'.dependencies]
+# Listening sockets of `rgit daemon`.
+socket2 = "0.6"
+
 [dev-dependencies]
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 rgit-difftest = { path = "../rgit-difftest" }
