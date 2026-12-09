@@ -622,10 +622,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let pattern = item.pattern();
         let path = pattern.strip_suffix(b"/").unwrap_or(pattern);
         let full = os_path(&root, pattern);
-        let meta = std::fs::symlink_metadata(&full)
-            .ok()
-            .filter(|_| rgit_fs::path::exists_as_named(&full));
-        let exists = meta.is_some();
+        let exists = rgit_fs::path::exists_as_named(&full);
+        let meta = std::fs::symlink_metadata(&full).ok();
         let is_dir = pattern.len() != path.len() || meta.as_ref().is_some_and(|m| m.is_dir());
         let is_ignored = !force
             && excludes
@@ -635,7 +633,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             // Windows finds the file below a directory spelled `.git...`
             // (a name it strips), git cannot open it.
             if cfg!(windows)
-                && meta.as_ref().is_some_and(|m| m.is_file())
+                && meta.as_ref().is_none_or(|m| m.is_file())
                 && path
                     .split(|&b| b == b'/')
                     .rev()

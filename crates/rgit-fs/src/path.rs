@@ -402,22 +402,36 @@ pub fn is_reserved_device_name(name: &[u8]) -> bool {
 /// `path` is checked with a plain `lstat` elsewhere.
 #[must_use]
 pub fn exists_as_named(path: &Path) -> bool {
-    if std::fs::symlink_metadata(path).is_err() {
-        return false;
-    }
     if !cfg!(windows) {
-        return true;
+        return std::fs::symlink_metadata(path).is_ok();
     }
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return true;
+    // Windows strips trailing spaces and dots from the directories on the
+    // way (`.git...\config` is `.git\config`); the last name must be there
+    // as it is spelled.
+    let mut stripped = PathBuf::new();
+    let mut parts = path.components().peekable();
+    let mut last = None;
+    while let Some(c) = parts.next() {
+        match c {
+            std::path::Component::Normal(n) if parts.peek().is_some() => {
+                let text = n.to_string_lossy();
+                let trimmed = text.trim_end_matches([' ', '.']);
+                stripped.push(if trimmed.is_empty() { &*text } else { trimmed });
+            }
+            std::path::Component::Normal(n) => last = Some(n.to_owned()),
+            other => stripped.push(other.as_os_str()),
+        }
+    }
+    let Some(name) = last else {
+        return std::fs::symlink_metadata(path).is_ok();
     };
     if name == "." || name == ".." {
-        return true;
+        return std::fs::symlink_metadata(stripped.join(&name)).is_ok();
     }
-    let parent = if parent.as_os_str().is_empty() {
-        Path::new(".")
+    let parent = if stripped.as_os_str().is_empty() {
+        PathBuf::from(".")
     } else {
-        parent
+        stripped.clone()
     };
     let want = name.to_string_lossy().to_lowercase();
     std::fs::read_dir(parent).is_ok_and(|rd| {
