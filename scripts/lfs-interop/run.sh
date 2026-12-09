@@ -46,7 +46,7 @@ url="http://127.0.0.1:$(cat "$work/port")"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 check() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }
 
-git init -q --bare "$work/origin.git"
+git init -q --bare -b main "$work/origin.git"
 # Filters and server for every repository, so that `git clone` can smudge.
 git lfs install --skip-repo
 git config --global lfs.url "$url"
