@@ -377,9 +377,32 @@ pub(crate) mod imp {
         Ok(0)
     }
 
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+
+    /// The daemon must not inherit our standard handles: whoever reads our
+    /// output or error through a pipe would wait for the daemon to end
+    /// before it sees the end of the pipe. (The daemon gets the handles
+    /// that [`Stdio`] hands it, and no other.)
+    fn make_std_handles_private() {
+        for which in [-10i32, -11, -12] {
+            // SAFETY: clears the inherit flag of this process's own
+            // standard handles; a missing handle is ignored.
+            unsafe {
+                let h = GetStdHandle(which as u32);
+                if !h.is_null() && h as isize != -1 {
+                    SetHandleInformation(h, 1, 0);
+                }
+            }
+        }
+    }
+
     /// Start `credential-cache--daemon` and wait until it says `ok`.
     fn start_daemon(socket: &Path) -> Result<(), Die> {
         let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(strerror(&e)))?;
+        make_std_handles_private();
         let mut child = Command::new(exe)
             .arg("credential-cache--daemon")
             .arg(socket)

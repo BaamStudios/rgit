@@ -480,18 +480,19 @@ fn credential_cache_stores_and_forgets() {
         "store",
         "protocol=https\nhost=example.com\nusername=u\npassword=p\n\n",
     );
-    assert!(env.home().join(".cache/git/credential/socket").exists());
+    // `exists` cannot look at a socket file on Windows.
+    let socket = env.home().join(".cache/git/credential/socket");
+    assert!(std::fs::symlink_metadata(&socket).is_ok());
     let answer = cache("get", query);
     assert!(answer.contains("username=u\n"), "{answer}");
     assert!(answer.contains("password=p\n"), "{answer}");
     cache("exit", "");
     // The daemon removes its socket when it ends.
-    let socket = env.home().join(".cache/git/credential/socket");
     for _ in 0..100 {
-        if !socket.exists() {
+        if std::fs::symlink_metadata(&socket).is_err() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    assert!(!socket.exists());
+    assert!(std::fs::symlink_metadata(&socket).is_err());
 }
