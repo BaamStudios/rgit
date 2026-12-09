@@ -90,10 +90,12 @@ pub fn quote_path(out: &mut Vec<u8>, name: &[u8], quote_high: bool) {
     out.push(b'"');
 }
 
-/// `prefix` + `path`, quoted as a whole if needed.
+/// `prefix` + `path`, quoted as a whole if needed. One leading slash of
+/// `path` (an absolute path given to `diff --no-index`) is dropped, so
+/// that the prefix is followed by a single slash.
 fn prefixed(prefix: &[u8], path: &[u8], quote_high: bool) -> Vec<u8> {
     let mut full = prefix.to_vec();
-    full.extend_from_slice(path);
+    full.extend_from_slice(path.strip_prefix(b"/").unwrap_or(path));
     let mut out = Vec::new();
     quote_path(&mut out, &full, quote_high);
     out
