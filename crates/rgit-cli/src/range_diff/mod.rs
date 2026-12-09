@@ -7,11 +7,11 @@
 //! diff between their diffs (3 lines of context, hunk headers counted);
 //! leaving a commit unpaired costs the number of lines of its diff times
 //! the creation factor in percent (rounded down per commit). The pairing
-//! is the minimum-cost assignment ([`lapjv`]) over the square matrix of
+//! is the assignment ([`lapjv`], which reproduces git's solver including its
+//! tie behaviour, not always the cheapest) over the square matrix of
 //! the left commits plus one dummy per right commit (rows) against the
 //! right commits plus one dummy per left commit (columns). Commits with
-//! identical diffs are paired before. In some series with many equally
-//! good pairings git picks another one (rgit #615).
+//! identical diffs are paired before.
 //!
 //! The pairs are shown in the order of the right range; an unpaired left
 //! commit comes as soon as all left commits before it were shown. A pair
@@ -253,9 +253,9 @@ fn pair(a: &[Patch], b: &[Patch], factor: i64) -> Pairing {
     let mut left = vec![None; n];
     let mut right = vec![None; m];
     for i in 0..n {
-        if x[i] < m {
-            left[i] = Some(x[i]);
-            right[x[i]] = Some(i);
+        if let Some(j) = x[i].filter(|&j| j < m) {
+            left[i] = Some(j);
+            right[j] = Some(i);
         }
     }
     Pairing { left, right }
@@ -565,6 +565,25 @@ pub fn is_range(arg: &str) -> bool {
             i > 0 || !rest.is_empty()
         }
     }
+}
+
+/// Like [`is_range`], but `A..B` with both ends naming the very same
+/// object (`R..R`, `base..L` for a branch `L` still at `base`) selects
+/// nothing and is not a range for `range-diff`. The two sides are
+/// compared as named, so an annotated tag and its commit differ.
+pub fn is_range_in(repo: &mut Repo, arg: &str) -> bool {
+    if !is_range(arg) {
+        return false;
+    }
+    if arg.ends_with("^!") || arg.contains("^-") || arg.contains("...") || arg.contains("^{") {
+        return true;
+    }
+    let Some(i) = arg.find("..") else {
+        return true;
+    };
+    let mut side = |s: &str| repo.resolve(if s.is_empty() { "HEAD" } else { s });
+    let (l, r) = (side(&arg[..i]), side(&arg[i + 2..]));
+    !(l.is_some() && l == r)
 }
 
 pub fn is_symmetric(arg: &str) -> bool {
