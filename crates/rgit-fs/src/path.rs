@@ -360,6 +360,72 @@ pub fn windows_units(bytes: &[u8]) -> Vec<u16> {
     out
 }
 
+/// Windows cannot open a file or directory whose name ends in a space or a
+/// dot through its ordinary interface: it strips them, and names another
+/// file. Git for Windows finds nothing there (`No such file or directory`);
+/// so does this check, for the last component of `path`. Never fails
+/// elsewhere.
+///
+/// # Errors
+/// `ERROR_PATH_NOT_FOUND` for such a name.
+pub fn check_win32_name(path: &Path) -> io::Result<()> {
+    if cfg!(windows) {
+        let name = path.file_name().map_or(&[][..], |n| n.as_encoded_bytes());
+        if matches!(name.last(), Some(b' ' | b'.')) && name != b"." && name != b".." {
+            return Err(io::Error::from_raw_os_error(3));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `name` (one path component) is a DOS device name Windows opens
+/// as a device whatever the directory: `CON`, `PRN`, `AUX`, `NUL`,
+/// `COM1`..`COM9`, `LPT1`..`LPT9`, in any case, also with an extension
+/// (`con.txt`). Always `false` elsewhere.
+#[must_use]
+pub fn is_reserved_device_name(name: &[u8]) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let stem = name.split(|&b| b == b'.').next().unwrap_or(name);
+    let stem = stem.strip_suffix(b" ").unwrap_or(stem);
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_slice(), b"CON" | b"PRN" | b"AUX" | b"NUL")
+        || (upper.len() == 4
+            && (upper.starts_with(b"COM") || upper.starts_with(b"LPT"))
+            && (b'1'..=b'9').contains(&upper[3]))
+}
+
+/// Whether `path` exists under the name it has, as a directory listing
+/// spells it (in any case): Git for Windows does not find a file by a name
+/// Windows maps to another (`.git.`, `GIT~1`, `.git::$INDEX_ALLOCATION`).
+/// `path` is checked with a plain `lstat` elsewhere.
+#[must_use]
+pub fn exists_as_named(path: &Path) -> bool {
+    if std::fs::symlink_metadata(path).is_err() {
+        return false;
+    }
+    if !cfg!(windows) {
+        return true;
+    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return true;
+    };
+    if name == "." || name == ".." {
+        return true;
+    }
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let want = name.to_string_lossy().to_lowercase();
+    std::fs::read_dir(parent).is_ok_and(|rd| {
+        rd.flatten()
+            .any(|e| e.file_name().to_string_lossy().to_lowercase() == want)
+    })
+}
+
 /// The name the system reports (`name`) as the bytes git keeps. On Windows
 /// a lone surrogate is U+FFFD (Git for Windows converts that way); elsewhere
 /// the bytes of the name.

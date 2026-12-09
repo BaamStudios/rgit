@@ -174,3 +174,81 @@ fn names_that_are_not_utf8_are_mapped_as_git_for_windows_does() {
             .run();
     }
 }
+
+/// Runs `bin` with `args` in `dir` the way the fixture does (no system
+/// configuration, an isolated home) and returns the exit code, standard
+/// output and standard error. The commands here only read: the directories
+/// hold names the fixture's copy of its state cannot carry.
+fn run_in(fx: &Fixture, bin: &std::path::Path, dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new(bin)
+        .current_dir(dir)
+        .env("HOME", fx.home_dir())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CEILING_DIRECTORIES", fx.work_dir().parent().unwrap())
+        .args(["-c", "core.fscache=true"])
+        .args(args)
+        .output()
+        .expect("run");
+    format!(
+        "exit {:?}\n--- stdout\n{}--- stderr\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// Names Windows maps to other files (trailing space or dot, `aux`) and
+/// the spellings of `.git` it also resolves, as Git for Windows sees them.
+#[test]
+fn names_windows_maps_to_other_files() {
+    let fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let work = fx.work_dir();
+    let verbatim = |rel: &str| {
+        let mut s = std::ffi::OsString::from(r"\\?\");
+        s.push(work.as_os_str());
+        s.push(r"\");
+        s.push(rel);
+        std::path::PathBuf::from(s)
+    };
+    for dir in ["sub ", "dot.", "d"] {
+        std::fs::create_dir(verbatim(dir)).expect("mkdir");
+    }
+    for file in ["sub \\foo", "dot.\\bar", "aux", "con.txt", "nul", "ok"] {
+        std::fs::write(verbatim(file), "x\n").expect("write");
+    }
+    let git = fx.reference_git().to_path_buf();
+    let rgit = std::path::PathBuf::from(env!("CARGO_BIN_EXE_rgit"));
+    let top: [&[&str]; 9] = [
+        &["status", "--short", "-uall"],
+        &["add", "-n", "sub /foo"],
+        &["add", "-n", "sub "],
+        &["add", "-n", "dot./bar"],
+        &["add", "-n", "dot."],
+        &["add", "aux"],
+        &["add", "con.txt"],
+        &["add", "-n", "-A"],
+        &["add", "-A"],
+    ];
+    for args in top {
+        let want = run_in(&fx, &git, &work, args);
+        let got = run_in(&fx, &rgit, &work, args);
+        assert_eq!(got, want, "git {args:?}");
+    }
+    let sub = work.join("d");
+    let below: [&[&str]; 6] = [
+        &["add", r"..\.git."],
+        &["add", r"..\git~1"],
+        &["add", r"..\.git"],
+        &["add", r"..\.GIT\config"],
+        &["add", r"..\.git...\config"],
+        &["add", r"..\.git::$INDEX_ALLOCATION"],
+    ];
+    for args in below {
+        let want = run_in(&fx, &git, &sub, args);
+        let got = run_in(&fx, &rgit, &sub, args);
+        assert_eq!(got, want, "git {args:?}");
+    }
+}

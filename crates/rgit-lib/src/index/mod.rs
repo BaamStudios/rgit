@@ -927,6 +927,7 @@ impl Repository {
                     std::fs::canonicalize(dot_git)
                         .is_ok_and(|real| Some(real) == std::fs::canonicalize(self.git_dir()).ok())
                 },
+                unreadable: Vec::new(),
             };
             if walk.names.is_some() {
                 walk.walk_typed_directories();
