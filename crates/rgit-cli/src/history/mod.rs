@@ -4402,6 +4402,7 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
     // commit it walked, with every number at -1 (`--count` says 0).
     if all == 0
         && (opts.bisect_vars || opts.count)
+        && !(opts.walk.simplify_merges && list.is_empty() && walk.has_excluded())
         && let Some(last) = walk.collected().last()
     {
         if opts.bisect_all {
@@ -4412,6 +4413,48 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
         } else {
             p.out.extend_from_slice(b"0\n");
         }
+        p.flush();
+        return Ok(0);
+    }
+    // Plain `--bisect` names that commit too.
+    if all == 0
+        && !list.is_empty()
+        && !opts.bisect_all
+        && !opts.bisect_vars
+        && !opts.count
+        && let Some(last) = walk.collected().last().copied()
+    {
+        let s = Shown {
+            id: last,
+            boundary: false,
+            side: None,
+            same: false,
+        };
+        p.commit(walk, &s)?;
+        p.flush();
+        return Ok(0);
+    }
+    // `--bisect-all` shows it with the decorations, without a distance.
+    if all == 0
+        && !list.is_empty()
+        && opts.bisect_all
+        && opts.walk.sparse
+        && !opts.bisect_vars
+        && let Some(last) = walk.collected().last().copied()
+    {
+        let filter = decorate::Filter {
+            clear: true,
+            ..Default::default()
+        };
+        p.decorations = Some(decorate::load(p.repo, &filter));
+        p.decorate = true;
+        let s = Shown {
+            id: last,
+            boundary: false,
+            side: None,
+            same: false,
+        };
+        p.commit(walk, &s)?;
         p.flush();
         return Ok(0);
     }
