@@ -230,4 +230,11 @@ mod tests {
         assert_eq!(pct(&s, &d), 45);
         assert_eq!(pct(&s, &"same\n".repeat(20)), 50);
     }
+
+    #[test]
+    fn pieces_in_one_bucket_are_not_told_apart() {
+        // Two different lines that git scores as identical.
+        assert_eq!(pct("\t\tfoo(bar);4\n", "\t\tdoo(bar);5\n"), 100);
+        assert_eq!(pct("\t\tfoo(bar);4\n", "\t\tdoo(bar);4\n"), 0);
+    }
 }

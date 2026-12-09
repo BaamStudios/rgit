@@ -510,11 +510,18 @@ pub fn run<T: Clone>(
             }
         }
         if !srcs.is_empty() && !dsts.is_empty() {
+            // A broken pair that is merged back unless renamed takes no
+            // copy.
+            let no_copy: Vec<bool> = broken
+                .iter()
+                .map(|b| b.is_some_and(|d| d < merge_score))
+                .collect();
             detect_renames(
                 &mut files,
                 opts,
                 &mut srcs,
                 &dsts,
+                &no_copy,
                 &mut matched,
                 &mut report,
             );
@@ -584,6 +591,7 @@ fn detect_renames<T>(
     opts: &Options,
     srcs: &mut [Src],
     dsts: &[usize],
+    no_copy: &[bool],
     matched: &mut [Option<(usize, u32)>],
     report: &mut Report,
 ) {
@@ -605,25 +613,40 @@ fn detect_renames<T>(
             .or_default()
             .push(k);
     }
-    for &d in dsts {
-        let oid = files.oid((d, true));
-        let Some(cands) = by_oid.get(&oid) else {
-            continue;
-        };
-        let ok: Vec<usize> = cands
-            .iter()
-            .copied()
-            .filter(|&k| (copies || !used[k]) && compatible(&srcs[k], d) && srcs[k].pair != d)
-            .collect();
-        let name = basename(&dst_side(d).path);
-        let pick = ok
-            .iter()
-            .copied()
-            .find(|&k| basename(&src_side(&srcs[k]).path) == name)
-            .or_else(|| ok.first().copied());
-        if let Some(k) = pick {
-            used[k] = true;
-            matched[d] = Some((k, MAX_SCORE));
+    // Renames first: a source that is gone serves one destination. Copies
+    // (`-C`) then take what is left, from any source and as often as it
+    // fits.
+    for reuse in [false, true] {
+        if reuse && !copies {
+            break;
+        }
+        for &d in dsts {
+            if matched[d].is_some() {
+                continue;
+            }
+            let oid = files.oid((d, true));
+            let Some(cands) = by_oid.get(&oid) else {
+                continue;
+            };
+            let ok: Vec<usize> = cands
+                .iter()
+                .copied()
+                .filter(|&k| {
+                    (reuse || (!used[k] && srcs[k].deleted))
+                        && compatible(&srcs[k], d)
+                        && srcs[k].pair != d
+                })
+                .collect();
+            let name = basename(&dst_side(d).path);
+            let pick = ok
+                .iter()
+                .copied()
+                .find(|&k| basename(&src_side(&srcs[k]).path) == name)
+                .or_else(|| ok.first().copied());
+            if let Some(k) = pick {
+                used[k] = true;
+                matched[d] = Some((k, MAX_SCORE));
+            }
         }
     }
 
@@ -709,53 +732,87 @@ fn detect_renames<T>(
             }
         }
         if !skip {
-            // (score, same name, destination order, source order)
-            let mut all: Vec<(u32, bool, usize, usize)> = Vec::new();
-            for (di, &d) in rd.iter().enumerate() {
-                let name = basename(&dst_side(d).path).to_vec();
-                let mut best: Vec<(u32, bool, usize, usize)> = Vec::new();
-                for &k in &rs {
-                    if !similar(&srcs[k], d) || srcs[k].pair == d {
-                        continue;
-                    }
-                    let score =
-                        files.similarity_exact((srcs[k].pair, false), (d, true), opts.rename_score);
-                    let same = basename(&src_side(&srcs[k]).path) == name.as_slice();
-                    // The candidates sit in fixed slots, whatever their
-                    // score (those below the minimum are dropped only
-                    // later): while there is room the new one takes the
-                    // next slot, afterwards it takes the slot of the first
-                    // weakest candidate if it beats it. The slot order
-                    // decides between equal scores.
-                    if best.len() < CANDIDATES_PER_DST {
-                        best.push((score, same, di, k));
-                    } else if let Some(worst) = (0..best.len()).min_by_key(|&w| (best[w].0, w))
-                        && best[worst].0 < score
-                    {
-                        best[worst] = (score, same, di, k);
-                    }
-                }
-                all.extend(best);
-            }
-            // `all` is in destination order and slot order; the sort is stable.
-            all.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-            for (score, _, di, k) in all {
-                let d = rd[di];
-                if score < opts.rename_score || score == 0 {
-                    continue;
-                }
-                if matched[d].is_some() || (!copies && used[k]) {
-                    continue;
-                }
-                used[k] = true;
-                matched[d] = Some((k, score));
-            }
+            match_by_score(files, opts, srcs, &rs, &rd, no_copy, &mut used, matched);
         }
     }
 
     for &d in dsts {
         if let Some((k, score)) = matched[d] {
+            if srcs[k].pair == d {
+                // The old half of a broken pair was the best match of its
+                // own new half: the pair stays whole.
+                matched[d] = None;
+                continue;
+            }
             srcs[k].uses.push((d, score));
+        }
+    }
+}
+
+/// Pair each destination in `rd` with one of the sources `rs`, the
+/// highest scores first.
+///
+/// Every destination keeps its best few candidates among all sources. A
+/// source that is gone then serves one destination: renames come first.
+/// With copies (`-C`) a second round gives the destinations that are
+/// left a copy of any of their candidates, as often as it fits; a rename
+/// of another source beats a copy even when the copy scores higher.
+#[allow(clippy::too_many_arguments)]
+fn match_by_score<T>(
+    files: &mut Files<'_, T>,
+    opts: &Options,
+    srcs: &[Src],
+    rs: &[usize],
+    rd: &[usize],
+    no_copy: &[bool],
+    used: &mut [bool],
+    matched: &mut [Option<(usize, u32)>],
+) {
+    // (score, same name, destination order, source)
+    let mut all: Vec<(u32, bool, usize, usize)> = Vec::new();
+    for (di, &d) in rd.iter().enumerate() {
+        let name = basename(&files.side((d, true)).path).to_vec();
+        let mut best: Vec<(u32, bool, usize, usize)> = Vec::new();
+        for &k in rs {
+            let src = &srcs[k];
+            let (sm, dm) = (
+                files.side((src.pair, false)).mode,
+                files.side((d, true)).mode,
+            );
+            if sm & S_IFMT != dm & S_IFMT || !is_blob_mode(dm) {
+                continue;
+            }
+            let score = files.similarity_exact((src.pair, false), (d, true), opts.rename_score);
+            let same = basename(&files.side((src.pair, false)).path) == name.as_slice();
+            // The candidates sit in fixed slots, whatever their score
+            // (those below the minimum are dropped only later): while
+            // there is room the new one takes the next slot, afterwards
+            // it takes the slot of the first weakest candidate if it
+            // beats it. The slot order decides between equal scores.
+            if best.len() < CANDIDATES_PER_DST {
+                best.push((score, same, di, k));
+            } else if let Some(worst) = (0..best.len()).min_by_key(|&w| (best[w].0, w))
+                && best[worst].0 < score
+            {
+                best[worst] = (score, same, di, k);
+            }
+        }
+        all.extend(best);
+    }
+    // `all` is in destination order and slot order; the sort is stable.
+    all.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    let copies = opts.detect == Detect::Copies;
+    for round in 0..if copies { 2 } else { 1 } {
+        for &(score, _, di, k) in &all {
+            let d = rd[di];
+            if score < opts.rename_score || score == 0 || matched[d].is_some() {
+                continue;
+            }
+            if round == 0 && (used[k] || !srcs[k].deleted) || round == 1 && no_copy[d] {
+                continue;
+            }
+            used[k] = true;
+            matched[d] = Some((k, score));
         }
     }
 }

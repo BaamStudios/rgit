@@ -148,6 +148,8 @@ fn scores_match_git_over_generated_pairs() {
             &["-M"][..],
             &["-M1%"],
             &["-M30%"],
+            &["-C"],
+            &["-C", "--find-copies-harder", "-M20%"],
             &["-B", "-M"],
             &["-B20%/30%", "-M1%"],
             &["-M", "--stat"],
@@ -186,5 +188,78 @@ fn colliding_lines_score_like_git() {
         argv.extend_from_slice(opts);
         argv.extend_from_slice(&["v1", "HEAD"]);
         fx.compare(&argv).output_only().run();
+    }
+}
+
+/// A few base texts and small edits of them: many sources and
+/// destinations with equal scores, exact duplicates, files that stay
+/// (modified or not) and files that go.
+fn tie_fixture(seed: u64) -> Fixture {
+    let mut rng = Rng(seed);
+    let bases: Vec<Vec<String>> = (0..5)
+        .map(|b| (0..30).map(|i| format!("base {b} line {i}\n")).collect())
+        .collect();
+    let variant = |rng: &mut Rng| -> String {
+        let mut l = bases[rng.below(5) as usize].clone();
+        for _ in 0..rng.below(4) * 3 {
+            let i = rng.below(30) as usize;
+            l[i] = format!("edit {}\n", rng.below(3));
+        }
+        l.concat()
+    };
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"]);
+    let n = 12 + rng.below(10) as usize;
+    let mut next = Vec::new();
+    for i in 0..n {
+        fx = fx.write(format!("old/f{i:02}"), variant(&mut rng));
+        // A file stays (maybe changed), goes, or both.
+        match rng.below(3) {
+            0 => next.push((format!("old/f{i:02}"), Some(variant(&mut rng)))),
+            1 => next.push((format!("old/f{i:02}"), None)),
+            _ => {}
+        }
+    }
+    fx = fx
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "first"])
+        .git(["tag", "v1"])
+        .tick();
+    // Stayers: the file is rewritten (or kept as it was, when `None`).
+    for (name, data) in next {
+        if let Some(d) = data {
+            fx = fx.write(name, d);
+        }
+    }
+    let gone = 2 + rng.below(6);
+    for i in 0..n as u64 {
+        if rng.below(10) < gone {
+            fx = fx.remove_if_present(format!("old/f{i:02}"));
+        }
+    }
+    for j in 0..(6 + rng.below(10)) {
+        fx = fx.write(format!("new/g{j:02}"), variant(&mut rng));
+    }
+    fx.git(["add", "-A"]).git(["commit", "-q", "-m", "second"])
+}
+
+#[test]
+fn ties_pair_like_git() {
+    for seed in 1..=60 {
+        let mut fx = tie_fixture(seed);
+        for opts in [
+            &["-M"][..],
+            &["-M1%"],
+            &["-C"],
+            &["-C", "-M1%"],
+            &["-C", "--find-copies-harder"],
+            &["-C", "--find-copies-harder", "-M20%"],
+        ] {
+            let mut argv = vec!["diff-tree", "-r", "-l0"];
+            argv.extend_from_slice(opts);
+            argv.extend_from_slice(&["v1", "HEAD"]);
+            fx.compare(&argv).output_only().run();
+        }
     }
 }
