@@ -51,14 +51,13 @@ pub fn set_error_hook(hook: fn(&str)) {
     let _ = HOOK.set(hook);
 }
 
-/// `dir` made absolute (`/` on Windows), nothing else.
+/// `dir` made absolute, nothing else (spelled as it was written).
 fn absolute(dir: &Path) -> PathBuf {
-    let abs = if rgit_fs::path::is_absolute(dir) {
+    if rgit_fs::path::is_absolute(dir) {
         dir.to_path_buf()
     } else {
         rgit_fs::path::current_dir().map_or_else(|_| dir.to_path_buf(), |c| c.join(dir))
-    };
-    rgit_fs::path::to_slash(abs)
+    }
 }
 
 /// `dir` made absolute with `.` and `..` resolved by the text alone, the
