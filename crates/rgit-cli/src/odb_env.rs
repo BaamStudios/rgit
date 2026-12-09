@@ -38,6 +38,17 @@ pub fn resolve_alternates(objects_dir: &Path) -> Vec<PathBuf> {
     rgit_odb::resolve_alternates(objects_dir, &object_dirs())
 }
 
+/// Prints an error about the alternates (`error: <text>`), each text once
+/// per process: the object directories are opened more than once.
+pub fn alternates_error(text: &str) {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !seen.iter().any(|s| s == text) {
+        seen.push(text.to_owned());
+        eprintln!("error: {text}");
+    }
+}
+
 /// The error sink of the command line: every line of
 /// [`rgit_odb::Error::skipped_copy_lines`] as `error: <line>` on standard
 /// error, like git. An error git dies on in the middle of a read
