@@ -122,7 +122,11 @@ impl Root<'_> {
             let st = unsafe { st.assume_init() };
             return Ok(Some(crate::stat::FileStat::from_stat(&st)));
         }
-        match std::fs::symlink_metadata(join(self.path, rel)) {
+        let full = join(self.path, rel);
+        if rgit_fs::longpath::check(rgit_fs::longpath::Call::Stat, &full).is_err() {
+            return Ok(None);
+        }
+        match std::fs::symlink_metadata(full) {
             Ok(m) => {
                 #[allow(unused_mut)]
                 let mut fs = crate::stat::FileStat::from_metadata(&m);

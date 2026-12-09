@@ -148,3 +148,31 @@ fn checkout_of_a_long_path_in_an_existing_clone() {
             .run();
     }
 }
+
+#[test]
+fn status_cannot_see_a_file_of_261_characters_without_longpaths() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"])
+        .git(["config", "core.longpaths", "true"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let dir = chain(work_len(&fx) + 1, 235);
+    let name = "f".repeat(40);
+    fx = fx
+        .write(format!("{dir}/{name}"), "x\n")
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "one"])
+        .git(["config", "core.longpaths", "false"]);
+    // The file counts as deleted, as the directory is read but the file
+    // cannot be examined.
+    for args in [
+        ["-c", "core.fscache=true", "status", "--short"].as_slice(),
+        ["-c", "core.fscache=true", "ls-files", "-d"].as_slice(),
+    ] {
+        fx.compare(args.iter().copied())
+            .checks([Check::ExitCode, Check::Stdout, Check::Stderr])
+            .run();
+    }
+}
