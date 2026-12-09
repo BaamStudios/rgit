@@ -148,6 +148,7 @@ fn checkout_of_a_long_path_in_an_existing_clone() {
             .run();
     }
 }
+<<<<<<< Updated upstream
 
 #[test]
 fn status_cannot_see_a_file_of_261_characters_without_longpaths() {
@@ -176,3 +177,5 @@ fn status_cannot_see_a_file_of_261_characters_without_longpaths() {
             .run();
     }
 }
+=======
+>>>>>>> Stashed changes
