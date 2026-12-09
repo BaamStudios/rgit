@@ -626,12 +626,30 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             .ok()
             .filter(|_| rgit_fs::path::exists_as_named(&full));
         let exists = meta.is_some();
-        let is_dir = pattern.len() != path.len() || meta.is_some_and(|m| m.is_dir());
+        let is_dir = pattern.len() != path.len() || meta.as_ref().is_some_and(|m| m.is_dir());
         let is_ignored = !force
             && excludes
                 .match_with_leading_dirs(path, is_dir)
                 .is_some_and(|m| m.is_excluded());
         if exists {
+            // Windows finds the file below a directory spelled `.git...`
+            // (a name it strips), git cannot open it.
+            if cfg!(windows)
+                && meta.as_ref().is_some_and(|m| m.is_file())
+                && path
+                    .split(|&b| b == b'/')
+                    .rev()
+                    .skip(1)
+                    .any(|c| matches!(c.last(), Some(b' ' | b'.')) && c != b"." && c != b"..")
+            {
+                let shown = String::from_utf8_lossy(path);
+                eprintln!(
+                    "error: open(\"{shown}\"): {}",
+                    rgit_messages::strerror(&std::io::Error::from_raw_os_error(2))
+                );
+                eprintln!("error: {}", msg::unable_to_index(&shown));
+                return Err(Die::Fatal(msg::ADDING_FAILED.to_owned()));
+            }
             continue; // ignored ones were reported by the walk
         }
         if ignore_missing.get() {

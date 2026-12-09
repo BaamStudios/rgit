@@ -197,13 +197,18 @@ impl<M: Matcher> Walk<'_, M> {
             Ok(rd) => rd,
             Err(e) => {
                 if !dir.is_empty() {
-                    // A pathspec that names the directory has found it.
-                    if !self.pathspec.is_empty() {
+                    // Git tells of a directory it cannot read only when the
+                    // pathspec stops at it (or is empty).
+                    let mut named = self.pathspec.is_empty();
+                    if !named {
                         let bare = dir.strip_suffix(b"/").unwrap_or(dir);
-                        let _ = self.matcher.matches(bare, Some(&mut self.seen));
-                        let _ = self.matcher.matches(dir, Some(&mut self.seen));
+                        let a = self.matcher.matches(bare, Some(&mut self.seen)).is_some();
+                        let b = self.matcher.matches(dir, Some(&mut self.seen)).is_some();
+                        named = a || b;
                     }
-                    self.unreadable.push((dir.to_vec(), e));
+                    if named {
+                        self.unreadable.push((dir.to_vec(), e));
+                    }
                 }
                 return;
             }
