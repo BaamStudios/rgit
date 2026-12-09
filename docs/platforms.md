@@ -155,6 +155,9 @@ MSYS installation. rgit has these rules in one module, `rgit_fs::spawn`:
 | A program name is searched on `PATH` as `name.exe`, then as a file named exactly `name` | `command`, `command_in` (not `Command::new` for programs a user names: hooks, aliases, helpers, editors) |
 | A file that is not an executable is started through its interpreter: the `#!` line (`/bin/sh`, `/usr/bin/perl -w`, `/usr/bin/env python`) names the interpreter by its last component, searched on `PATH` and next to `sh.exe`; `sh` is `shell_path`. Without `#!` the file is a shell script, as with `execvp`'s `ENOEXEC` fallback | same |
 | A command string is run through the shell only if it contains shell syntax, as `sh -c '<cmd> "$@"'` with `$0` the command | `rgit_transport::command::Command::shell`, `rgit_ident::editor::shell_command` (all platforms) |
+| The tools of Git for Windows (`usr\bin`, first; the MinGW `bin`, last) are in `PATH`, so `cat`, `sed` in an editor or hook snippet are found even when the caller's `PATH` has none. Git for Windows does the same for everything it starts | `add_git_tools_to_path` (called at startup) |
+| A file or directory that another process holds is not retried by a timer. The command asks `Unlink of file 'PATH' failed. Should I try again?` (or `Deletion of directory 'PATH' failed. ...`), as often as the answer is yes: the program in `GIT_ASK_YESNO` is run with the question (exit 0 is yes); else a console gets `QUESTION (y/n) `; else the error stands. `PATH` is relative to the work tree. Other platforms do not ask | `remove_file_asking`, `remove_dir_asking` |
+| A symbolic link made before its target is a file link, and a directory link when the target turns out to be a directory once the checkout is done | `symlink`, `finish_symlinks` |
 
 The local transport, `ext::` remote helpers, credential helpers,
 `core.editor`/`GIT_EDITOR`, external diff, hooks, aliases with `!`,

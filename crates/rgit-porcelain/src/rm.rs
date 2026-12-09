@@ -375,7 +375,7 @@ pub fn remove_files(
 ) -> std::result::Result<(), (Vec<u8>, std::io::Error)> {
     for p in chosen {
         let full = os_path(root, p);
-        let removed = match std::fs::remove_file(&full) {
+        let removed = match rgit_fs::remove_file_asking(&full, || p.clone()) {
             Ok(()) => true,
             Err(err) if is_missing(&err) => false,
             Err(_) if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) => false,
@@ -387,7 +387,7 @@ pub fn remove_files(
                 if d == root
                     || keep
                         .is_some_and(|k| rgit_fs::path::canonicalize(&d).ok().as_deref() == Some(k))
-                    || std::fs::remove_dir(&d).is_err()
+                    || rgit_fs::remove_dir_asking(&d, || shown_dir(root, &d)).is_err()
                 {
                     break;
                 }
@@ -396,6 +396,12 @@ pub fn remove_files(
         }
     }
     Ok(())
+}
+
+/// `dir` below `root` as git names it in a question about it.
+fn shown_dir(root: &Path, dir: &Path) -> Vec<u8> {
+    let rel = dir.strip_prefix(root).unwrap_or(dir);
+    rel.to_string_lossy().replace('\\', "/").into_bytes()
 }
 
 /// Removes everything inside `dir`, keeping `dir` (a submodule that is
