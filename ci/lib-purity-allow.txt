@@ -121,3 +121,4 @@ crates/rgit-porcelain/src/store.rs:static NEXT  #604 performance cache, no obser
 crates/rgit-porcelain/src/store.rs:thread_local! SLOT  #604 performance cache, no observable state (per-thread delta cache slot)
 crates/rgit-refs/src/files/mod.rs:static SHARED_PACKED  #602 performance cache of parsed packed-refs, keyed by path and checked against the file's stat stamp like each store's own cache, dropped on write; no settings
 crates/rgit-unpack/src/checkout.rs:thread_local! KNOWN_DIR  #604 performance cache, no observable state (last leading directory known to exist, rechecked on failure)
+crates/rgit-fs/src/link.rs:std::env::var  #724 MSYS winsymlinks setting read by the symlink probe of init (Windows only), as Git for Windows does
