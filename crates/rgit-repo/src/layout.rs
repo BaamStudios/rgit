@@ -139,5 +139,5 @@ pub(crate) fn bytes_to_path(b: &[u8]) -> PathBuf {
 
 #[cfg(not(unix))]
 pub(crate) fn bytes_to_path(b: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(b).into_owned())
+    rgit_fs::path::path_from_bytes(b)
 }

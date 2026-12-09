@@ -500,7 +500,7 @@ fn bytes_to_path(b: &[u8]) -> std::path::PathBuf {
 
 #[cfg(not(unix))]
 fn bytes_to_path(b: &[u8]) -> std::path::PathBuf {
-    String::from_utf8_lossy(b).into_owned().into()
+    rgit_fs::path::path_from_bytes(b)
 }
 
 #[cfg(unix)]

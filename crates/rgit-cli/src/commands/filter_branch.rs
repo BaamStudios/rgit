@@ -772,7 +772,7 @@ fn os_string(bytes: &[u8]) -> OsString {
 
 #[cfg(not(unix))]
 fn os_string(bytes: &[u8]) -> OsString {
-    String::from_utf8_lossy(bytes).into_owned().into()
+    rgit_fs::path::os_string_from_bytes(bytes)
 }
 
 /// Is the work tree clean? Prints git's complaint when not.

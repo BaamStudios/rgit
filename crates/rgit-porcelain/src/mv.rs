@@ -48,7 +48,7 @@ fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
 
 #[cfg(not(unix))]
 fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
-    root.join(String::from_utf8_lossy(rel).as_ref())
+    root.join(rgit_fs::path::path_from_bytes(rel))
 }
 
 fn lstat(root: &Path, rel: &[u8]) -> Option<std::fs::Metadata> {

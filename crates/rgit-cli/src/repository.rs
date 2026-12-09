@@ -139,6 +139,7 @@ impl Repo {
         crate::index_config::apply_unset_env_vars(&inner.config);
         crate::index_config::apply_precompose_unicode(&inner.config);
         crate::index_config::apply_hide_dot_files(&inner.config);
+        crate::index_config::apply_long_paths(&inner.config);
         precompose_setup(&mut inner.setup);
         let repo = Repo::wrap(inner);
         crate::sparse_index::install(&repo);

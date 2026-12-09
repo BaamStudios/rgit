@@ -152,7 +152,7 @@ mod unpack;
 pub use cache_tree::repair_cache_tree;
 pub use checkout::{
     CheckoutError, Filter, Identity, create_leading_dirs, remove_empty_parents, remove_entry,
-    stream_entry, write_entry,
+    set_fatal_handler, stream_entry, write_entry,
 };
 pub use objects::{Objects, read_blob, tree_entries, tree_entries_skipping, tree_lookup};
 pub use parallel::{Conversion, Outcome, ParallelCheckout, ParallelConfig};
