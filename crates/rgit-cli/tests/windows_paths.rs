@@ -214,7 +214,7 @@ fn names_windows_maps_to_other_files() {
     for dir in ["sub ", "dot.", "d"] {
         std::fs::create_dir(verbatim(dir)).expect("mkdir");
     }
-    for file in ["sub \\foo", "dot.\\bar", "aux", "con.txt", "nul", "ok"] {
+    for file in [r"sub \foo", r"dot.\bar", "aux", "con.txt", "nul", "ok"] {
         std::fs::write(verbatim(file), "x\n").expect("write");
     }
     let git = fx.reference_git().to_path_buf();
