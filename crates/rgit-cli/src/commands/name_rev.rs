@@ -156,6 +156,17 @@ fn run_with(
         }
         wanted.push((a.clone(), oid));
     }
+    let mut graph = graph;
+    // A wanted commit the graph lacks has no generation number: the whole
+    // walk is cut off by commit dates then.
+    if oldest == Some(i64::MAX) {
+        graph = None;
+        oldest = wanted
+            .iter()
+            .filter(|(_, id)| objects.kind(id).ok().flatten() == Some(ObjectKind::Commit))
+            .map(|(_, id)| commit_date(objects, id))
+            .min();
+    }
     let cutoff = cutoff(oldest, graph.is_some(), opts.all || opts.annotate_stdin);
 
     let names = collect_tips(objects, store, opts).map_err(Die::Fatal)?;
