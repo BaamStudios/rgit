@@ -297,6 +297,6 @@ fn push_one(u: &Unpushed, req: &Request<'_>) -> bool {
     if let Some(r) = req.remote {
         cmd.raw_arg(r).raw_args(req.refspecs);
     }
-    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let _ = std::io::Write::flush(&mut rgit_fs::stdio::stdout());
     cmd.stdin(Stdio::null()).status().is_ok_and(|s| s.success())
 }

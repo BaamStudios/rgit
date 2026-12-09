@@ -252,7 +252,7 @@ impl Shell {
             .map_err(|e| Die::Fatal(e.to_string()))?;
         let (req_r, req_w) = std::io::pipe().map_err(|e| Die::Fatal(e.to_string()))?;
         let (rep_r, rep_w) = std::io::pipe().map_err(|e| Die::Fatal(e.to_string()))?;
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let mut cmd = Command::new(rgit_fs::spawn::shell_path());
         cmd.arg(&script)
             .current_dir(workdir)
@@ -282,7 +282,7 @@ impl Shell {
         if bytes.is_empty() {
             return;
         }
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = out.write_all(bytes);
         let _ = out.flush();
     }
@@ -331,7 +331,7 @@ impl Shell {
 
     /// Send `request` and wait for its status.
     pub fn request(&mut self, request: &str) -> Result<Reply, Die> {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let _ = std::io::stderr().flush();
         let Some(w) = self.requests.as_mut() else {
             return Ok(Reply::Exited(128));

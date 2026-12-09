@@ -53,7 +53,7 @@ pub(crate) fn serve(connect: impl FnOnce(&str) -> CmdResult) -> CmdResult {
     // A duplicate of fd 0: reads are not buffered, so nothing after the
     // `connect` line is consumed here.
     let mut input = stdin_file()?;
-    let mut out = io::stdout();
+    let mut out = rgit_fs::stdio::stdout();
     loop {
         let Some(line) = read_line(&mut input)? else {
             return Ok(0);

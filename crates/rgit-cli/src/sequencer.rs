@@ -426,7 +426,7 @@ impl<'c> Sequencer<'c> {
 
     /// Runs `git commit` with `args`.
     fn run_commit(&self, args: &[String], env: &[(String, String)]) -> Result<i32, Fail> {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let exe = rgit_fs::spawn::self_exe().map_err(|e| Fail::Die(Die::Fatal(e.to_string())))?;
         let status = std::process::Command::new(exe)
             .raw_arg("commit")
@@ -900,7 +900,7 @@ impl pick::PickHost for PickCli<'_, '_> {
             out.push(b'\n');
         }
         {
-            let mut o = std::io::stdout().lock();
+            let mut o = rgit_fs::stdio::stdout().lock();
             let _ = o.write_all(&out);
             let _ = o.flush();
         }
@@ -987,7 +987,7 @@ impl pick::PickHost for PickCli<'_, '_> {
         let shown = shown.to_string_lossy().into_owned();
         let mut o = RunOptions::with_args([shown.as_str(), "message"]);
         o.env.push(("GIT_EDITOR".into(), ":".into()));
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let outcome = crate::hooks::run(&hooks, "prepare-commit-msg", &o)?;
         if !outcome.ok() {
             return Ok(None);
@@ -1100,7 +1100,7 @@ fn print_summary(
         &pairs,
         repo.quote_path(),
     ));
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(&out);
     let _ = o.flush();
     Ok(())
@@ -1127,7 +1127,7 @@ pub(crate) fn merge_with(
             if let Some(x) = xopts.first() {
                 // The resolve strategy hands its options to `read-tree`,
                 // which rejects them with its usage; the step fails.
-                let _ = std::io::stdout().flush();
+                let _ = rgit_fs::stdio::stdout().flush();
                 let mut ctx = crate::Context::default();
                 let args = ["read-tree".to_owned(), format!("--{x}")];
                 if let Err(e) = crate::commands::read_tree::run(&mut ctx, &args) {

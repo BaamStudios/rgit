@@ -158,7 +158,7 @@ mod imp {
         install_signal_handlers(socket);
 
         {
-            let mut out = io::stdout().lock();
+            let mut out = rgit_fs::stdio::stdout().lock();
             let _ = out.write_all(b"ok\n");
             let _ = out.flush();
         }

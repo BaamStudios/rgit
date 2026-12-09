@@ -209,7 +209,7 @@ impl Mergetool<'_> {
 
     fn git_ok(&self, args: &[&str]) -> bool {
         use std::io::Write as _;
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         self.git().raw_args(args).status().is_ok_and(|s| s.success())
     }
 

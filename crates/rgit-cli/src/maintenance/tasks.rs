@@ -130,7 +130,7 @@ impl Children {
         let Ok(out) = out else {
             return false;
         };
-        let _ = std::io::stdout().write_all(&out.stdout);
+        let _ = rgit_fs::stdio::stdout().write_all(&out.stdout);
         if out.status.success() {
             let _ = std::io::stderr().write_all(&out.stderr);
             return true;
@@ -266,7 +266,7 @@ pub fn is_needed(repo: &Repo, explicit: &[Task], auto: bool) -> Result<bool, Die
 #[cfg(unix)]
 fn daemonize() {
     use std::io::Write;
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let _ = std::io::stderr().flush();
     // SAFETY: rgit is single-threaded here; the child only continues
     // running ordinary Rust code of this thread.

@@ -184,7 +184,7 @@ impl Bisect<'_> {
     /// diffstat fails.
     fn show(&self, id: &ObjectId) -> Result<Result<String, Vec<u8>>, Die> {
         let hex = id.to_hex();
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let head = self
             .child(&["--no-pager", "log", "-1", "--no-decorate", "--format=medium", &hex])
             .output()

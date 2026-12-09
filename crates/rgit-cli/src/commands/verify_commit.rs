@@ -64,7 +64,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let _ = err.write_all(if raw.get() { &check.status } else { &check.output });
         }
         if verbose.get() {
-            let mut out = std::io::stdout().lock();
+            let mut out = rgit_fs::stdio::stdout().lock();
             let _ = out.write_all(&payload);
             let _ = out.flush();
         }

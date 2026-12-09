@@ -151,7 +151,7 @@ struct StdReport;
 
 impl rgit_porcelain::update_ref::Report for StdReport {
     fn output(&mut self, line: &str) {
-        let mut out = std::io::stdout();
+        let mut out = rgit_fs::stdio::stdout();
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
     }

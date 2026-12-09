@@ -167,7 +167,7 @@ impl Menu<'_> {
 
     fn error(&self, text: &str) {
         use std::io::Write;
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         eprintln!("{}{text}{}", self.colors.error, self.colors.reset);
     }
 

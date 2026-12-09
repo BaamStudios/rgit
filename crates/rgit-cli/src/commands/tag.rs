@@ -763,7 +763,7 @@ fn verify(values: &RefValues<'_>, objects: &Objects, config: &rgit_config::Confi
             if let Some(f) = &format {
                 let mut line = values.render(f, name, oid)?;
                 line.push(b'\n');
-                let mut out = std::io::stdout().lock();
+                let mut out = rgit_fs::stdio::stdout().lock();
                 let _ = out.write_all(&line);
                 let _ = out.flush();
             }

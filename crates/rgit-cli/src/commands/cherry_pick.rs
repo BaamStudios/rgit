@@ -221,7 +221,7 @@ pub(crate) fn run_action(ctx: &mut Context, argv: &[String], action: Action) -> 
         && action == Action::Revert
         && mode == 0
         && std::io::stdin().is_terminal()
-        && std::io::stdout().is_terminal()
+        && rgit_fs::stdio::is_terminal()
     {
         seq.opts.edit = Some(true);
     }

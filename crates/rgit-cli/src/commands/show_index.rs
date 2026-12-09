@@ -34,7 +34,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
-    let stdout = std::io::stdout();
+    let stdout = rgit_fs::stdio::stdout();
     let mut out = BufWriter::new(stdout.lock());
     let result = dump(&mut input, &mut out, hash);
     let _ = out.flush();

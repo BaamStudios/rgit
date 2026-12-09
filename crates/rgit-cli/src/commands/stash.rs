@@ -131,7 +131,7 @@ fn fix_save_usage(text: &str) -> String {
 
 /// Prints `text` to standard output now (children may write after it).
 fn say(text: &str) {
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = out.write_all(&rgit_bstr::to_bytes(text));
     let _ = out.write_all(b"\n");
     let _ = out.flush();
@@ -241,7 +241,7 @@ fn refresh(repo: &Repo, strict: bool) -> Result<(), ()> {
         return Err(());
     };
     if strict && index.has_conflicts() {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let mut last: Option<&[u8]> = None;
         for e in index.entries() {
             if e.stage().is_conflict() && last != Some(e.path()) {
@@ -557,7 +557,7 @@ fn list(ctx: &mut Context, args: &[String]) -> CmdResult {
     for (n, e) in entries.iter().take(count).enumerate() {
         let line = expand_reflog_format(&format, n, e);
         if native {
-            let mut out = std::io::stdout().lock();
+            let mut out = rgit_fs::stdio::stdout().lock();
             let _ = out.write_all(&line);
             let _ = out.write_all(b"\n");
             let _ = out.flush();
@@ -610,12 +610,12 @@ fn run_command(
     command: fn(&mut Context, &[String]) -> CmdResult,
     argv: &[String],
 ) -> Result<i32, Die> {
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let code = match command(ctx, argv) {
         Ok(code) => code,
         Err(e) => e.emit(),
     };
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     Ok(code)
 }
 
@@ -776,7 +776,7 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
         argv.push(info.b_commit.to_hex());
         argv.push(info.w.to_hex());
         argv.push("--".to_owned());
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         return crate::commands::diff::run(ctx, &argv);
     }
     let git = child::Git::new(ctx, &repo)?;

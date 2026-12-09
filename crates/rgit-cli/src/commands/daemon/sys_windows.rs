@@ -25,7 +25,7 @@ pub fn alarm(seconds: u32) {
         std::thread::sleep(Duration::from_secs(u64::from(seconds)));
         if PENDING.load(Ordering::SeqCst) == id {
             // 128 + SIGALRM, what a shell shows for the signal.
-            std::process::exit(142);
+            rgit_fs::exit(142);
         }
     });
 }

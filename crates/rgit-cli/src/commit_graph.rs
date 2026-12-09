@@ -29,9 +29,9 @@ pub fn object_dirs(objects_dir: &Path) -> Vec<PathBuf> {
 
 /// End the command after a fatal commit-graph error (git dies there too).
 pub fn die(msg: &str) -> ! {
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     crate::argv::errln(&format!("fatal: {msg}"));
-    std::process::exit(128)
+    rgit_fs::exit(128)
 }
 
 /// Print the loader's messages.

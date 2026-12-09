@@ -104,7 +104,7 @@ pub(crate) mod imp {
         let _ = stream.shutdown(Shutdown::Write);
         let mut answer = Vec::new();
         let _ = stream.read_to_end(&mut answer);
-        let mut out = io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = out.write_all(&answer);
         let _ = out.flush();
         Ok(0)

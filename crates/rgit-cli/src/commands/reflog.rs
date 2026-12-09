@@ -145,7 +145,7 @@ fn list(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .logs()
         .list()
         .map_err(|e| Die::Fatal(e.to_string()))?;
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     for n in names {
         let _ = writeln!(out, "{n}");
     }
@@ -593,7 +593,7 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
         &crate::odb_env::object_dirs(),
         crate::odb_env::prepare,
     );
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let mut shown = 0;
     for (k, e) in entries.iter().rev().enumerate().skip(start) {
         if o.max_count.is_some_and(|m| shown >= m) {

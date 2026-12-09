@@ -2167,7 +2167,7 @@ impl Output<'_> {
                 }
             }
             false => {
-                let mut o = std::io::stdout().lock();
+                let mut o = rgit_fs::stdio::stdout().lock();
                 let _ = o.write_all(out);
                 let _ = o.flush();
             }
@@ -2381,7 +2381,7 @@ impl Output<'_> {
 
 /// Write the output to stdout and compute the exit code.
 pub fn finish(out: &[u8], changed: bool, opts: &DiffOpts) -> i32 {
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(out);
     let _ = o.flush();
     i32::from(opts.wants_exit_code() && changed)

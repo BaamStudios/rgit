@@ -406,7 +406,7 @@ impl DirDiff<'_> {
     /// Runs the external command or the tool on the two directories.
     fn launch(&self, left: &str, right: &str, root: &Path) -> CmdResult {
         use std::io::Write as _;
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         if let Some(x) = self.extcmd {
             return match rgit_fs::spawn::command(x).raw_args([left, right]).current_dir(root).status() {
                 Ok(s) => Ok(self.finish(s.code().unwrap_or(128))),

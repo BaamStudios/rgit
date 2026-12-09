@@ -473,7 +473,7 @@ pub fn print_tail(omitted: &[ObjectId], tracker: &Tracker, missing_only: bool, n
         }
     }
     out.extend_from_slice(&tracker.report(missing_only, nul));
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = rgit_fs::stdio::stdout().lock();
     let _ = stdout.write_all(&out);
     let _ = stdout.flush();
 }

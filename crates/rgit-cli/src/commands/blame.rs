@@ -557,7 +557,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
         .clone()
         .or_else(|| config.string("blame.date").ok().flatten().map(|v| v.to_string()))
     {
-        Some(d) => rgit_date::parse_date_mode(&d, std::io::IsTerminal::is_terminal(&std::io::stdout()))
+        Some(d) => rgit_date::parse_date_mode(&d, rgit_fs::stdio::is_terminal())
             .map_err(|e| Die::Fatal(e.to_string()))?,
         None => DateMode::new(DateStyle::Iso8601),
     };
@@ -608,7 +608,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
         final_path: &path,
         abbrev: &abbrev_fn,
     };
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = if cli.incremental.get() {
         printer.incremental(&batches, &mut out)
     } else {

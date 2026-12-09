@@ -1219,7 +1219,7 @@ impl<'o> Cmd<'o> {
             }
             out.push(if z { 0 } else { b'\n' });
         }
-        let _ = std::io::stdout().lock().write_all(&out);
+        let _ = rgit_fs::stdio::stdout().lock().write_all(&out);
     }
 
     fn list(&mut self) -> CmdResult {
@@ -1284,7 +1284,7 @@ impl<'o> Cmd<'o> {
             }
             out.extend_from_slice(&v);
             out.push(if z { 0 } else { b'\n' });
-            let _ = std::io::stdout().lock().write_all(&out);
+            let _ = rgit_fs::stdio::stdout().lock().write_all(&out);
             return Ok(0);
         }
         let shown: &[(&Entry, BString)] = if all {
@@ -1305,7 +1305,7 @@ impl<'o> Cmd<'o> {
             }
             out.push(if z { 0 } else { b'\n' });
         }
-        let _ = std::io::stdout().lock().write_all(&out);
+        let _ = rgit_fs::stdio::stdout().lock().write_all(&out);
         Ok(0)
     }
 
@@ -1353,7 +1353,7 @@ impl<'o> Cmd<'o> {
             }
             out.push(if z { 0 } else { b'\n' });
         }
-        let _ = std::io::stdout().lock().write_all(&out);
+        let _ = rgit_fs::stdio::stdout().lock().write_all(&out);
         Ok(0)
     }
 
@@ -1383,7 +1383,7 @@ impl<'o> Cmd<'o> {
                 },
             },
         };
-        let _ = std::io::stdout().lock().write_all(seq.as_bytes());
+        let _ = rgit_fs::stdio::stdout().lock().write_all(seq.as_bytes());
         Ok(0)
     }
 
@@ -1404,7 +1404,7 @@ impl<'o> Cmd<'o> {
         };
         let tty = match stdout_is_tty {
             Some(t) => value::parse_bool(Some(t.as_bytes())).unwrap_or(false),
-            None => std::io::IsTerminal::is_terminal(&std::io::stdout()),
+            None => rgit_fs::stdio::is_terminal(),
         };
         let color = match setting {
             ColorBool::Always => true,

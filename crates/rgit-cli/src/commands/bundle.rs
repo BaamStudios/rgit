@@ -98,7 +98,7 @@ fn open_shown(file: &str, shown: &str) -> Result<OpenBundle, Die> {
 /// The refs of `header` matching `names` (all without names), one per
 /// line: `<id> <name>`.
 fn print_refs(header: &Header, names: &[String]) {
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     for r in &header.references {
         if !names.is_empty() && !names.iter().any(|n| n.as_bytes() == r.name.as_slice()) {
             continue;
@@ -151,11 +151,11 @@ fn verify(ctx: &Context, argv: &[String]) -> CmdResult {
     }
     let h = &bundle.header;
     if quiet.get() == 0 {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = writeln!(out, "{}", msg::contains_refs(h.references.len()));
         drop(out);
         print_refs(h, &[]);
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         if h.prerequisites.is_empty() {
             let _ = writeln!(out, "{}", msg::COMPLETE_HISTORY);
         } else {
@@ -437,7 +437,7 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
         Ok(summary)
     };
     let summary = if file == "-" {
-        let mut out = std::io::BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+        let mut out = std::io::BufWriter::with_capacity(1 << 16, rgit_fs::stdio::stdout().lock());
         let s = write(&mut out)?;
         out.flush().map_err(|e| Die::Fatal(e.to_string()))?;
         s

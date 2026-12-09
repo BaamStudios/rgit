@@ -91,7 +91,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Err(e) => Err(e),
         }
     };
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = out.write_all(&buf);
     let _ = out.flush();
     result

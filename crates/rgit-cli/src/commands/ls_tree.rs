@@ -242,7 +242,7 @@ impl Lister<'_> {
     }
 
     fn flush(&mut self) {
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&self.out);
         let _ = o.flush();
         self.out.clear();

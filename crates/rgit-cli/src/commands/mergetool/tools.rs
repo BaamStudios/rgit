@@ -389,7 +389,7 @@ pub(crate) enum Outcome {
 /// Runs `tool` on `files`; `cwd` is where it runs.
 pub(crate) fn run(config: &ConfigSet, mode: Mode, tool: &str, files: &Files, cwd: &Path) -> Outcome {
     use std::io::Write as _;
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let env: [(&str, &str); 4] = [
         ("BASE", &files.base),
         ("LOCAL", &files.local),
@@ -680,7 +680,7 @@ pub(crate) fn make_temp_dir(prefix: &str) -> std::io::Result<PathBuf> {
 /// processes sharing the input (the tools, the next `difftool` helper).
 pub(crate) fn read_answer() -> Option<String> {
     use std::io::{Read as _, Write as _};
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let mut line = Vec::new();
     let stdin = std::io::stdin();
     #[cfg(unix)]

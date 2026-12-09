@@ -128,7 +128,7 @@ fn warn_and_wait() {
     if set("FILTER_BRANCH_SQUELCH_WARNING") || set("GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS") {
         return;
     }
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = out.write_all(msg::WARNING.as_bytes());
     let _ = out.flush();
     std::thread::sleep(std::time::Duration::from_secs(10));
@@ -167,7 +167,7 @@ impl Runner {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let mut c = Command::new(&self.exe);
         c.raw_args(args)
             .current_dir(&self.cwd)
@@ -1008,7 +1008,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let elapsed = start.elapsed().as_secs();
         let remaining = elapsed * (total - count) as u64 / count as u64;
         {
-            let mut out = std::io::stdout().lock();
+            let mut out = rgit_fs::stdio::stdout().lock();
             let _ = out.write_all(msg::progress(&ids[0].to_hex(), count, total, elapsed, remaining).as_bytes());
             let _ = out.flush();
         }

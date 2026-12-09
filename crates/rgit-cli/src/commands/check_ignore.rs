@@ -125,7 +125,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         nul: nul.get(),
         quote_path,
         found: 0,
-        out: std::io::stdout().lock(),
+        out: rgit_fs::stdio::stdout().lock(),
     };
 
     if stdin.get() {

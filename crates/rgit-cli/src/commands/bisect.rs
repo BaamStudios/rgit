@@ -51,8 +51,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     match cmd {
         "-h" | "--help-all" => {
-            let _ = std::io::stdout().write_all(msg::USAGE.trim_end_matches('\n').as_bytes());
-            let _ = std::io::stdout().write_all(b"\n\n");
+            let _ = rgit_fs::stdio::stdout().write_all(msg::USAGE.trim_end_matches('\n').as_bytes());
+            let _ = rgit_fs::stdio::stdout().write_all(b"\n\n");
             return Ok(0);
         }
         "help" => {
@@ -232,7 +232,7 @@ impl<'c> Bisect<'c> {
     /// Print what was buffered.
     pub fn flush(&mut self) {
         let text = std::mem::take(&mut self.out);
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(text.as_bytes());
         let _ = o.flush();
     }
@@ -296,7 +296,7 @@ impl<'c> Bisect<'c> {
         if quiet {
             args.push("--");
         }
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let status = self
             .child(&args)
             .status()
@@ -326,7 +326,7 @@ impl<'c> Bisect<'c> {
     fn log_cmd(&mut self) -> CmdResult {
         match std::fs::read(self.path("BISECT_LOG")) {
             Ok(data) if self.is_bisecting() || !data.is_empty() => {
-                let mut o = std::io::stdout().lock();
+                let mut o = rgit_fs::stdio::stdout().lock();
                 let _ = o.write_all(&data);
                 Ok(0)
             }
@@ -379,7 +379,7 @@ impl<'c> Bisect<'c> {
         a.push("--bisect".into());
         a.push("--".into());
         let refs: Vec<&str> = a.iter().map(String::as_str).collect();
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let status = self
             .child(&refs)
             .status()

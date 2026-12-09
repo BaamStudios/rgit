@@ -353,7 +353,7 @@ impl Children {
             &rgit_trace::trace2::git_argv(args),
         )
         .map_err(|e| Die::Fatal(e.to_string()))?;
-        let _ = std::io::stdout().write_all(&out.stdout);
+        let _ = rgit_fs::stdio::stdout().write_all(&out.stdout);
         if out.status.success() {
             let _ = std::io::stderr().write_all(&out.stderr);
             return Ok(());

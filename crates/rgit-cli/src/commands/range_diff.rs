@@ -258,7 +258,7 @@ fn ranges(repo: &mut Repo, a: &Args) -> Result<(String, String, Vec<String>), Di
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if argv.len() == 2 && matches!(argv[1].as_str(), "-h" | "--help-all") {
-        let _ = std::io::stdout().write_all(msg::usage().as_bytes());
+        let _ = rgit_fs::stdio::stdout().write_all(msg::usage().as_bytes());
         return Ok(0);
     }
     let a = parse(&argv[1..])?;
@@ -319,7 +319,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         opts.color = Some(Colors::from_config(&repo.config)?);
     }
     let out = range_diff::compare(ctx, &repo, &range1, &range2, &paths, &opts)?;
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = rgit_fs::stdio::stdout().lock();
     let _ = stdout.write_all(&out);
     let _ = stdout.flush();
     Ok(0)

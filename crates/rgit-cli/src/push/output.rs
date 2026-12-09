@@ -145,7 +145,7 @@ pub fn print(refs: &[PushRef], style: &Style<'_>) -> bool {
         if style.done {
             text.push_str("Done\n");
         }
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = out.write_all(&rgit_bstr::to_bytes(&text));
         let _ = out.flush();
     } else {

@@ -216,7 +216,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         return Err(Die::Fatal(e));
     }
     if !quiet.get() {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = out.write_all(&msg::done(
             outcome.reinitialized,
             outcome.shared,

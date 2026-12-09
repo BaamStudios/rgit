@@ -267,6 +267,6 @@ fn fetch_single_pack(
     if !status.success() {
         return Err(Die::Fatal("index-pack failed".into()));
     }
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     Ok(0)
 }

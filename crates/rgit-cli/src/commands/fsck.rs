@@ -142,7 +142,7 @@ fn label(id: &ObjectId, name: Option<&str>) -> String {
 /// Print one event of the checker as git does.
 fn print_event(ev: Event<'_>) {
     let mut err = std::io::stderr().lock();
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = match ev {
         Event::Step(step) => {
             let line = match step {

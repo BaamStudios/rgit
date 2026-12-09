@@ -116,7 +116,7 @@ struct Cli<'c> {
 }
 
 fn out(line: &str) {
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = writeln!(o, "{line}");
     let _ = o.flush();
 }
@@ -166,7 +166,7 @@ impl Cli<'_> {
         quiet: bool,
         capture: bool,
     ) -> Result<(i32, Vec<u8>), Die> {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
         let mut cmd = std::process::Command::new(exe);
         cmd.raw_args(args)
@@ -228,7 +228,7 @@ impl Cli<'_> {
             text.extend_from_slice(&message);
             text.extend_from_slice(format!("{}\n{}", msg::BODY_RULE, msg::APPLY_PROMPT).as_bytes());
             {
-                let mut o = std::io::stdout().lock();
+                let mut o = rgit_fs::stdio::stdout().lock();
                 let _ = o.write_all(&text);
                 let _ = o.flush();
             }
@@ -247,7 +247,7 @@ impl Cli<'_> {
                 }
                 Some('v') => {
                     let patch = std::fs::read(dir.join("patch")).unwrap_or_default();
-                    let mut o = std::io::stdout().lock();
+                    let mut o = rgit_fs::stdio::stdout().lock();
                     let _ = o.write_all(&patch);
                     let _ = o.flush();
                 }
@@ -381,7 +381,7 @@ impl Cli<'_> {
         if !hooks.exists(name) {
             return Ok(true);
         }
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let o = RunOptions::with_args(args.iter().map(String::as_str));
         Ok(crate::hooks::run(&hooks, name, &o)?.ok())
     }
@@ -504,7 +504,7 @@ impl Cli<'_> {
             )
         })?;
         crate::pager::setup(self.ctx, "am", false)?;
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&data);
         let _ = o.flush();
         Ok(0)
@@ -535,7 +535,7 @@ impl Host for Cli<'_> {
     }
 
     fn out_raw(&mut self, text: &[u8]) {
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(text);
         let _ = o.flush();
     }

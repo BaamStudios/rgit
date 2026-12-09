@@ -144,7 +144,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     };
 
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     if stdin.get() > 0 {
         let mut data = Vec::new();
         std::io::stdin()

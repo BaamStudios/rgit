@@ -46,7 +46,7 @@ pub fn prune(
     o: Options,
     stale: Option<&mut StaleFix>,
 ) -> Result<(), Die> {
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let pruned = rgit_porcelain::reflog::prune(repo, common_dir, log, rule, o, stale, &mut |l| {
         let _ = out.write_all(l);
     });

@@ -761,7 +761,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let packs = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
     let write_region = rgit_trace::trace2::region("pack-objects", "write-pack-file", true);
     let summaries = if stdout.get() {
-        let mut out = BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+        let mut out = BufWriter::with_capacity(1 << 16, rgit_fs::stdio::stdout().lock());
         for line in &uri_lines {
             writeln!(out, "{line}").map_err(|e| Die::Fatal(e.to_string()))?;
         }
