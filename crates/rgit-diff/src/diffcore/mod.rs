@@ -425,8 +425,10 @@ fn break_pair<T>(files: &mut Files<'_, T>, i: usize, break_score: u32) -> Option
 /// A rename or copy source.
 struct Src {
     pair: usize,
-    /// A deleted file, or the old half of a broken pair: its last use can
-    /// be a rename.
+    /// A deleted file, or the old half of a broken pair that stays broken:
+    /// its last use can be a rename. The old half of a pair that is
+    /// merged back is only a copy source, but it takes a candidate slot
+    /// in any case.
     deleted: bool,
     /// An unchanged file (`--find-copies-harder`).
     unmodified: bool,
@@ -481,7 +483,7 @@ pub fn run<T: Clone>(
                     if d >= merge_score {
                         Some(true)
                     } else {
-                        copies.then_some(false)
+                        Some(false)
                     }
                 }
                 (Status::Deleted, _) if blob_one(p) => Some(true),
@@ -510,19 +512,13 @@ pub fn run<T: Clone>(
             }
         }
         if !srcs.is_empty() && !dsts.is_empty() {
-            // A broken pair that is merged back unless renamed takes no
-            // copy.
-            let no_copy: Vec<bool> = broken
-                .iter()
-                .map(|b| b.is_some_and(|d| d < merge_score))
-                .collect();
             detect_renames(
                 &mut files,
                 opts,
                 &mut srcs,
                 &dsts,
-                &no_copy,
                 &mut matched,
+                broken.iter().any(Option::is_some),
                 &mut report,
             );
         }
@@ -591,8 +587,8 @@ fn detect_renames<T>(
     opts: &Options,
     srcs: &mut [Src],
     dsts: &[usize],
-    no_copy: &[bool],
     matched: &mut [Option<(usize, u32)>],
+    any_broken: bool,
     report: &mut Report,
 ) {
     let copies = opts.detect == Detect::Copies;
@@ -621,7 +617,7 @@ fn detect_renames<T>(
             break;
         }
         for &d in dsts {
-            if matched[d].is_some() {
+            if matched[d].is_some() || false {
                 continue;
             }
             let oid = files.oid((d, true));
@@ -650,8 +646,14 @@ fn detect_renames<T>(
         }
     }
 
-    let remaining_srcs =
-        |used: &[bool]| -> Vec<usize> { (0..srcs.len()).filter(|&k| copies || !used[k]).collect() };
+    // The sources that take part in scoring. Once a broken pair is in
+    // play, a source that served an exact rename still takes up one of
+    // the candidate slots (observed with the reference git).
+    let remaining_srcs = |used: &[bool]| -> Vec<usize> {
+        (0..srcs.len())
+            .filter(|&k| copies || !used[k] || any_broken)
+            .collect()
+    };
     let remaining_dsts = |matched: &[Option<(usize, u32)>]| -> Vec<usize> {
         dsts.iter()
             .copied()
@@ -732,7 +734,7 @@ fn detect_renames<T>(
             }
         }
         if !skip {
-            match_by_score(files, opts, srcs, &rs, &rd, no_copy, &mut used, matched);
+            match_by_score(files, opts, srcs, &rs, &rd, &mut used, matched);
         }
     }
 
@@ -764,7 +766,6 @@ fn match_by_score<T>(
     srcs: &[Src],
     rs: &[usize],
     rd: &[usize],
-    no_copy: &[bool],
     used: &mut [bool],
     matched: &mut [Option<(usize, u32)>],
 ) {
@@ -773,6 +774,7 @@ fn match_by_score<T>(
     for (di, &d) in rd.iter().enumerate() {
         let name = basename(&files.side((d, true)).path).to_vec();
         let mut best: Vec<(u32, bool, usize, usize)> = Vec::new();
+        let mut ranks: Vec<(u32, bool)> = Vec::new();
         for &k in rs {
             let src = &srcs[k];
             let (sm, dm) = (
@@ -788,13 +790,18 @@ fn match_by_score<T>(
             // (those below the minimum are dropped only later): while
             // there is room the new one takes the next slot, afterwards
             // it takes the slot of the first weakest candidate if it
-            // beats it. The slot order decides between equal scores.
+            // beats it. The slot order decides between equal scores. The
+            // old half of a broken pair compared with its own new half
+            // ranks just above an equal score.
+            let rank = (score, src.pair == d);
             if best.len() < CANDIDATES_PER_DST {
                 best.push((score, same, di, k));
-            } else if let Some(worst) = (0..best.len()).min_by_key(|&w| (best[w].0, w))
-                && best[worst].0 < score
+                ranks.push(rank);
+            } else if let Some(worst) = (0..ranks.len()).min_by_key(|&w| (ranks[w], w))
+                && ranks[worst] < rank
             {
                 best[worst] = (score, same, di, k);
+                ranks[worst] = rank;
             }
         }
         all.extend(best);
@@ -808,7 +815,7 @@ fn match_by_score<T>(
             if score < opts.rename_score || score == 0 || matched[d].is_some() {
                 continue;
             }
-            if round == 0 && (used[k] || !srcs[k].deleted) || round == 1 && no_copy[d] {
+            if round == 0 && (used[k] || !srcs[k].deleted) {
                 continue;
             }
             used[k] = true;

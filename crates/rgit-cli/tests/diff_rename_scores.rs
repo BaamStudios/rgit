@@ -244,9 +244,20 @@ fn tie_fixture(seed: u64) -> Fixture {
     fx.git(["add", "-A"]).git(["commit", "-q", "-m", "second"])
 }
 
+/// The seeds of the tie corpus (`TIE_SEEDS=a..b` widens it for a search).
+fn tie_seeds() -> std::ops::RangeInclusive<u64> {
+    std::env::var("TIE_SEEDS")
+        .ok()
+        .and_then(|v| {
+            let (a, b) = v.split_once("..")?;
+            Some(a.parse().ok()?..=b.parse().ok()?)
+        })
+        .unwrap_or(1..=60)
+}
+
 #[test]
 fn ties_pair_like_git() {
-    for seed in 1..=60 {
+    for seed in tie_seeds() {
         let mut fx = tie_fixture(seed);
         for opts in [
             &["-M"][..],
@@ -255,7 +266,143 @@ fn ties_pair_like_git() {
             &["-C", "-M1%"],
             &["-C", "--find-copies-harder"],
             &["-C", "--find-copies-harder", "-M20%"],
+            &["-B", "-M"],
+            &["-B", "-C"],
+            &["-B", "-M", "-C"],
+            &["-B", "-C", "--find-copies-harder"],
+            &["-B20%/30%", "-M1%", "-C"],
+            &["-B", "-M", "-C", "-C", "-M30%"],
         ] {
+            let mut argv = vec!["diff-tree", "-r", "-l0"];
+            argv.extend_from_slice(opts);
+            argv.extend_from_slice(&["v1", "HEAD"]);
+            if std::env::var_os("TIE_EXPLORE").is_some() {
+                let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    fx.compare(&argv).output_only().run();
+                }));
+                if hit.is_err() {
+                    println!("TIEFAIL seed {seed} {opts:?}");
+                }
+            } else {
+                fx.compare(&argv).output_only().run();
+            }
+        }
+    }
+}
+
+fn lines(prefix: &str, n: usize) -> String {
+    (1..=n).map(|j| format!("{prefix} line {j}\n")).collect()
+}
+
+/// A bare `-M` or `-C` (and a score of 0) after an option with a score
+/// sets the default score again.
+#[test]
+fn bare_rename_options_reset_the_score() {
+    let base = lines("T", 60);
+    let near = base
+        .replace("line 7\n", "LINE 7\n")
+        .replace("line 8\n", "LINE 8\n");
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"])
+        .write("old", &base)
+        .write("keep", lines("K", 60))
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "a"])
+        .git(["tag", "v1"])
+        .tick()
+        .remove("old")
+        .write("weak", base.replace("line 1", "x").replace("line 2", "y"))
+        .write("near", near)
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "b"]);
+    for opts in [
+        &["-M1%", "-M"][..],
+        &["-M1%", "--find-renames"],
+        &["-M90%", "-C"],
+        &["-C1%", "-M"],
+        &["-M1%", "--find-copies"],
+        &["-C90%", "-C"],
+        &["-M0"],
+        &["-M1%", "-M0"],
+        &["-M90%", "-C", "-M1%"],
+    ] {
+        let mut argv = vec!["diff-tree", "-r", "-l0"];
+        argv.extend_from_slice(opts);
+        argv.extend_from_slice(&["v1", "HEAD"]);
+        fx.compare(&argv).output_only().run();
+    }
+}
+
+/// A broken pair takes a copy of another file whatever its own
+/// dissimilarity is: the copy replaces the pair in the output.
+#[test]
+fn broken_pair_takes_a_copy() {
+    for source in ["small", "big", "same", "gone"] {
+        let mut fx = Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q"])
+            .write("x", lines("X", 150))
+            .write("y", lines("Y", 100))
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "a"])
+            .git(["tag", "v1"])
+            .tick()
+            .write("y", format!("{}{}", lines("Y", 80), lines("X", 150)));
+        fx = match source {
+            "small" => fx.write("x", lines("X", 150).replace("line 1\n", "line ONE\n")),
+            "big" => fx.write("x", lines("Z", 100)),
+            "gone" => fx.remove("x"),
+            _ => fx,
+        };
+        fx = fx.git(["add", "-A"]).git(["commit", "-q", "-m", "b"]);
+        for opts in [
+            &["-C"][..],
+            &["-B", "-C"],
+            &["-B20%/30%", "-C"],
+            &["-B20%/90%", "-M"],
+            &["-B", "-M"],
+            &["-B20%/10%", "-C"],
+        ] {
+            let mut argv = vec!["diff-tree", "-r", "-l0"];
+            argv.extend_from_slice(opts);
+            argv.extend_from_slice(&["v1", "HEAD"]);
+            fx.compare(&argv).output_only().run();
+        }
+    }
+}
+
+/// Sources that go with equal scores while a broken pair is around: the
+/// candidate slots still hold the sources of exact renames and the old
+/// half of the broken pair ranks above an equal score.
+#[test]
+fn ties_with_a_broken_pair_and_exact_renames() {
+    for exact in 0..4 {
+        let mut fx = Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q"]);
+        for n in ["b3", "b9", "ba", "bb"] {
+            fx = fx.write(n, lines("T", 60));
+        }
+        fx = fx.write("b6", lines("U", 60));
+        for i in 1..=exact {
+            fx = fx.write(format!("a{i}"), lines(&format!("E{i}"), 60));
+        }
+        fx = fx
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "a"])
+            .git(["tag", "v1"])
+            .tick()
+            .git(["rm", "-rq", "."]);
+        let near = lines("T", 60)
+            .replace("line 7\n", "LINE 7\n")
+            .replace("line 8\n", "LINE 8\n");
+        fx = fx.write("b6", &near).write("b7", &near);
+        for i in 1..=exact {
+            fx = fx.write(format!("xa{i}"), lines(&format!("E{i}"), 60));
+        }
+        let mut fx = fx.git(["add", "-A"]).git(["commit", "-q", "-m", "b"]);
+        for opts in [&["-B", "-M"][..], &["-B", "-C"]] {
             let mut argv = vec!["diff-tree", "-r", "-l0"];
             argv.extend_from_slice(opts);
             argv.extend_from_slice(&["v1", "HEAD"]);

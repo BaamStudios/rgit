@@ -168,7 +168,12 @@ impl SubmoduleFormat {
 /// must be a score.
 fn score_value(value: &str, option: &str) -> Result<u32, Die> {
     match parse_score(value) {
-        (Some(s), "") => Ok(s),
+        // A score of 0 (like none at all) means the default.
+        (Some(s), "") => Ok(if s == 0 {
+            diffcore::DEFAULT_RENAME_SCORE
+        } else {
+            s
+        }),
         _ => Err(usage_exit(msg::invalid_score(option))),
     }
 }
@@ -394,8 +399,13 @@ impl DiffOpts {
             "--ext-diff" => self.ext_diff = Some(true),
             "--no-ext-diff" => self.ext_diff = Some(false),
             "--no-renames" => self.detect = Some(Detect::Off),
-            "-M" | "--find-renames" => self.detect = Some(Detect::Renames),
+            "-M" | "--find-renames" => {
+                // Without a number the score is the default again.
+                self.rename_score = Some(diffcore::DEFAULT_RENAME_SCORE);
+                self.detect = Some(Detect::Renames);
+            }
             "-C" | "--find-copies" => {
+                self.rename_score = Some(diffcore::DEFAULT_RENAME_SCORE);
                 if self.detect == Some(Detect::Copies) {
                     self.copies_harder = true;
                 }
