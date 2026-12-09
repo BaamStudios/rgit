@@ -235,6 +235,8 @@ pub struct Graph {
     side_parents: HashSet<ObjectId>,
     /// `--graph-lane-limit` (0: none).
     lane_limit: usize,
+    /// The next commit has parents that are not drawn (`--first-parent`).
+    hidden_parents: bool,
 }
 
 /// What the graph needs to know about the commit after the current one
@@ -279,7 +281,14 @@ impl Graph {
             cascade: None,
             side_parents: HashSet::new(),
             lane_limit: 0,
+            hidden_parents: false,
         }
+    }
+
+    /// The next commit has parents the drawing leaves out (they only count
+    /// for telling roots from other commits).
+    pub fn set_hidden_parents(&mut self, on: bool) {
+        self.hidden_parents = on;
     }
 
     /// Indent roots (`--graph-indent`, the default).
@@ -375,7 +384,7 @@ impl Graph {
             return;
         };
         let commit = self.commit.expect("commit");
-        if !self.indent || !self.parents.is_empty() || self.mark == b"o" {
+        if !self.indent || !self.parents.is_empty() || self.hidden_parents || self.mark == b"o" {
             return;
         }
         let side = self.side_parents.contains(&commit);
@@ -749,6 +758,11 @@ impl Graph {
     /// The `-.`, `---.` ... after the mark of an octopus merge: two
     /// characters for every parent beyond the first two that leave
     /// straight down or to the right, the last one a `.`.
+    ///
+    /// The colour of a pair is that of the lane the drawing position two
+    /// columns further right per pair leads to (observed): not always the
+    /// lane of the parent itself, and none at all when no lane starts
+    /// there.
     fn octopus(&self, line: &mut Line) {
         let plain = 3 - self.layout.unwrap_or(1);
         let n = self.parents.len();
@@ -757,9 +771,24 @@ impl Graph {
         }
         let dashed = n - plain;
         for k in 0..dashed {
-            let color = self.parent_color(plain + k);
-            line.colored(b'-', color);
-            line.colored(if k + 1 == dashed { b'.' } else { b'-' }, color);
+            let color = self
+                .slots
+                .get(2 * (self.at + 2 + k))
+                .copied()
+                .flatten()
+                .and_then(|t| self.below.get(t))
+                .map(|l| l.color);
+            let last = if k + 1 == dashed { b'.' } else { b'-' };
+            match color {
+                Some(c) => {
+                    line.colored(b'-', c);
+                    line.colored(last, c);
+                }
+                None => {
+                    line.plain(b'-');
+                    line.plain(last);
+                }
+            }
         }
     }
 
