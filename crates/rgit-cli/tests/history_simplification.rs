@@ -425,6 +425,10 @@ fn random_histories_bisect_and_remove_empty() {
                 &["--bisect-vars"],
                 &["--remove-empty", "--boundary"],
                 &["--remove-empty", "--boundary", "--parents"],
+                // The parents of a path-less parent of a merge are cut.
+                &["--sparse", "--remove-empty", "--parents"],
+                &["--sparse", "--remove-empty", "--boundary", "--parents"],
+                &["--sparse", "--remove-empty", "--bisect"],
             ] {
                 for exclude in [None, Some(&side)] {
                     let mut args: Vec<String> = vec!["rev-list".into()];

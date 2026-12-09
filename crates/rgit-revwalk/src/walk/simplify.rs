@@ -101,6 +101,22 @@ impl<S: CommitSource> Walk<S> {
                 self.nodes[n as usize].flags |= ADDED;
                 continue;
             }
+            if !ts
+                && self.opts.remove_empty
+                && self.opts.sparse
+                && count > 1
+                && self.source.only_added(&id, p)?
+            {
+                // With `--sparse` the parent stays, but it ends the
+                // history there (it is still shown, without parents) unless
+                // it was looked at already.
+                if let Some(&pn) = self.index.get(p) {
+                    let pnode = &mut self.nodes[pn as usize];
+                    if pnode.flags & SIMPLIFIED == 0 && !pnode.parents.is_empty() {
+                        pnode.orig_parents = Some(std::mem::take(&mut pnode.parents).into());
+                    }
+                }
+            }
             keep.push(*p);
             same.push(ts);
         }
