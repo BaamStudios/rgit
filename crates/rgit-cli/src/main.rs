@@ -930,6 +930,9 @@ fn run_command_line(args: Vec<String>) -> i32 {
         Err(die) => die.emit(),
     };
     convert::hand_over();
+    if code == 0 && global::failure_at_end() {
+        return 1;
+    }
     code
 }
 

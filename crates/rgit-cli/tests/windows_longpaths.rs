@@ -143,10 +143,8 @@ fn checkout_of_a_long_path_in_an_existing_clone() {
         ]
         .as_slice(),
     ] {
-        // The exit code and the status after the checkout differ from git
-        // wherever a file cannot be written (not only on Windows).
         fx.compare(args.iter().copied())
-            .checks([Check::Stderr, Check::Worktree])
+            .checks(OUTPUT_AND_TREE)
             .run();
     }
 }
