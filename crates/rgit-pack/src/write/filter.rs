@@ -251,18 +251,6 @@ pub(crate) struct Compiled {
 }
 
 impl Compiled {
-    /// Whether objects of `kind` can be listed at all.
-    pub fn allows(&self, kind: ObjectKind) -> bool {
-        self.kinds.as_ref().is_none_or(|k| k.contains(&kind))
-    }
-
-    /// Whether the trees of commits have to be walked.
-    pub fn walks_trees(&self) -> bool {
-        self.tree_depth != Some(0)
-            && (self.allows(ObjectKind::Tree)
-                || (self.allows(ObjectKind::Blob) && self.blob_limit != Some(0)))
-    }
-
     /// Whether trees the reader has are still good delta bases (the reader
     /// has every tree of the history it has).
     pub fn keeps_all_trees(&self) -> bool {
@@ -361,13 +349,11 @@ mod tests {
             .unwrap();
         assert_eq!(c.blob_limit, Some(0));
         assert_eq!(c.tree_depth, Some(2));
-        assert!(c.walks_trees());
         let c = ObjectFilter::parse("object:type=commit")
             .unwrap()
             .compile()
             .unwrap();
-        assert!(!c.walks_trees());
-        assert!(c.allows(ObjectKind::Commit) && !c.allows(ObjectKind::Tree));
+        assert_eq!(c.kinds, Some(vec![ObjectKind::Commit]));
         let c = ObjectFilter::parse("combine:sparse:oid=HEAD:x+sparse:oid=y")
             .unwrap()
             .compile()

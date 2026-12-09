@@ -20,7 +20,9 @@ use rgit_hash::{HashKind, ObjectId, OidMap};
 use rgit_object::{Commit, Tag, TreeIter};
 
 use super::filter::Compiled;
-use super::{FilterError, ObjectFilter, ObjectSource, SparsePatterns, WriteError};
+use super::{
+    FilterError, FilterState, ObjectFilter, ObjectSource, SparsePatterns, Verdict, WriteError,
+};
 use crate::ObjectKind;
 
 /// One tip of a walk.
@@ -503,8 +505,19 @@ pub fn enumerate_with<S: ObjectSource + ?Sized>(
     };
     let no_names = HashMap::new();
     let names = Filtered {
-        sparse: opts.sparse_patterns,
         tip_names: opts.tip_names.unwrap_or(&no_names),
+    };
+    let mut state = match opts.filter {
+        Some(f) => {
+            let mut next = 0;
+            let mut load = |_: &str| -> Result<Box<dyn SparsePatterns + '_>, FilterError> {
+                let p = opts.sparse_patterns[next];
+                next += 1;
+                Ok(Box::new(BorrowedPatterns(p)))
+            };
+            Some(FilterState::new(f, false, &mut load).map_err(WriteError::Filter)?)
+        }
+        None => None,
     };
     let mut edges = Vec::new();
     let listed = walk_objects_filtered(
@@ -514,7 +527,10 @@ pub fn enumerate_with<S: ObjectSource + ?Sized>(
         opts.sparse,
         opts.aggressive,
         Some(&mut edges),
-        filter.as_ref().map(|f| (f, &names)),
+        filter
+            .as_ref()
+            .zip(state.as_mut())
+            .map(|(c, s)| (c, s, &names)),
         opts.unnamed_tips,
         opts.leave_out,
     )?;
@@ -546,33 +562,39 @@ fn walk_objects<S: ObjectSource + ?Sized>(
     )
 }
 
-/// What a filtered walk knows besides the compiled filter.
+/// What a filtered walk knows besides the filter.
 struct Filtered<'a> {
-    /// The patterns of the `sparse:oid=` filters.
-    sparse: &'a [&'a dyn SparsePatterns],
     /// See [`EnumerateOptions::tip_names`].
     tip_names: &'a HashMap<ObjectId, Vec<u8>>,
 }
 
 /// What the filtered tree walk has done so far.
 #[derive(Default)]
-struct FilterState {
+struct WalkState {
     /// Objects in the output.
     listed: HashSet<ObjectId>,
-    /// Blobs the filter left out. A blob named as a tip after a tree
-    /// that holds it is not listed either (as `rev-list` behaves).
-    omitted: HashSet<ObjectId>,
-    /// The smallest depth each tree was expanded at, per set of sparse
-    /// decisions it was expanded under (bit `i`: the patterns of the
-    /// `i`th `sparse:oid=` filter include the tree): a tree found again
-    /// under other decisions is walked again.
-    expanded: HashMap<(ObjectId, u64), u64>,
+    /// Objects the filter has seen and does not want to see again (listed
+    /// or left out). A blob named as a tip after a tree that holds it is
+    /// not listed either (as `rev-list` behaves).
+    seen: HashSet<ObjectId>,
+    /// Trees the filter wants to see again.
+    revisit: HashSet<ObjectId>,
+}
+
+/// A borrowed set of sparse patterns as the filter keeps them.
+struct BorrowedPatterns<'a>(&'a dyn SparsePatterns);
+
+impl SparsePatterns for BorrowedPatterns<'_> {
+    fn decide(&self, path: &[u8], is_dir: bool) -> Option<bool> {
+        self.0.decide(path, is_dir)
+    }
 }
 
 impl<S: ObjectSource + ?Sized> Walker<'_, S> {
-    /// [`Walker::walk_tree`] with a filter: list `root` and what is below
-    /// it as far as `filter` accepts it. `seen` holds what the reader has
-    /// and is not changed.
+    /// List `root` and what is below it as far as the filter accepts it
+    /// (the object filter walk of `rev-list --objects`, see
+    /// [`FilterState`]). `reader` holds what the reader has and is not
+    /// changed.
     ///
     /// A `provided` root (a tree named as a tip) is listed whatever the
     /// filter says, and for `tree:<depth>` its entries have depth 0, like
@@ -580,16 +602,17 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
     #[allow(clippy::too_many_arguments)]
     fn walk_tree_filtered(
         &self,
-        root: ObjectId,
+        id: ObjectId,
+        path: &[u8],
         provided: bool,
-        filter: &Compiled,
-        extra: &Filtered<'_>,
-        seen: &HashSet<ObjectId>,
-        state: &mut FilterState,
+        filter: &mut FilterState<'_>,
+        wants_size: bool,
+        reader: &HashSet<ObjectId>,
+        state: &mut WalkState,
         out: &mut Vec<ListedObject>,
     ) -> Result<(), WriteError> {
         fn push(
-            state: &mut FilterState,
+            state: &mut WalkState,
             out: &mut Vec<ListedObject>,
             id: ObjectId,
             kind: ObjectKind,
@@ -602,145 +625,84 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                 });
             }
         }
-        // Depths here are one more than the filter's: a provided tree is
-        // at 0, the root tree of a commit at 1. Without a depth limit
-        // every tree is expanded once, at "depth 0".
-        let limit = filter.tree_depth;
-        let step = u64::from(limit.is_some());
-        let too_deep = |depth: u64| limit.is_some_and(|d| depth > d);
-        let wants_blobs = filter.allows(ObjectKind::Blob) && filter.blob_limit != Some(0);
-        // Trees are only read for what they hold.
-        let descends = filter.allows(ObjectKind::Tree) || wants_blobs;
-        // Enter a tree: list it and say whether to look at its entries.
-        // Entries that are all too deep are not looked at, except with
-        // `tree:0`, as `rev-list` behaves (see `FilterState::omitted`).
-        let enter = |state: &mut FilterState,
-                     out: &mut Vec<ListedObject>,
-                     id: ObjectId,
-                     name: &[u8],
-                     depth: u64,
-                     mask: u64,
-                     provided: bool|
-         -> bool {
-            if seen.contains(&id) || too_deep(depth) || !(provided || descends) {
-                return false;
-            }
-            match state.expanded.get(&(id, mask)) {
-                Some(&prev) if prev <= depth => return false,
-                _ => state.expanded.insert((id, mask), depth),
-            };
-            if provided || filter.allows(ObjectKind::Tree) {
-                push(state, out, id, ObjectKind::Tree, name);
-            }
-            limit == Some(0) || !too_deep(depth + 1)
-        };
-        // `sparse:oid=`: the patterns see the path of an entry (below a
-        // tree named as a tip, the path starts with its name); one no
-        // pattern matches has the decision of its directory, and the root
-        // is excluded.
-        let sparse = extra.sparse;
-        let decide = |path: &[u8], is_dir: bool, parent: u64| -> u64 {
-            let mut mask = 0;
-            for (i, p) in sparse.iter().enumerate() {
-                let inherited = parent & (1 << i) != 0;
-                if p.decide(path, is_dir).unwrap_or(inherited) {
-                    mask |= 1 << i;
-                }
-            }
-            mask
-        };
-        let all = if sparse.is_empty() {
-            0
-        } else {
-            u64::MAX >> (64 - sparse.len())
-        };
-        let root_path = if provided {
-            extra.tip_names.get(&root).cloned().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let root_depth = if provided { 0 } else { step };
-        if !enter(state, out, root, b"", root_depth, 0, provided) {
+        if reader.contains(&id) || (state.seen.contains(&id) && !state.revisit.contains(&id)) {
             return Ok(());
         }
-        type Frame = (ObjectId, Vec<u8>, usize, u64, Vec<u8>, u64);
-        let mut stack: Vec<Frame> = vec![(
-            root,
-            self.read_kind(&root, ObjectKind::Tree)?,
-            0,
-            root_depth,
-            root_path,
-            0,
-        )];
-        while let Some((tree_id, data, pos, depth, dir, mask)) = stack.last_mut() {
-            let entry = match TreeIter::new(self.hash, &data[*pos..]).next() {
-                None => {
-                    stack.pop();
-                    continue;
-                }
-                Some(Err(_)) => {
-                    return Err(WriteError::Corrupt {
-                        id: *tree_id,
-                        kind: ObjectKind::Tree,
-                    });
-                }
-                Some(Ok(e)) => e,
-            };
-            *pos += entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
-            let id = entry.oid;
-            let child_depth = *depth + step;
-            let mask = *mask;
-            let path = || {
-                let mut p = dir.clone();
-                if !p.is_empty() {
-                    p.push(b'/');
-                }
-                p.extend_from_slice(entry.name);
-                p
-            };
+        let name = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
+        let entered = !provided;
+        let v = if provided {
+            Verdict {
+                show: true,
+                mark_seen: true,
+                skip: false,
+            }
+        } else {
+            filter.begin_tree(&id, path)
+        };
+        if v.mark_seen {
+            state.seen.insert(id);
+            state.revisit.remove(&id);
+        }
+        let end = |filter: &mut FilterState<'_>, state: &mut WalkState| {
+            if entered && filter.end_tree() {
+                state.revisit.insert(id);
+            }
+        };
+        if v.skip {
+            if v.show {
+                push(state, out, id, ObjectKind::Tree, name);
+            }
+            end(filter, state);
+            return Ok(());
+        }
+        let data = self.read_kind(&id, ObjectKind::Tree)?;
+        if v.show {
+            push(state, out, id, ObjectKind::Tree, name);
+        }
+        let mut pos = 0;
+        while let Some(entry) = TreeIter::new(self.hash, &data[pos..]).next() {
+            let entry = entry.map_err(|_| WriteError::Corrupt {
+                id,
+                kind: ObjectKind::Tree,
+            })?;
+            pos += entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
+            let child = entry.oid;
+            let mut sub = path.to_vec();
+            if !sub.is_empty() {
+                sub.push(b'/');
+            }
+            sub.extend_from_slice(entry.name);
             match entry.mode_bits & 0o170000 {
                 0o160000 => {}
                 0o040000 => {
-                    let name = entry.name.to_vec();
-                    let (sub_path, sub_mask) = if sparse.is_empty() {
-                        (Vec::new(), 0)
-                    } else {
-                        let p = path();
-                        let m = decide(&p, true, mask);
-                        (p, m)
-                    };
-                    if enter(state, out, id, &name, child_depth, sub_mask, false) {
-                        let sub = self.read_kind(&id, ObjectKind::Tree)?;
-                        stack.push((id, sub, 0, child_depth, sub_path, sub_mask));
-                    }
+                    self.walk_tree_filtered(
+                        child, &sub, false, filter, wants_size, reader, state, out,
+                    )?;
                 }
                 _ => {
-                    if seen.contains(&id) || state.listed.contains(&id) {
+                    if reader.contains(&child) || state.seen.contains(&child) {
                         continue;
                     }
-                    if !wants_blobs
-                        || too_deep(child_depth)
-                        || (!sparse.is_empty() && decide(&path(), false, mask) != all)
-                    {
-                        state.omitted.insert(id);
-                        continue;
-                    }
-                    if let Some(max) = filter.blob_limit {
-                        let size = match self.source.header(&id) {
-                            Ok(Some((_, size))) => size,
-                            Ok(None) => return Err(WriteError::Missing(id)),
-                            Err(e) => return Err(WriteError::read(id, e)),
-                        };
-                        if size >= max {
-                            state.omitted.insert(id);
-                            continue;
+                    let size = if wants_size {
+                        match self.source.header(&child) {
+                            Ok(Some((_, size))) => Some(size),
+                            Ok(None) => return Err(WriteError::Missing(child)),
+                            Err(e) => return Err(WriteError::read(child, e)),
                         }
+                    } else {
+                        None
+                    };
+                    let v = filter.blob(&child, &sub, size);
+                    if v.mark_seen {
+                        state.seen.insert(child);
                     }
-                    let name = entry.name.to_vec();
-                    push(state, out, id, ObjectKind::Blob, &name);
+                    if v.show {
+                        push(state, out, child, ObjectKind::Blob, entry.name);
+                    }
                 }
             }
         }
+        end(filter, state);
         Ok(())
     }
 }
@@ -753,7 +715,7 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     sparse: bool,
     aggressive: bool,
     mut edge_objects: Option<&mut Vec<ListedObject>>,
-    filter: Option<(&Compiled, &Filtered<'_>)>,
+    filter: Option<(&Compiled, &mut FilterState<'_>, &Filtered<'_>)>,
     unnamed_tips: &[ObjectId],
     leave_out: LeaveOut<'_>,
 ) -> Result<Vec<ListedObject>, WriteError> {
@@ -936,43 +898,63 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
 
     let mut out: Vec<ListedObject> = Vec::with_capacity(commits.len() * 4);
     let mut listed: HashSet<ObjectId> = HashSet::new();
-    if let Some((filter, extra)) = filter {
+    if let Some((compiled, filter, extra)) = filter {
         // The tips are listed whatever the filter says.
         let provided: HashSet<ObjectId> = include_commits.iter().copied().collect();
-        let all_commits = filter.allows(ObjectKind::Commit);
+        let all_commits = filter.shows(ObjectKind::Commit);
         for id in &commits {
             if all_commits || provided.contains(id) {
                 out.push(ListedObject::new(*id, ObjectKind::Commit));
             }
         }
+        let wants_size = compiled.blob_limit.is_some();
         // The objects named as tips, in their order. A tree or blob from
         // a tip nobody named goes through the filter like the root tree
         // (or a file in the root tree) of a commit.
-        let mut state = FilterState::default();
+        let mut state = WalkState::default();
+        // The root tree of a listed commit is not given by the user even
+        // when a tip names it too.
+        let mut commit_roots: HashSet<ObjectId> = HashSet::new();
+        for id in &commits {
+            commit_roots.insert(w.commit(id)?.tree);
+        }
         for o in pending {
-            let named = !unnamed.contains(&o.id);
+            let named = !unnamed.contains(&o.id) && !commit_roots.contains(&o.id);
             match o.kind {
                 ObjectKind::Tree => {
-                    w.walk_tree_filtered(o.id, named, filter, extra, &seen, &mut state, &mut out)?;
+                    let path = if named {
+                        extra.tip_names.get(&o.id).cloned().unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    w.walk_tree_filtered(
+                        o.id, &path, named, filter, wants_size, &seen, &mut state, &mut out,
+                    )?;
                 }
                 ObjectKind::Blob if !named => {
-                    let mut wanted = filter.allows(ObjectKind::Blob)
-                        && filter.tree_depth != Some(0)
-                        && !seen.contains(&o.id);
-                    if let (true, Some(max)) = (wanted, filter.blob_limit) {
-                        wanted = match w.source.header(&o.id) {
-                            Ok(Some((_, size))) => size < max,
+                    if seen.contains(&o.id) || state.seen.contains(&o.id) {
+                        continue;
+                    }
+                    let size = if wants_size {
+                        match w.source.header(&o.id) {
+                            Ok(Some((_, size))) => Some(size),
                             Ok(None) => return Err(WriteError::Missing(o.id)),
                             Err(e) => return Err(WriteError::read(o.id, e)),
-                        };
+                        }
+                    } else {
+                        None
+                    };
+                    let v = filter.blob(&o.id, b"", size);
+                    if v.mark_seen {
+                        state.seen.insert(o.id);
                     }
-                    if wanted && state.listed.insert(o.id) {
+                    if v.show && state.listed.insert(o.id) {
                         out.push(o);
                     }
                 }
                 _ => {
                     if !seen.contains(&o.id)
-                        && !state.omitted.contains(&o.id)
+                        && !state.seen.contains(&o.id)
                         && state.listed.insert(o.id)
                     {
                         out.push(o);
@@ -983,7 +965,9 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
         if filter.walks_trees() {
             for id in commits.iter().filter(|id| !stops(id)) {
                 let tree = w.commit(id)?.tree;
-                w.walk_tree_filtered(tree, false, filter, extra, &seen, &mut state, &mut out)?;
+                w.walk_tree_filtered(
+                    tree, b"", false, filter, wants_size, &seen, &mut state, &mut out,
+                )?;
             }
         }
         return Ok(out);

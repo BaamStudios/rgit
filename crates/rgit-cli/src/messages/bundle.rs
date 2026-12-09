@@ -81,8 +81,3 @@ pub const NEED_REPO_CREATE: &str = "Need a repository to create a bundle.";
 pub fn cannot_create_dir(path: &str) -> String {
     format!("cannot create '{path}': Is a directory")
 }
-
-/// `fatal:` for a filter rgit cannot apply yet.
-pub fn filter_not_supported(name: &str) -> String {
-    format!("{name} filters are not supported by rgit yet")
-}

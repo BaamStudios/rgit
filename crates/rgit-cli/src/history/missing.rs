@@ -87,6 +87,31 @@ impl Tracker {
         kind: &'static str,
         path: Option<&[u8]>,
     ) -> Result<(), Die> {
+        self.missing_listed(id, kind, path, true)
+    }
+
+    /// [`Tracker::missing`] for an object named as a start of the walk: it
+    /// is noted without its type.
+    pub fn missing_tip(&mut self, id: &ObjectId, kind: &'static str) -> Result<(), Die> {
+        self.missing(id, kind, None)?;
+        if let Some(last) = self.found.last_mut().filter(|l| l.0 == *id) {
+            last.1 = "";
+        }
+        Ok(())
+    }
+
+    /// [`Tracker::missing`] for an object the walk does not list (a tree
+    /// the filter left out): it can still be fatal, but is not noted.
+    pub fn missing_listed(
+        &mut self,
+        id: &ObjectId,
+        kind: &'static str,
+        path: Option<&[u8]>,
+        listed: bool,
+    ) -> Result<(), Die> {
+        if !listed && self.action != Missing::Error {
+            return Ok(());
+        }
         let promised = || self.promisor.as_ref().is_some_and(|p| p.contains(id));
         match self.action {
             Missing::Error if self.exclude_promisor && promised() => {}
@@ -104,10 +129,15 @@ impl Tracker {
             }
             _ => {}
         }
-        if self.seen.insert(*id) {
+        if listed && self.seen.insert(*id) {
             self.found.push((*id, kind, path.map(<[u8]>::to_vec)));
         }
         Ok(())
+    }
+
+    /// Whether this is `--missing=allow-promisor`.
+    pub fn is_allow_promisor(&self) -> bool {
+        self.action == Missing::AllowPromisor
     }
 
     /// A commit the walk passes over.
@@ -149,9 +179,13 @@ impl Tracker {
                         out.extend_from_slice(p);
                         out.push(0);
                     }
-                    out.extend_from_slice(b"type=");
-                    out.extend_from_slice(kind.as_bytes());
-                    out.push(0);
+                    // A start of the walk (a tip, a tag target) comes
+                    // without a type.
+                    if !kind.is_empty() {
+                        out.extend_from_slice(b"type=");
+                        out.extend_from_slice(kind.as_bytes());
+                        out.push(0);
+                    }
                 }
                 continue;
             }
@@ -164,8 +198,10 @@ impl Tracker {
                     out.extend_from_slice(b" path=");
                     quote_info(&mut out, p);
                 }
-                out.extend_from_slice(b" type=");
-                out.extend_from_slice(kind.as_bytes());
+                if !kind.is_empty() {
+                    out.extend_from_slice(b" type=");
+                    out.extend_from_slice(kind.as_bytes());
+                }
             }
             out.push(b'\n');
         }
@@ -190,6 +226,10 @@ fn quote_info(out: &mut Vec<u8>, path: &[u8]) {
 pub struct Trees<'r, 'a> {
     pub repo: &'r Repo<'a>,
     pub missing: Shared,
+    /// The tree being read is not listed (the filter left it out).
+    pub unlisted: bool,
+    /// The tree being read is a start of the walk.
+    pub tip: bool,
 }
 
 impl Trees<'_, '_> {
@@ -276,7 +316,13 @@ impl TreeSource for Trees<'_, '_> {
         match self.repo.objects.read(id) {
             Ok(Some((ObjectKind::Tree, data))) => self.parse_into(id, data, out).map(|()| true),
             Ok(None) => {
-                self.missing.borrow_mut().missing(id, "tree", Some(path))?;
+                // A missing start of the walk is let go by
+                // `--missing=allow-promisor`.
+                let mut m = self.missing.borrow_mut();
+                if self.tip && m.is_allow_promisor() {
+                    return Ok(false);
+                }
+                m.missing_listed(id, "tree", Some(path), !self.unlisted)?;
                 Ok(false)
             }
             Ok(Some(_)) => {
@@ -285,6 +331,14 @@ impl TreeSource for Trees<'_, '_> {
             }
             _ => Err(Die::Fatal(msg::bad_tree_object(&id.to_hex()))),
         }
+    }
+
+    fn set_unlisted(&mut self, unlisted: bool) {
+        self.unlisted = unlisted;
+    }
+
+    fn set_tip(&mut self, tip: bool) {
+        self.tip = tip;
     }
 
     fn peek_blob(&mut self, id: &ObjectId) -> Option<Option<u64>> {
@@ -442,18 +496,21 @@ impl Patterns {
 
 impl SparsePatterns for Patterns {
     fn decide(&self, path: &[u8], is_dir: bool) -> Option<bool> {
+        // A pattern anchored at the top does not match the empty path
+        // (a blob given on the command line has none), as observed.
         self.0
             .last_match(path, is_dir, false)
+            .filter(|p| !(path.is_empty() && p.text().starts_with(b"/")))
             .map(|p| !p.is_negative())
     }
 }
 
 /// The object filter of `--filter` (several combine), or `None`.
-pub fn object_filter(repo: &Repo<'_>, opts: &Options) -> Result<Option<FilterState>, Die> {
+pub fn object_filter(repo: &Repo<'_>, opts: &Options) -> Result<Option<FilterState<'static>>, Die> {
     let Some((filter, _)) = crate::promisor::parse_filters(&opts.filters)? else {
         return Ok(None);
     };
-    let mut sparse = |spec: &str| -> Result<Box<dyn SparsePatterns>, Die> {
+    let mut sparse = |spec: &str| -> Result<Box<dyn SparsePatterns + 'static>, Die> {
         let id = repo.resolver.resolve(spec).ok();
         let p = Patterns::load(spec, id, |id| repo.objects.read(id).ok().flatten())?;
         Ok(Box::new(p))
