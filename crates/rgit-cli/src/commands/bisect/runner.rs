@@ -13,7 +13,7 @@ use crate::prelude::*;
 /// Run `command` (already quoted) through the shell; the exit code, or -1
 /// for a signal.
 fn run_shell(b: &Bisect<'_>, command: &str) -> Result<i32, Die> {
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let status = rgit_fs::spawn::shell_command(command, command)
         .envs(b.ctx.child_env())
         .current_dir(b.work_dir())

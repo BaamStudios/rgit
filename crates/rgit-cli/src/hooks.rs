@@ -112,7 +112,7 @@ fn notices() -> Option<rgit_hook::Notices> {
 fn output() -> rgit_hook::Output {
     rgit_hook::Output::direct(std::io::stderr(), stderr_stdio, || {
         use std::io::Write as _;
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
     })
 }
 

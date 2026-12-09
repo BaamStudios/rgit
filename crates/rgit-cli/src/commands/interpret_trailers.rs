@@ -182,7 +182,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 }
 
 fn write_stdout(out: &[u8]) {
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = rgit_fs::stdio::stdout().lock();
     let _ = stdout.write_all(out);
     let _ = stdout.flush();
 }

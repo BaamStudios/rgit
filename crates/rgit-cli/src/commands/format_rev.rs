@@ -82,7 +82,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let hex_len = repo.hash.hex_len();
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
-    let mut stdout = std::io::stdout();
+    let mut stdout = rgit_fs::stdio::stdout();
     let mut record = Vec::new();
     loop {
         record.clear();

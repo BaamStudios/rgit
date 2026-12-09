@@ -45,9 +45,9 @@ pub fn resolve_alternates(objects_dir: &Path) -> Vec<PathBuf> {
 /// `fatal: <text>` and 128.
 pub fn print_error(e: &rgit_odb::Error) {
     if let rgit_odb::Error::MultiPackIndex(text) = e {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         eprintln!("fatal: {text}");
-        std::process::exit(128);
+        rgit_fs::exit(128);
     }
     let mut err = std::io::stderr().lock();
     for line in e.skipped_copy_lines() {

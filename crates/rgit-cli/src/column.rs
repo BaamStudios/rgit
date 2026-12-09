@@ -10,8 +10,6 @@
 //! with `dense` each column is as wide as its own cells and more columns
 //! are tried as long as they fit.
 
-use std::io::IsTerminal;
-
 use rgit_config::ConfigSet;
 
 use crate::messages::column as msg;
@@ -108,7 +106,7 @@ impl Mode {
         match self.enable {
             Enable::Never => false,
             Enable::Always => true,
-            Enable::Auto => std::io::stdout().is_terminal() || crate::pager::in_use(),
+            Enable::Auto => rgit_fs::stdio::is_terminal() || crate::pager::in_use(),
         }
     }
 }

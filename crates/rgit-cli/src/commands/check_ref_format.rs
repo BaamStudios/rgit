@@ -85,7 +85,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if normalize {
         match normalize_refname(&crate::argv::bytes(name), flags) {
             Ok(n) => {
-                let mut out = std::io::stdout().lock();
+                let mut out = rgit_fs::stdio::stdout().lock();
                 let _ = out.write_all(&n);
                 let _ = out.write_all(b"\n");
                 Ok(0)

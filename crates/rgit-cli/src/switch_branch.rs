@@ -121,7 +121,7 @@ fn merge_mode() -> Option<MergeMode> {
 /// Runs `rgit <args>` with `env`: (exit code, standard output, standard
 /// error).
 fn run_stash(mode: &MergeMode, args: &[&str]) -> Result<(i32, Vec<u8>, Vec<u8>), Die> {
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let exe = rgit_fs::spawn::self_exe().map_err(|e| Die::Fatal(e.to_string()))?;
     let mut cmd = std::process::Command::new(exe);
     if let Some(style) = &mode.style {
@@ -584,7 +584,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
     let merging = carried;
     if let Some(m) = &moved {
         if !req.quiet && !m.changes.is_empty() && !merging {
-            let mut o = std::io::stdout().lock();
+            let mut o = rgit_fs::stdio::stdout().lock();
             let _ = o.write_all(&m.changes);
             let _ = o.flush();
         }
@@ -716,7 +716,7 @@ pub fn switch(repo: &Repo, revs: &Revs, req: Request) -> CmdResult {
             at_line_start = *b == b'\n';
         }
         if !changes.is_empty() {
-            let mut o = std::io::stdout().lock();
+            let mut o = rgit_fs::stdio::stdout().lock();
             let _ = writeln!(o, "{}", msg::LOCAL_CHANGES_HEADER);
             let _ = o.write_all(&changes);
             let _ = o.flush();

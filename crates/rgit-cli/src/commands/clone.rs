@@ -1530,7 +1530,7 @@ fn update_submodules(
             .map(|(k, v)| (k, v)),
     );
     cmd.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let status = cmd
         .raw_args(&args)
         .current_dir(root)

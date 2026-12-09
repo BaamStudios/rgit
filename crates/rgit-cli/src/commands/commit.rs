@@ -1548,8 +1548,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 last = Some(e.path());
             }
         }
-        let _ = std::io::stdout().write_all(&listed);
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().write_all(&listed);
+        let _ = rgit_fs::stdio::stdout().flush();
         eprintln!("error: {}", msg::UNMERGED);
         advisor
             .advise_without_footer(Advice::ResolveConflict, msg::UNMERGED_HINT)
@@ -1648,7 +1648,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 )?);
             }
         }
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&out);
         let _ = o.flush();
         return Ok(if committable { 0 } else { 1 });
@@ -2033,7 +2033,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 untracked_not_listed: false,
             },
         );
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&text);
         let _ = o.flush();
         return Ok(1);
@@ -2249,7 +2249,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         };
         out.extend_from_slice(&diff_summary(&repo, &pairs, quote_high));
     }
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(&out);
     let _ = o.flush();
     drop(o);

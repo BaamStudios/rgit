@@ -163,7 +163,7 @@ impl Connection<'_> {
             msg::ACCESS_DENIED
         };
         let text = format!("ERR {}", msg::client_error(reason, dir));
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         if let Ok(packet) = rgit_protocol::pktline::encode(text.as_bytes()) {
             let _ = out.write_all(&packet);
             let _ = out.flush();

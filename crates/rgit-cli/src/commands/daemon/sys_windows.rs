@@ -25,7 +25,7 @@ pub fn alarm(seconds: u32) {
         std::thread::sleep(Duration::from_secs(u64::from(seconds)));
         if PENDING.load(Ordering::SeqCst) == id {
             // 128 + SIGALRM, what a shell shows for the signal.
-            std::process::exit(142);
+            rgit_fs::exit(142);
         }
     });
 }
@@ -56,4 +56,33 @@ pub fn syslog(_priority: Priority, message: &str) {
 /// The canonical name of `host`: not known without `getaddrinfo`.
 pub fn canonical_name(_host: &str) -> Option<String> {
     None
+}
+
+unsafe extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+    fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+}
+
+/// Ask `pid` to end: Windows has no SIGTERM, the process is ended.
+pub fn terminate(pid: u32) {
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    // SAFETY: the pid is one of a child we started; a process that is gone
+    // is an error we do not care about.
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !h.is_null() {
+            // 128 + SIGTERM, what a shell shows for the signal.
+            TerminateProcess(h, 143);
+            CloseHandle(h);
+        }
+    }
+}
+
+/// `--detach`: the daemon runs without a console, and Ctrl+C of the
+/// terminal that started it does not reach it.
+pub fn new_session(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt as _;
+    // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    command.creation_flags(0x0000_0008 | 0x0000_0200);
 }

@@ -314,7 +314,7 @@ pub fn attr_retain(
 /// (works outside a repository).
 pub fn help(argv: &[String], usage: &str) -> Option<i32> {
     if argv.len() == 2 && matches!(argv[1].as_str(), "-h" | "--help-all") {
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = std::io::Write::write_all(&mut o, usage.as_bytes());
         return Some(0);
     }

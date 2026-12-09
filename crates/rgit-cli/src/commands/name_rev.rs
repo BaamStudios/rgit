@@ -192,7 +192,7 @@ fn name_and_print<S: CommitSource<Error = ObjectId>>(
             .or_else(|| names.objects.get(id).cloned())
     };
 
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     if opts.annotate_stdin {
         let hexlen = objects.hash_kind().hex_len();
         let stdin = std::io::stdin();

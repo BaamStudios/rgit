@@ -92,7 +92,7 @@ done have their own issues:
 |---|---|
 | #679 | the test targets that fail on the Windows runner (`ci/platform/windows.txt`) |
 | #681 | path handling: drive letters, UNC paths, backslashes on the command line, `\\?\` prefixes, reserved device names |
-| #682 | process handling: the credential cache daemon and the daemon on named pipes (the rest is done, see below) |
+| #682 | process handling (done, see below) |
 | #683 | file modes, symbolic links without the privilege to create them, stat data and time stamp resolution |
 | #684 | the conformance suite on macOS and Windows runners |
 
@@ -110,7 +110,22 @@ Process handling on Windows follows Git for Windows:
   temporary files (and a clone in progress) are removed by a console control
   handler on Ctrl+C, Ctrl+Break, closing the console, logoff and shutdown
   (`rgit-fs/src/registry.rs`); the process then ends with 0xC000013A as usual.
-  `print!` to a closed pipe ends rgit quietly with status 141.
+  A write to standard output that fails because the reader of the pipe is
+  gone (`rgit log | head`) ends rgit quietly with status 141, as Git for
+  Windows does (`rgit_fs::stdio::stdout`, and the panic of `print!`);
+  `cat-file --batch` reports `Invalid argument` and exits 128, like
+  Git for Windows. `rgit_fs::exit` replaces `std::process::exit`, which on
+  Windows skips the `atexit` hook that removes lock files.
+- `PATH` of hooks and other `sh` children starts with `<Git for Windows>/usr/bin`
+  and `$HOME/bin`, also when rgit.exe is outside the installation (the
+  installation that provides `sh.exe` is used). Programs are found by
+  `.exe` only, as in Git for Windows: a `foo.cmd` on `PATH` is not found as
+  `foo` (aliases, editors, helpers), only as `foo.cmd`.
+- `credential-cache` uses an AF_UNIX socket (`~/.cache/git/credential/socket`),
+  compatible with the client and daemon of Git for Windows in both
+  directions. `rgit daemon` listens on Windows; each connection is served by
+  a child process whose standard input and output are pipes, relayed to the
+  connection by threads (sockets are not inherited on Windows).
 - `HOME` defaults to `%HOMEDRIVE%%HOMEPATH%` (else `%USERPROFILE%`), and the
   system configuration file is `<Git for Windows>/etc/gitconfig`
   (`core.autocrlf=true`, `core.symlinks=false`, ...), found from the running

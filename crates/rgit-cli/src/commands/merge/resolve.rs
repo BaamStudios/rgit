@@ -33,13 +33,13 @@ pub(crate) fn print(lines: &[Line]) {
     use std::io::Write as _;
     for l in lines {
         if l.err {
-            let _ = std::io::stdout().flush();
+            let _ = rgit_fs::stdio::stdout().flush();
             eprintln!("{}", l.text);
         } else {
             println!("{}", l.text);
         }
     }
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
 }
 
 fn die(e: core::Error) -> Die {

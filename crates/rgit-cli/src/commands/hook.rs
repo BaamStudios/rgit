@@ -177,7 +177,7 @@ fn list(argv: &[String], hooks: &Hooks) -> CmdResult {
         out.push_str(n);
         out.push(end);
     }
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(out.as_bytes());
     let _ = o.flush();
     Ok(0)

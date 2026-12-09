@@ -276,7 +276,7 @@ pub fn in_use() -> bool {
 
 /// Close the pager's input and wait for it (at exit).
 pub fn finish() {
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let _ = std::io::stderr().flush();
     imp::finish();
 }
@@ -413,7 +413,7 @@ fn children_key(ctx: &Context) -> ChildrenKey {
 /// [`setup_for`] with the configuration read by [`config`] (only when a
 /// pager is possible at all).
 pub fn setup(ctx: &Context, cmd: &str, default: bool) -> Result<(), Die> {
-    if ctx.paginate == Some(false) || started() || !std::io::stdout().is_terminal() {
+    if ctx.paginate == Some(false) || started() || !rgit_fs::stdio::is_terminal() {
         return Ok(());
     }
     setup_for(ctx, &config(ctx), cmd, default)
@@ -422,7 +422,7 @@ pub fn setup(ctx: &Context, cmd: &str, default: bool) -> Result<(), Die> {
 /// Start the pager for `cmd` if the options and configuration ask for it;
 /// `default` is whether the command pages by default.
 pub fn setup_for(ctx: &Context, config: &ConfigSet, cmd: &str, default: bool) -> Result<(), Die> {
-    if ctx.paginate == Some(false) || started() || !std::io::stdout().is_terminal() {
+    if ctx.paginate == Some(false) || started() || !rgit_fs::stdio::is_terminal() {
         return Ok(());
     }
     // `--paginate` uses the default pager, not `pager.<cmd>`.
@@ -455,7 +455,7 @@ pub fn command(config: &ConfigSet, env: &dyn Environment, command: Option<&str>)
 /// Start the pager (`command` from `pager.<cmd>`, else the default one)
 /// when stdout is a terminal.
 pub fn start(ctx: &Context, config: &ConfigSet, command: Option<&str>) -> Result<(), Die> {
-    if started() || !std::io::stdout().is_terminal() {
+    if started() || !rgit_fs::stdio::is_terminal() {
         return Ok(());
     }
     let env = SystemEnv::default();
@@ -470,7 +470,7 @@ fn spawn(ctx: &Context, pager: &str) -> Result<(), Die> {
     use std::os::fd::IntoRawFd;
     use std::process::Stdio;
 
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let mut cmd = rgit_ident::editor::shell_command(pager, &[]);
     cmd.stdin(Stdio::piped());
     cmd.envs(ctx.child_env());
@@ -522,7 +522,7 @@ fn spawn(ctx: &Context, pager: &str) -> Result<(), Die> {
 fn spawn(ctx: &Context, pager: &str) -> Result<(), Die> {
     use std::process::Stdio;
 
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let mut cmd = rgit_ident::editor::shell_command(pager, &[]);
     cmd.stdin(Stdio::piped());
     cmd.envs(ctx.child_env());

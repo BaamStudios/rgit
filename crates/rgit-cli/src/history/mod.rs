@@ -25,7 +25,7 @@ pub(crate) mod tips;
 use rgit_porcelain::pretty::userformat;
 
 use std::collections::HashMap;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Read, Write};
 
 use rgit_config::ConfigSet;
 use rgit_date::DateContext;
@@ -672,7 +672,7 @@ impl CommitSource for Commits<'_, '_> {
                 Err(Die::Fatal(m)) => {
                     // A failing textconv filter is fatal like in git.
                     crate::argv::errln(&format!("fatal: {m}"));
-                    std::process::exit(128);
+                    rgit_fs::exit(128);
                 }
                 Err(_) => return Err(*id),
             }
@@ -935,7 +935,7 @@ fn run_main(ctx: &Context, cmd: Command, argv: &[String], show: bool) -> Result<
             (Command::Log, "-h") => msg::LOG_USAGE,
             (Command::Log, _) => msg::LOG_USAGE_ALL,
         };
-        let _ = std::io::stdout().write_all(text.as_bytes());
+        let _ = rgit_fs::stdio::stdout().write_all(text.as_bytes());
         return Ok(0);
     }
     let mut opts = Options::parse(cmd, argv)?;
@@ -3130,7 +3130,7 @@ impl Printer<'_, '_> {
         } else if let Some(f) = self.sink.as_mut() {
             let _ = f.write_all(&self.out);
         } else if !self.opts.quiet {
-            let mut lock = std::io::stdout().lock();
+            let mut lock = rgit_fs::stdio::stdout().lock();
             let _ = lock.write_all(&self.out);
             let _ = lock.flush();
         }
@@ -3175,7 +3175,7 @@ fn want_decorate(config: &ConfigSet, opt: Option<Decorate>) -> bool {
             Ok(Some(v)) if v != "auto" => {
                 rgit_config::value::parse_bool(Some(v.as_ref())).unwrap_or(false)
             }
-            _ => std::io::stdout().is_terminal(),
+            _ => rgit_fs::stdio::is_terminal(),
         },
     }
 }
@@ -3266,7 +3266,7 @@ fn show_objects(
                 // Large blobs go to the output as a stream.
                 p.flush();
                 if !p.opts.quiet {
-                    let mut out = std::io::stdout().lock();
+                    let mut out = rgit_fs::stdio::stdout().lock();
                     let _ = std::io::copy(&mut reader, &mut out);
                     let _ = out.flush();
                 }

@@ -233,7 +233,8 @@ fn die_by_sigpipe_on_broken_stdout() {
 
 /// Windows has no SIGPIPE: a write to a pipe whose reader is gone fails
 /// (`print!` panics). Git for Windows ends quietly with status 141 (128 +
-/// SIGPIPE, observed with `git log | head -1`); so do we.
+/// SIGPIPE, observed with `git log | head -1`); so do we. The writes of
+/// `rgit_fs::stdio::stdout` do the same without a panic.
 #[cfg(windows)]
 fn die_by_sigpipe_on_broken_stdout() {
     let previous = std::panic::take_hook();
@@ -249,8 +250,7 @@ fn die_by_sigpipe_on_broken_stdout() {
                 m.contains("pipe")
             }
         }) {
-            rgit_fs::remove_registered_files();
-            std::process::exit(141);
+            rgit_fs::stdio::die_by_sigpipe();
         }
         previous(info);
     }));
@@ -340,7 +340,7 @@ fn program_name(argv0: &str) -> &str {
 fn print_main_help() {
     let mut text = String::new();
     commands::help::common_help(&mut text);
-    let _ = std::io::stdout().write_all(text.as_bytes());
+    let _ = rgit_fs::stdio::stdout().write_all(text.as_bytes());
 }
 
 /// Run a command; `argv[0]` is its name: a built-in, else an external
@@ -651,8 +651,15 @@ fn set_home_if_unset() {
 /// Git for Windows started outside an MSYS shell (`MSYSTEM` unset or empty)
 /// from `<root>/<mingw64>/bin` or `<root>/<mingw64>/libexec/git-core` sets
 /// `MSYSTEM` after the directory (`mingw64` gives `MINGW64`) and puts
-/// `$HOME/bin`, `<root>/<mingw64>/bin` and `<root>/usr/bin` in front of
-/// `PATH`, so that its helpers and the programs they need are found.
+/// `<root>/<mingw64>/bin`, `<root>/usr/bin` and `$HOME/bin` (in this order,
+/// observed with Git for Windows 2.56.1 inside a hook) in front of `PATH`,
+/// so that its helpers and the programs they need (`sleep`, `cat`...) are
+/// found by the hooks, aliases and editors that run through `sh`.
+///
+/// Outside such a tree (a development build, a copy of `rgit.exe`) the
+/// installation of Git for Windows that provides `sh.exe` stands in for
+/// it, except that `<root>/<mingw64>/bin` stays out of `PATH`: it holds a
+/// `git.exe` that must not shadow ours.
 #[cfg(windows)]
 fn adjust_msys_environment() {
     use std::ffi::OsString;
@@ -672,30 +679,54 @@ fn adjust_msys_environment() {
     } else if dir.and_then(|d| d.file_name()).is_some_and(|n| n == "bin") {
         dir = dir.and_then(|d| d.parent());
     } else {
-        return;
+        dir = None;
     }
-    let Some(prefix) = dir else {
-        return;
+    const SYSTEMS: [&str; 6] = [
+        "mingw32",
+        "mingw64",
+        "clang32",
+        "clang64",
+        "clangarm64",
+        "ucrt64",
+    ];
+    let in_tree = dir
+        .filter(|prefix| {
+            prefix
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| SYSTEMS.contains(&n.to_ascii_lowercase().as_str()))
+        })
+        .and_then(|prefix| Some((prefix.to_owned(), prefix.parent()?.to_owned())));
+    let (system, bin, root) = match in_tree {
+        Some((prefix, root)) => {
+            let name = prefix.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            (
+                Some(name.to_ascii_lowercase()),
+                Some(rgit_fs::path::join(&prefix, "bin")),
+                root,
+            )
+        }
+        None => {
+            let Some(root) = rgit_fs::spawn::git_install_root() else {
+                return;
+            };
+            // The newest system first, as Git for Windows ships it.
+            let system = ["ucrt64", "mingw64", "clangarm64", "clang64"]
+                .into_iter()
+                .find(|s| root.join(s).is_dir())
+                .map(str::to_owned);
+            (system, None, root.to_owned())
+        }
     };
-    let Some(system) = prefix.file_name().and_then(|n| n.to_str()) else {
-        return;
-    };
-    let system = system.to_ascii_lowercase();
-    if !matches!(
-        system.as_str(),
-        "mingw32" | "mingw64" | "clang32" | "clang64" | "clangarm64" | "ucrt64"
-    ) {
-        return;
+    if let Some(system) = &system {
+        // SAFETY: called first thing in `main`, before any thread starts.
+        unsafe { std::env::set_var("MSYSTEM", system.to_ascii_uppercase()) };
     }
-    // SAFETY: called first thing in `main`, before any thread starts.
-    unsafe { std::env::set_var("MSYSTEM", system.to_ascii_uppercase()) };
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    dirs.extend(bin);
+    dirs.push(rgit_fs::path::join(&root, "usr/bin"));
     if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
         dirs.push(rgit_fs::path::join(std::path::Path::new(&home), "bin"));
-    }
-    dirs.push(rgit_fs::path::join(prefix, "bin"));
-    if let Some(root) = prefix.parent() {
-        dirs.push(rgit_fs::path::join(root, "usr/bin"));
     }
     let old: OsString = std::env::var_os("PATH").unwrap_or_default();
     if let Ok(path) = std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&old))) {
@@ -1012,7 +1043,7 @@ fn main() {
     rgit_trace::trace2::exit(code);
     // Filter processes see the end of their input and finish.
     convert::finish_filters();
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     // GIT_TRACE_PERFORMANCE: the whole command line as invoked.
     rgit_trace::trace_command_performance(start, &args);
     pager::finish();
@@ -1029,7 +1060,7 @@ fn main() {
 #[cfg(all(unix, feature = "mimalloc"))]
 fn leave(code: i32) -> ! {
     rgit_fs::remove_registered_files();
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     // SAFETY: flushes the C streams (libraries may have written to
     // them), then ends the process without running exit handlers.
     unsafe {
@@ -1041,5 +1072,5 @@ fn leave(code: i32) -> ! {
 /// [`leave`] with the system's allocator, which has no work at exit.
 #[cfg(not(all(unix, feature = "mimalloc")))]
 fn leave(code: i32) -> ! {
-    std::process::exit(code)
+    rgit_fs::exit(code)
 }

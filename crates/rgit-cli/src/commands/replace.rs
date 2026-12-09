@@ -212,7 +212,7 @@ impl Replace<'_> {
         }
         let pattern = pattern.unwrap_or("*");
         let refs = crate::refs::Refs::new(&self.repo.setup).list(&self.base);
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         for (name, target) in refs {
             let short = &name[self.base.len().min(name.len())..];
             if !rgit_pathspec::wildmatch::wildmatch(
@@ -273,7 +273,7 @@ impl Replace<'_> {
                 }
             }
         }
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         for line in deleted {
             let _ = writeln!(out, "{line}");
         }

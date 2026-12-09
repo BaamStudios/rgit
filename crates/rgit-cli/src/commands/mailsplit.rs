@@ -163,7 +163,7 @@ fn split_maildir(dir: &Path, name: &str, opts: &Options, out: &mut Writer) -> Re
 pub fn run(_ctx: &mut Context, argv: &[String]) -> CmdResult {
     let args = &argv[1..];
     if args.len() == 1 && (args[0] == "-h" || args[0] == "--help-all") {
-        let _ = std::io::stdout().write_all(msg::MAILSPLIT_USAGE.as_bytes());
+        let _ = rgit_fs::stdio::stdout().write_all(msg::MAILSPLIT_USAGE.as_bytes());
         return Ok(0);
     }
     let mut opts = Options::default();
@@ -254,7 +254,7 @@ pub fn run(_ctx: &mut Context, argv: &[String]) -> CmdResult {
     if !ok {
         return Ok(1);
     }
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = rgit_fs::stdio::stdout().lock();
     let _ = writeln!(stdout, "{}", out.written);
     let _ = stdout.flush();
     Ok(0)

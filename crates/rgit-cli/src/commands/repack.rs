@@ -415,7 +415,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             wrote,
         } = g.run(&odb, &pack_dir, &objects_dir, &keep_names, &opts, &rescue)?;
         if !wrote && !quiet.get() {
-            let mut out = std::io::stdout().lock();
+            let mut out = rgit_fs::stdio::stdout().lock();
             let _ = writeln!(out, "{}", msg::REPACK_NOTHING_NEW);
         }
         // The cruft packs left (one whose objects were all rescued may now
@@ -485,7 +485,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 check_drop_safe(&setup, &candidates)?;
             }
             if dry_run.get() {
-                let mut out = std::io::stdout().lock();
+                let mut out = rgit_fs::stdio::stdout().lock();
                 for id in &candidates {
                     let _ = writeln!(out, "{}", id.to_hex());
                 }
@@ -667,7 +667,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // writes: a `.bitmap` or `.rev` from before goes.
     repack::drop_stale_companions(&pack_dir, &new_packs, bitmap_written, opts.rev);
     if new_packs.is_empty() && filter_names.is_empty() && !quiet.get() {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = writeln!(out, "{}", msg::REPACK_NOTHING_NEW);
     }
     let mut new_names: Vec<String> = new_packs

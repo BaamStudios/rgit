@@ -161,7 +161,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             message::default_message(&repo, &heads, &into, head.as_ref(), log)
         }
     };
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(&out);
     let _ = o.flush();
     Ok(0)

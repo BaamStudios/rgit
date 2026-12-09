@@ -237,7 +237,7 @@ impl ps::ApplySteps for Steps<'_> {
         use std::io::Write;
         match to {
             Out::Stdout => {
-                let mut o = std::io::stdout().lock();
+                let mut o = rgit_fs::stdio::stdout().lock();
                 let _ = o.write_all(text);
                 let _ = o.write_all(b"\n");
                 let _ = o.flush();
@@ -302,7 +302,7 @@ impl ps::ApplySteps for Steps<'_> {
     }
 
     fn status(&mut self) -> Result<(), Die> {
-        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let _ = std::io::Write::flush(&mut rgit_fs::stdio::stdout());
         // Paths relative to the directory the command started in.
         let _ = std::env::set_current_dir(&self.repo.setup.original_cwd);
         let r = crate::commands::status::run(self.ctx, &["status".to_owned()]).map(|_| ());

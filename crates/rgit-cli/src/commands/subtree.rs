@@ -139,7 +139,7 @@ impl Subtree {
 
     fn command(&self, args: &[&str]) -> Command {
         use std::io::Write as _;
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let mut cmd = Command::new(&self.exe);
         cmd.raw_args(args)
             .current_dir(&self.top)

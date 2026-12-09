@@ -33,7 +33,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if crate::repo::setup_gently_quiet(ctx)?.is_none() {
             let hidden = if all { msg::NO_INDEX_HIDDEN } else { "" };
             let text = format!("{}\n{hidden}{}", msg::NO_INDEX_USAGE, msg::OPTIONS_GROUP);
-            let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), text.as_bytes());
+            let _ = std::io::Write::write_all(&mut rgit_fs::stdio::stdout().lock(), text.as_bytes());
             return Ok(0);
         }
         if all {

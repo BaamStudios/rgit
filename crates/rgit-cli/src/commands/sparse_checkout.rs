@@ -293,7 +293,7 @@ fn list(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
         }
     }
-    let _ = std::io::stdout().write_all(&out);
+    let _ = rgit_fs::stdio::stdout().write_all(&out);
     Ok(0)
 }
 
@@ -516,7 +516,7 @@ fn check_rules(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
         }
     }
-    let _ = std::io::stdout().write_all(&out);
+    let _ = rgit_fs::stdio::stdout().write_all(&out);
     Ok(0)
 }
 

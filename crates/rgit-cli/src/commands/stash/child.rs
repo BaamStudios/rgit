@@ -132,7 +132,7 @@ impl Call<'_> {
     }
 
     fn spawn_wait_all(self) -> Result<(i32, Vec<u8>, Vec<u8>), Die> {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let mut child = self
             .command()
             .spawn()

@@ -275,7 +275,7 @@ struct Interactive {
     /// The same as text, for the numbered list and name prefixes.
     plain: Vec<String>,
     icase: bool,
-    out: std::io::Stdout,
+    out: rgit_fs::stdio::Stdout,
     /// The last answer without its line ending, untrimmed.
     raw: String,
     colors: Colors,
@@ -336,7 +336,7 @@ impl Interactive {
             rel,
             plain,
             icase,
-            out: std::io::stdout(),
+            out: rgit_fs::stdio::stdout(),
             raw: String::new(),
             colors,
         }
