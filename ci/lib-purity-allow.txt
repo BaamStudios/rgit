@@ -122,3 +122,7 @@ crates/rgit-porcelain/src/store.rs:thread_local! SLOT  #604 performance cache, n
 crates/rgit-refs/src/files/mod.rs:static SHARED_PACKED  #602 performance cache of parsed packed-refs, keyed by path and checked against the file's stat stamp like each store's own cache, dropped on write; no settings
 crates/rgit-unpack/src/checkout.rs:thread_local! KNOWN_DIR  #604 performance cache, no observable state (last leading directory known to exist, rechecked on failure)
 crates/rgit-fs/src/link.rs:std::env::var  #724 MSYS winsymlinks setting read by the symlink probe of init (Windows only), as Git for Windows does
+crates/rgit-fs/src/registry.rs:std::process::exit  #682 rgit_fs::exit: ends the process after the lock files are removed (command line only)
+crates/rgit-fs/src/stdio.rs:std::io::stdout  #682 the standard output of the command line, ending the process when the pipe reader is gone (Windows)
+crates/rgit-fs/src/stdio.rs:std::process::exit  #682 status 141 when the reader of a pipe is gone (Windows), as git ends by SIGPIPE
+crates/rgit-fs/src/stdio.rs:std::io::stdout  #682 the standard output of the command line, ending the process when the pipe reader is gone (Windows)
