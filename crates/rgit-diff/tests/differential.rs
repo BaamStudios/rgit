@@ -89,6 +89,33 @@ fn check_alg(name: &str, kind: Gen, seed: u64, count: usize, alg: &str, anchors:
     }
 }
 
+/// Histogram: the lines of the groups that the compaction moves are diffed
+/// again (#567); few distinct lines and many repeats are the hard cases.
+#[test]
+fn histogram_tiny() {
+    check_alg("h-tiny", Gen::Tiny, 480_000, 3000, "histogram", &[]);
+}
+
+#[test]
+fn histogram_edit() {
+    check_alg("h-edit", Gen::Edit, 490_000, 600, "histogram", &[]);
+}
+
+#[test]
+fn histogram_code() {
+    check_alg("h-code", Gen::Code, 500_000, 800, "histogram", &[]);
+}
+
+#[test]
+fn histogram_big() {
+    check_alg("h-big", Gen::Big, 510_000, 60, "histogram", &[]);
+}
+
+#[test]
+fn histogram_bigrand() {
+    check_alg("h-bigrand", Gen::BigRand, 520_000, 20, "histogram", &[]);
+}
+
 #[test]
 fn patience_tiny() {
     check_alg("p-tiny", Gen::Tiny, 400_000, 1500, "patience", &[]);
