@@ -982,14 +982,10 @@ fn lstat_at(root: &Path, path: &[u8], cache: &mut Vec<u8>) -> io::Result<Option<
         return Ok(None);
     }
     let full = os::join(root, path);
-    // Windows without `core.longpaths`: git cannot examine the file (it
-    // counts as modified; as deleted when its directory cannot be read).
-    if let Err(e) = rgit_fs::longpath::check(rgit_fs::longpath::Call::Stat, &full) {
-        return if rgit_fs::longpath::directory_unreadable(&full) {
-            Ok(None)
-        } else {
-            Err(e)
-        };
+    // Windows without `core.longpaths`: git cannot see the file (it counts
+    // as deleted).
+    if rgit_fs::longpath::check(rgit_fs::longpath::Call::Stat, &full).is_err() {
+        return Ok(None);
     }
     match std::fs::symlink_metadata(full) {
         Ok(m) => Ok(Some(m)),
