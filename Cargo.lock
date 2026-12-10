@@ -783,6 +783,7 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "regex",
+ "rgit-bstr",
  "rgit-fs",
  "thiserror",
 ]

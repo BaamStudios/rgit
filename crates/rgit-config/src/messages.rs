@@ -8,19 +8,19 @@ use std::fmt::Display;
 use bstr::BStr;
 
 pub(crate) fn key_no_section(key: &BStr) -> String {
-    format!("key does not contain a section: {key}")
+    format!("key does not contain a section: {}", rgit_bstr::from_bytes(key))
 }
 
 pub(crate) fn key_no_variable(key: &BStr) -> String {
-    format!("key does not contain variable name: {key}")
+    format!("key does not contain variable name: {}", rgit_bstr::from_bytes(key))
 }
 
 pub(crate) fn invalid_key(key: &BStr) -> String {
-    format!("invalid key: {key}")
+    format!("invalid key: {}", rgit_bstr::from_bytes(key))
 }
 
 pub(crate) fn invalid_key_newline(key: &BStr) -> String {
-    format!("invalid key (newline): {key}")
+    format!("invalid key (newline): {}", rgit_bstr::from_bytes(key))
 }
 
 /// `bad config line N in <source>`
@@ -101,7 +101,7 @@ pub(crate) fn no_config_env_key() -> &'static str {
 }
 
 pub(crate) fn multiple_values(key: &BStr) -> String {
-    format!("{key} has multiple values")
+    format!("{} has multiple values", rgit_bstr::from_bytes(key))
 }
 
 pub(crate) fn invalid_pattern(pattern: &BStr) -> String {

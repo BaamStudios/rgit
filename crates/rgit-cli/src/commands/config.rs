@@ -1141,11 +1141,16 @@ impl<'o> Cmd<'o> {
         match result {
             Ok(()) => Ok(set),
             Err(e) => {
-                // Like git, print what was read before the error.
-                if strict {
+                // Like git, print what was read before the error; but the
+                // command line is checked before any file is read.
+                let report = e.report();
+                let bad_command_line = report
+                    .iter()
+                    .any(|(_, m)| m == "unable to parse command-line config");
+                if strict && !bad_command_line {
                     self.print_entries(set.entries());
                 }
-                print_report(&e.report());
+                print_report(&report);
                 Err(Die::Exit(128))
             }
         }
