@@ -749,12 +749,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
 /// of deltas, then all the objects that are deltas against it (in list
 /// order), then the deltas against those, and so on. `None` when there are
 /// no deltas (the list order stays).
-fn write_order(
-    reps: &[Rep],
-    listed: &[ListedObject],
-    n: usize,
-    thin: usize,
-) -> Option<Vec<u32>> {
+fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> Option<Vec<u32>> {
     const NONE: u32 = u32::MAX;
     const UNLINKED: u32 = u32::MAX - 1;
     if !reps.iter().any(|r| r.base().is_some()) {

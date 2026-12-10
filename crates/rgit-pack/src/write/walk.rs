@@ -303,6 +303,18 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         &self,
         root: ObjectId,
         seen: &mut HashSet<ObjectId>,
+        out: Option<&mut Vec<ListedObject>>,
+    ) -> Result<(), WriteError> {
+        self.walk_named_tree(root, b"", seen, out)
+    }
+
+    /// [`Walker::walk_tree`] for a tree found under `name` (the path of a
+    /// tree named as a tip; empty for the root tree of a commit).
+    fn walk_named_tree(
+        &self,
+        root: ObjectId,
+        name: &[u8],
+        seen: &mut HashSet<ObjectId>,
         mut out: Option<&mut Vec<ListedObject>>,
     ) -> Result<(), WriteError> {
         if !seen.insert(root) {
@@ -316,11 +328,20 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                 });
             }
         };
-        push(&mut out, root, ObjectKind::Tree, 0);
+        let root_hash = name_hash(name);
+        push(&mut out, root, ObjectKind::Tree, root_hash);
         // Depth-first with an explicit stack of (tree content, position).
         // The hash of the path of each tree on the stack, with its slash.
-        let mut stack: Vec<(ObjectId, Vec<u8>, usize, u32)> =
-            vec![(root, self.read_kind(&root, ObjectKind::Tree)?, 0, 0)];
+        let mut stack: Vec<(ObjectId, Vec<u8>, usize, u32)> = vec![(
+            root,
+            self.read_kind(&root, ObjectKind::Tree)?,
+            0,
+            if name.is_empty() {
+                0
+            } else {
+                crate::bitmap::name_hash_v1_continue(root_hash, b"/")
+            },
+        )];
         while let Some((tree_id, data, pos, prefix)) = stack.last_mut() {
             let entry = match TreeIter::new(self.hash, &data[*pos..]).next() {
                 None => {
@@ -519,6 +540,7 @@ pub fn enumerate_with<S: ObjectSource + ?Sized>(
             .map(|(c, s)| (c, s, &names)),
         opts.unnamed_tips,
         opts.leave_out,
+        opts.tip_names,
     )?;
     if let Some(f) = &filter {
         let trees = f.keeps_all_trees();
@@ -545,6 +567,7 @@ fn walk_objects<S: ObjectSource + ?Sized>(
         None,
         &[],
         LeaveOut::Nothing,
+        None,
     )
 }
 
@@ -704,6 +727,7 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     filter: Option<(&Compiled, &mut FilterState<'_>, &Filtered<'_>)>,
     unnamed_tips: &[ObjectId],
     leave_out: LeaveOut<'_>,
+    tip_names: Option<&HashMap<ObjectId, Vec<u8>>>,
 ) -> Result<Vec<ListedObject>, WriteError> {
     let (omit, stop) = match leave_out {
         LeaveOut::Nothing => (None, None),
@@ -963,11 +987,17 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     }
     // The tips in the order given: a tree is followed by what is in it.
     for o in pending {
+        let name: &[u8] = tip_names
+            .and_then(|n| n.get(&o.id))
+            .map_or(&[], |n| n.as_slice());
         match o.kind {
-            ObjectKind::Tree => w.walk_tree(o.id, &mut seen, Some(&mut out))?,
+            ObjectKind::Tree => w.walk_named_tree(o.id, name, &mut seen, Some(&mut out))?,
             _ => {
                 if !seen.contains(&o.id) && listed.insert(o.id) {
-                    out.push(o);
+                    out.push(ListedObject {
+                        name_hash: name_hash(name),
+                        ..o
+                    });
                 }
             }
         }

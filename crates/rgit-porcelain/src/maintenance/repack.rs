@@ -155,6 +155,7 @@ pub fn select<'a>(
         walk.strict_parents = true;
         let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
         walk.walk(&strict, false)?;
+        walk.set_tip_names(roots.names.clone());
         walk.walk(&roots.weak, true)?;
     }
 

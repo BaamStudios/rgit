@@ -413,7 +413,6 @@ fn best_delta<S: ObjectSource + ?Sized>(
     let mut best: Option<(usize, Vec<u8>)> = None;
     // Depth of the best delta so far (1 before any).
     let mut best_depth = 1usize;
-    if std::env::var_os("XD").is_some() { eprintln!("target {} size {} window {:?}", cand.id, cand.size, window.iter().map(|w| (w.cand.id.to_string()[..8].to_string(), w.depth, w.cand.size)).collect::<Vec<_>>()); }
     for slot in (0..window.len()).rev() {
         let w = &mut window[slot];
         if w.cand.kind != cand.kind || w.depth + 1 + cand.below > opts.max_depth {

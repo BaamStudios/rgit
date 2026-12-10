@@ -109,12 +109,16 @@ pub struct Roots {
     pub refs: Vec<(String, ObjectId)>,
     /// Reflog and index entries (skipped when their object is gone).
     pub weak: Vec<ObjectId>,
+    /// The paths the objects of the index are found under (the first
+    /// path of each): they order the delta search.
+    pub names: std::collections::HashMap<ObjectId, Vec<u8>>,
 }
 
 /// Collect the starting points of the repository.
 pub fn roots(sources: &Sources<'_>, odb: &ObjectDatabase) -> Result<Roots, BadRef> {
     let mut refs = Vec::new();
     let mut weak = Vec::new();
+    let mut names = std::collections::HashMap::new();
     collect_refs(
         sources,
         &mut |name, id, _| refs.push((name, id)),
@@ -136,10 +140,10 @@ pub fn roots(sources: &Sources<'_>, odb: &ObjectDatabase) -> Result<Roots, BadRe
                     }
                 }
             }
-            index_objects(sources, &wt.index, Some(odb), &mut weak);
+            index_objects(sources, &wt.index, Some(odb), &mut weak, Some(&mut names));
         },
     )?;
-    let mut out = Roots { refs, weak };
+    let mut out = Roots { refs, weak, names };
     if sources.paranoia {
         if let Some((name, _)) = out.refs.iter().find(|(_, id)| !odb.contains(id)) {
             return Err(BadRef::Missing(name.clone()));
@@ -309,9 +313,22 @@ pub fn pruned_reflogs(sources: &Sources<'_>, odb: &ObjectDatabase) -> Vec<String
 pub fn all_index_objects(sources: &Sources<'_>) -> Vec<ObjectId> {
     let mut out = Vec::new();
     for wt in &sources.worktrees {
-        index_objects(sources, &wt.index, None, &mut out);
+        index_objects(sources, &wt.index, None, &mut out, None);
     }
     out
+}
+
+/// [`all_index_objects`] with the path each object is found under (the
+/// first one for an object met twice).
+pub fn all_index_objects_named(
+    sources: &Sources<'_>,
+) -> (Vec<ObjectId>, std::collections::HashMap<ObjectId, Vec<u8>>) {
+    let mut out = Vec::new();
+    let mut names = std::collections::HashMap::new();
+    for wt in &sources.worktrees {
+        index_objects(sources, &wt.index, None, &mut out, Some(&mut names));
+    }
+    (out, names)
 }
 
 /// Reflogs: the shared ones once (from the main worktree), the
@@ -349,22 +366,37 @@ fn index_objects(
     path: &Path,
     odb: Option<&ObjectDatabase>,
     out: &mut Vec<ObjectId>,
+    mut names: Option<&mut std::collections::HashMap<ObjectId, Vec<u8>>>,
 ) {
     let Some(index) = (sources.read_index)(path, sources.kind, odb) else {
         return;
     };
+    let mut name = |id: ObjectId, path: &[u8]| {
+        if let Some(n) = names.as_deref_mut() {
+            n.entry(id).or_insert_with(|| path.to_vec());
+        }
+    };
     for e in index.entries() {
         if !e.mode.is_gitlink() {
             out.push(e.id);
+            name(e.id, e.path());
         }
     }
     if let Some(tree) = index.cache_tree() {
-        let mut stack = vec![&tree.root];
-        while let Some(node) = stack.pop() {
+        let mut stack = vec![(&tree.root, Vec::<u8>::new())];
+        while let Some((node, dir)) = stack.pop() {
             if let Some(id) = node.id() {
                 out.push(*id);
+                name(*id, &dir);
             }
-            stack.extend(node.children.iter());
+            for child in node.children.iter() {
+                let mut p = dir.clone();
+                if !p.is_empty() {
+                    p.push(b'/');
+                }
+                p.extend_from_slice(&child.name);
+                stack.push((child, p));
+            }
         }
     }
     // The blobs of the resolve undo records (not gitlinks).
@@ -372,6 +404,7 @@ fn index_objects(
         for (mode, id) in r.stages.iter().flatten() {
             if mode & 0o170000 != 0o160000 {
                 out.push(*id);
+                name(*id, &r.path);
             }
         }
     }
@@ -465,6 +498,9 @@ pub struct Walk<'a> {
     pub strict_parents: bool,
     /// Objects read, to let go of the pages of the packs now and then.
     reads: std::cell::Cell<u32>,
+    /// The paths tips (blobs and trees) are found under, for the order of
+    /// the delta search.
+    tip_names: std::collections::HashMap<ObjectId, Vec<u8>>,
 }
 
 impl<'a> Walk<'a> {
@@ -482,7 +518,13 @@ impl<'a> Walk<'a> {
             seq: 0,
             strict_parents: false,
             reads: std::cell::Cell::new(0),
+            tip_names: Default::default(),
         }
+    }
+
+    /// The paths objects named as tips are found under (index entries).
+    pub fn set_tip_names(&mut self, names: std::collections::HashMap<ObjectId, Vec<u8>>) {
+        self.tip_names = names;
     }
 
     /// Let go of the pages of the packs read through so far: the walk
@@ -582,9 +624,8 @@ impl<'a> Walk<'a> {
     /// objects are skipped; otherwise they are fatal.
     pub fn walk(&mut self, tips: &[ObjectId], lenient: bool) -> Result<(), Error> {
         let mut queue: BinaryHeap<Queued> = BinaryHeap::new();
-        let mut trees: Vec<ObjectId> = Vec::new();
-        // Tags and blobs named as tips are listed after the commits, in
-        // the order met.
+        // Tags, blobs and trees named as tips are listed after the commits,
+        // in the order met.
         let mut named: Vec<(ObjectId, ObjectKind, Option<ObjectId>)> = Vec::new();
         for &tip in tips {
             let mut id = tip;
@@ -615,7 +656,7 @@ impl<'a> Walk<'a> {
                     }
                     ObjectKind::Tree => {
                         self.seen.remove(&id);
-                        trees.push(id);
+                        named.push((id, ObjectKind::Tree, None));
                         break;
                     }
                     ObjectKind::Blob => {
@@ -658,14 +699,20 @@ impl<'a> Walk<'a> {
                 }
             }
         }
+        // As git lists them: a tree named as a tip with what is in it.
         for (id, kind, target) in named {
-            self.list(id, kind, target);
+            let name = self.tip_names.get(&id).cloned().unwrap_or_default();
+            match kind {
+                ObjectKind::Tree => self.walk_tree(id, &name, lenient, false)?,
+                ObjectKind::Blob if !name.is_empty() => {
+                    self.foreign.insert(id);
+                    self.list_named(id, kind, name_hash_v1_continue(0, &name), 0);
+                }
+                _ => self.list(id, kind, target),
+            }
         }
         for t in commit_trees {
-            self.walk_tree(t, lenient, true)?;
-        }
-        for t in trees {
-            self.walk_tree(t, lenient, false)?;
+            self.walk_tree(t, b"", lenient, true)?;
         }
         self.release_pages();
         Ok(())
@@ -674,7 +721,13 @@ impl<'a> Walk<'a> {
     /// Mark `root` and everything below it: depth first, entries in tree
     /// order (as `git rev-list --objects` lists them). `of_commit`: the
     /// root tree of a commit (else everything marked is foreign).
-    fn walk_tree(&mut self, root: ObjectId, lenient: bool, of_commit: bool) -> Result<(), Error> {
+    fn walk_tree(
+        &mut self,
+        root: ObjectId,
+        name: &[u8],
+        lenient: bool,
+        of_commit: bool,
+    ) -> Result<(), Error> {
         if !self.seen.insert(root) {
             self.met_seen(&root, of_commit);
             return Ok(());
@@ -682,13 +735,28 @@ impl<'a> Walk<'a> {
         let Some(data) = self.read_tree(root, lenient)? else {
             return Ok(());
         };
-        self.list_tree(root, 0, 0, of_commit);
+        let root_hash = name_hash_v1_continue(0, name);
+        self.list_tree(
+            root,
+            root_hash,
+            if of_commit { root_hash } else { 0 },
+            of_commit,
+        );
         // Entries are listed with the hash of their name, which orders the
         // delta search (`git repack` packs with names too), and with the
         // bitmap name hash of their path. Per tree: its id, content, how
         // far it is walked, and the bitmap name hash of its path
         // continued by `/` (0 for a root tree).
-        let mut stack = vec![(root, data, 0usize, 0u32)];
+        let mut stack = vec![(
+            root,
+            data,
+            0usize,
+            if name.is_empty() {
+                0
+            } else {
+                name_hash_v1_continue(root_hash, b"/")
+            },
+        )];
         while let Some((tree, data, pos, prefix)) = stack.last_mut() {
             let mut iter = TreeIter::new(self.hash, &data[*pos..]);
             let Some(entry) = iter.next() else {
