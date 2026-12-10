@@ -832,8 +832,8 @@ fn pack_reuse_writes_verbatim_like_git() {
         return;
     }
     let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
-    let check = |fx: &Fixture| {
-        for config in ["pack.allowPackReuse=single", "pack.allowPackReuse=multi"] {
+    let check = |fx: &Fixture, configs: &[&str]| {
+        for config in configs.iter().copied() {
             for revs in [
                 "main\n",
                 "main\n^t3\n",
@@ -844,12 +844,21 @@ fn pack_reuse_writes_verbatim_like_git() {
                 for extra in [&[][..], &["--delta-base-offset"][..]] {
                     let want = pack_bytes(fx, fx.reference_git(), config, revs, extra);
                     let got = pack_bytes(fx, rgit, config, revs, extra);
+                    if want != got
+                        && let Some(d) = std::env::var_os("RGIT_BITMAP_DUMP")
+                    {
+                        let d = Path::new(&d);
+                        std::fs::write(d.join("want.pack"), &want).unwrap();
+                        std::fs::write(d.join("got.pack"), &got).unwrap();
+                        copy_dir(&fx.work_dir(), &d.join("repo"));
+                    }
                     assert!(want == got, "{config} {revs:?} {extra:?}");
                 }
             }
         }
     };
-    check(&fx);
+    let both = ["pack.allowPackReuse=single", "pack.allowPackReuse=multi"];
+    check(&fx, &both);
     // New commits on top: their objects follow the copied ones.
     let fx = fx
         .write("n1", "new one\n")
@@ -859,7 +868,7 @@ fn pack_reuse_writes_verbatim_like_git() {
         .write("n2", "new two\n")
         .git(["add", "n2"])
         .git(["commit", "-q", "-m", "n2"]);
-    check(&fx);
+    check(&fx, &both);
     // Several packs behind one MIDX bitmap.
     let fx = fx
         .git(["repack", "-dq"])
@@ -868,5 +877,177 @@ fn pack_reuse_writes_verbatim_like_git() {
         .git(["commit", "-q", "-m", "n3"])
         .git(["repack", "-dq"]);
     let fx = fx.git(["multi-pack-index", "write", "--bitmap"]);
-    check(&fx);
+    // Everything is in the packs of the MIDX: with multi-pack reuse all
+    // of it is copied (with single-pack reuse the rest goes through the
+    // delta search, which picks its bases by its own heuristics).
+    check(&fx, &["pack.allowPackReuse=multi"]);
+}
+
+/// What a server with a bitmap reports while serving a clone: the
+/// `remote:` lines (counting, compressing and the `Total` line with the
+/// objects reused verbatim) are git's.
+#[test]
+fn upload_pack_with_bitmaps_reports_like_git() {
+    let fx = history(24).git(["repack", "-adbq"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .write("new.txt", "not in the bitmap\n")
+        .git(["add", "new.txt"])
+        .git(["commit", "-q", "-m", "new"]);
+    let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
+    let remote_lines = |upload_pack: &str| -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = Command::new(fx.reference_git())
+            .current_dir(tmp.path())
+            .args(["clone", "-q", "--progress", "--no-local"])
+            .arg(format!("--upload-pack={upload_pack}"))
+            .arg(fx.work_dir())
+            .arg("dst")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", fx.home_dir())
+            .env("XDG_CONFIG_HOME", fx.home_dir())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stderr).into_owned();
+        let mut lines: Vec<String> = Vec::new();
+        for l in text.split(['\r', '\n']) {
+            let Some(rest) = l.strip_prefix("remote: ") else {
+                continue;
+            };
+            // Percentages and counters move with timing; the final line
+            // of each meter is what counts.
+            if rest.contains('%') && !rest.contains("done") {
+                continue;
+            }
+            lines.push(rest.trim_end().to_string());
+        }
+        lines
+    };
+    let want = remote_lines(&format!("{} upload-pack", fx.reference_git().display()));
+    let got = remote_lines(&format!("{} upload-pack", rgit.display()));
+    assert!(!want.is_empty());
+    assert_eq!(want, got);
+}
+
+/// Pseudo-merge bitmaps (`bitmapPseudoMerge.*`) in a MIDX bitmap are
+/// byte-identical to git's: commits several references point at are listed
+/// once per reference (also in the lookup table), the subgroups of capture
+/// groups come in the order of git's string map, and both stable and
+/// unstable (decayed, sampled) pseudo-merges are cut like git's.
+#[test]
+fn pseudo_merge_bitmaps_are_byte_identical() {
+    let mut fx = history(40);
+    if fx.is_skipped() {
+        return;
+    }
+    for i in 0..12 {
+        fx = fx.git(["branch", &format!("b{}", i * 3), &format!("HEAD~{i}")]);
+    }
+    for i in [1, 4, 7] {
+        fx = fx.git([
+            "tag",
+            "-a",
+            "-m",
+            "t",
+            &format!("a{i}"),
+            &format!("HEAD~{i}"),
+        ]);
+    }
+    let fx = fx.git(["repack", "-dq"]);
+    let stable = |extra: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = ["threshold=now", "stableThreshold=now"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        v.extend(extra.iter().map(|s| s.to_string()));
+        v
+    };
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        ("refs/heads/*", stable(&["stableSize=5"])),
+        ("refs/*", stable(&["stableSize=3"])),
+        ("refs/*", stable(&["stableSize=1"])),
+        ("refs/heads/b([0-9])([0-9]?)$", stable(&["stableSize=2"])),
+        ("refs/heads/b([0-9]*)$", stable(&["stableSize=1"])),
+        (
+            "refs/*",
+            vec![
+                "threshold=now".into(),
+                "stableThreshold=never".into(),
+                "maxMerges=3".into(),
+                "decay=2".into(),
+                "sampleRate=0.5".into(),
+            ],
+        ),
+    ];
+    let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
+    for (pattern, opts) in &cases {
+        for lookup in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut dirs = Vec::new();
+            for bin in [fx.reference_git(), rgit] {
+                let d = tmp.path().join(if bin == rgit { "rgit" } else { "git" });
+                copy_dir(&fx.work_dir(), &d);
+                let mut args: Vec<String> = Vec::new();
+                for (k, v) in std::iter::once(("pattern".to_string(), pattern.to_string())).chain(
+                    opts.iter().map(|o| {
+                        let (k, v) = o.split_once('=').unwrap();
+                        (k.to_string(), v.to_string())
+                    }),
+                ) {
+                    args.push("-c".into());
+                    args.push(format!("bitmapPseudoMerge.p.{k}={v}"));
+                }
+                if lookup {
+                    args.extend(["-c".into(), "pack.writeBitmapLookupTable=true".into()]);
+                }
+                args.extend(["multi-pack-index".into(), "write".into(), "--bitmap".into()]);
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                let out = run(&fx, bin, &d, &args);
+                assert!(
+                    out.status.success(),
+                    "{pattern} {opts:?}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                dirs.push(d);
+            }
+            let files = |d: &Path| {
+                let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(d.join(".git/objects/pack"))
+                    .unwrap()
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.starts_with("multi-pack-index"))
+                    .map(|n| {
+                        let data = std::fs::read(d.join(".git/objects/pack").join(&n)).unwrap();
+                        (n, data)
+                    })
+                    .collect();
+                v.sort();
+                v
+            };
+            let (a, b) = (files(&dirs[0]), files(&dirs[1]));
+            assert_eq!(
+                a.iter().map(|f| &f.0).collect::<Vec<_>>(),
+                b.iter().map(|f| &f.0).collect::<Vec<_>>(),
+                "{pattern} {opts:?}"
+            );
+            // The bitmap has the pseudo-merge extension.
+            let bm = a.iter().find(|f| f.0.ends_with(".bitmap")).expect("bitmap");
+            assert!(
+                bm.1[7] & 0x20 != 0 || !opts.iter().any(|o| o == "stableThreshold=now"),
+                "no pseudo-merges written: {pattern} {opts:?}"
+            );
+            for ((name, x), (_, y)) in a.iter().zip(&b) {
+                assert!(x == y, "{name} differs: {pattern} {opts:?} lookup={lookup}");
+            }
+        }
+    }
 }

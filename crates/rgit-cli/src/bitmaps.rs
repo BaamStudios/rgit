@@ -225,6 +225,12 @@ pub fn pseudo_input(
             };
             subgroups[i].push(commit);
         }
+        // git keeps the subgroups in a string map and visits them in the
+        // order of its buckets.
+        let order = rgit_pack::bitmap::pseudo::string_map_order(&keys);
+        let mut slots: Vec<Option<Vec<ObjectId>>> = subgroups.into_iter().map(Some).collect();
+        let subgroups: Vec<Vec<ObjectId>> =
+            order.into_iter().filter_map(|i| slots[i].take()).collect();
         input.groups.push(rgit_pack::bitmap::pseudo::Group {
             decay: float("decay", 1.0).max(0.0),
             sample_rate: float("samplerate", 1.0).clamp(0.0, 1.0),
