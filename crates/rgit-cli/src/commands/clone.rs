@@ -1253,7 +1253,17 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             }
         }
         let connected = child.unwrap_or_else(|| {
-            graph::check_connected(&repo.odb, &tips, &received, &shallow, partial).is_ok()
+            match graph::check_connected(&repo.odb, &tips, &received, &shallow, partial) {
+                Ok(()) => true,
+                Err(missing) => {
+                    // git's connectivity check (a `rev-list` child) names
+                    // the object it could not find before clone dies.
+                    if partial {
+                        eprintln!("fatal: bad object {missing}");
+                    }
+                    false
+                }
+            }
         });
         if !connected {
             return Err(Die::Fatal(msg::REMOTE_DID_NOT_SEND_ALL.into()));
@@ -1265,6 +1275,18 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
 
         // The initial reference transaction: one new `packed-refs` file,
         // without reflog entries (as git writes it).
+        if partial {
+            // Peeling an annotated tag reads its target, which a filtered
+            // clone may not have: git fetches it (the one fetch of its own
+            // that `packed-refs` needs).
+            let before = crate::promisor::lazy().set_enabled(lazy_before);
+            for (_, oid) in &initial.refs {
+                if repo.kind(oid) == Some(ObjectKind::Tag) {
+                    let _ = rgit_fetch::graph::peel(&repo.odb, oid);
+                }
+            }
+            crate::promisor::lazy().set_enabled(before);
+        }
         let packed = steps::packed_refs(&repo, initial.refs);
         write_packed_refs(&setup, &repo.config, &packed)?;
 
