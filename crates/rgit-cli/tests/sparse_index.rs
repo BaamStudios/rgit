@@ -363,3 +363,26 @@ fn literal_paths_inside_sparse_directories() {
     fx = fx.write("deep/a", "changed\n");
     step(&mut fx, &["commit", "--dry-run", "-a", "-m", "x"]);
 }
+
+/// A rebase onto a branch that differs outside the cone keeps the sparse
+/// index (it checks the local changes and the work tree without expanding
+/// the index) and ends with the index and files git has.
+#[test]
+fn rebase_keeps_sparse_directories() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    step(&mut fx, &["switch", "-q", "-c", "topic"]);
+    fx = fx.write("deep/a", "topic\n");
+    step(&mut fx, &["commit", "-q", "-a", "-m", "topic"]);
+    fx = fx.write("deep/deeper2/a", "topic2\n");
+    step(&mut fx, &["commit", "-q", "-a", "-m", "topic 2"]);
+    step(&mut fx, &["rebase", "side"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["status", "--porcelain=v2"]);
+    step(&mut fx, &["log", "--format=%s", "-3"]);
+    // Local changes in the cone still stop it.
+    step(&mut fx, &["reset", "-q", "--hard", "HEAD~2"]);
+    fx = fx.write("deep/a", "dirty\n");
+    step(&mut fx, &["rebase", "main"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+}
