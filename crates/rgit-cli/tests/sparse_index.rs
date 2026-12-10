@@ -386,3 +386,17 @@ fn rebase_keeps_sparse_directories() {
     step(&mut fx, &["rebase", "main"]);
     step(&mut fx, &["ls-files", "--sparse", "--stage"]);
 }
+
+#[test]
+fn checkout_of_a_tree_over_all_paths_expands() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    step(
+        &mut fx,
+        &["config", "--unset", "advice.sparseIndexExpanded"],
+    );
+    // Paths outside the cone are written and the index says so, as in git.
+    step(&mut fx, &["checkout", "side", "--", "."]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["status", "--porcelain=v2"]);
+}

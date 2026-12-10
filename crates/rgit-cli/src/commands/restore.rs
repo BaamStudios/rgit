@@ -125,7 +125,14 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
     } else if how.overlay && how.source.is_some() {
         // Overlaying keeps what the source lacks, which only the files
         // of a differing directory tell.
-        crate::sparse_index::expand_unless_same(repo, &mut index, how.source)?;
+        if index.is_sparse()
+            && !rgit_porcelain::sparse::same_as_tree(&index, how.source, |id| repo.read_tree_data(id))
+        {
+            // git expands the index (and says so) to compare it with the
+            // source.
+            crate::sparse_index::ensure_full();
+            crate::sparse_index::expand(repo, &mut index)?;
+        }
     }
     let ps = ps.strip_gitlink_slashes(|p| {
         index
