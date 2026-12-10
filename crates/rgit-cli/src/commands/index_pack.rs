@@ -289,6 +289,7 @@ fn load_config(ctx: &Context, repo: Option<&Repo>) -> ConfigSet {
         sources::ScopeFilter::default(),
         &mut set,
     );
+    let _ = rgit_odb::apply_pack_window_config(&set);
     set
 }
 
