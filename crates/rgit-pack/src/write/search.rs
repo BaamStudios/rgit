@@ -296,9 +296,9 @@ fn search_piece<S: ObjectSource + ?Sized>(
     meter: Option<&Mutex<Progress>>,
 ) -> Result<Vec<(usize, Found)>, WriteError> {
     let mut out = Vec::new();
-    // Oldest first. Like git, an object that is searched takes the place
-    // of the oldest one before the search starts: it sees `window - 1`
-    // others.
+    // Oldest first. Like git (which searches with one slot more than the
+    // window it is given), an object that is searched takes the place of
+    // the oldest one before the search starts: it sees `window` others.
     let mut window: VecDeque<Slot> = VecDeque::with_capacity(opts.window + 1);
     // The new deltas found here: object -> end of its base's chain.
     let mut roots = Roots::default();
@@ -323,7 +323,7 @@ fn search_piece<S: ObjectSource + ?Sized>(
         let mut depth = cand.fixed_depth.unwrap_or(0);
         let mut best_base = None;
         if cand.fixed_depth.is_none() && !cand.base_only && cand.size >= MIN_SIZE {
-            if window.len() >= opts.window {
+            if window.len() > opts.window {
                 window.pop_front();
             }
             let found = best_delta(&mut window, cand, &mut data, &mut reader, opts, &roots)?;
@@ -343,7 +343,7 @@ fn search_piece<S: ObjectSource + ?Sized>(
                     },
                 ));
             }
-        } else if window.len() >= opts.window {
+        } else if window.len() > opts.window {
             window.pop_front();
         }
         // An object at the end of a chain can be no one's base: it does not
@@ -413,6 +413,7 @@ fn best_delta<S: ObjectSource + ?Sized>(
     let mut best: Option<(usize, Vec<u8>)> = None;
     // Depth of the best delta so far (1 before any).
     let mut best_depth = 1usize;
+    if std::env::var_os("XD").is_some() { eprintln!("target {} size {} window {:?}", cand.id, cand.size, window.iter().map(|w| (w.cand.id.to_string()[..8].to_string(), w.depth, w.cand.size)).collect::<Vec<_>>()); }
     for slot in (0..window.len()).rev() {
         let w = &mut window[slot];
         if w.cand.kind != cand.kind || w.depth + 1 + cand.below > opts.max_depth {

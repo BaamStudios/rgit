@@ -1690,7 +1690,7 @@ impl Skip {
 
 /// `--include-tag`: annotated tags under `refs/tags/` whose target
 /// (through any further tags) is packed, with the tags in between.
-/// What the references under `refs/tags/` point to, tags peeled: the
+/// What the references under `refs/tags/` point to, and what that peels to: the
 /// objects git writes ahead of the others.
 fn tagged_objects(repo: &Repo<'_>) -> rgit_hash::OidSet {
     let mut out = rgit_hash::OidSet::default();
@@ -1700,6 +1700,7 @@ fn tagged_objects(repo: &Repo<'_>) -> rgit_hash::OidSet {
     for item in items {
         let IterItem::Ref(r) = item else { continue };
         let Some(mut id) = r.oid else { continue };
+        out.insert(id);
         for _ in 0..64 {
             let Ok(Some(o)) = pw::ObjectSource::read(&repo.source, &id) else {
                 break;
