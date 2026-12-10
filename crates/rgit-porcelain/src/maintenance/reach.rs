@@ -465,6 +465,8 @@ struct Queued {
     id: ObjectId,
     tree: ObjectId,
     parents: Vec<ObjectId>,
+    /// Missing objects below it are skipped.
+    lenient: bool,
 }
 
 /// Marks reachable objects.
@@ -617,17 +619,39 @@ impl<'a> Walk<'a> {
             id,
             tree,
             parents,
+            lenient: false,
         })
     }
 
     /// Mark everything reachable from `tips`. With `lenient`, missing
     /// objects are skipped; otherwise they are fatal.
     pub fn walk(&mut self, tips: &[ObjectId], lenient: bool) -> Result<(), Error> {
+        let tips: Vec<(ObjectId, bool)> = tips.iter().map(|&t| (t, lenient)).collect();
+        self.walk_tips(&tips)
+    }
+
+    /// Mark everything reachable from `strict` tips (missing objects are
+    /// fatal) and `weak` ones (they are skipped), in one walk: all the
+    /// commits newest first, as git walks all its tips at once.
+    pub fn walk_strict_and_weak(
+        &mut self,
+        strict: &[ObjectId],
+        weak: &[ObjectId],
+    ) -> Result<(), Error> {
+        let tips: Vec<(ObjectId, bool)> = strict
+            .iter()
+            .map(|&t| (t, false))
+            .chain(weak.iter().map(|&t| (t, true)))
+            .collect();
+        self.walk_tips(&tips)
+    }
+
+    fn walk_tips(&mut self, tips: &[(ObjectId, bool)]) -> Result<(), Error> {
         let mut queue: BinaryHeap<Queued> = BinaryHeap::new();
         // Tags, blobs and trees named as tips are listed after the commits,
         // in the order met.
-        let mut named: Vec<(ObjectId, ObjectKind, Option<ObjectId>)> = Vec::new();
-        for &tip in tips {
+        let mut named: Vec<(ObjectId, ObjectKind, Option<ObjectId>, bool)> = Vec::new();
+        for &(tip, lenient) in tips {
             let mut id = tip;
             loop {
                 if !self.seen.insert(id) {
@@ -637,7 +661,7 @@ impl<'a> Walk<'a> {
                 // large).
                 if let Ok(Some(h)) = self.odb.header(&id) {
                     if h.kind == ObjectKind::Blob {
-                        named.push((id, ObjectKind::Blob, None));
+                        named.push((id, ObjectKind::Blob, None, lenient));
                         break;
                     }
                 }
@@ -650,24 +674,25 @@ impl<'a> Walk<'a> {
                 };
                 match o.kind {
                     ObjectKind::Commit => {
-                        let q = self.queue_commit(id, &o.data)?;
+                        let mut q = self.queue_commit(id, &o.data)?;
+                        q.lenient = lenient;
                         queue.push(q);
                         break;
                     }
                     ObjectKind::Tree => {
                         self.seen.remove(&id);
-                        named.push((id, ObjectKind::Tree, None));
+                        named.push((id, ObjectKind::Tree, None, lenient));
                         break;
                     }
                     ObjectKind::Blob => {
-                        named.push((id, ObjectKind::Blob, None));
+                        named.push((id, ObjectKind::Blob, None, lenient));
                         break;
                     }
                     ObjectKind::Tag => {
                         let target = Tag::parse(self.hash, &o.data)
                             .and_then(|t| t.object())
                             .map_err(|_| Error::fatal(msg::bad_object(&id.to_hex())))?;
-                        named.push((id, ObjectKind::Tag, Some(target)));
+                        named.push((id, ObjectKind::Tag, Some(target), lenient));
                         id = target;
                     }
                 }
@@ -676,13 +701,18 @@ impl<'a> Walk<'a> {
         let mut commit_trees = Vec::new();
         while let Some(q) = queue.pop() {
             self.list(q.id, ObjectKind::Commit, None);
-            commit_trees.push(q.tree);
+            commit_trees.push((q.tree, q.lenient));
+            let lenient = q.lenient;
             for p in q.parents {
                 if !self.seen.insert(p) {
                     continue;
                 }
                 let parsed = match self.read(&p) {
-                    Some(o) if o.kind == ObjectKind::Commit => Some(self.queue_commit(p, &o.data)?),
+                    Some(o) if o.kind == ObjectKind::Commit => {
+                        let mut pq = self.queue_commit(p, &o.data)?;
+                        pq.lenient = lenient;
+                        Some(pq)
+                    }
                     _ => None,
                 };
                 match parsed {
@@ -700,7 +730,7 @@ impl<'a> Walk<'a> {
             }
         }
         // As git lists them: a tree named as a tip with what is in it.
-        for (id, kind, target) in named {
+        for (id, kind, target, lenient) in named {
             let name = self.tip_names.get(&id).cloned().unwrap_or_default();
             match kind {
                 ObjectKind::Tree => self.walk_tree(id, &name, lenient, false)?,
@@ -711,7 +741,7 @@ impl<'a> Walk<'a> {
                 _ => self.list(id, kind, target),
             }
         }
-        for t in commit_trees {
+        for (t, lenient) in commit_trees {
             self.walk_tree(t, b"", lenient, true)?;
         }
         self.release_pages();

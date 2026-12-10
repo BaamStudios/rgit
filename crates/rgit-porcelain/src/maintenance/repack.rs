@@ -154,9 +154,8 @@ pub fn select<'a>(
         // a commit only a reflog reaches.
         walk.strict_parents = true;
         let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
-        walk.walk(&strict, false)?;
         walk.set_tip_names(roots.names.clone());
-        walk.walk(&roots.weak, true)?;
+        walk.walk_strict_and_weak(&strict, &roots.weak)?;
     }
 
     // What goes into the new pack: a copy of the walk's list only when
