@@ -85,7 +85,10 @@ use rgit_object::{EntryMode, ObjectKind, RawObject};
 use rgit_odb::ObjectDatabase;
 pub use subtree::Subtree;
 
-pub use history::{CommitInfo, Commits, LabelFn, ObjectCommits, merge_bases, read_commit};
+pub use history::{
+    CommitInfo, Commits, GENERATION_INFINITY, GraphEntry, GraphFn, LabelFn, ObjectCommits,
+    merge_bases, read_commit,
+};
 
 /// Where the merge reads and writes objects. Implemented for
 /// [`ObjectDatabase`].

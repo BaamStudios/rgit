@@ -294,6 +294,7 @@ fn commits_of(repo: &Repo) -> rgit_merge::ObjectCommits<'_> {
         objects: repo.odb(),
         shallow,
         label: Box::new(move |id| repo.abbrev(id, len).into_bytes()),
+        graph: repo.merge_graph(),
     }
 }
 

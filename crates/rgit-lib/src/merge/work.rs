@@ -103,6 +103,7 @@ impl Repository {
             objects: &*self.odb,
             shallow: self.repo.history().shallow().clone(),
             label: Box::new(|id| self.abbrev(id).into_bytes()),
+            graph: self.repo.merge_graph(),
         }
     }
 

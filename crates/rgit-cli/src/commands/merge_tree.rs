@@ -235,6 +235,7 @@ fn merge_one(
                 objects: repo.odb(),
                 shallow,
                 label: Box::new(|id| repo.abbrev(id, len).into_bytes()),
+                graph: repo.merge_graph(),
             };
             rgit_merge::merge_commits(objects, &commits, &ours, &theirs, &opts)
         }
