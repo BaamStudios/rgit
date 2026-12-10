@@ -451,3 +451,127 @@ fn large_file_memory_stays_bounded() {
     check("cat-file", r.cmd(&["cat-file", "blob", "HEAD:big"]));
     check("fsck", r.cmd(&["fsck"]));
 }
+
+/// Standard input that is a regular file above the threshold is streamed
+/// (as `git hash-object --stdin < file` does): same id, stored or not, and
+/// no read of the whole file into memory.
+#[cfg(target_os = "linux")]
+#[test]
+fn hash_object_stdin_regular_file_streams() {
+    const SIZE: u64 = 96 << 20;
+    let r = Repo::new();
+    let path = r.root.join("big");
+    let f = std::fs::File::create(&path).unwrap();
+    f.set_len(SIZE).unwrap();
+    drop(f);
+    let reference = Command::new("git")
+        .args(["hash-object", "big"])
+        .current_dir(&r.root)
+        .output()
+        .unwrap();
+    assert!(reference.status.success());
+    let expected = String::from_utf8(reference.stdout).unwrap();
+    for write in [false, true] {
+        let mut args = vec!["-c", "core.bigFileThreshold=1k", "hash-object", "--stdin"];
+        if write {
+            args.insert(4, "-w");
+        }
+        let mut c = r.cmd(&args);
+        c.stdin(Stdio::from(std::fs::File::open(&path).unwrap()));
+        let (status, kib) = run_measured_with_stdout(c);
+        assert!(status.0.success(), "{args:?}");
+        assert_eq!(status.1, expected, "{args:?}");
+        assert!(kib < 48 << 10, "{args:?}: peak RSS {kib} KiB");
+    }
+    r.ok(&["cat-file", "-e", expected.trim()]);
+    // A pipe is still read whole and gives the same id.
+    let mut c = r.cmd(&["hash-object", "--stdin"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        use std::io::Write;
+        let block = vec![0u8; 1 << 20];
+        for _ in 0..(SIZE >> 20) {
+            stdin.write_all(&block).unwrap();
+        }
+    });
+    let out = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+}
+
+/// Like [`run_measured`], but also returns the standard output.
+#[cfg(target_os = "linux")]
+fn run_measured_with_stdout(mut c: Command) -> ((std::process::ExitStatus, String), i64) {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    let mut child = c.stdout(Stdio::piped()).spawn().unwrap();
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    let pid = child.id() as libc::pid_t;
+    let mut status = 0;
+    // SAFETY: an all-zero `rusage` is a valid value, and `wait4` only
+    // writes into the two out-parameters, which outlive the call.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: `pid` is our own child, not yet reaped.
+    let r = unsafe { libc::wait4(pid, &mut status, 0, &mut usage) };
+    assert_eq!(r, pid);
+    std::mem::forget(child);
+    (
+        (std::process::ExitStatus::from_raw(status), out),
+        usage.ru_maxrss,
+    )
+}
+
+/// `core.packedGitLimit` / `core.packedGitWindowSize` bound the memory
+/// the pages of a pack take: a pass over a pack many times the limit stays
+/// near it (git: 15 MiB of a 400 MiB pack at 16m/1m), without the limit
+/// the pages of the whole pack stay resident.
+#[cfg(target_os = "linux")]
+#[test]
+fn packed_git_limit_bounds_resident_memory() {
+    let r = Repo::new();
+    for i in 0..48u32 {
+        std::fs::write(r.root.join(format!("f{i}")), content(100 + i, 1 << 20)).unwrap();
+    }
+    r.ok(&["add", "."]);
+    r.ok(&["commit", "-q", "-m", "x"]);
+    r.ok(&["repack", "-adq"]);
+    let peak = |cfg: &[&str]| {
+        let mut args: Vec<&str> = cfg.to_vec();
+        args.extend(["cat-file", "--batch-all-objects", "--batch"]);
+        let (s, kib) = run_measured(r.cmd(&args));
+        assert!(s.success());
+        kib
+    };
+    let free = peak(&[]);
+    let bounded = peak(&[
+        "-c",
+        "core.packedGitLimit=4m",
+        "-c",
+        "core.packedGitWindowSize=1m",
+    ]);
+    assert!(free > 40 << 10, "unbounded: {free} KiB");
+    assert!(
+        bounded < 30 << 10,
+        "bounded: {bounded} KiB (unbounded {free})"
+    );
+    // The results do not depend on the settings.
+    let a = r.ok(&["cat-file", "--batch-all-objects", "--batch-check"]);
+    let b = r.ok(&[
+        "-c",
+        "core.packedGitLimit=512",
+        "-c",
+        "core.packedGitWindowSize=512",
+        "cat-file",
+        "--batch-all-objects",
+        "--batch-check",
+    ]);
+    assert_eq!(a, b);
+}

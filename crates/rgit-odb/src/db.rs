@@ -68,6 +68,11 @@ impl LargeObjectOptions {
         if let Some(v) = config.ulong("core.bigFileThreshold").map_err(cfg)? {
             o.big_file_threshold = v;
         }
+        let window = config.ulong("core.packedGitWindowSize").map_err(cfg)?;
+        let limit = config.ulong("core.packedGitLimit").map_err(cfg)?;
+        if window.is_some() || limit.is_some() {
+            rgit_pack::set_window_policy(window.unwrap_or(0), limit.unwrap_or(0));
+        }
         for key in ["pack.compression", "core.compression"] {
             if let Some(v) = config.int(key).map_err(cfg)? {
                 o.pack_compression = match v {
