@@ -364,11 +364,11 @@ fn backtrack_reason(e: &fancy_regex::Error) -> String {
 /// `LC_CTYPE`, else `LANG`). git's regular expressions then work on
 /// characters, else on bytes.
 pub fn utf8_locale(env: &dyn rgit_config::Environment) -> bool {
-    // Git for Windows always works on UTF-8 characters, whatever the
-    // locale variables say.
+    // Git for Windows' regular expressions (other than `-P`) work on bytes
+    // whatever the locale variables say (see `Atom::new`).
     if cfg!(windows) {
         let _ = env;
-        return true;
+        return false;
     }
     ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
@@ -401,6 +401,13 @@ const UNICODE_CLASSES: [(&str, &str); 10] = [
     ("[:cntrl:]", r"\p{Cc}"),
 ];
 
+/// A pattern without a character the POSIX syntaxes give a meaning to.
+fn is_literal(pattern: &str) -> bool {
+    !pattern.contains([
+        '\\', '[', ']', '(', ')', '{', '}', '*', '+', '?', '.', '^', '$', '|',
+    ])
+}
+
 fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
@@ -415,6 +422,15 @@ impl Atom {
         word: bool,
         utf8: bool,
     ) -> Result<Atom, String> {
+        // Git for Windows ignores the locale: PCRE2 always works on UTF-8
+        // characters, the POSIX syntaxes on bytes; only a pattern without
+        // operators folds the case of non-ASCII letters (as UTF-8 text).
+        let utf8 = if cfg!(windows) {
+            syn == Syntax::Perl
+                || (icase && !pattern.is_ascii() && (syn == Syntax::Fixed || is_literal(pattern)))
+        } else {
+            utf8
+        };
         if syn == Syntax::Perl {
             return Atom::pcre(pattern, icase, word, utf8);
         }
@@ -1102,8 +1118,10 @@ mod tests {
         assert_eq!(find("a(?!c)", b"acab"), Some((2, 3)));
         assert_eq!(find(r"\Qo(b\E", b"foo(bar)"), Some((2, 5)));
         assert_eq!(find(r"(*NO_JIT)(l)\1", b"hello"), Some((2, 4)));
-        // Without a UTF-8 locale `.` is one byte.
-        assert_eq!(find("l.", "ló".as_bytes()), Some((0, 2)));
+        // Without a UTF-8 locale `.` is one byte (Git for Windows always
+        // works on characters here).
+        let dot_end = if cfg!(windows) { 3 } else { 2 };
+        assert_eq!(find("l.", "ló".as_bytes()), Some((0, dot_end)));
         assert!(Atom::new("(*BOGUS)a", Syntax::Perl, false, false, false).is_err());
     }
 
