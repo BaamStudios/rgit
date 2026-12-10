@@ -1060,6 +1060,14 @@ fn collapse(
     // The trees of sparse directory entries are written (git leaves the
     // other trees of the cache tree unwritten).
     for e in collapsed.entries().iter().filter(|e| e.mode.is_dir()) {
+        // A sparse directory entry the index already had names a tree
+        // that is there (and need not be looked up in the pack indexes).
+        if index
+            .get(e.path(), rgit_index::Stage::MERGED)
+            .is_some_and(|k| k.mode.is_dir() && k.id == e.id)
+        {
+            continue;
+        }
         if matches!(odb.header(&e.id), Ok(Some(_))) {
             continue;
         }
