@@ -495,6 +495,7 @@ impl<'a> Walk<'a> {
             kind,
             name_hash,
             no_delta: false,
+            family: false,
         });
         self.bitmap_names.push(full);
     }

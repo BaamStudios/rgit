@@ -49,6 +49,9 @@ pub struct ListedObject {
     /// The `delta` attribute of the path is unset: the object takes no part
     /// in the delta search.
     pub no_delta: bool,
+    /// Set by [`pack_order_tagged`] on the objects written last, family by
+    /// family (a base with its deltas), not in list order.
+    pub family: bool,
 }
 
 // Lists hold one per object: keep it at an id, a type and a hash.
@@ -62,6 +65,7 @@ impl ListedObject {
             kind,
             name_hash: 0,
             no_delta: false,
+            family: false,
         }
     }
 }
@@ -1103,7 +1107,13 @@ pub fn pack_order_tagged(
         }
     }
     for o in &unique {
-        add(o, &mut seen);
+        if !seen.contains(&o.id) {
+            seen.insert(o.id);
+            out.push(ListedObject {
+                family: true,
+                ..**o
+            });
+        }
     }
     out
 }

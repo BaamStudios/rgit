@@ -742,9 +742,10 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     Ok(done)
 }
 
-/// The order git writes objects in: commits, tags and trees in the list
-/// order (a base ahead of its delta), then, going through the list, the
-/// family of each blob not written yet: the object at the top of its chain
+/// The order git writes objects in: the objects written before the last
+/// phase of [`pack_order_tagged`] in the list order (a base ahead of its
+/// delta), then, going through the list, the
+/// family of each other object not written yet: the object at the top of its chain
 /// of deltas, then all the objects that are deltas against it (in list
 /// order), then the deltas against those, and so on. `None` when there are
 /// no deltas (the list order stays).
@@ -778,10 +779,9 @@ fn write_order(
     let mut out = Vec::with_capacity(n);
     let mut stack: Vec<u32> = Vec::new();
     let mut kids: Vec<u32> = Vec::new();
-    // Commits, tags and trees keep the list order (a base is written
-    // ahead of its delta); only the rest is written family by family.
+    // Only the objects marked `family` are written family by family.
     for first in 0..n {
-        if listed[first].kind != ObjectKind::Blob {
+        if !listed[first].family {
             done[first] = true;
             out.push(first as u32);
         }
