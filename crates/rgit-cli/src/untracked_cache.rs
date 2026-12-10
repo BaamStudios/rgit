@@ -357,7 +357,7 @@ fn read_sorted(dir: &Path) -> Vec<(Vec<u8>, bool)> {
 pub(crate) fn test_mtime(root: &Path) -> i32 {
     use crate::messages::update_index as msg;
     use std::io::Write;
-    let mut err = std::io::stderr();
+    let mut err = crate::argv::stderr();
     let _ = write!(err, "{}", msg::testing_mtime(&root.display().to_string()));
     let dir = root.join(format!("mtime-test-{}", std::process::id()));
     if std::fs::create_dir(&dir).is_err() {

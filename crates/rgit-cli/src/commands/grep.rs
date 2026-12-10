@@ -80,7 +80,7 @@ fn pattern_file(file: &str) -> Result<Vec<String>, CallbackError> {
             .map_err(|e| CallbackError::Fatal(msg::cannot_open(file, &rgit_messages::strerror(&e))))?;
         d
     } else {
-        std::fs::read(file)
+        std::fs::read(&*crate::argv::path(file))
             .map_err(|e| CallbackError::Fatal(msg::cannot_open(file, &rgit_messages::strerror(&e))))?
     };
     Ok(data

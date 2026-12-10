@@ -1618,7 +1618,7 @@ fn initial_checkout(
 
 /// Reports a failed `init` step (git's messages) and the exit code.
 fn init_failed(e: &repo_init::InitError) -> Die {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for (level, line) in e.report() {
         let _ = match level {
             Some(l) => writeln!(err, "{} {line}", l.prefix()),

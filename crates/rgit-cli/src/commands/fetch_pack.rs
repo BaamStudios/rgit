@@ -229,7 +229,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let negotiation = rgit_fetch::Negotiation::from_config(&repo.config).map_err(fatal)?;
     let mut session = Session::connect(&args.url, &connect, "fetch-pack").map_err(fatal)?;
     let refs = session.ls_refs(&[], &[]).map_err(fatal)?;
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     if args.verbose && session.version() != ProtocolVersion::V2 {
         let caps = session.capabilities();
         if let Some(agent) = caps.agent() {

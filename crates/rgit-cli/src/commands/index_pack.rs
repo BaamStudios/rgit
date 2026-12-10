@@ -413,7 +413,7 @@ impl ObjectHook for Checks<'_> {
             },
         );
         if !lines.is_empty() {
-            let mut err = io::stderr().lock();
+            let mut err = crate::argv::stderr();
             for l in lines {
                 let _ = writeln!(err, "{l}");
             }

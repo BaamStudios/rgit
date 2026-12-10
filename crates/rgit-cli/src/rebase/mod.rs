@@ -218,8 +218,7 @@ pub fn in_progress(git_dir: &Path) -> bool {
 
 /// The reflog action: `GIT_REFLOG_ACTION` or `rebase`.
 fn reflog_action() -> String {
-    std::env::var("GIT_REFLOG_ACTION")
-        .ok()
+    crate::argv::env_string("GIT_REFLOG_ACTION")
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "rebase".to_owned())
 }
@@ -1952,7 +1951,7 @@ impl<'c> Rebase<'c> {
                 .stderr(std::process::Stdio::inherit())
                 .output()
                 .map_err(io_die)?;
-            let mut e = std::io::stderr().lock();
+            let mut e = crate::argv::stderr();
             let _ = e.write_all(&out.stdout);
             let _ = e.flush();
             return Ok(out.status.code().unwrap_or(128));

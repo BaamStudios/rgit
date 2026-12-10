@@ -335,7 +335,7 @@ fn wrong_args(n: usize, min: usize, max: usize) -> Result<(), Die> {
 }
 
 fn print_report(lines: &[(Level, String)]) {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for (level, m) in lines {
         let _ = writeln!(err, "{} {m}", level.prefix());
     }
@@ -873,7 +873,7 @@ impl<'o> Cmd<'o> {
             location = Location::File(f);
         }
         if count == 0 && o.blob.borrow().is_none() {
-            if let Some(f) = std::env::var("GIT_CONFIG").ok().filter(|f| !f.is_empty()) {
+            if let Some(f) = crate::argv::env_string("GIT_CONFIG").filter(|f| !f.is_empty()) {
                 location = Location::File(f);
             }
         }
@@ -892,7 +892,7 @@ impl<'o> Cmd<'o> {
             location = Location::Blob(name, found);
         }
         if let Location::File(f) = &mut location {
-            if f != "-" && !rgit_fs::path::is_absolute(Path::new(f.as_str())) && !prefix.is_empty() {
+            if f != "-" && !rgit_fs::path::is_absolute(crate::argv::path(f)) && !prefix.is_empty() {
                 *f = format!("{prefix}{f}");
             }
         }
@@ -933,7 +933,7 @@ impl<'o> Cmd<'o> {
     fn read_files(&self) -> Result<Option<(Vec<PathBuf>, Scope)>, Die> {
         Ok(Some(match &self.location {
             Location::Default => return Ok(None),
-            Location::File(f) => (vec![PathBuf::from(f)], Scope::Command),
+            Location::File(f) => (vec![crate::argv::path(f).into_owned()], Scope::Command),
             Location::Blob(..) => (Vec::new(), Scope::Command),
             Location::Global => {
                 if self.env.var("GIT_CONFIG_GLOBAL").is_some() {
@@ -991,7 +991,7 @@ impl<'o> Cmd<'o> {
                 }));
             }
             Location::Blob(..) => return Err(Die::Fatal(msg::WRITE_BLOB.into())),
-            Location::File(f) => PathBuf::from(f),
+            Location::File(f) => crate::argv::path(f).into_owned(),
             Location::System => self
                 .env
                 .var("GIT_CONFIG_SYSTEM")
@@ -1433,23 +1433,23 @@ impl<'o> Cmd<'o> {
         };
         let bad_bool = || Die::Fatal(msg::bad_boolean(v, name));
         Ok(match self.o.ty.get() {
-            Some(Type::Bool) => value::parse_bool(Some(v.as_bytes()))
+            Some(Type::Bool) => value::parse_bool(Some(&*rgit_bstr::to_bytes(v)))
                 .map(|b| value::format_bool(b).into())
                 .ok_or_else(bad_bool)?,
-            Some(Type::Int) => value::parse_int(v.as_bytes(), IntWidth::I64)
+            Some(Type::Int) => value::parse_int(&rgit_bstr::to_bytes(v), IntWidth::I64)
                 .map_err(bad_int)?
                 .to_string()
                 .into(),
-            Some(Type::BoolOrInt) => match value::parse_bool_or_int(Some(v.as_bytes())) {
+            Some(Type::BoolOrInt) => match value::parse_bool_or_int(Some(&*rgit_bstr::to_bytes(v))) {
                 Ok(BoolOrInt::Bool(b)) => value::format_bool(b).into(),
                 Ok(BoolOrInt::Int(i)) => i.to_string().into(),
                 Err(e) => return Err(bad_int(e)),
             },
-            Some(Type::BoolOrStr) => match value::parse_bool(Some(v.as_bytes())) {
+            Some(Type::BoolOrStr) => match value::parse_bool(Some(&*rgit_bstr::to_bytes(v))) {
                 Some(b) => value::format_bool(b).into(),
-                None => v.into(),
+                None => rgit_bstr::to_bytes(v).into_owned().into(),
             },
-            Some(Type::Path) => match value::interpolate_path(v.as_bytes(), &self.env) {
+            Some(Type::Path) => match value::interpolate_path(&rgit_bstr::to_bytes(v), &self.env) {
                 Ok(Some(p)) => path_bytes(&p),
                 Ok(None) => BString::default(),
                 Err(value::PathError::UserDir(p)) => {
@@ -1472,7 +1472,7 @@ impl<'o> Cmd<'o> {
                     return Err(Die::Fatal(msg::bad_default(v)));
                 }
             },
-            None => v.into(),
+            None => rgit_bstr::to_bytes(v).into_owned().into(),
         })
     }
 
@@ -1480,8 +1480,8 @@ impl<'o> Cmd<'o> {
         Ok(match p {
             Pat::Any => ValuePattern::Any,
             Pat::Never => ValuePattern::Never,
-            Pat::Given(p) if self.o.fixed_value.get() => ValuePattern::exact(p.as_bytes()),
-            Pat::Given(p) => ValuePattern::regex(p.as_bytes())
+            Pat::Given(p) if self.o.fixed_value.get() => ValuePattern::exact(&rgit_bstr::to_bytes(&p)),
+            Pat::Given(p) => ValuePattern::regex(&rgit_bstr::to_bytes(&p))
                 .map_err(|e| Die::Error(e.to_string(), e.exit_code()))?,
         })
     }
@@ -1489,26 +1489,26 @@ impl<'o> Cmd<'o> {
     /// Canonicalize a value for `--type` before writing.
     fn normalize_value(&self, key: &str, v: &str) -> Result<String, Die> {
         Ok(match self.o.ty.get() {
-            Some(Type::Bool) => match value::parse_bool(Some(v.as_bytes())) {
+            Some(Type::Bool) => match value::parse_bool(Some(&*rgit_bstr::to_bytes(v))) {
                 Some(b) => value::format_bool(b).to_string(),
                 None => {
                     return Err(Die::Fatal(msg::bad_boolean(v, key)));
                 }
             },
-            Some(Type::Int) => match value::parse_int(v.as_bytes(), IntWidth::I64) {
+            Some(Type::Int) => match value::parse_int(&rgit_bstr::to_bytes(v), IntWidth::I64) {
                 Ok(i) => i.to_string(),
                 Err(e) => {
                     return Err(Die::Fatal(msg::bad_numeric(v, key, e.reason())));
                 }
             },
-            Some(Type::BoolOrInt) => match value::parse_bool_or_int(Some(v.as_bytes())) {
+            Some(Type::BoolOrInt) => match value::parse_bool_or_int(Some(&*rgit_bstr::to_bytes(v))) {
                 Ok(BoolOrInt::Bool(b)) => value::format_bool(b).to_string(),
                 Ok(BoolOrInt::Int(i)) => i.to_string(),
                 Err(e) => {
                     return Err(Die::Fatal(msg::bad_numeric(v, key, e.reason())));
                 }
             },
-            Some(Type::BoolOrStr) => match value::parse_bool(Some(v.as_bytes())) {
+            Some(Type::BoolOrStr) => match value::parse_bool(Some(&*rgit_bstr::to_bytes(v))) {
                 Some(b) => value::format_bool(b).to_string(),
                 None => v.to_string(),
             },
@@ -1579,12 +1579,14 @@ impl<'o> Cmd<'o> {
             None => None,
         };
         let comment = self.o.comment.borrow().clone();
+        let value_bytes = value.as_deref().map(rgit_bstr::to_bytes);
+        let comment_bytes = comment.as_deref().map(rgit_bstr::to_bytes);
         let req = SetRequest {
-            key: key.as_bytes(),
-            value: value.as_deref().map(str::as_bytes),
+            key: &rgit_bstr::to_bytes(key),
+            value: value_bytes.as_deref(),
             pattern: &pattern,
             all,
-            comment: comment.as_deref().map(str::as_bytes),
+            comment: comment_bytes.as_deref(),
         };
         match write::set_in_file(&path, &self.lock_options(), &req) {
             Ok(()) => Ok(0),
@@ -1608,8 +1610,8 @@ impl<'o> Cmd<'o> {
         match write::rename_section_in_file(
             &path,
             &self.lock_options(),
-            old.as_bytes(),
-            new.map(str::as_bytes),
+            &rgit_bstr::to_bytes(old),
+            new.map(rgit_bstr::to_bytes).as_deref(),
         ) {
             Ok(()) => Ok(0),
             Err(e) => {

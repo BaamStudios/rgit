@@ -205,7 +205,7 @@ pub fn is_nothing_to_unset(e: &WriteError) -> bool {
 
 /// Print a configuration write error like git and exit with its code.
 pub fn write_die(e: WriteError) -> Die {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for (level, line) in e.report() {
         let _ = writeln!(err, "{} {line}", level.prefix());
     }

@@ -204,7 +204,7 @@ impl FetchResult {
 /// Parse a fetch refspec; `hash` decides what a full object name looks
 /// like.
 fn parse_spec(s: &str, hash: HashKind) -> Result<Refspec> {
-    Refspec::parse_with_hash(s.as_bytes(), Direction::Fetch, hash)
+    Refspec::parse_with_hash(rgit_bstr::to_bytes(s), Direction::Fetch, hash)
         .map_err(|e| Error::fatal(e.to_string()))
 }
 

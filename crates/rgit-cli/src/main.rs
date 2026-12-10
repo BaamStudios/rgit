@@ -35,6 +35,34 @@ macro_rules! eprint {
     };
 }
 
+/// Replaces std's `println!` in this crate: the text may hold names and
+/// arguments that are not UTF-8 (escaped by [`rgit_bstr`]); they are
+/// printed as their raw bytes, as git prints them.
+macro_rules! println {
+    () => {
+        $crate::write_stdout("\n")
+    };
+    ($($arg:tt)*) => {{
+        let mut line = ::std::format!($($arg)*);
+        line.push('\n');
+        $crate::write_stdout(&line)
+    }};
+}
+
+/// `print!` for text that may hold escaped names, like `println!` above.
+macro_rules! print {
+    ($($arg:tt)*) => {
+        $crate::write_stdout(&::std::format!($($arg)*))
+    };
+}
+
+/// Writes `s` to stdout with its escaped names as raw bytes.
+fn write_stdout(s: &str) {
+    let _ = rgit_fs::stdio::stdout()
+        .lock()
+        .write_all(&rgit_bstr::to_bytes(s));
+}
+
 /// Writes `s` to stderr with one `write_all` (see `eprintln!` above).
 /// Names that are not UTF-8 (reference names, arguments: escaped by
 /// [`rgit_bstr`]) are printed as their raw bytes, as git prints them.

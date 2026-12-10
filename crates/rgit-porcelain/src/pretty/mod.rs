@@ -107,13 +107,13 @@ impl Pretty {
         loop {
             if let Some(f) = current.strip_prefix("format:") {
                 return Ok(Pretty::User {
-                    format: f.as_bytes().to_vec(),
+                    format: rgit_bstr::to_bytes(f).into_owned(),
                     terminator: false,
                 });
             }
             if let Some(f) = current.strip_prefix("tformat:") {
                 return Ok(Pretty::User {
-                    format: f.as_bytes().to_vec(),
+                    format: rgit_bstr::to_bytes(f).into_owned(),
                     terminator: true,
                 });
             }
@@ -131,7 +131,7 @@ impl Pretty {
             }
             if current.contains('%') || current.is_empty() {
                 return Ok(Pretty::User {
-                    format: current.into_bytes(),
+                    format: rgit_bstr::to_bytes(&current).into_owned(),
                     terminator: true,
                 });
             }

@@ -152,16 +152,15 @@ impl ps::PushSteps for Push<'_> {
             return Ok(None);
         };
         let branch = match &head {
-            Head::Branch { name, .. } => name
-                .strip_prefix(b"refs/heads/")
-                .unwrap_or(name)
-                .to_str_lossy()
-                .into_owned(),
+            Head::Branch { name, .. } => {
+                rgit_bstr::from_bytes(name.strip_prefix(b"refs/heads/").unwrap_or(name))
+                    .into_owned()
+            }
             Head::Detached(_) => msg::NO_BRANCH.to_owned(),
         };
         let parsed = self.repo.parse_commit(&commit)?;
         let subject = rgit_commit::message::subject(&parsed.message);
-        self.subject = String::from_utf8_lossy(&subject).into_owned();
+        self.subject = rgit_bstr::from_bytes(&subject).into_owned();
         Ok(Some(ps::Head {
             commit,
             tree: parsed.tree,

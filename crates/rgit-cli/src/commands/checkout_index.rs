@@ -384,7 +384,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         quiet: quiet.get() > 0,
         no_create: no_create.get(),
         update: update.get(),
-        prefix: prefix.borrow().clone().unwrap_or_default().into_bytes(),
+        prefix: crate::argv::bytes(&prefix.borrow().clone().unwrap_or_default()),
         temp,
         stage,
         cwd_prefix: repo.prefix(),
@@ -393,7 +393,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         refreshed: false,
     };
 
-    let mut paths: Vec<Vec<u8>> = args.iter().map(|a| a.as_bytes().to_vec()).collect();
+    let mut paths: Vec<Vec<u8>> = args.iter().map(|a| crate::argv::bytes(a)).collect();
     if stdin.get() {
         let mut data = Vec::new();
         let _ = std::io::stdin().lock().read_to_end(&mut data);

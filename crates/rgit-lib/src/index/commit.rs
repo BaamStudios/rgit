@@ -732,6 +732,7 @@ impl Repository {
             (None, Some(p)) => Some(Box::new(|payload: &[u8]| p.sign(payload))),
             (None, None) => None,
         };
+        let subject = prepared.subject;
         let id = pc::record(
             &self.odb,
             &store,
@@ -742,6 +743,7 @@ impl Repository {
                 head,
                 concludes,
                 reflog_kind: None,
+                subject: Some(&subject),
                 sign: sign
                     .as_mut()
                     .map(|f| f as &mut dyn FnMut(&[u8]) -> std::result::Result<Vec<u8>, String>),

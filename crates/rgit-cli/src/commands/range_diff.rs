@@ -22,13 +22,13 @@ use crate::repository::Repo;
 
 /// `fatal: <message>` followed by the usage, exit 129.
 fn fatal_usage(message: &str) -> Die {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     let _ = write!(err, "fatal: {message}\n\n{}", msg::usage());
     Die::Exit(rgit_options::EXIT_USAGE)
 }
 
 fn error_usage(message: &str) -> Die {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     let _ = write!(err, "error: {message}\n{}", msg::usage());
     Die::Exit(rgit_options::EXIT_USAGE)
 }

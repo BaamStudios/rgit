@@ -741,8 +741,8 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         return Err(Die::Fatal(msg::REFMAP_WITHOUT_REFSPECS.into()));
     }
 
-    let reflog_action = match std::env::var("GIT_REFLOG_ACTION") {
-        Ok(a) if !a.is_empty() => a,
+    let reflog_action = match crate::argv::env_string("GIT_REFLOG_ACTION") {
+        Some(a) if !a.is_empty() => a,
         _ if action.is_some() => action.unwrap_or_default().to_owned(),
         _ => {
             let mut a = String::from("fetch");
@@ -903,7 +903,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
             .advise(Advice::FetchRemoteHeadWarn, &msg::remote_head_hint(&w.remote, &w.branch))
             .map_err(Die::Fatal)?;
     }
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for w in &result.warnings {
         let _ = writeln!(err, "warning: {w}");
     }

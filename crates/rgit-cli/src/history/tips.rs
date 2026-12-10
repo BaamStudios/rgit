@@ -55,7 +55,7 @@ pub struct Resolved {
 }
 
 fn print_diagnostics(resolver: &Resolver<'_>) {
-    let mut err = std::io::stderr();
+    let mut err = crate::argv::stderr();
     for d in resolver.take_diagnostics() {
         let _ = err.write_all(&rgit_bstr::to_bytes(&d.render()));
     }
@@ -324,8 +324,7 @@ impl Hidden {
             .filter(|e| e.name == "transfer.hiderefs" || e.name == own)
             .filter_map(|e| e.value.as_ref().map(|v| v.to_string()))
             .collect();
-        let namespace = std::env::var("GIT_NAMESPACE")
-            .ok()
+        let namespace = crate::argv::env_string("GIT_NAMESPACE")
             .filter(|n| !n.is_empty())
             .map(|n| {
                 n.split('/')

@@ -296,7 +296,7 @@ pub fn ssh_args(
 
 /// The remote command: `<program> '<path>'`.
 pub fn remote_command(program: &str, path: &[u8]) -> BString {
-    let mut c: Vec<u8> = program.as_bytes().to_vec();
+    let mut c: Vec<u8> = rgit_bstr::to_bytes(program).into_owned();
     c.push(b' ');
     c.extend_from_slice(&sq_quote(path));
     c.into()

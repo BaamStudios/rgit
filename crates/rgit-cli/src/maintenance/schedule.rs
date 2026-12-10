@@ -666,7 +666,7 @@ pub fn register(_ctx: &Context, repo: &Repo, config_file: Option<&str>) -> Resul
     let local = repo.setup.absolute_common_dir().join("config");
     let (target, list_config) = match config_file {
         Some(f) => {
-            let p = PathBuf::from(f);
+            let p = crate::argv::path(f).into_owned();
             let c = file_config(&p);
             (p, c)
         }
@@ -710,7 +710,7 @@ pub fn unregister(repo: &Repo, config_file: Option<&str>, force: bool) -> Result
     let path = repo_path(repo);
     let (target, list_config) = match config_file {
         Some(f) => {
-            let p = PathBuf::from(f);
+            let p = crate::argv::path(f).into_owned();
             let c = file_config(&p);
             (Some(p), c)
         }

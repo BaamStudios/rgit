@@ -807,7 +807,7 @@ fn show(ctx: &mut Context, args: &[String]) -> CmdResult {
         // An option `diff` does not know: the usage of `stash show`.
         eprint!("{}", show_usage());
     } else {
-        let mut e = std::io::stderr().lock();
+        let mut e = crate::argv::stderr();
         let _ = e.write_all(&err);
     }
     Ok(code)

@@ -85,8 +85,10 @@ fn fatal(m: String) -> Stop {
     Stop::Die(Die::Fatal(m))
 }
 
+/// A path for messages: bytes that are not UTF-8 stay escaped, and
+/// the message functions print them as they are.
 fn lossy(p: &[u8]) -> String {
-    String::from_utf8_lossy(p).into_owned()
+    rgit_bstr::from_bytes(p).into_owned()
 }
 
 struct State<'a> {
@@ -127,7 +129,7 @@ impl State<'_> {
 
     fn say(&mut self, line: String) {
         if self.flag(Flag::Verbose) {
-            self.out.extend_from_slice(line.as_bytes());
+            self.out.extend_from_slice(&rgit_bstr::to_bytes(&line));
             self.out.push(b'\n');
         }
     }
@@ -432,7 +434,7 @@ impl State<'_> {
         let bad = || Stop::Die(Die::Output(usage_error(msg::CACHEINFO_ARGS)));
         let mode = u32::from_str_radix(mode, 8).map_err(|_| bad())?;
         let id = ObjectId::from_hex(self.repo.hash, sha.as_bytes()).map_err(|_| bad())?;
-        let p = path.as_bytes();
+        let p = &*rgit_bstr::to_bytes(path);
         if !rgit_index::verify_path(p, &crate::index_config::path_options()) {
             eprintln!("error: {}", msg::invalid_path(path));
             return Err(fatal(msg::cacheinfo_cannot_add(path)));
@@ -536,7 +538,7 @@ impl State<'_> {
         lines.sort_by(|a, b| a.rsplit_once(": ").map(|x| x.0).cmp(&b.rsplit_once(": ").map(|x| x.0)));
         if !lines.is_empty() {
             for l in lines {
-                self.out.extend_from_slice(l.as_bytes());
+                self.out.extend_from_slice(&rgit_bstr::to_bytes(&l));
                 self.out.push(b'\n');
             }
             self.has_errors = true;
@@ -1135,7 +1137,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             if arg == "--" && !only_paths {
                 only_paths = true;
             } else {
-                st.path_arg(arg.as_bytes())?;
+                st.path_arg(&crate::argv::bytes(&arg))?;
             }
             if !only_paths && !rest.is_empty() {
                 rest = parse(&mut parser, &rest).map_err(Stop::Die)?;
@@ -1327,7 +1329,7 @@ impl State<'_> {
                     Vec::new()
                 };
                 for arg in args {
-                    let Ok(path) = self.repo.prefix_path(arg.as_bytes()) else {
+                    let Ok(path) = self.repo.prefix_path(&crate::argv::bytes(&arg)) else {
                         continue;
                     };
                     if self.index.unresolve(&path) {

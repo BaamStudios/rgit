@@ -147,7 +147,7 @@ fn slash_path(p: &std::path::Path) -> String {
 
 /// Print one event of the checker as git does.
 fn print_event(ev: Event<'_>) {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     let mut out = rgit_fs::stdio::stdout().lock();
     let _ = match ev {
         Event::Step(step) => {

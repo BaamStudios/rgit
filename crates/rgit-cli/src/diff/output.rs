@@ -511,7 +511,7 @@ impl<'a> Output<'a> {
             |r| r.setup.original_cwd.clone(),
         );
         let orderfile = match &opts.orderfile {
-            Some(o) => Some(cwd.join(o)),
+            Some(o) => Some(cwd.join(&*crate::argv::path(o))),
             None if porcelain => repo
                 .and_then(|r| {
                     r.config
@@ -685,7 +685,10 @@ impl<'a> Output<'a> {
                 .as_ref()
                 .map(|(s, p)| (*s, p.as_bytes().to_vec())),
             rotate_lenient: opts.rotate_lenient,
-            output: opts.output.as_ref().map(|o| cwd.join(o)),
+            output: opts
+                .output
+                .as_ref()
+                .map(|o| cwd.join(&*crate::argv::path(o))),
             drivers: Drivers::default(),
             last_diff_attr: Default::default(),
             attr_tree: None,
@@ -2368,7 +2371,7 @@ impl Output<'_> {
     /// Warn that the rename limit was exceeded.
     pub fn warn(&self) {
         if let Some((n, degraded)) = self.limit_needed.take() {
-            let mut e = std::io::stderr().lock();
+            let mut e = crate::argv::stderr();
             let _ = e.write_all(if degraded {
                 msg::RENAME_LIMIT_DEGRADED.as_bytes()
             } else {

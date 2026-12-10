@@ -276,7 +276,7 @@ pub fn load_config(ctx: &crate::Context, setup: &Setup) -> Result<ConfigSet, Die
     )
     .map_err(|e| {
         use std::io::Write;
-        let mut err = std::io::stderr();
+        let mut err = crate::argv::stderr();
         for (level, msg) in e.report() {
             let _ = writeln!(err, "{} {msg}", level.prefix());
         }
@@ -398,10 +398,10 @@ pub fn with_resolver<T>(
         return None;
     };
     if let Some(d) = &ctx.git_dir {
-        opts.git_dir = Some(d.into());
+        opts.git_dir = Some(crate::argv::path(d).into_owned());
     }
     if let Some(w) = &ctx.work_tree {
-        opts.work_tree = Some(w.into());
+        opts.work_tree = Some(crate::argv::path(w).into_owned());
     }
     if ctx.bare {
         opts.implicit_work_tree = false;

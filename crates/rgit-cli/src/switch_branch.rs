@@ -189,7 +189,7 @@ pub fn subject(objects: &Objects, id: &ObjectId) -> String {
     let Some((_, data)) = objects.read(id) else {
         return String::new();
     };
-    let text = String::from_utf8_lossy(&data);
+    let text = rgit_bstr::from_bytes(&data);
     let body = text.split_once("\n\n").map(|(_, b)| b).unwrap_or("");
     body.lines()
         .skip_while(|l| l.trim().is_empty())

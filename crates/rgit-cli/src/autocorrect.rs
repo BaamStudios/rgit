@@ -155,7 +155,7 @@ pub fn unknown(
     let found = suggest(typed, &candidates(ctx, early), cmdlist::is_common);
     if found.len() == 1 && mode != Mode::Show {
         let assumed = &found[0];
-        let mut err = std::io::stderr();
+        let mut err = crate::argv::stderr();
         match mode {
             Mode::Prompt => {
                 if !(std::io::stdin().is_terminal() && err.is_terminal()) {

@@ -218,7 +218,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let namespace = ctx
         .namespace
         .clone()
-        .or_else(|| std::env::var("GIT_NAMESPACE").ok())
+        .or_else(|| crate::argv::env_string("GIT_NAMESPACE"))
         .filter(|n| !n.is_empty())
         .map(|n| {
             n.split('/')

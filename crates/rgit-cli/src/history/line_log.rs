@@ -480,7 +480,7 @@ impl LineLog {
         let mut start: FileRanges = Vec::new();
         let mut anchors: HashMap<Vec<u8>, usize> = HashMap::new();
         for (spec, path) in args {
-            let p = path.as_bytes().to_vec();
+            let p = crate::argv::bytes(path);
             let entry = follow::entry_at(repo, &tip_tree, &p)
                 .map_err(|id| bad(&id))?
                 .filter(|e| e.mode & 0o170000 != 0o040000)

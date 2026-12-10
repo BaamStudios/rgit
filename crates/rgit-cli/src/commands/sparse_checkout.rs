@@ -88,7 +88,7 @@ fn read_file(repo: &Repo) -> Option<Vec<u8>> {
 }
 
 fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    rgit_bstr::from_bytes(b).into_owned()
 }
 
 /// `path` quoted like `ls-tree` (with `core.quotePath`).
@@ -373,7 +373,7 @@ fn set_or_add(ctx: &mut Context, argv: &[String], add: bool) -> CmdResult {
     let raw: Vec<Vec<u8>> = if use_stdin.get() {
         stdin_lines(cone)
     } else {
-        args.iter().map(|a| a.as_bytes().to_vec()).collect()
+        args.iter().map(|a| crate::argv::bytes(a)).collect()
     };
     let prefix = repo.prefix();
     let (index, _) = repo.read_index()?;
@@ -393,7 +393,16 @@ fn set_or_add(ctx: &mut Context, argv: &[String], add: bool) -> CmdResult {
     let data = porcelain::new_patterns(&change, &index, existing.as_deref(), &raw, &mut |w| {
         eprintln!("warning: {w}");
     })
-    .map_err(|e| Die::Fatal(e.to_string()))?;
+    .map_err(|e| {
+        // The extension is on before the arguments are checked.
+        let cwd = &repo.setup.cwd;
+        let _ = porcelain::worktree_config(
+            &cwd.join(&repo.setup.common_dir),
+            &cwd.join(&repo.setup.git_dir),
+            &repo.config,
+        );
+        Die::Fatal(e.to_string())
+    })?;
     drop(index);
     if !add {
         write_config(&repo, true, cone, tri(sparse_index.get()))?;

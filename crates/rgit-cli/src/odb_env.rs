@@ -60,7 +60,7 @@ pub fn print_error(e: &rgit_odb::Error) {
         eprintln!("fatal: {text}");
         rgit_fs::exit(128);
     }
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for line in e.skipped_copy_lines() {
         let _ = writeln!(err, "error: {line}");
     }
@@ -68,7 +68,7 @@ pub fn print_error(e: &rgit_odb::Error) {
 
 /// Print problems with a multi-pack index as `error: <text>`.
 fn print_midx_errors(errors: &[String]) {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for e in errors {
         let _ = writeln!(err, "error: {e}");
     }
