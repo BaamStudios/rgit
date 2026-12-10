@@ -34,7 +34,7 @@ static WINDOWS: Mutex<Windows> = Mutex::new(Windows::new());
 ///
 /// rgit maps a pack whole (the address space is free), so the settings
 /// bound the memory a pack takes instead: the pages of at most
-/// `limit / window` windows of the packs read are kept, the pages of
+/// about three quarters of `limit / window` windows of the packs read are kept, the pages of
 /// the least recently read window are given back (they are read again
 /// from the page cache when needed). Without a limit nothing is given
 /// back, as in git, whose default limit is 32 TiB.
@@ -88,17 +88,25 @@ impl Windows {
     }
 
     fn touch(&mut self, id: u64, first: u64, last: u64) {
+        let from = self.tick + 1;
         for idx in first..=last {
             self.tick += 1;
             let seen = self.last.get_or_insert_with(HashMap::new);
             if let Some(old) = seen.insert((id, idx), self.tick) {
                 self.order.remove(&old);
             }
-            let n = seen.len();
             self.order.insert(self.tick, (id, idx));
-            if n > self.max_windows {
-                self.evict_oldest();
-            }
+        }
+        // The windows of this read are about to be read: only older
+        // ones go (their pages would be read again and then never be
+        // given back, were they dropped before the read).
+        while self
+            .last
+            .as_ref()
+            .is_some_and(|l| l.len() > self.max_windows)
+            && self.order.first_key_value().is_some_and(|(&t, _)| t < from)
+        {
+            self.evict_oldest();
         }
     }
 

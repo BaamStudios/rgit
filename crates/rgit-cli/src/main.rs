@@ -790,12 +790,32 @@ fn command_name<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> Opti
     None
 }
 
+/// Whether the command line sets `core.packedGitLimit` or
+/// `core.packedGitWindowSize` with `-c`: the user wants the memory of the
+/// packs bounded, which huge pages (2 MiB granules, a few of them touched
+/// at once by the allocator) work against. Nothing is allocated here.
+#[cfg(target_os = "linux")]
+fn limits_pack_memory<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> bool {
+    let mut it = argv.into_iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "-c" {
+            if let Some(v) = it.next().and_then(|v| v.to_str()) {
+                if v.len() >= 14 && v.as_bytes()[..14].eq_ignore_ascii_case(b"core.packedgit") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Turns transparent huge pages off for a [`SMALL_COMMANDS`] process
 /// `argv` runs, on for the others. Children inherit the setting; an
 /// `rgit` child decides afresh.
 #[cfg(target_os = "linux")]
-fn tune_huge_pages<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) {
-    let small = command_name(argv).is_some_and(|c| SMALL_COMMANDS.contains(&c));
+fn tune_huge_pages<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr> + Clone) {
+    let small = command_name(argv.clone()).is_some_and(|c| SMALL_COMMANDS.contains(&c))
+        || limits_pack_memory(argv);
     // SAFETY: prctl with integer arguments only.
     unsafe {
         let off = libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0);
@@ -810,6 +830,53 @@ fn tune_huge_pages<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) {
         }
     }
 }
+
+/// A `core.packedGit*` setting from a configuration file: from here on
+/// no huge pages (see [`limits_pack_memory`]; what the process touched
+/// before stays as it is).
+#[cfg(target_os = "linux")]
+pub(crate) fn pack_memory_limited() {
+    keep_small_pages();
+    // SAFETY: prctl with integer arguments only.
+    unsafe {
+        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+    static TRIM: std::sync::Once = std::sync::Once::new();
+    TRIM.call_once(|| {
+        // A thread gives the pages of the program's own code back every
+        // few milliseconds: the executable is several times the size of
+        // git's, and the pages it touched over the run would add up to
+        // more than the packs' windows the user bounded. What runs
+        // is read from the page cache again (a minor fault each).
+        let _ = std::thread::Builder::new()
+            .name("rgit-trim".into())
+            .spawn(|| {
+                unsafe extern "C" {
+                    static __executable_start: u8;
+                    static etext: u8;
+                }
+                let page = 4096usize;
+                let (start, end) = (
+                    std::ptr::addr_of!(__executable_start) as usize,
+                    std::ptr::addr_of!(etext) as usize,
+                );
+                let start = start & !(page - 1);
+                let end = end & !(page - 1);
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    // SAFETY: the range is the executable's code: private,
+                    // read-only and clean, so dropping its pages loses
+                    // nothing, they are read from the file when next used.
+                    unsafe {
+                        libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_DONTNEED);
+                    }
+                }
+            });
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn pack_memory_limited() {}
 
 /// Index files from this size on make a [`SMALL_COMMANDS`] process a large
 /// one: parsing them allocates several times their size, which costs

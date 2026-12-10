@@ -562,6 +562,25 @@ fn packed_git_limit_bounds_resident_memory() {
         bounded < 30 << 10,
         "bounded: {bounded} KiB (unbounded {free})"
     );
+    // Windows smaller than the objects, and the pack-writing paths: the
+    // windows of an object are not dropped before it is read.
+    for cmd in [
+        &["pack-objects", "--all", "--stdout", "--revs"][..],
+        &["fsck"],
+    ] {
+        let mut args = vec![
+            "-c",
+            "core.packedGitLimit=1m",
+            "-c",
+            "core.packedGitWindowSize=512k",
+        ];
+        args.extend(cmd);
+        let mut c = r.cmd(&args);
+        c.stdin(Stdio::null());
+        let (s, kib) = run_measured(c);
+        assert!(s.success());
+        assert!(kib < 30 << 10, "{cmd:?}: {kib} KiB");
+    }
     // verify-pack (index-pack --verify underneath) honours them too.
     let idx = r.files("pack", ".idx").remove(0);
     let idx = idx.to_str().unwrap().to_string();

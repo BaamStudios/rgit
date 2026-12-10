@@ -68,7 +68,7 @@ impl LargeObjectOptions {
         if let Some(v) = config.ulong("core.bigFileThreshold").map_err(cfg)? {
             o.big_file_threshold = v;
         }
-        apply_pack_window_config(config).map_err(cfg)?;
+        let _ = apply_pack_window_config(config).map_err(cfg)?;
         for key in ["pack.compression", "core.compression"] {
             if let Some(v) = config.int(key).map_err(cfg)? {
                 o.pack_compression = match v {
@@ -88,13 +88,14 @@ impl LargeObjectOptions {
 
 /// Apply `core.packedGitWindowSize` and `core.packedGitLimit` of `config`
 /// to the packs this process maps (see [`rgit_pack::set_window_policy`]).
-pub fn apply_pack_window_config(config: &ConfigSet) -> Result<(), rgit_config::ValueError> {
+/// Whether one of them is set.
+pub fn apply_pack_window_config(config: &ConfigSet) -> Result<bool, rgit_config::ValueError> {
     let window = config.ulong("core.packedGitWindowSize")?;
     let limit = config.ulong("core.packedGitLimit")?;
     if window.is_some() || limit.is_some() {
         rgit_pack::set_window_policy(window.unwrap_or(0), limit.unwrap_or(0));
     }
-    Ok(())
+    Ok(window.is_some() || limit.is_some())
 }
 
 /// Reads objects from a list of stores and writes new ones as loose objects.

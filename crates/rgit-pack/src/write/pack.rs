@@ -686,6 +686,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             match direct {
                 Some(Direct::Copy { pack, start, len }) => {
                     let data = pack.data().map_err(|e| WriteError::read(ids[i], e))?;
+                    data.touch(start, start + len);
                     let bytes = data
                         .bytes()
                         .get(start as usize..(start + len) as usize)
@@ -1001,6 +1002,7 @@ fn checked_entry(pack: &Pack, rev: u32) -> Option<(&PackData, crate::EntryHeader
     let header = data.entry_header(offset).ok()?;
     match pack.index().crc32_at(pos) {
         Some(expected) => {
+            data.touch(offset, end);
             let raw = data.bytes().get(offset as usize..end as usize)?;
             if crc32fast::hash(raw) != expected {
                 return None;
