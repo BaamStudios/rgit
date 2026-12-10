@@ -216,6 +216,16 @@ impl Engine<'_> {
         ours: &ObjectId,
         theirs: &ObjectId,
     ) -> Result<Option<[ObjectId; 3]>, Error> {
+        // Without a source the merge could need (see `maybe_relevant`),
+        // no rename is detected: do not walk the directories only one
+        // side changed.
+        if self.remembered.as_ref().is_none_or(HashMap::is_empty)
+            && !maybe_relevant(self, Some(*base), Some(*ours), Some(*theirs), false)?
+            && !maybe_relevant(self, Some(*base), Some(*theirs), Some(*ours), false)?
+        {
+            self.remember(&Default::default(), &BTreeMap::new());
+            return Ok(None);
+        }
         let mut changes = [Changes::default(), Changes::default()];
         for (side, tree) in [ours, theirs].into_iter().enumerate() {
             collect_changes(
@@ -1175,4 +1185,61 @@ fn collect_changes(
         }
     }
     Ok(())
+}
+
+/// Whether `side` deleted a file in this directory (or below) that the
+/// rename detection could need as a source: one the `other` side changed
+/// or deleted, or any in a directory `side` removed while `other` added a
+/// file to it (`full`). Only the directories both sides changed are
+/// read, except below such a removed directory. A false answer means that
+/// [`Engine::detect_renames`] finds nothing for `side` and the merge has
+/// no rename (a true one may be wrong: the caller then runs the full
+/// detection).
+fn maybe_relevant(
+    e: &Engine<'_>,
+    base: Option<ObjectId>,
+    side: Option<ObjectId>,
+    other: Option<ObjectId>,
+    full: bool,
+) -> Result<bool, Error> {
+    let mut names: BTreeMap<Vec<u8>, [Entry; 3]> = BTreeMap::new();
+    for (i, tree) in [base, side, other].into_iter().enumerate() {
+        if let Some(id) = tree {
+            for (name, v) in read_tree(e.objects, &id)? {
+                names.entry(name).or_default()[i] = Some(v);
+            }
+        }
+    }
+    let split = |x: Entry| match x {
+        Some(v) if kind(v.mode) == Kind::Tree => (None, Some(v.oid)),
+        other => (other, None),
+    };
+    // A removed directory the other side added a file to.
+    let full = full
+        || (side.is_none()
+            && names
+                .values()
+                .any(|[b, _, o]| b != o && o.is_some_and(|v| kind(v.mode) != Kind::Tree)));
+    for [b, s, o] in names.into_values() {
+        if b == s {
+            continue;
+        }
+        let (bf, bd) = split(b);
+        let (sf, sd) = split(s);
+        let (of, od) = split(o);
+        if let Some(bv) = bf {
+            let deleted = sf.is_none_or(|sv| kind(sv.mode) != kind(bv.mode));
+            if deleted && (full || of != Some(bv)) {
+                return Ok(true);
+            }
+        }
+        if bd.is_some()
+            && bd != sd
+            && (full || od != bd)
+            && maybe_relevant(e, bd, sd, od, full)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
