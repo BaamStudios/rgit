@@ -48,6 +48,30 @@ fn a(parts: &[&[u8]]) -> Vec<OsString> {
 fn cases() -> Vec<Case> {
     let mut v: Vec<Case> = Vec::new();
     let mut c = |label: &'static str, parts: &[&[u8]]| v.push(case(label, a(parts)));
+    // Byte patterns.
+    c("grep -G cls", &[b"grep", b"-e", b"[\xe9\xff]"]);
+    c("grep lit", &[b"grep", b"-n", b"-e", b"caf\xe9"]);
+    c("grep -F", &[b"grep", b"-F", b"-e", b"\xff"]);
+    c("grep -E alt", &[b"grep", b"-E", b"-e", b"(latin|\xe9)"]);
+    c(
+        "config set --value",
+        &[b"config", b"set", b"--value=\xe9", b"k.v", b"x"],
+    );
+    c(
+        "config get --value",
+        &[b"config", b"get", b"--value=\xe9", b"core.bare"],
+    );
+    c(
+        "config --fixed-value",
+        &[
+            b"config",
+            b"set",
+            b"--fixed-value",
+            b"--value=\xe9",
+            b"core.bare",
+            b"x",
+        ],
+    );
     // Messages.
     c("commit -m", &[b"commit", b"-am", b"caf\xe9 \xff \x80 end"]);
     c("commit -m cont", &[b"commit", b"-am", b"\x80\x80\xbf"]);
