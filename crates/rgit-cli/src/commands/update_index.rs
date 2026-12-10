@@ -488,7 +488,7 @@ impl State<'_> {
                     continue;
                 }
                 let full = os_path(&self.work_tree()?, e.path());
-                match repository::submodule_head(&full, self.repo.hash) {
+                match repository::submodule_head_or_other(&full, self.repo.hash) {
                     Some(h) if h != e.id => lines.push(msg::needs_update(&lossy(e.path()))),
                     _ => {}
                 }

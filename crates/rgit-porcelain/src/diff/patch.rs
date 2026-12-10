@@ -133,7 +133,16 @@ pub fn load<S: BlobSource + ?Sized>(
 ) -> Result<Contents, DiffError> {
     let subproject = |oid: &ObjectId| format!("Subproject commit {}\n", oid.to_hex()).into_bytes();
     if let (Some(dir), GITLINK_MODE) = (&side.file, type_bits(side.mode)) {
-        let oid = src.submodule_head(dir).unwrap_or(side.oid);
+        let oid = match src.submodule_head(dir) {
+            Some(oid) => oid,
+            None if crate::submodule::submodule_of_other_hash(dir, src.hash()) => {
+                return Err(DiffError::Fatal(format!(
+                    "cannot add a submodule of a different hash algorithm: cannot hash {}",
+                    String::from_utf8_lossy(path)
+                )));
+            }
+            None => side.oid,
+        };
         return Ok(Contents::new(side.mode, oid, subproject(&oid)));
     }
     if side.file.is_some() {

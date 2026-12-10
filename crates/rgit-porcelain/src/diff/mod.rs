@@ -136,7 +136,7 @@ impl SubmoduleCheck for HeadOnly {
         dir: &Path,
         recorded: &ObjectId,
     ) -> Result<SubmoduleState, DiffError> {
-        let head = crate::submodule::submodule_head(dir, self.0);
+        let head = crate::submodule::submodule_head_or_other(dir, self.0);
         Ok(SubmoduleState {
             head,
             new_commits: head.is_some_and(|h| h != *recorded),

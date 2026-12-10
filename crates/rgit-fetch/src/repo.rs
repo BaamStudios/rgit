@@ -205,18 +205,22 @@ impl LocalRepo {
     /// announce as `have`s.
     pub fn alternate_tips(&self) -> Vec<ObjectId> {
         match &self.child_env {
-            None => alternate_tips(
+            None => alternate_tips_inner(
                 &self.config,
                 self.hash,
                 &self.objects_dir(),
                 self.odb.object_dirs(),
+                &rgit_fs::spawn::ChildEnv::inherit(),
+                None,
+                Some(&self.sink),
             ),
-            Some(env) => alternate_tips_with(
+            Some(env) => alternate_tips_inner(
                 &self.config,
                 self.hash,
                 &self.objects_dir(),
                 self.odb.object_dirs(),
                 env,
+                Some(&self.sink),
                 Some(&self.sink),
             ),
         }
@@ -318,6 +322,27 @@ pub fn alternate_tips(
     )
 }
 
+/// [`alternate_tips`] that reports lines that are no ids of `hash` (an
+/// alternate of the other object format, or a failing
+/// `core.alternateRefsCommand`) as warnings to `warnings`.
+pub fn alternate_tips_warning(
+    config: &ConfigSet,
+    hash: HashKind,
+    objects: &Path,
+    dirs: &ObjectDirs,
+    warnings: &rgit_progress::callback::Sink,
+) -> Vec<ObjectId> {
+    alternate_tips_inner(
+        config,
+        hash,
+        objects,
+        dirs,
+        &rgit_fs::spawn::ChildEnv::inherit(),
+        None,
+        Some(warnings),
+    )
+}
+
 /// [`alternate_tips`], with `core.alternateRefsCommand` started with
 /// `env`; its standard error goes to `stderr` as partial messages, or to
 /// the process's standard error when that is `None`.
@@ -343,6 +368,20 @@ pub fn alternate_tips_with(
     dirs: &ObjectDirs,
     env: &rgit_fs::spawn::ChildEnv,
     stderr: Option<&rgit_progress::callback::Sink>,
+) -> Vec<ObjectId> {
+    alternate_tips_inner(config, hash, objects, dirs, env, stderr, stderr)
+}
+
+/// [`alternate_tips_with`]; the warnings about lines that are no ids of
+/// `hash` go to `warnings` (dropped without one).
+fn alternate_tips_inner(
+    config: &ConfigSet,
+    hash: HashKind,
+    objects: &Path,
+    dirs: &ObjectDirs,
+    env: &rgit_fs::spawn::ChildEnv,
+    stderr: Option<&rgit_progress::callback::Sink>,
+    warnings: Option<&rgit_progress::callback::Sink>,
 ) -> Vec<ObjectId> {
     let mut out = Vec::new();
     let command = config
@@ -382,15 +421,27 @@ pub fn alternate_tips_with(
                         sink.partial(&String::from_utf8_lossy(&output.stderr));
                     }
                 }
-                for line in output.stdout.split(|&b| b == b'\n') {
-                    let line = String::from_utf8_lossy(line);
-                    if let Ok(id) = ObjectId::from_hex(hash, line.trim().as_bytes()) {
-                        out.push(id);
+                let mut lines: Vec<&[u8]> = output.stdout.split(|&b| b == b'\n').collect();
+                // The text after the last newline is no line when empty.
+                if lines.last().is_some_and(|l| l.is_empty()) {
+                    lines.pop();
+                }
+                for line in lines {
+                    let text = String::from_utf8_lossy(line);
+                    match ObjectId::from_hex(hash, text.as_bytes()) {
+                        Ok(id) => out.push(id),
+                        Err(_) => warn(
+                            warnings,
+                            &format!("invalid line while parsing alternate refs: {text}"),
+                        ),
                     }
                 }
             }
             None => {
-                let store = FilesStore::new(repo, hash);
+                // The alternate lists its references in its own object
+                // format: ids of another algorithm are invalid lines.
+                let theirs = repository_hash(&repo).unwrap_or(hash);
+                let store = FilesStore::new(repo, theirs);
                 let all = IterOptions {
                     prefix: String::new(),
                     include_root_refs: false,
@@ -400,7 +451,17 @@ pub fn alternate_tips_with(
                         let wanted = prefixes.is_empty()
                             || prefixes.iter().any(|p| r.name.starts_with(p.as_str()));
                         if let (true, Some(id)) = (wanted, r.oid) {
-                            out.push(id);
+                            if theirs == hash {
+                                out.push(id);
+                            } else {
+                                warn(
+                                    warnings,
+                                    &format!(
+                                        "invalid line while parsing alternate refs: {}",
+                                        id.to_hex()
+                                    ),
+                                );
+                            }
                         }
                     }
                 }
@@ -408,4 +469,26 @@ pub fn alternate_tips_with(
         }
     }
     out
+}
+
+/// The object format of the repository at `git_dir` (`None`: not readable).
+fn repository_hash(git_dir: &Path) -> Option<HashKind> {
+    let path = git_dir.join("config");
+    let data = std::fs::read(&path).ok()?;
+    let set = rgit_config::parse_bytes(
+        &data,
+        rgit_config::Origin::File(path),
+        rgit_config::Scope::Local,
+    )
+    .ok()?;
+    rgit_repo::RepositoryFormat::from_config(&set)
+        .ok()
+        .map(|f| f.object_format)
+}
+
+/// A warning to `sink`.
+fn warn(sink: Option<&rgit_progress::callback::Sink>, message: &str) {
+    if let Some(sink) = sink {
+        sink.warning(message);
+    }
 }

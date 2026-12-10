@@ -730,6 +730,9 @@ fn update_path(
                         .map_err(|err| fatal(err.to_string()))?;
                     index.invalidate_path(path);
                 }
+            } else if repository::submodule_of_other_hash(&full, repo.hash) {
+                super::add::report_failure(path, crate::messages::add::DIFFERENT_HASH);
+                return Err(fatal(crate::messages::add::UPDATING_FAILED.to_string()));
             }
             return Ok(());
         }
@@ -832,6 +835,9 @@ fn update_all(
                     n.flags = e.flags;
                     gitlinks.push(n);
                 }
+            } else if repository::submodule_of_other_hash(&full, repo.hash) {
+                super::add::report_failure(e.path(), crate::messages::add::DIFFERENT_HASH);
+                return Err(fatal(crate::messages::add::UPDATING_FAILED.to_string()));
             }
             continue;
         }

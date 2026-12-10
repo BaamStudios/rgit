@@ -858,7 +858,7 @@ impl Repository {
                     Err(_) => Checked::Deleted,
                     Ok(m) if !m.is_dir() => Checked::TypeChanged,
                     Ok(_)
-                        if rgit_porcelain::submodule::submodule_head(
+                        if rgit_porcelain::submodule::submodule_head_or_other(
                             &full,
                             self.object_format(),
                         )
@@ -1290,7 +1290,7 @@ impl Repository {
         let checker = Checker::new(top, hash, crate::status::stat_options(self), mtime)
             .with_filter(filter as Rc<dyn rgit_worktree::stat::ContentFilter>);
         let mut submodule_changed = |path: &[u8], id: &ObjectId| {
-            rgit_porcelain::submodule::submodule_head(&os_path(top, path), hash)
+            rgit_porcelain::submodule::submodule_head_or_other(&os_path(top, path), hash)
                 .is_some_and(|h| h != *id)
         };
         let problems = rgit_porcelain::rm::check(

@@ -953,3 +953,501 @@ fn signatures_use_the_sha256_header() {
     );
     assert!(!commit.contains("\ngpgsig -----BEGIN"), "{commit}");
 }
+
+/// `g`: a SHA-256 repository made by a generator: `n` commits on `main`
+/// that add and change files in a few directories (some of them over the
+/// size of a filter limit), two side branches that are merged, and a tag.
+fn generated(n: usize) -> Fixture {
+    let mut fx = fixture().git(["init", "-q", "-b", "main", "g"]);
+    for i in 0..n {
+        let dir = ["src", "docs", "lib/deep"][i % 3];
+        let lines: String = (0..(i * 7 + 3))
+            .map(|l| format!("line {i} {l}\n"))
+            .collect();
+        fx = fx
+            .write(format!("g/{dir}/f{}.txt", i % 5), lines)
+            .write(format!("g/top{}", i % 2), format!("top {i}\n"))
+            .git(["-C", "g", "add", "."])
+            .git(["-C", "g", "commit", "-q", "-m", &format!("commit {i}")])
+            .tick();
+        if i == n / 3 {
+            fx = fx.git(["-C", "g", "branch", "side1"]);
+        }
+        if i == n / 2 {
+            fx = fx
+                .git(["-C", "g", "checkout", "-q", "-b", "side2"])
+                .write("g/side2.txt", "side two\n")
+                .git(["-C", "g", "add", "."])
+                .git(["-C", "g", "commit", "-q", "-m", "side two"])
+                .tick()
+                .git(["-C", "g", "checkout", "-q", "main"]);
+        }
+    }
+    fx.git(["-C", "g", "merge", "-q", "--no-edit", "side2"])
+        .tick()
+        .git(["-C", "g", "tag", "-a", "-m", "release", "rel"])
+}
+
+fn same_in(fx: &mut Fixture, repo: &str, commands: &[&[&str]]) {
+    let mut failed = Vec::new();
+    for args in commands {
+        let argv: Vec<&str> = ["-C", repo].iter().chain(args.iter()).copied().collect();
+        if let Err(m) = fx.compare(argv).repo(repo).try_run() {
+            failed.push(m.to_string());
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n\n"));
+}
+
+/// The pack inside a bundle differs in details (delta choices) from git's,
+/// so bundles are compared through what reads them: git verifies and lists
+/// the one rgit made, and the other way round.
+#[test]
+fn bundles_carry_the_object_format() {
+    let fx = generated(12);
+    if fx.is_skipped() {
+        return;
+    }
+    let git = fx.reference_git().to_string_lossy().into_owned();
+    let repo = fx.work_dir().join("g");
+    let home = fx.home_dir();
+    let specs: [(&str, &[&str]); 3] = [
+        ("all", &["--all"]),
+        ("part", &["main~3..main"]),
+        ("filtered", &["--all", "--filter=blob:none"]),
+    ];
+    for (name, spec) in specs {
+        let ours = fx.work_dir().join(format!("{name}-rgit.bundle"));
+        let theirs = fx.work_dir().join(format!("{name}-git.bundle"));
+        for (program, file) in [(RGIT, &ours), (git.as_str(), &theirs)] {
+            let file = file.to_string_lossy().into_owned();
+            let mut args = vec!["bundle", "create", file.as_str()];
+            args.extend_from_slice(spec);
+            ok(program, &repo, &home, &args);
+        }
+        let header = |f: &Path| {
+            let data = std::fs::read(f).unwrap();
+            let end = data.windows(2).position(|w| w == b"\n\n").unwrap();
+            String::from_utf8_lossy(&data[..end]).into_owned()
+        };
+        assert_eq!(header(&ours), header(&theirs), "bundle header of {name}");
+        assert!(header(&ours).contains("@object-format=sha256"));
+        for program in [RGIT, git.as_str()] {
+            for file in [&ours, &theirs] {
+                let file = file.to_string_lossy().into_owned();
+                let heads = ok(program, &repo, &home, &["bundle", "list-heads", &file]);
+                let expect = ok(&git, &repo, &home, &["bundle", "list-heads", &file]);
+                assert_eq!(heads, expect, "{program} list-heads {file}");
+                ok(program, &repo, &home, &["bundle", "verify", &file]);
+            }
+        }
+    }
+    // A SHA-256 bundle into a SHA-1 repository is refused by both.
+    let sha1 = fx.work_dir().join("sha1");
+    ok(
+        &git,
+        &fx.work_dir(),
+        &home,
+        &["init", "-q", "--object-format=sha1", "sha1"],
+    );
+    let all = ours_path(&fx, "all");
+    let outputs: Vec<_> = [RGIT, git.as_str()]
+        .iter()
+        .map(|p| {
+            let o = cmd(p, &sha1, &home, &["bundle", "verify", &all])
+                .output()
+                .unwrap();
+            (
+                o.status.code(),
+                String::from_utf8_lossy(&o.stderr).into_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(outputs[0], outputs[1]);
+}
+
+fn ours_path(fx: &Fixture, name: &str) -> String {
+    fx.work_dir()
+        .join(format!("{name}-rgit.bundle"))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The files that git keeps in 32-byte id form: commit-graph, multi-pack
+/// index, reachability bitmaps, bundles, replace refs, notes, archives,
+/// fast-export.
+#[test]
+fn derived_files_same_as_git() {
+    let mut fx = generated(12);
+    if fx.is_skipped() {
+        return;
+    }
+    same_in(
+        &mut fx,
+        "g",
+        &[
+            &["commit-graph", "write", "--reachable", "--changed-paths"],
+            &["commit-graph", "verify"],
+            &["commit-graph", "write", "--reachable", "--split"],
+            &["commit-graph", "verify"],
+            &["repack", "-a", "-d", "-q"],
+            &["multi-pack-index", "write"],
+            &["multi-pack-index", "verify"],
+            &["repack", "-a", "-d", "-q", "--write-bitmap-index"],
+            &["rev-list", "--objects", "--all", "--use-bitmap-index"],
+            &["rev-list", "--count", "--all", "--use-bitmap-index"],
+            &["replace", "main~1", "main~2"],
+            &["rev-parse", "main~1"],
+            &["replace", "-l", "--format=long"],
+            &["notes", "add", "-m", "a note", "main"],
+            &["notes", "append", "-m", "more", "main~1"],
+            &["notes", "list"],
+            &["log", "--notes", "-3"],
+            &["archive", "--format=tar", "main"],
+            &["archive", "--format=zip", "-9", "rel", "src"],
+            &["fast-export", "--all", "--signed-tags=strip"],
+            &["fast-export", "--all", "--no-data", "--anonymize"],
+        ],
+    );
+}
+
+/// Object filters, `name-rev`, `range-diff` and `grep -P`, which came
+/// after the SHA-256 work.
+#[test]
+fn later_features_same_as_git() {
+    let mut fx = generated(12);
+    if fx.is_skipped() {
+        return;
+    }
+    let commands: Vec<&[&str]> = vec![
+        &["name-rev", "--all"],
+        &["name-rev", "--tags", "main~2"],
+        &["describe", "--all", "--long", "main~4"],
+        &["range-diff", "main~6..main~3", "main~3..main"],
+        &["range-diff", "side1...main"],
+        &["grep", "-n", "-e", "line 1"],
+        &["rev-list", "--objects", "--all", "--filter=blob:none"],
+        &["rev-list", "--objects", "--all", "--filter=blob:limit=100"],
+        &["rev-list", "--objects", "--all", "--filter=tree:1"],
+        &[
+            "rev-list",
+            "--objects",
+            "--all",
+            "--filter=object:type=commit",
+        ],
+        &[
+            "rev-list",
+            "--objects",
+            "--all",
+            "--filter=combine:blob:none+tree:1",
+        ],
+        &[
+            "rev-list",
+            "--objects",
+            "--all",
+            "--filter=blob:none",
+            "--filter-print-omitted",
+        ],
+        &[
+            "rev-list",
+            "--objects",
+            "--all",
+            "--filter=sparse:oid=main:top0",
+        ],
+        &["rev-list", "--objects", "--all", "--filter=bogus"],
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check",
+            "--unordered",
+        ],
+        &[
+            "pack-objects",
+            "--revs",
+            "--stdout",
+            "--filter=blob:none",
+            "--no-reuse-object",
+        ],
+        &[
+            "rev-list",
+            "--all",
+            "--objects",
+            "--missing=print",
+            "--filter=blob:none",
+        ],
+    ];
+    same_in(&mut fx, "g", &commands);
+    if !reference_lacks_pcre(&fx) {
+        same_in(
+            &mut fx,
+            "g",
+            &[
+                &["grep", "-P", "-n", r"line \d+ 1$"],
+                &["grep", "-P", "-o", r"(?<=line )\d+"],
+                &[
+                    "grep",
+                    "-P",
+                    "-c",
+                    "--all-match",
+                    "-e",
+                    "line 1",
+                    "-e",
+                    "line 2",
+                ],
+            ],
+        );
+    }
+}
+
+fn reference_lacks_pcre(fx: &Fixture) -> bool {
+    let out = fx.git_output(["-C", "g", "grep", "-P", "-q", "-e", "x"]);
+    out.status.code() == Some(128) && String::from_utf8_lossy(&out.stderr).contains("PCRE")
+}
+
+/// A partial clone of a SHA-256 repository: the promisor remote, the
+/// filter, and fetching the omitted objects later.
+#[test]
+fn partial_clone_same_as_git() {
+    let mut fx = generated(9)
+        .git(["-C", "g", "config", "uploadpack.allowFilter", "true"])
+        .git(["-C", "g", "config", "uploadpack.allowAnySHA1InWant", "true"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let src = format!("file://{}/g", fx.work_dir().display());
+    let path = server_path(&fx);
+    for dir in ["blobless", "treeless", "limited"] {
+        let filter = match dir {
+            "blobless" => "--filter=blob:none",
+            "treeless" => "--filter=tree:0",
+            _ => "--filter=blob:limit=100",
+        };
+        fx.compare(["clone", "-q", "--no-checkout", filter, src.as_str(), dir])
+            .repo(dir)
+            .env("PATH", path.clone())
+            .run();
+        same_in(
+            &mut fx,
+            dir,
+            &[
+                &[
+                    "config",
+                    "--get-regexp",
+                    r"^(remote\.origin\.(promisor|partialclonefilter)|extensions\.)",
+                ],
+                &["rev-list", "--objects", "--all", "--missing=allow-any"],
+                &[
+                    "rev-list",
+                    "--objects",
+                    "--all",
+                    "--exclude-promisor-objects",
+                ],
+            ],
+        );
+        // (`--refetch` of a treeless clone brings trees with git, in
+        // SHA-1 repositories as well: not compared here.)
+        if dir != "treeless" {
+            fx.compare(["-C", dir, "fetch", "-q", "--refetch"])
+                .repo(dir)
+                .env("PATH", path.clone())
+                .run();
+        }
+    }
+}
+
+/// `clone --reference` and `fetch` with an alternate of the other
+/// algorithm: git warns about every reference of the alternate.
+#[test]
+fn alternate_of_another_algorithm_warns() {
+    let mut fx = remotes();
+    if fx.is_skipped() {
+        return;
+    }
+    let src = format!("file://{}/src", fx.work_dir().display());
+    let path = server_path(&fx);
+    fx.compare(["clone", "-q", "--reference", "sha1", src.as_str(), "viaref"])
+        .repo("viaref")
+        .env("PATH", path.clone())
+        .run();
+    fx.compare(["-C", "viaref", "fetch", "-q", "origin"])
+        .repo("viaref")
+        .env("PATH", path)
+        .run();
+}
+
+/// A nested repository of the other algorithm in place of a submodule is
+/// a modified submodule whose commit cannot be hashed.
+#[test]
+fn replaced_submodule_is_modified() {
+    for (outer, inner) in [("sha256", "sha1"), ("sha1", "sha256")] {
+        let outer_format = format!("--object-format={outer}");
+        let inner_format = format!("--object-format={inner}");
+        let mut fx = Fixture::new()
+            .rgit(RGIT)
+            .git(["init", "-q", "-b", "main", &outer_format, "r"])
+            .git(["init", "-q", "-b", "main", &outer_format, "inner"])
+            .git(["-C", "inner", "commit", "-q", "--allow-empty", "-m", "i"])
+            .git([
+                "-C",
+                "r",
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                "../inner",
+                "sub",
+            ])
+            .git(["-C", "r", "commit", "-q", "-m", "sm"])
+            .remove("r/sub")
+            .git(["init", "-q", "-b", "main", &inner_format, "r/sub"])
+            .git(["-C", "r/sub", "commit", "-q", "--allow-empty", "-m", "s"]);
+        if fx.is_skipped() {
+            return;
+        }
+        same(
+            &mut fx,
+            &[
+                &["status", "--short"],
+                &["status"],
+                &["status", "--porcelain=v2"],
+                &["diff-index", "HEAD"],
+                &["diff-files"],
+                &["diff", "--raw"],
+                &["diff"],
+                &["diff", "--stat"],
+                &["diff", "--cached"],
+                &["ls-files", "-m"],
+                &["submodule", "status"],
+                &["describe", "--dirty", "--always"],
+                &["update-index", "--refresh"],
+                &["add", "-u"],
+                &["commit", "-a", "-m", "x"],
+                &["add", "sub"],
+                &["rev-parse", "HEAD"],
+            ],
+        );
+    }
+}
+
+/// `rerere` records a conflict and replays the resolution; its cache is
+/// keyed by a hash of the conflict, which does not depend on the object
+/// format.
+#[test]
+fn rerere_same_as_git() {
+    let mut fx = fixture()
+        .git(["init", "-q", "-b", "main", "r"])
+        .git(["-C", "r", "config", "rerere.enabled", "true"])
+        .write("r/f", "one\ntwo\nthree\n")
+        .git(["-C", "r", "add", "f"])
+        .git(["-C", "r", "commit", "-q", "-m", "base"])
+        .git(["-C", "r", "checkout", "-q", "-b", "other"])
+        .write("r/f", "one\nOTHER\nthree\n")
+        .git(["-C", "r", "commit", "-q", "-a", "-m", "other"])
+        .tick()
+        .git(["-C", "r", "checkout", "-q", "main"])
+        .write("r/f", "one\nMAIN\nthree\n")
+        .git(["-C", "r", "commit", "-q", "-a", "-m", "main"])
+        .tick();
+    if fx.is_skipped() {
+        return;
+    }
+    // The merge fails on both sides alike; rerere records the conflict.
+    fx.compare(["-C", "r", "merge", "other"]).repo("r").run();
+    same(
+        &mut fx,
+        &[
+            &["rerere", "status"],
+            &["rerere", "diff"],
+            &["ls-files", "-u"],
+        ],
+    );
+    fx = fx.write("r/f", "one\nRESOLVED\nthree\n");
+    same(
+        &mut fx,
+        &[
+            &["rerere"],
+            &["rerere", "status"],
+            &["add", "f"],
+            &["commit", "-q", "-m", "merge"],
+            &["rerere", "gc"],
+            &["reset", "-q", "--hard", "HEAD~1"],
+            &["merge", "other"],
+            &["rerere", "remaining"],
+            &["diff"],
+            &["rerere", "forget", "f"],
+            &["rerere", "clear"],
+        ],
+    );
+}
+
+/// `fast-import` writes SHA-256 objects, marks and tags; its output equals
+/// git's.
+#[test]
+fn fast_import_same_as_git() {
+    let stream = "\
+blob
+mark :1
+data 6
+hello
+
+blob
+mark :2
+data 5
+more
+
+commit refs/heads/main
+mark :3
+author A <a@example.com> 1700000000 +0000
+committer C <c@example.com> 1700000000 +0000
+data 6
+first
+M 100644 :1 a.txt
+M 100755 :2 bin/run
+
+commit refs/heads/main
+mark :4
+author A <a@example.com> 1700000100 +0000
+committer C <c@example.com> 1700000100 +0000
+data 7
+second
+from :3
+D a.txt
+M 100644 :2 b.txt
+
+tag v1
+from :4
+tagger T <t@example.com> 1700000200 +0000
+data 8
+release
+
+reset refs/heads/other
+from :3
+
+done
+";
+    let mut fx = fixture().git(["init", "-q", "-b", "main", "r"]);
+    if fx.is_skipped() {
+        return;
+    }
+    fx.compare([
+        "-C",
+        "r",
+        "fast-import",
+        "--done",
+        "--quiet",
+        "--export-marks=marks",
+    ])
+    .repo("r")
+    .stdin(stream)
+    .run();
+    same(
+        &mut fx,
+        &[
+            &["log", "--format=%H %T %P", "--all"],
+            &["fast-export", "--all", "--export-marks=m2"],
+            &["rev-parse", "v1", "v1^{}", "main", "other"],
+            &["fsck", "--strict"],
+        ],
+    );
+}

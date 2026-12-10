@@ -424,7 +424,7 @@ impl Lister<'_> {
             if self.show.modified {
                 let gitlink_moved = e.mode.is_gitlink() && !deleted && {
                     let dir = checker_root(self.repo).join(lossy_os(e.path()));
-                    repository::submodule_head(&dir, self.repo.hash).is_some_and(|h| h != e.id)
+                    repository::submodule_head_or_other(&dir, self.repo.hash).is_some_and(|h| h != e.id)
                 };
                 let modified = deleted
                     || gitlink_moved
