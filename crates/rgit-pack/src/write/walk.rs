@@ -979,19 +979,16 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     for id in &commits {
         out.push(ListedObject::new(*id, ObjectKind::Commit));
     }
-    let mut trees_from_tips = Vec::new();
+    // The tips in the order given: a tree is followed by what is in it.
     for o in pending {
         match o.kind {
-            ObjectKind::Tree => trees_from_tips.push(o.id),
+            ObjectKind::Tree => w.walk_tree(o.id, &mut seen, Some(&mut out))?,
             _ => {
                 if !seen.contains(&o.id) && listed.insert(o.id) {
                     out.push(o);
                 }
             }
         }
-    }
-    for t in trees_from_tips {
-        w.walk_tree(t, &mut seen, Some(&mut out))?;
     }
     for id in commits.iter().filter(|id| !stops(id)) {
         let tree = w.commit(id)?.tree;
