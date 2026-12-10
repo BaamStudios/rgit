@@ -1084,16 +1084,21 @@ fn print_summary(
         cmsgs::summary_date(&crate::commands::commit::show_date(author)).as_bytes(),
     );
     out.push(b'\n');
-    let mut old = crate::tree_changes::Flat::new();
-    if let Some(h) = head {
-        let t = tree_of(repo, &h).map_err(|f| match f {
-            Fail::Die(d) => d,
-            _ => Die::Exit(128),
-        })?;
-        crate::tree_changes::flatten_tree(repo, &t, &mut old)?;
-    }
-    let mut new = crate::tree_changes::Flat::new();
-    crate::tree_changes::flatten_tree(repo, &tree, &mut new)?;
+    // Only the parts of the trees that differ are read.
+    let (old, new) = match head {
+        Some(h) => {
+            let t = tree_of(repo, &h).map_err(|f| match f {
+                Fail::Die(d) => d,
+                _ => Die::Exit(128),
+            })?;
+            crate::tree_changes::changed_flats(repo, &t, &tree)?
+        }
+        None => {
+            let mut new = crate::tree_changes::Flat::new();
+            crate::tree_changes::flatten_tree(repo, &tree, &mut new)?;
+            (crate::tree_changes::Flat::new(), new)
+        }
+    };
     let pairs = crate::tree_changes::diff(repo, &old, &new, true);
     out.extend_from_slice(&crate::commands::commit::diff_summary(
         repo,
