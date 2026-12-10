@@ -113,6 +113,13 @@ fn cases() -> Vec<Case> {
             b"--description-file=\xff",
         ],
     );
+    c("push plain", &[b"push", b"."]);
+    c("push -o", &[b"push", b"-o", b"\xe9\xff", b"."]);
+    c("push -o ascii", &[b"push", b"-o", b"zz", b"."]);
+    c("push --receive-pack", &[b"push", b"--receive-pack=\xe9", b"."]);
+    c("push --force-with-lease", &[b"push", b"--force-with-lease=\xff", b"."]);
+    c("push --repo", &[b"push", b"--repo=\xe9"]);
+    c("push --push-option", &[b"push", b"--push-option=\xe9", b"--dry-run", b"."]);
     // Messages.
     c("commit -m", &[b"commit", b"-am", b"caf\xe9 \xff \x80 end"]);
     c("commit -m cont", &[b"commit", b"-am", b"\x80\x80\xbf"]);
