@@ -1599,7 +1599,12 @@ fn open_files(
         cmd.current_dir(d);
     }
     let _ = rgit_fs::stdio::stdout().flush();
-    cmd.status()
-        .map_err(|e| Die::Fatal(crate::messages::pager::cannot_run(pager, &rgit_messages::strerror(&e))))?;
+    cmd.status().map_err(|e| {
+        eprintln!(
+            "error: {}",
+            crate::messages::pager::cannot_run(pager, &rgit_messages::strerror(&e))
+        );
+        Die::Exit(255)
+    })?;
     Ok(())
 }

@@ -464,7 +464,10 @@ fn shell_word(word: &str) -> String {
 /// Run viewer `prog` with `args`; `None` (with a warning) when it cannot
 /// be started.
 fn exec_viewer(ctx: &Context, prog: &str, args: &[&str]) -> Option<std::process::ExitStatus> {
-    match Command::new(prog).args(args).envs(ctx.child_env()).status() {
+    match Command::new(prog)
+        .args(args.iter().map(|a| rgit_bstr::to_os(a)))
+        .envs(ctx.child_env())
+        .status() {
         Ok(s) => Some(s),
         Err(e) => {
             let err = crate::global::strerror(&e);

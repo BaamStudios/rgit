@@ -561,7 +561,7 @@ fn stop_at_non_option() -> ParseFlags {
 fn missing_value(arg: &str) -> Die {
     let split = arg.split_once('=');
     let key = split.map_or(arg, |(k, _)| k);
-    let valid = rgit_config::Key::parse(key).is_ok();
+    let valid = rgit_config::Key::parse(rgit_bstr::to_bytes(key)).is_ok();
     eprintln!("error: {}", msg::missing_value(arg, valid));
     if let (true, Some((k, v))) = (valid, split) {
         eprintln!("hint: {}", msg::did_you_mean(k, v));
@@ -625,9 +625,9 @@ fn run_legacy(ctx: &mut Context, argv: &[String]) -> CmdResult {
         GET if o.action.get() == 0 => {
             // `git config name=value`: probably meant to set.
             let a = &args[0];
-            if rgit_config::Key::parse(a).is_err()
+            if rgit_config::Key::parse(rgit_bstr::to_bytes(a)).is_err()
                 && a.split_once('=')
-                    .is_some_and(|(k, _)| rgit_config::Key::parse(k).is_ok())
+                    .is_some_and(|(k, _)| rgit_config::Key::parse(rgit_bstr::to_bytes(k)).is_ok())
             {
                 return Err(missing_value(a));
             }
@@ -1246,7 +1246,7 @@ impl<'o> Cmd<'o> {
                 .ok_or_else(|| Die::Error(msg::invalid_key_pattern(name), 6))?;
             Box::new(move |n: &BStr| re.is_match(n))
         } else {
-            let key = match rgit_config::key::canonicalize(name) {
+            let key = match rgit_config::key::canonicalize(rgit_bstr::to_bytes(name)) {
                 Ok(k) => k,
                 Err(e) => return Err(Die::Error(e.to_string(), 1)),
             };
@@ -1366,7 +1366,7 @@ impl<'o> Cmd<'o> {
     /// line end.
     fn get_color(&mut self, slot: &str, default: Option<&str>) -> CmdResult {
         let set = self.load(false)?;
-        let entry = rgit_config::key::canonicalize(slot)
+        let entry = rgit_config::key::canonicalize(rgit_bstr::to_bytes(slot))
             .ok()
             .and_then(|k| set.entries().iter().rev().find(|e| e.name == k));
         let seq = match entry {
@@ -1397,7 +1397,7 @@ impl<'o> Cmd<'o> {
         use rgit_config::color::{ColorBool, parse_colorbool};
         let set = self.load(false)?;
         let last = |key: &str| {
-            let k = rgit_config::key::canonicalize(key).ok()?;
+            let k = rgit_config::key::canonicalize(rgit_bstr::to_bytes(key)).ok()?;
             set.entries().iter().rev().find(|e| e.name == k)
         };
         let setting = match last(name).or_else(|| last("color.ui")) {
@@ -1575,7 +1575,7 @@ impl<'o> Cmd<'o> {
         let pattern = self.compile(pattern)?;
         let value = match value {
             Some(v) => {
-                if let Err(e) = rgit_config::Key::parse(key) {
+                if let Err(e) = rgit_config::Key::parse(rgit_bstr::to_bytes(key)) {
                     let code = EditError::from(e.clone()).exit_code();
                     return Err(Die::Error(e.to_string(), code));
                 }
