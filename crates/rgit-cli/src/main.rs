@@ -813,8 +813,12 @@ fn limits_pack_memory<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -
 /// `argv` runs, on for the others. Children inherit the setting; an
 /// `rgit` child decides afresh.
 #[cfg(target_os = "linux")]
-fn tune_huge_pages<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr> + Clone) {
+fn tune_huge_pages<'a>(
+    argv: impl IntoIterator<Item = &'a std::ffi::OsStr> + Clone,
+    env_limits_pack_memory: bool,
+) {
     let small = command_name(argv.clone()).is_some_and(|c| SMALL_COMMANDS.contains(&c))
+        || env_limits_pack_memory
         || limits_pack_memory(argv);
     // SAFETY: prctl with integer arguments only.
     unsafe {
@@ -938,10 +942,45 @@ static TUNE_HUGE_PAGES: extern "C" fn(libc::c_int, *const *const libc::c_char) =
             .map(|p| {
                 std::ffi::OsStr::from_bytes(unsafe { std::ffi::CStr::from_ptr(p) }.to_bytes())
             });
-        tune_huge_pages(args);
+        tune_huge_pages(args, env_sets_pack_limit());
     }
     tune
 };
+
+/// Whether the environment the process started with sets
+/// `core.packedGitLimit` or `core.packedGitWindowSize` through
+/// `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_KEY_<n>` (how `-c` reaches a
+/// child, such as the `index-pack` of `verify-pack`). Nothing is
+/// allocated here.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn env_sets_pack_limit() -> bool {
+    unsafe extern "C" {
+        static environ: *const *const libc::c_char;
+    }
+    #[cfg(all(feature = "mimalloc", not(test)))]
+    let hidden = mimalloc_environment::hidden();
+    #[cfg(not(all(feature = "mimalloc", not(test))))]
+    let hidden: *const *const libc::c_char = std::ptr::null();
+    // SAFETY: constructors run on the only thread; `environ` (or the
+    // array it was hidden from) is a NULL-terminated array of C strings.
+    unsafe {
+        let mut p = if hidden.is_null() { environ } else { hidden };
+        if p.is_null() {
+            return false;
+        }
+        while !(*p).is_null() {
+            let e = std::ffi::CStr::from_ptr(*p).to_bytes();
+            if e.starts_with(b"GIT_CONFIG_")
+                && e.windows(14)
+                    .any(|w| w.eq_ignore_ascii_case(b"core.packedgit"))
+            {
+                return true;
+            }
+            p = p.add(1);
+        }
+    }
+    false
+}
 
 /// mimalloc reads its options (`MIMALLOC_*`) from the environment when the
 /// process starts, comparing every option name with every variable without
@@ -981,6 +1020,12 @@ mod mimalloc_environment {
         }
         hide
     };
+
+    /// The environment the process started with while it is hidden (null
+    /// when it is not).
+    pub fn hidden() -> *const *const libc::c_char {
+        HIDDEN.load(Ordering::Relaxed) as *const *const libc::c_char
+    }
 
     /// Gives the process its environment back.
     pub fn restore() {
@@ -1046,7 +1091,7 @@ fn main() {
     #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
     {
         let argv: Vec<_> = std::env::args_os().take(16).collect();
-        tune_huge_pages(argv.iter().map(std::ffi::OsString::as_os_str));
+        tune_huge_pages(argv.iter().map(std::ffi::OsString::as_os_str), false);
     }
     reset_sigpipe();
     die_by_sigpipe_on_broken_stdout();
