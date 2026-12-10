@@ -168,12 +168,13 @@ fn command_lines(h: &History, seed: u64) -> Vec<Vec<String>> {
     out
 }
 
-/// Compares `args` on both sides. Without `--color`, colour sequences are
-/// dropped from git's output: Homebrew's git 2.56.1 (macOS) colours the
-/// dashes of an octopus merge even when colour is off, git on Linux and
-/// Windows does not.
+/// Compares `args` on both sides. Colour sequences are dropped without
+/// `--color`, and on macOS always: Homebrew's git 2.56.1 colours dashes of
+/// an octopus merge that git on Linux and Windows leaves plain (also with
+/// colour off), so its colours there are no reference.
 fn compare_graph<S: AsRef<str>>(fx: &mut Fixture, args: &[S]) {
-    let coloured = args.iter().any(|a| a.as_ref().starts_with("--color"));
+    let coloured =
+        !cfg!(target_os = "macos") && args.iter().any(|a| a.as_ref().starts_with("--color"));
     let mut c = fx
         .compare(args.iter().map(AsRef::as_ref))
         .read_only()
