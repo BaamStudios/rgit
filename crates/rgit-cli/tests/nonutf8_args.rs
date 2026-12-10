@@ -49,6 +49,12 @@ fn cases() -> Vec<Case> {
     let mut v: Vec<Case> = Vec::new();
     let mut c = |label: &'static str, parts: &[&[u8]]| v.push(case(label, a(parts)));
     // Byte patterns.
+    c("grep backslash", &[b"grep", b"-c", b"-e", b"\\\xe9"]);
+    c(
+        "grep class backslash",
+        &[b"grep", b"-c", b"-e", b"[\\\xe9]"],
+    );
+    c("grep class neg", &[b"grep", b"-c", b"-e", b"[^\xe9]"]);
     c("grep -G cls", &[b"grep", b"-e", b"[\xe9\xff]"]);
     c("grep lit", &[b"grep", b"-n", b"-e", b"caf\xe9"]);
     c("grep -F", &[b"grep", b"-F", b"-e", b"\xff"]);
@@ -568,12 +574,12 @@ fn cases() -> Vec<Case> {
     c("check-attr name", &[b"check-attr", b"\xff", b"--", b"a"]);
     c("check-ignore", &[b"check-ignore", b"-v", b"--", b"\xff"]);
     c("check-ignore -z", &[b"check-ignore", b"-z", b"--stdin"]);
-    c("blame", &[b"blame", b"--", b"caf\xe9"]);
+    c("blame", &[b"blame", b"HEAD", b"--", b"caf\xe9"]);
     c("blame ff", &[b"blame", b"-s", b"--", b"d/\xff\xfe"]);
     c("blame -L", &[b"blame", b"-L", b"/\xe9/", b"--", b"a"]);
     c("blame --contents", &[b"blame", b"--contents=\xff", b"a"]);
     c("blame missing", &[b"blame", b"--", b"\xff"]);
-    c("annotate", &[b"annotate", b"caf\xe9"]);
+    c("annotate", &[b"annotate", b"HEAD", b"caf\xe9"]);
     c(
         "archive",
         &[b"archive", b"--prefix=\xe9/", b"-o", b"/dev/null", b"HEAD"],
@@ -1842,6 +1848,18 @@ fn clone_branch_bytes() {
         args.push("../clone".into());
         if let Err(m) = fx.compare(args).try_run() {
             panic!("{extra:?}\n{}", m.report());
+        }
+        // What the clone holds: refs and configuration.
+        for sub in [
+            &["for-each-ref"][..],
+            &["config", "--local", "-l"],
+            &["config", "--local", "--get-regexp", "^remote"],
+        ] {
+            let mut args: Vec<OsString> = vec!["-C".into(), "../clone".into()];
+            args.extend(sub.iter().map(OsString::from));
+            if let Err(m) = fx.compare(args).try_run() {
+                panic!("{extra:?} {sub:?}\n{}", m.report());
+            }
         }
     }
 }

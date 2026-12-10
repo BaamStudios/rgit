@@ -433,11 +433,25 @@ fn escapes_as_bytes(text: &str) -> String {
                 j += 1;
             }
             let end = (j + 1).min(chars.len());
-            let class: String = chars[i..end].iter().collect();
             if chars[i..end].iter().any(|&c| rgit_bstr::is_escape(c)) {
-                out.push_str("[^\\s\\S]");
+                // Such a byte is no member; a class left without members
+                // matches nothing.
+                let kept: String = chars[i..end]
+                    .iter()
+                    .filter(|&&c| !rgit_bstr::is_escape(c))
+                    .collect();
+                let body = kept.trim_start_matches('[').trim_start_matches('^');
+                if body == "]" || body.is_empty() {
+                    out.push_str(if kept.starts_with("[^") {
+                        "(?s:.)"
+                    } else {
+                        "[^\\s\\S]"
+                    });
+                } else {
+                    out.push_str(&kept);
+                }
             } else {
-                out.push_str(&class);
+                out.extend(chars[i..end].iter());
             }
             i = end;
         } else if rgit_bstr::is_escape(c) {
