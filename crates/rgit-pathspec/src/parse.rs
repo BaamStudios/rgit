@@ -337,9 +337,10 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
             &device_stripped[..]
         }
         Some(DevicePrefix::Unc(host, share)) => {
-            // A share that cannot be reached cannot be resolved either:
-            // the path is taken as it is, outside the work tree.
-            if !share_reachable(host, share) {
+            // Git for Windows takes a path on a share it can open as it
+            // is, outside the work tree; on one it cannot open it fails
+            // to resolve the host.
+            if share.is_empty() || share_reachable(host, share) {
                 return Err(outside());
             }
             return Err(PathspecError::InvalidPath {
@@ -364,9 +365,15 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
             }
         };
         if reachable {
-            // Git for Windows cannot resolve the directories below a share
-            // and names the first of them; the share itself, or one name
-            // below it, is outside the repository.
+            // A share Git for Windows can open: the path is taken as it
+            // is, outside the work tree.
+            return Err(outside());
+        }
+        if on_drive {
+            // On a share it cannot open, Git for Windows cannot resolve
+            // the directories below it and names the first of them; the
+            // share itself, or one name below it, is outside the
+            // repository.
             return Err(match unc {
                 Some(dir) => PathspecError::InvalidPath {
                     path: dir,

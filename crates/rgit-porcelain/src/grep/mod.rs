@@ -341,7 +341,10 @@ fn search_ahead<'d>(
             };
             let abs = starts[i] + off;
             i = if abs >= data.len() && data.ends_with(b"\n") {
-                n
+                // Git for Windows has no empty "line" after the final
+                // newline: a match at the end of the file is on the last
+                // line.
+                if cfg!(windows) { n - 1 } else { n }
             } else {
                 starts.partition_point(|&s| s <= abs) - 1
             };
