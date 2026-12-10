@@ -596,6 +596,14 @@ fn untracked_files_in_path_order() {
     each("t", &[], &[&["--untracked", "-l", "e"]]);
 }
 
+/// Whether the reference git was built without PCRE: `-P` then dies
+/// ("cannot use Perl-compatible regexes when not compiled with
+/// USE_LIBPCRE"), so there is nothing to compare with.
+fn reference_lacks_pcre(fx: &Fixture) -> bool {
+    let out = fx.git_output(["grep", "-P", "-q", "-e", "x"]);
+    out.status.code() == Some(128) && String::from_utf8_lossy(&out.stderr).contains("PCRE")
+}
+
 /// Files for the `-P` tests: repeated words, backreference material,
 /// non-ASCII text, invalid UTF-8, a NUL byte, empty lines and no final
 /// newline.
@@ -759,6 +767,9 @@ fn perl_patterns_match_git() {
         &["-a", "-A1"],
     ];
     let mut fx = perl_fixture();
+    if fx.is_skipped() || reference_lacks_pcre(&fx) {
+        return;
+    }
     let mut failures = Vec::new();
     for locale in ["C.UTF-8", "C"] {
         for pattern in PATTERNS {
@@ -799,6 +810,9 @@ fn perl_pattern_lists_and_origins() {
     let mut fx = perl_fixture()
         .write("pf", "ok\n\n(\n")
         .write("pf2", "aa\n\nb+\n");
+    if fx.is_skipped() || reference_lacks_pcre(&fx) {
+        return;
+    }
     let lists: &[&[&str]] = &[
         &["-P", "-o", "-e", "a", "-e", "ab"],
         &["-P", "-o", "-e", "ab", "-e", "a"],
@@ -851,6 +865,9 @@ fn perl_limits_are_fatal() {
     let mut fx = perl_fixture()
         .write("long.txt", format!("{long}\n"))
         .write("b.txt", "aaaaaaaaaaaaaaaaaaaaaaaa\n");
+    if fx.is_skipped() || reference_lacks_pcre(&fx) {
+        return;
+    }
     for args in [
         &["-P", "-c", "-e", "(x|y)*c", "long.txt"][..],
         &["-P", "-c", "-e", "(?:x|y)*c", "long.txt"],
