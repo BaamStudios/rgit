@@ -374,7 +374,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     } else {
         None
     };
-    let (mut index, mtime) = repo.read_index()?;
+    // Sparse directory entries stay (skip-worktree) unless a path inside
+    // one is named or the bits are ignored.
+    let (mut index, mtime) = repo.read_index_sparse()?;
+    if ignore_skip.get() {
+        crate::sparse_index::expand(&repo, &mut index)?;
+    }
     let mut state = State {
         repo: &repo,
         checker: repo.checker(mtime)?,
@@ -424,7 +429,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             state.errors = true;
             continue;
         }
-        crate::sparse_index::expand_for_path(&path);
+        crate::sparse_index::expand_for_path_in(&repo, &mut index, &path)?;
         if !ignore_skip.get()
             && index
                 .get(&path, Stage::MERGED)

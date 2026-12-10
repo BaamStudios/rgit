@@ -383,6 +383,26 @@ impl Repo {
         self.history.get()
     }
 
+    /// The commit-graph file as the merge machinery reads it
+    /// ([`rgit_merge::ObjectCommits::graph`]), or `None` when the
+    /// history does not use one (see [`Repo::history`]).
+    pub fn merge_graph(&self) -> Option<rgit_merge::GraphFn<'_>> {
+        let history = self.history();
+        history.commit_graph().is_some().then(|| {
+            Box::new(move |id: &ObjectId| {
+                let c = history.graph_commit(self.odb(), id).ok().flatten()?;
+                Some(rgit_merge::GraphEntry {
+                    info: rgit_merge::CommitInfo {
+                        tree: c.tree,
+                        parents: c.parents,
+                        time: c.time,
+                    },
+                    generation: c.generation,
+                })
+            }) as rgit_merge::GraphFn<'_>
+        })
+    }
+
     /// Shallow commits, the graft file and the commit-graph, as walks
     /// and the revision parser see the history (read on first use and
     /// kept for the life of the handle).

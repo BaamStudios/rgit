@@ -42,6 +42,10 @@
 //!   in the way or several paths would end up at the same place.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+
+/// The entries of a tree, shared by the cache.
+type TreeRc = Rc<Vec<(Vec<u8>, Version)>>;
 
 use rgit_diff::diffcore::{self, Detect, FilePair, Side};
 
@@ -193,7 +197,7 @@ struct Pass {
     /// Paths moved by a directory rename: new path to the path the side
     /// gave it (conflict marker labels use that one).
     moved: HashMap<Vec<u8>, Vec<u8>>,
-    cache: HashMap<ObjectId, Vec<(Vec<u8>, Version)>>,
+    cache: HashMap<ObjectId, TreeRc>,
 }
 
 impl Engine<'_> {
@@ -967,14 +971,14 @@ impl Engine<'_> {
         &self,
         root: Option<ObjectId>,
         edits: &BTreeMap<Vec<u8>, Option<Version>>,
-        cache: &mut HashMap<ObjectId, Vec<(Vec<u8>, Version)>>,
+        cache: &mut HashMap<ObjectId, TreeRc>,
     ) -> Result<Option<ObjectId>, Error> {
         // By name and whether it is a directory: a file may take the name
         // of a directory that is still there (the tree walk sorts it out).
         let mut entries: BTreeMap<(Vec<u8>, bool), Version> = match root {
             Some(id) => cached_tree(self, cache, &id)?
-                .into_iter()
-                .map(|(n, v)| ((n, kind(v.mode) == Kind::Tree), v))
+                .iter()
+                .map(|(n, v)| ((n.clone(), kind(v.mode) == Kind::Tree), *v))
                 .collect(),
             None => BTreeMap::new(),
         };
@@ -1097,14 +1101,14 @@ impl Pass {
 
 fn cached_tree(
     e: &Engine<'_>,
-    cache: &mut HashMap<ObjectId, Vec<(Vec<u8>, Version)>>,
+    cache: &mut HashMap<ObjectId, TreeRc>,
     id: &ObjectId,
-) -> Result<Vec<(Vec<u8>, Version)>, Error> {
+) -> Result<TreeRc, Error> {
     if let Some(v) = cache.get(id) {
-        return Ok(v.clone());
+        return Ok(Rc::clone(v));
     }
-    let v = read_tree(e.objects, id)?;
-    cache.insert(*id, v.clone());
+    let v = Rc::new(read_tree(e.objects, id)?);
+    cache.insert(*id, Rc::clone(&v));
     Ok(v)
 }
 

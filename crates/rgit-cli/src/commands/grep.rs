@@ -873,7 +873,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         crate::pager::setup_for(ctx, &config, "grep", true)?;
     }
 
-    let (index, _) = repo.read_index()?;
+    let (index, _) = repo.read_index_sparse()?;
     let tree_source = crate::attributes::tree_source(ctx, &mut repo, None)?;
     let spec_tree = crate::attributes::PathspecAttrs::prepare(ctx, &mut repo, &pathspec)?;
     let replace = repo.replacement_lookup();
@@ -1176,7 +1176,7 @@ fn grep_worktree_parallel(
 ) -> Result<(), Die> {
     let mut items = Vec::new();
     let mut walk = IndexWalk::new(true);
-    while let Some(item) = walk.next(index.entries(), |p| g.wanted(p)) {
+    while let Some(item) = walk.next(index.entries(), |p| g.wanted(p), |_| false) {
         if let IndexItem::File {
             entry,
             from_worktree,
@@ -1263,10 +1263,21 @@ fn grep_index(
                 g.wanted(&[base, p].concat())
             }
         };
-        let Some(item) = walk.next(index.entries(), wanted) else {
+        let dir_wanted = |d: &[u8]| {
+            let d = d.strip_suffix(b"/").unwrap_or(d);
+            let d = if base.is_empty() { d.to_vec() } else { [base, d].concat() };
+            g.pathspec.dir_interest(&d) != DirInterest::None
+        };
+        let Some(item) = walk.next(index.entries(), wanted, dir_wanted) else {
             break;
         };
         let (e, from_worktree) = match item {
+            // A sparse directory: its tree is searched as the index has it.
+            IndexItem::SparseDir(e) => {
+                let path = [base, e.path()].concat();
+                grep_tree(g, repo, replace, &e.id, &path, 0, b"")?;
+                continue;
+            }
             IndexItem::Submodule(e) => {
                 let Some(ctx) = g.submodules else { continue };
                 let path = [base, e.path()].concat();

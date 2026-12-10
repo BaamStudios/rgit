@@ -297,3 +297,106 @@ fn status_writes_a_converted_index() {
     run_rgit(&fx, &["status"]);
     assert_eq!(index_entries(&fx), sparse);
 }
+
+#[test]
+fn sparse_directories_stay_whole() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    // Plumbing and porcelain that read the index without its files.
+    for args in [
+        &["write-tree"][..],
+        &["diff-files"],
+        &["diff-index", "--cached", "HEAD"],
+        &["grep", "--cached", "-n", "a", "--", "folder1"],
+        &["grep", "--cached", "-c", "a"],
+        &["ls-files", "--sparse", "-s", "folder2"],
+        &["cat-file", "-p", ":folder2/a"],
+        &["rev-parse", ":folder1/0/1"],
+        &["clean", "-n"],
+        &["restore", "--source=side", "--staged", "."],
+        &["ls-files", "--sparse", "--stage"],
+        &["reset", "--hard"],
+        &["rm", "--cached", "-r", "folder1"],
+        &["ls-files", "--sparse", "--stage"],
+        &["reset", "--hard"],
+    ] {
+        step(&mut fx, args);
+    }
+    // update-index on files inside the cone and on a directory outside it.
+    fx = fx.write("deep/a", "u\n");
+    step(&mut fx, &["update-index", "deep/a"]);
+    step(&mut fx, &["update-index", "--again"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["commit", "-q", "-a", "-m", "u"]);
+    // Moving between commits that differ outside the cone.
+    step(&mut fx, &["switch", "-q", "side"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["switch", "-q", "main"]);
+    step(&mut fx, &["cherry-pick", "side"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    fx = fx.write("deep/a", "stashed\n");
+    step(&mut fx, &["stash", "-q"]);
+    step(&mut fx, &["stash", "pop", "-q"]);
+    step(&mut fx, &["status", "--porcelain=v2"]);
+}
+
+#[test]
+fn literal_paths_inside_sparse_directories() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    for args in [
+        &["add", "folder1/0"][..],
+        &["add", "folder1/0/1"],
+        &["add", "folder1/*"],
+        &["restore", "folder1/0"],
+        &["restore", "--source=side", "--staged", "folder1/*"],
+        &["checkout", "side", "--", "folder1/*"],
+        &["mv", "folder1/0", "deep/0"],
+        &["mv", "folder1", "folder3"],
+        &["ls-files", "x"],
+        &["ls-files", "deep/deeper1/zzz"],
+        &["ls-files", "deep/deeper1/a"],
+        &["ls-files", "folder3"],
+    ] {
+        step(&mut fx, args);
+    }
+    fx = fx.write("deep/a", "changed\n");
+    step(&mut fx, &["commit", "--dry-run", "-a", "-m", "x"]);
+}
+
+/// A rebase onto a branch that differs outside the cone keeps the sparse
+/// index (it checks the local changes and the work tree without expanding
+/// the index) and ends with the index and files git has.
+#[test]
+fn rebase_keeps_sparse_directories() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    step(&mut fx, &["switch", "-q", "-c", "topic"]);
+    fx = fx.write("deep/a", "topic\n");
+    step(&mut fx, &["commit", "-q", "-a", "-m", "topic"]);
+    fx = fx.write("deep/deeper2/a", "topic2\n");
+    step(&mut fx, &["commit", "-q", "-a", "-m", "topic 2"]);
+    step(&mut fx, &["rebase", "side"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["status", "--porcelain=v2"]);
+    step(&mut fx, &["log", "--format=%s", "-3"]);
+    // Local changes in the cone still stop it.
+    step(&mut fx, &["reset", "-q", "--hard", "HEAD~2"]);
+    fx = fx.write("deep/a", "dirty\n");
+    step(&mut fx, &["rebase", "main"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+}
+
+#[test]
+fn checkout_of_a_tree_over_all_paths_expands() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    step(
+        &mut fx,
+        &["config", "--unset", "advice.sparseIndexExpanded"],
+    );
+    // Paths outside the cone are written and the index says so, as in git.
+    step(&mut fx, &["checkout", "side", "--", "."]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["status", "--porcelain=v2"]);
+}

@@ -141,6 +141,18 @@ impl Index {
         &mut self,
         read: &mut dyn FnMut(&ObjectId) -> Option<Vec<u8>>,
     ) -> Result<(), Error> {
+        self.expand_sparse_where(read, &|_| true)
+    }
+
+    /// [`Index::expand_sparse`] for the sparse directory entries `which`
+    /// accepts (given the path with the trailing `/`); the others stay.
+    /// The index stays a sparse index when any entry stays; the origin is
+    /// recorded as for a complete expansion.
+    pub fn expand_sparse_where(
+        &mut self,
+        read: &mut dyn FnMut(&ObjectId) -> Option<Vec<u8>>,
+        which: &dyn Fn(&[u8]) -> bool,
+    ) -> Result<(), Error> {
         if !self.is_sparse() {
             if self.sparse {
                 self.sparse_origin = Some(Box::new(SparseOrigin::of(self)));
@@ -148,13 +160,20 @@ impl Index {
             }
             return Ok(());
         }
-        self.sparse = false;
+        let all = self
+            .entries
+            .iter()
+            .filter(|e| e.mode.is_dir())
+            .all(|e| which(&e.path));
+        if all {
+            self.sparse = false;
+        }
         let origin = SparseOrigin::of(self);
         let kind = self.kind;
         let old = std::mem::take(&mut self.entries);
         let mut entries = Vec::with_capacity(old.len());
         for e in old {
-            if !e.mode.is_dir() {
+            if !e.mode.is_dir() || !which(&e.path) {
                 entries.push(e);
                 continue;
             }
@@ -507,5 +526,29 @@ mod tests {
         let paths: Vec<_> = partial.entries.iter().map(|e| e.path.clone()).collect();
         assert_eq!(paths, [b"a/g".to_vec(), b"a/x/".to_vec(), b"c/h".to_vec()]);
         assert_eq!(partial.cache_tree().unwrap().root.entry_count(), Some(3));
+    }
+
+    #[test]
+    fn expand_only_some_directories() {
+        let mut index = sparse_sample();
+        // A second sparse directory that nothing may read.
+        let mut z = Entry::new(b"z/".to_vec(), Stage::MERGED, Mode::DIR, oid(77));
+        z.flags.skip_worktree = true;
+        index.entries.push(z);
+        index
+            .expand_sparse_where(&mut |id| reader(id), &|p| p == b"a/")
+            .unwrap();
+        let paths: Vec<_> = index.entries.iter().map(|e| e.path.clone()).collect();
+        assert_eq!(
+            paths,
+            [
+                b"a/g".to_vec(),
+                b"a/x/f".to_vec(),
+                b"c/h".to_vec(),
+                b"z/".to_vec()
+            ]
+        );
+        // Still sparse: one directory entry is left.
+        assert!(index.is_sparse());
     }
 }

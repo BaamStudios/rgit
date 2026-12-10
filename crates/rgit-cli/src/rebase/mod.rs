@@ -293,6 +293,7 @@ fn commits_of(repo: &Repo) -> rgit_merge::ObjectCommits<'_> {
         objects: repo.odb(),
         shallow,
         label: Box::new(move |id| repo.abbrev(id, len).into_bytes()),
+        graph: repo.merge_graph(),
     }
 }
 
@@ -359,7 +360,7 @@ pub(crate) fn fork_point(
 /// uncommitted).
 fn local_changes(repo: &mut Repo) -> Result<(bool, bool), Die> {
     let head = sequencer::head_commit(repo);
-    let (mut index, mtime) = repo.read_index()?;
+    let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
     // Like git's refresh: fresh stat data for touched files, racily clean
     // entries smudged, and the index written when that changed anything.
@@ -388,7 +389,8 @@ fn local_changes(repo: &mut Repo) -> Result<(bool, bool), Die> {
             unstaged = true;
             break;
         }
-        if e.mode.is_gitlink() {
+        // Sparse directories are outside the cone: nothing to compare.
+        if e.mode.is_gitlink() || e.mode.is_dir() {
             continue;
         }
         match checker.check(e) {
@@ -522,7 +524,7 @@ pub(crate) fn apply_autostash(ctx: &Context, hex: &str) -> Result<(), Die> {
     )?;
     // Conflicts left in the index and work tree get their own message.
     let conflicted = Repo::open(ctx, Mode::Required)
-        .and_then(|r| r.read_index())
+        .and_then(|r| r.read_index_sparse())
         .is_ok_and(|(index, _)| index.has_conflicts());
     if conflicted {
         eprintln!("{}", msg::AUTOSTASH_APPLIED_WITH_CONFLICTS);
@@ -1811,16 +1813,15 @@ impl<'c> Rebase<'c> {
     }
 
     fn dir(&self) -> Result<PathBuf, Die> {
-        let repo = self.repo()?;
         Ok(if self.apply {
-            git_dir(&repo).join("rebase-apply")
+            self.gd.join("rebase-apply")
         } else {
-            state_dir(&repo)
+            self.merge_dir.clone()
         })
     }
 
     fn remove_git_file(&self, name: &str) -> Result<(), Die> {
-        let _ = rgit_refs::remove_root_ref_file(&git_dir(&self.repo()?), name);
+        let _ = rgit_refs::remove_root_ref_file(&self.gd, name);
         Ok(())
     }
 
@@ -1890,7 +1891,7 @@ impl<'c> Rebase<'c> {
             Err(e) => return Err(Fail::Die(io_die(e))),
         };
         let repo2 = Repo::open(self.ctx, Mode::Required).map_err(Fail::Die)?;
-        let (index, _) = repo2.read_index().map_err(Fail::Die)?;
+        let (index, _) = repo2.read_index_sparse().map_err(Fail::Die)?;
         let conflicts: Vec<rgit_merge::ConflictedPath> = index
             .unmerged()
             .filter_map(|e| e.first())
@@ -2810,7 +2811,7 @@ pub fn continue_rebase(ctx: &mut Context) -> CmdResult {
         return rb.run(todo);
     }
 
-    let (index, mtime) = repo.read_index()?;
+    let (index, mtime) = repo.read_index_sparse()?;
     let mut unmerged: Vec<Vec<u8>> = Vec::new();
     for e in index.entries() {
         if e.stage().is_conflict() && unmerged.last().map(Vec::as_slice) != Some(e.path()) {
@@ -2821,6 +2822,7 @@ pub fn continue_rebase(ctx: &mut Context) -> CmdResult {
     let dirty = index.entries().iter().any(|e| {
         !e.stage().is_conflict()
             && !e.mode.is_gitlink()
+            && !e.mode.is_dir()
             && !matches!(
                 checker.check(e),
                 Ok(rgit_worktree::stat::Status::Unchanged | rgit_worktree::stat::Status::StatOnly)

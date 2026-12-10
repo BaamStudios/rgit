@@ -598,6 +598,8 @@ pub struct Render<'a> {
     pub last: Option<String>,
     /// Say that untracked files were not looked for (`-uno`).
     pub untracked_not_listed: bool,
+    /// The sparse checkout line (`core.sparseCheckout`), if any.
+    pub sparse: Option<String>,
 }
 
 impl Render<'_> {
@@ -715,6 +717,10 @@ pub fn render(c: &Collected, header: &Header, r: &Render<'_>) -> Vec<u8> {
         for l in bisecting_lines(start, r.hints) {
             line(&l);
         }
+        line("");
+    }
+    if let Some(sparse) = &r.sparse {
+        line(sparse);
         line("");
     }
     if header.merging {

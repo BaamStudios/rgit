@@ -103,9 +103,10 @@ pub(crate) struct RepoHost<'r> {
 impl<'r> RepoHost<'r> {
     pub fn new(ctx: &Context, repo: &'r Repo) -> Result<RepoHost<'r>, Die> {
         let root = repo.setup.cwd.join(repo.work_tree()?);
-        let (index, _) = repo.read_index()?;
-        let attrs =
-            crate::commands::merge::attrs::RepoPathMerge::open(ctx, repo, false, None, None)?;
+        // Conflicts are never inside sparse directories: no need for
+        // their files.
+        let (index, _) = repo.read_index_sparse()?;
+        let attrs = crate::commands::merge::attrs::RepoPathMerge::open_sparse(ctx, repo)?;
         Ok(RepoHost {
             repo,
             root,

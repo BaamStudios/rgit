@@ -609,6 +609,7 @@ impl<H: Host> Session<'_, H> {
             objects: host.repo().odb(),
             shallow: self.shallow(),
             label: Box::new(move |id| host.abbrev(id).into_bytes()),
+            graph: host.repo().merge_graph(),
         }
     }
 
@@ -1463,6 +1464,7 @@ impl<H: Host> Session<'_, H> {
                 shallow: self.shallow(),
                 // Only merge bases are asked for.
                 label: Box::new(|id: &ObjectId| id.to_hex().into_bytes()),
+                graph: None,
             };
             let not_a_commit = |c: &ObjectId| rgit_merge::messages::not_a_commit(&c.to_hex());
             let run = strategy::octopus(

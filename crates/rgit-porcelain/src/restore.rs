@@ -258,7 +258,62 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
         }
     }
     match how.source {
-        Some(_) => {
+        Some(source) => {
+            // A sparse directory the pathspec matches as a whole takes
+            // the source's tree (or goes), as the index is updated; its
+            // files are not looked at.
+            if how.index {
+                let dirs: Vec<Entry> = index
+                    .entries()
+                    .iter()
+                    .filter(|e| e.mode.is_dir())
+                    .filter(|e| {
+                        // Naming the directory itself does not match it
+                        // (git finds nothing known to it there).
+                        let bare = e.path().strip_suffix(b"/").unwrap_or(e.path());
+                        // (Nor does a pattern with a fixed start, such as
+                        // `drivers/*`; `*` alone does.)
+                        let named = ps.items().iter().any(|i| {
+                            let pat = i.pattern();
+                            if i.has_wildcard() {
+                                i.nowildcard_len() > 0
+                                    && e.path().starts_with(&pat[..i.nowildcard_len()])
+                            } else {
+                                pat.strip_suffix(b"/").unwrap_or(pat) == bare
+                            }
+                        });
+                        !named
+                            && ps
+                                .match_path_with(e.path(), Some(&mut seen), &mut &check)
+                                .is_some()
+                    })
+                    .cloned()
+                    .collect();
+                for dir in dirs {
+                    let bare = dir.path().strip_suffix(b"/").unwrap_or(dir.path());
+                    let found = rgit_unpack::tree_lookup(cx.odb, &source, bare).filter(|id| {
+                        matches!(cx.odb.read(id), Ok(Some(raw)) if raw.kind == ObjectKind::Tree)
+                    });
+                    match found {
+                        Some(id) if id == dir.id => {}
+                        Some(id) => {
+                            if let Ok(pos) = index.position(dir.path(), Stage::MERGED) {
+                                if let Some(e) = index.entry_mut(pos) {
+                                    e.id = id;
+                                }
+                            }
+                            index.invalidate_path(bare);
+                            index_changed = true;
+                        }
+                        // (Overlaying checkout keeps what the source lacks.)
+                        None if !how.overlay => {
+                            index.remove_path(dir.path());
+                            index_changed = true;
+                        }
+                        None => {}
+                    }
+                }
+            }
             let original = index.entries().to_vec();
             let entries = source_entries;
             let mut in_tree: HashSet<Vec<u8>> = HashSet::new();
@@ -300,6 +355,10 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
                 // Tracked paths the source does not have.
                 let mut last: Option<&[u8]> = None;
                 for e in &original {
+                    // Sparse directories are outside the checkout.
+                    if e.mode.is_dir() {
+                        continue;
+                    }
                     if ps
                         .match_path_with(e.path(), Some(&mut seen), &mut &check)
                         .is_none()
@@ -628,11 +687,9 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
         out.failed |= !missing.is_empty();
         out.count = out.count.saturating_sub(missing.len());
     }
-    if index_changed {
-        index.set_cache_tree(None);
-        let ct = rgit_unpack::repair_cache_tree(index, cx.odb);
-        index.set_cache_tree(Some(ct));
-    }
+    // The cache tree is not repaired: the paths changed are invalidated
+    // in it, as git leaves it.
+    let _ = index_changed;
     out.unlink_failed = unlink_failed.get();
     out.write_index = how.source.is_none() || how.index;
     Ok(Restored::Done(out))

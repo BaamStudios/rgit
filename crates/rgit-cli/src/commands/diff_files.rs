@@ -62,7 +62,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let (pathspec, attr_filter) = diff::attr_split(ctx, &mut repo, pathspec)?;
     let repo = repo;
     let root = repo.work_tree()?;
-    let (index, mtime) = repo.read_index()?;
+    // Sparse directory entries are skip-worktree: never compared.
+    let (index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
     let submodules = crate::submodules::IgnoreRules::for_index(&repo, &index, opts.ignore_submodules()?, false)?;
     let wt = WorkTree {

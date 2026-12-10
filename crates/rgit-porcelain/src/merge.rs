@@ -210,17 +210,30 @@ pub fn index_matches_tree(
     index: &Index,
     tree: &ObjectId,
 ) -> Result<bool, rgit_unpack::Error> {
-    let entries = rgit_unpack::tree_entries(odb, tree)?;
-    if index.entries().len() != entries.len() {
+    // Sparse directory entries match when the tree has theirs there.
+    let sdirs: std::collections::HashSet<&[u8]> = index
+        .entries()
+        .iter()
+        .filter(|e| e.mode.is_dir())
+        .map(Entry::path)
+        .collect();
+    let entries = rgit_unpack::tree_entries_skipping(odb, tree, &|d| sdirs.contains(d))?;
+    let files = index.entries().iter().filter(|e| !e.mode.is_dir());
+    if index.entries().len() - sdirs.len() != entries.len() {
         return Ok(false);
     }
-    Ok(index.entries().iter().zip(entries.iter()).all(|(e, t)| {
-        e.stage() == Stage::MERGED
-            && !e.flags.intent_to_add
-            && e.path() == t.path()
-            && e.mode == t.mode
-            && e.id == t.id
-    }))
+    let dirs_match = index.entries().iter().filter(|e| e.mode.is_dir()).all(|e| {
+        let dir = e.path().strip_suffix(b"/").unwrap_or(e.path());
+        e.stage() == Stage::MERGED && rgit_unpack::tree_lookup(odb, tree, dir) == Some(e.id)
+    });
+    Ok(dirs_match
+        && files.zip(entries.iter()).all(|(e, t)| {
+            e.stage() == Stage::MERGED
+                && !e.flags.intent_to_add
+                && e.path() == t.path()
+                && e.mode == t.mode
+                && e.id == t.id
+        }))
 }
 
 /// The comment block listing the conflicted paths, appended to

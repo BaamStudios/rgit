@@ -646,6 +646,12 @@ impl SparseIndex {
             self.event(SparseEvent::ConvertToSparse);
             return collapse(odb, cone, index, None).or_else(expanded);
         }
+        // An index read sparse and kept so in memory is written as it is:
+        // nothing is converted, and the cache tree stays as the command
+        // left it (invalidated by `add`, for one).
+        if index.is_sparse_index() && !self.unpacked {
+            return None;
+        }
         let origin = self.origin.as_ref();
         if self.unpacked
             && origin.is_none_or(|o| o.dirs.is_empty())
@@ -674,6 +680,40 @@ pub fn expand(
         return Ok(());
     }
     index.expand_sparse(read)?;
+    index.set_sparse_origin(None);
+    Ok(())
+}
+
+/// Replaces the sparse directory entries of `index` that `pathspec` matches
+/// or may match inside by the files of their trees (see [`expand`]); the
+/// others stay. A pathspec without positive items, with exclusions or
+/// case-insensitive items expands all of them.
+///
+/// # Errors
+/// A tree `read` does not find.
+pub fn expand_matching(
+    index: &mut Index,
+    pathspec: &rgit_pathspec::Pathspec,
+    read: &mut dyn FnMut(&ObjectId) -> Option<Vec<u8>>,
+) -> Result<(), rgit_index::Error> {
+    if !index.is_sparse_index() {
+        return Ok(());
+    }
+    let everything = !pathspec.items().iter().any(|i| !i.is_exclude())
+        || pathspec
+            .items()
+            .iter()
+            .any(|i| i.is_exclude() || i.magic().contains(rgit_pathspec::Magic::ICASE));
+    if everything {
+        return expand(index, read);
+    }
+    let which = |dir: &[u8]| {
+        let bare = dir.strip_suffix(b"/").unwrap_or(dir);
+        pathspec.match_path(bare).is_some()
+            || pathspec.match_path(dir).is_some()
+            || reaches_inside(&[dir.to_vec()], pathspec, false)
+    };
+    index.expand_sparse_where(read, &which)?;
     index.set_sparse_origin(None);
     Ok(())
 }
@@ -724,6 +764,33 @@ pub fn pathspec_reaches_inside(
         .map(|e| e.path().to_vec())
         .collect();
     reaches_inside(&dirs, pathspec, fold)
+}
+
+/// [`pathspec_reaches_inside`] where a literal path below a sparse
+/// directory does not count (git finds nothing known to it there, as
+/// `add` and `restore` report).
+pub fn wildcards_reach_inside(
+    index: &Index,
+    pathspec: &rgit_pathspec::Pathspec,
+    fold: bool,
+) -> bool {
+    if !index.is_sparse() {
+        return false;
+    }
+    if pathspec
+        .items()
+        .iter()
+        .any(|i| i.is_exclude() || (!fold && i.magic().contains(rgit_pathspec::Magic::ICASE)))
+    {
+        return true;
+    }
+    let dirs: Vec<Vec<u8>> = index
+        .entries()
+        .iter()
+        .filter(|e| e.mode.is_dir())
+        .map(|e| e.path().to_vec())
+        .collect();
+    reaches_inside_with(&dirs, pathspec, fold, false)
 }
 
 /// The object at `path` below `tree`.
@@ -920,6 +987,15 @@ impl IndexWatch {
 }
 
 fn reaches_inside(dirs: &[Vec<u8>], pathspec: &rgit_pathspec::Pathspec, fold: bool) -> bool {
+    reaches_inside_with(dirs, pathspec, fold, true)
+}
+
+fn reaches_inside_with(
+    dirs: &[Vec<u8>],
+    pathspec: &rgit_pathspec::Pathspec,
+    fold: bool,
+    literals: bool,
+) -> bool {
     let items: Vec<_> = pathspec
         .items()
         .iter()
@@ -944,7 +1020,7 @@ fn reaches_inside(dirs: &[Vec<u8>], pathspec: &rgit_pathspec::Pathspec, fold: bo
             };
             if !wild {
                 // A literal path below the directory.
-                return starts(fixed, d) && fixed.len() > d.len();
+                return literals && starts(fixed, d) && fixed.len() > d.len();
             }
             if !starts(fixed, d) && !starts(d, fixed) {
                 return false;
@@ -984,6 +1060,14 @@ fn collapse(
     // The trees of sparse directory entries are written (git leaves the
     // other trees of the cache tree unwritten).
     for e in collapsed.entries().iter().filter(|e| e.mode.is_dir()) {
+        // A sparse directory entry the index already had names a tree
+        // that is there (and need not be looked up in the pack indexes).
+        if index
+            .get(e.path(), rgit_index::Stage::MERGED)
+            .is_some_and(|k| k.mode.is_dir() && k.id == e.id)
+        {
+            continue;
+        }
         if matches!(odb.header(&e.id), Ok(Some(_))) {
             continue;
         }

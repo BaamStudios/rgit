@@ -37,6 +37,15 @@ pub trait Commits {
     /// When it cannot be read or is not a commit.
     fn commit(&self, id: &ObjectId) -> Result<CommitInfo, Error>;
 
+    /// [`Commits::commit`] and the generation number of the commit
+    /// ([`GENERATION_INFINITY`] when none is known).
+    ///
+    /// # Errors
+    /// As [`Commits::commit`].
+    fn commit_with_generation(&self, id: &ObjectId) -> Result<(CommitInfo, u64), Error> {
+        Ok((self.commit(id)?, GENERATION_INFINITY))
+    }
+
     /// The label of a single merge base after `|||||||` (git uses the
     /// unique abbreviation of its id).
     fn label(&self, id: &ObjectId) -> Vec<u8>;
@@ -67,6 +76,22 @@ pub fn read_commit(objects: &dyn Objects, id: &ObjectId) -> Result<CommitInfo, E
 /// Names a merge base for the conflict markers.
 pub type LabelFn<'a> = Box<dyn Fn(&ObjectId) -> Vec<u8> + 'a>;
 
+/// A commit as the commit-graph file has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphEntry {
+    pub info: CommitInfo,
+    /// The generation number (a corrected commit date or a topological
+    /// level, as the file stores it).
+    pub generation: u64,
+}
+
+/// Looks a commit up in the commit-graph file: `None` when the commit is
+/// not in it (or there is none).
+pub type GraphFn<'a> = Box<dyn Fn(&ObjectId) -> Option<GraphEntry> + 'a>;
+
+/// The generation of a commit without a commit-graph entry.
+pub const GENERATION_INFINITY: u64 = u64::MAX;
+
 /// [`Commits`] read from an object database.
 pub struct ObjectCommits<'a> {
     pub objects: &'a dyn Objects,
@@ -74,15 +99,31 @@ pub struct ObjectCommits<'a> {
     pub shallow: HashSet<ObjectId>,
     /// The label of a merge base.
     pub label: LabelFn<'a>,
+    /// The commit-graph file: commits in it are not read from the object
+    /// database, and their generation numbers order the walks.
+    pub graph: Option<GraphFn<'a>>,
 }
 
 impl Commits for ObjectCommits<'_> {
     fn commit(&self, id: &ObjectId) -> Result<CommitInfo, Error> {
+        Ok(self.commit_with_generation(id)?.0)
+    }
+
+    fn commit_with_generation(&self, id: &ObjectId) -> Result<(CommitInfo, u64), Error> {
+        let shallow = self.shallow.contains(id);
+        if let Some(e) = self.graph.as_ref().and_then(|g| g(id)) {
+            let mut c = e.info;
+            if shallow {
+                c.parents.clear();
+                return Ok((c, GENERATION_INFINITY));
+            }
+            return Ok((c, e.generation));
+        }
         let mut c = read_commit(self.objects, id)?;
-        if self.shallow.contains(id) {
+        if shallow {
             c.parents.clear();
         }
-        Ok(c)
+        Ok((c, GENERATION_INFINITY))
     }
 
     fn label(&self, id: &ObjectId) -> Vec<u8> {
@@ -121,6 +162,7 @@ struct NodeInfo {
     tree: ObjectId,
     parents: Vec<Node>,
     time: i64,
+    generation: u64,
 }
 
 struct Graph<'a> {
@@ -143,19 +185,26 @@ impl<'a> Graph<'a> {
             Node::Virtual(i) => Ok(&self.virtuals[i]),
             Node::Real(id) => {
                 if !self.real.contains_key(&id) {
-                    let c = self.commits.commit(&id)?;
+                    let (c, generation) = self.commits.commit_with_generation(&id)?;
                     self.real.insert(
                         id,
                         NodeInfo {
                             tree: c.tree,
                             parents: c.parents.into_iter().map(Node::Real).collect(),
                             time: c.time,
+                            generation,
                         },
                     );
                 }
                 Ok(&self.real[&id])
             }
         }
+    }
+
+    /// What orders the commit in a walk: its generation, then its time.
+    fn key(&mut self, n: Node) -> Result<(u64, i64), Error> {
+        let i = self.info(n)?;
+        Ok((i.generation, i.time))
     }
 
     /// A virtual commit (time 0, like git's) with the given tree and
@@ -165,6 +214,7 @@ impl<'a> Graph<'a> {
             tree,
             parents,
             time: 0,
+            generation: GENERATION_INFINITY,
         });
         Node::Virtual(self.virtuals.len() - 1)
     }
@@ -174,7 +224,7 @@ impl<'a> Graph<'a> {
         if a == b {
             return Ok(vec![a]);
         }
-        let candidates = self.paint_down(a, &[b])?;
+        let candidates = self.paint_down(a, &[b], 0)?;
         let mut bases = Vec::new();
         for (i, c) in candidates.iter().enumerate() {
             let others: Vec<Node> = candidates
@@ -183,7 +233,16 @@ impl<'a> Graph<'a> {
                 .filter(|&(j, o)| j != i && o != c)
                 .map(|(_, o)| *o)
                 .collect();
-            if !others.is_empty() && self.paint_down(*c, &others)?.contains(c) {
+            if others.is_empty() {
+                bases.push(*c);
+                continue;
+            }
+            // Walks below the oldest candidate cannot find more.
+            let mut min_generation = self.info(*c)?.generation;
+            for o in &others {
+                min_generation = min_generation.min(self.info(*o)?.generation);
+            }
+            if self.paint_down(*c, &others, min_generation)?.contains(c) {
                 // An ancestor of another candidate.
                 continue;
             }
@@ -202,7 +261,12 @@ impl<'a> Graph<'a> {
     /// commits painted from either side, common ones recorded and their
     /// ancestors painted stale; the walk ends when only stale commits are
     /// queued.
-    fn paint_down(&mut self, one: Node, twos: &[Node]) -> Result<Vec<Node>, Error> {
+    fn paint_down(
+        &mut self,
+        one: Node,
+        twos: &[Node],
+        min_generation: u64,
+    ) -> Result<Vec<Node>, Error> {
         #[derive(Default)]
         struct Paint {
             flags: u8,
@@ -211,14 +275,16 @@ impl<'a> Graph<'a> {
         }
         struct Walk {
             paint: HashMap<Node, Paint>,
-            // (time, insertion counter): newest first, then first queued.
-            heap: BinaryHeap<(i64, u64, Node)>,
+            // (generation, time, insertion counter): highest generation
+            // first (commits without one come first), then newest, then
+            // first queued.
+            heap: BinaryHeap<((u64, i64), u64, Node)>,
             counter: u64,
             /// Queue entries whose commit is not stale.
             active: usize,
         }
         impl Walk {
-            fn queue(&mut self, n: Node, f: u8, time: i64) {
+            fn queue(&mut self, n: Node, f: u8, key: (u64, i64)) {
                 let p = self.paint.entry(n).or_default();
                 if p.flags & f == f {
                     return;
@@ -232,7 +298,7 @@ impl<'a> Graph<'a> {
                     self.active += 1;
                 }
                 self.counter -= 1;
-                self.heap.push((time, self.counter, n));
+                self.heap.push((key, self.counter, n));
             }
         }
         const P1: u8 = 1;
@@ -245,15 +311,20 @@ impl<'a> Graph<'a> {
             counter: u64::MAX,
             active: 0,
         };
-        let time = self.info(one)?.time;
-        w.queue(one, P1, time);
+        let key = self.key(one)?;
+        w.queue(one, P1, key);
         for t in twos {
-            let time = self.info(*t)?.time;
-            w.queue(*t, P2, time);
+            let key = self.key(*t)?;
+            w.queue(*t, P2, key);
         }
         let mut result = Vec::new();
         while w.active > 0 {
-            let Some((_, _, n)) = w.heap.pop() else { break };
+            let Some(((generation, _), _, n)) = w.heap.pop() else {
+                break;
+            };
+            if generation < min_generation {
+                break;
+            }
             let p = w.paint.get_mut(&n).expect("queued commits are painted");
             p.queued -= 1;
             if p.flags & STALE == 0 {
@@ -270,8 +341,8 @@ impl<'a> Graph<'a> {
             }
             let parents = self.info(n)?.parents.clone();
             for parent in parents {
-                let time = self.info(parent)?.time;
-                w.queue(parent, pf, time);
+                let key = self.key(parent)?;
+                w.queue(parent, pf, key);
             }
         }
         result.retain(|n| w.paint[n].flags & STALE == 0);

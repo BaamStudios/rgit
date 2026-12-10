@@ -237,7 +237,7 @@ fn refresh(repo: &Repo, strict: bool) -> Result<(), ()> {
             return Err(());
         }
     };
-    let Ok((mut index, mtime)) = repo.read_index() else {
+    let Ok((mut index, mtime)) = repo.read_index_sparse() else {
         return Err(());
     };
     if strict && index.has_conflicts() {

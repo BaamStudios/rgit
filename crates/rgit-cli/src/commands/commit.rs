@@ -1656,6 +1656,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     quote_high,
                     last,
                     untracked_not_listed: untracked == Untracked::No,
+                    sparse: super::status::sparse_percent(&repo, commit_index),
                 },
             ));
             if verbose > 0 {
@@ -1957,6 +1958,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                         wt_status::nothing_line(&collected, header(), untracked, true, false)
                     }),
                     untracked_not_listed: untracked == Untracked::No,
+                    sparse: super::status::sparse_percent(&repo, commit_index),
                 },
             ));
             if verbose > 0 {
@@ -2050,6 +2052,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 quote_high,
                 last: Some(last),
                 untracked_not_listed: false,
+                sparse: super::status::sparse_percent(&repo, commit_index),
             },
         );
         let mut o = rgit_fs::stdio::stdout().lock();

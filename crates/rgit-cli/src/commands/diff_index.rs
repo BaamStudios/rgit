@@ -74,7 +74,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let depth = diff::index_max_depth(&repo, &opts, diff::DepthSide::Index)?;
     let (pathspec, attr_filter) = diff::attr_split(ctx, &mut repo, pathspec)?;
     let repo = repo;
-    let (index, mtime) = repo.read_index()?;
+    // Sparse directory entries holding what `tree` has there are skipped
+    // by the comparison.
+    let (mut index, mtime) = repo.read_index_sparse()?;
+    crate::sparse_index::expand_unless_same(&repo, &mut index, Some(tree))?;
+    let index = index;
     let pairs = if cached {
         // Intent-to-add entries are empty files here unless
         // `--ita-invisible-in-index` hides them.

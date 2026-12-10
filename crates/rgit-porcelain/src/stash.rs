@@ -920,6 +920,8 @@ pub fn keep_new(
     let opts = AddOptions {
         paths,
         ok_to_replace: true,
+        // Sparse directory entries end in a slash.
+        skip_path_check: merged.is_sparse_index(),
         ..Default::default()
     };
     let mut index: Index = merged.clone();
@@ -952,8 +954,14 @@ pub fn changed_paths(
     a: &ObjectId,
     b: &ObjectId,
 ) -> std::result::Result<Vec<Vec<u8>>, rgit_unpack::Error> {
-    let a = rgit_unpack::tree_entries(odb, a)?;
-    let b = rgit_unpack::tree_entries(odb, b)?;
+    // Subtrees both have the same are not looked into.
+    let same = rgit_unpack::equal_subtrees(odb, a, b);
+    let skip = |dir: &[u8]| {
+        same.binary_search_by(|(d, _)| d.as_slice().cmp(dir))
+            .is_ok()
+    };
+    let a = rgit_unpack::tree_entries_skipping(odb, a, &skip)?;
+    let b = rgit_unpack::tree_entries_skipping(odb, b, &skip)?;
     let key = |e: &Entry| (e.path().to_vec(), e.mode, e.id);
     let a: std::collections::HashSet<_> = a.iter().map(key).collect();
     let b: std::collections::HashSet<_> = b.iter().map(key).collect();

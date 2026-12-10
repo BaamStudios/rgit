@@ -133,7 +133,35 @@ fn update_worktree(repo: &Repo, sparse: &Sparse, sparse_index: Option<bool>) -> 
     let root = root(repo)?;
     let lock = LockFile::acquire(&index_path, &LockOptions::default())
         .map_err(|e| Die::Fatal(e.to_string()))?;
-    let (mut index, mtime) = repo.read_index()?;
+    // Sparse directories that stay outside the checkout stay as they are.
+    let (mut index, mtime) = repo.read_index_sparse()?;
+    let si = crate::sparse_index::test_env()
+        .or(sparse_index)
+        .unwrap_or_else(|| crate::sparse_index::configured(&repo.config));
+    // Directories that leave the checkout are collapsed again from their
+    // files, which then need to be there for the sparse directories below.
+    let collapsing = |index: &rgit_index::Index| {
+        index.entries().iter().any(|e| {
+            !e.mode.is_dir() && {
+                let dir = e
+                    .path()
+                    .iter()
+                    .rposition(|&b| b == b'/')
+                    .map_or(&b""[..], |n| &e.path()[..n]);
+                !dir.is_empty()
+                    && sparse.dir_match(dir) == Some(rgit_worktree::sparse::DirMatch::Excluded)
+            }
+        })
+    };
+    if index.is_sparse() && (!(si && sparse.is_cone()) || collapsing(&index)) {
+        crate::sparse_index::expand(repo, &mut index)?;
+    } else if index.is_sparse() {
+        let outside = |dir: &[u8]| {
+            let bare = dir.strip_suffix(b"/").unwrap_or(dir);
+            sparse.dir_match(bare) == Some(rgit_worktree::sparse::DirMatch::Excluded)
+        };
+        crate::sparse_index::expand_where(repo, &mut index, &|d| !outside(d))?;
+    }
     // The settings may have just been turned on.
     if !repo
         .config
@@ -152,6 +180,8 @@ fn update_worktree(repo: &Repo, sparse: &Sparse, sparse_index: Option<bool>) -> 
     };
     let plan = rgit_unpack::reapply_sparse(repo.odb(), &index, &wt, sparse)
         .map_err(crate::commands::read_tree::unpack_failed)?;
+    // Directories may have left the checkout: collapse them again.
+    crate::sparse_index::unpacked();
     let conv = crate::convert::Converter::checkout(repo, plan.index())?;
     let applied = plan.apply(repo.odb(), &wt, &conv);
     shared::print_warnings(&applied.sparse_warnings, true);
@@ -160,9 +190,6 @@ fn update_worktree(repo: &Repo, sparse: &Sparse, sparse_index: Option<bool>) -> 
         let _ = smudge_racy_entries(&mut index, reference, &checker);
     }
     // The index is written for the new patterns and setting.
-    let si = crate::sparse_index::test_env()
-        .or(sparse_index)
-        .unwrap_or_else(|| crate::sparse_index::configured(&repo.config));
     crate::sparse_index::set_patterns(
         repo,
         (si && sparse.is_cone()).then(|| sparse.clone()),

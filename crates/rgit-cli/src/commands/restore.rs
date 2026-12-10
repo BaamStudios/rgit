@@ -117,7 +117,23 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
     let ps = Pathspec::parse(specs, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
     let index_path = repo.setup.cwd.join(repo.index_path());
     let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
-    let (mut index, mtime) = repo.read_index()?;
+    // Sparse directory entries stay: they are outside the checkout, and
+    // what a pathspec names inside them is not found (as in git).
+    let (mut index, mtime) = repo.read_index_sparse()?;
+    if how.ignore_skip_worktree {
+        crate::sparse_index::expand(repo, &mut index)?;
+    } else if how.overlay && how.source.is_some() {
+        // Overlaying keeps what the source lacks, which only the files
+        // of a differing directory tell.
+        if index.is_sparse()
+            && !rgit_porcelain::sparse::same_as_tree(&index, how.source, |id| repo.read_tree_data(id))
+        {
+            // git expands the index (and says so) to compare it with the
+            // source.
+            crate::sparse_index::ensure_full();
+            crate::sparse_index::expand(repo, &mut index)?;
+        }
+    }
     let ps = ps.strip_gitlink_slashes(|p| {
         index
             .entries()
@@ -162,8 +178,27 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
         meters: meters.as_ref(),
         attr_check: attrs.is_some().then_some(&attr_check as _),
     };
+    // The files of the source the pathspec can reach; not those inside
+    // the sparse directories the index keeps.
+    let sdirs: std::collections::HashSet<Vec<u8>> = index
+        .entries()
+        .iter()
+        .filter(|e| e.mode.is_dir())
+        .map(|e| e.path().to_vec())
+        .collect();
+    let plain = ps
+        .items()
+        .iter()
+        .all(|i| !i.is_exclude() && i.attr().is_none());
+    let skip = |dir: &[u8]| {
+        sdirs.contains(dir)
+            || (plain
+                && !ps.is_empty()
+                && ps.dir_interest(dir.strip_suffix(b"/").unwrap_or(dir))
+                    == rgit_pathspec::DirInterest::None)
+    };
     let source_entries = match &how.source {
-        Some(t) => rgit_unpack::tree_entries(repo.odb(), t).map_err(unpack_failed)?,
+        Some(t) => rgit_unpack::tree_entries_skipping(repo.odb(), t, &skip).map_err(unpack_failed)?,
         None => Vec::new(),
     };
     let restored =

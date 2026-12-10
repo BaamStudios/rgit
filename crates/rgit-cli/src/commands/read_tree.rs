@@ -200,8 +200,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Ok(m) if m.len() == 0 => (Index::new(repo.hash), None),
             _ => repo.read_index()?,
         }
-    } else {
+    } else if mode == MODE_PREFIX {
         repo.read_index()?
+    } else {
+        // Unpacking keeps the sparse directory entries the trees agree with.
+        repo.read_index_sparse()?
     };
     let paths = path_options(&repo);
 
@@ -252,6 +255,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         } else {
             crate::sparse::load(&repo)
         };
+        let sparse_dirs = crate::sparse_index::sparse_dirs();
         let mut opts = Options {
             sparse: sparse_patterns.as_ref(),
             reset: mode == MODE_RESET,
@@ -266,7 +270,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             excludes: excludes.as_mut(),
             submodules: None,
             visible: &[],
-            sparse_dirs: &[],
+            sparse_dirs: &sparse_dirs,
         };
         let updater = if recurse {
             crate::recurse_submodules::Updater::new(&repo, super_prefix.as_deref())
@@ -300,7 +304,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             crate::sparse_index::unpacked();
         }
         if let Merge::OneWay(t) = &merge {
-            if opts.reset && check_cache_tree() {
+            if opts.reset && check_cache_tree() && !plan.index().is_sparse_index() {
                 let listed = rgit_unpack::tree_entries(repo.odb(), t).map_err(unpack_failed)?;
                 if listed.len() != plan.index().len() {
                     eprintln!("error: {}", msg::CORRUPTED_CACHE_TREE);

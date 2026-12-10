@@ -875,6 +875,7 @@ fn is_ancestor(repo: &Repo, a: &ObjectId, b: &ObjectId) -> Result<bool, Die> {
         objects: repo.odb(),
         shallow,
         label: Box::new(|id| id.to_hex().into_bytes()),
+        graph: repo.merge_graph(),
     };
     let bases = rgit_merge::merge_bases(&commits, a, b).map_err(|e| fatal(e.to_string()))?;
     Ok(bases.contains(a))

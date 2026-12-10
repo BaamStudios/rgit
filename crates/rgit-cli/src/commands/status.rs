@@ -1460,7 +1460,7 @@ fn conflict_label(code: &str) -> &'static str {
 /// `core.sparseCheckout`: the line about the sparse checkout, with 100
 /// minus the share of skip-worktree entries (rounded down), or without a
 /// number for a sparse index.
-fn sparse_percent(repo: &Repo, index: &rgit_index::Index) -> Option<String> {
+pub(crate) fn sparse_percent(repo: &Repo, index: &rgit_index::Index) -> Option<String> {
     if !crate::sparse::enabled(&repo.config) || index.is_empty() {
         return None;
     }
