@@ -103,8 +103,10 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
             }
         }
         V::ColorMoved => {
-            let ok = matches!(s, "no" | "default" | "blocks" | "zebra" | "dimmed-zebra" | "plain")
-                || is_bool;
+            let ok = matches!(
+                s,
+                "no" | "default" | "blocks" | "zebra" | "dimmed-zebra" | "plain"
+            ) || is_bool;
             if !ok {
                 return bad(&["color moved setting must be one of 'no', 'default', 'blocks', 'zebra', 'dimmed-zebra', 'plain'".to_owned()]);
             }
@@ -168,8 +170,18 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
         V::DiffMerges => {
             if !matches!(
                 s,
-                "off" | "none" | "on" | "first-parent" | "1" | "separate" | "c" | "combined"
-                    | "cc" | "dense-combined" | "m" | "remerge"
+                "off"
+                    | "none"
+                    | "on"
+                    | "first-parent"
+                    | "1"
+                    | "separate"
+                    | "c"
+                    | "combined"
+                    | "cc"
+                    | "dense-combined"
+                    | "m"
+                    | "remerge"
             ) {
                 return bad(&[]);
             }

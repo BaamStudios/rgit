@@ -21,7 +21,11 @@ use crate::{Context, Die};
 /// Print diagnostics of the library the way git prints them.
 pub fn print_diagnostics(diagnostics: &[rgit_porcelain::Diagnostic]) {
     for d in diagnostics {
-        crate::argv::errln(&d.to_string());
+        let text = d.to_string();
+        if crate::odb_env::already_told(&text) {
+            continue;
+        }
+        crate::argv::errln(&text);
     }
 }
 

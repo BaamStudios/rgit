@@ -41,10 +41,7 @@ pub fn resolve_alternates(objects_dir: &Path) -> Vec<PathBuf> {
 /// Prints an error about the alternates (`error: <text>`), each text once
 /// per process: the object directories are opened more than once.
 pub fn alternates_error(text: &str) {
-    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if !seen.iter().any(|s| s == text) {
-        seen.push(text.to_owned());
+    if !already_told(text) {
         eprintln!("error: {text}");
     }
 }
@@ -66,10 +63,36 @@ pub fn print_error(e: &rgit_odb::Error) {
     }
 }
 
+/// Whether `text` (an `object directory ...` message, with or without
+/// `error: `) was printed before: git reads the alternates once per
+/// process, so a command that opens the object database again must not
+/// say it twice. Remembers other texts as new.
+pub fn already_told(text: &str) -> bool {
+    static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let bare = text.strip_prefix("error: ").unwrap_or(text);
+    if !bare.starts_with("object directory ") {
+        return false;
+    }
+    match TOLD.lock() {
+        Ok(mut told) => {
+            if told.iter().any(|t| t == bare) {
+                true
+            } else {
+                told.push(bare.to_owned());
+                false
+            }
+        }
+        Err(_) => false,
+    }
+}
+
 /// Print problems with a multi-pack index as `error: <text>`.
 fn print_midx_errors(errors: &[String]) {
     let mut err = crate::argv::stderr();
     for e in errors {
+        if already_told(e) {
+            continue;
+        }
         let _ = writeln!(err, "error: {e}");
     }
 }

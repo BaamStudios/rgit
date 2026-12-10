@@ -89,3 +89,13 @@ pub const SPLIT_INDEX_UNSUPPORTED: &str =
 pub fn corrupt_detail(detail: &str) -> String {
     format!("index file corrupt: {detail}")
 }
+
+/// The text of an I/O error as the C library gives it, without Rust's
+/// ` (os error N)`.
+pub fn io_text(e: &std::io::Error) -> String {
+    let text = e.to_string();
+    match text.rfind(" (os error ") {
+        Some(i) if text.ends_with(')') => text[..i].to_owned(),
+        _ => text,
+    }
+}

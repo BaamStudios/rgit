@@ -107,7 +107,13 @@ pub fn check(config: &ConfigSet, command: &str) -> Result<(), Die> {
         }
         let mut failed: Option<custom::Fail> = None;
         if let Some(rule) = rule_for(name).filter(|r| r.cmds.has(command)) {
+            let abbrev_word = name == "core.abbrev"
+                && e.value.as_ref().is_some_and(|v| {
+                    let v = v.to_string().to_ascii_lowercase();
+                    matches!(v.as_str(), "auto" | "no" | "false")
+                });
             let r = match rule.kind {
+                _ if abbrev_word => Ok(()),
                 Kind::Bool => e.bool().map(|_| ()),
                 Kind::Int(w) => e.int(w).map(|_| ()),
             };
@@ -148,19 +154,6 @@ pub fn check(config: &ConfigSet, command: &str) -> Result<(), Die> {
 /// What a bad value ends the command with.
 fn die(name: &str, command: &str, f: custom::Fail) -> Option<Die> {
     use std::io::Write as _;
-    let mut err = crate::argv::stderr();
-    for l in &f.pre {
-        let _ = writeln!(err, "{l}");
-    }
-    if command == "gc" {
-        if let Some((_, rc, tail)) = rules::GC_TAILS.iter().find(|(k, ..)| key_matches(k, name)) {
-            let _ = writeln!(err, "fatal: {}", f.fatal);
-            for line in *tail {
-                let _ = writeln!(err, "{}", line.replace("{M}", &format!("fatal: {}", f.fatal)));
-            }
-            return Some(Die::Exit(*rc));
-        }
-    }
     if let Some((_, cmds)) = rules::LATE.iter().find(|(k, _)| key_matches(k, name)) {
         if let Some((_, rc)) = cmds.iter().find(|(c, _)| *c == command) {
             // A child of the command (`maintenance`, `gc --auto`) reads
@@ -171,6 +164,23 @@ fn die(name: &str, command: &str, f: custom::Fail) -> Option<Die> {
                 *g = Some((lines, *rc));
             }
             return None;
+        }
+    }
+    let mut err = crate::argv::stderr();
+    for l in &f.pre {
+        let _ = writeln!(err, "{l}");
+    }
+    if command == "gc" {
+        if let Some((_, rc, tail)) = rules::GC_TAILS.iter().find(|(k, ..)| key_matches(k, name)) {
+            let _ = writeln!(err, "fatal: {}", f.fatal);
+            for line in *tail {
+                let _ = writeln!(
+                    err,
+                    "{}",
+                    line.replace("{M}", &format!("fatal: {}", f.fatal))
+                );
+            }
+            return Some(Die::Exit(*rc));
         }
     }
     if name == "format.noprefix" {
@@ -198,11 +208,16 @@ pub fn finish_late(natural: i32) -> i32 {
     let Some((lines, rc)) = LATE_REPORT.lock().ok().and_then(|mut g| g.take()) else {
         return natural;
     };
+    // A command that failed on its own already told of the value when it
+    // read it itself.
+    if natural != 0 {
+        return natural;
+    }
     let mut err = crate::argv::stderr();
     for l in lines {
         let _ = writeln!(err, "{l}");
     }
-    if natural == 0 { rc } else { natural }
+    rc
 }
 
 /// Commands that do not read the command line configuration at their

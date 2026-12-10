@@ -281,7 +281,8 @@ impl Repo {
         let refs = Refs::new(&setup);
         Ok(Repo {
             index_file: options.index_file.clone().or_else(|| {
-                non_empty(env, "GIT_INDEX_FILE")
+                // An empty name is a name: the index does not exist.
+                env.var("GIT_INDEX_FILE")
                     .filter(|_| options.repository_variables)
                     .map(PathBuf::from)
             }),
