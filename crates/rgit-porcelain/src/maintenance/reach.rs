@@ -467,6 +467,9 @@ pub struct Walk<'a> {
     pub strict_parents: bool,
     /// Objects read, to let go of the pages of the packs now and then.
     reads: std::cell::Cell<u32>,
+    /// Tips listed without a path (position in `listed`): the first path
+    /// a commit's tree has them under names them.
+    unnamed: std::collections::HashMap<ObjectId, usize>,
 }
 
 impl<'a> Walk<'a> {
@@ -484,6 +487,7 @@ impl<'a> Walk<'a> {
             seq: 0,
             strict_parents: false,
             reads: std::cell::Cell::new(0),
+            unnamed: Default::default(),
         }
     }
 
@@ -524,6 +528,9 @@ impl<'a> Walk<'a> {
             self.tag_targets.insert(id, target);
         }
         // No path: the delta search orders these by type and size.
+        if kind == ObjectKind::Blob {
+            self.unnamed.insert(id, self.listed.len());
+        }
         self.listed.push(ListedObject::new(id, kind));
         self.bitmap_names.push(0);
     }
@@ -724,6 +731,9 @@ impl<'a> Walk<'a> {
             return Ok(());
         };
         let root_hash = name_hash_v1_continue(0, name);
+        if !of_commit && name.is_empty() {
+            self.unnamed.insert(root, self.listed.len());
+        }
         self.list_tree(
             root,
             root_hash,
@@ -765,11 +775,14 @@ impl<'a> Walk<'a> {
                 _ => false,
             };
             let oid = e.oid;
+            let name_hash = name_hash_v1_continue(*prefix, e.name);
             if !self.seen.insert(oid) {
                 self.met_seen(&oid, of_commit);
+                if let Some(i) = self.unnamed.remove(&oid) {
+                    self.listed[i].name_hash = name_hash;
+                }
                 continue;
             }
-            let name_hash = name_hash_v1_continue(*prefix, e.name);
             let full = if of_commit { name_hash } else { 0 };
             if !is_tree {
                 if !of_commit {

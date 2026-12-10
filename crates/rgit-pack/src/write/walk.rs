@@ -118,6 +118,9 @@ struct Walker<'a, S: ObjectSource + ?Sized> {
     source: &'a S,
     hash: HashKind,
     commits: HashMap<ObjectId, ParsedCommit>,
+    /// Tips listed without a path (position in the output): the first
+    /// path a commit's tree has them under names them.
+    unnamed: std::cell::RefCell<HashMap<ObjectId, usize>>,
 }
 
 impl<S: ObjectSource + ?Sized> Walker<'_, S> {
@@ -308,6 +311,16 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         self.walk_named_tree(root, b"", seen, out)
     }
 
+    /// A listed tip without a path met in a tree: it takes the path hash
+    /// of the first place a tree has it.
+    fn name_late(&self, id: &ObjectId, hash: u32, out: &mut Option<&mut Vec<ListedObject>>) {
+        if let Some(i) = self.unnamed.borrow_mut().remove(id) {
+            if let Some(o) = out.as_deref_mut() {
+                o[i].name_hash = hash;
+            }
+        }
+    }
+
     /// [`Walker::walk_tree`] for a tree found under `name` (the path of a
     /// tree named as a tip; empty for the root tree of a commit).
     fn walk_named_tree(
@@ -362,7 +375,9 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
             match entry.mode_bits & 0o170000 {
                 0o160000 => {}
                 0o040000 => {
-                    if seen.insert(id) {
+                    if !seen.insert(id) {
+                        self.name_late(&id, hash, &mut out);
+                    } else {
                         push(&mut out, id, ObjectKind::Tree, hash);
                         let sub = self.read_kind(&id, ObjectKind::Tree)?;
                         stack.push((id, sub, 0, crate::bitmap::name_hash_v1_continue(hash, b"/")));
@@ -371,6 +386,8 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                 _ => {
                     if seen.insert(id) {
                         push(&mut out, id, ObjectKind::Blob, hash);
+                    } else {
+                        self.name_late(&id, hash, &mut out);
                     }
                 }
             }
@@ -739,6 +756,7 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
         source,
         hash,
         commits: HashMap::new(),
+        unnamed: Default::default(),
     };
 
     // Sort the tips by type after peeling tags.
@@ -991,9 +1009,18 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
             .and_then(|n| n.get(&o.id))
             .map_or(&[], |n| n.as_slice());
         match o.kind {
-            ObjectKind::Tree => w.walk_named_tree(o.id, name, &mut seen, Some(&mut out))?,
+            ObjectKind::Tree => {
+                if name.is_empty() && !seen.contains(&o.id) {
+                    w.unnamed.borrow_mut().insert(o.id, out.len());
+                }
+                w.walk_named_tree(o.id, name, &mut seen, Some(&mut out))?
+            }
             _ => {
                 if !seen.contains(&o.id) && listed.insert(o.id) {
+                    seen.insert(o.id);
+                    if name.is_empty() {
+                        w.unnamed.borrow_mut().insert(o.id, out.len());
+                    }
                     out.push(ListedObject {
                         name_hash: name_hash(name),
                         ..o
