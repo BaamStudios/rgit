@@ -116,10 +116,19 @@ fn cases() -> Vec<Case> {
     c("push plain", &[b"push", b"."]);
     c("push -o", &[b"push", b"-o", b"\xe9\xff", b"."]);
     c("push -o ascii", &[b"push", b"-o", b"zz", b"."]);
-    c("push --receive-pack", &[b"push", b"--receive-pack=\xe9", b"."]);
-    c("push --force-with-lease", &[b"push", b"--force-with-lease=\xff", b"."]);
+    c(
+        "push --receive-pack",
+        &[b"push", b"--receive-pack=\xe9", b"."],
+    );
+    c(
+        "push --force-with-lease",
+        &[b"push", b"--force-with-lease=\xff", b"."],
+    );
     c("push --repo", &[b"push", b"--repo=\xe9"]);
-    c("push --push-option", &[b"push", b"--push-option=\xe9", b"--dry-run", b"."]);
+    c(
+        "push --push-option",
+        &[b"push", b"--push-option=\xe9", b"--dry-run", b"."],
+    );
     // Messages.
     c("commit -m", &[b"commit", b"-am", b"caf\xe9 \xff \x80 end"]);
     c("commit -m cont", &[b"commit", b"-am", b"\x80\x80\xbf"]);
@@ -1451,6 +1460,8 @@ fn cases() -> Vec<Case> {
     c("stash push -S", &[b"stash", b"push", b"-S", b"-m", b"\xe9"]);
     c("stash push -p", &[b"stash", b"push", b"-p", b"-m", b"\xe9"]);
     c("stash save", &[b"stash", b"save", b"s\xe9", b"\xff"]);
+    c("stash save --", &[b"stash", b"save", b"--", b"zz"]);
+    c("stash save -- ff", &[b"stash", b"save", b"--", b"\xe9"]);
     c("stash -m", &[b"stash", b"-m", b"\xe9\xff"]);
     c("stash create", &[b"stash", b"create", b"c\xe9\xff"]);
     c("stash create plain", &[b"stash", b"create"]);
@@ -1500,6 +1511,8 @@ fn env_cases() -> Vec<Case> {
         ("notes", a(&[b"notes", b"add", b"-m", b"x"])),
         ("merge", a(&[b"merge", b"--no-ff", b"-m", b"x", b"side"])),
         ("commit --amend", a(&[b"commit", b"--amend", b"-m", b"x"])),
+        ("stash", a(&[b"stash", b"push", b"-m", b"x"])),
+        ("reset", a(&[b"reset", b"--hard", b"HEAD"])),
         (
             "cherry-pick",
             a(&[b"cherry-pick", b"--allow-empty", b"HEAD"]),

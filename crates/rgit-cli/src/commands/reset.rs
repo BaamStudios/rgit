@@ -610,7 +610,15 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
             .and_then(|()| tx.commit(&mut hooks))
             .map_err(|e| Die::Error(e.to_string(), 1))?;
     }
-    let message = reflog.map_or_else(|| msg::moving_to(&rev_name), str::to_owned);
+    // A reflog action in the environment (a script that calls reset) is
+    // named in the message instead of the target.
+    let message = reflog.map_or_else(
+        || match crate::argv::env_string("GIT_REFLOG_ACTION") {
+            Some(action) => format!("{action}: updating HEAD"),
+            None => msg::moving_to(&rev_name),
+        },
+        str::to_owned,
+    );
     let update = RefUpdate::update("HEAD", commit, head).message(message);
     let mut tx = Transaction::new(&store);
     tx.push(update)
