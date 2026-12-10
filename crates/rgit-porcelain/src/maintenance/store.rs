@@ -269,6 +269,19 @@ impl PackOptions {
         {
             write.big_file_threshold = v;
         }
+        // The delta search settings pack-objects reads.
+        if let Ok(Some(v)) = config.int("pack.window") {
+            write.window = v.max(0) as usize;
+        }
+        if let Ok(Some(v)) = config.int("pack.depth") {
+            write.max_depth = v.max(0) as u32;
+        }
+        if let Ok(Some(v)) = config.int64("pack.windowmemory") {
+            write.window_memory = v.max(0) as u64;
+        }
+        if let Ok(Some(v)) = config.int("pack.threads") {
+            write.threads = v.max(0) as usize;
+        }
         let rev = config
             .bool("pack.writereverseindex")
             .ok()
