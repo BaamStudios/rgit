@@ -537,7 +537,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     if islands.get() {
         opts.write.islands = super::pack_objects::delta_island_sets(&setup, &config, &odb, kind)?;
-        super::pack_objects::island_core_first(&mut ordered, opts.write.islands.as_deref());
     }
     // With --filter, pack-objects writes the pack(s) (and its bitmap).
     let filtered = !filters.is_empty() && !drop_filtered;

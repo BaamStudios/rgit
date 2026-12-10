@@ -64,6 +64,39 @@ pub struct Input {
     pub previous: Vec<Vec<ObjectId>>,
 }
 
+/// The order git visits the keys of a string map in, which is the order
+/// of its subgroups (one per distinct value of the capture groups of a
+/// `bitmapPseudoMerge.<name>.pattern`): the keys are hashed with 32-bit
+/// FNV-1 into a table of buckets (64 at first, four times as many once
+/// more than four fifths are in use), new keys go to the front of their
+/// bucket, a bigger table is filled from the old buckets in order, and the
+/// buckets are visited from the first. Returns indexes into `keys`, which
+/// are in insertion order.
+pub fn string_map_order(keys: &[String]) -> Vec<usize> {
+    fn fnv1(s: &str) -> u32 {
+        let mut h: u32 = 0x811c_9dc5;
+        for b in s.bytes() {
+            h = h.wrapping_mul(0x0100_0193) ^ u32::from(b);
+        }
+        h
+    }
+    let mut size = 64usize;
+    let mut table: Vec<Vec<usize>> = vec![Vec::new(); size];
+    for (i, k) in keys.iter().enumerate() {
+        table[fnv1(k) as usize & (size - 1)].insert(0, i);
+        if i + 1 > size * 80 / 100 {
+            let bigger = size << 2;
+            let mut next: Vec<Vec<usize>> = vec![Vec::new(); bigger];
+            for e in table.iter().flatten() {
+                next[fnv1(&keys[*e]) as usize & (bigger - 1)].insert(0, *e);
+            }
+            table = next;
+            size = bigger;
+        }
+    }
+    table.into_iter().flatten().collect()
+}
+
 /// The pseudo-merges of `input`, each a list of commits. `in_bitmap`
 /// tells the commits of the bitmapped objects, `selected` those that get a
 /// bitmap of their own, `date` the committer date.
@@ -76,11 +109,12 @@ pub fn group_commits(
     let mut out = Vec::new();
     for g in &input.groups {
         for sub in &g.subgroups {
-            let mut seen = HashSet::new();
             let mut stable: Vec<(i64, ObjectId)> = Vec::new();
             let mut unstable: Vec<(i64, ObjectId)> = Vec::new();
             for c in sub {
-                if !seen.insert(*c) || !in_bitmap(c) {
+                // A commit several references point at counts once per
+                // reference.
+                if !in_bitmap(c) {
                     continue;
                 }
                 let d = date(c);
@@ -147,19 +181,23 @@ fn unstable_ranges(n: usize, max_merges: usize, decay: f64) -> Vec<std::ops::Ran
 
 /// The serialized pseudo-merge section for `merges` (commit and object
 /// bitmaps), whose first byte is at file offset `at`.
-pub fn serialize(merges: &[(Bitmap, Bitmap)], at: usize) -> Vec<u8> {
+///
+/// The lookup table has an entry per commit and pseudo-merge listing it,
+/// again for every time the pseudo-merge lists the commit (`occurrences`
+/// of each merge, the bits of its commits as they were listed).
+pub fn serialize(merges: &[(Bitmap, Bitmap, Vec<usize>)], at: usize) -> Vec<u8> {
     let mut out = Vec::new();
     let mut offsets = Vec::with_capacity(merges.len());
-    for (commits, objects) in merges {
+    for (commits, objects, _) in merges {
         offsets.push((at + out.len()) as u64);
         commits.encode_full(&mut out);
         objects.encode_full(&mut out);
     }
     // Commit bit -> the pseudo-merges listing it, by bit.
     let mut by_commit: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-    for (i, (commits, _)) in merges.iter().enumerate() {
-        for b in commits.ones() {
-            by_commit.entry(b).or_default().push(i);
+    for (i, (_, _, occurrences)) in merges.iter().enumerate() {
+        for b in occurrences {
+            by_commit.entry(*b).or_default().push(i);
         }
     }
     let lookup_off = out.len();
@@ -233,6 +271,17 @@ mod tests {
         assert_eq!(sizes(193, 5, 2.0), [132, 33, 15, 8, 5]);
         assert_eq!(sizes(193, 6, 3.0), [162, 20, 11]);
         assert_eq!(sizes(193, 40, 0.0), [193]);
+    }
+
+    #[test]
+    fn string_map_order_follows_the_hash_buckets() {
+        // Observed with git 2.56: refs/heads/b12, b24, b36, b48, b60.
+        let keys: Vec<String> = ["12", "24", "36", "48", "60"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(string_map_order(&keys), [3, 0, 1, 2, 4]);
+        assert_eq!(string_map_order(&[]), Vec::<usize>::new());
     }
 
     #[test]
