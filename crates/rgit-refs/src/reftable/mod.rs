@@ -29,3 +29,6 @@ pub enum FormatError {
     #[error("corrupt reftable: {0}")]
     Corrupt(&'static str),
 }
+
+#[cfg(test)]
+mod tests;
