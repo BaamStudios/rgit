@@ -482,6 +482,10 @@ impl Walker<'_> {
                 continue;
             };
             let dir = &literal[..=slash];
+            // Listings never show `.git`, which is no spelling to look for.
+            if dir.split(|&b| b == b'/').any(|c| c == b".git") {
+                continue;
+            }
             if !dirs.iter().any(|d| d == dir) && !self.spelled_as_on_disk(dir) {
                 dirs.push(dir.to_vec());
             }
