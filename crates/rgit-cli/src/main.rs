@@ -58,9 +58,14 @@ macro_rules! print {
 
 /// Writes `s` to stdout with its escaped names as raw bytes.
 fn write_stdout(s: &str) {
-    let _ = rgit_fs::stdio::stdout()
+    // Like std's `println!`: a failed write ends the command (the panic
+    // hook turns a closed pipe into the quiet SIGPIPE death).
+    if let Err(e) = rgit_fs::stdio::stdout()
         .lock()
-        .write_all(&rgit_bstr::to_bytes(s));
+        .write_all(&rgit_bstr::to_bytes(s))
+    {
+        panic!("failed printing to stdout: {e}");
+    }
 }
 
 /// Writes `s` to stderr with one `write_all` (see `eprintln!` above).
@@ -485,7 +490,9 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
                 return Some(Err(e));
             }
         }
-        if config_check::applies(name) {
+        // `cmd -h` shows the usage before any configuration is read.
+        let usage_only = argv.len() == 2 && argv[1] == "-h";
+        if config_check::applies(name) && !usage_only {
             let checked = alias::EarlyConfig::load(ctx)
                 .and_then(|early| config_check::check(&early.config, name));
             if let Err(e) = checked {
