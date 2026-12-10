@@ -48,7 +48,7 @@ pub fn main(ctx: &mut Context, args: &[String]) -> CmdResult {
                     return Err(Die::Fatal(msg::C_REQUIRES_DIRECTORY.into()));
                 };
                 if !dir.is_empty() {
-                    std::env::set_current_dir(dir).map_err(|e| {
+                    std::env::set_current_dir(&*crate::argv::path(dir)).map_err(|e| {
                         Die::Fatal(msg::cannot_change_to(dir, &crate::global::strerror(&e)))
                     })?;
                 }

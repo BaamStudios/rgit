@@ -55,7 +55,7 @@ pub fn tree_source(
     let env = ctx
         .attr_source
         .clone()
-        .or_else(|| std::env::var("GIT_ATTR_SOURCE").ok());
+        .or_else(|| crate::argv::env_string("GIT_ATTR_SOURCE"));
     if let Some(name) = env {
         let id = repo
             .resolve(&name)

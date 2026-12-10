@@ -271,7 +271,7 @@ impl Cmd<'_> {
         };
         for piece in o.pieces.borrow().iter() {
             let (text, default_strip) = match piece {
-                Piece::Message(m) => (m.as_bytes().to_vec(), true),
+                Piece::Message(m) => (crate::argv::bytes(m), true),
                 Piece::File(f) => (self.read_file(f)?, true),
                 Piece::Reuse(name) => (self.read_note_object(name)?, false),
                 Piece::Reedit(name) => {

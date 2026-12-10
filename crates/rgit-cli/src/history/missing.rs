@@ -431,7 +431,7 @@ pub fn verify(repo: &Repo<'_>, id: &ObjectId) -> Result<Option<bool>, Die> {
         }
         Err(e) => {
             // git tries the object twice, reporting each attempt.
-            let mut err = std::io::stderr().lock();
+            let mut err = crate::argv::stderr();
             for _ in 0..2 {
                 for line in e.git_lines() {
                     let _ = writeln!(err, "error: {line}");

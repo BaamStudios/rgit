@@ -620,7 +620,10 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
     if let Some(r) = repo {
         let _ = std::env::set_current_dir(&r.setup.original_cwd);
     }
-    let (a, b) = (PathBuf::from(&args[0]), PathBuf::from(&args[1]));
+    let (a, b) = (
+        crate::argv::path(&args[0]).into_owned(),
+        crate::argv::path(&args[1]).into_owned(),
+    );
     let stdin_path = Path::new("-");
     let kind = |p: &Path| -> Result<NoIndexKind, Die> {
         if p == stdin_path {
@@ -631,7 +634,7 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
             return Ok(NoIndexKind::File);
         }
         let m = std::fs::symlink_metadata(p)
-            .map_err(|_| Die::Error(msg::could_not_access(&p.to_string_lossy()), 1))?;
+            .map_err(|_| Die::Error(msg::could_not_access(&rgit_bstr::from_os(p.as_os_str())), 1))?;
         Ok(if m.is_dir() {
             NoIndexKind::Dir
         } else if is_fifo(p) {
@@ -681,7 +684,7 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
             }
             NoIndexKind::Pipe => {
                 data = std::fs::read(p)
-                    .map_err(|_| Die::Error(msg::read_failed(&p.to_string_lossy()), 1))?;
+                    .map_err(|_| Die::Error(msg::read_failed(&rgit_bstr::from_os(p.as_os_str())), 1))?;
             }
             _ => continue,
         }
@@ -699,7 +702,7 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
         std::fs::symlink_metadata(if ka == NoIndexKind::Dir { &a } else { &b })
             .map_err(|_| {
                 let p = if ka == NoIndexKind::Dir { &a } else { &b };
-                Die::Error(msg::could_not_access(&p.to_string_lossy()), 1)
+                Die::Error(msg::could_not_access(&rgit_bstr::from_os(p.as_os_str())), 1)
             })?;
     }
     let walk = NoIndexWalk {

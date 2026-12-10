@@ -739,7 +739,7 @@ impl Session<'_> {
     fn merge(&mut self) -> CmdResult {
         let heads = self.heads()?;
         self.opts.action =
-            std::env::var("GIT_REFLOG_ACTION").unwrap_or_else(|_| session::action(&heads));
+            crate::argv::env_string("GIT_REFLOG_ACTION").unwrap_or_else(|| session::action(&heads));
         self.opts.head = self
             .repo
             .resolve("HEAD")

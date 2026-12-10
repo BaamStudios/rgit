@@ -121,12 +121,11 @@ fn add(
     report: &mut dyn FnMut(String),
 ) {
     if !dir.is_dir() {
-        if !dir.exists() {
-            report(crate::messages::alternate_missing(
-                &absolute(&dir),
-                &normalized(&dir),
-            ));
-        }
+        // Also a file in its place: git says the directory is not there.
+        report(crate::messages::alternate_missing(
+            &absolute(&dir),
+            &normalized(&dir),
+        ));
         return;
     }
     let key = canonical(&dir);

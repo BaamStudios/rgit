@@ -41,29 +41,47 @@ impl NewCommit<'_> {
     /// stored with each byte of an invalid sequence read as ISO-8859-1, as
     /// git does.
     pub fn to_commit(&self) -> Commit {
-        let message = if self.conforms() {
-            self.message.to_vec()
-        } else {
-            message::fix_utf8(self.message)
+        if self.conforms() {
+            return Commit::new(
+                self.tree,
+                self.parents,
+                self.author,
+                self.committer,
+                self.encoding,
+                Vec::new(),
+                self.message.to_vec(),
+            );
+        }
+        // Git checks and converts the whole object text: the names and
+        // addresses of the identities as well as the message.
+        let fix = |s: &Signature| Signature {
+            name: message::fix_utf8(&s.name),
+            email: message::fix_utf8(&s.email),
+            ..s.clone()
         };
         Commit::new(
             self.tree,
             self.parents,
-            self.author,
-            self.committer,
+            &fix(self.author),
+            &fix(self.committer),
             self.encoding,
             Vec::new(),
-            message,
+            message::fix_utf8(self.message),
         )
     }
 
-    /// Whether the message is valid in its encoding: with an `encoding`
-    /// header always, else it must be strict UTF-8 ([`message::is_utf8`]).
+    /// Whether the commit is valid in its encoding: with an `encoding`
+    /// header always, else the message and the identities must be strict
+    /// UTF-8 ([`message::is_utf8`]).
     /// Commands warn about messages that do not conform
     /// ([`messages::NOT_UTF8_WARNING`]).
     #[must_use]
     pub fn conforms(&self) -> bool {
-        self.encoding.is_some() || message::is_utf8(self.message)
+        self.encoding.is_some()
+            || (message::is_utf8(self.message)
+                && [self.author, self.committer]
+                    .iter()
+                    .all(|s| message::is_utf8(&s.name) && message::is_utf8(&s.email)))
     }
 }
 

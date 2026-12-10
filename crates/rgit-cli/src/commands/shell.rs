@@ -260,7 +260,7 @@ mod imp {
         }
 
         let mut stdin = std::io::stdin().lock();
-        let mut stderr = std::io::stderr();
+        let mut stderr = crate::argv::stderr();
         loop {
             let _ = stderr.write_all(msg::PROMPT.as_bytes());
             let _ = stderr.flush();

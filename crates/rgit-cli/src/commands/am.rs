@@ -366,8 +366,7 @@ impl Cli<'_> {
             eprintln!("{}", rgit_commit::messages::NOT_UTF8_WARNING);
         }
         let oid = crate::signing::create_commit(&repo, &new, self.sign.as_ref())?;
-        let action = std::env::var("GIT_REFLOG_ACTION")
-            .ok()
+        let action = crate::argv::env_string("GIT_REFLOG_ACTION")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "am".to_owned());
         let what = format!("{action}: {}", lossy(first_line(message)));

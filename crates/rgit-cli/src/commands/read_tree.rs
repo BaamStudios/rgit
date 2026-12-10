@@ -477,7 +477,7 @@ fn read_prefix(
     dir: &str,
     paths: PathOptions,
 ) -> Result<(Index, Vec<Vec<u8>>), Die> {
-    let mut dir = dir.as_bytes().to_vec();
+    let mut dir = crate::argv::bytes(dir);
     if !dir.is_empty() && !dir.ends_with(b"/") {
         dir.push(b'/');
     }

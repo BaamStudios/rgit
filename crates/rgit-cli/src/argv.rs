@@ -17,6 +17,20 @@ pub fn to_string(arg: OsString) -> String {
     rgit_bstr::from_os_string(arg)
 }
 
+/// The environment variable `name` as a `String`, invalid bytes escaped
+/// like an argument ([`to_string`]); `None` when it is not set.
+pub fn env_string(name: &str) -> Option<String> {
+    std::env::var_os(name).map(to_string)
+}
+
+/// An argument converted with [`to_string`] as a path (its raw bytes).
+pub fn path(arg: &str) -> Cow<'_, Path> {
+    match rgit_bstr::to_os(arg) {
+        Cow::Borrowed(os) => Cow::Borrowed(Path::new(os)),
+        Cow::Owned(os) => Cow::Owned(PathBuf::from(os)),
+    }
+}
+
 /// The bytes of an argument converted with [`to_string`].
 pub fn bytes(arg: &str) -> Vec<u8> {
     rgit_bstr::to_bytes(arg).into_owned()
@@ -158,6 +172,31 @@ impl CommandArgs for Command {
             self.arg(a.child_arg());
         }
         self
+    }
+}
+
+/// Standard error for messages that may hold escaped names: they are
+/// written as their raw bytes ([`rgit_bstr::Unescape`]).
+pub struct ErrOut(rgit_bstr::Unescape<std::io::Stderr>);
+
+/// [`ErrOut`] for a message that is written in several parts.
+pub fn stderr() -> ErrOut {
+    ErrOut(rgit_bstr::Unescape::new(std::io::stderr()))
+}
+
+impl ErrOut {
+    /// Whether standard error is a terminal.
+    pub fn is_terminal(&self) -> bool {
+        std::io::IsTerminal::is_terminal(&std::io::stderr())
+    }
+}
+
+impl std::io::Write for ErrOut {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
     }
 }
 

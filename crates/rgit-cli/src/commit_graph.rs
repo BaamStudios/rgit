@@ -36,7 +36,7 @@ pub fn die(msg: &str) -> ! {
 
 /// Print the loader's messages.
 pub fn print_diags(diags: Vec<Diag>) {
-    let mut err = std::io::stderr();
+    let mut err = crate::argv::stderr();
     for d in diags {
         let _ = writeln!(err, "{}", d.line());
     }
@@ -45,7 +45,7 @@ pub fn print_diags(diags: Vec<Diag>) {
 /// Load the graph of `objects_dir`, printing what was wrong with it.
 pub fn load(objects_dir: &Path, opts: LoadOptions) -> Option<Graph> {
     let (g, diags) = rgit_porcelain::commit_graph::load(&object_dirs(objects_dir), opts);
-    let mut err = std::io::stderr();
+    let mut err = crate::argv::stderr();
     for d in diags {
         let _ = writeln!(err, "{d}");
     }

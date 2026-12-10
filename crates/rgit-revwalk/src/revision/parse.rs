@@ -497,7 +497,7 @@ impl Resolver<'_> {
     fn index_path(&self, stage: u8, path: &str, flags: Flags) -> Result<ObjectId, Error> {
         let path = self.relative_path(path)?;
         if let Some(index) = self.repo.index {
-            if let Some(oid) = index.entry(path.as_bytes(), stage) {
+            if let Some(oid) = index.entry(&rgit_bstr::to_bytes(&path), stage) {
                 return Ok(oid);
             }
         }
@@ -509,7 +509,8 @@ impl Resolver<'_> {
 
     fn diagnose_index_path(&self, stage: u8, path: &str) -> String {
         let index = self.repo.index;
-        let in_index = |p: &str, s: u8| index.is_some_and(|i| i.entry(p.as_bytes(), s).is_some());
+        let in_index =
+            |p: &str, s: u8| index.is_some_and(|i| i.entry(&rgit_bstr::to_bytes(p), s).is_some());
         if stage != 0 && in_index(path, 0) {
             self.push_diag(Level::Hint, messages::did_you_mean_stage0(path));
             return messages::path_not_at_stage(path, stage);
@@ -615,7 +616,7 @@ impl Resolver<'_> {
                 let Ok(entry) = entry else {
                     return Ok(None);
                 };
-                if entry.name == comp.as_bytes() {
+                if entry.name == &*rgit_bstr::to_bytes(comp) {
                     next = Some((entry.oid, entry.is_tree()));
                     break;
                 }

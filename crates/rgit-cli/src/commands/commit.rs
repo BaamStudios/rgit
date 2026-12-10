@@ -552,6 +552,13 @@ pub(crate) fn name_email(s: &Signature) -> String {
     format!("{} <{}>", lossy(&s.name), lossy(&s.email))
 }
 
+/// [`name_email`] as the new commit holds it, for its summary: bytes that
+/// are not UTF-8 read as ISO-8859-1.
+pub(crate) fn stored_name_email(s: &Signature) -> String {
+    let shown = |b: &[u8]| lossy(&rgit_commit::message::fix_utf8(b));
+    format!("{} <{}>", shown(&s.name), shown(&s.email))
+}
+
 /// `--date=<date>`: a strict date, else an approximate one in the local
 /// zone.
 fn parse_force_date(d: &str) -> Result<(u64, i32), Die> {
@@ -1988,7 +1995,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let new: Vec<rgit_trailer::NewTrailer> = args
             .trailers
             .iter()
-            .map(|t| rgit_trailer::NewTrailer::new(t.as_bytes()))
+            .map(|t| rgit_trailer::NewTrailer::new(&crate::argv::bytes(t)[..]))
             .collect();
         let opts = rgit_trailer::Options {
             no_divider: true,
@@ -2145,6 +2152,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if prepared.not_utf8 {
         eprintln!("{}", rgit_commit::messages::NOT_UTF8_WARNING);
     }
+    // The summary shows the message as stored (converted to UTF-8).
+    let stored_subject = cmsg::subject(prepared.commit.message());
     let concludes = rgit_porcelain::commit::Concludes {
         amend: args.amend,
         merge: merging,
@@ -2155,9 +2164,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     // GIT_REFLOG_ACTION replaces the "commit (...)" prefix (the sequencer
     // sets it when it lets `git commit` edit a picked commit).
-    let action_env = std::env::var("GIT_REFLOG_ACTION")
-        .ok()
-        .filter(|a| !a.is_empty());
+    let action_env = crate::argv::env_string("GIT_REFLOG_ACTION").filter(|a| !a.is_empty());
     let mut sign_payload = |payload: &[u8]| -> Result<Vec<u8>, SignError> {
         let sign = sign.as_ref().expect("signing asked for");
         let settings = signing::Settings::from_config(&repo.config).map_err(SignError::Die)?;
@@ -2184,6 +2191,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             head,
             concludes,
             reflog_kind: action_env.as_deref(),
+            subject: Some(&prepared.subject),
             sign: if sign.is_some() {
                 Some(&mut sign_payload)
             } else {
@@ -2233,10 +2241,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     out.push(b' ');
     out.extend_from_slice(repo.abbrev(&oid, repo.default_abbrev()).as_bytes());
     out.extend_from_slice(b"] ");
-    out.extend_from_slice(&cmsg::subject(&cleaned));
+    out.extend_from_slice(&stored_subject);
     out.push(b'\n');
     if author.name != committer.name || author.email != committer.email {
-        out.extend_from_slice(msg::summary_author(&name_email(&author)).as_bytes());
+        out.extend_from_slice(msg::summary_author(&stored_name_email(&author)).as_bytes());
         out.push(b'\n');
     }
     if show_author_date {
@@ -2244,7 +2252,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         out.push(b'\n');
     }
     if committer_implicit {
-        out.extend_from_slice(msg::summary_committer(&name_email(&committer)).as_bytes());
+        out.extend_from_slice(msg::summary_committer(&stored_name_email(&committer)).as_bytes());
         out.push(b'\n');
         if advisor.enabled(Advice::ImplicitIdentity).map_err(Die::Fatal)? {
             out.extend_from_slice(msg::IMPLICIT_IDENT_ADVICE.as_bytes());

@@ -26,7 +26,7 @@ pub fn sq_quote_mode(args: &[String]) -> CmdResult {
         line.push_str(&sq_quote(a));
     }
     line.push('\n');
-    let _ = rgit_fs::stdio::stdout().lock().write_all(line.as_bytes());
+    let _ = rgit_fs::stdio::stdout().lock().write_all(&rgit_bstr::to_bytes(&line));
     Ok(0)
 }
 
@@ -242,6 +242,6 @@ pub fn parseopt_mode(args: &[String]) -> CmdResult {
         line.push_str(&sq_quote(a));
     }
     line.push('\n');
-    let _ = rgit_fs::stdio::stdout().lock().write_all(line.as_bytes());
+    let _ = rgit_fs::stdio::stdout().lock().write_all(&rgit_bstr::to_bytes(&line));
     Ok(0)
 }

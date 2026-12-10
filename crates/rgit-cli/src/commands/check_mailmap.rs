@@ -42,13 +42,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     if let Some(path) = file.borrow().as_deref()
-        && let Ok(text) = std::fs::read(path)
+        && let Ok(text) = std::fs::read(&*crate::argv::path(path))
     {
         mailmap.add(&text);
     }
     let mut out = rgit_fs::stdio::stdout().lock();
     for c in &contacts {
-        let _ = out.write_all(&check(&mailmap, c.as_bytes()));
+        let _ = out.write_all(&check(&mailmap, &crate::argv::bytes(c)));
     }
     if stdin.get() {
         let _ = out.flush();

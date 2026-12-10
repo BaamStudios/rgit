@@ -834,7 +834,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         .map(|v| v.max(1 << 20));
         let files = PackFiles {
-            base: PathBuf::from(&args[0]),
+            base: crate::argv::path(&args[0]).into_owned(),
             hash,
             index_version: match idx_version {
                 Some(v) => v,
@@ -1464,7 +1464,7 @@ struct Repo<'a> {
 fn shallow_file_commits(ctx: &Context, setup: &rgit_repo::Setup) -> Vec<ObjectId> {
     let file = match ctx.shallow_file.as_deref() {
         Some("") => return Vec::new(),
-        Some(f) => PathBuf::from(f),
+        Some(f) => crate::argv::path(f).into_owned(),
         None => rgit_fetch::shallow::file_for(&setup.common_dir, &rgit_config::SystemEnv::default()),
     };
     rgit_fetch::shallow::read(&file, setup.format.object_format)

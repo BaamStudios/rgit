@@ -60,7 +60,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         };
         let check = verify::check(settings, &payload, &sig);
         {
-            let mut err = std::io::stderr().lock();
+            let mut err = crate::argv::stderr();
             let _ = err.write_all(if raw.get() { &check.status } else { &check.output });
         }
         if verbose.get() {

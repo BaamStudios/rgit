@@ -16,9 +16,12 @@ use crate::{Error, Index, ReadOptions, WriteOptions};
 /// not read it: the command line passes its value to [`index_path`].
 pub const INDEX_FILE_ENV: &str = "GIT_INDEX_FILE";
 
-/// The index file of a repository: `index_file` if given and not empty
+/// The index file of a repository: `index_file` if given
 /// (`$GIT_INDEX_FILE` on the command line, taken as is, relative to the
 /// current directory), else `<git_dir>/index`.
+///
+/// An empty name is a name too (git does not treat an empty
+/// `GIT_INDEX_FILE` as unset): the index does not exist then.
 ///
 /// ```
 /// use std::path::Path;
@@ -28,8 +31,8 @@ pub const INDEX_FILE_ENV: &str = "GIT_INDEX_FILE";
 /// ```
 pub fn index_path(git_dir: &Path, index_file: Option<&Path>) -> PathBuf {
     match index_file {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => rgit_fs::path::join(git_dir, "index"),
+        Some(p) => p.to_path_buf(),
+        None => rgit_fs::path::join(git_dir, "index"),
     }
 }
 
@@ -106,7 +109,7 @@ pub enum WriteError {
     #[error(transparent)]
     Lock(#[from] LockError),
     /// Writing or renaming the lock file failed.
-    #[error("unable to write new index file: {0}")]
+    #[error("unable to write new index file")]
     Io(#[from] io::Error),
 }
 
@@ -163,6 +166,11 @@ impl Index {
                 Ok(index)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Index::new(kind)),
+            // git maps the file; a directory cannot be mapped.
+            Err(_) if path.is_dir() => Err(Error::Io {
+                path: path.to_owned(),
+                source: io::Error::other("unable to map index file: No such device"),
+            }),
             Err(source) => Err(Error::Io {
                 path: path.to_owned(),
                 source,

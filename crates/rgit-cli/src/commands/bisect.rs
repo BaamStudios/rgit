@@ -87,7 +87,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
 /// `fatal: <msg>`, an empty line and the usage, exit 129.
 fn usage_error(m: &str) -> CmdResult {
-    let mut e = std::io::stderr().lock();
+    let mut e = crate::argv::stderr();
     let _ = writeln!(e, "fatal: {m}\n");
     let _ = e.write_all(msg::USAGE.as_bytes());
     Err(Die::Exit(rgit_options::EXIT_USAGE))
@@ -186,7 +186,7 @@ impl<'c> Bisect<'c> {
 
     /// `You need to start by "git bisect start"`, exit 1.
     fn need_start(&self) -> CmdResult {
-        let mut e = std::io::stderr().lock();
+        let mut e = crate::argv::stderr();
         let _ = writeln!(e, "{}", msg::NEED_START);
         Err(Die::Exit(1))
     }
@@ -232,7 +232,7 @@ impl<'c> Bisect<'c> {
     /// Print what was buffered.
     pub fn flush(&mut self) {
         let text = std::mem::take(&mut self.out);
-        let mut o = rgit_fs::stdio::stdout().lock();
+        let mut o = crate::argv::stdout();
         let _ = o.write_all(text.as_bytes());
         let _ = o.flush();
     }
@@ -326,7 +326,7 @@ impl<'c> Bisect<'c> {
     fn log_cmd(&mut self) -> CmdResult {
         match std::fs::read(self.path("BISECT_LOG")) {
             Ok(data) if self.is_bisecting() || !data.is_empty() => {
-                let mut o = rgit_fs::stdio::stdout().lock();
+                let mut o = crate::argv::stdout();
                 let _ = o.write_all(&data);
                 Ok(0)
             }

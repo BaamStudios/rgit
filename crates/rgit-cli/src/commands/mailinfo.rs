@@ -100,7 +100,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let start = rgit_fs::path::current_dir().map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
     let args: Vec<String> = args
         .iter()
-        .map(|a| start.join(a).to_string_lossy().into_owned())
+        .map(|a| rgit_bstr::from_os(start.join(&*crate::argv::path(a)).as_os_str()).into_owned())
         .collect();
     let shown = argv[argv.len() - 2..].to_vec();
     let config = crate::comment::gentle_config(ctx)?;
@@ -129,7 +129,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .read_to_end(&mut input)
         .map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
     let create = |path: &str, shown: &str| {
-        std::fs::File::create(path).map_err(|e| {
+        std::fs::File::create(&*crate::argv::path(path)).map_err(|e| {
             eprintln!("{}", msg::no_such_file(shown, &crate::global::strerror(&e)));
             Die::Exit(128)
         })

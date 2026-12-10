@@ -103,7 +103,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         } else {
             rgit_convert::Options::QUIET
         };
-        c.to_git(at.as_bytes(), data, opts)
+        c.to_git(&crate::argv::bytes(at), data, opts)
     };
 
     // Regular files above core.bigFileThreshold without a conversion are
@@ -115,16 +115,16 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if kind != ObjectKind::Blob {
             return Ok(None);
         }
-        let Ok(meta) = std::fs::metadata(file) else {
+        let Ok(meta) = std::fs::metadata(&*crate::argv::path(file)) else {
             return Ok(None);
         };
         if !meta.is_file() || meta.len() <= threshold {
             return Ok(None);
         }
-        if conv.as_ref().is_some_and(|c| c.converts(at.as_bytes())) {
+        if conv.as_ref().is_some_and(|c| c.converts(&crate::argv::bytes(at))) {
             return Ok(None);
         }
-        let path = std::path::Path::new(file);
+        let path = &*crate::argv::path(file);
         let result = match (&repo, write.get()) {
             (Some(r), true) => crate::large::blob_from_file(&r.odb, r.hash, path, meta.len(), true),
             _ => crate::large::blob_from_file_unstored(hasher.hash, path, meta.len()),
@@ -241,7 +241,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 line
             };
             // git does not apply the prefix to these paths.
-            let file = String::from_utf8_lossy(&name).into_owned();
+            let file = rgit_bstr::from_vec(name);
             if let Some(oid) = streamed(&file, &file)? {
                 let _ = writeln!(out, "{oid}");
                 let _ = out.flush();
@@ -260,7 +260,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// A path given on the command line, relative to where the command was
 /// started.
 fn prefixed(prefix: &str, path: &str) -> String {
-    if prefix.is_empty() || rgit_fs::path::is_absolute(std::path::Path::new(path)) {
+    if prefix.is_empty() || rgit_fs::path::is_absolute(crate::argv::path(path)) {
         path.to_string()
     } else {
         format!("{prefix}{path}")
@@ -271,7 +271,8 @@ fn read_file(path: &str) -> Result<Vec<u8>, Die> {
     if rgit_fs::path::is_null_device(path) {
         return Ok(Vec::new());
     }
-    let meta = std::fs::metadata(path).map_err(|e| {
+    let os_path = crate::argv::path(path);
+    let meta = std::fs::metadata(&os_path).map_err(|e| {
         Die::Fatal(msg::could_not_open_for_reading(
             path,
             &crate::global::strerror(&e),
@@ -281,7 +282,7 @@ fn read_file(path: &str) -> Result<Vec<u8>, Die> {
     if meta.is_dir() {
         return Err(Die::Fatal(msg::unable_to_hash(path)));
     }
-    std::fs::read(path).map_err(|e| {
+    std::fs::read(&os_path).map_err(|e| {
         Die::Fatal(msg::could_not_open_for_reading(
             path,
             &crate::global::strerror(&e),
@@ -323,7 +324,7 @@ impl Hasher<'_> {
 fn passes_fsck(kind: ObjectKind, hash: HashKind, data: &[u8]) -> bool {
     let mut failed = false;
     let mut extra_header = None;
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     fsck::check_object(kind, hash, data, &fsck::Options::default(), &mut |f| {
         let ignored = f.id.default_severity() == Severity::Ignore;
         if f.id == MsgId::ExtraHeaderEntry {

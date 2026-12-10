@@ -35,6 +35,39 @@ macro_rules! eprint {
     };
 }
 
+/// Replaces std's `println!` in this crate: the text may hold names and
+/// arguments that are not UTF-8 (escaped by [`rgit_bstr`]); they are
+/// printed as their raw bytes, as git prints them.
+macro_rules! println {
+    () => {
+        $crate::write_stdout("\n")
+    };
+    ($($arg:tt)*) => {{
+        let mut line = ::std::format!($($arg)*);
+        line.push('\n');
+        $crate::write_stdout(&line)
+    }};
+}
+
+/// `print!` for text that may hold escaped names, like `println!` above.
+macro_rules! print {
+    ($($arg:tt)*) => {
+        $crate::write_stdout(&::std::format!($($arg)*))
+    };
+}
+
+/// Writes `s` to stdout with its escaped names as raw bytes.
+fn write_stdout(s: &str) {
+    // Like std's `println!`: a failed write ends the command (the panic
+    // hook turns a closed pipe into the quiet SIGPIPE death).
+    if let Err(e) = rgit_fs::stdio::stdout()
+        .lock()
+        .write_all(&rgit_bstr::to_bytes(s))
+    {
+        panic!("failed printing to stdout: {e}");
+    }
+}
+
 /// Writes `s` to stderr with one `write_all` (see `eprintln!` above).
 /// Names that are not UTF-8 (reference names, arguments: escaped by
 /// [`rgit_bstr`]) are printed as their raw bytes, as git prints them.
@@ -57,6 +90,7 @@ mod commands;
 mod comment;
 mod commit_graph;
 mod compare_branches;
+mod config_check;
 mod connectivity;
 mod context;
 mod convert;
@@ -451,8 +485,22 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
         convert::filters()
             .session()
             .set_base_env_with(move || child.child_env_with(pager_started));
+        if config_check::reads_command_line(name) && !config_check::applies(name) {
+            if let Err(e) = repo::check_command_line(ctx) {
+                return Some(Err(e));
+            }
+        }
+        // `cmd -h` shows the usage before any configuration is read.
+        let usage_only = argv.len() == 2 && argv[1] == "-h";
+        if config_check::applies(name) && !usage_only {
+            let checked = alias::EarlyConfig::load(ctx)
+                .and_then(|early| config_check::check(&early.config, name));
+            if let Err(e) = checked {
+                return Some(Err(e));
+            }
+        }
         promisor::install(ctx, name);
-        return Some((cmd.run)(ctx, argv));
+        return Some((cmd.run)(ctx, argv).map(config_check::finish_late));
     }
     external::run(ctx, argv)
 }

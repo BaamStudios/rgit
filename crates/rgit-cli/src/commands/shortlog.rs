@@ -220,11 +220,11 @@ fn walk(
 ) -> Result<Vec<u8>, Die> {
     let mut formats: Vec<Vec<u8>> = Vec::new();
     if let Some(f) = format {
-        formats.push(f.as_bytes().to_vec());
+        formats.push(crate::argv::bytes(f));
     }
     for g in groups {
         if let Group::Format(f) = g {
-            formats.push(f.as_bytes().to_vec());
+            formats.push(crate::argv::bytes(f));
         }
     }
     let (items, mailmap) = crate::history::walk_formatted(ctx, args, &formats)?;

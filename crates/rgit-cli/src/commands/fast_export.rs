@@ -407,7 +407,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut specs = Vec::new();
     for s in refspecs.borrow().iter() {
         let spec = rgit_remote::refspec::Refspec::parse_with_hash(
-            s.as_bytes(),
+            crate::argv::bytes(s),
             rgit_remote::refspec::Direction::Push,
             hash,
         )
@@ -482,7 +482,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
 impl Exporter {
     fn import_marks(&mut self, file: &str, if_exists: bool) -> Result<(), Die> {
-        let text = match std::fs::read(file) {
+        let text = match std::fs::read(&*crate::argv::path(file)) {
             Ok(t) => t,
             Err(e) if if_exists && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => {
@@ -557,7 +557,7 @@ impl Exporter {
         for (m, o) in list {
             out.extend_from_slice(format!(":{m} {o}\n").as_bytes());
         }
-        std::fs::write(file, out)
+        std::fs::write(&*crate::argv::path(file), out)
             .map_err(|e| Die::Fatal(msg::unable_to_write(file, &crate::global::strerror(&e))))
     }
 

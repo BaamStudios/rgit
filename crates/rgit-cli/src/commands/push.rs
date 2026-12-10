@@ -425,7 +425,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let refspecs = if from_cli {
         let mut set = RefspecSet::default();
         for s in &specs {
-            let r = Refspec::parse_with_hash(s, Direction::Push, hash)
+            let r = Refspec::parse_with_hash(crate::argv::bytes(s), Direction::Push, hash)
                 .map_err(|_| Die::Fatal(msg::invalid_refspec(s)))?;
             set.items.push(r);
         }
@@ -1587,7 +1587,7 @@ pub fn run_send_pack(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let mut refspecs = RefspecSet::default();
     for s in &specs {
-        let r = Refspec::parse_with_hash(s, Direction::Push, hash)
+        let r = Refspec::parse_with_hash(crate::argv::bytes(s), Direction::Push, hash)
             .map_err(|_| Die::Fatal(msg::invalid_refspec(s)))?;
         refspecs.items.push(r);
     }
