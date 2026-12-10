@@ -271,9 +271,16 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
                         // Naming the directory itself does not match it
                         // (git finds nothing known to it there).
                         let bare = e.path().strip_suffix(b"/").unwrap_or(e.path());
+                        // (Nor does a pattern with a fixed start, such as
+                        // `drivers/*`; `*` alone does.)
                         let named = ps.items().iter().any(|i| {
-                            !i.has_wildcard()
-                                && i.pattern().strip_suffix(b"/").unwrap_or(i.pattern()) == bare
+                            let pat = i.pattern();
+                            if i.has_wildcard() {
+                                i.nowildcard_len() > 0
+                                    && e.path().starts_with(&pat[..i.nowildcard_len()])
+                            } else {
+                                pat.strip_suffix(b"/").unwrap_or(pat) == bare
+                            }
                         });
                         !named
                             && ps

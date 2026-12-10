@@ -122,7 +122,7 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
     let (mut index, mtime) = repo.read_index_sparse()?;
     if how.ignore_skip_worktree {
         crate::sparse_index::expand(repo, &mut index)?;
-    } else if how.overlay {
+    } else if how.overlay && how.source.is_some() {
         // Overlaying keeps what the source lacks, which only the files
         // of a differing directory tell.
         crate::sparse_index::expand_unless_same(repo, &mut index, how.source)?;

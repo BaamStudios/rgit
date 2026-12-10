@@ -339,3 +339,27 @@ fn sparse_directories_stay_whole() {
     step(&mut fx, &["stash", "pop", "-q"]);
     step(&mut fx, &["status", "--porcelain=v2"]);
 }
+
+#[test]
+fn literal_paths_inside_sparse_directories() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    for args in [
+        &["add", "folder1/0"][..],
+        &["add", "folder1/0/1"],
+        &["add", "folder1/*"],
+        &["restore", "folder1/0"],
+        &["restore", "--source=side", "--staged", "folder1/*"],
+        &["checkout", "side", "--", "folder1/*"],
+        &["mv", "folder1/0", "deep/0"],
+        &["mv", "folder1", "folder3"],
+        &["ls-files", "x"],
+        &["ls-files", "deep/deeper1/zzz"],
+        &["ls-files", "deep/deeper1/a"],
+        &["ls-files", "folder3"],
+    ] {
+        step(&mut fx, args);
+    }
+    fx = fx.write("deep/a", "changed\n");
+    step(&mut fx, &["commit", "--dry-run", "-a", "-m", "x"]);
+}

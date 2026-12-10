@@ -766,6 +766,33 @@ pub fn pathspec_reaches_inside(
     reaches_inside(&dirs, pathspec, fold)
 }
 
+/// [`pathspec_reaches_inside`] where a literal path below a sparse
+/// directory does not count (git finds nothing known to it there, as
+/// `add` and `restore` report).
+pub fn wildcards_reach_inside(
+    index: &Index,
+    pathspec: &rgit_pathspec::Pathspec,
+    fold: bool,
+) -> bool {
+    if !index.is_sparse() {
+        return false;
+    }
+    if pathspec
+        .items()
+        .iter()
+        .any(|i| i.is_exclude() || (!fold && i.magic().contains(rgit_pathspec::Magic::ICASE)))
+    {
+        return true;
+    }
+    let dirs: Vec<Vec<u8>> = index
+        .entries()
+        .iter()
+        .filter(|e| e.mode.is_dir())
+        .map(|e| e.path().to_vec())
+        .collect();
+    reaches_inside_with(&dirs, pathspec, fold, false)
+}
+
 /// The object at `path` below `tree`.
 fn tree_entry<D: AsRef<[u8]>>(
     hash: HashKind,
@@ -960,6 +987,15 @@ impl IndexWatch {
 }
 
 fn reaches_inside(dirs: &[Vec<u8>], pathspec: &rgit_pathspec::Pathspec, fold: bool) -> bool {
+    reaches_inside_with(dirs, pathspec, fold, true)
+}
+
+fn reaches_inside_with(
+    dirs: &[Vec<u8>],
+    pathspec: &rgit_pathspec::Pathspec,
+    fold: bool,
+    literals: bool,
+) -> bool {
     let items: Vec<_> = pathspec
         .items()
         .iter()
@@ -984,7 +1020,7 @@ fn reaches_inside(dirs: &[Vec<u8>], pathspec: &rgit_pathspec::Pathspec, fold: bo
             };
             if !wild {
                 // A literal path below the directory.
-                return starts(fixed, d) && fixed.len() > d.len();
+                return literals && starts(fixed, d) && fixed.len() > d.len();
             }
             if !starts(fixed, d) && !starts(d, fixed) {
                 return false;

@@ -86,6 +86,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Die::Fatal(e.to_string())
         })?;
     let (mut index, index_mtime) = repo.read_index()?;
+    let sparse_dirs = crate::sparse_index::sparse_dirs();
     // Moving needs the files of every sparse directory.
     crate::sparse_index::ensure_full();
     let checker = repo.checker(index_mtime)?;
@@ -109,6 +110,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         patterns: patterns.as_ref(),
         ignore_case: repo.ignore_case(),
         options,
+        sparse_dirs: &sparse_dirs,
     };
     let mut out = rgit_fs::stdio::stdout().lock();
     let mut report = |r: Report<'_>| {
