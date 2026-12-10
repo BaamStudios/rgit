@@ -785,7 +785,12 @@ pub fn fetch(
         for p in &packs {
             p.release();
         }
-        return Err(Error::fatal(messages::did_not_send_all(&result.url)));
+        // `error:` and exit code 1: git goes on to the next remote.
+        result.errors.push(messages::did_not_send_all(&result.url));
+        result.failed = true;
+        result.lines.clear();
+        result.entries.clear();
+        return Ok(result);
     }
     if let (Some(set), false) = (&new_shallow, opts.dry_run) {
         shallow::write(&repo.shallow_file(), set)?;

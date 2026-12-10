@@ -1230,6 +1230,14 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         // (with `--shallow-file` for a shallow clone: checked here then).
         let mut child = None;
         if !partial && !received.is_empty() {
+            // The pack is checked while it is indexed: an object it refers
+            // to and does not have ends the clone there.
+            if let Some(missing) =
+                graph::first_unreceived(&repo.odb, &received, &tips, &shallow)
+            {
+                eprintln!("fatal: did not receive expected object {missing}");
+                return Err(Die::Fatal("fetch-pack: invalid index-pack output".into()));
+            }
             let mut args: Vec<String> = [
                 "rev-list",
                 "--objects",

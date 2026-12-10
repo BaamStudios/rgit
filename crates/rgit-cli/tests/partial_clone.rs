@@ -514,6 +514,7 @@ my $marker = "$ENV{PWD}/replaced-once";
 my %cmd = (
   'blob-tag' => 'git rev-parse HEAD | git pack-objects --stdout',
   'tag' => '{ git rev-parse HEAD; git rev-parse myblob; echo --not; git rev-parse "HEAD^{tree}"; git rev-parse "myblob^{blob}"; } | git pack-objects --thin --stdout',
+  'parent' => 'printf "HEAD\\n^HEAD^\\n" | git pack-objects --stdout --revs',
   'thin' => '{ git rev-parse HEAD; echo --not; git rev-parse HEAD^; } | git pack-objects --thin --stdout',
 );
 my $active = !-e $marker;
@@ -532,14 +533,15 @@ if (!fork) {
 close $in;
 sub readn { my ($n) = @_; my $b = ''; while (length($b) < $n) { my $r = read($out, my $c, $n - length($b)); last if !$r; $b .= $c; } $b }
 my $done = 0;
+my $v2 = ($ENV{GIT_PROTOCOL} // '') =~ /version=2/;
 $| = 1;
 while (1) {
   my $h = readn(4); last if length($h) < 4;
   my $n = hex($h);
   if ($n < 4) { print STDOUT $h; next; }
   my $body = readn($n - 4);
-  if ($active && !$done && $body eq "packfile\n") {
-    print STDOUT $h, $body;
+  if ($active && !$done && (($v2 && $body eq "packfile\n") || (!$v2 && $body =~ /^[\001\002]/))) {
+    print STDOUT $h, $body if $v2;
     while (1) { my $h2 = readn(4); last if length($h2) < 4; my $n2 = hex($h2); last if $n2 < 4; readn($n2 - 4); }
     open(my $m, '>', $marker); close $m;
     printf STDOUT "%04x\001", length($rep) + 5;
@@ -735,4 +737,83 @@ fn fetch_thin_pack_with_missing_promisor_base_same_as_git() {
             Check::Refs,
         ])
         .run();
+}
+
+/// A pack that misses an object a ref or a received object refers to
+/// (#743): `clone` names it as `fetch-pack` does, `fetch` reports the
+/// URL and exits with 1; protocol v0 and v2.
+#[test]
+fn incomplete_pack_same_as_git() {
+    if !have_perl() {
+        return;
+    }
+    let base = replacer_fixture()
+        .write("blob", "blob-contents\n")
+        .git(["-C", "server", "hash-object", "-w", "../blob"])
+        .git([
+            "-C",
+            "server",
+            "update-ref",
+            "refs/tags/myblob",
+            "6a801ea565f9ad83777bc2b252c6785f0f43f6d6",
+        ])
+        .write("server/b.t", "b\n")
+        .git(["-C", "server", "add", "b.t"])
+        .git(["-C", "server", "commit", "-q", "-m", "two"])
+        .tick();
+    if base.is_skipped() {
+        return;
+    }
+    let url = format!("file://{}", base.work_dir().join("server").display());
+    let up = format!("--upload-pack={}/replace-pack", base.work_dir().display());
+    let path = server_path(&base);
+    let mut fx = base;
+    for version in ["0", "2"] {
+        let proto = format!("protocol.version={version}");
+        // The tag's blob and the parent commit are missing.
+        for mode in ["blob-tag", "parent"] {
+            fx.compare(["-c", &proto, "clone", &up, &url, "repo"])
+                .env("PATH", &path)
+                .env("MODE", mode)
+                .checks([Check::Stdout, Check::Stderr, Check::ExitCode])
+                .run();
+        }
+    }
+    // A fetch into a repository that has the first commit.
+    let mut fx = fx
+        .git(["clone", "-q", &url, "old"])
+        .git([
+            "-C",
+            "server",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "three",
+        ])
+        .write("sblob", "second-blob\n")
+        .git(["-C", "server", "hash-object", "-w", "../sblob"])
+        .git([
+            "-C",
+            "server",
+            "update-ref",
+            "refs/tags/myblob2",
+            "88222787e62fd7d1d0f3c26ea1d081f18b60d5f5",
+        ])
+        .tick();
+    for version in ["0", "2"] {
+        let proto = format!("protocol.version={version}");
+        fx.compare(["-C", "old", "-c", &proto, "fetch", "--tags", &up, "origin"])
+            .env("PATH", &path)
+            .env("MODE", "parent")
+            .repo("old")
+            .checks([
+                Check::Stdout,
+                Check::Stderr,
+                Check::ExitCode,
+                Check::Refs,
+                Check::GitFiles,
+            ])
+            .run();
+    }
 }
