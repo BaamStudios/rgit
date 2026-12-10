@@ -816,4 +816,24 @@ fn incomplete_pack_same_as_git() {
             ])
             .run();
     }
+    // `fetch-pack` does not check what the pack completes.
+    for version in ["0", "2"] {
+        let proto = format!("protocol.version={version}");
+        for mode in ["blob-tag", "parent"] {
+            fx.compare([
+                "-C",
+                "old",
+                "-c",
+                &proto,
+                "fetch-pack",
+                &up,
+                &url,
+                "refs/heads/main",
+            ])
+            .env("PATH", &path)
+            .env("MODE", mode)
+            .checks([Check::Stdout, Check::Stderr, Check::ExitCode])
+            .run();
+        }
+    }
 }
