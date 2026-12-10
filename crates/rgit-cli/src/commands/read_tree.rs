@@ -256,6 +256,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             sparse: sparse_patterns.as_ref(),
             reset: mode == MODE_RESET,
             discard_unmerged: false,
+            keep_folded_directory_entries: false,
             update,
             index_only,
             show_all_errors: false,

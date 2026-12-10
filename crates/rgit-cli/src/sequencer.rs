@@ -1370,6 +1370,7 @@ pub(crate) fn two_way(
         visible: &visible,
         update: true,
         show_all_errors: true,
+        keep_folded_directory_entries: true,
         paths: path_options(repo),
         excludes: overwrite_ignore.then_some(&mut excludes),
         ..rgit_unpack::Options::default()

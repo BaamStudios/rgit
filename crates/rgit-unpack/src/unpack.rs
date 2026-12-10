@@ -70,6 +70,11 @@ pub struct Options<'a> {
     /// changes and untracked files are overwritten instead of refusing.
     /// (Two-way entries that match neither tree are still refused.)
     pub reset: bool,
+    /// The target is a merge result written as it is: with
+    /// `core.ignoreCase` a file replacing a directory of another case does
+    /// not take the index entries of that directory with it (the files
+    /// leave the work tree, the entries stay).
+    pub keep_folded_directory_entries: bool,
     /// Accept an index with conflicts without `reset`: every conflicted
     /// path takes the new tree's version (or goes away), overwriting its
     /// work tree file, while the other paths keep their checks
@@ -540,9 +545,24 @@ impl Plan {
                     continue;
                 };
                 let entry = index.entries()[pos].clone();
-                let existed = collisions
-                    && !entry.mode.is_gitlink()
-                    && fs::symlink_metadata(join(wt.root, path)).is_ok();
+                let present = if collisions && !entry.mode.is_gitlink() {
+                    fs::symlink_metadata(join(wt.root, path)).ok()
+                } else {
+                    None
+                };
+                let existed = present.is_some();
+                // A symlink that meets a directory of the same name in
+                // another case leaves the directory alone: the tree
+                // below it is the user's data, the link is the loser.
+                if entry.mode.is_symlink() && symlinks {
+                    if let Some(meta) = present.as_ref().filter(|m| m.is_dir()) {
+                        collided.push(pos);
+                        if let Some(e) = index.entry_mut(pos) {
+                            e.stat = stat_at(wt.root, path, meta);
+                        }
+                        continue;
+                    }
+                }
                 if let Some(mut reader) = checkout::big_blob_stream(odb, filter, &entry) {
                     // A streamed file goes after the ones queued before it.
                     writer.wait_idle();
@@ -1885,7 +1905,7 @@ impl<'o> Unpacker<'_, 'o, '_> {
             .collect();
         // With core.ignoreCase the directory also holds the entries that
         // spell it differently; they are not contiguous in the index.
-        if self.opts.paths.ignore_case {
+        if self.opts.paths.ignore_case && !self.opts.keep_folded_directory_entries {
             range.extend(index.entries().iter().filter(|e| {
                 e.path().len() > dir.len()
                     && e.path()[dir.len()] == b'/'

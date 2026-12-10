@@ -1527,7 +1527,18 @@ fn run_no_index(
         None
     };
     let mut files = Vec::new();
-    walk_dir(&cwd, b"", &mut ex, &pathspec, &mut files);
+    // With `core.ignoreCase` git starts at the literal directory of the
+    // pathspec as it was typed, whatever case the file system spells it in.
+    let start = if config.bool("core.ignorecase").ok().flatten().unwrap_or(false) {
+        let prefix = pathspec.common_prefix();
+        prefix
+            .iter()
+            .rposition(|&b| b == b'/')
+            .map_or_else(Vec::new, |i| prefix[..=i].to_vec())
+    } else {
+        Vec::new()
+    };
+    walk_dir(&cwd, &start, &mut ex, &pathspec, &mut files);
     opts.with_filename = args.with_filename;
     let mut printer = Printer::new(opts, colors);
     if open_pager.is_some() {

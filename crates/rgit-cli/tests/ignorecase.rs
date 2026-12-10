@@ -257,3 +257,323 @@ fn clone_reports_colliding_paths() {
         .run();
     fx.compare(["-C", "c", "ls-files", "-s"]).run();
 }
+
+// ---------------------------------------------------------------------
+// #685: references, literal pathspec prefixes, grep, untracked cache,
+// sparse checkout, symlink collisions.
+
+/// A repository with `core.ignorecase=true` and two commits.
+fn with_commits() -> Fixture {
+    fixture()
+        .git(["symbolic-ref", "HEAD", "refs/heads/main"])
+        .write("f", "f\n")
+        .git(["add", "f"])
+        .git(["commit", "-q", "-m", "one"])
+        .tick()
+        .write("g", "g\n")
+        .git(["add", "g"])
+        .git(["commit", "-q", "-m", "two"])
+        .tick()
+}
+
+#[test]
+fn packed_references_are_looked_up_by_the_lower_cased_name() {
+    // With `core.ignorecase` a packed `a` blocks `A/b` (the message names
+    // `a/b`) while a packed `A/b` does not block `a`; a packed `A` does not
+    // block `A/b` either. Loose references are the file system's business.
+    let setups: &[(&str, &[&str])] = &[
+        ("a", &["A/b", "A/B/c", "a/b", "A", "aA/x"]),
+        ("a/b", &["A", "a", "A/B/c", "A/b/c"]),
+        ("a/b/c", &["A", "A/B", "A/b/c/d"]),
+        ("Aa", &["aA/x", "Aa/x"]),
+        ("A/b", &["A", "a", "a/b"]),
+        ("A", &["A/b", "a/b"]),
+    ];
+    for (first, nexts) in setups {
+        for next in *nexts {
+            for pack in [true, false] {
+                let fx = with_commits();
+                if fx.is_skipped() || !case_sensitive(&fx) {
+                    return;
+                }
+                let mut fx = fx.git(["branch", first]);
+                if pack {
+                    fx = fx.git(["pack-refs", "--all", "--prune"]);
+                }
+                fx.compare(["branch", next]).checks(STATE).run();
+                fx.compare(["for-each-ref"]).run();
+                fx.compare(["update-ref", &format!("refs/tags/{next}"), "HEAD"])
+                    .checks(STATE)
+                    .run();
+            }
+        }
+    }
+}
+
+#[test]
+fn reference_transactions_check_packed_names_in_lower_case() {
+    for next in ["A/b", "a/b", "A", "a"] {
+        let fx = with_commits();
+        if fx.is_skipped() || !case_sensitive(&fx) {
+            return;
+        }
+        let mut fx = fx
+            .git(["branch", "a"])
+            .git(["pack-refs", "--all", "--prune"]);
+        fx.compare(["update-ref", &format!("refs/heads/{next}"), "HEAD"])
+            .checks(STATE)
+            .run();
+    }
+}
+
+#[test]
+fn a_log_in_the_way_names_the_reference() {
+    // The reflog of `f` is a file where `f/g` needs a directory, and the
+    // reflog directory `d` is where the log of `d` goes: both abort with
+    // `cannot update the ref '<name>': ...`.
+    for next in ["f/g", "d"] {
+        let fx = with_commits();
+        if fx.is_skipped() {
+            return;
+        }
+        let mut fx = fx
+            .write(".git/logs/refs/heads/f", "")
+            .write(".git/logs/refs/heads/d/x", "x\n");
+        fx.compare(["branch", next]).checks(STATE).run();
+    }
+}
+
+#[test]
+fn sparse_checkout_cones_stay_as_typed() {
+    for args in [
+        &["sparse-checkout", "set", "dir"][..],
+        &["sparse-checkout", "set", "DIR/SUB"],
+        &["sparse-checkout", "set", "--skip-checks", "DIR"],
+        &["sparse-checkout", "set", "dir", "OTHER/x"],
+    ] {
+        let fx = fixture();
+        if fx.is_skipped() {
+            return;
+        }
+        let mut fx = fx
+            .write("Dir/a", "a\n")
+            .write("Dir/Sub/b", "b\n")
+            .write("Other/o", "o\n")
+            .write("Other/x/y", "y\n")
+            .write("top", "t\n")
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", "one"]);
+        fx.compare(args)
+            .checks([
+                Check::ExitCode,
+                Check::Stdout,
+                Check::Stderr,
+                Check::Index,
+                Check::Worktree,
+            ])
+            .run();
+        fx.compare(["sparse-checkout", "list"]).run();
+        fx.compare(["-c", "core.ignorecase=false", "sparse-checkout", "list"])
+            .run();
+    }
+}
+
+#[test]
+fn orphan_without_an_index_starts_from_the_checkout() {
+    // `clone --no-checkout` leaves no index; `checkout --orphan` then
+    // checks out the old commit and stages it.
+    let fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "src"])
+        .write("src/x", "x\n")
+        .write("src/d/y", "y\n")
+        .git(["-C", "src", "add", "."])
+        .git(["-C", "src", "commit", "-q", "-m", "one"])
+        .git(["clone", "-q", "-n", "src", "c"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let mut fx = fx;
+    fx.compare(["-C", "c", "checkout", "--orphan", "o"])
+        .repo("c")
+        .checks(STATE)
+        .run();
+    fx.compare(["-C", "c", "status", "--porcelain"]).run();
+}
+
+#[test]
+fn a_fast_forward_says_that_the_message_is_ignored() {
+    let fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"])
+        .git(["symbolic-ref", "HEAD", "refs/heads/main"])
+        .git(["commit", "-q", "--allow-empty", "-m", "one"])
+        .tick()
+        .git(["checkout", "-q", "-b", "side"])
+        .git(["commit", "-q", "--allow-empty", "-m", "two"])
+        .tick()
+        .git(["checkout", "-q", "main"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let mut fx = fx;
+    fx.compare(["merge", "-m", "msg", "side"])
+        .checks(STATE)
+        .run();
+}
+
+/// `Dir/a` is tracked; on disk `Dir` is `dir`-typed in the pathspecs.
+/// Needs a file system that folds case, so that the typed spelling finds
+/// the directory: skipped where `a` and `A` are two files.
+fn folding_fs() -> Option<Fixture> {
+    let fx = fixture();
+    if fx.is_skipped() || case_sensitive(&fx) {
+        return None;
+    }
+    Some(
+        fx.write("Dir/a", "a\n")
+            .write("Dir/Sub/b", "b\n")
+            .write("tracked", "t\n")
+            .write(".gitignore", "*.log\n")
+            .git(["add", "Dir/a", "Dir/Sub/b", "tracked", ".gitignore"])
+            .git(["commit", "-q", "-m", "one"])
+            .tick()
+            .write("Dir/new", "new\n")
+            .write("Dir/Sub/new2", "new\n")
+            .write("Dir/Sub/b2", "new\n")
+            .write("Dir/U/f", "u\n")
+            .write("Dir/x.log", "log\n"),
+    )
+}
+
+#[test]
+fn literal_pathspec_prefixes_are_walked_as_typed() {
+    let commands: &[&[&str]] = &[
+        &["status", "--porcelain"],
+        &["status", "--porcelain", "-uall"],
+        &["status", "--porcelain", "--ignored"],
+        &["ls-files", "-o"],
+        &["ls-files", "-o", "--directory"],
+        &["ls-files", "-o", "--exclude-standard"],
+        &["ls-files", "-o", "-i", "--exclude-standard"],
+        &["clean", "-n"],
+        &["clean", "-n", "-d"],
+        &["clean", "-n", "-x"],
+        &["grep", "--untracked", "-l", "."],
+        &["grep", "--no-index", "-l", "."],
+        &["grep", "--no-index", "--exclude-standard", "-l", "."],
+    ];
+    let specs = [
+        "dir/",
+        "dir/sub/",
+        "DIR/Sub",
+        "dir/a",
+        "dir/sub/b",
+        "dir/u/",
+        "dir/u",
+        "dir",
+        "dir/n*",
+        "dIR/*",
+        "Dir/sub",
+        "dir/*/b",
+    ];
+    for cmd in commands {
+        for spec in specs {
+            let Some(mut fx) = folding_fs() else { return };
+            let mut args: Vec<&str> = cmd.to_vec();
+            args.push("--");
+            args.push(spec);
+            fx.compare(args).checks(STATE).run();
+        }
+    }
+}
+
+#[test]
+fn the_untracked_cache_looks_up_tracked_paths_in_any_case() {
+    let Some(fx) = folding_fs() else { return };
+    let mut fx = fx
+        .git(["config", "core.untrackedCache", "true"])
+        .git(["update-index", "--untracked-cache"]);
+    fx.compare(["status", "--porcelain"]).checks(STATE).run();
+    // The directory is renamed to another case, the cache has seen it.
+    let mut fx = fx.git(["mv", "Dir", "tmp"]).git(["mv", "tmp", "dir"]);
+    fx.compare(["status", "--porcelain"]).checks(STATE).run();
+    fx.compare(["status", "--porcelain"]).checks(STATE).run();
+}
+
+#[test]
+fn a_symlink_leaves_the_directory_it_collides_with() {
+    // `A/dir/b` is written first; the symlink `a` finds the directory and
+    // gives way, both paths are reported.
+    let fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "src"])
+        .git(["-C", "src", "config", "core.ignorecase", "false"])
+        .write("src/z", "a")
+        .git(["-C", "src", "add", "z"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let blob = String::from_utf8(fx.git_stdout(["-C", "src", "rev-parse", ":z"])).unwrap();
+    let blob = blob.trim().to_owned();
+    let mut fx = fx;
+    for entry in [
+        format!("100644,{blob},A/dir/b"),
+        format!("120000,{blob},a"),
+        format!("120000,{blob},A/dir2"),
+    ] {
+        fx = fx.git(["-C", "src", "update-index", "--add", "--cacheinfo", &entry]);
+    }
+    let mut fx = fx.git(["-C", "src", "rm", "-q", "--cached", "z"]).git([
+        "-C",
+        "src",
+        "commit",
+        "-q",
+        "-m",
+        "colliding",
+    ]);
+    fx.compare(["clone", "src", "c"])
+        .repo("c")
+        .checks([Check::ExitCode, Check::Stderr, Check::Worktree])
+        .run();
+}
+
+#[test]
+fn a_directory_named_by_the_monitor_is_not_read_again() {
+    // With the untracked cache, a name the hook reports invalidates the
+    // directories leading to it, as for a file: naming `Dir/Sub` (or
+    // `Dir/Sub/`) leaves the cached `Dir/Sub` as it was. Hook versions 1
+    // and 2; the hook reports the name once the file `.m` exists.
+    for (version, names) in [
+        (2, "Dir/Sub"),
+        (2, "Dir/Sub/"),
+        (2, "Dir/Sub/new"),
+        (2, "Dir"),
+        (1, "Dir/Sub"),
+        (1, "Dir/Sub/new"),
+    ] {
+        let fx = fixture();
+        if fx.is_skipped() {
+            return;
+        }
+        let token = if version == 2 {
+            "printf 'tok\\0'; "
+        } else {
+            ""
+        };
+        let hook = format!("{token}test -e .m && printf '%s\\0' '{names}'; true");
+        let mut fx = fx
+            .write("Dir/a", "a\n")
+            .write("Dir/Sub/b", "b\n")
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", "one"])
+            .git(["config", "core.untrackedCache", "true"])
+            .git(["config", "core.fsmonitorHookVersion", &version.to_string()])
+            .git(["config", "core.fsmonitor", &hook])
+            .git(["update-index", "--fsmonitor"])
+            .git(["status", "--porcelain"])
+            .write("Dir/Sub/new", "n\n")
+            .write(".m", "");
+        fx.compare(["status", "--porcelain"]).checks(STATE).run();
+    }
+}
