@@ -58,5 +58,6 @@ pub use path_walk::{PathGroups, path_groups};
 pub use source::{ObjectSource, PackSetSource, PacksFirst, ShallowSource, SourceStream};
 pub use walk::{
     EnumerateOptions, LeaveOut, ListedObject, Tip, describe, enumerate, enumerate_with,
-    enumerate_with_edges, enumerate_with_edges_aggressive, name_hash, pack_order, pack_order_tagged, tag_targets,
+    enumerate_with_edges, enumerate_with_edges_aggressive, name_hash, pack_order,
+    pack_order_tagged, tag_targets,
 };

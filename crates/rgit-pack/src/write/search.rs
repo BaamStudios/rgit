@@ -296,14 +296,20 @@ fn search_piece<S: ObjectSource + ?Sized>(
     meter: Option<&Mutex<Progress>>,
 ) -> Result<Vec<(usize, Found)>, WriteError> {
     let mut out = Vec::new();
+    // Oldest first. Like git, an object that is searched takes the place
+    // of the oldest one before the search starts: it sees `window - 1`
+    // others.
     let mut window: VecDeque<Slot> = VecDeque::with_capacity(opts.window + 1);
     // The new deltas found here: object -> end of its base's chain.
     let mut roots = Roots::default();
     let mut group = piece.first().map_or(0, |c| c.group);
+    let mut kind = piece.first().map(|c| c.kind);
     for cand in piece {
-        if cand.group != group {
+        if cand.group != group || Some(cand.kind) != kind {
+            // Objects of another group or type are never compared.
             window.clear();
             group = cand.group;
+            kind = Some(cand.kind);
         }
         if let Some(m) = meter {
             if opts.counted(cand) {
@@ -315,11 +321,16 @@ fn search_piece<S: ObjectSource + ?Sized>(
         // they cannot be read.
         let mut data = Data::Unread;
         let mut depth = cand.fixed_depth.unwrap_or(0);
+        let mut best_base = None;
         if cand.fixed_depth.is_none() && !cand.base_only && cand.size >= MIN_SIZE {
+            if window.len() >= opts.window {
+                window.pop_front();
+            }
             let found = best_delta(&mut window, cand, &mut data, &mut reader, opts, &roots)?;
             if let Some((slot, delta)) = found {
                 depth = window[slot].depth + 1;
                 let base = window[slot].cand.pos;
+                best_base = Some(slot);
                 roots.0.insert(cand.pos, roots.end(window[slot].cand.root));
                 let mut z = ZlibEncoder::new(Vec::with_capacity(delta.len() / 2 + 16), opts.level);
                 z.write_all(&delta)?;
@@ -332,6 +343,8 @@ fn search_piece<S: ObjectSource + ?Sized>(
                     },
                 ));
             }
+        } else if window.len() >= opts.window {
+            window.pop_front();
         }
         // An object at the end of a chain can be no one's base: it does not
         // take a place in the window.
@@ -345,8 +358,11 @@ fn search_piece<S: ObjectSource + ?Sized>(
             depth,
         };
         window.push_back(slot);
-        while window.len() > opts.window {
-            window.pop_front();
+        // The base of a delta is moved up behind the new object: it is the
+        // first one tried for the next.
+        if let Some(b) = best_base {
+            let base = window.remove(b).expect("in window");
+            window.push_back(base);
         }
         if opts.window_memory > 0 {
             let mut memory: u64 = window.iter().map(Slot::memory).sum();
@@ -375,7 +391,15 @@ impl Roots {
     }
 }
 
-/// The window slot giving the smallest delta for `target`, with the delta.
+/// The window slot giving the best delta for `target`, with the delta.
+///
+/// Slots are tried newest first. The first delta may take up to half of
+/// the target (less the cost of naming the base); a later one must fit in
+/// the best so far, scaled by the depths: `best * (max_depth - base_depth)
+/// / (max_depth - depth_of_best + 1)`. A deep base must so give a
+/// proportionally smaller delta, because reading the result costs every
+/// delta below it. A delta of the size of the best so far wins only when
+/// its base is shallower.
 fn best_delta<S: ObjectSource + ?Sized>(
     window: &mut VecDeque<Slot>,
     cand: &Candidate,
@@ -385,20 +409,10 @@ fn best_delta<S: ObjectSource + ?Sized>(
     roots: &Roots,
 ) -> Result<Option<(usize, Vec<u8>)>, WriteError> {
     let size = cand.size as usize;
-    // A delta must save at least half of the object (less the cost of
-    // naming the base) to be worth the time it takes to apply.
-    let limit = (size / 2).saturating_sub(opts.id_len);
-    let mut best: Option<(usize, Vec<u8>)> = None;
-    // Deltas are compared by their length weighted with the depth of the
-    // base: `len * max_depth / (max_depth - base_depth)`. A deep base must
-    // give a proportionally smaller delta, because reading the result
-    // costs every delta below it and the chain cannot grow much further;
-    // shallow bases keep chains short and branching.
-    // The best so far as `(length, depth_left)`, compared exactly (cross
-    // multiplied): rounding would hide that a shallower base gives a delta
-    // as short as a deeper one.
-    let mut best_cost: Option<(usize, usize)> = None;
     let m = opts.max_depth as usize;
+    let mut best: Option<(usize, Vec<u8>)> = None;
+    // Depth of the best delta so far (1 before any).
+    let mut best_depth = 1usize;
     for slot in (0..window.len()).rev() {
         let w = &mut window[slot];
         if w.cand.kind != cand.kind || w.depth + 1 + cand.below > opts.max_depth {
@@ -417,14 +431,14 @@ fn best_delta<S: ObjectSource + ?Sized>(
                 continue;
             }
         }
-        let depth_left = (opts.max_depth - w.depth) as usize;
-        let mut max = limit * depth_left / m;
-        if let Some((len, left)) = best_cost {
-            max = max.min((len * depth_left).saturating_sub(1) / left);
-        }
+        let current = match &best {
+            Some((_, d)) => d.len(),
+            None => (size / 2).saturating_sub(opts.id_len),
+        };
+        let max = current * (m - w.depth as usize) / (m + 1 - best_depth);
         let base_len = w.cand.size as usize;
         // The delta contains at least the size difference as literals.
-        if max == 0 || size.saturating_sub(base_len) >= max || base_len < size / 32 {
+        if max == 0 || size.saturating_sub(base_len) >= max || size < base_len / 32 {
             continue;
         }
         if w.data(reader).is_none() {
@@ -440,8 +454,13 @@ fn best_delta<S: ObjectSource + ?Sized>(
             unreachable!("read above")
         };
         let index = w.index.get_or_insert_with(|| DeltaIndex::new(base));
-        if let Some(d) = create_delta(base, index, target, max, best.is_none()) {
-            best_cost = Some((d.len(), depth_left));
+        if let Some(d) = create_delta(base, index, target, max, true) {
+            if let Some((_, b)) = &best {
+                if d.len() == b.len() && w.depth as usize + 1 >= best_depth {
+                    continue;
+                }
+            }
+            best_depth = w.depth as usize + 1;
             best = Some((slot, d));
         }
     }

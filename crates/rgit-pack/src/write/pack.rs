@@ -553,7 +553,9 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     let mut summary = new_summary();
     let mut todo: Vec<usize> = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
-    for first in 0..ids.len() {
+    let order = write_order(&reps, &listed, ids.len(), thin.len());
+    for k in 0..ids.len() {
+        let first = order.as_ref().map_or(k, |o| o[k] as usize);
         // The packs copied from are read through once: let go of their
         // pages now and then.
         if first % (1 << 18) == 0 && first > 0 {
@@ -738,6 +740,96 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     }
     done.push((summary, out));
     Ok(done)
+}
+
+/// The order git writes objects in: commits, tags and trees in the list
+/// order (a base ahead of its delta), then, going through the list, the
+/// family of each blob not written yet: the object at the top of its chain
+/// of deltas, then all the objects that are deltas against it (in list
+/// order), then the deltas against those, and so on. `None` when there are
+/// no deltas (the list order stays).
+fn write_order(
+    reps: &[Rep],
+    listed: &[ListedObject],
+    n: usize,
+    thin: usize,
+) -> Option<Vec<u32>> {
+    const NONE: u32 = u32::MAX;
+    const UNLINKED: u32 = u32::MAX - 1;
+    if !reps.iter().any(|r| r.base().is_some()) {
+        return None;
+    }
+    let total = n + thin;
+    let mut head = vec![NONE; total];
+    let mut next = vec![UNLINKED; n];
+    let link = |i: usize, reps: &[Rep], head: &mut [u32], next: &mut [u32]| {
+        if let Some(b) = reps[i].base() {
+            if next[i] == UNLINKED && b < total {
+                next[i] = head[b];
+                head[b] = i as u32;
+            }
+        }
+    };
+    // Prepending in reverse leaves each list in list order.
+    for i in (0..n).rev() {
+        link(i, reps, &mut head, &mut next);
+    }
+    let mut done = vec![false; n];
+    let mut out = Vec::with_capacity(n);
+    let mut stack: Vec<u32> = Vec::new();
+    let mut kids: Vec<u32> = Vec::new();
+    // Commits, tags and trees keep the list order (a base is written
+    // ahead of its delta); only the rest is written family by family.
+    for first in 0..n {
+        if listed[first].kind != ObjectKind::Blob {
+            done[first] = true;
+            out.push(first as u32);
+        }
+    }
+    for first in 0..n {
+        if done[first] {
+            continue;
+        }
+        let mut root = first;
+        // Chains are settled (no cycles); the bound is only a safeguard.
+        for _ in 0..=total {
+            match reps[root].base() {
+                Some(b) if b < n => root = b,
+                _ => break,
+            }
+        }
+        let mut top = match reps[root].base() {
+            Some(b) if b >= n && b < total => b,
+            _ => root,
+        };
+        if top < n {
+            top = root;
+        }
+        // The deltas against an object come right after it, before the
+        // deltas against those.
+        stack.push(top as u32);
+        if top < n {
+            done[top] = true;
+            out.push(top as u32);
+        }
+        while let Some(x) = stack.pop() {
+            let x = x as usize;
+            kids.clear();
+            let mut c = head[x];
+            while c != NONE {
+                kids.push(c);
+                c = next[c as usize];
+            }
+            for &k in &kids {
+                if !done[k as usize] {
+                    done[k as usize] = true;
+                    out.push(k);
+                }
+            }
+            stack.extend(kids.iter().rev());
+        }
+    }
+    Some(out)
 }
 
 /// `c` as the delta search sees it with the deltas chosen so far: an
