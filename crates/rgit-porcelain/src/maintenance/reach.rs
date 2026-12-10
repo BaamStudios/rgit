@@ -26,7 +26,7 @@ use rgit_index::{Index, ReadOptions};
 use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
 use rgit_odb::ObjectDatabase;
 use rgit_pack::bitmap::name_hash_v1_continue;
-use rgit_pack::write::{ListedObject, name_hash as name_hash_of};
+use rgit_pack::write::ListedObject;
 use rgit_refs::files::FilesStore;
 use rgit_refs::reflog::FilesReflog;
 use rgit_refs::{IterItem, IterOptions, RefStore};
@@ -162,6 +162,45 @@ pub fn ref_tips(sources: &Sources<'_>) -> Result<Vec<(ObjectId, rgit_refs::Peele
         &mut |_| {},
     )?;
     Ok(out)
+}
+
+/// What the references under `refs/tags/` point to, and what that peels
+/// to: git writes these objects ahead of the others.
+pub fn tagged_objects(sources: &Sources<'_>, odb: &ObjectDatabase) -> rgit_hash::OidSet {
+    let mut out = rgit_hash::OidSet::default();
+    let _ = collect_refs(
+        sources,
+        &mut |name, id, peeled| {
+            if !name.starts_with("refs/tags/") {
+                return;
+            }
+            out.insert(id);
+            let mut id = id;
+            match peeled {
+                rgit_refs::Peeled::NotTag => {}
+                rgit_refs::Peeled::Tag(p) => {
+                    out.insert(p);
+                }
+                rgit_refs::Peeled::Unknown => {
+                    for _ in 0..64 {
+                        let Ok(Some(o)) = odb.read(&id) else { break };
+                        if o.kind != ObjectKind::Tag {
+                            break;
+                        }
+                        match rgit_object::Tag::parse(odb.hash_kind(), &o.data)
+                            .and_then(|t| t.object())
+                        {
+                            Ok(next) => id = next,
+                            Err(_) => break,
+                        }
+                    }
+                    out.insert(id);
+                }
+            }
+        },
+        &mut |_| {},
+    );
+    out
 }
 
 /// Calls `each_ref` for the `HEAD` and the references of every worktree
@@ -544,6 +583,9 @@ impl<'a> Walk<'a> {
     pub fn walk(&mut self, tips: &[ObjectId], lenient: bool) -> Result<(), Error> {
         let mut queue: BinaryHeap<Queued> = BinaryHeap::new();
         let mut trees: Vec<ObjectId> = Vec::new();
+        // Tags and blobs named as tips are listed after the commits, in
+        // the order met.
+        let mut named: Vec<(ObjectId, ObjectKind, Option<ObjectId>)> = Vec::new();
         for &tip in tips {
             let mut id = tip;
             loop {
@@ -554,7 +596,7 @@ impl<'a> Walk<'a> {
                 // large).
                 if let Ok(Some(h)) = self.odb.header(&id) {
                     if h.kind == ObjectKind::Blob {
-                        self.list(id, ObjectKind::Blob, None);
+                        named.push((id, ObjectKind::Blob, None));
                         break;
                     }
                 }
@@ -577,14 +619,14 @@ impl<'a> Walk<'a> {
                         break;
                     }
                     ObjectKind::Blob => {
-                        self.list(id, ObjectKind::Blob, None);
+                        named.push((id, ObjectKind::Blob, None));
                         break;
                     }
                     ObjectKind::Tag => {
                         let target = Tag::parse(self.hash, &o.data)
                             .and_then(|t| t.object())
                             .map_err(|_| Error::fatal(msg::bad_object(&id.to_hex())))?;
-                        self.list(id, ObjectKind::Tag, Some(target));
+                        named.push((id, ObjectKind::Tag, Some(target)));
                         id = target;
                     }
                 }
@@ -615,6 +657,9 @@ impl<'a> Walk<'a> {
                     }
                 }
             }
+        }
+        for (id, kind, target) in named {
+            self.list(id, kind, target);
         }
         for t in commit_trees {
             self.walk_tree(t, lenient, true)?;
@@ -668,12 +713,8 @@ impl<'a> Walk<'a> {
                 self.met_seen(&oid, of_commit);
                 continue;
             }
-            let name_hash = name_hash_of(e.name);
-            let full = if of_commit {
-                name_hash_v1_continue(*prefix, e.name)
-            } else {
-                0
-            };
+            let name_hash = name_hash_v1_continue(*prefix, e.name);
+            let full = if of_commit { name_hash } else { 0 };
             if !is_tree {
                 if !of_commit {
                     self.foreign.insert(oid);
@@ -685,7 +726,7 @@ impl<'a> Walk<'a> {
                 continue;
             };
             self.list_tree(oid, name_hash, full, of_commit);
-            stack.push((oid, sub, 0, name_hash_v1_continue(full, b"/")));
+            stack.push((oid, sub, 0, name_hash_v1_continue(name_hash, b"/")));
         }
         Ok(())
     }

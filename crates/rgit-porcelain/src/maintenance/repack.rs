@@ -55,6 +55,9 @@ pub struct Selection<'a> {
     pub loose_ids: HashSet<ObjectId>,
     /// The walk of what is reachable.
     pub walk: Walk<'a>,
+    /// What the references under `refs/tags/` point to (peeled too), for
+    /// [`rgit_pack::write::pack_order_tagged`].
+    pub tagged: rgit_hash::OidSet,
     /// The objects of the new pack, in walk order; `None`: all of
     /// `walk.listed` (not copied).
     chosen: Option<Vec<ListedObject>>,
@@ -217,11 +220,13 @@ pub fn select<'a>(
     if options.check_closure {
         check_closure(odb, chosen.as_deref().unwrap_or(&walk.listed), sink)?;
     }
+    let tagged = reach::tagged_objects(sources, odb);
     Ok(Selection {
         packs,
         loose,
         loose_ids,
         walk,
+        tagged,
         chosen,
         promisor_pack,
     })

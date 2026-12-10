@@ -522,7 +522,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let walk = &selection.walk;
     let chosen = selection.chosen();
     let promisor_name = selection.promisor_pack.clone();
-    let mut ordered = rgit_pack::write::pack_order(chosen, &selection.tag_targets(&odb));
+    let mut ordered =
+        rgit_pack::write::pack_order_tagged(chosen, &selection.tag_targets(&odb), &selection.tagged);
     if opts.write.window > 0 && opts.write.max_depth > 0 {
         crate::housekeeping::delta_attr::mark(ctx, &setup, &odb, kind, &mut ordered)?;
     }
