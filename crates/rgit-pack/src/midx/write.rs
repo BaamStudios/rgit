@@ -84,7 +84,12 @@ pub fn select_entries(
         a.0.id
             .cmp(&b.0.id)
             .then(b.1.cmp(&a.1))
-            .then(b.2.cmp(&a.2))
+            // Only whole seconds of the pack's mtime count; packs of the
+            // same second go to the lower pack-int-id.
+            .then(
+                b.2.div_euclid(1_000_000_000)
+                    .cmp(&a.2.div_euclid(1_000_000_000)),
+            )
             .then(a.0.pack.cmp(&b.0.pack))
     });
     let mut out: Vec<Entry> = Vec::with_capacity(all.len());

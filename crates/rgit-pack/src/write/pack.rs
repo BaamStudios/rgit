@@ -61,6 +61,19 @@ pub struct WriteOptions {
     /// Delta islands (`--delta-islands`): deltas only against bases in
     /// all islands of the object, also when copied from a pack.
     pub islands: Option<Arc<Islands>>,
+    /// Objects sent verbatim from a bitmapped pack (pack reuse): the
+    /// first [`Verbatim::packs`]`.len()` objects of the list are copied
+    /// as they are stored in the named packs, in list order, and take part
+    /// in no delta search (neither as target nor as base).
+    pub verbatim: Option<Arc<Verbatim>>,
+}
+
+/// The objects at the start of the list that are copied verbatim.
+#[derive(Debug, Clone, Default)]
+pub struct Verbatim {
+    /// For each of the leading objects, the [`uid`](Pack::uid) of the
+    /// pack it is copied from.
+    pub packs: Vec<u64>,
 }
 
 /// Which progress meters [`write_pack`] shows, and where
@@ -94,6 +107,7 @@ impl Default for WriteOptions {
             progress: WriteProgress::default(),
             path_groups: None,
             islands: None,
+            verbatim: None,
         }
     }
 }
@@ -362,6 +376,17 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     }
 
     let mut reps = choose_representations(&listed, &index, &thin_index, packs, opts);
+    let verbatim = opts
+        .verbatim
+        .as_ref()
+        .map_or(0, |v| v.packs.len().min(listed.len()));
+    if let Some(v) = &opts.verbatim {
+        for pos in 0..verbatim {
+            if let Some(rep) = verbatim_rep(&listed[pos].id, v.packs[pos], &index, packs) {
+                reps[pos] = rep;
+            }
+        }
+    }
     // Every entry header was read: let go of the pages of the packs.
     for p in packs {
         p.release_pages();
@@ -392,6 +417,10 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 }
             }
             let base_only = pos >= listed.len();
+            // Sent verbatim: not searched, and not a base either.
+            if pos < verbatim {
+                continue;
+            }
             // Like git, a delta copied from a pack is neither searched nor
             // a base in the window: its chain is settled already, and
             // reading it would mean resolving that chain.
@@ -874,6 +903,34 @@ fn choose_representations(
             out.extend(p.join().expect("representation thread"));
         }
         out
+    })
+}
+
+/// How `id` is stored in the pack with `uid`, when the output has the
+/// base of a delta. `None` if the pack does not have it that way.
+fn verbatim_rep(
+    id: &ObjectId,
+    uid: u64,
+    index: &OidMap<usize>,
+    packs: &[Arc<Pack>],
+) -> Option<Rep> {
+    let number = packs.iter().position(|p| p.uid() == uid)?;
+    let pack = &packs[number];
+    let pos = pack.index().lookup(id)?;
+    let offset = pack.index().offset_at(pos).ok()?;
+    let header = pack.data().and_then(|d| d.entry_header(offset)).ok()?;
+    let rev = pack.rev_position(offset)?;
+    let pack_no = number as u32;
+    let base = match header.kind {
+        EntryKind::Base(_) => return Some(Rep::PackedWhole { pack: pack_no, rev }),
+        EntryKind::RefDelta { base } => base,
+        EntryKind::OfsDelta { base_offset } => pack.id_at_offset(base_offset)?,
+    };
+    let base = *index.get(&base)?;
+    Some(Rep::PackedDelta {
+        pack: pack_no,
+        rev,
+        base: base as u32,
     })
 }
 

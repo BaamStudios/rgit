@@ -656,3 +656,217 @@ fn incremental_midx_bitmaps_are_byte_identical() {
         assert_eq!(run(&fx, bin, &b, &args).stdout, want);
     }
 }
+
+/// The `Found bitmap` line of `rev-list --test-bitmap` (the checksum is a
+/// base-31 hash of the EWAH words) is the same as git's for commits with
+/// and without an XOR base, and for a bitmap written by rgit.
+#[test]
+fn test_bitmap_reports_git_checksum() {
+    let fx = history(40).git(["repack", "-adbq"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let found = |fx: &Fixture, bin: &Path, rev: &str| -> String {
+        let out = run(fx, bin, &fx.work_dir(), &["rev-list", "--test-bitmap", rev]);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        err.lines()
+            .find(|l| l.starts_with("Found bitmap"))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
+    let revs: Vec<String> = fx
+        .git_stdout(["rev-list", "-n", "12", "HEAD"])
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| String::from_utf8_lossy(l).into_owned())
+        .collect();
+    let mut seen = 0;
+    for r in &revs {
+        let want = found(&fx, fx.reference_git(), r);
+        if want.is_empty() {
+            continue;
+        }
+        seen += 1;
+        assert_eq!(want, found(&fx, rgit, r), "{r} (git's bitmap)");
+    }
+    assert!(seen > 2, "bitmaps found for {seen} commits");
+    // And on a bitmap written by rgit.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("w");
+    copy_dir(&fx.work_dir(), &dir);
+    let out = run(&fx, rgit, &dir, &["repack", "-adbq"]);
+    assert!(out.status.success());
+    for r in &revs {
+        let got = run(&fx, rgit, &dir, &["rev-list", "--test-bitmap", r]);
+        let want = run(
+            &fx,
+            fx.reference_git(),
+            &dir,
+            &["rev-list", "--test-bitmap", r],
+        );
+        let line = |o: &std::process::Output| {
+            String::from_utf8_lossy(&o.stderr)
+                .lines()
+                .find(|l| l.starts_with("Found bitmap"))
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert_eq!(line(&want), line(&got), "{r} (rgit's bitmap)");
+    }
+}
+
+/// Two packs holding the same objects with `.pack` times in the same
+/// second: the MIDX takes the lower pack id, like git (only whole seconds
+/// of the modification time count).
+#[test]
+fn midx_duplicates_compare_whole_seconds() {
+    let fx = history(12);
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx.git(["repack", "-adq"]);
+    let pack_dir = fx.work_dir().join(".git/objects/pack");
+    let first = std::fs::read_dir(&pack_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "pack"))
+        .unwrap();
+    // A second pack with all the objects.
+    let out = run_input(
+        &fx,
+        fx.reference_git(),
+        &["pack-objects", "--revs", ".git/objects/pack/pack"],
+        "main\nside\n",
+        &[],
+    );
+    assert!(out.status.success());
+    let packs = |dir: &Path| -> Vec<std::path::PathBuf> {
+        let mut v: Vec<_> = std::fs::read_dir(dir.join(".git/objects/pack"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "pack"))
+            .collect();
+        v.sort();
+        v
+    };
+    assert!(packs(&fx.work_dir()).len() == 2 && first.exists());
+    for (ns0, ns1) in [(100_000_000u32, 900_000_000u32), (900_000_000, 100_000_000)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b) = (tmp.path().join("git"), tmp.path().join("rgit"));
+        for d in [&a, &b] {
+            copy_dir(&fx.work_dir(), d);
+            for (p, ns) in packs(d).iter().zip([ns0, ns1]) {
+                let t = std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, ns);
+                rgit_fs::set_modified(p, t).unwrap();
+            }
+        }
+        for flag in [None, Some("--bitmap")] {
+            let mut args = vec!["multi-pack-index", "write"];
+            args.extend(flag);
+            for (bin, d) in [
+                (fx.reference_git(), &a),
+                (Path::new(env!("CARGO_BIN_EXE_rgit")), &b),
+            ] {
+                for e in std::fs::read_dir(d.join(".git/objects/pack"))
+                    .unwrap()
+                    .flatten()
+                {
+                    if e.file_name()
+                        .to_string_lossy()
+                        .starts_with("multi-pack-index")
+                    {
+                        std::fs::remove_file(e.path()).unwrap();
+                    }
+                }
+                assert!(run(&fx, bin, d, &args).status.success());
+            }
+            let midx =
+                |d: &Path| std::fs::read(d.join(".git/objects/pack/multi-pack-index")).unwrap();
+            assert!(midx(&a) == midx(&b), "multi-pack-index {flag:?} {ns0}");
+        }
+    }
+}
+
+/// The bytes `pack-objects --stdout --revs` of `bin` writes for `revs`
+/// with `config`.
+fn pack_bytes(fx: &Fixture, bin: &Path, config: &str, revs: &str, extra: &[&str]) -> Vec<u8> {
+    let mut args = vec!["-c", config, "pack-objects", "--stdout", "--revs"];
+    args.extend(extra);
+    let out = run_input(fx, bin, &args, revs, &[]);
+    assert!(out.status.success(), "{config} {revs:?} {extra:?}");
+    out.stdout
+}
+
+/// Objects reused from a bitmapped pack are copied first, in the order of
+/// the pack, as git writes them: the pack is byte-identical, with and
+/// without `--delta-base-offset`, for holes left by excluded commits, for
+/// a pack bitmap and a MIDX bitmap over several packs, and with new
+/// commits on top of the bitmapped ones. The bitmap also decides the set
+/// of objects: those of an excluded side that new commits contain are
+/// not sent.
+#[test]
+fn pack_reuse_writes_verbatim_like_git() {
+    let seq = |n: usize| (1..=n).map(|i| format!("{i}\n")).collect::<String>();
+    let mut fx =
+        fixture()
+            .git(["init", "-q", "-b", "main"])
+            .git(["config", "maintenance.auto", "false"]);
+    for i in 1..=8usize {
+        fx = fx
+            .write("f", seq(i * 20))
+            .write("g", seq(i * 7 + 3))
+            .write(format!("r{i}"), format!("random {i} {}\n", i * 7919 % 97))
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", &format!("c{i}")])
+            .git(["tag", &format!("t{i}")])
+            .tick();
+        if i == 4 {
+            fx = fx.git(["branch", "side"]);
+        }
+    }
+    let fx = fx.git(["repack", "-adbq"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
+    let check = |fx: &Fixture| {
+        for config in ["pack.allowPackReuse=single", "pack.allowPackReuse=multi"] {
+            for revs in [
+                "main\n",
+                "main\n^t3\n",
+                "t6\n^t2\n",
+                "main\n^side\n",
+                "t8\n^t7\n",
+            ] {
+                for extra in [&[][..], &["--delta-base-offset"][..]] {
+                    let want = pack_bytes(fx, fx.reference_git(), config, revs, extra);
+                    let got = pack_bytes(fx, rgit, config, revs, extra);
+                    assert!(want == got, "{config} {revs:?} {extra:?}");
+                }
+            }
+        }
+    };
+    check(&fx);
+    // New commits on top: their objects follow the copied ones.
+    let fx = fx
+        .write("n1", "new one\n")
+        .git(["add", "n1"])
+        .git(["commit", "-q", "-m", "n1"])
+        .tick()
+        .write("n2", "new two\n")
+        .git(["add", "n2"])
+        .git(["commit", "-q", "-m", "n2"]);
+    check(&fx);
+    // Several packs behind one MIDX bitmap.
+    let fx = fx
+        .git(["repack", "-dq"])
+        .write("n3", "three\n")
+        .git(["add", "n3"])
+        .git(["commit", "-q", "-m", "n3"])
+        .git(["repack", "-dq"]);
+    let fx = fx.git(["multi-pack-index", "write", "--bitmap"]);
+    check(&fx);
+}

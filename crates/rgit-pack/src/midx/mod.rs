@@ -820,9 +820,12 @@ mod tests {
             ];
             select_entries(&packs, preferred, &|_| false).unwrap()[0].pack
         };
-        assert_eq!(pick(1, 1, None), 0);
-        assert_eq!(pick(1, 2, None), 1);
-        assert_eq!(pick(2, 1, None), 0);
-        assert_eq!(pick(2, 1, Some(1)), 1);
+        let s: i128 = 1_000_000_000;
+        assert_eq!(pick(s, s, None), 0);
+        assert_eq!(pick(s, 2 * s, None), 1);
+        assert_eq!(pick(2 * s, s, None), 0);
+        assert_eq!(pick(2 * s, s, Some(1)), 1);
+        // Only whole seconds count: the lower id wins within a second.
+        assert_eq!(pick(s + 1, s + 900, None), 0);
     }
 }
