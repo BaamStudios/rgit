@@ -9,7 +9,7 @@
 //!   others (`rev-list --objects`), until the revision walker (#78) can do
 //!   it.
 //! - [`describe`]: type information for a plain list of object ids.
-//! - [`pack_order`]: commits (with their tags), tags, trees, blobs.
+//! - [`pack_order`]: the order git writes objects in.
 //! - [`write_pack`]: a version 2 pack. Objects are copied from existing
 //!   packs where possible (compressed whole objects, and deltas whose base
 //!   is in the same output), the others go through a delta search over a
@@ -58,5 +58,5 @@ pub use path_walk::{PathGroups, path_groups};
 pub use source::{ObjectSource, PackSetSource, PacksFirst, ShallowSource, SourceStream};
 pub use walk::{
     EnumerateOptions, LeaveOut, ListedObject, Tip, describe, enumerate, enumerate_with,
-    enumerate_with_edges, enumerate_with_edges_aggressive, name_hash, pack_order, tag_targets,
+    enumerate_with_edges, enumerate_with_edges_aggressive, name_hash, pack_order, pack_order_tagged, tag_targets,
 };

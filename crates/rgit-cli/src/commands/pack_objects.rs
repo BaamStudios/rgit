@@ -730,7 +730,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if show_progress {
         show_enumerated_reused(&listed, &bases, pack_reused);
     }
-    let mut ordered = pw::pack_order(&listed, &pw::tag_targets(repo.source, &listed));
+    let tag_map = pw::tag_targets(repo.source, &listed);
+    let tagged = tagged_objects(&repo);
+    let mut ordered = pw::pack_order_tagged(&listed, &tag_map, &tagged);
     // The ordered copy is all the writing needs.
     drop(listed);
     island_core_first(&mut ordered, opts.islands.as_deref());
@@ -1688,6 +1690,33 @@ impl Skip {
 
 /// `--include-tag`: annotated tags under `refs/tags/` whose target
 /// (through any further tags) is packed, with the tags in between.
+/// What the references under `refs/tags/` point to, tags peeled: the
+/// objects git writes ahead of the others.
+fn tagged_objects(repo: &Repo<'_>) -> rgit_hash::OidSet {
+    let mut out = rgit_hash::OidSet::default();
+    let Ok(items) = repo.refs.common.iter(&IterOptions::prefix("refs/tags/")) else {
+        return out;
+    };
+    for item in items {
+        let IterItem::Ref(r) = item else { continue };
+        let Some(mut id) = r.oid else { continue };
+        for _ in 0..64 {
+            let Ok(Some(o)) = pw::ObjectSource::read(&repo.source, &id) else {
+                break;
+            };
+            if o.kind != ObjectKind::Tag {
+                break;
+            }
+            match rgit_object::Tag::parse(repo.hash, &o.data).and_then(|t| t.object()) {
+                Ok(next) => id = next,
+                Err(_) => break,
+            }
+        }
+        out.insert(id);
+    }
+    out
+}
+
 fn add_tags(repo: &Repo<'_>, listed: &mut Vec<ListedObject>) {
     let mut have: std::collections::HashSet<ObjectId> = listed.iter().map(|o| o.id).collect();
     let Ok(items) = repo.refs.common.iter(&IterOptions::prefix("refs/tags/")) else {

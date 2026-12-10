@@ -1019,55 +1019,91 @@ pub fn tag_targets<S: ObjectSource + ?Sized>(
     out
 }
 
-/// Rearrange `objects` into pack order: commits, each followed by the tags
-/// pointing at it, then the remaining tags, trees and blobs; the relative
-/// order inside each group is kept. Duplicates are dropped. `tag_targets`
-/// tells what the annotated tags point to (see [`tag_targets`]).
+/// Rearrange `objects` into pack order (see [`pack_order_tagged`]), taking
+/// as the objects the tags point to those of the annotated tags among
+/// `objects`. `tag_targets` tells what the annotated tags point to (see
+/// [`tag_targets`]).
 pub fn pack_order(objects: &[ListedObject], tag_targets: &OidMap<ObjectId>) -> Vec<ListedObject> {
+    let mut tagged = rgit_hash::OidSet::default();
+    for t in tag_targets.keys() {
+        tagged.insert(peel_tag(tag_targets, *t));
+    }
+    pack_order_tagged(objects, tag_targets, &tagged)
+}
+
+fn peel_tag(tag_targets: &OidMap<ObjectId>, mut id: ObjectId) -> ObjectId {
+    let mut hops = 0usize;
+    while let Some(t) = tag_targets.get(&id) {
+        id = *t;
+        hops += 1;
+        if hops > tag_targets.len() {
+            break;
+        }
+    }
+    id
+}
+
+/// Rearrange `objects` into pack order, as git writes them: first the
+/// objects up to the first one that a tag under `refs/tags/` points to
+/// (`tagged`: what those references peel to), then the tagged objects,
+/// then the annotated tags (each with the tags it points to), the
+/// remaining commits, the remaining trees and finally the rest; the
+/// relative order inside each group is kept. Duplicates are dropped.
+pub fn pack_order_tagged(
+    objects: &[ListedObject],
+    tag_targets: &OidMap<ObjectId>,
+    tagged: &rgit_hash::OidSet,
+) -> Vec<ListedObject> {
     let mut seen = rgit_hash::OidSet::with_capacity_and_hasher(objects.len(), Default::default());
     let unique: Vec<&ListedObject> = objects.iter().filter(|o| seen.insert(o.id)).collect();
-    drop(seen);
-    let commits: rgit_hash::OidSet = unique
-        .iter()
-        .filter(|o| o.kind == ObjectKind::Commit)
-        .map(|o| o.id)
-        .collect();
-    // Tags of tags count for the commit at the end of the chain, after the
-    // tags they point to.
-    let peel = |mut id: ObjectId| {
+    seen.clear();
+    let in_list: rgit_hash::OidSet = unique.iter().map(|o| o.id).collect();
+    let mut out: Vec<ListedObject> = Vec::with_capacity(unique.len());
+    let mut add = |o: &ListedObject, seen: &mut rgit_hash::OidSet| {
+        if seen.insert(o.id) {
+            out.push(*o);
+        }
+    };
+    let mut at = 0;
+    while at < unique.len() && !tagged.contains(&unique[at].id) {
+        add(unique[at], &mut seen);
+        at += 1;
+    }
+    for o in &unique[at..] {
+        if tagged.contains(&o.id) {
+            add(o, &mut seen);
+        }
+    }
+    let by_id: HashMap<ObjectId, &ListedObject> = if tag_targets.is_empty() {
+        HashMap::new()
+    } else {
+        unique.iter().map(|o| (o.id, *o)).collect()
+    };
+    for o in unique.iter().filter(|o| o.kind == ObjectKind::Tag) {
+        // The tag, then the tags it points to.
+        let mut id = o.id;
         let mut hops = 0usize;
-        while let Some(t) = tag_targets.get(&id) {
-            id = *t;
-            hops += 1;
-            if hops > tag_targets.len() {
-                break;
+        loop {
+            match by_id.get(&id) {
+                Some(t) if t.kind == ObjectKind::Tag => add(t, &mut seen),
+                _ => break,
+            }
+            match tag_targets.get(&id) {
+                Some(next) if in_list.contains(next) && hops <= tag_targets.len() => {
+                    id = *next;
+                    hops += 1;
+                }
+                _ => break,
             }
         }
-        (id, hops)
-    };
-    let mut tags_of: HashMap<ObjectId, Vec<(usize, &ListedObject)>> = HashMap::new();
-    let mut other_tags = Vec::new();
-    for o in unique.iter().filter(|o| o.kind == ObjectKind::Tag) {
-        let (target, hops) = peel(o.id);
-        if commits.contains(&target) {
-            tags_of.entry(target).or_default().push((hops, o));
-        } else {
-            other_tags.push(*o);
+    }
+    for kind in [ObjectKind::Commit, ObjectKind::Tree] {
+        for o in unique.iter().filter(|o| o.kind == kind) {
+            add(o, &mut seen);
         }
     }
-    for tags in tags_of.values_mut() {
-        tags.sort_by_key(|(hops, _)| *hops);
-    }
-    let mut out = Vec::with_capacity(unique.len());
-    for o in unique.iter().filter(|o| o.kind == ObjectKind::Commit) {
-        out.push(**o);
-        if let Some(tags) = tags_of.get(&o.id) {
-            out.extend(tags.iter().map(|(_, t)| **t));
-        }
-    }
-    out.extend(other_tags.into_iter().copied());
-    for kind in [ObjectKind::Tree, ObjectKind::Blob] {
-        out.extend(unique.iter().filter(|o| o.kind == kind).map(|o| **o));
+    for o in &unique {
+        add(o, &mut seen);
     }
     out
 }
