@@ -85,6 +85,20 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
     let s = val.as_deref().unwrap_or("");
     let is_bool = bool_of(e).is_some();
     let bad = |errors: &[String]| Err(parse_fail(&name, e, errors));
+    // A key without `=` where a string is needed.
+    if e.value.is_none()
+        && matches!(
+            v,
+            V::FetchOutput
+                | V::ConflictStyle
+                | V::AutoSetupRebase
+                | V::CheckStat
+                | V::DiffAlgorithm
+                | V::PushDefault
+        )
+    {
+        return bad(&[format!("missing value for '{name}'")]);
+    }
     match v {
         V::AutoSetupRebase => {
             if !["never", "local", "remote", "always"].contains(&s) {

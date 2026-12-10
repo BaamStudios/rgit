@@ -112,8 +112,17 @@ pub fn check(config: &ConfigSet, command: &str) -> Result<(), Die> {
                     let v = v.to_string().to_ascii_lowercase();
                     matches!(v.as_str(), "auto" | "no" | "false")
                 });
+            let extra_word = e.value.as_ref().is_some_and(|v| {
+                let v = v.to_string().to_ascii_lowercase();
+                EXTRA_WORDS
+                    .iter()
+                    .any(|(k, words)| key_matches(k, name) && words.contains(&v.as_str()))
+            });
+            let bool_or_int = matches!(rule.kind, Kind::Int(_))
+                && BOOL_OR_INT.iter().any(|k| key_matches(k, name))
+                && e.bool().is_ok();
             let r = match rule.kind {
-                _ if abbrev_word => Ok(()),
+                _ if abbrev_word || extra_word || bool_or_int => Ok(()),
                 Kind::Bool => e.bool().map(|_| ()),
                 Kind::Int(w) => e.int(w).map(|_| ()),
             };
@@ -150,6 +159,43 @@ pub fn check(config: &ConfigSet, command: &str) -> Result<(), Die> {
     }
     Ok(())
 }
+
+/// Words a variable takes besides the booleans (all lower case).
+const EXTRA_WORDS: &[(&str, &[&str])] = &[
+    ("branch.autosetupmerge", &["always", "simple", "inherit"]),
+    ("color.advice", &["always", "never", "auto"]),
+    ("color.branch", &["always", "never", "auto"]),
+    ("color.diff", &["always", "never", "auto"]),
+    ("color.grep", &["always", "never", "auto"]),
+    ("color.interactive", &["always", "never", "auto"]),
+    ("color.push", &["always", "never", "auto"]),
+    ("color.remote", &["always", "never", "auto"]),
+    ("color.showbranch", &["always", "never", "auto"]),
+    ("color.status", &["always", "never", "auto"]),
+    ("color.ui", &["always", "never", "auto"]),
+    ("core.autocrlf", &["input"]),
+    ("core.logallrefupdates", &["always", "never"]),
+    ("core.safecrlf", &["warn"]),
+    (
+        "core.sharedrepository",
+        &["all", "group", "umask", "world", "everybody"],
+    ),
+    ("diff.renames", &["copies", "copy"]),
+    ("status.renames", &["copies", "copy"]),
+    ("diff.x.binary", &["auto"]),
+    ("format.coverletter", &["auto"]),
+    ("format.numbered", &["auto"]),
+    ("format.thread", &["deep", "shallow"]),
+    ("format.useautobase", &["whenable"]),
+];
+
+/// Numeric variables that take a boolean too.
+const BOOL_OR_INT: &[&str] = &[
+    "commit.verbose",
+    "index.threads",
+    "merge.log",
+    "status.submodulesummary",
+];
 
 /// What a bad value ends the command with.
 fn die(name: &str, command: &str, f: custom::Fail) -> Option<Die> {

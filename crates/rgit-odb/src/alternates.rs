@@ -121,6 +121,7 @@ fn add(
     report: &mut dyn FnMut(String),
 ) {
     if !dir.is_dir() {
+        // Also a file in its place: git says the directory is not there.
         report(crate::messages::alternate_missing(
             &absolute(&dir),
             &normalized(&dir),

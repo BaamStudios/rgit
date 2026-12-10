@@ -63,14 +63,17 @@ pub fn print_error(e: &rgit_odb::Error) {
     }
 }
 
-/// Whether `text` (an `object directory ...` message, with or without
+/// Whether `text` (an `object directory ...` or `unable to normalize ...`
+/// message, with or without
 /// `error: `) was printed before: git reads the alternates once per
 /// process, so a command that opens the object database again must not
 /// say it twice. Remembers other texts as new.
 pub fn already_told(text: &str) -> bool {
     static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let bare = text.strip_prefix("error: ").unwrap_or(text);
-    if !bare.starts_with("object directory ") {
+    if !(bare.starts_with("object directory ")
+        || bare.starts_with("unable to normalize alternate object path"))
+    {
         return false;
     }
     match TOLD.lock() {
