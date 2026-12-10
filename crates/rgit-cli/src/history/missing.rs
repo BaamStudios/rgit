@@ -9,7 +9,7 @@
 //! lister ([`Trees`]) share it.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::rc::Rc;
 
@@ -169,7 +169,21 @@ impl Tracker {
         if !matches!(self.action, Missing::Print | Missing::PrintInfo) {
             return out;
         }
-        for (id, kind, path) in &self.found {
+        // `--missing=print[-info]` lists a hash set in git's iteration order
+        // (the ids go in last found first).
+        let ordered: Vec<&(ObjectId, &'static str, Option<Vec<u8>>)> =
+            if matches!(self.action, Missing::Print | Missing::PrintInfo) {
+                let mut set = rgit_pack::write::OmitSet::with_bits(16);
+                let mut by_id = HashMap::new();
+                for f in self.found.iter().rev() {
+                    set.insert(f.0);
+                    by_id.entry(f.0).or_insert(f);
+                }
+                set.iter().map(|id| by_id[id]).collect()
+            } else {
+                self.found.iter().collect()
+            };
+        for (id, kind, path) in ordered {
             if nul {
                 out.extend_from_slice(id.to_hex().as_bytes());
                 out.extend_from_slice(b"\0missing=yes\0");

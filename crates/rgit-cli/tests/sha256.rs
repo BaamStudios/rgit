@@ -1244,15 +1244,64 @@ fn partial_clone_same_as_git() {
                 ],
             ],
         );
-        // (`--refetch` of a treeless clone brings trees with git, in
-        // SHA-1 repositories as well: not compared here.)
-        if dir != "treeless" {
-            fx.compare(["-C", dir, "fetch", "-q", "--refetch"])
-                .repo(dir)
-                .env("PATH", path.clone())
-                .run();
-        }
+        // A fetch reads `.gitmodules` from `HEAD`: a treeless clone gets
+        // the root tree (and the trees below it) with it.
+        fx.compare(["-C", dir, "fetch", "-q", "--refetch"])
+            .repo(dir)
+            .env("PATH", path.clone())
+            .run();
+        same_in(
+            &mut fx,
+            dir,
+            &[
+                &["rev-list", "--objects", "--all", "--missing=print"],
+                &["rev-list", "--objects", "--all", "--missing=print-info"],
+                &["cat-file", "--batch-all-objects", "--batch-check"],
+            ],
+        );
     }
+}
+
+/// `rev-list --missing=print` lists the missing objects in the order of
+/// git's hash set: many of them, in a blobless clone.
+#[test]
+fn missing_objects_in_git_order() {
+    let mut fx = fixture().git(["init", "-q", "-b", "main", "g"]);
+    for i in 0..400 {
+        fx = fx.write(format!("g/d{}/f{i}", i % 7), format!("file {i}\n"));
+    }
+    fx = fx
+        .git(["-C", "g", "add", "."])
+        .git(["-C", "g", "commit", "-q", "-m", "many"])
+        .tick()
+        .write("g/d0/f0", "changed\n")
+        .git(["-C", "g", "commit", "-q", "-a", "-m", "again"])
+        .git(["-C", "g", "config", "uploadpack.allowFilter", "true"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let src = format!("file://{}/g", fx.work_dir().display());
+    let path = server_path(&fx);
+    fx.compare([
+        "clone",
+        "-q",
+        "--no-checkout",
+        "--filter=blob:none",
+        src.as_str(),
+        "c",
+    ])
+    .repo("c")
+    .env("PATH", path)
+    .run();
+    same_in(
+        &mut fx,
+        "c",
+        &[
+            &["rev-list", "--objects", "--all", "--missing=print"],
+            &["rev-list", "--objects", "--all", "--missing=print-info"],
+            &["rev-list", "--objects", "--all", "--missing=print", "-z"],
+        ],
+    );
 }
 
 /// `clone --reference` and `fetch` with an alternate of the other

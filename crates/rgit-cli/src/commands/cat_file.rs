@@ -1229,6 +1229,9 @@ fn show_object(
 /// alternates, sorted by id (with `--unordered` in pack order), without
 /// replacements.
 fn batch_all(repo: &mut Repo, opts: &BatchOptions) -> CmdResult {
+    if crate::promisor::has_remote(&repo.config) {
+        eprintln!("warning: {}", msg::PROMISOR_WARNING);
+    }
     // Every stored object is shown as it is, replace refs play no part.
     repo.no_replace();
     let ids = if opts.unordered {

@@ -74,7 +74,7 @@ fn mode_name(m: FetchRecurse) -> &'static str {
 }
 
 /// `fetch.recurseSubmodules`, else `submodule.recurse`.
-fn configured(config: &ConfigSet) -> Option<FetchRecurse> {
+pub(crate) fn configured(config: &ConfigSet) -> Option<FetchRecurse> {
     if let Some(e) = config.get("fetch.recursesubmodules") {
         if let Some(m) = rgit_submodule::parse_fetch_recurse(e.value.as_deref().map(|v| v.as_ref()))
         {
