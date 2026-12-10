@@ -792,8 +792,9 @@ fn windows_path_forms_match_git() {
     let repo = Repo::new("winpaths");
     let dir = repo.dir.to_str().unwrap().to_owned();
     let back = dir.replace('/', "\\");
-    // `C:/x` is `\\localhost\C$\x`.
-    let unc = format!("//localhost/{}$/{}", &dir[..1], &dir[3..]);
+    // A share nobody can reach (an administrative share such as `C$` may
+    // or may not be open on the machine running the test).
+    let unc = format!("//rgit-no-such-host/NoSuchShare$/{}", &dir[3..]);
     let unc_back = unc.replace('/', "\\");
     let drive_less = dir[2..].to_owned();
     let mut cases: Vec<(String, String)> = Vec::new();
@@ -812,11 +813,11 @@ fn windows_path_forms_match_git() {
             format!("{unc}/foo"),
             format!("{unc_back}\\foo"),
             unc_back.clone(),
-            "\\\\localhost\\C$".to_owned(),
-            "\\\\localhost\\C$\\x".to_owned(),
-            "\\\\localhost\\C$\\x\\y".to_owned(),
-            "\\\\localhost".to_owned(),
-            "\\\\?\\UNC\\localhost\\C$\\x".to_owned(),
+            "\\\\rgit-no-such-host\\NoSuchShare$".to_owned(),
+            "\\\\rgit-no-such-host\\NoSuchShare$\\x".to_owned(),
+            "\\\\rgit-no-such-host\\NoSuchShare$\\x\\y".to_owned(),
+            "\\\\rgit-no-such-host".to_owned(),
+            "\\\\?\\UNC\\rgit-no-such-host\\NoSuchShare$\\x".to_owned(),
             "\\\\?\\".to_owned(),
             "\\\\?\\C:".to_owned(),
             "\\\\?\\C:\\nonexistent".to_owned(),

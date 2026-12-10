@@ -364,6 +364,12 @@ fn backtrack_reason(e: &fancy_regex::Error) -> String {
 /// `LC_CTYPE`, else `LANG`). git's regular expressions then work on
 /// characters, else on bytes.
 pub fn utf8_locale(env: &dyn rgit_config::Environment) -> bool {
+    // Git for Windows always works on UTF-8 characters, whatever the
+    // locale variables say.
+    if cfg!(windows) {
+        let _ = env;
+        return true;
+    }
     ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
         .find_map(|k| env.var(k).filter(|v| !v.is_empty()))

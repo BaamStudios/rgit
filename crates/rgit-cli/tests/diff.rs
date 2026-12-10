@@ -432,7 +432,14 @@ fn rename_with_quoted_names_is_not_compacted() {
         vec!["diff", "--cached", "-M", "--stat"],
         vec!["diff", "--cached", "-M", "--summary"],
         vec!["diff", "--cached", "-M", "--numstat"],
-        vec!["-c", "core.quotepath=off", "diff", "--cached", "-M", "--stat"],
+        vec![
+            "-c",
+            "core.quotepath=off",
+            "diff",
+            "--cached",
+            "-M",
+            "--stat",
+        ],
     ];
     compare_all(&mut fx, &cmds);
 }
