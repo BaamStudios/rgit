@@ -1231,14 +1231,23 @@ fn show_object(
 fn batch_all(repo: &mut Repo, opts: &BatchOptions) -> CmdResult {
     // Every stored object is shown as it is, replace refs play no part.
     repo.no_replace();
-    let ids = if opts.unordered {
-        repo.odb.all_objects_unordered()
+    // The ids are not copied into a second vector with their headers.
+    let ids: Box<dyn Iterator<Item = (ObjectId, Option<rgit_object::ObjectHeader>)>> = if opts.unordered {
+        Box::new(
+            repo.odb
+                .all_objects_unordered()
+                .map_err(|e| Die::Fatal(e.to_string()))?
+                .into_iter(),
+        )
     } else {
-        repo.odb
-            .all_object_ids()
-            .map(|ids| ids.into_iter().map(|oid| (oid, None)).collect())
-    }
-    .map_err(|e| Die::Fatal(e.to_string()))?;
+        Box::new(
+            repo.odb
+                .all_object_ids()
+                .map_err(|e| Die::Fatal(e.to_string()))?
+                .into_iter()
+                .map(|oid| (oid, None)),
+        )
+    };
     let mut out = Out::new(if opts.output_nul { 0 } else { b'\n' }, opts.buffer);
     let contents = opts.kind == Batch::Contents;
     for (oid, known) in ids {

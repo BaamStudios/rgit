@@ -129,6 +129,12 @@ pub trait ObjectStore: Send + Sync + fmt::Debug {
         self.for_each_object(&mut |oid| f(oid, None))
     }
 
+    /// About how many objects [`for_each_object`](ObjectStore::for_each_object)
+    /// lists, to size a vector for them (0: unknown).
+    fn object_count_hint(&self) -> usize {
+        0
+    }
+
     /// Call `f` for every object id in the store.
     fn for_each_object(&self, f: &mut dyn FnMut(ObjectId)) -> Result<(), Error>;
 

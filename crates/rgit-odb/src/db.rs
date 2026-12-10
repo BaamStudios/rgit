@@ -825,6 +825,9 @@ impl ObjectDatabase {
     pub fn all_object_ids(&self) -> Result<Vec<ObjectId>, Error> {
         self.settle_all();
         let mut all = Vec::new();
+        // Room for all of them at once, not a doubling vector (which
+        // costs up to twice the size while it grows).
+        all.reserve_exact(self.stores.iter().map(|s| s.object_count_hint()).sum());
         for store in &self.stores {
             store.for_each_object(&mut |oid| all.push(oid))?;
         }
