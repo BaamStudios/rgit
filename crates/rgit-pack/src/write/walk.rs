@@ -70,32 +70,12 @@ impl ListedObject {
     }
 }
 
-/// The sort key of a path for the delta search: equal for equal file
-/// names (in any directory), close for names that end alike. The high 16
-/// bits are the last two bytes of the name (so `*.c` files sort near each
-/// other), the low 16 bits a hash of the whole file name. Whitespace is
-/// ignored; the empty path gives 0.
+/// The sort key of a path for the delta search: git's name hash of the
+/// whole path (whitespace skipped; the empty path gives 0). Paths that end
+/// alike get close keys, so that versions of a file, and files of one
+/// kind, meet in the delta window.
 pub fn name_hash(path: &[u8]) -> u32 {
-    let base = match path.iter().rposition(|&b| b == b'/') {
-        Some(slash) if slash + 1 < path.len() => &path[slash + 1..],
-        Some(_) => {
-            let trimmed = &path[..path.len() - 1];
-            return name_hash(trimmed);
-        }
-        None => path,
-    };
-    let mut tail = [0u8; 2];
-    let mut n = 0;
-    let mut h: u32 = 0x811c_9dc5;
-    for &b in base.iter().filter(|b| !b.is_ascii_whitespace()) {
-        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
-        tail = [tail[1], b];
-        n += 1;
-    }
-    if n == 0 {
-        return 0;
-    }
-    (u32::from(tail[1]) << 24) | (u32::from(tail[0]) << 16) | ((h ^ (h >> 16)) & 0xffff)
+    crate::bitmap::name_hash_v1(path)
 }
 
 /// Steps the commit walk goes on once only excluded commits are queued.
@@ -328,19 +308,20 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         if !seen.insert(root) {
             return Ok(());
         }
-        let push = |out: &mut Option<&mut Vec<ListedObject>>, id, kind, name: &[u8]| {
+        let push = |out: &mut Option<&mut Vec<ListedObject>>, id, kind, hash: u32| {
             if let Some(o) = out.as_deref_mut() {
                 o.push(ListedObject {
-                    name_hash: name_hash(name),
+                    name_hash: hash,
                     ..ListedObject::new(id, kind)
                 });
             }
         };
-        push(&mut out, root, ObjectKind::Tree, b"");
+        push(&mut out, root, ObjectKind::Tree, 0);
         // Depth-first with an explicit stack of (tree content, position).
-        let mut stack: Vec<(ObjectId, Vec<u8>, usize)> =
-            vec![(root, self.read_kind(&root, ObjectKind::Tree)?, 0)];
-        while let Some((tree_id, data, pos)) = stack.last_mut() {
+        // The hash of the path of each tree on the stack, with its slash.
+        let mut stack: Vec<(ObjectId, Vec<u8>, usize, u32)> =
+            vec![(root, self.read_kind(&root, ObjectKind::Tree)?, 0, 0)];
+        while let Some((tree_id, data, pos, prefix)) = stack.last_mut() {
             let entry = match TreeIter::new(self.hash, &data[*pos..]).next() {
                 None => {
                     stack.pop();
@@ -356,18 +337,19 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
             };
             *pos += entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
             let id = entry.oid;
+            let hash = crate::bitmap::name_hash_v1_continue(*prefix, entry.name);
             match entry.mode_bits & 0o170000 {
                 0o160000 => {}
                 0o040000 => {
                     if seen.insert(id) {
-                        push(&mut out, id, ObjectKind::Tree, entry.name);
+                        push(&mut out, id, ObjectKind::Tree, hash);
                         let sub = self.read_kind(&id, ObjectKind::Tree)?;
-                        stack.push((id, sub, 0));
+                        stack.push((id, sub, 0, crate::bitmap::name_hash_v1_continue(hash, b"/")));
                     }
                 }
                 _ => {
                     if seen.insert(id) {
-                        push(&mut out, id, ObjectKind::Blob, entry.name);
+                        push(&mut out, id, ObjectKind::Blob, hash);
                     }
                 }
             }
@@ -632,7 +614,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         if reader.contains(&id) || (state.seen.contains(&id) && !state.revisit.contains(&id)) {
             return Ok(());
         }
-        let name = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
+        let name = path;
         let entered = !provided;
         let v = if provided {
             Verdict {
@@ -701,7 +683,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                         state.seen.insert(child);
                     }
                     if v.show {
-                        push(state, out, child, ObjectKind::Blob, entry.name);
+                        push(state, out, child, ObjectKind::Blob, &sub);
                     }
                 }
             }
