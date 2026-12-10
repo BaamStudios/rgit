@@ -129,6 +129,16 @@ fn cases() -> Vec<Case> {
         "push --push-option",
         &[b"push", b"--push-option=\xe9", b"--dry-run", b"."],
     );
+    c("--work-tree missing", &[b"--work-tree=\xe9", b"status"]);
+    c("--work-tree missing ascii", &[b"--work-tree=zz", b"status"]);
+    c(
+        "--work-tree missing add",
+        &[b"--work-tree=zz", b"add", b"."],
+    );
+    c(
+        "--work-tree missing stash",
+        &[b"--work-tree=zz", b"stash", b"list"],
+    );
     // Messages.
     c("commit -m", &[b"commit", b"-am", b"caf\xe9 \xff \x80 end"]);
     c("commit -m cont", &[b"commit", b"-am", b"\x80\x80\xbf"]);

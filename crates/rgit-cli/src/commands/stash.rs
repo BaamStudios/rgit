@@ -78,6 +78,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let Some(first) = args.first() else {
         return create::push(ctx, &[], create::PushKind::Implicit);
     };
+    if matches!(
+        first.as_str(),
+        "push" | "save" | "create" | "store" | "list" | "show" | "drop" | "clear" | "apply"
+            | "pop" | "branch" | "export" | "import"
+    ) {
+        need_work_tree(ctx, args)?;
+    }
     match first.as_str() {
         "-h" | "--help-all" => {
             let mut parser = Parser::new(&usage_lines(), vec![]);
@@ -103,6 +110,17 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         a if a.starts_with('-') => create::push(ctx, args, create::PushKind::Implicit),
         a => Err(Die::Fatal(msg::no_assumed_push(a))),
     }
+}
+
+/// Every subcommand needs a work tree (after `-h`, which is answered
+/// first).
+fn need_work_tree(ctx: &mut Context, args: &[String]) -> Result<(), Die> {
+    if args.iter().skip(1).any(|a| a == "-h") {
+        return Ok(());
+    }
+    let setup = crate::repo::setup(ctx, crate::repo::Mode::Required)?;
+    setup.require_work_tree().map_err(crate::repo::die)?;
+    Ok(())
 }
 
 /// Parses the options of a subcommand; `-h` prints the help to standard

@@ -43,6 +43,10 @@ pub fn command_line(ctx: &Context) -> CommandLine {
 /// Read the `-c` / `--config-env` / `GIT_CONFIG_*` settings the way git's
 /// first configuration read does: an invalid entry (no section, empty key,
 /// relative include) is fatal with git's two-line report.
+/// The work tree that was asked for but is no directory: only
+/// `rev-parse --show-toplevel` still names it.
+pub static MISSING_WORK_TREE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 pub fn check_command_line(ctx: &Context) -> Result<(), Die> {
     let env = SystemEnv::default();
     let mut loader = Loader::new(LoadOptions {
@@ -204,7 +208,7 @@ fn setup_inner(
         }
     }
     let found = rgit_porcelain::setup::discover(&opts, &env, command_line(ctx), required);
-    let setup = match found {
+    let mut setup = match found {
         Ok(rgit_porcelain::setup::Discovery::Found(s)) => s,
         Ok(rgit_porcelain::setup::Discovery::Ignored(diagnostics)) => {
             let mut err = crate::argv::stderr();
@@ -219,6 +223,17 @@ fn setup_inner(
         }
         Err(e) => return Err(die(e)),
     };
+    // A work tree given on the command line or in the environment that is
+    // not a directory leaves the repository without one.
+    if opts.work_tree.is_some() {
+        if let Some(wt) = &setup.work_tree {
+            let full = setup.cwd.join(wt);
+            if !full.is_dir() {
+                let _ = MISSING_WORK_TREE.set(full);
+                setup.work_tree = None;
+            }
+        }
+    }
     let mut err = crate::argv::stderr();
     for w in &setup.warnings {
         let _ = writeln!(err, "warning: {w}");
