@@ -825,7 +825,9 @@ mod tests {
         assert_eq!(pick(s, 2 * s, None), 1);
         assert_eq!(pick(2 * s, s, None), 0);
         assert_eq!(pick(2 * s, s, Some(1)), 1);
-        // Only whole seconds count: the lower id wins within a second.
-        assert_eq!(pick(s + 1, s + 900, None), 0);
+        // Whole seconds come first: the later second wins whatever the
+        // nanoseconds.
+        assert_eq!(pick(2 * s + 1, s + 900_000_000, None), 0);
+        assert_eq!(pick(s + 900_000_000, 2 * s + 1, None), 1);
     }
 }

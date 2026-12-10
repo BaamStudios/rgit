@@ -760,9 +760,9 @@ fn test_bitmap_reports_git_checksum() {
     }
 }
 
-/// Two packs holding the same objects with `.pack` times in the same
-/// second: the MIDX takes the lower pack id, like git (only whole seconds
-/// of the modification time count).
+/// Two packs holding the same objects with `.pack` times in different
+/// seconds whose fractions point the other way: the MIDX takes the pack of
+/// the later second, like git (the fraction does not count).
 #[test]
 fn midx_duplicates_compare_whole_seconds() {
     let fx = history(12);
@@ -797,13 +797,19 @@ fn midx_duplicates_compare_whole_seconds() {
         v
     };
     assert!(packs(&fx.work_dir()).len() == 2 && first.exists());
-    for (ns0, ns1) in [(100_000_000u32, 900_000_000u32), (900_000_000, 100_000_000)] {
+    for (t0, t1) in [
+        (
+            (1_700_000_001u64, 100_000_000u32),
+            (1_700_000_000u64, 900_000_000u32),
+        ),
+        ((1_700_000_000, 900_000_000), (1_700_000_001, 100_000_000)),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let (a, b) = (tmp.path().join("git"), tmp.path().join("rgit"));
         for d in [&a, &b] {
             copy_dir(&fx.work_dir(), d);
-            for (p, ns) in packs(d).iter().zip([ns0, ns1]) {
-                let t = std::time::UNIX_EPOCH + std::time::Duration::new(1_700_000_000, ns);
+            for (p, (secs, ns)) in packs(d).iter().zip([t0, t1]) {
+                let t = std::time::UNIX_EPOCH + std::time::Duration::new(secs, ns);
                 rgit_fs::set_modified(p, t).unwrap();
             }
         }
@@ -829,7 +835,7 @@ fn midx_duplicates_compare_whole_seconds() {
             }
             let midx =
                 |d: &Path| std::fs::read(d.join(".git/objects/pack/multi-pack-index")).unwrap();
-            assert!(midx(&a) == midx(&b), "multi-pack-index {flag:?} {ns0}");
+            assert!(midx(&a) == midx(&b), "multi-pack-index {flag:?} {t0:?}");
         }
     }
 }
@@ -1213,4 +1219,72 @@ fn delta_islands_choose_bases_like_git() {
             );
         }
     }
+}
+
+/// A shallow fetch from a bitmapped repository (t5311): the grafted
+/// history does not match the bitmap, so the server must not use it, and
+/// the repeated tree reaches the client.
+#[test]
+fn shallow_fetch_from_bitmapped_repo_gets_all_objects() {
+    let fx = fixture()
+        .git(["init", "-q", "-b", "main"])
+        .write("file", "1\n")
+        .git(["add", "file"])
+        .git(["commit", "-q", "-m", "orig"])
+        .tick()
+        .write("file", "2\n")
+        .git(["commit", "-q", "-a", "-m", "update"])
+        .tick();
+    if fx.is_skipped() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let shallow = tmp.path().join("shallow.git");
+    let (reference, home) = (
+        fx.reference_git().to_path_buf(),
+        fx.home_dir().to_path_buf(),
+    );
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new(&reference)
+            .current_dir(dir)
+            .args(args)
+            .env("HOME", &home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--bare",
+            "--depth=1",
+            fx.work_dir().to_str().unwrap(),
+            "shallow.git",
+        ],
+    );
+    let fx = fx
+        .write("file", "1\n")
+        .git(["commit", "-q", "-a", "-m", "repeat"])
+        .git(["repack", "-adbq"]);
+    let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
+    git(
+        &shallow,
+        &[
+            "fetch",
+            "-q",
+            &format!("--upload-pack={} upload-pack", rgit.display()),
+            fx.work_dir().to_str().unwrap(),
+            "main:refs/heads/main",
+            "+refs/heads/main:refs/heads/other",
+        ],
+    );
+    git(&shallow, &["fsck", "--no-dangling"]);
 }

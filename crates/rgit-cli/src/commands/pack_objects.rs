@@ -467,6 +467,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // The excluded tips of the walk (what the reader has).
     let mut haves: Vec<ObjectId> = Vec::new();
     let mut wants: Vec<ObjectId> = Vec::new();
+    let mut has_shallow = false;
     let (listed, mut bases): (Vec<ListedObject>, Vec<ListedObject>) = if cruft.get() {
         let packs = crate::housekeeping::store::local_packs(&odb, &[]);
         let discarded = crate::housekeeping::cruft::read_pack_list(&mut input, &packs)?;
@@ -543,6 +544,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             -1 => config.bool("pack.usesparse").ok().flatten().unwrap_or(true),
             v => v > 0,
         };
+        has_shallow = !shallow_commits.is_empty();
         let source = pw::ShallowSource {
             inner: repo.source,
             shallow: shallow_commits,
@@ -703,7 +705,13 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // also lists objects of older excluded commits that new commits
     // happen to contain), in the order of the bitmap.
     let mut bitmap_order: Option<Vec<ObjectId>> = None;
-    if use_bitmaps && stdout.get() && revs.get() && !skip.any() && filter.is_none() {
+    if use_bitmaps
+        && stdout.get()
+        && revs.get()
+        && !skip.any()
+        && !has_shallow
+        && filter.is_none()
+    {
         if let Some(found) = crate::history::bitmap::walk(ctx, &setup, &wants, &haves) {
             let have: std::collections::HashSet<ObjectId> = found.iter().copied().collect();
             listed.retain(|o| have.contains(&o.id));
@@ -711,7 +719,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     }
     let reuse_mode = crate::bitmaps::PackReuse::from_config(&config);
-    let reused = if use_bitmaps && stdout.get() && revs.get() && !skip.any() {
+    let reused = if use_bitmaps && stdout.get() && revs.get() && !skip.any() && !has_shallow {
         crate::bitmaps::reusable(&odb, &listed, reuse_mode)
     } else {
         crate::bitmaps::Reused::default()
