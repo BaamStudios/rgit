@@ -1,10 +1,15 @@
 name: CI
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [main, 'integration/**']
   # Manual runs ("Run workflow").
   workflow_dispatch:
+
+# One run per branch: a new push to an integration branch cancels the
+# running one; runs on main always finish (#957).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
@@ -129,21 +134,15 @@ jobs:
         with:
           command: check ${{ matrix.checks }}
 
-  # Developer Certificate of Origin (#86): every commit of a pull request
-  # carries a Signed-off-by trailer matching its author.
-  # A dispatched run checks the commits of the branch that are not on main.
+  # Developer Certificate of Origin (#86): every commit of an integration
+  # branch that is not on main carries a Signed-off-by trailer matching its
+  # author.
   dco:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Signed-off-by on every commit
-        run: |
-          if test "${{ github.event_name }}" = pull_request; then
-            scripts/check-dco.sh "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
-          else
-            scripts/check-dco.sh "origin/main..HEAD"
-          fi
+        run: scripts/check-dco.sh "origin/main..HEAD"
