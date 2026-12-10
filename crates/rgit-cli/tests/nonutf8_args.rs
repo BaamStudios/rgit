@@ -77,6 +77,9 @@ fn cases() -> Vec<Case> {
     c("-c name ascii", &[b"-c", b"k zz.v=x", b"config", b"-l"]);
     c("-c include.path", &[b"-c", b"include.path=\xff", b"config", b"-l"]);
     c("-c include.path ascii", &[b"-c", b"include.path=zz", b"config", b"-l"]);
+    c("grep -O", &[b"grep", b"-O\xff", b"-e", b"a"]);
+    c("grep -O ascii", &[b"grep", b"-Ozz", b"-e", b"a"]);
+    c("grep option after", &[b"grep", b"a", b"-n", b"-e", b"b"]);
     // Messages.
     c("commit -m", &[b"commit", b"-am", b"caf\xe9 \xff \x80 end"]);
     c("commit -m cont", &[b"commit", b"-am", b"\x80\x80\xbf"]);
