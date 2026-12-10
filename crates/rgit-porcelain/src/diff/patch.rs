@@ -136,9 +136,8 @@ pub fn load<S: BlobSource + ?Sized>(
         let oid = match src.submodule_head(dir) {
             Some(oid) => oid,
             None if crate::submodule::submodule_of_other_hash(dir, src.hash()) => {
-                return Err(DiffError::Fatal(format!(
-                    "cannot add a submodule of a different hash algorithm: cannot hash {}",
-                    String::from_utf8_lossy(path)
+                return Err(DiffError::Fatal(crate::messages::submodule_other_hash(
+                    &String::from_utf8_lossy(path),
                 )));
             }
             None => side.oid,

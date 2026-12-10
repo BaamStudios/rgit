@@ -101,7 +101,8 @@ pub fn check(config: &ConfigSet, command: &str) -> Result<(), Die> {
                 use std::io::Write as _;
                 let _ = writeln!(
                     crate::argv::stderr(),
-                    "warning: unrecognized fetch.followRemoteHEAD value '{v}' ignored"
+                    "{}",
+                    crate::messages::config_check::unrecognized_follow_remote_head(&v)
                 );
             }
         }
@@ -139,8 +140,7 @@ pub fn check(config: &ConfigSet, command: &str) -> Result<(), Die> {
                 }
                 if name == "core.fsyncobjectfiles" {
                     f.pre.push(
-                        "warning: core.fsyncObjectFiles is deprecated; use core.fsync instead"
-                            .to_owned(),
+                        crate::messages::config_check::FSYNC_OBJECT_FILES_DEPRECATED.to_owned(),
                     );
                 }
                 failed = Some(f);

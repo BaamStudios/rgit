@@ -126,3 +126,11 @@ pub fn option_requires(option: &str, needed: &str) -> String {
 
 /// `fatal:` for a clone from a bundle with an object filter.
 pub const CLONE_FILTERED_BUNDLE: &str = "cannot clone from filtered bundle";
+
+/// `fatal:` text when the remote did not send an object it advertised.
+pub fn did_not_receive_object(id: &str) -> String {
+    format!("fatal: did not receive expected object {id}")
+}
+
+/// Die message after a pack that lacks expected objects.
+pub const INVALID_INDEX_PACK_OUTPUT: &str = "fetch-pack: invalid index-pack output";

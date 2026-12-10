@@ -2287,3 +2287,8 @@ pub mod am {
         format!("could not parse {path}")
     }
 }
+
+/// Fatal text when a submodule of another hash algorithm is added.
+pub fn submodule_other_hash(path: &str) -> String {
+    format!("cannot add a submodule of a different hash algorithm: cannot hash {path}")
+}

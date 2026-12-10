@@ -72,7 +72,7 @@ pub fn already_told(text: &str) -> bool {
     static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let bare = text.strip_prefix("error: ").unwrap_or(text);
     if !(bare.starts_with("object directory ")
-        || bare.starts_with("unable to normalize alternate object path"))
+        || bare.starts_with(crate::messages::odb_env::NORMALIZE_ALTERNATE_PATH))
     {
         return false;
     }

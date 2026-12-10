@@ -122,7 +122,7 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
                 "no" | "default" | "blocks" | "zebra" | "dimmed-zebra" | "plain"
             ) || is_bool;
             if !ok {
-                return bad(&["color moved setting must be one of 'no', 'default', 'blocks', 'zebra', 'dimmed-zebra', 'plain'".to_owned()]);
+                return bad(&[crate::messages::config_check::COLOR_MOVED_SETTING.to_owned()]);
             }
         }
         V::ColorMovedWs => {
@@ -137,9 +137,7 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
                             | "allow-indentation-change"
                     )
                 {
-                    return bad(&[format!(
-                        "unknown color-moved-ws mode '{tok}', possible values are 'ignore-space-change', 'ignore-space-at-eol', 'ignore-all-space', 'allow-indentation-change'"
-                    )]);
+                    return bad(&[crate::messages::config_check::unknown_color_moved_ws(tok)]);
                 }
             }
         }
@@ -173,7 +171,7 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
         }
         V::ReflogError => {
             if !reflog_ok(s) {
-                return bad(&[format!("'{s}' for '{name}' is not a valid timestamp")]);
+                return bad(&[crate::messages::config_check::invalid_timestamp(s, &name)]);
             }
         }
         V::PatternType => {
@@ -208,7 +206,7 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
         }
         V::PackReuse => {
             if !is_bool && !matches!(s, "single" | "multi") {
-                return Err(fatal(format!("invalid pack.allowPackReuse value: '{s}'")));
+                return Err(fatal(crate::messages::config_check::invalid_pack_reuse(s)));
             }
         }
         V::PullFf => {
@@ -228,7 +226,7 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
             ) {
                 return bad(&[
                     format!("malformed value for {name}: {s}"),
-                    "must be one of nothing, matching, simple, upstream or current".to_owned(),
+                    crate::messages::config_check::PUSH_DEFAULT_CHOICES.to_owned(),
                 ]);
             }
         }
@@ -251,9 +249,9 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
         }
         V::CredentialsInUrl => {
             if !matches!(s, "allow" | "warn" | "die") {
-                return Err(fatal(format!(
-                    "unrecognized value transfer.credentialsInUrl: '{s}'"
-                )));
+                return Err(fatal(
+                    crate::messages::config_check::unrecognized_credentials_in_url(s),
+                ));
             }
         }
         V::Column => {
@@ -276,8 +274,8 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
                 .and_then(|r| r.strip_suffix(".event"))
                 .unwrap_or("");
             if config.get(format!("hook.{hook}.command")).is_none() {
-                return Err(fatal(format!(
-                    "'hook.{hook}.command' must be configured or 'hook.{hook}.event' must be removed; aborting."
+                return Err(fatal(crate::messages::config_check::hook_command_missing(
+                    hook,
                 )));
             }
         }

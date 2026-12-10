@@ -432,7 +432,7 @@ fn alternate_tips_inner(
                         Ok(id) => out.push(id),
                         Err(_) => warn(
                             warnings,
-                            &format!("invalid line while parsing alternate refs: {text}"),
+                            &crate::messages::invalid_alternate_ref_line(&text),
                         ),
                     }
                 }
@@ -456,10 +456,7 @@ fn alternate_tips_inner(
                             } else {
                                 warn(
                                     warnings,
-                                    &format!(
-                                        "invalid line while parsing alternate refs: {}",
-                                        id.to_hex()
-                                    ),
+                                    &crate::messages::invalid_alternate_ref_line(&id.to_hex()),
                                 );
                             }
                         }

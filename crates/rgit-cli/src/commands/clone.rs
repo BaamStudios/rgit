@@ -1241,8 +1241,8 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             if let Some(missing) =
                 graph::first_unreceived(&repo.odb, &received, &tips, &shallow)
             {
-                eprintln!("fatal: did not receive expected object {missing}");
-                return Err(Die::Fatal("fetch-pack: invalid index-pack output".into()));
+                eprintln!("{}", crate::messages::clone::did_not_receive_object(&missing.to_string()));
+                return Err(Die::Fatal(crate::messages::clone::INVALID_INDEX_PACK_OUTPUT.into()));
             }
             let mut args: Vec<String> = [
                 "rev-list",

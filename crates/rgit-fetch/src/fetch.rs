@@ -330,9 +330,8 @@ pub fn fetch(
         if !matches!(v.as_str(), "create" | "warn" | "always" | "never")
             && !v.starts_with("warn-if-not-")
         {
-            repo.sink.warning(&format!(
-                "unrecognized followRemoteHEAD value '{v}' ignored"
-            ));
+            repo.sink
+                .warning(&messages::unrecognized_follow_remote_head(&v));
         }
     }
     let follow_head = !cmdline && !opts.prefetch && remote.is_configured() && head_mode != "never";
