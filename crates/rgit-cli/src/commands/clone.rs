@@ -1130,7 +1130,12 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             default_branch_advice(ctx, &repo.config, &env)?;
         }
         let default_spec = (!detached_single).then_some(spec.fetch.as_str());
-        let all_specs = extra_fetch.iter().map(String::as_str).chain(default_spec);
+        let all_specs = extra_fetch
+            .iter()
+            .map(String::as_str)
+            .chain(default_spec)
+            .map(crate::argv::bytes)
+            .collect::<Vec<_>>();
         let specs = RefspecSet::parse_with_hash(all_specs, Direction::Fetch, hash)
             .map_err(|e| fatal(&e))?;
         let follow_tags = opts.tags && !opts.mirror && opts.revision.is_none();

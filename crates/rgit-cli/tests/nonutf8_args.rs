@@ -1748,3 +1748,29 @@ fn for_each_repo_paths() {
         }
     }
 }
+
+/// Cloning a branch whose name is not UTF-8 (default refspec with raw bytes).
+#[test]
+fn clone_branch_bytes() {
+    for extra in [&["--single-branch"][..], &[], &["--mirror"]] {
+        let mut fx = base()
+            .git([OsString::from("branch"), os(b"b\xe9")])
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "x"]);
+        if fx.is_skipped() {
+            return;
+        }
+        let mut args: Vec<OsString> = vec!["clone".into(), "-q".into()];
+        args.extend(extra.iter().map(OsString::from));
+        let mut b = OsString::from("--branch=");
+        b.push(os(b"b\xe9"));
+        if !extra.contains(&"--mirror") {
+            args.push(b);
+        }
+        args.push(".".into());
+        args.push("../clone".into());
+        if let Err(m) = fx.compare(args).try_run() {
+            panic!("{extra:?}\n{}", m.report());
+        }
+    }
+}
