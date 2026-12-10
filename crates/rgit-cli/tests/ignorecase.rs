@@ -537,3 +537,43 @@ fn a_symlink_leaves_the_directory_it_collides_with() {
         .checks([Check::ExitCode, Check::Stderr, Check::Worktree])
         .run();
 }
+
+#[test]
+fn a_directory_named_by_the_monitor_is_not_read_again() {
+    // With the untracked cache, a name the hook reports invalidates the
+    // directories leading to it, as for a file: naming `Dir/Sub` (or
+    // `Dir/Sub/`) leaves the cached `Dir/Sub` as it was. Hook versions 1
+    // and 2; the hook reports the name once the file `.m` exists.
+    for (version, names) in [
+        (2, "Dir/Sub"),
+        (2, "Dir/Sub/"),
+        (2, "Dir/Sub/new"),
+        (2, "Dir"),
+        (1, "Dir/Sub"),
+        (1, "Dir/Sub/new"),
+    ] {
+        let fx = fixture();
+        if fx.is_skipped() {
+            return;
+        }
+        let token = if version == 2 {
+            "printf 'tok\\0'; "
+        } else {
+            ""
+        };
+        let hook = format!("{token}test -e .m && printf '%s\\0' '{names}'; true");
+        let mut fx = fx
+            .write("Dir/a", "a\n")
+            .write("Dir/Sub/b", "b\n")
+            .git(["add", "."])
+            .git(["commit", "-q", "-m", "one"])
+            .git(["config", "core.untrackedCache", "true"])
+            .git(["config", "core.fsmonitorHookVersion", &version.to_string()])
+            .git(["config", "core.fsmonitor", &hook])
+            .git(["update-index", "--fsmonitor"])
+            .git(["status", "--porcelain"])
+            .write("Dir/Sub/new", "n\n")
+            .write(".m", "");
+        fx.compare(["status", "--porcelain"]).checks(STATE).run();
+    }
+}

@@ -159,9 +159,13 @@ impl CachedWalk<'_> {
             node.dirs.clear();
             return false;
         };
-        // A directory the file system monitor reported nothing in is
-        // trusted as cached.
-        if node.valid && !self.index.fsmonitor_has_run() {
+        // With a file system monitor that has run, the times and the size
+        // of a directory do not count (the monitor reports changes); a
+        // directory that is another one (device, inode, owner) is read again.
+        if node.valid && self.index.fsmonitor_has_run() && node.stat.0[4..8] != stat.0[4..8] {
+            self.stats.directory_invalidation += 1;
+            node.invalidate();
+        } else if node.valid && !self.index.fsmonitor_has_run() {
             if node.stat != stat {
                 self.stats.directory_invalidation += 1;
                 node.invalidate();
