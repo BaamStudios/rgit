@@ -106,6 +106,50 @@ fn rev_list_with_git_bitmap() {
     fx.compare(["rev-list", "--use-bitmap-index", "--objects", "HEAD"])
         .checks([Check::ExitCode, Check::Stdout])
         .run();
+    // An excluded tip outside the bitmapped pack: git walks as usual (and
+    // names the objects).
+    for args in [
+        &[
+            "rev-list",
+            "--use-bitmap-index",
+            "--objects",
+            "HEAD",
+            "^HEAD",
+        ][..],
+        &[
+            "rev-list",
+            "--use-bitmap-index",
+            "--objects",
+            "main",
+            "^HEAD",
+        ],
+        &[
+            "rev-list",
+            "--use-bitmap-index",
+            "--objects",
+            "HEAD~1",
+            "^HEAD",
+        ],
+        &[
+            "rev-list",
+            "--use-bitmap-index",
+            "--count",
+            "--objects",
+            "HEAD",
+            "^HEAD~1",
+        ],
+        &[
+            "rev-list",
+            "--use-bitmap-index",
+            "--objects",
+            "HEAD",
+            "^HEAD~3",
+        ],
+    ] {
+        fx.compare(args)
+            .checks([Check::ExitCode, Check::Stdout])
+            .run();
+    }
     fx.compare(["rev-list", "--test-bitmap", "HEAD~1"])
         .checks([Check::ExitCode])
         .run();

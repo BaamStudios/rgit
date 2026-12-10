@@ -256,6 +256,9 @@ pub fn walk(
         ext: Vec::new(),
         ext_pos: HashMap::new(),
     };
+    if haves.iter().any(|(id, _)| index.position(id).is_none()) {
+        return None;
+    }
     let mut stats = WantStats::default();
     let mut result = reach_wants(&mut graph, &index, &mut pos, &wants, &mut stats).ok()?;
     if !haves.is_empty() {
@@ -334,6 +337,11 @@ pub fn run(
     }
     for (id, kind) in &resolved.excluded {
         haves.push((*id, *kind));
+    }
+    // Like git, an excluded tip outside the bitmapped objects is no
+    // query for the bitmap: the objects are walked as usual.
+    if haves.iter().any(|(id, _)| index.position(id).is_none()) {
+        return Ok(None);
     }
     let mut stats = WantStats::default();
     let Ok(mut result) = reach_wants(&mut graph, &index, &mut pos, &wants, &mut stats) else {
