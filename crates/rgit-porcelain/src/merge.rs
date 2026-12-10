@@ -222,9 +222,30 @@ pub fn index_matches_tree(
     if index.entries().len() - sdirs.len() != entries.len() {
         return Ok(false);
     }
+    // The trees on the way to the sparse directories are read once.
+    let mut cache: std::collections::HashMap<ObjectId, Vec<(Vec<u8>, ObjectId)>> =
+        std::collections::HashMap::new();
+    let mut lookup = |dir: &[u8]| -> Option<ObjectId> {
+        let mut cur = *tree;
+        for name in dir.split(|&b| b == b'/') {
+            if !cache.contains_key(&cur) {
+                let raw = match odb.read_raw(&cur) {
+                    Ok(Some(raw)) if raw.kind == rgit_object::ObjectKind::Tree => raw,
+                    _ => return None,
+                };
+                let items = rgit_object::TreeIter::new(odb.hash_kind(), &raw.data)
+                    .filter_map(Result::ok)
+                    .map(|e| (e.name.to_vec(), e.oid))
+                    .collect();
+                cache.insert(cur, items);
+            }
+            cur = cache[&cur].iter().find(|(n, _)| n == name)?.1;
+        }
+        Some(cur)
+    };
     let dirs_match = index.entries().iter().filter(|e| e.mode.is_dir()).all(|e| {
         let dir = e.path().strip_suffix(b"/").unwrap_or(e.path());
-        e.stage() == Stage::MERGED && rgit_unpack::tree_lookup(odb, tree, dir) == Some(e.id)
+        e.stage() == Stage::MERGED && lookup(dir) == Some(e.id)
     });
     Ok(dirs_match
         && files.zip(entries.iter()).all(|(e, t)| {
