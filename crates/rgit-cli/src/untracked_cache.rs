@@ -82,6 +82,8 @@ fn check_global(kind: HashKind, rec: &mut ExcludeFile, path: Option<&Path>) -> b
 pub(crate) struct CachedWalk<'a> {
     pub root: &'a Path,
     pub index: &'a Index,
+    /// `core.ignoreCase`: tracked paths are looked up in any case.
+    pub names: Option<&'a rgit_index::NameHash>,
     pub excludes: &'a mut Excludes,
     /// `-uall`: list the files inside untracked directories.
     pub all: bool,
@@ -115,11 +117,15 @@ impl CachedWalk<'_> {
             .index
             .get(dir, Stage::MERGED)
             .is_some_and(|e| e.mode.is_gitlink());
-        (gitlink, !self.index.dir_range(dir).is_empty())
+        (
+            gitlink,
+            !self.index.dir_range(dir).is_empty()
+                || self.names.is_some_and(|n| n.dir(dir).is_some()),
+        )
     }
 
     fn tracked_file(&self, path: &[u8]) -> bool {
-        !self.index.path_range(path).is_empty()
+        !self.index.path_range(path).is_empty() || self.names.is_some_and(|n| n.has_file(path))
     }
 
     /// The id of the per-directory exclude file of `dir` (empty or ending

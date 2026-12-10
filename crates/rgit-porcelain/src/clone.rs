@@ -747,14 +747,40 @@ pub fn collided_paths<'i>(
         }
     };
     let ids: HashSet<(u64, u64)> = collided.iter().filter_map(|p| file_id(p)).collect();
-    let folded: HashSet<Vec<u8>> = collided.iter().map(|p| p.to_ascii_lowercase()).collect();
+    // Looked up in any case, a collided path names the other file that
+    // spells it differently, or else the first entry of a directory that
+    // does (the one the name hash of the index finds).
+    let mut by_name: HashSet<&[u8]> = HashSet::new();
+    if ignore_case {
+        for c in collided {
+            let fc = c.to_ascii_lowercase();
+            let mut dir = fc.clone();
+            dir.push(b'/');
+            let same: Vec<&[u8]> = index
+                .entries()
+                .iter()
+                .map(|e| e.path())
+                .filter(|p| *p != c.as_slice() && p.eq_ignore_ascii_case(&fc))
+                .collect();
+            if same.is_empty() {
+                let first = index
+                    .entries()
+                    .iter()
+                    .map(|e| e.path())
+                    .find(|p| p.len() > dir.len() && p[..dir.len()].eq_ignore_ascii_case(&dir));
+                by_name.extend(first);
+            } else {
+                by_name.extend(same);
+            }
+        }
+    }
     let mut peers: Vec<&[u8]> = index
         .entries()
         .iter()
         .filter(|e| {
             let p = e.path();
             collided.iter().any(|c| c.as_slice() == p)
-                || (ignore_case && folded.contains(&p.to_ascii_lowercase()))
+                || by_name.contains(p)
                 || (!e.mode.is_gitlink() && file_id(p).is_some_and(|id| ids.contains(&id)))
         })
         .map(|e| e.path())

@@ -369,7 +369,6 @@ fn set_or_add(ctx: &mut Context, argv: &[String], add: bool) -> CmdResult {
     } else {
         decide_cone(&repo, cone.get())
     };
-    let icase = shared::ignore_case(&repo.config);
     let raw: Vec<Vec<u8>> = if use_stdin.get() {
         stdin_lines(cone)
     } else {
@@ -386,7 +385,6 @@ fn set_or_add(ctx: &mut Context, argv: &[String], add: bool) -> CmdResult {
         add,
         cone,
         skip_checks: skip_checks.get(),
-        ignore_case: icase,
         prefix: &prefix,
     };
     let existing = if add { read_file(&repo) } else { None };

@@ -291,6 +291,11 @@ pub(crate) struct Walker<'a> {
     /// any case, and a directory holds tracked files when the index has
     /// entries below a directory of that name in any case.
     pub ignore_case: bool,
+    /// With `core.ignoreCase`, a leading directory of the pathspec typed in
+    /// another case than the file system spells it is walked as typed.
+    /// `status` and `clean` still look tracked paths up in any case there;
+    /// `ls-files` compares the typed spelling with the index as it is.
+    pub typed_folds: bool,
     /// Report the walk as a trace2 `read_directory` region with its data
     /// (off for `status`, which reports the region itself).
     pub trace: bool,
@@ -336,6 +341,9 @@ impl Walker<'_> {
         };
         let names = self.ignore_case.then(|| NameHash::new(self.index));
         self.walk_dir(b"", false, &mut listings, names.as_ref(), &mut out);
+        if names.is_some() && self.pathspec.is_some() {
+            self.walk_typed_directories(&mut listings, names.as_ref(), &mut out);
+        }
         if !self.trace {
             return out;
         }
@@ -406,41 +414,120 @@ impl Walker<'_> {
                 });
                 continue;
             }
-            let at_path = self.index.entries_for_path(&path);
-            if at_path.iter().any(|e| e.mode.is_gitlink()) {
-                continue;
-            }
-            let shadowing = !at_path.is_empty();
-            if self.interest(&path) == DirInterest::None {
-                continue;
-            }
-            let excluded = parent_excluded || self.excluded(&path, true);
-            let tracked_below = !self.index.dir_range(&path).is_empty()
-                || names.is_some_and(|n| n.dir(&path).is_some());
-            if !tracked_below && is_nested_repo(&os_path(self.root, &path)) {
-                if self.selects_dir(&path) {
-                    out.push(Node {
-                        path,
-                        excluded,
-                        shadowing,
-                        kind: Kind::Repo,
-                    });
-                }
-                continue;
-            }
-            if tracked_below || (!shadowing && !self.selects_dir(&path)) {
-                path.push(b'/');
-                self.walk_dir(&path, excluded, listings, names, out);
-                continue;
-            }
-            let scan = (!excluded || self.scan_excluded).then(|| self.scan(&path, excluded));
-            out.push(Node {
-                path,
-                excluded,
-                shadowing,
-                kind: Kind::Dir(scan),
-            });
+            self.dir_entry(path, parent_excluded, listings, names, out);
         }
+    }
+
+    /// A directory found while walking: walks into it, or records it as
+    /// an untracked directory or repository.
+    fn dir_entry(
+        &mut self,
+        mut path: Vec<u8>,
+        parent_excluded: bool,
+        listings: &mut HashMap<Vec<u8>, Option<Listing>>,
+        names: Option<&NameHash>,
+        out: &mut Vec<Node>,
+    ) {
+        let at_path = self.index.entries_for_path(&path);
+        if at_path.iter().any(|e| e.mode.is_gitlink()) {
+            return;
+        }
+        let shadowing = !at_path.is_empty();
+        if self.interest(&path) == DirInterest::None {
+            return;
+        }
+        let excluded = parent_excluded || self.excluded(&path, true);
+        let tracked_below = !self.index.dir_range(&path).is_empty()
+            || names.is_some_and(|n| n.dir(&path).is_some());
+        if !tracked_below && is_nested_repo(&os_path(self.root, &path)) {
+            if self.selects_dir(&path) {
+                out.push(Node {
+                    path,
+                    excluded,
+                    shadowing,
+                    kind: Kind::Repo,
+                });
+            }
+            return;
+        }
+        if tracked_below || (!shadowing && !self.selects_dir(&path)) {
+            path.push(b'/');
+            self.walk_dir(&path, excluded, listings, names, out);
+            return;
+        }
+        let scan = (!excluded || self.scan_excluded).then(|| self.scan(&path, excluded));
+        out.push(Node {
+            path,
+            excluded,
+            shadowing,
+            kind: Kind::Dir(scan),
+        });
+    }
+
+    /// The leading directories (ending in `/`) of the literal part of the
+    /// pathspec that the file system spells in another case than typed:
+    /// git starts its walk at the literal prefix as typed, so the regular
+    /// walk does not get there.
+    fn typed_directories(&self) -> Vec<Vec<u8>> {
+        let Some(ps) = self.pathspec else {
+            return Vec::new();
+        };
+        let mut dirs: Vec<Vec<u8>> = Vec::new();
+        for it in ps.items() {
+            if it.is_exclude() {
+                continue;
+            }
+            let literal = &it.pattern()[..it.nowildcard_len().min(it.pattern().len())];
+            let Some(slash) = literal.iter().rposition(|&b| b == b'/') else {
+                continue;
+            };
+            let dir = &literal[..=slash];
+            if !dirs.iter().any(|d| d == dir) && !self.spelled_as_on_disk(dir) {
+                dirs.push(dir.to_vec());
+            }
+        }
+        dirs
+    }
+
+    /// Whether every component of `dir` (ending in `/`) is a name its
+    /// parent directory lists.
+    fn spelled_as_on_disk(&self, dir: &[u8]) -> bool {
+        let mut at = 0;
+        while let Some(len) = dir[at..].iter().position(|&b| b == b'/') {
+            let name = &dir[at..at + len];
+            let Ok(listing) = read_sorted(&os_path(self.root, &dir[..at])) else {
+                return true;
+            };
+            if !listing.iter().any(|(n, _)| n == name) {
+                return false;
+            }
+            at += len + 1;
+        }
+        true
+    }
+
+    fn walk_typed_directories(
+        &mut self,
+        listings: &mut HashMap<Vec<u8>, Option<Listing>>,
+        names: Option<&NameHash>,
+        out: &mut Vec<Node>,
+    ) {
+        let dirs = self.typed_directories();
+        if dirs.is_empty() {
+            return;
+        }
+        let names = names.filter(|_| self.typed_folds);
+        for dir in dirs {
+            let path = dir[..dir.len() - 1].to_vec();
+            // Whether a pattern covers a leading directory is known for
+            // the directories above; the walk itself starts here.
+            let mut above = false;
+            for (i, _) in path.iter().enumerate().filter(|(_, b)| **b == b'/') {
+                above = above || self.excluded(&path[..i], true);
+            }
+            self.dir_entry(path, above, listings, names, out);
+        }
+        out.sort_by_key(Node::shown);
     }
 
     /// Scans the untracked directory `dir` (no trailing slash).

@@ -465,6 +465,7 @@ impl Repository {
             update: true,
             show_all_errors: true,
             discard_unmerged,
+            keep_folded_directory_entries: result.is_some(),
             paths,
             excludes: Some(&mut excludes),
             ..rgit_unpack::Options::default()

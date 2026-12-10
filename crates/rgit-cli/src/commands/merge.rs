@@ -508,6 +508,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         autostash,
         verify_signatures: args.verify_signatures == 1,
         into_name: args.into_name.clone(),
+        message_given: !args.messages.is_empty(),
     };
     let mut s = Session {
         ctx,
@@ -781,6 +782,7 @@ impl Session<'_> {
             visible: &visible,
             update: true,
             show_all_errors: true,
+            keep_folded_directory_entries: true,
             paths: path_options(repo),
             excludes: self.args.overwrite_ignore.then_some(&mut excludes),
             ..rgit_unpack::Options::default()
