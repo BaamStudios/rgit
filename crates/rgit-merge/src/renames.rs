@@ -1233,11 +1233,7 @@ fn maybe_relevant(
                 return Ok(true);
             }
         }
-        if bd.is_some()
-            && bd != sd
-            && (full || od != bd)
-            && maybe_relevant(e, bd, sd, od, full)?
-        {
+        if bd.is_some() && bd != sd && (full || od != bd) && maybe_relevant(e, bd, sd, od, full)? {
             return Ok(true);
         }
     }
