@@ -480,6 +480,11 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
         convert::filters()
             .session()
             .set_base_env_with(move || child.child_env_with(pager_started));
+        if config_check::reads_command_line(name) && !config_check::applies(name) {
+            if let Err(e) = repo::check_command_line(ctx) {
+                return Some(Err(e));
+            }
+        }
         if config_check::applies(name) {
             let checked = alias::EarlyConfig::load(ctx)
                 .and_then(|early| config_check::check(&early.config, name));
@@ -488,7 +493,7 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
             }
         }
         promisor::install(ctx, name);
-        return Some((cmd.run)(ctx, argv));
+        return Some((cmd.run)(ctx, argv).map(config_check::finish_late));
     }
     external::run(ctx, argv)
 }

@@ -322,6 +322,18 @@ pub fn fetch(
         specs.items.insert(0, parse_spec("HEAD", repo.hash)?);
     }
     let head_mode = follow_remote_head(repo, &remote.name);
+    if let Ok(Some(v)) = repo.config.string(format!(
+        "remote.{}.followremotehead",
+        remote.name.to_str_lossy()
+    )) {
+        let v = v.to_string().to_ascii_lowercase();
+        if !matches!(v.as_str(), "create" | "warn" | "always" | "never")
+            && !v.starts_with("warn-if-not-")
+        {
+            repo.sink
+                .warning(&format!("unrecognized followRemoteHEAD value '{v}' ignored"));
+        }
+    }
     let follow_head = !cmdline && !opts.prefetch && remote.is_configured() && head_mode != "never";
 
     let mut extra: Vec<String> = Vec::new();

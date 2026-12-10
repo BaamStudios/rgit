@@ -16,6 +16,8 @@ use rgit_config::{ConfigSet, IntWidth};
 
 use crate::Die;
 
+mod crules;
+mod custom;
 mod rules;
 
 /// The type a variable is parsed as.
@@ -41,52 +43,186 @@ impl Cmds {
 }
 
 pub(crate) struct Rule {
+    /// The name as git prints it, when not lower case.
+    pub shown: Option<&'static str>,
     /// `section.key` or `section.x.key` (any subsection), lower case.
     pub key: &'static str,
     pub kind: Kind,
     pub cmds: &'static Cmds,
 }
 
+/// Whether the canonical entry `name` is the rule key `key` (`x` stands
+/// for any subsection).
+fn key_matches(key: &str, name: &str) -> bool {
+    let (Some(first), Some(last)) = (name.find('.'), name.rfind('.')) else {
+        return false;
+    };
+    if first == last {
+        return key == name;
+    }
+    let (rs, rest) = key.split_once('.').unwrap_or_default();
+    let Some((rsub, rk)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    if rsub != "x" {
+        return key == name;
+    }
+    rs == &name[..first] && rk == &name[last + 1..]
+}
+
 /// The rule for a canonical entry name, if any.
-fn rule_for(name: &[u8]) -> Option<&'static Rule> {
-    let name = std::str::from_utf8(name).ok()?;
-    let first = name.find('.')?;
-    let last = name.rfind('.')?;
-    let sub = first != last;
-    rules::RULES.iter().find(|r| {
-        if !sub {
-            return r.key == name;
-        }
-        let (rs, rest) = r.key.split_once('.').unwrap_or_default();
-        let Some((rsub, rk)) = rest.rsplit_once('.') else {
-            return false;
-        };
-        rsub == "x" && rs == &name[..first] && rk == &name[last + 1..]
-    })
+fn rule_for(name: &str) -> Option<&'static Rule> {
+    rules::RULES.iter().find(|r| key_matches(r.key, name))
+}
+
+/// The value rule for a canonical entry name, if any.
+fn crule_for(name: &str, command: &str) -> Option<&'static custom::CRule> {
+    crules::CRULES
+        .iter()
+        .find(|r| key_matches(r.key, name) && r.cmds.has(command))
 }
 
 /// Whether any variable is validated in `command`.
 pub fn applies(command: &str) -> bool {
     rules::RULES.iter().any(|r| r.cmds.has(command))
+        || crules::CRULES.iter().any(|r| r.cmds.has(command))
 }
 
 /// Check the typed variables of `config` that `command` validates; the
 /// first bad value in reading order is fatal.
 pub fn check(config: &ConfigSet, command: &str) -> Result<(), Die> {
     for e in config.entries() {
-        let Some(rule) = rule_for(&e.name) else {
+        let Ok(name) = std::str::from_utf8(&e.name) else {
             continue;
         };
-        if !rule.cmds.has(command) {
-            continue;
+        if name == "fetch.followremotehead" && matches!(command, "fetch" | "pull") {
+            let v = e.value.as_ref().map(|v| v.to_string()).unwrap_or_default();
+            if !matches!(v.as_str(), "create" | "warn" | "always" | "never") {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    crate::argv::stderr(),
+                    "warning: unrecognized fetch.followRemoteHEAD value '{v}' ignored"
+                );
+            }
         }
-        let r = match rule.kind {
-            Kind::Bool => e.bool().map(|_| ()),
-            Kind::Int(w) => e.int(w).map(|_| ()),
-        };
-        if let Err(err) = r {
-            return Err(Die::Fatal(err.to_string()));
+        let mut failed: Option<custom::Fail> = None;
+        if let Some(rule) = rule_for(name).filter(|r| r.cmds.has(command)) {
+            let r = match rule.kind {
+                Kind::Bool => e.bool().map(|_| ()),
+                Kind::Int(w) => e.int(w).map(|_| ()),
+            };
+            if let Err(mut err) = r {
+                if let Some(shown) = rule.shown {
+                    err.name = shown.into();
+                }
+                let mut f = custom::Fail {
+                    pre: Vec::new(),
+                    fatal: err.to_string(),
+                };
+                if name == "format.noprefix" {
+                    f.pre.clear();
+                }
+                if name == "core.fsyncobjectfiles" {
+                    f.pre.push(
+                        "warning: core.fsyncObjectFiles is deprecated; use core.fsync instead"
+                            .to_owned(),
+                    );
+                }
+                failed = Some(f);
+            }
+        }
+        if failed.is_none() {
+            if let Some(rule) = crule_for(name, command) {
+                if let Err(f) = custom::check(e, rule.v, config) {
+                    failed = Some(f);
+                }
+            }
+        }
+        if let Some(f) = failed {
+            return die(name, command, f).map_or(Ok(()), Err);
         }
     }
     Ok(())
+}
+
+/// What a bad value ends the command with.
+fn die(name: &str, command: &str, f: custom::Fail) -> Option<Die> {
+    use std::io::Write as _;
+    let mut err = crate::argv::stderr();
+    for l in &f.pre {
+        let _ = writeln!(err, "{l}");
+    }
+    if command == "gc" {
+        if let Some((_, rc, tail)) = rules::GC_TAILS.iter().find(|(k, ..)| key_matches(k, name)) {
+            let _ = writeln!(err, "fatal: {}", f.fatal);
+            for line in *tail {
+                let _ = writeln!(err, "{}", line.replace("{M}", &format!("fatal: {}", f.fatal)));
+            }
+            return Some(Die::Exit(*rc));
+        }
+    }
+    if let Some((_, cmds)) = rules::LATE.iter().find(|(k, _)| key_matches(k, name)) {
+        if let Some((_, rc)) = cmds.iter().find(|(c, _)| *c == command) {
+            // A child of the command (`maintenance`, `gc --auto`) reads
+            // it after the work is done.
+            let mut lines = f.pre.clone();
+            lines.push(format!("fatal: {}", f.fatal));
+            if let Ok(mut g) = LATE_REPORT.lock() {
+                *g = Some((lines, *rc));
+            }
+            return None;
+        }
+    }
+    if name == "format.noprefix" {
+        let _ = writeln!(err, "fatal: {}", f.fatal);
+        let _ = writeln!(
+            err,
+            "hint: 'format.noprefix' used to accept any value and treat that as 'true'."
+        );
+        let _ = writeln!(
+            err,
+            "hint: Now it only accepts boolean values, like what 'diff.noprefix' does."
+        );
+        return Some(Die::Exit(rgit_options::EXIT_FATAL));
+    }
+    Some(Die::Fatal(f.fatal))
+}
+
+/// The report of a child that failed after the command was done, and the
+/// exit status git ends with then.
+static LATE_REPORT: std::sync::Mutex<Option<(Vec<String>, i32)>> = std::sync::Mutex::new(None);
+
+/// Print the report of a failed child and return the status to end with.
+pub fn finish_late(natural: i32) -> i32 {
+    use std::io::Write as _;
+    let Some((lines, rc)) = LATE_REPORT.lock().ok().and_then(|mut g| g.take()) else {
+        return natural;
+    };
+    let mut err = crate::argv::stderr();
+    for l in lines {
+        let _ = writeln!(err, "{l}");
+    }
+    if natural == 0 { rc } else { natural }
+}
+
+/// Commands that do not read the command line configuration at their
+/// start (git reports an invalid `-c` entry in all others).
+const NO_COMMAND_LINE_CHECK: &[&str] = &[
+    "check-ref-format",
+    "config",
+    "credential-cache",
+    "credential-store",
+    "get-tar-commit-id",
+    "help",
+    "mailsplit",
+    "stripspace",
+    "upload-archive--writer",
+    "url-parse",
+    "version",
+];
+
+/// Whether `command` reports invalid `-c` / `GIT_CONFIG_*` entries itself
+/// at its start.
+pub fn reads_command_line(command: &str) -> bool {
+    !NO_COMMAND_LINE_CHECK.contains(&command)
 }
