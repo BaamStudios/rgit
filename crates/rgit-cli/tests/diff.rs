@@ -411,6 +411,32 @@ fn diff_no_index_absolute_paths_match_git() {
     compare_all(&mut fx, &cmds);
 }
 
+/// A renamed pair where a name needs quoting is shown whole, not
+/// compacted into `{old => new}`.
+#[test]
+fn rename_with_quoted_names_is_not_compacted() {
+    let body: String = (1..=20).map(|i| format!("{i}\n")).collect();
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"])
+        .write("x/f", &body)
+        .write("d\\b/o", &body)
+        .write("q\"r/o", &body)
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "base"])
+        .git(["mv", "x/f", "x/g\\h"])
+        .git(["mv", "d\\b/o", "d\\b/n"])
+        .git(["mv", "q\"r/o", "q\"r/n"])
+        .git(["add", "-A"]);
+    let cmds: Vec<Vec<&str>> = vec![
+        vec!["diff", "--cached", "-M", "--stat"],
+        vec!["diff", "--cached", "-M", "--summary"],
+        vec!["diff", "--cached", "-M", "--numstat"],
+        vec!["-c", "core.quotepath=off", "diff", "--cached", "-M", "--stat"],
+    ];
+    compare_all(&mut fx, &cmds);
+}
+
 /// `--relative` also leaves out unmerged paths outside the directory.
 #[test]
 fn relative_leaves_out_unmerged_paths() {
