@@ -10,7 +10,7 @@
 //! The histories come from a fixed pseudo-random generator, so a failure
 //! names a seed that reproduces it.
 
-use rgit_difftest::{Check, Fixture};
+use rgit_difftest::{Check, Fixture, Normalizer};
 
 /// A small linear congruential generator (Numerical Recipes constants).
 struct Lcg(u64);
@@ -168,6 +168,22 @@ fn command_lines(h: &History, seed: u64) -> Vec<Vec<String>> {
     out
 }
 
+/// Compares `args` on both sides. Without `--color`, colour sequences are
+/// dropped from git's output: Homebrew's git 2.56.1 (macOS) colours the
+/// dashes of an octopus merge even when colour is off, git on Linux and
+/// Windows does not.
+fn compare_graph<S: AsRef<str>>(fx: &mut Fixture, args: &[S]) {
+    let coloured = args.iter().any(|a| a.as_ref().starts_with("--color"));
+    let mut c = fx
+        .compare(args.iter().map(AsRef::as_ref))
+        .read_only()
+        .checks([Check::ExitCode, Check::Stdout]);
+    if !coloured {
+        c = c.normalize_stdout(Normalizer::regex("\x1b\\[[0-9;]*m", ""));
+    }
+    c.run();
+}
+
 fn same_as_git(seeds: std::ops::Range<u64>) {
     for seed in seeds {
         let h = generate(seed);
@@ -175,10 +191,7 @@ fn same_as_git(seeds: std::ops::Range<u64>) {
         for args in command_lines(&h, seed) {
             // Unknown revisions (a deleted tip in `a...b`) fail the same
             // way on both sides; the output and the exit code must match.
-            fx.compare(&args)
-                .read_only()
-                .checks([Check::ExitCode, Check::Stdout])
-                .run();
+            compare_graph(&mut fx, &args);
         }
     }
 }
@@ -193,10 +206,10 @@ fn every_lane_limit_matches_git() {
         let Some(mut fx) = build(&h) else { return };
         for limit in 1..=10 {
             let limit = format!("--graph-lane-limit={limit}");
-            fx.compare(["log", "--graph", "--oneline", "--all", limit.as_str()])
-                .read_only()
-                .checks([Check::ExitCode, Check::Stdout])
-                .run();
+            compare_graph(
+                &mut fx,
+                &["log", "--graph", "--oneline", "--all", limit.as_str()],
+            );
         }
     }
 }
@@ -232,10 +245,7 @@ fn merge_with_a_repeated_parent_is_an_octopus() {
         vec!["log", "--graph", "--oneline", "--all", "--color=always"],
         vec!["log", "--graph", "--oneline", "c4"],
     ] {
-        fx.compare(&args)
-            .read_only()
-            .checks([Check::ExitCode, Check::Stdout])
-            .run();
+        compare_graph(&mut fx, &args);
     }
 }
 
@@ -271,10 +281,7 @@ fn source_names_follow_the_date_order_walk() {
             "--all",
         ],
     ] {
-        fx.compare(&args)
-            .read_only()
-            .checks([Check::ExitCode, Check::Stdout])
-            .run();
+        compare_graph(&mut fx, &args);
     }
 }
 
@@ -335,9 +342,6 @@ fn first_parent_boundary_matches_git() {
             "--all",
         ],
     ] {
-        fx.compare(&args)
-            .read_only()
-            .checks([Check::ExitCode, Check::Stdout])
-            .run();
+        compare_graph(&mut fx, &args);
     }
 }
