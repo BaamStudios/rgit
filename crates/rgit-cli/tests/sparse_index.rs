@@ -297,3 +297,45 @@ fn status_writes_a_converted_index() {
     run_rgit(&fx, &["status"]);
     assert_eq!(index_entries(&fx), sparse);
 }
+
+#[test]
+fn sparse_directories_stay_whole() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    // Plumbing and porcelain that read the index without its files.
+    for args in [
+        &["write-tree"][..],
+        &["diff-files"],
+        &["diff-index", "--cached", "HEAD"],
+        &["grep", "--cached", "-n", "a", "--", "folder1"],
+        &["grep", "--cached", "-c", "a"],
+        &["ls-files", "--sparse", "-s", "folder2"],
+        &["cat-file", "-p", ":folder2/a"],
+        &["rev-parse", ":folder1/0/1"],
+        &["clean", "-n"],
+        &["restore", "--source=side", "--staged", "."],
+        &["ls-files", "--sparse", "--stage"],
+        &["reset", "--hard"],
+        &["rm", "--cached", "-r", "folder1"],
+        &["ls-files", "--sparse", "--stage"],
+        &["reset", "--hard"],
+    ] {
+        step(&mut fx, args);
+    }
+    // update-index on files inside the cone and on a directory outside it.
+    fx = fx.write("deep/a", "u\n");
+    step(&mut fx, &["update-index", "deep/a"]);
+    step(&mut fx, &["update-index", "--again"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["commit", "-q", "-a", "-m", "u"]);
+    // Moving between commits that differ outside the cone.
+    step(&mut fx, &["switch", "-q", "side"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    step(&mut fx, &["switch", "-q", "main"]);
+    step(&mut fx, &["cherry-pick", "side"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+    fx = fx.write("deep/a", "stashed\n");
+    step(&mut fx, &["stash", "-q"]);
+    step(&mut fx, &["stash", "pop", "-q"]);
+    step(&mut fx, &["status", "--porcelain=v2"]);
+}

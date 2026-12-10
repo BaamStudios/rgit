@@ -561,7 +561,11 @@ impl ps::PushSteps for Steps<'_> {
         use crate::diff::collect::{self, WorkTree};
         let head = self.head.as_ref().ok_or(Failed)?.commit;
         let tree = commit_parts(self.repo, &head).map(|(t, _)| t).ok_or(Failed)?;
-        let (index, mtime) = self.repo.read_index().map_err(report)?;
+        // Sparse directory entries holding what `HEAD` has there are
+        // skipped by the comparison.
+        let (mut index, mtime) = self.repo.read_index_sparse().map_err(report)?;
+        crate::sparse_index::expand_unless_same(self.repo, &mut index, Some(tree)).map_err(report)?;
+        let index = index;
         let die = |e: rgit_porcelain::diff::DiffError| report(e.into());
         // Staged: `diff-index --cached HEAD`.
         let spec = parse_pathspec(self.repo, self.opts)?;
@@ -625,7 +629,7 @@ impl ps::PushSteps for Steps<'_> {
     }
 
     fn index_tree(&mut self) -> Option<ObjectId> {
-        let (index, _) = self.repo.read_index().ok()?;
+        let (index, _) = self.repo.read_index_sparse().ok()?;
         rgit_commit::write_tree(self.repo.odb(), &index, &Default::default()).ok()
     }
 
@@ -667,7 +671,7 @@ impl ps::PushSteps for Steps<'_> {
     fn clean(&mut self, _untracked: Untracked, files: &[Vec<u8>]) -> Result<(), Failed> {
         let root = self.repo.work_tree().map_err(|_| Failed)?;
         ps::remove_untracked(&root, files);
-        let (index, _) = self.repo.read_index().map_err(|_| Failed)?;
+        let (index, _) = self.repo.read_index_sparse().map_err(|_| Failed)?;
         ps::remove_empty_dirs(&root, &index);
         Ok(())
     }
@@ -830,7 +834,7 @@ fn untracked_tree(repo: &Repo, files: &[Vec<u8>]) -> Option<ObjectId> {
 /// `HEAD`). A file replaced by a directory counts as deleted.
 fn work_tree_state(repo: &Repo, changed: &[Vec<u8>]) -> Result<ObjectId, Failed> {
     use rgit_index::{AddOptions, Stage};
-    let (mut index, mtime) = repo.read_index().map_err(|_| Failed)?;
+    let (mut index, mtime) = repo.read_index_sparse().map_err(|_| Failed)?;
     for p in changed {
         if let Some(e) = index.get(p, Stage::MERGED) {
             if e.flags.intent_to_add {

@@ -916,6 +916,8 @@ pub fn keep_new(
     let opts = AddOptions {
         paths,
         ok_to_replace: true,
+        // Sparse directory entries end in a slash.
+        skip_path_check: merged.is_sparse_index(),
         ..Default::default()
     };
     let mut index: Index = merged.clone();

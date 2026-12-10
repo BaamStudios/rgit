@@ -1286,6 +1286,7 @@ impl Repository {
             }
             None => None,
         };
+        let mut head_lookup = head.as_ref().map(|h| move |p: &[u8]| h.get(p).copied());
         let filter = Rc::new(Filter::new(self, Rc::new(index.clone()))?);
         let checker = Checker::new(top, hash, crate::status::stat_options(self), mtime)
             .with_filter(filter as Rc<dyn rgit_worktree::stat::ContentFilter>);
@@ -1296,7 +1297,9 @@ impl Repository {
         let problems = rgit_porcelain::rm::check(
             &mut rgit_porcelain::rm::CheckContext {
                 root: top,
-                head: head.as_ref(),
+                head: head_lookup
+                    .as_mut()
+                    .map(|f| f as &mut dyn FnMut(&[u8]) -> Option<ObjectId>),
                 checker: &checker,
                 cached,
                 submodule_changed: &mut submodule_changed,

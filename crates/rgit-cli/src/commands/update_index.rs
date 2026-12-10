@@ -174,6 +174,7 @@ impl State<'_> {
 
     /// Handle one path (relative to the top).
     fn update_one(&mut self, path: &[u8]) -> Result<(), Stop> {
+        self.open_up(Some(path))?;
         let shown = lossy(path);
         if !rgit_index::verify_path(path, &crate::index_config::path_options()) {
             eprintln!("{}", msg::ignoring_path(&shown));
@@ -428,7 +429,21 @@ impl State<'_> {
         Ok(())
     }
 
+    /// The files of the sparse directory holding `path` (`None`: of all
+    /// of them) are needed from here on.
+    fn open_up(&mut self, path: Option<&[u8]>) -> Result<(), Stop> {
+        if !self.index.is_sparse() {
+            return Ok(());
+        }
+        match path {
+            Some(p) => crate::sparse_index::expand_for_path_in(self.repo, &mut self.index, p),
+            None => crate::sparse_index::expand(self.repo, &mut self.index),
+        }
+        .map_err(Stop::Die)
+    }
+
     fn cacheinfo(&mut self, mode: &str, sha: &str, path: &str) -> Result<(), Stop> {
+        self.open_up(Some(path.as_bytes()))?;
         let bad = || Stop::Die(Die::Output(usage_error(msg::CACHEINFO_ARGS)));
         let mode = u32::from_str_radix(mode, 8).map_err(|_| bad())?;
         let id = ObjectId::from_hex(self.repo.hash, sha.as_bytes()).map_err(|_| bad())?;
@@ -546,6 +561,7 @@ impl State<'_> {
 
     /// `--again`: update the entries that differ from `HEAD`.
     fn again(&mut self, ctx: &Context, args: &[String]) -> Result<(), Stop> {
+        self.open_up(None)?;
         let mut head: HashMap<Vec<u8>, (u32, ObjectId)> = HashMap::new();
         if let Some(tree) = self.head_tree {
             flatten_tree(self.repo, &tree, b"", &mut head);
@@ -632,6 +648,7 @@ impl State<'_> {
             let mode = u32::from_str_radix(mode, 8).map_err(|_| malformed())?;
             let id = ObjectId::from_hex(hash, sha.as_bytes()).map_err(|_| malformed())?;
             let stage = Stage::new(stage).ok_or_else(malformed)?;
+            self.open_up(Some(&path))?;
             if !rgit_index::verify_path(&path, &crate::index_config::path_options()) {
                 return Err(fatal(msg::malformed_index_info(&lossy(&raw))));
             }
@@ -1091,7 +1108,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         .resolve("HEAD")
         .and_then(|id| repo.peel_to(id, ObjectKind::Tree));
     let repo = repo;
-    let (index, index_mtime) = repo.read_index()?;
+    // Sparse directory entries stay until a path inside one is named.
+    let (index, index_mtime) = repo.read_index_sparse()?;
     let mut st = State {
         repo: &repo,
         head_tree,

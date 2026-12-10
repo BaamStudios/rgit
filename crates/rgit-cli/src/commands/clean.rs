@@ -650,7 +650,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ex.add_pattern(p.as_bytes());
     }
 
-    let (index, _) = repo.read_index()?;
+    let (index, _) = repo.read_index_sparse()?;
     if !no_ignore.get() {
         untracked::use_skip_worktree_ignores(&repo, &index, b".gitignore", &mut ex);
     }

@@ -507,7 +507,7 @@ pub(crate) fn run_as(ctx: &mut Context, argv: &[String], reflog: Option<&str>) -
     // conflicted `checkout -m`).
     if mode == SOFT
         && (repo.setup.git_dir.join("MERGE_HEAD").exists()
-            || repo.read_index()?.0.has_conflicts())
+            || repo.read_index_sparse()?.0.has_conflicts())
     {
         return Err(Die::Fatal(msg::SOFT_IN_MERGE.to_owned()));
     }

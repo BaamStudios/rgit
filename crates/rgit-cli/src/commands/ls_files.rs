@@ -745,7 +745,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let prefix = repo.prefix();
 
-    let (index, index_mtime) = repo.read_index()?;
+    let (mut index, index_mtime) = repo.read_index_sparse()?;
     if recurse_submodules.get()
         && (others.get()
             || killed.get()
@@ -760,10 +760,19 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if recurse_submodules.get() && error_unmatch.get() {
         return Err(Die::Fatal(msg::RECURSE_ERROR_UNMATCH.to_string()));
     }
+    // The sparse directory entries stay for `--sparse`; the files of the
+    // sparse directories the pathspec matches or reaches into are listed
+    // otherwise (below, once the pathspec is known), and the other
+    // sparse directories have nothing to show. Combined with a tree or the
+    // submodules' files everything is expanded.
+    if with_tree.borrow().is_some() || recurse_submodules.get() {
+        crate::sparse_index::expand(&repo, &mut index)?;
+    }
     let mut entries: Vec<Entry> = match sparse
         .get()
         .then(|| crate::sparse_index::sparse_view(&index))
         .flatten()
+        .filter(|_| !index.is_sparse())
     {
         Some(view) => view.entries().to_vec(),
         None => index.entries().to_vec(),
@@ -831,6 +840,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // Listing index entries needs the files of sparse directories.
     if !sparse.get() && (show.cached || show.stage || show.deleted || show.modified) {
         crate::sparse_index::expand_for_pathspec(&pathspec);
+    }
+    if !sparse.get() && index.is_sparse() {
+        if show.cached || show.stage || show.deleted || show.modified {
+            crate::sparse_index::expand_matching(&repo, &mut index, &pathspec)?;
+        } else if !crate::sparse_index::is_sparse() {
+            crate::sparse_index::expand(&repo, &mut index)?;
+        }
+        entries = index.entries().to_vec();
     }
 
     let mut ex = if excludes.is_empty() {

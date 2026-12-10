@@ -159,6 +159,36 @@ pub fn read_file_in(
     with_io(|io| io.read(path, kind, opts, git_dir))
 }
 
+/// Whether `path` lies inside a sparse directory entry of `index` (read
+/// with `keep_sparse` and passed through [`before_sparse_read`]); the
+/// directory's own name (with its slash) is not a path of the index.
+pub fn inside_sparse_dir(index: &Index, path: &[u8]) -> bool {
+    index
+        .sparse_origin()
+        .is_some_and(|o| o.dir_containing(path).is_some())
+}
+
+/// Reads the index file for looking `path` up: a sparse index stays sparse
+/// unless `path` lies inside a sparse directory (then it is expanded, and
+/// the expansion is reported as git's is, see [`note_lookup`]).
+pub fn read_file_for(
+    file: &Path,
+    kind: rgit_hash::HashKind,
+    path: &[u8],
+) -> Result<Index, rgit_index::Error> {
+    let opts = rgit_index::ReadOptions {
+        keep_sparse: true,
+        ..rgit_index::ReadOptions::default()
+    };
+    let mut index = read_file(file, kind, &opts)?;
+    before_sparse_read(&mut index);
+    if inside_sparse_dir(&index, path) {
+        index = read_file(file, kind, &rgit_index::ReadOptions::default())?;
+    }
+    note_lookup(&index, path);
+    Ok(index)
+}
+
 /// [`Index::write_file`] with the hooks of the command line (collapsing
 /// the repository's sparse index, running `post-index-change`).
 pub fn write_file(
@@ -330,6 +360,19 @@ pub fn expand(repo: &Repo, index: &mut Index) -> Result<(), Die> {
     rgit_porcelain::sparse::expand(index, &mut read).map_err(|e| repo.index_error(&e))
 }
 
+/// Replaces the sparse directory entries of `index` that `pathspec`
+/// matches or may match inside by their files (see
+/// [`rgit_porcelain::sparse::expand_matching`]).
+pub fn expand_matching(
+    repo: &Repo,
+    index: &mut Index,
+    pathspec: &rgit_pathspec::Pathspec,
+) -> Result<(), Die> {
+    let mut read = |id: &ObjectId| repo.read_tree_data(id).map(|d| d.to_vec());
+    rgit_porcelain::sparse::expand_matching(index, pathspec, &mut read)
+        .map_err(|e| repo.index_error(&e))
+}
+
 /// [`expand`] unless every sparse directory entry of `index` names the
 /// tree `tree` (`None`: the empty tree) has at its path: then comparing
 /// `index` with `tree` can skip those directories.
@@ -344,10 +387,43 @@ pub fn expand_unless_same(
     Ok(())
 }
 
+/// [`expand_for_pathspec`] for an index read with [`Repo::read_index_sparse`]:
+/// the logical state expands as git's does, and the sparse directory
+/// entries are replaced by their files when `pathspec` may match inside
+/// one (or the logical state is expanded now), as the command then needs
+/// them.
+pub fn expand_for_pathspec_in(
+    repo: &Repo,
+    index: &mut Index,
+    pathspec: &rgit_pathspec::Pathspec,
+) -> Result<(), Die> {
+    expand_for_pathspec(pathspec);
+    if index.is_sparse() && (!is_sparse() || pathspec_reaches_inside(index, pathspec)) {
+        expand(repo, index)?;
+    }
+    Ok(())
+}
+
 /// Expands (see [`SparseIndex::ensure_full`]) when `path` lies inside a sparse
 /// directory entry of the logically sparse index.
 pub fn expand_for_path(path: &[u8]) {
     STATE.with(|s| s.borrow_mut().expand_for_path(path));
+}
+
+/// [`expand_for_path`] for an index read with [`Repo::read_index_sparse`]:
+/// the sparse directory entries are replaced by their files when `path`
+/// lies inside one.
+pub fn expand_for_path_in(repo: &Repo, index: &mut Index, path: &[u8]) -> Result<(), Die> {
+    expand_for_path(path);
+    if index.is_sparse() && !is_sparse() {
+        expand(repo, index)?;
+    }
+    Ok(())
+}
+
+/// See [`SparseIndex::ensure_full`]: the command needs every file entry.
+pub fn ensure_full() {
+    STATE.with(|s| s.borrow_mut().ensure_full());
 }
 
 /// See [`SparseIndex::expand_for_pathspec`].

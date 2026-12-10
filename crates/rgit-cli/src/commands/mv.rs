@@ -86,6 +86,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             Die::Fatal(e.to_string())
         })?;
     let (mut index, index_mtime) = repo.read_index()?;
+    // Moving needs the files of every sparse directory.
+    crate::sparse_index::ensure_full();
     let checker = repo.checker(index_mtime)?;
     let patterns = crate::sparse::load(&repo);
     let advisor = ctx.advisor(&repo.config)?;

@@ -840,7 +840,7 @@ impl pick::PickHost for PickCli<'_, '_> {
     }
 
     fn index(&mut self) -> Result<rgit_index::Index, Fail> {
-        Ok(self.repo.read_index()?.0)
+        Ok(self.repo.read_index_sparse()?.0)
     }
 
     fn write_tree(&mut self, index: &rgit_index::Index) -> Result<ObjectId, Fail> {
@@ -1350,7 +1350,8 @@ pub(crate) fn two_way(
     let work_tree = repo.work_tree()?;
     let index_path = repo.setup.cwd.join(repo.index_path());
     let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
-    let (mut index, mtime) = repo.read_index()?;
+    // Unpacking keeps sparse directory entries the trees agree with.
+    let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
     crate::switch_branch::refresh_stat(&mut index, &checker);
     let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
@@ -1365,8 +1366,10 @@ pub(crate) fn two_way(
         .map(|r| r.conflicts.iter().map(|c| c.path.clone()).collect())
         .unwrap_or_default();
     visible.sort();
+    let sparse_dirs = crate::sparse_index::sparse_dirs();
     let mut opts = rgit_unpack::Options {
         sparse: sparse_patterns.as_ref(),
+        sparse_dirs: &sparse_dirs,
         visible: &visible,
         update: true,
         show_all_errors: true,
