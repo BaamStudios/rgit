@@ -779,6 +779,7 @@ impl Host for Cli<'_> {
 /// format cannot be told.
 fn read_mails(
     inputs: &[PathBuf],
+    start: &Path,
     format: Option<Format>,
     keep_cr: bool,
 ) -> Result<Option<Vec<Vec<u8>>>, Die> {
@@ -801,7 +802,7 @@ fn read_mails(
             }
             let d = std::fs::read(p).map_err(|e| {
                 Die::Fatal(msg::could_not_open(
-                    &p.to_string_lossy(),
+                    &rgit_bstr::from_os(p.strip_prefix(start).unwrap_or(p).as_os_str()),
                     &crate::global::strerror(&e),
                 ))
             })?;
@@ -1120,8 +1121,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         -1 => keep_cr_default,
         v => v == 1,
     };
-    let inputs: Vec<PathBuf> = args.iter().map(|a| start.join(a)).collect();
-    let mails = match read_mails(&inputs, format, keep_cr)? {
+    let inputs: Vec<PathBuf> = args.iter().map(|a| start.join(&*crate::argv::path(a))).collect();
+    let mails = match read_mails(&inputs, &start, format, keep_cr)? {
         Some(m) => m,
         None => {
             eprintln!("{}", msg::FORMAT_DETECTION_FAILED);

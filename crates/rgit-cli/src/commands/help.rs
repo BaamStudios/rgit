@@ -412,7 +412,7 @@ fn show_man(ctx: &Context, early: &EarlyConfig, page: &str) -> CmdResult {
     if let Some(code) = exec_man(ctx, early, page) {
         return Ok(code);
     }
-    eprintln!("{}", msg::online_manual(page));
+    online_hint(page);
     Err(Die::Fatal(msg::NO_MAN_VIEWER.into()))
 }
 
@@ -480,7 +480,7 @@ fn exec_man(ctx: &Context, early: &EarlyConfig, page: &str) -> Option<i32> {
     let status = exec_viewer(ctx, &path, &[page])?;
     // man-db's "page not found": rgit installs no manual pages.
     if status.code() == Some(16) {
-        eprintln!("{}", msg::online_manual(page));
+        online_hint(page);
     }
     Some(exit_code(status))
 }
@@ -558,7 +558,7 @@ fn show_info(ctx: &Context, page: &str) -> CmdResult {
     match Command::new("info").arg(page).envs(ctx.child_env()).status() {
         Ok(s) => Ok(exit_code(s)),
         Err(_) => {
-            eprintln!("{}", msg::online_manual(page));
+            online_hint(page);
             Err(Die::Fatal(msg::NO_INFO_VIEWER.into()))
         }
     }
@@ -743,4 +743,12 @@ fn config_variables() -> std::collections::BTreeSet<String> {
         }
     }
     out
+}
+
+/// Where to read the manual that rgit does not ship: said only to a
+/// person at a terminal, so scripts see git's output.
+fn online_hint(page: &str) {
+    if crate::callbacks::stderr_is_terminal() {
+        eprintln!("{}", msg::online_manual(page));
+    }
 }

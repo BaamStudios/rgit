@@ -8,11 +8,17 @@ use std::fmt::Display;
 use bstr::BStr;
 
 pub(crate) fn key_no_section(key: &BStr) -> String {
-    format!("key does not contain a section: {}", rgit_bstr::from_bytes(key))
+    format!(
+        "key does not contain a section: {}",
+        rgit_bstr::from_bytes(key)
+    )
 }
 
 pub(crate) fn key_no_variable(key: &BStr) -> String {
-    format!("key does not contain variable name: {}", rgit_bstr::from_bytes(key))
+    format!(
+        "key does not contain variable name: {}",
+        rgit_bstr::from_bytes(key)
+    )
 }
 
 pub(crate) fn invalid_key(key: &BStr) -> String {
