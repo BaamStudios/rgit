@@ -735,10 +735,30 @@ fn adjust_msys_environment() {
     }
 }
 
+/// Commands that read packs through the whole object database. They run
+/// without transparent huge pages and give the pages of their own code back
+/// while they run (#654, owner decision 2026-12-10), so that their peak
+/// resident size is not above git's: huge pages cost them 4 to 6 MiB of
+/// heap, the 30 MB executable 4 MiB of touched code. Measured on linux.git
+/// (`cat-file --batch-all-objects --batch-check`: 11.5 s -> 12.5 s, git 21 s)
+/// and on a 400 MiB pack they stay well under git's time. `rev-list` is not
+/// in the list: its peak is under git's anyway (3.9 against 4.0 GiB on
+/// linux.git) and huge pages and untrimmed code make it 13 % faster
+/// (docs/library/performance.md).
+#[cfg(target_os = "linux")]
+const PACK_COMMANDS: &[&str] = &[
+    "cat-file",
+    "fsck",
+    "index-pack",
+    "pack-objects",
+    "repack",
+    "verify-pack",
+];
+
 /// Commands that touch little memory and end quickly: transparent huge
 /// pages only cost them time (each 2 MiB page is zeroed on first touch)
-/// and memory, while the commands that walk history or packs gain from
-/// them (#952).
+/// and memory, while the commands that walk history gain from them
+/// (#952).
 #[cfg(target_os = "linux")]
 const SMALL_COMMANDS: &[&str] = &[
     "add",
@@ -817,7 +837,8 @@ fn tune_huge_pages<'a>(
     argv: impl IntoIterator<Item = &'a std::ffi::OsStr> + Clone,
     env_limits_pack_memory: bool,
 ) {
-    let small = command_name(argv.clone()).is_some_and(|c| SMALL_COMMANDS.contains(&c))
+    let small = command_name(argv.clone())
+        .is_some_and(|c| SMALL_COMMANDS.contains(&c) || PACK_COMMANDS.contains(&c))
         || env_limits_pack_memory
         || limits_pack_memory(argv);
     // SAFETY: prctl with integer arguments only.
@@ -845,6 +866,13 @@ pub(crate) fn pack_memory_limited() {
     unsafe {
         libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
     }
+    trim_code_pages();
+}
+
+/// A thread gives the pages of the program's own code back every
+/// millisecond (see [`PACK_COMMANDS`]).
+#[cfg(target_os = "linux")]
+pub(crate) fn trim_code_pages() {
     static TRIM: std::sync::Once = std::sync::Once::new();
     TRIM.call_once(|| {
         // A thread gives the pages of the program's own code back every
@@ -1092,6 +1120,15 @@ fn main() {
     {
         let argv: Vec<_> = std::env::args_os().take(16).collect();
         tune_huge_pages(argv.iter().map(std::ffi::OsString::as_os_str), false);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let argv: Vec<_> = std::env::args_os().take(16).collect();
+        if command_name(argv.iter().map(std::ffi::OsString::as_os_str))
+            .is_some_and(|c| PACK_COMMANDS.contains(&c))
+        {
+            trim_code_pages();
+        }
     }
     reset_sigpipe();
     die_by_sigpipe_on_broken_stdout();

@@ -557,7 +557,7 @@ fn packed_git_limit_bounds_resident_memory() {
         "-c",
         "core.packedGitWindowSize=1m",
     ]);
-    assert!(free > 40 << 10, "unbounded: {free} KiB");
+    assert!(free > 30 << 10, "unbounded: {free} KiB");
     assert!(
         bounded < 30 << 10,
         "bounded: {bounded} KiB (unbounded {free})"
@@ -591,7 +591,7 @@ fn packed_git_limit_bounds_resident_memory() {
         assert!(s.success());
         kib
     };
-    assert!(verify(&[]) > 40 << 10);
+    assert!(verify(&[]) > 30 << 10);
     assert!(
         verify(&[
             "-c",
