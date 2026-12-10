@@ -150,9 +150,11 @@ pub fn select<'a>(
         // Missing reflog entries are skipped, but not a missing parent of
         // a commit only a reflog reaches.
         walk.strict_parents = true;
-        let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
-        walk.walk(&strict, false)?;
-        walk.walk(&roots.weak, true)?;
+        // One walk from all the tips, so that commits of the same date
+        // come out in the order git's single queue gives them.
+        let mut tips: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
+        tips.extend(roots.weak.iter().filter(|id| odb.contains(id)).copied());
+        walk.walk(&tips, false)?;
     }
 
     // What goes into the new pack: a copy of the walk's list only when

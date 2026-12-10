@@ -1288,3 +1288,50 @@ fn shallow_fetch_from_bitmapped_repo_gets_all_objects() {
     );
     git(&shallow, &["fsck", "--no-dangling"]);
 }
+
+/// `repack -adb` of a history whose commits share one date (and have
+/// reflog entries): git walks all tips in one queue, so the commits are
+/// packed in another order than a walk from the branch alone, and the
+/// bitmap selection (which follows the pack order) picks other commits.
+#[test]
+fn repack_bitmap_selection_of_equal_dates_matches_git() {
+    let mut fx =
+        fixture()
+            .git(["init", "-q", "-b", "main"])
+            .git(["config", "maintenance.auto", "false"]);
+    for c in 0..120 {
+        fx = fx
+            .write(format!("f{}", c % 7), format!("{c}\n"))
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", &format!("c{c}")]);
+    }
+    if fx.is_skipped() {
+        return;
+    }
+    let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
+    let selected = |bin: &Path| -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().join("r");
+        copy_dir(&fx.work_dir(), &d);
+        let out = run(&fx, bin, &d, &["repack", "-adbq"]);
+        assert!(out.status.success());
+        let revs = run(&fx, fx.reference_git(), &d, &["rev-list", "main"]);
+        String::from_utf8_lossy(&revs.stdout)
+            .lines()
+            .filter(|c| {
+                run(
+                    &fx,
+                    fx.reference_git(),
+                    &d,
+                    &["rev-list", "--test-bitmap", c],
+                )
+                .status
+                .success()
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    let want = selected(fx.reference_git());
+    assert!(!want.is_empty());
+    assert_eq!(want, selected(rgit));
+}
