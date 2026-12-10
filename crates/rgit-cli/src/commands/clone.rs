@@ -831,6 +831,12 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     for w in &repo.warnings {
         eprintln!("warning: {w}");
     }
+    // git lists the references of the --reference repositories once for
+    // the clone itself (it knows them as present); lines that are no ids
+    // of this repository's algorithm are warned about there.
+    if !local_mode && (!opts.reference.is_empty() || !opts.reference_if_able.is_empty()) {
+        let _ = repo.alternate_tips();
+    }
     // --reject-shallow (clone.rejectShallow): a local source is checked
     // here, a remote one when its shallow-info arrives.
     let reject_shallow = opts.reject_shallow.unwrap_or_else(|| {

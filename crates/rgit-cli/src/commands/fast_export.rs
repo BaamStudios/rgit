@@ -95,11 +95,14 @@ impl Anonymizer {
 
     fn refname(&mut self, name: &str) -> String {
         let b = name.as_bytes();
-        // `refs/<kind>/` stays as it is.
+        // `refs/heads/`, `refs/tags/` and `refs/remotes/` stay as they
+        // are; for any other `refs/` only that part does.
         let (keep, rest) = match b.strip_prefix(b"refs/") {
             Some(r) => match r.iter().position(|&c| c == b'/') {
-                Some(i) => (&b[..5 + i + 1], &r[i + 1..]),
-                None => (&b[..0], b),
+                Some(i) if matches!(&r[..i], b"heads" | b"tags" | b"remotes") => {
+                    (&b[..5 + i + 1], &r[i + 1..])
+                }
+                _ => (&b[..5], r),
             },
             None => (&b[..0], b),
         };
@@ -1101,7 +1104,11 @@ impl Exporter {
                 None => oid.to_hex(),
             }
         } else if self.no_data {
-            oid.to_hex()
+            // The ids of blobs and gitlinks are numbered in one sequence.
+            match &mut self.anon {
+                Some(a) => a.gitlink(oid).to_hex(),
+                None => oid.to_hex(),
+            }
         } else {
             match self.marks.get(oid) {
                 Some(m) => format!(":{m}"),

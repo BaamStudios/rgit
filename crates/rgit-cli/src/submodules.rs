@@ -185,7 +185,7 @@ pub fn worktree_state(
         let shown = dot_git.strip_prefix(&cwd).unwrap_or(&dot_git);
         crate::convert::die_now(&msg::not_a_git_repository(&shown.display().to_string()));
     }
-    let Some(head) = crate::repository::submodule_head(dir, hash) else {
+    let Some(head) = crate::repository::submodule_head_or_other(dir, hash) else {
         return st;
     };
     st.head = Some(head);
@@ -682,13 +682,25 @@ fn run_diff_trees(
     }
 }
 
+/// The empty tree in the object format of the repository at `git_dir`
+/// (the repository format, shared by its work trees through `commondir`).
 fn empty_tree(git_dir: &Path) -> String {
-    let kind = if std::fs::read_to_string(git_dir.join_git("config"))
-        .is_ok_and(|c| c.to_ascii_lowercase().contains("objectformat = sha256"))
-    {
-        rgit_hash::HashKind::Sha256
-    } else {
-        rgit_hash::HashKind::Sha1
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(c) => git_dir.join(c.trim_end_matches('\n')),
+        Err(_) => git_dir.to_path_buf(),
     };
+    let path = common.join("config");
+    let kind = std::fs::read(&path)
+        .ok()
+        .and_then(|data| {
+            rgit_config::parse_bytes(
+                &data,
+                rgit_config::Origin::File(path.clone()),
+                rgit_config::Scope::Local,
+            )
+            .ok()
+        })
+        .and_then(|set| rgit_repo::RepositoryFormat::from_config(&set).ok())
+        .map_or(rgit_hash::HashKind::Sha1, |f| f.object_format);
     ObjectId::empty_tree(kind).to_hex()
 }

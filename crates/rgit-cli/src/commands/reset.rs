@@ -165,7 +165,7 @@ fn refresh(
         }
         if e.mode.is_gitlink() {
             let dir = os_path(work_tree, e.path());
-            if repository::submodule_head(&dir, repo.hash).is_some_and(|h| h != e.id) {
+            if repository::submodule_head_or_other(&dir, repo.hash).is_some_and(|h| h != e.id) {
                 line(b'M', e.path());
             }
             continue;

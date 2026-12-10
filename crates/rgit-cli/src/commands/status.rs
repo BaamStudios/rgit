@@ -1885,7 +1885,7 @@ fn check_worktree_with(
                 c.sub = Some(st);
             }
             None => {
-                if repository::submodule_head(&dir, repo.hash).is_some_and(|h| h != e.id) {
+                if repository::submodule_head_or_other(&dir, repo.hash).is_some_and(|h| h != e.id) {
                     c.wt = b'M';
                 }
             }

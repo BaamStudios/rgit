@@ -863,7 +863,19 @@ impl<'a> Output<'a> {
     fn load(&self, side: &Side, path: &[u8]) -> Result<Loaded, Die> {
         if let (Some(dir), GITLINK_MODE) = (&side.file, type_bits(side.mode)) {
             // A submodule in the work tree: the commit checked out there.
-            let oid = crate::repository::submodule_head(dir, self.hash).unwrap_or(side.oid);
+            let oid = match crate::repository::submodule_head(dir, self.hash) {
+                Some(oid) => oid,
+                None if self.formats.needs_content()
+                    && crate::repository::submodule_of_other_hash(dir, self.hash) =>
+                {
+                    eprintln!("error: {}", crate::messages::add::DIFFERENT_HASH);
+                    return Err(Die::Fatal(format!(
+                        "cannot hash {}",
+                        String::from_utf8_lossy(path)
+                    )));
+                }
+                None => side.oid,
+            };
             return Ok(Loaded {
                 mode: side.mode,
                 oid,

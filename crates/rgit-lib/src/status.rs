@@ -1036,7 +1036,8 @@ impl Repository {
         if rule == IgnoreSubmodules::All {
             return st;
         }
-        let Some(head) = rgit_porcelain::submodule::submodule_head(dir, self.object_format())
+        let Some(head) =
+            rgit_porcelain::submodule::submodule_head_or_other(dir, self.object_format())
         else {
             return st;
         };

@@ -10,6 +10,35 @@ use rgit_refs::RefStore;
 /// directory `dir`: its `.git` directory or `gitdir:` file, then `HEAD`.
 /// `None` when there is none or it cannot be read.
 pub fn submodule_head(dir: &Path, hash: HashKind) -> Option<ObjectId> {
+    let git_dir = nested_git_dir(dir)?;
+    rgit_refs::files::FilesStore::new(git_dir, hash)
+        .resolve_oid("HEAD")
+        .ok()
+        .flatten()
+}
+
+/// Like [`submodule_head`] for comparing a gitlink with the work tree: a
+/// nested repository that has a commit checked out but uses the other
+/// object format gives the null id. Its commit is not an id of `hash`, so
+/// it never equals the recorded one (git shows such a submodule as
+/// modified, with the null id on the work tree side).
+pub fn submodule_head_or_other(dir: &Path, hash: HashKind) -> Option<ObjectId> {
+    submodule_head(dir, hash)
+        .or_else(|| submodule_of_other_hash(dir, hash).then(|| ObjectId::null(hash)))
+}
+
+/// The commit checked out at `dir` in whatever object format that
+/// repository uses (it can differ from `hash`): what `git submodule`
+/// shows, since it asks the nested repository itself.
+pub fn submodule_head_any(dir: &Path, hash: HashKind) -> Option<ObjectId> {
+    let other = match hash {
+        HashKind::Sha1 => HashKind::Sha256,
+        HashKind::Sha256 => HashKind::Sha1,
+    };
+    submodule_head(dir, hash).or_else(|| submodule_head(dir, other))
+}
+
+fn nested_git_dir(dir: &Path) -> Option<std::path::PathBuf> {
     let dot_git = dir.join(".git");
     let meta = std::fs::metadata(&dot_git).ok()?;
     let git_dir = if meta.is_dir() {
@@ -20,10 +49,7 @@ pub fn submodule_head(dir: &Path, hash: HashKind) -> Option<ObjectId> {
         let target = std::str::from_utf8(rest).ok()?.trim();
         dir.join(target)
     };
-    rgit_refs::files::FilesStore::new(git_dir, hash)
-        .resolve_oid("HEAD")
-        .ok()
-        .flatten()
+    Some(git_dir)
 }
 
 /// Whether the nested repository at `dir` has a commit checked out but
@@ -234,7 +260,7 @@ pub fn state(
     {
         return (State::Uninitialized, None);
     }
-    let head = submodule_head(dir, hash);
+    let head = submodule_head_any(dir, hash);
     if head == Some(m.oid) {
         (State::Current, head)
     } else {
