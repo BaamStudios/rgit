@@ -144,8 +144,67 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     };
 
+    // Standard input that is a regular file above the threshold is
+    // streamed like a file argument.
+    let stdin_streamed = || -> Result<Option<rgit_hash::ObjectId>, Die> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsFd;
+            if kind != ObjectKind::Blob {
+                return Ok(None);
+            }
+            if let Some(at) = path.as_deref() {
+                if conv.as_ref().is_some_and(|c| c.converts(at.as_bytes())) {
+                    return Ok(None);
+                }
+            }
+            let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() else {
+                return Ok(None);
+            };
+            let mut file = std::fs::File::from(fd);
+            let Ok(meta) = file.metadata() else {
+                return Ok(None);
+            };
+            // The size is the whole file, wherever standard input stands
+            // in it (a short read is then an error, as in git).
+            let size = meta.len();
+            if !meta.is_file() || size <= threshold {
+                return Ok(None);
+            }
+            let hash = repo.as_ref().map_or(HashKind::Sha1, |r| r.hash);
+            let result = match (&repo, write.get()) {
+                (Some(r), true) => {
+                    crate::large::blob_from_reader(&r.odb, hash, &mut file, size, true)
+                }
+                _ => crate::large::blob_from_reader_unstored(hash, &mut file, size),
+            };
+            match result {
+                Ok(id) => Ok(Some(id)),
+                Err(crate::large::FileError::Read(e))
+                    if e.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    Err(Die::Fatal(msg::unable_to_hash("(null)")))
+                }
+                Err(crate::large::FileError::Read(e)) => Err(Die::Fatal(
+                    msg::could_not_read_from_stdin(&crate::global::strerror(&e)),
+                )),
+                Err(crate::large::FileError::Odb(e)) => {
+                    for line in e.git_lines() {
+                        eprintln!("error: {line}");
+                    }
+                    Err(Die::Fatal(msg::unable_to_add_to_database(None)))
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        Ok(None)
+    };
+
     let mut out = rgit_fs::stdio::stdout().lock();
     if stdin.get() > 0 {
+        if let Some(oid) = stdin_streamed()? {
+            let _ = writeln!(out, "{oid}");
+        } else {
         let mut data = Vec::new();
         std::io::stdin()
             .lock()
@@ -154,6 +213,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let data = filter(path.as_deref(), data)?;
         let oid = hasher.hash(&data, path.as_deref())?;
         let _ = writeln!(out, "{oid}");
+        }
     }
     for a in &args {
         let file = prefixed(&prefix, a);

@@ -289,6 +289,9 @@ fn load_config(ctx: &Context, repo: Option<&Repo>) -> ConfigSet {
         sources::ScopeFilter::default(),
         &mut set,
     );
+    if rgit_odb::apply_pack_window_config(&set) == Ok(true) {
+        crate::pack_memory_limited();
+    }
     set
 }
 

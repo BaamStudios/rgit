@@ -267,6 +267,9 @@ pub fn load_config_with_facts(
 ) -> Result<rgit_config::ConfigSet, rgit_config::Error> {
     let mut set = rgit_config::ConfigSet::new();
     load_config_into(ctx, setup, absolute, &mut set)?;
+    if rgit_odb::apply_pack_window_config(&set) == Ok(true) {
+        crate::pack_memory_limited();
+    }
     Ok(set)
 }
 
@@ -338,6 +341,9 @@ pub fn die(e: Error) -> Die {
 pub fn config(ctx: &Context, setup: &Setup) -> rgit_config::ConfigSet {
     let mut set = rgit_config::ConfigSet::new();
     let _ = load_config_into(ctx, setup, false, &mut set);
+    if rgit_odb::apply_pack_window_config(&set) == Ok(true) {
+        crate::pack_memory_limited();
+    }
     set
 }
 

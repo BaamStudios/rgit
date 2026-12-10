@@ -517,7 +517,7 @@ impl Checker {
             fan: Vec::new(),
             extra: rgit_hash::OidMap::default(),
             extra_ids: Vec::new(),
-            num_cache: vec![None; NUM_CACHE].into_boxed_slice(),
+            num_cache: vec![None; 256].into_boxed_slice(),
             flags: Vec::new(),
             order: Vec::new(),
             link_start: Vec::new(),
@@ -563,7 +563,14 @@ impl Checker {
     fn set_ids(&mut self, ids: Vec<ObjectId>) {
         let n = ids.len();
         assert!(n < NUM_MASK as usize, "too many objects");
-        self.num_cache.fill(None);
+        // A cache of the size of the repository, up to NUM_CACHE entries
+        // (40 bytes each: 2.6 MiB written at once for a small one).
+        let size = n.next_power_of_two().clamp(256, NUM_CACHE);
+        if self.num_cache.len() == size {
+            self.num_cache.fill(None);
+        } else {
+            self.num_cache = vec![None; size].into_boxed_slice();
+        }
         let mut fan = vec![0u32; 65537];
         for id in &ids {
             let b = id.as_bytes();
@@ -616,7 +623,7 @@ impl Checker {
         // directory and name the same objects: a small cache that stays
         // in the processor's cache saves most of the searches in `ids`.
         let b = id.as_bytes();
-        let slot = (usize::from(b[2]) << 8 | usize::from(b[3])) & (NUM_CACHE - 1);
+        let slot = (usize::from(b[2]) << 8 | usize::from(b[3])) & (self.num_cache.len() - 1);
         if let Some((cached, n)) = &self.num_cache[slot] {
             if cached == id {
                 return *n;

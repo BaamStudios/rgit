@@ -68,6 +68,7 @@ impl LargeObjectOptions {
         if let Some(v) = config.ulong("core.bigFileThreshold").map_err(cfg)? {
             o.big_file_threshold = v;
         }
+        let _ = apply_pack_window_config(config).map_err(cfg)?;
         for key in ["pack.compression", "core.compression"] {
             if let Some(v) = config.int(key).map_err(cfg)? {
                 o.pack_compression = match v {
@@ -83,6 +84,18 @@ impl LargeObjectOptions {
         }
         Ok(o)
     }
+}
+
+/// Apply `core.packedGitWindowSize` and `core.packedGitLimit` of `config`
+/// to the packs this process maps (see [`rgit_pack::set_window_policy`]).
+/// Whether one of them is set.
+pub fn apply_pack_window_config(config: &ConfigSet) -> Result<bool, rgit_config::ValueError> {
+    let window = config.ulong("core.packedGitWindowSize")?;
+    let limit = config.ulong("core.packedGitLimit")?;
+    if window.is_some() || limit.is_some() {
+        rgit_pack::set_window_policy(window.unwrap_or(0), limit.unwrap_or(0));
+    }
+    Ok(window.is_some() || limit.is_some())
 }
 
 /// Reads objects from a list of stores and writes new ones as loose objects.
@@ -812,6 +825,9 @@ impl ObjectDatabase {
     pub fn all_object_ids(&self) -> Result<Vec<ObjectId>, Error> {
         self.settle_all();
         let mut all = Vec::new();
+        // Room for all of them at once, not a doubling vector (which
+        // costs up to twice the size while it grows).
+        all.reserve_exact(self.stores.iter().map(|s| s.object_count_hint()).sum());
         for store in &self.stores {
             store.for_each_object(&mut |oid| all.push(oid))?;
         }

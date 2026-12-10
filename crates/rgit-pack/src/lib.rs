@@ -58,6 +58,11 @@ pub use error::Error;
 pub use index::PackIndex;
 pub use notice::{Notice, NoticeSink};
 pub use pack::{ExternalBase, Pack};
+/// Apply `core.packedGitWindowSize` and `core.packedGitLimit` (0: default).
+pub fn set_window_policy(window: u64, limit: u64) {
+    mmap::set_policy(window, limit);
+}
+
 pub use store::{PackSet, Report};
 pub use stream::EntryReader;
 
