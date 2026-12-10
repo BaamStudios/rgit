@@ -1015,7 +1015,6 @@ fn cruft_only_reachable(
     })?;
     let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
     walk.walk(&strict, false)?;
-    walk.set_tip_names(roots.names.clone());
     walk.walk(&roots.weak, true)?;
     let loose: HashSet<ObjectId> = store::loose_objects(objects_dir, kind)
         .into_iter()

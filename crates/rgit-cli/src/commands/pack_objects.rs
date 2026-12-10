@@ -517,12 +517,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         if reflog.get() {
             extra.extend(crate::housekeeping::reach::all_reflog_objects(&crate::housekeeping::sources(&setup)));
         }
-        let mut index_names = std::collections::HashMap::new();
         if indexed_objects.get() {
-            let (ids, names) =
-                crate::housekeeping::reach::all_index_objects_named(&crate::housekeeping::sources(&setup));
-            extra.extend(ids);
-            index_names = names;
+            extra.extend(crate::housekeeping::reach::all_index_objects(&crate::housekeeping::sources(&setup)));
         }
         for id in extra {
             if odb.contains(&id) {
@@ -534,7 +530,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         // Tips from `--all`, `--reflog` and `--indexed-objects`, as opposed
         // to the revisions read next.
         let from_sets: Vec<ObjectId> = tips.iter().map(|t| t.id).collect();
-        let mut tip_names = index_names;
+        let mut tip_names = std::collections::HashMap::new();
         read_revs(
             &mut input,
             &repo,

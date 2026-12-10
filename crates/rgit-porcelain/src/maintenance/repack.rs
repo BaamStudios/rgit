@@ -154,7 +154,6 @@ pub fn select<'a>(
         // a commit only a reflog reaches.
         walk.strict_parents = true;
         let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
-        walk.set_tip_names(roots.names.clone());
         walk.walk_strict_and_weak(&strict, &roots.weak)?;
     }
 
