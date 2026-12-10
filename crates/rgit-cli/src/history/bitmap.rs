@@ -845,7 +845,7 @@ fn checksum(b: &Bitmap) -> u32 {
     let bits = u32::from_be_bytes(enc[0..4].try_into().expect("4 bytes"));
     let nwords = u32::from_be_bytes(enc[4..8].try_into().expect("4 bytes")) as usize;
     let mut h = bits;
-    for chunk in enc[8..8 + nwords * 8].chunks_exact(8) {
+    for chunk in enc[8..8 + nwords * 8].as_chunks::<8>().0 {
         for byte in chunk.iter().rev() {
             h = h.wrapping_mul(31).wrapping_add(u32::from(*byte));
         }
