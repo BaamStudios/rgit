@@ -9,7 +9,8 @@ deletions, additions into renamed directories and type changes on two
 branches. The same repository is merged by both binaries with
 merge-tree --write-tree (plain, --name-only --messages), merge,
 cherry-pick, a two-commit rebase and a rebase --onto, and the
-outputs, exit codes, index and work tree are compared.
+outputs, exit codes, index and work tree are compared. NO_TYPECHANGE=1 leaves
+out files replaced by symbolic links.
 """
 import argparse, hashlib, os, random, shutil, subprocess, sys, tempfile
 
@@ -76,7 +77,7 @@ def mutate(rnd, t, ops):
         if not files:
             break
         kind = rnd.choice(["edit", "edit", "del", "rename", "rename", "rename-edit", "dirrename", "dirrename",
-                           "add", "add", "add-in-dir", "typechange", "copy"])
+                           "add", "add", "add-in-dir", "copy"] + ([] if os.environ.get("NO_TYPECHANGE") else ["typechange"]))
         p = rnd.choice(files)
         v = t.files[p]
         if kind == "edit" and isinstance(v, list):

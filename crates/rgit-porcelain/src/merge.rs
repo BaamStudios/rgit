@@ -228,18 +228,22 @@ pub fn index_matches_tree(
     let mut lookup = |dir: &[u8]| -> Option<ObjectId> {
         let mut cur = *tree;
         for name in dir.split(|&b| b == b'/') {
-            if !cache.contains_key(&cur) {
-                let raw = match odb.read_raw(&cur) {
-                    Ok(Some(raw)) if raw.kind == rgit_object::ObjectKind::Tree => raw,
-                    _ => return None,
-                };
-                let items = rgit_object::TreeIter::new(odb.hash_kind(), &raw.data)
-                    .filter_map(Result::ok)
-                    .map(|e| (e.name.to_vec(), e.oid))
-                    .collect();
-                cache.insert(cur, items);
-            }
-            cur = cache[&cur].iter().find(|(n, _)| n == name)?.1;
+            let items = match cache.entry(cur) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    let raw = match odb.read_raw(&cur) {
+                        Ok(Some(raw)) if raw.kind == rgit_object::ObjectKind::Tree => raw,
+                        _ => return None,
+                    };
+                    v.insert(
+                        rgit_object::TreeIter::new(odb.hash_kind(), &raw.data)
+                            .filter_map(Result::ok)
+                            .map(|e| (e.name.to_vec(), e.oid))
+                            .collect(),
+                    )
+                }
+            };
+            cur = items.iter().find(|(n, _)| n == name)?.1;
         }
         Some(cur)
     };
