@@ -25,6 +25,12 @@ const FILES: [&str; 5] = ["f", "g", "top", "k.txt", "m.c"];
 
 /// A repository of a few commits with files at depths 1 to 5, trees that
 /// repeat, a tag of a commit and one of a tree.
+/// Seeds to run: one on Windows, where process start-up makes every case
+/// slow (the whole set ran past the 30-minute test limit there).
+fn seeds(all: u64) -> u64 {
+    if cfg!(windows) { 1 } else { all }
+}
+
 fn generated(seed: u64) -> Fixture {
     let mut g = Gen(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 1);
     let mut fx = Fixture::new()
@@ -128,7 +134,7 @@ fn filters() -> Vec<String> {
 
 #[test]
 fn rev_list_filters_on_generated_repositories() {
-    for seed in 0..4 {
+    for seed in 0..seeds(4) {
         let mut fx = with_pattern_refs(generated(seed));
         if fx.is_skipped() {
             return;
@@ -154,7 +160,7 @@ fn rev_list_filters_on_generated_repositories() {
 /// Objects removed from the repository: `--missing=` in every mode.
 #[test]
 fn rev_list_missing_with_filters_on_generated_repositories() {
-    for seed in 0..3 {
+    for seed in 0..seeds(3) {
         let fx = with_pattern_refs(generated(seed));
         if fx.is_skipped() {
             return;
@@ -234,7 +240,7 @@ fn pack_ids(fx: Fixture, pack: &[u8], name: &str) -> (Fixture, Vec<String>) {
 
 #[test]
 fn pack_objects_filters_on_generated_repositories() {
-    for seed in 0..3 {
+    for seed in 0..seeds(3) {
         let mut fx = with_pattern_refs(generated(seed));
         if fx.is_skipped() {
             return;
@@ -264,7 +270,7 @@ fn pack_objects_filters_on_generated_repositories() {
 
 #[test]
 fn bundle_create_filters_on_generated_repositories() {
-    for seed in 0..3 {
+    for seed in 0..seeds(3) {
         let mut fx = with_pattern_refs(generated(seed));
         if fx.is_skipped() {
             return;
