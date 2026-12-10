@@ -757,7 +757,6 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     // The ordered copy is all the writing needs.
     drop(listed);
-    island_core_first(&mut ordered, opts.islands.as_deref());
     // Pack reuse: the objects sent verbatim come first, in the order of
     // the bitmapped pack, followed by the others in their usual order.
     if !reused.order.is_empty() {
@@ -1163,14 +1162,6 @@ pub(crate) fn delta_island_sets<S: pw::ObjectSource + ?Sized>(
         names.len(),
         core,
     ))))
-}
-
-/// `pack.islandCore`: the objects of the core island go first, each part
-/// in its order.
-pub(crate) fn island_core_first(ordered: &mut [ListedObject], islands: Option<&pw::Islands>) {
-    if let Some(islands) = islands {
-        ordered.sort_by_key(|o| !islands.in_core(&o.id));
-    }
 }
 
 /// The pack settings from configuration: `pack.window`, `pack.depth`,

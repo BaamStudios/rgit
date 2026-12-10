@@ -1051,3 +1051,122 @@ fn pseudo_merge_bitmaps_are_byte_identical() {
         }
     }
 }
+
+/// The `(object, base)` pairs of the deltas in `pack`, as `verify-pack`
+/// of the reference git reports them after `index-pack`.
+fn delta_pairs(fx: &Fixture, pack: &[u8]) -> Vec<(String, String)> {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("r");
+    assert!(
+        Command::new(fx.reference_git())
+            .args(["init", "-q"])
+            .arg(&repo)
+            .env("HOME", fx.home_dir())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut child = Command::new(fx.reference_git())
+        .current_dir(&repo)
+        .args(["index-pack", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .env("HOME", fx.home_dir())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(pack).unwrap();
+    assert!(child.wait().unwrap().success());
+    let idx = std::fs::read_dir(repo.join(".git/objects/pack"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "idx"))
+        .unwrap();
+    let out = Command::new(fx.reference_git())
+        .current_dir(&repo)
+        .args(["verify-pack", "-v"])
+        .arg(&idx)
+        .env("HOME", fx.home_dir())
+        .output()
+        .unwrap();
+    let mut v: Vec<(String, String)> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|f| f.len() >= 7)
+        .map(|f| (f[0].to_string(), f[6].to_string()))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Delta islands (`pack.island`, `pack.islandCore`, `--delta-islands`)
+/// keep deltas inside an island: the same bases as git's.
+#[test]
+fn delta_islands_choose_bases_like_git() {
+    let seq = |n: usize| (1..=n).map(|i| format!("{i}\n")).collect::<String>();
+    let mut fx = fixture()
+        .git(["init", "-q", "-b", "main"])
+        .git(["config", "maintenance.auto", "false"])
+        .write("big", seq(400))
+        .git(["add", "big"])
+        .git(["commit", "-q", "-m", "base"])
+        .tick();
+    for b in ["a", "b", "c"] {
+        fx = fx.git(["checkout", "-q", "-b", b, "main"]);
+        for k in 1..=3usize {
+            fx = fx
+                .write("big", format!("{}{b}{k}\n", seq(400 + k * 7)))
+                .write(format!("own_{b}"), format!("{b}\n"))
+                .git(["add", "-A"])
+                .git(["commit", "-q", "-m", &format!("{b}{k}")])
+                .tick();
+        }
+    }
+    let fx = fx.git(["checkout", "-q", "main"]).git(["repack", "-adq"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
+    let revs = "main\na\nb\nc\n";
+    let configs: [&[&str]; 5] = [
+        &[],
+        &["-c", "pack.island=refs/heads/(.*)"],
+        &[
+            "-c",
+            "pack.island=refs/heads/(a)",
+            "-c",
+            "pack.island=refs/heads/(b)",
+            "-c",
+            "pack.islandCore=a",
+        ],
+        &[
+            "-c",
+            "pack.island=refs/heads/(.*)",
+            "-c",
+            "pack.islandCore=main",
+        ],
+        &[
+            "-c",
+            "pack.island=refs/heads/(.)",
+            "-c",
+            "pack.islandCoreCore=nothing",
+        ],
+    ];
+    for cfg in configs {
+        for extra in [&["--no-reuse-delta"][..], &[][..]] {
+            let mut args: Vec<&str> = cfg.to_vec();
+            args.extend(["pack-objects", "--stdout", "--revs", "--delta-islands"]);
+            args.extend(["--delta-base-offset"]);
+            args.extend(extra);
+            let want = run_input(&fx, fx.reference_git(), &args, revs, &[]);
+            let got = run_input(&fx, rgit, &args, revs, &[]);
+            assert!(want.status.success() && got.status.success());
+            assert_eq!(
+                delta_pairs(&fx, &want.stdout),
+                delta_pairs(&fx, &got.stdout),
+                "{cfg:?} {extra:?}"
+            );
+        }
+    }
+}

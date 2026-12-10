@@ -427,21 +427,35 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             if matches!(reps.get(pos), Some(Rep::PackedDelta { .. })) {
                 continue;
             }
-            let in_pack = match reps.get(pos) {
-                Some(Rep::PackedWhole { pack, .. }) if opts.reuse_delta => *pack,
-                _ => NO_PACK,
-            };
-            let packed = match reps.get(pos) {
+            // Where the object is stored, for the search to leave pairs from
+            // the same pack alone (their stored deltas are as good as new
+            // ones): also when the stored delta cannot be used (against a
+            // base across islands, too deep a chain).
+            let (packed, in_pack, found_in) = match reps.get(pos) {
                 Some(&Rep::PackedWhole { pack, rev }) => {
-                    let pack = &packs[pack as usize];
-                    pack.rev_entry(rev).and_then(|(offset, _, _)| {
-                        pack.data()
+                    let p = &packs[pack as usize];
+                    let size = p.rev_entry(rev).and_then(|(offset, _, _)| {
+                        p.data()
                             .and_then(|d| d.entry_header(offset))
                             .ok()
                             .map(|h| h.size)
-                    })
+                    });
+                    let pack = if opts.reuse_delta { pack } else { NO_PACK };
+                    (size, pack, pack)
                 }
-                _ => super::source::packed_header(packs, &o.id).map(|(_, size)| size),
+                Some(Rep::Whole) => match super::source::packed_location(packs, &o.id) {
+                    Some((number, _, size)) => (
+                        Some(size),
+                        NO_PACK,
+                        if opts.reuse_delta { number } else { NO_PACK },
+                    ),
+                    None => (None, NO_PACK, NO_PACK),
+                },
+                _ => (
+                    super::source::packed_header(packs, &o.id).map(|(_, size)| size),
+                    NO_PACK,
+                    NO_PACK,
+                ),
             };
             let size = match packed {
                 Some(size) => size,
@@ -464,6 +478,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 island: opts.islands.as_ref().map_or(0, |i| i.set_of(&o.id)),
                 root: pos,
                 in_pack,
+                found_in,
             });
         }
         let search_opts = SearchOptions {
@@ -582,7 +597,18 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     let mut summary = new_summary();
     let mut todo: Vec<usize> = Vec::new();
     let mut buf: Vec<u8> = Vec::new();
-    for first in 0..ids.len() {
+    // The objects of the core island (`pack.islandCore`) are written
+    // first; the delta search saw them in the order of the list.
+    let write_order: Vec<usize> = match opts.islands.as_ref() {
+        Some(islands) => {
+            let (mut core, rest): (Vec<usize>, Vec<usize>) =
+                (verbatim..ids.len()).partition(|&i| islands.in_core(&ids[i]));
+            core.extend(rest);
+            (0..verbatim).chain(core).collect()
+        }
+        None => (0..ids.len()).collect(),
+    };
+    for first in write_order {
         // The packs copied from are read through once: let go of their
         // pages now and then.
         if first % (1 << 18) == 0 && first > 0 {
