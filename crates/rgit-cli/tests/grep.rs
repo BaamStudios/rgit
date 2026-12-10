@@ -600,8 +600,10 @@ fn untracked_files_in_path_order() {
 /// ("cannot use Perl-compatible regexes when not compiled with
 /// USE_LIBPCRE"), so there is nothing to compare with.
 fn reference_lacks_pcre(fx: &Fixture) -> bool {
-    let out = fx.git_output(["grep", "-P", "-q", "-e", "x"]);
-    out.status.code() == Some(128) && String::from_utf8_lossy(&out.stderr).contains("PCRE")
+    // A pattern with regex syntax: git searches a plain string without
+    // compiling it, so `x` alone would not reveal a missing PCRE.
+    let out = fx.git_output(["grep", "-P", "-q", "-e", r"(x)\1"]);
+    String::from_utf8_lossy(&out.stderr).contains("USE_LIBPCRE")
 }
 
 /// Files for the `-P` tests: repeated words, backreference material,
