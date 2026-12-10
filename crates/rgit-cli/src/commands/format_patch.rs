@@ -1541,7 +1541,10 @@ fn range_diff_block(
         .and_then(|p| p.commit.parents().ok())
         .and_then(|ps| ps.first().copied());
     let tip = patches.last().map(|p| p.id);
-    let range1 = if crate::range_diff::is_range(prev) {
+    // The names are checked in a repository of their own: `repo` is
+    // shared with the diff machinery here.
+    let mut names = Repo::open(ctx, Mode::Required)?;
+    let range1 = if crate::range_diff::is_range_in(&mut names, prev) {
         prev.to_string()
     } else {
         match base {
@@ -1549,9 +1552,6 @@ fn range_diff_block(
             None => prev.to_string(),
         }
     };
-    // The names are checked in a repository of their own: `repo` is
-    // shared with the diff machinery here.
-    let mut names = Repo::open(ctx, Mode::Required)?;
     if !crate::range_diff::is_revision_arg(&mut names, &range1) {
         return Err(Die::Fatal(crate::messages::range_diff::bad_revision(prev)));
     }

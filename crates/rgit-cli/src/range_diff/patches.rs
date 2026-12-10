@@ -156,9 +156,6 @@ pub fn parse(output: &[u8]) -> Option<Vec<Patch>> {
     let mut header: Option<FileHeader> = None;
     let mut hunk_name: Vec<u8> = Vec::new();
     let mut files = 0usize;
-    // A blank line after the message: the blank line before the diff or
-    // the one between two commits, which belongs to no patch.
-    let mut pending_blank = false;
 
     let finish_header = |p: &mut Patch, header: &mut Option<FileHeader>, name: &mut Vec<u8>| {
         if let Some(h) = header.take() {
@@ -173,7 +170,6 @@ pub fn parse(output: &[u8]) -> Option<Vec<Patch>> {
             break;
         }
         if let Some(rest) = line.strip_prefix(b"commit ") {
-            pending_blank = false;
             if let Some(mut p) = current.take() {
                 finish_header(&mut p, &mut header, &mut hunk_name);
                 patches.push(finish(p));
@@ -193,10 +189,6 @@ pub fn parse(output: &[u8]) -> Option<Vec<Patch>> {
             continue;
         }
         let p = current.as_mut()?;
-        if pending_blank && !line.is_empty() {
-            p.text.push(b'\n');
-            pending_blank = false;
-        }
         if let Some(rest) = line.strip_prefix(b"diff --git ") {
             finish_header(p, &mut header, &mut hunk_name);
             if files == 0 {
@@ -234,9 +226,7 @@ pub fn parse(output: &[u8]) -> Option<Vec<Patch>> {
                         continue;
                     }
                 }
-                if line.is_empty() {
-                    pending_blank = true;
-                } else if line.trim_ascii_end().is_empty() {
+                if line.trim_ascii_end().is_empty() {
                     p.text.push(b'\n');
                 } else {
                     p.text.extend_from_slice(line);
@@ -338,6 +328,11 @@ fn hunk_line(p: &mut Patch, line: &[u8], name: &[u8]) {
 /// count (observed from the `git` binary).
 fn finish(mut p: Patch) -> Patch {
     if p.diff_start == usize::MAX {
+        // The blank line `log` writes between two commits is no part of
+        // the message.
+        while p.text.ends_with(b"\n\n") {
+            p.text.pop();
+        }
         p.diff_start = 0;
         p.diff_lines = 0;
         return p;

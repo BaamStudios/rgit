@@ -16,9 +16,7 @@ use std::io::Write;
 use crate::diff::options::DiffOpts;
 use crate::messages::range_diff as msg;
 use crate::prelude::*;
-use crate::range_diff::{
-    self, Colors, Options, is_commit, is_range_in, is_revision_arg, is_symmetric,
-};
+use crate::range_diff::{self, Colors, Options, is_commit, is_range_in, is_revision_arg, is_symmetric};
 use crate::repo::Mode;
 use crate::repository::Repo;
 
