@@ -943,7 +943,10 @@ fn split_sparse(
                     let o = crate::objects::tree_lookup(odb, old, dir);
                     let n = crate::objects::tree_lookup(odb, new, dir);
                     match (o, n) {
-                        (Some(o), Some(n)) if o == e.id && (n == e.id || is_tree(&n)) => Some(n),
+                        // The index already has the new tree, or has the old
+                        // one and takes the new.
+                        (_, Some(n)) if n == e.id => Some(n),
+                        (Some(o), Some(n)) if o == e.id && is_tree(&n) => Some(n),
                         _ => None,
                     }
                 }

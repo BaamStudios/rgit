@@ -373,6 +373,21 @@ pub fn expand_matching(
         .map_err(|e| repo.index_error(&e))
 }
 
+/// Replaces the sparse directory entries of `index` for which `which`
+/// (given `dir/`) holds by their files.
+pub fn expand_where(
+    repo: &Repo,
+    index: &mut Index,
+    which: &dyn Fn(&[u8]) -> bool,
+) -> Result<(), Die> {
+    let mut read = |id: &ObjectId| repo.read_tree_data(id).map(|d| d.to_vec());
+    index
+        .expand_sparse_where(&mut read, which)
+        .map_err(|e| repo.index_error(&e))?;
+    index.set_sparse_origin(None);
+    Ok(())
+}
+
 /// [`expand`] unless every sparse directory entry of `index` names the
 /// tree `tree` (`None`: the empty tree) has at its path: then comparing
 /// `index` with `tree` can skip those directories.

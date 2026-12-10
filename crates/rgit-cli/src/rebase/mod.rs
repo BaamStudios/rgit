@@ -1812,16 +1812,15 @@ impl<'c> Rebase<'c> {
     }
 
     fn dir(&self) -> Result<PathBuf, Die> {
-        let repo = self.repo()?;
         Ok(if self.apply {
-            git_dir(&repo).join("rebase-apply")
+            self.gd.join("rebase-apply")
         } else {
-            state_dir(&repo)
+            self.merge_dir.clone()
         })
     }
 
     fn remove_git_file(&self, name: &str) -> Result<(), Die> {
-        let _ = rgit_refs::remove_root_ref_file(&git_dir(&self.repo()?), name);
+        let _ = rgit_refs::remove_root_ref_file(&self.gd, name);
         Ok(())
     }
 
