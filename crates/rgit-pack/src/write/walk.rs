@@ -326,7 +326,9 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                     let len = entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
                     let known = prev.same(self.hash, &data[pos..pos + len], &entry);
                     pos += len;
-                    if entry.mode_bits & 0o170000 == 0o040000 && !known && !seen.contains(&entry.oid)
+                    if entry.mode_bits & 0o170000 == 0o040000
+                        && !known
+                        && !seen.contains(&entry.oid)
                     {
                         if let Some(sides) = by_name.get_mut(entry.name) {
                             sides.0.push(entry.oid);

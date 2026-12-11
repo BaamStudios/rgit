@@ -81,6 +81,11 @@ pub(crate) struct DeltaIndex {
     entries: Vec<(u32, u32)>,
     /// Length of the base the table was built for.
     base_len: usize,
+    /// One bit per slot (`filter_bits` high bits of the mixed hash) that
+    /// has a block: most windows of a target are not in the base, and the
+    /// bits are a much smaller table to look at than the buckets.
+    filter: Vec<u64>,
+    filter_bits: u32,
 }
 
 impl DeltaIndex {
@@ -172,17 +177,32 @@ impl DeltaIndex {
         }
         starts[buckets] = kept as u32;
         entries.truncate(kept);
+        let filter_bits = (bits + 3).min(26);
+        let mut filter = vec![0u64; ((1usize << filter_bits) / 64).max(1)];
+        for e in &entries {
+            let slot = slot(e.0, filter_bits);
+            filter[slot >> 6] |= 1 << (slot & 63);
+        }
         DeltaIndex {
             bits,
             starts,
             entries,
             base_len: base.len(),
+            filter,
+            filter_bits,
         }
     }
 
     /// Approximate memory use in bytes.
     pub(crate) fn memory(&self) -> usize {
-        self.starts.len() * 4 + self.entries.len() * 8
+        self.starts.len() * 4 + self.entries.len() * 8 + self.filter.len() * 8
+    }
+
+    /// Whether a block with hash `h` may be in the table.
+    #[inline]
+    fn may_have(&self, h: u32) -> bool {
+        let slot = slot(h, self.filter_bits);
+        self.filter[slot >> 6] & (1 << (slot & 63)) != 0
     }
 
     fn candidates(&self, h: u32) -> impl Iterator<Item = usize> + '_ {
@@ -193,6 +213,10 @@ impl DeltaIndex {
             .filter(move |e| e.0 == h)
             .map(|e| e.1 as usize)
     }
+}
+
+fn slot(h: u32, bits: u32) -> usize {
+    (h.wrapping_mul(0x9e37_79b1) >> (32 - bits)) as usize
 }
 
 fn bucket(h: u32, bits: u32) -> usize {
@@ -280,6 +304,9 @@ fn best_match(
     d: usize,
     h: u32,
 ) -> Option<(usize, usize)> {
+    if !index.may_have(h) {
+        return None;
+    }
     let window = &target[d + 1 - BLOCK..=d];
     let mut best: Option<(usize, usize)> = None;
     for at in index.candidates(h) {
@@ -478,7 +505,6 @@ mod tests {
             check(&base, &base[from..from + len]);
         }
     }
-
 
     /// The table as it was built by sorting all the blocks.
     fn sorted_table(base: &[u8]) -> (Vec<u32>, Vec<(u32, u32)>) {
