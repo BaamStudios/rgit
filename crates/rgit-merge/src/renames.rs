@@ -406,6 +406,11 @@ impl Engine<'_> {
         let mut fresh: Vec<&(Vec<u8>, Version)> = Vec::new();
         for entry in &changes.deleted {
             let path = &entry.0;
+            // A file whose type changed is neither a source nor a
+            // destination of a rename.
+            if changes.typechanged.contains(path) {
+                continue;
+            }
             match remembered.as_ref().and_then(|m| m.get(path)) {
                 Some(Some(dst)) if added.contains(dst.as_slice()) && !taken.contains(dst) => {
                     taken.insert(dst.clone());
@@ -456,7 +461,7 @@ impl Engine<'_> {
         let mut dests: Vec<&(Vec<u8>, Version)> = changes
             .added
             .iter()
-            .filter(|(p, _)| !taken.contains(p))
+            .filter(|(p, _)| !taken.contains(p) && !changes.typechanged.contains(p))
             .collect();
         if sources.is_empty() || dests.is_empty() || sources.iter().all(|(_, r)| *r == Need::No) {
             return Ok(out);
@@ -888,7 +893,11 @@ impl Engine<'_> {
             }
             if !collide {
                 pass.edits[0].insert(dst.to_vec(), base);
-                self.notes.rename_delete.insert(dst.to_vec());
+                if retyped {
+                    self.notes.modify_delete.insert(dst.to_vec());
+                } else {
+                    self.notes.rename_delete.insert(dst.to_vec());
+                }
                 self.notes.mark(dst);
             }
             return Ok(());
