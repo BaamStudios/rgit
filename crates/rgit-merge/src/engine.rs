@@ -94,6 +94,7 @@ pub(crate) fn merge(
         clean: true,
         deferred: [false, false],
         notes: renames::Notes::default(),
+        restrict: false,
         extra_marker: 0,
         quiet_conflict: false,
         binary_conflict: false,
@@ -195,6 +196,8 @@ struct Engine<'a> {
     conflicted: HashSet<Vec<u8>>,
     messages: Vec<Message>,
     clean: bool,
+    /// Inside a directory git keeps only the moved files of.
+    restrict: bool,
     /// Per side (ours, theirs): whether the side deleted a file the other
     /// side changed. git then does not resolve the other paths that side
     /// deleted (and the directories it changed) up front, which shows in
@@ -320,6 +323,8 @@ impl Engine<'_> {
                 }
             }
         }
+        let restricted = self.restrict;
+        let has_tree = |e: Entry| e.is_some_and(|v| kind(v.mode) == Kind::Tree);
         let mut dir = Dir {
             prefix: prefix.clone(),
             taken: names.keys().cloned().collect(),
@@ -328,11 +333,25 @@ impl Engine<'_> {
         for (name, [b, o, t]) in names {
             let dual = both.get(&name).copied();
             let noted = dual.is_some() || self.notes.touches(&dir.path(&name));
+            // git writes only the moved files of a directory the renaming
+            // side left as the base has it.
+            let lost = !restricted
+                && self.depth == 0
+                && match self.notes.relocated_in.get(&dir.path(&name)) {
+                    Some(&k) => {
+                        let (other, tree) = if k == 1 { (o, t) } else { (t, o) };
+                        b.is_some()
+                            && b == other
+                            && has_tree(b)
+                            && tree.is_some()
+                            && !self.notes.changed_dirs[k - 1].contains(&dir.path(&name))
+                    }
+                    None => false,
+                };
             if o == t && !noted {
                 dir.out.extend(o.map(|v| (name, v)));
                 continue;
             }
-            let has_tree = |e: Entry| e.is_some_and(|v| kind(v.mode) == Kind::Tree);
             let either_tree = has_tree(b) || has_tree(o) || has_tree(t);
             if b == o && !(self.deferred[1] && either_tree) && !noted {
                 dir.out.extend(t.map(|v| (name, v)));
@@ -354,7 +373,9 @@ impl Engine<'_> {
                 let len = prefix.len();
                 prefix.extend_from_slice(&name);
                 prefix.push(b'/');
+                self.restrict = restricted || lost;
                 let r = self.merge_dir(prefix, bd, od, td);
+                self.restrict = restricted;
                 prefix.truncate(len);
                 r?
             } else {
@@ -436,6 +457,19 @@ impl Engine<'_> {
                 }
             }
             self.merge_file(&mut dir, &name, &name, case, [bf, of, tf])?;
+        }
+        if restricted {
+            let notes = &self.notes;
+            let base = dir.prefix.clone();
+            dir.out.retain(|(name, _)| {
+                let mut full = base.clone();
+                full.extend_from_slice(name);
+                notes.relocated.contains(&full)
+                    || notes.relocated_in.contains_key(&full)
+                        && notes.relocated.iter().any(|r| {
+                            r.len() > full.len() && r.starts_with(&full) && r[full.len()] == b'/'
+                        })
+            });
         }
         if dir.out.is_empty() {
             return Ok(None);

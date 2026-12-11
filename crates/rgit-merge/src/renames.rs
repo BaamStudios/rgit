@@ -70,6 +70,15 @@ pub(super) struct Notes {
     pub modify_delete: HashSet<Vec<u8>>,
     /// The directories that contain a noted path.
     dirs: HashSet<Vec<u8>>,
+    /// Files a directory rename moved, and for each directory above them
+    /// the side (1 ours, 2 theirs) that renamed the directory. When that
+    /// side left such a directory as the base has it, git writes nothing
+    /// of the directory but the moved files.
+    pub relocated: HashSet<Vec<u8>>,
+    pub relocated_in: HashMap<Vec<u8>, usize>,
+    /// Per side: the directories that hold a path the side added or
+    /// deleted (a rename counts for both ends).
+    pub changed_dirs: [HashSet<Vec<u8>>; 2],
 }
 
 impl Notes {
@@ -77,6 +86,7 @@ impl Notes {
     /// itself instead of taking it from one side as a whole.
     pub fn touches(&self, path: &[u8]) -> bool {
         self.dirs.contains(path)
+            || self.relocated_in.contains_key(path)
             || self.rename_delete.contains(path)
             || self.location.contains(path)
             || self.modify_delete.contains(path)
@@ -235,6 +245,17 @@ impl Engine<'_> {
                 Some(*tree),
                 &mut changes[side],
             )?;
+        }
+        for (side, c) in changes.iter().enumerate() {
+            for (p, _) in c.added.iter().chain(&c.deleted) {
+                let mut up = p.as_slice();
+                while let Some(i) = up.iter().rposition(|&c| c == b'/') {
+                    up = &up[..i];
+                    if !self.notes.changed_dirs[side].insert(up.to_vec()) {
+                        break;
+                    }
+                }
+            }
         }
         if changes.iter().all(|c| c.deleted.is_empty()) {
             self.remember(&Default::default(), &BTreeMap::new());
@@ -806,6 +827,15 @@ impl Engine<'_> {
                 }
             }
             pass.moved.insert(new.clone(), path.clone());
+            self.notes.relocated.insert(new.clone());
+            let mut up = new.as_slice();
+            while let Some(i) = up.iter().rposition(|&c| c == b'/') {
+                up = &up[..i];
+                self.notes
+                    .relocated_in
+                    .entry(up.to_vec())
+                    .or_insert(side + 1);
+            }
             moves.insert(path.clone(), new);
         }
         Ok(moves)
@@ -869,6 +899,22 @@ impl Engine<'_> {
         let other = theirs.filter(|v| base.is_none_or(|b| kind(b.mode) == kind(v.mode)));
         let retyped = theirs.is_some() && other.is_none();
         pass.edits[0].insert(src.to_vec(), None);
+        if retyped
+            && collide
+            && let Some(theirs_dst) = pass.get(self, y, dst)?
+        {
+            // The other side turned the file into another type and added
+            // a file at the new path: that file is the other side's
+            // version of the renamed one (the old path keeps what the
+            // other side put there).
+            let mut paths = [src.to_vec(), src.to_vec(), src.to_vec()];
+            paths[x] = pass.moved.get(dst).map_or(dst, Vec::as_slice).to_vec();
+            paths[y] = dst.to_vec();
+            self.notes.labels.insert(dst.to_vec(), paths);
+            pass.edits[0].insert(dst.to_vec(), base);
+            pass.edits[y].insert(dst.to_vec(), Some(theirs_dst));
+            return Ok(());
+        }
         let Some(other) = other else {
             // Deleted on the other side.
             let (renamed_in, deleted_in) = if side == 0 {
@@ -947,6 +993,17 @@ impl Engine<'_> {
         match before {
             Some(l) => self.notes.labels.insert(dst.to_vec(), l),
             None => self.notes.labels.remove(dst),
+        };
+        // The other side's own file is the renamed version, byte for byte:
+        // there is no add/add. What the other side changed at the old path
+        // reaches the new one only when ours renamed (git drops it, but
+        // still reports a conflict, when theirs renamed).
+        let merged = if mine.is_some() && pass.get(self, y, dst)? == mine {
+            let merged = if side == 1 { mine } else { merged };
+            pass.edits[y].insert(dst.to_vec(), merged);
+            merged
+        } else {
+            merged
         };
         pass.edits[x].insert(dst.to_vec(), merged);
         Ok(())
