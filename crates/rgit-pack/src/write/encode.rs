@@ -109,34 +109,69 @@ impl DeltaIndex {
             hashes.push((block_hash(block), at as u32));
         }
         // Group by bucket, then by hash, earliest offsets first: among
-        // equally long matches the first in the base wins, as in git.
+        // equally long matches the first in the base wins, as in git. The
+        // blocks come in offset order, so a counting sort by bucket keeps
+        // the offsets in order; a bucket holds a few blocks, which are
+        // then ordered by their hash (stably).
         let bucket_of = |h: u32| bucket(h, bits);
-        hashes.sort_unstable_by_key(|e| (bucket_of(e.0), e.0, e.1));
+        let mut starts = vec![0u32; buckets + 1];
+        for e in &hashes {
+            starts[bucket_of(e.0)] += 1;
+        }
+        let mut end = 0u32;
+        for s in &mut starts[..buckets] {
+            end += *s;
+            *s = end;
+        }
+        starts[buckets] = end;
+        // Placed from the back, each bucket ends up starting at its entry.
+        let mut entries: Vec<(u32, u32)> = vec![(0, 0); hashes.len()];
+        for e in hashes.iter().rev() {
+            let s = &mut starts[bucket_of(e.0)];
+            *s -= 1;
+            entries[*s as usize] = *e;
+        }
+        drop(hashes);
         // Keep at most MAX_PER_HASH of a run of equal hashes, compacting in
         // place (the table is the largest transient of a search).
-        let mut run = 0usize;
         let mut kept = 0usize;
-        for i in 0..hashes.len() {
-            let e = hashes[i];
-            if i > 0 && hashes[i - 1].0 == e.0 {
-                run += 1;
-            } else {
-                run = 0;
-            }
-            if run < MAX_PER_HASH {
-                hashes[kept] = e;
-                kept += 1;
-            }
-        }
-        hashes.truncate(kept);
-        let entries = hashes;
-        let mut starts = vec![0u32; buckets + 1];
-        for e in &entries {
-            starts[bucket_of(e.0) + 1] += 1;
-        }
+        let mut from = 0usize;
         for b in 0..buckets {
-            starts[b + 1] += starts[b];
+            let to = starts[b + 1] as usize;
+            starts[b] = kept as u32;
+            if to - from > 1 {
+                let bucket = &mut entries[from..to];
+                if bucket.len() <= 16 {
+                    for i in 1..bucket.len() {
+                        let mut j = i;
+                        while j > 0 && bucket[j - 1].0 > bucket[j].0 {
+                            bucket.swap(j - 1, j);
+                            j -= 1;
+                        }
+                    }
+                } else {
+                    bucket.sort_by_key(|e| e.0);
+                }
+            }
+            let mut run = 0usize;
+            let mut prev_hash = 0u32;
+            for i in from..to {
+                let e = entries[i];
+                run = if i > from && prev_hash == e.0 {
+                    run + 1
+                } else {
+                    0
+                };
+                prev_hash = e.0;
+                if run < MAX_PER_HASH {
+                    entries[kept] = e;
+                    kept += 1;
+                }
+            }
+            from = to;
         }
+        starts[buckets] = kept as u32;
+        entries.truncate(kept);
         DeltaIndex {
             bits,
             starts,
@@ -441,6 +476,76 @@ mod tests {
         let base = pseudo_random(0x2_0100, 5);
         for (from, len) in [(0, 0x10000), (0x10000, 0x100), (0x100, 0x1_0001), (1, 17)] {
             check(&base, &base[from..from + len]);
+        }
+    }
+
+
+    /// The table as it was built by sorting all the blocks.
+    fn sorted_table(base: &[u8]) -> (Vec<u32>, Vec<(u32, u32)>) {
+        let blocks = base.len().saturating_sub(1) / BLOCK;
+        let bits = (usize::BITS - blocks.max(1).leading_zeros()).clamp(1, 28);
+        let buckets = 1usize << bits;
+        let mut hashes: Vec<(u32, u32)> = Vec::new();
+        let mut prev: Option<&[u8]> = None;
+        for i in 0..blocks {
+            let at = i * BLOCK + 1;
+            let block = &base[at..at + BLOCK];
+            if prev == Some(block) {
+                continue;
+            }
+            prev = Some(block);
+            hashes.push((block_hash(block), at as u32));
+        }
+        hashes.sort_unstable_by_key(|e| (bucket(e.0, bits), e.0, e.1));
+        let mut run = 0usize;
+        let mut kept = 0usize;
+        for i in 0..hashes.len() {
+            let e = hashes[i];
+            if i > 0 && hashes[i - 1].0 == e.0 {
+                run += 1;
+            } else {
+                run = 0;
+            }
+            if run < MAX_PER_HASH {
+                hashes[kept] = e;
+                kept += 1;
+            }
+        }
+        hashes.truncate(kept);
+        let mut starts = vec![0u32; buckets + 1];
+        for e in &hashes {
+            starts[bucket(e.0, bits) + 1] += 1;
+        }
+        for b in 0..buckets {
+            starts[b + 1] += starts[b];
+        }
+        (starts, hashes)
+    }
+
+    #[test]
+    fn table_is_the_sorted_one() {
+        let mut bases = vec![
+            Vec::new(),
+            vec![7u8; 5],
+            vec![0u8; 100_000],
+            pseudo_random(17, 3),
+            pseudo_random(5000, 4),
+            pseudo_random(200_003, 5),
+        ];
+        // Many equal blocks (more than a hash may keep), some repeated runs.
+        let mut rep = Vec::new();
+        for i in 0..4000u32 {
+            rep.extend_from_slice(&[b'a' + (i % 7) as u8; 16]);
+            if i % 5 == 0 {
+                rep.extend_from_slice(&pseudo_random(16, u64::from(i) + 1));
+            }
+        }
+        bases.push(rep);
+        for base in bases {
+            let index = DeltaIndex::new(&base);
+            let (starts, entries) = sorted_table(&base);
+            assert_eq!(index.starts, starts, "starts, {} bytes", base.len());
+            assert_eq!(index.entries, entries, "entries, {} bytes", base.len());
         }
     }
 
