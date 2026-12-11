@@ -243,7 +243,7 @@ pub(crate) fn check(e: &Entry, v: V, config: &ConfigSet) -> Result<(), Fail> {
         }
         V::ShowUntracked => {
             let l = s.to_ascii_lowercase();
-            if !matches!(l.as_str(), "no" | "normal" | "all") {
+            if !matches!(l.as_str(), "no" | "normal" | "all") && bool_of(e).is_none() {
                 return bad(&[format!("Invalid untracked files mode '{s}'")]);
             }
         }
