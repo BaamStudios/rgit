@@ -162,3 +162,50 @@ fn repack_uses_the_search_settings() {
             .run();
     }
 }
+
+/// A commit that is taken as listed before the exclusion reaches it (the
+/// history has a skewed date): which parents count as the other side's
+/// follows git, for a plain commit and for a merge.
+#[test]
+fn pack_objects_revs_with_a_skewed_date() {
+    fn commit(fx: Fixture, date: &str, msg: &str) -> Fixture {
+        let stamp = format!("{date} +0000");
+        fx.env("GIT_AUTHOR_DATE", &stamp)
+            .env("GIT_COMMITTER_DATE", &stamp)
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", msg])
+    }
+    let v1 = text(1, 1);
+    for merge in [false, true] {
+        let mut fx = fixture().write("keep.txt", &v1);
+        fx = commit(fx, "1000000100", "q");
+        if merge {
+            fx = fx.git(["checkout", "-q", "-b", "other"]);
+            fx = commit(fx.write("o.txt", "o\n"), "1000000120", "o");
+            fx = fx.git(["checkout", "-q", "main"]);
+            fx = commit(fx.write("q2.txt", "q2\n"), "1000000130", "q2");
+            fx = fx.git(["merge", "-q", "--no-ff", "-m", "m", "other"]);
+        }
+        fx = commit(fx.write("keep.txt", text(1, 2)), "1000000300", "c");
+        fx = fx.git(["checkout", "-q", "-b", "side"]);
+        fx = commit(fx.write("d.txt", "d\n"), "1000000200", "d");
+        fx = commit(fx.write("e.txt", "e\n"), "1000000900", "e");
+        fx = fx.git(["checkout", "-q", "main"]);
+        fx = commit(
+            fx.write("keep.txt", &v1).write("h.txt", "h\n"),
+            "1000001000",
+            "h",
+        );
+        fx.compare([
+            "-c",
+            "pack.threads=1",
+            "pack-objects",
+            "-q",
+            "--revs",
+            ".git/test-pack",
+        ])
+        .stdin("main\n^side\n")
+        .checks([Check::ExitCode, Check::Stdout])
+        .run();
+    }
+}

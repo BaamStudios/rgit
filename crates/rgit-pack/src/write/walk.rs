@@ -895,7 +895,8 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
         }
     }
     let commits: Vec<ObjectId> = popped
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|id| !excluded.contains(id))
         .collect();
 
@@ -904,9 +905,11 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     let mut seen: HashSet<ObjectId> = omit.or(stop).cloned().unwrap_or_default();
     let mut edges = HashSet::new();
     let mut edge_trees = Vec::new();
-    for id in &commits {
-        for p in w.commit(id)?.parents.clone() {
-            if excluded.contains(&p) && edges.insert(p) {
+    for id in &popped {
+        let listed = !excluded.contains(id);
+        let parents = w.commit(id)?.parents.clone();
+        for p in parents.iter().copied() {
+            if excluded.contains(&p) && (listed || parents.len() > 1) && edges.insert(p) {
                 // A shallow history may lack the excluded parent.
                 if let Ok(c) = w.commit(&p) {
                     let tree = c.tree;
