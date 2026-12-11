@@ -268,6 +268,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut unmerged = Vec::new();
     // The index needs no refresh: all files matched their stat data.
     let mut stat_fresh = false;
+    // Files whose contents matched their entries: a refresh needs no hashing.
+    let mut stat_only: Vec<Vec<u8>> = Vec::new();
     if trees.len() > 2 && !cached {
         // `<merge> <parent>...`: the combined diff.
         page(ctx, Some(&repo), &opts)?;
@@ -297,6 +299,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 hash: repo.hash,
                 submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
                 dirty: Default::default(),
+                stat_only: Default::default(),
                 preload: crate::commands::status::preload_threads(&repo),
             };
             let (mut pairs, fresh) = collect::files_with_freshness(&index, &pathspec, &wt, false)?;
@@ -322,6 +325,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     }
                 }
             }
+            stat_only = wt.stat_only.take();
             (pairs, Some(("i", "w")))
         }
         (0 | 1, true) | (1, false) => {
@@ -361,6 +365,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                     hash: repo.hash,
                     submodules: &crate::diff::Submodules::new(submodules.as_ref(), repo.hash),
                     dirty: Default::default(),
+                    stat_only: Default::default(),
                     preload: crate::commands::status::preload_threads(&repo),
                 };
                 (
@@ -389,11 +394,25 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         _ => return Err(usage_exit(usage())),
     };
+    // A file whose stat data changed but whose contents match its entry
+    // (found by the comparison above, which read it) drops out of the
+    // output as unchanged; reading it again is needed only for the
+    // conversion warnings of a path that converts.
+    if !stat_only.is_empty() && !pairs.is_empty() {
+        let conv = repo.converter()?;
+        let same: std::collections::HashSet<&[u8]> = stat_only.iter().map(Vec::as_slice).collect();
+        pairs.retain(|p| {
+            !(same.contains(&p.path[..])
+                && p.old.is_some()
+                && p.new.is_some()
+                && !conv.converts(&p.path))
+        });
+    }
     crate::submodules::IgnoreRules::drop_ignored(&repo, &mut pairs, opts.ignore_submodules()?, true)?;
     diff::attr_retain(&repo, &mut pairs, attr_filter)?;
     diff::retain_max_depth(&mut pairs, &pathspec, depth);
     if !cached && trees.is_empty() && !stat_fresh {
-        auto_refresh_index(&repo);
+        auto_refresh_index(&repo, &stat_only);
     }
     let index_read = trees.len() != 2;
     page(ctx, Some(&repo), &opts)?;
@@ -422,7 +441,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 /// `diff.autoRefreshIndex` (on by default): before comparing the index
 /// with the work tree, the cached stat data of files whose contents did not change is
 /// updated and the index written back, if it can be locked.
-fn auto_refresh_index(repo: &Repo) {
+fn auto_refresh_index(repo: &Repo, known: &[Vec<u8>]) {
     use rgit_worktree::stat::Status;
     let on = repo
         .config
@@ -444,6 +463,7 @@ fn auto_refresh_index(repo: &Repo) {
         return;
     };
     let mut changed = false;
+    let known: std::collections::HashSet<&[u8]> = known.iter().map(Vec::as_slice).collect();
     // The `lstat` data of all files, gathered on several threads
     // (`core.preloadIndex`); files not examined there are looked at here.
     let metas = checker.preload(
@@ -461,6 +481,8 @@ fn auto_refresh_index(repo: &Repo) {
             continue;
         }
         let status = match meta {
+            // Hashed when the diff was made: only the stat data is new.
+            Some(_) if known.contains(e.path()) => Ok(Status::StatOnly),
             Some(meta) => checker.check_stat(e, meta),
             None => checker.check(e),
         };

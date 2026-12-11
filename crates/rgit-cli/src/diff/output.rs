@@ -1280,7 +1280,10 @@ impl<'a> Output<'a> {
                 }
             }
             keep.push(k);
-            loaded.push((o, n));
+            // A pair that drops out (stat-dirty files with the same
+            // contents) must not keep its contents until the end: with
+            // every file of a checkout stat-dirty that is all of them.
+            loaded.push(if k { (o, n) } else { (None, None) });
         }
         let mut items: Vec<(Pair, Option<Loaded>, Option<Loaded>)> = Vec::new();
         // The full paths (for attributes) before --relative cuts them.

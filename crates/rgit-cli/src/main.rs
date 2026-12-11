@@ -783,7 +783,10 @@ fn adjust_msys_environment() {
     }
 }
 
-/// Commands that read packs through the whole object database. They run
+/// Commands that read packs through the whole object database, or many
+/// objects of a large repository (`checkout`, `switch`, `reset`, `mv`,
+/// `grep` and `diff` in a sparse checkout of linux.git, where git needs
+/// 11 to 300 MB). They run
 /// without transparent huge pages and give the pages of their own code back
 /// while they run (#654, owner decision 2026-12-10), so that their peak
 /// resident size is not above git's: huge pages cost them 4 to 6 MiB of
@@ -796,10 +799,16 @@ fn adjust_msys_environment() {
 #[cfg(target_os = "linux")]
 const PACK_COMMANDS: &[&str] = &[
     "cat-file",
+    "checkout",
+    "diff",
     "fsck",
+    "grep",
     "index-pack",
+    "mv",
     "pack-objects",
     "repack",
+    "reset",
+    "switch",
     "verify-pack",
 ];
 

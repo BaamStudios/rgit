@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
@@ -28,6 +29,12 @@ pub struct PackSet {
     state: RwLock<State>,
     /// The multi-pack index, when one is used (`core.multiPackIndex`).
     midx: Option<MidxChain>,
+    /// Position in the pack list of the pack that last had an object that
+    /// was looked for: searched first (git moves it to the front of its
+    /// list). A set of freshly fetched packs next to a large old one would
+    /// otherwise miss in the large index first for every object, and each
+    /// miss reads pages of an index that is far larger than the cache.
+    hot: AtomicUsize,
 }
 
 /// [`State::midx_packs`].
@@ -59,6 +66,7 @@ impl PackSet {
             kind,
             state: RwLock::new(State::default()),
             midx: None,
+            hot: AtomicUsize::new(0),
         };
         set.rescan();
         set
@@ -247,14 +255,54 @@ impl PackSet {
         self.rescan()
     }
 
+    /// `packs` in the order to look for one object: small packs before
+    /// large ones (an index of millions of ids costs cold pages even for an
+    /// id it lacks; a small one costs nothing), the pack that had the last
+    /// object found first among its size, the others as listed (newest
+    /// first). Call [`PackSet::note_hit`] with the position when a pack has
+    /// the object.
+    pub fn search_order<'a>(
+        &self,
+        packs: &'a [Arc<Pack>],
+    ) -> impl Iterator<Item = (usize, &'a Arc<Pack>)> + use<'a> {
+        /// Objects from which a pack's index is "large".
+        const LARGE: u32 = 1 << 20;
+        let large = |p: &Pack| p.index().len() >= LARGE;
+        let hot = self.hot.load(Ordering::Relaxed);
+        let hot = if hot < packs.len() { hot } else { 0 };
+        let hot_pack = packs.get(hot).map(|p| (hot, p));
+        let rest = move |want_large: bool| {
+            packs
+                .iter()
+                .enumerate()
+                .filter(move |(i, p)| *i != hot && large(p) == want_large)
+        };
+        hot_pack
+            .filter(|(_, p)| !large(p))
+            .into_iter()
+            .chain(rest(false))
+            .chain(hot_pack.filter(|(_, p)| large(p)))
+            .chain(rest(true))
+    }
+
+    /// Remember that the pack at `pos` (of the list given to
+    /// [`PackSet::search_order`]) had the object looked for.
+    pub fn note_hit(&self, pos: usize) {
+        if self.hot.load(Ordering::Relaxed) != pos {
+            self.hot.store(pos, Ordering::Relaxed);
+        }
+    }
+
     /// Whether any pack lists `id` (without reading it).
     pub fn contains(&self, id: &ObjectId) -> bool {
-        self.state
-            .read()
-            .expect("lock")
-            .packs
-            .iter()
-            .any(|p| p.contains(id))
+        let packs = self.packs_shared_list();
+        for (i, p) in self.search_order(&packs) {
+            if p.contains(id) {
+                self.note_hit(i);
+                return true;
+            }
+        }
+        false
     }
 
     /// Instead of writing `id` again: if a pack other than a cruft pack
@@ -354,10 +402,11 @@ impl PackSet {
                 }
             }
         }
-        for pack in packs.iter() {
+        for (at, pack) in self.search_order(&packs) {
             let Some(pos) = pack.index().lookup(id) else {
                 continue;
             };
+            self.note_hit(at);
             if let Err(e) = pack.data() {
                 // An unusable pack hides its objects instead of making them
                 // corrupt.
@@ -484,10 +533,12 @@ impl PackSet {
         first: usize,
         enough: &mut dyn FnMut(&[u8], bool) -> bool,
     ) -> bool {
-        for pack in self.packs_shared_list().iter() {
+        let packs = self.packs_shared_list();
+        for (at, pack) in self.search_order(&packs) {
             let Some(pos) = pack.index().lookup(id) else {
                 continue;
             };
+            self.note_hit(at);
             let (Ok(data), Ok(offset)) = (pack.data(), pack.index().offset_at(pos)) else {
                 return false;
             };

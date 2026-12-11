@@ -1093,14 +1093,15 @@ fn layout(
     origin: Option<&SparseOrigin>,
 ) -> Option<Index> {
     let tree = build_cache_tree(odb, index)?;
-    let mut full = index.clone();
-    full.set_cache_tree(Some(tree));
     let outside = |d: &[u8]| cone.dir_match(d) == Some(DirMatch::Excluded);
     let keep = |d: &[u8]| origin.is_some_and(|o| o.has_file_below(d));
-    Some(full.collapse_sparse(&CollapseRules {
-        outside: &outside,
-        keep: &keep,
-    }))
+    Some(index.collapse_sparse_using(
+        tree,
+        &CollapseRules {
+            outside: &outside,
+            keep: &keep,
+        },
+    ))
 }
 
 /// The cache tree for `index` with its trees written, as git's expansion

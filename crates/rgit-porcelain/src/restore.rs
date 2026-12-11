@@ -314,7 +314,13 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
                     }
                 }
             }
-            let original = index.entries().to_vec();
+            // Only the paths the source lacks need the index as it was
+            // (and the set of paths it has): an overlay keeps them.
+            let original = if how.overlay {
+                Vec::new()
+            } else {
+                index.entries().to_vec()
+            };
             let entries = source_entries;
             let mut in_tree: HashSet<Vec<u8>> = HashSet::new();
             for e in entries {
@@ -334,7 +340,9 @@ pub fn checkout_paths<F: Filter, E: From<Error>>(
                         .error(&crate::messages::invalid_path(&lossy(e.path())));
                     continue;
                 }
-                in_tree.insert(e.path().to_vec());
+                if !how.overlay {
+                    in_tree.insert(e.path().to_vec());
+                }
                 let cur = index.entries_for_path(e.path());
                 let same = cur.len() == 1
                     && cur[0].stage() == Stage::MERGED

@@ -16,6 +16,7 @@
 //! (and [`ReadOptions::keep_sparse`](crate::ReadOptions) is off); the
 //! index then remembers what the file held ([`Index::sparse_origin`]).
 
+use crate::CacheTree;
 use rgit_hash::{HashKind, ObjectId};
 
 use crate::entry::{Entry, Flags, Mode, Stage, Stat};
@@ -64,9 +65,9 @@ impl SparseOrigin {
         let mut origin = SparseOrigin::default();
         for e in &index.entries {
             if e.mode.is_dir() {
-                origin.dirs.push(e.path.clone());
+                origin.dirs.push(e.path.to_vec());
             } else {
-                origin.files.push(e.path.clone());
+                origin.files.push(e.path.to_vec());
             }
         }
         origin
@@ -208,11 +209,25 @@ impl Index {
     /// left alone with everything below them; without a valid root nothing
     /// changes.
     pub fn collapse_sparse(&self, rules: &CollapseRules<'_>) -> Index {
-        let mut out = self.clone();
-        let Some(tree) = &self.tree else {
+        self.collapse_sparse_tree(self.tree.clone(), rules)
+    }
+
+    /// [`Index::collapse_sparse`] as if the cache tree were `tree`, without
+    /// copying the entries of `self` first (an expanded index has one for
+    /// every file of the repository).
+    pub fn collapse_sparse_using(&self, tree: CacheTree, rules: &CollapseRules<'_>) -> Index {
+        self.collapse_sparse_tree(Some(tree), rules)
+    }
+
+    fn collapse_sparse_tree(&self, tree: Option<CacheTree>, rules: &CollapseRules<'_>) -> Index {
+        let mut out = self.clone_without_entries();
+        out.tree = tree;
+        let Some(tree) = &out.tree else {
+            out.entries = self.entries.clone();
             return out;
         };
         if !tree.root.is_valid() {
+            out.entries = self.entries.clone();
             return out;
         }
         out.sparse = true;
@@ -227,6 +242,7 @@ impl Index {
             &mut collapsed,
         );
         if collapsed.is_empty() {
+            out.entries = self.entries.clone();
             return out;
         }
         out.entries = entries;
@@ -498,7 +514,7 @@ mod tests {
     fn expand_and_collapse() {
         let mut index = sparse_sample();
         index.expand_sparse(&mut |id| reader(id)).unwrap();
-        let paths: Vec<_> = index.entries.iter().map(|e| e.path.clone()).collect();
+        let paths: Vec<_> = index.entries.iter().map(|e| e.path.to_vec()).collect();
         assert_eq!(paths, [b"a/g".to_vec(), b"a/x/f".to_vec(), b"c/h".to_vec()]);
         assert!(index.entries[0].flags.skip_worktree);
         assert_eq!(index.entries[1].mode, Mode::EXECUTABLE);
@@ -523,7 +539,7 @@ mod tests {
         // Not collapsed when an entry is not skip-worktree; the subtree is.
         index.entries[0].flags.skip_worktree = false;
         let partial = index.collapse_sparse(&rules);
-        let paths: Vec<_> = partial.entries.iter().map(|e| e.path.clone()).collect();
+        let paths: Vec<_> = partial.entries.iter().map(|e| e.path.to_vec()).collect();
         assert_eq!(paths, [b"a/g".to_vec(), b"a/x/".to_vec(), b"c/h".to_vec()]);
         assert_eq!(partial.cache_tree().unwrap().root.entry_count(), Some(3));
     }
@@ -538,7 +554,7 @@ mod tests {
         index
             .expand_sparse_where(&mut |id| reader(id), &|p| p == b"a/")
             .unwrap();
-        let paths: Vec<_> = index.entries.iter().map(|e| e.path.clone()).collect();
+        let paths: Vec<_> = index.entries.iter().map(|e| e.path.to_vec()).collect();
         assert_eq!(
             paths,
             [

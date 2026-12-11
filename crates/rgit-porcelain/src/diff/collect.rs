@@ -553,6 +553,9 @@ pub struct WorkTree<'a> {
     pub submodules: &'a dyn SubmoduleCheck,
     /// Dirty submodules found so far (path, `DIRTY_*` flags).
     pub dirty: std::cell::RefCell<Vec<(Vec<u8>, u8)>>,
+    /// Paths found with unchanged contents but other stat data (a refresh
+    /// of the index would only record the new stat data).
+    pub stat_only: std::cell::RefCell<Vec<Vec<u8>>>,
     /// Threads [`files`] may use to examine all work tree files up front
     /// (`core.preloadIndex`, see [`Checker::preload`]); 1 examines them
     /// one by one.
@@ -647,6 +650,9 @@ impl WorkTree<'_> {
         // (git does not refresh the index): it is shown without an id and
         // read again for the output, where `git diff` drops it as
         // unchanged (and prints conversion warnings).
+        if status == Status::StatOnly {
+            self.stat_only.borrow_mut().push(e.path().to_vec());
+        }
         Ok(match status {
             Status::Unchanged => None,
             Status::Deleted => Some(None),

@@ -926,6 +926,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         (threads > 1 && !recurse_submodules && !args.textconv && !g.printer.opts.files_without_match)
             .then_some(Parallel {
                 threads,
+                counts_only: {
+                    let o = &g.printer.opts;
+                    (o.count || o.files_with_matches || o.quiet) && !o.skip_binary
+                },
                 max_count: g.printer.opts.search_limit(),
                 after: g.printer.opts.after,
             })
@@ -1037,10 +1041,11 @@ fn grep_untracked(
     Ok(())
 }
 
-/// The default number of threads at most: on the git.git and gitea work
-/// trees more save at most a few milliseconds, and every thread costs
-/// memory (its own regex caches and buffers).
-const MAX_GREP_THREADS: usize = 4;
+/// The default number of threads at most (git's 8): on a tree the size of
+/// linux.git's `kernel` and `lib` directories four threads were a few
+/// milliseconds slower than git; the workers hold no line tables, so a
+/// thread costs little memory.
+const MAX_GREP_THREADS: usize = 8;
 
 /// The same for `-P` patterns, whose matching costs enough to use more
 /// (git uses up to 8).
@@ -1049,6 +1054,9 @@ const MAX_PCRE_THREADS: usize = 8;
 /// What the threads of [`grep_parallel`] need.
 struct Parallel {
     threads: usize,
+    /// Only counts and names are put out (and binary files are not
+    /// skipped): the threads need not hand over the file contents.
+    counts_only: bool,
     max_count: Option<usize>,
     after: usize,
 }
@@ -1117,9 +1125,10 @@ fn grep_parallel(
                     // A failed search is left to the printing thread
                     // (it dies there).
                     let done: Done = load(i).and_then(|data| {
-                        let r = rgit_porcelain::grep::search(&m, &data, p.max_count, p.after);
-                        let wanted = r.count > 0 || r.error.is_some();
-                        let found = r.into_found();
+                        let found =
+                            rgit_porcelain::grep::search_found(&m, &data, p.max_count, p.after);
+                        let wanted = found.count > 0 || found.error.is_some();
+                        let data = if p.counts_only { Vec::new() } else { data };
                         wanted.then_some((data, found))
                     });
                     *found[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(done);

@@ -298,10 +298,10 @@ fn parse_entries(
             id,
             flags,
             stage,
-            path,
+            path: path.into_boxed_slice(),
             base: 0,
             fsm_valid: false,
-            read_stat: Some(stat),
+            read_stat: crate::entry::stat_signature(&stat),
         });
     }
     Ok(pos)
