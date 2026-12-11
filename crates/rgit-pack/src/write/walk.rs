@@ -256,21 +256,23 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         seen: &mut HashSet<ObjectId>,
         mut edges: Option<&mut Vec<ListedObject>>,
     ) -> Result<(), WriteError> {
-        let mut mark = |seen: &mut HashSet<ObjectId>, id: ObjectId, kind, name: &[u8]| {
+        let mut mark = |seen: &mut HashSet<ObjectId>, id: ObjectId, kind, hash: u32| {
             if seen.insert(id) {
                 if let Some(e) = edges.as_deref_mut() {
                     e.push(ListedObject {
-                        name_hash: name_hash(name),
+                        name_hash: hash,
                         ..ListedObject::new(id, kind)
                     });
                 }
             }
         };
         for t in &excluded {
-            mark(seen, *t, ObjectKind::Tree, b"");
+            mark(seen, *t, ObjectKind::Tree, 0);
         }
-        let mut groups = vec![(included, excluded)];
-        while let Some((inc, exc)) = groups.pop() {
+        // Per group: the hash of the path the trees are found under, with
+        // its slash (0 at the root).
+        let mut groups = vec![(included, excluded, 0u32)];
+        while let Some((inc, exc, prefix)) = groups.pop() {
             type Sides = (Vec<ObjectId>, Vec<ObjectId>);
             let mut by_name: BTreeMap<Vec<u8>, Sides> = BTreeMap::new();
             let mut done: HashSet<ObjectId> = HashSet::new();
@@ -285,7 +287,12 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                     } else {
                         ObjectKind::Blob
                     };
-                    mark(seen, id, kind, &name);
+                    mark(
+                        seen,
+                        id,
+                        kind,
+                        crate::bitmap::name_hash_v1_continue(prefix, &name),
+                    );
                     if is_tree {
                         by_name.entry(name).or_default().1.push(id);
                     }
@@ -304,9 +311,10 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                     }
                 }
             }
-            for (_, (inc, exc)) in by_name {
+            for (name, (inc, exc)) in by_name {
                 if !inc.is_empty() && !exc.is_empty() {
-                    groups.push((inc, exc));
+                    let hash = crate::bitmap::name_hash_v1_continue(prefix, &name);
+                    groups.push((inc, exc, crate::bitmap::name_hash_v1_continue(hash, b"/")));
                 }
             }
         }
