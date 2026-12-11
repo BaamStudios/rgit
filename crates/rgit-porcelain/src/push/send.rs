@@ -145,7 +145,7 @@ pub fn pack_objects(
         show_enumerated(&listed, &bases, 0, &out.meters);
     }
     Ok((
-        pw::pack_order(&listed, &pw::tag_targets(&source, &listed)),
+        crate::maintenance::reach::git_pack_order(out.odb, &listed),
         bases,
     ))
 }

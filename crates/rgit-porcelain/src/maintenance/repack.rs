@@ -202,10 +202,7 @@ pub fn select<'a>(
         if !ids.is_empty() {
             let described = rgit_pack::write::describe(odb, kind, &ids)
                 .map_err(|e| Error::fatal(e.to_string()))?;
-            let ordered = rgit_pack::write::pack_order(
-                &described,
-                &rgit_pack::write::tag_targets(odb, &described),
-            );
+            let ordered = super::reach::git_pack_order(odb, &described);
             if let Some(c) = store::write_pack(odb, &pack_dir, &ordered, pack_options)? {
                 let name = format!("pack-{}", c.to_hex());
                 let marker = pack_dir.join(format!("{name}.promisor"));

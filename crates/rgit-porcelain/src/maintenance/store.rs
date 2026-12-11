@@ -32,6 +32,21 @@ pub struct FanEntry {
     pub temporary: bool,
 }
 
+/// Put `packs` in the order `pack-objects --stdin-packs` takes them: the
+/// newest file first (modification time in seconds), packs of the same
+/// time by name.
+pub fn newest_first(packs: &mut [Arc<Pack>]) {
+    let key = |p: &Arc<Pack>| {
+        let secs = std::fs::metadata(p.path())
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        (std::cmp::Reverse(secs), p.path().to_path_buf())
+    };
+    packs.sort_by_cached_key(key);
+}
+
 /// The files of `objects/<fan>/`, sorted by name.
 pub fn fan_entries(objects: &Path, fan: u8, hash: HashKind) -> Vec<FanEntry> {
     let hex = format!("{fan:02x}");

@@ -168,6 +168,36 @@ pub fn ref_tips(sources: &Sources<'_>) -> Result<Vec<(ObjectId, rgit_refs::Peele
     Ok(out)
 }
 
+/// Add what the tag reference `id` points to, and what that peels to.
+fn add_tagged(
+    out: &mut rgit_hash::OidSet,
+    odb: &ObjectDatabase,
+    id: ObjectId,
+    peeled: rgit_refs::Peeled,
+) {
+    out.insert(id);
+    let mut id = id;
+    match peeled {
+        rgit_refs::Peeled::NotTag => {}
+        rgit_refs::Peeled::Tag(p) => {
+            out.insert(p);
+        }
+        rgit_refs::Peeled::Unknown => {
+            for _ in 0..64 {
+                let Ok(Some(o)) = odb.read(&id) else { break };
+                if o.kind != ObjectKind::Tag {
+                    break;
+                }
+                match rgit_object::Tag::parse(odb.hash_kind(), &o.data).and_then(|t| t.object()) {
+                    Ok(next) => id = next,
+                    Err(_) => break,
+                }
+            }
+            out.insert(id);
+        }
+    }
+}
+
 /// What the references under `refs/tags/` point to, and what that peels
 /// to: git writes these objects ahead of the others.
 pub fn tagged_objects(sources: &Sources<'_>, odb: &ObjectDatabase) -> rgit_hash::OidSet {
@@ -175,36 +205,45 @@ pub fn tagged_objects(sources: &Sources<'_>, odb: &ObjectDatabase) -> rgit_hash:
     let _ = collect_refs(
         sources,
         &mut |name, id, peeled| {
-            if !name.starts_with("refs/tags/") {
-                return;
-            }
-            out.insert(id);
-            let mut id = id;
-            match peeled {
-                rgit_refs::Peeled::NotTag => {}
-                rgit_refs::Peeled::Tag(p) => {
-                    out.insert(p);
-                }
-                rgit_refs::Peeled::Unknown => {
-                    for _ in 0..64 {
-                        let Ok(Some(o)) = odb.read(&id) else { break };
-                        if o.kind != ObjectKind::Tag {
-                            break;
-                        }
-                        match rgit_object::Tag::parse(odb.hash_kind(), &o.data)
-                            .and_then(|t| t.object())
-                        {
-                            Ok(next) => id = next,
-                            Err(_) => break,
-                        }
-                    }
-                    out.insert(id);
-                }
+            if name.starts_with("refs/tags/") {
+                add_tagged(&mut out, odb, id, peeled);
             }
         },
         &mut |_| {},
     );
     out
+}
+
+/// [`tagged_objects`] for the repository the object directory of `odb`
+/// belongs to (`<common dir>/objects`); `None` when its references cannot
+/// be found there.
+pub fn tagged_objects_of(odb: &ObjectDatabase) -> Option<rgit_hash::OidSet> {
+    let common = odb.loose().objects_dir().parent()?;
+    if !common.join("refs").is_dir() && !common.join("reftable").is_dir() {
+        return None;
+    }
+    let store = FilesStore::new(common, odb.hash_kind());
+    let mut out = rgit_hash::OidSet::default();
+    for item in store.iter(&IterOptions::prefix("refs/tags/")).ok()? {
+        if let IterItem::Ref(r) = item {
+            if let Some(id) = r.oid {
+                add_tagged(&mut out, odb, id, r.peeled);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `objects` in the order git writes a pack in (see
+/// [`rgit_pack::write::pack_order_tagged`]), for the references of the
+/// repository `odb` belongs to; without them, the annotated tags among
+/// `objects` stand for the tag references.
+pub fn git_pack_order(odb: &ObjectDatabase, objects: &[ListedObject]) -> Vec<ListedObject> {
+    let targets = rgit_pack::write::tag_targets(odb, objects);
+    match tagged_objects_of(odb) {
+        Some(tagged) => rgit_pack::write::pack_order_tagged(objects, &targets, &tagged),
+        None => rgit_pack::write::pack_order(objects, &targets),
+    }
 }
 
 /// Calls `each_ref` for the `HEAD` and the references of every worktree
