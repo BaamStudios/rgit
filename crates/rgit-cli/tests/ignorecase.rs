@@ -503,6 +503,41 @@ fn the_untracked_cache_looks_up_tracked_paths_in_any_case() {
 
 #[test]
 fn a_symlink_leaves_the_directory_it_collides_with() {
+    symlink_collision(false);
+}
+
+/// The same with `core.symlinks=false` (what a Windows without the
+/// privilege has): the entry is written as a plain file, but it is a
+/// symlink entry and still gives way to the directory. On Linux this runs
+/// on a case-folding tmpfs in a user namespace; where that is not
+/// possible the test is skipped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_symlink_entry_without_core_symlinks_leaves_the_directory() {
+    const NAME: &str = "a_symlink_entry_without_core_symlinks_leaves_the_directory";
+    if std::env::var_os("RGIT_CASEFOLD_CHILD").is_some() {
+        symlink_collision(true);
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("rgit-casefold-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = "mount -t tmpfs -o casefold tmpfs \"$1\" && mkdir \"$1/t\" && chattr +F \"$1/t\" || exit 77; \
+         RGIT_CASEFOLD_CHILD=1 TMPDIR=\"$1/t\" exec \"$2\" --exact \"$3\" --nocapture";
+    let status = std::process::Command::new("unshare")
+        .args(["-Urm", "sh", "-c", script, "sh"])
+        .arg(&dir)
+        .arg(std::env::current_exe().unwrap())
+        .arg(NAME)
+        .status();
+    let _ = std::fs::remove_dir(&dir);
+    match status {
+        Ok(st) if st.code() == Some(77) => {}
+        Err(_) => {}
+        Ok(st) => assert!(st.success(), "child run failed: {st}"),
+    }
+}
+
+fn symlink_collision(no_symlinks: bool) {
     // `A/dir/b` is written first; the symlink `a` finds the directory and
     // gives way, both paths are reported.
     let fx = Fixture::new()
@@ -512,12 +547,6 @@ fn a_symlink_leaves_the_directory_it_collides_with() {
         .write("src/z", "a")
         .git(["-C", "src", "add", "z"]);
     if fx.is_skipped() {
-        return;
-    }
-    // Without symlinks (Windows without the privilege, `core.symlinks` is
-    // false) the entries are plain files and the case is another one.
-    let symlinks = fx.git_output(["-C", "src", "config", "--bool", "core.symlinks"]);
-    if symlinks.stdout.starts_with(b"false") {
         return;
     }
     let blob = String::from_utf8(fx.git_stdout(["-C", "src", "rev-parse", ":z"])).unwrap();
@@ -538,7 +567,11 @@ fn a_symlink_leaves_the_directory_it_collides_with() {
         "-m",
         "colliding",
     ]);
-    fx.compare(["clone", "src", "c"])
+    let mut args = vec!["clone", "src", "c"];
+    if no_symlinks {
+        args.splice(1..1, ["-c", "core.symlinks=false"]);
+    }
+    fx.compare(args)
         .repo("c")
         .checks([Check::ExitCode, Check::Stderr, Check::Worktree])
         .run();

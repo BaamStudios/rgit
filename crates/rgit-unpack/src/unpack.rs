@@ -552,9 +552,10 @@ impl Plan {
                 };
                 let existed = present.is_some();
                 // A symlink that meets a directory of the same name in
-                // another case leaves the directory alone: the tree
+                // another case leaves the directory alone (also without
+                // `core.symlinks`, where it would be a plain file): the tree
                 // below it is the user's data, the link is the loser.
-                if entry.mode.is_symlink() && symlinks {
+                if entry.mode.is_symlink() {
                     if let Some(meta) = present.as_ref().filter(|m| m.is_dir()) {
                         collided.push(pos);
                         if let Some(e) = index.entry_mut(pos) {
