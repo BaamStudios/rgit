@@ -558,8 +558,11 @@ fn packed_git_limit_bounds_resident_memory() {
         "core.packedGitWindowSize=1m",
     ]);
     assert!(free > 30 << 10, "unbounded: {free} KiB");
+    // The absolute peak depends on the runner (the debug binary alone
+    // takes 15 to 25 MiB; CI saw 32 MiB bounded against 47 MiB free), so
+    // the bound is a clear step below the unbounded run.
     assert!(
-        bounded < 30 << 10,
+        bounded + (8 << 10) < free,
         "bounded: {bounded} KiB (unbounded {free})"
     );
     // Windows smaller than the objects, and the pack-writing paths: the
