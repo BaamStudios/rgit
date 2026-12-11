@@ -38,12 +38,13 @@ pub struct Tip {
 /// The part of the write order an object is in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Phase {
-    /// The list order up to the first tagged object (or all of it): a
-    /// delta is written after its base, even when the base comes later.
+    /// The list order up to the first tagged object (or all of it), the
+    /// tagged objects and the tags: a delta is written after its base,
+    /// even when the base comes later.
     #[default]
     Lead,
-    /// Tagged objects, tags, commits and trees: in list order, but a delta
-    /// whose base is not written yet waits for the last phase.
+    /// The other commits and trees: in list order, but a delta whose base
+    /// is not written yet waits for the last phase.
     Middle,
     /// The rest: family by family (a base with the deltas against it).
     Rest,
@@ -1124,7 +1125,7 @@ pub fn pack_order_tagged(
     }
     for o in &unique[at..] {
         if tagged.contains(&o.id) {
-            add(o, Phase::Middle, &mut seen);
+            add(o, Phase::Lead, &mut seen);
         }
     }
     let by_id: HashMap<ObjectId, &ListedObject> = if tag_targets.is_empty() {
@@ -1138,7 +1139,7 @@ pub fn pack_order_tagged(
         let mut hops = 0usize;
         loop {
             match by_id.get(&id) {
-                Some(t) if t.kind == ObjectKind::Tag => add(t, Phase::Middle, &mut seen),
+                Some(t) if t.kind == ObjectKind::Tag => add(t, Phase::Lead, &mut seen),
                 _ => break,
             }
             match tag_targets.get(&id) {
