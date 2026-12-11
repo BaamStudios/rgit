@@ -58,15 +58,98 @@ fn history(n: usize, tags: bool) -> Fixture {
     fx
 }
 
-/// Write the pack to a file: the name `pack-objects` prints is the checksum
-/// of the pack, so equal output means equal bytes.
-fn same_pack(fx: &mut Fixture, args: &[&str]) {
-    let mut full = vec!["-c", "pack.threads=1", "pack-objects", "-q"];
+/// What a pack says without the bytes of its deflate streams: per entry
+/// its type, the base of a delta and the inflated data, in the order of
+/// the pack.
+fn pack_entries(pack: &[u8]) -> Vec<(u8, Option<String>, Vec<u8>)> {
+    use flate2::{Decompress, FlushDecompress};
+    let count = u32::from_be_bytes(pack[8..12].try_into().unwrap()) as usize;
+    let mut pos = 12;
+    let mut starts: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    for _ in 0..count {
+        starts.push(pos);
+        let mut c = pack[pos];
+        pos += 1;
+        let kind = (c >> 4) & 7;
+        let mut size = u64::from(c & 15);
+        let mut shift = 4;
+        while c & 0x80 != 0 {
+            c = pack[pos];
+            pos += 1;
+            size |= u64::from(c & 0x7f) << shift;
+            shift += 7;
+        }
+        let base = match kind {
+            6 => {
+                let mut c = pack[pos];
+                pos += 1;
+                let mut off = u64::from(c & 0x7f);
+                while c & 0x80 != 0 {
+                    c = pack[pos];
+                    pos += 1;
+                    off = ((off + 1) << 7) | u64::from(c & 0x7f);
+                }
+                let at = starts.last().unwrap() - off as usize;
+                Some(format!(
+                    "#{}",
+                    starts.iter().position(|s| *s == at).unwrap()
+                ))
+            }
+            7 => {
+                let id = &pack[pos..pos + 20];
+                pos += 20;
+                Some(id.iter().map(|b| format!("{b:02x}")).collect())
+            }
+            _ => None,
+        };
+        let mut data = vec![0u8; size as usize];
+        let mut z = Decompress::new(true);
+        z.decompress(&pack[pos..], &mut data, FlushDecompress::Finish)
+            .unwrap();
+        pos += z.total_in() as usize;
+        out.push((kind, base, data));
+    }
+    out
+}
+
+/// Run `pack-objects` on both sides (one thread) and compare the packs:
+/// the entries always, the bytes when the reference git deflates like rgit
+/// (zlib-ng); a git built with classic zlib writes other bytes for the
+/// objects it compresses anew.
+fn same_pack_with(fx: &mut Fixture, args: &[&str], stdin: Option<&str>) {
+    let mut full = vec!["-c", "pack.threads=1", "pack-objects", "-q", "--stdout"];
     full.extend_from_slice(args);
-    full.push(".git/test-pack");
-    fx.compare(full)
-        .checks([Check::ExitCode, Check::Stdout])
-        .run();
+    let zlib_ng =
+        String::from_utf8_lossy(&fx.git_stdout(["version", "--build-options"])).contains("zlib-ng");
+    let mut cmp = fx.compare(full).checks([Check::ExitCode]);
+    if let Some(input) = stdin {
+        cmp = cmp.stdin(input);
+    }
+    let Some(out) = cmp.run() else {
+        return;
+    };
+    assert!(
+        out.git.stdout.len() > 12 && out.rgit.stdout.len() > 12,
+        "{args:?}: git wrote {} bytes, rgit {}: {}",
+        out.git.stdout.len(),
+        out.rgit.stdout.len(),
+        String::from_utf8_lossy(&out.rgit.stderr)
+    );
+    assert!(
+        pack_entries(&out.git.stdout) == pack_entries(&out.rgit.stdout),
+        "{args:?}: the entries differ"
+    );
+    if zlib_ng {
+        assert!(
+            out.git.stdout == out.rgit.stdout,
+            "{args:?}: the bytes differ"
+        );
+    }
+}
+
+fn same_pack(fx: &mut Fixture, args: &[&str]) {
+    same_pack_with(fx, args, None);
 }
 
 #[test]
@@ -78,7 +161,7 @@ fn pack_objects_all_with_tags() {
         &["--all", "--window=250", "--depth=50", "--no-reuse-delta"],
         &["--all", "--window=2"],
         &["--all", "--window=0"],
-        &["--all", "--window=10", "-f", "--delta-base-offset"],
+        &["--all", "--window=10", "--no-reuse-delta", "--delta-base-offset"],
     ] {
         same_pack(&mut fx, variant);
     }
@@ -122,22 +205,11 @@ fn pack_objects_indexed_objects() {
 #[test]
 fn pack_objects_revs() {
     let mut fx = history(14, true);
-    fx.compare([
-        "-c",
-        "pack.threads=1",
-        "pack-objects",
-        "-q",
-        "--revs",
-        "--window=10",
-        ".git/test-pack",
-    ])
-    .stdin("HEAD\n^HEAD~6\n")
-    .checks([Check::ExitCode, Check::Stdout])
-    .run();
+    same_pack_with(&mut fx, &["--revs", "--window=10"], Some("HEAD\n^HEAD~6\n"));
 }
 
 /// `repack -a -d -f` reads `pack.window` and `--window` (one thread) and
-/// ends with the same size of pack as git.
+/// lists the same objects with the same delta bases as git.
 #[test]
 fn repack_uses_the_search_settings() {
     for args in [
@@ -157,9 +229,13 @@ fn repack_uses_the_search_settings() {
         let mut full = vec!["-c", "pack.threads=1", "repack", "-q"];
         full.extend_from_slice(args);
         fx.compare(full).checks([Check::ExitCode]).run();
-        fx.compare(["count-objects", "-v"])
-            .checks([Check::ExitCode, Check::Stdout])
-            .run();
+        fx.compare([
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objectname) %(objecttype) %(deltabase)",
+        ])
+        .checks([Check::ExitCode, Check::Stdout])
+        .run();
     }
 }
 
@@ -196,16 +272,6 @@ fn pack_objects_revs_with_a_skewed_date() {
             "1000001000",
             "h",
         );
-        fx.compare([
-            "-c",
-            "pack.threads=1",
-            "pack-objects",
-            "-q",
-            "--revs",
-            ".git/test-pack",
-        ])
-        .stdin("main\n^side\n")
-        .checks([Check::ExitCode, Check::Stdout])
-        .run();
+        same_pack_with(&mut fx, &["--revs"], Some("main\n^side\n"));
     }
 }
