@@ -146,7 +146,13 @@ fn verify(ctx: &Context, argv: &[String]) -> CmdResult {
     }
     check.report(&crate::callbacks::stderr_sink());
     if check == Prerequisites::Ok {
-        eprintln!("{}", msg::is_okay(shown_name(file)));
+        // git on Windows names the file with forward slashes.
+        let shown = if cfg!(windows) {
+            shown_name(file).replace('\\', "/")
+        } else {
+            shown_name(file).to_owned()
+        };
+        eprintln!("{}", msg::is_okay(&shown));
     }
     let h = &bundle.header;
     if quiet.get() == 0 {
