@@ -121,8 +121,8 @@ pub fn cannot_read_signature(path: &str) -> String {
     format!("unable to read signature file '{path}'")
 }
 
-pub fn cannot_read_description(path: &str) -> String {
-    format!("unable to read branch description file '{path}'")
+pub fn cannot_read_description(path: &str, reason: &str) -> String {
+    format!("unable to read branch description file '{path}': {reason}")
 }
 
 pub const GENERATING_PATCHES: &str = "Generating patches";

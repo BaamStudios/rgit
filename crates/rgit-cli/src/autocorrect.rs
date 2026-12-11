@@ -65,7 +65,7 @@ pub fn suggest(
             let d = if is_common(c) && c.starts_with(typed) {
                 0
             } else {
-                distance(typed.as_bytes(), c.as_bytes()) + 1
+                distance(&rgit_bstr::to_bytes(typed), c.as_bytes()) + 1
             };
             (d, c)
         })

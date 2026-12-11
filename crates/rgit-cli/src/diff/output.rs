@@ -115,6 +115,9 @@ pub struct Output<'a> {
     pub indicators: [u8; 3],
     /// The patterns of `-O<orderfile>` / `diff.orderFile`.
     pub order: Vec<Vec<u8>>,
+    /// Why the order file could not be read: git fails when there is
+    /// something to order.
+    pub order_error: Option<String>,
     /// `--rotate-to` / `--skip-to` (`true`).
     rotate_to: Option<(bool, Vec<u8>)>,
     /// See [`DiffOpts::rotate_lenient`].
@@ -522,18 +525,21 @@ impl<'a> Output<'a> {
                 .map(|p| r_top(repo).join(p)),
             None => None,
         };
+        let mut order_error = None;
         let order = match orderfile {
-            Some(p) if p != std::path::Path::new("/dev/null") => {
-                let data = std::fs::read(&p).map_err(|_| {
-                    Die::Fatal(msg::orderfile_failed(
+            Some(p) if p != std::path::Path::new("/dev/null") => match std::fs::read(&p) {
+                Ok(data) => super::order::parse(&data),
+                Err(e) => {
+                    order_error = Some(msg::orderfile_failed(
                         &opts
                             .orderfile
                             .clone()
-                            .unwrap_or_else(|| p.to_string_lossy().into_owned()),
-                    ))
-                })?;
-                super::order::parse(&data)
-            }
+                            .unwrap_or_else(|| rgit_bstr::from_os(p.as_os_str()).into_owned()),
+                        &crate::global::strerror(&e),
+                    ));
+                    Vec::new()
+                }
+            },
             _ => Vec::new(),
         };
         // diff.relative applies to the porcelain and format-patch.
@@ -680,6 +686,7 @@ impl<'a> Output<'a> {
                 opts.indicators[2].unwrap_or(b' '),
             ],
             order,
+            order_error,
             rotate_to: opts
                 .rotate_to
                 .as_ref()
@@ -1154,6 +1161,11 @@ impl<'a> Output<'a> {
             pairs.retain(|p| p.path.starts_with(prefix) || p.old_path.starts_with(prefix));
         }
         let mut pairs = self.diffcore(pairs)?;
+        if let Some(e) = &self.order_error {
+            if !pairs.is_empty() {
+                return Err(Die::Fatal(e.clone()));
+            }
+        }
         if !self.order.is_empty() {
             pairs.sort_by_cached_key(|p| super::order::rank(&self.order, p.shown_path()));
         }

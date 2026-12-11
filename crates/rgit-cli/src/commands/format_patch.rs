@@ -1136,7 +1136,18 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let description = match &o.description_file {
             Some(f) => Some(
                 std::fs::read(cwd_path(&repo, f))
-                    .map_err(|_| Die::Fatal(msg::cannot_read_description(f)))?,
+                    .map_err(|e| {
+                        // The first line of the cover letter is out by now.
+                        if o.stdout {
+                            let _ = rgit_fs::stdio::stdout().write_all(
+                                format!("From {hex} {}\n", msg::MAGIC_DATE).as_bytes(),
+                            );
+                        }
+                        Die::Fatal(msg::cannot_read_description(
+                            f,
+                            &crate::global::strerror(&e),
+                        ))
+                    })?,
             ),
             None => branch.as_ref().and_then(|b| {
                 repo.config

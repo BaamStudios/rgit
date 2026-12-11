@@ -529,9 +529,13 @@ impl State<'_, '_> {
             "--show-toplevel" => match &setup.work_tree {
                 Some(wt) => self.format_path(wt.display().to_string()),
                 None => {
-                    let d = repo::die(rgit_repo::Error::NoWorkTree);
-                    self.flush();
-                    return Some(Err(d));
+                    if let Some(wt) = repo::MISSING_WORK_TREE.get() {
+                        self.format_path(wt.display().to_string())
+                    } else {
+                        let d = repo::die(rgit_repo::Error::NoWorkTree);
+                        self.flush();
+                        return Some(Err(d));
+                    }
                 }
             },
             "--show-prefix" => match &self.prefix {

@@ -124,8 +124,8 @@ pub fn unknown_change_class(c: char, value: &str) -> String {
 }
 
 /// The order file cannot be read.
-pub fn orderfile_failed(path: &str) -> String {
-    format!("failed to read orderfile '{path}'")
+pub fn orderfile_failed(path: &str, reason: &str) -> String {
+    format!("failed to read orderfile '{path}': {reason}")
 }
 
 /// `core.whitespace` (or the attribute) asks for two rules that exclude

@@ -412,6 +412,72 @@ fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// A pattern with bytes that are not UTF-8 (escaped by [`rgit_bstr`]): each
+/// matches that byte. A bracket expression holding one matches nothing,
+/// as with git.
+fn escapes_as_bytes(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let byte = |c: char| u32::from(c) as u8;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() {
+            out.push(c);
+            out.push(chars[i + 1]);
+            i += 2;
+        } else if c == '[' {
+            let mut j = i + 1;
+            if chars.get(j) == Some(&'^') {
+                j += 1;
+            }
+            if chars.get(j) == Some(&']') {
+                j += 1;
+            }
+            while j < chars.len() && chars[j] != ']' {
+                if chars[j] == '[' && chars.get(j + 1) == Some(&':') {
+                    while j + 1 < chars.len() && !(chars[j] == ':' && chars[j + 1] == ']') {
+                        j += 1;
+                    }
+                    j += 1;
+                } else if chars[j] == '\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            let end = (j + 1).min(chars.len());
+            if chars[i..end].iter().any(|&c| rgit_bstr::is_escape(c)) {
+                // Such a byte is no member; a class left without members
+                // matches nothing.
+                let kept: String = chars[i..end]
+                    .iter()
+                    .filter(|&&c| !rgit_bstr::is_escape(c))
+                    .collect();
+                let body = kept.trim_start_matches('[').trim_start_matches('^');
+                if body == "]" || body.is_empty() {
+                    out.push_str(if kept.starts_with("[^") {
+                        "(?s:.)"
+                    } else {
+                        "[^\\s\\S]"
+                    });
+                } else {
+                    out.push_str(&kept);
+                }
+            } else {
+                out.extend(chars[i..end].iter());
+            }
+            i = end;
+        } else if rgit_bstr::is_escape(c) {
+            out.push_str(&format!("(?-u:\\x{:02x})", byte(c)));
+            i += 1;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
 impl Atom {
     /// Compile `pattern`; the error is the reason git gives.
     /// `utf8`: match characters of a UTF-8 locale instead of bytes.
@@ -477,6 +543,9 @@ impl Atom {
                 .join("|")
         };
         let mut text = text;
+        if rgit_bstr::has_escapes(&text) {
+            text = escapes_as_bytes(&text);
+        }
         if utf8 && syn != Syntax::Fixed {
             for (class, unicode) in UNICODE_CLASSES {
                 text = text.replace(class, unicode);

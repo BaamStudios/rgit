@@ -642,6 +642,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         args.tokens.push(Token::Pattern(p));
     }
     args.dashdash = args.rest.iter().position(|a| a == "--");
+    // An option after the first non-option argument is an error.
+    let before_dashdash = args.dashdash.unwrap_or(args.rest.len());
+    if let Some(o) = args.rest[..before_dashdash]
+        .iter()
+        .find(|a| a.len() > 1 && a.starts_with('-'))
+    {
+        return Err(Die::Fatal(crate::messages::option_after_path(o)));
+    }
     if let Some(i) = args.dashdash {
         args.rest.remove(i);
     }
@@ -1613,7 +1621,12 @@ fn open_files(
         cmd.current_dir(d);
     }
     let _ = rgit_fs::stdio::stdout().flush();
-    cmd.status()
-        .map_err(|e| Die::Fatal(crate::messages::pager::cannot_run(pager, &rgit_messages::strerror(&e))))?;
+    cmd.status().map_err(|e| {
+        eprintln!(
+            "error: {}",
+            crate::messages::pager::cannot_run(pager, &rgit_messages::strerror(&e))
+        );
+        Die::Exit(255)
+    })?;
     Ok(())
 }

@@ -556,7 +556,13 @@ pub fn default_refspec(
     if mode == PushDefault::Current {
         return Ok(current);
     }
-    let fetch_remote = remotes.default_remote_name(b.remote.as_ref().map(|r| r.as_ref()));
+    // Without any remote in the configuration the one pushed to is the
+    // default too.
+    let fetch_remote = if b.remote.is_none() && remotes.names().next().is_none() {
+        remote.into()
+    } else {
+        remotes.default_remote_name(b.remote.as_ref().map(|r| r.as_ref()))
+    };
     let triangular = fetch_remote != remote;
     if triangular {
         return if mode == PushDefault::Upstream {

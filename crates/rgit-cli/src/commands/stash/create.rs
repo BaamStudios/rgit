@@ -145,9 +145,7 @@ pub(crate) fn push(ctx: &mut Context, args: &[String], kind: PushKind) -> CmdRes
             }
         }
         PushKind::Save => {
-            if rest.first().is_some_and(|a| a == "--") {
-                rest.remove(0);
-            }
+            // The `--` stays: it is part of the message.
             if !rest.is_empty() {
                 message = Some(rest.join(" "));
             }

@@ -48,6 +48,103 @@ fn a(parts: &[&[u8]]) -> Vec<OsString> {
 fn cases() -> Vec<Case> {
     let mut v: Vec<Case> = Vec::new();
     let mut c = |label: &'static str, parts: &[&[u8]]| v.push(case(label, a(parts)));
+    // Byte patterns.
+    c("grep backslash", &[b"grep", b"-c", b"-e", b"\\\xe9"]);
+    c(
+        "grep class backslash",
+        &[b"grep", b"-c", b"-e", b"[\\\xe9]"],
+    );
+    c("grep class neg", &[b"grep", b"-c", b"-e", b"[^\xe9]"]);
+    c("grep -G cls", &[b"grep", b"-e", b"[\xe9\xff]"]);
+    c("grep lit", &[b"grep", b"-n", b"-e", b"caf\xe9"]);
+    c("grep -F", &[b"grep", b"-F", b"-e", b"\xff"]);
+    c("grep -E alt", &[b"grep", b"-E", b"-e", b"(latin|\xe9)"]);
+    c(
+        "config set --value",
+        &[b"config", b"set", b"--value=\xe9", b"k.v", b"x"],
+    );
+    c(
+        "config get --value",
+        &[b"config", b"get", b"--value=\xe9", b"core.bare"],
+    );
+    c(
+        "config --fixed-value",
+        &[
+            b"config",
+            b"set",
+            b"--fixed-value",
+            b"--value=\xe9",
+            b"core.bare",
+            b"x",
+        ],
+    );
+    // Command-line configuration.
+    c("-c name", &[b"-c", b"k\xff.v=x", b"config", b"-l"]);
+    c("-c name ascii", &[b"-c", b"k zz.v=x", b"config", b"-l"]);
+    c(
+        "-c include.path",
+        &[b"-c", b"include.path=\xff", b"config", b"-l"],
+    );
+    c(
+        "-c include.path ascii",
+        &[b"-c", b"include.path=zz", b"config", b"-l"],
+    );
+    c("grep -O", &[b"grep", b"-O\xff", b"-e", b"a"]);
+    c("grep -O ascii", &[b"grep", b"-Ozz", b"-e", b"a"]);
+    c("grep option after", &[b"grep", b"a", b"-n", b"-e", b"b"]);
+    c("diff -O", &[b"diff", b"-O\xff"]);
+    c("diff -O ascii", &[b"diff", b"-Ozz"]);
+    c("diff --cached -O ascii", &[b"diff", b"--cached", b"-Ozz"]);
+    c("am missing", &[b"am", b"zz"]);
+    c("am missing ff", &[b"am", b"\xff"]);
+    c("help missing", &[b"help", b"zz"]);
+    c("help missing ff", &[b"help", b"\xff"]);
+    c(
+        "format-patch description",
+        &[
+            b"format-patch",
+            b"-1",
+            b"--stdout",
+            b"--cover-letter",
+            b"--description-file=zz",
+        ],
+    );
+    c(
+        "format-patch description ff",
+        &[
+            b"format-patch",
+            b"-1",
+            b"--stdout",
+            b"--cover-letter",
+            b"--description-file=\xff",
+        ],
+    );
+    c("push plain", &[b"push", b"."]);
+    c("push -o", &[b"push", b"-o", b"\xe9\xff", b"."]);
+    c("push -o ascii", &[b"push", b"-o", b"zz", b"."]);
+    c(
+        "push --receive-pack",
+        &[b"push", b"--receive-pack=\xe9", b"."],
+    );
+    c(
+        "push --force-with-lease",
+        &[b"push", b"--force-with-lease=\xff", b"."],
+    );
+    c("push --repo", &[b"push", b"--repo=\xe9"]);
+    c(
+        "push --push-option",
+        &[b"push", b"--push-option=\xe9", b"--dry-run", b"."],
+    );
+    c("--work-tree missing", &[b"--work-tree=\xe9", b"status"]);
+    c("--work-tree missing ascii", &[b"--work-tree=zz", b"status"]);
+    c(
+        "--work-tree missing add",
+        &[b"--work-tree=zz", b"add", b"."],
+    );
+    c(
+        "--work-tree missing stash",
+        &[b"--work-tree=zz", b"stash", b"list"],
+    );
     // Messages.
     c("commit -m", &[b"commit", b"-am", b"caf\xe9 \xff \x80 end"]);
     c("commit -m cont", &[b"commit", b"-am", b"\x80\x80\xbf"]);
@@ -477,12 +574,12 @@ fn cases() -> Vec<Case> {
     c("check-attr name", &[b"check-attr", b"\xff", b"--", b"a"]);
     c("check-ignore", &[b"check-ignore", b"-v", b"--", b"\xff"]);
     c("check-ignore -z", &[b"check-ignore", b"-z", b"--stdin"]);
-    c("blame", &[b"blame", b"--", b"caf\xe9"]);
+    c("blame", &[b"blame", b"HEAD", b"--", b"caf\xe9"]);
     c("blame ff", &[b"blame", b"-s", b"--", b"d/\xff\xfe"]);
     c("blame -L", &[b"blame", b"-L", b"/\xe9/", b"--", b"a"]);
     c("blame --contents", &[b"blame", b"--contents=\xff", b"a"]);
     c("blame missing", &[b"blame", b"--", b"\xff"]);
-    c("annotate", &[b"annotate", b"caf\xe9"]);
+    c("annotate", &[b"annotate", b"HEAD", b"caf\xe9"]);
     c(
         "archive",
         &[b"archive", b"--prefix=\xe9/", b"-o", b"/dev/null", b"HEAD"],
@@ -1379,6 +1476,8 @@ fn cases() -> Vec<Case> {
     c("stash push -S", &[b"stash", b"push", b"-S", b"-m", b"\xe9"]);
     c("stash push -p", &[b"stash", b"push", b"-p", b"-m", b"\xe9"]);
     c("stash save", &[b"stash", b"save", b"s\xe9", b"\xff"]);
+    c("stash save --", &[b"stash", b"save", b"--", b"zz"]);
+    c("stash save -- ff", &[b"stash", b"save", b"--", b"\xe9"]);
     c("stash -m", &[b"stash", b"-m", b"\xe9\xff"]);
     c("stash create", &[b"stash", b"create", b"c\xe9\xff"]);
     c("stash create plain", &[b"stash", b"create"]);
@@ -1428,6 +1527,8 @@ fn env_cases() -> Vec<Case> {
         ("notes", a(&[b"notes", b"add", b"-m", b"x"])),
         ("merge", a(&[b"merge", b"--no-ff", b"-m", b"x", b"side"])),
         ("commit --amend", a(&[b"commit", b"--amend", b"-m", b"x"])),
+        ("stash", a(&[b"stash", b"push", b"-m", b"x"])),
+        ("reset", a(&[b"reset", b"--hard", b"HEAD"])),
         (
             "cherry-pick",
             a(&[b"cherry-pick", b"--allow-empty", b"HEAD"]),
@@ -1720,6 +1821,44 @@ fn for_each_repo_paths() {
             args.extend(sub.iter().map(OsString::from));
             if let Err(m) = fx.compare(args).try_run() {
                 panic!("{label} {sub:?}\n{}", m.report());
+            }
+        }
+    }
+}
+
+/// Cloning a branch whose name is not UTF-8 (default refspec with raw bytes).
+#[test]
+fn clone_branch_bytes() {
+    for extra in [&["--single-branch"][..], &[], &["--mirror"]] {
+        let mut fx = base()
+            .git([OsString::from("branch"), os(b"b\xe9")])
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "x"]);
+        if fx.is_skipped() {
+            return;
+        }
+        let mut args: Vec<OsString> = vec!["clone".into(), "-q".into()];
+        args.extend(extra.iter().map(OsString::from));
+        let mut b = OsString::from("--branch=");
+        b.push(os(b"b\xe9"));
+        if !extra.contains(&"--mirror") {
+            args.push(b);
+        }
+        args.push(".".into());
+        args.push("../clone".into());
+        if let Err(m) = fx.compare(args).try_run() {
+            panic!("{extra:?}\n{}", m.report());
+        }
+        // What the clone holds: refs and configuration.
+        for sub in [
+            &["for-each-ref"][..],
+            &["config", "--local", "-l"],
+            &["config", "--local", "--get-regexp", "^remote"],
+        ] {
+            let mut args: Vec<OsString> = vec!["-C".into(), "../clone".into()];
+            args.extend(sub.iter().map(OsString::from));
+            if let Err(m) = fx.compare(args).try_run() {
+                panic!("{extra:?} {sub:?}\n{}", m.report());
             }
         }
     }
