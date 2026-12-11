@@ -45,11 +45,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 /// The entries of a tree, shared by the cache.
-type TreeRc = Rc<Vec<(Vec<u8>, Version)>>;
+type TreeRc = Rc<TreeEntries>;
 
 use rgit_diff::diffcore::{self, Detect, FilePair, Side};
 
-use super::{Case, Engine, Entry, Kind, classify, kind, read_tree};
+use super::{Case, Engine, Entry, Kind, TreeEntries, classify, kind, read_tree};
 use crate::{DirectoryRenames, Error, MessageKind, ObjectId, ObjectKind, Version, messages};
 use rgit_object::{EntryMode, Tree, TreeEntry};
 
@@ -111,6 +111,9 @@ struct Changes {
     /// Paths in both lists because their type changed (a file became a
     /// symbolic link): no reason to look for renames on their own.
     typechanged: HashSet<Vec<u8>>,
+    /// The directories holding a file this side added, deleted or
+    /// changed ("" for the top directory).
+    changed_dirs: HashSet<Vec<u8>>,
 }
 
 /// The parent directory of a path ("" at the top).
@@ -285,8 +288,13 @@ impl Engine<'_> {
         {
             let _r = rgit_trace::trace2::region("merge", "regular renames", true);
             for side in 0..2 {
-                renames[side] =
-                    self.detect_renames(&mut pass, side, &changes[side], &added_dirs[1 - side])?;
+                renames[side] = self.detect_renames(
+                    &mut pass,
+                    side,
+                    &changes[side],
+                    &added_dirs[1 - side],
+                    &changes[1 - side].changed_dirs,
+                )?;
             }
         }
         if renames.iter().all(BTreeMap::is_empty) {
@@ -408,6 +416,7 @@ impl Engine<'_> {
         side: usize,
         changes: &Changes,
         other_added_dirs: &HashSet<Vec<u8>>,
+        other_changed_dirs: &HashSet<Vec<u8>>,
     ) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, Error> {
         let mut out = BTreeMap::new();
         // Our renames remembered from the previous merge of a sequence
@@ -499,27 +508,61 @@ impl Engine<'_> {
         let mut used = vec![false; sources.len()];
         let mut matched = vec![false; dests.len()];
         let mut exact = Vec::new();
-        // Among files of the same content git pairs the one that shares
-        // most leading directories with the source, then the one in the
-        // last directory (the top directory counts as the last), then the
-        // first name.
-        let dirkey = |p: &[u8]| {
-            let d = dirname(p);
-            if d.is_empty() { vec![0xff] } else { d.to_vec() }
-        };
-        let shared_dirs = |di: usize| -> usize {
-            let Some(k) = by_oid.get(&dests[di].1.oid).and_then(|c| c.first()) else {
-                return 0;
-            };
-            let a = dirname(&sources[*k].0.0);
-            let b = dirname(&dests[di].0);
-            if a.is_empty() || b.is_empty() {
-                return 0;
+        // Among files of the same content git pairs by the surroundings of
+        // the source and of what the other side changed: first the files
+        // in the directories on the way to them (those nearest to the
+        // top last); the others by the hash (FNV-1, 64 buckets) of the
+        // directory path up to the first directory below the longest one
+        // they share with a source's or a changed directory; then by name.
+        let mut near: HashSet<&[u8]> = HashSet::new();
+        for d in other_changed_dirs {
+            let mut d: &[u8] = d;
+            loop {
+                if !near.insert(d) {
+                    break;
+                }
+                if d.is_empty() {
+                    break;
+                }
+                d = dirname(d);
             }
-            a.split(|&c| c == b'/')
-                .zip(b.split(|&c| c == b'/'))
-                .take_while(|(x, y)| x == y)
-                .count()
+        }
+        let dest_key = |di: usize| -> (u8, i64, Vec<u8>) {
+            let path = &dests[di].0;
+            let Some(k) = by_oid.get(&dests[di].1.oid).and_then(|c| c.first()) else {
+                return (1, 0, path.clone());
+            };
+            let sdir: Vec<&[u8]> = split_dir(dirname(&sources[*k].0.0));
+            let ddir_bytes = dirname(path);
+            let ddir: Vec<&[u8]> = split_dir(ddir_bytes);
+            let mut shared = sdir.iter().zip(&ddir).take_while(|(x, y)| x == y).count();
+            // The longest leading part of the directory that is a
+            // directory the other side changed something in, or one
+            // above it.
+            let mut end = ddir_bytes.len();
+            let mut depth = ddir.len();
+            loop {
+                if depth <= shared {
+                    break;
+                }
+                if near.contains(&ddir_bytes[..end]) {
+                    shared = depth;
+                    break;
+                }
+                if depth == 1 {
+                    break;
+                }
+                end = ddir_bytes[..end]
+                    .iter()
+                    .rposition(|&c| c == b'/')
+                    .unwrap_or(0);
+                depth -= 1;
+            }
+            if shared == ddir.len() {
+                return (0, -(ddir.len() as i64), path.clone());
+            }
+            let prefix = ddir[..=shared].join(&b'/');
+            (1, i64::from(fnv1(&prefix) & 63), path.clone())
         };
         // A file the other side has too (the same content) comes first.
         let mut per_oid: HashMap<ObjectId, usize> = HashMap::new();
@@ -532,14 +575,12 @@ impl Engine<'_> {
                 shared[di] = pass.get(self, other, dpath)? == Some(*dv);
             }
         }
+        let keys: Vec<(u8, i64, Vec<u8>)> = (0..dests.len()).map(dest_key).collect();
         let mut order: Vec<usize> = (0..dests.len()).collect();
         order.sort_by(|&a, &b| {
-            let (pa, pb) = (&dests[a].0, &dests[b].0);
             shared[b]
                 .cmp(&shared[a])
-                .then_with(|| shared_dirs(b).cmp(&shared_dirs(a)))
-                .then_with(|| dirkey(pb).cmp(&dirkey(pa)))
-                .then_with(|| pa.cmp(pb))
+                .then_with(|| keys[a].cmp(&keys[b]))
         });
         for di in order {
             let (dpath, dv) = dests[di];
@@ -1112,7 +1153,7 @@ impl Engine<'_> {
         let mut entries: BTreeMap<(Vec<u8>, bool), Version> = match root {
             Some(id) => cached_tree(self, cache, &id)?
                 .iter()
-                .map(|(n, v)| ((n.clone(), kind(v.mode) == Kind::Tree), *v))
+                .map(|(n, v)| ((n.to_vec(), kind(v.mode) == Kind::Tree), v))
                 .collect(),
             None => BTreeMap::new(),
         };
@@ -1218,11 +1259,11 @@ impl Pass {
         let mut parts = path.split(|&c| c == b'/').peekable();
         while let Some(name) = parts.next() {
             let entries = cached_tree(e, &mut self.cache, &tree)?;
-            let Some((_, v)) = entries.iter().find(|(n, _)| n.as_slice() == name) else {
+            let Some((_, v)) = entries.iter().find(|(n, _)| *n == name) else {
                 return Ok(None);
             };
             if parts.peek().is_none() {
-                return Ok(Some(*v));
+                return Ok(Some(v));
             }
             if kind(v.mode) != Kind::Tree {
                 return Ok(None);
@@ -1231,6 +1272,22 @@ impl Pass {
         }
         Ok(None)
     }
+}
+
+/// The components of a directory path (none for the top directory).
+fn split_dir(d: &[u8]) -> Vec<&[u8]> {
+    if d.is_empty() {
+        Vec::new()
+    } else {
+        d.split(|&c| c == b'/').collect()
+    }
+}
+
+/// 32-bit FNV-1 of `bytes`.
+fn fnv1(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5_u32, |h, &c| {
+        h.wrapping_mul(0x0100_0193) ^ u32::from(c)
+    })
 }
 
 fn cached_tree(
@@ -1268,10 +1325,13 @@ fn collect_changes(
     side: Option<ObjectId>,
     out: &mut Changes,
 ) -> Result<(), Error> {
-    let mut names: BTreeMap<Vec<u8>, [Entry; 2]> = BTreeMap::new();
-    for (i, tree) in [base, side].into_iter().enumerate() {
-        if let Some(id) = tree {
-            for (name, v) in read_tree(e.objects, &id)? {
+    let trees = [base, side].map(|t| t.map(|id| read_tree(e.objects, &id)).transpose());
+    let [t0, t1] = trees;
+    let (t0, t1) = (t0?, t1?);
+    let mut names: BTreeMap<&[u8], [Entry; 2]> = BTreeMap::new();
+    for (i, tree) in [&t0, &t1].into_iter().enumerate() {
+        if let Some(tree) = tree {
+            for (name, v) in tree.iter() {
                 names.entry(name).or_default()[i] = Some(v);
             }
         }
@@ -1280,13 +1340,19 @@ fn collect_changes(
         Some(v) if kind(v.mode) == Kind::Tree => (None, Some(v.oid)),
         other => (other, None),
     };
+    let mut marked = false;
     for (name, [b, s]) in names {
         if b == s {
             continue;
         }
         let (bf, bd) = split(b);
         let (sf, sd) = split(s);
-        let path = [prefix.as_slice(), &name].concat();
+        if bf != sf && !marked {
+            marked = true;
+            let dir = prefix.strip_suffix(b"/").unwrap_or(prefix);
+            out.changed_dirs.insert(dir.to_vec());
+        }
+        let path = [prefix.as_slice(), name].concat();
         match (bf, sf) {
             (Some(v), None) => out.deleted.push((path.clone(), v)),
             (None, Some(v)) => out.added.push((path.clone(), v)),
@@ -1326,10 +1392,13 @@ fn maybe_relevant(
     other: Option<ObjectId>,
     full: bool,
 ) -> Result<bool, Error> {
-    let mut names: BTreeMap<Vec<u8>, [Entry; 3]> = BTreeMap::new();
-    for (i, tree) in [base, side, other].into_iter().enumerate() {
-        if let Some(id) = tree {
-            for (name, v) in read_tree(e.objects, &id)? {
+    let [t0, t1, t2] =
+        [base, side, other].map(|t| t.map(|id| read_tree(e.objects, &id)).transpose());
+    let (t0, t1, t2) = (t0?, t1?, t2?);
+    let mut names: BTreeMap<&[u8], [Entry; 3]> = BTreeMap::new();
+    for (i, tree) in [&t0, &t1, &t2].into_iter().enumerate() {
+        if let Some(tree) = tree {
+            for (name, v) in tree.iter() {
                 names.entry(name).or_default()[i] = Some(v);
             }
         }
