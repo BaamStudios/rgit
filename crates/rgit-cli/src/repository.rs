@@ -142,6 +142,7 @@ impl Repo {
         crate::index_config::apply_long_paths(&inner.config);
         precompose_setup(&mut inner.setup);
         let repo = Repo::wrap(inner);
+        crate::odb_env::remember_sets(repo.pack_sets());
         crate::sparse_index::install(&repo);
         Ok(repo)
     }
@@ -152,6 +153,7 @@ impl Repo {
             return Ok(None);
         };
         let repo = Repo::wrap(repo_objects::Repo::open(ctx, setup)?);
+        crate::odb_env::remember_sets(repo.pack_sets());
         crate::sparse_index::install(&repo);
         Ok(Some(repo))
     }

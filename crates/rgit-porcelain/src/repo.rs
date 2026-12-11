@@ -244,9 +244,17 @@ impl Repo {
                 .map_or(rgit_pack::DEFAULT_DELTA_BASE_CACHE_LIMIT, |l| {
                     usize::try_from(l).unwrap_or(0)
                 });
-            let main = pack_set(objects.join("pack"), hash, use_midx, &mut diagnostics);
+            let open_set = |pack_dir: PathBuf,
+                            diagnostics: &mut Vec<Diagnostic>|
+             -> Result<Arc<rgit_pack::PackSet>, Error> {
+                if let Some(set) = options.reuse_packs.and_then(|r| r(&pack_dir)) {
+                    return Ok(set);
+                }
+                pack_set(pack_dir, hash, use_midx, diagnostics).map(Arc::new)
+            };
+            let main = open_set(objects.join("pack"), &mut diagnostics);
             let main_packs = Arc::new(PackStore::with_cache_limit(
-                Arc::new(main.map_err(|e| e.with_diagnostics(diagnostics.clone()))?),
+                main.map_err(|e| e.with_diagnostics(diagnostics.clone()))?,
                 cache_limit,
             ));
             odb.push_store(main_packs.clone());
@@ -260,9 +268,9 @@ impl Repo {
                 });
             for dir in alternates {
                 let loose = Arc::new(LooseStore::new(&dir, hash, loose_opts.clone()));
-                let set = pack_set(dir.join("pack"), hash, use_midx, &mut diagnostics);
+                let set = open_set(dir.join("pack"), &mut diagnostics);
                 let packs = Arc::new(PackStore::with_cache_limit(
-                    Arc::new(set.map_err(|e| e.with_diagnostics(diagnostics.clone()))?),
+                    set.map_err(|e| e.with_diagnostics(diagnostics.clone()))?,
                     cache_limit,
                 ));
                 odb.push_store(loose.clone());
@@ -370,6 +378,13 @@ impl Repo {
     /// been shared (a clone of [`Repo::odb`] is alive).
     pub fn odb_mut(&mut self) -> Option<&mut ObjectDatabase> {
         Arc::get_mut(&mut self.odb)
+    }
+
+    /// The pack sets of the repository's object directories (the main
+    /// one first), for a database over the same directories to share
+    /// ([`rgit_odb::ObjectDatabase::open_with_packs_reusing`]).
+    pub fn pack_sets(&self) -> Vec<Arc<rgit_pack::PackSet>> {
+        self.dirs.iter().map(|d| d.packs.set.clone()).collect()
     }
 
     /// The objects directories, the repository's own first, then the

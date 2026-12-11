@@ -67,6 +67,7 @@ pub struct OpenOptions<'a> {
     pub(crate) object_dirs: Option<rgit_odb::ObjectDirs>,
     pub(crate) modes: rgit_config::ModeOverrides,
     pub(crate) shared: Option<Arc<SharedObjects>>,
+    pub(crate) reuse_packs: Option<&'a ReusePacks>,
 }
 
 impl std::fmt::Debug for OpenOptions<'_> {
@@ -97,7 +98,17 @@ impl<'a> OpenOptions<'a> {
             object_dirs: None,
             modes: rgit_config::ModeOverrides::default(),
             shared: None,
+            reuse_packs: None,
         }
+    }
+
+    /// Take the pack set of a `pack` directory from `reuse` where it has
+    /// one (a program that opens a repository more than once then maps
+    /// each pack once).
+    #[must_use]
+    pub fn reuse_packs(mut self, reuse: &'a ReusePacks) -> Self {
+        self.reuse_packs = Some(reuse);
+        self
     }
 
     /// Open the object database through `shared`: when an earlier open
@@ -200,6 +211,10 @@ impl<'a> OpenOptions<'a> {
         self.env
     }
 }
+
+/// Finds the pack set already open for a `pack` directory
+/// ([`OpenOptions::reuse_packs`]).
+pub type ReusePacks = dyn Fn(&std::path::Path) -> Option<Arc<rgit_pack::PackSet>>;
 
 /// The object database of the last open that was given this slot, for
 /// [`OpenOptions::shared_objects`].

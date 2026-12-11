@@ -65,7 +65,8 @@ pub fn open_options<'a>(ctx: &Context, env: &'a SystemEnv) -> rgit_porcelain::Op
     let opts = rgit_porcelain::OpenOptions::new(env)
         .config_overrides(crate::repo::command_line(ctx))
         .replace_refs(!ctx.no_replace_objects && !crate::replace_objects::disabled())
-        .hook_context(crate::hooks::hook_context(ctx));
+        .hook_context(crate::hooks::hook_context(ctx))
+        .reuse_packs(&crate::odb_env::known_packs);
     match &ctx.shared_objects {
         Some(shared) => opts.shared_objects(shared.clone()),
         None => opts,
