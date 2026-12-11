@@ -626,6 +626,7 @@ impl<'a> Walk<'a> {
                 // large).
                 if let Ok(Some(h)) = self.odb.header(&id) {
                     if h.kind == ObjectKind::Blob {
+                        self.seen.remove(&id);
                         named.push((id, ObjectKind::Blob, None, lenient));
                         break;
                     }
@@ -650,6 +651,7 @@ impl<'a> Walk<'a> {
                         break;
                     }
                     ObjectKind::Blob => {
+                        self.seen.remove(&id);
                         named.push((id, ObjectKind::Blob, None, lenient));
                         break;
                     }
@@ -696,12 +698,13 @@ impl<'a> Walk<'a> {
         }
         // As git lists them: a tree named as a tip with what is in it.
         for (id, kind, target, lenient) in named {
-            let name: Vec<u8> = Vec::new();
             match kind {
-                ObjectKind::Tree => self.walk_tree(id, &name, lenient, false)?,
-                ObjectKind::Blob if !name.is_empty() => {
-                    self.foreign.insert(id);
-                    self.list_named(id, kind, name_hash_v1_continue(0, &name), 0);
+                ObjectKind::Tree => self.walk_tree(id, b"", lenient, false)?,
+                ObjectKind::Blob => {
+                    // Met in a tree of an earlier tip: listed there.
+                    if self.seen.insert(id) {
+                        self.list(id, kind, target);
+                    }
                 }
                 _ => self.list(id, kind, target),
             }
