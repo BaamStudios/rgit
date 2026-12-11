@@ -357,24 +357,13 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
             .root
             .as_deref()
             .is_some_and(|r| rgit_fs::path::drive_prefix_len(r) == 2);
-        let reachable = on_drive && {
-            let mut parts = path[2..].split(|&b| b == b'/').filter(|c| !c.is_empty());
-            match (parts.next(), parts.next()) {
-                (Some(host), Some(share)) => share_reachable(host, share),
-                _ => false,
-            }
-        };
-        if reachable {
-            // A share Git for Windows can open: the path is taken as it
-            // is, outside the work tree.
-            return Err(outside());
-        }
         if on_drive {
-            // On a share it cannot open, Git for Windows cannot resolve
-            // the directories below it and names the first of them; the
+            // Git for Windows resolves the directories below the share and
+            // names the first one it cannot open (any of them, when the
+            // share itself cannot be opened); a path it can resolve, the
             // share itself, or one name below it, is outside the
             // repository.
-            return Err(match unc {
+            return Err(match unc.and_then(|_| first_missing_unc_dir(path)) {
                 Some(dir) => PathspecError::InvalidPath {
                     path: dir,
                     reason: "No such file or directory".to_owned(),
@@ -448,6 +437,24 @@ fn device_prefix(path: &[u8]) -> Option<DevicePrefix<'_>> {
         return Some(DevicePrefix::Unc(host, share));
     }
     (rgit_fs::path::drive_prefix_len(rest) == 2).then_some(DevicePrefix::Drive(rest))
+}
+
+/// For `//host/share/a/b/.../last`: the first of `//host/share/a`,
+/// `//host/share/a/b`, ... (never the full path) that cannot be opened.
+fn first_missing_unc_dir(path: &[u8]) -> Option<Vec<u8>> {
+    let comps: Vec<&[u8]> = path[2..]
+        .split(|&b| b == b'/')
+        .filter(|c| !c.is_empty())
+        .collect();
+    let mut dir = [&b"//"[..], comps.first()?, b"/", comps.get(1)?].concat();
+    for c in comps.get(2..comps.len().saturating_sub(1)).unwrap_or(&[]) {
+        dir.push(b'/');
+        dir.extend_from_slice(c);
+        if std::fs::metadata(bytes_to_path(&dir)).is_err() {
+            return Some(dir);
+        }
+    }
+    None
 }
 
 /// Whether the share `//host/share` can be opened.
