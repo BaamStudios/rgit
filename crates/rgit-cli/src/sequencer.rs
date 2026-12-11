@@ -240,6 +240,10 @@ pub struct Sequencer<'c> {
 
 impl<'c> Sequencer<'c> {
     pub fn new(ctx: &'c mut Context, opts: Opts) -> Result<Sequencer<'c>, Die> {
+        // Every pick opens the repository again: keep the object
+        // database (its packs and listings) from one open to the next.
+        ctx.shared_objects
+            .get_or_insert_with(|| std::sync::Arc::new(rgit_porcelain::SharedObjects::new()));
         let repo = Repo::open(ctx, Mode::Required)?;
         repo.work_tree()?;
         let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);

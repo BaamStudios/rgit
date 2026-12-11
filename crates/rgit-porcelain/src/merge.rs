@@ -210,6 +210,20 @@ pub fn index_matches_tree(
     index: &Index,
     tree: &ObjectId,
 ) -> Result<bool, rgit_unpack::Error> {
+    // The cache tree knows: the index holds the tree it names (a file
+    // that was only added with `-N` or a conflict invalidates it).
+    if let Some(root) = index.cache_tree().map(|c| &c.root)
+        && root.id() == Some(tree)
+        && root
+            .entry_count()
+            .is_some_and(|n| n as usize == index.entries().len())
+        && index
+            .entries()
+            .iter()
+            .all(|e| e.stage() == Stage::MERGED && !e.flags.intent_to_add)
+    {
+        return Ok(true);
+    }
     // Sparse directory entries match when the tree has theirs there.
     let sdirs: std::collections::HashSet<&[u8]> = index
         .entries()

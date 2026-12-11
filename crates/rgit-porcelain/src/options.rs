@@ -2,6 +2,7 @@
 //! The explicit inputs of [`crate::Repo::open`].
 
 use std::ffi::{OsStr, OsString};
+use std::sync::Arc;
 
 use rgit_config::{CommandLine, Environment};
 
@@ -65,6 +66,7 @@ pub struct OpenOptions<'a> {
     pub(crate) index_file: Option<std::path::PathBuf>,
     pub(crate) object_dirs: Option<rgit_odb::ObjectDirs>,
     pub(crate) modes: rgit_config::ModeOverrides,
+    pub(crate) shared: Option<Arc<SharedObjects>>,
 }
 
 impl std::fmt::Debug for OpenOptions<'_> {
@@ -94,7 +96,19 @@ impl<'a> OpenOptions<'a> {
             index_file: None,
             object_dirs: None,
             modes: rgit_config::ModeOverrides::default(),
+            shared: None,
         }
+    }
+
+    /// Open the object database through `shared`: when an earlier open
+    /// with it left the database of the same object directory, that one
+    /// is used again (its packs and listings stay), else the new one is
+    /// left in `shared` for the next open. For a command that opens the
+    /// repository over and over (a sequence of picks).
+    #[must_use]
+    pub fn shared_objects(mut self, shared: Arc<SharedObjects>) -> Self {
+        self.shared = Some(shared);
+        self
     }
 
     /// Configuration that overrides the files, with the precedence of
@@ -184,5 +198,57 @@ impl<'a> OpenOptions<'a> {
     /// The environment the repository is opened with.
     pub fn env(&self) -> &'a dyn Environment {
         self.env
+    }
+}
+
+/// The object database of the last open that was given this slot, for
+/// [`OpenOptions::shared_objects`].
+#[derive(Default)]
+pub struct SharedObjects {
+    slot: std::sync::Mutex<Option<SharedEntry>>,
+}
+
+struct SharedEntry {
+    objects: std::path::PathBuf,
+    hash: rgit_hash::HashKind,
+    odb: Arc<rgit_odb::ObjectDatabase>,
+    dirs: Vec<crate::store::ObjectDir>,
+}
+
+impl SharedObjects {
+    /// An empty slot.
+    pub fn new() -> SharedObjects {
+        SharedObjects::default()
+    }
+
+    pub(crate) fn get(
+        &self,
+        objects: &std::path::Path,
+        hash: rgit_hash::HashKind,
+    ) -> Option<(Arc<rgit_odb::ObjectDatabase>, Vec<crate::store::ObjectDir>)> {
+        let slot = self.slot.lock().unwrap_or_else(|p| p.into_inner());
+        let e = slot.as_ref()?;
+        (e.objects == objects && e.hash == hash).then(|| (e.odb.clone(), e.dirs.clone()))
+    }
+
+    pub(crate) fn put(
+        &self,
+        objects: &std::path::Path,
+        hash: rgit_hash::HashKind,
+        odb: Arc<rgit_odb::ObjectDatabase>,
+        dirs: Vec<crate::store::ObjectDir>,
+    ) {
+        *self.slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(SharedEntry {
+            objects: objects.to_path_buf(),
+            hash,
+            odb,
+            dirs,
+        });
+    }
+}
+
+impl std::fmt::Debug for SharedObjects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharedObjects").finish_non_exhaustive()
     }
 }
