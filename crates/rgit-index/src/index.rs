@@ -382,13 +382,30 @@ impl Index {
     /// directory of another or of an existing entry at its stage, or has
     /// an existing entry below it.
     fn can_add_all(&self, entries: &[Entry], opts: &AddOptions) -> bool {
-        let mut seen = std::collections::HashSet::with_capacity(entries.len());
-        if !entries
-            .iter()
-            .all(|e| seen.insert((e.path.as_slice(), e.stage)))
-        {
-            return false;
+        // Entries in index order (the usual case) have no duplicates and
+        // can be searched; otherwise a set tells.
+        let sorted = entries
+            .windows(2)
+            .all(|w| (w[0].path.as_slice(), w[0].stage) < (w[1].path.as_slice(), w[1].stage));
+        let mut seen = std::collections::HashSet::new();
+        if !sorted {
+            seen.reserve(entries.len());
+            if !entries
+                .iter()
+                .all(|e| seen.insert((e.path.as_slice(), e.stage)))
+            {
+                return false;
+            }
         }
+        let in_entries = |dir: &[u8], stage| {
+            if sorted {
+                entries
+                    .binary_search_by(|x| (x.path.as_slice(), x.stage).cmp(&(dir, stage)))
+                    .is_ok()
+            } else {
+                seen.contains(&(dir, stage))
+            }
+        };
         // The leading directories an entry shares with the one before it
         // (at the same stage) have been looked at already.
         let mut prev: Option<&Entry> = None;
@@ -411,7 +428,7 @@ impl Index {
                         .filter(|(i, b)| **b == b'/' && *i >= shared)
                         .all(|(i, _)| {
                             let dir = &e.path[..i];
-                            !seen.contains(&(dir, e.stage)) && self.position(dir, e.stage).is_err()
+                            !in_entries(dir, e.stage) && self.position(dir, e.stage).is_err()
                         })
                         && !self
                             .dir_range(&e.path)

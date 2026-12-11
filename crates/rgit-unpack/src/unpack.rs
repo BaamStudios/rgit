@@ -1657,6 +1657,8 @@ impl<'o> Unpacker<'_, 'o, '_> {
         let mut out = Vec::with_capacity(result.len());
         let mut last_unmerged: Option<Vec<u8>> = None;
         let mut cursor = 0;
+        let cone = sparse.dir_match(b"").is_some();
+        let mut dir_included: Option<(Vec<u8>, bool)> = None;
         for mut r in result {
             let path = r.path().to_vec();
             if r.stage() != Stage::MERGED {
@@ -1676,8 +1678,20 @@ impl<'o> Unpacker<'_, 'o, '_> {
                 out.push(r);
                 continue;
             }
-            let want_skip =
-                !sparse.includes(&path) && self.opts.visible.binary_search(&path).is_err();
+            // In cone mode only the directory decides, and the results
+            // come in path order: the answer for the last one holds.
+            let dir_end = path.iter().rposition(|&c| c == b'/').unwrap_or(0);
+            let included = match &mut dir_included {
+                Some((dir, answer)) if dir.as_slice() == &path[..dir_end] => *answer,
+                slot => {
+                    let answer = sparse.includes(&path);
+                    if cone {
+                        *slot = Some((path[..dir_end].to_vec(), answer));
+                    }
+                    answer
+                }
+            };
+            let want_skip = !included && self.opts.visible.binary_search(&path).is_err();
             let old = {
                 // The results come in path order, as the entries do: go
                 // on from where the last one was found.

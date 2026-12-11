@@ -89,7 +89,15 @@ pub(crate) fn write(index: &Index, opts: &WriteOptions, content: Content<'_>) ->
         }
         Content::Split(own, link) => (own, Some(link)),
     };
-    let mut out = Vec::with_capacity(12 + entries.len() * 80);
+    // Room for the whole file, so that it is not copied while it grows
+    // (reserved pages that are not written to cost no memory).
+    let mut out = Vec::with_capacity(
+        (1 << 20)
+            + entries
+                .iter()
+                .map(|(e, nameless)| 80 + if *nameless { 0 } else { e.path.len() })
+                .sum::<usize>(),
+    );
     out.extend_from_slice(SIGNATURE);
     out.extend_from_slice(&version.to_be_bytes());
     out.extend_from_slice(

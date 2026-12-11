@@ -28,6 +28,45 @@ use crate::repo_objects;
 
 use crate::{Context, Die};
 
+/// The sparse-aware index last read, with the identity of the file it
+/// came from.
+struct CachedIndex {
+    key: (u64, u64, i64, i64, i64),
+    path: PathBuf,
+    index: Index,
+    mtime: Option<Time>,
+    flags: [bool; 3],
+}
+
+thread_local! {
+    static INDEX_CACHE: RefCell<Option<CachedIndex>> = const { RefCell::new(None) };
+}
+
+/// Forget the index read last (the file is about to change).
+pub(crate) fn forget_cached_index() {
+    INDEX_CACHE.with(|c| *c.borrow_mut() = None);
+}
+
+/// Inode, size, change and modification times (nanoseconds) and device of
+/// the index file: what tells that it is the file read before.
+#[cfg(unix)]
+fn index_file_key(path: &std::path::Path) -> Option<(u64, u64, i64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    Some((
+        m.ino(),
+        m.size(),
+        m.mtime() * 1_000_000_000 + m.mtime_nsec(),
+        m.ctime() * 1_000_000_000 + m.ctime_nsec(),
+        i64::try_from(m.dev()).unwrap_or(0),
+    ))
+}
+
+#[cfg(not(unix))]
+fn index_file_key(_path: &std::path::Path) -> Option<(u64, u64, i64, i64, i64)> {
+    None
+}
+
 pub use rgit_porcelain::MIN_ABBREV;
 pub use rgit_porcelain::submodule::{submodule_head, submodule_of_other_hash};
 
@@ -299,6 +338,57 @@ impl Repo {
     }
 
     fn read_index_with(&self, keep_sparse: bool) -> Result<(Index, Option<Time>), Die> {
+        if !keep_sparse {
+            return self.read_index_uncached(false).map(|(i, m, _)| (i, m));
+        }
+        // A sequence of picks reads the unchanged sparse index three times
+        // per pick; the file's identity says when the earlier result holds.
+        let path = self.index_path();
+        let key = index_file_key(&path);
+        if let Some(key) = &key {
+            let hit = INDEX_CACHE.with(|c| {
+                c.borrow()
+                    .as_ref()
+                    .filter(|e| e.key == *key && e.path == path)
+                    .map(|e| (e.index.clone(), e.mtime, e.flags))
+            });
+            if let Some((index, mtime, flags)) = hit {
+                self.replay_flags(flags);
+                return Ok((index, mtime));
+            }
+        }
+        let (index, mtime, flags) = self.read_index_uncached(true)?;
+        if let Some(key) = key {
+            INDEX_CACHE.with(|c| {
+                *c.borrow_mut() = Some(CachedIndex {
+                    key,
+                    path,
+                    index: index.clone(),
+                    mtime,
+                    flags,
+                });
+            });
+        }
+        Ok((index, mtime))
+    }
+
+    fn replay_flags(&self, [untracked, converted, split]: [bool; 3]) {
+        if untracked {
+            self.untracked_toggled.set(true);
+        }
+        if converted {
+            self.sparse_converted.set(true);
+        }
+        if split {
+            self.split_toggled.set(true);
+        }
+    }
+
+    fn read_index_uncached(
+        &self,
+        keep_sparse: bool,
+    ) -> Result<(Index, Option<Time>, [bool; 3]), Die> {
+        let mut flags = [false; 3];
         let path = self.index_path();
         let mtime = index_mtime(&path).ok().flatten();
         let mut opts = crate::index_config::read_options(&self.config);
@@ -315,15 +405,18 @@ impl Repo {
             &mut index,
         ) {
             self.untracked_toggled.set(true);
+            flags[0] = true;
         }
         if crate::sparse_index::after_read(&mut index) {
             self.sparse_converted.set(true);
+            flags[1] = true;
         }
         crate::fsmonitor::after_read(self, &mut index);
         if crate::index_config::split_setting(&self.config)
             .is_some_and(|on| on != index.shared_index().is_some())
         {
             self.split_toggled.set(true);
+            flags[2] = true;
         }
         // Skip-worktree entries whose files are present after all
         // (config/sparse.adoc, sparse.expectFilesOutsideOfPatterns).
@@ -336,7 +429,7 @@ impl Repo {
         if keep_sparse {
             crate::sparse_index::after_sparse_read(self, &mut index)?;
         }
-        Ok((index, mtime))
+        Ok((index, mtime, flags))
     }
 
     /// The top of the work tree, or git's error for commands that need one.
