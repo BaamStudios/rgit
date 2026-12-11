@@ -161,7 +161,12 @@ fn pack_objects_all_with_tags() {
         &["--all", "--window=250", "--depth=50", "--no-reuse-delta"],
         &["--all", "--window=2"],
         &["--all", "--window=0"],
-        &["--all", "--window=10", "--no-reuse-delta", "--delta-base-offset"],
+        &[
+            "--all",
+            "--window=10",
+            "--no-reuse-delta",
+            "--delta-base-offset",
+        ],
     ] {
         same_pack(&mut fx, variant);
     }

@@ -16,6 +16,8 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
+type IdSet = rgit_hash::OidSet;
+
 use rgit_hash::{HashKind, ObjectId, OidMap};
 use rgit_object::{Commit, Tag, TreeIter};
 
@@ -226,25 +228,6 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         }
     }
 
-    /// The entries of a tree: name, id, and whether it is a tree.
-    /// Submodule commits (gitlinks) are left out.
-    fn tree_entries(&self, id: &ObjectId) -> Result<Vec<(Vec<u8>, ObjectId, bool)>, WriteError> {
-        let data = self.read_kind(id, ObjectKind::Tree)?;
-        let mut out = Vec::new();
-        for entry in TreeIter::new(self.hash, &data) {
-            let entry = entry.map_err(|_| WriteError::Corrupt {
-                id: *id,
-                kind: ObjectKind::Tree,
-            })?;
-            match entry.mode_bits & 0o170000 {
-                0o160000 => {}
-                0o040000 => out.push((entry.name.to_vec(), entry.oid, true)),
-                _ => out.push((entry.name.to_vec(), entry.oid, false)),
-            }
-        }
-        Ok(out)
-    }
-
     /// The sparse walk of the excluded side: starting with the root trees,
     /// add the entries of the `excluded` trees to `seen` (and `edges`),
     /// and descend only into names where an `included` tree has a tree
@@ -253,10 +236,12 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         &self,
         included: Vec<ObjectId>,
         excluded: Vec<ObjectId>,
-        seen: &mut HashSet<ObjectId>,
+        seen: &mut IdSet,
         mut edges: Option<&mut Vec<ListedObject>>,
     ) -> Result<(), WriteError> {
-        let mut mark = |seen: &mut HashSet<ObjectId>, id: ObjectId, kind, hash: u32| {
+        // The hashes of the paths are only needed for the edge objects.
+        let want_hash = edges.is_some();
+        let mut mark = |seen: &mut IdSet, id: ObjectId, kind, hash: u32| {
             if seen.insert(id) {
                 if let Some(e) = edges.as_deref_mut() {
                     e.push(ListedObject {
@@ -275,38 +260,57 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         while let Some((inc, exc, prefix)) = groups.pop() {
             type Sides = (Vec<ObjectId>, Vec<ObjectId>);
             let mut by_name: BTreeMap<Vec<u8>, Sides> = BTreeMap::new();
-            let mut done: HashSet<ObjectId> = HashSet::new();
+            let mut done: IdSet = IdSet::default();
             for t in exc.iter().filter(|t| done.insert(**t)) {
                 // What the other side has need not be complete here.
-                let Ok(entries) = self.tree_entries(t) else {
+                let Ok(data) = self.read_kind(t, ObjectKind::Tree) else {
                     continue;
                 };
-                for (name, id, is_tree) in entries {
+                for entry in TreeIter::new(self.hash, &data) {
+                    // A damaged tree of the other side counts as far as it reads.
+                    let Ok(entry) = entry else {
+                        break;
+                    };
+                    let is_tree = match entry.mode_bits & 0o170000 {
+                        0o160000 => continue,
+                        0o040000 => true,
+                        _ => false,
+                    };
                     let kind = if is_tree {
                         ObjectKind::Tree
                     } else {
                         ObjectKind::Blob
                     };
-                    mark(
-                        seen,
-                        id,
-                        kind,
-                        crate::bitmap::name_hash_v1_continue(prefix, &name),
-                    );
+                    let hash = if want_hash {
+                        crate::bitmap::name_hash_v1_continue(prefix, entry.name)
+                    } else {
+                        0
+                    };
+                    mark(seen, entry.oid, kind, hash);
                     if is_tree {
-                        by_name.entry(name).or_default().1.push(id);
+                        match by_name.get_mut(entry.name) {
+                            Some(sides) => sides.1.push(entry.oid),
+                            None => {
+                                by_name.insert(entry.name.to_vec(), (Vec::new(), vec![entry.oid]));
+                            }
+                        }
                     }
                 }
             }
-            let mut done: HashSet<ObjectId> = HashSet::new();
+            let mut done: IdSet = IdSet::default();
             for t in inc
                 .iter()
                 .filter(|t| !seen.contains(*t) && done.insert(**t))
             {
-                for (name, id, is_tree) in self.tree_entries(t)? {
-                    if is_tree && !seen.contains(&id) {
-                        if let Some(sides) = by_name.get_mut(&name) {
-                            sides.0.push(id);
+                let data = self.read_kind(t, ObjectKind::Tree)?;
+                for entry in TreeIter::new(self.hash, &data) {
+                    let entry = entry.map_err(|_| WriteError::Corrupt {
+                        id: *t,
+                        kind: ObjectKind::Tree,
+                    })?;
+                    if entry.mode_bits & 0o170000 == 0o040000 && !seen.contains(&entry.oid) {
+                        if let Some(sides) = by_name.get_mut(entry.name) {
+                            sides.0.push(entry.oid);
                         }
                     }
                 }
@@ -327,7 +331,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
     fn walk_tree(
         &self,
         root: ObjectId,
-        seen: &mut HashSet<ObjectId>,
+        seen: &mut IdSet,
         out: Option<&mut Vec<ListedObject>>,
     ) -> Result<(), WriteError> {
         self.walk_named_tree(root, b"", seen, out)
@@ -349,7 +353,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         &self,
         root: ObjectId,
         name: &[u8],
-        seen: &mut HashSet<ObjectId>,
+        seen: &mut IdSet,
         mut out: Option<&mut Vec<ListedObject>>,
     ) -> Result<(), WriteError> {
         if !seen.insert(root) {
@@ -620,13 +624,13 @@ struct Filtered<'a> {
 #[derive(Default)]
 struct WalkState {
     /// Objects in the output.
-    listed: HashSet<ObjectId>,
+    listed: IdSet,
     /// Objects the filter has seen and does not want to see again (listed
     /// or left out). A blob named as a tip after a tree that holds it is
     /// not listed either (as `rev-list` behaves).
-    seen: HashSet<ObjectId>,
+    seen: IdSet,
     /// Trees the filter wants to see again.
-    revisit: HashSet<ObjectId>,
+    revisit: IdSet,
 }
 
 /// A borrowed set of sparse patterns as the filter keeps them.
@@ -655,7 +659,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         provided: bool,
         filter: &mut FilterState<'_>,
         wants_size: bool,
-        reader: &HashSet<ObjectId>,
+        reader: &IdSet,
         state: &mut WalkState,
         out: &mut Vec<ListedObject>,
     ) -> Result<(), WriteError> {
@@ -786,8 +790,8 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     let mut exclude_commits = Vec::new();
     let mut pending: Vec<ListedObject> = Vec::new(); // tags, trees, blobs named directly
     // Trees and blobs from tips nobody named: a filter applies to them.
-    let unnamed_tips: HashSet<ObjectId> = unnamed_tips.iter().copied().collect();
-    let mut unnamed: HashSet<ObjectId> = HashSet::new();
+    let unnamed_tips: IdSet = unnamed_tips.iter().copied().collect();
+    let mut unnamed: IdSet = IdSet::default();
     let mut excluded_roots: Vec<(ObjectId, ObjectKind)> = Vec::new();
     for tip in tips {
         let (tags, id, kind) = w.peel(tip.id)?;
@@ -815,11 +819,13 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     // The commit walk: one queue for both sides, newest first. Exclusion
     // spreads from excluded commits to their parents; the walk ends as
     // soon as only excluded commits are left in the queue.
-    let mut excluded: HashSet<ObjectId> = HashSet::new();
+    let mut excluded: IdSet = IdSet::default();
     // Objects to leave out count as seen from the start: the walk neither
     // lists them nor goes past them.
-    let mut seen: HashSet<ObjectId> = omit.cloned().unwrap_or_default();
-    let mut in_queue: HashSet<ObjectId> = HashSet::new();
+    let mut seen: IdSet = omit
+        .map(|s| s.iter().copied().collect())
+        .unwrap_or_default();
+    let mut in_queue: IdSet = IdSet::default();
     let mut queue = BinaryHeap::new();
     let mut seq = 0u64;
     let mut included_in_queue = 0usize;
@@ -902,8 +908,11 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
 
     // Objects the other side has: everything in the trees of the excluded
     // parents of the listed commits (the edge of the excluded history).
-    let mut seen: HashSet<ObjectId> = omit.or(stop).cloned().unwrap_or_default();
-    let mut edges = HashSet::new();
+    let mut seen: IdSet = omit
+        .or(stop)
+        .map(|s| s.iter().copied().collect())
+        .unwrap_or_default();
+    let mut edges = IdSet::default();
     let mut edge_trees = Vec::new();
     for id in &popped {
         let listed = !excluded.contains(id);
@@ -950,10 +959,10 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
     }
 
     let mut out: Vec<ListedObject> = Vec::with_capacity(commits.len() * 4);
-    let mut listed: HashSet<ObjectId> = HashSet::new();
+    let mut listed: IdSet = IdSet::default();
     if let Some((compiled, filter, extra)) = filter {
         // The tips are listed whatever the filter says.
-        let provided: HashSet<ObjectId> = include_commits.iter().copied().collect();
+        let provided: IdSet = include_commits.iter().copied().collect();
         let all_commits = filter.shows(ObjectKind::Commit);
         for id in &commits {
             if all_commits || provided.contains(id) {
@@ -967,7 +976,7 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
         let mut state = WalkState::default();
         // The root tree of a listed commit is not given by the user even
         // when a tip names it too.
-        let mut commit_roots: HashSet<ObjectId> = HashSet::new();
+        let mut commit_roots: IdSet = IdSet::default();
         for id in &commits {
             commit_roots.insert(w.commit(id)?.tree);
         }
@@ -1188,8 +1197,8 @@ pub fn pack_order_tagged(
 fn mark_excluded<S: ObjectSource + ?Sized>(
     w: &Walker<'_, S>,
     id: ObjectId,
-    excluded: &mut HashSet<ObjectId>,
-    in_queue: &HashSet<ObjectId>,
+    excluded: &mut IdSet,
+    in_queue: &IdSet,
     included_in_queue: &mut usize,
 ) {
     let mut stack = vec![id];
