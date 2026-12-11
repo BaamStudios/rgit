@@ -24,10 +24,11 @@ default = ["mimalloc"]
 # mimalloc (MIT) as the global allocator (#596): measurably faster for the
 # allocation-heavy commands (rev-list --objects, cat-file, log -p). Build with
 # `--no-default-features` to fall back to the system allocator.
-mimalloc = ["dep:mimalloc"]
+mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
 
 [dependencies]
 mimalloc = { version = "0.1.52", optional = true, default-features = false }
+libmimalloc-sys = { version = "0.1", optional = true, default-features = false, features = ["extended"] }
 bstr = { version = "1.13", default-features = false, features = ["std"] }
 # The library API (ADR 0005); commands move onto it step by step.
 rgit-lib = { path = "../rgit-lib" }

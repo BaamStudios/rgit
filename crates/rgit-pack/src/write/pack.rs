@@ -35,6 +35,9 @@ pub struct WriteOptions {
     pub reuse_delta: bool,
     /// Copy compressed whole objects from existing packs.
     pub reuse_object: bool,
+    /// Called when a phase that used much memory is over (the allocator
+    /// may give free pages back).
+    pub release_memory: Option<fn()>,
     /// zlib level 0–9 for data compressed anew; `None`: zlib's default.
     pub compression: Option<u32>,
     /// Longest delta chain; longer reused chains are cut by storing an
@@ -86,6 +89,7 @@ impl Default for WriteOptions {
             ofs_delta: false,
             reuse_delta: true,
             reuse_object: true,
+            release_memory: None,
             compression: None,
             max_depth: DEFAULT_DEPTH,
             window: DEFAULT_WINDOW,
@@ -362,6 +366,9 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         }
     }
 
+    if let Some(release) = opts.release_memory {
+        release();
+    }
     let mut reps = choose_representations(&listed, &index, &thin_index, packs, opts);
     // Every entry header was read: let go of the pages of the packs.
     for p in packs {
@@ -513,13 +520,12 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             depths = settle_chains(&mut reps, thin.len(), max_depth);
         }
         let below = hanging_below(&reps, &depths);
-        let cands: Vec<Candidate> = cands
-            .iter()
-            .map(|c| Candidate {
+        for c in &mut cands {
+            *c = Candidate {
                 below: below.get(c.pos).copied().unwrap_or(0),
                 ..fix(c, &reps, &depths)
-            })
-            .collect();
+            };
+        }
         let found = run(cands, messages::PROGRESS_COMPRESSING, None)?;
         for (pos, found) in found {
             reps[pos] = Rep::NewDelta {
@@ -533,6 +539,9 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         settle_chains(&mut reps, thin.len(), max_depth);
     }
 
+    if let Some(release) = opts.release_memory {
+        release();
+    }
     let mut stream = PackStream::new(out, hash, count)?;
     let mut meter = opts.progress.write.then(|| {
         Progress::start(

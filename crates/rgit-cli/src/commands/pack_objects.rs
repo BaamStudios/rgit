@@ -428,6 +428,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     opts.reuse_object = reuse_object.get();
     opts.reuse_delta = reuse_delta.get() && reuse_object.get();
+    opts.release_memory = Some(release_memory);
 
     let odb = repo::odb_with_config(&setup, &config)?;
     let cache_limit = odb.delta_base_cache_limit();
@@ -1707,6 +1708,17 @@ const WALK_CACHE: usize = 32 << 20;
 /// (through any further tags) is packed, with the tags in between.
 /// What the references under `refs/tags/` point to, and what that peels to: the
 /// objects git writes ahead of the others.
+/// Give the allocator's free pages back: the walk and the search leave
+/// much freed memory behind that the next phase would otherwise keep
+/// next to its own.
+fn release_memory() {
+    #[cfg(feature = "mimalloc")]
+    // SAFETY: `mi_collect` may be called at any time.
+    unsafe {
+        libmimalloc_sys::mi_collect(true);
+    }
+}
+
 fn tagged_objects(repo: &Repo<'_>) -> rgit_hash::OidSet {
     let mut out = rgit_hash::OidSet::default();
     let Ok(items) = repo.refs.common.iter(&IterOptions::prefix("refs/tags/")) else {
