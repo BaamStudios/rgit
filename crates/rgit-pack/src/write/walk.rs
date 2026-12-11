@@ -137,6 +137,9 @@ struct Walker<'a, S: ObjectSource + ?Sized> {
     /// Tips listed without a path (position in the output): the first
     /// path a commit's tree has them under names them.
     unnamed: std::cell::RefCell<HashMap<ObjectId, usize>>,
+    /// The tree walked last under each path (see [`Prev`]).
+    last: std::cell::RefCell<HashMap<Vec<u8>, Vec<u8>>>,
+    last_bytes: std::cell::Cell<usize>,
 }
 
 impl<S: ObjectSource + ?Sized> Walker<'_, S> {
@@ -299,22 +302,38 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                 }
             }
             let mut done: IdSet = IdSet::default();
+            // The tree before: an entry it has too was looked at then.
+            let mut prev = Prev::new(Vec::new());
             for t in inc
                 .iter()
                 .filter(|t| !seen.contains(*t) && done.insert(**t))
             {
                 let data = self.read_kind(t, ObjectKind::Tree)?;
-                for entry in TreeIter::new(self.hash, &data) {
+                let mut pos = 0;
+                while pos < data.len() {
+                    let skipped = prev.skip_run(self.hash, &data[pos..]);
+                    if skipped > 0 {
+                        pos += skipped;
+                        continue;
+                    }
+                    let Some(entry) = TreeIter::new(self.hash, &data[pos..]).next() else {
+                        break;
+                    };
                     let entry = entry.map_err(|_| WriteError::Corrupt {
                         id: *t,
                         kind: ObjectKind::Tree,
                     })?;
-                    if entry.mode_bits & 0o170000 == 0o040000 && !seen.contains(&entry.oid) {
+                    let len = entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
+                    let known = prev.same(self.hash, &data[pos..pos + len], &entry);
+                    pos += len;
+                    if entry.mode_bits & 0o170000 == 0o040000 && !known && !seen.contains(&entry.oid)
+                    {
                         if let Some(sides) = by_name.get_mut(entry.name) {
                             sides.0.push(entry.oid);
                         }
                     }
                 }
+                prev = Prev::new(data);
             }
             for (name, (inc, exc)) in by_name {
                 if !inc.is_empty() && !exc.is_empty() {
@@ -376,66 +395,200 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
         };
         let root_hash = name_hash(name);
         push(&mut out, root, ObjectKind::Tree, root_hash);
-        // Depth-first with an explicit stack of (tree content, position).
-        // The hash of the path of each tree on the stack, with its slash.
-        let mut stack: Vec<(ObjectId, Vec<u8>, usize, u32)> = vec![(
-            root,
-            self.read_kind(&root, ObjectKind::Tree)?,
-            0,
-            if name.is_empty() {
+        // Depth-first with an explicit stack of frames. The hash of the
+        // path of each tree on the stack comes with its slash.
+        let mut path: Vec<u8> = Vec::new();
+        let first = self.read_kind(&root, ObjectKind::Tree)?;
+        let mut stack: Vec<Frame> = vec![Frame {
+            id: root,
+            data: first,
+            pos: 0,
+            prefix: if name.is_empty() {
                 0
             } else {
                 crate::bitmap::name_hash_v1_continue(root_hash, b"/")
             },
-        )];
-        while let Some((tree_id, data, pos, prefix)) = stack.last_mut() {
-            let entry = match TreeIter::new(self.hash, &data[*pos..]).next() {
+            prev: Prev::new(self.take_last(&path)),
+            path_len: 0,
+        }];
+        while let Some(f) = stack.last_mut() {
+            if f.pos >= f.data.len() {
+                let f = stack.pop().expect("a frame");
+                path.truncate(f.path_len);
+                self.keep_last(&path, f.data);
+                path.truncate(stack.last().map_or(0, |p| p.path_len));
+                continue;
+            }
+            // Entries the earlier version of this tree has too were looked
+            // at then.
+            let skipped = f.prev.skip_run(self.hash, &f.data[f.pos..]);
+            if skipped > 0 {
+                f.pos += skipped;
+                continue;
+            }
+            let entry = match TreeIter::new(self.hash, &f.data[f.pos..]).next() {
                 None => {
-                    stack.pop();
+                    f.pos = f.data.len();
                     continue;
                 }
                 Some(Err(_)) => {
                     return Err(WriteError::Corrupt {
-                        id: *tree_id,
+                        id: f.id,
                         kind: ObjectKind::Tree,
                     });
                 }
                 Some(Ok(e)) => e,
             };
-            *pos += entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
+            let len = entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
+            let known = f.prev.same(self.hash, &f.data[f.pos..f.pos + len], &entry);
+            f.pos += len;
+            if known {
+                continue;
+            }
             let id = entry.oid;
             match entry.mode_bits & 0o170000 {
                 0o160000 => {}
                 0o040000 => {
                     if !seen.insert(id) {
-                        self.name_late(&id, *prefix, entry.name, &mut out);
+                        self.name_late(&id, f.prefix, entry.name, &mut out);
                     } else {
                         // The hash of the path is needed for the objects
                         // not seen before only.
                         let (hash, below) = if out.is_some() {
-                            let h = crate::bitmap::name_hash_v1_continue(*prefix, entry.name);
+                            let h = crate::bitmap::name_hash_v1_continue(f.prefix, entry.name);
                             (h, crate::bitmap::name_hash_v1_continue(h, b"/"))
                         } else {
                             (0, 0)
                         };
                         push(&mut out, id, ObjectKind::Tree, hash);
+                        path.truncate(f.path_len);
+                        path.extend_from_slice(entry.name);
+                        path.push(b'/');
+                        let path_len = path.len();
                         let sub = self.read_kind(&id, ObjectKind::Tree)?;
-                        stack.push((id, sub, 0, below));
+                        let prev = Prev::new(self.take_last(&path));
+                        stack.push(Frame {
+                            id,
+                            data: sub,
+                            pos: 0,
+                            prefix: below,
+                            prev,
+                            path_len,
+                        });
                     }
                 }
                 _ => {
                     if seen.insert(id) {
                         if out.is_some() {
-                            let hash = crate::bitmap::name_hash_v1_continue(*prefix, entry.name);
+                            let hash = crate::bitmap::name_hash_v1_continue(f.prefix, entry.name);
                             push(&mut out, id, ObjectKind::Blob, hash);
                         }
                     } else {
-                        self.name_late(&id, *prefix, entry.name, &mut out);
+                        self.name_late(&id, f.prefix, entry.name, &mut out);
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// The tree last walked under `path`, to compare the next one with.
+    fn take_last(&self, path: &[u8]) -> Vec<u8> {
+        match self.last.borrow_mut().remove(path) {
+            Some(data) => {
+                self.last_bytes.set(self.last_bytes.get() - data.len());
+                data
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Remember a walked tree as the one to compare the next under `path` with.
+    fn keep_last(&self, path: &[u8], data: Vec<u8>) {
+        if self.last_bytes.get() + data.len() <= LAST_LIMIT {
+            self.last_bytes.set(self.last_bytes.get() + data.len());
+            if let Some(old) = self.last.borrow_mut().insert(path.to_vec(), data) {
+                self.last_bytes.set(self.last_bytes.get() - old.len());
+            }
+        }
+    }
+}
+
+/// How much of the trees walked last the walk keeps (see [`Prev`]).
+const LAST_LIMIT: usize = 64 << 20;
+
+/// A tree on the stack of the tree walk.
+struct Frame {
+    id: ObjectId,
+    data: Vec<u8>,
+    pos: usize,
+    prefix: u32,
+    prev: Prev,
+    /// The length of the path (with its slash) of the tree in the path buffer.
+    path_len: usize,
+}
+
+/// An earlier version of a tree whose entries have all been looked at:
+/// an entry that is the same in both needs no second look. Entries of
+/// both trees come in tree order, so a single pass over both finds them;
+/// where the order is not kept nothing is skipped, which is no mistake.
+struct Prev {
+    data: Vec<u8>,
+    pos: usize,
+}
+
+impl Prev {
+    fn new(data: Vec<u8>) -> Prev {
+        Prev { data, pos: 0 }
+    }
+
+    /// Skip the whole entries at the start of `cur` that the earlier
+    /// version has at its position too: the number of bytes skipped.
+    fn skip_run(&mut self, hash: HashKind, cur: &[u8]) -> usize {
+        let prev = &self.data[self.pos..];
+        let max = cur.len().min(prev.len());
+        let mut n = 0;
+        while n + 64 <= max && cur[n..n + 64] == prev[n..n + 64] {
+            n += 64;
+        }
+        while n < max && cur[n] == prev[n] {
+            n += 1;
+        }
+        let mut iter = TreeIter::new(hash, &cur[..n]);
+        let mut done = 0;
+        loop {
+            let before = iter.rest().len();
+            match iter.skip_entry() {
+                Some(Ok(())) => done += before - iter.rest().len(),
+                _ => break,
+            }
+        }
+        self.pos += done;
+        done
+    }
+
+    /// Whether the earlier version holds `raw`, the bytes of `entry`.
+    fn same(&mut self, hash: HashKind, raw: &[u8], entry: &rgit_object::TreeEntryRef<'_>) -> bool {
+        while self.pos < self.data.len() {
+            let rest = &self.data[self.pos..];
+            let Some(Ok(p)) = TreeIter::new(hash, rest).next() else {
+                self.pos = self.data.len();
+                return false;
+            };
+            let len = p.mode_digits.len() + p.name.len() + 2 + hash.byte_len();
+            if &rest[..len] == raw {
+                self.pos += len;
+                return true;
+            }
+            if rgit_object::entry_cmp(p.name, p.is_tree(), entry.name, entry.is_tree())
+                == Ordering::Less
+            {
+                self.pos += len;
+            } else {
+                return false;
+            }
+        }
+        false
     }
 }
 
@@ -800,6 +953,8 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
         hash,
         commits: HashMap::new(),
         unnamed: Default::default(),
+        last: Default::default(),
+        last_bytes: Default::default(),
     };
 
     // Sort the tips by type after peeling tags.
