@@ -241,9 +241,10 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
     ) -> Result<(), WriteError> {
         // The hashes of the paths are only needed for the edge objects.
         let want_hash = edges.is_some();
-        let mut mark = |seen: &mut IdSet, id: ObjectId, kind, hash: u32| {
+        let mut mark = |seen: &mut IdSet, id: ObjectId, kind, path: Option<(u32, &[u8])>| {
             if seen.insert(id) {
                 if let Some(e) = edges.as_deref_mut() {
+                    let hash = path.map_or(0, |(p, n)| crate::bitmap::name_hash_v1_continue(p, n));
                     e.push(ListedObject {
                         name_hash: hash,
                         ..ListedObject::new(id, kind)
@@ -252,7 +253,7 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
             }
         };
         for t in &excluded {
-            mark(seen, *t, ObjectKind::Tree, 0);
+            mark(seen, *t, ObjectKind::Tree, None);
         }
         // Per group: the hash of the path the trees are found under, with
         // its slash (0 at the root).
@@ -281,12 +282,12 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
                     } else {
                         ObjectKind::Blob
                     };
-                    let hash = if want_hash {
-                        crate::bitmap::name_hash_v1_continue(prefix, entry.name)
-                    } else {
-                        0
-                    };
-                    mark(seen, entry.oid, kind, hash);
+                    mark(
+                        seen,
+                        entry.oid,
+                        kind,
+                        want_hash.then_some((prefix, entry.name)),
+                    );
                     if is_tree {
                         match by_name.get_mut(entry.name) {
                             Some(sides) => sides.1.push(entry.oid),
@@ -339,10 +340,16 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
 
     /// A listed tip without a path met in a tree: it takes the path hash
     /// of the first place a tree has it.
-    fn name_late(&self, id: &ObjectId, hash: u32, out: &mut Option<&mut Vec<ListedObject>>) {
+    fn name_late(
+        &self,
+        id: &ObjectId,
+        prefix: u32,
+        name: &[u8],
+        out: &mut Option<&mut Vec<ListedObject>>,
+    ) {
         if let Some(i) = self.unnamed.borrow_mut().remove(id) {
             if let Some(o) = out.as_deref_mut() {
-                o[i].name_hash = hash;
+                o[i].name_hash = crate::bitmap::name_hash_v1_continue(prefix, name);
             }
         }
     }
@@ -397,23 +404,33 @@ impl<S: ObjectSource + ?Sized> Walker<'_, S> {
             };
             *pos += entry.mode_digits.len() + entry.name.len() + 2 + self.hash.byte_len();
             let id = entry.oid;
-            let hash = crate::bitmap::name_hash_v1_continue(*prefix, entry.name);
             match entry.mode_bits & 0o170000 {
                 0o160000 => {}
                 0o040000 => {
                     if !seen.insert(id) {
-                        self.name_late(&id, hash, &mut out);
+                        self.name_late(&id, *prefix, entry.name, &mut out);
                     } else {
+                        // The hash of the path is needed for the objects
+                        // not seen before only.
+                        let (hash, below) = if out.is_some() {
+                            let h = crate::bitmap::name_hash_v1_continue(*prefix, entry.name);
+                            (h, crate::bitmap::name_hash_v1_continue(h, b"/"))
+                        } else {
+                            (0, 0)
+                        };
                         push(&mut out, id, ObjectKind::Tree, hash);
                         let sub = self.read_kind(&id, ObjectKind::Tree)?;
-                        stack.push((id, sub, 0, crate::bitmap::name_hash_v1_continue(hash, b"/")));
+                        stack.push((id, sub, 0, below));
                     }
                 }
                 _ => {
                     if seen.insert(id) {
-                        push(&mut out, id, ObjectKind::Blob, hash);
+                        if out.is_some() {
+                            let hash = crate::bitmap::name_hash_v1_continue(*prefix, entry.name);
+                            push(&mut out, id, ObjectKind::Blob, hash);
+                        }
                     } else {
-                        self.name_late(&id, hash, &mut out);
+                        self.name_late(&id, *prefix, entry.name, &mut out);
                     }
                 }
             }
