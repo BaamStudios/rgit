@@ -744,15 +744,13 @@ pub fn plan(
     // Where both trees of a two-way merge have the same subtree, each
     // index entry below it stays as it is and a path missing from the
     // index stays missing: the subtree need not be read. (Not for a first
-    // checkout, which takes the tree's files, nor with conflicts, a reset
-    // or sparse directories, which take the other ways.)
+    // checkout, which takes the tree's files, nor with conflicts or a
+    // reset, which take the other ways.)
     let same = match merge {
         Merge::TwoWay { old, new }
             if !opts.initial_checkout
                 && !opts.reset
                 && !opts.discard_unmerged
-                && opts.sparse_dirs.is_empty()
-                && whole.is_empty()
                 && !index.has_conflicts() =>
         {
             crate::objects::equal_subtrees(odb, old, new)
