@@ -69,10 +69,12 @@ impl PackStore {
     }
 
     fn header_once(&self, oid: &ObjectId) -> Option<ObjectHeader> {
-        for pack in self.set.packs_shared_list().iter() {
+        let packs = self.set.packs_shared_list();
+        for (at, pack) in self.set.search_order(&packs) {
             let Some(pos) = pack.index().lookup(oid) else {
                 continue;
             };
+            self.set.note_hit(at);
             let info = pack
                 .index()
                 .offset_at(pos)
@@ -240,10 +242,12 @@ impl ObjectStore for PackStore {
 /// (see [`rgit_pack::Pack::stream_at`]). `None` when no pack does: the
 /// object is a delta, missing or unreadable, and has to be read whole.
 pub fn stream_from_packs(set: &PackSet, oid: &ObjectId) -> Option<ObjectReader> {
-    for pack in set.packs_shared_list().iter() {
+    let packs = set.packs_shared_list();
+    for (at, pack) in set.search_order(&packs) {
         let Some(pos) = pack.index().lookup(oid) else {
             continue;
         };
+        set.note_hit(at);
         let Ok(offset) = pack.index().offset_at(pos) else {
             continue;
         };
@@ -267,10 +271,12 @@ pub fn check_pack_alloc(set: &PackSet, oid: &ObjectId) -> Result<(), Error> {
     if rgit_object::alloc::limit().is_none() {
         return Ok(());
     }
-    for pack in set.packs_shared_list().iter() {
+    let packs = set.packs_shared_list();
+    for (at, pack) in set.search_order(&packs) {
         let Some(pos) = pack.index().lookup(oid) else {
             continue;
         };
+        set.note_hit(at);
         let info = pack
             .index()
             .offset_at(pos)
