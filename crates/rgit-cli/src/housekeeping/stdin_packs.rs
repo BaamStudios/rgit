@@ -106,6 +106,15 @@ pub fn select(
         }
         listed.push((*role, pack.clone()));
     }
+    // The packs are taken newest first, not as they were named.
+    listed.sort_by_cached_key(|(_, p)| {
+        let secs = std::fs::metadata(p.path())
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        std::cmp::Reverse(secs)
+    });
     let any_open = listed.iter().any(|(r, _)| *r == Role::ExcludedOpen);
     let in_role =
         |id: &ObjectId, role: Role| listed.iter().any(|(r, p)| *r == role && p.contains(id));
@@ -171,10 +180,8 @@ pub fn select(
 
     let described =
         pw::describe(odb, odb.hash_kind(), &chosen).map_err(|e| Die::Fatal(e.to_string()))?;
-    Ok(pw::pack_order(
-        &described,
-        &pw::tag_targets(odb, &described),
-    ))
+    // `pack-objects` puts them in write order.
+    Ok(described)
 }
 
 /// The ids of `pack` in the order of their offsets.
