@@ -255,20 +255,34 @@ impl PackSet {
         self.rescan()
     }
 
-    /// `packs` in the order to look for one object: the pack that had the
-    /// last one found first, the others as listed (newest first). Call
-    /// [`PackSet::note_hit`] with the position when a pack has the object.
+    /// `packs` in the order to look for one object: small packs before
+    /// large ones (an index of millions of ids costs cold pages even for an
+    /// id it lacks; a small one costs nothing), the pack that had the last
+    /// object found first among its size, the others as listed (newest
+    /// first). Call [`PackSet::note_hit`] with the position when a pack has
+    /// the object.
     pub fn search_order<'a>(
         &self,
         packs: &'a [Arc<Pack>],
     ) -> impl Iterator<Item = (usize, &'a Arc<Pack>)> + use<'a> {
+        /// Objects from which a pack's index is "large".
+        const LARGE: u32 = 1 << 20;
+        let large = |p: &Pack| p.index().len() >= LARGE;
         let hot = self.hot.load(Ordering::Relaxed);
         let hot = if hot < packs.len() { hot } else { 0 };
-        packs
-            .get(hot)
-            .map(|p| (hot, p))
+        let hot_pack = packs.get(hot).map(|p| (hot, p));
+        let rest = move |want_large: bool| {
+            packs
+                .iter()
+                .enumerate()
+                .filter(move |(i, p)| *i != hot && large(p) == want_large)
+        };
+        hot_pack
+            .filter(|(_, p)| !large(p))
             .into_iter()
-            .chain(packs.iter().enumerate().filter(move |(i, _)| *i != hot))
+            .chain(rest(false))
+            .chain(hot_pack.filter(|(_, p)| large(p)))
+            .chain(rest(true))
     }
 
     /// Remember that the pack at `pos` (of the list given to
