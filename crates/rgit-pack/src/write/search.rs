@@ -413,7 +413,8 @@ fn best_delta<S: ObjectSource + ?Sized>(
     roots: &Roots,
 ) -> Result<Option<(usize, Vec<u8>)>, WriteError> {
     let size = cand.size as usize;
-    let m = opts.max_depth as usize;
+    // The deltas kept below the target take their share of the depth.
+    let m = (opts.max_depth as usize).saturating_sub(cand.below as usize);
     let mut best: Option<(usize, Vec<u8>)> = None;
     // Depth of the best delta so far (1 before any).
     let mut best_depth = 1usize;
