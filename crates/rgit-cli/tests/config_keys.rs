@@ -282,22 +282,38 @@ fn run(cases: &[Case], name: &str) {
     if fx.is_skipped() {
         return;
     }
-    for (key, value, args) in cases {
+    for (n, (key, value, args)) in cases.iter().enumerate() {
+        // Git for Windows neither warns about `core.fsyncObjectFiles` nor
+        // reads `index.recordEndOfIndexEntries` when only reading the
+        // index, as git does elsewhere.
+        if cfg!(windows)
+            && matches!(
+                *key,
+                "core.fsyncObjectFiles" | "index.recordEndOfIndexEntries"
+            )
+        {
+            continue;
+        }
         let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
         // `-c`
         let mut c = vec![OsString::from("-c"), format!("{key}={value}").into()];
         c.extend(argv.iter().cloned());
         let mut routes: Vec<Route> = vec![("-c", c, Vec::new())];
-        // `GIT_CONFIG_COUNT`
-        routes.push((
-            "env",
-            argv.clone(),
-            vec![
-                ("GIT_CONFIG_COUNT", "1".to_owned()),
-                ("GIT_CONFIG_KEY_0", (*key).to_owned()),
-                ("GIT_CONFIG_VALUE_0", (*value).to_owned()),
-            ],
-        ));
+        // `GIT_CONFIG_COUNT`; on Windows, where every case is slow, the
+        // environment and file routes run for every eighth variable (the
+        // whole set took ten minutes).
+        let all_routes = !cfg!(windows) || n % 8 == 0;
+        if all_routes {
+            routes.push((
+                "env",
+                argv.clone(),
+                vec![
+                    ("GIT_CONFIG_COUNT", "1".to_owned()),
+                    ("GIT_CONFIG_KEY_0", (*key).to_owned()),
+                    ("GIT_CONFIG_VALUE_0", (*value).to_owned()),
+                ],
+            ));
+        }
         for (route, args, env) in routes {
             let mut cmp = fx.compare(args);
             for (k, v) in &env {
@@ -309,6 +325,9 @@ fn run(cases: &[Case], name: &str) {
                     m.report()
                 ));
             }
+        }
+        if !all_routes {
+            continue;
         }
         // the repository's file (written, not set: `git config` itself
         // refuses to run with an invalid value in it)

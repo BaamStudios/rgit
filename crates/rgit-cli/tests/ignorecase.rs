@@ -514,6 +514,12 @@ fn a_symlink_leaves_the_directory_it_collides_with() {
     if fx.is_skipped() {
         return;
     }
+    // Without symlinks (Windows without the privilege, `core.symlinks` is
+    // false) the entries are plain files and the case is another one.
+    let symlinks = fx.git_output(["-C", "src", "config", "--bool", "core.symlinks"]);
+    if symlinks.stdout.starts_with(b"false") {
+        return;
+    }
     let blob = String::from_utf8(fx.git_stdout(["-C", "src", "rev-parse", ":z"])).unwrap();
     let blob = blob.trim().to_owned();
     let mut fx = fx;

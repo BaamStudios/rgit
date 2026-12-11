@@ -1745,10 +1745,17 @@ fn config_env_cases() -> Vec<Case> {
 
 fn run(all: Vec<Case>, name: &str) {
     let mut failed = Vec::new();
+    let mut no_pcre = None;
     for (label, args, env) in all {
         let mut fx = base();
         if fx.is_skipped() {
             return;
+        }
+        // `-P` dies in a git built without PCRE: nothing to compare.
+        if args.iter().any(|x| x == "-P")
+            && *no_pcre.get_or_insert_with(|| reference_lacks_pcre(&fx))
+        {
+            continue;
         }
         let mut cmp = fx.compare(args.clone());
         for (k, val) in &env {
@@ -1773,6 +1780,21 @@ fn run(all: Vec<Case>, name: &str) {
         failed.len(),
         failed.join("\n")
     );
+}
+
+/// Whether the reference git was built without PCRE (`-P` then dies with
+/// "cannot use Perl-compatible regexes when not compiled with USE_LIBPCRE").
+fn reference_lacks_pcre(fx: &Fixture) -> bool {
+    // A pattern with regex syntax: a plain string is searched without
+    // compiling it, so it would not reveal a missing PCRE.
+    let out = fx.git_output(["grep", "-P", "-q", "-e", r"(x)\1"]);
+    String::from_utf8_lossy(&out.stderr).contains("USE_LIBPCRE")
+}
+
+/// Whether file names that are not UTF-8 can be created (APFS refuses
+/// them; git's own tests skip such cases there).
+fn non_utf8_names_work() -> bool {
+    cfg!(not(target_os = "macos"))
 }
 
 /// Whether the reference git was built with zlib-ng.
@@ -1806,6 +1828,9 @@ fn config_environment() {
 /// UTF-8.
 #[test]
 fn for_each_repo_paths() {
+    if !non_utf8_names_work() {
+        return;
+    }
     for (label, dir) in [("latin1", &b"r\xe9"[..]), ("ff", &b"\xff\xfe"[..])] {
         let mut fx = Fixture::new()
             .rgit(env!("CARGO_BIN_EXE_rgit"))
@@ -1843,6 +1868,9 @@ fn for_each_repo_paths() {
 /// Cloning a branch whose name is not UTF-8 (default refspec with raw bytes).
 #[test]
 fn clone_branch_bytes() {
+    if !non_utf8_names_work() {
+        return;
+    }
     for extra in [&["--single-branch"][..], &[], &["--mirror"]] {
         let mut fx = base()
             .git([OsString::from("branch"), os(b"b\xe9")])
