@@ -394,6 +394,20 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         _ => return Err(usage_exit(usage())),
     };
+    // A file whose stat data changed but whose contents match its entry
+    // (found by the comparison above, which read it) drops out of the
+    // output as unchanged; reading it again is needed only for the
+    // conversion warnings of a path that converts.
+    if !stat_only.is_empty() && !pairs.is_empty() {
+        let conv = repo.converter()?;
+        let same: std::collections::HashSet<&[u8]> = stat_only.iter().map(Vec::as_slice).collect();
+        pairs.retain(|p| {
+            !(same.contains(&p.path[..])
+                && p.old.is_some()
+                && p.new.is_some()
+                && !conv.converts(&p.path))
+        });
+    }
     crate::submodules::IgnoreRules::drop_ignored(&repo, &mut pairs, opts.ignore_submodules()?, true)?;
     diff::attr_retain(&repo, &mut pairs, attr_filter)?;
     diff::retain_max_depth(&mut pairs, &pathspec, depth);

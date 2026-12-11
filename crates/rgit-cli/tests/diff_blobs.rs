@@ -314,3 +314,51 @@ fn auto_refresh_records_stat_of_unchanged_contents() {
     assert_ne!(entry(&before, "a"), entry(&after, "a"), "a was refreshed");
     assert_eq!(entry(&before, "b"), entry(&after, "b"), "b is left alone");
 }
+
+/// Files with new stat data but their old contents are left out of the
+/// patch; one that converts still gets the conversion warnings, as from
+/// git, and one that does not is not read again.
+#[test]
+fn stat_dirty_files_warn_as_git_does() {
+    use std::time::{Duration, SystemTime};
+    let fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"])
+        .git(["config", "core.autocrlf", "input"])
+        .git(["config", "core.safecrlf", "warn"])
+        .write(".gitattributes", "conv.txt text\n")
+        .write("plain.bin", "p\nq\n")
+        .write("conv.txt", "a\nb\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "A"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let work = fx.work_dir();
+    let run = |bin: &str| {
+        let touched = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::write(work.join("conv.txt"), "a\r\nb\n").unwrap();
+        for name in ["plain.bin", "conv.txt"] {
+            std::fs::File::options()
+                .write(true)
+                .open(work.join(name))
+                .and_then(|f| f.set_modified(touched))
+                .expect("set mtime");
+        }
+        let out = std::process::Command::new(bin)
+            .args(["diff"])
+            .current_dir(&work)
+            .env("HOME", fx.home_dir())
+            .env("XDG_CONFIG_HOME", fx.home_dir().join(".config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run");
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let want = run("git");
+    let got = run(env!("CARGO_BIN_EXE_rgit"));
+    assert_eq!(got, want);
+}
