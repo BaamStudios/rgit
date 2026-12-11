@@ -519,6 +519,15 @@ fn a_symlink_entry_without_core_symlinks_leaves_the_directory() {
         symlink_collision(true);
         return;
     }
+    // Unprivileged user namespaces can be switched off (CI runners).
+    let userns = std::process::Command::new("unshare")
+        .args(["-Urm", "true"])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|st| st.success());
+    if !userns {
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("rgit-casefold-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let script = "mount -t tmpfs -o casefold tmpfs \"$1\" && mkdir \"$1/t\" && chattr +F \"$1/t\" || exit 77; \
