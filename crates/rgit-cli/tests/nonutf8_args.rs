@@ -1762,6 +1762,17 @@ fn run(all: Vec<Case>, name: &str) {
             cmp = cmp.env(k, val);
         }
         if let Err(m) = cmp.try_run() {
+            // APFS refuses file and ref names that are not UTF-8: git then
+            // fails with the platform's text (EILSEQ), or, in Homebrew's
+            // build, dies of a signal. Nothing there is portable to compare.
+            if cfg!(target_os = "macos") {
+                let report = m.report();
+                if report.contains("Illegal byte sequence")
+                    || report.contains("terminated by a signal")
+                {
+                    continue;
+                }
+            }
             let shown: Vec<String> = args
                 .iter()
                 .map(|x| format!("{:?}", x.as_bytes().escape_ascii().to_string()))

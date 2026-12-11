@@ -1289,12 +1289,12 @@ fn delta_islands_choose_bases_like_git() {
                 delta_pairs(&fx, &want.stdout),
                 delta_pairs(&fx, &got.stdout),
             );
-            // Observed in CI: with islands and reused deltas, git on macOS
-            // picks other bases than git on Linux for the same repository
-            // and the same stored deltas (rgit matches the Linux result).
-            // There only the set of delta objects is compared; elsewhere
-            // and without reuse, the bases too.
-            if cfg!(target_os = "macos") && !cfg.is_empty() && extra.is_empty() {
+            // Observed in CI: with islands, git on macOS picks other bases
+            // than git on Linux for the same repository, with or without
+            // reuse (rgit matches the Linux result; ties between
+            // candidates fall out of the platform's sort). There only the
+            // set of delta objects is compared; elsewhere the bases too.
+            if cfg!(target_os = "macos") && !cfg.is_empty() {
                 for pairs in [&mut want_pairs, &mut got_pairs] {
                     for p in pairs.iter_mut() {
                         if p.1.chars().any(|c| c != '-') {
