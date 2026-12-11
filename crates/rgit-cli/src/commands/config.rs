@@ -1146,7 +1146,7 @@ impl<'o> Cmd<'o> {
                 let report = e.report();
                 let bad_command_line = report
                     .iter()
-                    .any(|(_, m)| m == "unable to parse command-line config");
+                    .any(|(_, m)| m == crate::messages::config::UNABLE_TO_PARSE_COMMAND_LINE);
                 if strict && !bad_command_line {
                     self.print_entries(set.entries());
                 }
