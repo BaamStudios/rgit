@@ -194,9 +194,32 @@ pub struct Entry {
     /// `CE_FSMONITOR_VALID`: the file system monitor reported no change
     /// since the entry was last checked. Not part of the entry's value.
     pub(crate) fsm_valid: bool,
-    /// The stat data the entry was read with (`None` for an entry made in
-    /// memory): an entry whose stat data was filled anew counts as checked.
-    pub(crate) read_stat: Option<Stat>,
+    /// A signature of the stat data the entry was read with (0 for an
+    /// entry made in memory): an entry whose stat data was filled anew
+    /// counts as checked. A signature, not the data, since this is a
+    /// third of an entry's size and an expanded index has an entry per file.
+    pub(crate) read_stat: u64,
+}
+
+/// A non-zero signature of `stat` (FNV-1a over its fields).
+pub(crate) fn stat_signature(stat: &Stat) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in [
+        stat.ctime.secs,
+        stat.ctime.nsecs,
+        stat.mtime.secs,
+        stat.mtime.nsecs,
+        stat.dev,
+        stat.ino,
+        stat.uid,
+        stat.gid,
+        stat.size,
+    ] {
+        for b in v.to_le_bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h | 1
 }
 
 impl PartialEq for Entry {
@@ -235,7 +258,7 @@ impl Entry {
             path: path.into(),
             base: 0,
             fsm_valid: false,
-            read_stat: None,
+            read_stat: 0,
         }
     }
 
@@ -245,15 +268,15 @@ impl Entry {
     pub fn fsmonitor_valid(&self) -> bool {
         self.fsm_valid
             || match self.read_stat {
-                Some(s) => s != self.stat,
-                None => self.stat != Stat::default(),
+                0 => self.stat != Stat::default(),
+                sig => sig != stat_signature(&self.stat),
             }
     }
 
     /// Marks the entry valid or invalid for the file system monitor.
     pub fn set_fsmonitor_valid(&mut self, valid: bool) {
         self.fsm_valid = valid;
-        self.read_stat = Some(self.stat);
+        self.read_stat = stat_signature(&self.stat);
     }
 
     /// Path relative to the top of the worktree, `/` separated.
@@ -544,4 +567,22 @@ fn hfs_equivalent(c: &[u8], name: &[u8]) -> bool {
     };
     let folded: String = s.chars().filter(|&ch| !hfs_ignorable(ch)).collect();
     folded.as_bytes().eq_ignore_ascii_case(name)
+}
+
+#[cfg(test)]
+mod signature_tests {
+    use super::*;
+
+    #[test]
+    fn fsmonitor_valid_follows_the_stat_data() {
+        let id = ObjectId::null(rgit_hash::HashKind::Sha1);
+        let mut e = Entry::new("a", Stage::MERGED, Mode::FILE, id);
+        assert!(!e.fsmonitor_valid(), "made in memory, no stat data");
+        e.stat.size = 3;
+        assert!(e.fsmonitor_valid(), "stat data filled anew");
+        e.set_fsmonitor_valid(false);
+        assert!(!e.fsmonitor_valid());
+        e.stat.mtime.secs = 9;
+        assert!(e.fsmonitor_valid(), "changed since it was marked");
+    }
 }

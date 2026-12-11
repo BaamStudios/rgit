@@ -301,7 +301,7 @@ fn parse_entries(
             path,
             base: 0,
             fsm_valid: false,
-            read_stat: Some(stat),
+            read_stat: crate::entry::stat_signature(&stat),
         });
     }
     Ok(pos)
