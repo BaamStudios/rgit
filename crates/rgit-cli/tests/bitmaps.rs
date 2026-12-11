@@ -1335,3 +1335,40 @@ fn repack_bitmap_selection_of_equal_dates_matches_git() {
     assert!(!want.is_empty());
     assert_eq!(want, selected(rgit));
 }
+
+/// `repack` lists the blobs and trees the index names after the commits it
+/// walks (git's pending objects come last), so the delta search sees the
+/// objects in git's order and finds the same deltas: a chain of three
+/// versions of a file is stored as a chain of length two.
+#[test]
+fn repack_lists_indexed_objects_after_commits() {
+    // Incompressible text of about 130 kB, like the blobs of git's t5003.
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let base: String = (0..12000)
+        .map(|_| {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            format!("{:08x}\n", x >> 32)
+        })
+        .collect();
+    let mut fx = fixture()
+        .git(["init", "-q", "-b", "main"])
+        .write("base", &base)
+        .write("delta-1", format!("{base}trailing data\n"))
+        .write("delta-2", format!("{base}trailing data\ntrailing data\n"))
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "blobs"]);
+    if fx.is_skipped() {
+        return;
+    }
+    // The deltas the repack found, read by the same binary that wrote them.
+    fx.compare([
+        "-c",
+        "alias.chk=!git repack -Ad -q && git cat-file --batch-all-objects \
+         --batch-check='%(objectname) %(objecttype) %(objectsize:disk) %(deltabase)'",
+        "chk",
+    ])
+    .checks([Check::ExitCode, Check::Stdout])
+    .run();
+}

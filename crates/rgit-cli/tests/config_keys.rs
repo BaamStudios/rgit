@@ -267,6 +267,10 @@ const VALID: &[Case] = &[
     ("push.default", "upstream", &["status"]),
     ("push.gpgsign", "if-asked", &["status"]),
     ("status.showuntrackedfiles", "NO", &["status"]),
+    ("status.showuntrackedfiles", "false", &["status"]),
+    ("status.showuntrackedfiles", "0", &["status", "-s"]),
+    ("status.showuntrackedfiles", "true", &["status", "-s"]),
+    ("status.showuntrackedfiles", "1", &["status"]),
     ("transfer.credentialsinurl", "die", &["status"]),
 ];
 
