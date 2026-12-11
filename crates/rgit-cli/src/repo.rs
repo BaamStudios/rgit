@@ -223,17 +223,6 @@ fn setup_inner(
         }
         Err(e) => return Err(die(e)),
     };
-    // A work tree given on the command line or in the environment that is
-    // not a directory leaves the repository without one.
-    if opts.work_tree.is_some() {
-        if let Some(wt) = &setup.work_tree {
-            let full = setup.cwd.join(wt);
-            if !full.is_dir() {
-                let _ = MISSING_WORK_TREE.set(full);
-                setup.work_tree = None;
-            }
-        }
-    }
     let mut err = crate::argv::stderr();
     for w in &setup.warnings {
         let _ = writeln!(err, "warning: {w}");
@@ -260,6 +249,18 @@ fn setup_inner(
     if let Some(wt) = &setup.work_tree {
         if rgit_trace::trace2::enabled() {
             rgit_trace::trace2::def_repo(&setup.cwd.join(wt).to_string_lossy());
+        }
+    }
+    // A work tree given on the command line or in the environment that is
+    // not a directory leaves the repository without one (the trace above
+    // still names it, as git's does).
+    if opts.work_tree.is_some() {
+        if let Some(wt) = &setup.work_tree {
+            let full = setup.cwd.join(wt);
+            if !full.is_dir() {
+                let _ = MISSING_WORK_TREE.set(full);
+                setup.work_tree = None;
+            }
         }
     }
     crate::sparse_index::install_reader(&setup);
