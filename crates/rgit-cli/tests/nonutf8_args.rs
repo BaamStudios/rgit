@@ -1310,7 +1310,11 @@ fn cases() -> Vec<Case> {
         &[b"fast-export", b"--reencode=\xe9", b"HEAD"],
     );
     c("fast-export", &[b"fast-export", b"--all"]);
-    c("bundle create", &[b"bundle", b"create", b"b\xe9", b"HEAD"]);
+    // The bundle's pack holds newly compressed objects, whose bytes follow
+    // the zlib git was built with (rgit matches zlib-ng).
+    if reference_uses_zlib_ng() {
+        c("bundle create", &[b"bundle", b"create", b"b\xe9", b"HEAD"]);
+    }
     c("bundle", &[b"bundle", b"verify", b"\xff"]);
     c("bundle create ref", &[b"bundle", b"create", b"-", b"\xff"]);
     c("pack-refs", &[b"pack-refs", b"--all", b"--include=\xff"]);
@@ -1769,6 +1773,16 @@ fn run(all: Vec<Case>, name: &str) {
         failed.len(),
         failed.join("\n")
     );
+}
+
+/// Whether the reference git was built with zlib-ng.
+fn reference_uses_zlib_ng() -> bool {
+    rgit_difftest::env::reference_git().is_some_and(|git| {
+        std::process::Command::new(git)
+            .args(["version", "--build-options"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("zlib-ng"))
+    })
 }
 
 #[test]
