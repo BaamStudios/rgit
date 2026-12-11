@@ -35,6 +35,20 @@ pub struct Tip {
     pub exclude: bool,
 }
 
+/// The part of the write order an object is in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// The list order up to the first tagged object (or all of it): a
+    /// delta is written after its base, even when the base comes later.
+    #[default]
+    Lead,
+    /// Tagged objects, tags, commits and trees: in list order, but a delta
+    /// whose base is not written yet waits for the last phase.
+    Middle,
+    /// The rest: family by family (a base with the deltas against it).
+    Rest,
+}
+
 /// An object to pack, with what the order needs to know about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListedObject {
@@ -49,9 +63,8 @@ pub struct ListedObject {
     /// The `delta` attribute of the path is unset: the object takes no part
     /// in the delta search.
     pub no_delta: bool,
-    /// Set by [`pack_order_tagged`] on the objects written last, family by
-    /// family (a base with its deltas), not in list order.
-    pub family: bool,
+    /// Where [`pack_order_tagged`] put the object (see [`Phase`]).
+    pub phase: Phase,
 }
 
 // Lists hold one per object: keep it at an id, a type and a hash.
@@ -65,7 +78,7 @@ impl ListedObject {
             kind,
             name_hash: 0,
             no_delta: false,
-            family: false,
+            phase: Phase::Lead,
         }
     }
 }
@@ -1099,19 +1112,19 @@ pub fn pack_order_tagged(
     seen.clear();
     let in_list: rgit_hash::OidSet = unique.iter().map(|o| o.id).collect();
     let mut out: Vec<ListedObject> = Vec::with_capacity(unique.len());
-    let mut add = |o: &ListedObject, seen: &mut rgit_hash::OidSet| {
+    let mut add = |o: &ListedObject, phase: Phase, seen: &mut rgit_hash::OidSet| {
         if seen.insert(o.id) {
-            out.push(*o);
+            out.push(ListedObject { phase, ..*o });
         }
     };
     let mut at = 0;
     while at < unique.len() && !tagged.contains(&unique[at].id) {
-        add(unique[at], &mut seen);
+        add(unique[at], Phase::Lead, &mut seen);
         at += 1;
     }
     for o in &unique[at..] {
         if tagged.contains(&o.id) {
-            add(o, &mut seen);
+            add(o, Phase::Middle, &mut seen);
         }
     }
     let by_id: HashMap<ObjectId, &ListedObject> = if tag_targets.is_empty() {
@@ -1125,7 +1138,7 @@ pub fn pack_order_tagged(
         let mut hops = 0usize;
         loop {
             match by_id.get(&id) {
-                Some(t) if t.kind == ObjectKind::Tag => add(t, &mut seen),
+                Some(t) if t.kind == ObjectKind::Tag => add(t, Phase::Middle, &mut seen),
                 _ => break,
             }
             match tag_targets.get(&id) {
@@ -1139,14 +1152,14 @@ pub fn pack_order_tagged(
     }
     for kind in [ObjectKind::Commit, ObjectKind::Tree] {
         for o in unique.iter().filter(|o| o.kind == kind) {
-            add(o, &mut seen);
+            add(o, Phase::Middle, &mut seen);
         }
     }
     for o in &unique {
         if !seen.contains(&o.id) {
             seen.insert(o.id);
             out.push(ListedObject {
-                family: true,
+                phase: Phase::Rest,
                 ..**o
             });
         }

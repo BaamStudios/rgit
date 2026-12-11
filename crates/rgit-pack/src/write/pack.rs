@@ -14,6 +14,7 @@ use super::entry::{TYPE_OFS_DELTA, TYPE_REF_DELTA, push_base_distance, push_entr
 use super::island::Islands;
 use super::output::PackStream;
 use super::search::{Candidate, NO_PACK, SearchOptions, search};
+use super::walk::Phase;
 use super::{ListedObject, ObjectSource, PathGroups, WriteError, messages};
 use crate::data::EntryKind;
 use crate::index_pack::{IndexedObject, IndexedPack};
@@ -774,12 +775,21 @@ fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> 
     let mut out = Vec::with_capacity(n);
     let mut stack: Vec<u32> = Vec::new();
     let mut kids: Vec<u32> = Vec::new();
-    // Only the objects marked `family` are written family by family.
+    // Only the objects of the last phase are written family by family.
     for first in 0..n {
-        if !listed[first].family {
-            done[first] = true;
-            out.push(first as u32);
+        if listed[first].phase == Phase::Rest {
+            continue;
         }
+        // A delta whose base is not written yet waits for the last phase.
+        if listed[first].phase == Phase::Middle {
+            if let Some(b) = reps[first].base() {
+                if b < n && !done[b] {
+                    continue;
+                }
+            }
+        }
+        done[first] = true;
+        out.push(first as u32);
     }
     for first in 0..n {
         if done[first] {
@@ -803,7 +813,7 @@ fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> 
         // The deltas against an object come right after it, before the
         // deltas against those.
         stack.push(top as u32);
-        if top < n {
+        if top < n && !done[top] {
             done[top] = true;
             out.push(top as u32);
         }
