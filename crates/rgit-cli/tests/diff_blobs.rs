@@ -263,3 +263,54 @@ fn auto_refresh_index() {
     run(&["diff"]);
     assert_eq!(mtime(&index), recent);
 }
+
+/// `git diff` records the new stat data of files whose contents did not
+/// change (here found while the differences were collected) and leaves the
+/// entry of a file whose contents did change alone.
+#[test]
+fn auto_refresh_records_stat_of_unchanged_contents() {
+    use std::time::{Duration, SystemTime};
+    let fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q"])
+        .write("a", "a\n")
+        .write("b", "b\n")
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "A"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let work = fx.work_dir();
+    let touched = SystemTime::now() - Duration::from_secs(3600);
+    for name in ["a", "b"] {
+        std::fs::File::options()
+            .write(true)
+            .open(work.join(name))
+            .and_then(|f| f.set_modified(touched))
+            .expect("set mtime");
+    }
+    std::fs::write(work.join("b"), "changed\n").unwrap();
+    let rgit = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_rgit"))
+            .args(args)
+            .current_dir(&work)
+            .env("HOME", fx.home_dir())
+            .env("XDG_CONFIG_HOME", fx.home_dir().join(".config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run rgit");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let before = rgit(&["ls-files", "--debug"]);
+    let patch = rgit(&["diff"]);
+    assert!(patch.contains("+changed"), "{patch}");
+    let after = rgit(&["ls-files", "--debug"]);
+    let entry = |text: &str, name: &str| {
+        text.lines()
+            .position(|l| l == name)
+            .map(|i| text.lines().skip(i).take(5).collect::<Vec<_>>().join("\n"))
+            .expect("entry")
+    };
+    assert_ne!(entry(&before, "a"), entry(&after, "a"), "a was refreshed");
+    assert_eq!(entry(&before, "b"), entry(&after, "b"), "b is left alone");
+}
