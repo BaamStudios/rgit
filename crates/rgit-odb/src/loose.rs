@@ -675,7 +675,9 @@ fn read_content<R: Read>(
     if data.len() as u64 > size {
         return Err(mismatch(data.len() as u64));
     }
-    let mut chunk = vec![0u8; 64 * 1024];
+    // Most objects are small: do not clear 64 KiB for each of them.
+    let want = (size - data.len() as u64).min(64 * 1024) as usize + 1;
+    let mut chunk = vec![0u8; want.max(16)];
     loop {
         let n = inf
             .read(&mut chunk)
