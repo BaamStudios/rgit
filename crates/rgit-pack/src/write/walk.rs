@@ -39,12 +39,12 @@ pub struct Tip {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Phase {
     /// The list order up to the first tagged object (or all of it), the
-    /// tagged objects and the tags: a delta is written after its base,
+    /// tagged objects, the tags and the trees: a delta is written after its base,
     /// even when the base comes later.
     #[default]
     Lead,
-    /// The other commits and trees: in list order, but the deltas wait for
-    /// the last phase.
+    /// The other commits: in list order, but the deltas wait for the last
+    /// phase.
     Middle,
     /// The rest: family by family (a base with the deltas against it).
     Rest,
@@ -1151,9 +1151,12 @@ pub fn pack_order_tagged(
             }
         }
     }
-    for kind in [ObjectKind::Commit, ObjectKind::Tree] {
+    for (kind, phase) in [
+        (ObjectKind::Commit, Phase::Middle),
+        (ObjectKind::Tree, Phase::Lead),
+    ] {
         for o in unique.iter().filter(|o| o.kind == kind) {
-            add(o, Phase::Middle, &mut seen);
+            add(o, phase, &mut seen);
         }
     }
     for o in &unique {
