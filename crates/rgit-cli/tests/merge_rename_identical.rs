@@ -133,3 +133,69 @@ fn similar_files_of_the_same_content_in_the_same_order() {
     case_with("a/f", &["b/k", "d/c/k"], &["b/a/r", "b/b/q", "d/c/q"], true);
     case_with("zz", &["aa/n", "eu/n", "hn/n"], &[], true);
 }
+
+/// [`case`] where `theirs` also deletes (`del`) or changes (`mod`) the
+/// files `others`, which `base` and `ours` have.
+fn case_others(src: &str, dests: &[&str], del: &[&str], modified: &[&str]) {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "base"]);
+    if fx.is_skipped() {
+        return;
+    }
+    fx = fx.write(src, body()).write("zzz_other", "x\n");
+    for o in del.iter().chain(modified) {
+        fx = fx.write(*o, "other\n");
+    }
+    fx = fx
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "base"])
+        .tick()
+        .git(["checkout", "-q", "-b", "ours"])
+        .git(["rm", "-q", src]);
+    for d in dests {
+        fx = fx.write(*d, body());
+    }
+    fx = fx
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "ours"])
+        .tick()
+        .git(["checkout", "-q", "-b", "theirs", "base"])
+        .write(src, body().replace("line 5", "LINE 5"));
+    for d in del {
+        fx = fx.remove(*d);
+    }
+    for m in modified {
+        fx = fx.write(*m, "changed\n");
+    }
+    fx = fx
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "theirs"])
+        .tick();
+    for (x, y) in [("ours", "theirs"), ("theirs", "ours")] {
+        fx.compare(["merge-tree", "--write-tree", "--messages", x, y])
+            .checks(Check::OUTPUT)
+            .run();
+    }
+}
+
+#[test]
+fn under_directories_the_other_side_deleted_from_by_path_first() {
+    let dests = ["c/k", "c/d/k", "c/d/e/k", "c/x/k", "e/k", "e/e/k", "d/k"];
+    case_others("zz", &dests, &["c/q"], &[]);
+    case_others("zz", &dests, &["c/d/q"], &[]);
+    case_others(
+        "zz",
+        &["c/j", "c/m.c", "c/a.h", "c/zz", "c/d/j"],
+        &["c/q"],
+        &[],
+    );
+    case_others("d/d/c/h", &["c/b/f.c", "c/b/e/h"], &["c/b/a/h"], &["z/q"]);
+}
+
+#[test]
+fn directories_the_other_side_changed_files_in_come_first() {
+    let dests = ["c/k", "c/d/k", "c/d/e/k", "c/x/k", "e/k", "e/e/k", "d/k"];
+    case_others("zz", &dests, &[], &["c/q"]);
+    case_others("zz", &dests, &["e/q"], &["c/d/q"]);
+}

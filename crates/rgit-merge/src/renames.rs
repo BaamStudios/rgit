@@ -68,6 +68,9 @@ pub(super) struct Notes {
     /// rename, which deleted the file: a modify/delete conflict even when
     /// the file is unchanged.
     pub modify_delete: HashSet<Vec<u8>>,
+    /// Of those, the ones a directory rename moved: the conflict is the
+    /// move's, no modify/delete is reported.
+    pub quiet_modify_delete: HashSet<Vec<u8>>,
     /// The directories that contain a noted path.
     dirs: HashSet<Vec<u8>>,
     /// Files a directory rename moved, and for each directory above them
@@ -114,6 +117,8 @@ struct Changes {
     /// The directories holding a file this side added, deleted or
     /// changed ("" for the top directory).
     changed_dirs: HashSet<Vec<u8>>,
+    /// The directories that hold a file whose content changed.
+    modified_dirs: HashSet<Vec<u8>>,
 }
 
 /// The parent directory of a path ("" at the top).
@@ -277,10 +282,39 @@ impl Engine<'_> {
         {
             for (side, c) in changes.iter().enumerate() {
                 for (p, _) in &c.added {
+                    // A file that became a link (or back) is no addition.
+                    if c.typechanged.contains(p) {
+                        continue;
+                    }
                     let d = dirname(p);
                     if !d.is_empty() {
                         added_dirs[side].insert(d.to_vec());
                     }
+                }
+            }
+        }
+        // The directories each side deleted files from.
+        let mut deleted_dirs: [HashSet<Vec<u8>>; 2] = Default::default();
+        for (side, c) in changes.iter().enumerate() {
+            // Files that were moved (deleted by both sides, or deleted
+            // here and added again under another name) are no plain
+            // deletions.
+            let other: HashSet<&[u8]> = changes[1 - side]
+                .deleted
+                .iter()
+                .map(|(p, _)| p.as_slice())
+                .collect();
+            let readded: HashSet<_> = c.added.iter().map(|(_, v)| v.oid).collect();
+            for (p, v) in &c.deleted {
+                if c.typechanged.contains(p)
+                    || other.contains(p.as_slice())
+                    || readded.contains(&v.oid)
+                {
+                    continue;
+                }
+                let d = dirname(p);
+                if !d.is_empty() {
+                    deleted_dirs[side].insert(d.to_vec());
                 }
             }
         }
@@ -293,7 +327,8 @@ impl Engine<'_> {
                     side,
                     &changes[side],
                     &added_dirs[1 - side],
-                    &changes[1 - side].changed_dirs,
+                    &deleted_dirs[1 - side],
+                    &changes[1 - side].modified_dirs,
                 )?;
             }
         }
@@ -416,7 +451,8 @@ impl Engine<'_> {
         side: usize,
         changes: &Changes,
         other_added_dirs: &HashSet<Vec<u8>>,
-        other_changed_dirs: &HashSet<Vec<u8>>,
+        other_deleted_dirs: &HashSet<Vec<u8>>,
+        other_modified_dirs: &HashSet<Vec<u8>>,
     ) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, Error> {
         let mut out = BTreeMap::new();
         // Our renames remembered from the previous merge of a sequence
@@ -514,11 +550,13 @@ impl Engine<'_> {
         // top last); the others by the hash (FNV-1, 64 buckets) of the
         // directory path up to the first directory below the longest one
         // they share with a source's or a changed directory; then by name.
-        let mut near: HashSet<&[u8]> = HashSet::new();
-        for d in other_changed_dirs {
+        // The directories the other side added or modified files in (and
+        // those above): destinations in them come first.
+        let mut near_ma: HashSet<&[u8]> = HashSet::new();
+        for d in other_added_dirs.iter().chain(other_modified_dirs) {
             let mut d: &[u8] = d;
             loop {
-                if !near.insert(d) {
+                if !near_ma.insert(d) {
                     break;
                 }
                 if d.is_empty() {
@@ -527,6 +565,12 @@ impl Engine<'_> {
                 d = dirname(d);
             }
         }
+        // The top-level directories that hold a directory the other side
+        // deleted files from.
+        let del_tops: HashSet<&[u8]> = other_deleted_dirs
+            .iter()
+            .map(|d| d.split(|&c| c == b'/').next().unwrap_or(d))
+            .collect();
         let rank = |path: &Vec<u8>, source: &[u8]| -> DestKey {
             let sdir: Vec<&[u8]> = split_dir(dirname(source));
             let ddir_bytes = dirname(path);
@@ -541,7 +585,7 @@ impl Engine<'_> {
                 if depth <= shared {
                     break;
                 }
-                if near.contains(&ddir_bytes[..end]) {
+                if near_ma.contains(&ddir_bytes[..end]) {
                     shared = depth;
                     break;
                 }
@@ -559,6 +603,9 @@ impl Engine<'_> {
                 let mut dir = ddir_bytes.to_vec();
                 dir.push(0xff);
                 return DestKey::Near(dir, path.clone());
+            }
+            if ddir.first().is_some_and(|top| del_tops.contains(top)) {
+                return DestKey::Group(path.clone());
             }
             let prefix = ddir[..=shared].join(&b'/');
             // Directories whose hashes share a bucket: the later one first.
@@ -1037,6 +1084,9 @@ impl Engine<'_> {
                 pass.edits[0].insert(dst.to_vec(), base);
                 if retyped {
                     self.notes.modify_delete.insert(dst.to_vec());
+                    if pass.moved.contains_key(dst) {
+                        self.notes.quiet_modify_delete.insert(dst.to_vec());
+                    }
                 } else {
                     self.notes.rename_delete.insert(dst.to_vec());
                 }
@@ -1302,24 +1352,36 @@ fn split_dir(d: &[u8]) -> Vec<&[u8]> {
 
 /// Where among files of the same content a destination comes: those in
 /// the directories on the way to the source or in the ones the other side
-/// changed first (children before their parent), then by the hash bucket
-/// of the first new directory (of two directories in one bucket the later
-/// name first), then by name.
+/// added or modified files in first (children before their parent), then
+/// those under a directory the other side deleted files from (by path),
+/// then by the hash bucket of the first new directory (of two directories
+/// in one bucket the later name first), then by name.
 #[derive(PartialEq, Eq)]
 enum DestKey {
     Near(Vec<u8>, Vec<u8>),
+    Group(Vec<u8>),
     Hashed(u32, Vec<u8>, Vec<u8>),
+}
+
+impl DestKey {
+    fn class(&self) -> u8 {
+        match self {
+            Self::Near(..) => 0,
+            Self::Group(..) => 1,
+            Self::Hashed(..) => 2,
+        }
+    }
 }
 
 impl Ord for DestKey {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         match (self, other) {
             (Self::Near(a, p), Self::Near(b, q)) => a.cmp(b).then_with(|| p.cmp(q)),
-            (Self::Near(..), Self::Hashed(..)) => std::cmp::Ordering::Less,
-            (Self::Hashed(..), Self::Near(..)) => std::cmp::Ordering::Greater,
+            (Self::Group(p), Self::Group(q)) => p.cmp(q),
             (Self::Hashed(x, a, p), Self::Hashed(y, b, q)) => {
                 x.cmp(y).then_with(|| b.cmp(a)).then_with(|| p.cmp(q))
             }
+            _ => self.class().cmp(&other.class()),
         }
     }
 }
@@ -1405,6 +1467,10 @@ fn collect_changes(
                 out.deleted.push((path.clone(), b));
                 out.added.push((path.clone(), s));
                 out.typechanged.insert(path.clone());
+            }
+            (Some(_), Some(_)) => {
+                let dir = prefix.strip_suffix(b"/").unwrap_or(prefix);
+                out.modified_dirs.insert(dir.to_vec());
             }
             _ => {}
         }

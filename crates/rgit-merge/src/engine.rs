@@ -573,8 +573,10 @@ impl Engine<'_> {
                     return Ok(());
                 }
                 dir.out.extend(kept.map(|v| (target.to_vec(), v)));
-                let text = messages::modify_delete(&path, deleted_in, modified_in);
-                self.message(vec![path.clone()], MessageKind::ModifyDelete, text);
+                if !self.notes.quiet_modify_delete.contains(&path) {
+                    let text = messages::modify_delete(&path, deleted_in, modified_in);
+                    self.message(vec![path.clone()], MessageKind::ModifyDelete, text);
+                }
                 self.conflict(path, stages);
             }
             Case::DistinctTypes => {

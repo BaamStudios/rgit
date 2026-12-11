@@ -163,3 +163,78 @@ fn cherry_pick_prunes_unrelated_directories() {
         fx.compare(["cherry-pick", b]).checks(checks.clone()).run();
     }
 }
+
+/// A file that became a symbolic link does not make its directory one the
+/// other side's directory rename must handle.
+#[test]
+fn a_link_in_place_of_the_moved_file_is_no_addition() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "base"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let body: String = (0..10).map(|i| format!("line {i}\n")).collect();
+    fx = fx
+        .write("e/c/e/l", &body)
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "base"])
+        .tick()
+        .git(["checkout", "-q", "-b", "ours"])
+        .remove("e/c/e/l")
+        .write("d/c/e/l", &body)
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "ours"])
+        .tick()
+        .git(["checkout", "-q", "-b", "theirs", "base"])
+        .remove("e/c/e/l")
+        .symlink("target", "e/c/e/l")
+        .write("e/c/e/b/i.h", "added\n")
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "theirs"])
+        .tick();
+    for (x, y) in [("ours", "theirs"), ("theirs", "ours")] {
+        fx.compare(["merge-tree", "--write-tree", "--messages", x, y])
+            .checks(Check::OUTPUT)
+            .run();
+    }
+}
+
+/// The other side turned the renamed file into a link and moved the
+/// directory it was renamed into: only the move is reported.
+#[test]
+fn a_renamed_file_made_a_link_and_moved_by_a_directory_rename() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "base"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let body: String = (0..10).map(|i| format!("line {i}\n")).collect();
+    fx = fx
+        .write("c/b/x/m.c", &body)
+        .write("e/b/d/j.h", "j\n")
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "base"])
+        .tick()
+        .git(["checkout", "-q", "-b", "ours"])
+        .write("c/b/d/j.h", "j\n")
+        .remove("e/b/d/j.h")
+        .write("c/g.h", "g\n")
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "ours"])
+        .tick()
+        .git(["checkout", "-q", "-b", "theirs", "base"])
+        .remove("c/b/x/m.c")
+        .write("a/c/b/x/m.c", body.replace("line 3", "line three"))
+        .remove("e/b/d/j.h")
+        .symlink("target", "e/b/d/j.h")
+        .git(["add", "-A"])
+        .git(["commit", "-q", "-m", "theirs"])
+        .tick();
+    for (x, y) in [("ours", "theirs"), ("theirs", "ours")] {
+        fx.compare(["merge-tree", "--write-tree", "--messages", x, y])
+            .checks(Check::OUTPUT)
+            .run();
+    }
+}
