@@ -499,15 +499,46 @@ impl Engine<'_> {
         let mut used = vec![false; sources.len()];
         let mut matched = vec![false; dests.len()];
         let mut exact = Vec::new();
-        // Among files of the same content git pairs the shallowest first,
-        // then the one in the last directory, then the first name.
-        let depth = |p: &[u8]| p.iter().filter(|&&c| c == b'/').count();
+        // Among files of the same content git pairs the one that shares
+        // most leading directories with the source, then the one in the
+        // last directory (the top directory counts as the last), then the
+        // first name.
+        let dirkey = |p: &[u8]| {
+            let d = dirname(p);
+            if d.is_empty() { vec![0xff] } else { d.to_vec() }
+        };
+        let shared_dirs = |di: usize| -> usize {
+            let Some(k) = by_oid.get(&dests[di].1.oid).and_then(|c| c.first()) else {
+                return 0;
+            };
+            let a = dirname(&sources[*k].0.0);
+            let b = dirname(&dests[di].0);
+            if a.is_empty() || b.is_empty() {
+                return 0;
+            }
+            a.split(|&c| c == b'/')
+                .zip(b.split(|&c| c == b'/'))
+                .take_while(|(x, y)| x == y)
+                .count()
+        };
+        // A file the other side has too (the same content) comes first.
+        let mut per_oid: HashMap<ObjectId, usize> = HashMap::new();
+        for (_, v) in &dests {
+            *per_oid.entry(v.oid).or_default() += 1;
+        }
+        let mut shared = vec![false; dests.len()];
+        for (di, (dpath, dv)) in dests.iter().enumerate() {
+            if per_oid[&dv.oid] > 1 && by_oid.contains_key(&dv.oid) {
+                shared[di] = pass.get(self, other, dpath)? == Some(*dv);
+            }
+        }
         let mut order: Vec<usize> = (0..dests.len()).collect();
         order.sort_by(|&a, &b| {
             let (pa, pb) = (&dests[a].0, &dests[b].0);
-            depth(pa)
-                .cmp(&depth(pb))
-                .then_with(|| dirname(pb).cmp(dirname(pa)))
+            shared[b]
+                .cmp(&shared[a])
+                .then_with(|| shared_dirs(b).cmp(&shared_dirs(a)))
+                .then_with(|| dirkey(pb).cmp(&dirkey(pa)))
                 .then_with(|| pa.cmp(pb))
         });
         for di in order {
