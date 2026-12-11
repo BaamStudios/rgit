@@ -997,6 +997,15 @@ fn pack_reuse_writes_verbatim_like_git() {
     check(&fx, &["pack.allowPackReuse=multi"]);
 }
 
+/// The `--upload-pack` command for `bin`: git runs it through the shell,
+/// where a Windows path needs forward slashes and quotes.
+fn upload_pack_command(bin: &Path) -> String {
+    format!(
+        "'{}' upload-pack",
+        bin.display().to_string().replace('\\', "/")
+    )
+}
+
 /// What a server with a bitmap reports while serving a clone: the
 /// `remote:` lines (counting, compressing and the `Total` line with the
 /// objects reused verbatim) are git's.
@@ -1046,8 +1055,8 @@ fn upload_pack_with_bitmaps_reports_like_git() {
         }
         lines
     };
-    let want = remote_lines(&format!("{} upload-pack", fx.reference_git().display()));
-    let got = remote_lines(&format!("{} upload-pack", rgit.display()));
+    let want = remote_lines(&upload_pack_command(fx.reference_git()));
+    let got = remote_lines(&upload_pack_command(rgit));
     assert!(!want.is_empty());
     assert_eq!(want, got);
 }
@@ -1368,7 +1377,7 @@ fn shallow_fetch_from_bitmapped_repo_gets_all_objects() {
         &[
             "fetch",
             "-q",
-            &format!("--upload-pack={} upload-pack", rgit.display()),
+            &format!("--upload-pack={}", upload_pack_command(rgit)),
             fx.work_dir().to_str().unwrap(),
             "main:refs/heads/main",
             "+refs/heads/main:refs/heads/other",
