@@ -508,6 +508,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         autostash,
         verify_signatures: args.verify_signatures == 1,
         into_name: args.into_name.clone(),
+        message_given: !args.messages.is_empty(),
     };
     let mut s = Session {
         ctx,
@@ -738,7 +739,7 @@ impl Session<'_> {
     fn merge(&mut self) -> CmdResult {
         let heads = self.heads()?;
         self.opts.action =
-            std::env::var("GIT_REFLOG_ACTION").unwrap_or_else(|_| session::action(&heads));
+            crate::argv::env_string("GIT_REFLOG_ACTION").unwrap_or_else(|| session::action(&heads));
         self.opts.head = self
             .repo
             .resolve("HEAD")
@@ -783,6 +784,7 @@ impl Session<'_> {
             visible: &visible,
             update: true,
             show_all_errors: true,
+            keep_folded_directory_entries: true,
             paths: path_options(repo),
             excludes: self.args.overwrite_ignore.then_some(&mut excludes),
             ..rgit_unpack::Options::default()

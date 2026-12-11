@@ -411,6 +411,46 @@ fn diff_no_index_absolute_paths_match_git() {
     compare_all(&mut fx, &cmds);
 }
 
+/// A renamed pair where a name needs quoting is shown whole, not
+/// compacted into `{old => new}`.
+#[test]
+fn rename_with_quoted_names_is_not_compacted() {
+    let body: String = (1..=20).map(|i| format!("{i}\n")).collect();
+    // Names that need quoting: a backslash or a double quote, which a
+    // Windows file cannot have (a non-ASCII name is quoted as well).
+    let (g, d, q) = if cfg!(windows) {
+        ("x/g\u{e9}h", "d\u{e9}b", "q\u{fc}r")
+    } else {
+        ("x/g\\h", "d\\b", "q\"r")
+    };
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"])
+        .write("x/f", &body)
+        .write(format!("{d}/o"), &body)
+        .write(format!("{q}/o"), &body)
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "base"])
+        .git(["mv", "x/f", g])
+        .git(["mv", &format!("{d}/o"), &format!("{d}/n")])
+        .git(["mv", &format!("{q}/o"), &format!("{q}/n")])
+        .git(["add", "-A"]);
+    let cmds: Vec<Vec<&str>> = vec![
+        vec!["diff", "--cached", "-M", "--stat"],
+        vec!["diff", "--cached", "-M", "--summary"],
+        vec!["diff", "--cached", "-M", "--numstat"],
+        vec![
+            "-c",
+            "core.quotepath=off",
+            "diff",
+            "--cached",
+            "-M",
+            "--stat",
+        ],
+    ];
+    compare_all(&mut fx, &cmds);
+}
+
 /// `--relative` also leaves out unmerged paths outside the directory.
 #[test]
 fn relative_leaves_out_unmerged_paths() {

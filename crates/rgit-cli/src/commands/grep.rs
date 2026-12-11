@@ -80,7 +80,7 @@ fn pattern_file(file: &str) -> Result<Vec<String>, CallbackError> {
             .map_err(|e| CallbackError::Fatal(msg::cannot_open(file, &rgit_messages::strerror(&e))))?;
         d
     } else {
-        std::fs::read(file)
+        std::fs::read(&*crate::argv::path(file))
             .map_err(|e| CallbackError::Fatal(msg::cannot_open(file, &rgit_messages::strerror(&e))))?
     };
     Ok(data
@@ -642,6 +642,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         args.tokens.push(Token::Pattern(p));
     }
     args.dashdash = args.rest.iter().position(|a| a == "--");
+    // An option after the first non-option argument is an error.
+    let before_dashdash = args.dashdash.unwrap_or(args.rest.len());
+    if let Some(o) = args.rest[..before_dashdash]
+        .iter()
+        .find(|a| a.len() > 1 && a.starts_with('-'))
+    {
+        return Err(Die::Fatal(crate::messages::option_after_path(o)));
+    }
     if let Some(i) = args.dashdash {
         args.rest.remove(i);
     }
@@ -918,6 +926,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         (threads > 1 && !recurse_submodules && !args.textconv && !g.printer.opts.files_without_match)
             .then_some(Parallel {
                 threads,
+                counts_only: {
+                    let o = &g.printer.opts;
+                    (o.count || o.files_with_matches || o.quiet) && !o.skip_binary
+                },
                 max_count: g.printer.opts.search_limit(),
                 after: g.printer.opts.after,
             })
@@ -1029,10 +1041,11 @@ fn grep_untracked(
     Ok(())
 }
 
-/// The default number of threads at most: on the git.git and gitea work
-/// trees more save at most a few milliseconds, and every thread costs
-/// memory (its own regex caches and buffers).
-const MAX_GREP_THREADS: usize = 4;
+/// The default number of threads at most (git's 8): on a tree the size of
+/// linux.git's `kernel` and `lib` directories four threads were a few
+/// milliseconds slower than git; the workers hold no line tables, so a
+/// thread costs little memory.
+const MAX_GREP_THREADS: usize = 8;
 
 /// The same for `-P` patterns, whose matching costs enough to use more
 /// (git uses up to 8).
@@ -1041,6 +1054,9 @@ const MAX_PCRE_THREADS: usize = 8;
 /// What the threads of [`grep_parallel`] need.
 struct Parallel {
     threads: usize,
+    /// Only counts and names are put out (and binary files are not
+    /// skipped): the threads need not hand over the file contents.
+    counts_only: bool,
     max_count: Option<usize>,
     after: usize,
 }
@@ -1109,9 +1125,10 @@ fn grep_parallel(
                     // A failed search is left to the printing thread
                     // (it dies there).
                     let done: Done = load(i).and_then(|data| {
-                        let r = rgit_porcelain::grep::search(&m, &data, p.max_count, p.after);
-                        let wanted = r.count > 0 || r.error.is_some();
-                        let found = r.into_found();
+                        let found =
+                            rgit_porcelain::grep::search_found(&m, &data, p.max_count, p.after);
+                        let wanted = found.count > 0 || found.error.is_some();
+                        let data = if p.counts_only { Vec::new() } else { data };
                         wanted.then_some((data, found))
                     });
                     *found[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(done);
@@ -1538,7 +1555,18 @@ fn run_no_index(
         None
     };
     let mut files = Vec::new();
-    walk_dir(&cwd, b"", &mut ex, &pathspec, &mut files);
+    // With `core.ignoreCase` git starts at the literal directory of the
+    // pathspec as it was typed, whatever case the file system spells it in.
+    let start = if config.bool("core.ignorecase").ok().flatten().unwrap_or(false) {
+        let prefix = pathspec.common_prefix();
+        prefix
+            .iter()
+            .rposition(|&b| b == b'/')
+            .map_or_else(Vec::new, |i| prefix[..=i].to_vec())
+    } else {
+        Vec::new()
+    };
+    walk_dir(&cwd, &start, &mut ex, &pathspec, &mut files);
     opts.with_filename = args.with_filename;
     let mut printer = Printer::new(opts, colors);
     if open_pager.is_some() {
@@ -1602,7 +1630,12 @@ fn open_files(
         cmd.current_dir(d);
     }
     let _ = rgit_fs::stdio::stdout().flush();
-    cmd.status()
-        .map_err(|e| Die::Fatal(crate::messages::pager::cannot_run(pager, &rgit_messages::strerror(&e))))?;
+    cmd.status().map_err(|e| {
+        eprintln!(
+            "error: {}",
+            crate::messages::pager::cannot_run(pager, &rgit_messages::strerror(&e))
+        );
+        Die::Exit(255)
+    })?;
     Ok(())
 }

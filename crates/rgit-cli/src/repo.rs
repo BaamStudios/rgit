@@ -31,8 +31,10 @@ pub fn command_line(ctx: &Context) -> CommandLine {
             .config_parameters
             .iter()
             .map(|(k, v)| rgit_config::cmdline::Parameter {
-                key: k.as_str().into(),
-                value: v.as_deref().map(Into::into),
+                key: rgit_bstr::to_bytes(k).into_owned().into(),
+                value: v
+                    .as_deref()
+                    .map(|v| rgit_bstr::to_bytes(v).into_owned().into()),
             })
             .collect(),
     }
@@ -41,6 +43,10 @@ pub fn command_line(ctx: &Context) -> CommandLine {
 /// Read the `-c` / `--config-env` / `GIT_CONFIG_*` settings the way git's
 /// first configuration read does: an invalid entry (no section, empty key,
 /// relative include) is fatal with git's two-line report.
+/// The work tree that was asked for but is no directory: only
+/// `rev-parse --show-toplevel` still names it.
+pub static MISSING_WORK_TREE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 pub fn check_command_line(ctx: &Context) -> Result<(), Die> {
     let env = SystemEnv::default();
     let mut loader = Loader::new(LoadOptions {
@@ -63,7 +69,7 @@ pub fn check_command_line(ctx: &Context) -> Result<(), Die> {
             Ok(())
         }
         Err(e) => {
-            let mut err = std::io::stderr();
+            let mut err = crate::argv::stderr();
             for (level, msg) in e.report() {
                 let _ = writeln!(err, "{} {msg}", level.prefix());
             }
@@ -177,10 +183,10 @@ fn setup_inner(
         opts.ref_backend = None;
     }
     if let Some(d) = &ctx.git_dir {
-        opts.git_dir = Some(d.into());
+        opts.git_dir = Some(crate::argv::path(d).into_owned());
     }
     if let Some(w) = &ctx.work_tree {
-        opts.work_tree = Some(w.into());
+        opts.work_tree = Some(crate::argv::path(w).into_owned());
     }
     if ctx.bare {
         opts.implicit_work_tree = false;
@@ -202,10 +208,10 @@ fn setup_inner(
         }
     }
     let found = rgit_porcelain::setup::discover(&opts, &env, command_line(ctx), required);
-    let setup = match found {
+    let mut setup = match found {
         Ok(rgit_porcelain::setup::Discovery::Found(s)) => s,
         Ok(rgit_porcelain::setup::Discovery::Ignored(diagnostics)) => {
-            let mut err = std::io::stderr();
+            let mut err = crate::argv::stderr();
             for d in diagnostics {
                 let _ = writeln!(err, "{d}");
             }
@@ -217,7 +223,7 @@ fn setup_inner(
         }
         Err(e) => return Err(die(e)),
     };
-    let mut err = std::io::stderr();
+    let mut err = crate::argv::stderr();
     for w in &setup.warnings {
         let _ = writeln!(err, "warning: {w}");
     }
@@ -245,6 +251,18 @@ fn setup_inner(
             rgit_trace::trace2::def_repo(&setup.cwd.join(wt).to_string_lossy());
         }
     }
+    // A work tree given on the command line or in the environment that is
+    // not a directory leaves the repository without one (the trace above
+    // still names it, as git's does).
+    if opts.work_tree.is_some() {
+        if let Some(wt) = &setup.work_tree {
+            let full = setup.cwd.join(wt);
+            if !full.is_dir() {
+                let _ = MISSING_WORK_TREE.set(full);
+                setup.work_tree = None;
+            }
+        }
+    }
     crate::sparse_index::install_reader(&setup);
     Ok(Some(setup))
 }
@@ -267,6 +285,9 @@ pub fn load_config_with_facts(
 ) -> Result<rgit_config::ConfigSet, rgit_config::Error> {
     let mut set = rgit_config::ConfigSet::new();
     load_config_into(ctx, setup, absolute, &mut set)?;
+    if rgit_odb::apply_pack_window_config(&set) == Ok(true) {
+        crate::pack_memory_limited();
+    }
     Ok(set)
 }
 
@@ -325,7 +346,7 @@ fn load_config_into(
 pub fn die(e: Error) -> Die {
     // One write per message, as git does: `upload-archive` relays the
     // stderr of its writer packet by packet.
-    let mut err = std::io::stderr();
+    let mut err = crate::argv::stderr();
     for (level, msg) in e.report() {
         let line = format!("{} {msg}\n", level.prefix());
         let _ = err.write_all(line.as_bytes());
@@ -338,6 +359,9 @@ pub fn die(e: Error) -> Die {
 pub fn config(ctx: &Context, setup: &Setup) -> rgit_config::ConfigSet {
     let mut set = rgit_config::ConfigSet::new();
     let _ = load_config_into(ctx, setup, false, &mut set);
+    if rgit_odb::apply_pack_window_config(&set) == Ok(true) {
+        crate::pack_memory_limited();
+    }
     set
 }
 
@@ -394,7 +418,7 @@ pub fn odb_with_config(
     let mut warnings = Vec::new();
     let odb = crate::odb_env::open_for_repo(setup, config, &mut warnings)
         .map_err(|e| Die::Fatal(e.to_string()))?;
-    let mut err = std::io::stderr();
+    let mut err = crate::argv::stderr();
     for w in warnings {
         let _ = writeln!(err, "warning: {w}");
     }

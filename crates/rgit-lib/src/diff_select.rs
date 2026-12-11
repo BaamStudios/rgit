@@ -264,9 +264,12 @@ impl Prepared {
         };
         let order = match order_file {
             Some(p) if p != std::path::Path::new("/dev/null") => {
-                let data = std::fs::read(&p).map_err(|_| {
+                let data = std::fs::read(&p).map_err(|e| {
                     let shown = p.to_string_lossy().into_owned();
-                    invalid(shown.clone(), msg::orderfile_failed(&shown))
+                    invalid(
+                        shown.clone(),
+                        msg::orderfile_failed(&shown, &rgit_messages::strerror(&e)),
+                    )
                 })?;
                 rgit_porcelain::diff::order::parse(&data)
             }

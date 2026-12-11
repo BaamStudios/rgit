@@ -61,8 +61,9 @@ fn shown_name(file: &str) -> &str {
 /// repository left us (`file` is relative to the directory we started in).
 fn from_prefix(setup: &rgit_repo::Setup, file: &str) -> String {
     match &setup.prefix {
-        Some(p) if file != "-" && !Path::new(file).is_absolute() => {
-            Path::new(p).join(file).display().to_string()
+        Some(p) if file != "-" && !crate::argv::path(file).is_absolute() => {
+            let joined = Path::new(p).join(&*crate::argv::path(file));
+            rgit_bstr::from_os(joined.as_os_str()).into_owned()
         }
         _ => file.to_owned(),
     }
@@ -80,7 +81,7 @@ fn open_shown(file: &str, shown: &str) -> Result<OpenBundle, Die> {
         let stdin: Box<dyn BufRead + Send> = Box::new(BufReader::new(std::io::stdin()));
         fb::open_reader(stdin)
     } else {
-        fb::open(Path::new(file))
+        fb::open(&crate::argv::path(file))
     };
     opened.map_err(|e| match e {
         OpenError::CannotOpen(_) => Die::Error(msg::could_not_open(shown), 1),
@@ -145,7 +146,13 @@ fn verify(ctx: &Context, argv: &[String]) -> CmdResult {
     }
     check.report(&crate::callbacks::stderr_sink());
     if check == Prerequisites::Ok {
-        eprintln!("{}", msg::is_okay(shown_name(file)));
+        // git on Windows names the file with forward slashes.
+        let shown = if cfg!(windows) {
+            shown_name(file).replace('\\', "/")
+        } else {
+            shown_name(file).to_owned()
+        };
+        eprintln!("{}", msg::is_okay(&shown));
     }
     let h = &bundle.header;
     if quiet.get() == 0 {
@@ -307,7 +314,7 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
         v @ (2 | 3) => v as u32,
         v => return Err(Die::Fatal(msg::unsupported_version(v))),
     };
-    if Path::new(&file).is_dir() {
+    if crate::argv::path(&file).is_dir() {
         return Err(Die::Fatal(msg::cannot_create_dir(&file)));
     }
     let stdin = if rev_args
@@ -452,7 +459,8 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
         out.flush().map_err(|e| Die::Fatal(e.to_string()))?;
         s
     } else {
-        let target = std::path::absolute(&file).unwrap_or_else(|_| file.clone().into());
+        let own = crate::argv::path(&file).into_owned();
+        let target = std::path::absolute(&own).unwrap_or(own);
         let mut lock = rgit_fs::LockFile::acquire(&target, &rgit_fs::LockOptions::default())
             .map_err(|e| Die::Fatal(e.to_string()))?;
         let s = {

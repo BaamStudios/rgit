@@ -153,6 +153,20 @@ pub(crate) fn packed_header(packs: &[Arc<Pack>], id: &ObjectId) -> Option<(Objec
     })
 }
 
+/// Like [`packed_header`], and the number (in `packs`) of the pack the
+/// object was found in.
+pub(crate) fn packed_location(
+    packs: &[Arc<Pack>],
+    id: &ObjectId,
+) -> Option<(u32, ObjectKind, u64)> {
+    packs.iter().enumerate().find_map(|(number, pack)| {
+        let pos = pack.index().lookup(id)?;
+        let offset = pack.index().offset_at(pos).ok()?;
+        let (kind, size) = pack.object_info(offset).ok()?;
+        Some((number as u32, kind, size))
+    })
+}
+
 /// An [`ObjectSource`] over a [`PackSet`], with its own delta base cache.
 pub struct PackSetSource<'a> {
     set: &'a PackSet,

@@ -35,6 +35,39 @@ macro_rules! eprint {
     };
 }
 
+/// Replaces std's `println!` in this crate: the text may hold names and
+/// arguments that are not UTF-8 (escaped by [`rgit_bstr`]); they are
+/// printed as their raw bytes, as git prints them.
+macro_rules! println {
+    () => {
+        $crate::write_stdout("\n")
+    };
+    ($($arg:tt)*) => {{
+        let mut line = ::std::format!($($arg)*);
+        line.push('\n');
+        $crate::write_stdout(&line)
+    }};
+}
+
+/// `print!` for text that may hold escaped names, like `println!` above.
+macro_rules! print {
+    ($($arg:tt)*) => {
+        $crate::write_stdout(&::std::format!($($arg)*))
+    };
+}
+
+/// Writes `s` to stdout with its escaped names as raw bytes.
+fn write_stdout(s: &str) {
+    // Like std's `println!`: a failed write ends the command (the panic
+    // hook turns a closed pipe into the quiet SIGPIPE death).
+    if let Err(e) = rgit_fs::stdio::stdout()
+        .lock()
+        .write_all(&rgit_bstr::to_bytes(s))
+    {
+        panic!("failed printing to stdout: {e}");
+    }
+}
+
 /// Writes `s` to stderr with one `write_all` (see `eprintln!` above).
 /// Names that are not UTF-8 (reference names, arguments: escaped by
 /// [`rgit_bstr`]) are printed as their raw bytes, as git prints them.
@@ -57,6 +90,7 @@ mod commands;
 mod comment;
 mod commit_graph;
 mod compare_branches;
+mod config_check;
 mod connectivity;
 mod context;
 mod convert;
@@ -451,8 +485,22 @@ fn run_command(ctx: &mut Context, argv: &[String]) -> Option<CmdResult> {
         convert::filters()
             .session()
             .set_base_env_with(move || child.child_env_with(pager_started));
+        if config_check::reads_command_line(name) && !config_check::applies(name) {
+            if let Err(e) = repo::check_command_line(ctx) {
+                return Some(Err(e));
+            }
+        }
+        // `cmd -h` shows the usage before any configuration is read.
+        let usage_only = argv.len() == 2 && argv[1] == "-h";
+        if config_check::applies(name) && !usage_only {
+            let checked = alias::EarlyConfig::load(ctx)
+                .and_then(|early| config_check::check(&early.config, name));
+            if let Err(e) = checked {
+                return Some(Err(e));
+            }
+        }
         promisor::install(ctx, name);
-        return Some((cmd.run)(ctx, argv));
+        return Some((cmd.run)(ctx, argv).map(config_check::finish_late));
     }
     external::run(ctx, argv)
 }
@@ -735,10 +783,39 @@ fn adjust_msys_environment() {
     }
 }
 
+/// Commands that read packs through the whole object database, or many
+/// objects of a large repository (`checkout`, `switch`, `reset`, `mv`,
+/// `grep` and `diff` in a sparse checkout of linux.git, where git needs
+/// 11 to 300 MB). They run
+/// without transparent huge pages and give the pages of their own code back
+/// while they run (#654, owner decision 2026-12-10), so that their peak
+/// resident size is not above git's: huge pages cost them 4 to 6 MiB of
+/// heap, the 30 MB executable 4 MiB of touched code. Measured on linux.git
+/// (`cat-file --batch-all-objects --batch-check`: 11.5 s -> 12.5 s, git 21 s)
+/// and on a 400 MiB pack they stay well under git's time. `rev-list` is not
+/// in the list: its peak is under git's anyway (3.9 against 4.0 GiB on
+/// linux.git) and huge pages and untrimmed code make it 13 % faster
+/// (docs/library/performance.md).
+#[cfg(target_os = "linux")]
+const PACK_COMMANDS: &[&str] = &[
+    "cat-file",
+    "checkout",
+    "diff",
+    "fsck",
+    "grep",
+    "index-pack",
+    "mv",
+    "pack-objects",
+    "repack",
+    "reset",
+    "switch",
+    "verify-pack",
+];
+
 /// Commands that touch little memory and end quickly: transparent huge
 /// pages only cost them time (each 2 MiB page is zeroed on first touch)
-/// and memory, while the commands that walk history or packs gain from
-/// them (#952).
+/// and memory, while the commands that walk history gain from them
+/// (#952).
 #[cfg(target_os = "linux")]
 const SMALL_COMMANDS: &[&str] = &[
     "add",
@@ -790,12 +867,37 @@ fn command_name<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> Opti
     None
 }
 
+/// Whether the command line sets `core.packedGitLimit` or
+/// `core.packedGitWindowSize` with `-c`: the user wants the memory of the
+/// packs bounded, which huge pages (2 MiB granules, a few of them touched
+/// at once by the allocator) work against. Nothing is allocated here.
+#[cfg(target_os = "linux")]
+fn limits_pack_memory<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) -> bool {
+    let mut it = argv.into_iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "-c" {
+            if let Some(v) = it.next().and_then(|v| v.to_str()) {
+                if v.len() >= 14 && v.as_bytes()[..14].eq_ignore_ascii_case(b"core.packedgit") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Turns transparent huge pages off for a [`SMALL_COMMANDS`] process
 /// `argv` runs, on for the others. Children inherit the setting; an
 /// `rgit` child decides afresh.
 #[cfg(target_os = "linux")]
-fn tune_huge_pages<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) {
-    let small = command_name(argv).is_some_and(|c| SMALL_COMMANDS.contains(&c));
+fn tune_huge_pages<'a>(
+    argv: impl IntoIterator<Item = &'a std::ffi::OsStr> + Clone,
+    env_limits_pack_memory: bool,
+) {
+    let small = command_name(argv.clone())
+        .is_some_and(|c| SMALL_COMMANDS.contains(&c) || PACK_COMMANDS.contains(&c))
+        || env_limits_pack_memory
+        || limits_pack_memory(argv);
     // SAFETY: prctl with integer arguments only.
     unsafe {
         let off = libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0);
@@ -810,6 +912,60 @@ fn tune_huge_pages<'a>(argv: impl IntoIterator<Item = &'a std::ffi::OsStr>) {
         }
     }
 }
+
+/// A `core.packedGit*` setting from a configuration file: from here on
+/// no huge pages (see [`limits_pack_memory`]; what the process touched
+/// before stays as it is).
+#[cfg(target_os = "linux")]
+pub(crate) fn pack_memory_limited() {
+    keep_small_pages();
+    // SAFETY: prctl with integer arguments only.
+    unsafe {
+        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
+    trim_code_pages();
+}
+
+/// A thread gives the pages of the program's own code back every
+/// millisecond (see [`PACK_COMMANDS`]).
+#[cfg(target_os = "linux")]
+pub(crate) fn trim_code_pages() {
+    static TRIM: std::sync::Once = std::sync::Once::new();
+    TRIM.call_once(|| {
+        // A thread gives the pages of the program's own code back every
+        // few milliseconds: the executable is several times the size of
+        // git's, and the pages it touched over the run would add up to
+        // more than the packs' windows the user bounded. What runs
+        // is read from the page cache again (a minor fault each).
+        let _ = std::thread::Builder::new()
+            .name("rgit-trim".into())
+            .spawn(|| {
+                unsafe extern "C" {
+                    static __executable_start: u8;
+                    static etext: u8;
+                }
+                let page = 4096usize;
+                let (start, end) = (
+                    std::ptr::addr_of!(__executable_start) as usize,
+                    std::ptr::addr_of!(etext) as usize,
+                );
+                let start = start & !(page - 1);
+                let end = end & !(page - 1);
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    // SAFETY: the range is the executable's code: private,
+                    // read-only and clean, so dropping its pages loses
+                    // nothing, they are read from the file when next used.
+                    unsafe {
+                        libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_DONTNEED);
+                    }
+                }
+            });
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn pack_memory_limited() {}
 
 /// Index files from this size on make a [`SMALL_COMMANDS`] process a large
 /// one: parsing them allocates several times their size, which costs
@@ -871,10 +1027,45 @@ static TUNE_HUGE_PAGES: extern "C" fn(libc::c_int, *const *const libc::c_char) =
             .map(|p| {
                 std::ffi::OsStr::from_bytes(unsafe { std::ffi::CStr::from_ptr(p) }.to_bytes())
             });
-        tune_huge_pages(args);
+        tune_huge_pages(args, env_sets_pack_limit());
     }
     tune
 };
+
+/// Whether the environment the process started with sets
+/// `core.packedGitLimit` or `core.packedGitWindowSize` through
+/// `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_KEY_<n>` (how `-c` reaches a
+/// child, such as the `index-pack` of `verify-pack`). Nothing is
+/// allocated here.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn env_sets_pack_limit() -> bool {
+    unsafe extern "C" {
+        static environ: *const *const libc::c_char;
+    }
+    #[cfg(all(feature = "mimalloc", not(test)))]
+    let hidden = mimalloc_environment::hidden();
+    #[cfg(not(all(feature = "mimalloc", not(test))))]
+    let hidden: *const *const libc::c_char = std::ptr::null();
+    // SAFETY: constructors run on the only thread; `environ` (or the
+    // array it was hidden from) is a NULL-terminated array of C strings.
+    unsafe {
+        let mut p = if hidden.is_null() { environ } else { hidden };
+        if p.is_null() {
+            return false;
+        }
+        while !(*p).is_null() {
+            let e = std::ffi::CStr::from_ptr(*p).to_bytes();
+            if e.starts_with(b"GIT_CONFIG_")
+                && e.windows(14)
+                    .any(|w| w.eq_ignore_ascii_case(b"core.packedgit"))
+            {
+                return true;
+            }
+            p = p.add(1);
+        }
+    }
+    false
+}
 
 /// mimalloc reads its options (`MIMALLOC_*`) from the environment when the
 /// process starts, comparing every option name with every variable without
@@ -914,6 +1105,12 @@ mod mimalloc_environment {
         }
         hide
     };
+
+    /// The environment the process started with while it is hidden (null
+    /// when it is not).
+    pub fn hidden() -> *const *const libc::c_char {
+        HIDDEN.load(Ordering::Relaxed) as *const *const libc::c_char
+    }
 
     /// Gives the process its environment back.
     pub fn restore() {
@@ -979,7 +1176,16 @@ fn main() {
     #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
     {
         let argv: Vec<_> = std::env::args_os().take(16).collect();
-        tune_huge_pages(argv.iter().map(std::ffi::OsString::as_os_str));
+        tune_huge_pages(argv.iter().map(std::ffi::OsString::as_os_str), false);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let argv: Vec<_> = std::env::args_os().take(16).collect();
+        if command_name(argv.iter().map(std::ffi::OsString::as_os_str))
+            .is_some_and(|c| PACK_COMMANDS.contains(&c))
+        {
+            trim_code_pages();
+        }
     }
     reset_sigpipe();
     die_by_sigpipe_on_broken_stdout();

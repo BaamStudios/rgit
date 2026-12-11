@@ -247,8 +247,7 @@ impl<'c> Sequencer<'c> {
         let repo = Repo::open(ctx, Mode::Required)?;
         repo.work_tree()?;
         let git_dir = repo.setup.cwd.join(&repo.setup.git_dir);
-        let reflog_action = std::env::var("GIT_REFLOG_ACTION")
-            .ok()
+        let reflog_action = crate::argv::env_string("GIT_REFLOG_ACTION")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| opts.action.name().to_owned());
         Ok(Sequencer {
@@ -400,7 +399,7 @@ impl<'c> Sequencer<'c> {
         let repo = self.repo()?;
         let action = self.opts.action;
         let help = match action {
-            Action::Pick => std::env::var("GIT_CHERRY_PICK_HELP").ok(),
+            Action::Pick => crate::argv::env_string("GIT_CHERRY_PICK_HELP"),
             Action::Revert => None,
         };
         let cleanup = self.opts.cleanup.clone();
@@ -1080,7 +1079,7 @@ fn print_summary(
     out.push(b'\n');
     if author.name != committer.name || author.email != committer.email {
         out.extend_from_slice(
-            cmsgs::summary_author(&crate::commands::commit::name_email(author)).as_bytes(),
+            cmsgs::summary_author(&crate::commands::commit::stored_name_email(author)).as_bytes(),
         );
         out.push(b'\n');
     }
@@ -1392,6 +1391,7 @@ pub(crate) fn two_way(
         visible: &visible,
         update: true,
         show_all_errors: true,
+        keep_folded_directory_entries: true,
         paths: path_options(repo),
         excludes: overwrite_ignore.then_some(&mut excludes),
         ..rgit_unpack::Options::default()

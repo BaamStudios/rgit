@@ -600,8 +600,10 @@ fn untracked_files_in_path_order() {
 /// ("cannot use Perl-compatible regexes when not compiled with
 /// USE_LIBPCRE"), so there is nothing to compare with.
 fn reference_lacks_pcre(fx: &Fixture) -> bool {
-    let out = fx.git_output(["grep", "-P", "-q", "-e", "x"]);
-    out.status.code() == Some(128) && String::from_utf8_lossy(&out.stderr).contains("PCRE")
+    // A pattern with regex syntax: git searches a plain string without
+    // compiling it, so `x` alone would not reveal a missing PCRE.
+    let out = fx.git_output(["grep", "-P", "-q", "-e", r"(x)\1"]);
+    String::from_utf8_lossy(&out.stderr).contains("USE_LIBPCRE")
 }
 
 /// Files for the `-P` tests: repeated words, backreference material,
@@ -882,5 +884,50 @@ fn perl_limits_are_fatal() {
             .env("LC_ALL", "C.UTF-8")
             .output_only()
             .run();
+    }
+}
+
+/// Many files on several threads: the counts, names and lines are those
+/// of git (the threads hand over only what the output needs).
+#[test]
+fn many_files_on_threads() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"]);
+    // Windows runners spend minutes per comparison on many small files.
+    let files = if cfg!(windows) { 40 } else { 150 };
+    for i in 0..files {
+        let body = match i % 5 {
+            0 => format!("alpha {i}\nbeta\n\ngamma alpha\n"),
+            1 => format!("beta {i}\n\n\n"),
+            2 => "no newline at the end alpha".to_string(),
+            3 => format!("\u{0}binary alpha {i}\n"),
+            _ => String::new(),
+        };
+        fx = fx.write(format!("d{}/f{i}", i % 7), body);
+    }
+    let mut fx = fx.git(["add", "."]).git(["commit", "-q", "-m", "x"]);
+    let lists: &[&[&str]] = &[
+        &["--threads=8", "-c", "alpha"],
+        &["--threads=8", "-l", "alpha"],
+        &["--threads=8", "-L", "alpha"],
+        &["--threads=8", "-q", "alpha"],
+        &["--threads=8", "-n", "alpha"],
+        &["--threads=8", "-I", "-c", "alpha"],
+        &["--threads=8", "-c", "-v", "alpha"],
+        &["--threads=8", "-c", "-m1", "alpha"],
+        &["--threads=8", "-c", "-e", "alpha", "--and", "-e", "beta"],
+        &["--threads=8", "-c", "^$"],
+        &["--threads=8", "-A1", "alpha"],
+        &["--threads=8", "-c", "alpha", "HEAD"],
+    ];
+    for args in lists {
+        // Git for Windows counts a run of empty lines once for `^$`.
+        if cfg!(windows) && args.contains(&"^$") {
+            continue;
+        }
+        let mut argv = vec!["grep"];
+        argv.extend_from_slice(args);
+        fx.compare(&argv).output_only().run();
     }
 }

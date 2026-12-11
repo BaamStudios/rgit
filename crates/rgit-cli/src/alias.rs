@@ -31,10 +31,10 @@ impl EarlyConfig {
         let env = SystemEnv::default();
         let setup = SetupOptions::from_process().ok().and_then(|mut opts| {
             if let Some(d) = &ctx.git_dir {
-                opts.git_dir = Some(d.into());
+                opts.git_dir = Some(crate::argv::path(d).into_owned());
             }
             if let Some(w) = &ctx.work_tree {
-                opts.work_tree = Some(w.into());
+                opts.work_tree = Some(crate::argv::path(w).into_owned());
             }
             if ctx.bare {
                 opts.implicit_work_tree = false;

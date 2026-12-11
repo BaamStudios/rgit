@@ -253,42 +253,77 @@ impl PackIndex {
         // `memcmp` per step costs more than the step itself.
         let lead = |b: &[u8]| u64::from_be_bytes(b[..8].try_into().expect("ids are longer"));
         let want_lead = lead(want);
-        // Ids are evenly spread, so where `want` lies between the leads at
-        // the ends of the range says where it is in the range: the first
-        // guesses land close to it, and each one reads a cache line of an
-        // index that is far larger than the cache. Bisecting from the
-        // start would read about ten more. `low..=high` are bounds of the
-        // leads in `start..end`; after `GUESSES` guesses (ids that are
-        // not evenly spread) and for the last few ids the range is halved.
-        const GUESSES: u32 = 6;
-        let mut low = want_lead & !(u64::MAX >> 8);
-        let mut high = want_lead | (u64::MAX >> 8);
-        let mut guesses = 0;
-        while start < end {
-            let len = end - start;
-            let mid = if len > 8 && guesses < GUESSES {
-                guesses += 1;
-                let part =
-                    want_lead.saturating_sub(low) as f64 / (high.saturating_sub(low) as f64 + 1.0);
-                start + ((part * f64::from(len)) as u32).min(len - 1)
-            } else {
-                start + len / 2
-            };
-            let have = self.id_bytes(mid);
+        // Ids are evenly spread, so where `want` lies between the ends of
+        // the range says where it is in the range: one guess lands within
+        // a few hundred entries of it. The index is far larger than the
+        // cache (and resident memory counts every page it touches), so
+        // from the guess the search gallops away in steps that double until
+        // it has passed `want`, and only then halves the small range left:
+        // bisecting the whole range would read about ten more pages.
+        let low = want_lead & !(u64::MAX >> 8);
+        let high = want_lead | (u64::MAX >> 8);
+        let order_at = |pos: u32| {
+            let have = self.id_bytes(pos);
             let have_lead = lead(have);
-            let order = match have_lead.cmp(&want_lead) {
+            match have_lead.cmp(&want_lead) {
                 std::cmp::Ordering::Equal => have.cmp(want),
                 other => other,
-            };
-            match order {
-                std::cmp::Ordering::Less => {
-                    start = mid + 1;
-                    low = have_lead;
+            }
+        };
+        if start >= end {
+            return None;
+        }
+        let len = end - start;
+        let part = want_lead.saturating_sub(low) as f64 / (high.saturating_sub(low) as f64 + 1.0);
+        let guess = start + ((part * f64::from(len)) as u32).min(len - 1);
+        // Gallop. Steps are in entries; 16 ids (320 bytes) share a page.
+        let mut step = 16u32;
+        match order_at(guess) {
+            std::cmp::Ordering::Equal => return Some(guess),
+            std::cmp::Ordering::Less => {
+                start = guess + 1;
+                while start < end {
+                    let probe = start.saturating_add(step - 1).min(end - 1);
+                    match order_at(probe) {
+                        std::cmp::Ordering::Equal => return Some(probe),
+                        std::cmp::Ordering::Less => {
+                            start = probe + 1;
+                            step = step.saturating_mul(2);
+                        }
+                        std::cmp::Ordering::Greater => {
+                            end = probe;
+                            break;
+                        }
+                    }
                 }
-                std::cmp::Ordering::Greater => {
-                    end = mid;
-                    high = have_lead;
+            }
+            std::cmp::Ordering::Greater => {
+                end = guess;
+                while start < end {
+                    let probe = if end - start > step {
+                        end - step
+                    } else {
+                        start
+                    };
+                    match order_at(probe) {
+                        std::cmp::Ordering::Equal => return Some(probe),
+                        std::cmp::Ordering::Greater => {
+                            end = probe;
+                            step = step.saturating_mul(2);
+                        }
+                        std::cmp::Ordering::Less => {
+                            start = probe + 1;
+                            break;
+                        }
+                    }
                 }
+            }
+        }
+        while start < end {
+            let mid = start + (end - start) / 2;
+            match order_at(mid) {
+                std::cmp::Ordering::Less => start = mid + 1,
+                std::cmp::Ordering::Greater => end = mid,
                 std::cmp::Ordering::Equal => return Some(mid),
             }
         }

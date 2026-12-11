@@ -831,6 +831,12 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
     for w in &repo.warnings {
         eprintln!("warning: {w}");
     }
+    // git lists the references of the --reference repositories once for
+    // the clone itself (it knows them as present); lines that are no ids
+    // of this repository's algorithm are warned about there.
+    if !local_mode && (!opts.reference.is_empty() || !opts.reference_if_able.is_empty()) {
+        let _ = repo.alternate_tips();
+    }
     // --reject-shallow (clone.rejectShallow): a local source is checked
     // here, a remote one when its shallow-info arrives.
     let reject_shallow = opts.reject_shallow.unwrap_or_else(|| {
@@ -1130,7 +1136,12 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             default_branch_advice(ctx, &repo.config, &env)?;
         }
         let default_spec = (!detached_single).then_some(spec.fetch.as_str());
-        let all_specs = extra_fetch.iter().map(String::as_str).chain(default_spec);
+        let all_specs = extra_fetch
+            .iter()
+            .map(String::as_str)
+            .chain(default_spec)
+            .map(crate::argv::bytes)
+            .collect::<Vec<_>>();
         let specs = RefspecSet::parse_with_hash(all_specs, Direction::Fetch, hash)
             .map_err(|e| fatal(&e))?;
         let follow_tags = opts.tags && !opts.mirror && opts.revision.is_none();
@@ -1230,6 +1241,14 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
         // (with `--shallow-file` for a shallow clone: checked here then).
         let mut child = None;
         if !partial && !received.is_empty() {
+            // The pack is checked while it is indexed: an object it refers
+            // to and does not have ends the clone there.
+            if let Some(missing) =
+                graph::first_unreceived(&repo.odb, &received, &tips, &shallow)
+            {
+                eprintln!("{}", crate::messages::clone::did_not_receive_object(&missing.to_string()));
+                return Err(Die::Fatal(crate::messages::clone::INVALID_INDEX_PACK_OUTPUT.into()));
+            }
             let mut args: Vec<String> = [
                 "rev-list",
                 "--objects",
@@ -1253,7 +1272,17 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
             }
         }
         let connected = child.unwrap_or_else(|| {
-            graph::check_connected(&repo.odb, &tips, &received, &shallow, partial).is_ok()
+            match graph::check_connected(&repo.odb, &tips, &received, &shallow, partial) {
+                Ok(()) => true,
+                Err(missing) => {
+                    // git's connectivity check (a `rev-list` child) names
+                    // the object it could not find before clone dies.
+                    if partial {
+                        eprintln!("fatal: bad object {missing}");
+                    }
+                    false
+                }
+            }
         });
         if !connected {
             return Err(Die::Fatal(msg::REMOTE_DID_NOT_SEND_ALL.into()));
@@ -1265,6 +1294,18 @@ fn clone(ctx: &mut Context, opts: &Options, repo: &str, dir_arg: Option<&str>) -
 
         // The initial reference transaction: one new `packed-refs` file,
         // without reflog entries (as git writes it).
+        if partial {
+            // Peeling an annotated tag reads its target, which a filtered
+            // clone may not have: git fetches it (the one fetch of its own
+            // that `packed-refs` needs).
+            let before = crate::promisor::lazy().set_enabled(lazy_before);
+            for (_, oid) in &initial.refs {
+                if repo.kind(oid) == Some(ObjectKind::Tag) {
+                    let _ = rgit_fetch::graph::peel(&repo.odb, oid);
+                }
+            }
+            crate::promisor::lazy().set_enabled(before);
+        }
         let packed = steps::packed_refs(&repo, initial.refs);
         write_packed_refs(&setup, &repo.config, &packed)?;
 
@@ -1618,7 +1659,7 @@ fn initial_checkout(
 
 /// Reports a failed `init` step (git's messages) and the exit code.
 fn init_failed(e: &repo_init::InitError) -> Die {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for (level, line) in e.report() {
         let _ = match level {
             Some(l) => writeln!(err, "{} {line}", l.prefix()),

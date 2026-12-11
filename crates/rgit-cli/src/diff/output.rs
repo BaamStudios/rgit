@@ -115,6 +115,9 @@ pub struct Output<'a> {
     pub indicators: [u8; 3],
     /// The patterns of `-O<orderfile>` / `diff.orderFile`.
     pub order: Vec<Vec<u8>>,
+    /// Why the order file could not be read: git fails when there is
+    /// something to order.
+    pub order_error: Option<String>,
     /// `--rotate-to` / `--skip-to` (`true`).
     rotate_to: Option<(bool, Vec<u8>)>,
     /// See [`DiffOpts::rotate_lenient`].
@@ -511,7 +514,7 @@ impl<'a> Output<'a> {
             |r| r.setup.original_cwd.clone(),
         );
         let orderfile = match &opts.orderfile {
-            Some(o) => Some(cwd.join(o)),
+            Some(o) => Some(cwd.join(&*crate::argv::path(o))),
             None if porcelain => repo
                 .and_then(|r| {
                     r.config
@@ -522,18 +525,21 @@ impl<'a> Output<'a> {
                 .map(|p| r_top(repo).join(p)),
             None => None,
         };
+        let mut order_error = None;
         let order = match orderfile {
-            Some(p) if p != std::path::Path::new("/dev/null") => {
-                let data = std::fs::read(&p).map_err(|_| {
-                    Die::Fatal(msg::orderfile_failed(
+            Some(p) if p != std::path::Path::new("/dev/null") => match std::fs::read(&p) {
+                Ok(data) => super::order::parse(&data),
+                Err(e) => {
+                    order_error = Some(msg::orderfile_failed(
                         &opts
                             .orderfile
                             .clone()
-                            .unwrap_or_else(|| p.to_string_lossy().into_owned()),
-                    ))
-                })?;
-                super::order::parse(&data)
-            }
+                            .unwrap_or_else(|| rgit_bstr::from_os(p.as_os_str()).into_owned()),
+                        &crate::global::strerror(&e),
+                    ));
+                    Vec::new()
+                }
+            },
             _ => Vec::new(),
         };
         // diff.relative applies to the porcelain and format-patch.
@@ -680,12 +686,16 @@ impl<'a> Output<'a> {
                 opts.indicators[2].unwrap_or(b' '),
             ],
             order,
+            order_error,
             rotate_to: opts
                 .rotate_to
                 .as_ref()
                 .map(|(s, p)| (*s, p.as_bytes().to_vec())),
             rotate_lenient: opts.rotate_lenient,
-            output: opts.output.as_ref().map(|o| cwd.join(o)),
+            output: opts
+                .output
+                .as_ref()
+                .map(|o| cwd.join(&*crate::argv::path(o))),
             drivers: Drivers::default(),
             last_diff_attr: Default::default(),
             attr_tree: None,
@@ -863,7 +873,19 @@ impl<'a> Output<'a> {
     fn load(&self, side: &Side, path: &[u8]) -> Result<Loaded, Die> {
         if let (Some(dir), GITLINK_MODE) = (&side.file, type_bits(side.mode)) {
             // A submodule in the work tree: the commit checked out there.
-            let oid = crate::repository::submodule_head(dir, self.hash).unwrap_or(side.oid);
+            let oid = match crate::repository::submodule_head(dir, self.hash) {
+                Some(oid) => oid,
+                None if self.formats.needs_content()
+                    && crate::repository::submodule_of_other_hash(dir, self.hash) =>
+                {
+                    eprintln!("error: {}", crate::messages::add::DIFFERENT_HASH);
+                    return Err(Die::Fatal(format!(
+                        "cannot hash {}",
+                        String::from_utf8_lossy(path)
+                    )));
+                }
+                None => side.oid,
+            };
             return Ok(Loaded {
                 mode: side.mode,
                 oid,
@@ -1139,6 +1161,11 @@ impl<'a> Output<'a> {
             pairs.retain(|p| p.path.starts_with(prefix) || p.old_path.starts_with(prefix));
         }
         let mut pairs = self.diffcore(pairs)?;
+        if let Some(e) = &self.order_error {
+            if !pairs.is_empty() {
+                return Err(Die::Fatal(e.clone()));
+            }
+        }
         if !self.order.is_empty() {
             pairs.sort_by_cached_key(|p| super::order::rank(&self.order, p.shown_path()));
         }
@@ -1253,7 +1280,10 @@ impl<'a> Output<'a> {
                 }
             }
             keep.push(k);
-            loaded.push((o, n));
+            // A pair that drops out (stat-dirty files with the same
+            // contents) must not keep its contents until the end: with
+            // every file of a checkout stat-dirty that is all of them.
+            loaded.push(if k { (o, n) } else { (None, None) });
         }
         let mut items: Vec<(Pair, Option<Loaded>, Option<Loaded>)> = Vec::new();
         // The full paths (for attributes) before --relative cuts them.
@@ -2368,7 +2398,7 @@ impl Output<'_> {
     /// Warn that the rename limit was exceeded.
     pub fn warn(&self) {
         if let Some((n, degraded)) = self.limit_needed.take() {
-            let mut e = std::io::stderr().lock();
+            let mut e = crate::argv::stderr();
             let _ = e.write_all(if degraded {
                 msg::RENAME_LIMIT_DEGRADED.as_bytes()
             } else {

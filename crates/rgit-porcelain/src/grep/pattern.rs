@@ -364,6 +364,12 @@ fn backtrack_reason(e: &fancy_regex::Error) -> String {
 /// `LC_CTYPE`, else `LANG`). git's regular expressions then work on
 /// characters, else on bytes.
 pub fn utf8_locale(env: &dyn rgit_config::Environment) -> bool {
+    // Git for Windows' regular expressions (other than `-P`) work on bytes
+    // whatever the locale variables say (see `Atom::new`).
+    if cfg!(windows) {
+        let _ = env;
+        return false;
+    }
     ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
         .find_map(|k| env.var(k).filter(|v| !v.is_empty()))
@@ -395,8 +401,81 @@ const UNICODE_CLASSES: [(&str, &str); 10] = [
     ("[:cntrl:]", r"\p{Cc}"),
 ];
 
+/// A pattern without a character the POSIX syntaxes give a meaning to.
+fn is_literal(pattern: &str) -> bool {
+    !pattern.contains([
+        '\\', '[', ']', '(', ')', '{', '}', '*', '+', '?', '.', '^', '$', '|',
+    ])
+}
+
 fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// A pattern with bytes that are not UTF-8 (escaped by [`rgit_bstr`]): each
+/// matches that byte. A bracket expression holding one matches nothing,
+/// as with git.
+fn escapes_as_bytes(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let byte = |c: char| u32::from(c) as u8;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() {
+            out.push(c);
+            out.push(chars[i + 1]);
+            i += 2;
+        } else if c == '[' {
+            let mut j = i + 1;
+            if chars.get(j) == Some(&'^') {
+                j += 1;
+            }
+            if chars.get(j) == Some(&']') {
+                j += 1;
+            }
+            while j < chars.len() && chars[j] != ']' {
+                if chars[j] == '[' && chars.get(j + 1) == Some(&':') {
+                    while j + 1 < chars.len() && !(chars[j] == ':' && chars[j + 1] == ']') {
+                        j += 1;
+                    }
+                    j += 1;
+                } else if chars[j] == '\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            let end = (j + 1).min(chars.len());
+            if chars[i..end].iter().any(|&c| rgit_bstr::is_escape(c)) {
+                // Such a byte is no member; a class left without members
+                // matches nothing.
+                let kept: String = chars[i..end]
+                    .iter()
+                    .filter(|&&c| !rgit_bstr::is_escape(c))
+                    .collect();
+                let body = kept.trim_start_matches('[').trim_start_matches('^');
+                if body == "]" || body.is_empty() {
+                    out.push_str(if kept.starts_with("[^") {
+                        "(?s:.)"
+                    } else {
+                        "[^\\s\\S]"
+                    });
+                } else {
+                    out.push_str(&kept);
+                }
+            } else {
+                out.extend(chars[i..end].iter());
+            }
+            i = end;
+        } else if rgit_bstr::is_escape(c) {
+            out.push_str(&format!("(?-u:\\x{:02x})", byte(c)));
+            i += 1;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
 }
 
 impl Atom {
@@ -409,6 +488,15 @@ impl Atom {
         word: bool,
         utf8: bool,
     ) -> Result<Atom, String> {
+        // Git for Windows ignores the locale: PCRE2 always works on UTF-8
+        // characters, the POSIX syntaxes on bytes; only a pattern without
+        // operators folds the case of non-ASCII letters (as UTF-8 text).
+        let utf8 = if cfg!(windows) {
+            syn == Syntax::Perl
+                || (icase && !pattern.is_ascii() && (syn == Syntax::Fixed || is_literal(pattern)))
+        } else {
+            utf8
+        };
         if syn == Syntax::Perl {
             return Atom::pcre(pattern, icase, word, utf8);
         }
@@ -455,6 +543,9 @@ impl Atom {
                 .join("|")
         };
         let mut text = text;
+        if rgit_bstr::has_escapes(&text) {
+            text = escapes_as_bytes(&text);
+        }
         if utf8 && syn != Syntax::Fixed {
             for (class, unicode) in UNICODE_CLASSES {
                 text = text.replace(class, unicode);
@@ -1096,8 +1187,10 @@ mod tests {
         assert_eq!(find("a(?!c)", b"acab"), Some((2, 3)));
         assert_eq!(find(r"\Qo(b\E", b"foo(bar)"), Some((2, 5)));
         assert_eq!(find(r"(*NO_JIT)(l)\1", b"hello"), Some((2, 4)));
-        // Without a UTF-8 locale `.` is one byte.
-        assert_eq!(find("l.", "ló".as_bytes()), Some((0, 2)));
+        // Without a UTF-8 locale `.` is one byte (Git for Windows always
+        // works on characters here).
+        let dot_end = if cfg!(windows) { 3 } else { 2 };
+        assert_eq!(find("l.", "ló".as_bytes()), Some((0, dot_end)));
         assert!(Atom::new("(*BOGUS)a", Syntax::Perl, false, false, false).is_err());
     }
 

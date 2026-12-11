@@ -424,7 +424,7 @@ impl Lister<'_> {
             if self.show.modified {
                 let gitlink_moved = e.mode.is_gitlink() && !deleted && {
                     let dir = checker_root(self.repo).join(lossy_os(e.path()));
-                    repository::submodule_head(&dir, self.repo.hash).is_some_and(|h| h != e.id)
+                    repository::submodule_head_or_other(&dir, self.repo.hash).is_some_and(|h| h != e.id)
                 };
                 let modified = deleted
                     || gitlink_moved
@@ -918,6 +918,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             pathspec: spec,
             scan_excluded: lister.show.ignored,
             ignore_case: repo.ignore_case(),
+            typed_folds: false,
             trace: true,
         }
         .walk();

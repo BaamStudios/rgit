@@ -100,7 +100,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let cwd = current_dir()?;
     let separate_git_dir = match &separate {
         Some(s) => Some(
-            path::real_path(Path::new(s), &cwd).map_err(|e| fail(&InitError::Repo(e.into())))?,
+            path::real_path(&crate::argv::path(s), &cwd).map_err(|e| fail(&InitError::Repo(e.into())))?,
         ),
         None => None,
     };
@@ -123,10 +123,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let directory = args.first();
     let cwd = match directory {
         Some(dir) => {
-            repo_init::create_init_directory(&cwd.join(dir)).map_err(|e| {
+            repo_init::create_init_directory(&cwd.join(&*crate::argv::path(dir))).map_err(|e| {
                 Die::Fatal(msg::cannot_mkdir(dir, &repo_init::strerror(&e)))
             })?;
-            std::env::set_current_dir(dir).map_err(|e| {
+            std::env::set_current_dir(&*crate::argv::path(dir)).map_err(|e| {
                 Die::Fatal(msg::cannot_chdir(dir, &repo_init::strerror(&e)))
             })?;
             current_dir()?
@@ -148,12 +148,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let given_git_dir: Option<PathBuf> = ctx
         .git_dir
         .clone()
-        .map(PathBuf::from)
+        .map(|d| crate::argv::path(&d).into_owned())
         .or_else(|| env.var("GIT_DIR").map(PathBuf::from));
     let work_tree: Option<PathBuf> = ctx
         .work_tree
         .clone()
-        .map(PathBuf::from)
+        .map(|w| crate::argv::path(&w).into_owned())
         .or_else(|| env.var("GIT_WORK_TREE").map(PathBuf::from));
     if work_tree.is_some() && (given_git_dir.is_none() || explicit_bare) {
         return Err(Die::Fatal(msg::WORK_TREE_WITHOUT_GIT_DIR.into()));
@@ -174,7 +174,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let top = git_dir.parent().unwrap_or(Path::new("/"));
         if let Err(e) = std::fs::read_dir(top) {
             return Err(Die::Fatal(msg::cannot_access_work_tree(
-                &top.display().to_string(),
+                &rgit_bstr::from_os(top.as_os_str()),
                 &repo_init::strerror(&e),
             )));
         }
@@ -220,7 +220,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let _ = out.write_all(&msg::done(
             outcome.reinitialized,
             outcome.shared,
-            &outcome.git_dir.display().to_string(),
+            &rgit_bstr::from_os(outcome.git_dir.as_os_str()),
         ));
     }
     Ok(0)
@@ -240,18 +240,19 @@ fn template_dir(value: &str, cwd: &Path) -> Template {
     if value.is_empty() {
         Template::Empty
     } else {
-        Template::Dir(path::absolute(Path::new(value), cwd))
+        Template::Dir(path::absolute(&crate::argv::path(value), cwd))
     }
 }
 
 /// Print the error like git and return its exit code.
 fn fail(e: &InitError) -> Die {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for (level, line) in e.report() {
-        let _ = match level {
-            Some(l) => writeln!(err, "{} {line}", l.prefix()),
-            None => writeln!(err, "{line}"),
+        let text = match level {
+            Some(l) => format!("{} {line}\n", l.prefix()),
+            None => format!("{line}\n"),
         };
+        let _ = err.write_all(&rgit_bstr::to_bytes(&text));
     }
     Die::Exit(e.exit_code())
 }

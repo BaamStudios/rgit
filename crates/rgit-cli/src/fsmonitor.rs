@@ -274,9 +274,9 @@ fn invalidate(
         }
     }
     if let Some(uc) = index.untracked_cache_mut() {
-        let mut p = cache_path;
-        p.extend_from_slice(b"/");
-        uc.invalidate_path(&p);
+        // Like git, a reported name invalidates the directories leading to
+        // it, as for a file: a directory named itself is not read again.
+        uc.invalidate_path(&cache_path);
     }
 }
 

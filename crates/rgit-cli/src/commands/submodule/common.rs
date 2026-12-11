@@ -548,7 +548,7 @@ pub fn is_populated(dir: &Path) -> bool {
 
 /// The commit checked out in the submodule at `dir`.
 pub fn sub_head(dir: &Path, hash: HashKind) -> Option<ObjectId> {
-    repository::submodule_head(dir, hash)
+    rgit_porcelain::submodule::submodule_head_any(dir, hash)
 }
 
 /// Run a child, its output going to ours; the exit code.

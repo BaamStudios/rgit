@@ -746,7 +746,7 @@ pub(crate) fn walk_source(
         };
         match resolve(&entries, sel, target) {
             Ok(r) => {
-                let mut err = std::io::stderr().lock();
+                let mut err = crate::argv::stderr();
                 for w in &r.warnings {
                     let _ = writeln!(err, "warning: {w}");
                 }

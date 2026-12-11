@@ -681,7 +681,7 @@ impl<L: Lookup> Expander<'_, L> {
                         rgit_date::show_date(secs, tz, &mode, &self.s.date_ctx).unwrap_or_default()
                     }
                 };
-                out.extend_from_slice(text.as_bytes());
+                out.extend_from_slice(&rgit_bstr::to_bytes(&text));
             }
         }
         2

@@ -278,6 +278,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 
     let setup = repo::setup(ctx, Mode::Required)?;
     let config = repo::config(ctx, &setup);
+    let signed = Signed::resolve(signed_arg.take(), &config, true)?;
     crate::color::set_remote_colors(crate::color::remote_colors(&config));
     crate::color::set_sideband_controls(&config, None);
     let advisor = ctx.advisor(&config)?.without_color_ui();
@@ -425,7 +426,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let refspecs = if from_cli {
         let mut set = RefspecSet::default();
         for s in &specs {
-            let r = Refspec::parse_with_hash(s, Direction::Push, hash)
+            let r = Refspec::parse_with_hash(crate::argv::bytes(s), Direction::Push, hash)
                 .map_err(|_| Die::Fatal(msg::invalid_refspec(s)))?;
             set.items.push(r);
         }
@@ -517,7 +518,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 .unwrap_or(false),
             v => v > 0,
         },
-        signed: Signed::resolve(signed_arg.take(), &config, true)?,
+        signed,
         recurse: crate::push::submodules::effective(recurse.get(), &config)?,
         sub_remote: remote.is_configured().then(|| remote_name.clone()),
         sub_refspecs: cli_specs.to_vec(),
@@ -1587,7 +1588,7 @@ pub fn run_send_pack(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let mut refspecs = RefspecSet::default();
     for s in &specs {
-        let r = Refspec::parse_with_hash(s, Direction::Push, hash)
+        let r = Refspec::parse_with_hash(crate::argv::bytes(s), Direction::Push, hash)
             .map_err(|_| Die::Fatal(msg::invalid_refspec(s)))?;
         refspecs.items.push(r);
     }

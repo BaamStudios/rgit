@@ -121,3 +121,34 @@ suite measures. What is still the facade's own and not tuned:
 
 These are listed so that nobody measures the facade against `rgit` and
 draws conclusions about the design; they are not design decisions.
+
+## Resident memory of the pack commands (#654)
+
+Owner decision of 2026-12-10: the commands that read through whole packs
+(`cat-file`, `fsck`, `index-pack`, `pack-objects`, `repack`,
+`verify-pack`; `PACK_COMMANDS` in `crates/rgit-cli/src/main.rs`) never use
+more resident memory than git, with and without `core.packedGitLimit` /
+`core.packedGitWindowSize`. Two measures, which partly reverse the #952
+choice of transparent huge pages for the commands that walk history:
+
+- **No transparent huge pages** for them (`prctl(PR_SET_THP_DISABLE)` before
+  the allocator starts). Huge pages cost them 4 to 6 MiB of heap, and a
+  `core.packedGit*` setting turns them off for every command.
+- **A thread gives the pages of the executable back every millisecond**
+  (`trim_code_pages`): the 30 MB executable keeps 5 to 7 MiB of code
+  resident, git's 1 to 2. The code that runs is read from the page cache
+  again (a minor fault each). Dropping it needs no change in the code that
+  runs and costs a few per cent of one core.
+
+Where `core.packedGitLimit` is set, the pages of the packs are given back
+too (`rgit-pack`, `mmap.rs`): the windows read last are kept, up to three
+quarters of limit / window size, the pages of the others are dropped.
+
+`rev-list` keeps huge pages: on linux.git its peak is already below git's
+(3.9 against 4.0 GiB) and without them it is 13 % slower (45.6 s against
+51.6 s; git 84 s). `cat-file --batch-all-objects --batch-check` on the same
+repository takes 12.5 s instead of 11.5 s (git 21 s) and 4.1 GiB instead of
+4.7 GiB (git 4.1).
+
+The numbers are in the pull request; they were taken on a 400 MiB pack and
+on linux.git with the release build, against git 2.56.

@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rgit_hash::ObjectId;
+use rgit_object::ObjectKind;
 use rgit_odb::ObjectDatabase;
 use rgit_pack::write::ListedObject;
 use rgit_progress::callback::Sink;
@@ -150,9 +151,18 @@ pub fn select<'a>(
         // Missing reflog entries are skipped, but not a missing parent of
         // a commit only a reflog reaches.
         walk.strict_parents = true;
-        let strict: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
-        walk.walk(&strict, false)?;
-        walk.walk(&roots.weak, true)?;
+        // One walk from all the tips, so that commits of the same date
+        // come out in the order git's single queue gives them.
+        let mut tips: Vec<ObjectId> = roots.refs.iter().map(|(_, id)| *id).collect();
+        // Trees and blobs the index and reflogs name come after the
+        // commits, as the pending objects of git's walk do.
+        let (commits, others): (Vec<ObjectId>, Vec<ObjectId>) =
+            roots.weak.iter().filter(|id| odb.contains(id)).partition(
+                |id| matches!(odb.header(id), Ok(Some(h)) if h.kind == ObjectKind::Commit),
+            );
+        tips.extend(commits);
+        walk.walk(&tips, false)?;
+        walk.walk(&others, true)?;
     }
 
     // What goes into the new pack: a copy of the walk's list only when

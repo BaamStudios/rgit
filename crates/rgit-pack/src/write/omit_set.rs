@@ -29,6 +29,8 @@ enum Slot {
 #[derive(Clone, Debug)]
 pub struct OmitSet {
     slots: Vec<Slot>,
+    /// log2 of the size of the table when the first id comes.
+    bits: u32,
     /// Entries.
     len: usize,
     /// Slots that are not empty (entries and removal markers).
@@ -49,8 +51,16 @@ fn hash(id: &ObjectId) -> usize {
 impl OmitSet {
     /// An empty set.
     pub fn new() -> OmitSet {
+        OmitSet::with_bits(INITIAL_BITS)
+    }
+
+    /// An empty set whose table starts with `2^bits` slots (`rev-list
+    /// --missing=print` starts with 2^16 where the omitted objects of
+    /// `--filter-print-omitted` start with 2^14).
+    pub fn with_bits(bits: u32) -> OmitSet {
         OmitSet {
             slots: Vec::new(),
+            bits,
             len: 0,
             used: 0,
         }
@@ -93,7 +103,7 @@ impl OmitSet {
     /// Add `id`; whether it was new.
     pub fn insert(&mut self, id: ObjectId) -> bool {
         if self.slots.is_empty() {
-            self.slots = vec![Slot::Empty; 1 << INITIAL_BITS];
+            self.slots = vec![Slot::Empty; 1 << self.bits];
         } else if self.used >= Self::limit(self.slots.len()) {
             self.grow();
         }

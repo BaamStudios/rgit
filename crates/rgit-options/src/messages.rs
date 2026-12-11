@@ -15,6 +15,10 @@ pub(crate) fn unknown_option(body: &str) -> String {
     format!("unknown option `{body}'")
 }
 
+pub(crate) fn unknown_non_ascii(arg: &str) -> String {
+    format!("unknown non-ascii option in string: `{arg}'")
+}
+
 pub(crate) fn unknown_switch(c: char) -> String {
     format!("unknown switch `{c}'")
 }

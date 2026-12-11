@@ -705,6 +705,7 @@ impl Pack {
                 return Err(Error::OffsetBeyondPack);
             }
             if let Some(crc) = self.index.crc32_at(pos) {
+                data.touch(offset, end);
                 let actual = crc32fast::hash(&data.bytes()[offset as usize..end as usize]);
                 if actual != crc {
                     return Err(Error::CrcMismatch {

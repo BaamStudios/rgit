@@ -741,8 +741,8 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
         return Err(Die::Fatal(msg::REFMAP_WITHOUT_REFSPECS.into()));
     }
 
-    let reflog_action = match std::env::var("GIT_REFLOG_ACTION") {
-        Ok(a) if !a.is_empty() => a,
+    let reflog_action = match crate::argv::env_string("GIT_REFLOG_ACTION") {
+        Some(a) if !a.is_empty() => a,
         _ if action.is_some() => action.unwrap_or_default().to_owned(),
         _ => {
             let mut a = String::from("fetch");
@@ -881,6 +881,22 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
     } else {
         Vec::new()
     };
+    // With submodule recursion on, git reads `.gitmodules` (from `HEAD`
+    // when there is no such file in the work tree) before it fetches: in
+    // a partial clone that brings the root tree of `HEAD` (and what the
+    // lazy fetch sends with it).
+    let effective = args
+        .recurse
+        .or_else(|| crate::fetch_submodules::configured(&repo.config))
+        .or(args.recurse_default)
+        .unwrap_or(FetchRecurse::OnDemand);
+    if effective != FetchRecurse::No {
+        let lazy = crate::promisor::lazy().set_enabled(true);
+        if let Ok(early) = crate::repository::Repo::from_setup(ctx, setup.clone()) {
+            let _ = rgit_porcelain::submodule::read_gitmodules(&early, None);
+        }
+        crate::promisor::lazy().set_enabled(lazy);
+    }
     if !args.dry_run {
         fetch_bundle_uri_once(&repo, &connect)?;
     }
@@ -903,7 +919,7 @@ fn fetch_main(ctx: &mut Context, argv: &[String], action: Option<&str>) -> CmdRe
             .advise(Advice::FetchRemoteHeadWarn, &msg::remote_head_hint(&w.remote, &w.branch))
             .map_err(Die::Fatal)?;
     }
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for w in &result.warnings {
         let _ = writeln!(err, "warning: {w}");
     }

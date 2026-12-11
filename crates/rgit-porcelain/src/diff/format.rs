@@ -110,7 +110,10 @@ pub fn display_name(p: &Pair, quote: bool) -> Vec<u8> {
     let (a, b) = (&p.old_path, &p.path);
     let (pre, suf) = rename_split(a, b);
     let mut out = Vec::new();
-    if pre > 0 || suf > 0 {
+    // A name that needs quoting is never compacted: both names are
+    // shown whole, each quoted.
+    let needs_quote = q(a) != *a || q(b) != *b;
+    if !needs_quote && (pre > 0 || suf > 0) {
         let mid = |x: &[u8]| q(&x[pre.min(x.len() - suf)..x.len() - suf]);
         out.extend_from_slice(&q(&a[..pre]));
         out.push(b'{');

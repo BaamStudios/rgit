@@ -145,7 +145,7 @@ pub fn run(subs: &[Sub], c: &Create<'_>, dry_run: bool) -> Result<(), Die> {
                 .split(b'\n')
                 .map_while(Result::ok)
             {
-                let mut w = std::io::stderr().lock();
+                let mut w = crate::argv::stderr();
                 let _ = w.write_all(prefix.as_bytes());
                 let _ = w.write_all(&line);
                 let _ = w.write_all(b"\n");

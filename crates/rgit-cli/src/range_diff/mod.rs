@@ -10,8 +10,9 @@
 //! is the minimum-cost assignment ([`lapjv`]) over the square matrix of
 //! the left commits plus one dummy per right commit (rows) against the
 //! right commits plus one dummy per left commit (columns). Commits with
-//! identical diffs are paired before. In some series with many equally
-//! good pairings git picks another one (rgit #615).
+//! identical diffs are paired before. Among equally good pairings the solver
+//! picks the one git picks (tie behaviour observed from git); in a few
+//! series git itself does not return the cheapest assignment (rgit #615).
 //!
 //! The pairs are shown in the order of the right range; an unpaired left
 //! commit comes as soon as all left commits before it were shown. A pair
@@ -212,11 +213,15 @@ fn pair(a: &[Patch], b: &[Patch], factor: i64) -> Pairing {
     let (n, m) = (a.len(), b.len());
     let size = n + m;
     // Commits with the same diff are paired first, each right commit
-    // with the first unpaired left commit.
+    // (in order) with the last unpaired left commit of the same diff,
+    // as observed from git.
     let mut exact_left: Vec<Option<usize>> = vec![None; n];
     let mut exact_right: Vec<Option<usize>> = vec![None; m];
     for (j, pb) in b.iter().enumerate() {
-        if let Some(i) = (0..n).find(|&i| exact_left[i].is_none() && a[i].diff() == pb.diff()) {
+        if let Some(i) = (0..n)
+            .rev()
+            .find(|&i| exact_left[i].is_none() && a[i].diff() == pb.diff())
+        {
             exact_left[i] = Some(j);
             exact_right[j] = Some(i);
         }
@@ -249,7 +254,19 @@ fn pair(a: &[Patch], b: &[Patch], factor: i64) -> Pairing {
             };
         }
     }
-    let x = lapjv::assign(size, &cost);
+    // git's matrix has the right commits as rows; the tie behaviour of
+    // the solver only matches on the transposed matrix.
+    let mut transposed = vec![0i64; size * size];
+    for i in 0..size {
+        for j in 0..size {
+            transposed[j * size + i] = cost[i * size + j];
+        }
+    }
+    let by_column = lapjv::assign(size, &transposed);
+    let mut x = vec![0usize; size];
+    for (col, &row) in by_column.iter().enumerate() {
+        x[row] = col;
+    }
     let mut left = vec![None; n];
     let mut right = vec![None; m];
     for i in 0..n {
@@ -564,6 +581,54 @@ pub fn is_range(arg: &str) -> bool {
             let rest = plain[i + 2..].strip_prefix('.').unwrap_or(&plain[i + 2..]);
             i > 0 || !rest.is_empty()
         }
+    }
+}
+
+/// Whether `arg` is a range as git sees it: the syntax of [`is_range`]
+/// and, as the revision machinery flags objects and not names, not an
+/// `A..B` whose ends are the same object (`main..main`) nor an `X^!` of
+/// a commit without parents.
+pub fn is_range_in(repo: &mut Repo, arg: &str) -> bool {
+    if !is_range(arg) {
+        return false;
+    }
+    if let Some(base) = arg.strip_suffix("^!") {
+        return repo.resolve(&format!("{base}^1")).is_some();
+    }
+    if arg.contains("^-") {
+        return true;
+    }
+    // The first `..` outside of `^{...}`.
+    let bytes = arg.as_bytes();
+    let (mut depth, mut at) = (0usize, None);
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'^' if bytes.get(i + 1) == Some(&b'{') => {
+                depth += 1;
+                i += 1;
+            }
+            b'{' if depth > 0 => depth += 1,
+            b'}' if depth > 0 => depth -= 1,
+            b'.' if depth == 0 && bytes.get(i + 1) == Some(&b'.') => {
+                at = Some(i);
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let Some(i) = at else { return true };
+    if bytes.get(i + 2) == Some(&b'.') {
+        return true;
+    }
+    let id = |repo: &mut Repo, name: &str| {
+        let name = if name.is_empty() { "HEAD" } else { name };
+        repo.resolve(&format!("{name}^{{commit}}"))
+    };
+    match (id(repo, &arg[..i]), id(repo, &arg[i + 2..])) {
+        (Some(a), Some(b)) => a != b,
+        _ => true,
     }
 }
 

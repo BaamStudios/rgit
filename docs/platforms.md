@@ -140,7 +140,10 @@ the slashes into backslashes. Its messages are pkt-line headers and payloads
 sent as separate pipe messages (message-mode pipe). macOS has no daemon yet.
 
 macOS: #680 lists the test targets that fail on the macOS runner
-(`ci/platform/macos.txt`). Remaining `core.ignoreCase` cases are in #685.
+(`ci/platform/macos.txt`). The `core.ignoreCase` cases of #685 (refs, literal pathspec prefixes, grep,
+untracked cache, collisions, sparse patterns, merge) are covered by
+`crates/rgit-cli/tests/ignorecase.rs`; run it on the casefold tmpfs above to
+see the cases that need a folding file system.
 
 ## Starting programs: one place for the platform rules
 

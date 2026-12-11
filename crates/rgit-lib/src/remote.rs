@@ -1326,8 +1326,12 @@ impl Repository {
             message: e,
         };
         let parse = |s: &str| {
-            rgit_remote::Refspec::parse_with_hash(s.as_bytes(), rgit_remote::Direction::Push, hash)
-                .map_err(|e| invalid_spec(s, e.to_string()))
+            rgit_remote::Refspec::parse_with_hash(
+                rgit_bstr::to_bytes(s),
+                rgit_remote::Direction::Push,
+                hash,
+            )
+            .map_err(|e| invalid_spec(s, e.to_string()))
         };
         let mut specs = RefspecSet::default();
         for s in &options.refspecs {

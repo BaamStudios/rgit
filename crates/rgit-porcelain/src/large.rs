@@ -36,9 +36,21 @@ pub fn blob_from_file(
     write: bool,
 ) -> Result<ObjectId, FileError> {
     let mut file = File::open(path).map_err(FileError::Read)?;
+    blob_from_reader(odb, hash, &mut file, size, write)
+}
+
+/// The blob id of the `size` bytes read from `file`, as a stream; with
+/// `write` the blob is stored (in the pack of large objects).
+pub fn blob_from_reader(
+    odb: &ObjectDatabase,
+    hash: HashKind,
+    file: &mut File,
+    size: u64,
+    write: bool,
+) -> Result<ObjectId, FileError> {
     if write {
         return odb
-            .write_bulk(ObjectKind::Blob, size, &mut file)
+            .write_bulk(ObjectKind::Blob, size, file)
             .map_err(|e| match e {
                 rgit_odb::Error::Io { source, .. }
                     if source.kind() == io::ErrorKind::UnexpectedEof =>
@@ -48,7 +60,7 @@ pub fn blob_from_file(
                 e => FileError::Odb(e),
             });
     }
-    hash_stream(hash, ObjectKind::Blob, size, &mut file).map_err(FileError::Read)
+    hash_stream(hash, ObjectKind::Blob, size, file).map_err(FileError::Read)
 }
 
 /// The blob id of the regular file `path` of `size` bytes, read as a
@@ -60,6 +72,16 @@ pub fn blob_from_file_unstored(
 ) -> Result<ObjectId, FileError> {
     let mut file = File::open(path).map_err(FileError::Read)?;
     hash_stream(hash, ObjectKind::Blob, size, &mut file).map_err(FileError::Read)
+}
+
+/// The blob id of the `size` bytes read from `file`, without a repository
+/// to store it in.
+pub fn blob_from_reader_unstored(
+    hash: HashKind,
+    file: &mut File,
+    size: u64,
+) -> Result<ObjectId, FileError> {
+    hash_stream(hash, ObjectKind::Blob, size, file).map_err(FileError::Read)
 }
 
 /// The id of an object of `size` bytes read from `reader`.

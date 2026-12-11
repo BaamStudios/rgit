@@ -975,7 +975,7 @@ fn read_message(pieces: &[Piece], cwd: &Path) -> Result<Vec<u8>, Die> {
                 if !message.is_empty() {
                     message.push(b'\n');
                 }
-                message.extend_from_slice(m.as_bytes());
+                message.extend_from_slice(&crate::argv::bytes(m));
                 if !message.is_empty() && !message.ends_with(b"\n") {
                     message.push(b'\n');
                 }

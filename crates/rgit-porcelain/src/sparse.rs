@@ -1078,7 +1078,7 @@ fn collapse(
             continue;
         }
         let name = dir.rsplit(|&b| b == b'/').next().unwrap_or(dir);
-        build(odb, &below, e.path().len(), name, true, None)?;
+        build(odb, &below, e.path().len(), name, true)?;
     }
     Some(collapsed)
 }
@@ -1095,8 +1095,8 @@ fn layout(
     let tree = build_cache_tree(odb, index)?;
     let outside = |d: &[u8]| cone.dir_match(d) == Some(DirMatch::Excluded);
     let keep = |d: &[u8]| origin.is_some_and(|o| o.has_file_below(d));
-    Some(index.collapse_sparse_with(
-        &tree,
+    Some(index.collapse_sparse_using(
+        tree,
         &CollapseRules {
             outside: &outside,
             keep: &keep,
@@ -1114,7 +1114,7 @@ pub fn write_cache_tree(odb: &ObjectDatabase, index: &Index) -> Option<CacheTree
         return None;
     }
     let entries: Vec<&rgit_index::Entry> = index.entries().iter().collect();
-    let (_, root) = build(odb, &entries, 0, b"", true, None)?;
+    let (_, root) = build(odb, &entries, 0, b"", true)?;
     Some(CacheTree { root })
 }
 
@@ -1126,44 +1126,19 @@ fn build_cache_tree(odb: &ObjectDatabase, index: &Index) -> Option<CacheTree> {
         return None;
     }
     let entries: Vec<&rgit_index::Entry> = index.entries().iter().collect();
-    let (_, root) = build(
-        odb,
-        &entries,
-        0,
-        b"",
-        false,
-        index.cache_tree().map(|t| &t.root),
-    )?;
+    let (_, root) = build(odb, &entries, 0, b"", false)?;
     Some(CacheTree { root })
-}
-
-/// Whether `node` and everything below it is valid.
-fn all_valid(node: &TreeNode) -> bool {
-    node.is_valid() && node.children.iter().all(all_valid)
 }
 
 /// The tree (and cache tree node) of `entries`, whose paths share the
 /// first `strip` bytes; with `write` the trees are written to `odb`.
-/// Without `write`, a valid node of `cached` (the cache tree node of the
-/// same directory) that covers exactly these entries is taken as it is.
 fn build(
     odb: &ObjectDatabase,
     entries: &[&rgit_index::Entry],
     strip: usize,
     name: &[u8],
     write: bool,
-    cached: Option<&TreeNode>,
 ) -> Option<(ObjectId, TreeNode)> {
-    if let Some(n) = cached.filter(|n| {
-        !write
-            && n.entry_count() == u32::try_from(entries.len()).ok()
-            && all_valid(n)
-            && entries
-                .iter()
-                .all(|e| !e.mode.is_dir() && !e.flags.intent_to_add)
-    }) {
-        return Some((*n.id()?, n.clone()));
-    }
     let mut tree = Tree::new();
     let mut children = Vec::new();
     let mut ita = false;
@@ -1183,7 +1158,6 @@ fn build(
                     strip + slash + 1,
                     &rest[..slash],
                     write,
-                    cached.and_then(|n| n.child(&rest[..slash])),
                 )?;
                 children.push(node);
                 tree.entries.push(TreeEntry::new(

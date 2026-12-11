@@ -83,7 +83,7 @@ pub fn parse(ctx: &mut Context, args: &[String]) -> Result<Action, Die> {
                     return Err(usage_error(&msg::no_directory_given("-C")));
                 };
                 if !dir.is_empty() {
-                    std::env::set_current_dir(dir)
+                    std::env::set_current_dir(&*crate::argv::path(dir))
                         .map_err(|e| Die::Fatal(msg::cannot_change_to(dir, &strerror(&e))))?;
                 }
             }

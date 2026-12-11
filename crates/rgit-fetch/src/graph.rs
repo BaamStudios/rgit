@@ -294,3 +294,62 @@ pub fn refuse_graph_only_tips(repo: &crate::LocalRepo, tips: &[ObjectId]) -> cra
         None => Ok(()),
     }
 }
+
+/// The object that a received object (or a tip) refers to and that is
+/// not in the repository, the one with the lowest id: what git's check of
+/// a freshly received pack names with `did not receive expected object`.
+/// The parents of `shallow` commits are not expected.
+pub fn first_unreceived(
+    odb: &ObjectDatabase,
+    received: &HashSet<ObjectId>,
+    tips: &[ObjectId],
+    shallow: &HashSet<ObjectId>,
+) -> Option<ObjectId> {
+    let hash = odb.hash_kind();
+    let mut worst: Option<ObjectId> = None;
+    let mut note = |id: ObjectId| {
+        if !received.contains(&id)
+            && !odb.contains(&id)
+            && !odb.is_promisor_object(&id)
+            && worst.is_none_or(|w| id < w)
+        {
+            worst = Some(id);
+        }
+    };
+    for id in received {
+        let Ok(Some(raw)) = odb.read(id) else {
+            continue;
+        };
+        match raw.kind {
+            ObjectKind::Tree => {
+                for e in TreeIter::new(hash, &raw.data).flatten() {
+                    if e.mode_bits & 0o170000 != 0o160000 {
+                        note(e.oid);
+                    }
+                }
+            }
+            ObjectKind::Commit => {
+                if let Ok(c) = Commit::parse(hash, &raw.data) {
+                    if let Ok(t) = c.tree() {
+                        note(t);
+                    }
+                    if !shallow.contains(id) {
+                        for p in c.parents().unwrap_or_default() {
+                            note(p);
+                        }
+                    }
+                }
+            }
+            ObjectKind::Tag => {
+                if let Ok(o) = Tag::parse(hash, &raw.data).and_then(|t| t.object()) {
+                    note(o);
+                }
+            }
+            ObjectKind::Blob => {}
+        }
+    }
+    for t in tips {
+        note(*t);
+    }
+    worst
+}

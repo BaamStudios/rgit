@@ -376,7 +376,9 @@ pub fn parse_format(fmt: &str, stdout_is_tty: bool) -> Result<Vec<Piece>, Format
                 return Err(FormatError::Malformed(fmt[i..].to_owned()));
             };
             if lit_start < i {
-                pieces.push(Piece::Lit(unescape(&b[lit_start..i])));
+                pieces.push(Piece::Lit(unescape(&rgit_bstr::to_bytes(
+                    &fmt[lit_start..i],
+                ))));
             }
             pieces.push(Piece::Atom(parse_atom(
                 &fmt[i + 2..i + end],
@@ -389,7 +391,9 @@ pub fn parse_format(fmt: &str, stdout_is_tty: bool) -> Result<Vec<Piece>, Format
         i += 1;
     }
     if lit_start < b.len() {
-        pieces.push(Piece::Lit(unescape(&b[lit_start..])));
+        pieces.push(Piece::Lit(unescape(&rgit_bstr::to_bytes(
+            &fmt[lit_start..],
+        ))));
     }
     Ok(pieces)
 }

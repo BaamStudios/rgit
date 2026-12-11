@@ -108,7 +108,7 @@ fn load_config(ctx: &Context, env: &SystemEnv) -> Result<ConfigSet, Die> {
         &mut set,
     );
     if let Err(e) = result {
-        let mut err = io::stderr();
+        let mut err = crate::argv::stderr();
         for (level, msg) in e.report() {
             let _ = writeln!(err, "{} {msg}", level.prefix());
         }

@@ -130,6 +130,9 @@ pub(crate) struct Candidate {
     /// pack are not compared: the search that wrote that pack found no
     /// delta between them (git does the same when reusing deltas).
     pub in_pack: u32,
+    /// The pack the object is stored in, in whatever form (also when its
+    /// stored delta is not used): [`NO_PACK`] if in none, or not looked up.
+    pub found_in: u32,
 }
 
 /// [`Candidate::in_pack`] of an object not copied whole from a pack.
@@ -409,7 +412,7 @@ fn best_delta<S: ObjectSource + ?Sized>(
         if roots.end(w.cand.root) == cand.pos {
             continue;
         }
-        if cand.in_pack != NO_PACK && w.cand.in_pack == cand.in_pack && !w.cand.base_only {
+        if cand.in_pack != NO_PACK && w.cand.found_in == cand.in_pack && !w.cand.base_only {
             continue;
         }
         if let Some(islands) = &opts.islands {
@@ -468,6 +471,7 @@ mod tests {
             island: 0,
             root: pos,
             in_pack: NO_PACK,
+            found_in: NO_PACK,
         }
     }
 

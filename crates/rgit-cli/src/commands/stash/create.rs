@@ -145,9 +145,7 @@ pub(crate) fn push(ctx: &mut Context, args: &[String], kind: PushKind) -> CmdRes
             }
         }
         PushKind::Save => {
-            if rest.first().is_some_and(|a| a == "--") {
-                rest.remove(0);
-            }
+            // The `--` stays: it is part of the message.
             if !rest.is_empty() {
                 message = Some(rest.join(" "));
             }
@@ -240,7 +238,11 @@ fn prefixed_pathspecs(repo: &Repo, args: &[String]) -> (Vec<String>, Vec<String>
     let mut specs = Vec::new();
     let mut shown = Vec::new();
     for a in args {
-        shown.push(format!(":(prefix:{}){prefix}{a}", prefix.len()));
+        if a.starts_with(':') {
+            shown.push(magic_shown(a, &prefix));
+        } else {
+            shown.push(format!(":(prefix:{}){prefix}{a}", prefix.len()));
+        }
         if a.starts_with(':') {
             specs.push(prefix_magic(a, &prefix));
             continue;
@@ -261,11 +263,40 @@ fn prefix_magic(arg: &str, prefix: &str) -> String {
     if prefix.is_empty() {
         return arg.to_owned();
     }
+    let Some((words, pattern)) = split_magic(arg) else {
+        return arg.to_owned();
+    };
+    if words.iter().any(|w| w == "top" || w.starts_with("prefix:")) {
+        return arg.to_owned();
+    }
+    format!(
+        ":({}){prefix}{pattern}",
+        with_prefix_word(words, prefix.len())
+    )
+}
+
+/// A pathspec with magic as git names it in a message: the long form with
+/// the `prefix:<n>` word last (`top` magic drops the prefix).
+fn magic_shown(arg: &str, prefix: &str) -> String {
+    let Some((words, pattern)) = split_magic(arg) else {
+        return arg.to_owned();
+    };
+    if words.iter().any(|w| w.starts_with("prefix:")) {
+        return arg.to_owned();
+    }
+    let (prefix, n) = if words.iter().any(|w| w == "top") {
+        ("", 0)
+    } else {
+        (prefix, prefix.len())
+    };
+    format!(":({}){prefix}{pattern}", with_prefix_word(words, n))
+}
+
+/// The magic words and the pattern of a pathspec that starts with `:`.
+fn split_magic(arg: &str) -> Option<(Vec<String>, &str)> {
     let rest = &arg[1..];
-    let (words, pattern): (Vec<String>, &str) = if let Some(long) = rest.strip_prefix('(') {
-        let Some(close) = long.find(')') else {
-            return arg.to_owned();
-        };
+    Some(if let Some(long) = rest.strip_prefix('(') {
+        let close = long.find(')')?;
         let words = long[..close].split(',').map(str::to_owned).collect();
         (words, &long[close + 1..])
     } else {
@@ -281,13 +312,13 @@ fn prefix_magic(arg: &str, prefix: &str) -> String {
         }
         let pattern = &rest[end..];
         (words, pattern.strip_prefix(':').unwrap_or(pattern))
-    };
-    if words.iter().any(|w| w == "top" || w.starts_with("prefix:")) {
-        return arg.to_owned();
-    }
+    })
+}
+
+fn with_prefix_word(words: Vec<String>, n: usize) -> String {
     let mut words: Vec<String> = words.into_iter().filter(|w| !w.is_empty()).collect();
-    words.push(format!("prefix:{}", prefix.len()));
-    format!(":({}){prefix}{pattern}", words.join(","))
+    words.push(format!("prefix:{n}"));
+    words.join(",")
 }
 
 fn parse_pathspec(repo: &Repo, opts: &CreateOptions) -> Result<Pathspec, Failed> {
@@ -585,6 +616,7 @@ impl ps::PushSteps for Steps<'_> {
             hash: self.repo.hash,
             submodules: &crate::diff::Submodules::new(rules.as_ref(), self.repo.hash),
             dirty: Default::default(),
+            stat_only: Default::default(),
             preload: 1,
         };
         let mut unstaged = collect::files(&index, &spec, &wt, false).map_err(die)?;

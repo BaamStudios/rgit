@@ -81,14 +81,14 @@ pub fn run(ctx: &mut Context, _argv: &[String]) -> CmdResult {
         namespace: ctx
             .namespace
             .clone()
-            .or_else(|| std::env::var("GIT_NAMESPACE").ok())
+            .or_else(|| crate::argv::env_string("GIT_NAMESPACE"))
             .filter(|n| !n.is_empty()),
     };
     let var = |name: &str| std::env::var(name).ok();
     let mut host = CliHost { ctx };
     let stdout = rgit_fs::stdio::stdout();
     let mut out = stdout.lock();
-    let mut err = std::io::stderr();
+    let mut err = crate::argv::stderr();
     let code = service::http_backend(&var, &mut host, &opts, std::io::stdin(), &mut out, &mut err);
     let _ = out.flush();
     Ok(code)

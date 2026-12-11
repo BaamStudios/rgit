@@ -51,7 +51,7 @@ pub use island::Islands;
 pub use omit_set::OmitSet;
 pub use output::PackStream;
 pub use pack::{
-    DEFAULT_BIG_FILE_THRESHOLD, DEFAULT_DEPTH, DEFAULT_WINDOW, MAX_DEPTH, PackSummary,
+    DEFAULT_BIG_FILE_THRESHOLD, DEFAULT_DEPTH, DEFAULT_WINDOW, MAX_DEPTH, PackSummary, Verbatim,
     WriteOptions, WriteProgress, WrittenEntry, write_pack, write_pack_files, write_thin_pack,
 };
 pub use path_walk::{PathGroups, path_groups};

@@ -15,7 +15,7 @@ use crate::Die;
 /// End the command for the library error `e`: its diagnostics are printed
 /// now, [`Die::emit`] prints `fatal: <message>` and gives exit code 128.
 pub fn die(e: &rgit::Error) -> Die {
-    let mut err = std::io::stderr().lock();
+    let mut err = crate::argv::stderr();
     for diagnostic in e.diagnostics() {
         let _ = writeln!(err, "{diagnostic}");
     }

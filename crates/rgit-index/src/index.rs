@@ -61,14 +61,14 @@ pub struct Index {
 impl Index {
     /// A copy of the index without its entries.
     pub fn clone_empty(&self) -> Index {
-        self.shell()
+        self.clone_without_entries()
     }
 
     /// A copy of the index in which the sparse directory entries `keep`
     /// does not accept (given the path with the trailing `/`) are
     /// removed, as [`Index::remove_at`] would, in one pass.
     pub fn without_dir_entries(&self, keep: &dyn Fn(&[u8]) -> bool) -> Index {
-        let mut out = self.shell();
+        let mut out = self.clone_without_entries();
         let mut dropped = Vec::new();
         out.entries.reserve(self.entries.len());
         for e in &self.entries {
@@ -85,8 +85,8 @@ impl Index {
         out
     }
 
-    /// A copy of everything but the entries.
-    pub(crate) fn shell(&self) -> Index {
+    /// This index without its entries (everything else cloned).
+    pub(crate) fn clone_without_entries(&self) -> Index {
         Index {
             kind: self.kind,
             version: self.version,
@@ -231,8 +231,8 @@ impl Index {
 
     /// The positions of all stages of `path`.
     pub fn path_range(&self, path: &[u8]) -> Range<usize> {
-        let start = self.entries.partition_point(|e| e.path.as_slice() < path);
-        let end = start + self.entries[start..].partition_point(|e| e.path == path);
+        let start = self.entries.partition_point(|e| &*e.path < path);
+        let end = start + self.entries[start..].partition_point(|e| &*e.path == path);
         start..end
     }
 
@@ -253,7 +253,7 @@ impl Index {
         }
         let start = self
             .entries
-            .partition_point(|e| e.path.as_slice() < prefix.as_slice());
+            .partition_point(|e| &*e.path < prefix.as_slice());
         let end = start + self.entries[start..].partition_point(|e| e.path.starts_with(&prefix));
         start..end
     }
@@ -281,7 +281,7 @@ impl Index {
     /// [`AddOptions::ok_to_replace`] removes those entries).
     pub fn add(&mut self, entry: Entry, opts: AddOptions) -> Result<(), AddError> {
         if !opts.skip_path_check && !verify_path_mode(&entry.path, entry.mode, &opts.paths) {
-            return Err(AddError::InvalidPath(entry.path));
+            return Err(AddError::InvalidPath(entry.path.into_vec()));
         }
         let stage = entry.stage;
         if !opts.skip_df_check {
@@ -299,7 +299,7 @@ impl Index {
                 .collect();
             if !files.is_empty() || !below.is_empty() {
                 if !opts.ok_to_replace {
-                    return Err(AddError::FileDirectoryConflict(entry.path));
+                    return Err(AddError::FileDirectoryConflict(entry.path.into_vec()));
                 }
                 let mut doomed: Vec<usize> = files.into_iter().chain(below).collect();
                 doomed.sort_unstable();
@@ -386,13 +386,13 @@ impl Index {
         // can be searched; otherwise a set tells.
         let sorted = entries
             .windows(2)
-            .all(|w| (w[0].path.as_slice(), w[0].stage) < (w[1].path.as_slice(), w[1].stage));
+            .all(|w| (&*w[0].path, w[0].stage) < (&*w[1].path, w[1].stage));
         let mut seen = std::collections::HashSet::new();
         if !sorted {
             seen.reserve(entries.len());
             if !entries
                 .iter()
-                .all(|e| seen.insert((e.path.as_slice(), e.stage)))
+                .all(|e| seen.insert((&*e.path, e.stage)))
             {
                 return false;
             }
@@ -400,7 +400,7 @@ impl Index {
         let in_entries = |dir: &[u8], stage| {
             if sorted {
                 entries
-                    .binary_search_by(|x| (x.path.as_slice(), x.stage).cmp(&(dir, stage)))
+                    .binary_search_by(|x| (&*x.path, x.stage).cmp(&(dir, stage)))
                     .is_ok()
             } else {
                 seen.contains(&(dir, stage))
@@ -514,10 +514,10 @@ impl Index {
                 std::cmp::Ordering::Greater => return Err(OrderError::Unordered),
                 std::cmp::Ordering::Equal => {
                     if a.stage == Stage::MERGED {
-                        return Err(OrderError::MultipleStages(a.path.clone()));
+                        return Err(OrderError::MultipleStages(a.path.to_vec()));
                     }
                     if a.stage > b.stage {
-                        return Err(OrderError::UnorderedStages(a.path.clone()));
+                        return Err(OrderError::UnorderedStages(a.path.to_vec()));
                     }
                 }
             }
@@ -601,7 +601,7 @@ impl Index {
                 records.insert(
                     i,
                     ResolveUndo {
-                        path: e.path.clone(),
+                        path: e.path.to_vec(),
                         stages: [None; 3],
                     },
                 );

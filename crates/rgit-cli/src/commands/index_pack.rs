@@ -289,6 +289,9 @@ fn load_config(ctx: &Context, repo: Option<&Repo>) -> ConfigSet {
         sources::ScopeFilter::default(),
         &mut set,
     );
+    if rgit_odb::apply_pack_window_config(&set) == Ok(true) {
+        crate::pack_memory_limited();
+    }
     set
 }
 
@@ -413,7 +416,7 @@ impl ObjectHook for Checks<'_> {
             },
         );
         if !lines.is_empty() {
-            let mut err = io::stderr().lock();
+            let mut err = crate::argv::stderr();
             for l in lines {
                 let _ = writeln!(err, "{l}");
             }

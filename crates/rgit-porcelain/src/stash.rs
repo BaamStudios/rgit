@@ -535,7 +535,11 @@ pub fn create<S: PushSteps>(
         steps.say(Out::Stderr, msg::CANNOT_SAVE_INDEX);
         return Err(steps.fail(Failure::CannotSaveIndex));
     };
-    let i = steps.write_commit(i_tree, &[head.commit], msg::index_on(&base).as_bytes())?;
+    let i = steps.write_commit(
+        i_tree,
+        &[head.commit],
+        &rgit_bstr::to_bytes(&msg::index_on(&base)),
+    )?;
     let u = if options.untracked == Untracked::None {
         None
     } else {
@@ -543,7 +547,7 @@ pub fn create<S: PushSteps>(
             steps.say(Out::Stderr, msg::CANNOT_SAVE_UNTRACKED);
             return Err(steps.fail(Failure::CannotSaveUntracked));
         };
-        Some(steps.write_commit(tree, &[], msg::untracked_on(&base).as_bytes())?)
+        Some(steps.write_commit(tree, &[], &rgit_bstr::to_bytes(&msg::untracked_on(&base)))?)
     };
     let w_tree = if options.staged {
         if head.tree == i_tree {
@@ -562,7 +566,7 @@ pub fn create<S: PushSteps>(
     };
     let mut parents = vec![head.commit, i];
     parents.extend(u);
-    let w = steps.write_commit(w_tree, &parents, message.as_bytes())?;
+    let w = steps.write_commit(w_tree, &parents, &rgit_bstr::to_bytes(&message))?;
     Ok(Some(Created {
         w,
         i,

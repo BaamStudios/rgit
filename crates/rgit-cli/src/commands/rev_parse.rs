@@ -177,7 +177,7 @@ impl State<'_, '_> {
     /// Print messages collected by the resolver; hints are kept back when
     /// `hold_hints` (they follow the `fatal:` line).
     fn print_diags(&self, diags: &[Diagnostic], hints: bool) {
-        let mut err = std::io::stderr();
+        let mut err = crate::argv::stderr();
         for d in diags {
             if (d.level == Level::Hint) == hints {
                 let _ = err.write_all(&rgit_bstr::to_bytes(&d.render()));
@@ -529,9 +529,13 @@ impl State<'_, '_> {
             "--show-toplevel" => match &setup.work_tree {
                 Some(wt) => self.format_path(wt.display().to_string()),
                 None => {
-                    let d = repo::die(rgit_repo::Error::NoWorkTree);
-                    self.flush();
-                    return Some(Err(d));
+                    if let Some(wt) = repo::MISSING_WORK_TREE.get() {
+                        self.format_path(wt.display().to_string())
+                    } else {
+                        let d = repo::die(rgit_repo::Error::NoWorkTree);
+                        self.flush();
+                        return Some(Err(d));
+                    }
                 }
             },
             "--show-prefix" => match &self.prefix {
@@ -578,7 +582,8 @@ impl State<'_, '_> {
             }
             _ => return None,
         };
-        let _ = writeln!(self.out, "{line}");
+        self.out.extend_from_slice(&rgit_bstr::to_bytes(&line));
+            self.out.push(b'\n');
         Some(Ok(()))
     }
 
@@ -599,7 +604,8 @@ impl State<'_, '_> {
                 None => git_path(self.setup, p),
             };
             let line = self.format_path(line);
-            let _ = writeln!(self.out, "{line}");
+            self.out.extend_from_slice(&rgit_bstr::to_bytes(&line));
+            self.out.push(b'\n');
             return Ok(true);
         }
         if arg == "--resolve-git-dir" {
@@ -611,7 +617,8 @@ impl State<'_, '_> {
                 return Err(self.die(messages::not_a_gitdir(p)));
             };
             let line = self.format_path(dir);
-            let _ = writeln!(self.out, "{line}");
+            self.out.extend_from_slice(&rgit_bstr::to_bytes(&line));
+            self.out.push(b'\n');
             return Ok(true);
         }
         if arg == "--path-format" {
@@ -636,7 +643,8 @@ impl State<'_, '_> {
         }
         if arg == "--local-env-vars" {
             for v in rgit_transport::command::LOCAL_ENV_VARS {
-                let _ = writeln!(self.out, "{v}");
+                self.out.extend_from_slice(&rgit_bstr::to_bytes(v));
+            self.out.push(b'\n');
             }
             return Ok(true);
         }

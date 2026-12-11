@@ -172,7 +172,7 @@ fn gc(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let detach = auto.get() && detach.get().unwrap_or(settings.auto_detach);
     let in_background = std::env::var_os(LOG_LOCK_ENV).is_some();
     if auto.get() && !quiet && !in_background {
-        let mut err = std::io::stderr().lock();
+        let mut err = crate::argv::stderr();
         let _ = writeln!(
             err,
             "{}",

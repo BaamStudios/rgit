@@ -204,7 +204,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     if verbose {
-        let mut err = std::io::stderr().lock();
+        let mut err = crate::argv::stderr();
         let _ = err.write_all(msg::alt_packs(alt.len()).as_bytes());
         let _ = err.write_all(msg::SMALLEST_SET.as_bytes());
         for &i in &kept {

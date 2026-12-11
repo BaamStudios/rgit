@@ -616,8 +616,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         _ => None,
     };
 
-    let action = std::env::var("GIT_REFLOG_ACTION")
-        .ok()
+    let action = crate::argv::env_string("GIT_REFLOG_ACTION")
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| {
             let mut a = String::from("pull");

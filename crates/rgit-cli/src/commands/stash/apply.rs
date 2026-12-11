@@ -243,7 +243,7 @@ impl ps::ApplySteps for Steps<'_> {
                 let _ = o.flush();
             }
             Out::Stderr | Out::Error => {
-                let mut e = std::io::stderr().lock();
+                let mut e = crate::argv::stderr();
                 if to == Out::Error {
                     let _ = e.write_all(b"error: ");
                 }

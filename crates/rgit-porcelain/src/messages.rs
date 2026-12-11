@@ -756,6 +756,9 @@ pub mod merge {
     pub const ALREADY_UP_TO_DATE: &str = "Already up to date.";
     /// A fast-forward (also its reflog subject).
     pub const FAST_FORWARD: &str = "Fast-forward";
+    /// A fast-forward with `-m`: no commit is made to carry the message.
+    pub const FAST_FORWARD_MESSAGE_IGNORED: &str =
+        "Fast-forward (no commit created; -m option ignored)";
     /// `--squash` leaves `HEAD` where it is.
     pub const SQUASH_NOT_UPDATING: &str = "Squash commit -- not updating HEAD";
     /// The merge stopped on conflicts.
@@ -2283,4 +2286,9 @@ pub mod am {
     pub fn could_not_parse(path: &str) -> String {
         format!("could not parse {path}")
     }
+}
+
+/// Fatal text when a submodule of another hash algorithm is added.
+pub fn submodule_other_hash(path: &str) -> String {
+    format!("cannot add a submodule of a different hash algorithm: cannot hash {path}")
 }

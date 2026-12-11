@@ -68,7 +68,9 @@ fn index_file_key(_path: &std::path::Path) -> Option<(u64, u64, i64, i64, i64)> 
 }
 
 pub use rgit_porcelain::MIN_ABBREV;
-pub use rgit_porcelain::submodule::{submodule_head, submodule_of_other_hash};
+pub use rgit_porcelain::submodule::{
+    submodule_head, submodule_head_or_other, submodule_of_other_hash,
+};
 
 /// The pathspec switches from the environment and the global options.
 pub fn pathspec_globals(ctx: &Context) -> rgit_pathspec::GlobalFlags {

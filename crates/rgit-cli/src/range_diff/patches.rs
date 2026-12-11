@@ -328,6 +328,11 @@ fn hunk_line(p: &mut Patch, line: &[u8], name: &[u8]) {
 /// count (observed from the `git` binary).
 fn finish(mut p: Patch) -> Patch {
     if p.diff_start == usize::MAX {
+        // The blank line `log` writes between two commits is no part of
+        // the message.
+        while p.text.ends_with(b"\n\n") {
+            p.text.pop();
+        }
         p.diff_start = 0;
         p.diff_lines = 0;
         return p;
