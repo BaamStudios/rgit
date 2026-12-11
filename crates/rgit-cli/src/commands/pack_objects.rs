@@ -430,6 +430,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     opts.reuse_delta = reuse_delta.get() && reuse_object.get();
 
     let odb = repo::odb_with_config(&setup, &config)?;
+    let cache_limit = odb.delta_base_cache_limit();
     let missing_action = match missing.borrow().as_deref() {
         // `--exclude-promisor-objects-best-effort` implies `allow-any`.
         None if best_effort.get() => Missing::AllowAny,
@@ -587,6 +588,9 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             },
         };
         haves = tips.iter().filter(|t| t.exclude).map(|t| t.id).collect();
+        // The walk reads many trees; a part of the usual cache serves it as
+        // well (set back to the whole when the walk is over).
+        odb.set_delta_base_cache_limit(cache_limit.min(WALK_CACHE));
         let (mut listed, bases) = pw::enumerate_with(&source, hash, &tips, &walk)
             .map_err(|e| Die::Fatal(e.to_string()))?;
         // `--missing=allow-*`: the missing objects allowed are left out.
@@ -739,6 +743,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let mut ordered = pw::pack_order_tagged(&listed, &tag_map, &tagged);
     // The ordered copy is all the writing needs.
     drop(listed);
+    // What the walk read of the trees is not needed again.
+    odb.set_delta_base_cache_limit(cache_limit);
     island_core_first(&mut ordered, opts.islands.as_deref());
     // `--uri-protocol`: blobs of `uploadpack.blobPackfileUri` with a URI
     // of these protocols are left out; the client fetches their packs.
@@ -1691,6 +1697,11 @@ impl Skip {
         });
     }
 }
+
+/// Bytes of the delta base cache the walk of `--revs` keeps: it reads each
+/// tree once or twice, and more only holds memory (the full cache is set
+/// again for the writing).
+const WALK_CACHE: usize = 32 << 20;
 
 /// `--include-tag`: annotated tags under `refs/tags/` whose target
 /// (through any further tags) is packed, with the tags in between.

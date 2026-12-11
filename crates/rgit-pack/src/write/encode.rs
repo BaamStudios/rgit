@@ -112,18 +112,24 @@ impl DeltaIndex {
         // equally long matches the first in the base wins, as in git.
         let bucket_of = |h: u32| bucket(h, bits);
         hashes.sort_unstable_by_key(|e| (bucket_of(e.0), e.0, e.1));
-        let mut entries = Vec::with_capacity(hashes.len());
+        // Keep at most MAX_PER_HASH of a run of equal hashes, compacting in
+        // place (the table is the largest transient of a search).
         let mut run = 0usize;
-        for (i, e) in hashes.iter().enumerate() {
+        let mut kept = 0usize;
+        for i in 0..hashes.len() {
+            let e = hashes[i];
             if i > 0 && hashes[i - 1].0 == e.0 {
                 run += 1;
             } else {
                 run = 0;
             }
             if run < MAX_PER_HASH {
-                entries.push(*e);
+                hashes[kept] = e;
+                kept += 1;
             }
         }
+        hashes.truncate(kept);
+        let entries = hashes;
         let mut starts = vec![0u32; buckets + 1];
         for e in &entries {
             starts[bucket_of(e.0) + 1] += 1;

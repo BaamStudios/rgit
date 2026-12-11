@@ -324,6 +324,12 @@ impl ObjectDatabase {
         }
     }
 
+    /// The limit of the delta base caches of the packs of the main
+    /// `objects` directory (`core.deltaBaseCacheLimit`).
+    pub fn delta_base_cache_limit(&self) -> usize {
+        self.packs.as_ref().map_or(0, |packs| packs.cache_limit())
+    }
+
     /// The packs of the main `objects` directory, if the database was
     /// opened with them.
     pub fn packs(&self) -> Option<&Arc<PackStore>> {

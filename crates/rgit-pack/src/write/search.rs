@@ -32,7 +32,7 @@ use super::{ObjectSource, WriteError};
 use crate::{DeltaBaseCache, ObjectKind, Pack};
 
 /// Delta base cache of each search thread.
-const THREAD_CACHE: usize = 32 << 20;
+const THREAD_CACHE: usize = 8 << 20;
 
 /// Reads objects for one search thread: from the packs with a cache of
 /// its own (the source's cache is shared and locked), else from the
