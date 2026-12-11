@@ -487,18 +487,13 @@ impl Engine<'_> {
                 .copied()
                 .filter(|&k| !used[k] && sources[k].0.1.mode & TYPE_MASK == dv.mode & TYPE_MASK)
                 .collect();
-            // Sources the merge needs come first: git does not look at
-            // the others.
-            let relevant: Vec<usize> = ok
-                .iter()
-                .copied()
-                .filter(|&k| sources[k].1 != Need::No)
-                .collect();
-            let ok = if relevant.is_empty() { ok } else { relevant };
+            // The same name first; otherwise the sources the merge needs
+            // (git does not look at the others).
             let pick = ok
                 .iter()
                 .copied()
                 .find(|&k| basename(&sources[k].0.0) == basename(dpath))
+                .or_else(|| ok.iter().copied().find(|&k| sources[k].1 != Need::No))
                 .or_else(|| ok.first().copied());
             if let Some(k) = pick {
                 used[k] = true;
