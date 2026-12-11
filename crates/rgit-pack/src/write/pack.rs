@@ -458,7 +458,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 },
             };
             cands.push(Candidate {
-                pos,
+                pos: pos as u32,
                 id: o.id,
                 kind: o.kind,
                 name_hash: o.name_hash,
@@ -469,7 +469,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 below: 0,
                 base_only,
                 island: opts.islands.as_ref().map_or(0, |i| i.set_of(&o.id)),
-                root: pos,
+                root: pos as u32,
                 in_pack,
                 any_pack,
             });
@@ -538,9 +538,12 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
         let below = hanging_below(&reps, &depths);
         for c in &mut cands {
             *c = Candidate {
-                below: below.get(c.pos).copied().unwrap_or(0),
+                below: below.get(c.pos as usize).copied().unwrap_or(0),
                 ..fix(c, &reps, &depths)
             };
+        }
+        if let Some(release) = opts.release_memory {
+            release();
         }
         let found = run(cands, messages::PROGRESS_COMPRESSING, None)?;
         for (pos, found) in found {
@@ -879,11 +882,13 @@ fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> 
 /// object that is a delta already is only a base, at its depth, and its
 /// chain ends at `root`.
 fn fix(c: &Candidate, reps: &[Rep], depths: &[u32]) -> Candidate {
-    let fixed_depth = match reps.get(c.pos) {
-        Some(Rep::PackedDelta { .. } | Rep::NewDelta { .. }) => Some(depths[c.pos]),
+    let fixed_depth = match reps.get(c.pos as usize) {
+        Some(Rep::PackedDelta { .. } | Rep::NewDelta { .. }) => {
+            std::num::NonZeroU32::new(depths[c.pos as usize] + 1)
+        }
         _ => None,
     };
-    let mut root = c.pos;
+    let mut root = c.pos as usize;
     // Chains are settled (no cycles); the bound is only a safeguard.
     for _ in 0..reps.len() {
         match reps.get(root).and_then(Rep::base) {
@@ -893,7 +898,7 @@ fn fix(c: &Candidate, reps: &[Rep], depths: &[u32]) -> Candidate {
     }
     Candidate {
         fixed_depth,
-        root,
+        root: root as u32,
         ..*c
     }
 }

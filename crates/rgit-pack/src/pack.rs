@@ -264,9 +264,12 @@ impl Pack {
     /// offset cannot be read are left out.
     fn revindex(&self) -> &[(u64, u32)] {
         self.revindex.get_or_init(|| {
-            let mut v: Vec<(u64, u32)> = (0..self.index.len())
-                .filter_map(|p| self.index.offset_at(p).ok().map(|o| (o, p)))
-                .collect();
+            // Exact capacity: growing by doubling would hold up to three
+            // times as much while it is copied.
+            let mut v: Vec<(u64, u32)> = Vec::with_capacity(self.index.len() as usize);
+            v.extend(
+                (0..self.index.len()).filter_map(|p| self.index.offset_at(p).ok().map(|o| (o, p))),
+            );
             v.sort_unstable();
             v
         })

@@ -31,8 +31,11 @@ use super::pack::check_id;
 use super::{ObjectSource, WriteError};
 use crate::{DeltaBaseCache, ObjectKind, Pack};
 
-/// Delta base cache of each search thread.
-const THREAD_CACHE: usize = 8 << 20;
+/// Delta base cache of each search thread: its share of this much, and
+/// between the two limits.
+const CACHE_TOTAL: usize = 32 << 20;
+const THREAD_CACHE_MAX: usize = 8 << 20;
+const THREAD_CACHE_MIN: usize = 1 << 20;
 
 /// Reads objects for one search thread: from the packs with a cache of
 /// its own (the source's cache is shared and locked), else from the
@@ -102,7 +105,7 @@ const METER_MIN_SIZE: u64 = 50;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Candidate {
     /// Position in the writer's object list.
-    pub pos: usize,
+    pub pos: u32,
     pub id: ObjectId,
     pub kind: ObjectKind,
     pub name_hash: u32,
@@ -114,7 +117,8 @@ pub(crate) struct Candidate {
     pub size: u64,
     /// The object keeps a delta copied from an existing pack: it is only a
     /// base here, at this depth.
-    pub fixed_depth: Option<u32>,
+    /// (The depth plus one: a depth is below 4096.)
+    pub fixed_depth: Option<std::num::NonZeroU32>,
     /// The longest chain of reused deltas that has this object as its base.
     pub below: u32,
     /// Only a base (thin pack bases): never stored in the pack.
@@ -124,7 +128,7 @@ pub(crate) struct Candidate {
     /// Position of the object at the end of this object's chain of deltas
     /// chosen so far (its own when it is no delta): an object must not
     /// become a delta against a base whose chain ends in it.
-    pub root: usize,
+    pub root: u32,
     /// The pack (index in the writer's pack list) the object is copied
     /// from whole, or [`NO_PACK`]. An object stored whole in a pack is not
     /// compared with another object of that pack: the search that wrote
@@ -135,6 +139,9 @@ pub(crate) struct Candidate {
     /// delta whose base is not sent counts), or [`NO_PACK`].
     pub any_pack: u32,
 }
+
+// One per object in a search: keep it small.
+const _: () = assert!(std::mem::size_of::<Candidate>() <= 80);
 
 /// [`Candidate::in_pack`] of an object not copied whole from a pack.
 pub(crate) const NO_PACK: u32 = u32::MAX;
@@ -238,10 +245,11 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
             ))
     });
     let pieces = split(&cands, opts.threads.max(1), opts.window);
+    let cache = (CACHE_TOTAL / pieces.len().max(1)).clamp(THREAD_CACHE_MIN, THREAD_CACHE_MAX);
     let reader = || Reader {
         source,
         packs,
-        cache: DeltaBaseCache::new(THREAD_CACHE),
+        cache: DeltaBaseCache::new(cache),
     };
     if pieces.len() <= 1 {
         return search_piece(reader(), &cands, opts, meter);
@@ -263,18 +271,40 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
     })
 }
 
-/// Cut the sorted list into about `threads` pieces, at changes of group,
-/// type or path hash where possible.
+/// What searching `c` costs, about: an object that is not searched (it
+/// keeps a delta from a pack, or is only a base) is cheap. Size does not
+/// count: the few large objects would then spread over all threads, each
+/// holding a window of them.
+fn cost(c: &Candidate) -> u64 {
+    if c.fixed_depth.is_none() && !c.base_only {
+        1024
+    } else {
+        64
+    }
+}
+
+/// Cut the sorted list into about `threads` pieces of equal cost, at
+/// changes of group, type or path hash where possible.
 fn split(cands: &[Candidate], threads: usize, window: usize) -> Vec<std::ops::Range<usize>> {
     let n = cands.len();
     let pieces = threads.min(n / (window * 4).max(64)).max(1);
+    let total: u64 = cands.iter().map(cost).sum();
     let mut out = Vec::with_capacity(pieces);
     let mut start = 0;
+    // The cost of the objects before `cut`.
+    let mut acc = 0u64;
+    let mut cut = 0usize;
     for p in 1..pieces {
-        let mut cut = (n * p / pieces).max(start);
-        let limit = (cut + n / pieces / 2).min(n);
+        let p = p as u64;
+        let target = total * p / pieces as u64;
+        let limit = total * (2 * p + 1) / (2 * pieces as u64);
+        while cut < n && acc + cost(&cands[cut]) <= target {
+            acc += cost(&cands[cut]);
+            cut += 1;
+        }
         while cut > start
-            && cut < limit
+            && cut < n
+            && acc < limit
             && (cands[cut].group, cands[cut].kind, cands[cut].name_hash)
                 == (
                     cands[cut - 1].group,
@@ -282,6 +312,7 @@ fn split(cands: &[Candidate], threads: usize, window: usize) -> Vec<std::ops::Ra
                     cands[cut - 1].name_hash,
                 )
         {
+            acc += cost(&cands[cut]);
             cut += 1;
         }
         if cut > start && cut < n {
@@ -324,7 +355,7 @@ fn search_piece<S: ObjectSource + ?Sized>(
         // delta) are read when first compared, and simply not used when
         // they cannot be read.
         let mut data = Data::Unread;
-        let mut depth = cand.fixed_depth.unwrap_or(0);
+        let mut depth = cand.fixed_depth.map_or(0, |d| d.get() - 1);
         let mut best_base = None;
         if cand.fixed_depth.is_none() && !cand.base_only && cand.size >= MIN_SIZE {
             if window.len() > opts.window {
@@ -333,13 +364,16 @@ fn search_piece<S: ObjectSource + ?Sized>(
             let found = best_delta(&mut window, cand, &mut data, &mut reader, opts, &roots)?;
             if let Some((slot, delta)) = found {
                 depth = window[slot].depth + 1;
-                let base = window[slot].cand.pos;
+                let base = window[slot].cand.pos as usize;
                 best_base = Some(slot);
-                roots.0.insert(cand.pos, roots.end(window[slot].cand.root));
+                roots.0.insert(
+                    cand.pos as usize,
+                    roots.end(window[slot].cand.root as usize),
+                );
                 let mut z = ZlibEncoder::new(Vec::with_capacity(delta.len() / 2 + 16), opts.level);
                 z.write_all(&delta)?;
                 out.push((
-                    cand.pos,
+                    cand.pos as usize,
                     Found {
                         base,
                         raw_len: delta.len() as u64,
@@ -425,7 +459,7 @@ fn best_delta<S: ObjectSource + ?Sized>(
         }
         // A base whose chain of deltas ends in the target would close a
         // cycle (the target is the root of deltas kept from a pack).
-        if roots.end(w.cand.root) == cand.pos {
+        if roots.end(w.cand.root as usize) == cand.pos as usize {
             continue;
         }
         if cand.in_pack != NO_PACK && w.cand.any_pack == cand.in_pack && !w.cand.base_only {
@@ -477,7 +511,7 @@ mod tests {
     use super::*;
     use rgit_hash::HashKind;
 
-    fn cand(pos: usize, name_hash: u32) -> Candidate {
+    fn cand(pos: u32, name_hash: u32) -> Candidate {
         Candidate {
             pos,
             id: HashKind::Sha1.null(),
@@ -508,7 +542,7 @@ mod tests {
 
     #[test]
     fn split_keeps_groups_together() {
-        let cands: Vec<Candidate> = (0..1000).map(|i| cand(i, (i / 300) as u32)).collect();
+        let cands: Vec<Candidate> = (0..1000).map(|i| cand(i, i / 300)).collect();
         let pieces = split(&cands, 4, 10);
         assert_eq!(pieces.first().unwrap().start, 0);
         assert_eq!(pieces.last().unwrap().end, 1000);
