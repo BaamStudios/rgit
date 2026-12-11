@@ -43,8 +43,8 @@ pub enum Phase {
     /// even when the base comes later.
     #[default]
     Lead,
-    /// The other commits and trees: in list order, but a delta whose base
-    /// is not written yet waits for the last phase.
+    /// The other commits and trees: in list order, but the deltas wait for
+    /// the last phase.
     Middle,
     /// The rest: family by family (a base with the deltas against it).
     Rest,

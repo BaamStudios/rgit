@@ -745,7 +745,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
 
 /// The order git writes objects in: the objects written before the last
 /// phase of [`pack_order_tagged`] in the list order (a base ahead of its
-/// delta), then, going through the list, the
+/// delta; the deltas among commits and trees wait), then, going through the list, the
 /// family of each other object not written yet: the object at the top of its chain
 /// of deltas, then all the objects that are deltas against it (in list
 /// order), then the deltas against those, and so on. `None` when there are
@@ -783,7 +783,7 @@ fn write_order(reps: &[Rep], listed: &[ListedObject], n: usize, thin: usize) -> 
         // A delta whose base is not written yet waits for the last phase.
         if listed[first].phase == Phase::Middle {
             if let Some(b) = reps[first].base() {
-                if b < n && !done[b] {
+                if b < n {
                     continue;
                 }
             }
