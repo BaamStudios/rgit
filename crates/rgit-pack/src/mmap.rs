@@ -29,6 +29,28 @@ static TRACKING: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static WINDOWS: Mutex<Windows> = Mutex::new(Windows::new());
 
+/// Identity of a mapped file: device, inode, size, modification time.
+type ShareKey = (u64, u64, u64, i64, i64);
+
+static SHARED: Mutex<BTreeMap<ShareKey, (Weak<memmap2::Mmap>, u64)>> = Mutex::new(BTreeMap::new());
+
+#[cfg(unix)]
+fn share_key(meta: &std::fs::Metadata) -> Option<ShareKey> {
+    use std::os::unix::fs::MetadataExt;
+    Some((
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+    ))
+}
+
+#[cfg(not(unix))]
+fn share_key(_meta: &std::fs::Metadata) -> Option<ShareKey> {
+    None
+}
+
 /// The settings `core.packedGitWindowSize` and `core.packedGitLimit`
 /// (0: the default of that setting).
 ///
@@ -175,8 +197,24 @@ impl FileData {
     /// Map `path` read-only, falling back to reading it.
     pub(crate) fn open(path: &Path) -> io::Result<FileData> {
         let mut file = File::open(path)?;
-        let len = file.metadata()?.len();
+        let meta = file.metadata()?;
+        let len = meta.len();
         if len > 0 {
+            // One mapping per file and process: opening the object store
+            // several times (as the porcelain commands do) must not map
+            // and fault in the same index once per open, since every
+            // mapping counts the pages it touched towards the resident size.
+            let key = share_key(&meta);
+            if let Some(key) = key {
+                if let Some((map, id)) = SHARED
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&key)
+                    .and_then(|(w, id)| Some((w.upgrade()?, *id)))
+                {
+                    return Ok(FileData::Mapped(map, id));
+                }
+            }
             // SAFETY: the mapping is read-only and private to this process.
             // Pack and index files are immutable once written: git and rgit
             // write them under a temporary name and rename them into place,
@@ -188,6 +226,11 @@ impl FileData {
             if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
                 let map = Arc::new(map);
                 let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+                if let Some(key) = key {
+                    let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+                    shared.retain(|_, (w, _)| w.strong_count() > 0);
+                    shared.insert(key, (Arc::downgrade(&map), id));
+                }
                 lock()
                     .maps
                     .get_or_insert_with(HashMap::new)
@@ -237,8 +280,38 @@ impl FileData {
 
 impl Drop for FileData {
     fn drop(&mut self) {
-        if let FileData::Mapped(_, id) = self {
-            lock().forget(*id);
+        if let FileData::Mapped(map, id) = self {
+            // Other holders of a shared mapping still use its tracking.
+            if Arc::strong_count(map) == 1 {
+                lock().forget(*id);
+            }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_file_is_mapped_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        std::fs::write(&path, vec![7u8; 10_000]).unwrap();
+        let (a, b) = (
+            FileData::open(&path).unwrap(),
+            FileData::open(&path).unwrap(),
+        );
+        assert_eq!(a.as_slice().as_ptr(), b.as_slice().as_ptr());
+        drop((a, b));
+        // Replaced by another file (even of the same size): its own mapping.
+        let first = FileData::open(&path).unwrap();
+        let other = dir.path().join("b");
+        std::fs::write(&other, vec![8u8; 10_000]).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        let second = FileData::open(&path).unwrap();
+        assert_ne!(first.as_slice().as_ptr(), second.as_slice().as_ptr());
+        assert_eq!(second.as_slice()[0], 8);
+        assert_eq!(first.as_slice()[0], 7);
     }
 }
