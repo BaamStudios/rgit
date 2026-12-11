@@ -357,7 +357,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let name = expand_new_name(&repo, &name);
         return sb::orphan(&repo, &name, true, quiet, false);
     }
-    let revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
+    let mut revs = Revs::from_config(ctx, &repo.setup, repo.config.clone())?;
+    revs.use_commit_graph(&repo.setup);
     let opts = CreateOptions {
         track,
         auto,
