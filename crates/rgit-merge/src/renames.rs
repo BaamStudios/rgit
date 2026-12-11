@@ -499,7 +499,19 @@ impl Engine<'_> {
         let mut used = vec![false; sources.len()];
         let mut matched = vec![false; dests.len()];
         let mut exact = Vec::new();
-        for (di, (dpath, dv)) in dests.iter().enumerate() {
+        // Among files of the same content git pairs the shallowest first,
+        // then the one in the last directory, then the first name.
+        let depth = |p: &[u8]| p.iter().filter(|&&c| c == b'/').count();
+        let mut order: Vec<usize> = (0..dests.len()).collect();
+        order.sort_by(|&a, &b| {
+            let (pa, pb) = (&dests[a].0, &dests[b].0);
+            depth(pa)
+                .cmp(&depth(pb))
+                .then_with(|| dirname(pb).cmp(dirname(pa)))
+                .then_with(|| pa.cmp(pb))
+        });
+        for di in order {
+            let (dpath, dv) = dests[di];
             let Some(cands) = by_oid.get(&dv.oid) else {
                 continue;
             };
