@@ -59,6 +59,27 @@ pub struct Index {
 }
 
 impl Index {
+    /// This index without its entries (everything else cloned).
+    pub(crate) fn clone_without_entries(&self) -> Index {
+        Index {
+            kind: self.kind,
+            version: self.version,
+            entries: Vec::new(),
+            tree: self.tree.clone(),
+            resolve_undo: self.resolve_undo.clone(),
+            untracked: self.untracked.clone(),
+            split: self.split.clone(),
+            ignored: self.ignored.clone(),
+            dropped: self.dropped.clone(),
+            checksum: self.checksum,
+            sparse_origin: self.sparse_origin.clone(),
+            sparse: self.sparse,
+            fsmonitor: self.fsmonitor.clone(),
+            fsmonitor_dirty: self.fsmonitor_dirty.clone(),
+            fsmonitor_run: self.fsmonitor_run,
+        }
+    }
+
     /// An empty index without a format version: it is written in the
     /// version [`WriteOptions::default_version`] names (`index.version`).
     pub fn new(kind: HashKind) -> Index {
