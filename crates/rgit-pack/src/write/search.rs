@@ -126,10 +126,14 @@ pub(crate) struct Candidate {
     /// become a delta against a base whose chain ends in it.
     pub root: usize,
     /// The pack (index in the writer's pack list) the object is copied
-    /// from whole, or [`NO_PACK`]. Two objects stored whole in the same
-    /// pack are not compared: the search that wrote that pack found no
-    /// delta between them (git does the same when reusing deltas).
+    /// from whole, or [`NO_PACK`]. An object stored whole in a pack is not
+    /// compared with another object of that pack: the search that wrote
+    /// the pack found no delta between them (git does the same when
+    /// reusing deltas).
     pub in_pack: u32,
+    /// The pack the object is found in, however it is stored there (a
+    /// delta whose base is not sent counts), or [`NO_PACK`].
+    pub any_pack: u32,
 }
 
 /// [`Candidate::in_pack`] of an object not copied whole from a pack.
@@ -423,7 +427,7 @@ fn best_delta<S: ObjectSource + ?Sized>(
         if roots.end(w.cand.root) == cand.pos {
             continue;
         }
-        if cand.in_pack != NO_PACK && w.cand.in_pack == cand.in_pack && !w.cand.base_only {
+        if cand.in_pack != NO_PACK && w.cand.any_pack == cand.in_pack && !w.cand.base_only {
             continue;
         }
         if let Some(islands) = &opts.islands {
@@ -487,6 +491,7 @@ mod tests {
             island: 0,
             root: pos,
             in_pack: NO_PACK,
+            any_pack: NO_PACK,
         }
     }
 

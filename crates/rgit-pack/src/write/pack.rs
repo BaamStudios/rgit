@@ -403,6 +403,18 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 Some(Rep::PackedWhole { pack, .. }) if opts.reuse_delta => *pack,
                 _ => NO_PACK,
             };
+            let any_pack = match reps.get(pos) {
+                Some(&Rep::PackedWhole { pack, .. } | &Rep::PackedDelta { pack, .. })
+                    if opts.reuse_delta =>
+                {
+                    pack
+                }
+                Some(Rep::Whole) if opts.reuse_delta && opts.reuse_object => packs
+                    .iter()
+                    .position(|p| p.index().lookup(&o.id).is_some())
+                    .map_or(NO_PACK, |n| n as u32),
+                _ => NO_PACK,
+            };
             let packed = match reps.get(pos) {
                 Some(&Rep::PackedWhole { pack, rev }) => {
                     let pack = &packs[pack as usize];
@@ -436,6 +448,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
                 island: opts.islands.as_ref().map_or(0, |i| i.set_of(&o.id)),
                 root: pos,
                 in_pack,
+                any_pack,
             });
         }
         let search_opts = SearchOptions {
