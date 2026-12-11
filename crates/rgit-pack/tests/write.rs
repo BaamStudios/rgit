@@ -535,8 +535,8 @@ fn empty_pack() {
     assert!(index_in(target.path(), HashKind::Sha1, &pack, "empty").is_empty());
 }
 
-/// The pack order: commits newest first with their tags, then trees, then
-/// blobs.
+/// The pack order: commits newest first (the tagged one and the tags after
+/// the leading run), then trees, then blobs.
 #[test]
 fn order_groups_types() {
     if !have_git() {
@@ -564,10 +564,17 @@ fn order_groups_types() {
     );
     assert!(kinds[first_tree..first_blob].iter().all(|k| *k == "tree"));
     assert!(kinds[first_blob..].iter().all(|k| *k == "blob"));
-    // v1 points at main~2: the commit comes first, then both tags.
+    // v1 points at main~2: the commits up to it come first (the leading
+    // run), then the tagged commit, then each tag with the tags it points to.
+    let at = |name: &str| {
+        ordered
+            .iter()
+            .position(|o| o.id == repo.resolve(name))
+            .unwrap()
+    };
+    assert!(at("main~2") < at("v1"));
+    assert!(at("v1-again") < at("v1"));
     assert_eq!(ordered[0].id, repo.resolve("main~2"));
-    assert_eq!(ordered[1].id, repo.resolve("v1"));
-    assert_eq!(ordered[2].id, repo.resolve("v1-again"));
 }
 
 /// The aggressive edge (`--objects-edge-aggressive`) holds the tree of an

@@ -202,6 +202,7 @@ mod tests {
             kind: ObjectKind::Blob,
             name_hash: 0,
             no_delta: false,
+            phase: Default::default(),
         }];
         let (summary, bytes) = write_pack(
             Vec::new(),
