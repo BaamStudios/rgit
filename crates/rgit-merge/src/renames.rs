@@ -288,6 +288,7 @@ impl Engine<'_> {
                 wanted[1 - side] = changes[1 - side]
                     .added
                     .iter()
+                    .filter(|(p, _)| !changes[1 - side].typechanged.contains(p))
                     .filter_map(|(p, _)| match dir_rename_target(&dirs, side, p) {
                         Some((_, Some(new))) => Some(new),
                         _ => None,
@@ -481,6 +482,14 @@ impl Engine<'_> {
                 .copied()
                 .filter(|&k| !used[k] && sources[k].0.1.mode & TYPE_MASK == dv.mode & TYPE_MASK)
                 .collect();
+            // Sources the merge needs come first: git does not look at
+            // the others.
+            let relevant: Vec<usize> = ok
+                .iter()
+                .copied()
+                .filter(|&k| sources[k].1 != Need::No)
+                .collect();
+            let ok = if relevant.is_empty() { ok } else { relevant };
             let pick = ok
                 .iter()
                 .copied()
@@ -726,7 +735,14 @@ impl Engine<'_> {
             .map(|(s, d)| (d.as_slice(), s.as_slice()))
             .collect();
         let mut targets: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
-        let mut added: Vec<&Vec<u8>> = other_changes.added.iter().map(|(p, _)| p).collect();
+        // A file that became a symbolic link (or back) is not an addition
+        // a directory rename moves.
+        let mut added: Vec<&Vec<u8>> = other_changes
+            .added
+            .iter()
+            .map(|(p, _)| p)
+            .filter(|p| !other_changes.typechanged.contains(*p))
+            .collect();
         added.sort();
         for path in added {
             if own_targets.contains(path) {
@@ -849,9 +865,9 @@ impl Engine<'_> {
     ) -> Result<(), Error> {
         let (x, y) = (side + 1, 2 - side);
         // A different type on the other side is a new file there.
-        let other = pass
-            .get(self, y, src)?
-            .filter(|v| base.is_none_or(|b| kind(b.mode) == kind(v.mode)));
+        let theirs = pass.get(self, y, src)?;
+        let other = theirs.filter(|v| base.is_none_or(|b| kind(b.mode) == kind(v.mode)));
+        let retyped = theirs.is_some() && other.is_none();
         pass.edits[0].insert(src.to_vec(), None);
         let Some(other) = other else {
             // Deleted on the other side.
@@ -860,12 +876,16 @@ impl Engine<'_> {
             } else {
                 (self.labels.theirs, self.labels.ours)
             };
-            let text = messages::rename_delete(src, dst, renamed_in, deleted_in);
-            self.message(
-                vec![dst.to_vec(), src.to_vec()],
-                MessageKind::RenameDelete,
-                text,
-            );
+            // Where the other side put another type of file, the merge
+            // reports a modify/delete conflict at the new path instead.
+            if !retyped {
+                let text = messages::rename_delete(src, dst, renamed_in, deleted_in);
+                self.message(
+                    vec![dst.to_vec(), src.to_vec()],
+                    MessageKind::RenameDelete,
+                    text,
+                );
+            }
             if !collide {
                 pass.edits[0].insert(dst.to_vec(), base);
                 self.notes.rename_delete.insert(dst.to_vec());

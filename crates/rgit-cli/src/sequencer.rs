@@ -1358,7 +1358,17 @@ pub(crate) fn two_way(
     // Unpacking keeps sparse directory entries the trees agree with.
     let (mut index, mtime) = repo.read_index_sparse()?;
     let checker = repo.checker(mtime)?;
-    crate::switch_branch::refresh_stat(&mut index, &checker);
+    // Only the files the move changes need fresh stat data (so that they
+    // are not taken for local changes); the others are left as they are.
+    let touched: std::collections::HashSet<Vec<u8>> =
+        match crate::tree_changes::changed_flats(repo, &old, &new) {
+            Ok((a, b)) => a.into_keys().chain(b.into_keys()).collect(),
+            Err(_) => {
+                crate::switch_branch::refresh_stat(&mut index, &checker);
+                std::collections::HashSet::new()
+            }
+        };
+    rgit_porcelain::switch::refresh_stat_paths(&mut index, &checker, &touched);
     let mut excludes = crate::commands::add::build_excludes(repo, &work_tree);
     let wt = Worktree {
         root: &work_tree,

@@ -55,6 +55,38 @@ pub fn refresh_stat(index: &mut Index, checker: &Checker) {
     refresh_stat_threads(index, checker, 1);
 }
 
+/// [`refresh_stat`] for the entries at `paths` only.
+pub fn refresh_stat_paths(
+    index: &mut Index,
+    checker: &Checker,
+    paths: &std::collections::HashSet<Vec<u8>>,
+) {
+    for pos in 0..index.len() {
+        let e = &index.entries()[pos];
+        if !paths.contains(e.path())
+            || e.stage() != Stage::MERGED
+            || e.flags.skip_worktree
+            || e.flags.assume_valid
+            || e.flags.intent_to_add
+            || e.mode.is_gitlink()
+        {
+            continue;
+        }
+        match checker.check(e) {
+            Ok(Status::Unchanged) => checker.note_uptodate(e),
+            Ok(Status::StatOnly) => {
+                if let Ok(Some(meta)) = checker.lstat(e.path()) {
+                    if let Some(entry) = index.entry_mut(pos) {
+                        checker.refresh(entry, &meta);
+                        checker.note_uptodate(entry);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// [`refresh_stat`] with the files looked at on up to `threads` threads
 /// first (git's `core.preloadIndex`).
 pub fn refresh_stat_threads(index: &mut Index, checker: &Checker, threads: usize) {
