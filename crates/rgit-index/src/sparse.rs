@@ -65,9 +65,9 @@ impl SparseOrigin {
         let mut origin = SparseOrigin::default();
         for e in &index.entries {
             if e.mode.is_dir() {
-                origin.dirs.push(e.path.clone());
+                origin.dirs.push(e.path.to_vec());
             } else {
-                origin.files.push(e.path.clone());
+                origin.files.push(e.path.to_vec());
             }
         }
         origin
@@ -514,7 +514,7 @@ mod tests {
     fn expand_and_collapse() {
         let mut index = sparse_sample();
         index.expand_sparse(&mut |id| reader(id)).unwrap();
-        let paths: Vec<_> = index.entries.iter().map(|e| e.path.clone()).collect();
+        let paths: Vec<_> = index.entries.iter().map(|e| e.path.to_vec()).collect();
         assert_eq!(paths, [b"a/g".to_vec(), b"a/x/f".to_vec(), b"c/h".to_vec()]);
         assert!(index.entries[0].flags.skip_worktree);
         assert_eq!(index.entries[1].mode, Mode::EXECUTABLE);
@@ -539,7 +539,7 @@ mod tests {
         // Not collapsed when an entry is not skip-worktree; the subtree is.
         index.entries[0].flags.skip_worktree = false;
         let partial = index.collapse_sparse(&rules);
-        let paths: Vec<_> = partial.entries.iter().map(|e| e.path.clone()).collect();
+        let paths: Vec<_> = partial.entries.iter().map(|e| e.path.to_vec()).collect();
         assert_eq!(paths, [b"a/g".to_vec(), b"a/x/".to_vec(), b"c/h".to_vec()]);
         assert_eq!(partial.cache_tree().unwrap().root.entry_count(), Some(3));
     }
@@ -554,7 +554,7 @@ mod tests {
         index
             .expand_sparse_where(&mut |id| reader(id), &|p| p == b"a/")
             .unwrap();
-        let paths: Vec<_> = index.entries.iter().map(|e| e.path.clone()).collect();
+        let paths: Vec<_> = index.entries.iter().map(|e| e.path.to_vec()).collect();
         assert_eq!(
             paths,
             [

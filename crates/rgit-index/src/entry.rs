@@ -186,7 +186,7 @@ pub struct Entry {
     /// Flags besides the stage.
     pub flags: Flags,
     pub(crate) stage: Stage,
-    pub(crate) path: Vec<u8>,
+    pub(crate) path: Box<[u8]>,
     /// Split index: 1 + the position of the shared index entry this one
     /// came from, 0 for an entry the shared index does not have. Not part
     /// of the entry's value (ignored by `==`).
@@ -198,11 +198,11 @@ pub struct Entry {
     /// entry made in memory): an entry whose stat data was filled anew
     /// counts as checked. A signature, not the data, since this is a
     /// third of an entry's size and an expanded index has an entry per file.
-    pub(crate) read_stat: u64,
+    pub(crate) read_stat: u32,
 }
 
 /// A non-zero signature of `stat` (FNV-1a over its fields).
-pub(crate) fn stat_signature(stat: &Stat) -> u64 {
+pub(crate) fn stat_signature(stat: &Stat) -> u32 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for v in [
         stat.ctime.secs,
@@ -219,7 +219,7 @@ pub(crate) fn stat_signature(stat: &Stat) -> u64 {
             h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
         }
     }
-    h | 1
+    ((h >> 32) as u32 ^ h as u32) | 1
 }
 
 impl PartialEq for Entry {
@@ -255,7 +255,7 @@ impl Entry {
             id,
             flags: Flags::default(),
             stage,
-            path: path.into(),
+            path: path.into().into_boxed_slice(),
             base: 0,
             fsm_valid: false,
             read_stat: 0,
@@ -288,7 +288,7 @@ impl Entry {
     /// takes the spelling the index already uses for its directory).
     #[must_use]
     pub fn with_path(mut self, path: impl Into<Vec<u8>>) -> Entry {
-        self.path = path.into();
+        self.path = path.into().into_boxed_slice();
         self
     }
 
@@ -313,7 +313,7 @@ impl Entry {
 
     /// Index order: by path bytes, then by stage.
     pub fn cmp_key(&self, path: &[u8], stage: Stage) -> Ordering {
-        self.path.as_slice().cmp(path).then(self.stage.cmp(&stage))
+        (*self.path).cmp(path).then(self.stage.cmp(&stage))
     }
 }
 

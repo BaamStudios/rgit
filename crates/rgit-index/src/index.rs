@@ -205,8 +205,8 @@ impl Index {
 
     /// The positions of all stages of `path`.
     pub fn path_range(&self, path: &[u8]) -> Range<usize> {
-        let start = self.entries.partition_point(|e| e.path.as_slice() < path);
-        let end = start + self.entries[start..].partition_point(|e| e.path == path);
+        let start = self.entries.partition_point(|e| &*e.path < path);
+        let end = start + self.entries[start..].partition_point(|e| &*e.path == path);
         start..end
     }
 
@@ -227,7 +227,7 @@ impl Index {
         }
         let start = self
             .entries
-            .partition_point(|e| e.path.as_slice() < prefix.as_slice());
+            .partition_point(|e| &*e.path < prefix.as_slice());
         let end = start + self.entries[start..].partition_point(|e| e.path.starts_with(&prefix));
         start..end
     }
@@ -255,7 +255,7 @@ impl Index {
     /// [`AddOptions::ok_to_replace`] removes those entries).
     pub fn add(&mut self, entry: Entry, opts: AddOptions) -> Result<(), AddError> {
         if !opts.skip_path_check && !verify_path_mode(&entry.path, entry.mode, &opts.paths) {
-            return Err(AddError::InvalidPath(entry.path));
+            return Err(AddError::InvalidPath(entry.path.into_vec()));
         }
         let stage = entry.stage;
         if !opts.skip_df_check {
@@ -273,7 +273,7 @@ impl Index {
                 .collect();
             if !files.is_empty() || !below.is_empty() {
                 if !opts.ok_to_replace {
-                    return Err(AddError::FileDirectoryConflict(entry.path));
+                    return Err(AddError::FileDirectoryConflict(entry.path.into_vec()));
                 }
                 let mut doomed: Vec<usize> = files.into_iter().chain(below).collect();
                 doomed.sort_unstable();
@@ -357,10 +357,7 @@ impl Index {
     /// an existing entry below it.
     fn can_add_all(&self, entries: &[Entry], opts: &AddOptions) -> bool {
         let mut seen = std::collections::HashSet::with_capacity(entries.len());
-        if !entries
-            .iter()
-            .all(|e| seen.insert((e.path.as_slice(), e.stage)))
-        {
+        if !entries.iter().all(|e| seen.insert((&*e.path, e.stage))) {
             return false;
         }
         entries.iter().all(|e| {
@@ -459,10 +456,10 @@ impl Index {
                 std::cmp::Ordering::Greater => return Err(OrderError::Unordered),
                 std::cmp::Ordering::Equal => {
                     if a.stage == Stage::MERGED {
-                        return Err(OrderError::MultipleStages(a.path.clone()));
+                        return Err(OrderError::MultipleStages(a.path.to_vec()));
                     }
                     if a.stage > b.stage {
-                        return Err(OrderError::UnorderedStages(a.path.clone()));
+                        return Err(OrderError::UnorderedStages(a.path.to_vec()));
                     }
                 }
             }
@@ -546,7 +543,7 @@ impl Index {
                 records.insert(
                     i,
                     ResolveUndo {
-                        path: e.path.clone(),
+                        path: e.path.to_vec(),
                         stages: [None; 3],
                     },
                 );
