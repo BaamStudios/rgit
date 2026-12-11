@@ -126,7 +126,8 @@ draws conclusions about the design; they are not design decisions.
 
 Owner decision of 2026-12-10: the commands that read through whole packs
 (`cat-file`, `fsck`, `index-pack`, `pack-objects`, `repack`,
-`verify-pack`; `PACK_COMMANDS` in `crates/rgit-cli/src/main.rs`) never use
+`verify-pack`, and `cherry-pick`, `revert`, `rebase`, `merge` and `am`;
+`PACK_COMMANDS` in `crates/rgit-cli/src/main.rs`) never use
 more resident memory than git, with and without `core.packedGitLimit` /
 `core.packedGitWindowSize`. Two measures, which partly reverse the #952
 choice of transparent huge pages for the commands that walk history:
