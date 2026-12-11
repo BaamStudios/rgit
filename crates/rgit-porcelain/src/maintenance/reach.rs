@@ -18,7 +18,7 @@
 //! an incomplete picture of what is reachable would lose data. Reflog
 //! and index entries whose objects are gone are skipped, as git does.
 
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rgit_hash::{HashKind, ObjectId};
@@ -908,5 +908,84 @@ impl<'a> Walk<'a> {
             }
             _ => Err(Error::fatal(msg::unable_to_read_tree(&id.to_hex()))),
         }
+    }
+}
+
+/// Gives the trees and blobs the path they have in the listed commits, as
+/// git does for the delta search: the commits newest first, each with its
+/// tree walked in tree order, an object keeping the first path it was
+/// found under. Only listed objects are walked.
+/// (`pack-objects --stdin-packs`, and the repacks that read packs like it.)
+pub fn name_by_walk(odb: &ObjectDatabase, listed: &mut [ListedObject]) {
+    let hash = odb.hash_kind();
+    let index: HashMap<ObjectId, usize> =
+        listed.iter().enumerate().map(|(n, o)| (o.id, n)).collect();
+    let mut commits: Vec<(i64, usize, ObjectId)> = Vec::new();
+    for (n, o) in listed.iter().enumerate() {
+        if o.kind != ObjectKind::Commit {
+            continue;
+        }
+        let Ok(Some(obj)) = odb.read(&o.id) else {
+            continue;
+        };
+        let Ok(c) = Commit::parse(hash, &obj.data) else {
+            continue;
+        };
+        if let Ok(tree) = c.tree() {
+            commits.push((
+                c.committer()
+                    .and_then(|s| s.time())
+                    .map_or(0, |t| t.seconds),
+                n,
+                tree,
+            ));
+        }
+    }
+    commits.sort_by_key(|&(time, n, _)| (std::cmp::Reverse(time), n));
+    let mut named = vec![false; listed.len()];
+    for (_, _, tree) in commits {
+        let Some(&at) = index.get(&tree) else {
+            continue;
+        };
+        if std::mem::replace(&mut named[at], true) {
+            continue;
+        }
+        let mut path = Vec::new();
+        walk_named(odb, &index, listed, &mut named, tree, &mut path);
+    }
+}
+
+fn walk_named(
+    odb: &ObjectDatabase,
+    index: &HashMap<ObjectId, usize>,
+    listed: &mut [ListedObject],
+    named: &mut [bool],
+    tree: ObjectId,
+    path: &mut Vec<u8>,
+) {
+    let Ok(Some(obj)) = odb.read(&tree) else {
+        return;
+    };
+    let hash = odb.hash_kind();
+    for entry in TreeIter::new(hash, &obj.data).flatten() {
+        if entry.mode_bits & 0o170000 == 0o160000 {
+            continue;
+        }
+        let Some(&at) = index.get(&entry.oid) else {
+            continue;
+        };
+        if std::mem::replace(&mut named[at], true) {
+            continue;
+        }
+        let keep = path.len();
+        if !path.is_empty() {
+            path.push(b'/');
+        }
+        path.extend_from_slice(entry.name);
+        listed[at].name_hash = rgit_pack::write::name_hash(path);
+        if entry.mode_bits & 0o170000 == 0o040000 {
+            walk_named(odb, index, listed, named, entry.oid, path);
+        }
+        path.truncate(keep);
     }
 }

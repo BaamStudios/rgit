@@ -68,7 +68,7 @@ pub fn select(
     follow: bool,
     unpacked: bool,
     exclude_promisor: bool,
-) -> Result<Vec<ListedObject>, Die> {
+) -> Result<(Vec<ListedObject>, Vec<Arc<Pack>>), Die> {
     let mut lines: Vec<(Role, String)> = Vec::new();
     let mut line = String::new();
     loop {
@@ -180,8 +180,15 @@ pub fn select(
 
     let described =
         pw::describe(odb, odb.hash_kind(), &chosen).map_err(|e| Die::Fatal(e.to_string()))?;
+    let mut described = described;
+    super::reach::name_by_walk(odb, &mut described);
     // `pack-objects` puts them in write order.
-    Ok(described)
+    let included: Vec<Arc<Pack>> = listed
+        .iter()
+        .filter(|(r, _)| *r == Role::Included)
+        .map(|(_, p)| p.clone())
+        .collect();
+    Ok((described, included))
 }
 
 /// The ids of `pack` in the order of their offsets.

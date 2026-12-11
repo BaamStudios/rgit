@@ -463,6 +463,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // The objects come from a walk of revisions (where `--path-walk`
     // applies).
     let mut from_revs = false;
+    let mut included_packs: Vec<std::sync::Arc<rgit_pack::Pack>> = Vec::new();
     // The `delta` attribute matters when deltas are searched; git applies
     // it to the objects of a walk of revisions only, not to an object list.
     let search_wanted = opts.window > 0 && opts.max_depth > 0;
@@ -499,13 +500,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         cruft_mtimes = Some(selection.mtimes);
         (selection.objects, Vec::new())
     } else if let Some(follow) = stdin_packs.get() {
-        let objects = crate::housekeeping::stdin_packs::select(
+        let (objects, included) = crate::housekeeping::stdin_packs::select(
             &odb,
             &mut input,
             follow,
             unpacked.get(),
             exclude_promisor.get(),
         )?;
+        included_packs = included;
         (objects, Vec::new())
     } else if revs.get() || omit_promisor {
         from_revs = true;
@@ -772,6 +774,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let packs = odb.packs().map(|p| p.set().packs()).unwrap_or_default();
+    if stdin_packs.get().is_some() {
+        // An object is taken from the first of the named packs that has it.
+        opts.source_packs = Some(included_packs.iter().map(|p| p.path().to_path_buf()).collect());
+    }
     let write_region = rgit_trace::trace2::region("pack-objects", "write-pack-file", true);
     let summaries = if stdout.get() {
         let mut out = BufWriter::with_capacity(1 << 16, rgit_fs::stdio::stdout().lock());

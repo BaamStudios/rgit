@@ -322,7 +322,6 @@ fn bundle_follows_git() {
 }
 
 #[test]
-#[ignore = "a delta whose base lies in another pack pulls the base forward in git; rgit writes it later"]
 fn stdin_packs_follow_git() {
     let fx = in_packs();
     let names = pack_names(&fx);
@@ -378,7 +377,6 @@ fn cruft_pack_follows_git() {
 }
 
 #[test]
-#[ignore = "as stdin-packs: the rolled-up packs are read like --stdin-packs"]
 fn geometric_repack_follows_git() {
     let fx = in_packs();
     same_packs(&fx, &["repack", "-q", "-d", "--geometric=2", "--window=10"]);

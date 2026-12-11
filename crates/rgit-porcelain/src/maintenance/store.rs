@@ -258,6 +258,19 @@ pub struct PackOptions {
 }
 
 impl PackOptions {
+    /// The options for reading objects from these packs only, in this order
+    /// (see `WriteOptions::source_packs`).
+    pub fn with_source_packs(&self, packs: Vec<PathBuf>) -> PackOptions {
+        let mut write = self.write.clone();
+        write.source_packs = Some(packs);
+        PackOptions {
+            write,
+            rev: self.rev,
+            idx_version: self.idx_version,
+            shared: self.shared,
+        }
+    }
+
     /// Defaults from the configuration. Deltas use offsets unless
     /// `repack.useDeltaBaseOffset` is false.
     #[allow(clippy::field_reassign_with_default)]

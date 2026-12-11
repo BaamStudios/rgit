@@ -35,6 +35,10 @@ pub struct WriteOptions {
     pub reuse_delta: bool,
     /// Copy compressed whole objects from existing packs.
     pub reuse_object: bool,
+    /// Only these packs (by path, in this order) are read from, an object
+    /// from the first one that has it, as a delta if that is how it is
+    /// stored there (`--stdin-packs`: the packs newest first).
+    pub source_packs: Option<Vec<std::path::PathBuf>>,
     /// Called when a phase that used much memory is over (the allocator
     /// may give free pages back).
     pub release_memory: Option<fn()>,
@@ -89,6 +93,7 @@ impl Default for WriteOptions {
             ofs_delta: false,
             reuse_delta: true,
             reuse_object: true,
+            source_packs: None,
             release_memory: None,
             compression: None,
             max_depth: DEFAULT_DEPTH,
@@ -328,6 +333,17 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
     packs: &[Arc<Pack>],
     opts: &WriteOptions,
 ) -> Result<Vec<(PackSummary, W)>, WriteError> {
+    let ordered_packs: Vec<Arc<Pack>>;
+    let packs = match &opts.source_packs {
+        Some(paths) => {
+            ordered_packs = paths
+                .iter()
+                .filter_map(|p| packs.iter().find(|q| q.path() == p.as_path()).cloned())
+                .collect();
+            &ordered_packs[..]
+        }
+        None => packs,
+    };
     // Positions by id; duplicates are dropped (the list is copied only
     // when there are any).
     let mut index: OidMap<usize> =
@@ -1013,6 +1029,7 @@ fn choose_representation(
         let Some(pos) = pack.index().lookup(id) else {
             continue;
         };
+        let first = opts.source_packs.is_some();
         let Ok(offset) = pack.index().offset_at(pos) else {
             continue;
         };
@@ -1023,10 +1040,16 @@ fn choose_representation(
             continue;
         };
         if let EntryKind::Base(_) = header.kind {
+            if first {
+                return Rep::PackedWhole { pack: number, rev };
+            }
             whole.get_or_insert(Rep::PackedWhole { pack: number, rev });
             continue;
         }
         if !opts.reuse_delta {
+            if first {
+                return Rep::Whole;
+            }
             continue;
         }
         let base = match header.kind {
@@ -1038,6 +1061,9 @@ fn choose_representation(
             // A stored delta across islands is searched anew.
             if let Some(islands) = &opts.islands {
                 if !islands.allowed(islands.set_of(id), islands.set_of(&base)) {
+                    if first {
+                        return Rep::Whole;
+                    }
                     continue;
                 }
             }
@@ -1048,6 +1074,9 @@ fn choose_representation(
                     base: b as u32,
                 };
             }
+        }
+        if first {
+            return Rep::Whole;
         }
     }
     whole.unwrap_or(Rep::Whole)

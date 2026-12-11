@@ -189,8 +189,12 @@ impl Geometric {
             }
             let described = rgit_pack::write::describe(odb, kind, &ids)
                 .map_err(|e| Error::fatal(e.to_string()))?;
+            let mut described = described;
+            super::reach::name_by_walk(odb, &mut described);
             let ordered = super::reach::git_pack_order(odb, &described);
-            let written = store::write_packs(odb, pack_dir, &ordered, opts, self.size_limit)?;
+            let opts =
+                opts.with_source_packs(in_order.iter().map(|p| p.path().to_path_buf()).collect());
+            let written = store::write_packs(odb, pack_dir, &ordered, &opts, self.size_limit)?;
             if written.is_empty() {
                 continue;
             }
