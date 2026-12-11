@@ -191,15 +191,22 @@ impl Printer {
         if binary && self.opts.skip_binary {
             return;
         }
-        let found = match found {
-            Some(f) => rgit_porcelain::grep::search_from(src.data, f),
+        // A search a thread made already is not split into lines again
+        // unless the lines are shown.
+        let (count, error, done, pre) = match found {
+            Some(f) => (f.count, f.error.clone(), None, Some(f)),
             None => {
-                rgit_porcelain::grep::search(m, src.data, self.opts.search_limit(), self.opts.after)
+                let s = rgit_porcelain::grep::search(
+                    m,
+                    src.data,
+                    self.opts.search_limit(),
+                    self.opts.after,
+                );
+                (s.count, s.error.clone(), Some(s), None)
             }
         };
-        let count = found.count;
-        if found.error.is_some() {
-            self.error = found.error;
+        if error.is_some() {
+            self.error = error;
             return;
         }
         let without = self.opts.files_without_match;
@@ -241,6 +248,11 @@ impl Printer {
             self.shown_any = true;
             return;
         }
+        let found = match (done, pre) {
+            (Some(s), _) => s,
+            (None, Some(f)) => rgit_porcelain::grep::search_from(src.data, f),
+            (None, None) => unreachable!("one of them"),
+        };
         let mut f = FileOut {
             p: self,
             m,

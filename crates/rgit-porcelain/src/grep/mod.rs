@@ -307,6 +307,54 @@ pub fn search<'d>(
     }
 }
 
+/// What [`search`] decides about `data`, without keeping the lines (a
+/// line is a slice of sixteen bytes, and the files of a tree searched
+/// on several threads add up): the same [`Found`] as
+/// `search(..).into_found()`.
+#[must_use]
+pub fn search_found(m: &Matcher, data: &[u8], max_count: Option<usize>, after: usize) -> Found {
+    if m.looks_ahead() || m.rules_out(data) {
+        return search(m, data, max_count, after).into_found();
+    }
+    let max = max_count.unwrap_or(usize::MAX);
+    let mut selected: Vec<bool> = Vec::with_capacity(data.len() / 40 + 1);
+    let mut count = 0;
+    let mut hits = vec![false; m.term_count()];
+    let mut start = 0;
+    while start < data.len() {
+        let (end, last) = match memchr::memchr(b'\n', &data[start..]) {
+            Some(n) => (start + n, start + n + 1 == data.len()),
+            None => (data.len(), true),
+        };
+        let l = &data[start..end];
+        if !hits.is_empty() {
+            m.term_hits(l, &mut hits);
+        }
+        let empty_tail = last && l.is_empty() && !m.selects_empty_tail();
+        let pick = count < max && !empty_tail && m.matches(l) != m.invert;
+        selected.push(pick);
+        count += usize::from(pick);
+        start = end + 1;
+    }
+    let looks_ahead = match selected.iter().rposition(|s| *s) {
+        Some(l) => selected.len() - 1 > l + after,
+        None => !selected.is_empty(),
+    };
+    if m.selects_eof_line() && count < max && data.ends_with(b"\n") && looks_ahead {
+        selected.push(true);
+        count += 1;
+    }
+    if hits.iter().any(|h| !h) {
+        count = 0;
+        selected.iter_mut().for_each(|s| *s = false);
+    }
+    Found {
+        selected,
+        count,
+        error: m.take_error(),
+    }
+}
+
 /// [`search`] for `-P` patterns. git jumps from a line that is not
 /// selected (and not after-context of a selected one) to the line of the
 /// earliest match in the rest of the file, matched as one text with line
@@ -523,6 +571,43 @@ mod tests {
             false,
             false,
         )
+    }
+
+    #[test]
+    fn search_found_decides_as_search_does() {
+        let datas: [&[u8]; 9] = [
+            b"",
+            b"\n",
+            b"a\n",
+            b"a",
+            b"a\n\n",
+            b"a\nb\n\nab\n",
+            b"xx\n\n\nax\nb",
+            b"b\nb\nb\n",
+            b"\n\na",
+        ];
+        for pats in [
+            &["a"][..],
+            &["a", "b"][..],
+            &["^$"][..],
+            &["x*"][..],
+            &["zzz"][..],
+        ] {
+            let m = matcher(pats);
+            for data in datas {
+                for max in [None, Some(1), Some(2)] {
+                    for after in [0, 1, 2] {
+                        let want = search(&m, data, max, after).into_found();
+                        let got = search_found(&m, data, max, after);
+                        assert_eq!(
+                            (got.selected, got.count),
+                            (want.selected, want.count),
+                            "{pats:?} {data:?} {max:?} {after}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
