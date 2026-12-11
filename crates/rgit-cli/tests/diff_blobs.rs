@@ -327,7 +327,8 @@ fn stat_dirty_files_warn_as_git_does() {
         .git(["config", "core.autocrlf", "input"])
         .git(["config", "core.safecrlf", "warn"])
         .write(".gitattributes", "conv.txt text\n")
-        .write("plain.bin", "p\nq\n")
+        .write("plain.bin", "p\r\nq\n")
+        .write("crlf.txt", "x\r\ny\r\n")
         .write("conv.txt", "a\nb\n")
         .git(["add", "."])
         .git(["commit", "-q", "-m", "A"]);
@@ -335,10 +336,12 @@ fn stat_dirty_files_warn_as_git_does() {
         return;
     }
     let work = fx.work_dir();
-    let run = |bin: &str| {
-        let touched = SystemTime::now() - Duration::from_secs(3600);
+    // (Each run gets other stat data: a run of git leaves the index
+    // refreshed with the stat data it saw.)
+    let run = |bin: &str, hours: u64| {
+        let touched = SystemTime::now() - Duration::from_secs(3600 * hours);
         std::fs::write(work.join("conv.txt"), "a\r\nb\n").unwrap();
-        for name in ["plain.bin", "conv.txt"] {
+        for name in ["plain.bin", "conv.txt", "crlf.txt"] {
             std::fs::File::options()
                 .write(true)
                 .open(work.join(name))
@@ -358,7 +361,8 @@ fn stat_dirty_files_warn_as_git_does() {
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     };
-    let want = run("git");
-    let got = run(env!("CARGO_BIN_EXE_rgit"));
+    let want = run("git", 2);
+    let got = run(env!("CARGO_BIN_EXE_rgit"), 3);
+    assert!(want.1.contains("plain.bin"), "{want:?}");
     assert_eq!(got, want);
 }
