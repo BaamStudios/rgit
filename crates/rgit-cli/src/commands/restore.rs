@@ -125,7 +125,16 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
     } else if how.overlay && how.source.is_some() {
         // Overlaying keeps what the source lacks, which only the files
         // of a differing directory tell.
+        // Only a pathspec that names or reaches into a sparse directory
+        // needs the comparison (`deep/deeper1` in the cone does not).
+        let reaches = ps.is_empty()
+            || crate::sparse_index::pathspec_reaches_inside(&index, &ps)
+            || index.entries().iter().any(|e| {
+                e.mode.is_dir()
+                    && ps.matches(e.path().strip_suffix(b"/").unwrap_or(e.path()))
+            });
         if index.is_sparse()
+            && reaches
             && !rgit_porcelain::sparse::same_as_tree(&index, how.source, |id| repo.read_tree_data(id))
         {
             // git expands the index (and says so) to compare it with the

@@ -400,3 +400,14 @@ fn checkout_of_a_tree_over_all_paths_expands() {
     step(&mut fx, &["ls-files", "--sparse", "--stage"]);
     step(&mut fx, &["status", "--porcelain=v2"]);
 }
+
+/// A pathspec inside the cone does not expand the sparse index (t1092
+/// "sparse-index is not expanded"), a pathspec reaching sparse directories
+/// does.
+#[test]
+fn checkout_of_a_tree_over_cone_paths_does_not_expand() {
+    let mut fx = fixture();
+    sparse_index(&mut fx, &["deep"]);
+    step(&mut fx, &["checkout", "side", "--", "deep"]);
+    step(&mut fx, &["ls-files", "--sparse", "--stage"]);
+}
