@@ -209,7 +209,7 @@ impl Index {
         let transformed = hooks.transform(path, self);
         let index = transformed.as_ref().unwrap_or(self);
         let mut file = LockFile::acquire(path, lock)?;
-        file.write_all(&index.file_bytes(path, lock, opts))?;
+        index.stream_file(path, lock, opts, &mut |b| file.write_all(b))?;
         file.commit()?;
         hooks.notify_written(path);
         Ok(())
@@ -235,13 +235,32 @@ impl Index {
         let target = file.target().to_path_buf();
         let transformed = hooks.transform(&target, self);
         let index = transformed.as_ref().unwrap_or(self);
-        let bytes = index.file_bytes(&target, &LockOptions::default(), opts);
-        file.write_all(&bytes)
+        index.stream_file(&target, &LockOptions::default(), opts, &mut |b| {
+            file.write_all(b)
+        })
     }
 
     /// The content of the index file at `path`; for a split index the
     /// shared index is written (or freshened) first. When it cannot be
     /// written the index is written whole, as git does.
+    /// [`Index::file_bytes`] handed to `sink` in parts when the index is
+    /// written whole (the file is not built in memory first).
+    fn stream_file(
+        &self,
+        path: &Path,
+        lock: &LockOptions,
+        opts: &WriteOptions,
+        sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        use crate::split::Plan;
+        if matches!(crate::split::plan(self, opts), Plan::Whole) {
+            crate::write::write_to(self, opts, crate::write::Content::Whole, Some(sink))?;
+            Ok(())
+        } else {
+            sink(&self.file_bytes(path, lock, opts))
+        }
+    }
+
     fn file_bytes(&self, path: &Path, lock: &LockOptions, opts: &WriteOptions) -> Vec<u8> {
         use crate::split::Plan;
         use crate::write::{Content, write};

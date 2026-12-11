@@ -837,7 +837,9 @@ impl Engine<'_> {
         for (src, dst) in renames {
             let (mut s, mut d) = (dirname(src), dirname(dst));
             while !s.is_empty() && s != d {
-                if pass.relevant_dir(self, side, s, other_added_dirs)? {
+                // Only a directory the other side added files to itself
+                // counts (not one above or below it).
+                if other_added_dirs.contains(s) && !pass.is_dir(self, side + 1, s)? {
                     *votes
                         .entry(s.to_vec())
                         .or_default()

@@ -1422,7 +1422,12 @@ pub(crate) fn two_way(
     if let Some(reference) = mtime {
         let _ = smudge_racy_entries(&mut index, reference, &checker);
     }
-    crate::switch_branch::write_index(repo, &index, lock)?;
+    // Without conflicts the index is what the next pick reads.
+    if result.is_none() && applied.errors.is_empty() {
+        crate::switch_branch::write_index_kept(repo, &index, lock)?;
+    } else {
+        crate::switch_branch::write_index(repo, &index, lock)?;
+    }
     if !applied.errors.is_empty() {
         for e in &applied.errors {
             eprintln!("error: {e}");

@@ -47,6 +47,42 @@ pub(crate) fn forget_cached_index() {
     INDEX_CACHE.with(|c| *c.borrow_mut() = None);
 }
 
+/// The index just written to the repository's index file, for the next
+/// read of it: what the file holds is what a read would return, so the
+/// read is spared (the stat data of the file are checked on every use).
+pub(crate) fn remember_written_index(repo: &Repo, index: &Index) {
+    let path = repo.index_path();
+    let Some(key) = index_file_key(&path) else {
+        return;
+    };
+    let mtime = index_mtime(&path).ok().flatten();
+    // Debug builds (the tests) check that a read would return the same.
+    #[cfg(debug_assertions)]
+    if let Ok((read, _, _)) = repo.read_index_uncached(true) {
+        let same = read.entries().len() == index.entries().len()
+            && read.entries().iter().zip(index.entries()).all(|(a, b)| {
+                a.path() == b.path()
+                    && a.stage() == b.stage()
+                    && a.mode == b.mode
+                    && a.id == b.id
+                    && a.flags.skip_worktree == b.flags.skip_worktree
+                    && a.stat == b.stat
+            })
+            && read.is_sparse() == index.is_sparse()
+            && read.cache_tree().is_some() == index.cache_tree().is_some();
+        assert!(same, "the written index differs from a read of it");
+    }
+    INDEX_CACHE.with(|c| {
+        *c.borrow_mut() = Some(CachedIndex {
+            key,
+            path,
+            index: index.clone(),
+            mtime,
+            flags: [false; 3],
+        });
+    });
+}
+
 /// Inode, size, change and modification times (nanoseconds) and device of
 /// the index file: what tells that it is the file read before.
 #[cfg(unix)]
@@ -386,7 +422,7 @@ impl Repo {
         }
     }
 
-    fn read_index_uncached(
+    pub(crate) fn read_index_uncached(
         &self,
         keep_sparse: bool,
     ) -> Result<(Index, Option<Time>, [bool; 3]), Die> {

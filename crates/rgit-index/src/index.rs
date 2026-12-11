@@ -390,10 +390,7 @@ impl Index {
         let mut seen = std::collections::HashSet::new();
         if !sorted {
             seen.reserve(entries.len());
-            if !entries
-                .iter()
-                .all(|e| seen.insert((&*e.path, e.stage)))
-            {
+            if !entries.iter().all(|e| seen.insert((&*e.path, e.stage))) {
                 return false;
             }
         }

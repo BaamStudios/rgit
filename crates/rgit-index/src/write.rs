@@ -80,6 +80,24 @@ pub(crate) fn serialize(index: &Index, opts: &WriteOptions) -> Vec<u8> {
 }
 
 pub(crate) fn write(index: &Index, opts: &WriteOptions, content: Content<'_>) -> Vec<u8> {
+    write_to(index, opts, content, None).unwrap_or_default()
+}
+
+/// Where [`write_to`] hands the finished parts of the file: the file is
+/// not held in memory as a whole.
+pub(crate) type Sink<'a> = &'a mut dyn FnMut(&[u8]) -> std::io::Result<()>;
+
+/// What is held back before the finished part of the file goes to the sink.
+const FLUSH_AT: usize = 1 << 20;
+
+/// [`write`] that hands the file to `sink` as it goes (the returned
+/// vector is empty then); without a sink the whole file is returned.
+pub(crate) fn write_to(
+    index: &Index,
+    opts: &WriteOptions,
+    content: Content<'_>,
+    mut sink: Option<Sink<'_>>,
+) -> std::io::Result<Vec<u8>> {
     let kind = index.kind;
     let version = index.write_version(opts);
     let is_shared = matches!(content, Content::Shared);
@@ -91,13 +109,18 @@ pub(crate) fn write(index: &Index, opts: &WriteOptions, content: Content<'_>) ->
     };
     // Room for the whole file, so that it is not copied while it grows
     // (reserved pages that are not written to cost no memory).
-    let mut out = Vec::with_capacity(
+    let mut out = Vec::with_capacity(if sink.is_some() {
+        2 * FLUSH_AT
+    } else {
         (1 << 20)
             + entries
                 .iter()
                 .map(|(e, nameless)| 80 + if *nameless { 0 } else { e.path.len() })
-                .sum::<usize>(),
-    );
+                .sum::<usize>()
+    });
+    // What went to the sink already, and its checksum so far.
+    let mut flushed = 0usize;
+    let mut running: Option<Hasher> = None;
     out.extend_from_slice(SIGNATURE);
     out.extend_from_slice(&version.to_be_bytes());
     out.extend_from_slice(
@@ -120,7 +143,7 @@ pub(crate) fn write(index: &Index, opts: &WriteOptions, content: Content<'_>) ->
         let start = out.len();
         let block_start = block_size.is_some_and(|n| i % n == 0);
         if block_start {
-            blocks.push((start, 0));
+            blocks.push((flushed + start, 0));
         }
         if let Some(b) = blocks.last_mut() {
             b.1 += 1;
@@ -179,8 +202,18 @@ pub(crate) fn write(index: &Index, opts: &WriteOptions, content: Content<'_>) ->
             let padded = (len + 8) & !7;
             out.resize(start + padded, 0);
         }
+        if out.len() >= FLUSH_AT {
+            if let Some(sink) = sink.as_mut() {
+                running
+                    .get_or_insert_with(|| Hasher::new_checksum(kind))
+                    .update(&out);
+                sink(&out)?;
+                flushed += out.len();
+                out.clear();
+            }
+        }
     }
-    let entries_end = out.len();
+    let entries_end = flushed + out.len();
 
     // (signature, size) of every extension, for the EOIE hash.
     let mut written: Vec<([u8; 4], u32)> = Vec::new();
@@ -198,7 +231,7 @@ pub(crate) fn write(index: &Index, opts: &WriteOptions, content: Content<'_>) ->
     }
     if is_shared {
         trailer(&mut out, kind, false);
-        return out;
+        return Ok(out);
     }
     // Like git, no cache tree while an entry has a null id
     // (GIT_ALLOW_NULL_SHA1): the trees could not be written.
@@ -238,8 +271,27 @@ pub(crate) fn write(index: &Index, opts: &WriteOptions, content: Content<'_>) ->
         push_extension(&mut out, &mut Vec::new(), b"EOIE", &data);
     }
 
-    trailer(&mut out, kind, opts.skip_hash);
-    out
+    match (running, sink) {
+        (Some(mut hasher), Some(sink)) => {
+            if opts.skip_hash {
+                out.resize(out.len() + kind.byte_len(), 0);
+            } else {
+                hasher.update(&out);
+                out.extend_from_slice(finish(hasher).as_bytes());
+            }
+            sink(&out)?;
+            Ok(Vec::new())
+        }
+        (None, Some(sink)) => {
+            trailer(&mut out, kind, opts.skip_hash);
+            sink(&out)?;
+            Ok(Vec::new())
+        }
+        _ => {
+            trailer(&mut out, kind, opts.skip_hash);
+            Ok(out)
+        }
+    }
 }
 
 fn be32(n: usize) -> [u8; 4] {

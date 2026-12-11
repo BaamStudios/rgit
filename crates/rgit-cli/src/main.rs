@@ -817,6 +817,13 @@ const PACK_COMMANDS: &[&str] = &[
     "verify-pack",
 ];
 
+/// [`PACK_COMMANDS`] that do not give code pages back while they run: they
+/// end within a fraction of a second, the code they touch is a few
+/// megabytes, and re-reading it every millisecond costs more time than
+/// the memory is worth.
+#[cfg(target_os = "linux")]
+const UNTRIMMED_COMMANDS: &[&str] = &["am", "cherry-pick", "merge", "rebase", "revert"];
+
 /// Commands that touch little memory and end quickly: transparent huge
 /// pages only cost them time (each 2 MiB page is zeroed on first touch)
 /// and memory, while the commands that walk history gain from them
@@ -1187,7 +1194,7 @@ fn main() {
     {
         let argv: Vec<_> = std::env::args_os().take(16).collect();
         if command_name(argv.iter().map(std::ffi::OsString::as_os_str))
-            .is_some_and(|c| PACK_COMMANDS.contains(&c))
+            .is_some_and(|c| PACK_COMMANDS.contains(&c) && !UNTRIMMED_COMMANDS.contains(&c))
         {
             trim_code_pages();
         }

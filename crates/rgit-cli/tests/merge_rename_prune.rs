@@ -238,3 +238,53 @@ fn a_renamed_file_made_a_link_and_moved_by_a_directory_rename() {
             .run();
     }
 }
+
+/// A directory rename counts only for a directory the other side added
+/// files to itself (not for one above it, a file moved there is no addition):
+/// `e/b` goes to `c/b`, although `c` moved to `a/c`.
+#[test]
+fn directory_renames_count_where_the_other_side_added_files_itself() {
+    let body: String = (0..10).map(|i| format!("line {i}\n")).collect();
+    for extra in [
+        None,
+        Some("c/g.h"),
+        Some("c/b/q"),
+        Some("c/b/c/q"),
+        Some("c/b/d/q"),
+    ] {
+        let mut fx = Fixture::new()
+            .rgit(env!("CARGO_BIN_EXE_rgit"))
+            .git(["init", "-q", "-b", "base"]);
+        if fx.is_skipped() {
+            return;
+        }
+        fx = fx
+            .write("c/b/c/c/m.c", &body)
+            .write("e/b/d/j.h", "j\n")
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "base"])
+            .tick()
+            .git(["checkout", "-q", "-b", "ours"])
+            .remove("e/b/d/j.h")
+            .write("c/b/d/j.h", "j\n");
+        if let Some(extra) = extra {
+            fx = fx.write(extra, "extra\n");
+        }
+        fx = fx
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "ours"])
+            .tick()
+            .git(["checkout", "-q", "-b", "theirs", "base"])
+            .remove("c/b/c/c/m.c")
+            .write("a/c/b/c/c/m.c", &body)
+            .write("e/b/h.c", "h\n")
+            .git(["add", "-A"])
+            .git(["commit", "-q", "-m", "theirs"])
+            .tick();
+        for (x, y) in [("ours", "theirs"), ("theirs", "ours")] {
+            fx.compare(["merge-tree", "--write-tree", "--messages", x, y])
+                .checks(Check::OUTPUT)
+                .run();
+        }
+    }
+}
