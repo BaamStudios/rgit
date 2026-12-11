@@ -1276,10 +1276,20 @@ fn delta_islands_choose_bases_like_git() {
             let want = run_input(&fx, fx.reference_git(), &args, revs, &[]);
             let got = run_input(&fx, rgit, &args, revs, &[]);
             assert!(want.status.success() && got.status.success());
-            assert_eq!(
+            let (want_pairs, got_pairs) = (
                 delta_pairs(&fx, &want.stdout),
                 delta_pairs(&fx, &got.stdout),
-                "{cfg:?} {extra:?}"
+            );
+            // The deltas stored by the setup's repack, for the log of a
+            // platform where the two differ.
+            assert!(
+                want_pairs == got_pairs,
+                "{cfg:?} {extra:?}\nstored: {}\ngit: {want_pairs:?}\nrgit: {got_pairs:?}",
+                String::from_utf8_lossy(&fx.git_stdout([
+                    "cat-file",
+                    "--batch-all-objects",
+                    "--batch-check=%(objectname) %(objecttype) %(deltabase)",
+                ]))
             );
         }
     }
