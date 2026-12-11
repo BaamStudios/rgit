@@ -902,7 +902,7 @@ fn many_files_on_threads() {
             3 => format!("\u{0}binary alpha {i}\n"),
             _ => String::new(),
         };
-        fx = fx.write(&format!("d{}/f{i}", i % 7), body);
+        fx = fx.write(format!("d{}/f{i}", i % 7), body);
     }
     let mut fx = fx.git(["add", "."]).git(["commit", "-q", "-m", "x"]);
     let lists: &[&[&str]] = &[
