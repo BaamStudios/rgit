@@ -840,6 +840,61 @@ fn midx_duplicates_compare_whole_seconds() {
     }
 }
 
+/// What a pack says without the bytes of its deflate streams: per entry
+/// its type, the base of a delta (as the number of the entry, or the
+/// object name) and the inflated data, in the order of the pack.
+fn pack_entries(pack: &[u8]) -> Vec<(u8, Option<String>, Vec<u8>)> {
+    use flate2::{Decompress, FlushDecompress};
+    let count = u32::from_be_bytes(pack[8..12].try_into().unwrap()) as usize;
+    let mut pos = 12;
+    let mut starts: Vec<usize> = Vec::new();
+    let mut out = Vec::new();
+    for _ in 0..count {
+        starts.push(pos);
+        let mut c = pack[pos];
+        pos += 1;
+        let kind = (c >> 4) & 7;
+        let mut size = u64::from(c & 15);
+        let mut shift = 4;
+        while c & 0x80 != 0 {
+            c = pack[pos];
+            pos += 1;
+            size |= u64::from(c & 0x7f) << shift;
+            shift += 7;
+        }
+        let base = match kind {
+            6 => {
+                let mut c = pack[pos];
+                pos += 1;
+                let mut off = u64::from(c & 0x7f);
+                while c & 0x80 != 0 {
+                    c = pack[pos];
+                    pos += 1;
+                    off = ((off + 1) << 7) | u64::from(c & 0x7f);
+                }
+                let at = starts.last().unwrap() - off as usize;
+                Some(format!(
+                    "#{}",
+                    starts.iter().position(|s| *s == at).unwrap()
+                ))
+            }
+            7 => {
+                let id = &pack[pos..pos + 20];
+                pos += 20;
+                Some(id.iter().map(|b| format!("{b:02x}")).collect())
+            }
+            _ => None,
+        };
+        let mut data = vec![0u8; size as usize];
+        let mut z = Decompress::new(true);
+        z.decompress(&pack[pos..], &mut data, FlushDecompress::Finish)
+            .unwrap();
+        pos += z.total_in() as usize;
+        out.push((kind, base, data));
+    }
+    out
+}
+
 /// The bytes `pack-objects --stdout --revs` of `bin` writes for `revs`
 /// with `config`.
 fn pack_bytes(fx: &Fixture, bin: &Path, config: &str, revs: &str, extra: &[&str]) -> Vec<u8> {
@@ -882,6 +937,8 @@ fn pack_reuse_writes_verbatim_like_git() {
         return;
     }
     let rgit = Path::new(env!("CARGO_BIN_EXE_rgit"));
+    let zlib_ng =
+        String::from_utf8_lossy(&fx.git_stdout(["version", "--build-options"])).contains("zlib-ng");
     let check = |fx: &Fixture, configs: &[&str]| {
         for config in configs.iter().copied() {
             for revs in [
@@ -902,7 +959,14 @@ fn pack_reuse_writes_verbatim_like_git() {
                         std::fs::write(d.join("got.pack"), &got).unwrap();
                         copy_dir(&fx.work_dir(), &d.join("repo"));
                     }
-                    assert!(want == got, "{config} {revs:?} {extra:?}");
+                    // The deflated bytes of the objects written anew depend on
+                    // the zlib git was built with (rgit matches zlib-ng).
+                    let same = if zlib_ng {
+                        want == got
+                    } else {
+                        pack_entries(&want) == pack_entries(&got)
+                    };
+                    assert!(same, "{config} {revs:?} {extra:?}");
                 }
             }
         }
@@ -1366,7 +1430,7 @@ fn repack_lists_indexed_objects_after_commits() {
     fx.compare([
         "-c",
         "alias.chk=!git repack -Ad -q && git cat-file --batch-all-objects \
-         --batch-check='%(objectname) %(objecttype) %(objectsize:disk) %(deltabase)'",
+         --batch-check='%(objectname) %(objecttype) %(deltabase)'",
         "chk",
     ])
     .checks([Check::ExitCode, Check::Stdout])
