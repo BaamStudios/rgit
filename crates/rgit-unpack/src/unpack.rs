@@ -856,8 +856,7 @@ pub fn plan(
     }
     u.apply_sparse()?;
     u.result.extend(whole);
-    let mut out = index.clone();
-    out.clear_entries();
+    let mut out = index.clone_empty();
     // Like git, a result of unpacking trees has no resolve undo records.
     out.clear_resolve_undo();
     out.set_cache_tree(None);
@@ -915,6 +914,9 @@ fn split_sparse(
     if !index.is_sparse() {
         return Ok((Vec::new(), None));
     }
+    if !index.entries().iter().any(|e| e.mode.is_dir()) {
+        return Ok((Vec::new(), None));
+    }
     let dirs: Vec<&Entry> = index.entries().iter().filter(|e| e.mode.is_dir()).collect();
     let is_tree = |id: &ObjectId| matches!(odb.read_raw(id), Ok(Some(raw)) if raw.kind == rgit_object::ObjectKind::Tree);
     let mut kept: Vec<Entry> = Vec::new();
@@ -962,12 +964,7 @@ fn split_sparse(
             }
         }
     }
-    let mut rest = index.clone();
-    for pos in (0..rest.len()).rev() {
-        if rest.entries()[pos].mode.is_dir() && !expand.contains(rest.entries()[pos].path()) {
-            rest.remove_at(pos);
-        }
-    }
+    let mut rest = index.without_dir_entries(&|p| expand.contains(p));
     if !expand.is_empty() {
         let mut read = |id: &ObjectId| match odb.read_raw(id) {
             Ok(Some(raw)) if raw.kind == rgit_object::ObjectKind::Tree => Some(raw.data.to_vec()),
@@ -1207,8 +1204,7 @@ fn three_way(
         return Err(Error::Rejected(u.rejection));
     }
     u.apply_sparse()?;
-    let mut out = index.clone();
-    out.clear_entries();
+    let mut out = index.clone_empty();
     // Like git, a result of unpacking trees has no resolve undo records.
     out.clear_resolve_undo();
     out.set_cache_tree(None);
@@ -1660,6 +1656,7 @@ impl<'o> Unpacker<'_, 'o, '_> {
         let result = std::mem::take(&mut self.result);
         let mut out = Vec::with_capacity(result.len());
         let mut last_unmerged: Option<Vec<u8>> = None;
+        let mut cursor = 0;
         for mut r in result {
             let path = r.path().to_vec();
             if r.stage() != Stage::MERGED {
@@ -1681,7 +1678,22 @@ impl<'o> Unpacker<'_, 'o, '_> {
             }
             let want_skip =
                 !sparse.includes(&path) && self.opts.visible.binary_search(&path).is_err();
-            let old = self.index.get(&path, Stage::MERGED);
+            let old = {
+                // The results come in path order, as the entries do: go
+                // on from where the last one was found.
+                let ents = self.index.entries();
+                if cursor > 0 && cursor <= ents.len() && ents[cursor - 1].path() >= path.as_slice()
+                {
+                    cursor = ents.partition_point(|e| e.path() < path.as_slice());
+                }
+                while cursor < ents.len() && ents[cursor].path() < path.as_slice() {
+                    cursor += 1;
+                }
+                ents[cursor..]
+                    .iter()
+                    .take_while(|e| e.path() == path.as_slice())
+                    .find(|e| e.stage() == Stage::MERGED)
+            };
             if !update {
                 r.flags.skip_worktree = match old {
                     Some(o) => o.flags.skip_worktree,

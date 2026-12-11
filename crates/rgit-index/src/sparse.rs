@@ -18,6 +18,7 @@
 
 use rgit_hash::{HashKind, ObjectId};
 
+use crate::CacheTree;
 use crate::entry::{Entry, Flags, Mode, Stage, Stat};
 use crate::tree::TreeNode;
 use crate::{Error, Index};
@@ -208,14 +209,24 @@ impl Index {
     /// left alone with everything below them; without a valid root nothing
     /// changes.
     pub fn collapse_sparse(&self, rules: &CollapseRules<'_>) -> Index {
-        let mut out = self.clone();
-        let Some(tree) = &self.tree else {
-            return out;
+        match &self.tree {
+            Some(tree) => self.collapse_sparse_with(tree, rules),
+            None => self.clone(),
+        }
+    }
+
+    /// [`Index::collapse_sparse`] of this index with `tree` as its cache
+    /// tree, without copying the entries first.
+    pub fn collapse_sparse_with(&self, tree: &CacheTree, rules: &CollapseRules<'_>) -> Index {
+        let with_tree = |sparse: bool| {
+            let mut out = self.clone();
+            out.tree = Some(tree.clone());
+            out.sparse |= sparse;
+            out
         };
         if !tree.root.is_valid() {
-            return out;
+            return with_tree(false);
         }
-        out.sparse = true;
         let mut entries = Vec::with_capacity(self.entries.len());
         let mut collapsed = Vec::new();
         walk(
@@ -227,14 +238,16 @@ impl Index {
             &mut collapsed,
         );
         if collapsed.is_empty() {
-            return out;
+            return with_tree(true);
         }
+        let mut out = self.shell();
+        out.sparse = true;
         out.entries = entries;
-        if let Some(tree) = &mut out.tree {
-            for (dir, count) in &collapsed {
-                collapse_node(&mut tree.root, dir, *count);
-            }
+        let mut tree = tree.clone();
+        for (dir, count) in &collapsed {
+            collapse_node(&mut tree.root, dir, *count);
         }
+        out.tree = Some(tree);
         out
     }
 }

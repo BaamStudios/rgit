@@ -59,6 +59,53 @@ pub struct Index {
 }
 
 impl Index {
+    /// A copy of the index without its entries.
+    pub fn clone_empty(&self) -> Index {
+        self.shell()
+    }
+
+    /// A copy of the index in which the sparse directory entries `keep`
+    /// does not accept (given the path with the trailing `/`) are
+    /// removed, as [`Index::remove_at`] would, in one pass.
+    pub fn without_dir_entries(&self, keep: &dyn Fn(&[u8]) -> bool) -> Index {
+        let mut out = self.shell();
+        let mut dropped = Vec::new();
+        out.entries.reserve(self.entries.len());
+        for e in &self.entries {
+            if e.mode.is_dir() && !keep(&e.path) {
+                dropped.push(e);
+            } else {
+                out.entries.push(e.clone());
+            }
+        }
+        for e in dropped.into_iter().rev() {
+            out.invalidate_path(&e.path);
+            out.note_removed(e);
+        }
+        out
+    }
+
+    /// A copy of everything but the entries.
+    pub(crate) fn shell(&self) -> Index {
+        Index {
+            kind: self.kind,
+            version: self.version,
+            entries: Vec::new(),
+            tree: self.tree.clone(),
+            resolve_undo: self.resolve_undo.clone(),
+            untracked: self.untracked.clone(),
+            split: self.split.clone(),
+            ignored: self.ignored.clone(),
+            dropped: self.dropped.clone(),
+            checksum: self.checksum,
+            sparse_origin: self.sparse_origin.clone(),
+            sparse: self.sparse,
+            fsmonitor: self.fsmonitor.clone(),
+            fsmonitor_dirty: self.fsmonitor_dirty.clone(),
+            fsmonitor_run: self.fsmonitor_run,
+        }
+    }
+
     /// An empty index without a format version: it is written in the
     /// version [`WriteOptions::default_version`] names (`index.version`).
     pub fn new(kind: HashKind) -> Index {
@@ -342,14 +389,26 @@ impl Index {
         {
             return false;
         }
+        // The leading directories an entry shares with the one before it
+        // (at the same stage) have been looked at already.
+        let mut prev: Option<&Entry> = None;
         entries.iter().all(|e| {
+            let shared = match prev.replace(e) {
+                Some(p) if p.stage == e.stage => p
+                    .path
+                    .iter()
+                    .zip(&e.path)
+                    .take_while(|(a, b)| a == b)
+                    .count(),
+                _ => 0,
+            };
             (opts.skip_path_check || verify_path_mode(&e.path, e.mode, &opts.paths))
                 && (opts.skip_df_check
                     || (e
                         .path
                         .iter()
                         .enumerate()
-                        .filter(|(_, b)| **b == b'/')
+                        .filter(|(i, b)| **b == b'/' && *i >= shared)
                         .all(|(i, _)| {
                             let dir = &e.path[..i];
                             !seen.contains(&(dir, e.stage)) && self.position(dir, e.stage).is_err()
