@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -73,6 +73,8 @@ impl<S: ObjectSource + ?Sized> Reader<'_, S> {
 /// Delta search settings (see [`WriteOptions`](super::WriteOptions)).
 #[derive(Debug, Clone)]
 pub(crate) struct SearchOptions {
+    /// Called by a search thread after each piece.
+    pub release_memory: Option<fn()>,
     pub window: usize,
     pub window_memory: u64,
     pub max_depth: u32,
@@ -244,40 +246,126 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
                 b.pos,
             ))
     });
-    let pieces = split(&cands, opts.threads.max(1), opts.window);
-    let cache = (CACHE_TOTAL / pieces.len().max(1)).clamp(THREAD_CACHE_MIN, THREAD_CACHE_MAX);
+    // More pieces than threads, taken by the threads one after the other,
+    // the costliest first: a piece that takes long does not hold up the
+    // others, and a thread works on one piece at a time.
+    let threads = opts.threads.max(1);
+    // (A single thread searches the whole list in one piece.)
+    let pieces = split(
+        &cands,
+        if threads == 1 {
+            1
+        } else {
+            threads * PIECES_PER_THREAD
+        },
+        opts.window,
+    );
+    // A thread of a many-threaded machine is mostly the second thread of a
+    // core: it adds little speed, but a window of objects and their tables
+    // to hold.
+    let workers = (if threads >= 24 { threads / 2 } else { threads }).min(pieces.len());
+    let cache = (CACHE_TOTAL / workers).clamp(THREAD_CACHE_MIN, THREAD_CACHE_MAX);
     let reader = || Reader {
         source,
         packs,
         cache: DeltaBaseCache::new(cache),
     };
     if pieces.len() <= 1 {
-        return search_piece(reader(), &cands, opts, meter);
+        return search_piece(&mut reader(), &cands, opts, meter);
     }
-    std::thread::scope(|s| {
-        let handles: Vec<_> = pieces
-            .iter()
-            .map(|r| {
-                let piece = &cands[r.clone()];
-                let reader = reader();
-                s.spawn(move || search_piece(reader, piece, opts, meter))
+    let mut order: Vec<usize> = (0..pieces.len()).collect();
+    order.sort_by_key(|&i| {
+        std::cmp::Reverse(cands[pieces[i].clone()].iter().map(cost).sum::<u64>())
+    });
+    // What each piece holds at most: the objects of its window and their
+    // tables. Pieces start while what the running ones hold, with this
+    // one, stays within a budget (an idle thread takes a smaller piece
+    // when the next one is too large; the first piece always starts).
+    let needs: Vec<u64> = pieces
+        .iter()
+        .map(|r| window_need(&cands[r.clone()], opts.window))
+        .collect();
+    let queue = Mutex::new((order, 0u64));
+    let freed = Condvar::new();
+    let done = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut reader = reader();
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = {
+                            let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                            loop {
+                                if q.0.is_empty() {
+                                    return Ok::<_, WriteError>(mine);
+                                }
+                                let busy = q.1;
+                                let pick = q
+                                    .0
+                                    .iter()
+                                    .position(|&i| busy == 0 || busy + needs[i] <= WINDOW_BUDGET);
+                                if let Some(at) = pick {
+                                    let i = q.0.remove(at);
+                                    q.1 += needs[i];
+                                    break i;
+                                }
+                                q = freed.wait(q).unwrap_or_else(|e| e.into_inner());
+                            }
+                        };
+                        let piece = &cands[pieces[i].clone()];
+                        let found = search_piece(&mut reader, piece, opts, meter);
+                        if let Some(release) = opts.release_memory {
+                            release();
+                        }
+                        queue.lock().unwrap_or_else(|e| e.into_inner()).1 -= needs[i];
+                        freed.notify_all();
+                        mine.push((i, found?));
+                    }
+                })
             })
             .collect();
-        let mut out = Vec::new();
+        let mut all: Vec<(usize, Vec<(usize, Found)>)> = Vec::new();
         for h in handles {
-            out.extend(h.join().expect("delta search thread")?);
+            all.extend(h.join().expect("delta search thread")?);
         }
-        Ok(out)
-    })
+        Ok::<_, WriteError>(all)
+    })?;
+    // In the order of the pieces, whichever thread searched them.
+    let mut done = done;
+    done.sort_by_key(|(i, _)| *i);
+    Ok(done.into_iter().flat_map(|(_, found)| found).collect())
 }
 
+/// What the windows of the running search pieces may hold, about.
+const WINDOW_BUDGET: u64 = 48 << 20;
+
+/// The most a piece's window holds: the content of its objects and the
+/// table of each (about the size of its object).
+fn window_need(piece: &[Candidate], window: usize) -> u64 {
+    let slots = window + 1;
+    let mut sum = 0u64;
+    let mut most = 0u64;
+    for (i, c) in piece.iter().enumerate() {
+        sum += c.size * 2;
+        if i >= slots {
+            sum -= piece[i - slots].size * 2;
+        }
+        most = most.max(sum);
+    }
+    most
+}
+
+/// Search pieces per thread: they even out what the pieces cost.
+const PIECES_PER_THREAD: usize = 4;
+
 /// What searching `c` costs, about: an object that is not searched (it
-/// keeps a delta from a pack, or is only a base) is cheap. Size does not
-/// count: the few large objects would then spread over all threads, each
-/// holding a window of them.
+/// keeps a delta from a pack, or is only a base) is cheap, and one that is
+/// searched costs by its size (up to a limit): comparing it with the
+/// objects of its window is a pass over both.
 fn cost(c: &Candidate) -> u64 {
     if c.fixed_depth.is_none() && !c.base_only {
-        1024
+        64 + c.size.min(1 << 20) / 16
     } else {
         64
     }
@@ -325,7 +413,7 @@ fn split(cands: &[Candidate], threads: usize, window: usize) -> Vec<std::ops::Ra
 }
 
 fn search_piece<S: ObjectSource + ?Sized>(
-    mut reader: Reader<'_, S>,
+    reader: &mut Reader<'_, S>,
     piece: &[Candidate],
     opts: &SearchOptions,
     meter: Option<&Mutex<Progress>>,
@@ -361,7 +449,7 @@ fn search_piece<S: ObjectSource + ?Sized>(
             if window.len() > opts.window {
                 window.pop_front();
             }
-            let found = best_delta(&mut window, cand, &mut data, &mut reader, opts, &roots)?;
+            let found = best_delta(&mut window, cand, &mut data, reader, opts, &roots)?;
             if let Some((slot, delta)) = found {
                 depth = window[slot].depth + 1;
                 let base = window[slot].cand.pos as usize;

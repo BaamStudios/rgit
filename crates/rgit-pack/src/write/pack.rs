@@ -475,6 +475,7 @@ fn write_impl<W: Write, S: ObjectSource + Sync + ?Sized>(
             });
         }
         let search_opts = SearchOptions {
+            release_memory: opts.release_memory,
             window: opts.window,
             window_memory: opts.window_memory,
             max_depth,
