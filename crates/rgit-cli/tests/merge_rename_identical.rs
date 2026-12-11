@@ -14,6 +14,12 @@ fn body() -> String {
 /// One case: `src` is deleted by `ours`, which adds `dests` (same
 /// content); `theirs` changes `src` and adds `adds`.
 fn case(src: &str, dests: &[&str], adds: &[&str]) {
+    case_with(src, dests, adds, false);
+}
+
+/// [`case`]; with `inexact` the added files differ a little from the
+/// deleted one (a rename found by similarity).
+fn case_with(src: &str, dests: &[&str], adds: &[&str], inexact: bool) {
     let mut fx = Fixture::new()
         .rgit(env!("CARGO_BIN_EXE_rgit"))
         .git(["init", "-q", "-b", "base"]);
@@ -29,7 +35,12 @@ fn case(src: &str, dests: &[&str], adds: &[&str]) {
         .git(["checkout", "-q", "-b", "ours"])
         .git(["rm", "-q", src]);
     for d in dests {
-        fx = fx.write(*d, body());
+        let text = if inexact {
+            body().replace("line 3", "line three")
+        } else {
+            body()
+        };
+        fx = fx.write(*d, text);
     }
     fx = fx
         .git(["add", "-A"])
@@ -96,4 +107,29 @@ fn directories_the_other_side_changed_count_as_shared() {
     }
     case("c/d/a/e/j", &["e/i", "d/d/c/l.c"], &["d/q"]);
     case("c/d/a/e/j", &["x/e/i", "d/d/c/l.c"], &["d/q"]);
+}
+
+#[test]
+fn directories_with_hashes_in_one_bucket_the_later_name_first() {
+    // aa, eu and hn hash to the same bucket.
+    case("zz", &["aa/n", "eu/n"], &[]);
+    case("zz", &["aa/n", "eu/n", "hn/n"], &[]);
+    case("zz", &["ev/n", "kd/n"], &[]);
+}
+
+#[test]
+fn changed_directories_children_before_their_parent() {
+    let dests = ["b/k", "c/k", "d/c/k", "e/k", "b/b/k", "c/d/k", "e/e/k"];
+    let adds = ["b/q", "c/q", "d/c/q", "e/q", "b/b/q", "c/d/q", "e/e/q"];
+    case("a/f", &dests, &adds);
+    case("a/f", &["b/k", "d/c/k"], &["b/a/r", "b/b/q", "d/c/q"]);
+    case("a/f", &["b/k", "d/c/k"], &["b/a/r"]);
+}
+
+#[test]
+fn similar_files_of_the_same_content_in_the_same_order() {
+    let dests = ["a/n", "b/n", "c/n", "d/n", "e/n", "a/a/n", "b/a/n", "e/e/n"];
+    case_with("zz", &dests, &[], true);
+    case_with("a/f", &["b/k", "d/c/k"], &["b/a/r", "b/b/q", "d/c/q"], true);
+    case_with("zz", &["aa/n", "eu/n", "hn/n"], &[], true);
 }

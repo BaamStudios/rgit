@@ -527,12 +527,8 @@ impl Engine<'_> {
                 d = dirname(d);
             }
         }
-        let dest_key = |di: usize| -> (u8, i64, Vec<u8>) {
-            let path = &dests[di].0;
-            let Some(k) = by_oid.get(&dests[di].1.oid).and_then(|c| c.first()) else {
-                return (1, 0, path.clone());
-            };
-            let sdir: Vec<&[u8]> = split_dir(dirname(&sources[*k].0.0));
+        let rank = |path: &Vec<u8>, source: &[u8]| -> DestKey {
+            let sdir: Vec<&[u8]> = split_dir(dirname(source));
             let ddir_bytes = dirname(path);
             let ddir: Vec<&[u8]> = split_dir(ddir_bytes);
             let mut shared = sdir.iter().zip(&ddir).take_while(|(x, y)| x == y).count();
@@ -559,10 +555,21 @@ impl Engine<'_> {
                 depth -= 1;
             }
             if shared == ddir.len() {
-                return (0, -(ddir.len() as i64), path.clone());
+                // Children before their parent, siblings by name.
+                let mut dir = ddir_bytes.to_vec();
+                dir.push(0xff);
+                return DestKey::Near(dir, path.clone());
             }
             let prefix = ddir[..=shared].join(&b'/');
-            (1, i64::from(fnv1(&prefix) & 63), path.clone())
+            // Directories whose hashes share a bucket: the later one first.
+            DestKey::Hashed(fnv1(&prefix) & 63, prefix, path.clone())
+        };
+        let dest_key = |di: usize| -> DestKey {
+            let path = &dests[di].0;
+            match by_oid.get(&dests[di].1.oid).and_then(|c| c.first()) {
+                Some(k) => rank(path, &sources[*k].0.0),
+                None => DestKey::Hashed(0, Vec::new(), path.clone()),
+            }
         };
         // A file the other side has too (the same content) comes first.
         let mut per_oid: HashMap<ObjectId, usize> = HashMap::new();
@@ -575,7 +582,7 @@ impl Engine<'_> {
                 shared[di] = pass.get(self, other, dpath)? == Some(*dv);
             }
         }
-        let keys: Vec<(u8, i64, Vec<u8>)> = (0..dests.len()).map(dest_key).collect();
+        let keys: Vec<DestKey> = (0..dests.len()).map(dest_key).collect();
         let mut order: Vec<usize> = (0..dests.len()).collect();
         order.sort_by(|&a, &b| {
             shared[b]
@@ -727,10 +734,21 @@ impl Engine<'_> {
             return Ok(out);
         }
         let nsrc = pairs.len();
-        for (di, (path, v)) in dests.iter().enumerate() {
-            if !matched[di] && kind(v.mode) != Kind::Gitlink {
-                pairs.push(FilePair::new(None, Some(side_of(path, v))));
-            }
+        // Destinations of the same content tie; they come in the order of
+        // the exact renames, relative to the first source.
+        let reference = sources
+            .iter()
+            .enumerate()
+            .find(|(k, (_, need))| !used[*k] && *need != Need::No)
+            .map(|(_, ((p, _), _))| p.clone())
+            .unwrap_or_default();
+        let mut open: Vec<usize> = (0..dests.len())
+            .filter(|&di| !matched[di] && kind(dests[di].1.mode) != Kind::Gitlink)
+            .collect();
+        open.sort_by_cached_key(|&di| rank(&dests[di].0, &reference));
+        for di in open {
+            let (path, v) = dests[di];
+            pairs.push(FilePair::new(None, Some(side_of(path, v))));
         }
         let ndst = pairs.len() - nsrc;
         let limit = self.opts.rename_limit as u128;
@@ -743,7 +761,6 @@ impl Engine<'_> {
                 .collect();
             self.objects.prefetch(&ids);
         }
-        pairs.sort_by(|a, b| pair_path(a).cmp(pair_path(b)));
         let dopts = diffcore::Options {
             detect: Detect::Renames,
             rename_score: self.opts.rename_score,
@@ -1283,6 +1300,36 @@ fn split_dir(d: &[u8]) -> Vec<&[u8]> {
     }
 }
 
+/// Where among files of the same content a destination comes: those in
+/// the directories on the way to the source or in the ones the other side
+/// changed first (children before their parent), then by the hash bucket
+/// of the first new directory (of two directories in one bucket the later
+/// name first), then by name.
+#[derive(PartialEq, Eq)]
+enum DestKey {
+    Near(Vec<u8>, Vec<u8>),
+    Hashed(u32, Vec<u8>, Vec<u8>),
+}
+
+impl Ord for DestKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Near(a, p), Self::Near(b, q)) => a.cmp(b).then_with(|| p.cmp(q)),
+            (Self::Near(..), Self::Hashed(..)) => std::cmp::Ordering::Less,
+            (Self::Hashed(..), Self::Near(..)) => std::cmp::Ordering::Greater,
+            (Self::Hashed(x, a, p), Self::Hashed(y, b, q)) => {
+                x.cmp(y).then_with(|| b.cmp(a)).then_with(|| p.cmp(q))
+            }
+        }
+    }
+}
+
+impl PartialOrd for DestKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 /// 32-bit FNV-1 of `bytes`.
 fn fnv1(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0x811c_9dc5_u32, |h, &c| {
@@ -1310,10 +1357,6 @@ fn side_of(path: &[u8], v: &Version) -> Side<()> {
         oid: v.oid,
         extra: (),
     }
-}
-
-fn pair_path(p: &FilePair<()>) -> &[u8] {
-    p.one.as_ref().or(p.two.as_ref()).map_or(&[], |s| &s.path)
 }
 
 /// The files `side` deleted and added relative to `base`, skipping
