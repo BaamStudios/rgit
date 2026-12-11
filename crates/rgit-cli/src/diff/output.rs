@@ -104,7 +104,7 @@ pub struct Output<'a> {
     ws_errors: std::cell::Cell<bool>,
     /// `--word-diff` and the word regex (`--word-diff-regex`,
     /// `diff.wordRegex`).
-    word_diff: Option<(super::words::Mode, Option<regex::bytes::Regex>)>,
+    word_diff: Option<(super::words::Mode, Option<rgit_diff::WordRegex>)>,
     /// The word regex came from the command line (it beats the diff
     /// driver's `wordRegex`).
     word_regex_cli: bool,
@@ -847,9 +847,7 @@ impl<'a> Output<'a> {
         let res = if type_bits(side.mode) == 0o120000 {
             // Without symlink support the work tree holds a plain file that
             // carries the link target (the mode comes from the index).
-            std::fs::read_link(path)
-                .map(|t| t.into_os_string().into_encoded_bytes())
-                .or_else(|e| std::fs::read(path).map_err(|_| e))
+            rgit_fs::read_link_bytes(path).or_else(|e| std::fs::read(path).map_err(|_| e))
         } else {
             std::fs::read(path)
         };
@@ -1487,7 +1485,7 @@ impl<'a> Output<'a> {
             let marker_id = attrs.as_mut().map(|a| a.id(b"conflict-marker-size"));
             let diff_id = attrs.as_mut().map(|a| a.id(b"diff"));
             // `diff.<driver>.wordRegex` of the path's `diff` attribute.
-            let mut driver_regex = |path: &[u8]| -> Result<Option<regex::bytes::Regex>, Die> {
+            let mut driver_regex = |path: &[u8]| -> Result<Option<rgit_diff::WordRegex>, Die> {
                 let (Some(a), Some(id), Some(repo)) = (attrs.as_mut(), diff_id, self.repo) else {
                     return Ok(None);
                 };
@@ -2169,7 +2167,7 @@ impl Output<'_> {
                 }
             }
             false => {
-                let mut o = std::io::stdout().lock();
+                let mut o = rgit_fs::stdio::stdout().lock();
                 let _ = o.write_all(out);
                 let _ = o.flush();
             }
@@ -2383,7 +2381,7 @@ impl Output<'_> {
 
 /// Write the output to stdout and compute the exit code.
 pub fn finish(out: &[u8], changed: bool, opts: &DiffOpts) -> i32 {
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(out);
     let _ = o.flush();
     i32::from(opts.wants_exit_code() && changed)

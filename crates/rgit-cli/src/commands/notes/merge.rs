@@ -70,7 +70,7 @@ fn fatal(s: impl Into<String>) -> Die {
 /// Prints `line` to standard output when `verbosity` reaches `level`.
 fn say(verbosity: i32, level: i32, line: &str) {
     if verbosity >= level {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
     }

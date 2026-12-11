@@ -205,8 +205,8 @@ pub fn stat_at(root: &Path, rel: &[u8], meta: &Metadata) -> Stat {
     let mut stat = stat_from_metadata(meta);
     #[cfg(windows)]
     if meta.file_type().is_symlink() {
-        if let Ok(target) = std::fs::read_link(crate::os::join(root, rel)) {
-            stat.size = target.as_os_str().len() as u32;
+        if let Ok(target) = rgit_fs::read_link_bytes(&crate::os::join(root, rel)) {
+            stat.size = target.len() as u32;
         }
     }
     #[cfg(not(windows))]
@@ -934,7 +934,7 @@ impl Checker {
             return Ok(stream_blob_id(self.kind, &path)? != entry.id);
         }
         let data = if meta.is_symlink() {
-            os::path_bytes(&std::fs::read_link(&path)?)
+            rgit_fs::read_link_bytes(&path)?
         } else {
             let data = std::fs::read(&path)?;
             match &self.filter {
@@ -981,7 +981,13 @@ fn lstat_at(root: &Path, path: &[u8], cache: &mut Vec<u8>) -> io::Result<Option<
     if beyond_symlink(path, cache, is_real_dir) {
         return Ok(None);
     }
-    match std::fs::symlink_metadata(os::join(root, path)) {
+    let full = os::join(root, path);
+    // Windows without `core.longpaths`: git cannot see the file (it counts
+    // as deleted).
+    if rgit_fs::longpath::check(rgit_fs::longpath::Call::Stat, &full).is_err() {
+        return Ok(None);
+    }
+    match std::fs::symlink_metadata(full) {
         Ok(m) => Ok(Some(m)),
         Err(e) if is_missing(&e) => Ok(None),
         Err(e) => Err(e),

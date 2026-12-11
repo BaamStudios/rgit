@@ -778,3 +778,72 @@ fn literal_and_noglob_modes_match_git() {
         failures.join("\n")
     );
 }
+
+/// Absolute pathspecs in the forms Windows has: backslashes, `\\?\` and
+/// `\\.\` prefixes, network paths (the administrative share of the local
+/// machine), and the messages for those Git for Windows cannot resolve.
+#[cfg(windows)]
+#[test]
+fn windows_path_forms_match_git() {
+    if !git_available() {
+        eprintln!("git not available, skipping");
+        return;
+    }
+    let repo = Repo::new("winpaths");
+    let dir = repo.dir.to_str().unwrap().to_owned();
+    let back = dir.replace('/', "\\");
+    // `C:/x` is `\\localhost\C$\x`; the share may or may not be open on
+    // the machine running the test, git decides (a share nobody can reach
+    // is covered below).
+    let unc = format!("//localhost/{}$/{}", &dir[..1], &dir[3..]);
+    let unc_back = unc.replace('/', "\\");
+    let drive_less = dir[2..].to_owned();
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for cwd in ["", "sub"] {
+        for p in [
+            format!("{dir}/foo"),
+            format!("{back}\\foo"),
+            format!("{back}\\sub\\sub"),
+            format!("{dir}/sub/.."),
+            format!("{drive_less}/foo"),
+            drive_less.replace('/', "\\"),
+            format!("\\\\?\\{back}\\foo"),
+            format!("//?/{dir}/foo"),
+            format!("\\\\.\\{back}\\foo"),
+            format!("\\\\?\\{back}"),
+            format!("{unc}/foo"),
+            format!("{unc_back}\\foo"),
+            unc_back.clone(),
+            format!("//rgit-no-such-host/NoSuchShare$/{}/foo", &dir[3..]),
+            "\\\\localhost\\C$".to_owned(),
+            "\\\\localhost\\C$\\x".to_owned(),
+            "\\\\localhost\\C$\\x\\y".to_owned(),
+            "\\\\localhost".to_owned(),
+            "\\\\?\\UNC\\localhost\\C$\\x".to_owned(),
+            "\\\\?\\UNC\\rgit-no-such-host".to_owned(),
+            "\\\\rgit-no-such-host\\NoSuchShare$".to_owned(),
+            "\\\\rgit-no-such-host\\NoSuchShare$\\x".to_owned(),
+            "\\\\rgit-no-such-host\\NoSuchShare$\\x\\y".to_owned(),
+            "\\\\rgit-no-such-host".to_owned(),
+            "\\\\?\\UNC\\rgit-no-such-host\\NoSuchShare$\\x".to_owned(),
+            "\\\\?\\".to_owned(),
+            "\\\\?\\C:".to_owned(),
+            "\\\\?\\C:\\nonexistent".to_owned(),
+            "D:\\x".to_owned(),
+            "C:foo".to_owned(),
+        ] {
+            cases.push((cwd.to_owned(), p));
+        }
+    }
+    let mut failures = Vec::new();
+    for (cwd, p) in &cases {
+        compare(&repo, cwd, &[p.as_bytes()], &mut failures);
+    }
+    let _ = std::fs::remove_dir_all(&repo.dir);
+    assert!(
+        failures.is_empty(),
+        "{} mismatches:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}

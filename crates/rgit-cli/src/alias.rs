@@ -8,6 +8,7 @@
 //! line; a leading `!` makes it a shell command run from the top of the
 //! working tree with `GIT_PREFIX` set.
 
+use crate::argv::CommandArgs as _;
 use bstr::ByteSlice;
 use rgit_config::sources::{self, RepoConfig, ScopeFilter};
 use rgit_config::{ConfigSet, LoadOptions, StaticRepoFacts, SystemEnv};
@@ -287,10 +288,10 @@ pub fn run_shell(
         };
         let mut c = Command::new(rgit_fs::spawn::shell_path());
         c.arg("-c");
-        rgit_fs::spawn::push_arg(&mut c, &script);
-        rgit_fs::spawn::push_arg(&mut c, cmd);
+        rgit_fs::spawn::push_arg(&mut c, rgit_bstr::to_os(&script));
+        rgit_fs::spawn::push_arg(&mut c, rgit_bstr::to_os(cmd));
         for a in args {
-            rgit_fs::spawn::push_arg(&mut c, a);
+            rgit_fs::spawn::push_arg(&mut c, rgit_bstr::to_os(a));
         }
         let mut v: Vec<OsString> = vec![
             rgit_fs::spawn::shell_path().to_owned(),
@@ -304,7 +305,7 @@ pub fn run_shell(
         // A relative path is the program's in the directory it runs in.
         let dir = early.setup.as_ref().map(|setup| setup.cwd.as_path());
         let mut c = rgit_fs::spawn::command_in(cmd, dir);
-        c.args(args);
+        c.raw_args(args);
         let resolved = crate::cmdlist::path_dirs()
             .into_iter()
             .map(|d| d.join(cmd))
@@ -404,7 +405,7 @@ pub fn run_git_child(ctx: &Context, argv: &[String], class: &'static str) -> cra
         crate::pager::setup(ctx, "", false)?;
     }
     let mut command = rgit_fs::spawn::command(&program);
-    command.args(argv);
+    command.raw_args(argv);
     #[cfg(unix)]
     if let Some(name) = arg0 {
         use std::os::unix::process::CommandExt;

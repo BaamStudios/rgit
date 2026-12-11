@@ -293,7 +293,7 @@ fn list(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
         }
     }
-    let _ = std::io::stdout().write_all(&out);
+    let _ = rgit_fs::stdio::stdout().write_all(&out);
     Ok(0)
 }
 
@@ -516,7 +516,7 @@ fn check_rules(ctx: &mut Context, argv: &[String]) -> CmdResult {
             }
         }
     }
-    let _ = std::io::stdout().write_all(&out);
+    let _ = rgit_fs::stdio::stdout().write_all(&out);
     Ok(0)
 }
 
@@ -611,7 +611,7 @@ fn list_files(root: &Path, dir: &[u8], out: &mut Vec<Vec<u8>>) {
         .flatten()
         .map(|e| {
             let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-            (e.file_name().as_encoded_bytes().to_vec(), is_dir)
+            (rgit_fs::path::bytes_of_os(&e.file_name()).into_owned(), is_dir)
         })
         .collect();
     names.sort();

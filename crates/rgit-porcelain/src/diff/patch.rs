@@ -114,9 +114,7 @@ pub fn is_file_mode(mode: u32) -> bool {
 pub fn read_work_file(side: &Side) -> Result<Vec<u8>, DiffError> {
     let path = side.file.as_ref().expect("a work tree side");
     let res = if type_bits(side.mode) == 0o120000 {
-        std::fs::read_link(path)
-            .map(|t| t.into_os_string().into_encoded_bytes())
-            .or_else(|e| std::fs::read(path).map_err(|_| e))
+        rgit_fs::read_link_bytes(path).or_else(|e| std::fs::read(path).map_err(|_| e))
     } else {
         std::fs::read(path)
     };

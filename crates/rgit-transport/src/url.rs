@@ -65,7 +65,7 @@ pub fn parse_remote(url: &str, local_exists: &dyn Fn(&str) -> bool) -> Result<Re
             return match scheme {
                 "ssh" | "git+ssh" | "ssh+git" => parse_ssh_url(rest).map(Remote::Ssh),
                 "file" => Ok(Remote::Local {
-                    path: percent_decode(rest.as_bytes()),
+                    path: file_url_path(percent_decode(rest.as_bytes())),
                 }),
                 _ => Ok(Remote::Other {
                     scheme: scheme.to_string(),
@@ -82,6 +82,22 @@ pub fn parse_remote(url: &str, local_exists: &dyn Fn(&str) -> bool) -> Result<Re
         Some(colon) => parse_scp(url.as_bytes(), colon).map(Remote::Ssh),
         None => Ok(Remote::Local { path: url.into() }),
     }
+}
+
+/// The path of a `file://` URL as Git for Windows reads it: what follows a
+/// host (`file://host/x`) is the network path `//host/x`; a drive letter
+/// (`file://C:/x`) starts a local path. Elsewhere the text is the path.
+fn file_url_path(rest: BString) -> BString {
+    if cfg!(windows)
+        && !matches!(rest.first(), None | Some(b'/' | b':' | b'['))
+        && rgit_fs::path::drive_prefix_len(&rest) == 0
+        && rest.contains(&b'/')
+    {
+        let mut path = BString::from("//");
+        path.extend_from_slice(&rest);
+        return path;
+    }
+    rest
 }
 
 fn is_scheme(s: &str) -> bool {
@@ -315,6 +331,18 @@ mod tests {
                 path: "/tmp/a b".into()
             }
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_file_urls() {
+        let path = |url: &str| match parse_remote(url, &|_| false).unwrap() {
+            Remote::Local { path } => path.to_string(),
+            other => panic!("{url}: {other:?}"),
+        };
+        assert_eq!(path("file://C:/work/repo"), "C:/work/repo");
+        assert_eq!(path("file://server/share/repo"), "//server/share/repo");
+        assert_eq!(path("file://server/share/a%20b"), "//server/share/a b");
     }
 
     #[test]

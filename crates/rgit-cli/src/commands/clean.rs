@@ -90,7 +90,7 @@ impl Cleaner<'_> {
         let res = if self.too_long(&full) {
             Err(std::io::Error::from_raw_os_error(206))
         } else {
-            rgit_fs::remove_file(full)
+            rgit_fs::remove_file_asking(full, || self.shown(path).into_bytes())
         };
         match res {
             Ok(()) => true,
@@ -129,7 +129,7 @@ impl Cleaner<'_> {
                 .flatten()
                 .filter_map(|e| {
                     let is_dir = e.file_type().ok()?.is_dir();
-                    Some((e.file_name().as_encoded_bytes().to_vec(), is_dir))
+                    Some((rgit_fs::path::bytes_of_os(&e.file_name()).into_owned(), is_dir))
                 })
                 .collect();
             entries.sort();
@@ -162,15 +162,16 @@ impl Cleaner<'_> {
             );
             all_gone = false;
         }
+        let mut dir_shown = dir.to_vec();
+        if top {
+            dir_shown.push(b'/');
+        }
         let gone = all_gone
             && (self.dry_run
-                || match std::fs::remove_dir(&full) {
+                || match rgit_fs::remove_dir_asking(&full, || self.shown(&dir_shown).into_bytes()) {
                     Ok(()) => true,
                     Err(e) => {
-                        let mut shown = dir.to_vec();
-                        if top {
-                            shown.push(b'/');
-                        }
+                        let shown = dir_shown;
                         self.warn_failed(&shown, &e);
                         false
                     }
@@ -275,7 +276,7 @@ struct Interactive {
     /// The same as text, for the numbered list and name prefixes.
     plain: Vec<String>,
     icase: bool,
-    out: std::io::Stdout,
+    out: rgit_fs::stdio::Stdout,
     /// The last answer without its line ending, untrimmed.
     raw: String,
     colors: Colors,
@@ -336,7 +337,7 @@ impl Interactive {
             rel,
             plain,
             icase,
-            out: std::io::stdout(),
+            out: rgit_fs::stdio::stdout(),
             raw: String::new(),
             colors,
         }

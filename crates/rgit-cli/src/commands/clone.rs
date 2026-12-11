@@ -438,7 +438,13 @@ fn resolve_source(repo: &str, cwd: &Path, local: Option<bool>) -> Result<Source,
         }
     }
     let bytes = repo.as_bytes();
-    if rgit_remote::url::is_url(bytes) || !rgit_remote::url::is_local_path(bytes) {
+    // A path with a drive letter that names nothing is not reported as
+    // missing: Git for Windows hands it to the transport, which fails with
+    // "does not appear to be a git repository".
+    if rgit_remote::url::is_url(bytes)
+        || !rgit_remote::url::is_local_path(bytes)
+        || rgit_fs::path::drive_prefix_len(bytes) > 0
+    {
         return Ok(Source {
             url: repo.to_owned(),
             connect_url: repo.to_owned(),
@@ -1524,7 +1530,7 @@ fn update_submodules(
             .map(|(k, v)| (k, v)),
     );
     cmd.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let status = cmd
         .raw_args(&args)
         .current_dir(root)
@@ -1858,6 +1864,7 @@ fn check_source_ownership(
         return Ok(());
     }
     Err(crate::repo::die(rgit_repo::Error::DubiousOwnership {
+        owners: rgit_repo::safe::owners_report(&real, owner.assume_different),
         path: real,
         warnings,
     }))

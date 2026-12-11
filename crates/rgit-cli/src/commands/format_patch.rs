@@ -689,7 +689,7 @@ fn description_branch(repo: &mut Repo, o: &Options) -> Option<String> {
 
 pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if argv.len() == 2 && matches!(argv[1].as_str(), "-h" | "--help-all") {
-        let _ = std::io::stdout().write_all(msg::USAGE.as_bytes());
+        let _ = rgit_fs::stdio::stdout().write_all(msg::USAGE.as_bytes());
         return Ok(0);
     }
     if argv.len() == 2
@@ -1796,7 +1796,7 @@ impl Writer {
 
     fn write(&mut self, name: &str, mail: &[u8]) -> Result<(), Die> {
         if self.stdout {
-            let mut so = std::io::stdout().lock();
+            let mut so = rgit_fs::stdio::stdout().lock();
             let _ = so.write_all(mail);
             return Ok(());
         }
@@ -1828,14 +1828,14 @@ impl Writer {
     fn separate(&mut self, prefix: &[u8]) {
         let line = [prefix, b"\n"].concat();
         if self.stdout {
-            let _ = std::io::stdout().lock().write_all(&line);
+            let _ = rgit_fs::stdio::stdout().lock().write_all(&line);
         } else if let Some(f) = &mut self.single {
             let _ = f.write_all(&line);
         }
     }
 
     fn finish(&mut self) -> Result<(), Die> {
-        let mut so = std::io::stdout().lock();
+        let mut so = rgit_fs::stdio::stdout().lock();
         let _ = so.write_all(&self.out);
         let _ = so.flush();
         Ok(())

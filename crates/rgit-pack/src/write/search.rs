@@ -106,6 +106,8 @@ pub(crate) struct Candidate {
     pub id: ObjectId,
     pub kind: ObjectKind,
     pub name_hash: u32,
+    /// `delta` attribute unset: not searched, unless it keeps a delta.
+    pub no_delta: bool,
     /// Path group (`--path-walk`, 0: none): the window holds objects of
     /// one group only.
     pub group: u32,
@@ -199,7 +201,9 @@ pub(crate) fn search<S: ObjectSource + Sync + ?Sized>(
     if opts.window == 0 || opts.max_depth == 0 {
         return Ok(Vec::new());
     }
-    cands.retain(|c| c.size <= opts.big_file_threshold);
+    cands.retain(|c| {
+        c.size <= opts.big_file_threshold && (!c.no_delta || c.fixed_depth.is_some() || c.base_only)
+    });
     // Path hashes are searched from the highest down, as git does: of
     // `f-a`, `f-b` and `f-c` (equal sizes aside), `f-c` comes first and so
     // becomes the base of the others.
@@ -455,6 +459,7 @@ mod tests {
             id: HashKind::Sha1.null(),
             kind: ObjectKind::Blob,
             name_hash,
+            no_delta: false,
             group: 0,
             size: 100,
             fixed_depth: None,

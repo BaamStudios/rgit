@@ -47,6 +47,9 @@ enum Kind {
         bom: bool,
     },
     Latin1,
+    /// Shift_JIS and ISO-2022-JP as `iconv` has them.
+    Sjis,
+    Iso2022Jp,
     Other(&'static encoding_rs::Encoding),
     Unknown,
 }
@@ -103,8 +106,9 @@ fn kind(name: &str) -> Kind {
         "UTF-8" | "UTF8" => Kind::Utf8,
         // iconv spellings WHATWG does not list.
         "EUCJP" | "EUC_JP" | "UJIS" => Kind::Other(encoding_rs::EUC_JP),
-        "SHIFT-JIS" | "SJIS-OPEN" | "CP932" => Kind::Other(encoding_rs::SHIFT_JIS),
-        "ISO2022JP" | "ISO-2022JP" | "CSISO2022JP" => Kind::Other(encoding_rs::ISO_2022_JP),
+        "SHIFT-JIS" | "SHIFT_JIS" | "SJIS" | "MS_KANJI" | "CSSHIFTJIS" => Kind::Sjis,
+        "ISO-2022-JP" | "ISO2022JP" | "ISO-2022JP" | "CSISO2022JP" => Kind::Iso2022Jp,
+        "SJIS-OPEN" | "CP932" => Kind::Other(encoding_rs::SHIFT_JIS),
         "ISO-8859-1" | "ISO8859-1" | "ISO_8859-1" | "LATIN1" | "L1" | "ISO-IR-100" | "CP819"
         | "IBM819" => Kind::Latin1,
         _ => encoding_rs::Encoding::for_label(upper.as_bytes()).map_or(Kind::Unknown, Kind::Other),
@@ -192,6 +196,8 @@ impl Encoding {
                 let s: String = data.iter().map(|&b| char::from(b)).collect();
                 s.into_bytes()
             }
+            Kind::Sjis => crate::jis::sjis_to_utf8(data)?,
+            Kind::Iso2022Jp => crate::jis::iso2022jp_to_utf8(data)?,
             Kind::Other(enc) if enc == encoding_rs::EUC_JP => decode_euc_jp(data)?,
             Kind::Other(enc) => {
                 let (s, had_errors) = enc.decode_without_bom_handling(data);
@@ -270,6 +276,8 @@ impl Encoding {
                 let s = std::str::from_utf8(data).ok()?;
                 s.chars().map(|c| u8::try_from(u32::from(c)).ok()).collect()
             }
+            Kind::Sjis => crate::jis::sjis_from_utf8(data),
+            Kind::Iso2022Jp => crate::jis::iso2022jp_from_utf8(data),
             Kind::Other(enc) => {
                 let s = std::str::from_utf8(data).ok()?;
                 let (out, _, had_errors) = enc.output_encoding().encode(s);
@@ -318,6 +326,12 @@ fn decode_euc_jp(data: &[u8]) -> Option<Vec<u8>> {
     let mut i = 0;
     while i < data.len() {
         let len = match data[i] {
+            // The C1 controls stand for themselves (as in iconv).
+            b @ (0x80..=0x8D | 0x90..=0x9F) => {
+                out.push(char::from(b));
+                i += 1;
+                continue;
+            }
             0x8E => 2,
             0x8F => 3,
             0xA9..=0xAF | 0xF5..=0xFE => return None,
@@ -350,6 +364,10 @@ fn encode_euc_jp(s: &str) -> Option<Vec<u8>> {
         // encoding_rs has their full-width forms.
         if let Some((bytes, _)) = EUC_JP_CLASSIC.iter().find(|(_, x)| *x == c) {
             out.extend_from_slice(bytes);
+            continue;
+        }
+        if matches!(c, '\u{80}'..='\u{8D}' | '\u{90}'..='\u{9F}') {
+            out.push(c as u8);
             continue;
         }
         let (bytes, _, had_errors) = encoding_rs::EUC_JP.encode(c.encode_utf8(&mut buf));
@@ -547,5 +565,16 @@ mod tests {
         );
         assert!(ej.from_utf8("\u{ffe0}".as_bytes()).is_none());
         assert!(ej.to_utf8(b"\xad\xa1").is_none());
+        // The last JIS X 0212 rows and the C1 controls (as iconv does).
+        assert_eq!(
+            ej.from_utf8("\u{4e02}".as_bytes()).unwrap(),
+            b"\x8f\xb0\xa1"
+        );
+        assert_eq!(
+            ej.from_utf8("\u{80}\u{9f}".as_bytes()).unwrap(),
+            b"\x80\x9f"
+        );
+        assert!(ej.from_utf8("\u{8e}".as_bytes()).is_none());
+        assert_eq!(ej.to_utf8(b"\x80\x9f").unwrap(), "\u{80}\u{9f}".as_bytes());
     }
 }

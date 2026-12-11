@@ -110,7 +110,7 @@ pub fn die_now(message: &str) -> ! {
     }
     rgit_fs::remove_registered_files();
     finish_filters();
-    std::process::exit(rgit_messages::EXIT_FATAL);
+    rgit_fs::exit(rgit_messages::EXIT_FATAL);
 }
 
 /// Like [`die_now`] where git prints `error: ` and still ends with the
@@ -119,7 +119,7 @@ pub fn exit_after_error(message: &str) -> ! {
     eprintln!("error: {message}");
     rgit_fs::remove_registered_files();
     finish_filters();
-    std::process::exit(rgit_messages::EXIT_FATAL);
+    rgit_fs::exit(rgit_messages::EXIT_FATAL);
 }
 
 /// Prints a conversion message with git's prefix.

@@ -92,6 +92,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ff2a8126fff0f8c839080d619675a585e61720bb12d2baceae45769fd66f155"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex",
 ]
 
@@ -456,6 +458,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobserver"
+version = "0.1.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -546,10 +558,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
+name = "pcre2-sys"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18b9073c1a2549bd409bf4a32c94d903bb1a09bf845bc306ae148897fa0760a4"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+]
+
+[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+
+[[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "portable-atomic"
@@ -785,6 +814,7 @@ dependencies = [
  "flate2",
  "memchr",
  "regex",
+ "regex-automata",
  "rgit-hash",
 ]
 
@@ -851,6 +881,7 @@ version = "0.1.0"
 dependencies = [
  "bstr",
  "libc",
+ "rgit-bstr",
  "rgit-config",
  "rgit-difftest",
  "rgit-fs",
@@ -1072,6 +1103,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rgit-pcre2"
+version = "0.1.0"
+dependencies = [
+ "pcre2-sys",
+]
+
+[[package]]
 name = "rgit-porcelain"
 version = "0.1.0"
 dependencies = [
@@ -1105,6 +1143,7 @@ dependencies = [
  "rgit-odb",
  "rgit-pack",
  "rgit-pathspec",
+ "rgit-pcre2",
  "rgit-progress",
  "rgit-protocol",
  "rgit-refs",

@@ -107,7 +107,7 @@ pub(crate) fn run_with(ctx: &mut Context, argv: &[String], strategy: Option<&str
     }
     {
         use std::io::Write as _;
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&out);
         let _ = o.flush();
     }

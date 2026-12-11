@@ -48,6 +48,10 @@ impl Owner {
     /// a repository inside a checkout); rgit refuses an own link to a
     /// directory of somebody else as well.
     pub fn owns(&self, p: &Path) -> bool {
+        #[cfg(windows)]
+        if !self.assume_different {
+            return rgit_fs::owner::owned_by_current_user(p);
+        }
         match owners_of(p) {
             Some((link, target)) => self.is(link) && self.is(target),
             None => false,
@@ -58,6 +62,10 @@ impl Owner {
     /// symbolic link on the way: for the directory a `.git` file names
     /// (the file itself is checked with [`Self::owns`]), as git does.
     pub fn owns_target(&self, p: &Path) -> bool {
+        #[cfg(windows)]
+        if !self.assume_different {
+            return rgit_fs::owner::owned_by_current_user(p);
+        }
         owners_of(p).is_some_and(|(_, target)| self.is(target))
     }
 
@@ -116,6 +124,28 @@ fn owners_of(p: &Path) -> Option<(u32, u32)> {
 #[cfg(not(unix))]
 fn owners_of(_p: &Path) -> Option<(u32, u32)> {
     Some((0, 0))
+}
+
+/// Windows: the owner of `p` and the current user as the message of the
+/// ownership check shows them (`DOMAIN/name (S-1-...)`).
+#[cfg(windows)]
+#[must_use]
+pub fn owners_report(p: &Path, assume_different: bool) -> Option<Box<(String, String)>> {
+    if assume_different {
+        return None;
+    }
+    let owner = rgit_fs::owner::owner_of(p)?;
+    let user = rgit_fs::owner::current_user()?;
+    Some(Box::new((owner.describe(), user.describe())))
+}
+
+/// Windows: the owner of `p` and the current user as the message of the
+/// ownership check shows them. None elsewhere, and with
+/// `GIT_TEST_ASSUME_DIFFERENT_OWNER`, where git shows no names.
+#[cfg(not(windows))]
+#[must_use]
+pub fn owners_report(_p: &Path, _assume_different: bool) -> Option<Box<(String, String)>> {
+    None
 }
 
 pub(crate) fn env_bool(env: &dyn Environment, name: &str) -> bool {
@@ -244,6 +274,7 @@ pub fn check_server_ownership(
         Ok(warnings)
     } else {
         Err(Error::DubiousOwnership {
+            owners: owners_report(git_dir, owner.assume_different),
             path: git_dir.to_path_buf(),
             warnings,
         })

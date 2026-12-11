@@ -86,7 +86,7 @@ pub fn run(ctx: &mut Context, _argv: &[String]) -> CmdResult {
     };
     let var = |name: &str| std::env::var(name).ok();
     let mut host = CliHost { ctx };
-    let stdout = std::io::stdout();
+    let stdout = rgit_fs::stdio::stdout();
     let mut out = stdout.lock();
     let mut err = std::io::stderr();
     let code = service::http_backend(&var, &mut host, &opts, std::io::stdin(), &mut out, &mut err);

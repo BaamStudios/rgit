@@ -118,7 +118,7 @@ fn get(files: &[PathBuf], want: &Credential) -> CmdResult {
     for f in files {
         let content = read_file(f)?;
         if let Some(have) = store::find(&content, want) {
-            let mut out = io::stdout().lock();
+            let mut out = rgit_fs::stdio::stdout().lock();
             let _ = out.write_all(&store::answer(&have));
             let _ = out.flush();
             return Ok(0);

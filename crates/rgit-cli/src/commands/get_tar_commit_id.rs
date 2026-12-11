@@ -33,7 +33,7 @@ pub fn run(_ctx: &mut Context, argv: &[String]) -> CmdResult {
         Some(id) => {
             let mut line = id.to_vec();
             line.push(b'\n');
-            std::io::Write::write_all(&mut std::io::stdout(), &line)
+            std::io::Write::write_all(&mut rgit_fs::stdio::stdout(), &line)
                 .map_err(|e| Die::Fatal(crate::global::strerror(&e)))?;
             Ok(0)
         }

@@ -47,6 +47,10 @@ pub struct TempFile {
     path: PathBuf,
     file: Option<File>,
     reg: Option<Registration>,
+    /// Created with a mode without write bits (objects, packs): on Windows
+    /// the read-only attribute is set when the file is persisted.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    read_only: bool,
 }
 
 impl TempFile {
@@ -56,7 +60,8 @@ impl TempFile {
     }
 
     /// Like [`new_in`](Self::new_in) with an explicit creation mode (reduced
-    /// by the umask; ignored on non-Unix systems).
+    /// by the umask). Without write bits the file is read-only once persisted
+    /// (on Windows the read-only attribute).
     pub fn with_mode(dir: impl AsRef<Path>, prefix: &str, mode: u32) -> io::Result<Self> {
         let dir = dir.as_ref();
         let mut seed = seed();
@@ -78,8 +83,6 @@ impl TempFile {
                 use std::os::unix::fs::OpenOptionsExt;
                 opts.mode(mode);
             }
-            #[cfg(not(unix))]
-            let _ = mode;
             match opts.open(&path) {
                 Ok(file) => {
                     let reg = registry::register(&path);
@@ -87,6 +90,7 @@ impl TempFile {
                         path,
                         file: Some(file),
                         reg: Some(reg),
+                        read_only: mode & 0o222 == 0,
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last_err = Some(e),
@@ -112,6 +116,10 @@ impl TempFile {
     /// exists. On failure the temp file is deleted.
     pub fn persist(mut self, dest: impl AsRef<Path>) -> io::Result<()> {
         self.file = None;
+        #[cfg(windows)]
+        if self.read_only {
+            set_read_only(&self.path);
+        }
         let result = crate::rename(&self.path, dest.as_ref());
         if result.is_ok() {
             if let Some(reg) = self.reg.take() {
@@ -149,9 +157,20 @@ impl Drop for TempFile {
     fn drop(&mut self) {
         self.file = None;
         if let Some(reg) = self.reg.take() {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = crate::remove_file(&self.path);
             registry::unregister(reg);
         }
+    }
+}
+
+/// Sets the read-only attribute of `path`: what the mode 0444 of objects
+/// and packs is on Windows. A failure is of no consequence.
+#[cfg(windows)]
+fn set_read_only(path: &Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_readonly(true);
+        let _ = std::fs::set_permissions(path, perms);
     }
 }
 

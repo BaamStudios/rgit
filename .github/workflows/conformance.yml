@@ -4,10 +4,15 @@
 name: Conformance
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [main, 'integration/**']
   # Manual runs ("Run workflow").
   workflow_dispatch:
+
+# One run per branch: a new push to an integration branch cancels the
+# running one; runs on main always finish (#957).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   reference:

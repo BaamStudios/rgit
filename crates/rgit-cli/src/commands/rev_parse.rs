@@ -168,7 +168,7 @@ impl State<'_, '_> {
     }
 
     fn flush(&mut self) {
-        let mut stdout = std::io::stdout().lock();
+        let mut stdout = rgit_fs::stdio::stdout().lock();
         let _ = stdout.write_all(&self.out);
         let _ = stdout.flush();
         self.out.clear();
@@ -901,7 +901,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let args = &argv[1.min(argv.len())..];
     match args.first().map(String::as_str) {
         Some("-h" | "--help-all") => {
-            let _ = std::io::stdout().write_all(messages::REV_PARSE_USAGE.as_bytes());
+            let _ = rgit_fs::stdio::stdout().write_all(messages::REV_PARSE_USAGE.as_bytes());
             return Ok(0);
         }
         Some("--parseopt") => return parseopt::parseopt_mode(&args[1..]),
@@ -912,7 +912,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     // looked for.
     let mut args = args;
     if args.first().map(String::as_str) == Some("--local-env-vars") {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         for v in rgit_transport::command::LOCAL_ENV_VARS {
             let _ = writeln!(out, "{v}");
         }
@@ -932,14 +932,14 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let cwd = rgit_fs::path::current_dir().unwrap_or_default();
         let Some(dir) = resolve_git_dir(p, &cwd) else {
             crate::argv::errln(&format!("fatal: {}", messages::not_a_gitdir(p)));
-            let _ = std::io::stdout().write_all(&early);
+            let _ = rgit_fs::stdio::stdout().write_all(&early);
             return Err(Die::Exit(rgit_options::EXIT_FATAL));
         };
         let _ = writeln!(early, "{dir}");
         args = &args[2..];
     }
     if args.is_empty() && !early.is_empty() {
-        let _ = std::io::stdout().write_all(&early);
+        let _ = rgit_fs::stdio::stdout().write_all(&early);
         return Ok(0);
     }
     let setup = match repo::setup(ctx, Mode::RequiredQuiet) {
@@ -947,7 +947,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         Err(e) => {
             // Standard output reaches the terminal at exit.
             let code = e.emit();
-            let _ = std::io::stdout().write_all(&early);
+            let _ = rgit_fs::stdio::stdout().write_all(&early);
             return Err(Die::Exit(code));
         }
     };
@@ -1132,6 +1132,12 @@ fn git_path(setup: &Setup, path: &str) -> String {
     };
     let full = if base.as_os_str() == "." {
         std::path::PathBuf::from(&path)
+    } else if rgit_fs::path::drive_prefix_len(path.as_bytes()) > 0 || path.starts_with('\\') {
+        // Git for Windows appends what is given, `C:\x` and `\x` included.
+        let mut full = base.as_os_str().to_os_string();
+        full.push("/");
+        full.push(&path);
+        std::path::PathBuf::from(full)
     } else {
         rgit_fs::path::join(base, &path)
     };

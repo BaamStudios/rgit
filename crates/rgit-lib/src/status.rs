@@ -593,7 +593,7 @@ fn os_path(top: &Path, rel: &[u8]) -> PathBuf {
 
 #[cfg(not(unix))]
 fn os_path(top: &Path, rel: &[u8]) -> PathBuf {
-    top.join(String::from_utf8_lossy(rel).as_ref())
+    top.join(rgit_fs::path::path_from_bytes(rel))
 }
 
 pub(crate) fn stat_options(repo: &Repository) -> StatOptions {
@@ -642,7 +642,10 @@ impl UntrackedWalk<'_> {
             // The type of the entry itself: a symbolic link to a directory
             // is a file here.
             let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            names.push((entry.file_name().as_encoded_bytes().to_vec(), is_dir));
+            names.push((
+                rgit_fs::path::bytes_of_os(&entry.file_name()).into_owned(),
+                is_dir,
+            ));
         }
         names.sort();
         let mut found = false;
@@ -1102,8 +1105,8 @@ impl Repository {
         let worktree = |path: &[u8], mode: u32| -> Result<Option<(ObjectId, Vec<u8>)>> {
             let file = os_path(top, path);
             let data = if core::type_bits(mode) == 0o120_000 {
-                match std::fs::read_link(&file) {
-                    Ok(t) => t.into_os_string().into_encoded_bytes(),
+                match rgit_fs::read_link_bytes(&file) {
+                    Ok(t) => t,
                     Err(_) => return Ok(None),
                 }
             } else {

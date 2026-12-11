@@ -250,7 +250,8 @@ impl Super {
             globals: repository::pathspec_globals(&self.ctx),
             ..Default::default()
         };
-        Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))
+        let ps = Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        Ok(crate::diff::without_index_gitlink_slashes(&self.repo, ps))
     }
 
     /// The paths of all index entries (any mode) matching `args`.
@@ -553,7 +554,7 @@ pub fn sub_head(dir: &Path, hash: HashKind) -> Option<ObjectId> {
 /// Run a child, its output going to ours; the exit code.
 pub fn run_status(cmd: &mut Command) -> Result<i32, Die> {
     use std::io::Write as _;
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let status = cmd.status().map_err(|e| Die::Fatal(e.to_string()))?;
     // A child killed by SIGPIPE: our output goes to the same closed pipe;
     // end quietly with the same status.
@@ -561,7 +562,7 @@ pub fn run_status(cmd: &mut Command) -> Result<i32, Die> {
     {
         use std::os::unix::process::ExitStatusExt as _;
         if status.signal() == Some(libc::SIGPIPE) {
-            std::process::exit(128 + libc::SIGPIPE);
+            rgit_fs::exit(128 + libc::SIGPIPE);
         }
     }
     Ok(status.code().unwrap_or(128))

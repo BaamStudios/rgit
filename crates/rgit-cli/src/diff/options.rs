@@ -95,7 +95,7 @@ pub struct DiffOpts {
     /// `--word-diff[=<mode>]`, `--color-words`.
     pub word_diff: Option<super::words::Mode>,
     /// `--word-diff-regex`, `--color-words=<regex>`.
-    pub word_regex: Option<regex::bytes::Regex>,
+    pub word_regex: Option<rgit_diff::WordRegex>,
     /// `--color-moved[=<mode>]`: `Some(None)` without a mode.
     pub color_moved: Option<Option<super::moved::Mode>>,
     /// `--color-moved-ws=<modes>`.
@@ -168,7 +168,12 @@ impl SubmoduleFormat {
 /// must be a score.
 fn score_value(value: &str, option: &str) -> Result<u32, Die> {
     match parse_score(value) {
-        (Some(s), "") => Ok(s),
+        // A score of 0 (like none at all) means the default.
+        (Some(s), "") => Ok(if s == 0 {
+            diffcore::DEFAULT_RENAME_SCORE
+        } else {
+            s
+        }),
         _ => Err(usage_exit(msg::invalid_score(option))),
     }
 }
@@ -258,7 +263,7 @@ fn dirstat_check(value: &str) -> Result<(), Die> {
 }
 
 /// A word regex (POSIX extended syntax); an invalid one is fatal.
-pub fn word_regex(pattern: &str) -> Result<regex::bytes::Regex, Die> {
+pub fn word_regex(pattern: &str) -> Result<rgit_diff::WordRegex, Die> {
     rgit_porcelain::diff::driver::word_regex(pattern).map_err(|e| Die::Fatal(e.to_string()))
 }
 
@@ -394,8 +399,13 @@ impl DiffOpts {
             "--ext-diff" => self.ext_diff = Some(true),
             "--no-ext-diff" => self.ext_diff = Some(false),
             "--no-renames" => self.detect = Some(Detect::Off),
-            "-M" | "--find-renames" => self.detect = Some(Detect::Renames),
+            "-M" | "--find-renames" => {
+                // Without a number the score is the default again.
+                self.rename_score = Some(diffcore::DEFAULT_RENAME_SCORE);
+                self.detect = Some(Detect::Renames);
+            }
             "-C" | "--find-copies" => {
+                self.rename_score = Some(diffcore::DEFAULT_RENAME_SCORE);
                 if self.detect == Some(Detect::Copies) {
                     self.copies_harder = true;
                 }

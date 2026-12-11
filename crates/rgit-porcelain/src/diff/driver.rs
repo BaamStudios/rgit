@@ -48,7 +48,7 @@ pub struct Driver {
     pub algorithm: Option<(Algorithm, bool)>,
     /// `diff.<driver>.wordRegex`, else the built-in word pattern (for
     /// `--word-diff`).
-    pub word_regex: Option<regex::bytes::Regex>,
+    pub word_regex: Option<rgit_diff::WordRegex>,
 }
 
 /// What the `diff` attribute says about a path.
@@ -123,10 +123,10 @@ pub fn compile_funcname(value: &str, extended: bool) -> Result<FuncName, DiffErr
 ///
 /// # Errors
 /// A pattern that does not compile.
-pub fn word_regex(pattern: &str) -> Result<regex::bytes::Regex, DiffError> {
+pub fn word_regex(pattern: &str) -> Result<rgit_diff::WordRegex, DiffError> {
     rgit_revwalk::walk::grep::translate(pattern, true)
         .ok()
-        .and_then(|t| RegexBuilder::new(&t).unicode(false).build().ok())
+        .and_then(|t| rgit_diff::WordRegex::new(&t, false).ok())
         .ok_or_else(|| DiffError::Fatal(msg::invalid_word_regex(pattern)))
 }
 

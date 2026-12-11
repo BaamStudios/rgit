@@ -177,7 +177,7 @@ impl Lister<'_> {
     }
 
     fn flush(&mut self) {
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&self.out);
         let _ = o.flush();
         self.out.clear();
@@ -463,7 +463,7 @@ fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        root.join(String::from_utf8_lossy(rel).as_ref())
+        root.join(rgit_fs::path::path_from_bytes(rel))
     }
 }
 
@@ -788,11 +788,11 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ..Default::default()
     };
     let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
-    let pathspec = crate::diff::without_gitlink_slashes(pathspec, &args, &opts, |p| {
+    let pathspec = pathspec.strip_gitlink_slashes(|p| {
         entries
             .iter()
             .any(|e| e.mode.is_gitlink() && e.path() == p)
-    })?;
+    });
     let implicit = args.is_empty() && !prefix.is_empty();
     let mut repo = repo;
     let attr_tree = PathspecAttrs::prepare(ctx, &mut repo, &pathspec)?;
@@ -1112,5 +1112,5 @@ fn checker_root(repo: &Repo) -> PathBuf {
 }
 
 fn lossy_os(p: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(p).into_owned())
+    rgit_fs::path::path_from_bytes(p)
 }

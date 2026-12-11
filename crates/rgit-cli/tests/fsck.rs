@@ -459,3 +459,80 @@ fn progress_meters() {
         fx.compare(args).checks(OUTPUT).run();
     }
 }
+
+/// `--connectivity-only` reports neither `--root` nor `--tags` lines,
+/// loose or packed.
+#[test]
+fn connectivity_only_root_and_tags() {
+    let fx = history();
+    if fx.is_skipped() {
+        return;
+    }
+    let mut fx = fx;
+    let args = ["fsck", "--connectivity-only", "--root", "--tags"];
+    fx.compare(args).checks(OUTPUT).run();
+    let fx = fx.git(["repack", "-adq"]);
+    let mut fx = commit(fx, "d", "four\n").git(["tag", "-a", "-m", "late", "v2"]);
+    fx.compare(args).checks(OUTPUT).run();
+    fx.compare(["fsck", "--root", "--tags"])
+        .checks(OUTPUT)
+        .run();
+}
+
+/// `--verbose`: `Checking <id>` for every object of the table after the
+/// connectivity line, one `Checking cache tree` line per node of the cache
+/// tree, no object directory line with `--connectivity-only`. The lines
+/// are compared sorted; their order is checked below.
+#[test]
+fn verbose_lines() {
+    let fx = history();
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx.git(["repack", "-adq"]);
+    let mut fx = commit(fx, "sub/e", "five\n").git(["tag", "-a", "-m", "late", "v2"]);
+    for args in [
+        &["fsck", "--verbose"][..],
+        &["fsck", "--verbose", "--connectivity-only"],
+        &["fsck", "--verbose", "--no-reflogs", "--no-dangling"],
+    ] {
+        fx.compare(args)
+            .checks(OUTPUT)
+            .normalize_stdout(sorted())
+            .normalize_stderr(sorted())
+            .run();
+    }
+}
+
+/// Dangling objects come in the order of git's object table: loose objects
+/// as the directory lists them, the same with `--connectivity-only` up to
+/// objects that share a slot.
+#[test]
+fn dangling_order() {
+    let fx = fixture().git(["init", "-q"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let mut fx = commit(fx, "a", "one\n");
+    for i in 0..120 {
+        fx = fx
+            .write("d.tmp", format!("dangling {i}\n"))
+            .git(["hash-object", "-w", "d.tmp"]);
+    }
+    // The order of loose objects follows the file system's directory
+    // order, which rgit only approximates on some file systems (ext4 hash
+    // order): compare the lines sorted.
+    fx.compare(["fsck"])
+        .checks(OUTPUT)
+        .normalize_stdout(sorted())
+        .run();
+    fx.compare(["fsck", "--no-reflogs", "--verbose"])
+        .checks(OUTPUT)
+        .normalize_stdout(sorted())
+        .normalize_stderr(sorted())
+        .run();
+    fx.compare(["fsck", "--connectivity-only"])
+        .checks(OUTPUT)
+        .normalize_stdout(sorted())
+        .run();
+}

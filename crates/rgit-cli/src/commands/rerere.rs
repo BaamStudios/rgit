@@ -58,7 +58,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             let entries = rr.read_merge_rr()?;
             let mut host = rr.host(ctx)?;
             let out = rgit_rerere::diff(&rr.cache, &entries, &mut host);
-            let mut o = std::io::stdout().lock();
+            let mut o = rgit_fs::stdio::stdout().lock();
             let _ = o.write_all(&out);
             let _ = o.flush();
         }
@@ -68,7 +68,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
 }
 
 fn print_paths(paths: &[Vec<u8>]) {
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     for p in paths {
         let _ = o.write_all(p);
         let _ = o.write_all(b"\n");

@@ -158,3 +158,24 @@ fn literal_and_glob_conflict() {
         }
     );
 }
+
+#[test]
+fn gitlink_slashes_are_stripped_only_for_gitlinks() {
+    let ps = parse(&["sub/", "dir/", "x*/", "sub2/"])
+        .strip_gitlink_slashes(|p| p == b"sub" || p == b"x*");
+    let patterns: Vec<&[u8]> = ps.items().iter().map(|i| i.pattern()).collect();
+    // `x*/` has a wildcard, `dir` and `sub2` are no gitlinks.
+    assert_eq!(patterns, [&b"sub"[..], b"dir/", b"x*/", b"sub2/"]);
+    // The argument stays as given, for messages.
+    assert_eq!(ps.items()[0].original(), b"sub/");
+    assert!(ps.matches(b"sub"));
+    assert!(!ps.matches(b"subx"));
+}
+
+#[test]
+fn a_gitlink_matches_a_pattern_with_a_trailing_slash() {
+    let ps = parse(&["sub/"]);
+    assert!(!ps.matches(b"sub"));
+    assert!(ps.matches_gitlink(b"sub"));
+    assert!(!ps.matches_gitlink(b"sub2"));
+}

@@ -56,7 +56,7 @@ fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        root.join(String::from_utf8_lossy(rel).as_ref())
+        root.join(rgit_fs::path::path_from_bytes(rel))
     }
 }
 
@@ -405,8 +405,8 @@ impl<'a, H: Host> Session<'a, H> {
             return Ok(None);
         }
         if meta.file_type().is_symlink() {
-            let t = std::fs::read_link(&full)?;
-            return Ok(Some((t.as_os_str().as_encoded_bytes().to_vec(), S_IFLNK)));
+            let t = rgit_fs::read_link_bytes(&full)?;
+            return Ok(Some((t, S_IFLNK)));
         }
         let data = std::fs::read(&full)?;
         // Patches apply to the blob form; no core.safecrlf check

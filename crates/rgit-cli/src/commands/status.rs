@@ -603,6 +603,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         ..Default::default()
     };
     let pathspec = Pathspec::parse(&args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    let pathspec = crate::diff::without_index_gitlink_slashes(&repo, pathspec);
     let attr_tree = crate::attributes::PathspecAttrs::prepare(ctx, &mut repo, &pathspec)?;
     let stash_count = if show_stash { stash_entries(&mut repo) } else { 0 };
     let repo = repo;
@@ -997,7 +998,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             porcelain_v2(&mut p, &entries, &untracked_paths, &ignored_paths, zero);
         }
     }
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(&p.out);
     let _ = o.flush();
     Ok(0)
@@ -1190,8 +1191,8 @@ fn worktree_renames(
         let (conv, opts) = conv.as_ref().expect("set above");
         let file = crate::diff::collect::os_path(work_tree, path);
         let data = if type_bits(mode) == 0o120000 {
-            match std::fs::read_link(&file) {
-                Ok(t) => t.into_os_string().into_encoded_bytes(),
+            match rgit_fs::read_link_bytes(&file) {
+                Ok(t) => t,
                 Err(_) => return Ok(None),
             }
         } else {

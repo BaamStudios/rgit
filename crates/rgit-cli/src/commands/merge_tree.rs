@@ -125,7 +125,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let ours = tree_arg(&mut repo, &args[1])?;
         let theirs = tree_arg(&mut repo, &args[2])?;
         let out = trivial::run(&repo, &base, &ours, &theirs)?;
-        let mut stdout = std::io::stdout().lock();
+        let mut stdout = rgit_fs::stdio::stdout().lock();
         let _ = stdout.write_all(&out);
         let _ = stdout.flush();
         return Ok(0);
@@ -178,7 +178,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         show_messages,
         repo.quote_path(),
     );
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = rgit_fs::stdio::stdout().lock();
     let _ = stdout.write_all(&out);
     let _ = stdout.flush();
     Ok(if result.clean { 0 } else { 1 })
@@ -318,7 +318,7 @@ fn merge_stdin(
         let mut out = if result.clean { b"1\0".to_vec() } else { b"0\0".to_vec() };
         out.extend_from_slice(&render(&result, true, name_only, show_messages, repo.quote_path()));
         out.push(b'\0');
-        let mut stdout = std::io::stdout().lock();
+        let mut stdout = rgit_fs::stdio::stdout().lock();
         let _ = stdout.write_all(&out);
         let _ = stdout.flush();
     }

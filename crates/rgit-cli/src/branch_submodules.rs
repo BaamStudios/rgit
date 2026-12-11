@@ -122,7 +122,7 @@ pub fn run(subs: &[Sub], c: &Create<'_>, dry_run: bool) -> Result<(), Die> {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let mut child = cmd.spawn().map_err(|e| Die::Fatal(e.to_string()))?;
         let prefix = msg::submodule_prefix(&s.path);
         let out = child.stdout.take().map(|o| {
@@ -132,7 +132,7 @@ pub fn run(subs: &[Sub], c: &Create<'_>, dry_run: bool) -> Result<(), Die> {
                     .split(b'\n')
                     .map_while(Result::ok)
                 {
-                    let mut w = std::io::stdout().lock();
+                    let mut w = rgit_fs::stdio::stdout().lock();
                     let _ = w.write_all(prefix.as_bytes());
                     let _ = w.write_all(&line);
                     let _ = w.write_all(b"\n");

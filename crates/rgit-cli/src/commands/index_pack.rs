@@ -849,7 +849,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
     pack_guard.0 = None;
 
-    let mut out = io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let line = if args.stdin {
         format!("{}\t{hex}\n", if kept { "keep" } else { "pack" })
     } else {
@@ -913,7 +913,7 @@ fn print_stats(pack: &Path, hash: HashKind, indexed: &IndexedPack, list: bool) -
     let mut order: Vec<usize> = (0..objects.len()).collect();
     order.sort_by_key(|&i| objects[i].offset);
     let mut histogram: Vec<u64> = Vec::new();
-    let mut out = io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     for (k, &i) in order.iter().enumerate() {
         let o = &objects[i];
         let d = depth[i].unwrap_or(0) as usize;

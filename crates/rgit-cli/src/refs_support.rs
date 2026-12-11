@@ -42,7 +42,7 @@ pub fn ref_store(setup: &Setup, config: &ConfigSet) -> FilesStore {
         Ok(store) => store,
         Err(text) => {
             eprintln!("fatal: {text}");
-            std::process::exit(128);
+            rgit_fs::exit(128);
         }
     }
 }

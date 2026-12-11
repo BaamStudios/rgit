@@ -1032,6 +1032,10 @@ impl Options {
             i += 1;
         }
         o.check(cmd)?;
+        // `--color-words` turns colour on for the whole output, headers too.
+        if o.color.is_none() && o.diff.color.is_some() {
+            o.color = o.diff.color;
+        }
         Ok(o)
     }
 
@@ -1065,6 +1069,12 @@ impl Options {
         if let Some(m) = &mut self.objects {
             m.in_commit_order = self.in_commit_order;
         }
+        self.walk.merge_bases_read = self.walk.boundary
+            && self.walk.first_parent
+            && self
+                .tips
+                .iter()
+                .any(|t| matches!(t, Tip::Rev { arg, negate: false } if arg.contains("...")));
         if self.walk.boundary && self.maximal_only {
             return Err(Die::Fatal(msg::cannot_be_used_together(
                 "--boundary",

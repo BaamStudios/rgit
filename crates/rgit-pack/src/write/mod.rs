@@ -35,6 +35,7 @@ mod filter;
 mod filter_state;
 mod island;
 pub mod messages;
+mod omit_set;
 mod output;
 mod pack;
 mod path_walk;
@@ -47,6 +48,7 @@ pub use error::{SourceError, WriteError};
 pub use filter::{FilterError, ObjectFilter};
 pub use filter_state::{FilterState, SparsePatterns, Verdict};
 pub use island::Islands;
+pub use omit_set::OmitSet;
 pub use output::PackStream;
 pub use pack::{
     DEFAULT_BIG_FILE_THRESHOLD, DEFAULT_DEPTH, DEFAULT_WINDOW, MAX_DEPTH, PackSummary,

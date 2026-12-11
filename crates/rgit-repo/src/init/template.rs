@@ -184,9 +184,10 @@ fn is_executable(_: &fs::Metadata) -> bool {
 
 #[cfg(unix)]
 fn symlink(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
+    rgit_fs::symlink(target, link)
 }
 
+/// Git for Windows fails on a symbolic link in the template (observed).
 #[cfg(not(unix))]
 fn symlink(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))

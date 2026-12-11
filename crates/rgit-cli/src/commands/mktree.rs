@@ -30,7 +30,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     let term = if nul.get() { 0 } else { b'\n' };
     let stdin = std::io::stdin();
     let mut input = stdin.lock();
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     loop {
         let mut tree = Tree::new();
         let mut eof = false;

@@ -104,13 +104,20 @@ pub fn pathspec(ctx: &Context, repo: &Repo, args: &[String]) -> Result<Pathspec,
         ..Default::default()
     };
     let ps = Pathspec::parse(args, &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+    Ok(without_index_gitlink_slashes(repo, ps))
+}
+
+/// `<submodule>/` names the submodule itself (t4010, t7400): `ps` again,
+/// with the trailing slash dropped from every literal pattern that names a
+/// gitlink of the index.
+pub fn without_index_gitlink_slashes(repo: &Repo, ps: Pathspec) -> Pathspec {
     if repo.setup.work_tree.is_none() || !has_slashed(&ps) {
-        return Ok(ps);
+        return ps;
     }
     let Ok((index, _)) = repo.read_index() else {
-        return Ok(ps);
+        return ps;
     };
-    without_gitlink_slashes(ps, args, &opts, |p| {
+    ps.strip_gitlink_slashes(|p| {
         index
             .entries()
             .iter()
@@ -119,43 +126,10 @@ pub fn pathspec(ctx: &Context, repo: &Repo, args: &[String]) -> Result<Pathspec,
 }
 
 /// Whether a literal pattern of `ps` ends in a slash.
-fn has_slashed(ps: &Pathspec) -> bool {
+pub fn has_slashed(ps: &Pathspec) -> bool {
     ps.items()
         .iter()
         .any(|i| !i.has_wildcard() && i.pattern().len() > 1 && i.pattern().ends_with(b"/"))
-}
-
-/// `<submodule>/` names the submodule itself (t4010, t7400): `ps` (parsed
-/// from `args` with `opts`) again, with the trailing slash dropped from
-/// every literal pattern that names a gitlink (`is_gitlink`, given the
-/// path relative to the top).
-pub fn without_gitlink_slashes(
-    ps: Pathspec,
-    args: &[String],
-    opts: &ParseOptions,
-    is_gitlink: impl Fn(&[u8]) -> bool,
-) -> Result<Pathspec, Die> {
-    if !has_slashed(&ps) {
-        return Ok(ps);
-    }
-    let strip: Vec<&[u8]> = ps
-        .items()
-        .iter()
-        .filter(|i| !i.has_wildcard() && i.pattern().len() > 1 && i.pattern().ends_with(b"/"))
-        .filter(|i| is_gitlink(&i.pattern()[..i.pattern().len() - 1]))
-        .map(|i| i.original())
-        .collect();
-    if strip.is_empty() {
-        return Ok(ps);
-    }
-    let args: Vec<String> = args
-        .iter()
-        .map(|a| match a.strip_suffix('/') {
-            Some(s) if strip.contains(&a.as_bytes()) => s.to_owned(),
-            _ => a.clone(),
-        })
-        .collect();
-    Pathspec::parse(&args, opts).map_err(|e| Die::Fatal(e.to_string()))
 }
 
 /// `-0`, `-1`/`--base`, `-2`/`--ours`, `-3`/`--theirs` of work tree
@@ -314,7 +288,7 @@ pub fn attr_retain(
 /// (works outside a repository).
 pub fn help(argv: &[String], usage: &str) -> Option<i32> {
     if argv.len() == 2 && matches!(argv[1].as_str(), "-h" | "--help-all") {
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = std::io::Write::write_all(&mut o, usage.as_bytes());
         return Some(0);
     }

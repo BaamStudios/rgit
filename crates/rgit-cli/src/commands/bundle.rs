@@ -14,18 +14,16 @@
 //! `rgit_bundle`; `unbundle` stores the pack like a fetch does
 //! (`rgit_fetch::bundle`).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 
-use rgit_bundle::filter::Filter;
 use rgit_bundle::{FilterSpec, Header, HeaderError, Prerequisite, Reference};
 use rgit_fetch::LocalRepo;
 use rgit_fetch::bundle::{self as fb, OpenBundle, OpenError, Prerequisites};
 use rgit_hash::{HashKind, ObjectId};
-use rgit_object::{Commit, ObjectKind, Tag, TreeIter};
-use rgit_odb::ObjectDatabase;
-use rgit_pack::write::{self as pw, ListedObject, Tip};
+use rgit_object::{Commit, ObjectKind, Tag};
+use rgit_pack::write::{self as pw, Tip};
 
 use crate::messages::bundle as msg;
 use crate::prelude::*;
@@ -98,7 +96,7 @@ fn open_shown(file: &str, shown: &str) -> Result<OpenBundle, Die> {
 /// The refs of `header` matching `names` (all without names), one per
 /// line: `<id> <name>`.
 fn print_refs(header: &Header, names: &[String]) {
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     for r in &header.references {
         if !names.is_empty() && !names.iter().any(|n| n.as_bytes() == r.name.as_slice()) {
             continue;
@@ -151,11 +149,11 @@ fn verify(ctx: &Context, argv: &[String]) -> CmdResult {
     }
     let h = &bundle.header;
     if quiet.get() == 0 {
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = writeln!(out, "{}", msg::contains_refs(h.references.len()));
         drop(out);
         print_refs(h, &[]);
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         if h.prerequisites.is_empty() {
             let _ = writeln!(out, "{}", msg::COMPLETE_HISTORY);
         } else {
@@ -407,12 +405,24 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
             }),
     );
     let sparse = config.bool("pack.usesparse").ok().flatten().unwrap_or(true);
-    let (mut listed, bases) = pw::enumerate_with_edges(&odb, hash, &tips, sparse)
-        .map_err(|e| Die::Fatal(e.to_string()))?;
-    if let Some(f) = &header.filter {
-        let named: HashSet<ObjectId> = header.references.iter().map(|r| r.id).collect();
-        apply_filter(&odb, hash, &f.filter, &named, &mut listed)?;
-    }
+    let object_filter = match &header.filter {
+        Some(f) => Some(pw::ObjectFilter::parse(f.as_str()).map_err(|e| Die::Fatal(e.to_string()))?),
+        None => None,
+    };
+    let patterns = match &object_filter {
+        Some(f) => super::pack_objects::sparse_patterns(ctx, f)?,
+        None => Vec::new(),
+    };
+    let pattern_refs: Vec<&dyn pw::SparsePatterns> =
+        patterns.iter().map(|p| p as &dyn pw::SparsePatterns).collect();
+    let walk = pw::EnumerateOptions {
+        sparse,
+        filter: object_filter.as_ref(),
+        sparse_patterns: &pattern_refs,
+        ..Default::default()
+    };
+    let (listed, bases) =
+        pw::enumerate_with(&odb, hash, &tips, &walk).map_err(|e| Die::Fatal(e.to_string()))?;
     let mut opts = super::pack_objects::config_options(&config)?;
     opts.ofs_delta = true;
     opts.progress = pw::WriteProgress {
@@ -437,7 +447,7 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
         Ok(summary)
     };
     let summary = if file == "-" {
-        let mut out = std::io::BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+        let mut out = std::io::BufWriter::with_capacity(1 << 16, rgit_fs::stdio::stdout().lock());
         let s = write(&mut out)?;
         out.flush().map_err(|e| Die::Fatal(e.to_string()))?;
         s
@@ -466,112 +476,4 @@ fn create(ctx: &Context, argv: &[String]) -> CmdResult {
         );
     }
     Ok(0)
-}
-
-/// Leave out the objects `filter` excludes (objects named as refs stay).
-fn apply_filter(
-    odb: &ObjectDatabase,
-    hash: HashKind,
-    filter: &Filter,
-    named: &HashSet<ObjectId>,
-    listed: &mut Vec<ListedObject>,
-) -> Result<(), Die> {
-    let depths = if needs_depth(filter) {
-        Some(tree_depths(odb, hash, listed))
-    } else {
-        None
-    };
-    let size = |id: &ObjectId| {
-        odb.header(id)
-            .ok()
-            .flatten()
-            .map_or(0, |h| h.size)
-    };
-    let keep = |o: &ListedObject| -> Result<bool, Die> {
-        if named.contains(&o.id) {
-            return Ok(true);
-        }
-        keeps(filter, o, &size, depths.as_ref())
-    };
-    let mut out = Vec::with_capacity(listed.len());
-    for o in listed.drain(..) {
-        if keep(&o)? {
-            out.push(o);
-        }
-    }
-    *listed = out;
-    Ok(())
-}
-
-fn needs_depth(filter: &Filter) -> bool {
-    match filter {
-        Filter::Tree(_) => true,
-        Filter::Combine(parts) => parts.iter().any(needs_depth),
-        _ => false,
-    }
-}
-
-fn keeps(
-    filter: &Filter,
-    o: &ListedObject,
-    size: &dyn Fn(&ObjectId) -> u64,
-    depths: Option<&HashMap<ObjectId, u64>>,
-) -> Result<bool, Die> {
-    Ok(match filter {
-        Filter::BlobNone => o.kind != ObjectKind::Blob,
-        Filter::BlobLimit(n) => o.kind != ObjectKind::Blob || size(&o.id) < *n,
-        Filter::Tree(d) => match o.kind {
-            ObjectKind::Tree | ObjectKind::Blob => depths
-                .and_then(|m| m.get(&o.id))
-                .is_some_and(|depth| depth < d),
-            _ => true,
-        },
-        Filter::ObjectType(t) => o.kind.name() == t.as_str(),
-        Filter::Combine(parts) => {
-            for p in parts {
-                if !keeps(p, o, size, depths)? {
-                    return Ok(false);
-                }
-            }
-            true
-        }
-        Filter::SparseOid(_) => {
-            return Err(Die::Fatal(msg::filter_not_supported("sparse:oid")));
-        }
-    })
-}
-
-/// The smallest depth at which each listed tree and blob is found below
-/// the root trees of the listed commits (root trees have depth 0).
-fn tree_depths(odb: &ObjectDatabase, hash: HashKind, listed: &[ListedObject]) -> HashMap<ObjectId, u64> {
-    let mut depth: HashMap<ObjectId, u64> = HashMap::new();
-    let mut queue: VecDeque<(ObjectId, u64)> = VecDeque::new();
-    for o in listed.iter().filter(|o| o.kind == ObjectKind::Commit) {
-        if let Some(tree) = odb
-            .read(&o.id)
-            .ok()
-            .flatten()
-            .and_then(|raw| Commit::parse(hash, &raw.data).ok())
-            .and_then(|c| c.tree().ok())
-        {
-            queue.push_back((tree, 0));
-        }
-    }
-    while let Some((id, d)) = queue.pop_front() {
-        match depth.get(&id) {
-            Some(&old) if old <= d => continue,
-            _ => {}
-        }
-        depth.insert(id, d);
-        let Ok(Some(raw)) = odb.read(&id) else {
-            continue;
-        };
-        if raw.kind != ObjectKind::Tree {
-            continue;
-        }
-        for entry in TreeIter::new(hash, &raw.data).flatten() {
-            queue.push_back((entry.oid, d + 1));
-        }
-    }
-    depth
 }

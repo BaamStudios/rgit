@@ -382,7 +382,7 @@ pub fn odb_with_midx_or_die(
         Ok(db) => db,
         Err(e) => {
             crate::argv::errln(&format!("fatal: {e}"));
-            std::process::exit(128);
+            rgit_fs::exit(128);
         }
     }
 }

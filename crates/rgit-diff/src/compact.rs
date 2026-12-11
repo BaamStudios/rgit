@@ -13,6 +13,14 @@
 //!   deletion and an insertion appear together, otherwise
 //! * at the position chosen by the indent heuristic (if enabled), otherwise
 //! * at the lowest position.
+//!
+//! With the histogram algorithm (git 2.54 and later) a group that was
+//! moved and comes to rest next to a group of the other side is diffed
+//! again together with that group if both have lines in common: moving
+//! can join or shift groups so that a deletion and an insertion that
+//! belong together share lines, which the algorithm itself would not have
+//! produced. The sub-diff is Myers, with the group of the side being slid
+//! as the old side; its result is kept as it is.
 
 use crate::indent;
 
@@ -100,13 +108,20 @@ impl Side<'_> {
     }
 }
 
+/// A re-diff of two aligned groups: the line ids of the group on the side
+/// being slid (`x`, the old side of the sub-diff) and of the other side;
+/// returns which lines of each are changed.
+pub(crate) type Rediff<'r> = &'r dyn Fn(&[u32], &[u32]) -> (Vec<bool>, Vec<bool>);
+
 /// Slides the changed groups of `x` (with `y` being the other side).
 fn compact_side(
     x_ids: &[u32],
     x_lines: &[&[u8]],
     x_changed: &mut [bool],
-    y_changed: &[bool],
+    y_ids: &[u32],
+    y_changed: &mut [bool],
     heuristic: bool,
+    rediff: Option<Rediff<'_>>,
 ) {
     let mut x = Side {
         ids: x_ids,
@@ -117,6 +132,7 @@ fn compact_side(
     let mut go = Group::first(y_changed);
     loop {
         if g.end > g.start {
+            let first_end = g.end;
             let mut end_matching_other;
             let mut earliest_end;
             loop {
@@ -155,6 +171,20 @@ fn compact_side(
                     debug_assert!(ok);
                 }
             }
+            if let Some(redo) = rediff
+                && g.end != first_end
+                && go.end > go.start
+            {
+                let xi = &x.ids[g.start..g.end];
+                let yi = &y_ids[go.start..go.end];
+                if xi.iter().any(|id| yi.contains(id)) {
+                    let (fx, fy) = redo(xi, yi);
+                    if !(fx.iter().all(|&f| f) && fy.iter().all(|&f| f)) {
+                        x.changed[g.start..g.end].copy_from_slice(&fx);
+                        y_changed[go.start..go.end].copy_from_slice(&fy);
+                    }
+                }
+            }
         }
         if !g.next(x.changed) {
             break;
@@ -165,6 +195,10 @@ fn compact_side(
 }
 
 /// Slides changed groups on both sides (see the module documentation).
+/// `rediff` is the sub-diff of the histogram algorithm: given the lines of
+/// a group of the old side and of the other side, in the order of the side
+/// being slid.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compact(
     a_ids: &[u32],
     a_lines: &[&[u8]],
@@ -173,7 +207,8 @@ pub(crate) fn compact(
     b_lines: &[&[u8]],
     cb: &mut [bool],
     heuristic: bool,
+    rediff: Option<Rediff<'_>>,
 ) {
-    compact_side(a_ids, a_lines, ca, cb, heuristic);
-    compact_side(b_ids, b_lines, cb, ca, heuristic);
+    compact_side(a_ids, a_lines, ca, b_ids, cb, heuristic, rediff);
+    compact_side(b_ids, b_lines, cb, a_ids, ca, heuristic, rediff);
 }

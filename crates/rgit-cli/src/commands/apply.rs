@@ -82,7 +82,7 @@ impl session::Host for Host<'_> {
     }
 
     fn out(&self, text: &[u8]) {
-        let _ = std::io::stdout().write_all(text);
+        let _ = rgit_fs::stdio::stdout().write_all(text);
     }
 
     fn err(&self, text: &str) {

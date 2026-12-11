@@ -204,6 +204,10 @@ pub struct WalkOptions {
     pub max_parents: Option<usize>,
     /// `--boundary`: end with the boundary commits.
     pub boundary: bool,
+    /// `a...b` was given: git read every commit above the merge bases to
+    /// find them, so a boundary commit the walk (`--first-parent`) did not
+    /// reach is known, with its parents and its date.
+    pub merge_bases_read: bool,
     /// `--ancestry-path`: only commits related to the targets (the
     /// excluded tips, or those given with [`Walk::ancestry_target`]).
     pub ancestry_path: bool,
@@ -287,6 +291,8 @@ const EXPANDED: u32 = 1 << 15;
 const ADDED: u32 = 1 << 16;
 /// `--cherry-mark`: the other side has an equivalent change.
 const PATCHSAME: u32 = 1 << 17;
+/// Excluded, and its parents were excluded too.
+const PARENTS_EXCLUDED: u32 = 1 << 18;
 
 #[derive(Debug)]
 struct Node {
@@ -577,6 +583,24 @@ impl<S: CommitSource> Walk<S> {
         })
     }
 
+    /// A root commit (as read) that history simplification found TREESAME,
+    /// that is, whose limited tree equals the empty tree.
+    pub fn is_treesame_root(&self, id: &ObjectId) -> bool {
+        self.index.get(id).is_some_and(|&n| {
+            let node = &self.nodes[n as usize];
+            let read = node.orig_parents.as_deref().unwrap_or(&node.parents);
+            // With `--sparse --remove-empty` a commit whose parents were
+            // cut is a root.
+            let cut = self.opts.sparse && self.opts.remove_empty && node.parents.is_empty();
+            node.flags & TREESAME != 0 && (read.is_empty() || cut)
+        })
+    }
+
+    /// Some commit was excluded (`^id` or reachable from an excluded tip).
+    pub fn has_excluded(&self) -> bool {
+        self.nodes.iter().any(|n| n.flags & UNINTERESTING != 0)
+    }
+
     /// Committer time of a commit the walk has read.
     pub fn time(&self, id: &ObjectId) -> Option<i64> {
         self.index.get(id).map(|&n| self.nodes[n as usize].time)
@@ -587,6 +611,15 @@ impl<S: CommitSource> Walk<S> {
         self.index
             .get(id)
             .is_some_and(|&n| self.nodes[n as usize].flags & UNINTERESTING != 0)
+    }
+
+    /// The commit is a boundary commit the walk never reached (a parent
+    /// `--first-parent` left aside): nothing is known about where it was
+    /// reached from, and it has no parents of its own.
+    pub fn is_unreached(&self, id: &ObjectId) -> bool {
+        self.index
+            .get(id)
+            .is_some_and(|&n| self.nodes[n as usize].flags & UNREACHED != 0)
     }
 
     /// The next commit to show, or `None` when the walk is done.
@@ -830,10 +863,10 @@ impl<S: CommitSource> Walk<S> {
         let mut stack = vec![n];
         while let Some(n) = stack.pop() {
             let node = &mut self.nodes[n as usize];
-            if node.flags & UNINTERESTING != 0 {
+            if node.flags & PARENTS_EXCLUDED != 0 {
                 continue;
             }
-            node.flags |= UNINTERESTING;
+            node.flags |= UNINTERESTING | PARENTS_EXCLUDED;
             let node = &self.nodes[n as usize];
             let parents = node.orig_parents.as_deref().unwrap_or(&node.parents);
             let count = if self.opts.exclude_first_parent_only {
@@ -841,9 +874,12 @@ impl<S: CommitSource> Walk<S> {
             } else {
                 parents.len()
             };
-            for p in &parents[..count] {
-                if let Some(&pn) = self.index.get(p) {
-                    stack.push(pn);
+            let parents: Vec<ObjectId> = parents[..count].to_vec();
+            for p in parents {
+                match self.index.get(&p) {
+                    Some(&pn) => stack.push(pn),
+                    // Not read yet: it is excluded when it is.
+                    None => *self.pending_flags.entry(p).or_default() |= UNINTERESTING,
                 }
             }
         }
@@ -1197,7 +1233,11 @@ impl<S: CommitSource> Walk<S> {
             for p in parents {
                 let known = self.index.contains_key(&p);
                 let pn = self.node(&p)?;
-                if !known {
+                // A parent that `--remove-empty` cut was never walked either.
+                let cut = self.opts.remove_empty
+                    && self.nodes[n as usize].flags & ADDED != 0
+                    && self.nodes[pn as usize].flags & (SIMPLIFIED | UNINTERESTING) == 0;
+                if (!known && !self.opts.merge_bases_read) || cut {
                     self.nodes[pn as usize].flags |= UNREACHED;
                 }
                 let flags = &mut self.nodes[pn as usize].flags;
@@ -1205,6 +1245,20 @@ impl<S: CommitSource> Walk<S> {
                     continue;
                 }
                 *flags |= BOUNDARY;
+                // `--remove-empty`: a boundary commit without any of the
+                // paths has no parents either (observed with
+                // `rev-list --remove-empty --boundary --parents`).
+                if self.opts.remove_empty
+                    && !self.opts.sparse
+                    && self.nodes[pn as usize].flags & SIMPLIFIED == 0
+                    && !self.nodes[pn as usize].parents.is_empty()
+                {
+                    let pid = self.nodes[pn as usize].id;
+                    if self.source.treesame(&pid, None)? {
+                        let node = &mut self.nodes[pn as usize];
+                        node.orig_parents = Some(std::mem::take(&mut node.parents).into());
+                    }
+                }
                 out.push_front(pn);
             }
         }
@@ -1274,7 +1328,12 @@ impl<S: CommitSource> Walk<S> {
                 }
             }
             Order::Date | Order::AuthorDate | Order::Default => {
+                // A boundary commit the walk never reached was not read by
+                // it: its date counts as 0 for `--date-order`.
+                let unread =
+                    |n: u32| order == Order::Date && self.nodes[n as usize].flags & UNREACHED != 0;
                 let time = |n: u32| match author_times {
+                    _ if unread(n) => 0,
                     Some(t) => t.get(&n).copied().unwrap_or(self.nodes[n as usize].time),
                     None => self.nodes[n as usize].time,
                 };

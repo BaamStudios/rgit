@@ -15,19 +15,7 @@ pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 
 #[cfg(not(unix))]
 pub(crate) fn path_from_bytes(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
-}
-
-/// The bytes of `path`.
-#[cfg(unix)]
-pub(crate) fn path_bytes(path: &Path) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt;
-    path.as_os_str().as_bytes().to_vec()
-}
-
-#[cfg(not(unix))]
-pub(crate) fn path_bytes(path: &Path) -> Vec<u8> {
-    path.to_string_lossy().replace('\\', "/").into_bytes()
+    rgit_fs::path::path_from_bytes(bytes)
 }
 
 /// `root` joined with the work tree relative `rel` (empty `rel` is `root`).
@@ -134,7 +122,11 @@ impl Root<'_> {
             let st = unsafe { st.assume_init() };
             return Ok(Some(crate::stat::FileStat::from_stat(&st)));
         }
-        match std::fs::symlink_metadata(join(self.path, rel)) {
+        let full = join(self.path, rel);
+        if rgit_fs::longpath::check(rgit_fs::longpath::Call::Stat, &full).is_err() {
+            return Ok(None);
+        }
+        match std::fs::symlink_metadata(full) {
             Ok(m) => {
                 #[allow(unused_mut)]
                 let mut fs = crate::stat::FileStat::from_metadata(&m);

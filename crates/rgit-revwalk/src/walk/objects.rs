@@ -22,7 +22,7 @@
 //! ([`TreeSource::tree_or_missing`], [`TreeSource::blob`]).
 
 use rgit_hash::{ObjectId, OidMap, OidSet};
-use rgit_pack::write::FilterState;
+use rgit_pack::write::{FilterState, Verdict};
 
 use super::seen::SeenSet;
 
@@ -439,6 +439,18 @@ pub trait TreeSource {
         Ok(true)
     }
 
+    /// The next [`TreeSource::tree_entries`] reads a tree the walk does
+    /// not list (the filter left it out): a missing one is not reported.
+    fn set_unlisted(&mut self, unlisted: bool) {
+        let _ = unlisted;
+    }
+
+    /// The next [`TreeSource::tree_entries`] reads a tree named as a start
+    /// of the walk (on the command line or by a tag).
+    fn set_tip(&mut self, tip: bool) {
+        let _ = tip;
+    }
+
     /// Whether blob `id` is here, without side effects: `Some(size)`
     /// (the size if known), `None` when it is missing. The default takes
     /// every blob to be there.
@@ -503,6 +515,14 @@ impl<S: TreeSource + ?Sized> TreeSource for &mut S {
     ) -> Result<bool, Self::Error> {
         (**self).tree_entries(id, path, out)
     }
+
+    fn set_tip(&mut self, tip: bool) {
+        (**self).set_tip(tip)
+    }
+
+    fn set_unlisted(&mut self, unlisted: bool) {
+        (**self).set_unlisted(unlisted)
+    }
     fn blob(
         &mut self,
         id: &ObjectId,
@@ -541,8 +561,13 @@ pub struct ObjectLister<S: TreeSource> {
     seen: SeenSet,
     excluded: OidSet,
     filter: Option<PathFilter>,
-    objects: Option<FilterState>,
-    shown: OidSet,
+    objects: Option<FilterState<'static>>,
+    /// Objects reached through a tree (or the root trees of commits): the
+    /// filter applies to them even when they are named on the command
+    /// line too.
+    not_given: OidSet,
+    /// Trees the filter wants to see again (see `FilterState::end_tree`).
+    revisit: OidSet,
     on_skip: Option<SkipHook>,
     /// The kinds of the trees and blobs named on the command line.
     named: OidMap<ItemKind>,
@@ -579,7 +604,8 @@ impl<S: TreeSource> ObjectLister<S> {
             excluded: OidSet::default(),
             filter: None,
             objects: None,
-            shown: OidSet::default(),
+            not_given: OidSet::default(),
+            revisit: OidSet::default(),
             on_skip: None,
             named: OidMap::default(),
             depth_limit: None,
@@ -596,17 +622,17 @@ impl<S: TreeSource> ObjectLister<S> {
     }
 
     /// Filter the listed trees and blobs (`--filter`).
-    pub fn set_object_filter(&mut self, filter: FilterState) {
+    pub fn set_object_filter(&mut self, filter: FilterState<'static>) {
         self.objects = Some(filter);
     }
 
     /// The object filter, if any.
-    pub fn object_filter(&self) -> Option<&FilterState> {
+    pub fn object_filter(&self) -> Option<&FilterState<'static>> {
         self.objects.as_ref()
     }
 
     /// The object filter, if any, for objects listed outside of trees.
-    pub fn object_filter_mut(&mut self) -> Option<&mut FilterState> {
+    pub fn object_filter_mut(&mut self) -> Option<&mut FilterState<'static>> {
         self.objects.as_mut()
     }
 
@@ -616,9 +642,13 @@ impl<S: TreeSource> ObjectLister<S> {
         self.on_skip = Some(hook);
     }
 
-    /// Whether an object was listed by the filtered walk.
-    pub fn was_shown(&self, id: &ObjectId) -> bool {
-        self.shown.contains(id)
+    /// The filter applies to `id` even if it is named on the command line
+    /// (it is the root tree of a listed commit, or was reached through a
+    /// tree).
+    pub fn mark_not_given(&mut self, id: &ObjectId) {
+        if self.objects.is_some() {
+            self.not_given.insert(*id);
+        }
     }
 
     /// The source of the trees.
@@ -626,18 +656,13 @@ impl<S: TreeSource> ObjectLister<S> {
         &mut self.source
     }
 
-    /// The objects the filter left out and did not show elsewhere.
+    /// The objects the filter left out and did not show elsewhere, in the
+    /// order git prints them.
     pub fn omitted(&self) -> Vec<ObjectId> {
-        let Some(f) = &self.objects else {
-            return Vec::new();
-        };
-        let mut out: Vec<ObjectId> = f
-            .omitted()
-            .into_iter()
-            .filter(|id| !self.shown.contains(id) && !self.excluded.contains(id))
-            .collect();
-        out.sort();
-        out
+        self.objects
+            .as_ref()
+            .map(FilterState::omitted)
+            .unwrap_or_default()
     }
 
     /// Path limiting for [`ObjectLister::list_commit_tree`]: only entries
@@ -654,7 +679,7 @@ impl<S: TreeSource> ObjectLister<S> {
         out: &mut dyn FnMut(&ObjectId, &[u8]),
     ) -> Result<(), S::Error> {
         self.check_named(id, ItemKind::Tree, None)?;
-        self.list(id, b"", out, true, 0, false)
+        self.list(id, b"", out, true, false)
     }
 
     /// An object named on the command line as another kind than `wanted`
@@ -681,6 +706,21 @@ impl<S: TreeSource> ObjectLister<S> {
             // The entries of the trees gone through were checked without
             // this name.
             self.walked.forget();
+        }
+    }
+
+    /// The filter is done with the entries of tree `id`.
+    fn end_tree_of(&mut self, id: &ObjectId) {
+        if let Some(f) = self.objects.as_mut()
+            && f.end_tree()
+        {
+            self.revisit.insert(*id);
+        }
+    }
+
+    fn not_given_insert(&mut self, id: &ObjectId) {
+        if self.objects.is_some() {
+            self.not_given.insert(*id);
         }
     }
 
@@ -728,7 +768,7 @@ impl<S: TreeSource> ObjectLister<S> {
         name: &[u8],
         out: &mut dyn FnMut(&ObjectId, &[u8]),
     ) -> Result<(), S::Error> {
-        self.list(id, name, out, false, 0, false)
+        self.list(id, name, out, false, false)
     }
 
     /// [`ObjectLister::list_tree`] for a tree named on the command line:
@@ -742,7 +782,11 @@ impl<S: TreeSource> ObjectLister<S> {
         provided: bool,
     ) -> Result<(), S::Error> {
         self.name(id, ItemKind::Tree);
-        self.list(id, name, out, false, 0, provided)
+        let given = provided && !self.not_given.contains(id);
+        self.source.set_tip(true);
+        let done = self.list(id, name, out, false, given);
+        self.source.set_tip(false);
+        done
     }
 
     /// A blob named on the command line: listed unless `filter_it` and
@@ -755,22 +799,20 @@ impl<S: TreeSource> ObjectLister<S> {
         filter_it: bool,
     ) -> Result<(), S::Error> {
         self.name(id, ItemKind::Blob);
-        if filter_it && self.objects.is_some() {
-            return self.list_blob(id, name, 0, out);
+        if self.objects.is_some() && (filter_it || self.not_given.contains(id)) {
+            return self.list_blob(id, name, out);
         }
         if self.take(id) {
-            self.shown.insert(*id);
             out(id, name);
         }
         Ok(())
     }
 
-    /// List the blob `id` found at `path`, `depth` levels below a root.
+    /// List the blob `id` found at `path`.
     fn list_blob(
         &mut self,
         id: &ObjectId,
         path: &[u8],
-        depth: u64,
         out: &mut dyn FnMut(&ObjectId, &[u8]),
     ) -> Result<(), S::Error> {
         if self.excluded.contains(id) {
@@ -791,7 +833,7 @@ impl<S: TreeSource> ObjectLister<S> {
         }
         let peek = self.source.peek_blob(id);
         // A missing blob the filter leaves out is not missed.
-        let v = f.blob(id, path, depth, peek.flatten());
+        let v = f.blob(id, path, peek.flatten());
         if v.mark_seen {
             self.seen.insert(*id);
         }
@@ -800,9 +842,7 @@ impl<S: TreeSource> ObjectLister<S> {
                 self.seen.insert(*id);
                 return Ok(());
             }
-            if self.shown.insert(*id) {
-                out(id, path);
-            }
+            out(id, path);
         }
         Ok(())
     }
@@ -813,28 +853,33 @@ impl<S: TreeSource> ObjectLister<S> {
         name: &[u8],
         out: &mut dyn FnMut(&ObjectId, &[u8]),
         filtered: bool,
-        depth: u64,
         provided: bool,
     ) -> Result<(), S::Error> {
         let mut entered = false;
         let show;
-        if provided && self.objects.is_some() {
+        if let Some(f) = self.objects.as_mut() {
+            if self.excluded.contains(id) || (self.seen.contains(id) && !self.revisit.contains(id))
+            {
+                return Ok(());
+            }
             // A tree named on the command line is listed; only its
-            // entries are filtered.
-            if !self.take(id) {
-                return Ok(());
-            }
-            show = true;
-        } else if let Some(f) = self.objects.as_mut() {
-            if self.excluded.contains(id) || self.seen.contains(id) {
-                return Ok(());
-            }
-            let v = f.begin_tree(id, name, depth);
+            // entries are filtered (and count from depth 0).
+            let v = if provided {
+                Verdict {
+                    show: true,
+                    mark_seen: true,
+                    skip: false,
+                }
+            } else {
+                entered = true;
+                f.begin_tree(id, name)
+            };
             if v.mark_seen {
                 self.seen.insert(*id);
+                self.revisit.remove(id);
             }
             if v.skip {
-                if v.show && self.shown.insert(*id) {
+                if v.show {
                     out(id, name);
                 }
                 if let Some(hook) = &mut self.on_skip {
@@ -844,9 +889,19 @@ impl<S: TreeSource> ObjectLister<S> {
                     }
                     hook(&p);
                 }
+                // The tree is read all the same: a missing one is an error
+                // unless missing objects are tolerated.
+                let mut items = self.buffers.pop().unwrap_or_default();
+                self.source.set_unlisted(!v.show);
+                let read = self.source.tree_entries(id, name, &mut items);
+                self.source.set_unlisted(false);
+                self.buffers.push(items);
+                if entered {
+                    self.end_tree_of(id);
+                }
+                read?;
                 return Ok(());
             }
-            entered = true;
             show = v.show;
         } else {
             if !self.take(id) {
@@ -861,25 +916,19 @@ impl<S: TreeSource> ObjectLister<S> {
         }
         // A missing tree is not listed.
         let mut items = self.buffers.pop().unwrap_or_default();
-        if !self.source.tree_entries(id, name, &mut items)? {
+        self.source.set_unlisted(!show);
+        let read = self.source.tree_entries(id, name, &mut items);
+        self.source.set_unlisted(false);
+        if !read? {
             self.buffers.push(items);
             if entered {
-                if let Some(f) = self.objects.as_mut() {
-                    f.end_tree();
-                }
+                self.end_tree_of(id);
             }
             return Ok(());
         }
-        if show && (self.objects.is_none() || self.shown.insert(*id)) {
+        if show {
             out(id, name);
         }
-        // The filter does not see a tree named on the command line: its
-        // entries count as found at the top (as observed from git).
-        let child_depth = if provided && self.objects.is_some() {
-            depth
-        } else {
-            depth + 1
-        };
         // Without an object filter, an entry listed or excluded already
         // needs nothing more, not even its path (unless it was named on
         // the command line: its kind is checked).
@@ -949,11 +998,15 @@ impl<S: TreeSource> ObjectLister<S> {
             match e.kind {
                 ItemKind::Tree => {
                     self.nesting += 1;
-                    let r = self.list(&item_id, &path, out, filtered, child_depth, false);
+                    self.not_given_insert(&item_id);
+                    let r = self.list(&item_id, &path, out, filtered, false);
                     self.nesting -= 1;
                     r?;
                 }
-                ItemKind::Blob => self.list_blob(&item_id, &path, child_depth, out)?,
+                ItemKind::Blob => {
+                    self.not_given_insert(&item_id);
+                    self.list_blob(&item_id, &path, out)?
+                }
                 ItemKind::Gitlink => {}
             }
         }
@@ -964,9 +1017,7 @@ impl<S: TreeSource> ObjectLister<S> {
         }
         self.buffers.push(items);
         if entered {
-            if let Some(f) = self.objects.as_mut() {
-                f.end_tree();
-            }
+            self.end_tree_of(id);
         }
         Ok(())
     }

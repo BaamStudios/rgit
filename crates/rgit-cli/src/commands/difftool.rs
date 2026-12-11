@@ -345,8 +345,7 @@ impl DirDiff<'_> {
                     std::fs::create_dir_all(p).map_err(io)?;
                 }
                 if meta.file_type().is_symlink() {
-                    let link = std::fs::read_link(&wt).map_err(io)?;
-                    let mut t = link.as_os_str().as_encoded_bytes().to_vec();
+                    let mut t = rgit_fs::read_link_bytes(&wt).map_err(io)?;
                     t.push(b'\n');
                     std::fs::write(&target, t).map_err(io)?;
                 } else if meta.is_file() {
@@ -407,7 +406,7 @@ impl DirDiff<'_> {
     /// Runs the external command or the tool on the two directories.
     fn launch(&self, left: &str, right: &str, root: &Path) -> CmdResult {
         use std::io::Write as _;
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         if let Some(x) = self.extcmd {
             return match rgit_fs::spawn::command(x).raw_args([left, right]).current_dir(root).status() {
                 Ok(s) => Ok(self.finish(s.code().unwrap_or(128))),

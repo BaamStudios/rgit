@@ -48,7 +48,7 @@ fn loose_ids(dir: &Path, hash: HashKind) -> Vec<(ObjectId, PathBuf)> {
         let Ok(rd) = std::fs::read_dir(&sub) else {
             continue;
         };
-        let mut names: Vec<(String, PathBuf)> = rd
+        let names: Vec<(String, PathBuf)> = rd
             .filter_map(Result::ok)
             .map(|e| {
                 (
@@ -57,7 +57,7 @@ fn loose_ids(dir: &Path, hash: HashKind) -> Vec<(ObjectId, PathBuf)> {
                 )
             })
             .collect();
-        names.sort();
+        // In the order the file system lists them, as git reads them.
         for (name, path) in names {
             if name.len() + 2 != hash.hex_len() {
                 continue;
@@ -109,7 +109,7 @@ impl Checker {
         if !self.opts.full {
             dirs.truncate(1);
         }
-        if self.opts.verbose {
+        if self.opts.verbose && !self.opts.connectivity_only {
             emit(Event::Step(Step::ObjectDirectories {
                 several: dirs.len() > 1,
             }));
@@ -140,12 +140,37 @@ impl Checker {
         ids.sort_unstable();
         ids.dedup();
         self.set_ids(ids);
+        self.ref_tips = Checker::ref_tips(repo);
+        self.ref_tips = Checker::ref_tips(repo);
+        if self.opts.connectivity_only {
+            // git enters all objects, last to first, before it follows
+            // their links.
+            for objects in loose.iter().rev() {
+                for (id, _) in objects.iter().rev() {
+                    self.touch(id);
+                }
+            }
+            for pack in packs.iter().rev() {
+                let index = pack.index();
+                let mut entries: Vec<(u64, u32)> = (0..index.len())
+                    .filter_map(|pos| index.offset_at(pos).ok().map(|off| (off, pos)))
+                    .collect();
+                entries.sort_unstable();
+                for &(_, pos) in entries.iter().rev() {
+                    self.touch(&index.id_at(pos));
+                }
+            }
+        }
 
         // Like git, the meters follow the checks of object contents: none
         // with connectivity_only.
         let progress = self.opts.meters.is_shown() && !self.opts.connectivity_only;
         let mut links = LinkBuf::default();
-        for (dir, objects) in dirs.iter().zip(&loose) {
+        let mut loose_dirs: Vec<_> = dirs.iter().zip(&loose).collect();
+        if self.opts.connectivity_only {
+            loose_dirs.reverse();
+        }
+        for (dir, objects) in loose_dirs {
             let store = LooseStore::new(dir, hash, LooseOptions::default());
             // One step per fan-out directory, shown as its objects are read.
             let mut meter = progress.then(|| {
@@ -155,7 +180,14 @@ impl Checker {
                     &self.opts.meters,
                 )
             });
-            for (i, (oid, path)) in objects.iter().enumerate() {
+            // git reads them in this order, and enters the objects of
+            // `--connectivity-only` last to first.
+            let objects: Vec<&(ObjectId, PathBuf)> = if self.opts.connectivity_only {
+                objects.iter().rev().collect()
+            } else {
+                objects.iter().collect()
+            };
+            for (i, (oid, path)) in objects.into_iter().enumerate() {
                 if i % 256 == 0 && self.cancelled() {
                     return;
                 }
@@ -179,7 +211,11 @@ impl Checker {
         if let Some(m) = &mut meter {
             m.set(0);
         }
-        for pack in &packs {
+        let mut pack_order: Vec<_> = packs.iter().collect();
+        if self.opts.connectivity_only {
+            pack_order.reverse();
+        }
+        for pack in pack_order {
             self.scan_pack(pack, &mut links, emit);
             done += u64::from(pack.index().len());
             if let Some(m) = &mut meter {
@@ -289,6 +325,9 @@ impl Checker {
             .filter_map(|pos| index.offset_at(pos).ok().map(|off| (off, pos)))
             .collect();
         entries.sort_unstable();
+        if self.opts.connectivity_only {
+            entries.reverse();
+        }
         let mut cache = DeltaBaseCache::new(if self.opts.connectivity_only {
             SCAN_DELTA_BASE_CACHE_LIMIT
         } else {
@@ -446,7 +485,12 @@ impl Checker {
                         for p in parents.as_deref().unwrap_or_default() {
                             buf.push(*p, ObjectKind::Commit, names, b"", false);
                         }
-                        if self.opts.root && parents.is_ok_and(|p| p.is_empty()) {
+                        // git reports neither roots nor tags with
+                        // `--connectivity-only`.
+                        if self.opts.root
+                            && !self.opts.connectivity_only
+                            && parents.is_ok_and(|p| p.is_empty())
+                        {
                             emit(Event::Root { id: oid });
                         }
                     }
@@ -455,7 +499,7 @@ impl Checker {
                     if let Ok(t) = rgit_object::Tag::parse(hash, data) {
                         if let (Ok(target), Ok(k)) = (t.object(), t.target_kind()) {
                             buf.push(target, k, names, b"", false);
-                            if self.opts.tags {
+                            if self.opts.tags && !self.opts.connectivity_only {
                                 emit(Event::Tagged {
                                     tag: oid,
                                     target: &target,

@@ -350,7 +350,7 @@ pub fn run(
     };
     let ext_wanted = |kind: ObjectKind| with_objects || kind == ObjectKind::Commit;
 
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     if let Some(human) = opts.disk_usage {
         let mut total = 0u64;
         for bit in result.ones() {

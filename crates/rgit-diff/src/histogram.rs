@@ -14,11 +14,8 @@
 //! same way. If every common line occurs too often, the region falls back
 //! to Myers.
 //!
-//! Known gap (issue #53): git's choice among equally good runs differs in
-//! some cases, mostly when both files end with the same lines (minimal
-//! example: `p x q` against `q p q`, where git matches `p` and the last
-//! `q`). On generated inputs about 1 % of small and 25 % of large file
-//! pairs differ; on the last 500 commits of git.git 3 of 500 patches.
+//! git 2.54 additionally diffs a group of changes again that the compaction
+//! has moved next to a group of the other side (see `compact`).
 
 use crate::myers;
 

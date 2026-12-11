@@ -27,7 +27,6 @@ use std::io::{IsTerminal, Write};
 
 use rgit_config::{ConfigSet, Environment, SystemEnv};
 
-#[cfg(unix)]
 use crate::messages::pager as msg;
 use crate::{Context, Die};
 
@@ -142,7 +141,118 @@ mod imp {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+mod imp {
+    use std::ffi::c_void;
+    use std::process::Child;
+    use std::sync::Mutex;
+
+    /// The running pager and the trace2 record of it.
+    pub static CHILD: Mutex<Option<(Child, Option<rgit_trace::trace2::ChildTrace>)>> =
+        Mutex::new(None);
+
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetStdHandle(which: u32, handle: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+
+    fn lock()
+    -> std::sync::MutexGuard<'static, Option<(Child, Option<rgit_trace::trace2::ChildTrace>)>> {
+        CHILD.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The handles we put in place of stdout and stderr.
+    static HANDLES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    /// Ctrl+C and friends reach the pager and us. Like git, wait for the
+    /// pager (it decides what Ctrl+C means to it) before the default
+    /// action ends the process; report the event as not handled.
+    unsafe extern "system" fn on_event(event: u32) -> i32 {
+        if matches!(event, 0 | 1 | 2 | 5 | 6) {
+            finish();
+        }
+        0
+    }
+
+    /// Put `stdin`, the write end of the pager's pipe, in place of stdout
+    /// (and stderr), and remember the pager.
+    pub fn attach(
+        stdin: std::process::ChildStdin,
+        child: Child,
+        traced: Option<rgit_trace::trace2::ChildTrace>,
+        stderr_too: bool,
+    ) {
+        use std::os::windows::io::{FromRawHandle, IntoRawHandle, OwnedHandle};
+        // SAFETY: `stdin` owns the handle.
+        let owned = unsafe { OwnedHandle::from_raw_handle(stdin.into_raw_handle()) };
+        let err = if stderr_too {
+            owned.try_clone().ok()
+        } else {
+            None
+        };
+        let mut handles = HANDLES.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: the handles stay open until `finish`; the
+        // standard handles of the process are only changed here.
+        unsafe {
+            let h = owned.into_raw_handle();
+            handles.push(h as usize);
+            SetStdHandle(STD_OUTPUT_HANDLE, h.cast());
+            if let Some(e) = err {
+                let h = e.into_raw_handle();
+                handles.push(h as usize);
+                SetStdHandle(STD_ERROR_HANDLE, h.cast());
+            }
+            SetConsoleCtrlHandler(Some(on_event), 1);
+        }
+        *lock() = Some((child, traced));
+    }
+
+    /// Closes our ends of the pipe (the pager sees the end of its input),
+    /// waits for the pager and records its exit.
+    pub fn finish() {
+        let Some((mut child, traced)) = lock().take() else {
+            return;
+        };
+        for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: see `attach`.
+            unsafe {
+                let h = GetStdHandle(which);
+                if HANDLES
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains(&(h as usize))
+                {
+                    SetStdHandle(which, std::ptr::null_mut());
+                }
+            }
+        }
+        for h in HANDLES.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            // SAFETY: handles of the pipe, closed once.
+            unsafe { CloseHandle(h as *mut c_void) };
+        }
+        let status = child.wait();
+        if let Some(t) = traced {
+            t.exit(
+                i64::from(child.id()),
+                status.ok().and_then(|s| s.code()).unwrap_or(-1),
+            );
+        }
+    }
+
+    pub fn running() -> bool {
+        lock().is_some()
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 mod imp {
     pub fn finish() {}
     pub fn running() -> bool {
@@ -166,7 +276,7 @@ pub fn in_use() -> bool {
 
 /// Close the pager's input and wait for it (at exit).
 pub fn finish() {
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let _ = std::io::stderr().flush();
     imp::finish();
 }
@@ -303,7 +413,7 @@ fn children_key(ctx: &Context) -> ChildrenKey {
 /// [`setup_for`] with the configuration read by [`config`] (only when a
 /// pager is possible at all).
 pub fn setup(ctx: &Context, cmd: &str, default: bool) -> Result<(), Die> {
-    if ctx.paginate == Some(false) || started() || !std::io::stdout().is_terminal() {
+    if ctx.paginate == Some(false) || started() || !rgit_fs::stdio::is_terminal() {
         return Ok(());
     }
     setup_for(ctx, &config(ctx), cmd, default)
@@ -312,7 +422,7 @@ pub fn setup(ctx: &Context, cmd: &str, default: bool) -> Result<(), Die> {
 /// Start the pager for `cmd` if the options and configuration ask for it;
 /// `default` is whether the command pages by default.
 pub fn setup_for(ctx: &Context, config: &ConfigSet, cmd: &str, default: bool) -> Result<(), Die> {
-    if ctx.paginate == Some(false) || started() || !std::io::stdout().is_terminal() {
+    if ctx.paginate == Some(false) || started() || !rgit_fs::stdio::is_terminal() {
         return Ok(());
     }
     // `--paginate` uses the default pager, not `pager.<cmd>`.
@@ -345,7 +455,7 @@ pub fn command(config: &ConfigSet, env: &dyn Environment, command: Option<&str>)
 /// Start the pager (`command` from `pager.<cmd>`, else the default one)
 /// when stdout is a terminal.
 pub fn start(ctx: &Context, config: &ConfigSet, command: Option<&str>) -> Result<(), Die> {
-    if started() || !std::io::stdout().is_terminal() {
+    if started() || !rgit_fs::stdio::is_terminal() {
         return Ok(());
     }
     let env = SystemEnv::default();
@@ -360,7 +470,7 @@ fn spawn(ctx: &Context, pager: &str) -> Result<(), Die> {
     use std::os::fd::IntoRawFd;
     use std::process::Stdio;
 
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let mut cmd = rgit_ident::editor::shell_command(pager, &[]);
     cmd.stdin(Stdio::piped());
     cmd.envs(ctx.child_env());
@@ -405,7 +515,53 @@ fn spawn(ctx: &Context, pager: &str) -> Result<(), Die> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+/// Windows: start the pager (through the shell of Git for Windows when the
+/// command has shell syntax), put the write end of its input in place of
+/// stdout (and stderr, when it is a terminal) and wait for it at exit.
+#[cfg(windows)]
+fn spawn(ctx: &Context, pager: &str) -> Result<(), Die> {
+    use std::process::Stdio;
+
+    let _ = rgit_fs::stdio::stdout().flush();
+    let mut cmd = rgit_ident::editor::shell_command(pager, &[]);
+    cmd.stdin(Stdio::piped());
+    cmd.envs(ctx.child_env());
+    for (k, v) in [("LESS", "FRX"), ("LV", "-c")] {
+        if std::env::var_os(k).is_none() {
+            cmd.env(k, v);
+        }
+    }
+    let traced = rgit_trace::trace2::child_start(
+        rgit_trace::trace2::ChildInfo {
+            class: "pager",
+            use_shell: true,
+            ..Default::default()
+        },
+        &[pager],
+    );
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(t) = traced {
+                t.exit(-1, -1);
+            }
+            let _ = writeln!(
+                std::io::stderr(),
+                "error: {}",
+                msg::cannot_run(pager, &rgit_messages::strerror(&e))
+            );
+            return Err(Die::Fatal(msg::unable_to_execute_pager(pager)));
+        }
+    };
+    let Some(stdin) = child.stdin.take() else {
+        return Ok(());
+    };
+    let stderr_too = std::io::stderr().is_terminal();
+    imp::attach(stdin, child, traced, stderr_too);
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn spawn(_ctx: &Context, _pager: &str) -> Result<(), Die> {
     Ok(())
 }

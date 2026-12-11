@@ -366,6 +366,91 @@ fn diff_no_index_matches_git() {
     );
 }
 
+/// Absolute paths: the prefix is followed by one slash only (`1/tmp/x`,
+/// not `1//tmp/x`), also with `diff.mnemonicPrefix`, `--no-prefix` and a
+/// prefix given on the command line; `--stat`, `--raw` and `--name-only`
+/// keep the full path.
+#[test]
+fn diff_no_index_absolute_paths_match_git() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"])
+        .write("p", "a\nb\n")
+        .write("q", "a\nc\n")
+        .write("d1/x", "x\n")
+        .write("d2/x", "y\n");
+    let root = fx.work_dir().to_string_lossy().into_owned();
+    let (p, q) = (format!("{root}/p"), format!("{root}/q"));
+    let (d1, d2) = (format!("{root}/d1"), format!("{root}/d2"));
+    let mut cmds: Vec<Vec<&str>> = Vec::new();
+    for mnemonic in [false, true] {
+        let pre: &[&str] = if mnemonic {
+            &["-c", "diff.mnemonicPrefix=true"]
+        } else {
+            &[]
+        };
+        for tail in [
+            &["--no-index", &p, &q][..],
+            &["--no-index", "-R", &p, &q],
+            &["--no-index", "--no-prefix", &p, &q],
+            &["--no-index", "--src-prefix=S/", "--dst-prefix=D/", &p, &q],
+            &["--no-index", "--stat", &p, &q],
+            &["--no-index", "--raw", &d1, &d2],
+            &["--no-index", "--name-only", &d1, &d2],
+            &["--no-index", &d1, &d2],
+            &["--no-index", &p, "/dev/null"],
+            &["--no-index", "/dev/null", &p],
+            &["--no-index", "p", &q],
+        ] {
+            let mut v: Vec<&str> = pre.to_vec();
+            v.push("diff");
+            v.extend_from_slice(tail);
+            cmds.push(v);
+        }
+    }
+    compare_all(&mut fx, &cmds);
+}
+
+/// A renamed pair where a name needs quoting is shown whole, not
+/// compacted into `{old => new}`.
+#[test]
+fn rename_with_quoted_names_is_not_compacted() {
+    let body: String = (1..=20).map(|i| format!("{i}\n")).collect();
+    // Names that need quoting: a backslash or a double quote, which a
+    // Windows file cannot have (a non-ASCII name is quoted as well).
+    let (g, d, q) = if cfg!(windows) {
+        ("x/g\u{e9}h", "d\u{e9}b", "q\u{fc}r")
+    } else {
+        ("x/g\\h", "d\\b", "q\"r")
+    };
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"])
+        .write("x/f", &body)
+        .write(format!("{d}/o"), &body)
+        .write(format!("{q}/o"), &body)
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "base"])
+        .git(["mv", "x/f", g])
+        .git(["mv", &format!("{d}/o"), &format!("{d}/n")])
+        .git(["mv", &format!("{q}/o"), &format!("{q}/n")])
+        .git(["add", "-A"]);
+    let cmds: Vec<Vec<&str>> = vec![
+        vec!["diff", "--cached", "-M", "--stat"],
+        vec!["diff", "--cached", "-M", "--summary"],
+        vec!["diff", "--cached", "-M", "--numstat"],
+        vec![
+            "-c",
+            "core.quotepath=off",
+            "diff",
+            "--cached",
+            "-M",
+            "--stat",
+        ],
+    ];
+    compare_all(&mut fx, &cmds);
+}
+
 /// `--relative` also leaves out unmerged paths outside the directory.
 #[test]
 fn relative_leaves_out_unmerged_paths() {

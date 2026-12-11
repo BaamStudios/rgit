@@ -169,7 +169,7 @@ impl Runner {
     /// Runs the program; whether it succeeded.
     fn run(&self, args: &[&str]) -> bool {
         use std::io::Write as _;
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let mut cmd = if self.program == "git-merge-one-file" {
             let exe = rgit_fs::spawn::self_exe().unwrap_or_else(|_| "git".into());
             let mut c = Command::new(exe);

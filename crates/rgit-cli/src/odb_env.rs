@@ -38,6 +38,17 @@ pub fn resolve_alternates(objects_dir: &Path) -> Vec<PathBuf> {
     rgit_odb::resolve_alternates(objects_dir, &object_dirs())
 }
 
+/// Prints an error about the alternates (`error: <text>`), each text once
+/// per process: the object directories are opened more than once.
+pub fn alternates_error(text: &str) {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !seen.iter().any(|s| s == text) {
+        seen.push(text.to_owned());
+        eprintln!("error: {text}");
+    }
+}
+
 /// The error sink of the command line: every line of
 /// [`rgit_odb::Error::skipped_copy_lines`] as `error: <line>` on standard
 /// error, like git. An error git dies on in the middle of a read
@@ -45,9 +56,9 @@ pub fn resolve_alternates(objects_dir: &Path) -> Vec<PathBuf> {
 /// `fatal: <text>` and 128.
 pub fn print_error(e: &rgit_odb::Error) {
     if let rgit_odb::Error::MultiPackIndex(text) = e {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         eprintln!("fatal: {text}");
-        std::process::exit(128);
+        rgit_fs::exit(128);
     }
     let mut err = std::io::stderr().lock();
     for line in e.skipped_copy_lines() {

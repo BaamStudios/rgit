@@ -1500,3 +1500,51 @@ both -f
         assert_eq!(lines(pair[0]), lines(pair[1]), "git vs rgit:\n{out}");
     }
 }
+
+/// A push to `receive-pack` runs `gc --auto` afterwards (`receive.autogc`,
+/// default true): with `gc.autoPackLimit=1` and every push kept as a pack
+/// the second push consolidates the packs, like git.
+#[test]
+fn receive_pack_runs_auto_gc_like_git() {
+    let fx = gc_repo();
+    if fx.is_skipped() {
+        return;
+    }
+    let script = |tag: &str, bin: &str, extra: &str| {
+        format!(
+            "rm -rf ../rp-{tag} && mkdir ../rp-{tag} && cd ../rp-{tag}\n\
+             \"$GIT\" init -q --bare srv.git\n\
+             \"$GIT\" -C srv.git config gc.autoPackLimit 1\n\
+             \"$GIT\" -C srv.git config gc.autoDetach false\n\
+             \"$GIT\" -C srv.git config receive.unpackLimit 1\n\
+             {extra}\n\
+             \"$GIT\" init -q w && cd w\n\
+             for i in 1 2 3; do echo $i >f$i && \"$GIT\" add . && \"$GIT\" commit -q -m c$i\n\
+               \"$GIT\" push -q --receive-pack=\"'{bin}' receive-pack\" ../srv.git HEAD:refs/heads/main; done\n\
+             \"$GIT\" -C ../srv.git count-objects -v | grep '^packs:'\n\
+             \"$GIT\" -C ../srv.git fsck --strict >/dev/null && echo fsck-ok\n"
+        )
+    };
+    let reference = sh(&fx, &script("git", "$GIT", ""));
+    let ours = sh(&fx, &script("rgit", "$RGIT", ""));
+    assert_eq!(ours, reference);
+    assert!(ours.contains("packs: 2"), "{ours}");
+    let off = sh(
+        &fx,
+        &script(
+            "rgit-off",
+            "$RGIT",
+            "\"$GIT\" -C srv.git config receive.autogc false",
+        ),
+    );
+    let off_ref = sh(
+        &fx,
+        &script(
+            "git-off",
+            "$GIT",
+            "\"$GIT\" -C srv.git config receive.autogc false",
+        ),
+    );
+    assert_eq!(off, off_ref);
+    assert!(off.contains("packs: 3"), "{off}");
+}

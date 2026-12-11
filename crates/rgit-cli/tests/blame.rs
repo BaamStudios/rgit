@@ -91,6 +91,13 @@ fn blame_formats_and_options() {
         &["-p", "ten"],
         &["--incremental", "g"],
         &["--incremental", "ten"],
+        &["--show-stats", "g"],
+        &["--show-stats", "ten"],
+        &["--score-debug", "g"],
+        &["--score-debug", "ten"],
+        &["--score-debug", "-f", "-n", "-b", "g"],
+        &["--score-debug", "-c", "g"],
+        &["--score-debug", "-p", "g"],
         &["-c", "g"],
         &["-n", "-f", "g"],
         &["-s", "g"],
@@ -428,4 +435,57 @@ fn blame_reverse_and_grafts() {
         "f",
     ];
     fx.compare(args).checks(Check::OUTPUT).run();
+}
+
+/// Lines moved around a file or copied from another one are blamed to their
+/// origin (`-M`, `-C`). The order of `--incremental` batches with `-M`/`-C`
+/// still differs from git in some cases (rgit #579).
+#[test]
+fn blame_incremental_moves() {
+    let mut fx = Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"]);
+    if fx.is_skipped() {
+        return;
+    }
+    let words = |ids: &[u32]| -> String {
+        ids.iter()
+            .map(|i| format!("word{i} alpha beta gamma delta {i}\n"))
+            .collect()
+    };
+    fx = fx
+        .write("a", words(&(0..25).collect::<Vec<_>>()))
+        .write("b", words(&(30..55).collect::<Vec<_>>()))
+        .git(["add", "."]);
+    fx = commit(fx, "One", "one");
+    // Lines 3..8 of a moved to the end, some new ones, a copy from b.
+    let mut ids: Vec<u32> = (0..25).collect();
+    let blk: Vec<u32> = ids.drain(3..8).collect();
+    ids.extend(blk);
+    ids.insert(10, 100);
+    ids.insert(12, 101);
+    ids.splice(5..5, [31, 32, 33]);
+    fx = fx.write("a", words(&ids));
+    fx = commit(fx, "Two", "two");
+    let mut ids2 = ids.clone();
+    ids2.swap(2, 20);
+    ids2.insert(7, 102);
+    ids2.remove(15);
+    fx = fx.write("a", words(&ids2));
+    fx = commit(fx, "Three", "three");
+    for opts in [
+        &["-M"][..],
+        &["-C"],
+        &["-C", "-C"],
+        &["-C", "-C", "-C"],
+        &["-M", "-C"],
+    ] {
+        for extra in [&["-s"][..], &["-p"]] {
+            let mut args = vec!["blame"];
+            args.extend_from_slice(extra);
+            args.extend_from_slice(opts);
+            args.push("a");
+            fx.compare(&args).checks(Check::OUTPUT).run();
+        }
+    }
 }

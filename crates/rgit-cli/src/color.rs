@@ -72,7 +72,7 @@ pub fn auto(config: &ConfigSet) -> bool {
         Some(t) if t == "dumb" => return false,
         Some(_) => {}
     }
-    if std::io::stdout().is_terminal() {
+    if rgit_fs::stdio::is_terminal() {
         return true;
     }
     crate::pager::in_use() && config.bool("color.pager").ok().flatten().unwrap_or(true)

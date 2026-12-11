@@ -188,6 +188,16 @@ fn histogram_rediffs_shifted_groups() {
         ("bbbadabaadbc", "bbbcdabaadc"),
         ("pqppp", "pqpzp"),
         ("kmnkmnkmn", "kmnk123mnzkmn"),
+        // git's own tests (t4074) and cases of the generated corpus (#567)
+        ("axaaaxaaa", "axazaxaaa"),
+        ("azbx", "cdxzex"),
+        ("abcabc", "xbzabc"),
+        ("dccbcb", "dadcaeccb"),
+        ("baabbbabab", "bbababab"),
+        ("bab", "abaaabbaab"),
+        ("aabaabb", "aabbbb"),
+        ("bababbaaaabaabaabaa", "bbbbaaaaababbbababaa"),
+        ("abacacdadcb", "abacacdadbc"),
     ];
     let lines = |s: &str| s.chars().map(|c| format!("{c}\n")).collect::<String>();
     let mut fx = Fixture::new().rgit(env!("CARGO_BIN_EXE_rgit"));

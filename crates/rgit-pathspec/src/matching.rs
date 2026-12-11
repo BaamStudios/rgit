@@ -97,6 +97,29 @@ impl Pathspec {
         Ok(Self { items, magic })
     }
 
+    /// `<submodule>/` names the submodule itself: drops the trailing slash of
+    /// every literal pattern for which `is_gitlink` (given the path relative
+    /// to the top, without the slash) says it is a gitlink. The original
+    /// argument stays as given, for messages.
+    #[must_use]
+    pub fn strip_gitlink_slashes(mut self, is_gitlink: impl Fn(&[u8]) -> bool) -> Self {
+        for item in &mut self.items {
+            let n = item.pattern.len();
+            if n > 1
+                && !item.has_wildcard()
+                && item.pattern.ends_with(b"/")
+                && is_gitlink(&item.pattern[..n - 1])
+            {
+                item.pattern.truncate(n - 1);
+                item.nowildcard_len = n - 1;
+                if item.prefix_len > n - 1 {
+                    item.prefix_len = n - 1;
+                }
+            }
+        }
+        self
+    }
+
     /// The items in command line order (plus a trailing implicit item for
     /// exclude-only pathspecs).
     #[must_use]
@@ -127,6 +150,18 @@ impl Pathspec {
     #[must_use]
     pub fn matches(&self, path: &[u8]) -> bool {
         self.match_path(path).is_some()
+    }
+
+    /// [`Self::matches`] for a gitlink: it is a directory as far as a
+    /// pattern with a trailing slash is concerned (`sub/` names `sub`).
+    #[must_use]
+    pub fn matches_gitlink(&self, path: &[u8]) -> bool {
+        if self.matches(path) {
+            return true;
+        }
+        let mut dir = path.to_vec();
+        dir.push(b'/');
+        self.matches(&dir)
     }
 
     /// Like [`Self::matches`], returning the strongest positive match.

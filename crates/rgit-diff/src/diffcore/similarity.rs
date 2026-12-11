@@ -3,48 +3,77 @@
 //!
 //! gitdiffcore(7) describes it only as "the extent of changes": how much
 //! of the old contents survives in the new contents. The details below
-//! were determined by differential tests against the `git` binary:
+//! were determined by black-box differential tests against the `git`
+//! binary (see `crates/rgit-cli/tests/diff_rename_scores.rs`); JGit's
+//! `SimilarityIndex` is not the same function and gives different scores:
 //!
 //! - a file is cut into pieces that end after a newline or after 64
 //!   bytes, whichever comes first;
-//! - in a text file (no NUL byte near the start) a carriage return
-//!   directly before a newline is not part of any piece;
-//! - each distinct piece is weighed by its length, and the amount of
-//!   copied material is the sum over all distinct pieces of the smaller of
-//!   the two weights (so repeated lines count as often as they occur on
-//!   both sides);
+//! - in a text file (no NUL byte in the first 8000 bytes) a carriage
+//!   return directly before a newline is not part of any piece;
+//! - every piece is reduced to a bucket number in `0..107927` by a
+//!   rolling hash. Distinct pieces that fall into the same bucket are
+//!   not told apart: their weights are added up. That is why git
+//!   sometimes reports a slightly higher similarity than the exact
+//!   comparison of the lines would give;
+//! - each bucket is weighed by the total length of its pieces, and the
+//!   amount of copied material is the sum over all buckets of the smaller
+//!   of the two weights (so repeated lines count as often as they occur
+//!   on both sides);
 //! - the similarity is the copied amount relative to the size of the
 //!   larger of the two files, in units of [`super::MAX_SCORE`].
+//!
+//! The hash keeps two 32-bit accumulators `(a, b)`. For each byte `c`:
+//! `a' = (a << 7) ^ (b >> 25)`, `b' = (b << 7) ^ (a >> 25)`, then
+//! `a' += c`. A piece lands in bucket `((a + b * 0x61) mod 2^32) mod 107927`.
+//! The constants were found by fitting observed collisions of random
+//! lines (all 77 collisions of a 3000 x 3000 line experiment, and 1600
+//! generated file pairs, agree).
 
 use crate::is_binary;
 
 /// Longest piece.
 const PIECE: usize = 64;
 
-/// The pieces of one file: `(hash, weight)` sorted by hash, and the size
-/// of the file.
+/// Number of buckets pieces are reduced to.
+const BUCKETS: u32 = 107_927;
+
+/// The pieces of one file: `(bucket, weight)` sorted by bucket, and the
+/// size of the file.
 #[derive(Debug, Clone, Default)]
 pub struct Pieces {
     pub size: u64,
-    counts: Vec<(u64, u64)>,
+    counts: Vec<(u32, u64)>,
     /// The sum of the weights.
     total: u64,
 }
 
-fn mix(h: u64, c: u8) -> u64 {
-    // FNV-1a, 64 bit.
-    (h ^ u64::from(c)).wrapping_mul(0x0000_0100_0000_01b3)
+/// The two accumulators of the piece hash.
+#[derive(Clone, Copy, Default)]
+struct Hash {
+    a: u32,
+    b: u32,
 }
 
-const SEED: u64 = 0xcbf2_9ce4_8422_2325;
+impl Hash {
+    fn push(&mut self, c: u8) {
+        let (a, b) = (self.a, self.b);
+        self.a = ((a << 7) ^ (b >> 25)).wrapping_add(u32::from(c));
+        self.b = (b << 7) ^ (a >> 25);
+    }
+
+    fn bucket(self) -> u32 {
+        self.a.wrapping_add(self.b.wrapping_mul(0x61)) % BUCKETS
+    }
+}
 
 impl Pieces {
     /// Cut `data` into pieces.
     pub fn new(data: &[u8]) -> Pieces {
         let text = !is_binary(data);
-        // (hash, weight) of every piece; sorted and summed per hash below.
-        let mut all: Vec<(u64, u64)> = Vec::with_capacity(data.len() / 32 + 1);
-        let mut h = SEED;
+        // (bucket, weight) of every piece; sorted and summed per bucket below.
+        let mut all: Vec<(u32, u64)> = Vec::with_capacity(data.len() / 32 + 1);
+        let mut h = Hash::default();
         let mut len = 0usize;
         let mut i = 0;
         while i < data.len() {
@@ -53,19 +82,19 @@ impl Pieces {
             if text && c == b'\r' && data.get(i) == Some(&b'\n') {
                 continue;
             }
-            h = mix(h, c);
+            h.push(c);
             len += 1;
             if c == b'\n' || len == PIECE {
-                all.push((h ^ ((len as u64) << 56), len as u64));
-                h = SEED;
+                all.push((h.bucket(), len as u64));
+                h = Hash::default();
                 len = 0;
             }
         }
         if len > 0 {
-            all.push((h ^ ((len as u64) << 56), len as u64));
+            all.push((h.bucket(), len as u64));
         }
         all.sort_unstable_by_key(|c| c.0);
-        let mut counts: Vec<(u64, u64)> = Vec::with_capacity(all.len());
+        let mut counts: Vec<(u32, u64)> = Vec::with_capacity(all.len());
         for (h, w) in all {
             match counts.last_mut() {
                 Some(last) if last.0 == h => last.1 += w,
@@ -129,6 +158,16 @@ impl Pieces {
 /// The similarity of two files in units of [`super::MAX_SCORE`]; 0 when it
 /// cannot reach `minimum` (checked from the sizes first).
 pub fn similarity(src: &Pieces, dst: &Pieces, minimum: u32) -> u32 {
+    similarity_with(src, dst, minimum, false)
+}
+
+/// [`similarity`] with the exact score of every pair that passes the size
+/// check, also below `minimum`.
+pub fn similarity_exact(src: &Pieces, dst: &Pieces, minimum: u32) -> u32 {
+    similarity_with(src, dst, minimum, true)
+}
+
+fn similarity_with(src: &Pieces, dst: &Pieces, minimum: u32, exact: bool) -> u32 {
     let max = src.size.max(dst.size);
     let min = src.size.min(dst.size);
     if max == 0 {
@@ -139,7 +178,11 @@ pub fn similarity(src: &Pieces, dst: &Pieces, minimum: u32) -> u32 {
         return 0;
     }
     // The copied amount the score needs: copied * MAX / max >= minimum.
-    let need = (u64::from(minimum) * max).div_ceil(max_score);
+    let need = if exact {
+        0
+    } else {
+        (u64::from(minimum) * max).div_ceil(max_score)
+    };
     let Some(copied) = src.copied_reaching(dst, need) else {
         return 0;
     };
@@ -186,5 +229,12 @@ mod tests {
         let d = format!("{}{}", "same\n".repeat(5), "other\n".repeat(5));
         assert_eq!(pct(&s, &d), 45);
         assert_eq!(pct(&s, &"same\n".repeat(20)), 50);
+    }
+
+    #[test]
+    fn pieces_in_one_bucket_are_not_told_apart() {
+        // Two different lines that git scores as identical.
+        assert_eq!(pct("\t\tfoo(bar);4\n", "\t\tdoo(bar);5\n"), 100);
+        assert_eq!(pct("\t\tfoo(bar);4\n", "\t\tdoo(bar);4\n"), 0);
     }
 }

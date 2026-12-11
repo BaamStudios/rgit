@@ -168,7 +168,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             return show_page(ctx, name, format.get(), exclude_guides.get());
         }
     }
-    let _ = std::io::stdout().write_all(out.as_bytes());
+    let _ = rgit_fs::stdio::stdout().write_all(out.as_bytes());
     Ok(0)
 }
 

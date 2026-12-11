@@ -516,10 +516,16 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
     let mut batches: Vec<Vec<Entry>> = Vec::new();
     if cli.incremental.get() {
         let mut starts = std::mem::take(&mut sb.batches);
+        let detect = cli.moves.get() || cli.copies.get() > 0;
         starts.push(done.len());
         for w in starts.windows(2) {
             let mut batch = done[w[0]..w[1]].to_vec();
-            batch.sort_by_key(|e| e.lno);
+            // With -M/-C the lines come in the order of the suspect.
+            if detect {
+                batch.sort_by_key(|e| e.s_lno);
+            } else {
+                batch.sort_by_key(|e| e.lno);
+            }
             batches.push(batch);
         }
     }
@@ -551,7 +557,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
         .clone()
         .or_else(|| config.string("blame.date").ok().flatten().map(|v| v.to_string()))
     {
-        Some(d) => rgit_date::parse_date_mode(&d, std::io::IsTerminal::is_terminal(&std::io::stdout()))
+        Some(d) => rgit_date::parse_date_mode(&d, rgit_fs::stdio::is_terminal())
             .map_err(|e| Die::Fatal(e.to_string()))?,
         None => DateMode::new(DateStyle::Iso8601),
     };
@@ -584,6 +590,7 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
             v => v == 1,
         },
         raw_time: cli.raw_time.get(),
+        score_debug: cli.score_debug.get(),
         blank_boundary: cli.blank_boundary.get() || cfg_bool("blame.blankboundary").unwrap_or(false),
         mark_ignored: cfg_bool("blame.markignoredlines").unwrap_or(false),
         mark_unblamable: cfg_bool("blame.markunblamablelines").unwrap_or(false),
@@ -601,12 +608,18 @@ pub(crate) fn main(ctx: &mut Context, argv: &[String], annotate: bool) -> CmdRes
         final_path: &path,
         abbrev: &abbrev_fn,
     };
-    let mut out = std::io::stdout().lock();
+    let mut out = rgit_fs::stdio::stdout().lock();
     let _ = if cli.incremental.get() {
         printer.incremental(&batches, &mut out)
     } else {
         printer.print(&entries, &mut out)
     };
+    if cli.show_stats.get() {
+        let [reads, patches, commits] = sb.stats.each_ref().map(|c| c.get());
+        let _ = writeln!(out, "num read blob: {reads}");
+        let _ = writeln!(out, "num get patch: {patches}");
+        let _ = writeln!(out, "num commits: {commits}");
+    }
     let _ = out.flush();
     Ok(0)
 }
@@ -744,8 +757,7 @@ fn read_work_tree(repo: &Repo, path: &[u8], shown: &str) -> Result<Vec<u8>, Die>
         Die::Fatal(msg::cannot_lstat(shown, &rgit_messages::strerror(&e)))
     })?;
     let data = if meta.file_type().is_symlink() {
-        std::fs::read_link(&full)
-            .map(|t| t.into_os_string().into_encoded_bytes())
+        rgit_fs::read_link_bytes(&full)
             .map_err(|_| Die::Fatal(msg::cannot_read(shown)))?
     } else {
         std::fs::read(&full).map_err(|_| Die::Fatal(msg::cannot_read(shown)))?

@@ -461,7 +461,7 @@ fn write_orig_head(ctx: &Context, repo: &Repo, id: ObjectId) -> Result<(), Die> 
 
 /// Runs `rgit <args>`; (exit code, stdout).
 fn run_child(ctx: &Context, args: &[&str], capture: bool) -> Result<(i32, Vec<u8>), Die> {
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
     let mut cmd = std::process::Command::new(exe);
     cmd.raw_args(args).envs(ctx.child_env());
@@ -1323,7 +1323,7 @@ fn sequence_edit(ctx: &Context, repo: &Repo, path: &Path) -> Result<(), i32> {
         env: ctx.child_env(),
         cwd: None,
     };
-    let _ = std::io::stdout().flush();
+    let _ = rgit_fs::stdio::stdout().flush();
     if let Err(e) = crate::callbacks::launch_editor(editor.as_deref(), path, &opts) {
         eprint!("{}", e.stderr_text());
         return Err(1);
@@ -1884,7 +1884,7 @@ impl<'c> Rebase<'c> {
         }
         cmd.raw_arg("--").raw_arg("HEAD").raw_arg(id.to_hex());
         cmd.envs(self.ctx.child_env());
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let code = match cmd.status() {
             Ok(status) => status.code().unwrap_or(2),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -1927,7 +1927,7 @@ impl<'c> Rebase<'c> {
         env: &[(String, String)],
         to_stderr: bool,
     ) -> Result<i32, Die> {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
         let sign = match &self.state.gpg_sign {
             Some(sign) => sign.to_opt(),
@@ -2347,7 +2347,7 @@ impl steps::StepHost for Rebase<'_> {
             out.push(b'\n');
         }
         {
-            let mut o = std::io::stdout().lock();
+            let mut o = rgit_fs::stdio::stdout().lock();
             let _ = o.write_all(&out);
             let _ = o.flush();
         }
@@ -2397,7 +2397,7 @@ impl steps::StepHost for Rebase<'_> {
         if self.state.cdate_is_adate {
             env.push(("GIT_COMMITTER_DATE".into(), format!("@{}", author.time)));
         }
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let exe = rgit_fs::spawn::self_exe().map_err(io_die)?;
         let status = std::process::Command::new(exe)
             .raw_args(&args)
@@ -2422,7 +2422,7 @@ impl steps::StepHost for Rebase<'_> {
         let shown = shown.to_string_lossy().into_owned();
         let mut o = RunOptions::with_args([shown.as_str(), "message"]);
         o.env.push(("GIT_EDITOR".into(), ":".into()));
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let outcome = crate::hooks::run(&hooks, "prepare-commit-msg", &o)?;
         if !outcome.ok() {
             return Err(Die::Exit(1));
@@ -2587,7 +2587,7 @@ impl steps::StepHost for Rebase<'_> {
     }
 
     fn exec(&mut self, cmd: &str) -> Result<bool, Die> {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let work_tree = self.cached()?.work_tree()?;
         self.cache = None;
         // A plain program runs directly, anything else through the shell.
@@ -3029,6 +3029,16 @@ pub fn abort(ctx: &mut Context) -> CmdResult {
     let head_name = rb.state.head_name.clone();
     if head_name.starts_with("refs/") {
         let what = msg::reflog(&rb.action, "abort", &msg::returning_to(&head_name));
+        // The branch goes back to where the rebase started, also when it
+        // was moved meanwhile.
+        let old = repo.refs.resolve(&head_name);
+        if old != Some(orig) {
+            let update = match old {
+                Some(o) => RefUpdate::update(head_name.as_str(), orig, Some(o)),
+                None => RefUpdate::create(head_name.as_str(), orig),
+            };
+            ref_tx(rb.ctx, &repo, update.message(what.clone()), false)?;
+        }
         attach_head(rb.ctx, &repo, &head_name, &what)?;
     } else {
         let what = msg::reflog(&rb.action, "abort", &msg::returning_to(&orig.to_hex()));

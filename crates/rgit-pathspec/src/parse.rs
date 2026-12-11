@@ -330,6 +330,48 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
     if cfg!(windows) && path.len() >= 2 && path.iter().all(|&b| b == b'/') {
         return Err(PathspecError::EmptyPath);
     }
+    let device_stripped;
+    let path = match device_prefix(path) {
+        Some(DevicePrefix::Drive(rest)) => {
+            device_stripped = rest.to_vec();
+            &device_stripped[..]
+        }
+        Some(DevicePrefix::Unc(host, share)) => {
+            // Git for Windows takes a path on a share it can open as it
+            // is, outside the work tree; on one it cannot open it fails
+            // to resolve the host.
+            if share.is_empty() || share_reachable(host, share) {
+                return Err(outside());
+            }
+            return Err(PathspecError::InvalidPath {
+                path: [&b"//?/UNC/"[..], host].concat(),
+                reason: "No such file or directory".to_owned(),
+            });
+        }
+        None => path,
+    };
+    if let Some(unc) = network_path(path) {
+        // Only a repository on a drive is handled here (a network path
+        // to a work tree on a share takes the generic route).
+        let on_drive = opts
+            .root
+            .as_deref()
+            .is_some_and(|r| rgit_fs::path::drive_prefix_len(r) == 2);
+        if on_drive {
+            // Git for Windows resolves the directories below the share and
+            // names the first one it cannot open (any of them, when the
+            // share itself cannot be opened); a path it can resolve, the
+            // share itself, or one name below it, is outside the
+            // repository.
+            return Err(match unc.and_then(|_| first_missing_unc_dir(path)) {
+                Some(dir) => PathspecError::InvalidPath {
+                    path: dir,
+                    reason: "No such file or directory".to_owned(),
+                },
+                None => outside(),
+            });
+        }
+    }
     let drive = rgit_fs::path::drive_prefix_len(path);
     if path.first() == Some(&b'/') || drive == 2 {
         let (elt_drive, rest) = path.split_at(drive);
@@ -373,6 +415,75 @@ fn resolve(arg: &[u8], elt: &[u8], opts: &ParseOptions) -> Result<(Vec<u8>, usiz
         };
     }
     normalize(&opts.prefix, path).ok_or_else(outside)
+}
+
+/// What follows a `\\?\` or `\\.\` prefix (the pattern has `/` already).
+enum DevicePrefix<'a> {
+    /// A path with a drive letter: `//?/C:/x` is `C:/x`.
+    Drive(&'a [u8]),
+    /// `//?/UNC/host/share/...`; the host and the share.
+    Unc(&'a [u8], &'a [u8]),
+}
+
+fn device_prefix(path: &[u8]) -> Option<DevicePrefix<'_>> {
+    if !cfg!(windows) || !(path.starts_with(b"//?/") || path.starts_with(b"//./")) {
+        return None;
+    }
+    let rest = &path[4..];
+    if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case(b"unc/") {
+        let mut parts = rest[4..].split(|&b| b == b'/');
+        let host = parts.next().unwrap_or_default();
+        let share = parts.next().unwrap_or_default();
+        return Some(DevicePrefix::Unc(host, share));
+    }
+    (rgit_fs::path::drive_prefix_len(rest) == 2).then_some(DevicePrefix::Drive(rest))
+}
+
+/// For `//host/share/a/b/.../last`: the first of `//host/share/a`,
+/// `//host/share/a/b`, ... (never the full path) that cannot be opened.
+fn first_missing_unc_dir(path: &[u8]) -> Option<Vec<u8>> {
+    let comps: Vec<&[u8]> = path[2..]
+        .split(|&b| b == b'/')
+        .filter(|c| !c.is_empty())
+        .collect();
+    let mut dir = [&b"//"[..], comps.first()?, b"/", comps.get(1)?].concat();
+    for c in comps.get(2..comps.len().saturating_sub(1)).unwrap_or(&[]) {
+        dir.push(b'/');
+        dir.extend_from_slice(c);
+        if std::fs::metadata(bytes_to_path(&dir)).is_err() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+/// Whether the share `//host/share` can be opened.
+fn share_reachable(host: &[u8], share: &[u8]) -> bool {
+    if host.is_empty() || share.is_empty() {
+        return false;
+    }
+    let path = [&b"//"[..], host, b"/", share, b"/"].concat();
+    std::fs::metadata(bytes_to_path(&path)).is_ok()
+}
+
+/// For a network path `//host/share/a/b`: `Some(Some("//host/share/a"))`
+/// when a name below `a` follows (the directory Git for Windows fails to
+/// resolve), `Some(None)` for the share or one name below it, `None` when
+/// `path` is not a network path.
+fn network_path(path: &[u8]) -> Option<Option<Vec<u8>>> {
+    if !cfg!(windows) || !path.starts_with(b"//") || path.get(2) == Some(&b'/') {
+        return None;
+    }
+    let comps: Vec<&[u8]> = path[2..]
+        .split(|&b| b == b'/')
+        .filter(|c| !c.is_empty())
+        .collect();
+    if comps.len() < 4 {
+        return Some(None);
+    }
+    Some(Some(
+        [&b"//"[..], comps[0], b"/", comps[1], b"/", comps[2]].concat(),
+    ))
 }
 
 /// Resolves the directory part of the absolute path `abs` component by
@@ -426,7 +537,7 @@ fn bytes_to_path(b: &[u8]) -> std::path::PathBuf {
 
 #[cfg(not(unix))]
 fn bytes_to_path(b: &[u8]) -> std::path::PathBuf {
-    String::from_utf8_lossy(b).into_owned().into()
+    rgit_fs::path::path_from_bytes(b)
 }
 
 #[cfg(unix)]
@@ -513,5 +624,37 @@ mod tests {
         assert_eq!(norm("sub/", "../.."), None);
         assert_eq!(norm("", ""), Some((String::new(), 0)));
         assert_eq!(norm("sub/", ""), Some(("sub/".into(), 4)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn device_prefixes() {
+        let drive = |p: &str| match device_prefix(p.as_bytes()) {
+            Some(DevicePrefix::Drive(rest)) => Some(String::from_utf8(rest.to_vec()).unwrap()),
+            _ => None,
+        };
+        assert_eq!(drive("//?/C:/a/b").as_deref(), Some("C:/a/b"));
+        assert_eq!(drive("//./c:/a").as_deref(), Some("c:/a"));
+        assert_eq!(drive("//?/"), None);
+        assert_eq!(drive("//?/Volume{1}/a"), None);
+        assert_eq!(drive("C:/a"), None);
+        assert!(matches!(
+            device_prefix(b"//?/UNC/host/share/a"),
+            Some(DevicePrefix::Unc(b"host", b"share"))
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn network_paths() {
+        assert_eq!(network_path(b"C:/a"), None);
+        assert_eq!(network_path(b"/a/b"), None);
+        assert_eq!(network_path(b"///a/b"), None);
+        assert_eq!(network_path(b"//host"), Some(None));
+        assert_eq!(network_path(b"//host/share/a"), Some(None));
+        assert_eq!(
+            network_path(b"//host/share/a/b"),
+            Some(Some(b"//host/share/a".to_vec()))
+        );
     }
 }

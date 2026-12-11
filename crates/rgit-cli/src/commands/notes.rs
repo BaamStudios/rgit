@@ -208,7 +208,7 @@ impl Cmd<'_> {
             None => None,
         };
         let loaded = self.load("list", false)?;
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         match object {
             Some(id) => match loaded.notes.get(&id) {
                 Some(note) => {
@@ -245,7 +245,7 @@ impl Cmd<'_> {
         };
         let data = support::blob(self.repo.odb(), &note)
             .ok_or_else(|| fatal(format!("unable to read {}", note.to_hex())))?;
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         let _ = out.write_all(&data);
         let _ = out.flush();
         Ok(0)
@@ -367,7 +367,7 @@ impl Cmd<'_> {
 
     /// `git show --stat --no-notes <object>` for the editor template.
     fn show_object(&self, object: &ObjectId) -> Vec<u8> {
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().flush();
         let Ok(exe) = rgit_fs::spawn::self_exe() else {
             return Vec::new();
         };
@@ -683,7 +683,7 @@ impl Cmd<'_> {
         drop(parser);
         let mut loaded = self.load("prune", true)?;
         let dry = dry_run.get() == 1;
-        let mut out = std::io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         for (obj, _) in loaded.notes.list() {
             if self.repo.odb().contains(&obj) {
                 continue;

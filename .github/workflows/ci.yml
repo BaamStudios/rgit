@@ -1,10 +1,15 @@
 name: CI
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [main, 'integration/**']
   # Manual runs ("Run workflow").
   workflow_dispatch:
+
+# One run per branch: a new push to an integration branch cancels the
+# running one; runs on main always finish (#957).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
@@ -75,6 +80,33 @@ jobs:
       - name: No gitoxide / libgit2 in Cargo.lock
         run: scripts/check-banned-deps.sh
 
+  # Interoperability with the real git-lfs binary (#112): rgit installed as
+  # `git`, push/clone/modify/push against a local LFS test server
+  # (scripts/lfs-interop). git-lfs is MIT licensed; the release binary is
+  # only downloaded for the check, pinned to a version and a SHA-256.
+  lfs-interop:
+    runs-on: ubuntu-latest
+    env:
+      LFS_VERSION: "3.6.1"
+      LFS_SHA256: 2138d2e405a12f1a088272e06790b76699b79cb90d0317b77aafaf35de908d76
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release --bin rgit
+      - name: Download git-lfs (pinned release, checksum verified)
+        run: |
+          f=git-lfs-linux-amd64-v$LFS_VERSION.tar.gz
+          mkdir -p "$RUNNER_TEMP/lfs"
+          curl -fsSL -o "$RUNNER_TEMP/lfs/$f" \
+            "https://github.com/git-lfs/git-lfs/releases/download/v$LFS_VERSION/$f"
+          echo "$LFS_SHA256  $RUNNER_TEMP/lfs/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/lfs/$f" -C "$RUNNER_TEMP/lfs"
+      - name: git-lfs with rgit as git
+        run: |
+          scripts/lfs-interop/run.sh target/release/rgit \
+            "$RUNNER_TEMP/lfs/git-lfs-$LFS_VERSION/git-lfs"
+
   # Library purity (#734, ADR 0005): no printing, exit, environment, current
   # directory or process-wide state in the library crates beyond
   # ci/lib-purity-allow.txt (docs/library/purity.md).
@@ -102,21 +134,15 @@ jobs:
         with:
           command: check ${{ matrix.checks }}
 
-  # Developer Certificate of Origin (#86): every commit of a pull request
-  # carries a Signed-off-by trailer matching its author.
-  # A dispatched run checks the commits of the branch that are not on main.
+  # Developer Certificate of Origin (#86): every commit of an integration
+  # branch that is not on main carries a Signed-off-by trailer matching its
+  # author.
   dco:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Signed-off-by on every commit
-        run: |
-          if test "${{ github.event_name }}" = pull_request; then
-            scripts/check-dco.sh "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
-          else
-            scripts/check-dco.sh "origin/main..HEAD"
-          fi
+        run: scripts/check-dco.sh "origin/main..HEAD"

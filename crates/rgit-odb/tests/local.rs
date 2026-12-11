@@ -104,6 +104,14 @@ fn damaged_files_never_panic() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
+    // Loose objects are read-only on Windows as well.
+    #[cfg(not(unix))]
+    {
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+    }
     let mut errors = 0;
     for i in 0..3000 {
         let mut d = good.clone();

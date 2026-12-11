@@ -241,7 +241,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     }
 
     let stdin = std::io::stdin().lock();
-    let mut stdout = BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+    let mut stdout = BufWriter::with_capacity(1 << 16, rgit_fs::stdio::stdout().lock());
     let served = service::upload_pack(&repository, &opts, stdin, &mut stdout);
     let flushed = stdout.flush();
     match served {

@@ -595,3 +595,294 @@ fn untracked_files_in_path_order() {
     );
     each("t", &[], &[&["--untracked", "-l", "e"]]);
 }
+
+/// Whether the reference git was built without PCRE: `-P` then dies
+/// ("cannot use Perl-compatible regexes when not compiled with
+/// USE_LIBPCRE"), so there is nothing to compare with.
+fn reference_lacks_pcre(fx: &Fixture) -> bool {
+    // A pattern with regex syntax: git searches a plain string without
+    // compiling it, so `x` alone would not reveal a missing PCRE.
+    let out = fx.git_output(["grep", "-P", "-q", "-e", r"(x)\1"]);
+    String::from_utf8_lossy(&out.stderr).contains("USE_LIBPCRE")
+}
+
+/// Files for the `-P` tests: repeated words, backreference material,
+/// non-ASCII text, invalid UTF-8, a NUL byte, empty lines and no final
+/// newline.
+fn perl_fixture() -> Fixture {
+    Fixture::new()
+        .rgit(env!("CARGO_BIN_EXE_rgit"))
+        .git(["init", "-q", "-b", "main"])
+        .write("a.txt", "abcabc\nhello  world\naa bb cc\nfoo(bar)\nxyzzy\n")
+        .write(
+            "u.txt",
+            "Stra\u{df}e caf\u{e9} \u{c4}rger\n\u{3a3}\u{3af}\u{3c3}\u{3c5}\u{3c6}\u{3bf}\u{3c2}\nabab abab\nfoobar foobaz\n   indented\nA1b2C3\n",
+        )
+        .write("inv.txt", b"bad \x80\xff bytes aa\nok line aa\n\xc3\xa9\xc3\n")
+        .write("bin.dat", b"bin\0ary aa bb\nline2 aa\n")
+        .write(
+            "r.txt",
+            "one two two three\nthe the cat\nrepeat repeat repeat\nabcdcba\n12321 4554\n\nlast",
+        )
+        .git(["add", "."])
+        .git(["commit", "-q", "-m", "initial"])
+}
+
+/// What `-P` finds, line by line and match by match, equals git's (PCRE2)
+/// for each class of pattern: back-references, look-around, `\K`, atomic
+/// groups and possessive quantifiers, Unicode, anchors, errors; with
+/// `-i`, `-w`, `-o`, `-c`, `-l`, `--column`, `-A`, in a UTF-8 locale and
+/// in the C locale (git's regular expression library is PCRE2).
+#[test]
+fn perl_patterns_match_git() {
+    const PATTERNS: &[&str] = &[
+        // Back-references.
+        r"(\w)\1",
+        r"(a)(b)\2\1",
+        r"(\w+) \1",
+        r"(?<w>\w+) \k<w>",
+        r"(?P<w>\w+) (?P=w)",
+        r"(?i)(a)\1",
+        r"\b(\w+)\s+\1\b",
+        r"(a)|b\1",
+        r"(?|(a)|(b))\1",
+        r"(a)?\1b",
+        r"(?(1)a|b)",
+        r"(a)?(?(1)b|c)",
+        r"(a|b)(?1)",
+        r"(a)\g{-1}",
+        r"(\w)(?:\1)+",
+        r"(.)\1{2}",
+        r"([a-z]+)\d\1",
+        r"(.)(.)(.)\3\2\1",
+        r"(\d)(\d)\2\1",
+        r"(\w+)\w*\1",
+        r"\2(a)",
+        r"(?<n>a)\k<m>",
+        // Look-around and \K.
+        r"(?<=a)b",
+        r"(?<!a)b",
+        r"(?<=\bfoo)ba.",
+        r"a(?=b)",
+        r"a(?!b)",
+        r"(?<=a|bc)d",
+        r"(?<=\d{2})\d",
+        r"(?<=a+)b",
+        r"(?<=\n)hello",
+        r"foo\Kbar",
+        r"\Kabc",
+        r"a\Kb\Kc",
+        r"x\Ky",
+        r"(?=.*foo)",
+        // Atomic groups, possessive quantifiers, recursion.
+        r"a++b",
+        r"a*+a",
+        r"(?>a+)b",
+        r"(?>ab|a)b",
+        r"(?1)(a)",
+        // Unicode and bytes.
+        r"(*UTF)\w+",
+        r"(*UCP)\w+",
+        r"caf\x{e9}",
+        r"\xe9",
+        r"\p{L}+",
+        r"\p{Lu}",
+        r"\p{Greek}+",
+        r"[[:alpha:]]+",
+        r"[[:^alpha:]]+",
+        r"(?i)stra\x{df}e",
+        r"(?i)\x{c4}rger",
+        "(?i)\u{c4}RGER",
+        "(?i)\u{3c3}",
+        "\u{3a3}\u{3af}\u{3a3}\u{3a5}\u{3a6}\u{39f}\u{3a3}",
+        "(?i)\u{3a3}\u{3af}\u{3a3}\u{3a5}\u{3a6}\u{39f}\u{3a3}",
+        "\u{1e9e}",
+        "(?i)\u{df}",
+        "\u{130}",
+        r"\bcaf\x{e9}\b",
+        r"\x{e9}\b",
+        r".\x{e9}",
+        r"[\x{e9}]",
+        r"(?i)[\x{c9}]",
+        r"[\x{100}-\x{200}]",
+        r"[^\x00-\x7f]",
+        r"\C",
+        r"\X",
+        // Anchors, empty matches, classes.
+        "^",
+        "$",
+        "^$",
+        r"^|x",
+        r"a|^",
+        r"\s*$",
+        r"^\s*",
+        r"\b",
+        r"\B",
+        r"\A",
+        r"\z",
+        r"\Z",
+        r"\G",
+        r"x*",
+        r"(?m)^a",
+        r"(?-m)^a",
+        r"(?s).",
+        r"\n",
+        r"\R",
+        r"\h+",
+        r"\d+",
+        r"\w\b",
+        r"[\w-]",
+        r"(?x) a b",
+        r"(?#c)a",
+        r"a|ab",
+        r"ab|a",
+        r"(a|ab)(c|bcd)",
+        r"\Qa(b\E",
+        r"a{2,}",
+        r"a{,2}",
+        // Verbs and limits.
+        r"(*NO_JIT)a",
+        r"(*NO_JIT)(l)\1",
+        r"(*FOO)a",
+        r"(*UTF8)a",
+        // Errors.
+        r"(",
+        r"a)",
+        r"[",
+        r"*a",
+        r"+",
+        r"\",
+        r"[a-\d]",
+        r"\8",
+        r"(?<",
+        r"a{1",
+        r"(?#",
+    ];
+    const OPTIONS: &[&[&str]] = &[
+        &[],
+        &["-i"],
+        &["-w"],
+        &["-o"],
+        &["-c"],
+        &["-l"],
+        &["-n", "--column", "-o"],
+        &["-a", "-A1"],
+    ];
+    let mut fx = perl_fixture();
+    if fx.is_skipped() || reference_lacks_pcre(&fx) {
+        return;
+    }
+    let mut failures = Vec::new();
+    for locale in ["C.UTF-8", "C"] {
+        for pattern in PATTERNS {
+            // Many options in the C locale add little.
+            let options = if locale == "C" {
+                &OPTIONS[3..5]
+            } else {
+                OPTIONS
+            };
+            for opts in options {
+                let mut argv = vec!["grep", "-P"];
+                argv.extend_from_slice(opts);
+                argv.extend_from_slice(&["-e", pattern]);
+                if let Err(m) = fx
+                    .compare(&argv)
+                    .env("LC_ALL", locale)
+                    .output_only()
+                    .try_run()
+                {
+                    failures.push(format!("LC_ALL={locale} {argv:?}\n{}", m.report()));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} mismatches:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// Several `-P` patterns (a pattern with newlines is a list of them),
+/// `--and`/`--not`, `-f` files and `-v` with their look-ahead quirks, and
+/// where the error message names the pattern from.
+#[test]
+fn perl_pattern_lists_and_origins() {
+    let mut fx = perl_fixture()
+        .write("pf", "ok\n\n(\n")
+        .write("pf2", "aa\n\nb+\n");
+    if fx.is_skipped() || reference_lacks_pcre(&fx) {
+        return;
+    }
+    let lists: &[&[&str]] = &[
+        &["-P", "-o", "-e", "a", "-e", "ab"],
+        &["-P", "-o", "-e", "ab", "-e", "a"],
+        &["-P", "-o", "-e", "b", "-e", "ab", "a.txt"],
+        &["-P", "-n", "-e", "a\nb"],
+        &["-P", "-o", "-e", "a\nab"],
+        &["-P", "-e", "a", "--and", "-e", "b"],
+        &["-P", "-e", "a", "--and", "--not", "-e", "b"],
+        &["-P", "-e", "a", "--or", "-e", "x"],
+        &["-P", "--all-match", "-e", "a", "-e", "b"],
+        &["-P", "-v", "-e", "a"],
+        &["-P", "-c", "-v", "-e", r"\z"],
+        &["-P", "-f", "pf2"],
+        &["-P", "-f", "pf"],
+        &["-P", "-e", "a", "-f", "pf"],
+        &["-P", "-e", "(", "-e", "a"],
+        &["-P", "-e", "a\n(", "-e", "a"],
+        &["-P", "("],
+        &["-P", "a\n("],
+        &["-G", "-e", "a", "-e", r"\("],
+        &["-E", "-e", "a\n("],
+        &["-P", "-m1", "-e", "a"],
+        &["-P", "-m1", "-A1", "-e", "a"],
+        &["-P", "-B1", "-e", "xyzzy"],
+        &["-P", "-C1", "-e", "last"],
+        &["-P", "--untracked", "-e", "a"],
+        &["-P", "--cached", "-e", "a"],
+        &["-P", "-e", "a", "HEAD"],
+        &["-P", "-c", "-e", r"(\w)\1", "HEAD"],
+        &["-P", "--threads=1", "-c", "-e", r"(\w)\1"],
+        &["-P", "--threads=4", "-c", "-e", r"(\w)\1"],
+        &["-P", "--threads=4", "-c", "-e", r"(\w)\1", "HEAD"],
+    ];
+    for args in lists {
+        let mut argv = vec!["grep"];
+        argv.extend_from_slice(args);
+        fx.compare(&argv)
+            .env("LC_ALL", "C.UTF-8")
+            .output_only()
+            .run();
+    }
+}
+
+/// A search that PCRE2 gives up on is fatal with its message (match
+/// limit, JIT stack), also from the threads of a large search.
+#[test]
+fn perl_limits_are_fatal() {
+    let mut long = "x".repeat(3000);
+    long.push('c');
+    let mut fx = perl_fixture()
+        .write("long.txt", format!("{long}\n"))
+        .write("b.txt", "aaaaaaaaaaaaaaaaaaaaaaaa\n");
+    if fx.is_skipped() || reference_lacks_pcre(&fx) {
+        return;
+    }
+    for args in [
+        &["-P", "-c", "-e", "(x|y)*c", "long.txt"][..],
+        &["-P", "-c", "-e", "(?:x|y)*c", "long.txt"],
+        &["-P", "-c", "-e", "(*NO_JIT)(x|y)*c", "long.txt"],
+        &["-P", "-c", "-e", "(*LIMIT_MATCH=10)(a*)*b", "b.txt"],
+        &["-P", "-c", "-e", "(a*)*c", "b.txt"],
+        &["-P", "-o", "-e", "(x|y)*c", "long.txt"],
+    ] {
+        let mut argv = vec!["grep"];
+        argv.extend_from_slice(args);
+        fx.compare(&argv)
+            .env("LC_ALL", "C.UTF-8")
+            .output_only()
+            .run();
+    }
+}

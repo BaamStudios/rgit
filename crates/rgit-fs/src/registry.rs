@@ -13,7 +13,9 @@
 //! here while they are "open". The list is removed:
 //!
 //! * by `Drop` of the owning value (normal path, including unwinding),
-//! * at `exit(3)` (covers `std::process::exit`) through an `atexit` hook,
+//! * at `exit(3)` (covers `std::process::exit` on Unix; on Windows, which
+//!   skips the `atexit` handlers there, call [`crate::exit`]) through an
+//!   `atexit` hook,
 //! * when one of SIGINT, SIGTERM, SIGHUP, SIGQUIT or SIGPIPE arrives.
 //!
 //! The hooks are installed at the first registration after enabling, not by
@@ -58,8 +60,10 @@ struct DirEntry {
     #[cfg(unix)]
     c_path: CString,
     /// Only its contents are removed.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     keep: bool,
+    #[cfg(windows)]
+    path: PathBuf,
 }
 
 struct Snapshot {
@@ -223,8 +227,10 @@ fn add(path: &Path, dir: Option<bool>) -> Registration {
                 id,
                 #[cfg(unix)]
                 c_path: to_cstring(path),
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 keep,
+                #[cfg(windows)]
+                path: path.to_owned(),
             });
             publish_dirs(&inner);
         }
@@ -347,6 +353,16 @@ pub fn remove_registered_files() {
     }
     #[cfg(unix)]
     free_paths(ptrs);
+}
+
+/// Ends the process with `code`, after the registered lock and temp files
+/// are removed: `std::process::exit` on Unix, where the `atexit` hook does
+/// that. On Windows `std::process::exit` calls `ExitProcess`, which skips
+/// the C runtime's `atexit` handlers, so the files are removed first.
+pub fn exit(code: i32) -> ! {
+    #[cfg(windows)]
+    remove_registered_files();
+    std::process::exit(code)
 }
 
 fn lock_inner() -> std::sync::MutexGuard<'static, Inner> {
@@ -641,8 +657,101 @@ fn install_hooks() {
     hooks::install();
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn install_hooks() {
+    console::install();
+}
+
+#[cfg(not(any(unix, windows)))]
 fn install_hooks() {}
+
+/// Windows: the console control handler removes the registered files and
+/// directories when the console sends Ctrl+C, Ctrl+Break, or closes, logs off
+/// or shuts down; the process then ends the usual way (the handler reports
+/// the event as not handled, so the next handler or the default one runs).
+/// `exit(3)` runs the same removal through an `atexit` hook.
+#[cfg(windows)]
+mod console {
+    type Handler = unsafe extern "system" fn(u32) -> i32;
+
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<Handler>, add: i32) -> i32;
+    }
+
+    unsafe extern "C" {
+        fn atexit(f: extern "C" fn()) -> i32;
+    }
+
+    /// Removes the registered files, and the directories of
+    /// [`super::remove_dir_on_signal`]. The handler runs on a thread of its
+    /// own, so it may lock; a lock held by the interrupted thread is waited
+    /// for only briefly.
+    fn cleanup(dirs: bool) {
+        let mut inner = None;
+        for _ in 0..200 {
+            match super::INNER.try_lock() {
+                Ok(g) => {
+                    inner = Some(g);
+                    break;
+                }
+                Err(std::sync::TryLockError::Poisoned(p)) => {
+                    inner = Some(p.into_inner());
+                    break;
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+        let Some(inner) = inner else {
+            return;
+        };
+        if let Some(files) = &inner.files {
+            for e in files.values() {
+                let _ = std::fs::remove_file(&e.path);
+            }
+        }
+        if dirs {
+            for d in &inner.dirs {
+                if d.keep {
+                    if let Ok(rd) = std::fs::read_dir(&d.path) {
+                        for entry in rd.flatten() {
+                            let p = entry.path();
+                            let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                                std::fs::remove_dir_all(&p)
+                            } else {
+                                std::fs::remove_file(&p)
+                            };
+                        }
+                    }
+                } else {
+                    let _ = std::fs::remove_dir_all(&d.path);
+                }
+            }
+        }
+    }
+
+    unsafe extern "system" fn on_event(event: u32) -> i32 {
+        // CTRL_C_EVENT, CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
+        // CTRL_SHUTDOWN_EVENT.
+        if matches!(event, 0 | 1 | 2 | 5 | 6) {
+            cleanup(true);
+        }
+        0
+    }
+
+    extern "C" fn at_exit() {
+        cleanup(false);
+    }
+
+    pub(super) fn install() {
+        // SAFETY: registers a handler that only uses the standard library.
+        unsafe {
+            SetConsoleCtrlHandler(Some(on_event), 1);
+            atexit(at_exit);
+        }
+    }
+}
 
 #[cfg(all(test, unix))]
 mod tests {

@@ -79,7 +79,7 @@ impl RepoPathMerge {
             warn: Box::new(|line| eprintln!("{line}")),
             before_run: Box::new(|| {
                 use std::io::Write as _;
-                let _ = std::io::stdout().flush();
+                let _ = rgit_fs::stdio::stdout().flush();
             }),
         };
         Ok(Rc::new(drivers::RepoPathMerge::new(

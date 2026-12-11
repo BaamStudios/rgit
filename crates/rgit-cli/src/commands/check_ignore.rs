@@ -125,7 +125,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         nul: nul.get(),
         quote_path,
         found: 0,
-        out: std::io::stdout().lock(),
+        out: rgit_fs::stdio::stdout().lock(),
     };
 
     if stdin.get() {
@@ -192,6 +192,15 @@ impl<W: Write> Check<'_, W> {
             ..ParseOptions::default()
         };
         let spec = Pathspec::parse([arg], &opts).map_err(|e| Die::Fatal(e.to_string()))?;
+        let spec = match self.index {
+            Some(index) => spec.strip_gitlink_slashes(|p| {
+                index
+                    .entries()
+                    .iter()
+                    .any(|e| e.mode.is_gitlink() && e.path() == p)
+            }),
+            None => spec,
+        };
         let path = spec
             .items()
             .first()
@@ -377,5 +386,5 @@ fn path_from_bytes(b: &[u8]) -> PathBuf {
 
 #[cfg(not(unix))]
 fn path_from_bytes(b: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(b).into_owned())
+    rgit_fs::path::path_from_bytes(b)
 }

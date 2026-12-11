@@ -73,7 +73,7 @@ impl<S: CommitSource> Walk<S> {
             // An excluded parent that is not a bottom only counts when no
             // parent is relevant (observed with merges of side branches
             // that start below the excluded tip).
-            let counts = self.relevant(p) || !parents[..count].iter().any(|q| self.relevant(q));
+            let counts = self.relevant(p);
             if ts && counts && !self.opts.full_history {
                 let node = &mut self.nodes[n as usize];
                 node.flags |= TREESAME;
@@ -85,10 +85,37 @@ impl<S: CommitSource> Walk<S> {
                 node.same = Box::new([true]);
                 return Ok(());
             }
-            if !ts && self.opts.remove_empty && self.source.only_added(&id, p)? {
+            // Paths that were added on an excluded parent do not cut it
+            // (the parent stays in the rewritten parent list).
+            let excluded = self
+                .index
+                .get(p)
+                .is_some_and(|&pn| self.nodes[pn as usize].flags & UNINTERESTING != 0);
+            if !ts
+                && self.opts.remove_empty
+                && !self.opts.sparse
+                && !excluded
+                && self.source.only_added(&id, p)?
+            {
                 // Not walked, but the commit still differs from it.
                 self.nodes[n as usize].flags |= ADDED;
                 continue;
+            }
+            if !ts
+                && self.opts.remove_empty
+                && self.opts.sparse
+                && count > 1
+                && self.source.only_added(&id, p)?
+            {
+                // With `--sparse` the parent stays, but it ends the
+                // history there (it is still shown, without parents) unless
+                // it was looked at already.
+                if let Some(&pn) = self.index.get(p) {
+                    let pnode = &mut self.nodes[pn as usize];
+                    if pnode.flags & SIMPLIFIED == 0 && !pnode.parents.is_empty() {
+                        pnode.orig_parents = Some(std::mem::take(&mut pnode.parents).into());
+                    }
+                }
             }
             keep.push(*p);
             same.push(ts);

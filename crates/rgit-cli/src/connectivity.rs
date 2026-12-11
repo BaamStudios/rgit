@@ -3,6 +3,7 @@
 //! runs them after (and before) a fetch and after a clone: the process
 //! and its command line show in `GIT_TRACE` and trace2 output.
 
+use crate::argv::CommandArgs as _;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -27,7 +28,7 @@ pub fn run(
     let argv = rgit_trace::trace2::git_argv(args);
     rgit_trace::trace_run_command::<String>(&[], &argv);
     let mut cmd = Command::new(exe);
-    cmd.args(args);
+    cmd.raw_args(args);
     cmd.envs(env.iter().map(|(k, v)| (k, v)));
     // The work tree stays what it is for this process (`GIT_WORK_TREE=.`
     // in a submodule's git directory, t5526).

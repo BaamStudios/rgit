@@ -11,12 +11,13 @@
 //!   the leftmost start; a DFA run anchored there with "all matches"
 //!   semantics then finds the longest end. `-P` keeps the leftmost-first
 //!   semantics of Perl.
-//! - What the automata cannot do runs on a backtracking engine
-//!   (`fancy-regex`): `-P` look-around, atomic groups, possessive
-//!   quantifiers and back-references, and POSIX back-references (there
-//!   leftmost-longest). `-P` drops leading `(*VERB)` options and quotes
-//!   `\Q...\E`. Without a UTF-8 locale `-P` matches bytes (non-ASCII
-//!   pattern characters are their UTF-8 bytes, `.` is one byte).
+//! - Back-references of POSIX patterns run on a backtracking engine
+//!   (`fancy-regex`, leftmost-longest there).
+//! - `-P` is PCRE2 itself (crate `rgit-pcre2`), compiled and run the way
+//!   git does it: multi-line, JIT, and in a UTF-8 locale UTF, UCP and
+//!   invalid-UTF-8 matching. One expression per line of the pattern;
+//!   git's look-ahead over the rest of the file is reproduced by
+//!   [`Matcher::look_ahead`]. Without a UTF-8 locale `-P` matches bytes.
 //! - `-w`: a match counts only when it is neither preceded nor followed
 //!   by a word character (ASCII letter, digit, `_`); otherwise the search
 //!   goes on from one byte after the start of the rejected match.
@@ -100,6 +101,27 @@ enum Engine {
     /// A backtracking engine, for `-P` look-around, atomic groups and
     /// back-references (in every syntax).
     Backtrack(fancy_regex::Regex, Required),
+    /// PCRE2 itself, for every `-P` pattern: what git matches `-P`
+    /// patterns with.
+    Pcre(Pcre),
+}
+
+/// The PCRE2 patterns of one `-P` atom (one per line of the pattern;
+/// the leftmost match of any of them, the longest at a tie).
+struct Pcre {
+    regs: Vec<rgit_pcre2::Regex>,
+    /// The message of the first search that failed (match limit, JIT
+    /// stack limit, ...); git dies with it.
+    error: RefCell<Option<String>>,
+}
+
+impl Clone for Pcre {
+    fn clone(&self) -> Pcre {
+        Pcre {
+            regs: self.regs.clone(),
+            error: RefCell::new(None),
+        }
+    }
 }
 
 impl Clone for Engine {
@@ -120,6 +142,7 @@ impl Clone for Engine {
                 }),
             },
             Engine::Backtrack(r, q) => Engine::Backtrack(r.clone(), q.clone()),
+            Engine::Pcre(p) => Engine::Pcre(p.clone()),
         }
     }
 }
@@ -135,99 +158,6 @@ pub struct Atom {
     /// The pattern has both `^` and `$` (see
     /// [`Matcher::selects_empty_tail`]).
     anchored: bool,
-}
-
-/// The PCRE start-of-pattern options git's patterns may begin with; they
-/// tune the engine and change nothing in what matches here.
-const PCRE_VERBS: [&str; 17] = [
-    "NO_JIT",
-    "UTF",
-    "UTF8",
-    "UCP",
-    "NO_START_OPT",
-    "NO_AUTO_POSSESS",
-    "NO_DOTSTAR_ANCHOR",
-    "NOTEMPTY",
-    "NOTEMPTY_ATSTART",
-    "CR",
-    "LF",
-    "CRLF",
-    "ANYCRLF",
-    "ANY",
-    "NUL",
-    "BSR_ANYCRLF",
-    "BSR_UNICODE",
-];
-
-/// A `-P` pattern in the syntax of the backtracking engine: leading
-/// `(*VERB)` options dropped, `\Q...\E` quoted.
-fn perl_pattern(pattern: &str) -> Result<String, String> {
-    let mut rest = pattern;
-    while let Some(r) = rest.strip_prefix("(*") {
-        let Some(end) = r.find(')') else { break };
-        let name = &r[..end];
-        let limit = [
-            "LIMIT_MATCH=",
-            "LIMIT_DEPTH=",
-            "LIMIT_HEAP=",
-            "LIMIT_RECURSION=",
-        ]
-        .iter()
-        .any(|p| {
-            name.strip_prefix(p)
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        });
-        if !limit && !PCRE_VERBS.contains(&name) {
-            return Err(msg::PCRE_BAD_VERB.into());
-        }
-        rest = &r[end + 1..];
-    }
-    let mut out = String::with_capacity(rest.len());
-    let mut chars = rest.chars();
-    let mut quoting = false;
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            if quoting {
-                out.push_str(&fancy_regex::escape(c.encode_utf8(&mut [0; 4])));
-            } else {
-                out.push(c);
-            }
-            continue;
-        }
-        match chars.next() {
-            Some('E') if quoting => quoting = false,
-            // A stray `\E` is ignored.
-            Some('E') => {}
-            Some('Q') if !quoting => quoting = true,
-            Some(d) if quoting => {
-                out.push_str(&fancy_regex::escape("\\"));
-                out.push_str(&fancy_regex::escape(d.encode_utf8(&mut [0; 4])));
-            }
-            Some(d) => {
-                out.push('\\');
-                out.push(d);
-            }
-            None if quoting => out.push_str(r"\\"),
-            None => out.push('\\'),
-        }
-    }
-    Ok(out)
-}
-
-/// `text` with every non-ASCII character written as the `\xHH` escapes
-/// of its UTF-8 bytes (for matching bytes with Unicode off).
-fn byte_escapes(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            for b in c.encode_utf8(&mut [0; 4]).bytes() {
-                out.push_str(&format!("\\x{b:02X}"));
-            }
-        }
-    }
-    out
 }
 
 /// Compile `text` for the backtracking engine.
@@ -256,6 +186,64 @@ fn backtracking(
 /// precedes it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Required(Vec<memchr::memmem::Finder<'static>>);
+
+impl Pcre {
+    /// The start of the earliest match of any pattern in `rest` (the
+    /// whole rest of a file, line ends matching `$`): git's look-ahead
+    /// for the next line that can match.
+    fn look_ahead(&self, rest: &[u8]) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        for re in &self.regs {
+            match re.find_at(rest, 0, false) {
+                Ok(Some((s, _))) => best = Some(best.map_or(s, |b| b.min(s))),
+                Ok(None) => {}
+                Err(e) => {
+                    self.fail(&e);
+                    return None;
+                }
+            }
+        }
+        best
+    }
+
+    fn fail(&self, e: &rgit_pcre2::MatchError) {
+        let mut slot = self.error.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(format!(
+                "pcre2_{}match failed with error code {}: {}",
+                if e.jit { "jit_" } else { "" },
+                e.code,
+                e.message
+            ));
+        }
+    }
+
+    fn find(&self, line: &[u8], from: usize) -> Option<(usize, usize)> {
+        // A search after a match goes on in the rest of the line, as if
+        // it began there: look-behind does not see the match and `^`
+        // does not match.
+        let rest = &line[from..];
+        let mut best: Option<(usize, usize)> = None;
+        for re in &self.regs {
+            match re.find_at(rest, 0, from > 0) {
+                Ok(Some((s, e))) => {
+                    let n = line.len();
+                    let (s, e) = ((s + from).min(n), (e + from).min(n).max(s + from).min(n));
+                    best = match best {
+                        Some((bs, be)) if bs < s || (bs == s && be >= e) => Some((bs, be)),
+                        _ => Some((s, e)),
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    self.fail(&e);
+                    return None;
+                }
+            }
+        }
+        best
+    }
+}
 
 impl Required {
     /// Nothing is required when the pattern cannot be analysed or the
@@ -376,6 +364,12 @@ fn backtrack_reason(e: &fancy_regex::Error) -> String {
 /// `LC_CTYPE`, else `LANG`). git's regular expressions then work on
 /// characters, else on bytes.
 pub fn utf8_locale(env: &dyn rgit_config::Environment) -> bool {
+    // Git for Windows' regular expressions (other than `-P`) work on bytes
+    // whatever the locale variables say (see `Atom::new`).
+    if cfg!(windows) {
+        let _ = env;
+        return false;
+    }
     ["LC_ALL", "LC_CTYPE", "LANG"]
         .iter()
         .find_map(|k| env.var(k).filter(|v| !v.is_empty()))
@@ -407,6 +401,13 @@ const UNICODE_CLASSES: [(&str, &str); 10] = [
     ("[:cntrl:]", r"\p{Cc}"),
 ];
 
+/// A pattern without a character the POSIX syntaxes give a meaning to.
+fn is_literal(pattern: &str) -> bool {
+    !pattern.contains([
+        '\\', '[', ']', '(', ')', '{', '}', '*', '+', '?', '.', '^', '$', '|',
+    ])
+}
+
 fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
@@ -421,6 +422,18 @@ impl Atom {
         word: bool,
         utf8: bool,
     ) -> Result<Atom, String> {
+        // Git for Windows ignores the locale: PCRE2 always works on UTF-8
+        // characters, the POSIX syntaxes on bytes; only a pattern without
+        // operators folds the case of non-ASCII letters (as UTF-8 text).
+        let utf8 = if cfg!(windows) {
+            syn == Syntax::Perl
+                || (icase && !pattern.is_ascii() && (syn == Syntax::Fixed || is_literal(pattern)))
+        } else {
+            utf8
+        };
+        if syn == Syntax::Perl {
+            return Atom::pcre(pattern, icase, word, utf8);
+        }
         // A pattern with newlines is a list of alternatives.
         let mut pieces = Vec::new();
         let mut groups = 0;
@@ -428,9 +441,7 @@ impl Atom {
         for piece in pattern.split('\n') {
             pieces.push(match syn {
                 Syntax::Fixed => regex::escape(piece),
-                Syntax::Perl if utf8 => perl_pattern(piece)?,
-                // Without a UTF-8 locale the pattern is bytes too.
-                Syntax::Perl => byte_escapes(&perl_pattern(piece)?),
+                Syntax::Perl => unreachable!("-P patterns are compiled by PCRE2"),
                 Syntax::Basic | Syntax::Extended => {
                     // A leading `(*NO_JIT)` option is dropped here too,
                     // unless a repeat operator follows it or what is
@@ -465,7 +476,6 @@ impl Atom {
                 .collect::<Vec<_>>()
                 .join("|")
         };
-        let perl = syn == Syntax::Perl;
         let mut text = text;
         if utf8 && syn != Syntax::Fixed {
             for (class, unicode) in UNICODE_CLASSES {
@@ -473,7 +483,7 @@ impl Atom {
             }
         }
         // Git for Windows has no phantom line after the final newline.
-        let eof_line = !perl && !word && !cfg!(windows);
+        let eof_line = !word && !cfg!(windows);
         let anchored = text.contains('^') && text.contains('$');
         if backrefs {
             // POSIX back-references: leftmost-longest on the backtracking
@@ -494,52 +504,10 @@ impl Atom {
                 .multi_line(multi)
                 .build()
         };
-        // Without a UTF-8 locale `-P` matches bytes, but still knows
-        // Unicode properties (`\p{Ps}`) and non-ASCII classes.
-        let mut unicode = utf8;
-        let mut first = build(false, unicode);
-        if perl && !utf8 && first.is_err() && build(false, true).is_ok() {
-            unicode = true;
-            first = build(false, true);
-        }
-        let first = match first {
-            Ok(re) => re,
-            // What the automata cannot do (look-around, atomic groups,
-            // possessive quantifiers, back-references, `\K`, ...) goes to
-            // the backtracking engine.
-            Err(e) if perl => {
-                let re = backtracking(&text, icase, utf8, false)
-                    .or_else(|fe| {
-                        if utf8 {
-                            Err(fe)
-                        } else {
-                            backtracking(&text, icase, true, false)
-                        }
-                    })
-                    .map_err(|fe| {
-                        let e = e.to_string();
-                        match fe {
-                            fancy_regex::Error::CompileError(_) => e
-                                .lines()
-                                .rev()
-                                .find(|l| l.starts_with("error: "))
-                                .map_or(e.clone(), |l| l["error: ".len()..].to_string()),
-                            _ => backtrack_reason(&fe),
-                        }
-                    })?;
-                return Ok(Atom {
-                    engine: Engine::Backtrack(re, Required::of(&text, icase)),
-                    word,
-                    eof_line,
-                    anchored,
-                });
-            }
-            Err(e) => return Err(rgit_revwalk::walk::grep::reason(&e.to_string()).to_string()),
-        };
-        let whole = build(true, unicode).map_err(|e| e.to_string())?;
-        let longest = if perl {
-            None
-        } else {
+        let first = build(false, utf8)
+            .map_err(|e| rgit_revwalk::walk::grep::reason(&e.to_string()).to_string())?;
+        let whole = build(true, utf8).map_err(|e| e.to_string())?;
+        let longest = {
             DFA::builder()
                 .syntax(
                     syntax::Config::new()
@@ -568,6 +536,46 @@ impl Atom {
         })
     }
 
+    /// The line of `pattern` that does not compile (git names that one
+    /// in its message), the whole pattern when none alone fails.
+    #[must_use]
+    pub fn failing_line(pattern: &str, syn: Syntax, icase: bool, word: bool, utf8: bool) -> &str {
+        pattern
+            .split('\n')
+            .find(|l| Atom::new(l, syn, icase, word, utf8).is_err())
+            .unwrap_or(pattern)
+    }
+
+    /// A `-P` pattern: PCRE2 compiles each line of it.
+    fn pcre(pattern: &str, icase: bool, word: bool, utf8: bool) -> Result<Atom, String> {
+        let opts = rgit_pcre2::Options {
+            caseless: icase,
+            utf: utf8,
+            ucp: utf8,
+            multiline: true,
+            no_jit: false,
+        };
+        let mut regs = Vec::new();
+        for piece in pattern.split('\n') {
+            let re =
+                rgit_pcre2::Regex::new(piece.as_bytes(), opts).map_err(|e| match e.jit_error {
+                    // git's own wording, without the pattern prefix.
+                    Some(code) => msg::pcre_jit_failed(piece, code),
+                    None => e.message,
+                })?;
+            regs.push(re);
+        }
+        Ok(Atom {
+            engine: Engine::Pcre(Pcre {
+                regs,
+                error: RefCell::new(None),
+            }),
+            word,
+            eof_line: false,
+            anchored: pattern.contains('^') && pattern.contains('$'),
+        })
+    }
+
     /// The leftmost(-longest) match in `line` starting at or after `from`.
     fn raw_find(&self, line: &[u8], from: usize) -> Option<(usize, usize)> {
         match &self.engine {
@@ -583,6 +591,7 @@ impl Atom {
                 }
                 Some((s, e))
             }
+            Engine::Pcre(p) => p.find(line, from),
             // A search that gives up (too much backtracking) finds nothing.
             Engine::Backtrack(_, q) if !q.found_in(line) => None,
             Engine::Backtrack(re, _) => re
@@ -629,6 +638,32 @@ impl Atom {
             // Look-around could see across lines; search line by line
             // (unless a literal every match needs is missing).
             Engine::Backtrack(_, q) => q.found_in(buf),
+            // `-P` is searched by [`Atom::look_ahead`] (git's own
+            // quirks included), never ruled out here.
+            Engine::Pcre(_) => true,
+        }
+    }
+
+    /// For `-P`: the offset of the earliest match of this pattern in
+    /// `rest` (the rest of a file from the start of a line).
+    pub fn look_ahead(&self, rest: &[u8]) -> Option<usize> {
+        match &self.engine {
+            Engine::Pcre(p) => p.look_ahead(rest),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a `-P` pattern.
+    pub fn is_pcre(&self) -> bool {
+        matches!(self.engine, Engine::Pcre(_))
+    }
+
+    /// The message of a search that failed (PCRE2's match limit or JIT
+    /// stack limit), once; git ends with it.
+    pub fn take_error(&self) -> Option<String> {
+        match &self.engine {
+            Engine::Pcre(p) => p.error.borrow_mut().take(),
+            _ => None,
         }
     }
 }
@@ -805,6 +840,7 @@ pub struct Matcher {
     /// selected when the last real line is not (see
     /// [`Matcher::selects_eof_line`]).
     eof_line: bool,
+    look_ahead: bool,
 }
 
 impl Matcher {
@@ -820,6 +856,11 @@ impl Matcher {
             && only_or
             && atoms.iter().all(|a| a.eof_line)
             && atoms.iter().any(|a| a.is_match(b""));
+        let look_ahead = !invert
+            && !all_match
+            && only_or
+            && !atoms.is_empty()
+            && atoms.iter().all(Atom::is_pcre);
         Matcher {
             atoms,
             expr,
@@ -827,6 +868,7 @@ impl Matcher {
             invert,
             has_not,
             eof_line,
+            look_ahead,
         }
     }
 
@@ -882,6 +924,28 @@ impl Matcher {
     /// anywhere and the expression only selects lines with matches.
     pub fn rules_out(&self, buf: &[u8]) -> bool {
         !self.invert && !self.has_not && !self.atoms.iter().any(|a| a.may_match_buffer(buf))
+    }
+
+    /// Whether git looks ahead for the next line that can match in the
+    /// rest of the file (`-P` patterns only, in plain `-e` lists without
+    /// `--and`, `--not`, `-v` or `--all-match`; see
+    /// [`Matcher::look_ahead`]).
+    #[must_use]
+    pub fn looks_ahead(&self) -> bool {
+        self.look_ahead
+    }
+
+    /// The offset in `rest` (the file from the start of a line) of the
+    /// earliest match of any pattern.
+    pub fn look_ahead(&self, rest: &[u8]) -> Option<usize> {
+        self.atoms.iter().filter_map(|a| a.look_ahead(rest)).min()
+    }
+
+    /// The message of a search that failed (a `-P` pattern that hit
+    /// PCRE2's match or JIT stack limit), if one did since the last call;
+    /// git ends with it.
+    pub fn take_error(&self) -> Option<String> {
+        self.atoms.iter().find_map(Atom::take_error)
     }
 
     /// The next match of any pattern at or after `from`: leftmost, then
@@ -1054,8 +1118,10 @@ mod tests {
         assert_eq!(find("a(?!c)", b"acab"), Some((2, 3)));
         assert_eq!(find(r"\Qo(b\E", b"foo(bar)"), Some((2, 5)));
         assert_eq!(find(r"(*NO_JIT)(l)\1", b"hello"), Some((2, 4)));
-        // Without a UTF-8 locale `.` is one byte.
-        assert_eq!(find("l.", "ló".as_bytes()), Some((0, 2)));
+        // Without a UTF-8 locale `.` is one byte (Git for Windows always
+        // works on characters here).
+        let dot_end = if cfg!(windows) { 3 } else { 2 };
+        assert_eq!(find("l.", "ló".as_bytes()), Some((0, dot_end)));
         assert!(Atom::new("(*BOGUS)a", Syntax::Perl, false, false, false).is_err());
     }
 

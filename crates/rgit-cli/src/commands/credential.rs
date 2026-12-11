@@ -29,7 +29,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
     };
     if action == "capability" {
-        let mut out = io::stdout().lock();
+        let mut out = rgit_fs::stdio::stdout().lock();
         write_capabilities(&mut out).and_then(|()| out.flush()).map_err(io_die)?;
         return Ok(0);
     }
@@ -51,7 +51,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     match action {
         "fill" => {
             cred.fill(&mut cctx).map_err(fatal)?;
-            let mut out = io::stdout().lock();
+            let mut out = rgit_fs::stdio::stdout().lock();
             let written = cred.write_to(&mut out, Audience::Caller, cred.settings().protect_protocol);
             let _ = out.flush();
             written.map_err(fatal)?;

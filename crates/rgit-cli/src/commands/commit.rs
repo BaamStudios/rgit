@@ -667,7 +667,7 @@ fn os_path(root: &Path, rel: &[u8]) -> PathBuf {
     }
     #[cfg(not(unix))]
     {
-        root.join(String::from_utf8_lossy(rel).as_ref())
+        root.join(rgit_fs::path::path_from_bytes(rel))
     }
 }
 
@@ -1460,6 +1460,12 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
             ..Default::default()
         };
         let pathspec = Pathspec::parse(&args.paths, &opts).map_err(|e| fatal(e.to_string()))?;
+        let pathspec = pathspec.strip_gitlink_slashes(|p| {
+            index
+                .entries()
+                .iter()
+                .any(|e| e.mode.is_gitlink() && e.path() == p)
+        });
         let mut candidates: BTreeSet<Vec<u8>> = index
             .entries()
             .iter()
@@ -1488,11 +1494,23 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         }
         deferred = true;
         if !args.include {
+            let trust_exec = repo.stat_options().file_mode;
             let mut temp = index_from_flat(repo.hash, &head_flat)?;
             for p in &matched {
                 temp.remove_path(p);
                 for e in index.entries_for_path(p) {
-                    temp.add(e.clone(), crate::index_config::add_options())
+                    let mut e = e.clone();
+                    // The path is added to the temporary index afresh, as
+                    // from the work tree: without `core.fileMode` the
+                    // executable bit is that of the entry in HEAD, not of
+                    // the real index.
+                    if !trust_exec && e.mode.is_file() {
+                        e.mode = match head_flat.get(p) {
+                            Some(h) if IndexMode(h.mode).is_file() => IndexMode(h.mode),
+                            _ => IndexMode::FILE,
+                        };
+                    }
+                    temp.add(e, crate::index_config::add_options())
                         .map_err(|err| fatal(err.to_string()))?;
                 }
             }
@@ -1536,8 +1554,8 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 last = Some(e.path());
             }
         }
-        let _ = std::io::stdout().write_all(&listed);
-        let _ = std::io::stdout().flush();
+        let _ = rgit_fs::stdio::stdout().write_all(&listed);
+        let _ = rgit_fs::stdio::stdout().flush();
         eprintln!("error: {}", msg::UNMERGED);
         advisor
             .advise_without_footer(Advice::ResolveConflict, msg::UNMERGED_HINT)
@@ -1636,7 +1654,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 )?);
             }
         }
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&out);
         let _ = o.flush();
         return Ok(if committable { 0 } else { 1 });
@@ -2021,7 +2039,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
                 untracked_not_listed: false,
             },
         );
-        let mut o = std::io::stdout().lock();
+        let mut o = rgit_fs::stdio::stdout().lock();
         let _ = o.write_all(&text);
         let _ = o.flush();
         return Ok(1);
@@ -2237,7 +2255,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         };
         out.extend_from_slice(&diff_summary(&repo, &pairs, quote_high));
     }
-    let mut o = std::io::stdout().lock();
+    let mut o = rgit_fs::stdio::stdout().lock();
     let _ = o.write_all(&out);
     let _ = o.flush();
     drop(o);

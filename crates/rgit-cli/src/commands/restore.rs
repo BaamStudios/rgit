@@ -118,6 +118,12 @@ pub(crate) fn checkout_paths<S: AsRef<[u8]>>(
     let index_path = repo.setup.cwd.join(repo.index_path());
     let lock = LockFile::acquire(&index_path, &LockOptions::default()).map_err(lock_failed)?;
     let (mut index, mtime) = repo.read_index()?;
+    let ps = ps.strip_gitlink_slashes(|p| {
+        index
+            .entries()
+            .iter()
+            .any(|e| e.mode.is_gitlink() && e.path() == p)
+    });
     // No refresh: like git, files whose stat data changed are rewritten
     // (and counted) even when their content is the same.
     let checker = repo.checker(mtime)?;
