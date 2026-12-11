@@ -1024,10 +1024,11 @@ fn walk_objects_filtered<S: ObjectSource + ?Sized>(
             .map_or(&[], |n| n.as_slice());
         match o.kind {
             ObjectKind::Tree => {
-                if name.is_empty() && !seen.contains(&o.id) {
+                // What is in a tree named as a tip is named from the tree.
+                if !seen.contains(&o.id) {
                     w.unnamed.borrow_mut().insert(o.id, out.len());
                 }
-                w.walk_named_tree(o.id, name, &mut seen, Some(&mut out))?
+                w.walk_named_tree(o.id, b"", &mut seen, Some(&mut out))?;
             }
             _ => {
                 if !seen.contains(&o.id) && listed.insert(o.id) {
