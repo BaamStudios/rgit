@@ -268,7 +268,7 @@ impl History for Hist<'_> {
         for g in goods {
             log = log.rev(format!("^{}", g.to_hex()));
         }
-        self.0.log(log)?.bisect_candidates(first_parent, false)
+        self.0.log(log)?.bisect_candidates(first_parent)
     }
 
     fn merge_bases(&mut self, one: &ObjectId, others: &[ObjectId]) -> Result<Vec<ObjectId>> {

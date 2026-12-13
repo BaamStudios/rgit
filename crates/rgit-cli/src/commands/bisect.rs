@@ -537,17 +537,6 @@ impl<'c> Bisect<'c> {
             return Err(Die::Error(msg::only_one_argument(word), 1));
         }
         let mut ids: Vec<ObjectId> = Vec::new();
-        if args.is_empty() {
-            let head = if self.no_checkout() {
-                "BISECT_HEAD"
-            } else {
-                "HEAD"
-            };
-            match self.commit(head) {
-                Some(id) => ids.push(id),
-                None => return Err(Die::Error(msg::bad_rev_input(head), 1)),
-            }
-        }
         for a in args {
             if word == "skip" && a.contains("..") {
                 let list = crate::history::walk_commits(self.ctx, std::slice::from_ref(a))
@@ -558,6 +547,18 @@ impl<'c> Bisect<'c> {
             match self.commit(a) {
                 Some(id) => ids.push(id),
                 None => return Err(Die::Error(msg::bad_rev_input(a), 1)),
+            }
+        }
+        // Nothing named (also ranges without commits): the current one.
+        if ids.is_empty() {
+            let head = if self.no_checkout() {
+                "BISECT_HEAD"
+            } else {
+                "HEAD"
+            };
+            match self.commit(head) {
+                Some(id) => ids.push(id),
+                None => return Err(Die::Error(msg::bad_rev_input(head), 1)),
             }
         }
         {

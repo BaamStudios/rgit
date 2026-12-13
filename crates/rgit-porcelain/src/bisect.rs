@@ -630,8 +630,8 @@ impl<'a> State<'a> {
             return done(warnings, Step::NoTestable);
         }
         let skipped = |i: usize| skips.contains(&cands[i].id);
-        let (chosen, weight, order) = if (0..cands.len()).any(|i| !cands[i].treesame && skipped(i))
-        {
+        let any_skipped = (0..cands.len()).any(|i| !cands[i].treesame && skipped(i));
+        let (chosen, weight, order) = if !skips.is_empty() {
             // Sorted by distance; the best unless it is skipped, then one
             // of the others, biased towards the better ones.
             let full = bisect::find(&cands, true);
@@ -659,7 +659,7 @@ impl<'a> State<'a> {
         };
         let id = cands[chosen].id;
         if id == bad {
-            return match order {
+            return match order.filter(|_| any_skipped) {
                 Some(order) => {
                     let sorted: Vec<ObjectId> = order.iter().map(|&i| cands[i].id).collect();
                     let step = self.only_skipped(terms, sorted, &ids, history)?;
@@ -669,7 +669,7 @@ impl<'a> State<'a> {
             };
         }
         self.write_pseudo_ref("BISECT_EXPECTED_REV", &id)?;
-        let remaining = all as i64 - weight as i64 - 1;
+        let remaining = all as i64 - weight - 1;
         done(
             warnings,
             Step::Test {
