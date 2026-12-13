@@ -87,7 +87,6 @@ fn gone_and_intent_to_add() {
     }
     let mut fx = fixture().remove("d").write("d", "now a file\n");
     fx.compare(["rm", "d/x"]).checks(STATE).run();
-    #[cfg(unix)]
     {
         let mut fx = fixture().remove("d").symlink("nowhere", "d");
         fx.compare(["rm", "d/x"]).checks(STATE).run();

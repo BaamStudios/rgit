@@ -9,16 +9,9 @@ use rgit_difftest::{Check, Fixture, Normalizer};
 mod common;
 use common::servers::server_path;
 
-/// Number of hard links of `path`; `None` where std cannot tell (Windows).
-#[cfg(unix)]
+/// Number of hard links of `path`.
 fn link_count(path: &std::path::Path) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt as _;
-    Some(std::fs::metadata(path).unwrap().nlink())
-}
-
-#[cfg(not(unix))]
-fn link_count(_: &std::path::Path) -> Option<u64> {
-    None
+    rgit_difftest::link_count(path)
 }
 
 fn source() -> Fixture {

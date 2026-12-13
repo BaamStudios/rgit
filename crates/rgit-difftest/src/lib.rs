@@ -92,12 +92,14 @@ mod exec;
 mod fixture;
 mod messages;
 mod normalize;
+mod platform;
 mod state;
 
 pub use diff::unified_diff;
 pub use exec::write_executable;
 pub use fixture::{Comparison, Fixture, Mismatch, Outcome, RunResult};
 pub use normalize::Normalizer;
+pub use platform::{link_count, symlinks_supported};
 pub use state::{Check, DEFAULT_GIT_FILES};
 
 /// Whether `rel` names a file the file system cannot hold: on Windows a

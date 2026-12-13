@@ -547,6 +547,8 @@ fn nested_git_dir_made_during_the_clone() {
         ),
     )
     .unwrap();
+    // The hook runs through the shell, so on Windows the mode does not matter.
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
