@@ -394,7 +394,13 @@ impl Engine<'_> {
             if bf.is_none() && of.is_none() && tf.is_none() {
                 continue;
             }
-            let case = classify(bf, of, tf);
+            let mut case = classify(bf, of, tf);
+            if let (Some(o), Some(t)) = (of, tf)
+                && kind(o.mode) != kind(t.mode)
+                && self.notes.distinct_types.contains(&dir.path(&name))
+            {
+                case = Case::DistinctTypes;
+            }
             let produces = self.produces_entry(case, bf)
                 || self.notes.rename_delete.contains(&dir.path(&name));
             if sub.is_some() && produces {

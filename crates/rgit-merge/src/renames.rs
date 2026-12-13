@@ -71,6 +71,9 @@ pub(super) struct Notes {
     /// Of those, the ones a directory rename moved: the conflict is the
     /// move's, no modify/delete is reported.
     pub quiet_modify_delete: HashSet<Vec<u8>>,
+    /// Paths where a renamed file meets a file of another type the other
+    /// side has of its own: a conflict although one side kept the base.
+    pub distinct_types: HashSet<Vec<u8>>,
     /// The directories that contain a noted path.
     dirs: HashSet<Vec<u8>>,
     /// Files a directory rename moved, and for each directory above them
@@ -93,6 +96,7 @@ impl Notes {
             || self.rename_delete.contains(path)
             || self.location.contains(path)
             || self.modify_delete.contains(path)
+            || self.distinct_types.contains(path)
     }
 
     fn mark(&mut self, path: &[u8]) {
@@ -245,15 +249,7 @@ impl Engine<'_> {
             return Ok(None);
         }
         let mut changes = [Changes::default(), Changes::default()];
-        for (side, tree) in [ours, theirs].into_iter().enumerate() {
-            collect_changes(
-                self,
-                &mut Vec::new(),
-                Some(*base),
-                Some(*tree),
-                &mut changes[side],
-            )?;
-        }
+        collect_changes(self, *base, [*ours, *theirs], &mut changes)?;
         for (side, c) in changes.iter().enumerate() {
             for (p, _) in c.added.iter().chain(&c.deleted) {
                 let mut up = p.as_slice();
@@ -531,8 +527,6 @@ impl Engine<'_> {
         if sources.is_empty() || dests.is_empty() || sources.iter().all(|(_, r)| *r == Need::No) {
             return Ok(out);
         }
-        sources.sort_by(|a, b| a.0.0.cmp(&b.0.0));
-        dests.sort_by(|a, b| a.0.cmp(&b.0));
 
         // Exact renames: the same blob and type. Among several sources one
         // with the same file name wins, else the first.
@@ -543,117 +537,26 @@ impl Engine<'_> {
         let mut used = vec![false; sources.len()];
         let mut matched = vec![false; dests.len()];
         let mut exact = Vec::new();
-        // Among files of the same content git pairs by the surroundings of
-        // the source and of what the other side changed: first the files
-        // in the directories on the way to them (those nearest to the
-        // top last); the others by the hash (FNV-1, 64 buckets) of the
-        // directory path up to the first directory below the longest one
-        // they share with a source's or a changed directory; then by name.
-        // The directories the other side added or modified files in (and
-        // those above): destinations in them come first.
-        let mut near_ma: HashSet<&[u8]> = HashSet::new();
-        for d in other_added_dirs.iter().chain(other_modified_dirs) {
-            let mut d: &[u8] = d;
-            loop {
-                if !near_ma.insert(d) {
-                    break;
-                }
-                if d.is_empty() {
-                    break;
-                }
-                d = dirname(d);
-            }
-        }
-        // The top-level directories that hold a directory the other side
-        // deleted files from.
-        let del_tops: HashSet<&[u8]> = other_deleted_dirs
-            .iter()
-            .map(|d| d.split(|&c| c == b'/').next().unwrap_or(d))
-            .collect();
-        let rank = |path: &Vec<u8>, source: &[u8]| -> DestKey {
-            let sdir: Vec<&[u8]> = split_dir(dirname(source));
-            let ddir_bytes = dirname(path);
-            let ddir: Vec<&[u8]> = split_dir(ddir_bytes);
-            let mut shared = sdir.iter().zip(&ddir).take_while(|(x, y)| x == y).count();
-            // The longest leading part of the directory that is a
-            // directory the other side changed something in, or one
-            // above it.
-            let mut end = ddir_bytes.len();
-            let mut depth = ddir.len();
-            loop {
-                if depth <= shared {
-                    break;
-                }
-                if near_ma.contains(&ddir_bytes[..end]) {
-                    shared = depth;
-                    break;
-                }
-                if depth == 1 {
-                    break;
-                }
-                end = ddir_bytes[..end]
-                    .iter()
-                    .rposition(|&c| c == b'/')
-                    .unwrap_or(0);
-                depth -= 1;
-            }
-            if shared == ddir.len() {
-                // Children before their parent, siblings by name.
-                let mut dir = ddir_bytes.to_vec();
-                dir.push(0xff);
-                return DestKey::Near(dir, path.clone());
-            }
-            if ddir.first().is_some_and(|top| del_tops.contains(top)) {
-                return DestKey::Group(path.clone());
-            }
-            let prefix = ddir[..=shared].join(&b'/');
-            // Directories whose hashes share a bucket: the later one first.
-            DestKey::Hashed(fnv1(&prefix) & 63, prefix, path.clone())
-        };
-        let dest_key = |di: usize| -> DestKey {
-            let path = &dests[di].0;
-            match by_oid.get(&dests[di].1.oid).and_then(|c| c.first()) {
-                Some(k) => rank(path, &sources[*k].0.0),
-                None => DestKey::Hashed(0, Vec::new(), path.clone()),
-            }
-        };
-        // A file the other side has too (the same content) comes first.
-        let mut per_oid: HashMap<ObjectId, usize> = HashMap::new();
-        for (_, v) in &dests {
-            *per_oid.entry(v.oid).or_default() += 1;
-        }
-        let mut shared = vec![false; dests.len()];
+        // Destinations in list order take, among the sources of the same
+        // content and type not used yet (at most 100, in list order), the
+        // first with the same name, else the first.
         for (di, (dpath, dv)) in dests.iter().enumerate() {
-            if per_oid[&dv.oid] > 1 && by_oid.contains_key(&dv.oid) {
-                shared[di] = pass.get(self, other, dpath)? == Some(*dv);
-            }
-        }
-        let keys: Vec<DestKey> = (0..dests.len()).map(dest_key).collect();
-        let mut order: Vec<usize> = (0..dests.len()).collect();
-        order.sort_by(|&a, &b| {
-            shared[b]
-                .cmp(&shared[a])
-                .then_with(|| keys[a].cmp(&keys[b]))
-        });
-        for di in order {
-            let (dpath, dv) = dests[di];
             let Some(cands) = by_oid.get(&dv.oid) else {
                 continue;
             };
-            let ok: Vec<usize> = cands
-                .iter()
-                .copied()
-                .filter(|&k| !used[k] && sources[k].0.1.mode & TYPE_MASK == dv.mode & TYPE_MASK)
-                .collect();
-            // The same name first; otherwise the sources the merge needs
-            // (git does not look at the others).
-            let pick = ok
-                .iter()
-                .copied()
-                .find(|&k| basename(&sources[k].0.0) == basename(dpath))
-                .or_else(|| ok.iter().copied().find(|&k| sources[k].1 != Need::No))
-                .or_else(|| ok.first().copied());
-            if let Some(k) = pick {
+            let mut first = None;
+            let mut named = None;
+            for &k in cands.iter().take(100) {
+                if used[k] || sources[k].0.1.mode & TYPE_MASK != dv.mode & TYPE_MASK {
+                    continue;
+                }
+                first.get_or_insert(k);
+                if basename(&sources[k].0.0) == basename(dpath) {
+                    named = Some(k);
+                    break;
+                }
+            }
+            if let Some(k) = named.or(first) {
                 used[k] = true;
                 matched[di] = true;
                 exact.push((sources[k].0.0.as_slice(), dpath.as_slice()));
@@ -780,18 +683,9 @@ impl Engine<'_> {
             return Ok(out);
         }
         let nsrc = pairs.len();
-        // Destinations of the same content tie; they come in the order of
-        // the exact renames, relative to the first source.
-        let reference = sources
-            .iter()
-            .enumerate()
-            .find(|(k, (_, need))| !used[*k] && *need != Need::No)
-            .map(|(_, ((p, _), _))| p.clone())
-            .unwrap_or_default();
         let mut open: Vec<usize> = (0..dests.len())
             .filter(|&di| !matched[di] && kind(dests[di].1.mode) != Kind::Gitlink)
             .collect();
-        open.sort_by_cached_key(|&di| rank(&dests[di].0, &reference));
         for di in open {
             let (path, v) = dests[di];
             pairs.push(FilePair::new(None, Some(side_of(path, v))));
@@ -1055,7 +949,14 @@ impl Engine<'_> {
             // The other side turned the file into another type and added
             // a file at the new path: that file is the other side's
             // version of the renamed one (the old path keeps what the
-            // other side put there).
+            // other side put there). One of another type than the
+            // renamed file is a plain collision.
+            if base.is_some_and(|b| kind(b.mode) != kind(theirs_dst.mode)) {
+                pass.edits[0].insert(dst.to_vec(), base);
+                self.notes.distinct_types.insert(dst.to_vec());
+                self.notes.mark(dst);
+                return Ok(());
+            }
             let mut paths = [src.to_vec(), src.to_vec(), src.to_vec()];
             paths[x] = pass.moved.get(dst).map_or(dst, Vec::as_slice).to_vec();
             paths[y] = dst.to_vec();
@@ -1080,6 +981,12 @@ impl Engine<'_> {
                     MessageKind::RenameDelete,
                     text,
                 );
+            }
+            if collide && !retyped {
+                // The other side's own file at the target meets the
+                // renamed one there.
+                let (o, t) = (pass.get(self, 1, dst)?, pass.get(self, 2, dst)?);
+                self.conflict(dst.to_vec(), meet_stages(o, t));
             }
             if !collide {
                 pass.edits[0].insert(dst.to_vec(), base);
@@ -1201,8 +1108,11 @@ impl Engine<'_> {
             text,
         );
         self.conflict(src.to_vec(), [base, None, None]);
-        self.conflict(d1.to_vec(), [None, mo, None]);
-        self.conflict(d2.to_vec(), [None, None, mt]);
+        // A file the other side has at a target stays in the index there.
+        // Files of other types there are moved aside by the walk.
+        let (t_at_d1, o_at_d2) = (pass.get(self, 2, d1)?, pass.get(self, 1, d2)?);
+        self.conflict(d1.to_vec(), meet_stages(mo, t_at_d1));
+        self.conflict(d2.to_vec(), meet_stages(o_at_d2, mt));
         pass.edits[0].insert(src.to_vec(), None);
         pass.edits[1].insert(d1.to_vec(), mo);
         pass.edits[2].insert(d2.to_vec(), mt);
@@ -1351,46 +1261,19 @@ fn split_dir(d: &[u8]) -> Vec<&[u8]> {
     }
 }
 
-/// Where among files of the same content a destination comes: those in
-/// the directories on the way to the source or in the ones the other side
-/// added or modified files in first (children before their parent), then
-/// those under a directory the other side deleted files from (by path),
-/// then by the hash bucket of the first new directory (of two directories
-/// in one bucket the later name first), then by name.
-#[derive(PartialEq, Eq)]
-enum DestKey {
-    Near(Vec<u8>, Vec<u8>),
-    Group(Vec<u8>),
-    Hashed(u32, Vec<u8>, Vec<u8>),
-}
-
-impl DestKey {
-    fn class(&self) -> u8 {
-        match self {
-            Self::Near(..) => 0,
-            Self::Group(..) => 1,
-            Self::Hashed(..) => 2,
-        }
+/// The index stages of two files meeting at one path: of different types,
+/// the regular file (or both) moves aside and loses its stage here.
+fn meet_stages(o: Entry, t: Entry) -> [Entry; 3] {
+    let (Some(ov), Some(tv)) = (o, t) else {
+        return [None, o, t];
+    };
+    let (ko, kt) = (kind(ov.mode), kind(tv.mode));
+    if ko == kt {
+        return [None, o, t];
     }
-}
-
-impl Ord for DestKey {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        match (self, other) {
-            (Self::Near(a, p), Self::Near(b, q)) => a.cmp(b).then_with(|| p.cmp(q)),
-            (Self::Group(p), Self::Group(q)) => p.cmp(q),
-            (Self::Hashed(x, a, p), Self::Hashed(y, b, q)) => {
-                x.cmp(y).then_with(|| b.cmp(a)).then_with(|| p.cmp(q))
-            }
-            _ => self.class().cmp(&other.class()),
-        }
-    }
-}
-
-impl PartialOrd for DestKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
+    let move_o = ko == Kind::Regular || kt != Kind::Regular;
+    let move_t = kt == Kind::Regular || ko != Kind::Regular;
+    [None, o.filter(|_| !move_o), t.filter(|_| !move_t)]
 }
 
 /// 32-bit FNV-1 of `bytes`.
@@ -1422,67 +1305,179 @@ fn side_of(path: &[u8], v: &Version) -> Side<()> {
     }
 }
 
-/// The files `side` deleted and added relative to `base`, skipping
-/// subtrees that did not change.
+/// The directories walked after the normal walk (see [`collect_changes`]),
+/// kept in the iteration order of a string-keyed hash table with 64
+/// buckets at first, growing four-fold beyond 80 % load; entries go to
+/// the head of their chain and a growth reverses chains that land
+/// together.
+struct Deferred {
+    buckets: Vec<Vec<usize>>,
+    items: Vec<(Vec<u8>, [Option<ObjectId>; 3])>,
+}
+
+impl Deferred {
+    fn new() -> Self {
+        Self {
+            buckets: vec![Vec::new(); 64],
+            items: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, path: Vec<u8>, trees: [Option<ObjectId>; 3]) {
+        let n = self.items.len();
+        let b = fnv1(&path) as usize & (self.buckets.len() - 1);
+        self.items.push((path, trees));
+        // The chain is stored tail first: its head is the last element.
+        self.buckets[b].push(n);
+        if self.items.len() * 5 > self.buckets.len() * 4 {
+            let size = self.buckets.len() * 4;
+            let old = std::mem::replace(&mut self.buckets, vec![Vec::new(); size]);
+            for chain in old {
+                for &i in chain.iter().rev() {
+                    let b = fnv1(&self.items[i].0) as usize & (size - 1);
+                    self.buckets[b].push(i);
+                }
+            }
+        }
+    }
+
+    /// The entries in iteration order.
+    fn order(&self) -> Vec<usize> {
+        self.buckets
+            .iter()
+            .flat_map(|chain| chain.iter().rev().copied())
+            .collect()
+    }
+}
+
+/// The files each side (0 ours, 1 theirs) deleted and added relative to
+/// `base`, in the order git collects them: the three trees together in
+/// tree order, depth first; a directory only one side changed is left
+/// for later (unless an ancestor was removed by one side while the other
+/// added a file in it), and the left directories follow in the order of
+/// a hash table of their paths.
 fn collect_changes(
     e: &Engine<'_>,
-    prefix: &mut Vec<u8>,
-    base: Option<ObjectId>,
-    side: Option<ObjectId>,
-    out: &mut Changes,
+    base: ObjectId,
+    sides: [ObjectId; 2],
+    out: &mut [Changes; 2],
 ) -> Result<(), Error> {
-    let trees = [base, side].map(|t| t.map(|id| read_tree(e.objects, &id)).transpose());
-    let [t0, t1] = trees;
-    let (t0, t1) = (t0?, t1?);
-    let mut names: BTreeMap<&[u8], [Entry; 2]> = BTreeMap::new();
-    for (i, tree) in [&t0, &t1].into_iter().enumerate() {
+    let mut deferred = Deferred::new();
+    let mut prefix = Vec::new();
+    walk_changes(
+        e,
+        &mut prefix,
+        [Some(base), Some(sides[0]), Some(sides[1])],
+        false,
+        Some(&mut deferred),
+        out,
+    )?;
+    for i in deferred.order() {
+        let (path, trees) = &deferred.items[i];
+        let mut prefix = path.clone();
+        prefix.push(b'/');
+        walk_changes(e, &mut prefix, *trees, false, None, out)?;
+    }
+    Ok(())
+}
+
+fn walk_changes(
+    e: &Engine<'_>,
+    prefix: &mut Vec<u8>,
+    trees: [Option<ObjectId>; 3],
+    full: bool,
+    mut deferred: Option<&mut Deferred>,
+    out: &mut [Changes; 2],
+) -> Result<(), Error> {
+    let read = trees.map(|t| t.map(|id| read_tree(e.objects, &id)).transpose());
+    let [t0, t1, t2] = read;
+    let (t0, t1, t2) = (t0?, t1?, t2?);
+    let mut names: BTreeMap<&[u8], [Entry; 3]> = BTreeMap::new();
+    for (i, tree) in [&t0, &t1, &t2].into_iter().enumerate() {
         if let Some(tree) = tree {
             for (name, v) in tree.iter() {
                 names.entry(name).or_default()[i] = Some(v);
             }
         }
     }
+    let mut names: Vec<(&[u8], [Entry; 3])> = names.into_iter().collect();
+    // Tree order: a directory sorts as if its name ended in a slash.
+    names.sort_by_cached_key(|(name, es)| {
+        let mut k = name.to_vec();
+        if es.iter().flatten().any(|v| kind(v.mode) == Kind::Tree) {
+            k.push(b'/');
+        }
+        k
+    });
     let split = |x: Entry| match x {
         Some(v) if kind(v.mode) == Kind::Tree => (None, Some(v.oid)),
         other => (other, None),
     };
-    let mut marked = false;
-    for (name, [b, s]) in names {
-        if b == s {
+    // A directory one side removed while the other added a file in it:
+    // everything below is walked at once.
+    let full = full
+        || [(1, 2), (2, 1)].into_iter().any(|(gone, kept)| {
+            trees[0].is_some()
+                && trees[gone].is_none()
+                && names.iter().any(|(_, es)| {
+                    es[0].is_none() && es[kept].is_some_and(|v| kind(v.mode) != Kind::Tree)
+                })
+        });
+    let mut marked = [false; 2];
+    for (name, es) in names {
+        if es[0] == es[1] && es[0] == es[2] {
             continue;
         }
-        let (bf, bd) = split(b);
-        let (sf, sd) = split(s);
-        if bf != sf && !marked {
-            marked = true;
-            let dir = prefix.strip_suffix(b"/").unwrap_or(prefix);
-            out.changed_dirs.insert(dir.to_vec());
-        }
         let path = [prefix.as_slice(), name].concat();
-        match (bf, sf) {
-            (Some(v), None) => out.deleted.push((path.clone(), v)),
-            (None, Some(v)) => out.added.push((path.clone(), v)),
-            // A file that became a symbolic link (or the other way) is
-            // gone as far as renames are concerned.
-            (Some(b), Some(s)) if kind(b.mode) != kind(s.mode) => {
-                out.deleted.push((path.clone(), b));
-                out.added.push((path.clone(), s));
-                out.typechanged.insert(path.clone());
+        let (bf, bd) = split(es[0]);
+        for side in 0..2 {
+            let (sf, _) = split(es[1 + side]);
+            if es[0] == es[1 + side] {
+                continue;
             }
-            (Some(_), Some(_)) => {
+            let c = &mut out[side];
+            if bf != sf && !marked[side] {
+                marked[side] = true;
                 let dir = prefix.strip_suffix(b"/").unwrap_or(prefix);
-                out.modified_dirs.insert(dir.to_vec());
+                c.changed_dirs.insert(dir.to_vec());
             }
-            _ => {}
+            match (bf, sf) {
+                (Some(v), None) => c.deleted.push((path.clone(), v)),
+                (None, Some(v)) => c.added.push((path.clone(), v)),
+                // A file that became a symbolic link (or the other way)
+                // is gone as far as renames are concerned.
+                (Some(b), Some(s)) if kind(b.mode) != kind(s.mode) => {
+                    c.deleted.push((path.clone(), b));
+                    c.added.push((path.clone(), s));
+                    c.typechanged.insert(path.clone());
+                }
+                (Some(_), Some(_)) => {
+                    let dir = prefix.strip_suffix(b"/").unwrap_or(prefix);
+                    c.modified_dirs.insert(dir.to_vec());
+                }
+                _ => {}
+            }
         }
-        if bd != sd {
-            let len = prefix.len();
-            prefix.extend_from_slice(&path[len..]);
-            prefix.push(b'/');
-            let r = collect_changes(e, prefix, bd, sd, out);
-            prefix.truncate(len);
-            r?;
+        let dirs = [bd, split(es[1]).1, split(es[2]).1];
+        if dirs[0] == dirs[1] && dirs[0] == dirs[2] {
+            continue;
         }
+        // Left for later: only one side changed it (a directory new on
+        // one side included, whatever it holds).
+        let one_side = dirs[0] == dirs[1] || dirs[0] == dirs[2];
+        if !full
+            && one_side
+            && let Some(d) = deferred.as_deref_mut()
+        {
+            d.add(path, dirs);
+            continue;
+        }
+        let len = prefix.len();
+        prefix.extend_from_slice(&path[len..]);
+        prefix.push(b'/');
+        let r = walk_changes(e, prefix, dirs, full, deferred.as_deref_mut(), out);
+        prefix.truncate(len);
+        r?;
     }
     Ok(())
 }
