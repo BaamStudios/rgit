@@ -1205,7 +1205,7 @@ fn later_features_same_as_git() {
 }
 
 fn reference_lacks_pcre(fx: &Fixture) -> bool {
-    let out = fx.git_output(["-C", "g", "grep", "-P", "-q", "-e", "x"]);
+    let out = fx.git_output(["-C", "g", "grep", "-P", "-q", "-e", r"x\d"]);
     out.status.code() == Some(128) && String::from_utf8_lossy(&out.stderr).contains("PCRE")
 }
 
