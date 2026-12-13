@@ -16,6 +16,8 @@ const BLOCK: usize = 16;
 /// Positions kept per hash value; repetitive bases would otherwise make
 /// the scan quadratic.
 const MAX_PER_HASH: usize = 64;
+/// A match this long ends the search among the candidates of a block.
+const GOOD_MATCH: usize = 4096;
 /// Longest copy written as one instruction. The format allows three size
 /// bytes, but 64 KiB copies are what every reader handles.
 const MAX_COPY: usize = 0x10000;
@@ -322,7 +324,9 @@ fn best_match(
         }
         if best.is_none_or(|b| len > b.1) {
             best = Some((src, len));
-            if d + len == target.len() {
+            // A match of this length is good enough: the other candidates
+            // of the bucket are not looked at (observed with git).
+            if len >= GOOD_MATCH || d + len == target.len() {
                 break;
             }
         }
