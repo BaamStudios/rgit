@@ -430,8 +430,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     if refresh_only.get()
         || sparse.get()
         || attr_tree.is_some()
-        || (repo.ignore_case() && crate::sparse_index::pathspec_reaches_inside_folded(&index, &pathspec))
-        || crate::sparse_index::wildcards_reach_inside(&index, &pathspec)
+        || crate::sparse_index::wildcards_reach_inside(&index, &pathspec, repo.ignore_case())
     {
         crate::sparse_index::expand(&repo, &mut index)?;
     }

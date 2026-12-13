@@ -454,14 +454,14 @@ pub fn pathspec_reaches_inside(index: &Index, pathspec: &rgit_pathspec::Pathspec
 
 /// [`pathspec_reaches_inside`] without counting a literal path below a
 /// sparse directory (git does not look there for `add` and `restore`).
-pub fn wildcards_reach_inside(index: &Index, pathspec: &rgit_pathspec::Pathspec) -> bool {
-    rgit_porcelain::sparse::wildcards_reach_inside(index, pathspec, false)
-}
-
-/// [`pathspec_reaches_inside`] for `core.ignoreCase`: names compare without
-/// regard to case.
-pub fn pathspec_reaches_inside_folded(index: &Index, pathspec: &rgit_pathspec::Pathspec) -> bool {
-    rgit_porcelain::sparse::pathspec_reaches_inside(index, pathspec, true)
+/// With `fold` (`core.ignoreCase`) names compare without regard to case; a
+/// literal path is still not looked for, as git does not on Windows either.
+pub fn wildcards_reach_inside(
+    index: &Index,
+    pathspec: &rgit_pathspec::Pathspec,
+    fold: bool,
+) -> bool {
+    rgit_porcelain::sparse::wildcards_reach_inside(index, pathspec, fold)
 }
 
 /// For a lookup of `path` in an index read with [`Index::read_file`]
