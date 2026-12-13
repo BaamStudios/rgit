@@ -492,7 +492,9 @@ pub fn prune(
     } else {
         common_dir
     };
-    let _lock = if log.name.starts_with("refs/") || log.name == "HEAD" {
+    let _lock = if !repo.refs.store().is_reftable()
+        && (log.name.starts_with("refs/") || log.name == "HEAD")
+    {
         let path = if log.name == "HEAD" {
             log.git_dir.join("HEAD")
         } else {
