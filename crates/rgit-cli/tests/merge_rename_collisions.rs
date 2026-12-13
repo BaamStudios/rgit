@@ -117,3 +117,42 @@ fn identical_destinations_in_directories_one_side_changed_come_last() {
         ],
     );
 }
+
+/// Files a directory rename moves into a directory the other side filled
+/// itself: git keeps only the moved files there, unless the file goes
+/// back to a path the renaming side has too.
+#[test]
+fn directories_the_moved_files_land_in() {
+    merge(
+        &[("e/j.h", "j")],
+        &[
+            ("c/e/d/k.h", "k"),
+            ("e/e/f.c", "f"),
+            ("e/i", "i"),
+            ("e/j.h", "j"),
+        ],
+        &[("c/j.h", "j")],
+    );
+    merge(
+        &[("c/e/f.c", "f"), ("e/j.h", "j")],
+        &[("c/e/d/k.h", "k"), ("e/e/f.c", "f"), ("e/i", "i")],
+        &[("c/e/f.c", "f"), ("c/j.h", "j")],
+    );
+}
+
+/// Many paths in the directories only one side changed: the collection is
+/// redone with the renames found so far, and a rename of a file nobody
+/// needs is not found the second time (git behaves so).
+#[test]
+fn the_collection_is_redone_when_the_deferred_directories_add_many_paths() {
+    merge(
+        &[
+            ("a/c/e/a/g.c", "g"),
+            ("c/a/k.c", "k"),
+            ("e/a/b/b/l.c", "l"),
+            ("e/c/d/d/m.c", "m"),
+        ],
+        &[("a/c/e/a/g.c", "g"), ("c/b/a/m.h", "k")],
+        &[("c/a/g.c", "g"), ("e/a/b/b/l.c", "l"), ("e/c/d/d/m.c", "m")],
+    );
+}

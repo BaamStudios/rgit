@@ -103,6 +103,7 @@ pub(crate) fn merge(
         remembered,
         cacheable: Vec::new(),
         new_pairs: None,
+        redo: Default::default(),
     };
     // git reads the three trees before anything else.
     for t in [base, ours, theirs] {
@@ -219,6 +220,9 @@ struct Engine<'a> {
     /// Our side's renames remembered from the previous merge of a
     /// sequence, when they apply to this one (see [`RenameCache`]).
     remembered: Option<HashMap<Vec<u8>, Option<Vec<u8>>>>,
+    /// Per side: the pairs of the relevant sources found by the first
+    /// collection, when the collection is redone (see `prepare_renames`).
+    redo: [HashMap<Vec<u8>, Option<Vec<u8>>>; 2],
     /// Our side's sources whose rename (or its absence) is worth
     /// remembering: the relevant ones and the remembered ones.
     cacheable: Vec<Vec<u8>>,
@@ -341,9 +345,8 @@ impl Engine<'_> {
                 && match self.notes.relocated_in.get(&dir.path(&name)) {
                     Some(&k) => {
                         let (other, tree) = if k == 1 { (o, t) } else { (t, o) };
-                        b.is_some()
-                            && b == other
-                            && has_tree(b)
+                        b == other
+                            && (b.is_none() || has_tree(b))
                             && tree.is_some()
                             && !self.notes.changed_dirs[k - 1].contains(&dir.path(&name))
                     }

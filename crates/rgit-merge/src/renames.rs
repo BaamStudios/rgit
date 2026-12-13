@@ -118,6 +118,9 @@ struct Changes {
     /// Paths in both lists because their type changed (a file became a
     /// symbolic link): no reason to look for renames on their own.
     typechanged: HashSet<Vec<u8>>,
+    /// A deleted file that rename detection may need (see
+    /// [`collect_changes`]).
+    relevant: Vec<Vec<u8>>,
     /// The directories holding a file this side added, deleted or
     /// changed ("" for the top directory).
     changed_dirs: HashSet<Vec<u8>>,
@@ -246,55 +249,81 @@ impl Engine<'_> {
             self.remember(&Default::default(), &BTreeMap::new());
             return Ok(None);
         }
-        let mut changes = [Changes::default(), Changes::default()];
-        collect_changes(self, *base, [*ours, *theirs], &mut changes)?;
-        for (side, c) in changes.iter().enumerate() {
-            for (p, _) in c.added.iter().chain(&c.deleted) {
-                let mut up = p.as_slice();
-                while let Some(i) = up.iter().rposition(|&c| c == b'/') {
-                    up = &up[..i];
-                    if !self.notes.changed_dirs[side].insert(up.to_vec()) {
-                        break;
-                    }
-                }
-            }
-        }
-        if changes.iter().all(|c| c.deleted.is_empty()) {
-            self.remember(&Default::default(), &BTreeMap::new());
-            return Ok(None);
-        }
-        let mut pass = Pass {
-            roots: [Some(*base), Some(*ours), Some(*theirs)],
-            edits: Default::default(),
-            moved: HashMap::new(),
-            cache: HashMap::new(),
-        };
-        // Directories each side added paths to directly: only they matter
-        // for directory renames of the other side. (git looks for the
-        // renames out of them even when directory renames are off.)
-        let mut added_dirs: [HashSet<Vec<u8>>; 2] = Default::default();
-        {
+        // The collection is redone once, with the renames found so far
+        // known, when walking the directories only one side changed
+        // brought many more paths (git then does not walk them again).
+        let mut again = false;
+        let (changes, mut pass, added_dirs, mut renames) = loop {
+            let mut changes = [Changes::default(), Changes::default()];
+            let known = self.remembered.clone();
+            let (before, after) =
+                collect_changes(self, *base, [*ours, *theirs], known.as_ref(), &mut changes)?;
             for (side, c) in changes.iter().enumerate() {
-                for (p, _) in &c.added {
-                    // A file that became a link (or back) is no addition.
-                    if c.typechanged.contains(p) {
-                        continue;
-                    }
-                    let d = dirname(p);
-                    if !d.is_empty() {
-                        added_dirs[side].insert(d.to_vec());
+                for (p, _) in c.added.iter().chain(&c.deleted) {
+                    let mut up = p.as_slice();
+                    while let Some(i) = up.iter().rposition(|&c| c == b'/') {
+                        up = &up[..i];
+                        if !self.notes.changed_dirs[side].insert(up.to_vec()) {
+                            break;
+                        }
                     }
                 }
             }
-        }
-        let mut renames: [BTreeMap<Vec<u8>, Vec<u8>>; 2] = Default::default();
-        {
-            let _r = rgit_trace::trace2::region("merge", "regular renames", true);
-            for side in 0..2 {
-                renames[side] =
-                    self.detect_renames(&mut pass, side, &changes[side], &added_dirs[1 - side])?;
+            if changes.iter().all(|c| c.deleted.is_empty()) {
+                self.remember(&Default::default(), &BTreeMap::new());
+                return Ok(None);
             }
-        }
+            let mut pass = Pass {
+                roots: [Some(*base), Some(*ours), Some(*theirs)],
+                edits: Default::default(),
+                moved: HashMap::new(),
+                cache: HashMap::new(),
+            };
+            // Directories each side added paths to directly: only they matter
+            // for directory renames of the other side. (git looks for the
+            // renames out of them even when directory renames are off.)
+            let mut added_dirs: [HashSet<Vec<u8>>; 2] = Default::default();
+            {
+                for (side, c) in changes.iter().enumerate() {
+                    for (p, _) in &c.added {
+                        // A file that became a link (or back) is no addition.
+                        if c.typechanged.contains(p) {
+                            continue;
+                        }
+                        let d = dirname(p);
+                        if !d.is_empty() {
+                            added_dirs[side].insert(d.to_vec());
+                        }
+                    }
+                }
+            }
+            let mut renames: [BTreeMap<Vec<u8>, Vec<u8>>; 2] = Default::default();
+            {
+                let _r = rgit_trace::trace2::region("merge", "regular renames", true);
+                for side in 0..2 {
+                    renames[side] = self.detect_renames(
+                        &mut pass,
+                        side,
+                        &changes[side],
+                        &added_dirs[1 - side],
+                    )?;
+                }
+            }
+            if !again && after >= 3 * before {
+                again = true;
+                for side in 0..2 {
+                    self.redo[side] = changes[side]
+                        .relevant
+                        .iter()
+                        .map(|p| (p.clone(), renames[side].get(p).cloned()))
+                        .collect();
+                }
+                self.notes.changed_dirs = Default::default();
+                self.cacheable.clear();
+                continue;
+            }
+            break (changes, pass, added_dirs, renames);
+        };
         if renames.iter().all(BTreeMap::is_empty) {
             self.remember(&renames, &BTreeMap::new());
             return Ok(None);
@@ -418,11 +447,18 @@ impl Engine<'_> {
         let mut out = BTreeMap::new();
         // Our renames remembered from the previous merge of a sequence
         // stand for themselves: a target this side added, or no rename.
-        let remembered = if side == 0 {
+        let own = if side == 0 {
             self.remembered.take()
         } else {
             None
         };
+        let redo = !self.redo[side].is_empty();
+        let merged: Option<HashMap<Vec<u8>, Option<Vec<u8>>>> = redo.then(|| {
+            let mut m = own.clone().unwrap_or_default();
+            m.extend(self.redo[side].iter().map(|(k, v)| (k.clone(), v.clone())));
+            m
+        });
+        let remembered = if redo { merged.as_ref() } else { own.as_ref() };
         let added: HashSet<&[u8]> = changes
             .added
             .iter()
@@ -438,8 +474,12 @@ impl Engine<'_> {
             if changes.typechanged.contains(path) {
                 continue;
             }
-            match remembered.as_ref().and_then(|m| m.get(path)) {
-                Some(Some(dst)) if added.contains(dst.as_slice()) && !taken.contains(dst) => {
+            match remembered.and_then(|m| m.get(path)) {
+                Some(Some(dst))
+                    if (redo && self.redo[side].contains_key(path)
+                        || added.contains(dst.as_slice()))
+                        && !taken.contains(dst) =>
+                {
                     taken.insert(dst.clone());
                     out.insert(path.clone(), dst.clone());
                     self.cacheable.push(path.clone());
@@ -450,7 +490,7 @@ impl Engine<'_> {
                 _ => fresh.push(entry),
             }
         }
-        self.remembered = remembered;
+        self.remembered = own;
         // The sources the merge needs. Without any, nothing is detected;
         // otherwise exact renames are found for all sources and the
         // similarity search uses the needed ones. A source whose type
@@ -837,8 +877,11 @@ impl Engine<'_> {
             }
             pass.moved.insert(new.clone(), path.clone());
             self.notes.relocated.insert(new.clone());
+            // A file that goes back to a path the renaming side has too
+            // leaves the directories as they are.
             let mut up = new.as_slice();
-            while let Some(i) = up.iter().rposition(|&c| c == b'/') {
+            let there = pass.get(self, side + 1, &new)?.is_some();
+            while !there && let Some(i) = up.iter().rposition(|&c| c == b'/') {
                 up = &up[..i];
                 self.notes
                     .relocated_in
@@ -1317,122 +1360,171 @@ fn collect_changes(
     e: &Engine<'_>,
     base: ObjectId,
     sides: [ObjectId; 2],
+    known: Option<&HashMap<Vec<u8>, Option<Vec<u8>>>>,
     out: &mut [Changes; 2],
-) -> Result<(), Error> {
+) -> Result<(usize, usize), Error> {
     let mut deferred = Deferred::new();
     let mut prefix = Vec::new();
-    walk_changes(
+    let walk = Walk { known };
+    walk.run(
         e,
         &mut prefix,
         [Some(base), Some(sides[0]), Some(sides[1])],
         false,
         Some(&mut deferred),
+        [true; 2],
         out,
     )?;
+    // A side without a deleted file rename detection may need does not
+    // look into the directories only it changed.
+    let enabled = [!out[0].relevant.is_empty(), !out[1].relevant.is_empty()];
+    let before = known_paths(out, &deferred);
     for i in deferred.order() {
         let (path, trees) = &deferred.items[i];
+        let changed = [trees[0] != trees[1], trees[0] != trees[2]];
+        if !(0..2).any(|s| changed[s] && enabled[s]) {
+            continue;
+        }
         let mut prefix = path.clone();
         prefix.push(b'/');
-        walk_changes(e, &mut prefix, *trees, false, None, out)?;
+        walk.run(e, &mut prefix, *trees, false, None, enabled, out)?;
     }
-    Ok(())
+    Ok((before, known_paths(out, &deferred)))
 }
 
-fn walk_changes(
-    e: &Engine<'_>,
-    prefix: &mut Vec<u8>,
-    trees: [Option<ObjectId>; 3],
-    full: bool,
-    mut deferred: Option<&mut Deferred>,
-    out: &mut [Changes; 2],
-) -> Result<(), Error> {
-    let read = trees.map(|t| t.map(|id| read_tree(e.objects, &id)).transpose());
-    let [t0, t1, t2] = read;
-    let (t0, t1, t2) = (t0?, t1?, t2?);
-    let mut names: BTreeMap<&[u8], [Entry; 3]> = BTreeMap::new();
-    for (i, tree) in [&t0, &t1, &t2].into_iter().enumerate() {
-        if let Some(tree) = tree {
-            for (name, v) in tree.iter() {
-                names.entry(name).or_default()[i] = Some(v);
+/// How many paths the collection knows: the files collected, the
+/// directories on the way to them and the directories left for later.
+fn known_paths(out: &[Changes; 2], deferred: &Deferred) -> usize {
+    let mut all: HashSet<&[u8]> = HashSet::new();
+    let paths = out
+        .iter()
+        .flat_map(|c| c.added.iter().chain(&c.deleted).map(|(p, _)| p.as_slice()))
+        .chain(deferred.items.iter().map(|(p, _)| p.as_slice()));
+    for p in paths {
+        let mut up = p;
+        while all.insert(up) {
+            match up.iter().rposition(|&c| c == b'/') {
+                Some(i) => up = &up[..i],
+                None => break,
             }
         }
     }
-    let mut names: Vec<(&[u8], [Entry; 3])> = names.into_iter().collect();
-    // Tree order: a directory sorts as if its name ended in a slash.
-    names.sort_by_cached_key(|(name, es)| {
-        let mut k = name.to_vec();
-        if es.iter().flatten().any(|v| kind(v.mode) == Kind::Tree) {
-            k.push(b'/');
+    all.len()
+}
+
+struct Walk<'a> {
+    known: Option<&'a HashMap<Vec<u8>, Option<Vec<u8>>>>,
+}
+
+impl Walk<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &self,
+        e: &Engine<'_>,
+        prefix: &mut Vec<u8>,
+        trees: [Option<ObjectId>; 3],
+        full: bool,
+        mut deferred: Option<&mut Deferred>,
+        enabled: [bool; 2],
+        out: &mut [Changes; 2],
+    ) -> Result<(), Error> {
+        let read = trees.map(|t| t.map(|id| read_tree(e.objects, &id)).transpose());
+        let [t0, t1, t2] = read;
+        let (t0, t1, t2) = (t0?, t1?, t2?);
+        let mut names: BTreeMap<&[u8], [Entry; 3]> = BTreeMap::new();
+        for (i, tree) in [&t0, &t1, &t2].into_iter().enumerate() {
+            if let Some(tree) = tree {
+                for (name, v) in tree.iter() {
+                    names.entry(name).or_default()[i] = Some(v);
+                }
+            }
         }
-        k
-    });
-    let split = |x: Entry| match x {
-        Some(v) if kind(v.mode) == Kind::Tree => (None, Some(v.oid)),
-        other => (other, None),
-    };
-    // A directory one side removed while the other added a file in it:
-    // everything below is walked at once.
-    let full = full
-        || [(1, 2), (2, 1)].into_iter().any(|(gone, kept)| {
-            trees[0].is_some()
-                && trees[gone].is_none()
-                && names.iter().any(|(_, es)| {
-                    es[0].is_none() && es[kept].is_some_and(|v| kind(v.mode) != Kind::Tree)
-                })
+        let mut names: Vec<(&[u8], [Entry; 3])> = names.into_iter().collect();
+        // Tree order: a directory sorts as if its name ended in a slash.
+        names.sort_by_cached_key(|(name, es)| {
+            let mut k = name.to_vec();
+            if es.iter().flatten().any(|v| kind(v.mode) == Kind::Tree) {
+                k.push(b'/');
+            }
+            k
         });
-    let mut marked = [false; 2];
-    for (name, es) in names {
-        if es[0] == es[1] && es[0] == es[2] {
-            continue;
-        }
-        let path = [prefix.as_slice(), name].concat();
-        let (bf, bd) = split(es[0]);
-        for side in 0..2 {
-            let (sf, _) = split(es[1 + side]);
-            if es[0] == es[1 + side] {
+        let split = |x: Entry| match x {
+            Some(v) if kind(v.mode) == Kind::Tree => (None, Some(v.oid)),
+            other => (other, None),
+        };
+        // A directory one side removed while the other added a file in it:
+        // everything below is walked at once.
+        let full = full
+            || [(1, 2), (2, 1)].into_iter().any(|(gone, kept)| {
+                trees[0].is_some()
+                    && trees[gone].is_none()
+                    && names.iter().any(|(_, es)| {
+                        es[0].is_none() && es[kept].is_some_and(|v| kind(v.mode) != Kind::Tree)
+                    })
+            });
+        let mut marked = [false; 2];
+        for (name, es) in names {
+            if es[0] == es[1] && es[0] == es[2] {
                 continue;
             }
-            let c = &mut out[side];
-            if bf != sf && !marked[side] {
-                marked[side] = true;
-                let dir = prefix.strip_suffix(b"/").unwrap_or(prefix);
-                c.changed_dirs.insert(dir.to_vec());
-            }
-            match (bf, sf) {
-                (Some(v), None) => c.deleted.push((path.clone(), v)),
-                (None, Some(v)) => c.added.push((path.clone(), v)),
-                // A file that became a symbolic link (or the other way)
-                // is gone as far as renames are concerned.
-                (Some(b), Some(s)) if kind(b.mode) != kind(s.mode) => {
-                    c.deleted.push((path.clone(), b));
-                    c.added.push((path.clone(), s));
-                    c.typechanged.insert(path.clone());
+            let path = [prefix.as_slice(), name].concat();
+            let (bf, bd) = split(es[0]);
+            for side in 0..2 {
+                let (sf, _) = split(es[1 + side]);
+                if es[0] == es[1 + side] || !enabled[side] {
+                    continue;
                 }
-                _ => {}
+                let c = &mut out[side];
+                if bf != sf && !marked[side] {
+                    marked[side] = true;
+                    let dir = prefix.strip_suffix(b"/").unwrap_or(prefix);
+                    c.changed_dirs.insert(dir.to_vec());
+                }
+                match (bf, sf) {
+                    (Some(v), None) => {
+                        // Needed unless the other side kept the file, or the
+                        // remembered pairs know it.
+                        let kept = es[0] == es[2 - side];
+                        let known = self.known.is_some_and(|k| k.contains_key(&path));
+                        if (!kept || full) && !known {
+                            c.relevant.push(path.clone());
+                        }
+                        c.deleted.push((path.clone(), v));
+                    }
+                    (None, Some(v)) => c.added.push((path.clone(), v)),
+                    // A file that became a symbolic link (or the other way)
+                    // is gone as far as renames are concerned.
+                    (Some(b), Some(s)) if kind(b.mode) != kind(s.mode) => {
+                        c.deleted.push((path.clone(), b));
+                        c.added.push((path.clone(), s));
+                        c.typechanged.insert(path.clone());
+                    }
+                    _ => {}
+                }
             }
+            let dirs = [bd, split(es[1]).1, split(es[2]).1];
+            if dirs[0] == dirs[1] && dirs[0] == dirs[2] {
+                continue;
+            }
+            // Left for later: only one side changed it (a directory new on
+            // one side included, whatever it holds).
+            let one_side = dirs[0] == dirs[1] || dirs[0] == dirs[2];
+            if !full
+                && one_side
+                && let Some(d) = deferred.as_deref_mut()
+            {
+                d.add(path, dirs);
+                continue;
+            }
+            let len = prefix.len();
+            prefix.extend_from_slice(&path[len..]);
+            prefix.push(b'/');
+            let r = self.run(e, prefix, dirs, full, deferred.as_deref_mut(), enabled, out);
+            prefix.truncate(len);
+            r?;
         }
-        let dirs = [bd, split(es[1]).1, split(es[2]).1];
-        if dirs[0] == dirs[1] && dirs[0] == dirs[2] {
-            continue;
-        }
-        // Left for later: only one side changed it (a directory new on
-        // one side included, whatever it holds).
-        let one_side = dirs[0] == dirs[1] || dirs[0] == dirs[2];
-        if !full
-            && one_side
-            && let Some(d) = deferred.as_deref_mut()
-        {
-            d.add(path, dirs);
-            continue;
-        }
-        let len = prefix.len();
-        prefix.extend_from_slice(&path[len..]);
-        prefix.push(b'/');
-        let r = walk_changes(e, prefix, dirs, full, deferred.as_deref_mut(), out);
-        prefix.truncate(len);
-        r?;
+        Ok(())
     }
-    Ok(())
 }
 
 /// Whether `side` deleted a file in this directory (or below) that the
