@@ -82,6 +82,18 @@ pub fn reencode_for_format(raw: &[u8], encoding: Option<&[u8]>, output: &[u8]) -
     })
 }
 
+/// The text `expanded` of a user format, expanded from a commit that is
+/// kept in UTF-8, converted to the output encoding `output` as a whole
+/// (git does not flush the shift state at its end); `None` when it stays
+/// as it is.
+pub fn convert_expanded(expanded: &[u8], output: &[u8]) -> Option<Vec<u8>> {
+    let to = target(output);
+    if rgit_convert::encoding::same_encoding("UTF-8", &to) {
+        return None;
+    }
+    rgit_convert::encoding::transcode(expanded, "UTF-8", &to)
+}
+
 /// `commit` converted to the output encoding `output`; `None` when it is
 /// shown as stored.
 pub fn for_output(

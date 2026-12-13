@@ -24,7 +24,7 @@ mod reflog_walk;
 pub(crate) mod tips;
 use rgit_porcelain::pretty::userformat;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 
 use rgit_config::ConfigSet;
@@ -1500,7 +1500,6 @@ fn walk_args(
             &walk,
             &commits,
             opts.walk.first_parent,
-            opts.walk.full_history,
             opts.walk.simplify_merges,
         )
     } else {
@@ -1646,6 +1645,7 @@ pub fn walk_formatted(
         sink: None,
         first: true,
         dist: None,
+        deco_only: false,
         graph: None,
         ended_line: true,
         child_shown: std::collections::HashSet::new(),
@@ -1745,7 +1745,9 @@ struct Printer<'r, 'a> {
     sink: Option<std::fs::File>,
     first: bool,
     /// `--bisect-all`: the distance shown with the decorations.
-    dist: Option<usize>,
+    dist: Option<i64>,
+    /// `--bisect-all` without a distance: only the decorations.
+    deco_only: bool,
     /// `--graph`.
     graph: Option<graph::Graph>,
     /// The last entry ended with a newline (then the separator before the
@@ -2183,7 +2185,9 @@ impl Printer<'_, '_> {
                     format!("{ts}{commit_name}")
                 };
                 let decoration = match (&self.decorations, self.decorate) {
-                    _ if self.dist.is_some() => self.dist_decoration(&id).unwrap_or_default(),
+                    _ if self.dist.is_some() || self.deco_only => {
+                        self.dist_decoration(&id).unwrap_or_default()
+                    }
                     // Few commits have one: the parts are set up for those.
                     (Some(d), true) if d.contains(&id) => {
                         d.format(&id, &Parts::default(), self.deco_colors.as_ref())
@@ -2981,7 +2985,21 @@ impl Printer<'_, '_> {
     /// `--bisect-all`: the decorations of `id` followed by its distance,
     /// ` (tag: v1, dist=2)`.
     fn dist_decoration(&self, id: &ObjectId) -> Option<Vec<u8>> {
-        let dist = self.dist?;
+        let Some(dist) = self.dist else {
+            if !self.deco_only {
+                return None;
+            }
+            let parts = Parts {
+                suffix: Vec::new(),
+                ..Parts::default()
+            };
+            let mut out = self.decorations.as_ref()?.format(id, &parts, None);
+            if out.is_empty() {
+                return None;
+            }
+            out.push(b')');
+            return Some(out);
+        };
         let parts = Parts {
             suffix: Vec::new(),
             ..Parts::default()
@@ -3010,7 +3028,10 @@ impl Printer<'_, '_> {
             _ => self.repo.read_commit(id)?,
         };
         let user_format = matches!(self.style.pretty, Pretty::User { .. });
-        let converted = if user_format {
+        let converted = if user_format && commit.encoding().is_none() {
+            // Converted after the expansion (see `user_entry`).
+            None
+        } else if user_format {
             recode::reencode_for_format(&raw, commit.encoding(), &self.encoding)
         } else {
             recode::reencode(&raw, commit.encoding(), &self.encoding)
@@ -3091,6 +3112,7 @@ impl Printer<'_, '_> {
                 }
                 BadColor::TooWide(n) => Die::Fatal(msg::number_too_large(n)),
             })?;
+        let expanded = recode::convert_expanded(&expanded, &self.encoding).unwrap_or(expanded);
         match self.cmd {
             Command::RevList => {
                 if self.opts.commit_header {
@@ -4102,6 +4124,7 @@ fn run(ctx: &Context, repo: &Repo<'_>, cmd: Command, opts: &Options) -> Result<i
         sink: None,
         first: true,
         dist: None,
+        deco_only: false,
         graph: None,
         ended_line: true,
         child_shown: std::collections::HashSet::new(),
@@ -4530,71 +4553,11 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
         walk,
         &list,
         opts.walk.first_parent,
-        opts.walk.full_history,
         opts.walk.simplify_merges,
     );
     let found = bisect::find(&cands, opts.bisect_all);
     let all = bisect::counted(&cands);
-    // Path limiting left nothing to count: git still names the last
-    // commit it walked, with every number at -1 (`--count` says 0).
-    if all == 0
-        && (opts.bisect_vars || opts.count)
-        && !(opts.walk.simplify_merges && list.is_empty() && walk.has_excluded())
-        && let Some(last) = walk.collected().last()
-    {
-        if opts.bisect_all {
-            p.out.extend_from_slice(b"------\n");
-        }
-        if opts.bisect_vars {
-            bisect_vars(p, last, bisect::Vars::new(0, 0));
-        } else {
-            p.out.extend_from_slice(b"0\n");
-        }
-        p.flush();
-        return Ok(0);
-    }
-    // Plain `--bisect` names that commit too.
-    if all == 0
-        && !list.is_empty()
-        && !opts.bisect_all
-        && !opts.bisect_vars
-        && !opts.count
-        && let Some(last) = walk.collected().last().copied()
-    {
-        let s = Shown {
-            id: last,
-            boundary: false,
-            side: None,
-            same: false,
-        };
-        p.commit(walk, &s)?;
-        p.flush();
-        return Ok(0);
-    }
-    // `--bisect-all` shows it with the decorations, without a distance.
-    if all == 0
-        && !list.is_empty()
-        && opts.bisect_all
-        && opts.walk.sparse
-        && !opts.bisect_vars
-        && let Some(last) = walk.collected().last().copied()
-    {
-        let filter = decorate::Filter {
-            clear: true,
-            ..Default::default()
-        };
-        p.decorations = Some(decorate::load(p.repo, &filter));
-        p.decorate = true;
-        let s = Shown {
-            id: last,
-            boundary: false,
-            side: None,
-            same: false,
-        };
-        p.commit(walk, &s)?;
-        p.flush();
-        return Ok(0);
-    }
+    let listed: HashSet<ObjectId> = list.iter().copied().collect();
     if opts.bisect_all {
         let mut order = bisect::sorted(&cands, &found.weights);
         let first = order.first().copied();
@@ -4607,6 +4570,26 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
         };
         p.decorations = Some(decorate::load(p.repo, &filter));
         p.decorate = true;
+        // Nothing counts, but commits are listed: git shows the last one
+        // with the decorations, without a distance.
+        if order.is_empty()
+            && !list.is_empty()
+            && opts.walk.sparse
+            && !opts.bisect_vars
+            && let Some(last) = walk.collected().last().copied()
+        {
+            let s = Shown {
+                id: last,
+                boundary: false,
+                side: None,
+                same: false,
+            };
+            p.deco_only = true;
+            p.commit(walk, &s)?;
+            p.deco_only = false;
+            p.flush();
+            return Ok(0);
+        }
         for i in order {
             p.dist = Some(bisect::distance(found.weights[i], all));
             let s = Shown {
@@ -4619,7 +4602,7 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
         }
         p.dist = None;
         if opts.bisect_vars {
-            let Some(i) = first else {
+            let Some(i) = first.or(found.best) else {
                 p.flush();
                 return Ok(1);
             };
@@ -4630,6 +4613,19 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
         return Ok(0);
     }
     let Some(best) = found.best else {
+        // Path limiting left nothing to count: git still names the last
+        // commit it walked, with every number at -1.
+        if opts.bisect_vars
+            && !(opts.walk.simplify_merges && list.is_empty() && walk.has_excluded())
+            && let Some(last) = walk.collected().last()
+        {
+            bisect_vars(p, last, bisect::Vars::new(0, 0));
+            p.flush();
+            return Ok(0);
+        }
+        if opts.count {
+            p.out.extend_from_slice(b"0\n");
+        }
         p.flush();
         return Ok(if opts.bisect_vars { 1 } else { 0 });
     };
@@ -4640,8 +4636,14 @@ fn run_bisect(p: &mut Printer<'_, '_>, walk: &mut Walk<Commits<'_, '_>>) -> Resu
             bisect::Vars::new(found.weights[best], all),
         );
     } else if opts.count {
-        p.out.extend_from_slice(b"1\n");
-    } else {
+        // The chosen commit is shown unless path limiting hides it.
+        p.out
+            .extend_from_slice(if listed.contains(&cands[best].id) {
+                b"1\n"
+            } else {
+                b"0\n"
+            });
+    } else if listed.contains(&cands[best].id) {
         let s = Shown {
             id: cands[best].id,
             boundary: false,

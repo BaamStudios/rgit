@@ -94,6 +94,7 @@ impl<S: CommitSource> Walk<S> {
             if !ts
                 && self.opts.remove_empty
                 && !self.opts.sparse
+                && !self.opts.full_history
                 && !excluded
                 && self.source.only_added(&id, p)?
             {
@@ -103,13 +104,13 @@ impl<S: CommitSource> Walk<S> {
             }
             if !ts
                 && self.opts.remove_empty
-                && self.opts.sparse
-                && count > 1
+                && (self.opts.sparse || (self.opts.full_history && !excluded))
+                && (count > 1 || (self.opts.full_history && !self.opts.sparse))
                 && self.source.only_added(&id, p)?
             {
-                // With `--sparse` the parent stays, but it ends the
-                // history there (it is still shown, without parents) unless
-                // it was looked at already.
+                // With `--sparse` or `--full-history` the parent stays, but
+                // it ends the history there (it is still shown, without
+                // parents) unless it was looked at already.
                 if let Some(&pn) = self.index.get(p) {
                     let pnode = &mut self.nodes[pn as usize];
                     if pnode.flags & SIMPLIFIED == 0 && !pnode.parents.is_empty() {
@@ -321,8 +322,34 @@ impl<S: CommitSource> Walk<S> {
 
     /// Rewrite the parents of `n` and remove duplicates.
     fn rewrite(&mut self, n: u32) {
-        let parents = self.nodes[n as usize].parents.clone();
-        let same = self.nodes[n as usize].same.to_vec();
+        let current = self.nodes[n as usize].parents.clone();
+        let mut parents = current.clone();
+        let mut same = self.nodes[n as usize].same.to_vec();
+        // A parent `--remove-empty` cut stays when it turned out to be
+        // excluded (observed with `rev-list --remove-empty --parents`).
+        if self.nodes[n as usize].flags & ADDED != 0
+            && let Some(orig) = self.nodes[n as usize].orig_parents.clone()
+        {
+            let mut merged = Vec::with_capacity(orig.len());
+            let mut merged_same = Vec::with_capacity(orig.len());
+            for p in orig.iter() {
+                if let Some(i) = parents.iter().position(|x| x == p) {
+                    merged.push(*p);
+                    merged_same.push(same.get(i).copied().unwrap_or(false));
+                } else if self
+                    .index
+                    .get(p)
+                    .is_some_and(|&pn| self.nodes[pn as usize].flags & UNINTERESTING != 0)
+                {
+                    merged.push(*p);
+                    merged_same.push(false);
+                }
+            }
+            if merged.len() != parents.len() {
+                parents = merged;
+                same = merged_same;
+            }
+        }
         let mut out: Vec<ObjectId> = Vec::with_capacity(parents.len());
         let mut out_same = Vec::with_capacity(parents.len());
         for (i, p) in parents.iter().enumerate() {
@@ -338,7 +365,7 @@ impl<S: CommitSource> Walk<S> {
                 }
             }
         }
-        if out != parents {
+        if out != current {
             self.unrewritten.insert(n, parents.clone());
             let node = &mut self.nodes[n as usize];
             if node.orig_parents.is_none() {
@@ -359,6 +386,11 @@ impl<S: CommitSource> Walk<S> {
     /// The result comes in topological order.
     fn simplify_merges(&mut self, list: &[u32]) {
         // Parents before children.
+        for &n in list {
+            if self.nodes[n as usize].flags & TREESAME != 0 {
+                self.nodes[n as usize].flags |= super::WAS_TREESAME;
+            }
+        }
         let order = self.sort_topologically(list, super::Order::Topo, None);
         let in_list: HashSet<u32> = list.iter().copied().collect();
         // Commit -> what it is replaced by (None: removed).

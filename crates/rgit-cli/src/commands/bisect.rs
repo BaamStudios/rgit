@@ -139,6 +139,8 @@ pub(crate) struct Bisect<'c> {
     /// Standard output of the current step (printed, and kept for
     /// `BISECT_RUN`).
     pub out: String,
+    /// Bottoms of the `skip <A>..<B>` ranges of this command.
+    pub carry: Vec<ObjectId>,
 }
 
 impl<'c> Bisect<'c> {
@@ -160,6 +162,7 @@ impl<'c> Bisect<'c> {
             store,
             refs,
             out: String::new(),
+            carry: Vec::new(),
         })
     }
 
@@ -537,7 +540,27 @@ impl<'c> Bisect<'c> {
             return Err(Die::Error(msg::only_one_argument(word), 1));
         }
         let mut ids: Vec<ObjectId> = Vec::new();
-        if args.is_empty() {
+        for a in args {
+            if word == "skip" && a.contains("..") {
+                let list = crate::history::walk_commits(self.ctx, std::slice::from_ref(a))
+                    .map_err(|_| Die::Fatal(crate::messages::rev_list::ambiguous_argument(a)))?;
+                if list.is_empty()
+                    && let Some((bottom, _)) = a.split_once("..")
+                    && !bottom.is_empty()
+                    && let Some(id) = self.commit(bottom)
+                {
+                    self.carry.push(id);
+                }
+                ids.extend(list);
+                continue;
+            }
+            match self.commit(a) {
+                Some(id) => ids.push(id),
+                None => return Err(Die::Error(msg::bad_rev_input(a), 1)),
+            }
+        }
+        // Nothing named (also ranges without commits): the current one.
+        if ids.is_empty() {
             let head = if self.no_checkout() {
                 "BISECT_HEAD"
             } else {
@@ -548,23 +571,13 @@ impl<'c> Bisect<'c> {
                 None => return Err(Die::Error(msg::bad_rev_input(head), 1)),
             }
         }
-        for a in args {
-            if word == "skip" && a.contains("..") {
-                let list = crate::history::walk_commits(self.ctx, std::slice::from_ref(a))
-                    .map_err(|_| Die::Fatal(crate::messages::rev_list::ambiguous_argument(a)))?;
-                ids.extend(list);
-                continue;
-            }
-            match self.commit(a) {
-                Some(id) => ids.push(id),
-                None => return Err(Die::Error(msg::bad_rev_input(a), 1)),
-            }
-        }
         {
             let state = self.state();
             state.mark(terms, word, &ids, None, &mut next::Hist(self))?;
         }
-        self.auto_next(terms)
+        let outcome = self.auto_next(terms);
+        self.carry.clear();
+        outcome
     }
 
     /// `git bisect replay <logfile>`.

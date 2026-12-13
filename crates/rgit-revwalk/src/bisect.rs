@@ -83,10 +83,11 @@ pub fn from_walk<S: crate::walk::CommitSource>(
     walk: &crate::walk::Walk<S>,
     shown: &[ObjectId],
     first_parent: bool,
-    full_history: bool,
     simplify_merges: bool,
 ) -> Vec<Candidate> {
-    let hidden_too = !full_history && !simplify_merges;
+    // `--simplify-merges` rebuilds the list: only the commits it shows
+    // remain, linked through their rewritten parents.
+    let hidden_too = !simplify_merges;
     let collected = if hidden_too {
         walk.collected_sorted()
     } else {
@@ -111,13 +112,96 @@ pub fn from_walk<S: crate::walk::CommitSource>(
         },
         first_parent,
     );
+    let n = cands.len();
     for c in &mut cands {
-        c.treesame = !simplify_merges
-            && (!listed.contains(&c.id)
-                || walk.is_treesame_merge(&c.id)
-                || walk.is_treesame_root(&c.id));
+        c.treesame = !listed.contains(&c.id)
+            || walk.is_treesame_merge(&c.id)
+            || walk.was_treesame_merge(&c.id)
+            || walk.is_treesame_root(&c.id);
+    }
+    let mut cands = if hidden_too {
+        topo_stable(cands)
+    } else {
+        cands
+    };
+    if simplify_merges {
+        // The hidden commits the rewriting dropped still stand between a
+        // commit and the start of history.
+        for i in 0..n {
+            if cands[i].parents.is_empty() && walk.reaches_root(&cands[i].id) {
+                cands.push(Candidate {
+                    id: cands[i].id,
+                    parents: Vec::new(),
+                    treesame: true,
+                });
+                let j = cands.len() - 1;
+                cands[i].parents.push(j);
+            }
+        }
+    }
+    // Parents `--remove-empty` cut are still parents of the commit.
+    for i in 0..n {
+        let id = cands[i].id;
+        for p in walk
+            .cut_parents(&id)
+            .into_iter()
+            .take(if first_parent { 1 } else { usize::MAX })
+        {
+            if walk.is_uninteresting(&p) {
+                continue;
+            }
+            cands.push(Candidate {
+                id: p,
+                parents: Vec::new(),
+                treesame: true,
+            });
+            let j = cands.len() - 1;
+            cands[i].parents.push(j);
+        }
     }
     cands
+}
+
+/// The candidates with every commit after all the commits that have it
+/// as a parent, otherwise in the given order.
+fn topo_stable(cands: Vec<Candidate>) -> Vec<Candidate> {
+    let n = cands.len();
+    let mut pending = vec![0usize; n];
+    for c in &cands {
+        for &p in &c.parents {
+            pending[p] += 1;
+        }
+    }
+    let mut ready: std::collections::BinaryHeap<std::cmp::Reverse<usize>> = (0..n)
+        .filter(|&i| pending[i] == 0)
+        .map(std::cmp::Reverse)
+        .collect();
+    let mut new_index = vec![0usize; n];
+    let mut order = Vec::with_capacity(n);
+    while let Some(std::cmp::Reverse(i)) = ready.pop() {
+        new_index[i] = order.len();
+        order.push(i);
+        for &p in &cands[i].parents {
+            pending[p] -= 1;
+            if pending[p] == 0 {
+                ready.push(std::cmp::Reverse(p));
+            }
+        }
+    }
+    if order.len() != n {
+        return cands;
+    }
+    order
+        .iter()
+        .map(|&i| {
+            let c = &cands[i];
+            Candidate {
+                id: c.id,
+                parents: c.parents.iter().map(|&p| new_index[p]).collect(),
+                treesame: c.treesame,
+            }
+        })
+        .collect()
 }
 
 /// The result of [`find`].
@@ -126,7 +210,7 @@ pub struct Bisection {
     /// Index of the commit to test (`None` when there are no candidates).
     pub best: Option<usize>,
     /// The weight of every candidate (0 where it was not computed).
-    pub weights: Vec<usize>,
+    pub weights: Vec<i64>,
 }
 
 /// The number of candidates that count (all but the TREESAME merges).
@@ -135,12 +219,12 @@ pub fn counted(cands: &[Candidate]) -> usize {
 }
 
 /// `min(weight, all - weight)`.
-pub fn distance(weight: usize, all: usize) -> usize {
-    weight.min(all.saturating_sub(weight))
+pub fn distance(weight: i64, all: usize) -> i64 {
+    weight.min(all as i64 - weight)
 }
 
-fn halfway(weight: usize, all: usize) -> bool {
-    (2 * weight).abs_diff(all) <= 1
+fn halfway(weight: i64, all: i64) -> bool {
+    (2 * weight - all).abs() <= 1
 }
 
 /// The number of counted candidates `start` reaches, itself included.
@@ -166,58 +250,82 @@ fn count_reachable(cands: &[Candidate], start: usize, mark: &mut [u32], stamp: u
 /// the search stops at the first commit halfway.
 pub fn find(cands: &[Candidate], find_all: bool) -> Bisection {
     let all = counted(cands);
-    let mut weights: Vec<Option<usize>> = vec![None; cands.len()];
-    let mut mark = vec![0u32; cands.len()];
-    let mut stamp = 0;
-    // Oldest first: the reverse of the walk order.
-    for (i, c) in cands.iter().enumerate().rev() {
-        match c.parents.len() {
-            0 => weights[i] = Some(usize::from(!c.treesame)),
-            1 => {}
-            _ => {
-                stamp += 1;
-                let w = count_reachable(cands, i, &mut mark, stamp);
-                weights[i] = Some(w);
-                if !find_all && !c.treesame && halfway(w, all) {
-                    return Bisection {
-                        best: Some(i),
-                        weights: weights.iter().map(|w| w.unwrap_or(0)).collect(),
-                    };
+    let alli = all as i64;
+    // -1: a commit with one parent, to be filled in; -2: a merge.
+    let mut weights: Vec<i64> = vec![0; cands.len()];
+    let mut counted_n = 0usize;
+    for (i, c) in cands.iter().enumerate() {
+        weights[i] = match c.parents.len() {
+            0 => {
+                if c.treesame {
+                    0
+                } else {
+                    counted_n += 1;
+                    1
                 }
             }
-        }
+            1 => -1,
+            _ => -2,
+        };
     }
-    loop {
+    let mut mark = vec![0u32; cands.len()];
+    let mut stamp = 0;
+    let done = |weights: &[i64], best: usize| Bisection {
+        best: Some(best),
+        weights: weights.to_vec(),
+    };
+    // Oldest first: the reverse of the walk order.
+    for (i, c) in cands.iter().enumerate().rev() {
+        if weights[i] != -2 {
+            continue;
+        }
+        stamp += 1;
+        let w = count_reachable(cands, i, &mut mark, stamp) as i64;
+        weights[i] = w;
+        if !find_all && !c.treesame && halfway(w, alli) {
+            return done(&weights, i);
+        }
+        counted_n += 1;
+    }
+    while counted_n < all {
         let mut changed = false;
         for (i, c) in cands.iter().enumerate().rev() {
-            if weights[i].is_some() {
+            if weights[i] != -1 {
                 continue;
             }
-            let Some(w) = weights[c.parents[0]] else {
+            let pw = weights[c.parents[0]];
+            if pw < 0 {
                 continue;
-            };
-            let w = w + usize::from(!c.treesame);
-            weights[i] = Some(w);
+            }
+            let w = pw + i64::from(!c.treesame);
+            weights[i] = w;
             changed = true;
-            if !find_all && !c.treesame && halfway(w, all) {
-                return Bisection {
-                    best: Some(i),
-                    weights: weights.iter().map(|w| w.unwrap_or(0)).collect(),
-                };
+            if !c.treesame {
+                counted_n += 1;
+            }
+            if !find_all && !c.treesame && halfway(w, alli) {
+                return done(&weights, i);
             }
         }
         if !changed {
             break;
         }
     }
-    let weights: Vec<usize> = weights.iter().map(|w| w.unwrap_or(0)).collect();
-    let mut best: Option<usize> = None;
+    // The first commit of the oldest-first list stands unless a commit
+    // that counts is better (a distance below zero is no better).
+    let mut best = if cands.is_empty() {
+        None
+    } else {
+        Some(cands.len() - 1)
+    };
+    let mut best_dist = -1i64;
     for i in (0..cands.len()).rev() {
         if cands[i].treesame {
             continue;
         }
-        let d = distance(weights[i], all);
-        if best.is_none_or(|b| d > distance(weights[b], all)) {
+        let d = weights[i].min(alli - weights[i]);
+        if d > best_dist {
+            best_dist = d;
             best = Some(i);
         }
     }
@@ -226,7 +334,7 @@ pub fn find(cands: &[Candidate], find_all: bool) -> Bisection {
 
 /// The counted candidates sorted by distance (largest first), then by
 /// object id (`--bisect-all`).
-pub fn sorted(cands: &[Candidate], weights: &[usize]) -> Vec<usize> {
+pub fn sorted(cands: &[Candidate], weights: &[i64]) -> Vec<usize> {
     let all = counted(cands);
     let mut order: Vec<usize> = (0..cands.len()).filter(|&i| !cands[i].treesame).collect();
     order.sort_by(|&a, &b| {
@@ -262,9 +370,9 @@ pub struct Vars {
 }
 
 impl Vars {
-    pub fn new(weight: usize, all: usize) -> Vars {
-        let good = all as i64 - weight as i64 - 1;
-        let bad = weight as i64 - 1;
+    pub fn new(weight: i64, all: usize) -> Vars {
+        let good = all as i64 - weight - 1;
+        let bad = weight - 1;
         Vars {
             nr: good.max(bad),
             good,

@@ -293,6 +293,8 @@ const ADDED: u32 = 1 << 16;
 const PATCHSAME: u32 = 1 << 17;
 /// Excluded, and its parents were excluded too.
 const PARENTS_EXCLUDED: u32 = 1 << 18;
+/// TREESAME before `--simplify-merges` rewrote the flags.
+const WAS_TREESAME: u32 = 1 << 19;
 
 #[derive(Debug)]
 struct Node {
@@ -571,6 +573,23 @@ impl<S: CommitSource> Walk<S> {
         })
     }
 
+    /// The parents `--remove-empty` cut from `id` (the paths were added
+    /// on them), as read.
+    pub fn cut_parents(&self, id: &ObjectId) -> Vec<ObjectId> {
+        let Some(&n) = self.index.get(id) else {
+            return Vec::new();
+        };
+        let node = &self.nodes[n as usize];
+        match &node.orig_parents {
+            Some(orig) if node.flags & ADDED != 0 => orig
+                .iter()
+                .filter(|p| !node.parents.contains(p))
+                .copied()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// A merge (as read) that history simplification found TREESAME: in
     /// the default mode and with `--sparse` TREESAME to one parent, with
     /// `--full-history` to all relevant parents. Bisection leaves such
@@ -580,6 +599,46 @@ impl<S: CommitSource> Walk<S> {
             let node = &self.nodes[n as usize];
             let read = node.orig_parents.as_deref().unwrap_or(&node.parents);
             node.flags & TREESAME != 0 && read.len() >= 2
+        })
+    }
+
+    /// Some line of parents, as the commit was read, ends in a root that
+    /// is not excluded (rewriting may have dropped that hidden root).
+    pub fn reaches_root(&self, id: &ObjectId) -> bool {
+        let Some(&start) = self.index.get(id) else {
+            return false;
+        };
+        let first = &self.nodes[start as usize];
+        let mut stack: Vec<ObjectId> = first
+            .orig_parents
+            .as_deref()
+            .unwrap_or(&first.parents)
+            .to_vec();
+        let mut seen = HashSet::new();
+        while let Some(c) = stack.pop() {
+            let Some(&n) = self.index.get(&c) else {
+                continue;
+            };
+            if self.nodes[n as usize].flags & UNINTERESTING != 0 || !seen.insert(n) {
+                continue;
+            }
+            let node = &self.nodes[n as usize];
+            let read = node.orig_parents.as_deref().unwrap_or(&node.parents);
+            if read.is_empty() {
+                return true;
+            }
+            stack.extend(read.iter().copied());
+        }
+        false
+    }
+
+    /// [`Walk::is_treesame_merge`] as it stood before `--simplify-merges`
+    /// changed the flags.
+    pub fn was_treesame_merge(&self, id: &ObjectId) -> bool {
+        self.index.get(&id.clone()).is_some_and(|&n| {
+            let node = &self.nodes[n as usize];
+            let read = node.orig_parents.as_deref().unwrap_or(&node.parents);
+            node.flags & (TREESAME | WAS_TREESAME) != 0 && read.len() >= 2
         })
     }
 

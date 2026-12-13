@@ -32,7 +32,7 @@ impl History for Hist<'_, '_> {
             args.push("--first-parent".into());
         }
         args.push(bad.to_hex());
-        for g in goods {
+        for g in goods.iter().chain(self.0.carry.iter()) {
             args.push(format!("^{}", g.to_hex()));
         }
         args.push("--".into());
