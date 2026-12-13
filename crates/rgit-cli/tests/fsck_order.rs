@@ -54,6 +54,7 @@ fn packed(fx: Fixture) -> Fixture {
 #[track_caller]
 fn same_order(fx: &mut Fixture) {
     same_order_in(fx, ".");
+    plain_order(fx, ".");
 }
 
 #[track_caller]
@@ -68,6 +69,19 @@ fn same_order_in(fx: &mut Fixture, dir: &str) {
     }
 }
 
+/// Without `--connectivity-only`: the order of the packs of one object
+/// directory is not reproduced when there are several (open, #979).
+#[track_caller]
+fn plain_order(fx: &mut Fixture, dir: &str) {
+    for args in [
+        &["fsck"][..],
+        &["fsck", "--verbose"],
+        &["fsck", "--unreachable", "--no-reflogs"],
+    ] {
+        fx.compare(args).in_dir(dir).checks(OUTPUT).run();
+    }
+}
+
 #[test]
 fn packed_issue_fixture() {
     let fx = issue_fixture(90, 60, 900);
@@ -76,8 +90,6 @@ fn packed_issue_fixture() {
     }
     let mut fx = packed(fx);
     same_order(&mut fx);
-    // The same lines without --connectivity-only (the dangling lines).
-    fx.compare(["fsck"]).checks(OUTPUT).run();
 }
 
 #[test]
@@ -111,7 +123,7 @@ fn several_packs() {
     }
     let fx = fx.git(["repack", "-q"]).git(["prune-packed"]);
     let mut fx = commit(fx, "z", "z\n").git(["repack", "-q"]);
-    same_order(&mut fx);
+    same_order_in(&mut fx, ".");
 }
 
 #[test]
@@ -135,6 +147,7 @@ fn alternate_object_directory() {
         .git(["-C", "clone", "commit", "-q", "--allow-empty", "-m", "own"])
         .git(["-C", "clone", "repack", "-q"]);
     same_order_in(&mut fx, "clone");
+    plain_order(&mut fx, "clone");
 }
 
 #[test]
@@ -159,24 +172,55 @@ fn missing_objects() {
         std::fs::remove_file(objects.join(&id[..2]).join(&id[2..])).unwrap();
     }
     let mut fx = fx;
-    // Where git first meets a missing object (and so where its line comes
-    // among the others) is not reproduced yet: the lines are compared
-    // sorted.
-    let sorted = || {
-        Normalizer::new("sorted lines", |s: &str| {
-            let mut lines: Vec<&str> = s.lines().collect();
-            lines.sort_unstable();
-            lines.join("\n")
-        })
-    };
     for args in [
         &["fsck", "--connectivity-only"][..],
         &["fsck", "--connectivity-only", "--verbose"],
+        &["fsck"],
     ] {
-        fx.compare(args)
-            .checks(OUTPUT)
-            .normalize_stdout(sorted())
-            .normalize_stderr(sorted())
-            .run();
+        fx.compare(args).checks(OUTPUT).run();
     }
+    // The `Checking <id>` lines of the other mode: one entry of a slot
+    // chain next to the missing tree is placed differently (open, #979).
+    fx.compare(["fsck", "--verbose"])
+        .checks(OUTPUT)
+        .normalize_stderr(Normalizer::new("sorted lines", |s: &str| {
+            let mut lines: Vec<&str> = s.lines().collect();
+            lines.sort_unstable();
+            lines.join("\n")
+        }))
+        .run();
+}
+
+/// Loose objects only, two branches, tags, a reflog and a file of the git
+/// directory that is checked like a reference.
+#[test]
+fn loose_branching_history() {
+    let fx = issue_fixture(40, 30, 250);
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = fx
+        .git(["tag", "-a", "-m", "one", "v1", "main~3"])
+        .git(["tag", "light", "main~5"])
+        .git(["tag", "-a", "-m", "two", "v2", "v1"])
+        .git(["reset", "-q", "--hard", "main~2"]);
+    let mut fx = fx;
+    same_order(&mut fx);
+}
+
+/// A pack with loose objects of a second branch on top of it.
+#[test]
+fn packed_and_loose() {
+    let fx = issue_fixture(40, 30, 200);
+    if fx.is_skipped() {
+        return;
+    }
+    let fx = packed(fx);
+    let mut fx = commit(fx, "f", "after the pack\n");
+    for i in 0..150 {
+        fx = fx
+            .write("d.tmp", format!("later{i}\n"))
+            .git(["hash-object", "-w", "d.tmp"]);
+    }
+    same_order(&mut fx);
 }

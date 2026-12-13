@@ -109,11 +109,6 @@ impl Checker {
         if !self.opts.full {
             dirs.truncate(1);
         }
-        if self.opts.verbose && !self.opts.connectivity_only {
-            emit(Event::Step(Step::ObjectDirectories {
-                several: dirs.len() > 1,
-            }));
-        }
         let hash = self.hash;
         let loose: Vec<Vec<(ObjectId, PathBuf)>> =
             dirs.iter().map(|d| loose_ids(d, hash)).collect();
@@ -141,7 +136,10 @@ impl Checker {
         ids.sort_unstable();
         ids.dedup();
         self.set_ids(ids);
-        self.ref_tips = Checker::ref_tips(repo);
+        self.ref_tips = Checker::ref_tips(repo)
+            .iter()
+            .map(|id| self.number(id))
+            .collect();
         if self.opts.connectivity_only {
             // git goes through the objects of each source before it
             // follows any link: first the loose ones, then pack by pack
@@ -165,12 +163,22 @@ impl Checker {
         // with connectivity_only.
         let progress = self.opts.meters.is_shown() && !self.opts.connectivity_only;
         let mut links = LinkBuf::default();
-        let mut loose_dirs: Vec<_> = dirs.iter().zip(&loose).collect();
+        let total: u64 = packs.iter().map(|p| u64::from(p.index().len())).sum();
+        // The packed objects, counted pack by pack (started with the first).
+        let want_pack_meter = progress && self.opts.full && total > 0;
+        let mut pack_meter: Option<rgit_progress::Progress> = None;
+        let mut done = 0u64;
+        // One object directory after the other: its loose objects, then
+        // its packs.
+        let mut sources: Vec<usize> = (0..dirs.len()).collect();
         if self.opts.connectivity_only {
-            loose_dirs.reverse();
+            sources.reverse();
         }
-        for (dir, objects) in loose_dirs {
-            let store = LooseStore::new(dir, hash, LooseOptions::default());
+        for src in sources {
+            if self.opts.verbose && !self.opts.connectivity_only {
+                emit(Event::Step(Step::ObjectDirectories { several: false }));
+            }
+            let store = LooseStore::new(&dirs[src], hash, LooseOptions::default());
             // One step per fan-out directory, shown as its objects are read.
             let mut meter = progress.then(|| {
                 rgit_progress::Progress::start(
@@ -182,9 +190,9 @@ impl Checker {
             // git reads them in this order, and enters the objects of
             // `--connectivity-only` last to first.
             let objects: Vec<&(ObjectId, PathBuf)> = if self.opts.connectivity_only {
-                objects.iter().rev().collect()
+                loose[src].iter().rev().collect()
             } else {
-                objects.iter().collect()
+                loose[src].iter().collect()
             };
             for (i, (oid, path)) in objects.into_iter().enumerate() {
                 if i % 256 == 0 && self.cancelled() {
@@ -199,33 +207,33 @@ impl Checker {
                 m.set(256);
                 m.stop();
             }
-        }
-        drop(loose);
-        let total: u64 = packs.iter().map(|p| u64::from(p.index().len())).sum();
-        // The packed objects, counted pack by pack.
-        let mut meter = (progress && self.opts.full && total > 0).then(|| {
-            rgit_progress::Progress::start(msg::CHECKING_OBJECTS, total, &self.opts.meters)
-        });
-        let mut done = 0u64;
-        if let Some(m) = &mut meter {
-            m.set(0);
-        }
-        let mut pack_order: Vec<_> = packs.iter().collect();
-        if self.opts.connectivity_only {
-            pack_order.reverse();
-        }
-        for pack in pack_order {
-            self.scan_pack(pack, &mut links, emit);
-            done += u64::from(pack.index().len());
-            if let Some(m) = &mut meter {
-                m.set(done);
+            let mut pack_order: Vec<_> = packs_by_dir[src].iter().collect();
+            if self.opts.connectivity_only {
+                pack_order.reverse();
+            }
+            for pack in pack_order {
+                if want_pack_meter && pack_meter.is_none() {
+                    let mut m = rgit_progress::Progress::start(
+                        msg::CHECKING_OBJECTS,
+                        total,
+                        &self.opts.meters,
+                    );
+                    m.set(0);
+                    pack_meter = Some(m);
+                }
+                self.scan_pack(pack, &mut links, emit);
+                done += u64::from(pack.index().len());
+                if let Some(m) = &mut pack_meter {
+                    m.set(done);
+                }
             }
         }
-        if let Some(m) = meter {
+        if let Some(m) = pack_meter {
             m.stop();
         }
+        drop(loose);
         self.check_special_blobs(repo, emit);
-        self.logging = self.opts.connectivity_only;
+        self.logging = true;
         // Missing promisor objects are expected only in a repository with
         // a promisor remote.
         if self.any_promisor && !crate::maintenance::has_promisor_remote(&repo.config) {
@@ -527,11 +535,7 @@ impl Checker {
             let (lid, lkind) = buf.links[i];
             // With connectivity_only the objects enter git's table when the
             // walk meets them.
-            let t = if self.opts.connectivity_only {
-                self.number(&lid)
-            } else {
-                self.touch(&lid)
-            };
+            let t = self.number(&lid);
             buf.nums.push(t);
             self.flags[t as usize] |= USED;
             match self.kind_of(t) {
@@ -551,7 +555,10 @@ impl Checker {
             emit(Event::BrokenLinks { id: oid, kind });
             self.errors |= ERROR_OBJECT;
         }
-        let n = self.touch(oid);
+        let n = self.number(oid);
+        if !self.opts.connectivity_only {
+            self.scan_seq.push(n);
+        }
         if self.has(n) {
             return;
         }
