@@ -289,3 +289,29 @@ fn paths_on_other_drives_are_resolved_before_they_are_outside() {
             .run();
     }
 }
+
+#[test]
+fn empty_home_is_not_replaced_by_the_windows_variables() {
+    // Git for Windows derives `HOME` from `HOMEDRIVE`+`HOMEPATH` or
+    // `USERPROFILE` only when it is unset; an empty one stays empty.
+    let mut fx = fixture();
+    if fx.is_skipped() {
+        return;
+    }
+    let profile = std::env::temp_dir();
+    let profile = profile.to_string_lossy().into_owned();
+    for args in [
+        &["config", "--global", "--show-origin", "-l"][..],
+        &["config", "--global", "x.y"][..],
+        &["-c", "x.p=~/foo", "config", "--type=path", "x.p"][..],
+    ] {
+        fx.compare(args)
+            .env("HOME", "")
+            .env("XDG_CONFIG_HOME", "")
+            .env("HOMEDRIVE", "C:")
+            .env("HOMEPATH", r"\Windows")
+            .env("USERPROFILE", &profile)
+            .checks([Check::ExitCode, Check::Stdout, Check::Stderr])
+            .run();
+    }
+}

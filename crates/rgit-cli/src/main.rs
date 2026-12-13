@@ -717,12 +717,13 @@ fn take_dashed_argv0(args: &mut [String]) {
     }
 }
 
-/// Git for Windows sets `HOME` when it is unset or empty: to
+/// Git for Windows sets `HOME` when it is unset (an empty `HOME` stays
+/// empty, so `~/x` is `/x`): to
 /// `%HOMEDRIVE%%HOMEPATH%` when that directory exists, else to
 /// `%USERPROFILE%` (observed with Git for Windows 2.56).
 #[cfg(windows)]
 fn set_home_if_unset() {
-    if std::env::var_os("HOME").is_some_and(|h| !h.is_empty()) {
+    if std::env::var_os("HOME").is_some() {
         return;
     }
     let drive_path = match (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH")) {

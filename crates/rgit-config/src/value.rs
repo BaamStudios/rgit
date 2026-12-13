@@ -308,7 +308,13 @@ mod tests {
         assert_eq!(p("a/~/b").unwrap(), PathBuf::from("a/~/b"));
         assert_eq!(p("%(prefix)").unwrap(), PathBuf::from("%(prefix)"));
         assert_eq!(p("~nosuch/x"), Err(PathError::UserDir("~nosuch/x".into())));
-        let no_home = MapEnv::new([("HOME", "")]);
+        // An empty HOME is a home directory: `~/x` is `/x`, as in git.
+        let empty_home = MapEnv::new([("HOME", "")]);
+        assert_eq!(
+            expand_user_path(b"~/x", &empty_home).unwrap(),
+            PathBuf::from("/x")
+        );
+        let no_home = MapEnv::new(Vec::<(&str, &str)>::new());
         assert!(expand_user_path(b"~/x", &no_home).is_err());
         assert_eq!(
             interpolate_path(b":(optional)/nonexistent/rgit-test", &env),

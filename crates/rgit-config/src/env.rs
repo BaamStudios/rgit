@@ -45,12 +45,13 @@ pub trait Environment {
         self.var(name).map(|v| path_bytes(std::path::Path::new(&v)))
     }
 
-    /// The home directory (`HOME`), `None` when unset or empty. Git for
+    /// The home directory (`HOME`), `None` when unset (an empty `HOME` is a
+    /// home directory too: `~/x` is `/x`, as in git). Git for
     /// Windows turns the backslashes of `HOME` into slashes when it starts,
     /// so every path built from it (`~/.gitconfig`, `~/` in values) has
     /// them.
     fn home(&self) -> Option<BString> {
-        let mut home = self.var_bytes("HOME").filter(|h| !h.is_empty())?;
+        let mut home = self.var_bytes("HOME")?;
         if cfg!(windows) {
             for b in home.iter_mut().filter(|b| **b == b'\\') {
                 *b = b'/';

@@ -50,6 +50,17 @@ pub fn system_config_path(env: &dyn Environment) -> Option<PathBuf> {
     }
 }
 
+/// `rel` below the home directory `home`; an empty `HOME` is the root
+/// (`/.gitconfig`), as in git.
+#[must_use]
+pub fn under_home(home: &Path, rel: &str) -> PathBuf {
+    if home.as_os_str().is_empty() {
+        PathBuf::from(format!("/{rel}"))
+    } else {
+        rgit_fs::path::join(home, rel)
+    }
+}
+
 /// The global files in reading order: `$XDG_CONFIG_HOME/git/config` (or
 /// `~/.config/git/config`) then `~/.gitconfig`; or only `GIT_CONFIG_GLOBAL`.
 pub fn global_config_paths(env: &dyn Environment) -> Vec<PathBuf> {
@@ -64,13 +75,13 @@ pub fn global_config_paths(env: &dyn Environment) -> Vec<PathBuf> {
         None => {
             // Git for Windows turns the backslashes of HOME into slashes for
             // `~/.gitconfig`, not for the XDG file below it.
-            if let Some(h) = env.var_bytes("HOME").filter(|h| !h.is_empty()) {
-                out.push(join(bytes_to_path(&h), ".config/git/config"));
+            if let Some(h) = env.var_bytes("HOME") {
+                out.push(under_home(&bytes_to_path(&h), ".config/git/config"));
             }
         }
     }
     if let Some(h) = home {
-        out.push(join(&h, ".gitconfig"));
+        out.push(under_home(&h, ".gitconfig"));
     }
     out
 }
@@ -86,7 +97,7 @@ pub fn system_config_file(env: &dyn Environment) -> PathBuf {
 
 /// The one global file `git config --global` writes (and reads):
 /// `GIT_CONFIG_GLOBAL`, else `~/.gitconfig`, or the XDG file when only
-/// that one exists. `None` when `HOME` is unset or empty (git's
+/// that one exists. `None` when `HOME` is unset (git's
 /// `$HOME not set`).
 pub fn global_config_file(env: &dyn Environment) -> Option<PathBuf> {
     if let Some(g) = env.var("GIT_CONFIG_GLOBAL") {
@@ -95,9 +106,8 @@ pub fn global_config_file(env: &dyn Environment) -> Option<PathBuf> {
     // Git for Windows turns the backslashes of HOME into slashes.
     let home = env
         .var("HOME")
-        .filter(|h| !h.is_empty())
         .map(|h| rgit_fs::path::to_slash(PathBuf::from(h)))?;
-    let user = rgit_fs::path::join(home, ".gitconfig");
+    let user = under_home(&home, ".gitconfig");
     Some(match global_config_paths(env).first() {
         Some(xdg) if *xdg != user && xdg.exists() && !user.exists() => xdg.clone(),
         _ => user,
