@@ -309,6 +309,11 @@ fn make_read_only_drops_write_bits() {
         std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
         0o444
     );
+    // A file the owner cannot write stays read-only under any setting.
+    assert_eq!(
+        rgit_fs::SharedRepository::Mode(0o660).adjust_file_mode(0o400),
+        0o440
+    );
     rgit_fs::make_read_only(&f, rgit_fs::SharedRepository::Mode(0o640)).unwrap();
     assert_eq!(
         std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,

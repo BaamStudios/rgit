@@ -133,6 +133,12 @@ impl SharedRepository {
                 m
             }
         };
+        // A file the owner cannot write stays read-only for everybody.
+        let adjusted = if perm & 0o200 == 0 {
+            adjusted & !0o222
+        } else {
+            adjusted
+        };
         (mode & !0o777) | adjusted
     }
 
