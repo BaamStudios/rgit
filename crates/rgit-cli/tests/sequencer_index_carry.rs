@@ -53,15 +53,15 @@ fn a_hook_rewriting_the_index_between_picks() {
 #[test]
 fn an_exec_line_changing_the_index() {
     let mut fx = fixture();
-    for args in [[
+    fx.compare([
         "rebase",
         "--exec",
         "echo e >>exec-file; git add exec-file",
         "main",
         "topic",
-    ]] {
-        fx.compare(args).checks(all()).run();
-    }
+    ])
+    .checks(all())
+    .run();
 }
 
 /// The index is overwritten in place with the same size and the same
