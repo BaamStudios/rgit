@@ -249,8 +249,28 @@ pub struct Sequencer<'c> {
 /// configuration includes other files (then every step opens it anew).
 type ConfigStamp = Option<Vec<Option<(u64, u64, i64, i64)>>>;
 
-fn config_stamp(repo: &Repo) -> ConfigStamp {
+#[cfg(unix)]
+fn file_identity(m: &std::fs::Metadata) -> (u64, u64, i64, i64) {
     use std::os::unix::fs::MetadataExt;
+    (
+        m.ino(),
+        m.size(),
+        m.mtime_nsec() ^ (m.mtime() << 20),
+        m.ctime_nsec() ^ (m.ctime() << 20),
+    )
+}
+
+#[cfg(not(unix))]
+fn file_identity(m: &std::fs::Metadata) -> (u64, u64, i64, i64) {
+    let t = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as i64);
+    (0, m.len(), t, 0)
+}
+
+fn config_stamp(repo: &Repo) -> ConfigStamp {
     let includes = repo.config.entries().iter().any(|e| {
         e.include_depth > 0 || e.name.starts_with(b"include.") || e.name.starts_with(b"includeif.")
     });
@@ -276,14 +296,9 @@ fn config_stamp(repo: &Repo) -> ConfigStamp {
         files
             .iter()
             .map(|f| {
-                std::fs::metadata(repo.setup.cwd.join(f)).ok().map(|m| {
-                    (
-                        m.ino(),
-                        m.size(),
-                        m.mtime_nsec(),
-                        m.ctime_nsec() ^ m.mtime(),
-                    )
-                })
+                std::fs::metadata(repo.setup.cwd.join(f))
+                    .ok()
+                    .map(|m| file_identity(&m))
             })
             .collect(),
     )
