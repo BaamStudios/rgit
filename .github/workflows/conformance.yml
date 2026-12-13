@@ -244,6 +244,174 @@ jobs:
             conformance/results/**/*.stderr
           if-no-files-found: warn
 
+  # The suite on macOS and Windows (#684, #183). Per platform a baseline lives
+  # in rgit-conformance: baseline-macos.txt / baseline-windows.txt. As long as
+  # the file does not exist the job only records one (artifact
+  # conformance-results-<platform>: baseline-<platform>.txt and
+  # STATUS-<platform>.md, commit them to rgit-conformance); once it exists,
+  # only regressions (pass -> fail) fail the job, as on Linux. See
+  # rgit-conformance README, "Platform baselines".
+  conformance-macos:
+    name: Conformance (macOS, fallback + strict)
+    needs: reference
+    runs-on: macos-latest
+    timeout-minutes: 360
+    env:
+      RGIT_CONFORMANCE_CACHE: ${{ github.workspace }}/.ref-cache
+    steps:
+      # Test data is compared byte for byte: no CRLF conversion on checkout.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - name: Check out rgit-conformance
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.reference.outputs.repo }}
+          ref: ${{ needs.reference.outputs.commit }}
+          path: conformance
+      - name: Install tools (GNU timeout, gettext, PCRE2)
+        run: brew install coreutils gettext pcre2
+      - name: Restore reference build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: .ref-cache/git-${{ needs.reference.outputs.version }}-norust
+          key: reference-git-${{ needs.reference.outputs.version }}-norust-macos-${{ runner.arch }}-${{ env.ImageVersion }}
+      - name: Build reference git (only if this runner image missed the cache)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+          GIT_REF=${{ needs.reference.outputs.version }} scripts/fetch-upstream.sh
+          NO_RUST=YesPlease RGIT_REFERENCE_SOURCE="$PWD/upstream/git" conformance/run --build-only
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build rgit
+        run: cargo build --locked --bin rgit --bin rgit-test-tool
+      - name: Run conformance suite (record or gate)
+        run: |
+          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$PATH"
+          mkdir -p "$RUNNER_TEMP/out"
+          if test -f conformance/baseline-macos.txt; then
+            gate="--baseline conformance/baseline-macos.txt --check"
+          else
+            echo "::notice::no baseline-macos.txt in rgit-conformance: recording one (artifact), not gating"
+            gate="--baseline $RUNNER_TEMP/out/baseline-macos.txt --update-baseline"
+          fi
+          conformance/run --mode both --rgit target/debug/rgit \
+            --status "$RUNNER_TEMP/out/STATUS-macos.md" $gate
+      - name: Summary
+        if: always()
+        run: |
+          f=$RUNNER_TEMP/out/STATUS-macos.md
+          test -f "$f" && sed -n '/^## Summary/,/^## Per-case/p' "$f" | sed '$d' >>"$GITHUB_STEP_SUMMARY" || true
+      - name: Collect results
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          rm -rf conformance/results/*/*/output
+          cp -R conformance/results "$RUNNER_TEMP/out/results" || true
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-results-macos
+          path: |
+            ${{ runner.temp }}/out/baseline-macos.txt
+            ${{ runner.temp }}/out/STATUS-macos.md
+            ${{ runner.temp }}/out/results/**/*.tap
+            ${{ runner.temp }}/out/results/**/*.tsv
+            ${{ runner.temp }}/out/results/**/*.meta
+            ${{ runner.temp }}/out/results/**/*.stderr
+          if-no-files-found: warn
+
+  # Windows: the reference is built from the pinned version in the MINGW64
+  # environment of MSYS2 (uname -s is MINGW64_NT-*, so the MINGW prerequisite
+  # holds and git's Makefile builds the native Windows port, like Git for
+  # Windows); rgit.exe is the MSVC build. The scripts run in that MSYS2 bash.
+  conformance-windows:
+    name: Conformance (Windows, fallback + strict)
+    needs: reference
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - run: git config --global core.autocrlf false
+        shell: bash
+      - uses: actions/checkout@v4
+      - name: Check out rgit-conformance
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ needs.reference.outputs.repo }}
+          ref: ${{ needs.reference.outputs.commit }}
+          path: conformance
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build rgit
+        shell: bash
+        run: cargo build --locked --bin rgit --bin rgit-test-tool
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          path-type: inherit
+          install: >-
+            make perl diffutils patch tar unzip git
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-curl mingw-w64-x86_64-zlib
+            mingw-w64-x86_64-expat mingw-w64-x86_64-pcre2 mingw-w64-x86_64-openssl
+            mingw-w64-x86_64-gettext-runtime mingw-w64-x86_64-libiconv
+      - name: Cache location
+        shell: msys2 {0}
+        run: |
+          echo "RGIT_CONFORMANCE_CACHE=$(cygpath -m "$RUNNER_TEMP")/ref-cache" >>"$GITHUB_ENV"
+      - name: Restore reference build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ref-cache/git-${{ needs.reference.outputs.version }}-norust
+          key: reference-git-${{ needs.reference.outputs.version }}-norust-windows-mingw64-${{ env.ImageVersion }}
+      - name: Build reference git (only if this runner image missed the cache)
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          GIT_REF=${{ needs.reference.outputs.version }} scripts/fetch-upstream.sh
+          NO_RUST=YesPlease RGIT_REFERENCE_SOURCE="$PWD/upstream/git" conformance/run --build-only
+      - name: Run conformance suite (record or gate)
+        shell: msys2 {0}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          if test -f conformance/baseline-windows.txt; then
+            gate="--baseline conformance/baseline-windows.txt --check"
+          else
+            echo "::notice::no baseline-windows.txt in rgit-conformance: recording one (artifact), not gating"
+            gate="--baseline $RUNNER_TEMP/out/baseline-windows.txt --update-baseline"
+          fi
+          conformance/run --mode both --rgit "$PWD/target/debug/rgit.exe" \
+            --status "$RUNNER_TEMP/out/STATUS-windows.md" $gate
+      - name: Summary
+        if: always()
+        shell: msys2 {0}
+        run: |
+          f=$RUNNER_TEMP/out/STATUS-windows.md
+          test -f "$f" && sed -n '/^## Summary/,/^## Per-case/p' "$f" | sed '$d' >>"$GITHUB_STEP_SUMMARY" || true
+      - name: Collect results
+        if: always()
+        shell: msys2 {0}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          rm -rf conformance/results/*/*/output
+          cp -R conformance/results "$RUNNER_TEMP/out/results" || true
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-results-windows
+          path: |
+            ${{ runner.temp }}/out/baseline-windows.txt
+            ${{ runner.temp }}/out/STATUS-windows.md
+            ${{ runner.temp }}/out/results/**/*.tap
+            ${{ runner.temp }}/out/results/**/*.tsv
+            ${{ runner.temp }}/out/results/**/*.meta
+            ${{ runner.temp }}/out/results/**/*.stderr
+          if-no-files-found: warn
+
   # Differential tests (rgit-difftest, #7) against the pinned reference git
   # (#237). RGIT_REQUIRE_REFERENCE=1 turns a missing reference into a failure
   # instead of a silent skip or a fallback to the runner's git.

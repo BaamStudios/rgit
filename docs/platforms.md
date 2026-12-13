@@ -38,10 +38,17 @@ sockets, file modes) are compiled with `#[cfg(unix)]` and do not exist on
 Windows.
 
 The conformance suite (git's own test scripts, `rgit-conformance`) runs on
-Linux only so far. The file-system scripts (`t0050`, `t6419`, `t7062`) need a
-case-insensitive file system; on Linux they can be run on a `casefold` tmpfs
-(see below). Running the suite on macOS and Windows runners with a recorded
-baseline is issue #684.
+Linux, macOS and Windows: the workflow `.github/workflows/conformance.yml` has
+the jobs `conformance-macos` and `conformance-windows` next to the Linux ones
+(#684). Each platform has its own baseline in rgit-conformance
+(`baseline-macos.txt`, `baseline-windows.txt`; README there, "Platform
+baselines"). Until a platform's baseline file exists the job only records one
+(artifact `conformance-results-<platform>`: the baseline and a `STATUS-<platform>.md`),
+without gating; once the file is committed, a case that passed and fails
+again fails the job. The file-system scripts (`t0050`, `t6419`, `t7062`,
+`t3910`) see their prerequisites (`CASE_INSENSITIVE_FS`, `UTF8_NFD_TO_NFC`,
+`MINGW`) true on those runners. On Linux they can be run on a `casefold`
+tmpfs (see below).
 
 ## File-system differences and the settings that describe them
 
@@ -51,7 +58,7 @@ rgit reads the same `core.*` settings as git (git-config(1)). `git init` and
 | Setting | Meaning | Default / probe | State in rgit |
 |---|---|---|---|
 | `core.ignoreCase` | names that differ only in case are one file | probed at `init` (`true` on APFS/HFS+, NTFS, FAT) | probe; case-insensitive index lookups in `add`, `status`, `ls-files -o`, `clean`, `mv`, checkout/merge/reset (untracked-file checks), collision warning of `clone` |
-| `core.precomposeUnicode` | macOS only: file names read from disk and from the command line are converted from decomposed (NFD) to precomposed (NFC) form | probed at `init` on macOS | probe; work tree walks (`add`, `status`, `ls-files -o`, `grep`, checkout checks), command-line arguments and the repository's own directories. Ignored on other platforms, as in git |
+| `core.precomposeUnicode` | macOS only: file names read from disk and from the command line are converted from decomposed (NFD) to precomposed (NFC) form | probed at `init` on macOS | probe; work tree walks (`add`, `status`, `ls-files -o`/`-k`, `clean`, `grep`, `sparse-checkout`, `diff --no-index`, checkout checks), command-line arguments and the repository's own directories (`rev-parse --show-prefix`/`--show-toplevel`). Ref and worktree names are not read back converted: rgit writes them from precomposed arguments, and APFS keeps the form it was given. Ignored on other platforms, as in git |
 | `core.protectNTFS` | refuse paths NTFS treats as `.git` (`git~1`, `.git.`, `.git ` , `.git::$INDEX_ALLOCATION`, backslash-separated) and symbolic links it treats as `.gitmodules` | `true` on every platform | every index writer (`add`, `update-index`, `mv`, `reset`, `apply`, ...), checkout paths and tree checks (`fsck`) |
 | `core.protectHFS` | refuse `.git` with code points HFS+ ignores (zero-width joiners, direction marks, ...) | `true` on macOS | as `core.protectNTFS` |
 | `core.symlinks` | `false`: symbolic links are checked out as small text files | probed at `init` (`false` on Windows without the privilege) | probe and checkout |

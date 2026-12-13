@@ -724,6 +724,10 @@ fn run_no_index(ctx: &Context, repo: Option<&Repo>, opts: &DiffOpts, args: &[Str
                 Die::Error(msg::could_not_access(&rgit_bstr::from_os(p.as_os_str())), 1)
             })?;
     }
+    if repo.is_none() {
+        // `core.precomposeUnicode` from the global configuration.
+        crate::index_config::apply_precompose_unicode(&crate::repo::config_outside_repository(ctx));
+    }
     let walk = NoIndexWalk {
         hash,
         pathspec: pathspec.as_ref(),
@@ -830,6 +834,19 @@ struct NoIndexWalk<'a> {
     pathspec: Option<&'a rgit_pathspec::Pathspec>,
 }
 
+/// A directory entry name, precomposed with `core.precomposeUnicode` (a
+/// name that is not UTF-8 stays as it is).
+fn precomposed_name(name: std::ffi::OsString) -> std::ffi::OsString {
+    let precompose = crate::index_config::precompose();
+    if !precompose.enabled() {
+        return name;
+    }
+    match String::from_utf8(precompose.file_name(&name)) {
+        Ok(text) => text.into(),
+        Err(_) => name,
+    }
+}
+
 impl NoIndexWalk<'_> {
     fn is_dir(p: &Path) -> bool {
         p != Path::new("-") && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
@@ -851,7 +868,7 @@ impl NoIndexWalk<'_> {
 
     fn names(p: &Path) -> Vec<std::ffi::OsString> {
         let mut v: Vec<_> = std::fs::read_dir(p)
-            .map(|rd| rd.flatten().map(|e| e.file_name()).collect())
+            .map(|rd| rd.flatten().map(|e| precomposed_name(e.file_name())).collect())
             .unwrap_or_default();
         v.sort();
         v

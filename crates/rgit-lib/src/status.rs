@@ -617,6 +617,8 @@ struct UntrackedWalk<'a> {
     index: &'a Index,
     excludes: Excludes,
     all: bool,
+    /// `core.precomposeUnicode`: names read from directories.
+    precompose: rgit_worktree::precompose::Precompose,
     cancel: Option<&'a Cancel>,
     out: Vec<BString>,
     warnings: Vec<Diagnostic>,
@@ -642,10 +644,7 @@ impl UntrackedWalk<'_> {
             // The type of the entry itself: a symbolic link to a directory
             // is a file here.
             let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            names.push((
-                rgit_fs::path::bytes_of_os(&entry.file_name()).into_owned(),
-                is_dir,
-            ));
+            names.push((self.precompose.file_name(&entry.file_name()), is_dir));
         }
         names.sort();
         let mut found = false;
@@ -1233,6 +1232,15 @@ impl Repository {
             index,
             excludes,
             all: mode == UntrackedFiles::All,
+            precompose: rgit_worktree::precompose::Precompose::new(
+                rgit_worktree::precompose::supported()
+                    && self
+                        .config
+                        .bool("core.precomposeunicode")
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false),
+            ),
             cancel,
             out: Vec::new(),
             warnings: Vec::new(),

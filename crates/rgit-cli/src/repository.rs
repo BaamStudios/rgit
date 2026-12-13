@@ -218,7 +218,7 @@ impl DerefMut for Repo {
 /// the current directory as it is stored (often decomposed), while the
 /// arguments were converted, and paths given on the command line are
 /// compared with these to find their place in the work tree.
-fn precompose_setup(setup: &mut rgit_repo::Setup) {
+pub(crate) fn precompose_setup(setup: &mut rgit_repo::Setup) {
     use std::borrow::Cow;
     if !crate::index_config::precompose().enabled() {
         return;
