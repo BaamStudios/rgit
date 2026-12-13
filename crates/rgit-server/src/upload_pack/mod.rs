@@ -138,6 +138,10 @@ pub struct Options {
     /// messages (git names them relative to its current directory).
     /// `None` names them as they were loaded.
     pub message_dir: Option<PathBuf>,
+    /// Stops making a pack (the delta search, the writing) once cancelled;
+    /// the fetch then fails. A failed write to the client cancels it too,
+    /// so give each request a token of its own.
+    pub cancel: Option<rgit_progress::callback::Cancel>,
 }
 
 impl Options {
@@ -159,6 +163,7 @@ impl Options {
             namespace: None,
             on_diagnostic: None,
             message_dir: None,
+            cancel: None,
         }
     }
 

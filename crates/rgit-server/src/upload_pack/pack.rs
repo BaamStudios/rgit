@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use rgit_hash::ObjectId;
 use rgit_pack::write as pw;
-use rgit_progress::callback::{Cancel, Level as ProgressLevel, Messages};
+use rgit_progress::callback::{Level as ProgressLevel, Messages};
 use rgit_protocol::sideband::{self, BAND_DATA, BAND_ERROR, BAND_PROGRESS, SidebandMode};
 
 use super::serve::Session;
@@ -433,7 +433,7 @@ fn send_in_process<R: Read, W: Write>(
         odb: s.repo.odb,
         config: s.repo.config,
     };
-    let cancel = Cancel::new();
+    let cancel = s.opts.cancel.clone().unwrap_or_default();
     let progress = request.progress;
     let relayed = std::thread::scope(|scope| {
         let producer_cancel = cancel.clone();

@@ -701,6 +701,7 @@ impl Backend for CliBackend {
             shallow,
             fix_thin: !self.reject_thin,
             keep_label: &label,
+            cancel: None,
         };
         let keep = rp::ingest::ingest(input, opts, &env, sink)?;
         self.keep_name = keep;

@@ -369,6 +369,7 @@ impl Backend for LibraryBackend<'_> {
             shallow,
             fix_thin: true,
             keep_label: &label,
+            cancel: opts.cancel.as_ref(),
         };
         let result = ingest(input, opts, &env, sink);
         // Reopen: the pack is there now.

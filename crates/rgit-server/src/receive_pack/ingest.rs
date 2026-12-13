@@ -41,6 +41,8 @@ pub struct IngestEnv<'a> {
     /// The text of the `.keep` file that protects a pack until the
     /// references point to it.
     pub keep_label: &'a str,
+    /// Stops reading and storing the pack.
+    pub cancel: Option<&'a rgit_progress::callback::Cancel>,
 }
 
 /// Stores the pack that follows on `input` (its header, `opts.version` and
@@ -104,7 +106,7 @@ pub fn ingest(
             promisor: None,
             index_path: None,
         };
-        let stored = rgit_ingest::store_pack(input, &params, None, None).map_err(|e| {
+        let stored = rgit_ingest::store_pack(input, &params, None, env.cancel).map_err(|e| {
             if let rgit_ingest::Error::Pack(p) = &e {
                 for line in p.errors_before() {
                     report.line(Level::Error, &line);
@@ -128,7 +130,7 @@ pub fn ingest(
             max_input_size: max_input,
             report: &report,
         };
-        rgit_ingest::unpack_objects(input, &params, None).map_err(|e| {
+        rgit_ingest::unpack_objects(input, &params, env.cancel).map_err(|e| {
             if let rgit_ingest::UnpackError::Pack(p) = &e {
                 for line in p.errors_before() {
                     report.line(Level::Error, &line);

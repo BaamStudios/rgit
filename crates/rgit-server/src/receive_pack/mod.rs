@@ -74,6 +74,10 @@ pub struct Options {
     pub session_id: Option<String>,
     /// The push certificate nonce to advertise (`receive.certNonceSeed`).
     pub push_cert_nonce: Option<String>,
+    /// Stops the push while the pack is read and stored: the push fails
+    /// as `unpack failed` and the quarantine is removed. Nothing is
+    /// changed in the repository.
+    pub cancel: Option<rgit_progress::callback::Cancel>,
 }
 
 /// A fatal error: `fatal: <msg>`, exit 128.
@@ -114,6 +118,8 @@ pub struct IngestOptions {
     /// Pack version and object count from the header.
     pub version: u32,
     pub objects: u32,
+    /// Stops reading and storing the pack (see [`Options::cancel`]).
+    pub cancel: Option<rgit_progress::callback::Cancel>,
 }
 
 /// A reference change handed to [`Backend::update_refs`].
@@ -906,6 +912,7 @@ impl<B: Backend, W: Write + Send> Push<'_, B, W> {
             max_input_size: self.settings.max_input_size,
             version,
             objects,
+            cancel: self.opts.cancel.clone(),
         };
         self.backend.ingest(input, &opts, &self.out)
     }
