@@ -924,7 +924,7 @@ impl<'o> Cmd<'o> {
     fn home(&self) -> Result<PathBuf, Die> {
         match self.env.var("HOME") {
             // Git for Windows turns the backslashes of HOME into slashes.
-            Some(h) if !h.is_empty() => Ok(rgit_fs::path::to_slash(PathBuf::from(h))),
+            Some(h) => Ok(rgit_fs::path::to_slash(PathBuf::from(h))),
             _ => Err(Die::Fatal(msg::HOME_NOT_SET.into())),
         }
     }
@@ -941,7 +941,7 @@ impl<'o> Cmd<'o> {
                 }
                 // git reads one global file here, the one it would write:
                 // ~/.gitconfig, or the XDG file when only that one exists.
-                let user = rgit_fs::path::join(self.home()?, ".gitconfig");
+                let user = sources::under_home(&self.home()?, ".gitconfig");
                 let paths = sources::global_config_paths(&self.env);
                 let file = match paths.first() {
                     Some(xdg) if *xdg != user && xdg.exists() && !user.exists() => xdg.clone(),
@@ -1002,7 +1002,7 @@ impl<'o> Cmd<'o> {
                     return Ok(PathBuf::from(g));
                 }
                 let home = self.home()?;
-                let user = rgit_fs::path::join(home, ".gitconfig");
+                let user = sources::under_home(&home, ".gitconfig");
                 let paths = sources::global_config_paths(&self.env);
                 match paths.first() {
                     Some(xdg) if *xdg != user && xdg.exists() && !user.exists() => xdg.clone(),
