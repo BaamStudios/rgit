@@ -980,6 +980,13 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
                 }
                 #[cfg(not(windows))]
                 f.set_modified(mtime)?;
+            } else {
+                // Read-only files (packs) keep their age too: git orders
+                // packs by it. The owner may set it without write access.
+                #[cfg(not(windows))]
+                if let Ok(f) = fs::File::open(&dst) {
+                    let _ = f.set_modified(mtime);
+                }
             }
         }
     }

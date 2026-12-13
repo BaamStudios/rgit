@@ -65,6 +65,16 @@ fn worktrees(repo: &Repo) -> Vec<Wt> {
     out
 }
 
+/// The files of the git directory that fsck checks like references.
+const PSEUDO_REFS: [&str; 6] = [
+    "REBASE_HEAD",
+    "AUTO_MERGE",
+    "BISECT_HEAD",
+    "REVERT_HEAD",
+    "CHERRY_PICK_HEAD",
+    "ORIG_HEAD",
+];
+
 /// Loose ref files below `dir/refs`, sorted by name.
 fn loose_refs(dir: &Path, sorted: bool) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
@@ -282,6 +292,19 @@ impl Checker {
             }
             errors |= self.check_ref_file(&name, &path, emit);
         }
+        // The pseudo references in the git directory, as the directory
+        // lists them.
+        if let Ok(rd) = std::fs::read_dir(&repo.setup.common_dir) {
+            for e in rd.filter_map(Result::ok) {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if PSEUDO_REFS.contains(&name.as_str()) {
+                    if self.opts.verbose {
+                        emit(Event::Step(Step::Ref(&name)));
+                    }
+                    errors |= self.check_ref_file(&name, &e.path(), emit);
+                }
+            }
+        }
         for wt in worktrees(repo) {
             if wt.prefix == "main-worktree/" {
                 errors |= self.check_ref_file("HEAD", &wt.git_dir.join("HEAD"), emit);
@@ -308,6 +331,10 @@ impl Checker {
             return;
         }
         if !has {
+            if self.logging {
+                let n = self.number(&oid);
+                self.lookup_log.push((n, 0));
+            }
             emit(Event::InvalidPointer { name, id: &oid });
             self.errors |= ERROR_REACHABLE;
             return;
@@ -430,6 +457,12 @@ impl Checker {
     }
 
     fn reflog_heads(&mut self, repo: &Repo, data: &[u8], name: &str, emit: &mut Emit<'_>) {
+        self.typed_lookups = 2;
+        self.reflog_heads_inner(repo, data, name, emit);
+        self.typed_lookups = 0;
+    }
+
+    fn reflog_heads_inner(&mut self, repo: &Repo, data: &[u8], name: &str, emit: &mut Emit<'_>) {
         for e in rgit_refs::reflog::Entry::parse_all(data, repo.hash) {
             if self.opts.verbose {
                 emit(Event::Step(Step::Reflog {
@@ -459,6 +492,18 @@ impl Checker {
     /// Index entries, cache trees and resolve-undo records of every
     /// worktree's index, read with `read_index`.
     pub fn index_heads(
+        &mut self,
+        repo: &Repo,
+        read_index: &super::ReadIndex<'_>,
+        emit: &mut Emit<'_>,
+    ) {
+        // The entries are looked up with their types.
+        self.typed_lookups = 1;
+        self.index_heads_typed(repo, read_index, emit);
+        self.typed_lookups = 0;
+    }
+
+    fn index_heads_typed(
         &mut self,
         repo: &Repo,
         read_index: &super::ReadIndex<'_>,

@@ -25,6 +25,17 @@
 //!    table (missing ones, unreachable or dangling ones; `lost_found`
 //!    writes the dangling ones); the commit-graph is verified.
 //!
+//! The order of that report is the order of the slots of git's object
+//! table (open addressing, a lookup of an object that is not in its first
+//! slot swaps it with the one there). With `connectivity_only` the table is
+//! replayed from the lookups git makes, as observed with git (#979): the
+//! objects of each object directory (loose ones in directory order, then
+//! the packs oldest first in index order), the heads, the walk from the
+//! heads (the last first, all links of an object looked up together) and
+//! the objects of the directories once more (`Checker::replay_lookups`).
+//! The order of the other mode is an approximation, see
+//! `Checker::insertion_order`.
+//!
 //! The objects live in flat arrays indexed by an object number (the
 //! position in the sorted list of the objects found on disk; objects
 //! that are only referred to get numbers after them), so the checker
@@ -388,7 +399,6 @@ pub struct Summary {
 const HAS: u8 = 1;
 const USED: u8 = 2;
 const REACHABLE: u8 = 4;
-const SEEN: u8 = 8;
 const PROMISOR: u8 = 16;
 /// Entries of [`Checker::number`]'s cache (a power of two).
 const NUM_CACHE: usize = 65536;
@@ -444,8 +454,6 @@ pub struct Checker {
     /// (kind unknown) or the kind code + 1 (one array: both are looked at
     /// for every link).
     flags: Vec<u8>,
-    /// The numbers in the order the objects were first met.
-    order: Vec<u32>,
     /// Per number: its links are `links[start..start + len]`.
     link_start: Vec<u32>,
     link_len: Vec<u32>,
@@ -458,9 +466,22 @@ pub struct Checker {
     heads: Vec<u32>,
     default_refs: usize,
     any_promisor: bool,
-    /// The objects the refs name: entered into git's object table before
-    /// the objects are read.
-    ref_tips: Vec<ObjectId>,
+    /// `connectivity_only`: the objects of the stores in the order git
+    /// goes through them (with repeats).
+    store_seq: Vec<u32>,
+    /// Without `connectivity_only`: the objects in the order they are read.
+    scan_seq: Vec<u32>,
+    /// Whether the heads being added are looked up with their type known.
+    typed_lookups: u8,
+    /// The objects the refs name: looked up before the objects are read.
+    ref_tips: Vec<u32>,
+    /// `connectivity_only`: whether the lookups of the heads are logged,
+    /// and the log.
+    logging: bool,
+    lookup_log: Vec<(u32, u8)>,
+    /// `connectivity_only`: git's object table after all lookups: the
+    /// objects in slot order, and the number of slots.
+    table: Option<(Vec<u32>, usize)>,
     objects: u64,
 }
 
@@ -519,7 +540,6 @@ impl Checker {
             extra_ids: Vec::new(),
             num_cache: vec![None; 256].into_boxed_slice(),
             flags: Vec::new(),
-            order: Vec::new(),
             link_start: Vec::new(),
             link_len: Vec::new(),
             links: Links::default(),
@@ -529,7 +549,13 @@ impl Checker {
             heads: Vec::new(),
             default_refs: 0,
             any_promisor: false,
+            store_seq: Vec::new(),
+            scan_seq: Vec::new(),
+            typed_lookups: 0,
             ref_tips: Vec::new(),
+            logging: false,
+            lookup_log: Vec::new(),
+            table: None,
             objects: 0,
             opts,
         })
@@ -650,9 +676,8 @@ impl Checker {
     /// The number of `id`, entered into the object table on first use.
     fn touch(&mut self, id: &ObjectId) -> u32 {
         let n = self.number(id);
-        if self.flags[n as usize] & SEEN == 0 {
-            self.flags[n as usize] |= SEEN;
-            self.order.push(n);
+        if self.logging {
+            self.lookup_log.push((n, self.typed_lookups));
         }
         n
     }
@@ -796,7 +821,7 @@ impl Checker {
                 stack.push(n);
             }
         }
-        self.heads = Vec::new();
+        let heads = std::mem::take(&mut self.heads);
         // Parents of shallow commits are not there by design.
         let shallow: HashSet<ObjectId> = std::fs::read(repo.setup.common_dir.join("shallow"))
             .map(|d| {
@@ -805,6 +830,7 @@ impl Checker {
                     .collect()
             })
             .unwrap_or_default();
+        self.table = Some(self.replay_lookups(&heads, &shallow));
         let names = self.opts.name_objects;
         let mut steps = 0u32;
         while let Some(n) = stack.pop() {
@@ -872,58 +898,122 @@ impl Checker {
         }
     }
 
-    /// The order git enters the objects into its object table, as far as
-    /// it was observed: with `--connectivity-only` last to first as they
-    /// are found; otherwise what the refs reach, level by level, then the
-    /// other objects as they were read.
-    fn insertion_order(&self) -> Vec<u32> {
-        if self.opts.connectivity_only {
-            return self.order.clone();
+    /// git's object table after the lookups git makes, in the order
+    /// observed (see [`Replay`]). Returns the objects in slot order and the
+    /// table size.
+    fn replay_lookups(&self, heads: &[u32], shallow: &HashSet<ObjectId>) -> (Vec<u32>, usize) {
+        let mut r = Replay {
+            c: self,
+            shallow,
+            table: ObjTable::default(),
+            state: vec![0u8; self.flags.len()],
+        };
+        for &n in &self.ref_tips {
+            r.parse_by_id(n);
         }
-        let mut seen = vec![false; self.flags.len()];
-        let mut out: Vec<u32> = Vec::with_capacity(self.order.len());
-        let mut work: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
-        for id in &self.ref_tips {
-            if let Some(n) = self.num(id) {
-                if !seen[n as usize] {
-                    seen[n as usize] = true;
-                    out.push(n);
-                    work.push_back(n);
+        if self.opts.connectivity_only {
+            for &n in &self.store_seq {
+                r.lookup(n);
+            }
+        } else {
+            // Every object is read, parsed and its references looked up.
+            for &n in &self.scan_seq {
+                r.lookup_typed(n);
+                match self.kind_of(n) {
+                    Some(ObjectKind::Commit | ObjectKind::Tag) => {
+                        if r.state[n as usize] & Replay::PARSED == 0 {
+                            r.parse_references(n);
+                        }
+                    }
+                    Some(ObjectKind::Tree) => {
+                        for li in r.links(n) {
+                            r.lookup_typed(self.links.get(li) & NUM_MASK);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
-        while let Some(n) = work.pop_front() {
+        for &(n, typed) in &self.lookup_log {
+            match typed {
+                1 => r.lookup_typed(n),
+                2 => r.lookup(n),
+                _ => r.parse_by_id(n),
+            }
+        }
+        // Reachability: a list of objects to visit, the last first.
+        let mut pending: Vec<u32> = Vec::with_capacity(heads.len());
+        for &h in heads {
+            if r.state[h as usize] & Replay::SEEN == 0 {
+                r.state[h as usize] |= Replay::SEEN;
+                pending.push(h);
+            }
+        }
+        while let Some(n) = pending.pop() {
+            if r.state[n as usize] & Replay::KNOWN == 0 {
+                r.parse_by_id(n);
+            }
             if !self.has(n) {
                 continue;
             }
-            let start = self.link_start[n as usize] as usize;
-            let end = start + self.link_len[n as usize] as usize;
-            for li in start..end {
-                let t = self.links.get(li) & NUM_MASK;
-                if !seen[t as usize] {
-                    seen[t as usize] = true;
-                    out.push(t);
-                    work.push_back(t);
+            match self.kind_of(n) {
+                Some(ObjectKind::Commit) | Some(ObjectKind::Tag) => {
+                    if r.state[n as usize] & Replay::PARSED == 0 {
+                        r.parse_references(n);
+                    }
+                    for li in r.links(n) {
+                        let code = self.links.get(li);
+                        if r.skip_link(n, code) {
+                            continue;
+                        }
+                        r.push(&mut pending, code & NUM_MASK);
+                    }
+                }
+                Some(ObjectKind::Tree) => {
+                    for li in r.links(n) {
+                        let t = self.links.get(li) & NUM_MASK;
+                        r.lookup_typed(t);
+                        r.push(&mut pending, t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.opts.connectivity_only {
+            // The second pass over the objects of the stores: what is not
+            // reachable has its references looked up once.
+            for &n in &self.store_seq {
+                r.lookup(n);
+                if r.state[n as usize] & Replay::SEEN != 0 {
+                    continue;
+                }
+                match self.kind_of(n) {
+                    Some(ObjectKind::Commit) | Some(ObjectKind::Tag) => {
+                        if r.state[n as usize] & Replay::PARSED == 0 {
+                            r.parse_references(n);
+                        }
+                    }
+                    Some(ObjectKind::Tree) => {
+                        for li in r.links(n) {
+                            r.lookup_typed(self.links.get(li) & NUM_MASK);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
-        for &n in &self.order {
-            if !seen[n as usize] {
-                out.push(n);
-            }
-        }
-        out
+        let size = r.table.slots.len();
+        let mut slots = r.table.slots;
+        slots.retain(|&e| e != ObjTable::EMPTY);
+        (slots, size)
     }
 
     /// Report missing objects and unreachable ones in hash table order.
     fn report(&mut self, repo: &Repo, emit: &mut Emit<'_>) -> Result<(), Error> {
+        let (order, size) = self.table.take().unwrap_or_default();
         if self.opts.verbose {
-            emit(Event::Step(Step::Connectivity {
-                objects: table_size(self.order.len()),
-            }));
+            emit(Event::Step(Step::Connectivity { objects: size }));
         }
-        let insertion = self.insertion_order();
-        let order = table_order(&insertion, |n| self.id(n));
         let mut lost: Vec<(u32, ObjectKind)> = Vec::new();
         for n in order {
             let f = self.flags[n as usize];
@@ -1068,53 +1158,160 @@ fn first_parent_name(name: &str) -> String {
     format!("{name}^")
 }
 
-/// git's object table: twice as large as needed, at least 32 slots.
-fn table_size(n: usize) -> usize {
-    let mut size = 0usize;
-    for k in 0..n {
-        if size == 0 || size - 1 <= 2 * k {
-            size = if size < 32 { 32 } else { size * 2 };
-        }
-    }
-    size
+/// The lookups git makes in its object table while fsck runs, replayed:
+/// a lookup of an object enters it, or moves it to its first slot; "typed"
+/// lookups (by a reference with a type) and a parse of an object by id
+/// look the same, they only differ in how many there are.
+struct Replay<'a> {
+    c: &'a Checker,
+    shallow: &'a HashSet<ObjectId>,
+    table: ObjTable,
+    /// Per number: [`Replay::KNOWN`], [`Replay::PARSED`], [`Replay::SEEN`].
+    state: Vec<u8>,
 }
 
-/// git's object table order: slots by the first four bytes of the id
-/// (little-endian), linear probing; `order` holds the numbers in the
-/// order the objects were met.
-fn table_order<'a>(order: &[u32], id: impl Fn(u32) -> &'a ObjectId) -> Vec<u32> {
-    const EMPTY: u32 = u32::MAX;
-    let slot = |n: u32, mask: usize| {
-        let b = id(n).as_bytes();
-        u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize & mask
-    };
-    let insert = |slots: &mut [u32], n: u32| {
-        let mask = slots.len() - 1;
-        let mut i = slot(n, mask);
-        while slots[i] != EMPTY {
-            i = (i + 1) & mask;
-        }
-        slots[i] = n;
-    };
-    // Growing the table re-inserts the entries in slot order, as git
-    // does.
-    let mut slots: Vec<u32> = Vec::new();
-    for (k, &n) in order.iter().enumerate() {
-        if slots.is_empty() || slots.len() - 1 <= 2 * k {
-            let size = if slots.len() < 32 {
-                32
-            } else {
-                slots.len() * 2
-            };
-            let old = std::mem::replace(&mut slots, vec![EMPTY; size]);
-            for e in old.into_iter().filter(|&e| e != EMPTY) {
-                insert(&mut slots, e);
+impl Replay<'_> {
+    /// The type of the object is known to git.
+    const KNOWN: u8 = 1;
+    /// The references of the commit or tag were looked up.
+    const PARSED: u8 = 2;
+    /// Reachable: on the list of objects to visit.
+    const SEEN: u8 = 4;
+
+    fn lookup(&mut self, n: u32) {
+        let c = self.c;
+        self.table.lookup(n, &|n| {
+            let b = c.id(n).as_bytes();
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        });
+    }
+
+    fn lookup_typed(&mut self, n: u32) {
+        self.lookup(n);
+        self.state[n as usize] |= Self::KNOWN;
+    }
+
+    /// The links of `n`, as indexes.
+    fn links(&self, n: u32) -> std::ops::Range<usize> {
+        let start = self.c.link_start[n as usize] as usize;
+        start..start + self.c.link_len[n as usize] as usize
+    }
+
+    /// Parents of a shallow commit are not looked at.
+    fn skip_link(&self, n: u32, code: u32) -> bool {
+        !self.shallow.is_empty()
+            && code_kind((code >> KIND_SHIFT) as u8) == ObjectKind::Commit
+            && self.c.kind_of(n) == Some(ObjectKind::Commit)
+            && self.shallow.contains(self.c.id(n))
+    }
+
+    /// Read a commit or tag: look up what it refers to (the tree and the
+    /// parents in header order, the tagged object).
+    fn parse_references(&mut self, n: u32) {
+        self.state[n as usize] |= Self::PARSED;
+        for li in self.links(n) {
+            let code = self.c.links.get(li);
+            if !self.skip_link(n, code) {
+                self.lookup_typed(code & NUM_MASK);
             }
         }
-        insert(&mut slots, n);
     }
-    slots.retain(|&e| e != EMPTY);
-    slots
+
+    /// An object named by id, its type not known yet: one lookup, and for
+    /// an object that exists, depending on its type, more.
+    fn parse_by_id(&mut self, n: u32) {
+        self.lookup(n);
+        if !self.c.has(n) {
+            return;
+        }
+        if self.state[n as usize] & Self::KNOWN != 0 {
+            // The type is known: only the content is read.
+            if matches!(
+                self.c.kind_of(n),
+                Some(ObjectKind::Commit | ObjectKind::Tag)
+            ) && self.state[n as usize] & Self::PARSED == 0
+            {
+                self.parse_references(n);
+            }
+            return;
+        }
+        match self.c.kind_of(n) {
+            Some(ObjectKind::Blob) => {
+                self.lookup(n);
+                self.lookup(n);
+            }
+            Some(kind) => {
+                self.lookup(n);
+                if matches!(kind, ObjectKind::Commit | ObjectKind::Tag) {
+                    self.parse_references(n);
+                }
+            }
+            None => {}
+        }
+        self.state[n as usize] |= Self::KNOWN;
+    }
+
+    /// Put a referenced object on the list when it is not on it and exists.
+    fn push(&mut self, pending: &mut Vec<u32>, t: u32) {
+        if self.state[t as usize] & Self::SEEN == 0 && self.c.has(t) {
+            self.state[t as usize] |= Self::SEEN;
+            pending.push(t);
+        }
+    }
+}
+
+/// git's object table with the lookups of objects as git makes them:
+/// open addressing, a power of two slots; an object found away from its
+/// first slot swaps places with the object there.
+#[derive(Default)]
+struct ObjTable {
+    slots: Vec<u32>,
+    count: usize,
+}
+
+impl ObjTable {
+    const EMPTY: u32 = u32::MAX;
+
+    /// Look `n` up and enter it when it is not in the table yet. `key`
+    /// gives the first four bytes of the id of an object.
+    fn lookup(&mut self, n: u32, key: &impl Fn(u32) -> u32) {
+        if !self.slots.is_empty() {
+            let mask = self.slots.len() - 1;
+            let first = key(n) as usize & mask;
+            let mut i = first;
+            while self.slots[i] != Self::EMPTY {
+                if self.slots[i] == n {
+                    if i != first {
+                        self.slots.swap(i, first);
+                    }
+                    return;
+                }
+                i = (i + 1) & mask;
+            }
+        }
+        if self.slots.is_empty() || self.slots.len() - 1 <= self.count * 2 {
+            let size = if self.slots.len() < 32 {
+                32
+            } else {
+                self.slots.len() * 2
+            };
+            let old = std::mem::replace(&mut self.slots, vec![Self::EMPTY; size]);
+            for e in old.into_iter().filter(|&e| e != Self::EMPTY) {
+                self.put(e, key);
+            }
+        }
+        self.put(n, key);
+        self.count += 1;
+    }
+
+    fn put(&mut self, n: u32, key: &impl Fn(u32) -> u32) {
+        let mask = self.slots.len() - 1;
+        let mut i = key(n) as usize & mask;
+        while self.slots[i] != Self::EMPTY {
+            i = (i + 1) & mask;
+        }
+        self.slots[i] = n;
+    }
 }
 
 /// The parsed `fsck.*` configuration.
