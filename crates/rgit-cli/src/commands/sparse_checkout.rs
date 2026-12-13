@@ -645,7 +645,7 @@ fn list_files(root: &Path, dir: &[u8], out: &mut Vec<Vec<u8>>) {
         .flatten()
         .map(|e| {
             let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-            (rgit_fs::path::bytes_of_os(&e.file_name()).into_owned(), is_dir)
+            (crate::index_config::precompose().file_name(&e.file_name()), is_dir)
         })
         .collect();
     names.sort();

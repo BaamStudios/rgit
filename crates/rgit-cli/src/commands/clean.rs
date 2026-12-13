@@ -129,7 +129,7 @@ impl Cleaner<'_> {
                 .flatten()
                 .filter_map(|e| {
                     let is_dir = e.file_type().ok()?.is_dir();
-                    Some((rgit_fs::path::bytes_of_os(&e.file_name()).into_owned(), is_dir))
+                    Some((crate::index_config::precompose().file_name(&e.file_name()), is_dir))
                 })
                 .collect();
             entries.sort();

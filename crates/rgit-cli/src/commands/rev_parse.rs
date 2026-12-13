@@ -950,7 +950,7 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
         let _ = rgit_fs::stdio::stdout().write_all(&early);
         return Ok(0);
     }
-    let setup = match repo::setup(ctx, Mode::RequiredQuiet) {
+    let mut setup = match repo::setup(ctx, Mode::RequiredQuiet) {
         Ok(s) => s,
         Err(e) => {
             // Standard output reaches the terminal at exit.
@@ -961,6 +961,10 @@ pub fn run(ctx: &mut Context, argv: &[String]) -> CmdResult {
     };
     let kind = setup.format.object_format;
     let config = revisions::load_config(ctx, &setup)?;
+    // `core.precomposeUnicode`: --show-prefix, --show-toplevel and the like
+    // name directories in precomposed form.
+    crate::index_config::apply_precompose_unicode(&config);
+    crate::repository::precompose_setup(&mut setup);
     let opts = revisions::options(ctx, &config, kind)?;
     let shallow = std::env::var_os("GIT_SHALLOW_FILE")
         .map(std::path::PathBuf::from)
